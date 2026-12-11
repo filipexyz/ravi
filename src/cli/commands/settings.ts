@@ -274,7 +274,8 @@ const KNOWN_SETTINGS: Record<string, { description: string; validate?: (value: s
     },
   },
   "image.model": {
-    description: "Global default image model override",
+    description:
+      "Global default image model. Used only for the provider it belongs to (gpt-image-*/chatgpt-image-*/dall-e-* for openai, gemini-*/imagen-* for gemini); a model of the other provider is skipped with a warning",
   },
   "image.mode": {
     description: "Global default image mode (fast or quality)",

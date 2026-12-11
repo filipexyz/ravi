@@ -10,6 +10,8 @@ afterAll(() => mock.restore());
 
 const actualRouterIndexModule = await import("../../router/index.js");
 const actualRouterSessionsModule = await import("../../router/sessions.js");
+// Captured before mock.module rebinds the namespace: calling it through the namespace would call the mock.
+const actualGetSession = actualRouterSessionsModule.getSession;
 // Captured before the module is mocked below: the mock replaces the namespace in place.
 const realGetOrCreateSession = actualRouterSessionsModule.getOrCreateSession;
 const actualRouterDbModule = await import("../../router/router-db.js");
@@ -87,6 +89,9 @@ let closeThreadError: unknown = null;
 /** When set, the thread was already closed: the close changes nothing and keeps this stored return. */
 let alreadyClosedThread: { closeResult?: string } | null = null;
 let reportSlackThreadError: unknown = null;
+// What `sessions threads` asked the thread listing and the thread audit for (the mock records it, never ignores it).
+const listedThreadOptions: Array<Record<string, unknown>> = [];
+const threadAuditCalls: Array<Record<string, unknown>> = [];
 let sendSlackThreadError: unknown = null;
 let sentSlackThreadDeadlines: Array<number | undefined> = [];
 const closedSlackThreads: Array<{ session: Record<string, unknown>; returnResult?: string }> = [];
@@ -157,6 +162,8 @@ let sessionModifyAllowed = true;
 // When set, `canModifySession` allows only these references instead of answering one value for all.
 let modifyAllowedRefs: Set<string> | null = null;
 let canAccess = true;
+// Refs a scoped caller may not read while the rest stay readable (null: `canAccess` alone decides).
+let accessDeniedRefs: Set<string> | null = null;
 let sessionGoal: Record<string, unknown> | null = null;
 
 function defaultTurnUsageSummary(): Record<string, unknown> {
@@ -354,11 +361,36 @@ mock.module("../../channels/slack/thread-lifecycle.js", () => ({
           }
         : null,
   summarizeSlackThread: () => fakeSlackThreadSummary,
-  listSlackThreadsForSession: (session: Record<string, unknown>) => ({
-    parentSessionKey: String(session.sessionKey).split(":thread:")[0],
-    parentSessionName: "dev-slack",
-    threads: [fakeSlackThreadSummary],
-  }),
+  listSlackThreadsForSession: (session: Record<string, unknown>, options: Record<string, unknown> = {}) => {
+    listedThreadOptions.push(options);
+    return {
+      parentSessionKey: String(session.sessionKey).split(":thread:")[0],
+      parentSessionName: "dev-slack",
+      threads: [fakeSlackThreadSummary],
+      total: 1,
+      openTotal: 1,
+      ...(options.withAudit ? { auditSnapshot: [{ snapshotOf: "listing" }] } : {}),
+    };
+  },
+  auditSlackThreadsForSession: async (_session: unknown, _read: unknown, options: Record<string, unknown> = {}) => {
+    threadAuditCalls.push(options);
+    return {
+      openTotal: Array.isArray(options.snapshot) ? options.snapshot.length : 0,
+      prsRead: 1,
+      readFailures: 0,
+      findings: [
+        {
+          requestId: "slack-thread:req-1",
+          childSessionName: "dev-slack-t-1",
+          title: "Revisão independente: filipexyz/ravi #938 @ 135fbbc",
+          via: "review",
+          verdict: "target-conflict",
+          pr: "filipexyz/ravi#938",
+          reason: "the review is of filipexyz/ravi#938 but its wait names filipexyz/ravi#937",
+        },
+      ],
+    };
+  },
   reportSlackThreadProgress: async (session: Record<string, unknown>, message: string) => {
     reportedSlackThreads.push({ session, message });
     if (reportSlackThreadError !== null) throw reportSlackThreadError;
@@ -461,6 +493,8 @@ mock.module("../../channels/slack/thread-lifecycle.js", () => ({
 
 mock.module("../../router/sessions.js", () => ({
   ...actualRouterSessionsModule,
+  // A key mapped in resolvedSessionsByRef resolves to that row; anything else reads the real store as before.
+  getSession: (sessionKey: string) => resolvedSessionsByRef?.[sessionKey] ?? actualGetSession(sessionKey),
   listSessions: () => listedSessions,
   getSessionsByAgent: (agentId: string) => listedSessions.filter((session) => session.agentId === agentId),
   // The real helper opens a database transaction; the fake session store has none, so run the write directly.
@@ -720,7 +754,7 @@ mock.module("../../permissions/scope.js", () => ({
   ...actualScopeModule,
   getScopeContext: () => (scopeEnforced ? { agentId: "dev" } : undefined),
   isScopeEnforced: () => scopeEnforced,
-  canAccessSession: () => canAccess,
+  canAccessSession: (_scope: unknown, ref: string) => canAccess && !accessDeniedRefs?.has(ref),
   canModifySession: (_scope: unknown, ref: string) => {
     modifiedSessionRefs.push(ref);
     return modifyAllowedRefs ? modifyAllowedRefs.has(ref) : sessionModifyAllowed;
@@ -839,6 +873,7 @@ const {
   sessionReportReturnSchema,
   sessionThreadSendReturnSchema,
   sessionThreadsReturnSchema,
+  sessionQueueReturnSchema,
 } = await import("./sessions.js");
 const {
   buildCurrentSessionActionsCommand,
@@ -910,6 +945,7 @@ beforeEach(() => {
   modifyAllowedRefs = null;
   resolvedSessionsByRef = null;
   canAccess = true;
+  accessDeniedRefs = null;
   sessionGoal = null;
   chatHistory = [];
   chatHistoryAfterSnapshot = null;
@@ -943,6 +979,8 @@ beforeEach(() => {
   sendSlackThreadError = null;
   sentSlackThreadDeadlines = [];
   reportedSlackThreads.length = 0;
+  listedThreadOptions.length = 0;
+  threadAuditCalls.length = 0;
   childThreadLifecycle = null;
   sentSlackThreadMessages.length = 0;
   configuredSlackThreadCalls.length = 0;
@@ -4163,6 +4201,176 @@ describe("SessionCommands attach hints", () => {
     expect(listOpenHandoffs(parentKey).find((h) => h.id === decisionWait.handoff.id)?.note).toBe(
       "Qual modo é o padrão?",
     );
+    // --choice-json goes only with a decision wait and never with the text flags.
+    const choiceJson = JSON.stringify({
+      kind: "yes_no",
+      question: "Mergeio a #1?",
+      options: [
+        { id: "sim", label: "Sim", fullText: "Sim, mergear agora", risk: "irreversible" },
+        { id: "nao", label: "Não", risk: "none" },
+      ],
+      recommendation: { text: "Sim", optionId: "sim" },
+    });
+    const reportFlags = (kind: string, askText?: string) =>
+      new SessionCommands().report(
+        "pronta",
+        undefined,
+        true,
+        kind,
+        "pr-1",
+        undefined,
+        askText,
+        undefined,
+        undefined,
+        choiceJson,
+      );
+    await expect(reportFlags("merge")).rejects.toMatchObject({ code: "USAGE_ERROR" });
+    await expect(reportFlags("decision", "Mergeio?")).rejects.toMatchObject({ code: "USAGE_ERROR" });
+    // The wait's note is the question the choice generates.
+    const structuredWait = (await reportFlags("decision")) as Record<string, any>;
+    expect(listOpenHandoffs(parentKey).find((h) => h.id === structuredWait.handoff.id)?.note).toBe("Mergeio a #1?");
+  });
+
+  it("handoffs --audit reads the PR of each open wait and reports the waits that outlived it, closing nothing", async () => {
+    const { listOpenHandoffs, acknowledgeHandoffById, declareHandoff } = await import("../../handoffs/service.js");
+    const { setReviewGithubReadForTest } = await import("../../handoffs/review-dispatch.js");
+    const { setHandoffEventPublisherForTest } = await import("../../handoffs/events.js");
+    setHandoffEventPublisherForTest(async () => {});
+    for (const open of listOpenHandoffs()) await acknowledgeHandoffById(open.id, "test reset");
+    const parentKey = "agent:dev:slack:ravi-slack:C123";
+    const merged = "1".repeat(40);
+    const old = "2".repeat(40);
+    const head = "3".repeat(40);
+    const tenMinutesAgo = Date.now() - 10 * 60_000;
+    const ended = await declareHandoff({
+      childSessionKey: "agent:dev:audit-reviewer",
+      parentSessionKey: parentKey,
+      kind: "instruction",
+      ref: `filipexyz/ravi#1500@${merged}`,
+      now: tenMinutesAgo,
+    });
+    const moved = await declareHandoff({
+      childSessionKey: "agent:dev:audit-codex",
+      parentSessionKey: parentKey,
+      kind: "merge",
+      ref: `filipexyz/ravi#1501@${old}`,
+      // Older than the few minutes a fresh wait is shielded from a head read that may lag its push.
+      now: tenMinutesAgo,
+    });
+    // A verdict that names only its SHA is tied to no PR: the audit says so and how to tie it.
+    const plain = await declareHandoff({
+      childSessionKey: "agent:dev:audit-plain",
+      parentSessionKey: parentKey,
+      kind: "instruction",
+      ref: head,
+      now: tenMinutesAgo,
+    });
+    // A ref that only looks like a PR ref is untied with no reason: the text still names it (round 9).
+    const loose = await declareHandoff({
+      childSessionKey: "agent:dev:audit-loose",
+      parentSessionKey: parentKey,
+      kind: "merge",
+      ref: "o/r#1@next",
+      now: tenMinutesAgo,
+    });
+    // A hundred closed waits newer than the open ones: the history cut must not hide the open ones (B5).
+    for (let n = 0; n < 100; n++)
+      await declareHandoff({
+        childSessionKey: `agent:dev:audit-history-${n}`,
+        parentSessionKey: parentKey,
+        kind: "merge",
+        ref: null,
+        closedReason: "done",
+      });
+    // Only PRs of a repository this install follows are read (any follow of the repository).
+    const { dbCreateTrigger, dbDeleteTrigger } = await import("../../triggers/triggers-db.js");
+    const follow = dbCreateTrigger({
+      name: "gh-follow:filipexyz/ravi#1435",
+      topic: "ravi.watch.github.>",
+      message: "follow",
+      replySession: "dev-slack-t-1713000000000100",
+    });
+    const reads: string[] = [];
+    setReviewGithubReadForTest(async (endpoint) => {
+      reads.push(endpoint);
+      if (endpoint.endsWith("/pulls/1500")) return { state: "closed", merged: true };
+      return { state: "open", head: { sha: head } };
+    });
+    try {
+      const result = (await new SessionCommands().handoffs(undefined, true, false, true)) as Record<string, any>;
+      expectReturnShape(sessionHandoffsReturnSchema, result);
+      expect(result.audit.counts).toEqual({ live: 0, prEnded: 1, headMoved: 1, untied: 2, unread: 0 });
+      expect(result.audit.findings).toEqual(
+        expect.arrayContaining([
+          { handoffId: ended.id, verdict: "pr-ended", pr: "filipexyz/ravi#1500", reason: "PR merged" },
+          { handoffId: moved.id, verdict: "head-moved", pr: "filipexyz/ravi#1501", reason: "PR head moved: 3333333" },
+        ]),
+      );
+      expect(result.audit.findings.find((f: any) => f.handoffId === plain.id)?.reason).toContain(
+        `ravi sessions report "<one line for the parent>" --awaiting instruction --ref <owner/repo#n>@${head}`,
+      );
+      expect(reads.sort()).toEqual(["repos/filipexyz/ravi/pulls/1500", "repos/filipexyz/ravi/pulls/1501"]);
+      // The text output prints it too, not only the JSON (review of #1435, B9).
+      const human = await captureLogsAsync(() => new SessionCommands().handoffs(undefined, false, false, true));
+      expect(human).toContain(`--awaiting instruction --ref <owner/repo#n>@${head}`);
+      expect(human).toContain(`- ${loose.id}  untied`);
+      // With --all the history shows the newest 100 rows, and the audit still covers every open wait.
+      reads.length = 0;
+      const withHistory = (await new SessionCommands().handoffs(undefined, true, true, true)) as Record<string, any>;
+      expect(withHistory.handoffs).toHaveLength(100);
+      expect(withHistory.audit.counts).toEqual({ live: 0, prEnded: 1, headMoved: 1, untied: 2, unread: 0 });
+      // A report, not an action: the audit closes nothing.
+      expect(
+        listOpenHandoffs(parentKey)
+          .map((h) => h.id)
+          .sort(),
+      ).toEqual([ended.id, moved.id, plain.id, loose.id].sort());
+      // Without --audit nothing is read and the payload has no audit.
+      reads.length = 0;
+      const nothing = (await new SessionCommands().handoffs(undefined, true)) as Record<string, any>;
+      expect(nothing).not.toHaveProperty("audit");
+      expect(reads).toEqual([]);
+    } finally {
+      setReviewGithubReadForTest(null);
+      setHandoffEventPublisherForTest(null);
+      dbDeleteTrigger(follow.id);
+      for (const open of listOpenHandoffs()) await acknowledgeHandoffById(open.id, "test reset");
+    }
+  });
+
+  it("the arguments the audit's tie command parses to record the wait tied to the PR, for every kind (B9)", async () => {
+    const { getHandoff } = await import("../../handoffs/store.js");
+    const { acknowledgeHandoffById, listOpenHandoffs } = await import("../../handoffs/service.js");
+    const { setHandoffEventPublisherForTest } = await import("../../handoffs/events.js");
+    setHandoffEventPublisherForTest(async () => {});
+    const sha = "4".repeat(40);
+    const childKey = "agent:dev:slack:ravi-slack:C123:thread:1713000000.000400";
+    const parentKey = "agent:dev:slack:ravi-slack:C123";
+    resolvedSession = {
+      sessionKey: childKey,
+      name: "dev-slack-t-1713000000000400",
+      agentId: "dev",
+      agentCwd: "/tmp/dev",
+    };
+    toolContext = { sessionKey: childKey, sessionName: "dev-slack-t-1713000000000400" };
+    childThreadLifecycle = { parentSessionKey: parentKey, initialPrompt: "Construa a feature X" };
+    try {
+      // The same arguments `src/handoffs/tie-command-parse.test.ts` proves the real parser produces from the command.
+      for (const kind of ["instruction", "dispatch", "merge", "review"] as const) {
+        const result = (await new SessionCommands().report(
+          "<one line for the parent>",
+          undefined,
+          true,
+          kind,
+          `filipexyz/ravi#1500@${sha}`,
+        )) as Record<string, any>;
+        expect(getHandoff(result.handoff.id)?.ref).toBe(`filipexyz/ravi#1500@${sha}`);
+        await acknowledgeHandoffById(result.handoff.id, "test reset");
+      }
+    } finally {
+      setHandoffEventPublisherForTest(null);
+      for (const open of listOpenHandoffs()) await acknowledgeHandoffById(open.id, "test reset");
+    }
   });
 
   it("report --awaiting review --pr opens the review only for the PR head with a green gate", async () => {
@@ -4743,6 +4951,52 @@ describe("SessionCommands attach hints", () => {
     expect(notMergeable.handoff).toMatchObject({ kind: "instruction", status: "open" });
   });
 
+  it("the audit's tie command recovers a runtime review's merge verdict: the record line is checked on the SHA in the ref", async () => {
+    const { listOpenHandoffs, acknowledgeHandoffById } = await import("../../handoffs/service.js");
+    const { buildReviewerBrief, reviewThreadKey } = await import("../../handoffs/review-dispatch.js");
+    const { slackThreadRequestIdForKey } = await import("../../channels/slack/thread-request-identity.js");
+    const { getHandoff } = await import("../../handoffs/store.js");
+    const sha = "135fbbc78acc79545ca641d4ae21819c56d498e1";
+    const childKey = "agent:dev:slack:ravi-slack:C123:thread:1713000000.000300";
+    const parentKey = "agent:dev:slack:ravi-slack:C123";
+    resolvedSession = {
+      sessionKey: childKey,
+      name: "dev-slack-t-1713000000000300",
+      agentId: "dev",
+      agentCwd: "/tmp/dev",
+    };
+    toolContext = { sessionKey: childKey, sessionName: "dev-slack-t-1713000000000300" };
+    for (const open of listOpenHandoffs()) await acknowledgeHandoffById(open.id, "test reset");
+    const gate = { name: "Quality Gate", checkRunId: 7, conclusion: "success", completedAt: "2026-12-03T03:00:00Z" };
+    childThreadLifecycle = {
+      parentSessionKey: parentKey,
+      initialPrompt: buildReviewerBrief({
+        target: { repo: "filipexyz/ravi", pr: 938, sha },
+        gate,
+        authorSessionName: "dev-slack-t-1",
+        authorModel: "opus",
+        note: null,
+        lens: "security",
+      }),
+      requestId: slackThreadRequestIdForKey(
+        parentKey,
+        reviewThreadKey({ repo: "filipexyz/ravi", pr: 938, sha }, "security"),
+      ),
+    };
+    const record = (at: string) =>
+      `MERGEÁVEL.\nREGISTRO: revisor=sonnet lente=segurança sha=${at} achados=/tmp/review-ravi-938-${at.slice(0, 7)}.md`;
+    const report = (message: string, ref: string) =>
+      new SessionCommands().report(message, undefined, true, "merge", ref) as Promise<Record<string, any>>;
+    // The form `handoffs --audit` prints: `--ref <owner/repo#n>@<sha>`.
+    const tied = await report(record(sha), `filipexyz/ravi#938@${sha}`);
+    expect(getHandoff(tied.handoff.id)?.ref).toBe(`filipexyz/ravi#938@${sha}`);
+    await acknowledgeHandoffById(tied.handoff.id, "test reset");
+    // The record line must still name the SHA inside the ref.
+    await expect(report(record(sha), `filipexyz/ravi#938@${"b".repeat(40)}`)).rejects.toMatchObject({
+      code: "REVIEW_RECORD_REQUIRED",
+    });
+  });
+
   it("refuses report and close-thread with THREAD_IDENTITY_MISMATCH from a session that took an open thread's name", async () => {
     const childKey = "agent:dev:slack:ravi-slack:C123:thread:1713000000.000100";
     resolvedSession = { sessionKey: "dev-slack-t-1", name: "dev-slack-t-1", agentId: "dev", agentCwd: "/tmp/dev" };
@@ -4781,7 +5035,63 @@ describe("SessionCommands attach hints", () => {
     });
   });
 
-  it.each([0, 1, 2])("renders %i pending answers in human and JSON thread listings", (count) => {
+  it("threads takes a page and a state, says the total, and refuses a bad page or state before listing", async () => {
+    const rootKey = "agent:dev:slack:ravi-slack:C123";
+    resolvedSession = { sessionKey: rootKey, name: "dev-slack", agentId: "dev", agentCwd: "/tmp/dev" };
+    toolContext = { sessionKey: rootKey, sessionName: "dev-slack" };
+    const commands = new SessionCommands();
+    const listed = (await commands.threads(undefined, undefined, true, "closed", "10", "20")) as Record<string, any>;
+    expectReturnShape(sessionThreadsReturnSchema, listed);
+    expect(listed).toMatchObject({
+      state: "closed",
+      limit: 10,
+      offset: 20,
+      total: 1,
+      openTotal: 1,
+      // Legacy field: true whenever closed threads can appear.
+      includeClosed: true,
+    });
+    // The listing is asked for exactly that state and page (a mock that ignored them let a regression pass, N1).
+    expect(listedThreadOptions.at(-1)).toEqual({ state: "closed", limit: 10, offset: 20, withAudit: false });
+    const human = await captureLogsAsync(() => commands.threads());
+    expect(human).toContain("open Slack threads for dev-slack: 1-1 of 1 (1 open)");
+    expect(listedThreadOptions.at(-1)).toEqual({ state: "open", limit: 50, offset: 0, withAudit: false });
+    // --audit reads its entries with the listing (one read, B6) and reports a review whose wait names another PR.
+    const audited = (await commands.threads(
+      undefined,
+      undefined,
+      true,
+      undefined,
+      undefined,
+      undefined,
+      true,
+    )) as Record<string, any>;
+    expectReturnShape(sessionThreadsReturnSchema, audited);
+    expect(listedThreadOptions.at(-1)).toMatchObject({ withAudit: true });
+    expect(threadAuditCalls.at(-1)).toEqual({ snapshot: [{ snapshotOf: "listing" }] });
+    expect(audited.audit).toMatchObject({ openTotal: 1, counts: { targetConflict: 1, prEnded: 0 } });
+    const auditText = await captureLogsAsync(() =>
+      commands.threads(undefined, undefined, undefined, undefined, undefined, undefined, true),
+    );
+    expect(auditText).toContain("1 com conflito de alvo");
+    expect(auditText).toContain(
+      "target-conflict: the review is of filipexyz/ravi#938 but its wait names filipexyz/ravi#937",
+    );
+    for (const [args, label] of [
+      [[undefined, undefined, true, "archived"], "unknown state"],
+      [[true, undefined, true, "open"], "--all with another state"],
+      [[undefined, undefined, true, undefined, "0"], "limit 0"],
+      [[undefined, undefined, true, undefined, "501"], "limit over 500"],
+      [[undefined, undefined, true, undefined, undefined, "-1"], "negative offset"],
+      [[undefined, undefined, true, undefined, "1.5"], "fractional limit"],
+    ] as const) {
+      await expect((commands.threads as (...a: unknown[]) => Promise<unknown>)(...args), label).rejects.toMatchObject({
+        code: "USAGE_ERROR",
+      });
+    }
+  });
+
+  it.each([0, 1, 2])("renders %i pending answers in human and JSON thread listings", async (count) => {
     const rootKey = "agent:dev:slack:ravi-slack:C123";
     resolvedSession = { sessionKey: rootKey, name: "dev-slack", agentId: "dev", agentCwd: "/tmp/dev" };
     toolContext = { sessionKey: rootKey, sessionName: "dev-slack" };
@@ -4789,7 +5099,7 @@ describe("SessionCommands attach hints", () => {
     fakeSlackThreadSummary.pendingAnswerCount = count;
     fakeSlackThreadSummary.uncertainAnswerCount = count;
     const commands = new SessionCommands();
-    const human = captureLogs(() => commands.threads());
+    const human = await captureLogsAsync(() => commands.threads());
     expect(human).toContain("(1 decisions pending)");
     if (count) {
       expect(human).toContain(`(${count} ${count === 1 ? "resposta" : "respostas"} aguardando admissão)`);
@@ -4798,7 +5108,7 @@ describe("SessionCommands attach hints", () => {
       expect(human).not.toContain("aguardando admissão");
       expect(human).not.toContain("incerta");
     }
-    const json = JSON.parse(captureLogs(() => commands.threads(undefined, undefined, true)));
+    const json = JSON.parse(await captureLogsAsync(() => commands.threads(undefined, undefined, true)));
     expect(json.threads[0]).toMatchObject({
       openDecisionCount: 1,
       pendingAnswerCount: count,
@@ -4806,11 +5116,319 @@ describe("SessionCommands attach hints", () => {
     });
   });
 
-  it("shows admission wait without an uncertainty cue while delivery is not uncertain", () => {
+  it("sessions queue asks the runtime host for the live state and lists only non-idle sessions", async () => {
+    const now = Date.now();
+    providerRequestResponse = {
+      snapshot: {
+        takenAt: now,
+        pool: { active: 13, limit: 16, backgroundLimit: 12, interactiveReserved: 4, pendingStarts: 1 },
+        sessions: [
+          {
+            sessionName: "busy-thread",
+            sessionKey: "k1",
+            agentId: "main",
+            busy: true,
+            activity: "tool",
+            toolName: "Bash",
+            toolSince: now - 30_000,
+            heldMessages: 0,
+            heldSince: null,
+            lastActivity: now,
+          },
+          {
+            sessionName: "quiet",
+            sessionKey: "k2",
+            agentId: "main",
+            busy: false,
+            activity: null,
+            toolName: null,
+            toolSince: null,
+            heldMessages: 0,
+            heldSince: null,
+            lastActivity: now - 120_000,
+          },
+        ],
+        pendingStarts: [{ sessionName: "waiting-slot", lane: "background", since: now - 60_000 }],
+        credentialHolds: [{ sessionName: "no-cred", since: now - 300_000, provider: "claude", model: "opus" }],
+      },
+    };
+    const payload = (await new SessionCommands().queue(undefined, true)) as Record<string, any>;
+    const call = providerRequestCalls.find((entry) => entry.topic === "ravi.session.queue.snapshot");
+    expect(call?.timeoutMs).toBe(3_000);
+    expect(payload.live).toEqual({
+      known: true,
+      error: null,
+      pool: { active: 13, limit: 16, backgroundLimit: 12, interactiveReserved: 4, pendingStarts: 1 },
+    });
+    const byName = Object.fromEntries((payload.sessions as any[]).map((entry) => [entry.sessionName, entry]));
+    expect(byName["busy-thread"]).toMatchObject({
+      state: "running",
+      activity: "running",
+      activityDetail: "tool",
+      toolName: "Bash",
+    });
+    expect(byName["waiting-slot"]).toMatchObject({ state: "queued", reason: "no_slot" });
+    expect(byName["no-cred"]).toMatchObject({ state: "queued", reason: "no_credential" });
+    // Idle sessions are not listed.
+    expect(byName.quiet).toBeUndefined();
+    expectReturnShape(sessionQueueReturnSchema, payload);
+
+    const human = await captureLogsAsync(() => new SessionCommands().queue());
+    expect(human).toContain("13/16 runtimes resident (idle warm ones included), 1 visible running");
+    // A scoped caller that may read none of them counts none: the same count as the agent text.
+    scopeEnforced = true;
+    canAccess = false;
+    const scoped = await captureLogsAsync(() => new SessionCommands().queue());
+    expect(scoped).toContain("13/16 runtimes resident (idle warm ones included), 0 visible running");
+    scopeEnforced = false;
+    canAccess = true;
+    expect(human).toMatch(/waiting-slot: idle; a start waiting for a slot for \d+[sm] \(no_slot\)/);
+    expect(human).toContain("(no_credential)");
+  });
+
+  it("sessions queue says the live state is unknown when the runtime host does not answer, never everyone idle", async () => {
+    providerRequestResponse = { success: true };
+    const payload = (await new SessionCommands().queue(undefined, true)) as Record<string, any>;
+    expect(payload.live.known).toBe(false);
+    expect(payload.live.error).toBe("runtime host answered without a snapshot");
+    expect(payload.live.pool).toBeNull();
+    const human = await captureLogsAsync(() => new SessionCommands().queue());
+    expect(human).toContain("live state unknown: runtime host answered without a snapshot");
+  });
+
+  it("sessions queue shows a scoped caller only the sessions it may read, and counts the rest", async () => {
+    const now = Date.now();
+    providerRequestResponse = {
+      snapshot: {
+        takenAt: now,
+        pool: { active: 1, limit: 16, backgroundLimit: 12, interactiveReserved: 4, pendingStarts: 0 },
+        sessions: [],
+        pendingStarts: [{ sessionName: "someone-else", lane: "background", since: now }],
+        credentialHolds: [],
+      },
+    };
+    scopeEnforced = true;
+    canAccess = false;
+    const payload = (await new SessionCommands().queue(undefined, true)) as Record<string, any>;
+    expect(payload.sessions).toEqual([]);
+    // At least the pending start; thread waits left in the shared test database by earlier tests count too.
+    expect(payload.hiddenSessions).toBeGreaterThanOrEqual(1);
+    const human = await captureLogsAsync(() => new SessionCommands().queue());
+    expect(human).not.toContain("someone-else");
+    expect(human).toMatch(/\(\d+ more not visible to this context\)/);
+  });
+
+  it("sessions queue never lists a private bridge conversation, scoped or not, and does not count it as hidden", async () => {
+    const bridge = "console-0f1e2d3c-4b5a-4968-8778-695a4b3c2d1e";
+    const now = Date.now();
+    providerRequestResponse = {
+      snapshot: {
+        takenAt: now,
+        pool: { active: 2, limit: 16, backgroundLimit: 12, interactiveReserved: 4, pendingStarts: 1 },
+        sessions: [
+          {
+            sessionName: bridge,
+            busy: true,
+            activity: "tool",
+            toolName: "Bash",
+            toolSince: now - 5_000,
+            heldMessages: 1,
+            heldSince: now - 1_000,
+            lastActivity: now,
+          },
+        ],
+        pendingStarts: [{ sessionName: bridge, lane: "background", since: now - 1_000 }],
+        credentialHolds: [{ sessionName: bridge, since: now - 2_000, provider: "codex", model: null }],
+      },
+    };
+    for (const scoped of [false, true]) {
+      scopeEnforced = scoped;
+      canAccess = false;
+      const payload = (await new SessionCommands().queue(undefined, true)) as Record<string, any>;
+      expect((payload.sessions as any[]).map((entry) => entry.sessionName)).not.toContain(bridge);
+      expect(JSON.stringify(payload)).not.toContain(bridge);
+      const human = await captureLogsAsync(() => new SessionCommands().queue());
+      expect(human).not.toContain(bridge);
+      expect(human).not.toContain("tool Bash");
+    }
+  });
+
+  it("sessions queue without a session highlights the current one; with a session shows only that one", async () => {
+    const now = Date.now();
+    providerRequestResponse = {
+      snapshot: {
+        takenAt: now,
+        pool: { active: 2, limit: 16, backgroundLimit: 12, interactiveReserved: 4, pendingStarts: 1 },
+        sessions: [],
+        pendingStarts: [
+          { sessionName: "dev-slack", lane: "background", since: now - 60_000 },
+          { sessionName: "other-thread", lane: "background", since: now - 30_000 },
+        ],
+        credentialHolds: [],
+      },
+    };
+    resolvedSession = { sessionKey: "agent:dev:slack:C123", name: "dev-slack", agentId: "dev", agentCwd: "/tmp/dev" };
+    toolContext = { sessionKey: "agent:dev:slack:C123", sessionName: "dev-slack" };
+
+    const current = (await new SessionCommands().queue(undefined, true)) as Record<string, any>;
+    expect(current.focus).toMatchObject({
+      source: "current",
+      sessionName: "dev-slack",
+      state: "queued",
+      reason: "no_slot",
+    });
+    // Thread waits left in the shared test database by earlier tests may also be listed.
+    expect((current.sessions as any[]).map((entry) => entry.sessionName)).toEqual(
+      expect.arrayContaining(["dev-slack", "other-thread"]),
+    );
+    expectReturnShape(sessionQueueReturnSchema, current);
+    const human = await captureLogsAsync(() => new SessionCommands().queue());
+    expect(human).toContain("this session (dev-slack): idle; a start waiting for a slot");
+    expect(human).toMatch(/^\* dev-slack: idle; a start waiting for a slot/m);
+    expect(human).toMatch(/^ {2}other-thread: idle; a start waiting for a slot/m);
+
+    // An explicit session that is NOT the current one: the focus follows the argument, not the context.
+    resolvedSessionsByRef = {
+      "other-thread": { sessionKey: "agent:dev:other", name: "other-thread", agentId: "dev", agentCwd: "/tmp/dev" },
+    };
+    const explicit = (await new SessionCommands().queue("other-thread", true)) as Record<string, any>;
+    expect(explicit.focus).toMatchObject({ source: "explicit", sessionName: "other-thread", state: "queued" });
+    expect(explicit.sessions).toEqual([]);
+    expect(explicit.hiddenSessions).toBe(0);
+    expectReturnShape(sessionQueueReturnSchema, explicit);
+  });
+
+  it("sessions queue with no current session shows the whole queue and no focus, never an error", async () => {
+    providerRequestResponse = { success: true };
+    resolvedSession = null;
+    toolContext = undefined;
+    const payload = (await new SessionCommands().queue(undefined, true)) as Record<string, any>;
+    expect(payload.focus).toBeNull();
+  });
+
+  it("sessions queue for an idle session says idle instead of omitting it", async () => {
+    providerRequestResponse = {
+      snapshot: {
+        takenAt: Date.now(),
+        pool: { active: 0, limit: 16, backgroundLimit: 12, interactiveReserved: 4, pendingStarts: 0 },
+        sessions: [],
+        pendingStarts: [],
+        credentialHolds: [],
+      },
+    };
+    resolvedSession = { sessionKey: "agent:dev:quiet", name: "quiet", agentId: "dev", agentCwd: "/tmp/dev" };
+    toolContext = undefined;
+    const payload = (await new SessionCommands().queue("quiet", true)) as Record<string, any>;
+    expect(payload.focus).toMatchObject({ source: "explicit", sessionName: "quiet", state: "idle", activity: "idle" });
+  });
+
+  it("sessions queue <session> says which sources are unavailable before the state", async () => {
+    providerRequestResponse = { success: true };
+    resolvedSession = { sessionKey: "agent:dev:quiet", name: "quiet", agentId: "dev", agentCwd: "/tmp/dev" };
+    toolContext = undefined;
+    const lines: string[] = [];
+    const original = console.log;
+    console.log = (...args: unknown[]) => {
+      lines.push(args.map(String).join(" "));
+    };
+    try {
+      await new SessionCommands().queue("quiet", false);
+    } finally {
+      console.log = original;
+    }
+    const incomplete = lines.findIndex((line) => line.startsWith("incomplete:") && line.includes("live runtime state"));
+    const state = lines.findIndex((line) => line.startsWith("quiet:"));
+    expect(incomplete).toBeGreaterThanOrEqual(0);
+    expect(state).toBeGreaterThan(incomplete);
+  });
+
+  it("a thread whose stored child name now belongs to another session gets no queue state", async () => {
+    const rootKey = "agent:dev:slack:ravi-slack:C123";
+    resolvedSession = { sessionKey: rootKey, name: "dev-slack", agentId: "dev", agentCwd: "/tmp/dev" };
+    toolContext = { sessionKey: rootKey, sessionName: "dev-slack" };
+    resolvedSessionsByRef = {
+      [fakeSlackThreadSummary.childSessionKey]: {
+        sessionKey: fakeSlackThreadSummary.childSessionKey,
+        name: "renamed-elsewhere",
+        agentId: "dev",
+        agentCwd: "/tmp/dev",
+      },
+    };
+    const listed = (await new SessionCommands().threads(undefined, undefined, true)) as Record<string, any>;
+    expect(listed.threads[0].queue).toBeUndefined();
+  });
+
+  it("sessions queue <session>: one the caller may not read and a bridge conversation answer like a missing one", async () => {
+    providerRequestResponse = {
+      snapshot: {
+        takenAt: Date.now(),
+        pool: { active: 0, limit: 16, backgroundLimit: 12, interactiveReserved: 4, pendingStarts: 0 },
+        sessions: [],
+        pendingStarts: [],
+        credentialHolds: [],
+      },
+    };
+    toolContext = undefined;
+    const notFound = { code: "SESSION_NOT_FOUND" };
+    // Missing.
+    resolvedSession = null;
+    const missing = await new SessionCommands().queue("quiet", true).catch((error: unknown) => error);
+    expect(missing).toMatchObject(notFound);
+    // Exists, but the scoped caller may not read it: the same typed answer.
+    resolvedSession = { sessionKey: "agent:dev:quiet", name: "quiet", agentId: "dev", agentCwd: "/tmp/dev" };
+    scopeEnforced = true;
+    canAccess = false;
+    const denied = await new SessionCommands().queue("quiet", true).catch((error: unknown) => error);
+    expect(denied).toMatchObject(notFound);
+    expect((denied as Error).message).toBe((missing as Error).message);
+    // A private bridge conversation, even for an unscoped caller.
+    scopeEnforced = false;
+    canAccess = true;
+    const bridgeName = "console-0f1e2d3c-4b5a-4968-8778-695a4b3c2d1e";
+    resolvedSession = { sessionKey: `agent:main:${bridgeName}`, name: bridgeName, agentId: "main", agentCwd: "/tmp" };
+    await expect(new SessionCommands().queue(bridgeName, true)).rejects.toMatchObject(notFound);
+  });
+
+  it("sessions threads gives no queue state to a child the caller may not read or to a bridge child", async () => {
+    const rootKey = "agent:dev:slack:ravi-slack:C123";
+    resolvedSession = { sessionKey: rootKey, name: "dev-slack", agentId: "dev", agentCwd: "/tmp/dev" };
+    toolContext = { sessionKey: rootKey, sessionName: "dev-slack" };
+    const original = { key: fakeSlackThreadSummary.childSessionKey, name: fakeSlackThreadSummary.childSessionName };
+    const child = (key: string, name: string) => {
+      fakeSlackThreadSummary.childSessionKey = key;
+      fakeSlackThreadSummary.childSessionName = name;
+      resolvedSessionsByRef = { [key]: { sessionKey: key, name, agentId: "dev", agentCwd: "/tmp/dev" } };
+    };
+    const queueOf = async () =>
+      ((await new SessionCommands().threads(undefined, undefined, true)) as Record<string, any>).threads[0].queue;
+    try {
+      // Baseline: a readable ordinary child carries its queue state.
+      child(original.key, original.name);
+      expect(await queueOf()).toBeDefined();
+      // Scoped caller that reads the parent but may not read the child.
+      scopeEnforced = true;
+      accessDeniedRefs = new Set([original.name, original.key]);
+      expect(await queueOf()).toBeUndefined();
+      scopeEnforced = false;
+      accessDeniedRefs = null;
+      // Bridge child by name.
+      const bridgeName = "console-0f1e2d3c-4b5a-4968-8778-695a4b3c2d1e";
+      child(original.key, bridgeName);
+      expect(await queueOf()).toBeUndefined();
+      // Bridge child by key, under an ordinary name.
+      child("agent:main:console:0f1e2d3c-4b5a-4968-8778-695a4b3c2d1e", original.name);
+      expect(await queueOf()).toBeUndefined();
+    } finally {
+      fakeSlackThreadSummary.childSessionKey = original.key;
+      fakeSlackThreadSummary.childSessionName = original.name;
+    }
+  });
+
+  it("shows admission wait without an uncertainty cue while delivery is not uncertain", async () => {
     resolvedSession = { sessionKey: "parent", name: "parent", agentId: "dev", agentCwd: "/tmp/dev" };
     toolContext = { sessionKey: "parent", sessionName: "parent" };
     fakeSlackThreadSummary.pendingAnswerCount = 1;
-    const human = captureLogs(() => new SessionCommands().threads());
+    const human = await captureLogsAsync(() => new SessionCommands().threads());
     expect(human).toContain("(1 resposta aguardando admissão)");
     expect(human).not.toContain("decisions pending");
     expect(human).not.toContain("incerta");
@@ -4821,12 +5439,38 @@ describe("SessionCommands attach hints", () => {
     resolvedSession = { sessionKey: rootKey, name: "dev-slack", agentId: "dev", agentCwd: "/tmp/dev" };
     toolContext = { sessionKey: rootKey, sessionName: "dev-slack" };
 
+    // The stored child key still resolves to the stored child name: the thread may show that child's state.
+    resolvedSessionsByRef = {
+      [fakeSlackThreadSummary.childSessionKey]: {
+        sessionKey: fakeSlackThreadSummary.childSessionKey,
+        name: fakeSlackThreadSummary.childSessionName,
+        agentId: "dev",
+        agentCwd: "/tmp/dev",
+      },
+    };
     const listed = (await new SessionCommands().threads(undefined, undefined, true)) as Record<string, any>;
     expect(listed).toEqual({
       parentSession: { sessionKey: rootKey, sessionName: "dev-slack" },
       includeClosed: false,
-      threads: [fakeSlackThreadSummary],
+      state: "open",
+      limit: 50,
+      offset: 0,
+      total: 1,
+      openTotal: 1,
+      // The open thread carries its queue state; the runtime double gives no live snapshot, so it is not idle-for-sure.
+      threads: [
+        {
+          ...fakeSlackThreadSummary,
+          queue: expect.objectContaining({
+            state: "unknown",
+            activity: "unknown",
+            text: "activity unknown (runtime host answered without a snapshot)",
+          }),
+        },
+      ],
     });
+    // The listed summary is a copy: the store's record is not mutated with the queue state.
+    expect((fakeSlackThreadSummary as Record<string, unknown>).queue).toBeUndefined();
     // Old snapshots still parse; the additive observation survives strict serialization.
     expectReturnShape(sessionThreadsReturnSchema, listed);
     const turnHealth = {

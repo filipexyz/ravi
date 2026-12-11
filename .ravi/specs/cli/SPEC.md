@@ -159,6 +159,28 @@ The canonical failure value is a `ContractError` and its envelope:
   remaining diagnostic reason and original stable code MUST stay readable.
   A new unrecognized credential encoding requires a corpus row and a shared
   redactor update, not a claim that a finite pattern set detects every secret.
+- Agent-turn text (the readable form of a read that `--json` returns whole) is
+  not diagnostic egress: its reader is the same agent that receives the same
+  bytes through `--json`. It redacts context keys, context ids, API keys
+  shaped `sk-`, `rk-` or `pk-` followed by 12+ characters, `Authorization`
+  and `Proxy-Authorization` values and bearer tokens of 16+ characters with a
+  digit (`src/cli/redaction.ts`, `redactSecretsInText`) as defense in depth.
+  Other token shapes (Slack `xox?-`, GitHub `ghp_`, AWS `AKIA…`, a bare
+  `password=` or cookie value) are not recognized and pass as written. An `Authorization` value is redacted whole whatever its
+  scheme, in the listed forms only: a quoted value (JSON, single quotes) up
+  to its closing quote on the same line; every item of a list on the same
+  line, separators and the fields after the list kept; a header line
+  (`Authorization: …`) up to the end of the line; the `=` form and a bare
+  value after a quoted key as one token. A known scheme (`Bearer`, `Basic`,
+  `Digest`, `Negotiate`, `AWS4-HMAC-SHA256`, …) stays in front of the
+  marker. The field ends at its line break: an empty header leaves the next
+  line as written, and one-line previews are redacted before their lines are
+  flattened. Its cleaning of third-party
+  text MUST take time linear in the length of the value (one pass for
+  terminal control sequences, no backtracking regex over attacker-chosen
+  characters): a contact's message must not make a read slow. It MUST NOT run the diagnostic redactor over quoted content: that
+  redactor removes the rest of a line after the word "bearer" and every URL
+  query, which rewrites prose, skills and logs the agent asked to read.
 - CLI text, exported tools, gateway, remote relay and client error envelopes
   MUST retain normalized cause/context. Human text prints these after the
   headline. Permission denial retains its supplied operation and typed actor.
@@ -221,8 +243,24 @@ violation, not a softer success.
   never reruns blind on a bare `PR_PUBLICATION_INCOMPLETE`.
 - A truncated listing says so (`pagination.hasMore`, `total`), never a page
   presented as the whole. `sessions list` and `pages published` do this today.
-  Not yet implemented for `sessions threads --json`, which returns at most 50
-  threads with no `pagination` field (follow-up).
+  `sessions threads --json` pages with `--state open|closed|all`, `--limit`
+  (1-500, default 50) and `--offset`, and returns `total` (the state asked) and
+  `openTotal` from one read; it has no `pagination.hasMore` yet (follow-up).
+  Its agent-turn text names the slice and the `total`, and the next `--offset`
+  only when another page exists. In that text each open thread keeps its queue
+  record in brackets, rebuilt from its fields (the producer's `queue` text
+  embeds a wait ref unquoted, so it is not printed; an older record without the
+  fields keeps its text, quoted), and an open thread with no record says so
+  instead of reading as idle. A wait ref is printed quoted and redacted like a
+  preview, and the wait always prints it (the queue record rebuilt from its
+  fields leaves out the wait the line already shows). An older record with only
+  its text is opaque: the ref may appear twice on that line (once on the wait,
+  once inside the quoted text), never zero times; the renderer never tests
+  whether one text contains the other. On a thread line every value that is not a token (letters, digits,
+  `_ . : / # @ + -`) is quoted: name, status, title, runtime, turn state and
+  reason, wait kind, tool name, host reason, request id. Provider, model,
+  name and parent are each redacted as written, line breaks included, and only
+  then joined or flattened.
 
 Each guard has a test that fails when the guard is removed (mutant check).
 
@@ -284,7 +322,57 @@ details and policy outcome:
   OpenAPI do not change; `--json` stays the only contract for scripts, crons
   and apps. `RAVI_CLI_OUTPUT=json` in a process with a runtime context key
   behaves as `--json` for the result and for errors. The operator's terminal
-  keeps its output.
+  keeps its output. Fatia 2 (`src/cli/agent-text-reads.ts`) adds the reads
+  measured next in the turn audit: `sessions threads|read|trace`, `self
+  whoami`, `daemon status|logs`, `apps run`, `skills show|list`, `cron
+  list|show` and `permissions inventory`. A read's own content (a message, a
+  log line, a skill, an app's stdout and stderr, a cron message) is quoted:
+  multi-line as written, every line opening with the quote mark `│ ` (line
+  breaks CR, VT, FF, NEL, U+2028 and U+2029 included), so content written by
+  someone else MUST NOT produce a line of the frame (a message header, a
+  label, the footer), and without terminal control sequences; `sessions read`
+  names the chat each message came from. Every other
+  value stays one bounded line, cut on a code point. The text MUST NOT print
+  context ids or keys, credential ids or fingerprints, runtime session
+  parameters (except the skill catalog `sessions read --visibility` asked
+  for), trace payloads and blobs, or process bundle paths from a structured
+  field, even when the JSON carries them; free text (a message, a log line, a
+  trace preview, an error or reason) has context keys, context ids, bearer
+  tokens and the `sk-`/`rk-`/`pk-` API keys above redacted after control
+  characters are removed, each one replaced by a visible `[REDACTED…]` marker, and prose that only names a
+  bearer token stays as written. A one-line value someone else wrote (a
+  display name, a thread title, a cron name, a trace preview) is printed
+  between JSON quotes, so it MUST NOT close them, and NEL and the other C1
+  controls never reach a one-line value. A
+  call with `--fields` keeps the JSON and `skills show --raw` keeps its bytes:
+  the text MUST NOT drop a column or frame raw bytes. `apps run` is never
+  worded as a repeatable read, whatever `mutating` says (an omitted
+  declaration reads as `false`): the text says the operation already ran and
+  to check its effect before any new call, and MUST NOT state that it wrote
+  or did not write; what changed is what the app reports (the manifest
+  declaration proves no write), and its footer says the same. `cron list|show` MUST say an
+  ownership error or an unresolved delivery target instead of presenting the
+  job as running or delivering, and give the next run; `cron show` of a shell
+  job points at `--json` for the command, error action and timeout. `sessions
+  read` names the source message id; `sessions trace` marks a new UTC day and
+  keeps each event's turn, run and message ids; `self whoami` with only the
+  turn's source says the chat is partial and names it; `daemon status`
+  prints each distinct warning once; `permissions inventory` without its
+  totals keeps the JSON. A failed app operation reaches the
+  agent as an error envelope; any `apps run` answer that is not a completed one
+  keeps the JSON. `skills show --file` prints the requested file, not the
+  SKILL.md, under the `# <name>` and `Path:` lines the loaded-skill detection
+  reads; a skill selected by `--source`, `--installed` or `--project` keeps
+  the JSON (that detection resolves the name against the catalog, and a
+  source URL may carry credentials); a suggestion to open another file of a
+  catalog skill is left out when the call cannot be rebuilt; a source URL is
+  printed without its user info; and a Library skill names its ref and version and warns
+  when the answer came from the offline cache (`stale`), with or without
+  `--file`. `sessions threads` names answers with uncertain delivery and the
+  wait deadline; `sessions threads --audit` and `sessions handoffs --audit`
+  keep the JSON, so the audit report is never dropped from the text. `daemon logs --clear|--path`, `permissions inventory --code`
+  and `sessions trace --raw|--show-system-prompt|--show-user-prompt|--include-stream`
+  keep the JSON.
 - Exported tool: returns the canonical envelope as tool content without a
   duplicate generic error, plus the canonical `exitCode` and `outcome`. A
   policy block has `outcome: "blocked"` and is not marked as an execution
@@ -519,6 +607,219 @@ unbounded streams/watchers and interactive terminal handlers.
 Use `ravi sdk returns validate --strict --json` for final review. Strict mode
 MUST fail on weak-schema baseline growth, unreviewed typed schemas and
 unreviewed `@CliOnly()` exceptions.
+
+## Process cost in the audit event
+
+The statements below are the whole contract of the fields `startupMs`,
+`cpuUserMs`, `cpuSystemMs` and `callerDeclaredProcessCost` of the audit
+event, and of the three request headers `x-ravi-cli-startup-ms`,
+`x-ravi-cli-cpu-user-ms` and `x-ravi-cli-cpu-system-ms`. Each names its
+case: `R` is `src/cli/registry.test.ts`, `A` is `src/cli/audit.test.ts`, `G`
+is `src/cli/remote-gateway.test.ts`, `D` is
+`src/sdk/gateway/dispatcher.test.ts` and `S` is
+`src/sdk/gateway/server.test.ts`.
+
+The two readers, which both kinds of process use:
+
+- With the uptime of the process stubbed at 1.234 s and its CPU counters at
+  76 000 µs of user and 8 000 µs of system time, the uptime reader gives 1234
+  and the cost reader, given that uptime, gives `startupMs` 1234, `cpuUserMs`
+  76 and `cpuSystemMs` 8 (A, "gives 1234, 76 and 8 ms for an uptime of
+  1.234 s, 76 000 µs of user and 8 000 µs of system CPU time").
+- In the test process, with no stub, the uptime reader gives a non-negative
+  whole number, and a second reading is not less than the first. The cost
+  reader gives three fields: `startupMs` is the number it was given, and
+  `cpuUserMs` and `cpuSystemMs` are non-negative whole numbers (A, "reads the
+  uptime and the CPU time of this process as non-negative whole numbers of
+  milliseconds").
+
+A process that ran the method itself:
+
+- When a CLI process with no context key calls a command's method itself
+  and the method returns, the one event it publishes, `completed` on
+  `ravi._cli.cli.<group>.<command>`, carries `startupMs`, `cpuUserMs` and
+  `cpuSystemMs`, each a non-negative whole number of milliseconds (R,
+  "publishes the cost of the process with the completed event of a command
+  the process ran itself").
+- In that case `startupMs` is the uptime of the process, read before the
+  method is called: it is not less than the uptime the case reads before it
+  hands over the command line, and not more than the uptime the method reads
+  when it is called (same case).
+- In that case `cpuUserMs` and `cpuSystemMs` are the user and system CPU
+  time of the whole process, read after the method returned: each is not
+  less than what the method reads as its last step, and not more than what
+  the case reads after the event (same case).
+- Given a `completed` event and a cost of 412, 903 and 127, the event
+  builder adds the three fields with those values and no other field, and
+  every field but `timestamp` and `cliInvocation` equals the one of the
+  same event built without the cost; given three zeros, it adds three zeros
+  (A, "adds the three numbers it was given to a completed event, and no
+  other field").
+- It adds none of the three when it is given no cost, or when the event has
+  status `started` or no status (A, "publishes no process cost when none was
+  given, or when the event is not a completed one").
+- It adds none of the three when one of them, whichever, is `NaN`, positive
+  infinity, `-1` or `1.5` (A, "publishes none of the three numbers when one
+  of them is not a non-negative whole number").
+
+A process that forwards the command to the gateway:
+
+- A CLI process that has a gateway URL and a context key, forwards the
+  command to the gateway and gets 200, does not call the command's method
+  and publishes no event. The one request it sends has three headers whose
+  name starts with `x-ravi-cli-`, and they are the three named above (R,
+  "declares its cost to the gateway in three headers, and publishes no
+  event, for a command it forwards").
+- In that case the three values are a declaration the header reader accepts,
+  and they are read before the request is sent, so the CPU time goes only up
+  to the sending: the startup number is not less than the uptime the case
+  reads before it hands over the command line and not more than the uptime
+  read when the request reaches `fetch`, and each CPU number is not less
+  than the CPU time the case reads before it hands over the command line and
+  not more than the one read when the request reaches `fetch`. The stubbed
+  gateway of the case keeps the processor busy for 30 ms after that reading,
+  before it answers (same case).
+- In that case, of the JSON serializations and the readings of the CPU clock
+  that the process makes before the request reaches `fetch`, the last two
+  are a serialization and then a reading of the CPU clock (same case).
+- A CLI process in the same conditions whose uptime reads 3 600.001 s, one
+  millisecond over the ceiling, forwards the command and gets 200, does not
+  call the command's method and publishes no event, and the one request it
+  sends has none of the three headers (R, "forwards a command with none of
+  the three headers when the uptime of the process is over one hour").
+- The gateway client is given a body whose serialization the case observes
+  and a cost reader that returns the three headers with `412`, `903` and
+  `127` and also `x-ravi-cli-extra`, `x-ravi-cwd`, `authorization` and
+  `content-type`. It serializes the body once, then calls the reader once,
+  then hands one request to `fetch`. That request has six headers: the three
+  with the reader's values, and `authorization`, `content-type` and
+  `x-ravi-cwd` with the client's own values, which are `Bearer` with the
+  caller's context key, `application/json` and the caller's working
+  directory. The names the client copies from a reader are the three names
+  of the header writer (G,
+  "reads the cost after it serialized the body and before it hands the
+  request to fetch, and sends only the three named headers").
+- Over a Unix socket, with a reader that returns the three headers,
+  `x-ravi-cli-extra` and `authorization`, the gateway client serializes the
+  body once, then calls the reader once, and then the listener on the socket
+  gets one request. That request has the three headers with the reader's
+  values, no `x-ravi-cli-extra`, and the `authorization` of the caller's
+  context key (G, "reads the cost after it serialized the body and before the gateway
+  gets the request over a unix socket").
+- Given no cost reader, the one request the gateway client hands to `fetch`
+  has three headers, `authorization`, `content-type` and `x-ravi-cwd` (G,
+  "sends none of the three headers when it was given no cost reader").
+- The header writer writes a cost of 412, 903 and 127 as the three headers
+  with the values `412`, `903` and `127`. The header reader reads back the
+  same three numbers from what the writer wrote for that cost, for three
+  zeros and for a cost whose user CPU time is 3 600 000, which is the
+  ceiling (A, "writes a cost as three headers and reads the same three
+  numbers back, from zero to the ceiling").
+- The header writer writes no header when it is given no cost, or when one
+  of the three numbers, whichever, is `NaN`, positive infinity, `-1`, `1.5`
+  or 3 600 001 (A, "writes no header when there is no cost or one of its
+  numbers is not one the gateway accepts").
+- The header reader reads no declaration from no header at all, or when one
+  of the three headers, whichever, with the other two valid, is missing, was
+  appended a second time (its value then reads as the two joined by a
+  comma), or has one of the values `-1`, `NaN`, `Infinity`, `3600001`,
+  `99999999999999999999999`, `abc`, the empty string, `1.5`, `1e3`, `0x10`,
+  `+5`, `007`, `5 5` and `5;rm` (A, "reads no declaration when one of the
+  three headers is missing, malformed, over the ceiling or sent twice").
+- Given a `completed` event with a `durationMs` of 12 and a declared cost of
+  412, 903 and 127 in an object that also has a fourth property, `cwd`, the
+  event builder adds one field, `callerDeclaredProcessCost`, an object with
+  `startupMs`, `cpuUserMs` and `cpuSystemMs` of those values and no other
+  property. It adds no other field, `durationMs` stays 12, and every field
+  but `timestamp` and `cliInvocation` equals the one of the same event built
+  without the declared cost (A, "puts a declared cost
+  on a completed event under one name of its own, and changes no other
+  field").
+- It adds no `callerDeclaredProcessCost` when the event has status `started`
+  or no status, or when one of the three declared numbers, whichever, is
+  `NaN`, positive infinity, `-1`, `1.5` or 3 600 001 (A, "puts no declared
+  cost on an event that is not a completed one, or when a number is out of
+  bounds").
+
+The gateway, for a `POST` of `demo echo` over a socket:
+
+- With the context key of a caller that may run the command and the three
+  headers `3000000`, `2000000` and `1000000`, the gateway answers 200 with
+  the body it gives the same request without the three headers, and the one
+  event it publishes has `callerDeclaredProcessCost` with those three
+  numbers. That event has the fields of the event of the request without the
+  headers plus that one, each equal but `timestamp`, `cliInvocation` and
+  `durationMs`; its `durationMs` is a non-negative whole number under
+  60 000, and it has none of `startupMs`, `cpuUserMs` and `cpuSystemMs` (S,
+  "copies what an authenticated caller declared to the event of an answered
+  command, and to nothing else").
+- With one of the three headers, whichever, forged and the other two as
+  above, the gateway answers with the status and the body, but its
+  `requestId`, that it gives the same caller without the three headers, and
+  the one event it publishes has the fields of that caller's event without
+  the headers, each equal but `timestamp`, `cliInvocation` and `durationMs`,
+  and no `callerDeclaredProcessCost`. The forged values are `-1`, `NaN`,
+  `99999999999999999999999`, `3600001`, `a lot` and two header lines of
+  `3000000`; the callers are one that may run the command (200) and one
+  whose context has no capability (403). None of
+  `99999999999999999999999`, `3600001`, `a lot` and `3000000, 3000000` is in
+  what the gateway process wrote to its standard output and standard error
+  during the request, in the event or in the answer (S, "answers the same,
+  publishes the same event and writes no forged value when a declared
+  header is forged").
+- With the context key of a caller whose context has no capability and the
+  three headers `3000000`, `2000000` and `1000000`, the gateway answers 403
+  with the body, but its `requestId`, that it gives the same request without
+  the three headers, and the one event it publishes, `denied` with
+  `PERMISSION_DENIED`, has `callerDeclaredProcessCost` with those three
+  numbers and otherwise the fields of the event of the request without the
+  headers, each equal but `timestamp`, `cliInvocation` and `durationMs` (S,
+  "refuses a command the same with a declaration, and the denied event
+  carries it").
+- With no `authorization` header and the same three headers, the gateway
+  answers 403 with the body, but its `requestId`, that it gives the same
+  request without the three headers, and the one event it publishes has the
+  fields of the event of the request without the headers, each equal but
+  `timestamp`, `cliInvocation` and `durationMs`, and no
+  `callerDeclaredProcessCost` (S, "ignores the declaration of a caller that
+  sent no context key").
+- The `completed` event the gateway dispatcher publishes for a command it
+  answered with 200, when it was handed no declared cost, carries
+  `durationMs` and none of `startupMs`, `cpuUserMs`, `cpuSystemMs` and
+  `callerDeclaredProcessCost` (D, "publishes the completed event of an
+  answered command with its duration and without a process cost").
+
+Not part of this contract, because no case observes it:
+
+- That a declared number is true. `callerDeclaredProcessCost` is what the
+  sender of the request wrote in three headers, and any holder of a context
+  key can write them.
+- Readers of the declared numbers. The cases observe only that the answer is
+  the same with and without them.
+- What a forwarding CLI process spends after it handed the request to the
+  transport: sending it, waiting for the answer, reading it and printing it.
+- A command the registry forwards over a Unix socket. The Unix socket case
+  observes the gateway client alone.
+- What the two readings themselves cost a process, with audit events
+  published or suppressed. No case measures it, and nothing here says it is
+  zero.
+- Requests the CLI sends to the gateway outside the forwarding of a
+  `ravi <group> <command>` (the hook transport, the MCP bridge, `context`
+  and `update`), and requests on the Console listener and on streaming
+  routes.
+- The declared cost on a gateway event of an outcome other than the two
+  above (a usage error, a command that failed).
+- CPU time of the gateway for one request. The gateway serves many requests
+  in one process.
+- The events of a command refused before its method was called, of a command
+  whose method threw, and of the root commands (`setup`, `stream`, `tui` and
+  the others that are not `ravi <group> <command>`), in a process that runs
+  the method itself.
+- Session events on `ravi.<sessionKey>.cli.<group>.<command>`.
+- Time spent before the process started (a launcher or a shell) and CPU time
+  of child processes.
+- Totals or percentiles over events, and the field list of the trigger topic
+  catalog, which names none of these fields.
 
 ## Change protocol
 

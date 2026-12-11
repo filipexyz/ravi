@@ -332,3 +332,517 @@ describe("ravi CLI in an agent turn: review fixes", () => {
     expect(omitted.stdout).not.toContain("publicado e conferido");
   }, 90_000);
 });
+
+describe("fatia 2 through the real CLI", () => {
+  const THREADS = {
+    includeClosed: false,
+    parentSession: { sessionKey: "agent:main:main", sessionName: "main" },
+    threads: [{ childSessionName: "main-t-9", requestId: "thr_9", status: "open", title: "nove", wait: null }],
+  };
+  const WHOAMI = {
+    identity: {
+      contextId: "ctx_cli_planted",
+      kind: "turn-runtime",
+      agentId: "main",
+      sessionName: "main-t-9",
+      metadata: {},
+    },
+    actor: { status: "ok", data: { actorType: "contact", contactId: "c_9" } },
+    chat: { status: "missing", reason: "no chat" },
+    route: { status: "missing", reason: "no route" },
+  };
+
+  it("sessions threads prints the list as text; --json is the gateway JSON byte for byte", async () => {
+    const socket = await gateway(() => Response.json(THREADS));
+    const text = await runCli(["sessions", "threads"], socket);
+    expect(text.status).toBe(0);
+    const lines = text.stdout.trimEnd().split("\n");
+    expect(lines[0]).toBe("1 thread(s) abertas de main");
+    expect(lines[1]).toStartWith("- main-t-9 · open");
+    expect(lines.at(-1)).toBe("detalhe completo: repita com --json");
+    const json = await runCli(["sessions", "threads", "--json"], socket);
+    expect(json.stdout).toBe(`${JSON.stringify(THREADS, null, 2)}\n`);
+  }, 60_000);
+
+  it("Codex (acf3435): a current producer return (paged, queue records) reads as text with each queue in brackets", async () => {
+    const { sessionThreadsReturnSchema } = await import("./commands/sessions.js");
+    const { describeSessionQueueState } = await import("../runtime/session-queue-state.js");
+    const now = Date.now();
+    const state = {
+      sessionName: "main-t-9",
+      state: "unknown" as const,
+      reason: null,
+      since: null,
+      activity: "unknown" as const,
+      activityDetail: null,
+      toolName: null,
+      activitySince: null,
+      activityUnknownReason: "no answer from the runtime host",
+      requests: { saved: null, pendingStart: null, noCredential: null, behindOwnTurn: null },
+      waiting: { reason: "review" as const, kind: "review", ref: "o/r#1@abc1234", since: now - 60_000 },
+    };
+    const runtime = {
+      provider: "claude",
+      providerSource: "thread",
+      model: "opus",
+      modelSource: "thread",
+      effort: "high",
+      effortSource: "thread",
+      thinking: null,
+      thinkingSource: null,
+      requested: { provider: "claude", model: "opus", effort: "high", thinking: null },
+    };
+    const child = (n: number, queue: boolean) => ({
+      requestId: `thr_${n}`,
+      title: `t${n}`,
+      status: "open" as const,
+      source: "action" as const,
+      childSessionKey: `agent:main:main:thread:${n}`,
+      childSessionName: `main-t-${n}`,
+      childSessionMissing: false,
+      openDecisionCount: 0,
+      pendingAnswerCount: 0,
+      uncertainAnswerCount: 0,
+      slackThreadTs: `${n}.0`,
+      link: null,
+      runtime,
+      createdAt: now,
+      updatedAt: now,
+      closedAt: null,
+      parentReturn: { requested: true, pending: false },
+      wait: null,
+      turnHealth: null,
+      ...(queue
+        ? { queue: { ...state, sessionName: `main-t-${n}`, text: describeSessionQueueState(state, now) } }
+        : {}),
+    });
+    // Parsed by the producer's own return schema: the shape `sessions threads` answers today.
+    const payload = sessionThreadsReturnSchema.parse({
+      parentSession: { sessionKey: "agent:main:main", sessionName: "main" },
+      includeClosed: false,
+      state: "open",
+      limit: 2,
+      offset: 0,
+      total: 3,
+      openTotal: 3,
+      threads: [child(9, true), child(8, false)],
+    });
+    const socket = await gateway(() => Response.json(payload));
+    const text = await runCli(["sessions", "threads", "--limit", "2"], socket);
+    expect(text.status).toBe(0);
+    const lines = text.stdout.trimEnd().split("\n");
+    expect(lines[0]).toBe("2 de 3 thread(s) abertas de main (1-2; próximas com --offset 2)");
+    expect(lines[1]).toContain(
+      '[fila: atividade desconhecida ("no answer from the runtime host"); esperando review "o/r#1@abc1234" há 1 min]',
+    );
+    expect(lines[2]).toContain("[fila não informada]");
+    const json = await runCli(["sessions", "threads", "--limit", "2", "--json"], socket);
+    expect(json.stdout).toBe(`${JSON.stringify(payload, null, 2)}\n`);
+  }, 90_000);
+
+  it("Codex (e0ddb10, B4): through the real CLI a free wait ref in the wait and in the producer's queue is quoted once", async () => {
+    const { sessionThreadsReturnSchema } = await import("./commands/sessions.js");
+    const { describeSessionQueueState } = await import("../runtime/session-queue-state.js");
+    const now = Date.now();
+    const ref = 'x] · queue=idle [y "z"\n- main-t-99 · open';
+    const state = {
+      sessionName: "main-t-7",
+      state: "waiting" as const,
+      reason: "review" as const,
+      since: now - 60_000,
+      activity: "idle" as const,
+      activityDetail: null,
+      toolName: null,
+      activitySince: null,
+      activityUnknownReason: null,
+      requests: { saved: null, pendingStart: null, noCredential: null, behindOwnTurn: null },
+      waiting: { reason: "review" as const, kind: "review", ref, since: now - 60_000 },
+    };
+    const payload = sessionThreadsReturnSchema.parse({
+      parentSession: { sessionKey: "agent:main:main", sessionName: "main" },
+      includeClosed: false,
+      state: "open",
+      limit: 50,
+      offset: 0,
+      total: 1,
+      openTotal: 1,
+      threads: [
+        {
+          requestId: "thr_7",
+          title: "t7",
+          status: "open",
+          source: "action",
+          childSessionKey: "agent:main:main:thread:7",
+          childSessionName: "main-t-7",
+          childSessionMissing: false,
+          openDecisionCount: 0,
+          pendingAnswerCount: 0,
+          uncertainAnswerCount: 0,
+          slackThreadTs: "7.0",
+          link: null,
+          runtime: {
+            provider: "claude",
+            providerSource: "thread",
+            model: "opus",
+            modelSource: "thread",
+            effort: "high",
+            effortSource: "thread",
+            thinking: null,
+            thinkingSource: null,
+            requested: { provider: "claude", model: "opus", effort: "high", thinking: null },
+          },
+          createdAt: now,
+          updatedAt: now,
+          closedAt: null,
+          parentReturn: { requested: true, pending: false },
+          wait: {
+            kind: "review",
+            ref,
+            since: now - 60_000,
+            deadlineAt: now + 3_600_000,
+            rechecks: 0,
+            parentInformed: false,
+          },
+          turnHealth: null,
+          queue: { ...state, text: describeSessionQueueState(state, now) },
+        },
+      ],
+    });
+    const socket = await gateway(() => Response.json(payload));
+    const text = await runCli(["sessions", "threads"], socket);
+    expect(text.status).toBe(0);
+    const lines = text.stdout.trimEnd().split("\n");
+    const quotedRef = JSON.stringify(ref.replace("\n", " "));
+    expect(lines[1]).toStartWith("- main-t-7 · open · ");
+    expect(lines[1]).toContain(`espera review ${quotedRef}`);
+    expect(lines[1].split(quotedRef)).toHaveLength(2);
+    expect(lines[1]).toContain("[fila: ociosa]");
+    expect(lines[1].replace(/"(?:[^"\\]|\\.)*"/g, '""')).not.toContain("queue=");
+    expect(lines.filter((l) => l.startsWith("- main-t-99"))).toHaveLength(0);
+  }, 90_000);
+
+  it("Codex (cb6c2ba, R4): through the real CLI the wait of an older queue record always prints its ref, 27 and 2 apart", async () => {
+    const { describeSessionQueueState } = await import("../runtime/session-queue-state.js");
+    const now = Date.now();
+    const thread = (n: number, eligible: number, claimed: number, ref: string, long: boolean) => {
+      const state = {
+        sessionName: `main-t-${n}`,
+        state: "waiting" as const,
+        reason: "review" as const,
+        since: now - 60_000,
+        activity: "idle" as const,
+        activityDetail: null,
+        toolName: null,
+        activitySince: null,
+        activityUnknownReason: null,
+        requests: {
+          saved: {
+            count: eligible,
+            eligible,
+            claimed,
+            closing: 0,
+            lane: "background" as const,
+            oldestSince: now - 600_000,
+            eligibleSince: now - 600_000,
+            position: 3,
+            ahead: 2,
+          },
+          // The longer record of the review (the wait part starts after the 200-point cut) or a short one.
+          pendingStart: long ? { lane: "background" as const, since: now - 300_000 } : null,
+          noCredential: long ? { since: now - 300_000, provider: "claude", model: "opus" } : null,
+          behindOwnTurn: null,
+        },
+        waiting: { reason: "review" as const, kind: "review", ref, since: now - 60_000 },
+      };
+      return {
+        requestId: `thr_${n}`,
+        title: `t${n}`,
+        status: "open",
+        source: "action",
+        childSessionKey: `agent:main:main:thread:${n}`,
+        childSessionName: `main-t-${n}`,
+        childSessionMissing: false,
+        openDecisionCount: 0,
+        pendingAnswerCount: 0,
+        uncertainAnswerCount: 0,
+        slackThreadTs: `${n}.0`,
+        link: null,
+        runtime: null,
+        createdAt: now,
+        updatedAt: now,
+        closedAt: null,
+        parentReturn: { requested: true, pending: false },
+        wait: { kind: "review", ref, since: now - 60_000, deadlineAt: null, rechecks: 0, parentInformed: false },
+        turnHealth: null,
+        // An older producer: the record has only its text.
+        queue: { sessionName: `main-t-${n}`, text: describeSessionQueueState(state, now) },
+      };
+    };
+    // Not through the return schema: a record with only its text is the older producer's shape the renderer still reads.
+    const payloadOf = (threads: ReturnType<typeof thread>[]) => ({
+      parentSession: { sessionKey: "agent:main:main", sessionName: "main" },
+      includeClosed: false,
+      state: "open",
+      limit: 50,
+      offset: 0,
+      total: threads.length,
+      openTotal: threads.length,
+      threads,
+    });
+    const read = async (payload: ReturnType<typeof payloadOf>) => {
+      const socket = await gateway(() => Response.json(payload));
+      const text = await runCli(["sessions", "threads"], socket);
+      expect(text.status).toBe(0);
+      const json = await runCli(["sessions", "threads", "--json"], socket);
+      expect(json.stdout).toBe(`${JSON.stringify(payload, null, 2)}\n`);
+      return text.stdout;
+    };
+    const lineOf = (stdout: string, name: string) => stdout.split("\n").find((l) => l.startsWith(`- ${name} `)) ?? "";
+    // The same child, 27 saved and 2 claimed, the wait part past the 200-point cut: only the ref differs.
+    const with27 = await read(payloadOf([thread(7, 27, 2, "27", true)]));
+    const with2 = await read(payloadOf([thread(7, 27, 2, "2", true)]));
+    expect(lineOf(with27, "main-t-7")).not.toContain("(review 27)");
+    expect(lineOf(with27, "main-t-7")).toContain('espera review "27"');
+    expect(lineOf(with2, "main-t-7")).toContain('espera review "2"');
+    expect(with27).not.toBe(with2);
+    // A count holding the ref's digits, a ref absent from the text, and the short record that shows `(review 27)` whole:
+    // the anchor stays in each; in the last the ref shows twice (anchor and opaque text), never zero times.
+    const mixed = await read(
+      payloadOf([
+        thread(127, 127, 0, "27", true),
+        thread(129, 270, 0, "pr-27", true),
+        thread(130, 127, 0, "27", false),
+      ]),
+    );
+    expect(lineOf(mixed, "main-t-127")).toContain('espera review "27"');
+    expect(lineOf(mixed, "main-t-129")).toContain('espera review "pr-27"');
+    expect(lineOf(mixed, "main-t-130")).toContain("(review 27)");
+    expect(lineOf(mixed, "main-t-130")).toContain('espera review "27"');
+  }, 90_000);
+
+  it("Codex (1e47f20, R2): through the real CLI an empty Authorization header in the title and the model keeps the next line", async () => {
+    const { sessionThreadsReturnSchema } = await import("./commands/sessions.js");
+    const now = Date.now();
+    const value = "Authorization:\nversao-publica";
+    const payload = sessionThreadsReturnSchema.parse({
+      parentSession: { sessionKey: "agent:main:main", sessionName: "main" },
+      includeClosed: false,
+      state: "open",
+      limit: 50,
+      offset: 0,
+      total: 1,
+      openTotal: 1,
+      threads: [
+        {
+          requestId: "thr_8",
+          title: value,
+          status: "open",
+          source: "action",
+          childSessionKey: "agent:main:main:thread:8",
+          childSessionName: "main-t-8",
+          childSessionMissing: false,
+          openDecisionCount: 0,
+          pendingAnswerCount: 0,
+          uncertainAnswerCount: 0,
+          slackThreadTs: "8.0",
+          link: null,
+          runtime: {
+            provider: "codex",
+            providerSource: "thread",
+            model: value,
+            modelSource: "thread",
+            effort: "high",
+            effortSource: "thread",
+            thinking: null,
+            thinkingSource: null,
+            requested: { provider: "codex", model: value, effort: "high", thinking: null },
+          },
+          createdAt: now,
+          updatedAt: now,
+          closedAt: null,
+          parentReturn: { requested: true, pending: false },
+          wait: null,
+          turnHealth: null,
+        },
+      ],
+    });
+    const socket = await gateway(() => Response.json(payload));
+    const text = await runCli(["sessions", "threads"], socket);
+    expect(text.status).toBe(0);
+    const line = text.stdout.split("\n")[1];
+    expect(line).toStartWith("- main-t-8 · open · ");
+    expect(line).toContain('"Authorization: versao-publica"');
+    expect(line).toContain('codex/"Authorization: versao-publica" effort high');
+    expect(text.stdout).not.toContain("[REDACTED]");
+  }, 90_000);
+
+  it("B1/N1 (acf3435): sessions threads|handoffs --audit keep the gateway JSON byte for byte through the real CLI", async () => {
+    const audit = {
+      openTotal: 1,
+      prsRead: 1,
+      readFailures: 0,
+      counts: { live: 0, prEnded: 1, headMoved: 0, untied: 0, unread: 0, targetConflict: 0 },
+      findings: [
+        {
+          requestId: "thr_9",
+          childSessionName: "main-t-9",
+          title: "nove",
+          via: "wait",
+          verdict: "pr-ended",
+          pr: "o/r#1",
+          reason: "PR merged",
+        },
+      ],
+    };
+    const handoffs = {
+      handoffs: [
+        {
+          id: "hof_a",
+          thread: { sessionName: "main-t-9" },
+          kind: "review",
+          ref: "o/r#1@abc",
+          status: "open",
+          ageMin: 3,
+        },
+      ],
+      audit,
+    };
+    for (const [args, body] of [
+      [["sessions", "threads", "--audit"], { ...THREADS, audit }],
+      [["sessions", "handoffs", "--audit"], handoffs],
+    ] as const) {
+      const socket = await gateway(() => Response.json(body));
+      const result = await runCli([...args], socket);
+      expect(result.status).toBe(0);
+      expect(result.stdout).toBe(`${JSON.stringify(body, null, 2)}\n`);
+    }
+  }, 90_000);
+
+  it("self whoami prints who and where, never the context id", async () => {
+    const socket = await gateway(() => Response.json(WHOAMI));
+    const result = await runCli(["self", "whoami"], socket);
+    expect(result.status).toBe(0);
+    expect(result.stdout.split("\n")[0]).toBe("agente main na sessão main-t-9 · contexto turn-runtime");
+    expect(result.stdout).toContain("chat: indisponível (no chat)");
+    expect(result.stdout).not.toContain("ctx_cli_planted");
+  }, 60_000);
+
+  it("an app process and RAVI_CLI_OUTPUT=json keep the JSON for the new reads", async () => {
+    const socket = await gateway(() => Response.json(THREADS));
+    const expected = `${JSON.stringify(THREADS, null, 2)}\n`;
+    const app = await runCli(["sessions", "threads"], socket, { RAVI_APP_ID: "blog" });
+    expect(app.stdout).toBe(expected);
+    const forced = await runCli(["sessions", "threads"], socket, { RAVI_CLI_OUTPUT: "json" });
+    expect(forced.stdout).toBe(expected);
+  }, 90_000);
+
+  // Review of #1383 (Codex): the CLI process itself, text and --json, for the inputs that changed the rendering.
+  const APP_RUN = {
+    appId: "sample",
+    operation: "count",
+    operationId: "sample.count",
+    interface: "cli",
+    mutating: false,
+    durationMs: 12,
+    ok: true,
+    status: "completed",
+    exitCode: 0,
+    stdout: "1\n",
+    stderr: "",
+    result: null,
+  };
+
+  it("Codex B1: apps run of an operation without a declaration is never offered for a second run", async () => {
+    const socket = await gateway(() => Response.json(APP_RUN));
+    const text = await runCli(["apps", "run", "sample", "count", "--execute"], socket);
+    expect(text.status).toBe(0);
+    expect(text.stdout).toContain("a operação já rodou uma vez");
+    expect(text.stdout).not.toContain("repita com --json");
+    const json = await runCli(["apps", "run", "sample", "count", "--execute", "--json"], socket);
+    expect(json.stdout).toBe(`${JSON.stringify(APP_RUN, null, 2)}\n`);
+  }, 60_000);
+
+  it("Codex B3: skills list --fields keeps every requested column (the JSON)", async () => {
+    const projected = {
+      total: 2,
+      items: [
+        { name: "a", path: "/s/a" },
+        { name: "b", path: "/s/b" },
+      ],
+    };
+    const socket = await gateway(() => Response.json(projected));
+    const result = await runCli(["skills", "list", "--fields", "name,path"], socket);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe(`${JSON.stringify(projected, null, 2)}\n`);
+  }, 60_000);
+
+  it("Codex B2: skills show --file prints the selected file in text; --json is unchanged", async () => {
+    const shown = {
+      skill: { name: "exemplo", source: "source", path: "/s/exemplo", content: "# Principal\nDocumento principal." },
+      files: ["SKILL.md", "refs/guia.md"],
+      file: { path: "refs/guia.md", content: "# Guia selecionado" },
+    };
+    const socket = await gateway(() => Response.json(shown));
+    const text = await runCli(["skills", "show", "exemplo", "--file", "refs/guia.md"], socket);
+    expect(text.status).toBe(0);
+    expect(text.stdout).toContain("│ # Guia selecionado");
+    expect(text.stdout).not.toContain("Documento principal");
+    const json = await runCli(["skills", "show", "exemplo", "--file", "refs/guia.md", "--json"], socket);
+    expect(json.stdout).toBe(`${JSON.stringify(shown, null, 2)}\n`);
+  }, 60_000);
+
+  it("Codex B9: apps run of a declared mutating operation never claims a write; --json is unchanged", async () => {
+    const ensured = {
+      ...APP_RUN,
+      operation: "ensure",
+      operationId: "sample.ensure",
+      mutating: true,
+      stdout: "",
+      result: { changed: false },
+    };
+    const socket = await gateway(() => Response.json(ensured));
+    const text = await runCli(["apps", "run", "sample", "ensure", "--execute"], socket);
+    expect(text.status).toBe(0);
+    expect(text.stdout).not.toContain("gravou estado");
+    expect(text.stdout).toContain("pode ter mudado estado");
+    expect(text.stdout).toContain('│   "changed": false');
+    expect(text.stdout).not.toContain("repita com --json");
+    const json = await runCli(["apps", "run", "sample", "ensure", "--execute", "--json"], socket);
+    expect(json.stdout).toBe(`${JSON.stringify(ensured, null, 2)}\n`);
+  }, 60_000);
+
+  it("Codex B10, superseded on 8f5dee6 (N2): skills show --source keeps the JSON, as --json does", async () => {
+    const shown = {
+      skill: { name: "exemplo", source: "source", path: "/s/exemplo", content: "# Principal" },
+      files: ["SKILL.md", "refs/guia.md"],
+    };
+    const socket = await gateway(() => Response.json(shown));
+    const dir = join(stateDir, "skills locais");
+    const text = await runCli(["skills", "show", "exemplo", "--source", dir], socket);
+    expect(text.status).toBe(0);
+    expect(text.stdout).toBe(`${JSON.stringify(shown, null, 2)}\n`);
+    const json = await runCli(["skills", "show", "exemplo", "--source", dir, "--json"], socket);
+    expect(json.stdout).toBe(`${JSON.stringify(shown, null, 2)}\n`);
+  }, 60_000);
+
+  it("Codex B11: skills show --file of a Library skill from the offline cache warns; --json is unchanged", async () => {
+    const shown = {
+      skill: { name: "exemplo", source: "library", path: "/c/exemplo@4", content: "# Principal" },
+      files: ["SKILL.md", "references/guia.md"],
+      file: { path: "references/guia.md", content: "# Guia" },
+      ref: "org/exemplo",
+      scope: "org",
+      project: null,
+      version: 4,
+      externalAllowed: false,
+      stale: true,
+    };
+    const socket = await gateway(() => Response.json(shown));
+    const text = await runCli(["skills", "show", "org/exemplo", "--file", "references/guia.md"], socket);
+    expect(text.status).toBe(0);
+    expect(text.stdout).toContain("Biblioteca org/exemplo versão 4");
+    expect(text.stdout).toContain("AVISO: cópia offline do cache local");
+    const json = await runCli(["skills", "show", "org/exemplo", "--file", "references/guia.md", "--json"], socket);
+    expect(json.stdout).toBe(`${JSON.stringify(shown, null, 2)}\n`);
+  }, 60_000);
+});

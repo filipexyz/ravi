@@ -1,3 +1,4 @@
+import { RUNTIME_TREE_ENV } from "./runtime-tree.js";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { getOrCreateSession, type AgentConfig, type SessionEntry } from "../router/index.js";
 import { dbListContexts, dbUpdateAgent, dbUpsertSkillGrant } from "../router/router-db.js";
@@ -155,6 +156,46 @@ describe("runtime request first-turn context key", () => {
       }),
     ).rejects.toThrow("does not belong");
     expect(dbListContexts({ sessionKey: SESSION_KEY, kind: "turn-runtime", includeInactive: true })).toHaveLength(0);
+  });
+
+  it("exports the runtime tree token to the provider env when the launcher passes one, and nothing without it", async () => {
+    const sessionCwd = stateDir!;
+    const token = `rt_${"5a".repeat(16)}`;
+    const build = (runtimeTreeToken?: string) =>
+      buildRuntimeStartRequest({
+        ...(runtimeTreeToken ? { runtimeTreeToken } : {}),
+        runId: `run-runtime-tree-${runtimeTreeToken ? "with" : "without"}`,
+        sessionName: SESSION_NAME,
+        prompt: { prompt: "ravi agents list", source },
+        session: session(sessionCwd),
+        agent: agent(sessionCwd),
+        runtimeProviderId: PROVIDER_ID,
+        runtimeProvider: {
+          id: PROVIDER_ID,
+          getCapabilities: () => capabilities,
+          startSession: () => emptyRuntimeSession(),
+        },
+        runtimeCapabilities: capabilities,
+        sessionCwd,
+        dbSessionKey: SESSION_KEY,
+        model: MODEL,
+        runtimeResolution: {
+          options: { model: MODEL },
+          sources: { model: "agent_default", effort: null, thinking: null },
+          hasTaskRuntimeContext: false,
+        },
+        storedRuntimeSessionParams: undefined,
+        canResumeStoredSession: false,
+        resolvedSource: source,
+        streamingSession: streamingSession("ravi agents list"),
+        stashedMessages: new Map(),
+        defaultRuntimeProviderId: "claude",
+        crashRecovery: crashRecovery(),
+      });
+    const withToken = await build(token);
+    expect(withToken.runtimeRequest.env?.[RUNTIME_TREE_ENV]).toBe(token);
+    const withoutToken = await build();
+    expect(withoutToken.runtimeRequest.env?.[RUNTIME_TREE_ENV]).toBeUndefined();
   });
 
   it("does not revoke the published key when the first turn starts after request build", async () => {

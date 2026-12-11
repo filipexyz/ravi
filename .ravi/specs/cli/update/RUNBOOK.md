@@ -74,44 +74,52 @@ no restart) or restart it from a login shell (`bash -lc 'ravi daemon restart -m 
 
 ## Waypoint
 
-- A host whose state a release older than 3.261113.2 prepared goes through
-  3.261113.2 by itself when the update can roll back (a global install whose
-  daemon wrote a boot receipt, 3.261104.2 on). It takes two installs and two
-  boots; `supervisor.log` shows each step. A CLI older than this change stops
-  waiting before that ends: read the outcome in
-  `<state>/updates/supervisor-result.json` before acting (only once its `at` is
-  later than the update's start: the file keeps the previous update's result
-  until this one records its own), and do not restart anything while the
-  update runs.
-- `UPDATE_ROLLED_BACK` naming the waypoint: 3.261113.2 did not install, start,
-  prepare the state or hold, and the release that wrote the state runs again on
-  its own state. Report the step from the message.
-- `UPDATE_ROLLED_BACK` with "no snapshot ... could be taken": neither the target
-  nor (when the state needed one) the waypoint was started, and the release that
-  wrote the state runs again on it, untouched. This holds for any update that
-  can roll back, the second pass after a waypoint included.
-  Fix what the warning names (a process that did not exit, a store still
-  owned, a copy error), then run the update again. If that rollback failed,
-  the result says why: a stopped process never exited (nothing starts beside
-  it; run the commands once it is gone), or the release could not be
-  installed or started again (run the commands when the registry answers).
-- A runner that was stopped ran while the waypoint took its boot record, and
-  could process queued inbound and outbound messages meanwhile; the result's
-  warnings say so.
-- `failed` with "PM2 shows no daemon online: nothing runs now": the waypoint
-  prepared the state but no daemon is up. Run `ravi daemon start` (the
-  installed package is the target, which adopts that state), check it with
-  `ravi daemon status`, then run the update again.
-- `failed` with "its channel runner (pid N) did not exit": PM2 no longer lists
-  that process. Confirm it is gone (`ps -p N` lists none) before running the
-  update again; the next update would not see it.
-- `failed` with "could not be installed again": 3.261113.2 runs on the state it
-  prepared, which is a valid release of its own. Run the commands the result
-  names, the install first (the package directory may hold no runnable bundle),
-  when the registry answers.
-- After the waypoint and the update to the target, two snapshots are kept until
-  the next update: the target's way back to 3.261113.2, and the state before
-  the waypoint, of the release that wrote it (for a restore by hand).
+- A host whose state a release older than 3.261113.2 prepared (or a state with
+  no readiness markers) must go through 3.261113.3 before a newer release. The
+  update does not take that step by itself: if the target failed after it, the
+  automatic rollback went back to 3.261113.3, not to the release that ran before
+  the update. It refuses with `UPDATE_WAYPOINT_REQUIRED` before anything stops,
+  in Portuguese, with the reason and the steps. On a Linux host these steps by
+  hand have not been rehearsed end to end yet: the release that carries this
+  refusal stays on hold for Linux customers until they have.
+- The steps, from a terminal, one at a time:
+  1. Nothing was stopped, but the installed package is already the target: do
+     not restart anything before step 2.
+  2. `ravi update --version 3.261113.3`. Wait for it to end and read its result.
+  3. `ravi daemon status`: both processes must run 3.261113.3. If the daemon is
+     not ready yet, wait for it before restarting anything: it adopts the state
+     when it starts.
+  4. `ravi update --next` (or `--version <target>`).
+  For a source checkout the refusal gives the checkout's commands instead:
+  `git -C '<checkout>' fetch --tags`, `git -C '<checkout>' switch --detach
+  v3.261113.3`, build, `ravi daemon restart -m "waypoint"`, `ravi channels
+  restart`, `ravi daemon status`, then the update.
+- With a CLI older than this change, give `RAVI_STATE_DIR` as an absolute path:
+  a relative one reaches the update supervisor without the directory it was
+  meant from.
+- `UPDATE_LEGACY_SERVICE`: a pre-PM2 service is present (the launchd agent or
+  the systemd unit the message names). The previous release's `ravi daemon
+  start`, which a rollback runs, stops and deletes it, so an update that can
+  roll back and `ravi update --rollback` refuse before anything stops.
+  - When the command refused before any stop (its message says nothing was
+    stopped): remove that service yourself (or confirm it is unused and delete
+    the file), then run the command again. This is the only case where running
+    it again is right.
+  - When the update's result is `rollback-failed` at step `stop` because of
+    this service, the update had already gone past its removals and its
+    automatic rollback did not continue, whatever number of removals the
+    message says PM2 confirmed (zero included); the new release's processes may
+    be online. Do not run the command again: see what runs with `ravi daemon
+    status` and `pm2 jlist`, remove the service yourself, and escalate to the
+    operator before starting or stopping any process.
+  - The check is best effort: the PM2 reads (up to about 2 min with retry) run
+    after the last check, so a service created in that window is not seen.
+- "Unable to read the managed PM2 processes (<reason>)": the supervisor read PM2
+  twice, 30 s each, and failed. The reason says whether `pm2 jlist` did not
+  answer, printed more than 64 MiB, or exited with an error (its last line). Run
+  `pm2 jlist` from the home directory to see the same thing. A PM2 that never
+  answers holds the command about a minute (two reads of 30 s and a pause of
+  1 s) before this error.
 - `UPDATE_PREVIOUS_RELEASE_UNAVAILABLE`: the release the update would roll back
   to is not in the registry the installer reads (or it did not answer), so the
   update stopped nothing. The message names that registry (without any
@@ -119,24 +127,13 @@ no restart) or restart it from a login shell (`bash -lc 'ravi daemon restart -m 
   names which credential went along: give the registry's host one the check
   reads (`_authToken`, `_auth` or `username` with `_password` in `~/.npmrc`,
   the token or user and password of bun's install registry, or
-  `user:password@` in the address). When the
-  release came from `--running-release`, check that value; otherwise run the
-  update again once the registry has it.
+  `user:password@` in the address). Then run the update again once the
+  registry has it. (`--running-release` no longer has any effect: the update
+  does not take the waypoint by itself.)
 - `UPDATE_RUNTIME_CHANGED`: PM2 started Ravi again while the update checked
   the registry, so the update stopped nothing and took no snapshot (a process
   started now runs the installed package). Run `ravi daemon status`, then the
   same `ravi update` again.
-- `UPDATE_WAYPOINT_REQUIRED`: the update could not take the waypoint by itself
-  (a source checkout, a running release not older than the waypoint, or a
-  daemon with no boot record whose release it could not tell). Nothing was
-  stopped. When it asks for `--running-release`, PM2's record is not the
-  daemon's: if you know the release the daemon was started with (the one
-  installed before this update), run the same `ravi update` with
-  `--running-release <release>`; otherwise run the commands it names.
-- A daemon with no boot record (before 3.261104.2) takes the waypoint by
-  itself when PM2 launched it from the install's bundle: its rollback goes to
-  the version PM2 recorded. That is weaker than a boot record (no digest of the
-  bundle); `supervisor.log` says which evidence the update used.
 
 ## Going back by hand
 
@@ -159,10 +156,15 @@ no restart) or restart it from a login shell (`bash -lc 'ravi daemon restart -m 
   last two, run `ravi update --rollback` from a terminal with the `ravi` of the
   daemon's install. It says Ravi is not running
   under PM2 only when no supervisor holds the update lock: then an earlier
-  rollback was cut after its stop. Run the commands it gives, one per line and
-  in order, with nothing started meanwhile. The preview prints them and writes
-  nothing; a run with `--execute` (which stops nothing in that case) also keeps
-  them in `finish-by-hand.txt` in the snapshot's directory.
+  rollback was cut after its stop, and the state may be half restored. Do not
+  run the commands it prints (nor those in `finish-by-hand.txt`): a snapshot
+  copy may have changed since they were written, and moving it into the live
+  state would put a damaged store in service. Keep the state directory as it
+  is (copy it aside), start nothing, and escalate to the operator: an assisted
+  recovery is a separate piece of work (backlog).
+- `UPDATE_LEGACY_SERVICE`: a pre-PM2 service is present, or one of its paths
+  could not be checked. Nothing was stopped. Remove that service yourself (or
+  confirm it is unused and delete the file), then run the command again.
 
 ## Rollback
 
@@ -175,21 +177,13 @@ no restart) or restart it from a login shell (`bash -lc 'ravi daemon restart -m 
   had in that window (a message sent, a cron run) are not undone and may
   happen again under the previous release. Report the failure with
   `<state>/updates/supervisor.log` before trying that target again.
-- `UPDATE_ROLLBACK_FAILED`: run the commands in the message, in order. The step
-  says what the rollback left:
-  - `stop`: nothing was restored. The commands stop both processes, move every
-    live file of each store aside (WAL and shared memory too), put the
-    snapshot files back, then install and start the previous release. Do not
-    start the previous release on the current state.
-  - `restore`: do not start any release before the restore is finished.
-    `restore.json` in the snapshot directory lists every move and whether it
-    was done; the commands (`mv -n`, which never replaces a file) finish it,
-    then install and start the previous release. When the message says
-    nothing was moved, the state is still the target's.
-  - `reinstall`, `start`, `verify`: the state is restored. Install and start
-    the previous release; `start` and `verify` also name its log.
-  - `unknown`: the rollback itself failed. `restore.json` says whether the
-    state was restored; read it before running anything.
+- `UPDATE_ROLLBACK_FAILED`: do not run the restore or start commands the
+  message prints. A snapshot copy may have changed since the rollback checked
+  it, and moving it into the live state would put a damaged store in service.
+  Keep the state directory as it is (copy it aside), start nothing, and
+  escalate to the operator with the step it names, `restore.json` (in the
+  snapshot directory, when it exists) and `<state>/updates/supervisor.log`. An
+  assisted recovery is a separate piece of work (backlog).
 - A CLI older than this change may report "did not converge" while the
   supervisor is still rolling back. Wait for `supervisor-result.json` before
   acting.

@@ -33,6 +33,100 @@
   permission provider reason, principal and operation survive the hook response
   while credentials remain redacted and denied tools never run.
 
+- `bun test src/sdk/gateway/context-reads-transport.test.ts` MUST hold
+  `context whoami` and `context check` to invariant 15 over the handler, the
+  gateway route and the CLI process of a runtime. The SPEC names one case
+  beside every statement it makes and states the condition of that case's
+  fixture, nothing wider; a case that is renamed or removed MUST take its
+  statement in the SPEC with it. It MUST fail when `check` answers `allowed`
+  for a capability not held, when the gateway stops asking the caller for
+  the read (`read:context:whoami`, `read:context:check`), and when a revoked
+  or an expired key is accepted (both the registry and the gateway refuse
+  it, so the break has to be in both to show). Each case MUST keep proving,
+  for its fixture:
+  - "gives the gateway caller the identity the handler gives, for a context
+    and for its child": the same `whoami` payload from the handler and the
+    route, `lastUsedAt` apart, for a context that holds both reads by name
+    and for a child issued under it with fewer capabilities.
+  - "gives the gateway caller the decision the handler gives, allowed or
+    not": for those two keys and five questions, the route answers 200 with
+    the handler's payload, `allowed: false` included.
+  - "never answers allowed when the configured provider chain cannot
+    answer": with the chain set to `no-such-provider` or to
+    `external-authority`, the handler answers `check` with `allowed: false`
+    and the routes refuse `whoami` and `check` with 403 `PERMISSION_DENIED`
+    and no `allowed`; with the configured chain removed, the route answers
+    `allowed: true` again.
+  - "refuses a missing, malformed, unknown, expired or revoked key before any
+    answer": rows 1 to 5 and 7 of the SPEC table, each for `whoami` and for
+    `check`: 403 `PERMISSION_DENIED` with no header; 401 `AUTH_REQUIRED` for
+    `Basic <a live context key>`, for `Bearer not-a-context-key`, for an
+    `rctx_` key that is not stored and for a stored key that was revoked;
+    401 `CONTEXT_EXPIRED` for a stored key past its expiry that was not
+    revoked; no `allowed` and no `contextId` in any of them.
+  - "refuses a live key that was not granted the read, apart from the answer
+    NO": a key with one unrelated capability and neither read gets 403
+    `PERMISSION_DENIED` with `error.capability` and `error.stage:
+    command_access` and no `allowed`, from both routes; a key with
+    `read:context:whoami` by name and one unrelated capability, and without
+    `read:context:check`, gets 200 from `whoami` and 403 from `check`;
+    issuing a child with `read:context:check` by name and without
+    inheritance, under a parent whose grants are `execute:group:context` and
+    one unrelated capability, fails with "not granted by parent".
+  - "opens both reads to a wildcard grant on the context resource and to the
+    system admin grant": a key whose only grant is `read:context:*`, and one
+    whose only grant is `admin:system:*`, get 200 from both routes.
+  - "keeps answering an ordinary child whose parent was revoked without
+    cascade, until the child itself is revoked": the parent is revoked
+    through the registry with `cascade: false` and gets 401 `AUTH_REQUIRED`;
+    the child keeps its 200 on both routes and its identity on the handler,
+    and gets 401 `AUTH_REQUIRED` from `check` once it is revoked itself. The
+    case does not run a turn and issues no actor projection and no bridge
+    key.
+  - "stops answering a key the moment it is revoked, and its children with a
+    cascading revoke": a parent and its child answer `check`, the parent is
+    revoked with the registry's default, and both get 401 `AUTH_REQUIRED`
+    from both routes, without `allowed`.
+  - "records each gateway read under the context that asked and its parent,
+    without the key": the audit event of the dispatcher for an answered
+    `check`. The case calls the dispatcher with the authentication the route
+    resolved, not the route's own emitter.
+  - "prints from the CLI process what the gateway answers, and fails with the
+    gateway's code": for a child key, exit 0 with the route's payload for
+    `whoami` (`lastUsedAt` apart) and for `check` (held and not held); for
+    `check` with an expired key, a revoked key and a live key with one
+    unrelated capability and neither read, non-zero exit with the route's
+    `error.code` and no `allowed`.
+
+  The cases inspect for the context key, and MUST keep finding none, in the
+  outputs the SPEC lists under "What is refused".
+
+  NOT exercised by this test and not promised by the SPEC ("Not part of this
+  contract"): how long a child stays live, a child past its expiry, the life
+  cycle of a turn, the turn context held for a detached job (owned by
+  `.ravi/specs/cli/SPEC.md` and `src/jobs/continuation.test.ts`), what the
+  handler answers to a live key without the read, the group grant as a way
+  to ask, `check` by name without `whoami`, any other `Authorization` value
+  (an empty one included), the Console listener, the end of a bridge
+  authorization, a refused `whoami` through the CLI process, and the audit
+  of a refused read and of `whoami`. What the SPEC states about a key that
+  is revoked and also expired, a key with an invalid bridge authority, actor
+  projections, the cap of a child's expiry and the cascade that `ravi
+  context revoke` asks for by default is proven by the cases it names in
+  `src/sdk/gateway/auth-expiration.test.ts`,
+  `src/runtime/context-registry.test.ts` and
+  `src/cli/commands/context.test.ts`.
+
+- `bun test src/cli/commands/context.test.ts` ("revokes a context and prints
+  the updated state in --json mode") captures every argument of every
+  `console.error` call that its one `context revoke --no-cascade` makes and
+  compares them with one call of one argument, the warning the SPEC quotes.
+  It MUST fail on any change to what that call prints through
+  `console.error`: a sentence added, removed or reworded in the text, a
+  further argument, or a further call.
+  The SPEC names the case behind each sentence of the warning; a sentence
+  with no case MUST NOT be added to it.
+
 - `bun test --preload ./src/test/isolated-runtime-preload.ts
   src/cli/registry-operator-credentials.test.ts` MUST exercise an installed
   package fixture with distinct client and daemon stores: missing/empty/list,

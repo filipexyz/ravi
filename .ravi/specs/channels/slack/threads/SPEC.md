@@ -149,7 +149,7 @@ channel-root parent.
 ravi sessions create-thread "<initial message>" [--provider <provider>] [--model <model>] [--idempotency-key <key>]
 ravi sessions close-thread [--return "<result>"]
 ravi sessions report "<progress>"
-ravi sessions threads [--all] [--json]
+ravi sessions threads [--all | --state open|closed|all] [--limit <1-500>] [--offset <n>] [--audit] [--json]
 ravi sessions thread-send <thread> "<instructions>" [--steer | --immediate | --barrier <followup|steer|p0|p1|p2|p3>]
 ravi sessions thread-configure <thread> [--provider <provider|clear>] [--model <model|clear>] [--effort <level|clear>] [--thinking <level|clear>] [--json]
 ```

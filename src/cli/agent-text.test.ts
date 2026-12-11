@@ -332,6 +332,13 @@ describe("agent text per command", () => {
     });
   }
 
+  it("B12: a title with an 8-bit color sequence keeps its version number", () => {
+    for (const title of ["versão \u009b31m2.4.1\u009b0m", "versão \u001b[31m2.4.1\u001b[0m"]) {
+      const text = renderAgentSuccessText("sessions create-thread", JSON.stringify({ ...createThread, title }), {})!;
+      expect(text.split("\n")[0]).toBe('thread pedida "versão 2.4.1": slkthr_req_1 · recibo: queued');
+    }
+  });
+
   it("prints no idempotency key, even a valid 200-character one the caller passed (B1)", () => {
     const key = `k${"x".repeat(199)}`;
     const create = renderAgentSuccessText("sessions create-thread", JSON.stringify(createThread), {
@@ -680,5 +687,80 @@ describe("agent text for errors", () => {
     );
     const text = renderAgentErrorText(error.envelope());
     expect(text).not.toContain(token);
+  });
+});
+
+describe("sessions queue agent text", () => {
+  const payload = {
+    readAt: 1,
+    observedAt: 1,
+    live: {
+      known: true,
+      error: null,
+      pool: { active: 3, limit: 16, backgroundLimit: 12, interactiveReserved: 4, pendingStarts: 0 },
+    },
+    coverage: {
+      live: { status: "ok", error: null },
+      retained: { status: "ok", error: null },
+      waits: { status: "unavailable", error: "db locked" },
+    },
+    retained: { open: 2, eligible: 1, claimed: 1, closing: 0, truncated: false },
+    focus: { source: "current", sessionName: "dev-slack", text: "running (turn)" },
+    sessions: [{ sessionName: "other", activity: "idle", text: "idle; 1 saved request waiting for 2m (no_slot)" }],
+    hiddenSessions: 2,
+  };
+
+  it("renders lines, not the JSON, for an agent turn", () => {
+    const text = renderAgentSuccessText("sessions queue", JSON.stringify(payload));
+    expect(text).not.toBeNull();
+    expect(text).not.toContain("{");
+    expect(text).toContain("pool: 3/16 runtimes resident");
+    expect(text).toContain("this session (dev-slack): running (turn)");
+    expect(text).toContain("other: idle; 1 saved request waiting for 2m (no_slot)");
+    expect(text).toContain("incomplete: thread waits unavailable");
+    expect(text).toContain("(2 more not visible to this context)");
+  });
+
+  it("counts an explicit query's running focus once in the running total", () => {
+    const text = renderAgentSuccessText(
+      "sessions queue",
+      JSON.stringify({
+        ...payload,
+        focus: { source: "explicit", sessionName: "busy", activity: "running", text: "running (turn)" },
+        sessions: [],
+      }),
+    );
+    expect(text).toContain("1 visible running");
+    const both = renderAgentSuccessText(
+      "sessions queue",
+      JSON.stringify({
+        ...payload,
+        focus: { source: "current", sessionName: "busy", activity: "running", text: "running (turn)" },
+        sessions: [{ sessionName: "busy", activity: "running", text: "running (turn)" }],
+      }),
+    );
+    expect(both).toContain("1 visible running");
+  });
+
+  it("ends with the read footer, never the write one (correctness review of 8f5dee6, N4)", () => {
+    const text = renderAgentSuccessText("sessions queue", JSON.stringify(payload))!;
+    expect(text).toContain("repita com --json");
+    expect(text).not.toContain("muda estado");
+    expect(text).not.toContain("pode ter mudado estado");
+  });
+
+  it("says the live state is unknown, never that nothing runs", () => {
+    const text = renderAgentSuccessText(
+      "sessions queue",
+      JSON.stringify({
+        ...payload,
+        live: { known: false, error: "runtime host did not answer within 3000 ms", pool: null },
+        sessions: [],
+        focus: null,
+      }),
+    );
+    expect(text).toContain("live state unknown: runtime host did not answer within 3000 ms");
+    expect(text).not.toMatch(/no visible session is running[^\n]*someone$/m);
+    expect(text).toContain("in the sources that answered (unavailable: live runtime state, thread waits)");
   });
 });

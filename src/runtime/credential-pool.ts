@@ -35,6 +35,60 @@ export interface RuntimeCredentialSelectionResult {
   }>;
 }
 
+/**
+ * Everything the selector's ordering reads about a credential, captured once. The comparator below is the
+ * only place the order is defined; the label-only rename reuses it to prove a rename cannot reorder anything.
+ */
+export interface RuntimeCredentialSelectionKey {
+  id: string;
+  priority: number;
+  activeAttempts: number;
+  requestCount: number;
+  lastSuccessAt: number;
+}
+
+/** The mutable ordering inputs of one credential (attempts in flight and health counters). */
+export interface RuntimeCredentialSelectionStats {
+  activeAttempts: number;
+  requestCount: number;
+  lastSuccessAt: number;
+}
+
+export function readRuntimeCredentialSelectionStats(credentialId: string): RuntimeCredentialSelectionStats {
+  const health = getRuntimeCredentialHealth(credentialId);
+  return {
+    activeAttempts: getRuntimeCredentialActiveAttemptCount(credentialId),
+    requestCount: health?.requestCount ?? 0,
+    lastSuccessAt: health?.lastSuccessAt ?? 0,
+  };
+}
+
+export function buildRuntimeCredentialSelectionKey(
+  credential: RuntimeCredentialRecord,
+  stats: RuntimeCredentialSelectionStats,
+): RuntimeCredentialSelectionKey {
+  return { id: credential.id, priority: credential.priority, ...stats };
+}
+
+export function runtimeCredentialSelectionKey(credential: RuntimeCredentialRecord): RuntimeCredentialSelectionKey {
+  return buildRuntimeCredentialSelectionKey(credential, readRuntimeCredentialSelectionStats(credential.id));
+}
+
+export function compareRuntimeCredentialSelectionKeys(
+  a: RuntimeCredentialSelectionKey,
+  b: RuntimeCredentialSelectionKey,
+): number {
+  const priority = b.priority - a.priority;
+  if (priority !== 0) return priority;
+  const activeAttempts = a.activeAttempts - b.activeAttempts;
+  if (activeAttempts !== 0) return activeAttempts;
+  const requestCount = a.requestCount - b.requestCount;
+  if (requestCount !== 0) return requestCount;
+  const lastUsed = a.lastSuccessAt - b.lastSuccessAt;
+  if (lastUsed !== 0) return lastUsed;
+  return a.id.localeCompare(b.id);
+}
+
 export function selectRuntimeCredential(request: RuntimeCredentialSelectionRequest): RuntimeCredentialSelectionResult {
   const now = request.now ?? Date.now();
   const page = listRuntimeCredentials({
@@ -55,19 +109,10 @@ export function selectRuntimeCredential(request: RuntimeCredentialSelectionReque
     candidates.push(credential);
   }
 
-  candidates.sort((a, b) => {
-    const priority = b.priority - a.priority;
-    if (priority !== 0) return priority;
-    const activeAttempts = getRuntimeCredentialActiveAttemptCount(a.id) - getRuntimeCredentialActiveAttemptCount(b.id);
-    if (activeAttempts !== 0) return activeAttempts;
-    const aHealth = getRuntimeCredentialHealth(a.id);
-    const bHealth = getRuntimeCredentialHealth(b.id);
-    const requestCount = (aHealth?.requestCount ?? 0) - (bHealth?.requestCount ?? 0);
-    if (requestCount !== 0) return requestCount;
-    const lastUsed = (aHealth?.lastSuccessAt ?? 0) - (bHealth?.lastSuccessAt ?? 0);
-    if (lastUsed !== 0) return lastUsed;
-    return a.id.localeCompare(b.id);
-  });
+  const keys = new Map(candidates.map((candidate) => [candidate.id, runtimeCredentialSelectionKey(candidate)]));
+  const keyOf = (credential: RuntimeCredentialRecord) =>
+    keys.get(credential.id) ?? runtimeCredentialSelectionKey(credential);
+  candidates.sort((a, b) => compareRuntimeCredentialSelectionKeys(keyOf(a), keyOf(b)));
 
   return {
     credential: candidates[0] ?? null,

@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import {
   buildSystemPromptSections,
   renderPromptSections,
@@ -7,7 +8,7 @@ import {
 } from "../prompt-builder.js";
 import type { AgentConfig } from "../router/types.js";
 import type { ChannelContext } from "./message-types.js";
-import { loadAgentWorkspaceInstructions } from "./agent-instructions.js";
+import { claudeCodeLoadsWorkspaceInstructions, loadAgentWorkspaceInstructions } from "./agent-instructions.js";
 import type { WorkspaceInstructionsSource } from "./workspace-instructions-mode.js";
 import { buildStickerPromptSection } from "../stickers/prompt.js";
 import { buildRaviRulesPromptSection } from "./ravi-rules.js";
@@ -51,6 +52,11 @@ export interface RuntimeSystemPromptInput {
    * (`--clean-context`). The runtime's sections and the agent's own instructions always stay.
    */
   workspaceSource?: WorkspaceInstructionsSource;
+  /**
+   * The runtime reads the workspace's instruction file itself this session (Claude Code with setting source
+   * `project`). Ravi then leaves out its copy when that file is the one it would carry, so it arrives once.
+   */
+  runtimeReadsProjectInstructions?: boolean;
 }
 
 export interface RuntimeSystemPrompt {
@@ -204,10 +210,26 @@ function buildStickerPromptSectionsForRuntime(
 export const RUNTIME_DISCOVERY_NOTICE =
   "If the model runtime says AGENTS.md, CLAUDE.md or MEMORY.md are not present, that refers to its own file discovery, which Ravi turns off for this session; it does not mean this session lost instructions.";
 
-async function buildWorkspacePromptSections(cwd: string): Promise<PromptContextSection[]> {
+async function buildWorkspacePromptSections(cwd: string, runtimeReads: boolean): Promise<PromptContextSection[]> {
   const workspaceInstructions = await loadAgentWorkspaceInstructions(cwd);
   if (!workspaceInstructions) {
     return [];
+  }
+
+  if (runtimeReads && claudeCodeLoadsWorkspaceInstructions(cwd, workspaceInstructions)) {
+    // The model runtime loads this same file (and its imports) on its own: a copy here would send it twice.
+    return [
+      {
+        id: "workspace.instructions",
+        title: "Workspace Instructions",
+        priority: 25,
+        source: workspaceInstructions.path,
+        content: [
+          `Workspace instructions are loaded by the model runtime itself from ${join(cwd, "CLAUDE.md")}, which imports ${workspaceInstructions.path}, together with their \`@\` imports; Ravi does not repeat them here. Treat them as authoritative for this workspace.`,
+          `Resolve relative file references from ${cwd}/.`,
+        ].join("\n"),
+      },
+    ];
   }
 
   return [
@@ -229,7 +251,10 @@ async function buildWorkspacePromptSections(cwd: string): Promise<PromptContextS
 async function buildWorkspaceSourceSections(input: RuntimeSystemPromptInput): Promise<PromptContextSection[]> {
   const source = input.workspaceSource ?? { mode: "load" };
   if (source.mode === "skip") return [buildCleanContextSection()];
-  return [...(await buildWorkspacePromptSections(input.cwd)), ...(await buildRaviRulesPromptSections(input.cwd))];
+  return [
+    ...(await buildWorkspacePromptSections(input.cwd, input.runtimeReadsProjectInstructions === true)),
+    ...(await buildRaviRulesPromptSections(input.cwd)),
+  ];
 }
 
 export const CLEAN_CONTEXT_SECTION_ID = "workspace.clean_context";

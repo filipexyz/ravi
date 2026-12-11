@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import { cliOnlyCommandError, requiresRemoteGateway } from "../remote-gateway.js";
 import { hostname } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -33,6 +32,7 @@ import type {
 } from "../../cloud-auth/types.js";
 import { DEFAULT_CONSOLE_URL } from "../../cloud-auth/types.js";
 import { completeVerificationUri } from "../../cloud-auth/verification-uri.js";
+import { openExternal } from "../../link/open-external.js";
 import {
   seedInstallConsoleScopeDefaultFromVisibleProjects,
   type ConsoleScopeResolverDeps,
@@ -589,18 +589,4 @@ function localInstallationMetadata(env: NodeJS.ProcessEnv) {
     raviVersion: env.RAVI_VERSION || env.npm_package_version,
     machineFingerprint: readOrCreateInstallationKey(env),
   };
-}
-
-function openExternal(url: string): Promise<void> {
-  const command = process.platform === "darwin" ? "open" : process.platform === "win32" ? "cmd" : "xdg-open";
-  const args = process.platform === "win32" ? ["/c", "start", "", url] : [url];
-
-  return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { stdio: "ignore", detached: true });
-    child.on("error", reject);
-    child.on("spawn", () => {
-      child.unref();
-      resolve();
-    });
-  });
 }

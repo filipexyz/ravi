@@ -499,7 +499,8 @@ export class ContextCommands {
     @Arg("contextId", { description: "Context ID to revoke" }) contextId: string,
     @Option({
       flags: "--no-cascade",
-      description: "Do not revoke descendant contexts (use only for narrow rotation; emits a loud warning)",
+      description:
+        "Do not cascade the revoke through this context's lineage (narrow rotation only; warns). Ordinary child keys may stay authenticated; actor projections end with their source turn, bridge keys with their authorization",
     })
     noCascade = false,
     @Option({ flags: "--reason <text>", description: "Reason recorded in metadata for audit and forensics" })
@@ -512,7 +513,7 @@ export class ContextCommands {
     }
     if (noCascade) {
       console.error(
-        "WARNING: --no-cascade leaves descendant contexts active. Workers using child rctx_* keys will keep auth.",
+        "WARNING: --no-cascade does not cascade the revoke through this context's lineage. An ordinary child rctx_* key is not revoked by it: to end one, revoke it or revoke without --no-cascade. Actor projections whose source is this context are still revoked.",
       );
     }
     const cascade = !noCascade;

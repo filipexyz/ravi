@@ -5,7 +5,6 @@
  * narrow: it is not the overlay bridge and not a general public API.
  */
 
-import { ElevenLabsClient } from "@elevenlabs/elevenlabs-js";
 import {
   AGORA_MCP_TOOLS_PATH,
   handleAgoraWebhook,
@@ -120,6 +119,9 @@ async function parseElevenLabsWebhookEvent(
 ): Promise<unknown> {
   const secret = config.elevenLabsWebhookSecret?.trim();
   if (secret) {
+    // Loaded here, not at module scope: the SDK is thousands of small files and every CLI start paid for reading them.
+    // A failed load throws inside the caller's try, so the webhook is refused like any other signature failure.
+    const { ElevenLabsClient } = await import("@elevenlabs/elevenlabs-js");
     const client = new ElevenLabsClient();
     return client.webhooks.constructEvent(rawBody, signature ?? "", secret);
   }

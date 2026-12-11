@@ -30,10 +30,12 @@ import {
 } from "../permissions/contact-policy-permissions-provider.js";
 import { canWithCapabilities } from "../permissions/capability-snapshot.js";
 import {
+  confinedToSessionWorkspace,
   isTurnHeldBelowAgent,
   RAVI_TURN_HELD_BELOW_AGENT_ENV,
   RAVI_TURN_OWNER_AUTHORITY_ENV,
 } from "../permissions/source/hold.js";
+import { ensureSessionScratchDir } from "../permissions/provider-config-paths.js";
 import { isActorBreakGlassDeny } from "../permissions/actor-break-glass.js";
 import { consoleIdentityFromBinding, readActorBindingForActiveLogin } from "../cloud-auth/actor-bindings.js";
 import { dbResolveActiveTaskBindingForSession } from "../tasks/task-db.js";
@@ -1497,6 +1499,9 @@ function buildRaviRuntimeEnv(options: {
   else if (carriesOwnerAuthority(runtimeContext.metadata)) {
     raviEnv[RAVI_TURN_OWNER_AUTHORITY_ENV] = "1";
   }
+
+  // A confined person writes only in the session's scratch directory: it exists before the first write.
+  if (confinedToSessionWorkspace(runtimeContext)) ensureSessionScratchDir(runtimeContext.sessionKey ?? dbSessionKey);
 
   Object.assign(raviEnv, buildTaskRuntimeEnv(sessionName, sessionCwd, prompt.taskBarrierTaskId));
   return raviEnv;

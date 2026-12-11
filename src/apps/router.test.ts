@@ -34,7 +34,7 @@ import {
   runAppOperation,
 } from "./router.js";
 import { discoverAppManifests } from "./service.js";
-import { publicRoutingCapability } from "./router.js";
+import { APPS_RUN_ACCESS_FORMS, publicRoutingCapability } from "./router.js";
 import { commitChange, prepareLocalInstall, setExposure } from "./store/install.js";
 import { RaviAppError, type RaviAppRunResult } from "./types.js";
 
@@ -3349,5 +3349,13 @@ describe("the public `apps run` form an invoker holds", () => {
       "mutate:apps:run",
     );
     expect(publicRoutingCapability(undefined)).toBeUndefined();
+  });
+});
+
+describe("apps run access forms the router passes on", () => {
+  it("are only the run-specific forms; the wide group forms stay out", () => {
+    expect([...APPS_RUN_ACCESS_FORMS]).toEqual(["mutate:apps:run", "mutate:apps.run:*", "execute:group:apps_run"]);
+    expect(APPS_RUN_ACCESS_FORMS as readonly string[]).not.toContain("execute:group:apps");
+    expect(APPS_RUN_ACCESS_FORMS as readonly string[]).not.toContain("mutate:apps:*");
   });
 });

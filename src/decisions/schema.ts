@@ -54,6 +54,9 @@ export function migrateDecisions(db: Database): void {
       ["source_message_id", "TEXT"],
       ["source_excerpt", "TEXT"],
       ["superseded_by", "TEXT"],
+      // The structured choice behind the question text, and the option an answer chose (card v2).
+      ["choice_json", "TEXT"],
+      ["answer_choice_id", "TEXT"],
     ];
     for (const [name, definition] of added)
       if (!decisionColumns.has(name)) db.exec(`ALTER TABLE decisions ADD COLUMN ${name} ${definition}`);
