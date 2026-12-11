@@ -23,7 +23,8 @@ import {
   triggersRefreshPending,
 } from "../../triggers/refresh-intent.js";
 import { runGhFollowMaintenance } from "../../hooks/gh-follow-sweep.js";
-import { askDecisionRecord } from "../../decisions/store.js";
+import { answerDecisionRecord, askDecisionRecord } from "../../decisions/store.js";
+import { formatDecisionChoice } from "../../decisions/question.js";
 import { dbCreateAgent } from "../../router/router-db.js";
 import { dbGetChat, dbSetSetting, dbUpsertChat, getDb } from "../../router/router-db.js";
 import { INBOX_THREAD_NOTICES_SETTING } from "../../session-inbox/policy.js";
@@ -650,6 +651,85 @@ describe("Slack thread lifecycle", () => {
       status: "waiting",
       note: "Qual modo é o padrão?",
     });
+  });
+
+  it("the card of a question with options carries its buttons, a re-ask rewrites them, and an answer removes them", async () => {
+    const fixture = seedPendingCreation();
+    const jobs: ChannelOutboundJob[] = [];
+    const deps = {
+      publishPrompt: mock(async () => {}),
+      publishEvent: mock(async () => {}),
+      publishOutbound: mock(async (job: ChannelOutboundJob) => {
+        jobs.push(job);
+      }),
+    };
+    await finalizeSlackThreadCreation(fixture.requestId, deps);
+    const record = getSlackThreadLifecycle(fixture.requestId)!;
+    const owner = createContact({ phone: "5511900000098", name: "Dona do cartão" });
+    const origin = {
+      type: "thread" as const,
+      id: fixture.requestId,
+      chatId: record.threadCanonicalChatId!,
+      sessionKey: record.childSessionKey!,
+    };
+    const choice = {
+      kind: "single" as const,
+      question: "Qual modelo?",
+      options: [
+        { id: "sonnet", label: "Sonnet", fullText: "Sonnet", risk: "none" as const },
+        { id: "opus", label: "Opus", fullText: "Opus", risk: "irreversible" as const },
+      ],
+      recommendation: { text: "Sonnet", optionId: "sonnet" },
+    };
+    const lastCard = () => {
+      const content = jobs.at(-1)?.request.content;
+      return content?.type === "chat_action" && content.actionId === "message.edit" ? content.threadCard : undefined;
+    };
+    const { decision } = askDecisionRecord(origin, {
+      key: "modelo",
+      ask: formatDecisionChoice(choice),
+      choice,
+      ownerType: "human",
+      ownerId: owner.id,
+    });
+    jobs.length = 0;
+    await updateSlackThreadCard(record, { status: "open" }, deps);
+    expect(lastCard()?.decisions).toEqual([
+      {
+        id: decision.id,
+        revision: decision.revision,
+        question: "Qual modelo?",
+        options: [
+          {
+            id: "sonnet",
+            label: "Sonnet",
+            fullText: "Sonnet",
+            risk: "none",
+            needsConfirmation: false,
+            recommended: true,
+          },
+          { id: "opus", label: "Opus", fullText: "Opus", risk: "irreversible", needsConfirmation: true },
+        ],
+      },
+    ]);
+    // A re-ask keeps the id but bumps the revision: the buttons must carry the new one.
+    const reasked = askDecisionRecord(origin, {
+      key: "modelo",
+      ask: formatDecisionChoice({ ...choice, question: "Qual modelo, de novo?" }),
+      choice: { ...choice, question: "Qual modelo, de novo?" },
+      ownerType: "human",
+      ownerId: owner.id,
+    }).decision;
+    expect(reasked.revision).toBe(decision.revision + 1);
+    await updateSlackThreadCard(record, { status: "open" }, deps);
+    expect(lastCard()?.decisions?.[0]?.revision).toBe(reasked.revision);
+    answerDecisionRecord(reasked.id, "Sonnet", `card:${owner.id} [answerer:owner_card]`, undefined, "sonnet");
+    await updateSlackThreadCard(record, { status: "open" }, deps);
+    expect(lastCard()?.decisions).toBeUndefined();
+    // Nothing changed since: the card is not rewritten again.
+    const count = jobs.length;
+    await updateSlackThreadCard(record, { status: "open" }, deps);
+    expect(jobs).toHaveLength(count);
   });
 
   it("materializes one child turn after durable root delivery and applies its model first", async () => {

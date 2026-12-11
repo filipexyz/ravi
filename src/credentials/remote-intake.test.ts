@@ -62,6 +62,7 @@ function fixture() {
     const remote = await prepareRemoteIntake(dest.id, "API_TOKEN", deps);
     const r = createIntakeRequest({
       target: "remote:billing-prod:API_TOKEN",
+      delivery: "slack",
       accountId: "slack-test",
       teamId: "T1",
       userId: "U1",

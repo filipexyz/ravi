@@ -355,6 +355,22 @@ function removeOwned(path: string, info: Stats | undefined): void {
   }
 }
 
+/**
+ * The lock is held or orphaned. The spec keeps it fail-closed and recovery is manual maintenance: nothing is removed,
+ * stamped or inspected here (a live writer and a dead one look the same from outside, and no lookup may change the
+ * code). The guidance is a fixed text: it names the target generically and carries no path or any other value from the
+ * environment, so no state directory name (long, or one the CLI contract redacts) can change or hide it. It prints no
+ * command.
+ */
+export const ENV_FILE_BUSY_MESSAGE = [
+  "O arquivo .env.lock na pasta de estado do Ravi (~/.ravi/ por padrão, ou a indicada por RAVI_STATE_DIR) está ocupado.",
+  "Se um comando ravi está gravando agora, espere ele terminar e tente de novo.",
+  "Se nenhum `ravi` estiver rodando (confirme antes, com os escritores parados), uma gravação anterior interrompida pode ter deixado esse lock, ou ele pode ser uma entrada de origem desconhecida (até um diretório ou link): inspecione antes de qualquer remoção.",
+  "Removê-lo é manutenção manual do operador.",
+  "Na mesma pasta, a gravação interrompida pode ter deixado também um temporário .env.<id>.tmp (modo 0600, pode conter segredo) para você inspecionar à mão.",
+  "O Ravi não apaga nada.",
+].join(" ");
+
 function mutateEnvFile(key: string, value: string | undefined, env: NodeJS.ProcessEnv, addOnly: boolean): boolean {
   let lockFd: number | undefined;
   let lockInfo: Stats | undefined;
@@ -378,7 +394,8 @@ function mutateEnvFile(key: string, value: string | undefined, env: NodeJS.Proce
       );
     } catch (error) {
       // no-cause: A preexisting lock is busy/unsafe, never followed or stolen; OS diagnostics may include paths.
-      if ((error as NodeJS.ErrnoException).code === "EEXIST") throw fixedError("ENV_FILE_BUSY");
+      if ((error as NodeJS.ErrnoException).code === "EEXIST")
+        throw new RaviEnvFileError("ENV_FILE_BUSY", ENV_FILE_BUSY_MESSAGE);
       throw fixedError("ENV_PATH_UNSAFE");
     }
     lockInfo = fstatSync(lockFd);

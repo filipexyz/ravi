@@ -13,6 +13,7 @@ import {
   storeIntakeSecret,
   IntakeError,
   type IntakeMetadata,
+  type SlackIntakeMetadata,
   type IntakeRequest,
 } from "../../credentials/intake.js";
 import { getCredentialConnection } from "../../credentials/store.js";
@@ -45,8 +46,9 @@ import type { SlackSocketEnvelope } from "./types.js";
 
 const SECRET = "test-only-revocable-token-no-production-12345";
 const RESPONSE_URL = "https://hooks.slack.com/actions/T1/B1/test-response-url-token";
-const metadata: IntakeMetadata = {
+const metadata: SlackIntakeMetadata = {
   target: "env:ANTHROPIC_API_KEY",
+  delivery: "slack",
   accountId: "slack-test",
   teamId: "T1",
   userId: "U1",

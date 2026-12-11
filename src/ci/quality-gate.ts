@@ -71,6 +71,9 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/channels/whatsapp/grant-request-adapter.test.ts",
     // Decision answers on the card: the Slack form (options, confirmation, free text) and its hand-off to the core.
     "src/channels/slack/decision-answer.test.ts",
+    // Option buttons on the decision card: one per option, the click checked and recorded, answered only when recorded.
+    "src/channels/slack/decision-card-options.test.ts",
+    "src/channels/slack/decision-card-options.real.test.ts",
     // A parent's threads: one page of a state with its totals, the full sweep, and the audit of every open thread.
     "src/channels/slack/thread-list-audit.test.ts",
     // WhatsApp sidecar protocol: the schema, its golden frames and the TypeScript mirror cannot drift apart.
@@ -422,6 +425,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/runtime/runtime-request-context-lifetime.test.ts",
     // Slack thread and task turns keep the verified requester for Bases.
     "src/runtime/delegated-requester.test.ts",
+    // A refused relay names only the evidence it verified was missing.
+    "src/runtime/handoff-diagnosis.test.ts",
     "src/runtime/runtime-request-builder.context-key.test.ts",
     // A trigger fire through the real turn start: its session, where it answers, and what Bases decides.
     "src/runtime/runtime-request-builder.trigger-owner.test.ts",

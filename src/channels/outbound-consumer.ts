@@ -412,10 +412,11 @@ export function guardChannelOutboundJob(
   if (!guarded) return job;
   const guardText = options.guardKnowledgeText ?? ((value, row) => guardTextForGuardedSession(value, row).text);
   const text = guardText(content.text, guarded);
-  // A thread root card also shows its note (latest progress or result).
-  const threadCard = (content as { threadCard?: { note?: unknown } }).threadCard;
-  const note = typeof threadCard?.note === "string" ? guardText(threadCard.note, guarded) : undefined;
-  if (text === content.text && note === threadCard?.note) return job;
+  // A thread root card also shows its note (latest progress or result) and its decisions' questions, option labels and
+  // full texts: every text it shows passes the same guard.
+  const threadCard = (content as { threadCard?: GuardableThreadCard }).threadCard;
+  const guardedCard = threadCard ? guardThreadCardText(threadCard, (value) => guardText(value, guarded!)) : undefined;
+  if (text === content.text && guardedCard === threadCard) return job;
   return {
     ...job,
     request: {
@@ -423,9 +424,67 @@ export function guardChannelOutboundJob(
       content: {
         ...job.request.content,
         text,
-        ...(threadCard && note !== undefined ? { threadCard: { ...threadCard, note } } : {}),
+        ...(guardedCard ? { threadCard: guardedCard } : {}),
       } as ChannelOutboundJob["request"]["content"],
     },
+  };
+}
+
+interface GuardableThreadCard {
+  note?: unknown;
+  decisions?: Array<{
+    key?: unknown;
+    question?: unknown;
+    questionWithheld?: unknown;
+    options?: Array<{ label?: unknown; fullText?: unknown; contentWithheld?: unknown }>;
+  }>;
+}
+
+/** The card with each shown text guarded; the same object when nothing changed. */
+function guardThreadCardText<T extends GuardableThreadCard>(card: T, guard: (value: string) => string): T {
+  let changed = false;
+  const one = (value: unknown): unknown => {
+    if (typeof value !== "string") return value;
+    const next = guard(value);
+    if (next !== value) changed = true;
+    return next;
+  };
+  const note = one(card.note);
+  const decisions = card.decisions?.map((decision) => {
+    const key = decision.key !== undefined ? one(decision.key) : undefined;
+    const question = decision.question !== undefined ? one(decision.question) : undefined;
+    // The guard changed what the question (or its key) says here: the options may point at what it hid, so none of
+    // them keeps a direct button (the renderer leaves the decision to the form).
+    const questionWithheld = key !== decision.key || question !== decision.question;
+    return {
+      ...decision,
+      ...(decision.key !== undefined ? { key } : {}),
+      ...(decision.question !== undefined ? { question } : {}),
+      ...(questionWithheld ? { questionWithheld: true } : {}),
+      ...(decision.options
+        ? {
+            options: decision.options.map((option) => {
+              const label = one(option.label);
+              const fullText = option.fullText !== undefined ? one(option.fullText) : undefined;
+              // The guard changed what the option says here: a click would record text the person never saw, so the
+              // option keeps no direct button (the renderer leaves it to the form).
+              const withheld = label !== option.label || fullText !== option.fullText;
+              return {
+                ...option,
+                label,
+                ...(option.fullText !== undefined ? { fullText } : {}),
+                ...(withheld ? { contentWithheld: true } : {}),
+              };
+            }),
+          }
+        : {}),
+    };
+  });
+  if (!changed) return card;
+  return {
+    ...card,
+    ...(card.note !== undefined ? { note } : {}),
+    ...(decisions ? { decisions } : {}),
   };
 }
 
