@@ -108,22 +108,33 @@ normative: true
   `~/.bun/bin` gets it back at its next update or restart, even when the
   recorded PATH no longer has it. Only PATH is carried: every other variable
   still follows the caller, and the retained runtime context is still cleared.
-- No value held by the managed `<state dir>/.env` may reach PM2 (a started
-  process's stored environment, `dump.pm2`, or the environment of any `pm2`
-  child: start, restart, `jlist`, `info`, `save`, `delete`, `logs`; sync, async
-  or streaming). Every `pm2` spawn takes its environment from
-  `src/runtime/managed-env-values.ts` (`buildPm2Env` → `pm2LaunchEnv`, or
-  `pm2ReadEnv`), which re-reads the file and compares by value, so a process
-  that only inherited the environment is covered. A launch blanks each key the
-  file names whose value is the file's, absent or empty; a different value (the
-  operator's) passes. An unreadable file fails closed in Portuguese before PM2
-  runs. Exceptions, never filtered because Ravi computes and hands them to PM2
-  itself: `PATH`, `HOME`, `RAVI_STATE_DIR`, `PM2_HOME`, `RAVI_PM2_EXECUTABLE`,
-  `RAVI_BUNDLE`, `RAVI_DAEMON_CWD`, `RAVI_REPO`, and the runner's six behavior
-  flags `RAVI_CHANNELS_CONSUME_OUTBOUND`, `RAVI_LOG_LEVEL`,
-  `RAVI_SLACK_SUBSCRIPTION_SCOPE`, `RAVI_SLACK_THREAD_REPLY_MODE`,
-  `RAVI_SLACK_ROOT_REPLY_MODE`, `RAVI_SLACK_WORKING_REACTION`. A rollback runs
-  the previous release's own CLI, which follows that release's rules.
+- No managed `.env` key may reach PM2 with a value (a started process's stored
+  environment, `dump.pm2`, or the environment of any `pm2` child: start,
+  restart, `jlist`, `info`, `save`, `delete`, `logs`; sync, async or
+  streaming). A key is managed when the file names it now (any occurrence of a
+  repeated key) or when a loader in this process tree copied it from the file:
+  every loader (`src/cli/env-file.ts`, used by the CLI, the daemon and the Codex
+  hook) and `ravi runtime env set` record the names, never the values, in
+  `RAVI_ENV_FILE_KEYS`, which children inherit and PM2 receives. The filter
+  works by name, never by value, so a value rotated or removed from the file
+  after the process loaded it, a repeated key, and a process that only
+  inherited the environment are covered. Every `pm2` spawn takes its
+  environment from `src/runtime/managed-env-values.ts` (`buildPm2Env` →
+  `pm2LaunchEnv`, which blanks each managed key and carries the names, or
+  `pm2ReadEnv`, which drops them); a key the file never named passes. The
+  daemon and the runner reload the file with override, so the blank costs them
+  nothing. An unreadable file fails closed in Portuguese before PM2 runs.
+  Exceptions, passed by name whatever their value: `PATH`, `HOME`,
+  `RAVI_STATE_DIR`, `PM2_HOME`, `RAVI_PM2_EXECUTABLE`, `RAVI_BUNDLE`,
+  `RAVI_DAEMON_CWD`, `RAVI_REPO`, `RAVI_ENV_FILE_KEYS` (names only), and the
+  runner's six behavior flags `RAVI_CHANNELS_CONSUME_OUTBOUND`,
+  `RAVI_LOG_LEVEL`, `RAVI_SLACK_SUBSCRIPTION_SCOPE`,
+  `RAVI_SLACK_THREAD_REPLY_MODE`, `RAVI_SLACK_ROOT_REPLY_MODE`,
+  `RAVI_SLACK_WORKING_REACTION`. Ravi resolves the paths and the executable;
+  the runner flags come from the caller's environment or the previous
+  registration. All are operational settings and MUST NOT carry a secret: a
+  value put in one of them reaches PM2 and its dump. A rollback runs the
+  previous release's own CLI, which follows that release's rules.
 
 ## Waypoint and stability (supervisor)
 

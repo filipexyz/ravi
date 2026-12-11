@@ -273,23 +273,34 @@
   returns the PATH untouched, and `parsePm2Processes` reads `pm2_env.PATH` only
   when PM2 recorded one.
 - `bun test src/pm2.test.ts` ("managed .env values never reach PM2") MUST prove
-  that no value held by the managed `.env` reaches PM2 or its dump, whoever
-  loaded it: the filter re-reads the file and compares by value, applied last on
-  the fully composed environment (`buildPm2Env` after every override,
-  `pm2ReadEnv` for `pm2 jlist`, `pm2 info`, `pm2 save`). Each key the file names
-  is blanked when its value is the file's, absent or empty (a blank, because PM2
-  keeps an omitted key's old value on restart); `PATH`, `HOME`, `RAVI_STATE_DIR`
-  and `PM2_HOME` are kept; a value that differs from the file (the operator's)
-  passes; the keys Ravi computes (the exception list in SPEC) are never blanked,
-  so start and restart keep `RAVI_PM2_EXECUTABLE` even when the file names it.
-  It MUST cover the `ravi update` supervisor (its own environment, the
-  daemon/runner start and its reads), a child that inherits the environment, no
-  file (nothing filtered), an unreadable file (fails closed in Portuguese before
-  PM2 runs), and a real PM2 with its own `PM2_HOME` where a value stored by an
-  earlier start is gone from `jlist` and `dump.pm2` after `restart --update-env`
-  + `save` and never stored by a fresh start. The daemon and the channel runner
-  reload the file themselves with override (`src/cli/env.ts`). Going back to an
-  in-memory "loaded from the file" mark MUST fail the supervisor and child cases.
+  that no managed key reaches PM2 or its dump with a value, whoever loaded it:
+  the filter works by name (the keys the file names now, plus the names in
+  `RAVI_ENV_FILE_KEYS`), applied last on the fully composed environment
+  (`buildPm2Env` after every override, `pm2ReadEnv` for `pm2 jlist`,
+  `pm2 info`, `pm2 save`). Each managed key is blanked whatever its value (a
+  blank, because PM2 keeps an omitted key's old value on restart) and its name
+  goes along in `RAVI_ENV_FILE_KEYS`; a key the file never named passes; the
+  keys Ravi computes (the exception list in SPEC) are never blanked, so start
+  and restart keep `RAVI_PM2_EXECUTABLE` even when the file names it. It MUST
+  cover a value rotated and a key removed from the file after the process
+  loaded it (also with no file left), the `ravi update` supervisor (its own
+  environment, the daemon/runner start and its reads), a child that inherits
+  the environment, an unreadable file (fails closed in Portuguese before PM2
+  runs), and a real PM2 with its own `PM2_HOME` where a value stored by an
+  earlier start is gone from `jlist` and `dump.pm2` after
+  `restart --update-env` and `save`, and never stored by a fresh start. The
+  daemon and the channel runner reload the file themselves with override
+  (`src/cli/env.ts`, `src/daemon.ts`). Comparing by value, or ignoring the
+  recorded names, MUST fail it.
+- `bun test src/runtime/ravi-env-file.test.ts` MUST prove, through the real
+  loader (`applyRaviEnvFile`) with and without override, that a repeated key
+  ("keeps a repeated key out of PM2") and a key another process rotates or
+  removes while this one lives ("keeps a key out of PM2 after another process
+  rotates or removes it") stay out of `pm2LaunchEnv` and `pm2ReadEnv`, on the
+  loaded environment and on a plain copy; that the recorded names hold no
+  value; and that `ravi runtime env set` records the name, so the copy it
+  leaves after `unset` is still blanked. A loader or a `set` that stops
+  recording the names MUST fail it.
 - `bun test src/pm2.test.ts` ("every pm2 spawn uses the managed .env filter")
   MUST refuse any `spawn`/`spawnSync`/`execSync`/`execFile`/`execFileSync`/`run`
   of `pm2` whose environment is not `pm2ReadEnv`, `pm2JlistOptions` or

@@ -18,6 +18,7 @@ import { join } from "node:path";
 import { spawnSync } from "bun";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as writer from "./ravi-env-file.js";
+import { applyRaviEnvFile } from "../cli/env-file.js";
 
 // Execute the actual consumer without importing daemon.ts and starting services.
 // A change to the loader's boundaries intentionally requires updating this test.
@@ -32,14 +33,22 @@ const daemonLoader = new Function(
   "existsSync",
   "readFileSync",
   "log",
+  "applyRaviEnvFile",
   `${daemonSource.slice(loaderStart, loaderEnd)}\nloadEnvFile();`,
 );
 const writerPath = new URL("./ravi-env-file.ts", import.meta.url).pathname;
 
 function loadWithDaemon(stateDir: string): Record<string, string> {
   const processFixture = { env: {} as Record<string, string> };
-  daemonLoader(processFixture, join, () => stateDir, existsSync, readFileSync, { info() {} });
-  return processFixture.env;
+  daemonLoader(processFixture, join, () => stateDir, existsSync, readFileSync, { info() {} }, applyRaviEnvFile);
+  // The daemon records the names (never the values) it copied, for the PM2 filter (`RAVI_ENV_FILE_KEYS`).
+  const { RAVI_ENV_FILE_KEYS: names, ...env } = processFixture.env;
+  const copied = Object.keys(env)
+    .filter((key) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(key))
+    .sort()
+    .join(",");
+  if ((names ?? "") !== copied) throw new Error(`daemon loader recorded ${names ?? "nothing"}, copied ${copied}`);
+  return env;
 }
 
 type ChildResult = { ok: boolean; code?: string; message?: string };

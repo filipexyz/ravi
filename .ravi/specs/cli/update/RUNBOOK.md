@@ -53,12 +53,34 @@ no restart) or restart it from a login shell (`bash -lc 'ravi daemon restart -m 
 
 ## Secrets in an old PM2 dump
 
-From this version PM2 never receives the managed `.env` values (except the keys
-Ravi computes, listed in SPEC). A `~/.pm2/dump.pm2` written by an earlier version
-may still hold them: after the next restart by Ravi (`ravi daemon restart`,
-`ravi channels restart` or `ravi update`) regenerate it with `pm2 save --force`,
-twice (PM2 copies the previous dump to `dump.pm2.bak` before writing), and rotate
-any credential that was exposed there.
+From this version PM2 never receives a key the managed `.env` names, or that a
+Ravi process loaded from it before it changed (except the keys Ravi computes,
+listed in SPEC). A registration or a `dump.pm2` written by an earlier version
+may still hold the values, including keys already removed from the file. A
+restart of only one registration leaves the other one in the same dump, so
+clean every Ravi registration of that `PM2_HOME` (default `~/.pm2`; the
+namespace does not separate the dump):
+
+1. List the registrations without values:
+   `pm2 jlist | jq -r '.[] | "\(.pm_id) \(.name) \(.pm2_env.pm_exec_path)"'`.
+   Ravi's are `ravi`, `ravi-channels` and any other whose script is a Ravi
+   bundle (a replaced daemon left behind). Leave every other app alone.
+2. From the operator's terminal (a shell that does not export the
+   credentials), recreate the Ravi registrations instead of restarting them,
+   so none keeps an old environment: `ravi channels stop`, `ravi daemon stop`
+   (both remove the registration), `pm2 delete <pm_id>` for any leftover Ravi
+   registration from step 1, then `ravi daemon start` and
+   `ravi channels start`.
+3. Check by name, never printing a value. For each key the `.env` holds now
+   or held before (`RAVI_ENV_FILE_KEYS` in the old process lists the names),
+   this must print nothing:
+   `pm2 jlist | jq -r --arg k KEY '.[] | select((.pm2_env.env[$k] // "") != "") | .name'`.
+4. Run `pm2 save --force` twice: PM2 copies the previous dump to
+   `dump.pm2.bak` before writing, and `pm2 resurrect` falls back to the backup.
+   Then the same check on both files must print nothing:
+   `jq -r --arg k KEY '.[] | select(((.env // {})[$k] // .[$k] // "") != "") | .name' ~/.pm2/dump.pm2 ~/.pm2/dump.pm2.bak`.
+5. Rotate every credential that was in the old dump, its backup or a
+   registration.
 
 ## Detached runs
 

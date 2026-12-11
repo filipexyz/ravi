@@ -149,6 +149,7 @@ import {
 import { tightenStateDirPermissions } from "./security/state-dir-permissions.js";
 import { anchorStateDirEnv, getRestartReasonPath, resolveBootRestartReason } from "./runtime/restart-reason.js";
 import { getRaviStateDir } from "./utils/paths.js";
+import { applyRaviEnvFile } from "./cli/env-file.js";
 
 import { recordManagedRuntimeBoot } from "./runtime-process-identity.js";
 import { acquireDaemonSchemaOwnership, markDaemonSchemaReady } from "./db/daemon-schema-owner.js";
@@ -165,23 +166,8 @@ function loadEnvFile() {
     return;
   }
 
-  const content = readFileSync(envFile, "utf-8");
-  for (const line of content.split("\n")) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith("#")) continue;
-
-    const eqIndex = trimmed.indexOf("=");
-    if (eqIndex === -1) continue;
-
-    const key = trimmed.slice(0, eqIndex).trim();
-    let value = trimmed.slice(eqIndex + 1).trim();
-
-    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
-      value = value.slice(1, -1);
-    }
-
-    process.env[key] = value;
-  }
+  // The shared loader, with override: same parser as the CLI, and it records the names for the PM2 filter.
+  applyRaviEnvFile(process.env, envFile, true);
 
   log.info("Loaded environment from ~/.ravi/.env");
 }

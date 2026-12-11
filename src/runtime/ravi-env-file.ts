@@ -25,6 +25,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { getRaviStateDir } from "../utils/paths.js";
 import { describeResolvedSecretShapeMismatch } from "./credential-secret-shape.js";
 import { clearRaviEnvFileSourced, isRaviEnvFileSourced, markRaviEnvFileSourced } from "./ravi-env-file-origin.js";
+import { recordRaviEnvFileKeys } from "./managed-env-values.js";
 
 const ENV_DIR_MODE = 0o700;
 const ENV_FILE_MODE = 0o600;
@@ -201,6 +202,7 @@ function putRaviEnvKey(key: string, value: string, env: NodeJS.ProcessEnv, addOn
   mutateEnvFile(normalized, nextValue, env, addOnly);
   env[normalized] = nextValue;
   markRaviEnvFileSourced(env, normalized, nextValue, getRaviEnvFilePath(env));
+  recordRaviEnvFileKeys(env, [normalized]);
   const secret = isRaviEnvSecretKey(normalized);
   return {
     key: normalized,

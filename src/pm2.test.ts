@@ -779,7 +779,7 @@ describe("managed .env values never reach PM2", () => {
     }
   }
 
-  it("blanks each key the file names when the value is the file's, absent or empty; a different value passes", () => {
+  it("blanks each key the file names whatever its value (the file's, another, absent or empty)", () => {
     const file = {
       RAVI_TEST_SECRET: secret,
       RAVI_TEST_OTHER: "file-value",
@@ -789,13 +789,51 @@ describe("managed .env values never reach PM2", () => {
     withManaged(file, { RAVI_TEST_SECRET: secret, RAVI_TEST_OTHER: "operator", RAVI_TEST_ABSENT: undefined }, () => {
       const env = buildPm2Env();
       expect(env.RAVI_TEST_SECRET).toBe("");
-      expect(env.RAVI_TEST_OTHER).toBe("operator");
+      expect(env.RAVI_TEST_OTHER).toBe("");
       expect(env.RAVI_TEST_ABSENT).toBe("");
       expect(env.RAVI_TEST_EMPTY).toBe("");
       expect(JSON.stringify(env)).not.toContain(secret);
       const read = pm2ReadEnv();
       expect(read).not.toHaveProperty("RAVI_TEST_SECRET");
-      expect(read.RAVI_TEST_OTHER).toBe("operator");
+      expect(read).not.toHaveProperty("RAVI_TEST_OTHER");
+      // The names (never the values) go to PM2, so the started process keeps blanking them.
+      expect(env.RAVI_ENV_FILE_KEYS?.split(",")).toEqual(
+        expect.arrayContaining(["RAVI_TEST_ABSENT", "RAVI_TEST_EMPTY", "RAVI_TEST_OTHER", "RAVI_TEST_SECRET"]),
+      );
+    });
+    // A key the file never names passes.
+    withManaged({ RAVI_TEST_SECRET: secret }, { RAVI_TEST_UNRELATED: "operator" }, () => {
+      expect(buildPm2Env().RAVI_TEST_UNRELATED).toBe("operator");
+      expect(pm2ReadEnv().RAVI_TEST_UNRELATED).toBe("operator");
+    });
+  });
+
+  it("a value rotated or removed from the file after this process loaded it is still blanked", () => {
+    const rotated = `${secret}-rotated`;
+    // The loader ran at boot: it copied the value and recorded the name (`RAVI_ENV_FILE_KEYS`).
+    const loaded = {
+      RAVI_TEST_SECRET: secret,
+      RAVI_TEST_GONE: `${secret}-gone`,
+      RAVI_ENV_FILE_KEYS: "RAVI_TEST_GONE,RAVI_TEST_SECRET",
+    };
+    // Another process then rotated one key and removed the other.
+    withManaged({ RAVI_TEST_SECRET: rotated }, loaded, () => {
+      const env = buildPm2Env();
+      expect(env.RAVI_TEST_SECRET).toBe("");
+      expect(env.RAVI_TEST_GONE).toBe("");
+      expect(JSON.stringify(env)).not.toContain(secret);
+      const read = pm2ReadEnv();
+      expect(read).not.toHaveProperty("RAVI_TEST_SECRET");
+      expect(read).not.toHaveProperty("RAVI_TEST_GONE");
+      expect(JSON.stringify(read)).not.toContain(secret);
+      expect(env.RAVI_ENV_FILE_KEYS?.split(",")).toEqual(
+        expect.arrayContaining(["RAVI_TEST_GONE", "RAVI_TEST_SECRET"]),
+      );
+    });
+    // The file gone entirely: the recorded names still filter.
+    withManaged(null, loaded, () => {
+      expect(buildPm2Env().RAVI_TEST_GONE).toBe("");
+      expect(pm2ReadEnv()).not.toHaveProperty("RAVI_TEST_GONE");
     });
   });
 
@@ -813,7 +851,7 @@ describe("managed .env values never reach PM2", () => {
   it("an override cannot bring a file value back: the filter runs last", () => {
     withManaged({ RAVI_TEST_SECRET: secret }, {}, () => {
       expect(buildPm2Env({ RAVI_TEST_SECRET: secret }).RAVI_TEST_SECRET).toBe("");
-      expect(buildPm2Env({ RAVI_TEST_SECRET: "explicit" }).RAVI_TEST_SECRET).toBe("explicit");
+      expect(buildPm2Env({ RAVI_TEST_SECRET: "explicit" }).RAVI_TEST_SECRET).toBe("");
     });
   });
 

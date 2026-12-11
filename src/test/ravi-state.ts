@@ -18,6 +18,8 @@ const RAVI_STATE_LOCK_TIMEOUT_MS = 120_000;
 const pendingStateDirs = new Set<string>();
 let pendingStateCleanupRegistered = false;
 let previousAuditSuppression: string | undefined;
+// Names a loader recorded from the managed .env (`RAVI_ENV_FILE_KEYS`): they belong to the state dir, so each isolated state starts without them.
+let previousEnvFileKeys: string | undefined;
 let previousStateDir: string | undefined;
 
 export const RAVI_RUNTIME_CONTEXT_ENV_KEYS = [
@@ -140,6 +142,8 @@ export async function createIsolatedRaviState(prefix = "ravi-test-"): Promise<st
   process.env.RAVI_STATE_DIR = stateDir;
   previousAuditSuppression = process.env.RAVI_SUPPRESS_AUDIT_EVENTS;
   process.env.RAVI_SUPPRESS_AUDIT_EVENTS = "1";
+  previousEnvFileKeys = process.env.RAVI_ENV_FILE_KEYS;
+  delete process.env.RAVI_ENV_FILE_KEYS;
   return stateDir;
 }
 
@@ -206,6 +210,9 @@ export async function cleanupIsolatedRaviState(stateDir?: string | null): Promis
     process.env.RAVI_SUPPRESS_AUDIT_EVENTS = previousAuditSuppression;
   }
   previousAuditSuppression = undefined;
+  if (previousEnvFileKeys === undefined) delete process.env.RAVI_ENV_FILE_KEYS;
+  else process.env.RAVI_ENV_FILE_KEYS = previousEnvFileKeys;
+  previousEnvFileKeys = undefined;
   try {
     if (stateDir) {
       const removed = await removeStateDir(stateDir);

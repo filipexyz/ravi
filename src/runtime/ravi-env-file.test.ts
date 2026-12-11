@@ -12,6 +12,7 @@ import {
 } from "./ravi-env-file.js";
 import { pm2LaunchEnv, pm2ReadEnv } from "./managed-env-values.js";
 import { markRaviEnvFileSourced } from "./ravi-env-file-origin.js";
+import { applyRaviEnvFile } from "../cli/env-file.js";
 
 describe("ravi-env-file", () => {
   let previous: Record<string, string | undefined> = {};
@@ -187,12 +188,77 @@ describe("ravi-env-file", () => {
     unsetRaviEnvKey("CLAUDE_CODE_OAUTH_TOKEN");
     expect(process.env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
     expect(JSON.stringify(pm2ReadEnv(process.env))).not.toContain(token);
-    // After unset the file no longer names it: a stale inherited copy is the operator's to clear, not the file's.
-    expect(pm2LaunchEnv({ ...inherited }).CLAUDE_CODE_OAUTH_TOKEN).toBe(token);
+    // After unset the file no longer names it, but `set` recorded the name: a retained copy is still blanked.
+    expect(pm2LaunchEnv({ ...inherited }).CLAUDE_CODE_OAUTH_TOKEN).toBe("");
+    expect(pm2ReadEnv({ ...inherited })).not.toHaveProperty("CLAUDE_CODE_OAUTH_TOKEN");
 
+    // By name, whatever the value: the daemon and the runner reload the file with override anyway.
     setRaviEnvKey("CODEX_HOME", "/tmp/from-file");
     process.env.CODEX_HOME = "/tmp/from-caller";
-    expect(pm2ReadEnv(process.env).CODEX_HOME).toBe("/tmp/from-caller");
-    expect(pm2LaunchEnv(process.env).CODEX_HOME).toBe("/tmp/from-caller");
+    expect(pm2ReadEnv(process.env)).not.toHaveProperty("CODEX_HOME");
+    expect(pm2LaunchEnv(process.env).CODEX_HOME).toBe("");
+  });
+
+  it("keeps a key out of PM2 after another process rotates or removes it, through the loader's recorded names", () => {
+    // Synthetic values; never real credentials.
+    const old = ["FAKE_old", String(process.pid)].join("-");
+    const path = getRaviEnvFilePath();
+    writeFileSync(path, `RAVI_TEST_ROTATED=${old}\nRAVI_TEST_REMOVED=${old}-r\n`, { mode: 0o600 });
+    for (const override of [false, true]) {
+      // This process (daemon or CLI) loads the file and keeps the copies.
+      const env: NodeJS.ProcessEnv = { PATH: process.env.PATH, RAVI_STATE_DIR: process.env.RAVI_STATE_DIR };
+      applyRaviEnvFile(env, path, override);
+      expect(env.RAVI_ENV_FILE_KEYS).toBe("RAVI_TEST_REMOVED,RAVI_TEST_ROTATED");
+      expect(env.RAVI_ENV_FILE_KEYS).not.toContain(old);
+      // Another process rotates one key and removes the other while this one is still alive.
+      writeFileSync(path, "RAVI_TEST_ROTATED=FAKE_new\n", { mode: 0o600 });
+      // A child (the update supervisor, a reparented worker) inherits the plain copy.
+      for (const candidate of [env, JSON.parse(JSON.stringify(env)) as NodeJS.ProcessEnv]) {
+        const launch = pm2LaunchEnv(candidate);
+        expect(launch.RAVI_TEST_ROTATED).toBe("");
+        expect(launch.RAVI_TEST_REMOVED).toBe("");
+        const read = pm2ReadEnv(candidate);
+        expect(read).not.toHaveProperty("RAVI_TEST_ROTATED");
+        expect(read).not.toHaveProperty("RAVI_TEST_REMOVED");
+        expect(JSON.stringify([launch, read])).not.toContain(old);
+      }
+      writeFileSync(path, `RAVI_TEST_ROTATED=${old}\nRAVI_TEST_REMOVED=${old}-r\n`, { mode: 0o600 });
+    }
+  });
+
+  it("keeps a repeated key out of PM2, whichever occurrence the loader kept", () => {
+    // Synthetic values; never real credentials. An operator rotating by hand appends the new line and keeps the old.
+    const first = ["FAKE_first", String(process.pid)].join("-");
+    const second = ["FAKE_second", String(process.pid)].join("-");
+    const path = getRaviEnvFilePath();
+    writeFileSync(path, `RAVI_TEST_REPEATED=${first}\nRAVI_TEST_REPEATED=${second}\n`, { mode: 0o600 });
+
+    // The ordinary CLI (`ravi daemon restart`, `ravi update`) loads without override and keeps the FIRST occurrence;
+    // a runner loads with override and keeps the LAST. Both must be filtered.
+    for (const [override, kept] of [
+      [false, first],
+      [true, second],
+    ] as const) {
+      const env: NodeJS.ProcessEnv = { PATH: process.env.PATH, RAVI_STATE_DIR: process.env.RAVI_STATE_DIR };
+      applyRaviEnvFile(env, path, override);
+      expect(env.RAVI_TEST_REPEATED).toBe(kept);
+      // A plain copy as well: an inheriting process carries the value with no in-memory record.
+      for (const candidate of [env, { ...env }]) {
+        expect(pm2LaunchEnv(candidate).RAVI_TEST_REPEATED).toBe("");
+        expect(pm2ReadEnv(candidate)).not.toHaveProperty("RAVI_TEST_REPEATED");
+        const serialized = JSON.stringify([pm2LaunchEnv(candidate), pm2ReadEnv(candidate)]);
+        expect(serialized).not.toContain(first);
+        expect(serialized).not.toContain(second);
+      }
+    }
+
+    // A key the file never names passes.
+    const own = {
+      PATH: process.env.PATH,
+      RAVI_STATE_DIR: process.env.RAVI_STATE_DIR,
+      RAVI_TEST_UNRELATED: "from-shell",
+    };
+    expect(pm2LaunchEnv(own).RAVI_TEST_UNRELATED).toBe("from-shell");
+    expect(pm2ReadEnv(own).RAVI_TEST_UNRELATED).toBe("from-shell");
   });
 });
