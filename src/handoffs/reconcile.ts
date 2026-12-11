@@ -1,3 +1,5 @@
+import { dbListTriggers } from "../triggers/triggers-db.js";
+import { redactDiagnosticText } from "../utils/error-diagnostic.js";
 import { logger } from "../utils/logger.js";
 import {
   type HandoffPullTarget,
@@ -119,7 +121,32 @@ export interface HandoffDeliveryPorts {
     repo: string;
     pr: number;
   }) => Promise<PullRequestSnapshot | { merged: boolean } | null>;
+  /**
+   * Told which waits the PR reads closed this tick (ended PR or old head), so a channel adapter can retire the
+   * review threads they belonged to. Best effort: a failure is logged and never undoes the closes.
+   */
+  waitsClosedByPullRequest?: (closed: readonly Handoff[]) => Promise<void>;
+  /** The repositories whose PRs may be read; defaults to the ones this install follows (`followedRepositoriesHere`). */
+  followedRepositories?: () => ReadonlySet<string>;
 }
+
+/**
+ * The repositories this install follows: any enabled `gh-follow:<owner/repo>#<n>` trigger. The runtime's GitHub
+ * credential reads only PRs of these (the #944 rule: a thread cannot point the credential at a repository of its
+ * choosing). By repository and not by PR, because a PR's own follow is removed once it merges and its waits must
+ * still close; a PR followed here is always of a followed repository. A wait on a PR of any other repository is
+ * never read: it stays open (reminded as before) and the audit says it was not read.
+ */
+export function followedRepositoriesHere(): ReadonlySet<string> {
+  const repos = new Set<string>();
+  for (const trigger of dbListTriggers({ enabledOnly: true })) {
+    const match = /^gh-follow:([^#\s]+)#\d+$/i.exec(trigger.name);
+    if (match) repos.add(match[1]!.toLowerCase());
+  }
+  return repos;
+}
+
+const NOT_FOLLOWED_REASON = "the PR is of a repository this install does not follow: not read";
 
 let registered: HandoffDeliveryPorts = {};
 
@@ -169,12 +196,17 @@ async function closeWaitsOnPullRequestLifecycle(
   read: NonNullable<HandoffDeliveryPorts["readPullRequestState"]>,
   now: number,
   timeoutMs: number,
+  followedRepositories: () => ReadonlySet<string> = followedRepositoriesHere,
 ): Promise<{ closed: Handoff[]; ended: number; superseded: number; deferred: Set<string> }> {
   const byPr = new Map<
     string,
     { repo: string; pr: number; waits: Array<{ handoff: Handoff; target: HandoffPullTarget }> }
   >();
+  let followed: ReadonlySet<string> | null = null;
   for (const entry of tieWaitsToPullRequests(open)) {
+    // Never read a PR of a repository this install does not follow; that wait keeps its other paths.
+    followed ??= followedRepositories();
+    if (!followed.has(entry.target.repo.toLowerCase())) continue;
     const key = prKey(entry.target);
     const group = byPr.get(key) ?? { repo: entry.target.repo, pr: entry.target.pr, waits: [] };
     group.waits.push(entry);
@@ -294,17 +326,34 @@ async function reconcileOnce(options: {
       ports.readPullRequestState,
       now,
       Math.min(timeoutMs, HANDOFF_PR_READ_TIMEOUT_MS),
+      ports.followedRepositories,
     );
     // A PR read that failed is logged and retried next minute; it is not a delivery failure.
     prClosed = result.ended;
     prSuperseded = result.superseded;
     deferred = result.deferred;
+    if (result.closed.length > 0 && ports.waitsClosedByPullRequest) {
+      try {
+        await withTimeout(ports.waitsClosedByPullRequest(result.closed), "Review thread retirement", timeoutMs);
+      } catch (error) {
+        log.warn("Review threads of closed waits not retired; auto-close still applies", {
+          waits: result.closed.length,
+          error: errorMessage(error),
+        });
+      }
+    }
     // Read the waits again: another path (the PR watch event, a parent ack) may have closed some while the PRs were
     // being read, and a reminder must not name a wait that is no longer open (review of #1435, B3).
     all = listHandoffs();
   }
   const plan = planHandoffActions(all, now);
   plan.nudge = plan.nudge.filter((handoff) => !deferred.has(handoff.id));
+  // The owner is not told of a wait whose PR was never read yet either: it may be a PR that ended.
+  for (const [parent, group] of plan.escalate) {
+    const kept = group.filter((handoff) => !deferred.has(handoff.id));
+    if (kept.length) plan.escalate.set(parent, kept);
+    else plan.escalate.delete(parent);
+  }
 
   for (const handoff of plan.expire) {
     const acked = acknowledgeHandoff(handoff.id, "expired: no action for 7 days", now);
@@ -477,7 +526,13 @@ export interface HandoffAuditFinding {
 export async function auditHandoffPullRequests(
   open: readonly Handoff[],
   read: NonNullable<HandoffDeliveryPorts["readPullRequestState"]>,
-  options: { maxPrs?: number; timeoutMs?: number; budgetMs?: number; now?: number } = {},
+  options: {
+    maxPrs?: number;
+    timeoutMs?: number;
+    budgetMs?: number;
+    now?: number;
+    followedRepositories?: () => ReadonlySet<string>;
+  } = {},
 ): Promise<{ findings: HandoffAuditFinding[]; prsRead: number; readFailures: number }> {
   const now = options.now ?? Date.now();
   const waits = open.filter((handoff) => handoff.status === "open");
@@ -489,7 +544,7 @@ export async function auditHandoffPullRequests(
       age: now - handoff.createdAt,
       ...(isPlainShaWait(handoff)
         ? {
-            untiedReason: `no PR tied to this wait: it never closes by itself; tie it with \`ravi sessions report --awaiting ${handoff.kind} --ref ${handoff.ref!.trim()} --pr <owner/repo#n>\` from its thread`,
+            untiedReason: `no PR tied to this wait: it never closes by itself; tie it from its thread with \`ravi sessions report --awaiting ${handoff.kind} --ref <owner/repo#n>@${handoff.ref!.trim()}\``,
           }
         : {}),
     })),
@@ -511,7 +566,12 @@ export async function auditHandoffPullRequests(
 export async function auditPullTargets(
   items: ReadonlyArray<{ id: string; target: HandoffPullTarget | null; age?: number; untiedReason?: string }>,
   read: NonNullable<HandoffDeliveryPorts["readPullRequestState"]>,
-  options: { maxPrs?: number; timeoutMs?: number; budgetMs?: number } = {},
+  options: {
+    maxPrs?: number;
+    timeoutMs?: number;
+    budgetMs?: number;
+    followedRepositories?: () => ReadonlySet<string>;
+  } = {},
 ): Promise<{
   findings: Array<{ id: string; verdict: HandoffAuditVerdict; pr: string | null; reason: string | null }>;
   prsRead: number;
@@ -525,8 +585,12 @@ export async function auditPullTargets(
   const snapshots = new Map<string, PullRequestSnapshot | Error>();
   let prsRead = 0;
   let readFailures = 0;
+  const followed = items.some((item) => item.target)
+    ? (options.followedRepositories ?? followedRepositoriesHere)()
+    : new Set<string>();
+  const readable = (target: HandoffPullTarget) => followed.has(target.repo.toLowerCase());
   for (const { target } of items) {
-    if (!target) continue;
+    if (!target || !readable(target)) continue;
     const key = prKey(target);
     if (snapshots.has(key) || snapshots.size >= maxPrs) continue;
     const remaining = deadline - Date.now();
@@ -551,6 +615,7 @@ export async function auditPullTargets(
   const findings = items.map(({ id, target, age, untiedReason }) => {
     if (!target) return { id, verdict: "untied" as const, pr: null, reason: untiedReason ?? null };
     const pr = prKey(target);
+    if (!readable(target)) return { id, verdict: "unread" as const, pr, reason: NOT_FOLLOWED_REASON };
     const snapshot = snapshots.get(pr);
     if (!snapshot)
       return {
@@ -559,7 +624,9 @@ export async function auditPullTargets(
         pr,
         reason: `audit limit reached (at most ${HANDOFF_AUDIT_MAX_PRS} PRs and ${HANDOFF_AUDIT_BUDGET_MS / 1000} s per run)`,
       };
-    if (snapshot instanceof Error) return { id, verdict: "unread" as const, pr, reason: snapshot.message };
+    // The read's own error text, redacted like every other diagnostic the CLI prints.
+    if (snapshot instanceof Error)
+      return { id, verdict: "unread" as const, pr, reason: redactDiagnosticText(snapshot.message) };
     const verdict = pullRequestWaitVerdict(target, snapshot, age);
     return verdict.verdict === "live"
       ? { id, verdict: "live" as const, pr, reason: null }

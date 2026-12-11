@@ -70,3 +70,11 @@
   - no minimum age.
 
   Survives: dropping the request-id tie-break from the one-query sweep, because SQLite's plan returns request-id order for those rows anyway. The listing query keeps the tie-break as the contract, and the test pins the order.
+- (11/12, review threads end with their PR) `src/channels/slack/thread-list-audit.test.ts` ("a PR whose head moves twice and then merges…"): one runtime review per head of PR 1600 (A, then B, then C, each declared as its head becomes current); the reads find the head on B, then on C, then the PR merged. It ends with 0 review threads open and 0 pending waits of those reviews, the old head's wait superseded with no acknowledgement (`PR head moved: <sha7>`), the last one `PR merged`. A study thread, a review titled by hand and a runtime review of another PR whose wait named this one stay open, and the parent gets no prompt. `thread-lifecycle.test.ts` ("reminds the parent of every open handoff…"): a reminder lists the due wait and the never-reminded one, and only counts the two already reminded. Mutants (retire any thread, retire without matching the brief's PR and SHA, no retirement call, the reminder listing every wait) each fail a test.
+- (11/12, review of #1435, round 3) `handoff-pr-lifecycle.test.ts`:
+  - "reads only PRs of a repository this install follows…": a merged PR of a followed repository closes its wait, even with its own follow gone. A wait on another repository's PR is never read, is still reminded, and the audit reports it `unread` ("not followed: not read") without reading.
+  - "the audit prints a read failure redacted…": a token in the read error does not reach the reason.
+  - "the owner is not told of a wait whose PR was never read either": 11 PRs, 10 reads, no owner notice.
+
+  Mutants (the followed-repository check off in the reconciler, the same check off in the audit, the owner escalation not deferred, the redaction removed) each fail a test.
+

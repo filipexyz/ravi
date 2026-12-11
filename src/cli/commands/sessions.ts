@@ -9520,7 +9520,8 @@ export class SessionCommands {
         sessionKey: listed.parentSessionKey,
         sessionName: listed.parentSessionName,
       },
-      includeClosed: state === "all",
+      // Legacy field: true whenever closed threads can appear (`closed` or `all`); `state` says which.
+      includeClosed: state !== "open",
       state,
       limit,
       offset,

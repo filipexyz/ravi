@@ -4246,6 +4246,14 @@ describe("SessionCommands attach hints", () => {
         ref: null,
         closedReason: "done",
       });
+    // Only PRs of a repository this install follows are read (any follow of the repository).
+    const { dbCreateTrigger, dbDeleteTrigger } = await import("../../triggers/triggers-db.js");
+    const follow = dbCreateTrigger({
+      name: "gh-follow:filipexyz/ravi#1435",
+      topic: "ravi.watch.github.>",
+      message: "follow",
+      replySession: "dev-slack-t-1713000000000100",
+    });
     const reads: string[] = [];
     setReviewGithubReadForTest(async (endpoint) => {
       reads.push(endpoint);
@@ -4263,7 +4271,7 @@ describe("SessionCommands attach hints", () => {
         ]),
       );
       expect(result.audit.findings.find((f: any) => f.handoffId === plain.id)?.reason).toContain(
-        `--awaiting instruction --ref ${head} --pr <owner/repo#n>`,
+        `--awaiting instruction --ref <owner/repo#n>@${head}`,
       );
       expect(reads.sort()).toEqual(["repos/filipexyz/ravi/pulls/1500", "repos/filipexyz/ravi/pulls/1501"]);
       // With --all the history shows the newest 100 rows, and the audit still covers every open wait.
@@ -4285,6 +4293,7 @@ describe("SessionCommands attach hints", () => {
     } finally {
       setReviewGithubReadForTest(null);
       setHandoffEventPublisherForTest(null);
+      dbDeleteTrigger(follow.id);
       for (const open of listOpenHandoffs()) await acknowledgeHandoffById(open.id, "test reset");
     }
   });
@@ -4955,7 +4964,8 @@ describe("SessionCommands attach hints", () => {
       offset: 20,
       total: 1,
       openTotal: 1,
-      includeClosed: false,
+      // Legacy field: true whenever closed threads can appear.
+      includeClosed: true,
     });
     const human = await captureLogsAsync(() => commands.threads());
     expect(human).toContain("open Slack threads for dev-slack: 1-1 of 1 (1 open)");

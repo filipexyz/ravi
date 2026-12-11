@@ -71,7 +71,10 @@ import { registerOmieConversationAuthority } from "./apps/omie-orders/conversati
 import { registerHandoffDeliveryPorts } from "./handoffs/reconcile.js";
 import { registerDefaultHandoffOwnerPort, registerDefaultHandoffPullRequestReader } from "./handoffs/service.js";
 import { startHandoffPullRequestListener } from "./handoffs/pr-events.js";
-import { createSlackThreadHandoffParentNotifier } from "./channels/slack/thread-lifecycle.js";
+import {
+  closeReviewThreadsOfClosedWaits,
+  createSlackThreadHandoffParentNotifier,
+} from "./channels/slack/thread-lifecycle.js";
 import { registerOmieProviderReads } from "./apps/omie-orders/provider-reads.js";
 import { registerYouTubeProviderReads } from "./apps/youtube/provider-reads.js";
 import {
@@ -787,7 +790,13 @@ export async function startDaemon() {
 
   // Composition knows channels; the Omie executor does not. It asks the adapter of its configured channel type.
   registerOmieConversationAuthority(createSlackOmieConversationAuthority());
-  registerHandoffDeliveryPorts({ notifyParent: createSlackThreadHandoffParentNotifier() });
+  registerHandoffDeliveryPorts({
+    notifyParent: createSlackThreadHandoffParentNotifier(),
+    // The review threads of waits a PR read closed are retired at once (the PR ended or moved to another head).
+    waitsClosedByPullRequest: async (closed) => {
+      await closeReviewThreadsOfClosedWaits(closed);
+    },
+  });
   registerDefaultHandoffOwnerPort();
   registerDefaultHandoffPullRequestReader();
   handoffPullRequestListener = startHandoffPullRequestListener();
