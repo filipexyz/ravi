@@ -147,3 +147,8 @@ Expected:
   foreign pending approval is not resumed.
 - `src/signals/watch/cloud-login-owner-alert.test.ts`: after a restart the sweep
   waits on the sent link, sends no second link, and tells the owner the outcome.
+- `src/cloud-auth/client.test.ts`: a Console HTTP 402 is `CONSOLE_PAYMENT_REQUIRED` (status 402), a 400 stays
+  `PAYLOAD_INVALID`; a mutant that drops the 402 mapping fails.
+- `src/cloud-auth/errors.test.ts`: `CONSOLE_PAYMENT_REQUIRED` has a stable public message, is not retryable, never
+  carries the provider body, and its suggested action points the operator to the Console, never "correct the command
+  input"; a mutant that restores that action fails.

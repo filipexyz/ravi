@@ -988,6 +988,7 @@ function statusToErrorCode(status: number, options: { authFlow?: boolean } = {})
   if (status === 409) return options.authFlow === false ? "CONFLICT" : "AUTH_PENDING";
   if (status === 408 || status === 425) return "AUTH_PENDING";
   if (status === 429) return "RATE_LIMITED";
+  if (status === 402) return "CONSOLE_PAYMENT_REQUIRED";
   if (status >= 500) return "SERVER_UNAVAILABLE";
   return "PAYLOAD_INVALID";
 }
@@ -1004,6 +1005,8 @@ function defaultErrorMessage(code: string): string {
       return "This local Ravi installation was revoked. Run `ravi login` again.";
     case "RATE_LIMITED":
       return "Console rate limit reached. Try again later.";
+    case "CONSOLE_PAYMENT_REQUIRED":
+      return "The Console refused the request with HTTP 402 (a plan, payment or project limit).";
     case "SERVER_UNAVAILABLE":
       return "Console is unavailable. Try again later.";
     case "KNOWLEDGE_TURN_NOT_OPERATOR":

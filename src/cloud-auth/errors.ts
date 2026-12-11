@@ -11,6 +11,8 @@ export const CLOUD_AUTH_ERROR_CODES = [
   "PUBLISH_NOT_ALLOWED",
   "DOMAIN_SETUP_REQUIRED",
   "PAYLOAD_INVALID",
+  // HTTP 402: the Console refused for a plan, payment or project limit. Not an input error, and repeating the same call does not help.
+  "CONSOLE_PAYMENT_REQUIRED",
   "RATE_LIMITED",
   "SERVER_UNAVAILABLE",
   "HOST_UNREACHABLE",

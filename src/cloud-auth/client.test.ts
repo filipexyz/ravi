@@ -411,6 +411,30 @@ describe("ConsoleApiClient", () => {
     });
   });
 
+  it("types an HTTP 402 from the Console as a payment or limit refusal, not as invalid input", async () => {
+    const client = new ConsoleApiClient({
+      consoleUrl: "https://console.example",
+      fetch: async () => jsonResponse({ message: "payment required", requestId: "req_402" }, 402),
+    });
+
+    await expect(client.exchange({ installationId: "ins_123", deviceCode: "device-secret" })).rejects.toMatchObject({
+      code: "CONSOLE_PAYMENT_REQUIRED",
+      status: 402,
+    });
+  });
+
+  it("keeps a 400 from the Console as invalid input", async () => {
+    const client = new ConsoleApiClient({
+      consoleUrl: "https://console.example",
+      fetch: async () => jsonResponse({ message: "bad input" }, 400),
+    });
+
+    await expect(client.exchange({ installationId: "ins_123", deviceCode: "device-secret" })).rejects.toMatchObject({
+      code: "PAYLOAD_INVALID",
+      status: 400,
+    });
+  });
+
   it("prefers the Retry-After header over a body retry_after hint", async () => {
     const client = new ConsoleApiClient({
       consoleUrl: "https://console.example",

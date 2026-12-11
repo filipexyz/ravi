@@ -432,6 +432,7 @@ Recognized auth/publish errors include:
 - `PROJECT_ACCESS_DENIED`
 - `PUBLISH_NOT_ALLOWED`
 - `PAYLOAD_INVALID`
+- `CONSOLE_PAYMENT_REQUIRED` — the Console answered HTTP 402: a plan, payment or project limit, never an input error. Not retryable; the suggested action points the operator to the Console and does not say to correct the command input. Any other 4xx without a Console code of its own stays `PAYLOAD_INVALID`.
 - `RATE_LIMITED`
 - `SERVER_UNAVAILABLE`
 - `HOST_UNREACHABLE` — Console HTTPS failed from a provider sandbox. The host CLI can still reach Console. This is not a generic Console outage and MUST NOT be inferred from unused runtime providers such as `pi`.
