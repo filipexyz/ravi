@@ -430,6 +430,19 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
     expect((published[0]!.payload.context as Record<string, unknown>).isGroup).toBe(false);
   });
 
+  it("reads a typed command at the start of the body that follows a delivery prefix, and not later in the text", async () => {
+    const runner = service();
+    await runner.handleEnvelope(
+      messageEnvelope("env-prefix", ">> #resumo depois do prefixo", { ts: "1713000000.000990" }),
+    );
+    expect(published).toHaveLength(1);
+    expect(commandsOf(published[0])).toHaveLength(1);
+    expect(String(published[0]!.payload.prompt)).toContain("Resuma em tres linhas: depois do prefixo");
+    // A hashtag later in the text is no invocation.
+    await runner.handleEnvelope(messageEnvelope("env-late", "olha isso #resumo a", { ts: "1713000000.000991" }));
+    expect(commandsOf(published[1])).toEqual([]);
+  });
+
   it("answers in a DM too, in the session of the person's DM", async () => {
     const runner = service();
     await slash(runner, "env-dm", "resumo x", { channel: "D0DM" });
