@@ -5,7 +5,8 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { sleep, spawn } from "bun";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { nats } from "../nats.js";
@@ -54,6 +55,106 @@ describe("shared inbound command step", () => {
     source,
     context,
   });
+  /**
+   * Two processes of one installation decide the same message at the same time. The window between "is there a trace?"
+   * and the INSERT is held open by a write lock the test keeps: the two processes pass their check (nothing is there),
+   * and only a check and an insert in ONE write transaction leave a single row.
+   */
+  for (const kind of ["command.failed", "command.invoked"] as const) {
+    it(`serializes two process writers of the same command trace (${kind})`, async () => {
+      const dir = mkdtempSync(join(tmpdir(), "ravi-trace-race-"));
+      const script = join(dir, "writer.ts");
+      writeFileSync(
+        script,
+        `import { existsSync, writeFileSync } from "node:fs";
+const [inboundPath, indexPath, routerDbPath, kind, ready, go, cwd] = process.argv.slice(2);
+const inbound = await import(inboundPath);
+const { RaviCommandError } = await import(indexPath);
+const { getDb } = await import(routerDbPath);
+getDb();
+const source = { channel: "any", accountId: "a", chatId: "c" };
+const trace = (messageId) => {
+  const context = { messageId, chatId: "c" };
+  if (kind === "command.failed") {
+    inbound.traceInboundRaviCommandOnce(
+      { rawText: "#fechado x", sessionName: "alpha", sessionKey: "agent:alpha:race", agent: { id: "alpha", cwd }, source, context },
+      { status: "failed", failure: new RaviCommandError("Command is disabled.", "disabled_command", "fechado") },
+    );
+  } else {
+    inbound.traceAcceptedRaviCommand({
+      sessionKey: "agent:alpha:race",
+      sessionName: "alpha",
+      agentId: "alpha",
+      prompt: { commands: [{ id: "resumo", scope: "agent", originalText: "#resumo x" }], source, context },
+    });
+  }
+};
+// One write of a message of its own first: whatever the first write of a process sets up is done before the race.
+trace("m-warm-" + process.pid);
+writeFileSync(ready, "1");
+while (!existsSync(go)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+trace("m-race");
+`,
+      );
+      const procs: Array<ReturnType<typeof spawn>> = [];
+      const readyFiles = [join(dir, "ready-1"), join(dir, "ready-2")];
+      const go = join(dir, "go");
+      const database = getDb();
+      let locked = false;
+      try {
+        for (const ready of readyFiles) {
+          procs.push(
+            spawn(
+              [
+                "bun",
+                script,
+                join(import.meta.dir, "inbound.ts"),
+                join(import.meta.dir, "index.ts"),
+                join(import.meta.dir, "..", "router", "router-db.ts"),
+                kind,
+                ready,
+                go,
+                cwd,
+              ],
+              { env: { ...process.env }, stdout: "pipe", stderr: "pipe" },
+            ),
+          );
+        }
+        const deadline = Date.now() + 40_000;
+        while (!readyFiles.every((file) => existsSync(file))) {
+          if (Date.now() > deadline) throw new Error("the writers did not start");
+          await sleep(50);
+        }
+        // The window: from here the write lock is held, so both pass their check and both wait to write.
+        database.exec("BEGIN IMMEDIATE");
+        locked = true;
+        writeFileSync(go, "1");
+        await sleep(1_500);
+        database.exec("COMMIT");
+        locked = false;
+        const results = await Promise.all(
+          procs.map(async (proc) => ({
+            code: await proc.exited,
+            stderr: await new Response(proc.stderr as ReadableStream).text(),
+          })),
+        );
+        for (const result of results)
+          expect({ code: result.code, stderr: result.stderr.slice(0, 400) }).toEqual({
+            code: 0,
+            stderr: expect.any(String),
+          });
+      } finally {
+        if (locked) database.exec("ROLLBACK");
+        for (const proc of procs) proc.kill();
+        rmSync(dir, { recursive: true, force: true });
+      }
+      const rows = database
+        .prepare("SELECT COUNT(*) AS n FROM session_events WHERE event_type = ? AND message_id = 'm-race'")
+        .get(kind) as { n: number };
+      expect(rows.n).toBe(1);
+    }, 90_000);
+  }
+
   const events = (type: string) =>
     getDb().prepare("SELECT status, error FROM session_events WHERE event_type = ?").all(type) as Array<{
       status: string;

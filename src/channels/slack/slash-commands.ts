@@ -2,7 +2,7 @@
  * Slack slash commands (`/ravi`): control for Ravi, not a message to an agent.
  *
  * A command never opens an agent turn and never spends model tokens. The
- * Socket Mode runner acks it within Slack's 3 s, verifies where it came from
+ * Socket Mode runner acks it first, verifies where it came from
  * and publishes `ravi.inbound.command`; the daemon resolves the person, the
  * session of the chat the command was typed in, checks that person's authority
  * and answers through the stored `response_url`. This module is the part both

@@ -36,7 +36,7 @@ import {
   createSlackThreadLifecycle,
   markSlackThreadRootDelivered,
 } from "./thread-lifecycle-store.js";
-import { SLACK_COMMAND_MAX_TEXT_LENGTH } from "./slash-commands.js";
+import { SLACK_COMMAND_MAX_TEXT_LENGTH, SLACK_COMMAND_RAW_TEXT_CAP } from "./slash-commands.js";
 import { SlackApiError } from "./client.js";
 import { pruneProcessedSlackInboundEnvelopes } from "./inbound-inbox.js";
 import { SlackSocketModeService, type SlackSocketModeServiceOptions } from "./socket-mode.js";
@@ -516,7 +516,10 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
     const releaseMembership = new Promise<void>((resolve) => {
       release = resolve;
     });
+    // What was acked at the very moment Slack is asked (synchronously, not after a continuation).
+    let acksAtEntry: Array<[string, unknown, number, number]> | null = null;
     conversationInfo = async () => {
+      acksAtEntry = [...acks];
       entered();
       await releaseMembership;
       return { ok: true, channel: { is_member: true } };
@@ -530,6 +533,7 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
       await enteredMembership;
       // Slack is still being asked: the ack is already out, empty, with nothing prepared and nothing published.
       expect(acks).toEqual([["env-ack-order", undefined, 0, 0]]);
+      expect(acksAtEntry).toEqual([["env-ack-order", undefined, 0, 0]]);
     } finally {
       release();
     }
@@ -540,6 +544,19 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
     } finally {
       prepare.mockRestore();
     }
+  });
+
+  it("uses the entire raw allowance including separators before counting the argument", async () => {
+    const runner = service();
+    // Exactly the allowance of the raw text, with a one-character argument after a long run of separators.
+    await slash(runner, "env-raw-exact", `resumo${" ".repeat(SLACK_COMMAND_RAW_TEXT_CAP - 7)}a`);
+    expect(published).toHaveLength(1);
+    expect(commandsOf(published[0])[0]?.arguments).toBe("a");
+    expect(sentToPerson()).toEqual([]);
+    // One more separator is past the allowance: refused, privately, and nothing more is published.
+    await slash(runner, "env-raw-over", `resumo${" ".repeat(SLACK_COMMAND_RAW_TEXT_CAP - 6)}a`);
+    expect(published).toHaveLength(1);
+    expect(sentToPerson()).toHaveLength(1);
   });
 
   it("answers in a DM too, in the session of the person's DM", async () => {
@@ -663,6 +680,8 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
       }
       expect(published).toEqual([]);
       expect(sentToPerson()).toHaveLength(4);
+      // Said only on the response URL: nothing of it reaches the chat.
+      expect(chatPosts).toEqual([]);
       // The unconfirmed sentence, never the neutral one ("Ravi does not answer you here" would be a claim), and
       // no invitation to send it again right now.
       for (const said of sentToPerson()) {
@@ -683,11 +702,16 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
         publishInteraction: async () => {},
         webClient: {
           authTest: async () => ({ ok: true, bot_id: "BLOCAL", user_id: "ULOCAL", team_id: "T1" }),
+          postMessage: async (input: Record<string, unknown>) => {
+            chatPosts.push(input);
+            return { ok: true, ts: "1713000000.999998" };
+          },
         } as never,
       });
       posts.length = 0;
       await slash(noCall, "env-nocall", "resumo a");
       expect(published).toEqual([]);
+      expect(chatPosts).toEqual([]);
       expect(sentToPerson()).toHaveLength(1);
       expect(sentToPerson()[0]).toContain("Não consegui confirmar o estado deste comando");
     });

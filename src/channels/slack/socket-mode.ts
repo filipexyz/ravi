@@ -1117,7 +1117,7 @@ export class SlackSocketModeService {
 
   /**
    * A slash command (`/ravi`, spec channels/slack/commands). Slack gets its
-   * ack first, inside 3 s: a static answer (help, usage) rides in the ack and
+   * ack first: a static answer (help, usage) rides in the ack and
    * every other command gets an empty one. Then the origin is verified, and the
    * command is one of two things. A control is published for the daemon, which
    * answers through `response_url`; it never becomes an agent prompt. A command

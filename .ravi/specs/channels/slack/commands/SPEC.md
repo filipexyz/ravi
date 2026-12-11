@@ -110,7 +110,7 @@ answered at once and privately.
 
 ### Runner (Socket Mode)
 
-- A `slash_commands` envelope MUST be acked first, inside Slack's 3 seconds.
+- A `slash_commands` envelope with an envelope ID MUST be acknowledged first.
   For a control, help, usage and a word that cannot be a command name are static:
   the ack MUST carry their ephemeral message when Slack accepts a payload in the
   ack (`accepts_response_payload`), and every other control MUST get an empty ack.
@@ -183,9 +183,10 @@ answered at once and privately.
   `is_im` and the other party is the person who typed it). Any doubt (no answer, an
   error, a timeout, a client without the call) MUST refuse: closed, never open. A
   confirmed answer MAY be remembered for a minute. The kind of conversation (DM or
-  not) MUST be the stored one, not a guess from the shape of its id. A refusal MUST
-  say one neutral sentence on the response URL and leave no chat record, review
-  request, message, session or receipt of its own.
+  not) MUST be the stored one, not a guess from the shape of its id. An unknown
+  conversation or a confirmed absence gets the neutral sentence on the response URL. An
+  indeterminate membership gets the unconfirmed-state response on that URL. Neither
+  outcome creates a chat record, review request, message, session or receipt of its own.
 - The agent that answers is the route's, the way a message resolves it, and a thread
   opened with `create-thread --agent` runs as that agent, not as the route's: the
   command MUST be prepared from the agent that will actually answer, resolved without
