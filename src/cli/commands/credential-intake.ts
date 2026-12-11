@@ -479,8 +479,7 @@ Example: ravi credentials request connection:slack:secondary --user U123ABC
         if (asJson) console.log(JSON.stringify(result));
         else if (result.status === "pending") {
           console.log(
-            "Credential request: pending. A gravação começou e ainda não foi confirmada; não peça o valor de novo. " +
-              `Consulte de novo com \`ravi credentials request-status ${target} ${requestId}\`; se continuar pending, o destino fica bloqueado até um operador inspecionar o armazenamento.`,
+            `Credential request: pending. Aguarde, consulte o mesmo pedido com \`ravi credentials request-status ${target} ${requestId}\` e não peça o valor de novo.`,
           );
         } else console.log(`Credential request: ${result.status}.`);
         return result;

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { existsSync, rmSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, existsSync, rmSync, statSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { parseSlackSecretPayload } from "../channels/slack/credentials.js";
 import { getDb } from "../router/router-db.js";
 import { RaviEnvFileError } from "../runtime/ravi-env-file.js";
@@ -504,10 +504,6 @@ describe("link credential intake", () => {
     });
     expect(existsSync(keyPathFor(old.id))).toBe(false);
     expect(existsSync(keyPathFor(fresh.id))).toBe(true);
-    // A claimed key belongs to the read storing it; once the row closes, the sweep removes it.
-    claimLinkIntakeRequest(fresh.id, RECIPIENT);
-    sweepLinkIntakeKeys({ keyPath: keyPathFor });
-    expect(existsSync(keyPathFor(fresh.id))).toBe(true);
     getDb().prepare("UPDATE credential_intake_requests SET status = 'stored' WHERE id = ?").run(fresh.id);
     sweepLinkIntakeKeys({ keyPath: keyPathFor });
     expect(existsSync(keyPathFor(fresh.id))).toBe(false);
@@ -725,7 +721,6 @@ describe("link credential intake", () => {
       reconcileLinkIntake(request.id, { ...live, console: fakeConsole(state), keyPath: keyPathFor }),
     ).resolves.toEqual({ status: "pending" });
     expect(getIntakeRequest(request.id)?.status).toBe("pending");
-    expect(existsSync(keyPathFor(request.id))).toBe(true);
     expect(state.completes).toEqual([]);
   });
 
@@ -739,12 +734,84 @@ describe("link credential intake", () => {
     expect(getIntakeRequest(open.id)).toMatchObject({ status: "failed", errorCode: "INTAKE_EXPIRED" });
   });
 
-  it("another request's sweep never removes the key of a request being stored", async () => {
+  it("the read holding the envelope removes the key before claiming: a process that dies mid-store leaves only the row", async () => {
     const state: Parameters<typeof fakeConsole>[0] = { completes: [] };
     const request = await opened(state);
+    state.envelope = await browserSeal(request.id, state.publicKey!, omiePlaintext);
+    state.submittedBy = CONSOLE_USER;
+    let keyOnDiskAtClaim: boolean | undefined;
+    let reachedStore = false;
+    // The store never returns: the process dies there, so no finally runs.
+    void reconcileLinkIntake(request.id, {
+      ...live,
+      console: fakeConsole(state),
+      consoleUserForContact: () => CONSOLE_USER,
+      keyPath: keyPathFor,
+      claim: (id, contact, options) => {
+        keyOnDiskAtClaim = existsSync(keyPathFor(id));
+        return claimLinkIntakeRequest(id, contact, options);
+      },
+      store: () => {
+        reachedStore = true;
+        return new Promise<never>(() => {});
+      },
+    });
+    for (let i = 0; i < 50 && !reachedStore; i += 1) await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(reachedStore).toBe(true);
+    expect(keyOnDiskAtClaim).toBe(false);
+    expect(existsSync(keyPathFor(request.id))).toBe(false);
+    // Resuming after the crash: the persisted row answers, the target stays blocked.
+    expect(getIntakeRequest(request.id)?.status).toBe("pending");
+    await expect(
+      reconcileLinkIntake(request.id, { ...live, console: fakeConsole(state), keyPath: keyPathFor }),
+    ).resolves.toEqual({ status: "pending" });
+    const other = createIntakeRequest(linkMetadata());
+    expect(() => claimLinkIntakeRequest(other.id, RECIPIENT)).toThrow("INTAKE_TARGET_BUSY");
+    expect(existsSync(keyPathFor(request.id))).toBe(false);
+  });
+
+  it("a key left on disk for a claimed row by an older process is swept", async () => {
+    const request = await opened({ completes: [] });
     claimLinkIntakeRequest(request.id, RECIPIENT);
-    sweepLinkIntakeKeys({ keyPath: keyPathFor, now: () => request.expiresAt + 1 });
     expect(existsSync(keyPathFor(request.id))).toBe(true);
+    sweepLinkIntakeKeys({ keyPath: keyPathFor });
+    expect(existsSync(keyPathFor(request.id))).toBe(false);
+    expect(getIntakeRequest(request.id)?.status).toBe("pending");
+  });
+
+  it("a key that cannot be removed stops the read before anything is claimed", async () => {
+    const state: Parameters<typeof fakeConsole>[0] = { completes: [] };
+    const request = await opened(state);
+    state.envelope = await browserSeal(request.id, state.publicKey!, omiePlaintext);
+    state.submittedBy = CONSOLE_USER;
+    const dir = dirname(keyPathFor(request.id));
+    let claimCalled = false;
+    let storeCalled = false;
+    chmodSync(dir, 0o500);
+    try {
+      await expect(
+        reconcileLinkIntake(request.id, {
+          ...live,
+          console: fakeConsole(state),
+          consoleUserForContact: () => CONSOLE_USER,
+          keyPath: keyPathFor,
+          claim: (...args) => {
+            claimCalled = true;
+            return claimLinkIntakeRequest(...args);
+          },
+          store: async () => {
+            storeCalled = true;
+            return { fingerprint: "c".repeat(64), daemonReloadRequired: false };
+          },
+        }),
+      ).rejects.toMatchObject({ code: "INTAKE_STORE_FAILED" });
+    } finally {
+      chmodSync(dir, 0o700);
+    }
+    expect(claimCalled).toBe(false);
+    expect(storeCalled).toBe(false);
+    expect(getIntakeRequest(request.id)).toMatchObject({ status: "failed", errorCode: "INTAKE_STORE_FAILED" });
+    expect(state.completes).toEqual([{ status: "failed", code: "INTAKE_STORE_FAILED" }]);
   });
 
   it("a write the store cannot confirm stays pending, blocks the target and is never reported as failed", async () => {

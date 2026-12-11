@@ -16,10 +16,15 @@
 - Mutants added for the four review blockers (each fails a named test):
   the clock read before the fetch (deadline crossed during the read); a
   `consumed` read that removes the key or closes the row (two concurrent
-  reads, one holding the envelope); the sweep removing a `pending` key; an
+  reads, one holding the envelope); an
   unconfirmed write closed as `failed` and reported to the Console (real store
   with an uncertain env write); the claim after decryption (a claim refusal
   never decrypts); a receipt in the link `request-status` output; an empty
   `?` or `#` in the link; Slack without its two named fields.
 - The `onlyOpen` guard on `closeLinkIntakeRequest` (a read without the
   envelope never closes a claimed row) has its own test; dropping it fails it.
+- Mutants for the key held by a claimed row (each fails a named test): the
+  key removed after the claim instead of before (a process that dies
+  mid-store must leave no key, the row `pending` and the target blocked); a
+  failed removal that does not stop the read before the claim; the sweep
+  skipping `pending` rows (an orphan key left by an older process).

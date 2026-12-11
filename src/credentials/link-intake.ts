@@ -214,9 +214,11 @@ export function linkIntakeRecipient(contactId: string, deps: LinkIntakeDeps = {}
 }
 
 /**
- * Remove every private key whose request can no longer be stored: gone,
- * closed, or past its deadline. A key never outlives its ten minutes by more
- * than the next link operation.
+ * Remove every private key whose request is no longer open: gone, claimed,
+ * closed, or past its deadline. The read that holds the envelope removes its
+ * own key before it claims the request, so a claimed row never needs one and
+ * a process that dies after the claim leaves only the row. A key never
+ * outlives its ten minutes by more than the next link operation.
  */
 export function sweepLinkIntakeKeys(deps: LinkIntakeDeps = {}): void {
   const keyPath = deps.keyPath ?? linkIntakeKeyPath;
@@ -235,8 +237,6 @@ export function sweepLinkIntakeKeys(deps: LinkIntakeDeps = {}): void {
     const id = name.endsWith(".key") ? name.slice(0, -4) : "";
     if (!/^[a-f0-9-]{36}$/.test(id)) continue;
     const request = get(id);
-    // A pending row belongs to the read that claimed it, which removes its own key.
-    if (request?.status === "pending") continue;
     if (!request || request.status !== "open" || request.expiresAt <= now) {
       rmSync(join(dir, name), { force: true });
     }
@@ -413,6 +413,15 @@ export async function reconcileLinkIntake(requestId: string, deps: LinkIntakeDep
       // no-cause: a missing or unreadable key means this installation can no longer open the envelope.
       return await fail("INTAKE_NOT_AVAILABLE");
     }
+    // The key now lives only in memory: the file goes before the claim, so a
+    // process that dies after it leaves no private key on disk. A key that
+    // cannot be removed stops the read before anything is claimed.
+    try {
+      rmSync(keyPath, { force: true });
+    } catch {
+      // no-cause: filesystem diagnostics carry paths only; the request closes with one fixed code.
+      return await fail("INTAKE_STORE_FAILED");
+    }
     // Live authority at the moment of storing, as the Slack modal and the
     // remote destination do: the agent that asked and the person who typed.
     if (!(deps.authorize ?? authorizeLinkIntake)(request)) return await fail("INTAKE_RECIPIENT_DENIED");
@@ -451,7 +460,11 @@ export async function reconcileLinkIntake(requestId: string, deps: LinkIntakeDep
     }
     return { status: "stored" };
   } finally {
-    rmSync(keyPath, { force: true });
+    try {
+      rmSync(keyPath, { force: true });
+    } catch {
+      // no-cause: the outcome is already decided and reported; a key left behind is removed by the next sweep.
+    }
   }
 }
 

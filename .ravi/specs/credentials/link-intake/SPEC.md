@@ -87,13 +87,18 @@ contact, and MUST NOT carry a chat coordinate or a remote destination.
 - A read the Console answers `consumed` does not hold the envelope: another
   read of the same request does. It MUST NOT remove the key nor close a row
   that is not `open`; it answers the persisted state (`stored`, `failed`,
-  `expired`) or `pending` while the other read stores. Only an `open` row past
-  its deadline is closed by such a read.
-- A `pending` row is answered as `pending` without asking the Console again:
-  either another read is storing it right now, or the write was not confirmed.
-- Keys of requests that are closed or past their deadline are swept on every
-  link operation, so no key outlives its request by more than the next one. A
-  `pending` row's key is never swept: the read that claimed it removes it.
+  `expired`) or `pending`. Only an `open` row past its deadline is closed by
+  such a read.
+- A `pending` row is answered as `pending` without asking the Console again.
+  The answer to `pending` is the same in every case: wait, read the same
+  request again, never ask for the value again.
+- The read that holds the envelope reads the private key into memory and
+  removes the file before it claims the request; if the file cannot be
+  removed, the read stops with `INTAKE_STORE_FAILED` before claiming. A process
+  that dies after the claim leaves only the `pending` row (target blocked), no
+  key. Keys of requests that are not open (gone, claimed, closed) or past
+  their deadline are swept on every link operation, so no key outlives its
+  request by more than the next one.
 - The page and the agent's reply MUST show the same key fingerprint (first 16
   hex of SHA-256 of the raw public key, in groups of 4). The installation
   computes it itself and fails closed with `INTAKE_LINK_UNAVAILABLE` if the

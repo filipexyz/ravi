@@ -22,9 +22,8 @@ ravi credentials request-status connection:omie:convit-pedidos <requestId> --jso
 
 Only the same agent and session that asked can read the status. The answer is
 the status only, never a receipt. `stored` means the value is in the backend;
-`open` means not sent yet; `expired` after ten minutes (ask again); `pending`
-means the write started and is not confirmed yet: do not ask for the value
-again, read the status again in a moment.
+`open` means not sent yet; `expired` after ten minutes (ask again); `pending`:
+wait, read the same request again and do not ask for the value again.
 
 ## A request that stays `pending`
 
