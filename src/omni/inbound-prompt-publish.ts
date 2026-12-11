@@ -52,3 +52,54 @@ export function inboundPromptLossLogFields(input: {
   if (input.record.phase) fields.phase = input.record.phase;
   return fields;
 }
+
+/** Where a lost inbound is recorded: the daemon log and the session trace. Injected so it can be tested directly. */
+export interface InboundPromptLossSinks {
+  log: { warn(message: string, data?: unknown): void; debug(message: string, data?: unknown): void };
+  recordTrace: (input: {
+    sessionName: string;
+    payload: Record<string, unknown>;
+    outcome: InboundPromptFailure;
+    code: string | null;
+    phase: string | null;
+  }) => unknown;
+}
+
+/**
+ * Record an inbound prompt that was not queued: a warn line with the restricted projection and a
+ * `prompt.publish_failed` trace row. Never throws: a trace failure is logged at debug.
+ */
+export function recordInboundPromptLoss(
+  sinks: InboundPromptLossSinks,
+  input: {
+    record: InboundPromptFailureRecord;
+    sessionName: string;
+    instanceId: string;
+    eventId: string;
+    payload: Record<string, unknown>;
+  },
+): void {
+  sinks.log.warn(
+    "Inbound prompt was not queued",
+    inboundPromptLossLogFields({
+      record: input.record,
+      sessionName: input.sessionName,
+      instanceId: input.instanceId,
+      eventId: input.eventId,
+    }),
+  );
+  try {
+    sinks.recordTrace({
+      sessionName: input.sessionName,
+      payload: input.payload,
+      outcome: input.record.outcome,
+      code: input.record.code,
+      phase: input.record.phase,
+    });
+  } catch (traceError) {
+    sinks.log.debug("Failed to record prompt.publish_failed trace", {
+      sessionName: input.sessionName,
+      error: traceError,
+    });
+  }
+}

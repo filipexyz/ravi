@@ -15,7 +15,7 @@ import {
 import { AckPolicy, DeliverPolicy, StringCodec, type JetStreamClient, type JetStreamManager } from "nats";
 import { getNats, publish, nats } from "../nats.js";
 import { publishSessionPrompt } from "./session-stream.js";
-import { classifyInboundPublishFailure, inboundPromptLossLogFields } from "./inbound-prompt-publish.js";
+import { classifyInboundPublishFailure, recordInboundPromptLoss } from "./inbound-prompt-publish.js";
 import { answersOpenPersonQuestion } from "../approval/service.js";
 import {
   handleLinkingDirectMessage,
@@ -1106,22 +1106,11 @@ export class OmniConsumer {
       // One attempt: the consume loop acked the event on receipt, so nothing redelivers it. The loss is recorded with
       // a typed cause (log line and session trace) instead of disappearing after route.resolved.
       const record = classifyInboundPublishFailure(err);
-      log.warn(
-        "Inbound prompt was not queued",
-        inboundPromptLossLogFields({ record, sessionName, instanceId, eventId: event.id }),
+      recordInboundPromptLoss(
+        { log, recordTrace: recordPromptPublishFailedTrace },
+        { record, sessionName, instanceId, eventId: event.id, payload: dispatch.payload },
       );
       log.error("Failed to publish prompt", { error: err });
-      try {
-        recordPromptPublishFailedTrace({
-          sessionName,
-          payload: dispatch.payload,
-          outcome: record.outcome,
-          code: record.code,
-          phase: record.phase,
-        });
-      } catch (traceError) {
-        log.debug("Failed to record prompt.publish_failed trace", { sessionName, error: traceError });
-      }
       if (!skipTurn) {
         await this.clearActiveTarget(sessionName);
       }

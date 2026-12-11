@@ -3,7 +3,11 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { classifyInboundPublishFailure, inboundPromptLossLogFields } from "./inbound-prompt-publish.js";
+import {
+  classifyInboundPublishFailure,
+  inboundPromptLossLogFields,
+  recordInboundPromptLoss,
+} from "./inbound-prompt-publish.js";
 import { SessionPromptPublishTimeoutError } from "./session-stream.js";
 
 function typedTimeout(phase: "connect" | "infrastructure" | "budget" | "publish") {
@@ -128,5 +132,65 @@ describe("inboundPromptLossLogFields", () => {
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
+  });
+});
+
+describe("recordInboundPromptLoss", () => {
+  const input = {
+    record: { outcome: "unconfirmed" as const, code: "PROMPT_PUBLISH_TIMEOUT", phase: "publish" },
+    sessionName: "health",
+    instanceId: "instance-1",
+    eventId: "evt-9",
+    payload: { prompt: "[WhatsApp] oi", source: { channel: "whatsapp-baileys" } },
+  };
+
+  it("writes the warn line with the projection and the trace row with the typed fields", () => {
+    const warns: Array<[string, unknown]> = [];
+    const traces: unknown[] = [];
+    recordInboundPromptLoss(
+      {
+        log: { warn: (message, data) => warns.push([message, data]), debug: () => {} },
+        recordTrace: (row) => traces.push(row),
+      },
+      input,
+    );
+    expect(warns).toEqual([
+      [
+        "Inbound prompt was not queued",
+        {
+          outcome: "unconfirmed",
+          code: "PROMPT_PUBLISH_TIMEOUT",
+          phase: "publish",
+          sessionName: "health",
+          instanceId: "instance-1",
+          eventId: "evt-9",
+        },
+      ],
+    ]);
+    expect(traces).toEqual([
+      {
+        sessionName: "health",
+        payload: input.payload,
+        outcome: "unconfirmed",
+        code: "PROMPT_PUBLISH_TIMEOUT",
+        phase: "publish",
+      },
+    ]);
+  });
+
+  it("a trace that cannot be recorded is logged at debug and does not throw", () => {
+    const debugs: string[] = [];
+    expect(() =>
+      recordInboundPromptLoss(
+        {
+          log: { warn: () => {}, debug: (message) => debugs.push(message) },
+          recordTrace: () => {
+            throw new Error("SQLITE_BUSY");
+          },
+        },
+        input,
+      ),
+    ).not.toThrow();
+    expect(debugs).toEqual(["Failed to record prompt.publish_failed trace"]);
   });
 });

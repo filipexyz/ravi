@@ -307,16 +307,12 @@ mock.module("../transcribe/openai.js", () => ({
   transcribeAudio: transcribeAudioMock,
 }));
 
-/** Lines the consumer logs at warn level, for the tests that check what the daemon log keeps. */
-const consumerWarnCalls: Array<[string, unknown]> = [];
 const loggerChildSpy = spyOn(logger, "child").mockImplementation(
   () =>
     ({
       info: () => {},
       error: () => {},
-      warn: (message: string, data?: unknown) => {
-        consumerWarnCalls.push([message, data]);
-      },
+      warn: () => {},
       debug: () => {},
     }) as never,
 );
@@ -1546,17 +1542,7 @@ describe("OmniConsumer channel context", () => {
         cause: new Error("TIMEOUT"),
       }),
     );
-    consumerWarnCalls.length = 0;
     await consumer["handleMessageEvent"]("message.received.whatsapp-baileys.instance-1", event);
-    const lossLine = consumerWarnCalls.find(([message]) => message === "Inbound prompt was not queued");
-    expect(lossLine?.[1]).toEqual({
-      outcome: "not_queued",
-      code: "PROMPT_PUBLISH_TIMEOUT",
-      phase: "infrastructure",
-      sessionName: expect.any(String),
-      instanceId: "instance-1",
-      eventId: event.id,
-    });
 
     // Proven not queued: one attempt, no retry; the key is released so a provider redelivery can dispatch.
     expect(promptCalls).toHaveLength(0);
