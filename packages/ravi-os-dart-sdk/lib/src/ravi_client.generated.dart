@@ -10525,6 +10525,18 @@ class SlackNamespace {
     );
   }
 
+  Future<SlackFilesReadReturn> filesRead(String ref, [SlackFilesReadOptions options = const SlackFilesReadOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    requestBody["ref"] = RaviJson.from(ref);
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["slack"],
+      command: "files-read",
+      body: requestBody,
+      decode: slackFilesReadReturnFromJson,
+    );
+  }
+
   Future<SlackInteractionsRespondReturn> interactionsRespond(String responseUrlId, String file, [SlackInteractionsRespondOptions options = const SlackInteractionsRespondOptions()]) async {
     final requestBody = <String, RaviJson>{};
     requestBody["responseUrlId"] = RaviJson.from(responseUrlId);

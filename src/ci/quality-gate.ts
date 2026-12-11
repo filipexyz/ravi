@@ -21,6 +21,8 @@ const REQUIRED_COMPANIONS = ["WHY.md", "RUNBOOK.md", "CHECKS.md"] as const;
 export const RUNTIME_PATH_MAP: Record<string, string[]> = {
   "src/channels/health.ts": ["src/channels/health.test.ts", "src/cli/commands/channels.test.ts"],
   "src/channels/runner.ts": ["src/channels/runner.test.ts", "src/db/schema-owner.test.ts"],
+  // Reading one Slack file or canvas by reference: parsing, canvas text, refusals.
+  "src/channels/slack/file-read.ts": ["src/channels/slack/file-read.test.ts", "src/cli/commands/slack.test.ts"],
   "src/channels/slack/socket-mode.ts": [
     "src/channels/slack/socket-mode.test.ts",
     "src/channels/slack/agent-command-invocation.test.ts",
@@ -34,6 +36,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/whatsapp-native-loop/thread-return.test.ts",
   ],
   "src/channels/": [
+    // Reading one Slack file or canvas by reference: parsing, canvas text, refusals.
+    "src/channels/slack/file-read.test.ts",
     // The full loop of a native WhatsApp line, end to end with the real components and a fake WhatsApp server.
     "src/whatsapp-native-loop/full-loop.test.ts",
     // Where an installed runner finds the packaged sidecar, and the stable detail of a failed native start.
