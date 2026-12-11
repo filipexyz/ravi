@@ -262,10 +262,12 @@ answered at once and privately.
   the command again: a command whose ingress receipt exists is going to run (its
   publication is retried by the reconciler) and the person is told it is queued and not to
   send it again; with no receipt the state is the unconfirmed one above.
-- A typed command that cannot render is said once: by the runner that wrote its trace
-  (once per message of a chat of a session). A repeat of the event (a redelivery, a second
-  runner, another envelope for the same Slack event) finds the trace and says nothing; if
-  the runner dies between the trace and the warning, the warning is lost, never repeated.
+- A typed command that cannot render is said once per message of a chat of a session: a repeat
+  of the event (a redelivery, a second runner, another envelope for the same Slack event) finds
+  the `command.failed` trace of that message and says nothing; if the runner dies between the
+  trace and the warning, the warning is lost, never repeated. If two runners decide the same
+  message at the very same instant, one trace is written; that only one of them warns is not
+  part of this contract.
   One decision per message, WITHIN the same route and the same admission: while the session the
   route chooses and the admission of the person are the ones of the first delivery, (a) the
   redelivery of a typed command whose turn was accepted (its ingress receipt carries the

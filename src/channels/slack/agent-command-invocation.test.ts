@@ -415,6 +415,21 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
     expect(String(asSlash.payload.prompt)).not.toContain("@Pessoa");
   });
 
+  it("takes the kind of a conversation from what Ravi stored, not from the shape of its id", async () => {
+    // A direct conversation whose id does not look like one: the stored kind says it is a DM.
+    dbUpsertChat({
+      channel: "slack",
+      instanceId: ACCOUNT,
+      platformChatId: "C0ODDDM",
+      chatType: "dm",
+      title: "C0ODDDM",
+    });
+    conversationInfo = async (_channel, who) => ({ ok: true, channel: { is_im: true, user: who } });
+    await slash(service(), "env-stored-kind", "resumo a", { channel: "C0ODDDM" });
+    expect(published).toHaveLength(1);
+    expect((published[0]!.payload.context as Record<string, unknown>).isGroup).toBe(false);
+  });
+
   it("answers in a DM too, in the session of the person's DM", async () => {
     const runner = service();
     await slash(runner, "env-dm", "resumo x", { channel: "D0DM" });
@@ -703,6 +718,8 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
   });
 
   it("counts the argument alone, in Unicode characters, up to the limit and not past it", async () => {
+    // The limit the spec states, as a literal: a constant changed in the code must not move the test with it.
+    expect(SLACK_COMMAND_MAX_TEXT_LENGTH).toBe(500);
     const runner = service();
     const cases: Array<{ name: string; args: string; runs: boolean }> = [
       { name: "resumo", args: "x".repeat(SLACK_COMMAND_MAX_TEXT_LENGTH - 1), runs: true },
@@ -1371,6 +1388,8 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
           // residue of the previous one; what is shared (session, subscription) is not doubled.
           expect(count("chat_messages")).toBe(MESSAGES_AFTER_NEW_INVOCATION[table]!);
           expect(count("slack_interaction_response_urls")).toBe(2);
+          // The person is ONE participant of the chat, whatever the recovery (the shared entity is not doubled).
+          expect(count("chat_participants")).toBe(1);
           // Never announced twice: what the failed attempt announced stays announced, and a session it created before
           // announcing it is not announced by the retry (the retry finds the session already there).
           expect(events.filter((event) => event.topic === "ravi.inbound.session.created")).toHaveLength(
@@ -1403,6 +1422,8 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
           expect(count("chat_messages")).toBe(1);
           expect(count("slack_inbound_envelopes")).toBe(1);
           expect(count("session_chat_subscriptions")).toBe(1);
+          // The person is ONE participant of the chat, whatever the recovery (the shared entity is not doubled).
+          expect(count("chat_participants")).toBe(1);
           // Never announced twice: what the failed attempt announced stays announced, and a session it created before
           // announcing it is not announced by the retry (the retry finds the session already there).
           expect(events.filter((event) => event.topic === "ravi.inbound.session.created")).toHaveLength(
@@ -1566,7 +1587,7 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
         expect(count("channel_backend_ingress_receipts")).toBe(1);
       });
 
-      it("[B15] a redelivery of an accepted typed command does not route again, whatever the route became", async () => {
+      it("[B15] a redelivery of an accepted typed command does not route again, even when the route has moved to another ADMITTED agent", async () => {
         const lift = refuseInboxMark();
         await settle(service(), messageEnvelope("env-b15", "#ambos oi", { ts: "1713000000.001700" }));
         expect(published).toHaveLength(1);
@@ -1610,6 +1631,37 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
         expect(String(published[0]!.payload.prompt)).toContain("Agora roda: outra");
         expect(traceEvents("command.invoked")).toHaveLength(1);
         expect(chatWarnings()).toBe(1);
+      });
+
+      /** A slash envelope without its `envelope_id`, with or without a `trigger_id`. */
+      function bareSlashEnvelope(withTrigger: boolean): SlackSocketEnvelope {
+        const envelope = slashEnvelope("unused", "resumo a") as unknown as {
+          envelope_id?: string;
+          payload: Record<string, unknown>;
+        };
+        envelope.envelope_id = undefined;
+        if (!withTrigger) envelope.payload.trigger_id = undefined;
+        return envelope as unknown as SlackSocketEnvelope;
+      }
+
+      it("[B17] a slash command with no envelope id is named by its trigger id: one turn for two services", async () => {
+        const first = await service().handleEnvelope(bareSlashEnvelope(true), async () => {});
+        const second = await service().handleEnvelope(bareSlashEnvelope(true), async () => {});
+        expect([first, second]).toEqual(["processed", "duplicate"]);
+        expect(published).toHaveLength(1);
+        expect(count("channel_backend_ingress_receipts")).toBe(1);
+        expect(traceEvents("command.invoked")).toHaveLength(1);
+      });
+
+      it("[B17] a slash command with neither envelope id nor trigger id does not run, in any service", async () => {
+        const first = await service().handleEnvelope(bareSlashEnvelope(false), async () => {});
+        const second = await service().handleEnvelope(bareSlashEnvelope(false), async () => {});
+        expect([first, second]).toEqual(["ignored", "ignored"]);
+        expect(published).toEqual([]);
+        expect(count("channel_backend_ingress_receipts")).toBe(0);
+        expect(traceEvents("command.invoked")).toEqual([]);
+        expect(sentToPerson()).toHaveLength(2);
+        for (const said of sentToPerson()) expect(said).toContain("Não consegui identificar esse comando");
       });
 
       it("[B12] says a typed failure once for one Slack event, whichever envelope carries it", async () => {
@@ -1685,6 +1737,20 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
       await slash(service(), "env-dup-slash", "dup x");
       expect(sentToPerson().at(-1)).not.toContain(workspace);
       expect(sentToPerson().at(-1)).toContain("existe em mais de um lugar");
+    });
+
+    it("never invokes a command for a message of a bot: it is no person's message", async () => {
+      const envelope = messageEnvelope("env-bot-msg", "#resumo a", { ts: "1713000000.000975" }) as unknown as {
+        payload: { event: Record<string, unknown> };
+      };
+      envelope.payload.event.bot_id = "B0OTHERBOT";
+      envelope.payload.event.subtype = "bot_message";
+      await service().handleEnvelope(envelope as unknown as SlackSocketEnvelope);
+      expect(traceEvents("command.invoked")).toEqual([]);
+      for (const turn of published) {
+        expect(commandsOf(turn)).toEqual([]);
+        expect(String(turn.payload.prompt)).not.toContain("Resuma em tres linhas");
+      }
     });
 
     it("never invokes a command for an identity that is an agent's, by the real envelope", async () => {

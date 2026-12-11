@@ -1390,11 +1390,6 @@ export class SlackSocketModeService {
   }
 
   /**
-   * Is the app in this conversation? A channel it is a member of, or the DM it has with that very person. Slack lets a
-   * person type a slash command in any conversation they can see, which includes a private channel the app was never
-   * added to and a DM between two other people. True only on a positive answer; remembered for a minute.
-   */
-  /**
    * Whether the app is in the conversation now, in three states: `member` (Slack said so, or said it a minute ago),
    * `absent` (Slack answered, and the app is not in it, or Slack says it cannot see the conversation) and `unknown`
    * (no method, an error, a timeout, an answer that is not one). Only `absent` is a claim about the conversation.
@@ -2730,8 +2725,9 @@ export class SlackSocketModeService {
     // A slash command whose turn was accepted is answered by its own first answer, never twice.
     if (invocation && alreadyAccepted) return;
     // A typed command that was accepted is finished by its receipt (the publication that is still pending is the
-    // reconciler's): the redelivery commits no route again and materializes nothing, whatever the route or the
-    // registry became since.
+    // reconciler's): the redelivery commits no route again and materializes nothing, whatever the registry became
+    // since. This point is reached only once the route has matched and the person is admitted (a conversation that
+    // is no longer admitted never gets here), so it is the same-route, same-admission case the spec promises.
     const priorCommands = priorReceipt?.prompt?.commands;
     if (!invocation && Array.isArray(priorCommands) && priorCommands.length > 0) {
       log.info("Slack typed command already accepted; redelivery concluded without routing again", {
