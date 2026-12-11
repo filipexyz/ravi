@@ -592,7 +592,7 @@ export async function rebindManagedRuntimeProcesses(
   const runnerEnv = { ...(dependencies.runnerEnv ?? buildRunnerPm2Env)(), ...buildChannelsPm2Env(bunPath) };
   const execute = async (args: string[], env = runtimeEnv, cwd?: string): Promise<number> => {
     assertRuntimeMaintenanceInactive(stateDir);
-    // pm2-env: `env` is `runtimeEnv` or another `buildPm2Env` result, filtered for the managed .env.
+    // `env` is `runtimeEnv` or another `buildPm2Env` result; src/update-preflight.test.ts checks what reaches PM2.
     const result = await run("pm2", args, { cwd, env, stream: false });
     return result.success ? 0 : 1;
   };

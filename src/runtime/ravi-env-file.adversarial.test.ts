@@ -43,11 +43,10 @@ function loadWithDaemon(stateDir: string): Record<string, string> {
   daemonLoader(processFixture, join, () => stateDir, existsSync, readFileSync, { info() {} }, applyRaviEnvContent);
   // The daemon records the names (never the values) it copied, for the PM2 filter (`RAVI_ENV_FILE_KEYS`).
   const { RAVI_ENV_FILE_KEYS: names, ...env } = processFixture.env;
-  const copied = Object.keys(env)
-    .filter((key) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(key))
-    .sort()
-    .join(",");
-  if ((names ?? "") !== copied) throw new Error(`daemon loader recorded ${names ?? "nothing"}, copied ${copied}`);
+  // Every key it copied is recorded, whatever its shape (`export X`, a hyphen, a space).
+  const recorded = new Set<string>(names ? JSON.parse(names) : []);
+  const missing = Object.keys(env).filter((key) => !recorded.has(key));
+  if (missing.length > 0) throw new Error(`daemon loader did not record ${missing.length} copied key(s)`);
   return env;
 }
 

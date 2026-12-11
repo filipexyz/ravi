@@ -211,7 +211,7 @@ describe("ravi-env-file", () => {
       // This process (daemon or CLI) loads the file and keeps the copies.
       const env: NodeJS.ProcessEnv = { PATH: process.env.PATH, RAVI_STATE_DIR: process.env.RAVI_STATE_DIR };
       applyRaviEnvFile(env, path, override);
-      expect(env.RAVI_ENV_FILE_KEYS).toBe("RAVI_TEST_REMOVED,RAVI_TEST_ROTATED");
+      expect(env.RAVI_ENV_FILE_KEYS).toBe(JSON.stringify(["RAVI_TEST_REMOVED", "RAVI_TEST_ROTATED"]));
       expect(env.RAVI_ENV_FILE_KEYS).not.toContain(old);
       // Another process rotates one key and removes the other while this one is still alive.
       writeFileSync(path, "RAVI_TEST_ROTATED=FAKE_new\n", { mode: 0o600 });
@@ -226,6 +226,50 @@ describe("ravi-env-file", () => {
         expect(JSON.stringify([launch, read])).not.toContain(old);
       }
       writeFileSync(path, `RAVI_TEST_ROTATED=${old}\nRAVI_TEST_REMOVED=${old}-r\n`, { mode: 0o600 });
+    }
+  });
+
+  it("keeps any key name out of PM2 after the file drops or rotates it: export, hyphen, dot, case, space", () => {
+    // Synthetic values; never real credentials. Names the dotenv habit and hand edits produce.
+    const old = ["FAKE_odd", String(process.pid)].join("-");
+    const names = ["export TOKEN", "MY-TOKEN", "my.token", "My.Token", "MY TOKEN"];
+    const path = getRaviEnvFilePath();
+    const original = names.map((name, index) => `${name}=${old}-${index}`).join("\n");
+    for (const override of [false, true]) {
+      writeFileSync(path, `${original}\n`, { mode: 0o600 });
+      const env: NodeJS.ProcessEnv = { PATH: process.env.PATH, RAVI_STATE_DIR: process.env.RAVI_STATE_DIR };
+      applyRaviEnvFile(env, path, override);
+      const recorded: string[] = JSON.parse(env.RAVI_ENV_FILE_KEYS ?? "[]");
+      // Exactly as loaded, and without `export `.
+      expect(recorded).toEqual(expect.arrayContaining([...names, "TOKEN"]));
+      expect(env.RAVI_ENV_FILE_KEYS).not.toContain(old);
+      // Another process drops all of them but one, which it rotates.
+      writeFileSync(path, "my.token=FAKE_rotated\n", { mode: 0o600 });
+      for (const candidate of [env, JSON.parse(JSON.stringify(env)) as NodeJS.ProcessEnv]) {
+        const launch = pm2LaunchEnv(candidate);
+        const read = pm2ReadEnv(candidate);
+        for (const name of names) {
+          expect(launch[name]).toBe("");
+          expect(read).not.toHaveProperty(name);
+        }
+        expect(JSON.stringify([launch, read])).not.toContain(old);
+      }
+    }
+  });
+
+  it("never lets the file replace the recorded names, even with override", () => {
+    const path = getRaviEnvFilePath();
+    writeFileSync(path, 'RAVI_ENV_FILE_KEYS=["X"]\nexport RAVI_ENV_FILE_KEYS=[]\nRAVI_TEST_NEW=FAKE_new\n', {
+      mode: 0o600,
+    });
+    for (const override of [false, true]) {
+      const env: NodeJS.ProcessEnv = {
+        PATH: process.env.PATH,
+        RAVI_STATE_DIR: process.env.RAVI_STATE_DIR,
+        RAVI_ENV_FILE_KEYS: JSON.stringify(["RAVI_TEST_PRIOR"]),
+      };
+      applyRaviEnvFile(env, path, override);
+      expect(JSON.parse(env.RAVI_ENV_FILE_KEYS ?? "[]")).toEqual(["RAVI_TEST_NEW", "RAVI_TEST_PRIOR"]);
     }
   });
 

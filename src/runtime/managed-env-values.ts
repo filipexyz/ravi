@@ -33,26 +33,43 @@ export function parseRaviEnvFile(content: string): Array<[string, string]> {
 }
 
 /**
- * Names (never values) of the keys a loader copied from the managed file into this environment, comma-separated.
- * Inherited by every child and handed to PM2, so a process keeps knowing which keys came from the file after the file
- * changes and after it hands its environment on.
+ * Names (never values) of the keys a loader copied from the managed file into this environment, as a JSON array of
+ * strings. Inherited by every child and handed to PM2, so a process keeps knowing which keys came from the file after
+ * the file changes and after it hands its environment on. JSON, not a separator, because a name is whatever text the
+ * file has before `=` (`export TOKEN`, `MY-TOKEN`, `my.token`, a name with a space), and every one is recorded.
  */
 export const RAVI_ENV_FILE_KEYS_ENV = "RAVI_ENV_FILE_KEYS";
 
-const ENV_KEY_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
-
-function recordedKeyNames(env: Record<string, string | undefined>): string[] {
-  return (env[RAVI_ENV_FILE_KEYS_ENV] ?? "")
-    .split(",")
-    .map((name) => name.trim())
-    .filter((name) => ENV_KEY_NAME.test(name));
+/**
+ * The names a file key stands for: exactly as the loader puts it in the environment, and without a leading `export `
+ * and spaces. No pattern is required: a key the filter cannot name would keep its inherited value after the file drops
+ * it, so every name counts (fail closed).
+ */
+export function managedNamesOf(key: string): string[] {
+  const bare = key.replace(/^export\s+/, "").trim();
+  return [...new Set([key, bare])].filter((name) => name !== "");
 }
 
-/** Adds `keys` to the names recorded in `env` (`RAVI_ENV_FILE_KEYS`). Names only; the list only grows. */
+/** The names recorded in `env` (`RAVI_ENV_FILE_KEYS`); an unreadable list records nothing. */
+export function recordedKeyNames(env: Record<string, string | undefined>): string[] {
+  const raw = env[RAVI_ENV_FILE_KEYS_ENV];
+  if (!raw) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((name): name is string => typeof name === "string" && name !== "")
+      : [];
+  } catch {
+    // no-cause: a malformed list only records nothing; the names the file holds now are still filtered.
+    return [];
+  }
+}
+
+/** Adds the names of `keys` (`managedNamesOf`) to those recorded in `env`. Names only; the list only grows. */
 export function recordRaviEnvFileKeys(env: Record<string, string | undefined>, keys: Iterable<string>): void {
   const names = new Set(recordedKeyNames(env));
-  for (const key of keys) if (ENV_KEY_NAME.test(key) && key !== RAVI_ENV_FILE_KEYS_ENV) names.add(key);
-  if (names.size > 0) env[RAVI_ENV_FILE_KEYS_ENV] = [...names].sort().join(",");
+  for (const key of keys) for (const name of managedNamesOf(key)) if (name !== RAVI_ENV_FILE_KEYS_ENV) names.add(name);
+  if (names.size > 0) env[RAVI_ENV_FILE_KEYS_ENV] = JSON.stringify([...names].sort());
 }
 
 /** Runner behavior flags the channel runner carries into its PM2 registration (`src/channels/pm2-env.ts`). */
@@ -106,7 +123,7 @@ function managedKeys(env: Record<string, string | undefined>): Set<string> {
       );
     }
   }
-  for (const [key] of parseRaviEnvFile(content)) keys.add(key);
+  for (const [key] of parseRaviEnvFile(content)) for (const name of managedNamesOf(key)) keys.add(name);
   for (const key of RAVI_COMPUTED_PM2_KEYS) keys.delete(key);
   return keys;
 }

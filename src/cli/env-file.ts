@@ -9,7 +9,12 @@
  * (node built-ins and the shared parser in `runtime/managed-env-values`): both import it before anything else.
  */
 import { existsSync, readFileSync } from "node:fs";
-import { parseRaviEnvFile, RAVI_ENV_FILE_KEYS_ENV, recordRaviEnvFileKeys } from "../runtime/managed-env-values.js";
+import {
+  managedNamesOf,
+  parseRaviEnvFile,
+  RAVI_ENV_FILE_KEYS_ENV,
+  recordRaviEnvFileKeys,
+} from "../runtime/managed-env-values.js";
 import { markRaviEnvFileSourced } from "../runtime/ravi-env-file-origin.js";
 
 export function applyRaviEnvFile(env: NodeJS.ProcessEnv, envFile: string, override: boolean): void {
@@ -19,7 +24,8 @@ export function applyRaviEnvFile(env: NodeJS.ProcessEnv, envFile: string, overri
 
 /** The same, for content the caller already read (the daemon reads the file itself). */
 export function applyRaviEnvContent(env: NodeJS.ProcessEnv, content: string, envFile: string, override: boolean): void {
-  const entries = parseRaviEnvFile(content).filter(([key]) => key !== RAVI_ENV_FILE_KEYS_ENV);
+  // The file never writes the recorded list itself: with override it would replace the names already recorded.
+  const entries = parseRaviEnvFile(content).filter(([key]) => !managedNamesOf(key).includes(RAVI_ENV_FILE_KEYS_ENV));
   // Every name, including one the caller's own value kept: the filter blanks it by name either way.
   recordRaviEnvFileKeys(
     env,

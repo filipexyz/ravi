@@ -511,6 +511,10 @@ type WindowScenario = {
   callerPath?: string;
   /** Each `pm2 start`: the process and the PATH its environment carried. */
   onStart?: (name: "ravi" | "ravi-channels", path: string | undefined) => void;
+  /** Written as the state dir's managed `.env` before the rebind runs. */
+  managedEnvFile?: string;
+  /** Every `pm2` call the supervisor makes: its arguments and the environment it handed over. */
+  onRun?: (args: string[], env: NodeJS.ProcessEnv | undefined) => void;
 };
 
 /**
@@ -521,6 +525,8 @@ async function rebindWithWindow(scenario: WindowScenario): Promise<{ ok: boolean
   const inherited = process.env.RAVI_STATE_DIR;
   const stateDir = mkdtempSync(join(tmpdir(), "ravi-window-state-"));
   process.env.RAVI_STATE_DIR = stateDir;
+  if (scenario.managedEnvFile !== undefined)
+    writeFileSync(join(stateDir, ".env"), scenario.managedEnvFile, { mode: 0o600 });
   const inheritedPath = process.env.PATH;
   if (scenario.callerPath !== undefined) process.env.PATH = scenario.callerPath;
   const next = runtimePackage("3.261119.9", scenario.targetUnder);
@@ -578,6 +584,7 @@ async function rebindWithWindow(scenario: WindowScenario): Promise<{ ok: boolean
         });
       },
       run: async (_command: string, args: string[], options?: { env?: NodeJS.ProcessEnv }) => {
+        scenario.onRun?.(args, options?.env);
         if (args[0] === "delete") {
           processes = processes.filter((process) => String(process.pm_id) !== args[1]);
         } else if (args[0] === "start") {
@@ -622,6 +629,34 @@ async function rebindWithWindow(scenario: WindowScenario): Promise<{ ok: boolean
     rmSync(stateDir, { recursive: true, force: true });
   }
 }
+
+describe("the update supervisor hands PM2 no managed .env value", () => {
+  it("blanks the managed key in every pm2 call (delete, start, save), even when it inherited the value", async () => {
+    // Synthetic value assembled at run time; never a real credential.
+    const secret = ["sk", "test", "supervisor", String(process.pid)].join("-");
+    const previous = process.env.RAVI_TEST_SUPERVISOR_SECRET;
+    process.env.RAVI_TEST_SUPERVISOR_SECRET = secret;
+    const calls: Array<{ verb: string | undefined; env: NodeJS.ProcessEnv | undefined }> = [];
+    try {
+      const result = await rebindWithWindow({
+        plan: { stabilityWindowMs: 0 },
+        managedEnvFile: `RAVI_TEST_SUPERVISOR_SECRET=${secret}\n`,
+        onRun: (args, env) => calls.push({ verb: args[0], env }),
+      });
+      expect(result.ok).toBe(true);
+    } finally {
+      if (previous === undefined) delete process.env.RAVI_TEST_SUPERVISOR_SECRET;
+      else process.env.RAVI_TEST_SUPERVISOR_SECRET = previous;
+    }
+    expect(calls.map((call) => call.verb)).toEqual(expect.arrayContaining(["delete", "start", "save"]));
+    for (const call of calls) {
+      // The `buildPm2Env` result: the key is there, blank, and named in the recorded list.
+      expect(call.env?.RAVI_TEST_SUPERVISOR_SECRET).toBe("");
+      expect(JSON.parse(call.env?.RAVI_ENV_FILE_KEYS ?? "[]")).toContain("RAVI_TEST_SUPERVISOR_SECRET");
+      expect(JSON.stringify(call.env)).not.toContain(secret);
+    }
+  });
+});
 
 describe("the update's successors keep the PATH of the processes they replace", () => {
   // `ravi update` run over a non-interactive SSH command: no ~/.bun/bin, where `omni` and the other global tools live.

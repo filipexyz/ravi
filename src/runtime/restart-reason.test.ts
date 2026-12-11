@@ -159,7 +159,7 @@ describe("daemon boot pins RAVI_STATE_DIR after the .env loader", () => {
     expect(env.RAVI_STATE_DIR).toBe(join("/ws/daemon", "other"));
     expect(env.FOO).toBe("bar");
     // Names only, for the PM2 filter.
-    expect(env.RAVI_ENV_FILE_KEYS).toBe("FOO,RAVI_STATE_DIR");
+    expect(env.RAVI_ENV_FILE_KEYS).toBe(JSON.stringify(["FOO", "RAVI_STATE_DIR"]));
   });
 
   it("absolute, empty and missing values come out unchanged", () => {

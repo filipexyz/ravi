@@ -115,7 +115,11 @@ normative: true
   repeated key) or when a loader in this process tree copied it from the file:
   every loader (`src/cli/env-file.ts`, used by the CLI, the daemon and the Codex
   hook) and `ravi runtime env set` record the names, never the values, in
-  `RAVI_ENV_FILE_KEYS`, which children inherit and PM2 receives. The filter
+  `RAVI_ENV_FILE_KEYS` (a JSON array), which children inherit and PM2
+  receives. A name is whatever the file has before `=`, recorded exactly as
+  loaded and also without a leading `export ` and spaces; no pattern is
+  required (`MY-TOKEN`, `my.token`, a name with a space all count), and the
+  file can never replace the recorded list. The filter
   works by name, never by value, so a value rotated or removed from the file
   after the process loaded it, a repeated key, and a process that only
   inherited the environment are covered. Every `pm2` spawn takes its

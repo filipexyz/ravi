@@ -61,25 +61,45 @@ restart of only one registration leaves the other one in the same dump, so
 clean every Ravi registration of that `PM2_HOME` (default `~/.pm2`; the
 namespace does not separate the dump):
 
-1. List the registrations without values:
-   `pm2 jlist | jq -r '.[] | "\(.pm_id) \(.name) \(.pm2_env.pm_exec_path)"'`.
-   Ravi's are `ravi`, `ravi-channels` and any other whose script is a Ravi
-   bundle (a replaced daemon left behind). Leave every other app alone.
-2. From the operator's terminal (a shell that does not export the
+Work in the operator's PM2 (`H="${PM2_HOME:-$HOME/.pm2}"`) and only on Ravi's
+registrations; never inspect or change another app.
+
+1. Identify Ravi's registrations, without values: `pm2 jlist | jq -r '.[] |
+   select(.name == "ravi" or .name == "ravi-channels") | "\(.pm_id) \(.name)
+   \(.pm2_env.pm_exec_path)"'`. A registration left by a replaced daemon has
+   another name and a Ravi bundle as its script; finding it is the operator's
+   call.
+2. Before changing anything, write down the key names (never values) to check,
+   in a file outside the PM2 home: the names the `.env` holds now; the names in
+   `RAVI_ENV_FILE_KEYS` of each Ravi registration (`jq` on
+   `.pm2_env.env.RAVI_ENV_FILE_KEYS`, a JSON array); and, for a registration
+   older than that list, the names of its stored environment
+   (`.pm2_env.env | keys[]`) that the operator recognizes as having come from
+   the `.env` (credentials, `ravi runtime env` keys). Leave out the exceptions
+   listed in SPEC (`PATH`, `HOME`, `RAVI_STATE_DIR`, `PM2_HOME`, ...): they
+   carry a value by contract.
+3. From the operator's terminal (a shell that does not export the
    credentials), recreate the Ravi registrations instead of restarting them,
    so none keeps an old environment: `ravi channels stop`, `ravi daemon stop`
-   (both remove the registration), `pm2 delete <pm_id>` for any leftover Ravi
-   registration from step 1, then `ravi daemon start` and
-   `ravi channels start`.
-3. Check by name, never printing a value. For each key the `.env` holds now
-   or held before (`RAVI_ENV_FILE_KEYS` in the old process lists the names),
-   this must print nothing:
-   `pm2 jlist | jq -r --arg k KEY '.[] | select((.pm2_env.env[$k] // "") != "") | .name'`.
-4. Run `pm2 save --force` twice: PM2 copies the previous dump to
+   (both remove the registration; either may answer that it was not running),
+   then confirm with step 1 that neither `ravi` nor `ravi-channels` is listed
+   before `ravi daemon start` and `ravi channels start`. A leftover Ravi
+   registration is the operator's decision: identify it by `pm_id`, name and
+   script together and stop there. Never remove a registration by number: PM2
+   resolves a name before an id, so an app named `0` is removed instead of
+   `pm_id` 0.
+4. For each name from step 2 (`KEY`), on Ravi's registrations only, this must
+   print nothing: `pm2 jlist | jq -r --arg k KEY '.[] | select(.name ==
+   "ravi" or .name == "ravi-channels") | select((.pm2_env.env[$k] // "") !=
+   "") | .name'`.
+5. Run `pm2 save --force` twice: PM2 copies the previous dump to
    `dump.pm2.bak` before writing, and `pm2 resurrect` falls back to the backup.
-   Then the same check on both files must print nothing:
-   `jq -r --arg k KEY '.[] | select(((.env // {})[$k] // .[$k] // "") != "") | .name' ~/.pm2/dump.pm2 ~/.pm2/dump.pm2.bak`.
-5. Rotate every credential that was in the old dump, its backup or a
+   Then, for each `KEY`, this must print nothing: `jq -r --arg k KEY '.[] |
+   select(.name == "ravi" or .name == "ravi-channels") | select(((.env //
+   {})[$k] // .[$k] // "") != "") | .name' "$H/dump.pm2" "$H/dump.pm2.bak"`.
+   A leftover Ravi registration kept in step 3 is checked the same way by its
+   name.
+6. Rotate every credential that was in the old dump, its backup or a
    registration.
 
 ## Detached runs

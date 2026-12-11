@@ -7,9 +7,7 @@ import { getRaviStateDir } from "../../utils/paths.js";
 
 import "reflect-metadata";
 import { errorDiagnostic } from "../../utils/error-diagnostic.js";
-import { spawnSync } from "node:child_process";
 import { realpathSync } from "node:fs";
-import { which } from "bun";
 import { z } from "zod";
 import {
   probeChannelRunnerHealth,
@@ -30,13 +28,12 @@ import { getCredentialConnection, listCredentialConnections } from "../../creden
 import { nats } from "../../nats.js";
 import {
   CHANNELS_PM2_PROCESS_NAME,
-  buildPm2Env,
   getPm2Process,
   getPm2Processes,
   isPm2Available,
   isPm2ProcessRunning,
   runPm2,
-  type Pm2EnvOptions,
+  runPm2Quiet,
 } from "../../pm2.js";
 import {
   ACCOUNT_CONFIG_DEFAULTS_KEY,
@@ -404,21 +401,6 @@ function parseEnabledValue(value: string): boolean {
 
 function isClearValue(value: string): boolean {
   return ["-", "null", "none", "undefined", ""].includes(value.trim().toLowerCase());
-}
-
-function runPm2Quiet(
-  args: string[],
-  options: { cwd?: string; envOverrides?: Record<string, string> } & Pm2EnvOptions = {},
-): { status: number } {
-  const executable = which("pm2", { PATH: process.env.PATH });
-  if (!executable) return { status: 1 };
-  const result = spawnSync(executable, args, {
-    stdio: ["ignore", "pipe", "pipe"],
-    encoding: "utf-8",
-    cwd: options.cwd,
-    env: buildPm2Env(options.envOverrides, { inheritPath: options.inheritPath }),
-  });
-  return { status: result.status ?? 1 };
 }
 
 function persistPm2ProcessList(): number {

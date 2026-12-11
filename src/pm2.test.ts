@@ -28,6 +28,7 @@ import {
   removeStaleDaemonRegistration,
   DAEMON_PM2_INTERPRETER,
   runPm2,
+  runPm2Quiet,
   describePm2ReadFailure,
   pm2JlistOptions,
   stableWorkingDirectory,
@@ -36,6 +37,7 @@ import { OUTDATED_PM2_BANNER, runWithPm2Jlist } from "./test/pm2-jlist.js";
 import { buildManagedRuntimeRebindSupervisorInvocation } from "./managed-runtime-rebind.js";
 import { buildRunnerPm2Env } from "./channels/pm2-env.js";
 import { ManagedEnvUnreadableError } from "./runtime/managed-env-values.js";
+import { readChannelRunnerPm2ProcessAsync } from "./channels/runner-liveness.js";
 
 describe("PM2 jlist output", () => {
   const entry = { name: "ravi", pid: 101, pm_id: 0, pm2_env: { status: "online" } };
@@ -768,15 +770,24 @@ describe("managed .env values never reach PM2", () => {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }
-    try {
-      return run(stateDir);
-    } finally {
+    const restore = () => {
       for (const [key, value] of Object.entries(previous)) {
         if (value === undefined) delete process.env[key];
         else process.env[key] = value;
       }
       rmSync(stateDir, { recursive: true, force: true });
+    };
+    let result: T;
+    try {
+      result = run(stateDir);
+    } catch (error) {
+      restore();
+      throw error;
     }
+    // An async body keeps the environment until it settles.
+    if (result instanceof Promise) return result.finally(restore) as T;
+    restore();
+    return result;
   }
 
   it("blanks each key the file names whatever its value (the file's, another, absent or empty)", () => {
@@ -797,7 +808,7 @@ describe("managed .env values never reach PM2", () => {
       expect(read).not.toHaveProperty("RAVI_TEST_SECRET");
       expect(read).not.toHaveProperty("RAVI_TEST_OTHER");
       // The names (never the values) go to PM2, so the started process keeps blanking them.
-      expect(env.RAVI_ENV_FILE_KEYS?.split(",")).toEqual(
+      expect(JSON.parse(env.RAVI_ENV_FILE_KEYS ?? "[]")).toEqual(
         expect.arrayContaining(["RAVI_TEST_ABSENT", "RAVI_TEST_EMPTY", "RAVI_TEST_OTHER", "RAVI_TEST_SECRET"]),
       );
     });
@@ -814,7 +825,7 @@ describe("managed .env values never reach PM2", () => {
     const loaded = {
       RAVI_TEST_SECRET: secret,
       RAVI_TEST_GONE: `${secret}-gone`,
-      RAVI_ENV_FILE_KEYS: "RAVI_TEST_GONE,RAVI_TEST_SECRET",
+      RAVI_ENV_FILE_KEYS: JSON.stringify(["RAVI_TEST_GONE", "RAVI_TEST_SECRET"]),
     };
     // Another process then rotated one key and removed the other.
     withManaged({ RAVI_TEST_SECRET: rotated }, loaded, () => {
@@ -826,7 +837,7 @@ describe("managed .env values never reach PM2", () => {
       expect(read).not.toHaveProperty("RAVI_TEST_SECRET");
       expect(read).not.toHaveProperty("RAVI_TEST_GONE");
       expect(JSON.stringify(read)).not.toContain(secret);
-      expect(env.RAVI_ENV_FILE_KEYS?.split(",")).toEqual(
+      expect(JSON.parse(env.RAVI_ENV_FILE_KEYS ?? "[]")).toEqual(
         expect.arrayContaining(["RAVI_TEST_GONE", "RAVI_TEST_SECRET"]),
       );
     });
@@ -935,6 +946,39 @@ describe("managed .env values never reach PM2", () => {
     });
   });
 
+  /**
+   * A fake `pm2` first on PATH that records only how `RAVI_TEST_SECRET` arrived (absent, blank or a value), never the
+   * value, and prints an empty process list. The spawn paths that resolve `pm2` themselves are checked through it.
+   */
+  async function recordedByFakePm2(call: () => unknown | Promise<unknown>): Promise<string | null> {
+    const bin = mkdtempSync(join(tmpdir(), "ravi-fake-pm2-"));
+    const record = join(bin, "record");
+    writeFileSync(
+      join(bin, "pm2"),
+      `#!/bin/sh\nif [ -z "\${RAVI_TEST_SECRET+x}" ]; then s=absent; elif [ -z "$RAVI_TEST_SECRET" ]; then s=blank; else s=value; fi\nprintf '%s' "$s" > ${JSON.stringify(record)}\necho '[]'\n`,
+    );
+    chmodSync(join(bin, "pm2"), 0o755);
+    const previousPath = process.env.PATH;
+    process.env.PATH = `${bin}:${previousPath ?? ""}`;
+    try {
+      await call();
+      return existsSync(record) ? readFileSync(record, "utf8") : null;
+    } finally {
+      process.env.PATH = previousPath;
+      rmSync(bin, { recursive: true, force: true });
+    }
+  }
+
+  it("the spawns that resolve pm2 themselves hand it the filtered environment (runPm2, runPm2Quiet, async jlist)", async () => {
+    await withManaged({ RAVI_TEST_SECRET: secret }, { RAVI_TEST_SECRET: secret }, async () => {
+      // Launch environment: the key is there, blank.
+      expect(await recordedByFakePm2(() => runPm2(["save"]))).toBe("blank");
+      expect(await recordedByFakePm2(() => runPm2Quiet(["save", "--force"]))).toBe("blank");
+      // Read environment (the daemon's non-blocking jlist): the key is dropped.
+      expect(await recordedByFakePm2(() => readChannelRunnerPm2ProcessAsync())).toBe("absent");
+    });
+  });
+
   it("reads PM2 (jlist, info, save) without the managed values", () => {
     withManaged({ RAVI_TEST_SECRET: secret }, { RAVI_TEST_SECRET: secret }, () => {
       for (const strict of [false, true]) {
@@ -1016,20 +1060,50 @@ describe("every pm2 spawn uses the managed .env filter", () => {
     });
   }
 
-  it("passes pm2ReadEnv, pm2JlistOptions or buildPm2Env (or a marked buildPm2Env result) at every call site", () => {
+  /**
+   * Spawns the text scan cannot judge (the environment sits in a variable, or `pm2` is resolved first), each with the
+   * test that runs it and checks the environment PM2 receives. A comment next to a call proves nothing.
+   */
+  const CHECKED_BY_BEHAVIOR = [
+    {
+      file: "managed-runtime-rebind.ts",
+      call: 'run("pm2", args, { cwd, env, stream: false }',
+      test: ["update-preflight.test.ts", "the update supervisor hands PM2 no managed .env value"],
+    },
+    {
+      file: "pm2.ts",
+      call: "spawnSync(executable, args, {",
+      test: ["pm2.test.ts", "the spawns that resolve pm2 themselves hand it the filtered environment"],
+    },
+  ] as const;
+
+  it("passes pm2ReadEnv, pm2JlistOptions or buildPm2Env in the call itself at every call site", () => {
+    const root = new URL(".", import.meta.url).pathname;
     const unfiltered: string[] = [];
     let calls = 0;
-    for (const file of sources(new URL(".", import.meta.url).pathname)) {
+    for (const file of sources(root)) {
       const text = readFileSync(file, "utf8");
+      const relative = file.split("/src/")[1] ?? file;
+      const checked = CHECKED_BY_BEHAVIOR.filter((entry) => entry.file === relative);
       for (const match of text.matchAll(PM2_CALL)) {
         calls += 1;
         const call = text.slice(match.index, match.index + 400).split(");")[0] ?? "";
-        const before = text.slice(Math.max(0, match.index - 200), match.index);
-        if (FILTERED.test(call) || /\/\/ pm2-env: /.test(before)) continue;
-        unfiltered.push(`${file.split("/src/")[1]}:${text.slice(0, match.index).split("\n").length}`);
+        if (FILTERED.test(call)) continue;
+        if (checked.some((entry) => call.startsWith(entry.call))) continue;
+        unfiltered.push(`${relative}:${text.slice(0, match.index).split("\n").length}`);
       }
+      // A file that resolves `pm2` itself spawns it under another name: only a behavior test can vouch for it.
+      if (/which\(\s*"pm2"/.test(text) && checked.length === 0) unfiltered.push(`${relative}: resolves pm2 itself`);
     }
     expect(calls).toBeGreaterThan(8);
     expect(unfiltered).toEqual([]);
+  });
+
+  it("each spawn checked by behavior is still there, and so is the test that runs it", () => {
+    const root = new URL(".", import.meta.url).pathname;
+    for (const entry of CHECKED_BY_BEHAVIOR) {
+      expect(readFileSync(join(root, entry.file), "utf8")).toContain(entry.call);
+      expect(readFileSync(join(root, entry.test[0]), "utf8")).toContain(entry.test[1]);
+    }
   });
 });

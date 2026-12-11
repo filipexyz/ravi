@@ -176,6 +176,25 @@ export function runPm2(
 }
 
 /**
+ * Run a pm2 command with its output captured and discarded (JSON mode, saves): only the status matters. The same
+ * launch environment as `runPm2`.
+ */
+export function runPm2Quiet(
+  args: string[],
+  options: { cwd?: string; envOverrides?: Record<string, string> } & Pm2EnvOptions = {},
+): { status: number } {
+  const executable = which("pm2", { PATH: process.env.PATH });
+  if (!executable) return { status: 1 };
+  const result = spawnSync(executable, args, {
+    stdio: ["ignore", "pipe", "pipe"],
+    encoding: "utf-8",
+    cwd: options.cwd,
+    env: buildPm2Env(options.envOverrides, { inheritPath: options.inheritPath }),
+  });
+  return { status: result.status ?? 1 };
+}
+
+/**
  * Run a pm2 command and capture stdout.
  */
 export function capturePm2(...args: string[]): string {

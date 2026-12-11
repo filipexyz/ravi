@@ -71,31 +71,29 @@ export async function inspectManagedChannelRunner(
  */
 export function readChannelRunnerPm2ProcessAsync(): Promise<Pm2Process | undefined> {
   return new Promise((resolve) => {
-    let env: Record<string, string>;
     try {
-      env = pm2ReadEnv();
+      // The filtered environment goes in the call itself; an unreadable managed .env throws here, before PM2 runs.
+      execFile("pm2", ["jlist"], { encoding: "utf-8", timeout: 15_000, env: pm2ReadEnv() }, (error, stdout) => {
+        if (error) return resolve(undefined);
+        try {
+          const entry = parsePm2Jlist(stdout).find((item) => item.name === CHANNELS_PM2_PROCESS_NAME);
+          if (!entry) return resolve(undefined);
+          resolve({
+            name: CHANNELS_PM2_PROCESS_NAME,
+            pm_id: entry.pm_id,
+            pid: entry.pid,
+            status: entry.pm2_env?.status ?? "unknown",
+            cpu: entry.monit?.cpu ?? 0,
+            memory: entry.monit?.memory ?? 0,
+          });
+        } catch {
+          resolve(undefined);
+        }
+      });
     } catch {
       // no-cause: An unreadable managed .env fails closed (PM2 is not called); the check reports PM2 as unavailable.
-      return resolve(undefined);
+      resolve(undefined);
     }
-    // pm2-env: `env` is the pm2ReadEnv() result above.
-    execFile("pm2", ["jlist"], { encoding: "utf-8", timeout: 15_000, env }, (error, stdout) => {
-      if (error) return resolve(undefined);
-      try {
-        const entry = parsePm2Jlist(stdout).find((item) => item.name === CHANNELS_PM2_PROCESS_NAME);
-        if (!entry) return resolve(undefined);
-        resolve({
-          name: CHANNELS_PM2_PROCESS_NAME,
-          pm_id: entry.pm_id,
-          pid: entry.pid,
-          status: entry.pm2_env?.status ?? "unknown",
-          cpu: entry.monit?.cpu ?? 0,
-          memory: entry.monit?.memory ?? 0,
-        });
-      } catch {
-        resolve(undefined);
-      }
-    });
   });
 }
 
