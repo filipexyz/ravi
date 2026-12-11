@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parsePm2Jlist } from "./pm2-output.js";
@@ -15,6 +15,9 @@ import {
   removeStaleDaemonRegistration,
   DAEMON_PM2_INTERPRETER,
   runPm2,
+  describePm2ReadFailure,
+  pm2JlistOptions,
+  stableWorkingDirectory,
 } from "./pm2.js";
 import { OUTDATED_PM2_BANNER, runWithPm2Jlist } from "./test/pm2-jlist.js";
 
@@ -598,4 +601,129 @@ it("resolves PM2 before applying the pinned Bun executable PATH", () => {
     else process.env.PATH = originalPath;
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+describe("strict PM2 read", () => {
+  const entry = { name: "ravi", pid: 101, pm_id: 0, pm2_env: { status: "online" } };
+  const read = (
+    prelude = "",
+  ) => `import { getPm2Processes } from ${JSON.stringify(new URL("./pm2.ts", import.meta.url).href)};
+      ${prelude}
+      try { console.log(JSON.stringify({ processes: getPm2Processes({ strict: true }) })); }
+      catch (error) { console.log(JSON.stringify({ error: error.message })); }`;
+
+  it("tries a failed read once more before it gives up", () => {
+    // The first call fails, the second answers.
+    const pm2 =
+      '#!/bin/sh\n[ "$1" = "jlist" ] || exit 1\nif [ ! -e "$PM2_HOME/tried" ]; then : > "$PM2_HOME/tried"; ' +
+      'echo "connect ECONNREFUSED" >&2; exit 1; fi\n/bin/cat "$PM2_HOME/../jlist.txt"\n';
+    const result = runWithPm2Jlist(JSON.stringify([entry]), read(), pm2);
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout).processes?.[0]).toMatchObject({ name: "ravi", pid: 101 });
+  });
+
+  it("waits a second before the second try, and a display read tries once and shows no processes", () => {
+    // Every call fails and is counted.
+    const pm2 = '#!/bin/sh\necho x >> "$PM2_HOME/calls"\necho "connect ECONNREFUSED" >&2\nexit 1\n';
+    const probe = (strict: boolean) => `import { readFileSync } from "node:fs";
+      import { join } from "node:path";
+      import { getPm2Processes } from ${JSON.stringify(new URL("./pm2.ts", import.meta.url).href)};
+      const started = Date.now();
+      let processes = null, error = null;
+      try { processes = getPm2Processes(${strict ? "{ strict: true }" : ""}); } catch (cause) { error = cause.message; }
+      const calls = readFileSync(join(process.env.PM2_HOME, "calls"), "utf8").trim().split("\\n").length;
+      console.log(JSON.stringify({ processes, error, calls, ms: Date.now() - started }));`;
+    const strict = runWithPm2Jlist("", probe(true), pm2);
+    expect(strict.status, strict.stderr).toBe(0);
+    const strictRead = JSON.parse(strict.stdout);
+    expect(strictRead).toMatchObject({ processes: null, calls: 2 });
+    expect(strictRead.ms).toBeGreaterThanOrEqual(900);
+    const display = runWithPm2Jlist("", probe(false), pm2);
+    expect(display.status, display.stderr).toBe(0);
+    expect(JSON.parse(display.stdout)).toMatchObject({ processes: [], error: null, calls: 1 });
+  });
+
+  it("says why the read failed", () => {
+    const pm2 = '#!/bin/sh\necho "[PM2][ERROR] Daemon not responding" >&2\nexit 3\n';
+    const result = runWithPm2Jlist("", read(), pm2);
+    expect(result.status, result.stderr).toBe(0);
+    const { error } = JSON.parse(result.stdout);
+    expect(error).toContain("Unable to read the managed PM2 processes (pm2 jlist exited with status 3: ");
+    expect(error).toContain("Daemon not responding");
+  });
+
+  it("reads PM2 from a working directory that was removed (the package directory an update replaced)", () => {
+    const gone = `const { mkdtempSync, rmSync } = await import("node:fs");
+      const dir = mkdtempSync(process.env.PM2_HOME + "-cwd-");
+      process.chdir(dir);
+      rmSync(dir, { recursive: true });`;
+    const result = runWithPm2Jlist(JSON.stringify([entry]), read(gone));
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout).processes?.[0]).toMatchObject({ name: "ravi", pid: 101 });
+  });
+
+  it("reads a process list larger than 1 MiB", () => {
+    const large = [{ ...entry, pm2_env: { status: "online", padding: "x".repeat(2 * 1024 * 1024) } }];
+    const result = runWithPm2Jlist(JSON.stringify(large), read());
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout).processes?.[0]).toMatchObject({ name: "ravi", pid: 101 });
+  });
+});
+
+describe("stableWorkingDirectory", () => {
+  it("is the home directory when it exists, and the root directory otherwise", () => {
+    expect(existsSync(stableWorkingDirectory())).toBe(true);
+    expect(
+      stableWorkingDirectory(
+        () => "/home/ravi",
+        () => true,
+      ),
+    ).toBe("/home/ravi");
+    expect(
+      stableWorkingDirectory(
+        () => "/home/ravi",
+        () => false,
+      ),
+    ).toBe("/");
+    expect(
+      stableWorkingDirectory(
+        () => "",
+        () => true,
+      ),
+    ).toBe("/");
+    expect(
+      stableWorkingDirectory(
+        () => {
+          throw new Error("no account");
+        },
+        () => true,
+      ),
+    ).toBe("/");
+  });
+});
+
+describe("describePm2ReadFailure", () => {
+  it("names a timeout and an output over the limit", () => {
+    expect(describePm2ReadFailure({ code: "ETIMEDOUT" }, 30_000)).toBe("pm2 jlist did not answer within 30 s");
+    expect(describePm2ReadFailure({ code: "ENOBUFS" }, 30_000)).toBe("pm2 jlist printed more than the output limit");
+  });
+
+  it("names PM2's last error line, not a warning before it", () => {
+    const stderr =
+      "[PM2][WARN] Current process list is not synchronized\n[PM2][ERROR] first error\n[PM2][ERROR] connect EACCES\n";
+    expect(describePm2ReadFailure({ status: 1, stderr }, 30_000)).toBe(
+      "pm2 jlist exited with status 1: [PM2][ERROR] connect EACCES",
+    );
+    expect(describePm2ReadFailure({ status: 1, stderr: "only line\n" }, 30_000)).toBe(
+      "pm2 jlist exited with status 1: only line",
+    );
+  });
+});
+
+describe("pm2JlistOptions", () => {
+  it("gives a strict read 30 s and a display read 10 s, both 64 MiB of output, from the stable directory", () => {
+    expect(pm2JlistOptions(true)).toMatchObject({ timeout: 30_000, maxBuffer: 64 * 1024 * 1024 });
+    expect(pm2JlistOptions(false)).toMatchObject({ timeout: 10_000, maxBuffer: 64 * 1024 * 1024 });
+    expect(pm2JlistOptions(true).cwd).toBe(stableWorkingDirectory());
+  });
 });

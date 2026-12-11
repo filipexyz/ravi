@@ -13,7 +13,7 @@ Local PM2 version: 7.1.2
 `;
 
 /** A fresh child keeps Bun's executable lookup isolated as well as its environment. */
-export function runWithPm2Jlist(raw: string, script: string) {
+export function runWithPm2Jlist(raw: string, script: string, pm2Script?: string) {
   const root = mkdtempSync(join(tmpdir(), "ravi-pm2-jlist-fixture-"));
   try {
     mkdirSync(join(root, "pm2-home"));
@@ -21,7 +21,10 @@ export function runWithPm2Jlist(raw: string, script: string) {
     writeFileSync(join(root, "jlist.txt"), raw);
     const probe = join(root, "probe.ts");
     writeFileSync(probe, script);
-    writeFileSync(executable, '#!/bin/sh\n[ "$1" = "jlist" ] || exit 1\n/bin/cat "$PM2_HOME/../jlist.txt"\n');
+    writeFileSync(
+      executable,
+      pm2Script ?? '#!/bin/sh\n[ "$1" = "jlist" ] || exit 1\n/bin/cat "$PM2_HOME/../jlist.txt"\n',
+    );
     chmodSync(executable, 0o755);
     return spawnSync(process.execPath, [probe], {
       cwd: process.cwd(),
