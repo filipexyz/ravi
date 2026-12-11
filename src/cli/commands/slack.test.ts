@@ -1876,6 +1876,10 @@ describe("slack agent-first contract", () => {
       downloadFileError = Object.assign(new Error("origin"), { code: "SLACK_FILE_ORIGIN_REFUSED" });
       const redirected = await silenced(() => commands.filesRead("F1234567", "ravi-slack", undefined, true));
       expect(redirected.item).toMatchObject({ title: "Notas", content: "omitted_untrusted_origin" });
+      downloadFileError = Object.assign(new Error("failed"), { code: "SLACK_FILE_DOWNLOAD_FAILED", status: 500 });
+      const failed = await silenced(() => commands.filesRead("F1234567", "ravi-slack", undefined, true));
+      expect(failed.item).toMatchObject({ title: "Notas", content: "omitted_download_failed" });
+      expect((failed.item as { contentNote?: string }).contentNote).toContain("HTTP 500");
     });
 
     it("caps --max-bytes at 10 MB", async () => {

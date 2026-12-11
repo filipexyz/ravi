@@ -152,7 +152,13 @@ reference"; the agent never asks the person to paste content the bot can read.
   returns `content: "omitted_external"`; a download URL on any other host, or a
   redirect that leaves `files.slack.com`, returns `content:
   "omitted_untrusted_origin"`. Redirects are followed by hand (at most 3),
-  each hop checked before the token goes out.
+  each hop checked before it is requested; the token goes out on the first GET
+  only and no redirect hop carries a credential, even on the same host. Whether
+  a real Slack redirect needs the token again is not proved: such a hop fails
+  closed (`omitted_download_failed`), the token is never resent.
+- An HTTP error from the file host or the Hub proxy after `files.info`
+  succeeded MUST keep the metadata and return `content:
+  "omitted_download_failed"` with a Portuguese `contentNote` naming the status.
 - An HTML answer to the download of a non-HTML file (Slack's sign-in page) MUST
   fail with `SLACK_FILE_DOWNLOAD_REFUSED` instead of returning the page as
   content.

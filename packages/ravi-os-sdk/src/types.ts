@@ -26738,7 +26738,8 @@ export type SlackFilesReadInput = {
 export type SlackFilesReadReturn = {
   connection: string;
   item: {
-    content: "text" | "omitted_binary" | "omitted_external" | "omitted_no_download_url" | "omitted_untrusted_origin" | "omitted_too_large";
+    content: "text" | "omitted_binary" | "omitted_external" | "omitted_no_download_url" | "omitted_untrusted_origin" | "omitted_too_large" | "omitted_download_failed";
+    contentNote?: string;
     contentTrust: "untrusted_data";
     filetype?: string;
     id: string;

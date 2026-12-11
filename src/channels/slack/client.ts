@@ -1,7 +1,12 @@
 import { Buffer } from "node:buffer";
 import { CliExpectedError } from "../../cli/expected-error.js";
 import type { SlackBlockKitBlock } from "./block-kit.js";
-import { SlackFileOriginRefusedError, SlackFileTooLargeError, isSlackFileDownloadUrl } from "./file-read.js";
+import {
+  SlackFileDownloadHttpError,
+  SlackFileOriginRefusedError,
+  SlackFileTooLargeError,
+  isSlackFileDownloadUrl,
+} from "./file-read.js";
 
 export interface SlackWebApiClientOptions {
   readonly appToken: string;
@@ -868,7 +873,8 @@ export class SlackWebApiClient {
       signal: AbortSignal.timeout(30_000),
     });
     if (input.slackOriginOnly && !this.fileProxyUrl) {
-      // Follow redirects by hand so each hop is checked before the token goes out again.
+      // Follow redirects by hand so each hop is checked first. No hop carries a
+      // credential, not even on the same host: the token goes out once, on the first GET.
       let current = input.url;
       for (let hop = 0; res.status >= 300 && res.status < 400; hop += 1) {
         const location = res.headers.get("location");
@@ -880,7 +886,6 @@ export class SlackWebApiClient {
         current = next;
         res = await this.fetchSlack("files.download", current, {
           method: "GET",
-          headers: { ...this.defaultHeaders, authorization: `Bearer ${this.botToken}` },
           redirect: "manual",
           signal: AbortSignal.timeout(30_000),
         });
@@ -888,7 +893,7 @@ export class SlackWebApiClient {
     }
     if (!res.ok) {
       await res.body?.cancel();
-      throw new Error(`Slack file download failed: ${res.status} ${res.statusText}`);
+      throw new SlackFileDownloadHttpError(res.status, res.statusText);
     }
 
     const maxBytes = input.maxBytes;

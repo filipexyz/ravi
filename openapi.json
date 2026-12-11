@@ -158166,8 +158166,12 @@
                             "omitted_external",
                             "omitted_no_download_url",
                             "omitted_untrusted_origin",
-                            "omitted_too_large"
+                            "omitted_too_large",
+                            "omitted_download_failed"
                           ],
+                          "type": "string"
+                        },
+                        "contentNote": {
                           "type": "string"
                         },
                         "contentTrust": {

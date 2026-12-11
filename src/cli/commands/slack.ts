@@ -127,7 +127,9 @@ const slackFileReadReturnSchema = z
           "omitted_no_download_url",
           "omitted_untrusted_origin",
           "omitted_too_large",
+          "omitted_download_failed",
         ]),
+        contentNote: z.string().optional(),
         text: z.string().optional(),
       })
       .strict(),
@@ -2658,7 +2660,12 @@ export class SlackCommands {
         const code = error && typeof error === "object" ? (error as { code?: unknown }).code : undefined;
         if (code === "SLACK_FILE_TOO_LARGE") item.content = "omitted_too_large";
         else if (code === "SLACK_FILE_ORIGIN_REFUSED") item.content = "omitted_untrusted_origin";
-        else throw error;
+        else if (code === "SLACK_FILE_DOWNLOAD_FAILED") {
+          // The metadata from files.info still holds; only the bytes are missing.
+          const status = (error as { status?: unknown }).status;
+          item.content = "omitted_download_failed";
+          item.contentNote = `O Slack respondeu HTTP ${typeof status === "number" ? status : "?"} ao baixar o conteúdo; os metadados acima valem. Se persistir, peça o arquivo anexado na conversa.`;
+        } else throw error;
       }
     }
     if (download) {

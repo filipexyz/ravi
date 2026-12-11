@@ -26,8 +26,10 @@ Use these checks before considering the Slack CLI implemented or changed.
   downloaded, `--max-bytes` validated and capped, sign-in page refused,
   `missing_scope` and `file_not_found` explained; and by the "file download
   read by reference" block of `src/channels/slack/client.test.ts`: token kept on
-  `files.slack.com`, redirects checked per hop with `redirect: "manual"`, body
-  cancelled at the byte limit with or without `Content-Length`.
+  `files.slack.com`, redirects checked per hop with `redirect: "manual"` and no
+  credential on any hop, at most 3 redirects, an HTTP error typed without
+  reading its body, body cancelled at the byte limit with or without
+  `Content-Length`.
 
 ## Behavioral Checks
 

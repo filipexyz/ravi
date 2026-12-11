@@ -216,8 +216,56 @@ describe("Slack Web API client", () => {
         "https://files.slack.com/files-pri/T1-F1/a.txt",
         "https://files.slack.com/files-pri/T1-F1/b.txt",
       ]);
-      expect(calls.every((call) => call.authorization === "Bearer bot-credential")).toBe(true);
+      // The token goes out on the first GET only; no redirect hop carries it, even on the same host.
+      expect(calls.map((call) => call.authorization)).toEqual(["Bearer bot-credential", undefined]);
       expect(calls.every((call) => call.redirect === "manual")).toBe(true);
+    });
+
+    it("follows at most 3 redirects on files.slack.com and refuses the 4th", async () => {
+      const chain = (redirects: number) =>
+        recordingFetch((url) => {
+          const step = Number(new URL(url).pathname.split("/").pop());
+          return step < redirects
+            ? new Response(null, { status: 302, headers: { location: `/files-pri/T1-F1/${step + 1}` } })
+            : new Response("ok");
+        });
+      const three = chain(3);
+      const file = await new SlackWebApiClient({
+        appToken: "a",
+        botToken: "b",
+        fetchImpl: three.fetchImpl,
+      }).downloadFile({
+        url: "https://files.slack.com/files-pri/T1-F1/0",
+        maxBytes: 10,
+        slackOriginOnly: true,
+      });
+      expect(file.buffer.toString()).toBe("ok");
+      expect(three.calls).toHaveLength(4);
+
+      const four = chain(4);
+      const error = await new SlackWebApiClient({ appToken: "a", botToken: "b", fetchImpl: four.fetchImpl })
+        .downloadFile({ url: "https://files.slack.com/files-pri/T1-F1/0", maxBytes: 10, slackOriginOnly: true })
+        .catch((caught: unknown) => caught);
+      expect((error as { code?: string }).code).toBe("SLACK_FILE_ORIGIN_REFUSED");
+      expect(four.calls).toHaveLength(4);
+    });
+
+    it("turns an HTTP error from the file host into a typed error, without reading its body", async () => {
+      let pulled = 0;
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          pulled += 1;
+          controller.enqueue(new Uint8Array(1024));
+          if (pulled >= 1000) controller.close();
+        },
+      });
+      const { fetchImpl } = recordingFetch(() => new Response(body, { status: 500, statusText: "Server Error" }));
+      const error = await new SlackWebApiClient({ appToken: "a", botToken: "b", fetchImpl })
+        .downloadFile({ url: "https://files.slack.com/files-pri/T1-F1/a.txt", maxBytes: 10, slackOriginOnly: true })
+        .catch((caught: unknown) => caught);
+      expect(error).toMatchObject({ code: "SLACK_FILE_DOWNLOAD_FAILED", status: 500 });
+      expect((error as Error).message).toBe("Slack file download failed: 500 Server Error");
+      expect(pulled).toBeLessThan(5);
     });
 
     it("stops reading a body without Content-Length at the byte limit and cancels the rest", async () => {

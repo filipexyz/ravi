@@ -37,6 +37,18 @@ export class SlackFileOriginRefusedError extends Error {
   }
 }
 
+/** The file host (or the Hub proxy) answered the download with an HTTP error status. */
+export class SlackFileDownloadHttpError extends Error {
+  readonly code = "SLACK_FILE_DOWNLOAD_FAILED";
+  constructor(
+    readonly status: number,
+    statusText: string,
+  ) {
+    super(`Slack file download failed: ${status} ${statusText}`);
+    this.name = "SlackFileDownloadHttpError";
+  }
+}
+
 /** A download stopped because the body passed the byte limit (read in a stream, cancelled at the limit). */
 export class SlackFileTooLargeError extends Error {
   readonly code = "SLACK_FILE_TOO_LARGE";
