@@ -190,6 +190,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/channels/slack/thread-card.test.ts",
     // Default App Home: app_home_opened parsing and a valid view within Block Kit limits.
     "src/channels/slack/app-home.test.ts",
+    // Owner operations Home: sections, limits and escaping (a credential label stays on one line).
+    "src/channels/slack/ops-home.test.ts",
     "src/channels/slack/thread-text.test.ts",
     // Native channel readiness: broker connection, backend prerequisites, queued-but-undeliverable warnings.
     "src/channels/native-readiness.test.ts",
@@ -370,6 +372,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     // Credential pool: the liveness probe, the select preview and a real turn ask the same question (derived upstream, secret checks).
     "src/runtime/credential-probe-parity.test.ts",
     "src/runtime/credential-store.test.ts",
+    // One formatter for every human line that embeds a credential label (escape, one logical line, source sweep).
+    "src/runtime/credential-label.test.ts",
     // Codex stored-session control spawns through the same env filter.
     "src/runtime/codex-control-env.test.ts",
     // Shutdown failure propagation and scoped drain evidence.
