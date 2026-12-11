@@ -1558,9 +1558,9 @@ function isRemoteTerminalOnlyDenial(body: CompleteContractErrorBody): boolean {
   );
 }
 
-function remoteTerminalOnlySuggestedAction(op: string): string {
-  return `No permission grant changes this: ask the operator to run 'ravi ${op}' in a terminal on the Ravi host, outside an agent turn`;
-}
+/** Fixed copy, same as the dispatcher's: never a command line rebuilt from the request (a preview's flags would drop). */
+const REMOTE_TERMINAL_ONLY_SUGGESTED_ACTION =
+  "No permission grant changes this: ask the operator to run the original request in a terminal on the Ravi host, outside an agent turn";
 
 function projectRemoteDenial(body: CompleteContractErrorBody): ContractErrorDetails | undefined {
   if (body.outcome !== "denied") return undefined;
@@ -1668,7 +1668,7 @@ function projectRemoteContractDetails(
     details.automationHold = automationHold;
     details.suggestedAction = AUTOMATION_HOLD_SUGGESTED_ACTION[automationHold];
   } else if (isRemoteTerminalOnlyDenial(body)) {
-    details.suggestedAction = remoteTerminalOnlySuggestedAction(op);
+    details.suggestedAction = REMOTE_TERMINAL_ONLY_SUGGESTED_ACTION;
   } else if (op === PAGES_DOMAINS_OP && remote.code === "DOMAIN_SETUP_REQUIRED") {
     details.suggestedAction = DOMAIN_SETUP_SUGGESTED_ACTION;
     const domainSetup = projectPageDomainSetups(remote.domainSetup);

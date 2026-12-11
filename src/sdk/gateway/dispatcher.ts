@@ -125,7 +125,13 @@ type NormalizeResult = NormalizeOk | NormalizeErr;
 /** Denial stage of a command the gateway never serves; the CLI turns it into fixed local advice. */
 export const TERMINAL_ONLY_DENIAL_STAGE = "terminal_only";
 export const TERMINAL_ONLY_REFUSAL_MESSAGE =
-  "This command runs only in a terminal on the Ravi host; the gateway does not serve it to agent turns or remote clients.";
+  "Nothing was run: this command runs only in a terminal on the Ravi host; the gateway does not serve it to agent turns or remote clients.";
+/**
+ * Fixed advice: it never echoes the command line, whose flags could turn a preview into a write on the host
+ * (`db prune --dry-run` read back as `db prune`).
+ */
+export const TERMINAL_ONLY_SUGGESTED_ACTION =
+  "No permission grant changes this: ask the operator to run the original request in a terminal on the Ravi host, outside an agent turn";
 
 export async function dispatch(
   cmd: CommandRegistryEntry,
@@ -171,6 +177,7 @@ async function dispatchCommand(
     // without naming the scope or the daemon switch that would expose it (see the dispatcher tests).
     const error = permissionDeniedToContractError(commandOperation(group, cmd.command), TERMINAL_ONLY_REFUSAL_MESSAGE, {
       stage: TERMINAL_ONLY_DENIAL_STAGE,
+      suggestedAction: TERMINAL_ONLY_SUGGESTED_ACTION,
     });
     const response = contractErrorResponse(error, 403, "denied");
     const audit = buildAuditEvent(cmd, tool, {}, "denied", startedAt, lineage, 1, "PERMISSION_DENIED");

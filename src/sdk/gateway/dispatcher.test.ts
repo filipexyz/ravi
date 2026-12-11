@@ -17,7 +17,8 @@ import { TaskProfileCommands } from "../../cli/commands/tasks-profiles.js";
 import { Arg, Command, CommandAccess, Group, Option, Returns } from "../../cli/decorators.js";
 import { contractFail } from "../../cli/agent-contract.js";
 import { fail, getContext } from "../../cli/context.js";
-import { buildRegistry } from "../../cli/registry-snapshot.js";
+import { buildRegistry, getRegistry } from "../../cli/registry-snapshot.js";
+import { buildRouteTable } from "./route-table.js";
 import type { ContextCapability, ContextRecord } from "../../router/router-db.js";
 import { getDb } from "../../router/router-db.js";
 import { nats } from "../../nats.js";
@@ -1453,6 +1454,41 @@ describe("dispatch — error path", () => {
   });
 });
 
+describe("dispatch — terminal-only commands of the real registry", () => {
+  it("refuses every routed superadmin command with terminal_only and never routes the CLI-only ones", async () => {
+    const registry = getRegistry();
+    const table = buildRouteTable(registry);
+    const superadmin = registry.commands.filter((cmd) => cmd.scope === "superadmin");
+    const cliOnly = superadmin
+      .filter((cmd) => cmd.cliOnly)
+      .map((cmd) => cmd.fullName)
+      .sort();
+    const routed = superadmin.filter((cmd) => !cmd.cliOnly);
+    // The terminal-only advice must not promise a gateway path for commands the gateway never routes.
+    expect(cliOnly).toEqual(["db.locks", "db.probe"]);
+    for (const name of cliOnly) {
+      expect([...table.byPath.values()].some((cmd) => cmd.fullName === name)).toBe(false);
+    }
+    expect(routed.map((cmd) => cmd.fullName).sort()).toEqual([
+      "bridge.enroll",
+      "bridge.init",
+      "bridge.revoke",
+      "db.prune",
+      "metrics.dates",
+      "metrics.rollup",
+      "metrics.show",
+    ]);
+    for (const cmd of routed) {
+      const result = await dispatch(cmd, {}, {}, { emitAudit: () => undefined });
+      expect(result.response.status).toBe(403);
+      const body = (await result.response.json()) as { error: Record<string, unknown> };
+      expect(body.error.code).toBe("PERMISSION_DENIED");
+      expect(body.error.stage).toBe("terminal_only");
+      expect(String(body.error.message)).toStartWith("Nothing was run:");
+    }
+  });
+});
+
 describe("dispatch — scope and superadmin gating", () => {
   it("refuses superadmin commands when allowSuperadmin is off", async () => {
     const audits = captureAudits();
@@ -1468,7 +1504,9 @@ describe("dispatch — scope and superadmin gating", () => {
         code: "PERMISSION_DENIED",
         stage: "terminal_only",
         message:
-          "This command runs only in a terminal on the Ravi host; the gateway does not serve it to agent turns or remote clients.",
+          "Nothing was run: this command runs only in a terminal on the Ravi host; the gateway does not serve it to agent turns or remote clients.",
+        suggestedAction:
+          "No permission grant changes this: ask the operator to run the original request in a terminal on the Ravi host, outside an agent turn",
       },
     });
     const serialized = JSON.stringify(body);
