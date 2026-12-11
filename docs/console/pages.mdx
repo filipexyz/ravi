@@ -63,7 +63,7 @@ Pass `--title` and exactly one content source:
 | `--html ./page.html` | One HTML file |
 | `--dir ./site` | A folder, served from `index.html` (change it with `--entrypoint`) |
 
-Pass `--route` for every page. Without it, on an existing default host, ship reads the published routes before the upload and uploads nothing when they list `/` there (exit 2, `PAGES_HOME_EXISTS`), when the listing has the wrong shape (exit 1, `PAGES_PUBLISHED_LISTING_INVALID`) or when the read fails (the Console error). A legacy positional host needs `--route` (exit 2, `PAGES_ROUTE_REQUIRED`). A home published after the read is not detected. Defaults: `--visibility private`, `--entrypoint index.html`. `--project` overrides the saved project scope. `--json` returns `{ url, site, slug, route, visibility, artifactId, uses?, warnings? }`.
+Pass `--route` for every page. Without it, ship targets `/` on the project default host (an empty or blank positional host counts as omitted). It reads the published routes before the upload only when that host already exists and its record has a usable id and slug, and uploads nothing when they list `/` there (exit 2, `PAGES_HOME_EXISTS`), when the listing has the wrong shape (exit 1, `PAGES_PUBLISHED_LISTING_INVALID`) or when the read fails (the Console error). A non-blank legacy positional host, or a default host record missing one of id and slug, exits 2 (`PAGES_ROUTE_REQUIRED`) without that read; a record missing both exits 2 (`PAYLOAD_INVALID`). A home published after the read is not detected. Defaults: `--visibility private`, `--entrypoint index.html`. `--project` overrides the saved project scope. `--json` returns `{ url, site, slug, route, visibility, artifactId, uses?, warnings? }`.
 
 `ship` publishes immediately. `--execute` is accepted and ignored. If a ship fails, read the error before retrying; do not probe by shipping again.
 
@@ -72,7 +72,7 @@ Pass `--route` for every page. Without it, on an existing default host, ship rea
 </Warning>
 
 <Warning>
-A positional argument is not the project. `ravi pages ship website --title ...` creates or reuses a legacy extra host called `website.ravi.page`. Pass the project with `--project website`.
+A positional argument is not the project. `ravi pages ship website --title ... --route /<path>` creates or reuses a legacy extra host called `website.ravi.page`; without `--route` it exits 2 (`PAGES_ROUTE_REQUIRED`). Pass the project with `--project website`.
 </Warning>
 
 ## Visibility
@@ -352,6 +352,6 @@ Pages that read and write a Base (`--uses ravi.bases.*`) work only for signed-in
 | `ravi pages create <host>` | Creates a host record only, no content. Dry-run without `--execute` (exit 3). |
 | `ravi pages publish <project> <host> <source>` | Uploads to an existing host, or publishes a local `art_*`. Dry-run without `--execute` (exit 3). It cannot declare `--uses`, so a data route republished with it loses its own actions (other routes keep theirs); use `ship` for data pages. |
 | `ravi pages domains <host> <hostname> --execute` | Binds a custom domain to the host. |
-| `ravi pages ship <slug> ...` | Ships to a legacy extra host named `<slug>.ravi.page`. |
+| `ravi pages ship <slug> --route <path> ...` | Ships to a legacy extra host named `<slug>.ravi.page`. `--route` is required there. |
 
 Use `ravi pages ship` for new pages. `ravi skills show pages` prints the agent-facing guide with more examples.

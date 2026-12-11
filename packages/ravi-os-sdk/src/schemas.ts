@@ -102700,7 +102700,7 @@ export const PagesShipInputSchema = {
       "type": "string"
     },
     "route": {
-      "description": "Route to publish at. Omitted: / unless the published routes list a home there; --route / replaces the home",
+      "description": "Route to publish at; always pass it. Omitted: targets / on the default host and may refuse (see help); --route / replaces the home",
       "type": "string"
     },
     "theme": {

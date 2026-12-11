@@ -142,12 +142,15 @@ ravi pages ship --project <project> --title "Weekly report" --route /weekly --bo
 ravi pages ship --title "Home" --route / --body "<h1>OK</h1>" --json
 ```
 
-Always pass `--route`. Without it, on an existing default host, ship reads the
-published routes before the upload and uploads nothing when they list `/` there
-(exit 2, `PAGES_HOME_EXISTS`), when the listing has the wrong shape (exit 1,
-`PAGES_PUBLISHED_LISTING_INVALID`) or when the read fails (the Console error). A
-legacy positional host needs `--route` (exit 2, `PAGES_ROUTE_REQUIRED`). A home
-published after the read is not detected. Replacing the home takes `--route /`.
+Always pass `--route`. Without it, ship targets `/` on the project default host
+(a blank positional host counts as omitted). Only when that host already exists
+with a usable id and slug does it read the published routes before the upload,
+uploading nothing when they list `/` there (exit 2, `PAGES_HOME_EXISTS`), when
+the listing has the wrong shape (exit 1, `PAGES_PUBLISHED_LISTING_INVALID`) or
+when the read fails (the Console error). A non-blank legacy positional host or a
+host record missing one of id and slug exits 2 (`PAGES_ROUTE_REQUIRED`) without
+that read; a record missing both exits 2 (`PAYLOAD_INVALID`). A home published
+after the read is not detected. Replacing the home takes `--route /`.
 A positional slug is a legacy extra host, not the happy path.
 
 `create` is host-only compatibility. `publish` is the advanced upload primitive

@@ -91,12 +91,15 @@ contract errors rethrow first, recognizable Console not-found failures map to
     project's default Pages host: a listed site with `isDefault`, otherwise
     the project-owned slug `<orgSlug>-<projectSlug>` (created once, with
     `isDefault`, when it is missing and the slug is computable). `--title`
-    MUST NOT become a host slug. Without `--route`, a positional legacy host
-    MUST exit 2 `PAGES_ROUTE_REQUIRED` before any Console call. On the
-    project default host, a host created by the same ship publishes `/`
-    without a listing; an existing host whose record lacks an id or slug
-    (empty or padded) MUST exit 2 `PAGES_ROUTE_REQUIRED` without a listing;
-    otherwise ship reads the published routes before the page kit or any
+    MUST NOT become a host slug. Without `--route`, a non-blank positional
+    legacy host MUST exit 2 `PAGES_ROUTE_REQUIRED` before any Console call
+    (a reserved slug keeps its earlier `PAYLOAD_INVALID`); an empty or blank
+    positional host is dropped by argument parsing and goes through the
+    default-host path below. On the project default host, a host created by
+    the same ship publishes `/` without a listing; an existing host whose
+    record lacks exactly one of id and slug (or has it empty or padded) MUST
+    exit 2 `PAGES_ROUTE_REQUIRED` without a listing, and one that lacks both
+    fails earlier with `PAYLOAD_INVALID`; otherwise ship reads the published routes before the page kit or any
     upload and MUST exit 2 `PAGES_HOME_EXISTS` when a row lists `/` with
     exactly that host id or slug, naming only host, route and release
     number (never a title); MUST exit 1 `PAGES_PUBLISHED_LISTING_INVALID`

@@ -166,13 +166,16 @@ Happy path:
   Publishes a route on the project's default host (<orgSlug>-<projectSlug>.ravi.page).
   --title is the page title. It does not create a *.ravi.page host.
   Pass --route for every page: --route /<path> for a new page, --route / for
-  the project home. Without --route on an existing default host, ship reads
-  the published routes before the upload and uploads nothing when they list
-  / on that host (exit 2, PAGES_HOME_EXISTS), when the listing has the wrong
-  shape (exit 1, PAGES_PUBLISHED_LISTING_INVALID) or when the read fails
-  (the Console error). A legacy positional host, or a host record without
-  an id or slug, needs --route (exit 2, PAGES_ROUTE_REQUIRED). A home
-  published after the read is not detected.
+  the project home. Without --route, ship targets / on the project default
+  host (a blank positional host counts as omitted). Only when that host
+  already exists with a usable id and slug does it read the published routes
+  before the upload, uploading nothing when they list / there (exit 2,
+  PAGES_HOME_EXISTS), when the listing has the wrong shape (exit 1,
+  PAGES_PUBLISHED_LISTING_INVALID) or when the read fails (the Console
+  error). A non-blank legacy positional host, or a host record missing one
+  of id and slug, exits 2 (PAGES_ROUTE_REQUIRED) without that read; a record
+  missing both exits 2 (PAYLOAD_INVALID). A home published after the read
+  is not detected.
   List routes with pages published before choosing a path.
   A positional slug is a legacy extra host. Prefixes ravi and ravi-* are reserved.
   --title is required. Pass exactly one of --body, --html, or --dir.
@@ -649,7 +652,7 @@ export class PagesCommands {
     @Option({
       flags: "--route <path>",
       description:
-        "Route to publish at. Omitted: / unless the published routes list a home there; --route / replaces the home",
+        "Route to publish at; always pass it. Omitted: targets / on the default host and may refuse (see help); --route / replaces the home",
     })
     route?: string,
     @Option({ flags: "--entrypoint <path>", description: "Package entrypoint path (default: index.html)" })

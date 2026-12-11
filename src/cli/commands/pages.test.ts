@@ -2575,7 +2575,12 @@ describe("pages ship without --route does not replace a published home", () => {
 
   function homeGuardClient(
     published: () => unknown,
-    options: { hostExists?: boolean; site?: Record<string, unknown>; positional?: string[] } = {},
+    options: {
+      hostExists?: boolean;
+      site?: Record<string, unknown>;
+      positional?: string[];
+      projectOption?: boolean;
+    } = {},
   ) {
     const hostExists = options.hostExists ?? true;
     const site = options.site ?? HOME_SITE;
@@ -2616,7 +2621,7 @@ describe("pages ship without --route does not replace a published home", () => {
     const ship = (route?: string, asJson = true) =>
       command.ship(
         options.positional ?? [],
-        options.positional ? undefined : "proj",
+        options.positional && !options.projectOption ? undefined : "proj",
         "Synthetic report",
         "<h1>Synthetic</h1>",
         undefined,
@@ -2827,6 +2832,30 @@ describe("pages ship without --route does not replace a published home", () => {
       const guard = homeGuardClient(() => [publishedHome()], { site });
       const error = await expectContractError(() => guard.ship(), "PAGES_ROUTE_REQUIRED", 2);
       expect(error.details.refusalReason).toBe("host_identity");
+      expect(guard.listed()).toBe(0);
+      expectNothingUploaded(guard);
+    }
+  });
+
+  it("treats an empty or blank positional host as omitted: the default-host guard refuses an occupied home", async () => {
+    stateDir = await createIsolatedRaviState("ravi-pages-ship-home-guard-blank-positional-");
+    for (const blank of ["", "   "]) {
+      const guard = homeGuardClient(() => [publishedHome()], { positional: [blank], projectOption: true });
+      await expectContractError(() => guard.ship(), "PAGES_HOME_EXISTS", 2);
+      expect(guard.listed()).toBe(1);
+      expectNothingUploaded(guard);
+    }
+  });
+
+  it("fails with PAYLOAD_INVALID without listing when the host record lacks both id and slug", async () => {
+    stateDir = await createIsolatedRaviState("ravi-pages-ship-home-guard-no-identity-");
+    for (const site of [
+      { ...HOME_SITE, id: undefined, slug: undefined },
+      { ...HOME_SITE, id: "", slug: "   " },
+    ]) {
+      const guard = homeGuardClient(() => [publishedHome()], { site });
+      const { caught } = await runShip(() => guard.ship());
+      expect((caught as { code?: string }).code).toBe("PAYLOAD_INVALID");
       expect(guard.listed()).toBe(0);
       expectNothingUploaded(guard);
     }

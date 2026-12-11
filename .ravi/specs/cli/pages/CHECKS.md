@@ -12,10 +12,13 @@
 - `pages ship` without `--route` (block `pages ship without --route does
   not replace a published home` in `src/cli/commands/pages.test.ts`), with
   no kit call and no upload in every refusal:
-  - a positional legacy host MUST exit 2 `PAGES_ROUTE_REQUIRED` before any
-    Console call;
-  - a default host record without a usable id or slug MUST exit 2
-    `PAGES_ROUTE_REQUIRED` without listing;
+  - a non-blank positional legacy host MUST exit 2 `PAGES_ROUTE_REQUIRED`
+    before any Console call; an empty or blank positional host goes through
+    the default-host guard (an occupied home exits 2 `PAGES_HOME_EXISTS`
+    with no write);
+  - a default host record missing one of id and slug, or with one padded,
+    MUST exit 2 `PAGES_ROUTE_REQUIRED` without listing; one missing both
+    MUST fail with `PAYLOAD_INVALID` without listing;
   - `/` listed on the default host, by site id alone or slug alone, MUST exit
     2 `PAGES_HOME_EXISTS`, and neither the JSON nor the text output carries
     the listed title;
