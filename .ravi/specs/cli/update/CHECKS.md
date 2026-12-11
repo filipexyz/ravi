@@ -273,16 +273,27 @@
   returns the PATH untouched, and `parsePm2Processes` reads `pm2_env.PATH` only
   when PM2 recorded one.
 - `bun test src/pm2.test.ts` ("managed .env values never reach PM2") MUST prove
-  that a value the managed `.env` put in the CLI process reaches neither PM2 nor
-  its dump: `buildPm2Env` blanks it (a blank, because PM2 keeps an omitted key's
-  old value on restart) while keeping `PATH`, `HOME`, `RAVI_STATE_DIR` and
-  `PM2_HOME`, an explicit override and a value the caller changed after the copy;
-  `pm2ReadEnv` (used by `pm2 jlist`, `pm2 info`, `pm2 save`) drops it; and a real
-  PM2 with its own `PM2_HOME` shows a value stored by an earlier start gone from
-  `jlist` and `dump.pm2` after `restart --update-env` + `save`, and never stored by
-  a fresh start. The daemon and the channel runner reload the file themselves
-  (`src/cli/env.ts`). Not part of this contract: a value the operator exported in
-  their own shell (not from the file) still reaches PM2.
+  that no value held by the managed `.env` reaches PM2 or its dump, whoever
+  loaded it: the filter re-reads the file and compares by value, applied last on
+  the fully composed environment (`buildPm2Env` after every override,
+  `pm2ReadEnv` for `pm2 jlist`, `pm2 info`, `pm2 save`). Each key the file names
+  is blanked when its value is the file's, absent or empty (a blank, because PM2
+  keeps an omitted key's old value on restart); `PATH`, `HOME`, `RAVI_STATE_DIR`
+  and `PM2_HOME` are kept; a value that differs from the file (the operator's)
+  passes; the keys Ravi computes (the exception list in SPEC) are never blanked,
+  so start and restart keep `RAVI_PM2_EXECUTABLE` even when the file names it.
+  It MUST cover the `ravi update` supervisor (its own environment, the
+  daemon/runner start and its reads), a child that inherits the environment, no
+  file (nothing filtered), an unreadable file (fails closed in Portuguese before
+  PM2 runs), and a real PM2 with its own `PM2_HOME` where a value stored by an
+  earlier start is gone from `jlist` and `dump.pm2` after `restart --update-env`
+  + `save` and never stored by a fresh start. The daemon and the channel runner
+  reload the file themselves with override (`src/cli/env.ts`). Going back to an
+  in-memory "loaded from the file" mark MUST fail the supervisor and child cases.
+- `bun test src/pm2.test.ts` ("every pm2 spawn uses the managed .env filter")
+  MUST refuse any `spawn`/`spawnSync`/`execSync`/`execFile`/`execFileSync`/`run`
+  of `pm2` whose environment is not `pm2ReadEnv`, `pm2JlistOptions` or
+  `buildPm2Env` (or carries a `// pm2-env:` note naming that origin).
 - `bun test src/pm2.test.ts src/update-preflight.test.ts` MUST also prove the
   known tool directories: `globalBunBinOf` recognises only the bun global
   install layout, `knownRuntimeBinDirs` keeps absolute directories that exist,

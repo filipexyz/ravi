@@ -6,7 +6,7 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parsePm2Jlist } from "../pm2-output.js";
-import { pm2ReadEnv } from "../runtime/ravi-env-file-origin.js";
+import { pm2ReadEnv } from "../runtime/managed-env-values.js";
 import { registerThreadFenceConnection } from "../threads/schema-fence.js";
 import { resolveAccountHome } from "../utils/account-home.js";
 

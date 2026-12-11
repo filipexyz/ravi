@@ -10,12 +10,8 @@ import {
   setRaviEnvKey,
   unsetRaviEnvKey,
 } from "./ravi-env-file.js";
-import {
-  blankedEnvFileValues,
-  markRaviEnvFileSourced,
-  pm2ReadEnv,
-  raviEnvFileSourcedKeys,
-} from "./ravi-env-file-origin.js";
+import { pm2LaunchEnv, pm2ReadEnv } from "./managed-env-values.js";
+import { markRaviEnvFileSourced } from "./ravi-env-file-origin.js";
 
 describe("ravi-env-file", () => {
   let previous: Record<string, string | undefined> = {};
@@ -175,24 +171,28 @@ describe("ravi-env-file", () => {
     expect(next).toContain("GROK_HOME=/tmp/g");
   });
 
-  it("keeps every value the managed file supplied out of what PM2 sees, through set, change and unset", () => {
+  it("keeps every value the managed file holds out of what PM2 sees, through set, change and unset", () => {
     // Synthetic value assembled at run time; never a real credential.
     const token = ["sk-ant-oat01", "synthetic", String(process.pid)].join("-");
     setRaviEnvKey("CLAUDE_CODE_OAUTH_TOKEN", token);
-    expect(raviEnvFileSourcedKeys(process.env)).toContain("CLAUDE_CODE_OAUTH_TOKEN");
-    expect(blankedEnvFileValues(process.env).CLAUDE_CODE_OAUTH_TOKEN).toBe("");
-    expect(pm2ReadEnv(process.env)).not.toHaveProperty("CLAUDE_CODE_OAUTH_TOKEN");
-    expect(JSON.stringify(pm2ReadEnv(process.env))).not.toContain(token);
-    expect(pm2ReadEnv(process.env)).toHaveProperty("PATH", process.env.PATH);
+    // The comparison is by value against the file, so a copy with no in-memory record (an inheriting process) counts.
+    const inherited = { ...process.env };
+    for (const env of [process.env, inherited]) {
+      expect(pm2LaunchEnv(env).CLAUDE_CODE_OAUTH_TOKEN).toBe("");
+      expect(pm2ReadEnv(env)).not.toHaveProperty("CLAUDE_CODE_OAUTH_TOKEN");
+      expect(JSON.stringify(pm2ReadEnv(env))).not.toContain(token);
+      expect(pm2ReadEnv(env)).toHaveProperty("PATH", process.env.PATH);
+    }
 
     unsetRaviEnvKey("CLAUDE_CODE_OAUTH_TOKEN");
     expect(process.env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
-    expect(raviEnvFileSourcedKeys(process.env)).not.toContain("CLAUDE_CODE_OAUTH_TOKEN");
     expect(JSON.stringify(pm2ReadEnv(process.env))).not.toContain(token);
+    // After unset the file no longer names it: a stale inherited copy is the operator's to clear, not the file's.
+    expect(pm2LaunchEnv({ ...inherited }).CLAUDE_CODE_OAUTH_TOKEN).toBe(token);
 
     setRaviEnvKey("CODEX_HOME", "/tmp/from-file");
     process.env.CODEX_HOME = "/tmp/from-caller";
-    expect(raviEnvFileSourcedKeys(process.env)).not.toContain("CODEX_HOME");
     expect(pm2ReadEnv(process.env).CODEX_HOME).toBe("/tmp/from-caller");
+    expect(pm2LaunchEnv(process.env).CODEX_HOME).toBe("/tmp/from-caller");
   });
 });

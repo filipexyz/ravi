@@ -57,7 +57,6 @@ import type { ChannelRuntimeEventSink } from "./runtime-events.js";
 import { createSlackNativeChannelDriver } from "./slack/driver.js";
 import type { ChannelOutboundJob } from "./outbound-stream.js";
 import { buildRunnerPm2Env } from "./pm2-env.js";
-import { clearRaviEnvFileSourced, markRaviEnvFileSourced } from "../runtime/ravi-env-file-origin.js";
 import { RUNNER_RELEASE_GUARD_ADAPTER_ID } from "./runner-release-status.js";
 
 describe("channel runner PM2 environment", () => {
@@ -95,20 +94,23 @@ describe("channel runner PM2 environment", () => {
     const previousPath = process.env.PATH;
     const previousToken = process.env.CLAUDE_CODE_OAUTH_TOKEN;
     const previousLevel = process.env.RAVI_LOG_LEVEL;
+    const previousStateDir = process.env.RAVI_STATE_DIR;
     try {
       delete process.env.RAVI_LOG_LEVEL;
       process.env.PATH = `${dir}:${previousPath ?? ""}`;
       // Synthetic value assembled at run time; never a real credential.
       const value = ["sk-ant-oat01", "synthetic", String(process.pid)].join("-");
+      // Inherited as a plain value; the filter re-reads the managed file and compares.
       process.env.CLAUDE_CODE_OAUTH_TOKEN = value;
-      markRaviEnvFileSourced(process.env, "CLAUDE_CODE_OAUTH_TOKEN", value, join(dir, ".env"));
+      process.env.RAVI_STATE_DIR = dir;
+      writeFileSync(join(dir, ".env"), `CLAUDE_CODE_OAUTH_TOKEN=${value}\n`, { mode: 0o600 });
 
       expect(buildRunnerPm2Env()).toMatchObject({ RAVI_LOG_LEVEL: "warn" });
       const seen = readFileSync(names, "utf8").split("\n");
       expect(seen).toContain("PATH");
       expect(seen).not.toContain("CLAUDE_CODE_OAUTH_TOKEN");
     } finally {
-      clearRaviEnvFileSourced(process.env, "CLAUDE_CODE_OAUTH_TOKEN");
+      setOptionalEnv("RAVI_STATE_DIR", previousStateDir);
       setOptionalEnv("CLAUDE_CODE_OAUTH_TOKEN", previousToken);
       setOptionalEnv("RAVI_LOG_LEVEL", previousLevel);
       setOptionalEnv("PATH", previousPath);

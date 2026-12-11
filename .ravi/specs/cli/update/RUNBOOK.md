@@ -51,6 +51,15 @@ restart appends the bun global install's `bin` by itself. Until then, link the t
 into a directory it has (`ln -s "$(bash -lc 'command -v omni')" /usr/local/bin/omni`,
 no restart) or restart it from a login shell (`bash -lc 'ravi daemon restart -m "..."'`).
 
+## Secrets in an old PM2 dump
+
+From this version PM2 never receives the managed `.env` values (except the keys
+Ravi computes, listed in SPEC). A `~/.pm2/dump.pm2` written by an earlier version
+may still hold them: after the next restart by Ravi (`ravi daemon restart`,
+`ravi channels restart` or `ravi update`) regenerate it with `pm2 save --force`,
+twice (PM2 copies the previous dump to `dump.pm2.bak` before writing), and rotate
+any credential that was exposed there.
+
 ## Detached runs
 
 - Run inside the daemon's process tree, `ravi update` answers at once with

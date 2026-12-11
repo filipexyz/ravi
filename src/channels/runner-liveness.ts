@@ -1,3 +1,4 @@
+import { pm2ReadEnv } from "../runtime/managed-env-values.js";
 import { execFile } from "node:child_process";
 import { parsePm2Jlist } from "../pm2-output.js";
 import { CHANNELS_PM2_PROCESS_NAME, getPm2Process, isPm2Available, type Pm2Process } from "../pm2.js";
@@ -70,7 +71,15 @@ export async function inspectManagedChannelRunner(
  */
 export function readChannelRunnerPm2ProcessAsync(): Promise<Pm2Process | undefined> {
   return new Promise((resolve) => {
-    execFile("pm2", ["jlist"], { encoding: "utf-8", timeout: 15_000 }, (error, stdout) => {
+    let env: Record<string, string>;
+    try {
+      env = pm2ReadEnv();
+    } catch {
+      // no-cause: An unreadable managed .env fails closed (PM2 is not called); the check reports PM2 as unavailable.
+      return resolve(undefined);
+    }
+    // pm2-env: `env` is the pm2ReadEnv() result above.
+    execFile("pm2", ["jlist"], { encoding: "utf-8", timeout: 15_000, env }, (error, stdout) => {
       if (error) return resolve(undefined);
       try {
         const entry = parsePm2Jlist(stdout).find((item) => item.name === CHANNELS_PM2_PROCESS_NAME);

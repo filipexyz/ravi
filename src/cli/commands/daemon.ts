@@ -1291,7 +1291,7 @@ export class DaemonCommands {
     }
 
     if (asJson && follow) {
-      const child = spawn("pm2", args, { stdio: ["ignore", "pipe", "pipe"] });
+      const child = spawn("pm2", args, { stdio: ["ignore", "pipe", "pipe"], env: pm2ReadEnv() });
       const emitLines = (stream: NodeJS.ReadableStream | null, streamName: "stdout" | "stderr") => {
         if (!stream) return;
         let buffer = "";
@@ -1340,7 +1340,7 @@ export class DaemonCommands {
       return;
     }
 
-    const child = spawn("pm2", args, { stdio: "inherit" });
+    const child = spawn("pm2", args, { stdio: "inherit", env: pm2ReadEnv() });
 
     if (follow) {
       process.on("SIGINT", () => {

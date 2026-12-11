@@ -4,30 +4,16 @@
  * is recorded as file-sourced (`ravi-env-file-origin`).
  *
  * Shared by `src/cli/env.ts` (the full CLI, imported first) and the minimal Codex hook entry
- * (`src/cli/codex-hook-entry.ts`), so both read the installation's settings the same way. Dependency-free on purpose:
- * both import it before anything else.
+ * (`src/cli/codex-hook-entry.ts`), so both read the installation's settings the same way. Dependency-light on purpose
+ * (node built-ins and the shared parser in `runtime/managed-env-values`): both import it before anything else.
  */
 import { existsSync, readFileSync } from "node:fs";
+import { parseRaviEnvFile } from "../runtime/managed-env-values.js";
 import { markRaviEnvFileSourced } from "../runtime/ravi-env-file-origin.js";
 
 export function applyRaviEnvFile(env: NodeJS.ProcessEnv, envFile: string, override: boolean): void {
   if (!existsSync(envFile)) return;
-  const content = readFileSync(envFile, "utf-8");
-  for (const line of content.split("\n")) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith("#")) continue;
-
-    const eqIndex = trimmed.indexOf("=");
-    if (eqIndex === -1) continue;
-
-    const key = trimmed.slice(0, eqIndex).trim();
-    let value = trimmed.slice(eqIndex + 1).trim();
-
-    // Remove quotes if present
-    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
-      value = value.slice(1, -1);
-    }
-
+  for (const [key, value] of parseRaviEnvFile(readFileSync(envFile, "utf-8"))) {
     // A runner restart must reload the managed file over PM2/updater inheritance.
     // Ordinary CLI invocations keep the caller's environment precedence.
     if (override || !env[key]) {

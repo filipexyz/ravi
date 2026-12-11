@@ -7,6 +7,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   rmSync,
   writeFileSync,
@@ -16,7 +17,6 @@ import { join } from "node:path";
 import { which } from "bun";
 import { parsePm2Jlist } from "./pm2-output.js";
 import {
-  blankedEnvFileValues,
   buildPm2Env,
   pm2ReadEnv,
   globalBunBinOf,
@@ -33,7 +33,9 @@ import {
   stableWorkingDirectory,
 } from "./pm2.js";
 import { OUTDATED_PM2_BANNER, runWithPm2Jlist } from "./test/pm2-jlist.js";
-import { clearRaviEnvFileSourced, markRaviEnvFileSourced } from "./runtime/ravi-env-file-origin.js";
+import { buildManagedRuntimeRebindSupervisorInvocation } from "./managed-runtime-rebind.js";
+import { buildRunnerPm2Env } from "./channels/pm2-env.js";
+import { ManagedEnvUnreadableError } from "./runtime/managed-env-values.js";
 
 describe("PM2 jlist output", () => {
   const entry = { name: "ravi", pid: 101, pm_id: 0, pm2_env: { status: "online" } };
@@ -745,63 +747,162 @@ describe("pm2JlistOptions", () => {
 describe("managed .env values never reach PM2", () => {
   // A synthetic secret, built at run time so no literal credential lives in the repo.
   const secret = ["sk", "test", "pm2", "env", String(process.pid), "x".repeat(24)].join("-");
-  const envFile = "/tmp/ravi-test-state/.env";
 
-  function withFileSourced<T>(entries: Record<string, string>, run: () => T): T {
+  /**
+   * Runs with a managed `.env` (`file`, or none) in a throwaway state dir and `inherited` set in this process the way
+   * an inheriting process has them: plain values, no record of where they came from.
+   */
+  function withManaged<T>(
+    file: Record<string, string> | null,
+    inherited: Record<string, string | undefined>,
+    run: (stateDir: string) => T,
+  ): T {
+    const stateDir = mkdtempSync(join(tmpdir(), "ravi-pm2-managed-"));
+    if (file) {
+      const lines = Object.entries(file).map(([key, value]) => `${key}=${value}`);
+      writeFileSync(join(stateDir, ".env"), `# managed\n${lines.join("\n")}\n`, { mode: 0o600 });
+    }
     const previous: Record<string, string | undefined> = {};
-    for (const [key, value] of Object.entries(entries)) {
+    for (const [key, value] of Object.entries({ ...inherited, RAVI_STATE_DIR: stateDir })) {
       previous[key] = process.env[key];
-      process.env[key] = value;
-      markRaviEnvFileSourced(process.env, key, value, envFile);
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
     }
     try {
-      return run();
+      return run(stateDir);
     } finally {
       for (const [key, value] of Object.entries(previous)) {
-        clearRaviEnvFileSourced(process.env, key);
         if (value === undefined) delete process.env[key];
         else process.env[key] = value;
       }
+      rmSync(stateDir, { recursive: true, force: true });
     }
   }
 
-  it("blanks every value the managed .env put in this process, keeps PATH/HOME, and lets explicit overrides win", () => {
-    withFileSourced({ RAVI_TEST_FILE_SECRET: secret, RAVI_TEST_FILE_OTHER: "file-value" }, () => {
-      const env = buildPm2Env({ RAVI_TEST_FILE_OTHER: "explicit" });
-      expect(env.RAVI_TEST_FILE_SECRET).toBe("");
-      expect(env.RAVI_TEST_FILE_OTHER).toBe("explicit");
+  it("blanks each key the file names when the value is the file's, absent or empty; a different value passes", () => {
+    const file = {
+      RAVI_TEST_SECRET: secret,
+      RAVI_TEST_OTHER: "file-value",
+      RAVI_TEST_ABSENT: "x",
+      RAVI_TEST_EMPTY: "",
+    };
+    withManaged(file, { RAVI_TEST_SECRET: secret, RAVI_TEST_OTHER: "operator", RAVI_TEST_ABSENT: undefined }, () => {
+      const env = buildPm2Env();
+      expect(env.RAVI_TEST_SECRET).toBe("");
+      expect(env.RAVI_TEST_OTHER).toBe("operator");
+      expect(env.RAVI_TEST_ABSENT).toBe("");
+      expect(env.RAVI_TEST_EMPTY).toBe("");
       expect(JSON.stringify(env)).not.toContain(secret);
-      expect(blankedEnvFileValues(process.env)).toEqual({ RAVI_TEST_FILE_SECRET: "", RAVI_TEST_FILE_OTHER: "" });
-    });
-    const path = process.env.PATH ?? "";
-    withFileSourced({ PATH: path }, () => {
-      expect(blankedEnvFileValues(process.env)).toEqual({});
-      expect(buildPm2Env().PATH).toContain(path.split(":")[0] ?? "");
+      const read = pm2ReadEnv();
+      expect(read).not.toHaveProperty("RAVI_TEST_SECRET");
+      expect(read.RAVI_TEST_OTHER).toBe("operator");
     });
   });
 
-  it("keeps a value the caller changed after the copy, and a shell value the file never wrote", () => {
-    withFileSourced({ RAVI_TEST_FILE_SECRET: secret }, () => {
-      process.env.RAVI_TEST_FILE_SECRET = "changed-by-caller";
-      expect(buildPm2Env().RAVI_TEST_FILE_SECRET).toBe("changed-by-caller");
+  it("keeps PATH, HOME, RAVI_STATE_DIR and PM2_HOME even when the file names them", () => {
+    const path = process.env.PATH ?? "/usr/bin";
+    withManaged({ PATH: path, HOME: process.env.HOME ?? "/tmp" }, {}, (stateDir) => {
+      const env = buildPm2Env();
+      expect(env.PATH).toContain(path.split(":")[0] ?? "");
+      expect(env).toHaveProperty("HOME", process.env.HOME);
+      expect(env.RAVI_STATE_DIR).toBe(stateDir);
+      expect(pm2ReadEnv().PATH).toBe(path);
     });
-    process.env.RAVI_TEST_SHELL_ONLY = "from-shell";
-    try {
-      expect(buildPm2Env().RAVI_TEST_SHELL_ONLY).toBe("from-shell");
-      expect(pm2ReadEnv().RAVI_TEST_SHELL_ONLY).toBe("from-shell");
-    } finally {
-      delete process.env.RAVI_TEST_SHELL_ONLY;
-    }
+  });
+
+  it("an override cannot bring a file value back: the filter runs last", () => {
+    withManaged({ RAVI_TEST_SECRET: secret }, {}, () => {
+      expect(buildPm2Env({ RAVI_TEST_SECRET: secret }).RAVI_TEST_SECRET).toBe("");
+      expect(buildPm2Env({ RAVI_TEST_SECRET: "explicit" }).RAVI_TEST_SECRET).toBe("explicit");
+    });
+  });
+
+  it("an inheriting process (the update supervisor) gets nothing back either", () => {
+    withManaged({ RAVI_TEST_SECRET: secret }, { RAVI_TEST_SECRET: secret }, () => {
+      // B: the supervisor's own environment, built from the whole inherited environment.
+      const invocation = buildManagedRuntimeRebindSupervisorInvocation(
+        { bundlePath: "/opt/ravi/dist/bundle/index.js", cwd: "/opt/ravi", version: "3.261119.9" },
+        [],
+      );
+      expect(invocation.env.RAVI_TEST_SECRET).toBe("");
+      expect(JSON.stringify(invocation.env)).not.toContain(secret);
+      // C: what the supervisor hands to `pm2 start` for the daemon and the runner.
+      expect(buildPm2Env({ RAVI_BUNDLE: "/opt/ravi/dist/bundle/index.js" }).RAVI_TEST_SECRET).toBe("");
+      // D: its PM2 reads and `save`.
+      expect(pm2ReadEnv()).not.toHaveProperty("RAVI_TEST_SECRET");
+    });
+  });
+
+  it("a child process that inherits the environment filters the same way", () => {
+    withManaged({ RAVI_TEST_SECRET: secret }, { RAVI_TEST_SECRET: secret }, () => {
+      const child = nodeSpawnSync(
+        process.execPath,
+        [
+          "-e",
+          `const m = await import(${JSON.stringify(new URL("./pm2.ts", import.meta.url).href)});
+           process.stdout.write(JSON.stringify({
+             launch: m.buildPm2Env().RAVI_TEST_SECRET,
+             read: Object.hasOwn(m.pm2ReadEnv(), "RAVI_TEST_SECRET"),
+           }));`,
+        ],
+        { env: process.env, encoding: "utf8" },
+      );
+      expect(child.status).toBe(0);
+      expect(JSON.parse(child.stdout)).toEqual({ launch: "", read: false });
+    });
+  });
+
+  it("passes everything when there is no managed file, and fails closed in Portuguese when it cannot be read", () => {
+    withManaged(null, { RAVI_TEST_SECRET: "from-shell" }, () => {
+      expect(buildPm2Env().RAVI_TEST_SECRET).toBe("from-shell");
+      expect(pm2ReadEnv().RAVI_TEST_SECRET).toBe("from-shell");
+    });
+    withManaged(null, { RAVI_TEST_SECRET: secret }, (stateDir) => {
+      mkdirSync(join(stateDir, ".env"));
+      for (const call of [() => buildPm2Env(), () => pm2ReadEnv(), () => pm2JlistOptions(true)]) {
+        let failure: unknown;
+        try {
+          call();
+        } catch (error) {
+          failure = error;
+        }
+        expect(failure).toBeInstanceOf(ManagedEnvUnreadableError);
+        expect((failure as Error).message).toContain("Não consegui ler");
+        expect((failure as Error).message).toContain("nada foi enviado ao PM2");
+        expect((failure as Error).message).toContain(`ls -l ${JSON.stringify(join(stateDir, ".env"))}`);
+        expect((failure as Error).message).not.toContain(secret);
+      }
+    });
+  });
+
+  it("never blanks a key Ravi computes, even when the file names it (start and restart keep the executable)", () => {
+    const file = {
+      RAVI_PM2_EXECUTABLE: process.execPath,
+      RAVI_BUNDLE: "/opt/ravi/dist/bundle/index.js",
+      RAVI_LOG_LEVEL: "debug",
+      RAVI_TEST_SECRET: secret,
+    };
+    withManaged(file, { ...file }, () => {
+      // Daemon start/restart through `runPm2`/`runPm2Quiet`, and the update supervisor's `runtimeEnv`.
+      for (const env of [
+        buildPm2Env(),
+        buildPm2Env({ RAVI_BUNDLE: file.RAVI_BUNDLE, RAVI_PM2_EXECUTABLE: process.execPath }),
+      ]) {
+        expect(env.RAVI_PM2_EXECUTABLE).toBe(process.execPath);
+        expect(env.RAVI_BUNDLE).toBe(file.RAVI_BUNDLE);
+        expect(env.RAVI_TEST_SECRET).toBe("");
+      }
+      // The runner's behavior flags.
+      expect(buildPm2Env(buildRunnerPm2Env()).RAVI_LOG_LEVEL).toBe("debug");
+    });
   });
 
   it("reads PM2 (jlist, info, save) without the managed values", () => {
-    withFileSourced({ RAVI_TEST_FILE_SECRET: secret }, () => {
-      const env = pm2ReadEnv();
-      expect("RAVI_TEST_FILE_SECRET" in env).toBe(false);
+    withManaged({ RAVI_TEST_SECRET: secret }, { RAVI_TEST_SECRET: secret }, () => {
       for (const strict of [false, true]) {
         const options = pm2JlistOptions(strict) as { env?: Record<string, string> };
         expect(options.env?.PATH).toBe(process.env.PATH);
-        expect(options.env).not.toHaveProperty("RAVI_TEST_FILE_SECRET");
+        expect(options.env).not.toHaveProperty("RAVI_TEST_SECRET");
       }
     });
   });
@@ -829,18 +930,26 @@ describe("managed .env values never reach PM2", () => {
         nodeSpawnSync(pm2 as string, ["save"], { env: pm2Env });
         expect(await readDump()).toContain(secret);
 
-        withFileSourced({ RAVI_TEST_FILE_SECRET: secret }, () => {
+        const managed = { RAVI_TEST_FILE_SECRET: secret, RAVI_PM2_EXECUTABLE: process.execPath };
+        const storedExecutable = (name: string) => {
+          const list = nodeSpawnSync(pm2 as string, ["jlist"], { env: pm2ReadEnv(), encoding: "utf8" }).stdout;
+          expect(list).not.toContain(secret);
+          const entry = parsePm2Jlist(list).find((item) => item.name === name) as
+            | { pm2_env?: { env?: Record<string, unknown> } }
+            | undefined;
+          return entry?.pm2_env?.env?.RAVI_PM2_EXECUTABLE;
+        };
+        withManaged(managed, { ...managed }, () => {
           expect(runPm2(["restart", "ravi-secret-probe", "--update-env"]).status).toBe(0);
           expect(runPm2(["save"]).status).toBe(0);
-          const list = nodeSpawnSync(pm2 as string, ["jlist"], { env: pm2ReadEnv(), encoding: "utf8" }).stdout;
-          expect(list).toContain("ravi-secret-probe");
-          expect(list).not.toContain(secret);
+          expect(storedExecutable("ravi-secret-probe")).toBe(process.execPath);
         });
         expect(await readDump()).not.toContain(secret);
 
-        withFileSourced({ RAVI_TEST_FILE_SECRET: secret }, () => {
+        withManaged(managed, { ...managed }, () => {
           expect(runPm2(["start", script, "--name", "ravi-secret-fresh"], undefined, { cwd: home }).status).toBe(0);
           expect(runPm2(["save"]).status).toBe(0);
+          expect(storedExecutable("ravi-secret-fresh")).toBe(process.execPath);
         });
         const fresh = await readDump();
         expect(fresh).toContain("ravi-secret-fresh");
@@ -854,4 +963,35 @@ describe("managed .env values never reach PM2", () => {
     },
     60_000,
   );
+});
+
+describe("every pm2 spawn uses the managed .env filter", () => {
+  /** A call that runs `pm2` (literal command or `run("pm2"`), sync, async or streaming. */
+  const PM2_CALL = /\b(?:spawn|spawnSync|execSync|execFile|execFileSync|run)\(\s*(?:"pm2[" ]|`pm2 )/g;
+  const FILTERED = /env:\s*(?:pm2ReadEnv|buildPm2Env)\(|pm2JlistOptions\(/;
+
+  function sources(dir: string): string[] {
+    return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) return entry.name === "test" ? [] : sources(path);
+      return entry.name.endsWith(".ts") && !entry.name.endsWith(".test.ts") ? [path] : [];
+    });
+  }
+
+  it("passes pm2ReadEnv, pm2JlistOptions or buildPm2Env (or a marked buildPm2Env result) at every call site", () => {
+    const unfiltered: string[] = [];
+    let calls = 0;
+    for (const file of sources(new URL(".", import.meta.url).pathname)) {
+      const text = readFileSync(file, "utf8");
+      for (const match of text.matchAll(PM2_CALL)) {
+        calls += 1;
+        const call = text.slice(match.index, match.index + 400).split(");")[0] ?? "";
+        const before = text.slice(Math.max(0, match.index - 200), match.index);
+        if (FILTERED.test(call) || /\/\/ pm2-env: /.test(before)) continue;
+        unfiltered.push(`${file.split("/src/")[1]}:${text.slice(0, match.index).split("\n").length}`);
+      }
+    }
+    expect(calls).toBeGreaterThan(8);
+    expect(unfiltered).toEqual([]);
+  });
 });

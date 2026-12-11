@@ -111,13 +111,17 @@ function installRelease(options: ReturnType<typeof fixture>) {
   copyFileSync(resolve(import.meta.dir, "../db/schema-lock.ts"), join(fixtureDist, "db", "schema-lock.ts"));
   mkdirSync(join(fixtureDist, "runtime"));
   copyFileSync(
-    resolve(import.meta.dir, "../runtime/ravi-env-file-origin.ts"),
-    join(fixtureDist, "runtime", "ravi-env-file-origin.ts"),
+    resolve(import.meta.dir, "../runtime/managed-env-values.ts"),
+    join(fixtureDist, "runtime", "managed-env-values.ts"),
   );
   mkdirSync(join(options.homeDir, "release", "dist", "utils"));
   copyFileSync(
     resolve(import.meta.dir, "../utils/account-home.ts"),
     join(options.homeDir, "release", "dist", "utils", "account-home.ts"),
+  );
+  copyFileSync(
+    resolve(import.meta.dir, "../utils/paths.ts"),
+    join(options.homeDir, "release", "dist", "utils", "paths.ts"),
   );
 }
 afterEach(() => {

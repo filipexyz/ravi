@@ -1,15 +1,9 @@
 import { spawnSync } from "node:child_process";
 import { parsePm2Jlist } from "../pm2-output.js";
 import { CHANNELS_PM2_PROCESS_NAME, pm2ReadEnv } from "../pm2.js";
+import { RUNNER_BEHAVIOR_ENV_KEYS } from "../runtime/managed-env-values.js";
 
-const RUNNER_ENV_KEYS = [
-  "RAVI_CHANNELS_CONSUME_OUTBOUND",
-  "RAVI_LOG_LEVEL",
-  "RAVI_SLACK_SUBSCRIPTION_SCOPE",
-  "RAVI_SLACK_THREAD_REPLY_MODE",
-  "RAVI_SLACK_ROOT_REPLY_MODE",
-  "RAVI_SLACK_WORKING_REACTION",
-] as const;
+const RUNNER_ENV_KEYS = RUNNER_BEHAVIOR_ENV_KEYS;
 
 function cleanEnvValue(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;

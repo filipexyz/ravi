@@ -394,6 +394,7 @@ it.skipIf(!isolatedPm2Executable)(
         new URL("./utils/account-home.ts", import.meta.url),
         join(packageRoot, "dist", "utils", "account-home.ts"),
       );
+      copyFileSync(new URL("./utils/paths.ts", import.meta.url), join(packageRoot, "dist", "utils", "paths.ts"));
       mkdirSync(join(packageRoot, "dist", "threads"), { recursive: true });
       mkdirSync(join(packageRoot, "dist", "db"), { recursive: true });
       copyFileSync(
@@ -403,8 +404,8 @@ it.skipIf(!isolatedPm2Executable)(
       copyFileSync(new URL("./db/schema-lock.ts", import.meta.url), join(packageRoot, "dist", "db", "schema-lock.ts"));
       mkdirSync(join(packageRoot, "dist", "runtime"), { recursive: true });
       copyFileSync(
-        new URL("./runtime/ravi-env-file-origin.ts", import.meta.url),
-        join(packageRoot, "dist", "runtime", "ravi-env-file-origin.ts"),
+        new URL("./runtime/managed-env-values.ts", import.meta.url),
+        join(packageRoot, "dist", "runtime", "managed-env-values.ts"),
       );
       copyFileSync(
         new URL("./db/state-boundary.ts", import.meta.url),
@@ -606,6 +607,7 @@ it.skipIf(!isolatedPm2Executable)(
       new URL("./utils/account-home.ts", import.meta.url),
       join(packageRoot, "dist", "utils", "account-home.ts"),
     );
+    copyFileSync(new URL("./utils/paths.ts", import.meta.url), join(packageRoot, "dist", "utils", "paths.ts"));
     copyFileSync(
       new URL("./threads/schema-fence.ts", import.meta.url),
       join(packageRoot, "dist", "threads", "schema-fence.ts"),
@@ -613,8 +615,8 @@ it.skipIf(!isolatedPm2Executable)(
     copyFileSync(new URL("./db/schema-lock.ts", import.meta.url), join(packageRoot, "dist", "db", "schema-lock.ts"));
     mkdirSync(join(packageRoot, "dist", "runtime"), { recursive: true });
     copyFileSync(
-      new URL("./runtime/ravi-env-file-origin.ts", import.meta.url),
-      join(packageRoot, "dist", "runtime", "ravi-env-file-origin.ts"),
+      new URL("./runtime/managed-env-values.ts", import.meta.url),
+      join(packageRoot, "dist", "runtime", "managed-env-values.ts"),
     );
     copyFileSync(
       new URL("./db/state-boundary.ts", import.meta.url),

@@ -10,7 +10,7 @@ import { homedir } from "node:os";
 import { delimiter, dirname, isAbsolute } from "node:path";
 import { which } from "bun";
 import { parsePm2Jlist } from "./pm2-output.js";
-import { blankedEnvFileValues, pm2ReadEnv } from "./runtime/ravi-env-file-origin.js";
+import { pm2LaunchEnv, pm2ReadEnv } from "./runtime/managed-env-values.js";
 
 export const PM2_PROCESS_NAME = "ravi";
 export const CHANNELS_PM2_PROCESS_NAME = "ravi-channels";
@@ -122,20 +122,21 @@ export interface Pm2EnvOptions {
   knownDirs?: readonly string[];
 }
 
-// The managed `.env` filter lives beside its origin registry so the state boundary can use it without this module.
-export { blankedEnvFileValues, pm2ReadEnv } from "./runtime/ravi-env-file-origin.js";
+// The managed `.env` filter lives in a dependency-light module so the standalone state boundary can use it too.
+export { pm2LaunchEnv, pm2ReadEnv } from "./runtime/managed-env-values.js";
 
 export function buildPm2Env(
   envOverrides?: Record<string, string>,
   options: Pm2EnvOptions = {},
 ): Record<string, string> {
-  const env = {
+  // The managed `.env` filter runs on the fully composed environment, after every override: an override (the update
+  // supervisor passes its whole inherited environment) cannot bring a file value back.
+  const env = pm2LaunchEnv({
     ...process.env,
     RAVI_PM2_EXECUTABLE: process.execPath,
-    ...blankedEnvFileValues(process.env),
     ...envOverrides,
     ...clearedPm2ContextEnv(),
-  } as Record<string, string>;
+  });
   // The predecessor's entries first, then the directories Ravi knows hold its tools; both only appended.
   const inherited = mergePathEntries(env.PATH, options.inheritPath);
   const path = mergePathEntries(inherited, (options.knownDirs ?? knownRuntimeBinDirs(env)).join(delimiter));
