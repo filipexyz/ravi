@@ -52,7 +52,7 @@ function runtimeOf(runtime: unknown): string | null {
 
 // ---------------------------------------------------------------------------------------------------- sessions threads
 
-/** `sessions threads` lists at most this many threads (`listSlackThreadLifecyclesByParent` default limit). */
+/** Without `total` in the payload (older gateway), the listing stops at this many threads. */
 const THREADS_LIST_CAP = 50;
 
 const renderThreads: Renderer = (p) => {
@@ -61,15 +61,42 @@ const renderThreads: Renderer = (p) => {
   if (!threads.every((thread) => (str(thread.childSessionName) || str(thread.requestId)) && str(thread.status)))
     return null;
   const parent = sessionLabel(p.parentSession);
-  const scope = p.includeClosed === true ? "incluindo fechadas" : "abertas";
-  if (threads.length === 0) return [`nenhuma thread ${scope}${parent ? ` de ${one(parent, 120)}` : ""}`];
-  const now = Date.now();
-  // The listing stops at the newest THREADS_LIST_CAP: at the cap the count is the page, not the total (SPEC "A truncated
-  // listing says so"; CodeRabbit and correctness review of 8f5dee6, N1).
+  const of = parent ? ` de ${one(parent, 120)}` : "";
+  const scope =
+    p.state === "closed"
+      ? "fechadas"
+      : p.state === "all" || p.includeClosed === true
+        ? "incluindo fechadas"
+        : "abertas";
+  // The paged listing returns `total` (the state asked) and `openTotal` from one read: the header says which slice this
+  // is and how to read the next, never a page presented as the whole (SPEC "A truncated listing says so").
+  const total = typeof p.total === "number" && Number.isInteger(p.total) && p.total >= 0 ? p.total : null;
+  const offset = typeof p.offset === "number" && Number.isInteger(p.offset) && p.offset >= 0 ? p.offset : 0;
+  const openTotal =
+    p.state !== "open" && typeof p.openTotal === "number" && Number.isInteger(p.openTotal) && p.openTotal >= 0
+      ? `, ${p.openTotal} aberta(s)`
+      : "";
+  if (total !== null) {
+    if (threads.length === 0)
+      return [`nenhuma thread ${scope}${of} nesta página (offset ${offset}; ${total} no total${openTotal})`];
+    const last = offset + threads.length;
+    const next = last < total ? `; próximas com --offset ${last}` : "";
+    const slice = offset > 0 || last < total ? ` (${offset + 1}-${last}${next})` : "";
+    return [`${threads.length} de ${total} thread(s) ${scope}${of}${openTotal}${slice}`, ...threadLines(threads)];
+  }
+  if (threads.length === 0) return [`nenhuma thread ${scope}${of}`];
+  // Older gateway without `total`: the listing stops at the newest THREADS_LIST_CAP, so at the cap the count is the
+  // page, not the total (CodeRabbit and correctness review of 8f5dee6, N1).
   const capped = threads.length >= THREADS_LIST_CAP;
-  const lines = [
-    `${threads.length} thread(s) ${scope}${parent ? ` de ${one(parent, 120)}` : ""}${capped ? ` (as ${threads.length} mais recentes: a listagem para em ${THREADS_LIST_CAP}, pode haver mais)` : ""}`,
+  return [
+    `${threads.length} thread(s) ${scope}${of}${capped ? ` (as ${threads.length} mais recentes: a listagem para em ${THREADS_LIST_CAP}, pode haver mais)` : ""}`,
+    ...threadLines(threads),
   ];
+};
+
+function threadLines(threads: Rec[]): string[] {
+  const now = Date.now();
+  const lines: string[] = [];
   for (const thread of threads) {
     const name = str(thread.childSessionName) ?? str(thread.requestId)!;
     const parts = [name, one(thread.status, 20)];
@@ -111,7 +138,7 @@ const renderThreads: Renderer = (p) => {
   }
   lines.push('leia: ravi sessions read <thread> --count 5 · instrua: ravi sessions thread-send <thread> "<instrução>"');
   return lines;
-};
+}
 
 // ------------------------------------------------------------------------------------------------------ sessions read
 

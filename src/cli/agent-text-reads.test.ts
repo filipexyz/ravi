@@ -1541,6 +1541,31 @@ describe("fatia 2: CodeRabbit and correctness review of 8f5dee6", () => {
     expect(below.split("\n")[0]).toBe("49 thread(s) abertas de main");
   });
 
+  it("paged threads (dev #1435): the header says the slice, the total and the next offset, never the old cap", () => {
+    const base = threads.threads[1];
+    const page = Array.from({ length: 50 }, (_, i) => ({
+      ...base,
+      childSessionName: `main-t-${i}`,
+      requestId: `r${i}`,
+    }));
+    const paged = { ...threads, state: "open", limit: 50, offset: 0, total: 302, openTotal: 302, threads: page };
+    expect(render("sessions threads", paged).split("\n")[0]).toBe(
+      "50 de 302 thread(s) abertas de main (1-50; próximas com --offset 50)",
+    );
+    const lastPage = { ...paged, offset: 300, threads: page.slice(0, 2) };
+    expect(render("sessions threads", lastPage).split("\n")[0]).toBe("2 de 302 thread(s) abertas de main (301-302)");
+    const whole = { ...paged, total: 50 };
+    expect(render("sessions threads", whole).split("\n")[0]).toBe("50 de 50 thread(s) abertas de main");
+    const all = { ...paged, state: "all", includeClosed: true, total: 400, openTotal: 52 };
+    expect(render("sessions threads", all).split("\n")[0]).toBe(
+      "50 de 400 thread(s) incluindo fechadas de main, 52 aberta(s) (1-50; próximas com --offset 50)",
+    );
+    const closed = { ...paged, state: "closed", total: 0, openTotal: 7, threads: [] };
+    expect(render("sessions threads", closed).split("\n")[0]).toBe(
+      "nenhuma thread fechadas de main nesta página (offset 0; 0 no total, 7 aberta(s))",
+    );
+  });
+
   it("sessions read --workspace keeps the JSON even with an empty history; an ordinary empty read stays text", () => {
     const empty = { ...read, messages: [], timeline: [] };
     expect(renderAgentSuccessText("sessions read", JSON.stringify(empty), { workspace: true })).toBeNull();

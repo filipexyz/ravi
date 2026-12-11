@@ -42,9 +42,8 @@
  */
 
 import { channelMessagePrefixDelivery, parseChannelMessagePrefix } from "../../message-prefix.js";
-import { expandRaviCommandPrompt, RaviCommandError } from "../../../commands/index.js";
+import { emitInboundRaviCommandFailure, expandInboundRaviCommand } from "../../../commands/inbound.js";
 import { getContactName, recordInbound } from "../../../contacts.js";
-import { nats } from "../../../nats.js";
 import { expandHome } from "../../../router/index.js";
 import { dbGetMessageMeta } from "../../../router/router-db.js";
 import { resetSession } from "../../../router/sessions.js";
@@ -414,15 +413,17 @@ async function buildInboundPublication<TGroupMetadata extends { name?: string | 
     ...effectiveActorMetadata,
   };
 
-  const commandExpansion = await expandInboundRaviCommand({
+  const commandInput = {
     rawText: promptText,
     sessionName,
     sessionKey: resolved.sessionKey,
     agent,
     source,
     context,
-  });
+  };
+  const commandExpansion = expandInboundRaviCommand(commandInput);
   if (commandExpansion.status === "failed") {
+    await emitInboundRaviCommandFailure(commandInput, commandExpansion.failure);
     return { kind: "failed", reason: "command_failed" };
   }
 
@@ -555,114 +556,6 @@ function recordInboundContactInteraction(actorMetadata: MessageActorMetadata): v
       error,
     });
   }
-}
-
-interface RaviCommandInput {
-  rawText: string;
-  sessionName: string;
-  sessionKey: string;
-  agent: AgentConfig;
-  source: MessageTarget;
-  context: MessageContext;
-}
-
-async function expandInboundRaviCommand(
-  input: RaviCommandInput,
-): Promise<{ status: "ready"; content?: string; commands?: RaviCommandPromptMetadata[] } | { status: "failed" }> {
-  if (!input.rawText.trimStart().startsWith("#")) {
-    return { status: "ready" };
-  }
-
-  try {
-    const expanded = expandRaviCommandPrompt(
-      {
-        prompt: input.rawText,
-        source: input.source,
-        context: input.context,
-      },
-      { agent: input.agent },
-    );
-    const commandMetadata = expanded.commands?.at(-1);
-    if (!commandMetadata) {
-      return { status: "ready" };
-    }
-
-    recordRuntimeTraceEvent({
-      sessionKey: input.sessionKey,
-      sessionName: input.sessionName,
-      agentId: input.agent.id,
-      eventType: "command.invoked",
-      eventGroup: "command",
-      status: "expanded",
-      source: input.source,
-      messageId: input.context.messageId,
-      payloadJson: commandMetadata,
-    });
-
-    return {
-      status: "ready",
-      content: expanded.prompt,
-      commands: expanded.commands,
-    };
-  } catch (error) {
-    if (error instanceof RaviCommandError) {
-      await emitInboundRaviCommandFailure(input, error);
-      return { status: "failed" };
-    }
-    throw error;
-  }
-}
-
-async function emitInboundRaviCommandFailure(input: RaviCommandInput, error: RaviCommandError): Promise<void> {
-  recordRuntimeTraceEvent({
-    sessionKey: input.sessionKey,
-    sessionName: input.sessionName,
-    agentId: input.agent.id,
-    eventType: "command.failed",
-    eventGroup: "command",
-    status: "failed",
-    source: input.source,
-    messageId: input.context.messageId,
-    error: error.message,
-    payloadJson: {
-      code: error.code,
-      commandId: error.commandId ?? null,
-      originalText: input.rawText,
-    },
-  });
-
-  await nats
-    .emit(`ravi.session.${input.sessionName}.runtime`, {
-      type: "command.failed",
-      code: error.code,
-      commandId: error.commandId ?? null,
-      error: error.message,
-      source: input.source,
-      context: input.context,
-      timestamp: new Date().toISOString(),
-    })
-    .catch((emitError) => {
-      log.warn("Failed to emit command failure runtime event", {
-        sessionName: input.sessionName,
-        error: emitError,
-      });
-    });
-
-  await nats
-    .emit(`ravi.session.${input.sessionName}.response`, {
-      error: error.message,
-      target: input.source,
-      _emitId: Math.random().toString(36).slice(2, 8),
-      _instanceId: input.source.instanceId,
-      _pid: process.pid,
-      _v: 2,
-    })
-    .catch((emitError) => {
-      log.warn("Failed to emit command failure response", {
-        sessionName: input.sessionName,
-        error: emitError,
-      });
-    });
 }
 
 async function prepareEditedMessageRestart(

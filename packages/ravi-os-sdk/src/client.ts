@@ -610,9 +610,11 @@ import type {
   RuntimeCredentialsImportReturn,
   RuntimeCredentialsListReturn,
   RuntimeCredentialsRefreshReturn,
+  RuntimeCredentialsRenameReturn,
   RuntimeCredentialsResetHealthReturn,
   RuntimeCredentialsSelectReturn,
   RuntimeCredentialsStatusReturn,
+  RuntimeCredentialsUsageReturn,
   RuntimeEnvGetReturn,
   RuntimeEnvSetReturn,
   RuntimeEnvUnsetReturn,
@@ -5506,7 +5508,10 @@ export class RaviClient {
     /** Record an immutable answer; thread answers resume the waiting work */
     answer: async (id: string, options?: {
       by?: string;
+      chosen?: string;
+      confirmRisk?: boolean;
       execute?: boolean;
+      revision?: string;
       scope?: string;
       sourceMessage?: string;
       sourceQuote?: string;
@@ -5523,6 +5528,7 @@ export class RaviClient {
     ask: async (options?: {
       ask?: string;
       blocks?: boolean;
+      choiceJson?: string;
       execute?: boolean;
       key?: string;
       owner?: string;
@@ -8652,6 +8658,16 @@ export class RaviClient {
           body: { id, ...(options ?? {}) },
         });
       },
+      /** Change only the display label of a runtime credential (dry run unless --execute) */
+      rename: async (id: string, label: string, options?: {
+        execute?: boolean;
+      }): Promise<RuntimeCredentialsRenameReturn> => {
+        return this.transport.call({
+          groupSegments: ["runtime","credentials"],
+          command: "rename",
+          body: { id, label, ...(options ?? {}) },
+        });
+      },
       /** Clear cooldown/error state for a credential */
       resetHealth: async (id: string): Promise<RuntimeCredentialsResetHealthReturn> => {
         return this.transport.call({
@@ -8674,11 +8690,19 @@ export class RaviClient {
           body: { ...(options ?? {}) },
         });
       },
-      /** Show credential health and provider health */
+      /** Show credential health and provider health as the pool knows them (account usage from the provider: runtime credentials usage) */
       status: async (id?: string): Promise<RuntimeCredentialsStatusReturn> => {
         return this.transport.call({
           groupSegments: ["runtime","credentials"],
           command: "status",
+          body: { id },
+        });
+      },
+      /** Ask the provider how much of each usage window is spent and when it resets (Claude subscription tokens today; Codex answers unsupported). Uses the stored credential against the provider's account endpoint; never spends model quota */
+      usage: async (id?: string): Promise<RuntimeCredentialsUsageReturn> => {
+        return this.transport.call({
+          groupSegments: ["runtime","credentials"],
+          command: "usage",
           body: { id },
         });
       }
@@ -9138,7 +9162,7 @@ export class RaviClient {
         body: { nameOrKey, ...(options ?? {}) },
       });
     },
-    /** Clone a session into a new chat with the chosen name: same agent, new session seeded with the recap; dry-run unless --execute */
+    /** Clone a session into a new chat with the chosen name: same agent, new session, then an attempt to publish the recap to it (clone.seedDelivered says whether it was confirmed); dry-run unless --execute */
     clone: async (name: string, options?: {
       execute?: boolean;
       invite?: string;
@@ -9483,6 +9507,7 @@ export class RaviClient {
     /** List what threads are waiting for their parent session to do (open handoffs) */
     handoffs: async (options?: {
       all?: boolean;
+      audit?: boolean;
       session?: string;
     }): Promise<SessionsHandoffsReturn> => {
       return this.transport.call({
@@ -9614,6 +9639,7 @@ export class RaviClient {
     report: async (message: string, options?: {
       ask?: string;
       awaiting?: string;
+      choiceJson?: string;
       options?: string;
       pr?: string;
       recommend?: string;
@@ -9880,7 +9906,11 @@ export class RaviClient {
     /** List the Slack threads this session opened or owns */
     threads: async (options?: {
       all?: boolean;
+      audit?: boolean;
+      limit?: string;
+      offset?: string;
       session?: string;
+      state?: string;
     }): Promise<SessionsThreadsReturn> => {
       return this.transport.call({
         groupSegments: ["sessions"],

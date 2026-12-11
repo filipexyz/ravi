@@ -1010,6 +1010,7 @@ export const imageGenerateReturnSchema = z.union([
       delivery: looseObjectSchema.optional(),
       events: z.string(),
       workerPid: z.number().optional(),
+      warnings: z.array(z.string()).optional(),
     })
     .passthrough(),
   z
@@ -1029,6 +1030,7 @@ export const imageGenerateReturnSchema = z.union([
           .passthrough(),
       ),
       options: looseObjectSchema,
+      warnings: z.array(z.string()).optional(),
       sent: z.array(mediaDeliveryReturnSchema),
     })
     .passthrough(),
@@ -2054,12 +2056,124 @@ export const runtimeCredentialEnvelopeReturnSchema = z
   })
   .passthrough();
 
+const runtimeCredentialRenamedBindingSchema = z
+  .object({
+    id: z.string(),
+    sourceKind: z.string(),
+    targetKind: z.string(),
+    targetName: z.string(),
+    secretRef: z.string(),
+    sourceHint: z.string().nullable(),
+    sensitive: z.boolean(),
+    remoteForward: z.boolean(),
+  })
+  .strict();
+
+const runtimeCredentialRenamedCredentialSchema = z
+  .object({
+    id: z.string(),
+    label: z.string(),
+    runtimeProvider: z.string(),
+    upstreamProvider: z.string().nullable(),
+    modelAllowlist: z.array(z.string()),
+    modelDenylist: z.array(z.string()),
+    agentAllowlist: z.array(z.string()),
+    taskProfileAllowlist: z.array(z.string()),
+    priority: z.number(),
+    weight: z.number().nullable(),
+    enabled: z.boolean(),
+    status: z.string(),
+    authMethod: z.string().nullable(),
+    sourceKind: z.string().nullable(),
+    strategyHint: z.string().nullable(),
+    sessionCompatibilityKey: z.string().nullable(),
+    authProfileRef: z.string().nullable(),
+    fingerprint: z.string(),
+    sensitiveEnvKeys: z.array(z.string()),
+    remoteForwardEnvKeys: z.array(z.string()),
+    lastErrorCode: z.string().nullable(),
+    lastErrorReason: z.string().nullable(),
+    lastErrorMessageRedacted: z.string().nullable(),
+    resetAt: z.number().nullable(),
+    notes: z.string().nullable(),
+    createdAt: z.number(),
+    updatedAt: z.number(),
+    bindings: z.array(runtimeCredentialRenamedBindingSchema),
+  })
+  .strict();
+
+export const runtimeCredentialRenameReturnSchema = z
+  .object({
+    executed: z.boolean(),
+    rename: z
+      .object({
+        credentialId: z.string(),
+        runtimeProvider: z.string(),
+        previousLabel: z.string(),
+        label: z.string(),
+        changed: z.boolean(),
+      })
+      .strict(),
+    notices: z.array(z.string()),
+    credential: runtimeCredentialRenamedCredentialSchema,
+  })
+  .strict();
+
 export const runtimeCredentialStatusReturnSchema = z
   .object({
     credential: looseObjectSchema,
     health: looseObjectOrNullSchema,
   })
   .passthrough();
+
+// One credential's account as the provider reports it (runtime credentials usage).
+// A probe that could not read the provider, or got an answer it does not know,
+// carries `error`, never zero usage.
+export const runtimeCredentialLiveStatusReturnSchema = z
+  .object({
+    credentialId: z.string(),
+    label: z.string(),
+    provider: z.string(),
+    source: z.literal("provider-live"),
+    checkedAt: z.number(),
+    account: z.object({ type: z.string().nullable(), email: z.string().nullable() }).strict().nullable(),
+    plan: z.string().nullable(),
+    windows: z.array(
+      z
+        .object({
+          name: z.string(),
+          usedPercent: z.number().nullable(),
+          windowMinutes: z.number().nullable(),
+          resetAt: z.number().nullable(),
+        })
+        .strict(),
+    ),
+    usageAllowed: z.boolean().nullable(),
+    limitReached: z.string().nullable(),
+    credits: z
+      .object({ hasCredits: z.boolean(), unlimited: z.boolean(), balance: z.string().nullable() })
+      .strict()
+      .nullable(),
+    error: z
+      .object({
+        code: z.enum([
+          "unsupported",
+          "disabled",
+          "secret_unavailable",
+          "provider_rate_limited",
+          "provider_auth_rejected",
+          "provider_error",
+          "unknown_shape",
+          "timeout",
+        ]),
+        message: z.string(),
+        retryable: z.boolean(),
+        retryAfterMs: z.number().nullable(),
+      })
+      .strict()
+      .nullable(),
+  })
+  .strict();
 
 // status without an id returns the pool listing, while status <id> returns
 // one credential and its health. reset-health retains the single-item schema.
@@ -2072,6 +2186,17 @@ export const runtimeCredentialsStatusReturnSchema = runtimeCredentialStatusRetur
       runtimeCredentialsListReturnSchema.safeParse(value).success,
     "Expected a credential with health or a complete credential-pool listing",
   );
+
+// runtime credentials usage: one entry per credential read (disabled ones as
+// `disabled`, without a provider call); `truncated` when the pool has more
+// credentials than one call reads.
+export const runtimeCredentialsUsageReturnSchema = z
+  .object({
+    total: z.number(),
+    truncated: z.boolean(),
+    usage: z.array(runtimeCredentialLiveStatusReturnSchema),
+  })
+  .strict();
 
 export const runtimeCredentialRefreshReturnSchema = z
   .object({

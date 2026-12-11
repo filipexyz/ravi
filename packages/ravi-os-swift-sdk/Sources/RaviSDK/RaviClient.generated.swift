@@ -5778,6 +5778,14 @@ public struct RuntimeCredentialsNamespace: Sendable {
     return try await transport.call(groupSegments: ["runtime","credentials"], command: "refresh", body: requestBody, as: RuntimeCredentialsRefreshReturn.self)
   }
 
+  public func rename(_ id: String, _ label: String, _ options: RuntimeCredentialsRenameOptions = .init()) async throws -> RuntimeCredentialsRenameReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["id"] = try RaviJSON.fromEncodable(id)
+    requestBody["label"] = try RaviJSON.fromEncodable(label)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["runtime","credentials"], command: "rename", body: requestBody, as: RuntimeCredentialsRenameReturn.self)
+  }
+
   public func resetHealth(_ id: String) async throws -> RuntimeCredentialsResetHealthReturn {
     var requestBody: [String: RaviJSON] = [:]
     requestBody["id"] = try RaviJSON.fromEncodable(id)
@@ -5796,6 +5804,14 @@ public struct RuntimeCredentialsNamespace: Sendable {
       requestBody["id"] = try RaviJSON.fromEncodable(id)
     }
     return try await transport.call(groupSegments: ["runtime","credentials"], command: "status", body: requestBody, as: RuntimeCredentialsStatusReturn.self)
+  }
+
+  public func usage(_ id: String? = nil) async throws -> RuntimeCredentialsUsageReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    if let id {
+      requestBody["id"] = try RaviJSON.fromEncodable(id)
+    }
+    return try await transport.call(groupSegments: ["runtime","credentials"], command: "usage", body: requestBody, as: RuntimeCredentialsUsageReturn.self)
   }
 }
 

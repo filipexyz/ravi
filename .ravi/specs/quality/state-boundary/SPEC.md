@@ -82,7 +82,36 @@ applies_to:
   died must not call it.
 - A refusal because PM2 did not answer (timeout, failure, unusable output)
   MUST say so, with the attempts and limits, instead of the generic "not
-  registered" text. It carries no registry content.
+  registered" text. It carries no registry content. A missing `pm2` binary
+  on the process's PATH is named as that (reason `missing`), with the fix,
+  without printing the PATH or any other environment value.
+- A process launched as a runtime role (`daemon run` / `channels run`) that
+  the guard refuses MUST be told which identity check failed: code not from
+  an installed package; launch argv that is not `<bun> <installed bundle>
+  <role> run` (a wrapper script, or PM2's own Bun container, which PM2 uses
+  when the registered interpreter path contains "bun", as the `ravi-pm2-stdin`
+  wrapper registered by releases before the `/bin/sh` launcher); not a direct
+  child of the PM2 manager; registered under its PID and name with another
+  executable or arguments (printing only `pm_exec_path` and `args`, never the
+  rest of `pm2_env`); or not listed / listed under another PID. The message
+  MUST name the supported re-registration (`pm2 delete ravi` then `ravi
+  daemon start`; for the runner `pm2 delete ravi-channels` then `ravi
+  channels start`) as a step for the operator's terminal, conditioned on the
+  process being the one PM2 should run. When the code knows only that PM2
+  did not start the process (its parent is not the PM2 manager, or PM2 lists
+  the name under another PID), the message MUST also say that a copy started
+  by hand needs nothing from PM2, and that `pm2 delete` is never run from an
+  agent session, a job or a hook. Two refusals keep no re-registration hint:
+  code outside an installed package (a checkout cannot become the daemon),
+  and a process running under `NODE_ENV=test` or a test file, which gets the
+  plain refusal. The message shows, from the PM2 registry, only
+  `pm_exec_path`, `args` (at most six, each cut at 120 characters) and the
+  PIDs of entries with the runtime's name; from the process, its `argv` (the
+  same cut) and its parent's PID. A value that is not a string is shown as
+  `(unreadable)`, and building the reason never changes the error: it is
+  always `REAL_STATE_ACCESS_REFUSED`. Launch arguments are treated as not
+  secret. The reason is diagnosis only: it never grants access, and any other
+  process keeps the plain refusal.
 - The restart supervisor, the upgrade restart and `ravi update`'s rebind (the
   daemon and then the channels runner) MUST wait at least the guard's worst
   case plus boot (`MANAGED_RUNTIME_READY_TIMEOUT_MS`: the PM2 bound, 20 s, a
@@ -103,6 +132,7 @@ applies_to:
   with the same PID during the pause, and with the receipt in place the
   `ravi update` stability window would count it as converged.
 - Identity validation MUST match the canonical launcher for each role: daemon registers the bundle with `daemon run`; channels registers the running Bun executable with `<bundle> channels run`. The exact arguments, bundle and executable MUST be checked; launcher-generated channel registration MUST be covered by regression tests.
+- The daemon registration this release writes MUST use `/bin/sh` as PM2's interpreter (`DAEMON_PM2_INTERPRETER`). An interpreter whose path contains `bun` makes PM2 run its own Bun process container, so the bundle is no longer the process entry and the identity check above refuses the daemon on every start. Releases before the `/bin/sh` launcher registered the package's `ravi-pm2-stdin` wrapper (its path under a bun global install contains `.bun`). The identity check MUST NOT be widened to accept that container: a registration with any interpreter other than `/bin/sh`, or whose absolute launcher is gone, MUST be recreated, never restarted or adopted (`daemonRegistrationNeedsRecreate`). `ravi daemon start` MUST remove such a registration (even online, because `pm2 start` over an online entry keeps the old interpreter) and start the official one; `ravi daemon restart` on an upgrade MUST treat it as off target and recreate it; `ravi update` already recreates both processes. In `ravi daemon start` the removal MUST name the judged entry by its `pm_id`, never `pm2 delete ravi` (by name PM2 also removes a duplicate entry and, with no process of that name, every process in a namespace called `ravi`; the upgrade restart still removes `ravi` by name, which is safe there because it refuses first when more than one `ravi` entry exists and removes only a registered one); right before it the PM2 list MUST be read again and the removal MUST NOT run if the judged registration changed (id, name, namespace, interpreter and script; not the pid, which changes while the old registration crash-loops; PM2 reuses ids) or another process is named or namespaced as that id; right after it, the judged entry MUST be gone (`pm2 delete <id>` resolves a process or namespace named as the number before the id) and every other process MUST still be listed, or the command fails, naming the ones that disappeared, and starts nothing. `ravi daemon start` MUST resolve the start readiness and the runtime target before it removes anything, and MUST remove nothing over a state written before the thread fence (`adopt-on-start`): the new daemon does not adopt that state while the earlier channel runner is online, and only the upgrade restart stops the runner first, so the command fails naming `ravi daemon restart`. `ravi daemon start` MUST remove nothing, and fail with the step for the operator's terminal, when it runs inside the daemon tree or a runtime turn (an agent session, a job or a hook: the removal kills the caller before the new registration exists), or when more than one `ravi` entry is registered (beside an official one that is a supervised restart in flight, which it leaves alone; only stale ones the operator settles); a removal PM2 refuses starts nothing. The new registration keeps the PATH its predecessor ran with and the process list is saved (`pm2 save`) once it started, or a resurrect after a reboot brings the old registration back. The removed entry's identifying fields (never its environment, which holds secrets) are kept under `<state>/pm2-registration-backups/` (directory 0700, file 0600) by both `ravi daemon start` and the upgrade restart. A start that cannot read the PM2 list says so on stderr and leaves the registration as it is. A snapshot with no interpreter is not judged. Nothing here keeps the old format working, so there is no compatibility path to remove later.
 - The identity check MUST use the code's location. A package containing `src` or `.git`, unknown code provenance, CLI, build, worktree or test execution MUST NOT gain real-state access by inheriting runtime environment or explicitly naming the real directory.
 - A source checkout, worktree, build or test MUST select isolated state explicitly, normally with `RAVI_STATE_DIR` on the command. Losing that variable MUST refuse real-state access instead of silently opening the default. Errors MUST show the variable, a command example and the installed daemon gateway alternative.
 - An installed operator CLI targeting canonical real state MUST run its commands in its own process, on that state: it resolves its credential, authorizes and executes locally, and is not sent to the daemon's gateway. It never prepares a store there: it MUST NOT create a database file, run a store's initialization or migration callback, take a schema lock, change the journal mode or move legacy files. A store that the daemon of the same release has not prepared (missing file, missing marker, marker of another release) MUST be refused with `STATE_SCHEMA_NOT_READY`, reported under that code with the command that fixes it (`ravi daemon restart -m "prepare state"`, or `ravi daemon start` on a first run). Explicit isolated state remains the CLI's own to prepare.

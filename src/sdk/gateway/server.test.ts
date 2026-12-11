@@ -1,10 +1,13 @@
 import "reflect-metadata";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, it, spyOn } from "bun:test";
+import { request as httpRequest } from "node:http";
 import { z } from "zod";
 
 import { Arg, Command, CommandAccess, Group, Option, Returns } from "../../cli/decorators.js";
 import { buildRegistry } from "../../cli/registry-snapshot.js";
 import { CALLER_CWD_HEADER } from "../../cli/caller-cwd.js";
+import { CALLER_PROCESS_COST_HEADERS } from "../../cli/audit.js";
+import { nats } from "../../nats.js";
 import { startGateway, type GatewayHandle } from "./server.js";
 import { ADMIN_BOOTSTRAP_KIND, createRuntimeContext } from "../../runtime/context-registry.js";
 import { getDb, type ContextRecord } from "../../router/router-db.js";
@@ -452,5 +455,161 @@ describe("gateway server — CORS", () => {
       headers: { Origin: listedOrigin },
     });
     expect(opened.headers.get("Access-Control-Allow-Origin")).toBe(listedOrigin);
+  });
+});
+
+describe("gateway server — process cost the caller declares", () => {
+  const names = Object.values(CALLER_PROCESS_COST_HEADERS);
+  const declared = { startupMs: 3_000_000, cpuUserMs: 2_000_000, cpuSystemMs: 1_000_000 };
+  const declaredHeaders: Record<string, string> = {
+    [CALLER_PROCESS_COST_HEADERS.startupMs]: "3000000",
+    [CALLER_PROCESS_COST_HEADERS.cpuUserMs]: "2000000",
+    [CALLER_PROCESS_COST_HEADERS.cpuSystemMs]: "1000000",
+  };
+  // What differs between any two events of the same request: two clocks and a random id.
+  const perEvent = new Set(["timestamp", "cliInvocation", "durationMs"]);
+
+  /**
+   * One `demo echo` request over a real socket, with the audit event on and `nats` spied. `node:http` writes an
+   * array value as one header line per item, so a header can really be sent twice.
+   */
+  async function post(
+    extraHeaders: Record<string, string | string[]>,
+    contextKey: string | null = allowedContext.contextKey,
+  ): Promise<{ status: number; body: unknown; events: Array<Record<string, unknown>>; written: string }> {
+    const previous = process.env.RAVI_SUPPRESS_AUDIT_EVENTS;
+    delete process.env.RAVI_SUPPRESS_AUDIT_EVENTS;
+    const emit = spyOn(nats, "emit").mockResolvedValue(undefined);
+    // Everything this process writes to its terminal while the request runs, the gateway's log lines included.
+    const written: string[] = [];
+    const keep = (chunk: unknown) => {
+      written.push(typeof chunk === "string" ? chunk : Buffer.from(chunk as Uint8Array).toString("utf8"));
+      return true;
+    };
+    const stdout = spyOn(process.stdout, "write").mockImplementation(keep as typeof process.stdout.write);
+    const stderr = spyOn(process.stderr, "write").mockImplementation(keep as typeof process.stderr.write);
+    try {
+      const url = new URL(`${handle.url}/api/v1/demo/echo`);
+      const answer = await new Promise<{ status: number; text: string }>((resolve, reject) => {
+        const req = httpRequest(
+          {
+            host: url.hostname,
+            port: url.port,
+            path: url.pathname,
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              ...(contextKey ? { authorization: `Bearer ${contextKey}` } : {}),
+              ...extraHeaders,
+            },
+          },
+          (res) => {
+            let text = "";
+            res.setEncoding("utf8");
+            res.on("data", (chunk: string) => {
+              text += chunk;
+            });
+            res.on("end", () => resolve({ status: res.statusCode ?? 0, text }));
+          },
+        );
+        req.on("error", reject);
+        req.end(JSON.stringify({ name: "luis" }));
+      });
+      const events = emit.mock.calls
+        .filter((call) => call[0] === "ravi._cli.cli.demo.echo")
+        .map((call) => call[1] as Record<string, unknown>);
+      // A refusal carries a random `requestId`, new in every answer: it is left out of the comparison.
+      const body = JSON.parse(answer.text, (key, value) => (key === "requestId" ? undefined : value)) as unknown;
+      return { status: answer.status, body, events, written: written.join("") };
+    } finally {
+      stdout.mockRestore();
+      stderr.mockRestore();
+      emit.mockRestore();
+      if (previous === undefined) delete process.env.RAVI_SUPPRESS_AUDIT_EVENTS;
+      else process.env.RAVI_SUPPRESS_AUDIT_EVENTS = previous;
+    }
+  }
+
+  function expectSameBut(event: Record<string, unknown>, baseline: Record<string, unknown>, added: string[]) {
+    expect(Object.keys(event).sort()).toEqual([...Object.keys(baseline), ...added].sort());
+    for (const key of Object.keys(baseline).filter((name) => !perEvent.has(name))) {
+      expect(event[key]).toEqual(baseline[key]);
+    }
+    expect(Number.isSafeInteger(event.durationMs) && (event.durationMs as number) >= 0).toBe(true);
+    // The request is answered in this process in far less than a minute; every declared number is over a quarter of
+    // an hour. A duration that had a declared number added to it would be over this.
+    expect(event.durationMs as number).toBeLessThan(60_000);
+  }
+
+  it("copies what an authenticated caller declared to the event of an answered command, and to nothing else", async () => {
+    const baseline = await post({});
+    const withDeclaration = await post(declaredHeaders);
+
+    expect(baseline.status).toBe(200);
+    expect(baseline.events).toHaveLength(1);
+    expect(withDeclaration.status).toBe(200);
+    expect(withDeclaration.body).toEqual(baseline.body);
+    expect(withDeclaration.events).toHaveLength(1);
+    const event = withDeclaration.events[0] ?? {};
+    expect(event.callerDeclaredProcessCost).toEqual(declared);
+    expect(event).toMatchObject({ outcome: "succeeded", status: "completed" });
+    expectSameBut(event, baseline.events[0] ?? {}, ["callerDeclaredProcessCost"]);
+    for (const key of ["startupMs", "cpuUserMs", "cpuSystemMs"]) expect(key in event).toBe(false);
+  });
+
+  it("answers the same, publishes the same event and writes no forged value when a declared header is forged", async () => {
+    const forged: Array<string | string[]> = [
+      "-1",
+      "NaN",
+      "99999999999999999999999",
+      "3600001",
+      "a lot",
+      ["3000000", "3000000"],
+    ];
+    // The values no other part of the request, the answer or the event could contain by chance.
+    const traceable = ["99999999999999999999999", "3600001", "a lot", "3000000, 3000000"];
+    // Both a caller the gateway answers and one it refuses: the refusal is the request the gateway logs.
+    for (const contextKey of [allowedContext.contextKey, deniedContext.contextKey]) {
+      const baseline = await post({}, contextKey);
+      expect(baseline.events).toHaveLength(1);
+      for (const name of names) {
+        for (const value of forged) {
+          const answer = await post({ ...declaredHeaders, [name]: value }, contextKey);
+          expect(answer.status).toBe(baseline.status);
+          expect(answer.body).toEqual(baseline.body);
+          expect(answer.events).toHaveLength(1);
+          expectSameBut(answer.events[0] ?? {}, baseline.events[0] ?? {}, []);
+          const everything = `${answer.written}\n${JSON.stringify(answer.events)}\n${JSON.stringify(answer.body)}`;
+          for (const value of traceable) expect(everything.includes(value)).toBe(false);
+        }
+      }
+    }
+  });
+
+  it("refuses a command the same with a declaration, and the denied event carries it", async () => {
+    const baseline = await post({}, deniedContext.contextKey);
+    const withDeclaration = await post(declaredHeaders, deniedContext.contextKey);
+
+    expect(baseline.status).toBe(403);
+    expect(baseline.events).toHaveLength(1);
+    expect(withDeclaration.status).toBe(403);
+    expect(withDeclaration.body).toEqual(baseline.body);
+    expect(withDeclaration.events).toHaveLength(1);
+    const event = withDeclaration.events[0] ?? {};
+    expect(event).toMatchObject({ outcome: "denied", errorCode: "PERMISSION_DENIED" });
+    expect(event.callerDeclaredProcessCost).toEqual(declared);
+    expectSameBut(event, baseline.events[0] ?? {}, ["callerDeclaredProcessCost"]);
+  });
+
+  it("ignores the declaration of a caller that sent no context key", async () => {
+    const baseline = await post({}, null);
+    const withDeclaration = await post(declaredHeaders, null);
+
+    expect(baseline.status).toBe(403);
+    expect(baseline.events).toHaveLength(1);
+    expect(withDeclaration.status).toBe(403);
+    expect(withDeclaration.body).toEqual(baseline.body);
+    expect(withDeclaration.events).toHaveLength(1);
+    expectSameBut(withDeclaration.events[0] ?? {}, baseline.events[0] ?? {}, []);
   });
 });
