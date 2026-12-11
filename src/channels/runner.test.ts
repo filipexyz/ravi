@@ -2,7 +2,7 @@ import * as closeAllDbs from "../db/close-all.js";
 import { PERSON_FAILURE_PREFIX, PERSON_FAILURE_SENTENCES } from "../runtime/person-failure-sentence.js";
 import * as natsConnection from "../nats.js";
 import { describe, expect, it, mock, spyOn } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { StateSchemaNotReadyError } from "../db/schema-owner.js";
@@ -57,6 +57,7 @@ import type { ChannelRuntimeEventSink } from "./runtime-events.js";
 import { createSlackNativeChannelDriver } from "./slack/driver.js";
 import type { ChannelOutboundJob } from "./outbound-stream.js";
 import { buildRunnerPm2Env } from "./pm2-env.js";
+import { clearRaviEnvFileSourced, markRaviEnvFileSourced } from "../runtime/ravi-env-file-origin.js";
 import { RUNNER_RELEASE_GUARD_ADAPTER_ID } from "./runner-release-status.js";
 
 describe("channel runner PM2 environment", () => {
@@ -79,6 +80,39 @@ describe("channel runner PM2 environment", () => {
       setOptionalEnv("RAVI_SLACK_CONNECTION", previousConnection);
       setOptionalEnv("RAVI_SLACK_CONNECTIONS", previousConnections);
       setOptionalEnv("RAVI_SLACK_CREDENTIAL_CONNECTION", previousCredentialConnection);
+    }
+  });
+
+  it("reads the stored runner env without handing PM2 the values the managed .env supplied", () => {
+    // A fake `pm2` first on PATH records only variable NAMES (never values) and answers a runner registration.
+    const dir = mkdtempSync(join(tmpdir(), "ravi-runner-pm2-"));
+    const names = join(dir, "names");
+    writeFileSync(
+      join(dir, "pm2"),
+      `#!/bin/sh\nenv | cut -d= -f1 > '${names}'\nprintf '%s' '[{"name":"ravi-channels","pm2_env":{"env":{"RAVI_LOG_LEVEL":"warn"}}}]'\n`,
+      { mode: 0o755 },
+    );
+    const previousPath = process.env.PATH;
+    const previousToken = process.env.CLAUDE_CODE_OAUTH_TOKEN;
+    const previousLevel = process.env.RAVI_LOG_LEVEL;
+    try {
+      delete process.env.RAVI_LOG_LEVEL;
+      process.env.PATH = `${dir}:${previousPath ?? ""}`;
+      // Synthetic value assembled at run time; never a real credential.
+      const value = ["sk-ant-oat01", "synthetic", String(process.pid)].join("-");
+      process.env.CLAUDE_CODE_OAUTH_TOKEN = value;
+      markRaviEnvFileSourced(process.env, "CLAUDE_CODE_OAUTH_TOKEN", value, join(dir, ".env"));
+
+      expect(buildRunnerPm2Env()).toMatchObject({ RAVI_LOG_LEVEL: "warn" });
+      const seen = readFileSync(names, "utf8").split("\n");
+      expect(seen).toContain("PATH");
+      expect(seen).not.toContain("CLAUDE_CODE_OAUTH_TOKEN");
+    } finally {
+      clearRaviEnvFileSourced(process.env, "CLAUDE_CODE_OAUTH_TOKEN");
+      setOptionalEnv("CLAUDE_CODE_OAUTH_TOKEN", previousToken);
+      setOptionalEnv("RAVI_LOG_LEVEL", previousLevel);
+      setOptionalEnv("PATH", previousPath);
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 
