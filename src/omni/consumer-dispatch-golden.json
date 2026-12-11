@@ -10598,7 +10598,13 @@
     "clearedTargets": ["dm-5511999990001"],
     "slash": [],
     "sender": {
-      "send": [],
+      "send": [
+        [
+          "instance-1",
+          "5511999990001@s.whatsapp.net",
+          "Não consegui processar sua última mensagem agora porque o sistema está sobrecarregado. Pode reenviar daqui a alguns minutos?"
+        ]
+      ],
       "sendTyping": [
         ["instance-1", "5511999990001@s.whatsapp.net", true],
         ["instance-1", "5511999990001@s.whatsapp.net", false],
