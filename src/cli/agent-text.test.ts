@@ -332,6 +332,13 @@ describe("agent text per command", () => {
     });
   }
 
+  it("B12: a title with an 8-bit color sequence keeps its version number", () => {
+    for (const title of ["versão \u009b31m2.4.1\u009b0m", "versão \u001b[31m2.4.1\u001b[0m"]) {
+      const text = renderAgentSuccessText("sessions create-thread", JSON.stringify({ ...createThread, title }), {})!;
+      expect(text.split("\n")[0]).toBe('thread pedida "versão 2.4.1": slkthr_req_1 · recibo: queued');
+    }
+  });
+
   it("prints no idempotency key, even a valid 200-character one the caller passed (B1)", () => {
     const key = `k${"x".repeat(199)}`;
     const create = renderAgentSuccessText("sessions create-thread", JSON.stringify(createThread), {
@@ -733,6 +740,13 @@ describe("sessions queue agent text", () => {
       }),
     );
     expect(both).toContain("1 visible running");
+  });
+
+  it("ends with the read footer, never the write one (correctness review of 8f5dee6, N4)", () => {
+    const text = renderAgentSuccessText("sessions queue", JSON.stringify(payload))!;
+    expect(text).toContain("repita com --json");
+    expect(text).not.toContain("muda estado");
+    expect(text).not.toContain("pode ter mudado estado");
   });
 
   it("says the live state is unknown, never that nothing runs", () => {

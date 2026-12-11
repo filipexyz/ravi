@@ -218,6 +218,116 @@ function isStandalonePath(value: string): boolean {
   return /^(?:[A-Za-z]:[\\/]|\\\\|\/|\.\.?[\\/])/.test(value);
 }
 
+/**
+ * Context keys (`rctx_`), context ids (`ctx_`), bearer tokens and API tokens inside free text, replaced by a visible
+ * marker. An `Authorization` (or `Proxy-Authorization`) value is always redacted, whatever its scheme, in the forms
+ * `redactAuthorizationValues` lists; a bare bearer token needs at least 16 characters and a digit, so prose such as
+ * "the bearer token expired" stays as written (review of #1383).
+ */
+export function redactSecretsInText(value: string): string {
+  // The Authorization pass runs first: a marker inserted earlier would put a `]` inside the value and end it early.
+  return redactAuthorizationValues(value)
+    .replace(RCTX_TOKEN_PATTERN, "[REDACTED:rctx]")
+    .replace(TEXT_CONTEXT_ID_PATTERN, "[REDACTED:ctx]")
+    .replace(TEXT_BEARER_TOKEN_PATTERN, "Bearer [REDACTED]")
+    .replace(API_TOKEN_PATTERN, "[REDACTED:token]");
+}
+
+const TEXT_CONTEXT_ID_PATTERN = /\bctx_[A-Za-z0-9_-]{8,}/g;
+// The key and its separator. Only spaces and tabs may sit around the separator: a line break ends the field, so an
+// empty header never takes the next line as its value (Codex review of d02e65e, B13).
+const AUTHORIZATION_KEY_PATTERN = /\bAuthorization(["']?)[ \t]*([:=])[ \t]*/gi;
+// A known scheme stays readable in front of the marker; an unknown first word is redacted with the rest.
+const AUTHORIZATION_SCHEME_PATTERN =
+  /(?:Bearer|Basic|Token|Digest|Negotiate|NTLM|Kerberos|HOBA|Mutual|AWS4-HMAC-SHA256|SCRAM-SHA-1|SCRAM-SHA-256|vapid|DPoP|PrivateToken|OAuth)[ \t]+(?=[^\s])/iy;
+
+function isBlank(ch: string | undefined): boolean {
+  return ch === " " || ch === "\t";
+}
+
+/** Where a single-token value ends: the next space, line break, quote, comma, semicolon, `&`, `}` or `]`. */
+function tokenEnd(text: string, from: number): number {
+  let j = from;
+  while (j < text.length && !/[\s"',;&}\]]/.test(text[j] as string)) j++;
+  return j;
+}
+
+/**
+ * Redacts the value of every `Authorization` field, whatever its scheme (Codex review of d02e65e, N9), in one forward
+ * pass (linear in the length of the text):
+ * - a quoted value (`"Authorization": "…"`, `Authorization: '…'`): everything up to the closing quote on the same
+ *   line, escaped quotes included (`Digest username=\"x\", response=\"…\"`);
+ * - a list (`"authorization": ["…", "…"]`): every item on the same line, quoted or bare, each as above, with the
+ *   separators and the fields after the list kept;
+ * - a header line (`Authorization: Negotiate …`, `Proxy-Authorization: …`): the rest of the line;
+ * - a quoted key with a bare value, or the `=` form (`authorization=…`): one token, up to the next space, quote,
+ *   comma, semicolon, `&`, `}` or `]`, after an optional known scheme.
+ * A known scheme (`Bearer`, `Basic`, `Digest`, `Negotiate`, `AWS4-HMAC-SHA256`, …) stays in front of the marker. A
+ * field with no value (`Authorization:` at the end of a line) is left alone, and so is every following line.
+ */
+export function redactAuthorizationValues(text: string): string {
+  const out: string[] = [];
+  let copied = 0;
+  /** Redacts the value that starts at `i`; returns where it ends. */
+  const redactValue = (i: number, keyQuoted: boolean, separator: string | undefined): number => {
+    let start = i;
+    let end = i;
+    const open = text[i];
+    if (open === '"' || open === "'") {
+      start = i + 1;
+      end = start;
+      while (end < text.length && text[end] !== open && text[end] !== "\n") {
+        end += text[end] === "\\" && end + 1 < text.length && text[end + 1] !== "\n" ? 2 : 1;
+      }
+    } else if (separator === ":" && !keyQuoted) {
+      while (end < text.length && text[end] !== "\n") end++;
+      while (end > start && isBlank(text[end - 1])) end--;
+    } else {
+      AUTHORIZATION_SCHEME_PATTERN.lastIndex = start;
+      const scheme = AUTHORIZATION_SCHEME_PATTERN.exec(text);
+      end = tokenEnd(text, scheme ? start + scheme[0].length : start);
+    }
+    if (end > start) {
+      AUTHORIZATION_SCHEME_PATTERN.lastIndex = start;
+      const scheme = AUTHORIZATION_SCHEME_PATTERN.exec(text);
+      const keep = scheme && start + scheme[0].length < end ? scheme[0].length : 0;
+      out.push(text.slice(copied, start + keep), "[REDACTED]");
+      copied = end;
+    }
+    return end;
+  };
+  AUTHORIZATION_KEY_PATTERN.lastIndex = 0;
+  for (let match = AUTHORIZATION_KEY_PATTERN.exec(text); match; match = AUTHORIZATION_KEY_PATTERN.exec(text)) {
+    const keyQuoted = match[1] !== "";
+    const separator = match[2];
+    let i = match.index + match[0].length;
+    const inList = text[i] === "[";
+    if (inList) {
+      i++;
+      while (isBlank(text[i])) i++;
+    }
+    let end = redactValue(i, keyQuoted, separator);
+    // Every item of a list on the same line (CodeRabbit on 980298c): past the closing quote, a comma and the next item.
+    while (inList) {
+      let k = end;
+      const open = text[i];
+      if ((open === '"' || open === "'") && text[k] === open) k++;
+      while (isBlank(text[k])) k++;
+      if (text[k] !== ",") break;
+      k++;
+      while (isBlank(text[k])) k++;
+      if (k >= text.length || /[\s\],}]/.test(text[k] as string)) break;
+      i = k;
+      end = Math.max(redactValue(i, keyQuoted, separator), k);
+    }
+    AUTHORIZATION_KEY_PATTERN.lastIndex = Math.max(end, match.index + match[0].length);
+  }
+  out.push(text.slice(copied));
+  return out.join("");
+}
+
+const TEXT_BEARER_TOKEN_PATTERN = /\bBearer\s+(?=[A-Za-z0-9._~+/-]*\d)[A-Za-z0-9._~+/-]{16,}=*/gi;
+
 function sanitizePublicString(value: string): string {
   return value
     .replace(RCTX_TOKEN_PATTERN, "[REDACTED:rctx]")
