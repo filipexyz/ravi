@@ -433,11 +433,92 @@ describe("fatia 2 through the real CLI", () => {
     const lines = text.stdout.trimEnd().split("\n");
     expect(lines[0]).toBe("2 de 3 thread(s) abertas de main (1-2; próximas com --offset 2)");
     expect(lines[1]).toContain(
-      "[activity unknown (no answer from the runtime host); waiting for 1m (review o/r#1@abc1234)]",
+      '[fila: atividade desconhecida ("no answer from the runtime host"); esperando review "o/r#1@abc1234" há 1 min]',
     );
     expect(lines[2]).toContain("[fila não informada]");
     const json = await runCli(["sessions", "threads", "--limit", "2", "--json"], socket);
     expect(json.stdout).toBe(`${JSON.stringify(payload, null, 2)}\n`);
+  }, 90_000);
+
+  it("Codex (e0ddb10, B4): through the real CLI a free wait ref in the wait and in the producer's queue is quoted once", async () => {
+    const { sessionThreadsReturnSchema } = await import("./commands/sessions.js");
+    const { describeSessionQueueState } = await import("../runtime/session-queue-state.js");
+    const now = Date.now();
+    const ref = 'x] · queue=idle [y "z"\n- main-t-99 · open';
+    const state = {
+      sessionName: "main-t-7",
+      state: "waiting" as const,
+      reason: "review" as const,
+      since: now - 60_000,
+      activity: "idle" as const,
+      activityDetail: null,
+      toolName: null,
+      activitySince: null,
+      activityUnknownReason: null,
+      requests: { saved: null, pendingStart: null, noCredential: null, behindOwnTurn: null },
+      waiting: { reason: "review" as const, kind: "review", ref, since: now - 60_000 },
+    };
+    const payload = sessionThreadsReturnSchema.parse({
+      parentSession: { sessionKey: "agent:main:main", sessionName: "main" },
+      includeClosed: false,
+      state: "open",
+      limit: 50,
+      offset: 0,
+      total: 1,
+      openTotal: 1,
+      threads: [
+        {
+          requestId: "thr_7",
+          title: "t7",
+          status: "open",
+          source: "action",
+          childSessionKey: "agent:main:main:thread:7",
+          childSessionName: "main-t-7",
+          childSessionMissing: false,
+          openDecisionCount: 0,
+          pendingAnswerCount: 0,
+          uncertainAnswerCount: 0,
+          slackThreadTs: "7.0",
+          link: null,
+          runtime: {
+            provider: "claude",
+            providerSource: "thread",
+            model: "opus",
+            modelSource: "thread",
+            effort: "high",
+            effortSource: "thread",
+            thinking: null,
+            thinkingSource: null,
+            requested: { provider: "claude", model: "opus", effort: "high", thinking: null },
+          },
+          createdAt: now,
+          updatedAt: now,
+          closedAt: null,
+          parentReturn: { requested: true, pending: false },
+          wait: {
+            kind: "review",
+            ref,
+            since: now - 60_000,
+            deadlineAt: now + 3_600_000,
+            rechecks: 0,
+            parentInformed: false,
+          },
+          turnHealth: null,
+          queue: { ...state, text: describeSessionQueueState(state, now) },
+        },
+      ],
+    });
+    const socket = await gateway(() => Response.json(payload));
+    const text = await runCli(["sessions", "threads"], socket);
+    expect(text.status).toBe(0);
+    const lines = text.stdout.trimEnd().split("\n");
+    const quotedRef = JSON.stringify(ref.replace("\n", " "));
+    expect(lines[1]).toStartWith("- main-t-7 · open · ");
+    expect(lines[1]).toContain(`espera review ${quotedRef}`);
+    expect(lines[1].split(quotedRef)).toHaveLength(2);
+    expect(lines[1]).toContain("[fila: ociosa]");
+    expect(lines[1].replace(/"(?:[^"\\]|\\.)*"/g, '""')).not.toContain("queue=");
+    expect(lines.filter((l) => l.startsWith("- main-t-99"))).toHaveLength(0);
   }, 90_000);
 
   it("B1/N1 (acf3435): sessions threads|handoffs --audit keep the gateway JSON byte for byte through the real CLI", async () => {

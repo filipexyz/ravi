@@ -138,6 +138,17 @@ export function q(value: unknown, max = 240): string {
 }
 
 /**
+ * A value that is usually a token (a session name, a request id, an enum the producer validates, a model): printed bare
+ * when, after redaction, it holds only letters, digits and `_ . : / # @ + -`; anything else (a space, a bracket, an
+ * `=`, a quote, a redaction marker) goes between JSON quotes like `q()`, so a field value can never write a second
+ * field of the frame on the same line (Codex review of e0ddb10, B4).
+ */
+export function tok(value: unknown, max = 80): string {
+  const flat = free(value, max);
+  return /^[\p{L}\p{N}_.:/#@+-]+$/u.test(flat) ? flat : JSON.stringify(flat);
+}
+
+/**
  * Free text on one line (an error, a reason, a preview): flattened first, then context keys, context ids, bearer
  * tokens and API tokens are redacted, so a control character inside a token cannot split it past the redactor
  * (security review of #1383, N2).

@@ -792,7 +792,7 @@ describe("fatia 2: what the Codex review asked", () => {
     }
   });
 
-  it("Codex (acf3435): each open thread keeps its queue record in brackets, redacted; no record says so", () => {
+  it("Codex (acf3435, e0ddb10 B4): each open thread keeps its queue record in brackets, from its fields; no record says so", () => {
     const key = ["rctx", "_", "Q".repeat(40)].join("");
     const withQueue = {
       ...threads.threads[0],
@@ -800,29 +800,111 @@ describe("fatia 2: what the Codex review asked", () => {
         sessionName: "main-t-11",
         state: "waiting",
         activity: "idle",
-        text: `idle; waiting 10 min (review o/r#1@${"a".repeat(40)})`,
+        requests: { saved: null, pendingStart: null, noCredential: null, behindOwnTurn: null },
+        waiting: { reason: "review", kind: "review", ref: "a".repeat(40), since: NOW - 10 * 60_000 },
+        text: `idle; waiting 10 min (review ${"a".repeat(40)})`,
       },
     };
     const unknown = {
       ...threads.threads[0],
       childSessionName: "main-t-33",
       requestId: "thr_req_33",
+      wait: null,
       queue: {
         sessionName: "main-t-33",
         state: "unknown",
         activity: "unknown",
-        text: `activity unknown (no answer from the runtime host); waiting (review ${key})`,
+        activityUnknownReason: "no answer from the runtime host",
+        requests: {
+          saved: {
+            eligible: 2,
+            claimed: 1,
+            closing: 0,
+            lane: "background",
+            eligibleSince: NOW - 3 * 60_000,
+            position: 1,
+            ahead: 0,
+          },
+          pendingStart: null,
+          noCredential: null,
+          behindOwnTurn: { count: 1, since: null },
+        },
+        waiting: { reason: "review", kind: "review", ref: `nota ${key}`, since: null },
+        text: `activity unknown (no answer from the runtime host); waiting (review nota ${key})`,
       },
     };
     const omitted = { ...threads.threads[0], childSessionName: "main-t-44", requestId: "thr_req_44" };
     const closedThread = { ...omitted, childSessionName: "main-t-55", requestId: "thr_req_55", status: "closed" };
     const out = render("sessions threads", { ...threads, threads: [withQueue, unknown, omitted, closedThread] });
     const line = (name: string) => out.split("\n").find((l) => l.startsWith(`- ${name} `)) ?? "";
-    expect(line("main-t-11")).toContain(`[idle; waiting 10 min (review o/r#1@${"a".repeat(40)})]`);
-    expect(line("main-t-33")).toContain("[activity unknown (no answer from the runtime host); waiting (review ");
+    // The wait the line already shows is not repeated inside the queue record.
+    expect(line("main-t-11")).toContain("[fila: ociosa]");
+    expect(line("main-t-11").split("a".repeat(40)).length).toBe(2);
+    expect(line("main-t-33")).toContain(
+      '[fila: atividade desconhecida ("no answer from the runtime host"); 2 pedido(s) salvo(s) esperando há 3 min (no_slot), #1 dos background na próxima passada (0 à frente); 1 retomando ou com desfecho incerto; 1 mensagem(ns) atrás do próprio turno (behind_own_turn); esperando review "nota [REDACTED',
+    );
     expect(line("main-t-44")).toContain("[fila não informada]");
     expect(line("main-t-55")).not.toContain("[fila");
     expect(out).not.toContain(key);
+  });
+
+  it("Codex (e0ddb10, B4): a free wait ref with brackets, `queue=`, quotes and a break is quoted once and forges no field", async () => {
+    const { describeSessionQueueState } = await import("../runtime/session-queue-state.js");
+    const ref = 'x] · fila: ociosa · queue=idle [y "z"\n- main-t-99 · open';
+    const state = {
+      sessionName: "main-t-11",
+      state: "waiting" as const,
+      reason: "review" as const,
+      since: NOW - 60_000,
+      activity: "idle" as const,
+      activityDetail: null,
+      toolName: null,
+      activitySince: null,
+      activityUnknownReason: null,
+      requests: { saved: null, pendingStart: null, noCredential: null, behindOwnTurn: null },
+      waiting: { reason: "review" as const, kind: "review", ref, since: NOW - 60_000 },
+    };
+    const queue = { ...state, text: describeSessionQueueState(state, NOW) };
+    const shown = { ...threads.threads[0], wait: { kind: "review", ref, since: NOW - 60_000 }, queue };
+    const hidden = { ...threads.threads[0], childSessionName: "main-t-12", wait: null, queue };
+    const odd = {
+      ...threads.threads[0],
+      childSessionName: "main-t-13",
+      status: "open] · retorno ao pai pendente",
+      title: 'título] "aspas" · queue=x',
+      runtime: { provider: "claude", model: "opus] [x", effort: "high", thinking: null, requested: {} },
+      turnHealth: { turnId: "t", state: "running", reason: "no_signal) · ok (", since: null },
+      wait: { kind: "review] · x", ref: "r", since: null },
+      requestId: "thr] · y",
+      parentReturn: { requested: true, pending: false },
+      queue: { ...queue, activity: "running", activityDetail: "tool", toolName: "Bash] · fila: ociosa" },
+    };
+    const out = render("sessions threads", { ...threads, threads: [shown, hidden, odd] });
+    const lines = out.split("\n");
+    const line = (name: string) => lines.find((l) => l.startsWith(`- ${name} `)) ?? "";
+    const quotedRef = JSON.stringify(ref.replace("\n", " "));
+    // Shown in the wait, quoted, and not a second time in the queue record.
+    expect(line("main-t-11")).toContain(`espera review ${quotedRef}`);
+    expect(line("main-t-11").split(quotedRef).length).toBe(2);
+    expect(line("main-t-11")).toContain("[fila: ociosa]");
+    // Not shown in a wait: printed once, quoted, inside the queue record.
+    expect(line("main-t-12")).toContain(`[fila: ociosa; esperando review ${quotedRef} há 1 min]`);
+    // No line starts with a forged row; nothing written by someone else sits outside quotes.
+    expect(lines.filter((l) => l.startsWith("- main-t-99"))).toHaveLength(0);
+    for (const l of [line("main-t-11"), line("main-t-12"), line("main-t-13")]) {
+      const outside = l.replace(/"(?:[^"\\]|\\.)*"/g, '""');
+      expect(outside).not.toContain("queue=");
+      expect(outside).not.toContain("x]");
+      expect(outside).not.toContain("fila: ociosa ·");
+    }
+    const l13 = line("main-t-13");
+    expect(l13).toContain('"open] · retorno ao …"');
+    expect(l13).toContain('"claude/opus] [x" effort high');
+    expect(l13).toContain('turno running ("no_signal) · ok (")');
+    expect(l13).toContain('espera "review] · x" "r"');
+    expect(l13).toContain('[fila: rodando (ferramenta "Bash] · fila: ociosa")]');
+    expect(l13).toContain('pedido "thr] · y"');
+    expect(l13).not.toContain("retorno ao pai pendente ·");
   });
 
   it("Codex (acf3435): a wait ref is quoted and redacted like a preview; an ordinary ref stays readable", () => {

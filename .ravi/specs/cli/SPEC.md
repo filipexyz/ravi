@@ -248,9 +248,14 @@ violation, not a softer success.
   `openTotal` from one read; it has no `pagination.hasMore` yet (follow-up).
   Its agent-turn text names the slice and the `total`, and the next `--offset`
   only when another page exists. In that text each open thread keeps its queue
-  record (the `queue` text, redacted) in brackets, and an open thread with no
-  record says so instead of reading as idle; a wait ref is printed quoted and
-  redacted like a preview.
+  record in brackets, rebuilt from its fields (the producer's `queue` text
+  embeds a wait ref unquoted, so it is not printed; an older record without the
+  fields keeps its text, quoted), and an open thread with no record says so
+  instead of reading as idle. A wait ref is printed quoted and redacted like a
+  preview, once per line (the queue record leaves out the wait the line already
+  shows). On a thread line every value that is not a token (letters, digits,
+  `_ . : / # @ + -`) is quoted: name, status, title, runtime, turn state and
+  reason, wait kind, tool name, host reason, request id.
 
 Each guard has a test that fails when the guard is removed (mutant check).
 

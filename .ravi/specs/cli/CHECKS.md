@@ -365,7 +365,11 @@ test identity and platform evidence, not only totals.
   without its user info and a next command that would repeat it is left out, and the `sessions queue` text ends with
   the read footer. After the reviews of `acf3435` (`agent-text-reads.test.ts` and, through the real CLI with a return
   parsed by `sessionThreadsReturnSchema`, `agent-text-cli.test.ts`): the paged header offers the next `--offset` only
-  when another page exists; each open thread keeps its `queue` text in brackets, redacted, and an open thread without
+  when another page exists; each open thread keeps its queue record in brackets (from its fields since `e0ddb10`), and an open thread without
   one prints `[fila não informada]`; a wait ref is quoted and redacted (a planted context key never printed);
   `sessions threads|handoffs --audit` keep the JSON byte for byte. Mutants killed: brackets dropped, no-record line
-  dropped, queue text not redacted, wait ref not redacted, plural kept on the empty page, each `--audit` guard removed.
+  dropped, queue text not redacted, wait ref not redacted, plural kept on the empty page, each `--audit` guard removed. After the reviews of `e0ddb10` (B4): a free wait ref holding `]`, `[`, `queue=`, quotes and a line break, set
+  both on the wait and on the producer's queue record (`describeSessionQueueState`), prints once, quoted, in the unit
+  test and through the real CLI; the queue record comes from its fields; a status, title, model, turn reason, wait
+  kind, tool name and request id holding `]` or `·` are quoted. Mutants killed: wait ref in the queue record
+  unquoted, token values always bare, the producer's text printed again, the wait repeated inside the queue record.

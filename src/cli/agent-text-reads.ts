@@ -30,6 +30,7 @@ import {
   type Renderer,
   sessionLabel,
   str,
+  tok,
   utcDateTime,
   utcTime,
 } from "./agent-text-format.js";
@@ -42,12 +43,14 @@ function minutesSince(ms: unknown, now: number): string | null {
 
 function runtimeOf(runtime: unknown): string | null {
   if (!isRec(runtime)) return null;
+  // Each value bare only while it is a token: a model name with `]` or a space is quoted (B4 sweep, e0ddb10).
+  const model = [str(runtime.provider), str(runtime.model)].filter(Boolean).join("/");
   const parts = [
-    [str(runtime.provider), str(runtime.model)].filter(Boolean).join("/"),
-    str(runtime.effort) ? `effort ${one(runtime.effort, 20)}` : "",
-    str(runtime.thinking) ? `thinking ${one(runtime.thinking, 20)}` : "",
+    model ? tok(model, 80) : "",
+    str(runtime.effort) ? `effort ${tok(runtime.effort, 20)}` : "",
+    str(runtime.thinking) ? `thinking ${tok(runtime.thinking, 20)}` : "",
   ].filter(Boolean);
-  return parts.length > 0 ? parts.map((part) => one(part, 80)).join(" ") : null;
+  return parts.length > 0 ? parts.join(" ") : null;
 }
 
 // ---------------------------------------------------------------------------------------------------- sessions threads
@@ -71,7 +74,7 @@ const renderThreads: Renderer = (p, input) => {
   if (!threads.every((thread) => (str(thread.childSessionName) || str(thread.requestId)) && str(thread.status)))
     return null;
   const parent = sessionLabel(p.parentSession);
-  const of = parent ? ` de ${one(parent, 120)}` : "";
+  const of = parent ? ` de ${tok(parent, 120)}` : "";
   const scope =
     p.state === "closed"
       ? "fechadas"
@@ -111,12 +114,76 @@ function emptyScope(scope: string): string {
   return scope === "abertas" ? "aberta" : scope === "fechadas" ? "fechada" : scope;
 }
 
+/**
+ * The queue record of a thread's child, from its fields: enums and integers bare, every free value (a tool name, the
+ * host's reason, a wait kind and ref) through `tok()`/`q()`. The wait the line already shows (`espera ...`) is not
+ * repeated. A record without the structured fields (an older producer) keeps its text, quoted once.
+ */
+function queueOf(queue: unknown, waitShown: boolean, now: number): string | null {
+  if (!isRec(queue)) return null;
+  const activity = queue.activity;
+  if (activity !== "running" && activity !== "idle" && activity !== "unknown")
+    return str(queue.text) ? `[fila ${q(queue.text, 200)}]` : null;
+  const parts: string[] = [];
+  if (activity === "running") {
+    const detail =
+      queue.activityDetail === "tool" && str(queue.toolName)
+        ? `ferramenta ${tok(queue.toolName, 60)}`
+        : tok(queue.activityDetail ?? "turn", 20);
+    const since = minutesSince(queue.activitySince, now);
+    parts.push(`rodando (${detail})${since ? ` ${since}` : ""}`);
+  } else if (activity === "unknown") {
+    parts.push(`atividade desconhecida (${q(queue.activityUnknownReason ?? "sem resposta do host do runtime", 120)})`);
+  } else parts.push("ociosa");
+  const requests = isRec(queue.requests) ? queue.requests : {};
+  if (isRec(requests.pendingStart)) {
+    const since = minutesSince(requests.pendingStart.since, now);
+    parts.push(`partida esperando vaga${since ? ` ${since}` : ""} (no_slot)`);
+  }
+  if (isRec(requests.saved)) {
+    const saved = requests.saved;
+    const eligible = count(saved.eligible);
+    if (eligible) {
+      const since = minutesSince(saved.eligibleSince, now);
+      const position = count(saved.position);
+      const ahead = count(saved.ahead);
+      const lane = saved.lane === "interactive" || saved.lane === "background" ? saved.lane : "background";
+      parts.push(
+        `${eligible} pedido(s) salvo(s) esperando${since ? ` ${since}` : ""} (no_slot)${position !== null ? `, #${position} dos ${lane} na próxima passada${ahead !== null ? ` (${ahead} à frente)` : ""}` : ""}`,
+      );
+    }
+    const claimed = count(saved.claimed);
+    if (claimed) parts.push(`${claimed} retomando ou com desfecho incerto`);
+    const closing = count(saved.closing);
+    if (closing) parts.push(`${closing} expirado(s) ou superado(s), fechando na próxima passada`);
+  }
+  if (isRec(requests.noCredential)) {
+    const since = minutesSince(requests.noCredential.since, now);
+    parts.push(`retida por credencial${since ? ` ${since}` : ""} (no_credential)`);
+  }
+  if (isRec(requests.behindOwnTurn)) {
+    const behind = count(requests.behindOwnTurn.count);
+    const since = minutesSince(requests.behindOwnTurn.since, now);
+    if (behind)
+      parts.push(`${behind} mensagem(ns) atrás do próprio turno${since ? ` ${since}` : ""} (behind_own_turn)`);
+  }
+  if (!waitShown && isRec(queue.waiting)) {
+    const waiting = queue.waiting;
+    const since = minutesSince(waiting.since, now);
+    const kind = str(waiting.kind) && waiting.kind !== waiting.reason ? `: ${tok(waiting.kind, 30)}` : "";
+    parts.push(
+      `esperando ${tok(waiting.reason, 30)}${kind}${str(waiting.ref) ? ` ${q(waiting.ref, 80)}` : ""}${since ? ` ${since}` : ""}`,
+    );
+  }
+  return `[fila: ${parts.join("; ")}]`;
+}
+
 function threadLines(threads: Rec[]): string[] {
   const now = Date.now();
   const lines: string[] = [];
   for (const thread of threads) {
-    const name = str(thread.childSessionName) ?? str(thread.requestId)!;
-    const parts = [name, one(thread.status, 20)];
+    const name = tok(str(thread.childSessionName) ?? str(thread.requestId)!, 120);
+    const parts = [name, tok(thread.status, 20)];
     if (str(thread.title)) parts.push(q(thread.title, 100));
     const runtime = runtimeOf(thread.runtime);
     if (runtime) parts.push(runtime);
@@ -125,14 +192,15 @@ function threadLines(threads: Rec[]): string[] {
       const health = thread.turnHealth;
       const since = minutesSince(health.since, now);
       parts.push(
-        `turno ${one(health.state, 20)}${str(health.reason) ? ` (${free(health.reason, 80)})` : ""}${since ? ` ${since}` : ""}`,
+        `turno ${tok(health.state, 20)}${str(health.reason) ? ` (${tok(health.reason, 80)})` : ""}${since ? ` ${since}` : ""}`,
       );
     }
+    const waitShown = isRec(thread.wait) && Boolean(str(thread.wait.kind));
     if (isRec(thread.wait) && str(thread.wait.kind)) {
       const wait = thread.wait;
       const since = minutesSince(wait.since, now);
       parts.push(
-        `espera ${one(wait.kind, 30)}${str(wait.ref) ? ` ${q(wait.ref, 80)}` : ""}${since ? ` ${since}` : ""}${utcDateTime(wait.deadlineAt) ? ` · prazo ${utcDateTime(wait.deadlineAt)}` : ""}${wait.parentInformed === true ? " (pai avisado)" : ""}`,
+        `espera ${tok(wait.kind, 30)}${str(wait.ref) ? ` ${q(wait.ref, 80)}` : ""}${since ? ` ${since}` : ""}${utcDateTime(wait.deadlineAt) ? ` · prazo ${utcDateTime(wait.deadlineAt)}` : ""}${wait.parentInformed === true ? " (pai avisado)" : ""}`,
       );
     }
     const decisions = count(thread.openDecisionCount);
@@ -145,17 +213,18 @@ function threadLines(threads: Rec[]): string[] {
       parts.push(
         `${uncertain} resposta(s) com entrega INCERTA (inspecione ravi sessions trace ${name} antes de reenviar; decisions retry recusa enquanto incerta)`,
       );
-    // The child's queue record (SPEC runtime/session-queue: "text in brackets"). Its text carries the wait ref someone
-    // else wrote, so it is redacted like a preview; an open thread the producer gave no record for says so, never idle
-    // (Codex review of acf3435).
-    if (isRec(thread.queue) && str(thread.queue.text)) parts.push(`[${free(thread.queue.text, 200)}]`);
+    // The child's queue record (SPEC runtime/session-queue: "text in brackets"), rebuilt from its validated fields: the
+    // producer's text embeds the wait ref someone else wrote, unquoted, so it is never printed beside the state fields
+    // (Codex review of e0ddb10, B4). An open thread the producer gave no record for says so, never idle (acf3435).
+    const queue = queueOf(thread.queue, waitShown, now);
+    if (queue) parts.push(queue);
     else if (thread.status === "open" && thread.childSessionMissing !== true) parts.push("[fila não informada]");
     if (isRec(thread.parentReturn) && thread.parentReturn.pending === true) parts.push("retorno ao pai pendente");
     const updated = minutesSince(thread.updatedAt, now);
     if (updated) parts.push(`atualizada ${updated}`);
     if (str(thread.closedAt) || typeof thread.closedAt === "number")
-      parts.push(`fechada ${utcDateTime(thread.closedAt) ?? one(thread.closedAt, 40)}`);
-    if (str(thread.requestId) && str(thread.childSessionName)) parts.push(`pedido ${one(thread.requestId, 80)}`);
+      parts.push(`fechada ${utcDateTime(thread.closedAt) ?? tok(thread.closedAt, 40)}`);
+    if (str(thread.requestId) && str(thread.childSessionName)) parts.push(`pedido ${tok(thread.requestId, 80)}`);
     lines.push(`- ${parts.join(" · ")}`);
   }
   lines.push('leia: ravi sessions read <thread> --count 5 · instrua: ravi sessions thread-send <thread> "<instrução>"');
