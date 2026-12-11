@@ -14,7 +14,12 @@ import { markRaviEnvFileSourced } from "../runtime/ravi-env-file-origin.js";
 
 export function applyRaviEnvFile(env: NodeJS.ProcessEnv, envFile: string, override: boolean): void {
   if (!existsSync(envFile)) return;
-  const entries = parseRaviEnvFile(readFileSync(envFile, "utf-8")).filter(([key]) => key !== RAVI_ENV_FILE_KEYS_ENV);
+  applyRaviEnvContent(env, readFileSync(envFile, "utf-8"), envFile, override);
+}
+
+/** The same, for content the caller already read (the daemon reads the file itself). */
+export function applyRaviEnvContent(env: NodeJS.ProcessEnv, content: string, envFile: string, override: boolean): void {
+  const entries = parseRaviEnvFile(content).filter(([key]) => key !== RAVI_ENV_FILE_KEYS_ENV);
   // Every name, including one the caller's own value kept: the filter blanks it by name either way.
   recordRaviEnvFileKeys(
     env,

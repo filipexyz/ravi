@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildPm2Env } from "../pm2.js";
+import { applyRaviEnvContent } from "../cli/env-file.js";
 import {
   anchorStateDirEnv,
   getRestartReasonPath,
@@ -134,6 +135,7 @@ describe("daemon boot pins RAVI_STATE_DIR after the .env loader", () => {
       "readFileSync",
       "log",
       "anchorStateDirEnv",
+      "applyRaviEnvContent",
       body,
     );
     const fixture = { env: { ...env }, cwd: () => "/ws/daemon" };
@@ -147,6 +149,7 @@ describe("daemon boot pins RAVI_STATE_DIR after the .env loader", () => {
       () => dotEnv ?? "",
       { info() {} },
       anchorStateDirEnv,
+      applyRaviEnvContent,
     );
     return fixture.env;
   }
@@ -155,6 +158,8 @@ describe("daemon boot pins RAVI_STATE_DIR after the .env loader", () => {
     const env = boot({ RAVI_STATE_DIR: "state" }, "RAVI_STATE_DIR=other\nFOO=bar\n");
     expect(env.RAVI_STATE_DIR).toBe(join("/ws/daemon", "other"));
     expect(env.FOO).toBe("bar");
+    // Names only, for the PM2 filter.
+    expect(env.RAVI_ENV_FILE_KEYS).toBe("FOO,RAVI_STATE_DIR");
   });
 
   it("absolute, empty and missing values come out unchanged", () => {
