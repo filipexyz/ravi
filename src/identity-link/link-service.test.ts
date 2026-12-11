@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { readCachedActorBinding, writeCachedActorBinding } from "../cloud-auth/actor-bindings.js";
 import { CloudAuthError } from "../cloud-auth/errors.js";
 import { resolveLinkRequester } from "../cloud-auth/link-identity.js";
@@ -17,7 +17,6 @@ import {
   slackTurnContext,
 } from "./fake-console.fixture.js";
 import { getLocalLinkRequest, listPendingLocalLinkRequestsForContact } from "./link-requests-db.js";
-import { LinkDeliveryError } from "./link-dm.js";
 import { logger } from "../utils/logger.js";
 import { requestIdentityLink, unlinkIdentity } from "./link-service.js";
 
@@ -142,7 +141,7 @@ describe("requestIdentityLink", () => {
     expect(linkRequests[0]?.route).toMatchObject({
       channel: "slack",
       recipient: "U0LUIS",
-      askedIn: { chatId: "C0CHANNEL", threadId: "1712345678.000100" },
+      origin: { chatId: "C0CHANNEL", threadId: "1712345678.000100" },
     });
     expect(linkRequests[0]?.request).toEqual({
       approveUrl: APPROVE_URL,
@@ -197,8 +196,8 @@ describe("requestIdentityLink", () => {
 
     expect(sent).toHaveLength(1);
     expect(sent[0]?.target).toEqual({ channel: "slack", accountId: "acme", chatId: "U0LUIS" });
-    expect(linkRequests[0]?.route.askedIn).toBeUndefined();
-    expect(sent[0]?.text).toContain(`[Abrir e aprovar o vínculo](${APPROVE_URL})`);
+    expect(linkRequests[0]?.route.origin).toEqual({ chatId: "D0LUIS" });
+    expect(sent[0]?.text).toContain(APPROVE_URL);
   });
 
   it("reports an existing link without sending anything or creating a request", async () => {
@@ -300,8 +299,10 @@ describe("requestIdentityLink", () => {
       }
       return undefined;
     });
-    const attempts = { ephemeral: "broker:authorization_denied", dm: "slack:cannot_dm_bot" };
-    const { messenger } = createFakeMessenger({ failLinkRequest: new LinkDeliveryError(attempts) });
+    const reasons = { ephemeral: "broker:authorization_denied", dm: "slack:cannot_dm_bot" };
+    const { messenger } = createFakeMessenger({
+      linkResult: { status: "refused", reasons, cause: new Error("refused on every private path") },
+    });
     const warn = spyOn(Object.getPrototypeOf(logger) as { warn: (message: string, data?: unknown) => void }, "warn");
     try {
       const error = await captureAsyncError(
@@ -309,7 +310,10 @@ describe("requestIdentityLink", () => {
       );
 
       expect(error.code).toBe("LINK_DM_FAILED");
-      expect(warn).toHaveBeenCalledWith("Link request DM failed", expect.objectContaining({ attempts }));
+      expect(warn).toHaveBeenCalledWith(
+        "Link request DM failed",
+        expect.objectContaining({ status: "refused", reasons }),
+      );
       expect(JSON.stringify(warn.mock.calls)).not.toContain("ravi_lr_secret_token");
       expect(fake.linkCalls()).toEqual(["POST /api/cli/link/requests", "DELETE /api/cli/link/requests/lr_1"]);
       expect(getLocalLinkRequest("lr_1")).toBeNull();
@@ -477,9 +481,21 @@ describe("unlinkIdentity", () => {
 });
 
 describe("identity core stays channel-free", () => {
-  it("names no channel layout in the link service: the adapter picks how the link is shown", async () => {
-    const source = await readFile(new URL("./link-service.ts", import.meta.url), "utf8");
-    expect(source).not.toMatch(/slack|ephemeral|block ?kit|blocks|privateTo/i);
-    expect(source).not.toMatch(/from "\.\.\/channels\/slack\//);
+  it("no identity-link source imports a Slack module or names a channel's private-delivery mechanics", async () => {
+    const dir = new URL("./", import.meta.url);
+    const sources = (await readdir(dir)).filter(
+      (name) => name.endsWith(".ts") && !name.endsWith(".test.ts") && !name.includes(".fixture."),
+    );
+    expect(sources).toContain("link-service.ts");
+    expect(sources).toContain("link-dm.ts");
+    for (const name of sources) {
+      const source = await readFile(new URL(name, dir), "utf8");
+      expect({ name, slackImport: /from "[^"]*channels\/slack\//.test(source) }).toEqual({ name, slackImport: false });
+      expect({
+        name,
+        mechanics:
+          source.match(/ephemeral|postMessage|block ?kit|blocks|privateTo|startsWith\("D"\)|\]\(\$\{/i)?.[0] ?? null,
+      }).toEqual({ name, mechanics: null });
+    }
   });
 });

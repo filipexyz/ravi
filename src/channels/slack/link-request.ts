@@ -1,69 +1,136 @@
 /**
- * Slack adapter for the private `ravi link` approval request. The identity
- * core asks only for "this approval link, to this person, privately"; this
- * adapter decides how Slack shows it: an ephemeral card in the chat (and
- * thread) the person asked in, falling back to their DM with the app. The
- * URL lives only in the button, never in the notification text.
+ * Slack adapter for `ravi link`. The identity core asks only for "this
+ * approval link, to this person, privately" and gets one typed result back;
+ * every Slack choice lives here:
+ *
+ * - asked in a shared channel or thread: an ephemeral card for that person
+ *   alone in the same chat and thread, the URL only in the button; if the
+ *   ephemeral is refused (by the credential broker or by Slack), the same card
+ *   in their DM with the app, authorized on its own method;
+ * - asked in a DM, or answering a private message: a text message to their
+ *   user id with the link as a labelled markdown link, unfurl off;
+ * - what a refusal means: sanitized causes per path, never the URL or text.
  */
 
+import type {
+  LinkChatTarget,
+  LinkDeliveryResult,
+  LinkDmRoute,
+  LinkMessageOptions,
+  LinkRequestDelivery,
+} from "../../identity-link/link-dm.js";
+import { linkRequestCopy } from "../../identity-link/link-dm.js";
 import type { SlackBlockKitBlock } from "./block-kit.js";
 import { SLACK_LINK_OPEN_ACTION_ID } from "./link-open.js";
-import { type SlackTextSendDependencies, sendSlackPrivateCards } from "./text-send.js";
+import {
+  lookupSlackUserEmail,
+  type SlackPrivateCardResult,
+  type SlackTextSendDependencies,
+  sendSlackPrivateCards,
+  sendSlackText,
+  slackDeliveryCause,
+} from "./text-send.js";
 
-export interface SlackLinkRequestCopy {
-  readonly approveUrl: string;
-  readonly displayName: string | null;
-  readonly expiresInMinutes: number;
+export interface SlackLinkAdapter {
+  send(target: LinkChatTarget, text: string, options?: LinkMessageOptions): Promise<{ chatId: string }>;
+  sendLinkRequest(route: LinkDmRoute, request: LinkRequestDelivery): Promise<LinkDeliveryResult>;
+  lookupEmail(route: LinkDmRoute): Promise<string | null>;
 }
 
-export interface SlackLinkRequestInput extends SlackLinkRequestCopy {
-  readonly accountId: string;
-  /** Slack user id of the person who asked (the verified sender). */
-  readonly userId: string;
-  /** The shared chat (and thread) they asked in. */
-  readonly chatId: string;
-  readonly threadId?: string;
-}
+/** `deps` overrides the Slack transport (tests); the authority is always the identity-link service. */
+export function createSlackLinkAdapter(deps: SlackTextSendDependencies = {}): SlackLinkAdapter {
+  const slackDeps: SlackTextSendDependencies = {
+    ...deps,
+    authority: { kind: "internal-service", service: "identity-link" },
+  };
 
-/** Both private paths refused. `causes` holds sanitized codes per attempt. */
-export class SlackPrivateLinkDeliveryError extends Error {
-  constructor(readonly causes: { readonly ephemeral?: string; readonly dm?: string }) {
-    super("Slack refused the private link message in the chat and in the DM.");
-    this.name = "SlackPrivateLinkDeliveryError";
+  async function send(target: LinkChatTarget, text: string, options: LinkMessageOptions = {}) {
+    const delivered = await sendSlackText(
+      {
+        accountId: target.accountId,
+        chatId: target.chatId,
+        text,
+        ...(target.threadId ? { threadId: target.threadId } : {}),
+        ...(options.privateLink ? { unfurlLinks: false } : {}),
+      },
+      slackDeps,
+    );
+    // Slack answers a user id with the DM channel the message landed in.
+    const landed = delivered.raw.channel;
+    return { chatId: typeof landed === "string" && landed ? landed : target.chatId };
   }
-}
 
-/**
- * Shows the approval card to `userId` alone. Returns the chat later private
- * notes go to: the user id after an ephemeral (Slack answers it with their
- * DM), or the DM channel when the card landed there. Never the shared chat.
- */
-export async function deliverSlackLinkRequest(
-  input: SlackLinkRequestInput,
-  dependencies: SlackTextSendDependencies = {},
-): Promise<{ chatId: string; kind: "ephemeral" | "dm" }> {
-  const card = linkRequestSlackMessage(input);
-  const result = await sendSlackPrivateCards(
-    {
-      accountId: input.accountId,
-      chatId: input.chatId,
-      ...(input.threadId ? { threadId: input.threadId } : {}),
-      userIds: [input.userId],
-      text: card.text,
-      blocks: card.blocks,
+  return {
+    send,
+
+    async sendLinkRequest(route, request) {
+      const shared = route.origin && !isSlackDirectMessage(route.origin.chatId) && !request.answeringDm;
+      if (shared && route.origin) {
+        const card = linkRequestSlackCard(request);
+        let result: SlackPrivateCardResult;
+        try {
+          result = await sendSlackPrivateCards(
+            {
+              accountId: route.accountId,
+              chatId: route.origin.chatId,
+              ...(route.origin.threadId ? { threadId: route.origin.threadId } : {}),
+              userIds: [route.recipient],
+              text: card.text,
+              blocks: card.blocks,
+            },
+            slackDeps,
+          );
+        } catch (cause) {
+          return { status: "unavailable", reasons: { slack: slackDeliveryCause(cause) }, cause };
+        }
+        const landed = result.deliveries.find((delivery) => delivery.userId === route.recipient);
+        if (landed) {
+          // After an ephemeral, later notes go to the user id (Slack answers it with their DM), never the chat.
+          return { status: "delivered", chatId: landed.kind === "dm" ? landed.chatId : route.recipient };
+        }
+        const failure = result.failures.find((entry) => entry.userId === route.recipient);
+        return {
+          status: "refused",
+          reasons: failure?.causes ?? { slack: "error" },
+          cause: new Error("Slack refused the private link message in the chat and in the DM."),
+        };
+      }
+
+      const copy = linkRequestCopy(request);
+      try {
+        const landed = await send(
+          { channel: "slack", accountId: route.accountId, chatId: route.recipient },
+          [copy.lead, `[Abrir e aprovar o vínculo](${request.approveUrl})`, copy.note].join("\n\n"),
+          { privateLink: true },
+        );
+        return { status: "delivered", chatId: landed.chatId };
+      } catch (cause) {
+        return { status: "refused", reasons: { dm: slackDeliveryCause(cause) }, cause };
+      }
     },
-    dependencies,
-  );
-  const landed = result.deliveries.find((delivery) => delivery.userId === input.userId);
-  if (!landed) {
-    const failure = result.failures.find((entry) => entry.userId === input.userId);
-    throw new SlackPrivateLinkDeliveryError(failure?.causes ?? {});
-  }
-  return { chatId: landed.kind === "dm" ? landed.chatId : input.userId, kind: landed.kind };
+
+    async lookupEmail(route) {
+      try {
+        return await lookupSlackUserEmail({ accountId: route.accountId, userId: route.recipient }, slackDeps);
+      } catch {
+        return null;
+      }
+    },
+  };
+}
+
+/** Slack direct-message conversation ids start with `D`: already private. */
+function isSlackDirectMessage(chatId: string): boolean {
+  return chatId.startsWith("D");
 }
 
 /** Slack layout of the approval request: the URL only in the button. */
-export function linkRequestSlackMessage(input: SlackLinkRequestCopy): { text: string; blocks: SlackBlockKitBlock[] } {
+export function linkRequestSlackCard(
+  input: Pick<LinkRequestDelivery, "approveUrl" | "displayName" | "expiresInMinutes">,
+): {
+  text: string;
+  blocks: SlackBlockKitBlock[];
+} {
   const first = input.displayName?.trim().split(/\s+/)[0];
   const greeting = first ? `Oi, ${first}!` : "Oi!";
   const lead = `${greeting} Para eu fazer isso no seu nome, falta vincular este chat à sua conta do Ravi Console.`;

@@ -27,13 +27,8 @@ import type { ActorBinding, CloudCredentials } from "../cloud-auth/types.js";
 import type { ContextRecord } from "../router/router-db.js";
 import { dbGetContext, dbUpdateContextRuntimeState } from "../router/router-db.js";
 import { logger } from "../utils/logger.js";
-import {
-  createChannelLinkMessenger,
-  LinkDeliveryError,
-  resolveLinkDmRoute,
-  type LinkDmRoute,
-  type LinkMessenger,
-} from "./link-dm.js";
+import { resolveLinkDmRoute, type LinkDeliveryResult, type LinkDmRoute, type LinkMessenger } from "./link-dm.js";
+import { createChannelLinkMessenger } from "../channels/link-messenger.js";
 import {
   completeLocalLinkRequest,
   insertLocalLinkRequest,
@@ -152,28 +147,31 @@ export async function sendLinkRequest(
 
     const expiresAtMs = Date.parse(created.request.expiresAt);
     const expiresInMinutes = Math.max(1, Math.round((expiresAtMs - now()) / 60_000));
-    let dmChatId: string;
+    // One intent, channel-free: this link, to this person, privately. The adapter picks how and answers once.
+    let delivery: LinkDeliveryResult;
     try {
-      // One intent, channel-free: this link, to this person, privately. The adapter picks how.
-      const delivered = await messenger.sendLinkRequest(route, {
+      delivery = await messenger.sendLinkRequest(route, {
         approveUrl: created.approveUrl,
         displayName: requester.displayName,
         expiresInMinutes,
         ...(options.answeringDm ? { answeringDm: true } : {}),
       });
-      dmChatId = delivered.chatId;
-    } catch (error) {
+    } catch (cause) {
+      delivery = { status: "unavailable", reasons: { adapter: "error" }, cause };
+    }
+    if (delivery.status !== "delivered") {
       log.warn("Link request DM failed", {
         requestId: created.request.id,
         channel: route.channel,
-        error: errorText(error),
-        ...(error instanceof LinkDeliveryError ? { attempts: error.attempts } : {}),
+        status: delivery.status,
+        reasons: delivery.reasons,
       });
       await client.cancelLinkRequest(created.request.id, credentials.accessToken).catch(() => undefined);
       throw new CloudAuthError("LINK_DM_FAILED", "Ravi could not send the private message to the person who asked.", {
-        cause: error,
+        cause: delivery.cause,
       });
     }
+    const dmChatId = delivery.chatId;
 
     try {
       // Console replaced any earlier pending request for this person; mirror that locally.

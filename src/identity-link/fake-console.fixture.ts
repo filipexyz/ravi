@@ -10,6 +10,7 @@ import type { ContextRecord } from "../router/router-db.js";
 import type { IdentityLinkDeps } from "./link-service.js";
 import {
   type LinkChatTarget,
+  type LinkDeliveryResult,
   type LinkDmRoute,
   type LinkMessenger,
   type LinkRequestDelivery,
@@ -131,7 +132,7 @@ export interface SentLinkRequest {
  * adapter (the approval text to the recipient) so `sent` shows what landed.
  */
 export function createFakeMessenger(
-  options: { email?: string | null; dmChatId?: string; fail?: boolean; failLinkRequest?: Error } = {},
+  options: { email?: string | null; dmChatId?: string; fail?: boolean; linkResult?: LinkDeliveryResult } = {},
 ) {
   const sent: SentMessage[] = [];
   const linkRequests: SentLinkRequest[] = [];
@@ -144,12 +145,13 @@ export function createFakeMessenger(
     },
     async sendLinkRequest(route, request) {
       linkRequests.push({ route, request });
-      if (options.failLinkRequest) throw options.failLinkRequest;
-      return messenger.send(
+      if (options.linkResult) return options.linkResult;
+      const landed = await messenger.send(
         { channel: route.channel, accountId: route.accountId, chatId: route.recipient },
-        linkRequestDmText({ ...request, channel: route.channel }),
+        linkRequestDmText(request),
         { privateLink: true },
       );
+      return { status: "delivered", chatId: landed.chatId };
     },
     async lookupEmail(_route: LinkDmRoute) {
       return options.email ?? null;
