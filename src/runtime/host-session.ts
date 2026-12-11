@@ -346,6 +346,21 @@ export interface RuntimeMessageStashOptions {
   replaySilentTurn?: boolean;
 }
 
+/**
+ * Drop the messages queued for a session whose abort ends its work for good (`abortDropsQueuedMessages`):
+ * the live queue and any earlier stash. Returns the dropped messages so the caller can log and terminalize
+ * them. Never stashes, so no restart snapshot can resume the session from them.
+ */
+export function dropQueuedRuntimeMessagesForEndedSession(
+  sessionName: string,
+  session: RuntimeHostStreamingSession,
+  stashedMessages: Map<string, RuntimeUserMessage[]>,
+): RuntimeUserMessage[] {
+  const dropped = [...(stashedMessages.get(sessionName) ?? []), ...session.pendingMessages];
+  stashedMessages.delete(sessionName);
+  return dropped;
+}
+
 export function stashPendingRuntimeMessages(
   sessionName: string,
   session: RuntimeHostStreamingSession,

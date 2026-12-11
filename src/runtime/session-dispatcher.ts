@@ -87,6 +87,7 @@ import {
   resolveRestartSnapshotInterruptedAttemptId,
 } from "./daemon-restart-resume.js";
 import {
+  dropQueuedRuntimeMessagesForEndedSession,
   getCrashRecoveryReplayablePendingRuntimeMessages,
   getPendingRuntimeTurnSuccessors,
   getRuntimeTurnReplaySafety,
@@ -132,7 +133,7 @@ import {
   recordRuntimeRestartNotice,
   type RuntimeRestartNotices,
 } from "./restart-notice.js";
-import { abortDropsRestartNotices } from "./abort-reasons.js";
+import { abortDropsQueuedMessages, abortDropsRestartNotices } from "./abort-reasons.js";
 import { isSameRuntimeTurnSurface } from "./turn-surface.js";
 import type { RuntimeRecoveryExhaustedAlertInput } from "./runtime-recovery-alert.js";
 import {
@@ -734,6 +735,29 @@ export class RuntimeSessionDispatcher {
     }
   }
 
+  /**
+   * A closed child run never starts again, so the messages queued behind its turn (job notices, late
+   * replies) would wait in the stash until the next daemon restart turned them into a "continue" resume of
+   * a run that already returned. Drop them, with a log line that names them, and terminalize any channel
+   * turn among them.
+   */
+  private dropQueuedMessagesForEndedSession(
+    sessionName: string,
+    session: RuntimeHostStreamingSession,
+    abortReason: string,
+  ): void {
+    const dropped = dropQueuedRuntimeMessagesForEndedSession(sessionName, session, this.stashedMessages);
+    session.pendingMessages = [];
+    if (dropped.length === 0) return;
+    log.info("Dropping messages queued for a closed run", {
+      sessionName,
+      abortReason,
+      count: dropped.length,
+      pendingIds: dropped.map((message) => message.pendingId ?? null),
+    });
+    void terminalizePendingChannelMessages(sessionName, dropped);
+  }
+
   abortSession(
     sessionNameOrIdentity: string | RuntimeStreamingSessionIdentity,
     provenance: RuntimeAbortProvenance = {},
@@ -783,6 +807,9 @@ export class RuntimeSessionDispatcher {
     // with a tool call and no result. That window is measured in milliseconds
     // and releases on `tool.result_delivered`, so the abort waits for it.
     if (session.toolResultDeliveryPending) {
+      if (abortDropsQueuedMessages(abortReason)) {
+        this.dropQueuedMessagesForEndedSession(sessionName, session, abortReason);
+      }
       log.info("Deferring abort - tool result delivery pending", {
         sessionName,
         tool: session.currentToolName,
@@ -823,7 +850,9 @@ export class RuntimeSessionDispatcher {
     // explicit abort only.
     const cancelledTool = describeCancelledRuntimeTool(session);
 
-    if (session.pendingMessages.length > 0) {
+    if (abortDropsQueuedMessages(abortReason)) {
+      this.dropQueuedMessagesForEndedSession(sessionName, session, abortReason);
+    } else if (session.pendingMessages.length > 0) {
       log.info("Stashing aborted messages", { sessionName, count: session.pendingMessages.length });
       stashPendingRuntimeMessages(sessionName, session, this.stashedMessages, {
         crashRecovery: this.options.crashRecovery,

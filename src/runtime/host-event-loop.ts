@@ -117,6 +117,7 @@ import {
 import {
   LEGACY_RUNTIME_PROVIDER_ID,
   countSilentTurnReplays,
+  dropQueuedRuntimeMessagesForEndedSession,
   getCrashRecoveryReplayablePendingRuntimeMessages,
   getPendingRuntimeTurnSuccessors,
   getRuntimeTurnReplaySafety,
@@ -183,6 +184,7 @@ import type {
   RuntimeSkillVisibilitySnapshot,
 } from "./types.js";
 import { classifyTurnProvenance, isObserverOriginated } from "./turn-provenance.js";
+import { abortDropsQueuedMessages } from "./abort-reasons.js";
 import { buildRuntimeToolPresentation } from "./tool-presentation.js";
 import type {
   ChannelBackendPromptMetadata,
@@ -1137,6 +1139,20 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
   };
   const stashOwnedPendingMessages = (options: Parameters<typeof stashPendingRuntimeMessages>[3]) =>
     ownsRuntimeSlot() ? stashPendingRuntimeMessages(sessionName, streaming, stashedMessages, options) : 0;
+  // A closed child run never starts again: what is queued behind its turn is dropped, never stashed for a
+  // restart snapshot to resume (see `abortDropsQueuedMessages`).
+  const dropOwnedQueuedMessagesForEndedSession = () => {
+    if (!ownsRuntimeSlot()) return;
+    const dropped = dropQueuedRuntimeMessagesForEndedSession(sessionName, streaming, stashedMessages);
+    streaming.pendingMessages = [];
+    if (dropped.length > 0) {
+      log.info("Dropping messages queued for a closed run (deferred)", {
+        sessionName,
+        abortReason: streaming.internalAbortReason ?? null,
+        count: dropped.length,
+      });
+    }
+  };
   const stashOwnedCurrentTurnMessages = (options: Parameters<typeof stashCurrentTurnRuntimeMessages>[3]) =>
     ownsRuntimeSlot() ? stashCurrentTurnRuntimeMessages(sessionName, streaming, stashedMessages, options) : 0;
   let lastPersistedProvider = session.runtimeProvider;
@@ -2112,7 +2128,9 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
     if (!ownsRuntimeSlot()) return;
 
     if (streaming.pendingAbort) {
-      if (streaming.pendingMessages.length > 0) {
+      if (abortDropsQueuedMessages(streaming.internalAbortReason)) {
+        dropOwnedQueuedMessagesForEndedSession();
+      } else if (streaming.pendingMessages.length > 0) {
         log.info("Stashing aborted messages (deferred)", {
           sessionName,
           count: streaming.pendingMessages.length,
@@ -2268,7 +2286,11 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
   const finishPendingTerminalAbort = (pendingAbortBeforeCleanup?: string): boolean => {
     if (!ownsRuntimeSlot()) return false;
     if (!streaming.pendingAbort && !pendingAbortBeforeCleanup) return false;
-    stashOwnedPendingMessages({ crashRecovery });
+    if (abortDropsQueuedMessages(pendingAbortBeforeCleanup ?? streaming.internalAbortReason)) {
+      dropOwnedQueuedMessagesForEndedSession();
+    } else {
+      stashOwnedPendingMessages({ crashRecovery });
+    }
     streaming.internalAbortReason = pendingAbortBeforeCleanup ?? streaming.internalAbortReason ?? "deferred_abort";
     revokeAgentRuntimeContextsForSession(session.sessionKey, { reason: streaming.internalAbortReason });
     restartStashedReason = undefined;

@@ -37,6 +37,12 @@ export const PERSON_STOP_ABORT_REASONS: ReadonlySet<string> = new Set([
   TUI_ABORT_REASON,
 ]);
 
+/**
+ * A closed automation child run (a cron or trigger run whose turn ended and already returned to its parent).
+ * Nothing resumes it: the cron runner closes the run and releases its runtime with this reason.
+ */
+export const CLOSED_CHILD_RUN_ABORT_REASON = "automation_child_run_closed";
+
 /** The runtime or a task ended the turn: the history stays, and so does a waiting notice. */
 export const RUNTIME_SIDE_ABORT_REASONS: ReadonlySet<string> = new Set([
   "task_terminal_release",
@@ -55,4 +61,15 @@ export const RUNTIME_SIDE_ABORT_REASONS: ReadonlySet<string> = new Set([
  */
 export function abortDropsRestartNotices(reason: string): boolean {
   return !RUNTIME_SIDE_ABORT_REASONS.has(reason);
+}
+
+/**
+ * Whether an abort ends the session's work for good, so the messages queued behind its turn are dropped
+ * instead of stashed. A stash is kept for a later start of the same session; a closed child run never starts
+ * again, so a stash there would only wait for the next daemon restart, whose snapshot turns it into a
+ * "continue" resume of a run that already returned (11/12 22:54Z: seven closed cron runs cold-started).
+ * The deferred form is the same abort executed after a tool barrier.
+ */
+export function abortDropsQueuedMessages(reason: string | undefined): boolean {
+  return reason === CLOSED_CHILD_RUN_ABORT_REASON || reason === `${CLOSED_CHILD_RUN_ABORT_REASON}_deferred`;
 }
