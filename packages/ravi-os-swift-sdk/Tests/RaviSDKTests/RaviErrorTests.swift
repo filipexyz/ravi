@@ -132,6 +132,38 @@ final class RaviErrorTests: XCTestCase {
     }
   }
 
+  func testTerminalOnlyStageIsKeptAndNonIdentifierStageDropped() throws {
+    func decode(_ stage: String) -> RaviContractErrorBody? {
+      let data = Data(
+        """
+        {
+          "success": false,
+          "op": "metrics show",
+          "error": {
+            "code": "PERMISSION_DENIED",
+            "message": "Nothing was run: this command runs only in a terminal on the Ravi host.",
+            "retryable": false,
+            "suggestedAction": "ask the operator to run the original request in a terminal",
+            "stage": "\(stage)"
+          },
+          "exitCode": 1,
+          "outcome": "denied"
+        }
+        """.utf8
+      )
+      guard case .contract(let body, _) = buildRaviError(statusCode: 403, data: data) else { return nil }
+      return body
+    }
+    let kept = try XCTUnwrap(decode("terminal_only"))
+    XCTAssertEqual(kept.error.details["stage"], .string("terminal_only"))
+    XCTAssertEqual(
+      kept.error.details["suggestedAction"], .string("ask the operator to run the original request in a terminal"))
+    for stage in ["Terminal Only", "terminal-only"] {
+      let dropped = try XCTUnwrap(decode(stage))
+      XCTAssertNil(dropped.error.details["stage"])
+    }
+  }
+
   func testCanonicalContractProjectsAndSanitizesDetails() throws {
     let data = Data(
       """

@@ -405,6 +405,75 @@ describe("automation hold refusals over the gateway", () => {
   });
 });
 
+describe("remote gateway terminal-only denial", () => {
+  function terminalOnly(outcome: string, code: string, stage: unknown) {
+    return remoteGatewayErrorToContractError(
+      "metrics show",
+      result({
+        status: outcome === "denied" ? 403 : 500,
+        body: JSON.stringify({
+          success: false,
+          op: "metrics show",
+          exitCode: 1,
+          outcome,
+          error: {
+            code,
+            message:
+              "Nothing was run: this command runs only in a terminal on the Ravi host; the gateway does not serve it to agent turns or remote clients.",
+            retryable: false,
+            suggestedAction: "server advice is not forwarded",
+            ...(stage === undefined ? {} : { stage }),
+          },
+        }),
+      }),
+    );
+  }
+
+  it("says where the command runs instead of asking for a permission", () => {
+    const error = terminalOnly("denied", "PERMISSION_DENIED", "terminal_only");
+    expect(error?.code).toBe("PERMISSION_DENIED");
+    expect(error?.details.stage).toBe("terminal_only");
+    expect(error?.message).toContain("Nothing was run");
+    expect(error?.message).toContain("runs only in a terminal on the Ravi host");
+    expect(error?.details.suggestedAction).toBe(
+      "No permission grant changes this: ask the operator to run the original request in a terminal on the Ravi host, outside an agent turn",
+    );
+  });
+
+  it("never rebuilds a command line from the request (a preview's flags would drop)", () => {
+    // `db prune --dry-run` must not come back as an instruction to run `db prune`, which writes by default.
+    const error = remoteGatewayErrorToContractError(
+      "db prune",
+      result({
+        status: 403,
+        body: JSON.stringify({
+          success: false,
+          op: "db prune",
+          exitCode: 1,
+          outcome: "denied",
+          error: {
+            code: "PERMISSION_DENIED",
+            message: "Nothing was run: this command runs only in a terminal on the Ravi host.",
+            retryable: false,
+            stage: "terminal_only",
+          },
+        }),
+      }),
+    );
+    const advice = error?.details.suggestedAction ?? "";
+    expect(advice).not.toContain("db prune");
+    expect(advice).not.toContain("ravi ");
+    expect(advice).toContain("the original request");
+  });
+
+  it("keeps the generic denial advice for any other stage", () => {
+    for (const stage of [undefined, "command_access", "terminal_only_x", 7]) {
+      const error = terminalOnly("denied", "PERMISSION_DENIED", stage);
+      expect(error?.details.suggestedAction).toBe("Request the required remote permission before retrying the command");
+    }
+  });
+});
+
 describe("remote gateway exit taxonomy", () => {
   it.each([true, false])(
     "bounds remote cause after redaction including denial fallback (explicit cause: %s)",
