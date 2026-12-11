@@ -21,28 +21,31 @@
   shared session while the sender is not yet recognized as the owner on that instance (Slack identities are scoped to
   the receiving instance). The same pending queue also receives DMs held by a `pairing` policy and DMs with no route,
   so an entry alone does not say which case it is: check that the DM's route lands in the shared session (the
-  agent's `dmScope: main`). Ravi never links the owner by itself; the operator does, from the terminal:
-  1. `ravi instances pending list <instance-name> --json`: in the `contacts` entry, `phone` is the sender's Slack
-     member id (`U…`) and `chatId` is the DM.
-  2. Confirm that this exact `U…` is the owner's member id in the workspace that received the DM, from a channel the
-     operator already trusts (the owner telling it in an existing verified conversation) or from the owner's profile
+  agent's `dmScope: main`). Ravi never links the owner by itself. The operator follows these steps in order; at any
+  STOP, leave the DM held and hand it to a senior operator.
+  1. Read the entry: `ravi instances pending list <instance-name> --json`. In the `contacts` entry, `phone` is the
+     sender's Slack member id (`<slack-member-id>`, starting with `U` or `W`; keep the exact value) and `chatId` is
+     the DM.
+  2. Confirm that exact `<slack-member-id>` is the owner's in the workspace that received the DM, from a channel the
+     operator already trusts (the owner saying it in an existing verified conversation) or from the owner's profile
      identified beforehand by an independent source. A profile opened from the pending DM itself only shows which
-     account sent it and does NOT count. Without this confirmation, leave the DM held: the link gives the sender the
-     owner's shared session.
-  3. The identity scope: `ravi instances show <instance-name>` prints `Instance ID`. The scope is that id, or the
-     instance name when it says `(not set)`.
-  4. Before creating a link, check both aliases: `ravi contacts find <U…> --json`, then
-     `ravi contacts get <contact-id> --json` for each contact found, and read `platformIdentities` with `channel`
-     `slack`, this `platformUserId`, and `instanceId` equal to the instance name or the Instance ID.
-     - None: `ravi contacts link <owner-contact> --channel slack --id <U…> --instance <scope>`, then ask the owner to
-       send the message again (the held one is not replayed).
-     - Already the owner contact under both aliases: nothing to link; ask the owner to send it again.
-     - Another contact (often one contact intake created), or the two aliases on different contacts: stop. Look at
-       each contact with `ravi contacts get <contact-id> --json` (all its identities, not only this one). Only if it
-       is the owner's own duplicate, merge it into the owner: `ravi contacts merge <contact-id> <owner-contact>` (a
-       dry-run that prints the plan), then the same command with `--execute`. If it is someone else, leave it held.
-     `contacts link` refuses with `Platform identity … is owned by contact <id>` only when the conflict is in the
-     scope it was given; it does not check the other alias, which is why this step comes first.
+     account sent it and does not count. STOP if it cannot be confirmed.
+  3. Find the owner contact: `ravi contacts find permission-owner --tag --json`, confirm which one is this person and
+     keep its contact id (`<owner-contact-id>`). STOP if more than one owner could be this person.
+  4. Read the scopes: `ravi instances show <instance-name>` prints `Instance ID`; the canonical scope is that id, or
+     the instance name when it says `(not set)`. Then `ravi contacts find <slack-member-id> --json` and, for each
+     contact found, `ravi contacts get <contact-id> --json`: look at `platformIdentities` with `channel` `slack`, this
+     `platformUserId`, and `instanceId` equal to the instance name, the Instance ID, or empty (the legacy scope).
+     STOP if any of them belongs to a contact other than `<owner-contact-id>`, or if the two scopes disagree. These
+     commands show contacts only: an identity owned by an agent is not listed, which is why step 6 checks the result.
+  5. Write only what is missing:
+     - none of the scopes holds the id: `ravi contacts link <owner-contact-id> --channel slack --id
+       <slack-member-id> --instance <canonical-scope>`;
+     - a scope already holds it for `<owner-contact-id>`: keep it, write nothing.
+     Merging a duplicate contact is not part of this procedure: a duplicate found in step 4 is a STOP.
+  6. Ask the owner to send the message again: the held message is not replayed. If the new DM is held again,
+     STOP: something the steps above cannot see (an agent-owned identity, a conflict between aliases) still holds the
+     id; do not link again.
 - Nothing is held and colleagues still reach the shared session: no contact is
   tagged `permission-owner`, so the guard is off (fail-open). Tag the owner.
 - The owner's own message was refused a private read: that is not this
