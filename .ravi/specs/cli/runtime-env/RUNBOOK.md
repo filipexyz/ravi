@@ -15,20 +15,30 @@
 
 ## Known limit: interrupted write (`ENV_FILE_BUSY`)
 
-`ENV_FILE_BUSY` persists only while `~/.ravi/.env.lock` exists. Either a write
-is running (wait and retry) or a write was interrupted (Ctrl-C, power loss,
-killed process) and left the lock behind, possibly with a
-`~/.ravi/.env.<id>.tmp` (mode 0600, may contain secrets). By spec Ravi removes
-nothing and prints no command: a live writer and a dead one look the same from
-outside.
+The writer uses the effective state folder: `~/.ravi/` by default, or
+`RAVI_STATE_DIR` when it is set. `ENV_FILE_BUSY` persists only while `.env.lock`
+exists in that folder. There are three possibilities:
+
+- A write is running: wait and retry.
+- A write was interrupted (Ctrl-C, power loss, killed process) and left the lock
+  behind, possibly with a `.env.<id>.tmp` (mode 0600, may contain secrets).
+- The entry is preexisting and of unknown origin: a directory or a link with
+  the reserved name also causes the collision.
+
+By spec Ravi removes nothing and prints no command: a live writer and a dead
+one look the same from outside. The message names the target as "o arquivo
+`.env.lock` no diretório de estado do Ravi" and gives the path only as its last
+sentence. The CLI contract may redact that sentence.
 
 Recovery is manual maintenance, in a maintenance window:
 
 1. Stop every writer: no open `ravi` command and the daemon not receiving
    credentials. Keep the tree stable (no directory replaced meanwhile).
-2. Inspect `~/.ravi/` by hand. Remove the lock only if it is a regular file
-   you are sure no writer holds. Inspect any `.env.<id>.tmp`: it may hold a
-   secret; delete it once you are sure it is a leftover.
+2. Inspect the effective state folder by hand before any removal. Remove the
+   lock only if it is a regular file that you are sure no writer holds; a
+   directory or link of unknown origin needs investigation first. Inspect any
+   `.env.<id>.tmp`: it may hold a secret. Delete it once you are sure it is a
+   leftover.
 3. Repeat the original command.
 
 An explicit maintenance command is backlog, not part of this contract.

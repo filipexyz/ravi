@@ -200,12 +200,16 @@ describe("ravi-env-file", () => {
       const error = busy();
 
       expect(error.code).toBe("ENV_FILE_BUSY");
-      expect(error.message).toContain(`O lock do .env do Ravi está ocupado: ${lockPath()}.`);
+      expect(error.message.startsWith("O arquivo .env.lock no diretório de estado do Ravi está ocupado.")).toBe(true);
+      // The path comes only last, so a redacted path cannot swallow the guidance before it.
+      expect(error.message.endsWith(`Caminho do lock: ${lockPath()}`)).toBe(true);
+      expect(error.message.indexOf(lockPath())).toBe(error.message.length - lockPath().length);
       expect(error.message).toContain("espere ele terminar e tente de novo");
       expect(error.message).toContain("Se nenhum `ravi` estiver rodando (confirme antes, com os escritores parados)");
       expect(error.message).toContain("manutenção manual do operador");
       expect(error.message).toContain(".env.<id>.tmp (modo 0600, pode conter segredo)");
       expect(error.message).toContain("O Ravi não apaga nada.");
+      expect(error.message).toContain("inspecione antes de qualquer remoção");
       // No executable guidance and no enumeration: the temporary is never named, its contents never read.
       expect(error.message).not.toMatch(/\brm\b/);
       expect(error.message).not.toContain(temporary);

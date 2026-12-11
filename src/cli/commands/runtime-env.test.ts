@@ -126,6 +126,42 @@ describe("RuntimeEnvCommands", () => {
     expect(envelope).not.toMatch(/\brm\b/);
   });
 
+  it("keeps every caveat in the envelope when the state directory name gets redacted", async () => {
+    // A state directory whose name the contract redacts from that point to the end of the line.
+    const stateDir = join(process.env.RAVI_STATE_DIR!, "token=sample");
+    mkdirSync(stateDir, { mode: 0o700 });
+    const previous = process.env.RAVI_STATE_DIR;
+    process.env.RAVI_STATE_DIR = stateDir;
+    try {
+      const commands = new RuntimeEnvCommands(noManagedProcesses);
+      await captureConsoleAsync(() => commands.set("GROK_DISABLE_AUTOUPDATER", "1", false, true));
+      writeFileSync(join(stateDir, ".env.lock"), "", { mode: 0o600, flag: "wx" });
+      let failure: unknown;
+      try {
+        await commands.set("GROK_DISABLE_AUTOUPDATER", "0", false, true);
+      } catch (err) {
+        failure = err;
+      }
+      expect(failure).toBeInstanceOf(ContractError);
+      const contract = failure as ContractError;
+      expect(contract.code).toBe("ENV_FILE_BUSY");
+      const envelope = JSON.stringify(contract.envelope());
+      for (const caveat of [
+        "O arquivo .env.lock no diretório de estado do Ravi está ocupado.",
+        "espere ele terminar e tente de novo",
+        "confirme antes, com os escritores parados",
+        "inspecione antes de qualquer remoção",
+        "manutenção manual do operador",
+        ".env.<id>.tmp (modo 0600, pode conter segredo)",
+        "O Ravi não apaga nada.",
+      ]) {
+        expect(envelope).toContain(caveat);
+      }
+    } finally {
+      process.env.RAVI_STATE_DIR = previous;
+    }
+  });
+
   it("unsets keys and registers gateway routes", async () => {
     const commands = new RuntimeEnvCommands(noManagedProcesses);
     await captureConsoleAsync(() => commands.set("GROK_DISABLE_AUTOUPDATER", "1", false, true));
