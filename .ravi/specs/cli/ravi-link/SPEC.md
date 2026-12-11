@@ -125,7 +125,18 @@ Console cancels the previous one.
 
 Derived from the turn actor only:
 
-- **Slack** (native adapter): `chat.postMessage` to the author's user id
+- **Slack** (native adapter), asked in a shared channel or thread: a
+  `chat.postEphemeral` to the author alone (`user` = the turn's sender), in
+  the same chat and thread. The URL lives only in a "Vincular minha conta"
+  URL button (`action_id` `ravi_identity_link_open`), never in the
+  notification text, and the card says only they see it. When Slack refuses
+  the ephemeral message, the same card goes to the author's user id (the app
+  DM). The private chat recorded for later notes (approval confirmation) is
+  the author's user id or their DM, never the shared chat. The Socket Mode
+  adapter acknowledges and drops the button's click: it never reaches an agent.
+  Slack's ephemeral messages are not durable (they disappear on reload and
+  reach only people active in the chat); that is why the DM is the fallback.
+- **Slack**, asked in a DM: `chat.postMessage` to the author's user id
   (`U…`/`W…`), which lands in the app DM, with `unfurl_links` and
   `unfurl_media` off so no unfurler fetches the single-use URL. The link is
   shown as a labelled markdown link.
@@ -187,7 +198,13 @@ A Console write refused for the person of the turn (`ACTOR_NOT_LINKED`,
 `cli/cloud-auth` "Person Of The Turn") runs this command for that person in
 the same turn: `awaiting_dm` on WhatsApp from a group, `dm_sent` on Slack or
 in a WhatsApp DM. A link created for that person in the last 2 minutes is
-not sent again. The agent only relays the refusal's `chatLinePt`.
+not sent again. The agent only relays the refusal's `chatLinePt`, which
+carries no error code, command name or technical detail: on Slack in a shared
+chat the explanation and the link already reached the person privately, so
+the shared chat gets one neutral line ("Te mandei os próximos passos só pra
+você…"); the codes stay in the envelope the agent reads. When nothing
+reached them (`unavailable`), the line asks them to write in private, still
+without codes.
 
 ## Output
 
@@ -239,7 +256,8 @@ is later scope.
 
 ## Acceptance Criteria
 
-- In a channel or thread, `ravi link` sends the private link to the author only.
+- In a channel or thread, `ravi link` sends the private link to the author only
+  (Slack: an ephemeral card for them in that chat, or their DM).
 - After approval the binding is cached and both chats get a confirmation.
 - Repeating the command reports `already_linked` without new state.
 - Expired, denied or reused links and a different approver fail on the Console

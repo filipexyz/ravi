@@ -399,9 +399,9 @@ function suggestedAction(code: CloudAuthError["code"]): string {
     case "LINK_REQUESTS_UNAVAILABLE":
       return "update Ravi Console to a version with link approval requests, then retry";
     case "LINK_DM_UNSUPPORTED":
-      return "ask the person to run the request on Slack or WhatsApp, where Ravi can message them privately";
+      return "ask the person, in plain words and without error codes, to make the request on Slack or WhatsApp, where Ravi can reach them privately";
     case "LINK_DM_FAILED":
-      return "ask the person to open a direct conversation with the bot, then retry";
+      return "ask the person, in plain words and without error codes, to message you in private, then retry from that private chat";
     case "NOT_FOUND":
       return "check the id or slug against the parent listing, then retry";
     case "CONFLICT":

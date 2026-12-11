@@ -113,6 +113,9 @@ export interface SentMessage {
   target: LinkChatTarget;
   text: string;
   privateLink: boolean;
+  /** Slack: shown only to this user in `target.chatId`. */
+  privateTo?: string;
+  blocks?: readonly Record<string, unknown>[];
 }
 
 export function createFakeMessenger(options: { email?: string | null; dmChatId?: string; fail?: boolean } = {}) {
@@ -120,7 +123,15 @@ export function createFakeMessenger(options: { email?: string | null; dmChatId?:
   const messenger: LinkMessenger = {
     async send(target, text, sendOptions = {}) {
       if (options.fail) throw new Error("channel_not_found");
-      sent.push({ target, text, privateLink: sendOptions.privateLink === true });
+      sent.push({
+        target,
+        text,
+        privateLink: sendOptions.privateLink === true,
+        ...(sendOptions.privateTo ? { privateTo: sendOptions.privateTo } : {}),
+        ...(sendOptions.blocks ? { blocks: sendOptions.blocks } : {}),
+      });
+      // A message shown only to one person in a shared chat answers with that person, never the chat.
+      if (sendOptions.privateTo) return { chatId: sendOptions.privateTo };
       const isDm = target.chatId.startsWith("U") && options.dmChatId;
       return { chatId: isDm ? (options.dmChatId as string) : target.chatId };
     },

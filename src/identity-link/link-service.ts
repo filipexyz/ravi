@@ -30,6 +30,7 @@ import { logger } from "../utils/logger.js";
 import {
   createChannelLinkMessenger,
   linkRequestDmText,
+  linkRequestSlackMessage,
   resolveLinkDmRoute,
   type LinkDmRoute,
   type LinkMessenger,
@@ -154,17 +155,38 @@ export async function sendLinkRequest(
     const expiresInMinutes = Math.max(1, Math.round((expiresAtMs - now()) / 60_000));
     let dmChatId: string;
     try {
-      const delivered = await messenger.send(
-        { channel: route.channel, accountId: route.accountId, chatId: route.recipient },
-        linkRequestDmText({
+      // Slack, asked in a shared chat: shown there to the sender alone (falls back to their DM).
+      const inChat = route.channel === "slack" && !options.answeringDm ? route.inChat : undefined;
+      let delivered: { chatId: string };
+      if (inChat) {
+        const slack = linkRequestSlackMessage({
           approveUrl: created.approveUrl,
-          channel: route.channel,
           displayName: requester.displayName,
           expiresInMinutes,
-          ...(options.answeringDm ? { answeringDm: true } : {}),
-        }),
-        { privateLink: true },
-      );
+        });
+        delivered = await messenger.send(
+          {
+            channel: route.channel,
+            accountId: route.accountId,
+            chatId: inChat.chatId,
+            ...(inChat.threadId ? { threadId: inChat.threadId } : {}),
+          },
+          slack.text,
+          { privateLink: true, privateTo: route.recipient, blocks: slack.blocks },
+        );
+      } else {
+        delivered = await messenger.send(
+          { channel: route.channel, accountId: route.accountId, chatId: route.recipient },
+          linkRequestDmText({
+            approveUrl: created.approveUrl,
+            channel: route.channel,
+            displayName: requester.displayName,
+            expiresInMinutes,
+            ...(options.answeringDm ? { answeringDm: true } : {}),
+          }),
+          { privateLink: true },
+        );
+      }
       dmChatId = delivered.chatId;
     } catch (error) {
       log.warn("Link request DM failed", {

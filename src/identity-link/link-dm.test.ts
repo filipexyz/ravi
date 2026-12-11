@@ -3,7 +3,14 @@ import type { OutboundAccountResolution } from "../channels/account-resolution.j
 import { CloudAuthError } from "../cloud-auth/errors.js";
 import type { LinkRequester } from "../cloud-auth/link-identity.js";
 import { slackNative } from "./fake-console.fixture.js";
-import { linkRequestDmText, resolveLinkDmRoute } from "./link-dm.js";
+import { SLACK_LINK_OPEN_ACTION_ID } from "../channels/slack/link-open.js";
+import type { ChannelConfig } from "../router/router-db.js";
+import {
+  createChannelLinkMessenger,
+  linkRequestDmText,
+  linkRequestSlackMessage,
+  resolveLinkDmRoute,
+} from "./link-dm.js";
 
 const omni = (accountId: string | undefined): OutboundAccountResolution => ({
   kind: "omni",
@@ -33,12 +40,18 @@ function unsupported(fn: () => unknown): string | undefined {
 }
 
 describe("resolveLinkDmRoute", () => {
-  it("messages the Slack author's user id, never the channel", () => {
+  it("reaches the Slack author privately: in place for them alone, never the channel publicly", () => {
     const route = resolveLinkDmRoute(
       requester({ channel: "slack", accountId: "acme", chatId: "C0CHANNEL", threadId: "1.2" }, "U0LUIS"),
       slackNative,
     );
-    expect(route).toEqual({ channel: "slack", accountId: "acme", recipient: "U0LUIS", slackUserId: "U0LUIS" });
+    expect(route).toEqual({
+      channel: "slack",
+      accountId: "acme",
+      recipient: "U0LUIS",
+      slackUserId: "U0LUIS",
+      inChat: { chatId: "C0CHANNEL", threadId: "1.2" },
+    });
   });
 
   it("refuses Slack without the native adapter or without a person as sender", () => {
@@ -91,5 +104,120 @@ describe("linkRequestDmText", () => {
     expect(slack).toContain("[Abrir e aprovar o vínculo](https://console.example/link/t)");
     expect(whatsapp).toContain("\n\nhttps://console.example/link/t\n\n");
     expect(whatsapp).toContain("vale por 10 minutos e funciona uma vez");
+  });
+});
+
+describe("createChannelLinkMessenger on Slack, asked in a shared channel", () => {
+  const channels = {
+    acme: {
+      name: "acme",
+      provider: "slack",
+      enabled: true,
+      credentialConnection: "acme-credentials",
+      createdAt: 1,
+      updatedAt: 1,
+    } as ChannelConfig,
+  };
+  const transport = (fetchImpl: typeof fetch) => ({
+    channels,
+    resolveSecret: async () => ({ secret: JSON.stringify({ appToken: "xapp-test", botToken: "xoxb-test" }) }),
+    fetchImpl,
+    apiBaseUrl: "https://slack.test/api/",
+  });
+  const card = linkRequestSlackMessage({
+    approveUrl: "https://console.example/link/ravi_lr_secret",
+    displayName: "Israel Nunes",
+    expiresInMinutes: 10,
+  });
+
+  function fakeSlack(answer: (method: string, body: URLSearchParams) => Record<string, unknown>) {
+    const requests: Array<{ method: string; body: URLSearchParams }> = [];
+    const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+      const method = String(url).split("/").pop() ?? "";
+      const body = new URLSearchParams(String(init?.body));
+      requests.push({ method, body });
+      return Response.json(answer(method, body));
+    }) as typeof fetch;
+    return { requests, fetchImpl };
+  }
+
+  it("shows the card in the channel to the person who asked only, with the URL only in the button", async () => {
+    const slack = fakeSlack(() => ({ ok: true, message_ts: "1784000000.000200" }));
+    const messenger = createChannelLinkMessenger(transport(slack.fetchImpl));
+
+    const landed = await messenger.send(
+      { channel: "slack", accountId: "acme", chatId: "C0REUNIAO", threadId: "1783999999.000099" },
+      card.text,
+      { privateLink: true, privateTo: "U0ISRAEL", blocks: card.blocks },
+    );
+
+    expect(slack.requests.map((request) => request.method)).toEqual(["chat.postEphemeral"]);
+    const request = slack.requests[0]!.body;
+    expect(request.get("channel")).toBe("C0REUNIAO");
+    expect(request.get("thread_ts")).toBe("1783999999.000099");
+    // Only the person who asked sees it: someone else in the channel never receives the button.
+    expect(request.get("user")).toBe("U0ISRAEL");
+    expect(request.get("text")).not.toContain("ravi_lr_secret");
+    expect(request.get("blocks")).toContain('"url":"https://console.example/link/ravi_lr_secret"');
+    expect(request.get("blocks")).toContain(`"action_id":"${SLACK_LINK_OPEN_ACTION_ID}"`);
+    // Later private notes go to the person's DM, never to the shared channel.
+    expect(landed).toEqual({ chatId: "U0ISRAEL" });
+  });
+
+  it("falls back to the person's DM when the channel refuses the ephemeral message", async () => {
+    const slack = fakeSlack((method) =>
+      method === "chat.postEphemeral"
+        ? { ok: false, error: "user_not_in_channel" }
+        : { ok: true, channel: "D0ISRAEL", ts: "1784000000.000300" },
+    );
+    const messenger = createChannelLinkMessenger(transport(slack.fetchImpl));
+
+    const landed = await messenger.send({ channel: "slack", accountId: "acme", chatId: "C0REUNIAO" }, card.text, {
+      privateLink: true,
+      privateTo: "U0ISRAEL",
+      blocks: card.blocks,
+    });
+
+    expect(slack.requests.map((request) => request.method)).toEqual(["chat.postEphemeral", "chat.postMessage"]);
+    expect(slack.requests[1]!.body.get("channel")).toBe("U0ISRAEL");
+    expect(landed).toEqual({ chatId: "D0ISRAEL" });
+  });
+
+  it("throws when neither the channel nor the DM takes the card, and never posts to the channel", async () => {
+    const slack = fakeSlack((method) =>
+      method === "chat.postEphemeral"
+        ? { ok: false, error: "channel_not_found" }
+        : { ok: false, error: "cannot_dm_bot" },
+    );
+    const messenger = createChannelLinkMessenger(transport(slack.fetchImpl));
+
+    await expect(
+      messenger.send({ channel: "slack", accountId: "acme", chatId: "C0REUNIAO" }, card.text, {
+        privateLink: true,
+        privateTo: "U0ISRAEL",
+        blocks: card.blocks,
+      }),
+    ).rejects.toThrow();
+    // No public post in the shared channel: chat.postMessage only ever targeted the person's DM.
+    expect(
+      slack.requests
+        .filter((request) => request.method === "chat.postMessage")
+        .map((request) => request.body.get("channel")),
+    ).toEqual(["U0ISRAEL"]);
+  });
+});
+
+describe("resolveLinkDmRoute on Slack", () => {
+  it("keeps the shared channel and thread to show the link in place, but not for a DM", () => {
+    const fromChannel = resolveLinkDmRoute(
+      requester({ channel: "slack", accountId: "acme", chatId: "C0CHANNEL", threadId: "1.2" }, "U0LUIS"),
+      slackNative,
+    );
+    expect(fromChannel.inChat).toEqual({ chatId: "C0CHANNEL", threadId: "1.2" });
+    const fromDm = resolveLinkDmRoute(
+      requester({ channel: "slack", accountId: "acme", chatId: "D0LUIS" }, "U0LUIS"),
+      slackNative,
+    );
+    expect(fromDm.inChat).toBeUndefined();
   });
 });

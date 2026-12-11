@@ -134,21 +134,68 @@ describe("requestIdentityLink", () => {
       expectedEmail: "luis@example.com",
     });
 
+    // Asked in a shared Slack channel: shown there, in the same thread, to the author alone.
     expect(sent).toHaveLength(1);
-    expect(sent[0]?.target).toEqual({ channel: "slack", accountId: "acme", chatId: "U0LUIS" });
+    expect(sent[0]?.target).toEqual({
+      channel: "slack",
+      accountId: "acme",
+      chatId: "C0CHANNEL",
+      threadId: "1712345678.000100",
+    });
+    expect(sent[0]?.privateTo).toBe("U0LUIS");
     expect(sent[0]?.privateLink).toBe(true);
-    expect(sent[0]?.text).toContain(`[Abrir e aprovar o vínculo](${APPROVE_URL})`);
-    expect(sent[0]?.text).toContain("vale por 10 minutos e funciona uma vez");
+    // The URL lives only in the button, never in the notification text.
+    expect(sent[0]?.text).not.toContain(APPROVE_URL);
+    expect(sent[0]?.text).toContain("só você vê esta mensagem");
+    const button = JSON.stringify(sent[0]?.blocks);
+    expect(button).toContain(`"url":"${APPROVE_URL}"`);
+    expect(button).toContain('"action_id":"ravi_identity_link_open"');
+    expect(button).toContain("vale por 10 minutos e funciona uma vez");
 
     const local = getLocalLinkRequest("lr_1");
     expect(local).toMatchObject({
       status: "pending",
       contactId: "contact_luis",
       installationId: "ins_console",
-      dm: { channel: "slack", accountId: "acme", chatId: "D0LUIS" },
+      // Later private notes (approval confirmation) go to the author's DM, never to the shared chat.
+      dm: { channel: "slack", accountId: "acme", chatId: "U0LUIS" },
       origin: { chatId: "C0CHANNEL", threadId: "1712345678.000100" },
     });
     expect(JSON.stringify(local)).not.toContain("ravi_lr_secret_token");
+  });
+
+  it("sends the link to the DM, as before, when the author asked in a DM", async () => {
+    const fake = createFakeConsole();
+    fake.on((call) =>
+      call.method === "POST" && call.path === "/api/cli/link/requests"
+        ? {
+            status: 201,
+            body: { version: 1, status: "pending", request: requestPayload("pending"), approveUrl: APPROVE_URL },
+          }
+        : undefined,
+    );
+    const { messenger, sent } = createFakeMessenger({ dmChatId: "D0LUIS" });
+    const base = slackTurnContext();
+    const context = createRuntimeContext({
+      kind: "turn-runtime",
+      agentId: "main",
+      source: { channel: "slack", accountId: "acme", chatId: "D0LUIS" },
+      metadata: {
+        ...base.metadata,
+        actor: {
+          ...(base.metadata as { actor: Record<string, unknown> }).actor,
+          chatId: "D0LUIS",
+          threadId: undefined,
+        },
+      },
+    });
+
+    await requestIdentityLink(context, linkDeps(fake, createMemoryCredentials(), messenger));
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.target).toEqual({ channel: "slack", accountId: "acme", chatId: "U0LUIS" });
+    expect(sent[0]?.privateTo).toBeUndefined();
+    expect(sent[0]?.text).toContain(`[Abrir e aprovar o vínculo](${APPROVE_URL})`);
   });
 
   it("reports an existing link without sending anything or creating a request", async () => {

@@ -28,23 +28,25 @@ export interface TurnLinkCopy {
 }
 
 const NOT_LINKED = "The person asking has not linked their Ravi Console account, so Ravi did not do this.";
+/** Codes and internals stay with the agent: the chat, often shared, gets only the line. */
+const CHAT_ONLY = "In the chat, say only chatLinePt: no error codes, command names or technical detail.";
 
 export function turnLinkCopy(flow: TurnLinkFlow): TurnLinkCopy {
   switch (flow) {
     case "awaiting_dm":
       return {
-        message: `${NOT_LINKED} On WhatsApp Ravi never starts a private chat, so ask them to message you in private: Ravi answers that message with their approval link, and once they approve they can ask again.`,
+        message: `${NOT_LINKED} On WhatsApp Ravi never starts a private chat, so ask them to message you in private: Ravi answers that message with their approval link, and once they approve they can ask again. ${CHAT_ONLY}`,
         suggestedAction:
-          "tell the person to message you in private (chatLinePt); do not run ravi link or retry until they ask again",
+          "say only chatLinePt in the chat (no error codes or technical detail); do not run ravi link or retry until they ask again",
         chatLinePt:
           "Pra eu fazer isso no seu nome, você precisa vincular sua conta do Ravi. Me chama na DM que eu te mando o link.",
       };
     case "dm_sent":
       return {
-        message: `${NOT_LINKED} Ravi sent them a private approval link; once they approve, they can ask again.`,
-        suggestedAction: "tell the person to approve the link sent in private (chatLinePt); retry when they ask again",
-        chatLinePt:
-          "Pra eu fazer isso no seu nome, você precisa vincular sua conta do Ravi. Te mandei um link no privado: depois de aprovar, me pede de novo.",
+        message: `${NOT_LINKED} Ravi sent them, and only them, the approval link with the explanation; once they approve, they can ask again. ${CHAT_ONLY}`,
+        suggestedAction:
+          "say only chatLinePt in the chat (no error codes or technical detail; the link and the explanation already reached the person privately); retry when they ask again",
+        chatLinePt: "Te mandei os próximos passos só pra você. Depois de concluir, me pede de novo.",
       };
     case "already_linked":
       return {
@@ -60,10 +62,11 @@ export function turnLinkCopy(flow: TurnLinkFlow): TurnLinkCopy {
       };
     case "unavailable":
       return {
-        message: `${NOT_LINKED} Ravi could not start their link from here, so ask them to message you in private to link it.`,
-        suggestedAction: "ask the person to message you in private (chatLinePt), then run ravi link in that chat",
+        message: `${NOT_LINKED} Ravi could not reach them privately from here, so ask them to message you in private to link it. ${CHAT_ONLY}`,
+        suggestedAction:
+          "say only chatLinePt in the chat (no error codes or technical detail), then run ravi link in the private chat they open; never in the shared chat",
         chatLinePt:
-          "Pra eu fazer isso no seu nome, você precisa vincular sua conta do Ravi. Me chama na DM pra gente vincular.",
+          "Pra eu fazer isso no seu nome, preciso que você libere o acesso. Me manda uma mensagem no privado que eu te explico.",
       };
   }
 }

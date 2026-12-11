@@ -167,6 +167,7 @@ import {
   summarizeSlackThread,
 } from "./thread-lifecycle.js";
 import { listSlackThreadLifecyclesByParent } from "./thread-lifecycle-store.js";
+import { SLACK_LINK_OPEN_ACTION_ID } from "./link-open.js";
 import { OpsHomeRefresher } from "./ops-home-refresher.js";
 import { buildSlackThreadCard, isSlackInvalidBlocksError, type SlackThreadCardMessage } from "./thread-card.js";
 import { interceptCloudChatMessage } from "../../cloud-agents/chat-routing.js";
@@ -1143,6 +1144,13 @@ export class SlackSocketModeService {
         await ack(formEnvelopeId, { response_action: "errors", errors });
         return "processed";
       }
+    }
+    // The "open the approval link" button only opens a URL in the person's browser: Slack still reports the click,
+    // which is acknowledged and dropped here so it never reaches an agent nor relays the message that holds the link.
+    if (isSlackLinkOpenClickEnvelope(envelope)) {
+      const clickEnvelopeId = cleanSlackId(envelope.envelope_id);
+      if (clickEnvelopeId) await ack(clickEnvelopeId);
+      return "ignored";
     }
     const envelopeId = cleanSlackId(envelope.envelope_id);
     const messageEvent = envelopeEvent(envelope);
@@ -4028,6 +4036,16 @@ function botIdentityCandidateProvenance(
 
 function uniqueCleanSlackIds(values: readonly unknown[]): string[] {
   return Array.from(new Set(values.map(cleanSlackId).filter((value): value is string => Boolean(value))));
+}
+
+function isSlackLinkOpenClickEnvelope(envelope: SlackSocketEnvelope): boolean {
+  const payload = asRecord(envelope.payload);
+  if (!payload || stringField(payload, "type") !== "block_actions") return false;
+  const actions = Array.isArray(payload.actions) ? payload.actions : [];
+  return (
+    actions.length > 0 &&
+    actions.every((action) => stringField(asRecord(action), "action_id") === SLACK_LINK_OPEN_ACTION_ID)
+  );
 }
 
 function isSlackBlockKitInteractionType(value: string | undefined): boolean {
