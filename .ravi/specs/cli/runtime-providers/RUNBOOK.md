@@ -16,14 +16,12 @@ roda. Nunca por um agente, um chat ou um contato. Estes comandos não pedem
 autenticação nova: a proteção é você rodá-los no seu terminal. O código vai do
 clipboard para o comando por stdin (`pbpaste`, no macOS), e `pbcopy < /dev/null`
 limpa o clipboard logo depois (gerenciadores de histórico do clipboard guardam
-cópias). Nunca passe o código
-como argumento e nunca o cole num chat; se ele foi colado num chat, revogue-o na
-Anthropic e use um novo. Antes de começar, leia "Limites conhecidos desta
-versão" no fim desta seção.
+cópias). Nunca passe o código como argumento e nunca o cole num chat; se ele foi
+colado num chat, revogue-o na Anthropic e use um novo. Antes de começar, leia
+"Limites conhecidos desta versão" no fim desta seção.
 
-Onde aparece `'rcred_...'`, troque pelo id que
-`ravi runtime credentials list --provider claude --all --limit 500` mostra,
-mantendo as aspas.
+Os ids (`rcred_...`) aparecem em
+`ravi runtime credentials list --provider claude --all --limit 500`.
 
 ### 1. Assinatura (`sk-ant-oat...`, gerada por `claude setup-token`)
 
@@ -43,8 +41,8 @@ pbcopy < /dev/null
 
 `--agents` só vale quando o cadastro é criado. Se `claude-oauth` já existe (a
 saída diz `created=false`), a lista de agentes não muda. Para usar outra lista,
-passe outro rótulo, por exemplo `--label 'claude-oauth-equipe'`. Isso cria
-outro cadastro sobre a mesma variável; veja "Variável compartilhada".
+passe outro rótulo, por exemplo `--label 'claude-oauth-equipe'`. Isso cria outro
+cadastro sobre a mesma variável, e os dois usam o mesmo segredo.
 
 ### 2. Chave de API (`sk-ant-api...`, cobrada por uso)
 
@@ -79,147 +77,82 @@ ravi runtime credentials list --provider claude --all --limit 500
 ravi runtime credentials select --provider claude --upstream anthropic --agent main --model sonnet
 ```
 
-O `select` é uma **prévia local**: roda no seu terminal com o seletor do pool,
-não na conversa. Ele sai com código 0 mesmo quando não escolhe nada, então leia
-a primeira linha (`Selected ...` ou `No eligible runtime credential selected.`).
+O `select` é uma **prévia local**, e o que ele mostra vale só para o agente
+`main`, o modelo `sonnet` e o upstream `anthropic` desta linha. Outro agente,
+modelo, perfil de tarefa ou upstream pode dar outro resultado; para ver outro,
+troque `--agent`/`--model` (ou acrescente `--task-profile`). Ele sai com código 0
+mesmo sem escolher nada, então leia a primeira linha (`Selected ...` ou
+`No eligible runtime credential selected.`). A prévia também não vê:
 
-O que a prévia **não** mede:
-
-- o agente, o modelo e o perfil de tarefa da sessão de verdade: a prévia usa só
-  os que você passar (`--agent`, `--model`, `--task-profile`), e uma lista de
-  modelos ou de agentes do cadastro muda o resultado;
-- o segredo que o daemon tem: a prévia confere o segredo no ambiente do seu
-  terminal. Um valor que só o seu shell tem aparece como disponível, mas o
-  daemon não o vê. Um valor novo no `.env` só chega ao daemon depois do restart;
+- o segredo do daemon: ela confere o segredo no seu terminal, e um valor novo no
+  `.env` só chega ao daemon depois do restart;
 - os cadastros além dos 500 primeiros do Claude, contando os desativados: o
-  seletor lê só esses 500, tanto na prévia quanto na conversa.
+  seletor lê só esses 500.
 
-Na dúvida, use a seção "Restaurar".
+O `select` e o `usage` leem primeiro um valor exportado no seu shell e só depois
+o `.env`. Rode-os num terminal em que
+`env | grep -c -E '^(CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY)='` imprima `0`.
 
-### 5. Validação real
+### 5. Validação
 
-A validação de verdade é a primeira conversa que **seleciona o id novo**. Para
-isso, o agente precisa usar o Claude (em `ravi agents show main`, a linha
-`Provider` deve dizer `claude`; trocar o provider de um agente é uma decisão à
-parte, com `ravi agents set main provider claude`) e o id
-novo precisa ser o primeiro elegível na prévia. Para uma assinatura, este comando
-pergunta à Anthropic pelo uso da janela com o código guardado, sem gastar cota:
+A validação de verdade é a primeira conversa que seleciona o id novo. Para uma
+assinatura, este comando pergunta à Anthropic com o código guardado, sem gastar
+cota (digite o id quando ele pedir):
 
 ```bash
-ID='rcred_...'
+printf 'id da assinatura: '; read -r ID
 ravi runtime credentials usage "$ID"
 ```
 
 Para um código do `setup-token`, a resposta esperada é `unsupported` (o código
 foi aceito, mas só serve para inferência). `provider_auth_rejected` quer dizer
 código recusado, e `secret_unavailable` quer dizer que a variável não está neste
-terminal. O `usage` e o `select` leem primeiro um valor exportado no seu shell e
-só depois o `.env`. Rode-os num terminal em que
-`env | grep -c -E '^(CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY)='` imprima `0`.
+terminal.
 
-Uma chave com -10 fica atrás de uma assinatura e não é testada enquanto a
-assinatura atender. Para forçar o teste da chave, desative a assinatura por
-alguns minutos. Nesse intervalo, toda conversa do Claude usa a chave, com
-cobrança por uso:
+Uma chave de API **não é testada por este RUNBOOK**: com -10 ela fica atrás de
+uma assinatura, e hoje não há comando que mostre qual id atendeu uma conversa.
 
-```bash
-SUB='rcred_...'
-ravi runtime credentials disable "$SUB"
-```
+### Desconectar
 
-Abra uma conversa curta com o agente e confira que ele respondeu. Depois:
+Desconectar aqui é só desativar um id: o `disable` vale na hora, sem restart. O
+segredo continua no `.env`. Remover o valor do `.env` é manutenção, e este
+RUNBOOK ainda não tem receita para isso.
 
-```bash
-ravi runtime credentials enable "$SUB"
-```
-
-### Variável compartilhada
-
-Desativar um id (`disable`) tira só aquele cadastro da escolha. Remover a
-variável (`env unset`) apaga o segredo de **todos** os cadastros que apontam para
-ela: rodar o `add` duas vezes, ou usar dois rótulos de `configure`, cria
-cadastros que quebram juntos. Antes de cada `unset`, conte as referências:
-
-```bash
-ravi runtime credentials list --all --limit 500 --json | grep -c 'env:CLAUDE_CODE_'
-ravi runtime credentials list --all --limit 500 --json | grep -c 'env:ANTHROPIC_API_'
-```
-
-Se o número da variável que você vai remover for maior que 1, outro cadastro
-(mesmo desativado) usa o mesmo segredo. Nesse caso não rode o `unset`: o
-`disable` já basta para parar de usar o seu id. A contagem é conservadora: nomes
-parecidos também contam.
-
-### Desconectar uma assinatura
-
-```bash
-ID='rcred_...'
-ravi runtime credentials disable "$ID"
-ravi runtime credentials select --provider claude --upstream anthropic --agent main --model sonnet
-ravi runtime credentials list --all --limit 500 --json | grep -c 'env:CLAUDE_CODE_'
-```
-
-Só se o número acima for 1:
-
-```bash
-ravi runtime env unset CLAUDE_CODE_OAUTH_TOKEN
-ravi daemon restart -m "disconnect Claude credential"
-ravi runtime credentials select --provider claude --upstream anthropic --agent main --model sonnet
-```
-
-### Desconectar uma chave de API
-
-```bash
-ID='rcred_...'
-ravi runtime credentials disable "$ID"
-ravi runtime credentials select --provider claude --upstream anthropic --agent main --model sonnet
-ravi runtime credentials list --all --limit 500 --json | grep -c 'env:ANTHROPIC_API_'
-```
-
-Só se o número acima for 1:
-
-```bash
-ravi runtime env unset ANTHROPIC_API_KEY
-ravi daemon restart -m "disconnect Claude credential"
-ravi runtime credentials select --provider claude --upstream anthropic --agent main --model sonnet
-```
-
-O `disable` vale na hora. O segredo só sai da memória do daemon depois do
-restart. Se qualquer `select` destes blocos disser `No eligible runtime credential
-selected.`, as conversas do Claude daquele agente não começam até você restaurar.
-Um código que sobre no `.env` não entra no lugar: o pool continua configurado,
-mesmo só com cadastros desativados.
-
-### Restaurar
-
-Não conecte "de novo do zero". O `configure` reaproveita o cadastro desativado
-de mesmo rótulo (`created=false`) e não o reativa, e um segundo `add` cria outro
-id. Copie o código e siga, conforme o tipo.
+Digite o id quando o comando pedir. A segunda linha só desativa se o id existir e
+for do tipo certo, e só roda o `select` se o `disable` der certo. Se aparecer
+`PARE`, nada foi conferido: revise o id antes de continuar.
 
 Assinatura:
 
 ```bash
-ID='rcred_...'
-pbpaste | ravi runtime providers claude configure --stdin
-pbcopy < /dev/null
-ravi runtime credentials enable "$ID"
-ravi daemon restart -m "restore Claude credential"
-ravi runtime credentials select --provider claude --upstream anthropic --agent main --model sonnet
+printf 'id da assinatura a desconectar: '; read -r ID
+ravi runtime credentials status "$ID" | grep -q 'auth=claude-oauth' && ravi runtime credentials disable "$ID" && ravi runtime credentials select --provider claude --upstream anthropic --agent main --model sonnet || echo "PARE: id inválido, de outro tipo, ou o disable falhou"
 ```
-
-Se o cadastro tinha outro rótulo, acrescente o mesmo `--label` à primeira linha
-do `configure`.
 
 Chave de API:
 
 ```bash
-ID='rcred_...'
-pbpaste | ravi runtime env set ANTHROPIC_API_KEY --stdin
-pbcopy < /dev/null
-ravi runtime credentials enable "$ID"
-ravi daemon restart -m "restore Claude credential"
-ravi runtime credentials select --provider claude --upstream anthropic --agent main --model sonnet
+printf 'id da chave a desconectar: '; read -r ID
+ravi runtime credentials status "$ID" | grep -q 'auth=api-key' && ravi runtime credentials disable "$ID" && ravi runtime credentials select --provider claude --upstream anthropic --agent main --model sonnet || echo "PARE: id inválido, de outro tipo, ou o disable falhou"
 ```
+
+Se o `select` disser `No eligible runtime credential selected.`, a prévia para
+`main`/`sonnet`/`anthropic` ficou sem credencial. Um código que sobre no `.env`
+não entra no lugar, porque o pool continua configurado mesmo só com cadastros
+desativados. Para voltar a usar o id, veja "Restaurar".
+
+### Restaurar
+
+O segredo não saiu do `.env`, então basta reativar o mesmo id:
+
+```bash
+printf 'id a reativar: '; read -r ID
+ravi runtime credentials enable "$ID" && ravi runtime credentials select --provider claude --upstream anthropic --agent main --model sonnet
+```
+
+Se o `select` continuar sem credencial depois do `enable`, pare e peça ajuda a
+quem mantém o Ravi. Pode haver mais de 500 cadastros do Claude à frente desse id
+(o seletor só lê 500), e nesse caso reativar o mesmo id não basta.
 
 ### Limites conhecidos desta versão
 
@@ -228,23 +161,22 @@ ravi runtime credentials select --provider claude --upstream anthropic --agent m
   processos que ele abre. Entre eles estão o PM2 no `daemon restart` e as
   consultas ao PM2. Então o segredo pode ficar no ambiente desses processos e na
   lista que o PM2 salva. Até a correção sair:
-  - rode o procedimento num terminal novo, sem essas variáveis exportadas: o
-    comando abaixo deve imprimir `0`;
-
-    ```bash
-    env | grep -c -E '^(CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY)='
-    ```
-
+  - rode o procedimento num terminal novo, sem essas variáveis exportadas (a
+    checagem `env | grep -c ...` da seção 4 deve imprimir `0`);
   - isso evita cópias vindas do seu shell, mas não a herança feita pelo próprio
     CLI;
   - se você suspeita do host, revogue o código na Anthropic e conecte um novo.
 - **Interrupção no meio da gravação.** Se um comando que grava o `.env` for
-  interrompido (Ctrl-C, queda de energia, processo morto), podem sobrar
-  `~/.ravi/.env.lock` e um temporário `~/.ravi/.env.<id>.tmp`, em modo 0600 e com
-  os segredos. O sintoma é `ENV_FILE_BUSY` nas tentativas seguintes. Não repita o
-  comando às cegas e não apague esses arquivos. Deixe o diretório como está (faça
-  uma cópia à parte) e peça ajuda a quem mantém o Ravi: a recuperação assistida é
-  um trabalho separado.
+  interrompido (Ctrl-C, queda de energia, processo morto), podem sobrar dois
+  arquivos:
+  - `~/.ravi/.env.lock`, vazio, que faz as tentativas seguintes darem
+    `ENV_FILE_BUSY`;
+  - um temporário `~/.ravi/.env.<id>.tmp`, em modo 0600, com o conteúdo novo do
+    `.env`, segredos incluídos.
+
+  Não repita o comando às cegas e não apague esses arquivos. Deixe o diretório
+  como está (faça uma cópia à parte) e peça ajuda a quem mantém o Ravi: a
+  recuperação assistida é um trabalho separado.
 
 ## Codex / Grok (device code)
 
