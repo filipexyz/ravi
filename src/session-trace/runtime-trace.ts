@@ -175,28 +175,34 @@ function sourceTraceFields(source: RuntimeMessageTarget | null | undefined) {
   };
 }
 
-export function recordRuntimeTraceEvent(input: RuntimeTraceEventInput): void {
-  safeTrace("record runtime trace event", () => {
-    recordSessionEvent({
-      sessionKey: input.sessionKey,
-      sessionName: input.sessionName,
-      agentId: input.agentId,
-      runId: input.runId,
-      turnId: input.turnId,
-      eventType: input.eventType,
-      eventGroup: input.eventGroup,
-      status: input.status,
-      ...sourceTraceFields(input.source),
-      messageId: input.messageId ?? input.source?.sourceMessageId,
-      provider: input.provider,
-      model: input.model,
-      payloadJson: input.payloadJson,
-      preview: input.preview,
-      error: input.error,
-      durationMs: input.durationMs,
-      timestamp: input.timestamp,
-    });
+/**
+ * The same trace write, for a caller that must know it failed: a trace that is part of an acceptance (a command a
+ * turn carries) is not allowed to be lost silently. Everything else keeps the swallowing `recordRuntimeTraceEvent`.
+ */
+export function recordRuntimeTraceEventOrThrow(input: RuntimeTraceEventInput): void {
+  recordSessionEvent({
+    sessionKey: input.sessionKey,
+    sessionName: input.sessionName,
+    agentId: input.agentId,
+    runId: input.runId,
+    turnId: input.turnId,
+    eventType: input.eventType,
+    eventGroup: input.eventGroup,
+    status: input.status,
+    ...sourceTraceFields(input.source),
+    messageId: input.messageId ?? input.source?.sourceMessageId,
+    provider: input.provider,
+    model: input.model,
+    payloadJson: input.payloadJson,
+    preview: input.preview,
+    error: input.error,
+    durationMs: input.durationMs,
+    timestamp: input.timestamp,
   });
+}
+
+export function recordRuntimeTraceEvent(input: RuntimeTraceEventInput): void {
+  safeTrace("record runtime trace event", () => recordRuntimeTraceEventOrThrow(input));
 }
 
 /**

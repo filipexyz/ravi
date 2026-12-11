@@ -21,7 +21,10 @@ const REQUIRED_COMPANIONS = ["WHY.md", "RUNBOOK.md", "CHECKS.md"] as const;
 export const RUNTIME_PATH_MAP: Record<string, string[]> = {
   "src/channels/health.ts": ["src/channels/health.test.ts", "src/cli/commands/channels.test.ts"],
   "src/channels/runner.ts": ["src/channels/runner.test.ts", "src/db/schema-owner.test.ts"],
-  "src/channels/slack/socket-mode.ts": ["src/channels/slack/socket-mode.test.ts"],
+  "src/channels/slack/socket-mode.ts": [
+    "src/channels/slack/socket-mode.test.ts",
+    "src/channels/slack/agent-command-invocation.test.ts",
+  ],
   // The full loop of a native WhatsApp line (real components, fake WhatsApp server): its harness changes with it.
   "src/whatsapp-native-loop/": [
     "src/whatsapp-native-loop/full-loop.test.ts",
@@ -128,6 +131,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     // Automatic media receipts: durable suppression recovery and no-resend ambiguity fences.
     "src/channels/slack/automatic-media-output.test.ts",
     "src/channels/slack/socket-mode.test.ts",
+    // A command of the agent reached from Slack, as `#name` or as `/ravi name`: authority, one turn, no private leak.
+    "src/channels/slack/agent-command-invocation.test.ts",
     // `channels start` liveness: PM2-online runner probed on its PID health subject, stale ones bounced.
     "src/channels/runner-liveness.test.ts",
     // Runner left on the previous release after a daemon restart: refused by the state guard, relaunches once.
