@@ -2374,6 +2374,8 @@ describe("channel outbound consumer knowledge egress", () => {
       fullText: "Abrir [link removido]",
       risk: "none",
       needsConfirmation: false,
+      // What the card shows here is not what a click records: no direct button for it.
+      contentWithheld: true,
     });
   });
 

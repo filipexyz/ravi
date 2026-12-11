@@ -401,7 +401,9 @@ function clickEvent(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function answerDeps(input: { click?: DecisionCardClick | null; outcome?: OwnerCardAnswerOutcome } = {}) {
+function answerDeps(
+  input: { click?: DecisionCardClick | null; outcome?: OwnerCardAnswerOutcome; current?: Decision } = {},
+) {
   const calls: OwnerCardAnswerInput[] = [];
   const sent: Record<string, unknown>[] = [];
   return {
@@ -417,6 +419,7 @@ function answerDeps(input: { click?: DecisionCardClick | null; outcome?: OwnerCa
         return {};
       }) as never,
       findClick: () => ("click" in input ? (input.click ?? null) : RECORDED),
+      getDecision: () => input.current ?? DECISION,
     },
   };
 }
@@ -478,6 +481,23 @@ describe("the daemon answers a recorded click", () => {
       await handleSlackDecisionOptionAnswer(clickEvent(), deps);
       expect(sent[0]!.text).toBe(text);
     }
+  });
+
+  it("the same click delivered again after it answered says and records nothing; a click on a changed card still says so", async () => {
+    const answeredByThisClick = {
+      ...DECISION,
+      status: "answered",
+      revision: 3,
+      sourceMessageId: RECORDED.ref,
+    } as unknown as Decision;
+    const again = answerDeps({ current: answeredByThisClick });
+    expect(await handleSlackDecisionOptionAnswer(clickEvent(), again.deps)).toBeNull();
+    expect(again.calls).toEqual([]);
+    expect(again.sent).toEqual([]);
+    const answeredByAnother = { ...answeredByThisClick, sourceMessageId: "card-click:another" } as Decision;
+    const other = answerDeps({ current: answeredByAnother, outcome: { kind: "refused", reason: "stale" } });
+    await handleSlackDecisionOptionAnswer(clickEvent(), other.deps);
+    expect(other.sent[0]!.text).toBe("Esta pergunta mudou ou já foi respondida. A resposta não foi registrada.");
   });
 
   it("reads only its own events", () => {

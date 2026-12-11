@@ -595,6 +595,8 @@ export async function handleSlackDecisionOptionClick(input: {
       });
       const viewId = text(record(result?.view)?.id);
       if (!result?.ok || !viewId) return "form";
+      // Recorded only once Slack gave the form its id. If this record fails, the form is already open but bound to
+      // nothing: its submission matches no recorded form and answers nothing (fail closed); the person opens it again.
       deps.recordForm(decision, {
         formId: viewId,
         revision: decision.revision,
@@ -958,12 +960,14 @@ export interface SlackDecisionOptionAnswerDependencies {
   readonly answer: typeof answerDecisionFromOwnerCard;
   readonly requestReply: typeof runtimeRequestReply;
   readonly findClick: typeof findDecisionCardClick;
+  readonly getDecision: (id: string) => Decision | null;
 }
 
 const defaultOptionAnswerDependencies: SlackDecisionOptionAnswerDependencies = {
   answer: answerDecisionFromOwnerCard,
   requestReply: runtimeRequestReply,
   findClick: findDecisionCardClick,
+  getDecision,
 };
 
 /**
@@ -993,6 +997,7 @@ function matchingRecordedClick(
  * named, at the revision the card showed, with the Slack user id as the verified sender. The core decides again who
  * that is, whether they own the decision, whether the card is current and whether the option needs a confirmation
  * (a risky option never records from a click: it goes through the form). The person is told privately how it went.
+ * Null for an event that is not an option click, or for a click that already answered (silent: no second receipt).
  */
 export async function handleSlackDecisionOptionAnswer(
   data: unknown,
@@ -1001,6 +1006,12 @@ export async function handleSlackDecisionOptionAnswer(
   const click = parseSlackDecisionOptionClick(data);
   if (!click) return null;
   const recorded = matchingRecordedClick(click, dependencies);
+  // The same click delivered again after it answered (a republished event, a restarted consumer): the decision already
+  // records this click's reference. Nothing is recorded or said again, so the first receipt is never contradicted.
+  if (recorded) {
+    const current = dependencies.getDecision(click.decisionId);
+    if (current?.status === "answered" && current.sourceMessageId === recorded.ref) return null;
+  }
   const outcome: SlackDecisionAnswerOutcome = !recorded
     ? { kind: "refused", reason: "not_this_form" }
     : await dependencies.answer({

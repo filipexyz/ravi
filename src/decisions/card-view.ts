@@ -26,6 +26,12 @@ export interface DecisionCardOptionView {
   readonly needsConfirmation: boolean;
   /** Only a highlight: never preselected, never recorded by itself. */
   readonly recommended?: boolean;
+  /**
+   * Set by a channel's outbound guard when it had to change this option's label or full text for the destination
+   * (a link removed, for example): what the card would show is not what a click records, so the option gets no direct
+   * button there and is answered only through the form.
+   */
+  readonly contentWithheld?: boolean;
 }
 
 export interface DecisionCardDecisionView {

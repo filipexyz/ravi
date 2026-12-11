@@ -13,8 +13,10 @@
  * result.
  *
  * Everything shown comes from text that passes the outbound Knowledge guard:
- * the brief (`text`) and the card note (`threadCard.note`), plus the name of
- * the person who asked (`requestedBy`), resolved from the turn's contact.
+ * the brief (`text`), the card note (`threadCard.note`) and each decision's
+ * question, option labels and full texts, plus the name of the person who
+ * asked (`requestedBy`), resolved from the turn's contact. An option whose text
+ * the guard changed gets no direct button (`contentWithheld`).
  */
 
 import type { SlackBlockKitBlock } from "./block-kit.js";
@@ -283,14 +285,27 @@ function decisionBlocks(decisions: readonly SlackThreadCardDecision[]): SlackBlo
       type: "actions",
       block_id: `ravi_decision_options_${index + 1}`,
       elements: [
-        ...options.map((option, optionIndex) => ({
-          type: "button",
-          action_id: slackDecisionOptionActionId(index, optionIndex),
-          text: { type: "plain_text", text: shownLabel(option.label, optionIndex), emoji: false },
-          // Risk outranks the recommendation: a recommended irreversible option is still red.
-          ...(option.needsConfirmation ? { style: "danger" } : option.recommended ? { style: "primary" } : {}),
-          value: encodeSlackDecisionOptionValue({ id: decision.id, revision: decision.revision, optionId: option.id }),
-        })),
+        // An option whose text the outbound guard changed here gets no button: the click would record text the person
+        // did not see. It stays answerable through the form ("Outra resposta…"). The action id keeps the option's
+        // position among all options, so the other buttons still name theirs.
+        ...options.flatMap((option, optionIndex) =>
+          option.contentWithheld
+            ? []
+            : [
+                {
+                  type: "button",
+                  action_id: slackDecisionOptionActionId(index, optionIndex),
+                  text: { type: "plain_text", text: shownLabel(option.label, optionIndex), emoji: false },
+                  // Risk outranks the recommendation: a recommended irreversible option is still red.
+                  ...(option.needsConfirmation ? { style: "danger" } : option.recommended ? { style: "primary" } : {}),
+                  value: encodeSlackDecisionOptionValue({
+                    id: decision.id,
+                    revision: decision.revision,
+                    optionId: option.id,
+                  }),
+                },
+              ],
+        ),
         {
           type: "button",
           action_id: slackDecisionAnswerActionId(index),
@@ -300,6 +315,10 @@ function decisionBlocks(decisions: readonly SlackThreadCardDecision[]): SlackBlo
       ],
     });
     const notes = [
+      ...options
+        .map((option, at) => (option.contentWithheld ? shownLabel(option.label, at) : null))
+        .filter((label): label is string => label !== null)
+        .map((label) => `${label}: conteúdo omitido neste canal; responda em “Outra resposta…”`),
       ...options
         .filter((option) => option.needsConfirmation)
         .map(

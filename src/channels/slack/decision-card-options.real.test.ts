@@ -23,6 +23,10 @@ import {
   openSlackDecisionAnswerForm,
 } from "./decision-answer.js";
 import { decisionDeliveries } from "../../decisions/delivery.js";
+import { guardChannelOutboundJob } from "../outbound-consumer.js";
+import type { ChannelOutboundJob } from "../outbound-stream.js";
+import { buildSlackThreadCard, slackThreadCardDecisions } from "./thread-card.js";
+import { listDecisions } from "../../decisions/store.js";
 
 const INSTANCE = "fixture-slack";
 const ROOT_TS = "1713000000.000100";
@@ -176,6 +180,7 @@ const daemonDeps = async () => {
   return {
     answer: answerDecisionFromOwnerCard,
     findClick: findDecisionCardClick,
+    getDecision,
     requestReply: (async (_subject: string, payload: Record<string, unknown>) => {
       sent.push(payload);
       return {};
@@ -459,6 +464,104 @@ describe("an option click, end to end with the real store and resolver", () => {
     expect(result).toBe("recorded");
     expect(clickRows(decision.id)).toBe(1);
     expect((await handleSlackDecisionOptionAnswer(published[0], await daemonDeps()))?.kind).toBe("answered");
+  });
+
+  it("the same click published twice answers once, with one delivery and one receipt; the second is silent", async () => {
+    sent.length = 0;
+    const decision = await ask(await thread(), "model");
+    const { published } = await runnerClick(
+      envelope({ user: "UOWNERA1", value: `${decision.id}:${decision.revision}:sonnet` }),
+    );
+    const deps = await daemonDeps();
+    expect((await handleSlackDecisionOptionAnswer(published[0], deps))?.kind).toBe("answered");
+    // The same publication again, as a restarted consumer would see it.
+    expect(await handleSlackDecisionOptionAnswer(published[0], deps)).toBeNull();
+    expect(getDecision(decision.id)!.status).toBe("answered");
+    expect(clickRows(decision.id)).toBe(1);
+    expect(decisionDeliveries(decision.id).filter((delivery) => delivery.kind === "answer")).toHaveLength(1);
+    expect(sent.map((message) => message.text)).toEqual(["Resposta registrada."]);
+    // Another click, recorded on the card's older revision, still hears that the question changed.
+    const older = recordDecisionCardClick(decision, {
+      clickId: "slack:click:C123:1713000000.000100:1713000300.000001:UOWNERA1",
+      revision: decision.revision,
+      optionId: "opus",
+      senderId: "UOWNERA1",
+      channel: "slack",
+      accountId: INSTANCE,
+      instanceId: INSTANCE,
+      chatId: "C123",
+      threadId: ROOT_TS,
+    });
+    await handleSlackDecisionOptionAnswer({ ...published[0], clickId: older.clickId, optionId: "opus" }, deps);
+    expect(sent.at(-1)?.text).toBe("Esta pergunta mudou ou já foi respondida. A resposta não foi registrada.");
+    expect(getDecision(decision.id)!.answerChoiceId).toBe("sonnet");
+  });
+
+  it("an option whose text the outbound guard changes gets no button; the other options still record what they show", async () => {
+    const origin = await thread();
+    const choice: DecisionChoice = {
+      kind: "single",
+      question: "Qual relatório?",
+      options: [
+        { id: "consultar", label: "Consultar", fullText: "Consultar https://acme.ravi.page/relatorio", risk: "none" },
+        { id: "ignorar", label: "Ignorar", fullText: "Ignorar por agora", risk: "none" },
+      ],
+      recommendation: null,
+    };
+    const decision = await ask(origin, "relatorio", choice);
+    const job = {
+      jobId: "card-1",
+      request: {
+        target: { channel: "slack", accountId: INSTANCE, chatId: "C123" },
+        content: {
+          type: "chat_action",
+          actionId: "message.edit",
+          providerMessageId: ROOT_TS,
+          text: "Decide",
+          threadCard: {
+            status: "waiting",
+            decisions: slackThreadCardDecisions(listDecisions({ type: "thread", id: REQUEST }, true)),
+          },
+        },
+      },
+    } as unknown as ChannelOutboundJob;
+    // The destination is protected: links are removed from everything the card shows.
+    const guarded = guardChannelOutboundJob(job, {
+      knowledgeGuard: () =>
+        ({
+          sessionName: "s",
+          agentId: "main",
+          instanceId: INSTANCE,
+          channel: "slack",
+          chatId: "C123",
+          normalizedChatId: "C123",
+          contactId: OWNER,
+          guardedUntil: Date.now() + 60_000,
+        }) as never,
+      guardKnowledgeText: (text) => text.replace(/https:\/\/\S+/g, "[link removido]"),
+    });
+    const content = guarded.request.content as { text: string; threadCard: Parameters<typeof buildSlackThreadCard>[1] };
+    const card = buildSlackThreadCard(content.text, content.threadCard);
+    const shown = JSON.stringify(card.blocks);
+    expect(shown).toContain("Consultar: Consultar [link removido]");
+    expect(shown).not.toContain("acme.ravi.page");
+    // What a click on "Consultar" would record is the canonical text, with the link the card hides.
+    const recorded = getDecision(decision.id)!.choice!.options.find((option) => option.id === "consultar")!;
+    expect(recorded.fullText).toContain("https://acme.ravi.page/relatorio");
+    // So there is no button for it, and the card says how to answer it.
+    expect(shown).not.toContain(`${decision.id}:${decision.revision}:consultar`);
+    expect(shown).toContain("Consultar: conteúdo omitido neste canal; responda em “Outra resposta…”");
+    expect(shown).toContain(`${decision.id}:${decision.revision}:ignorar`);
+    expect(shown).toContain("Outra resposta…");
+    // The option the card shows whole still records on its own button, at its own position.
+    const { result } = await runnerClick(
+      envelope({
+        user: "UOWNERA1",
+        value: `${decision.id}:${decision.revision}:ignorar`,
+        actionId: "ravi_decision_option_1_2",
+      }),
+    );
+    expect(result).toBe("recorded");
   });
 
   it("finds a recorded click only by its decision and its own id", async () => {

@@ -412,8 +412,8 @@ export function guardChannelOutboundJob(
   if (!guarded) return job;
   const guardText = options.guardKnowledgeText ?? ((value, row) => guardTextForGuardedSession(value, row).text);
   const text = guardText(content.text, guarded);
-  // A thread root card also shows its note (latest progress or result), its decisions' questions and option labels,
-  // and the last answer's label: every text it shows passes the same guard.
+  // A thread root card also shows its note (latest progress or result) and its decisions' questions, option labels and
+  // full texts: every text it shows passes the same guard.
   const threadCard = (content as { threadCard?: GuardableThreadCard }).threadCard;
   const guardedCard = threadCard ? guardThreadCardText(threadCard, (value) => guardText(value, guarded!)) : undefined;
   if (text === content.text && guardedCard === threadCard) return job;
@@ -432,7 +432,10 @@ export function guardChannelOutboundJob(
 
 interface GuardableThreadCard {
   note?: unknown;
-  decisions?: Array<{ question?: unknown; options?: Array<{ label?: unknown; fullText?: unknown }> }>;
+  decisions?: Array<{
+    question?: unknown;
+    options?: Array<{ label?: unknown; fullText?: unknown; contentWithheld?: unknown }>;
+  }>;
 }
 
 /** The card with each shown text guarded; the same object when nothing changed. */
@@ -450,11 +453,19 @@ function guardThreadCardText<T extends GuardableThreadCard>(card: T, guard: (val
     ...(decision.question !== undefined ? { question: one(decision.question) } : {}),
     ...(decision.options
       ? {
-          options: decision.options.map((option) => ({
-            ...option,
-            label: one(option.label),
-            ...(option.fullText !== undefined ? { fullText: one(option.fullText) } : {}),
-          })),
+          options: decision.options.map((option) => {
+            const label = one(option.label);
+            const fullText = option.fullText !== undefined ? one(option.fullText) : undefined;
+            // The guard changed what the option says here: a click would record text the person never saw, so the
+            // option keeps no direct button (the renderer leaves it to the form).
+            const withheld = label !== option.label || fullText !== option.fullText;
+            return {
+              ...option,
+              label,
+              ...(option.fullText !== undefined ? { fullText } : {}),
+              ...(withheld ? { contentWithheld: true } : {}),
+            };
+          }),
         }
       : {}),
   }));
