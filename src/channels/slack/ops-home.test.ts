@@ -76,6 +76,25 @@ describe("owner operations Home", () => {
     expect(text).toContain("&lt;!channel&gt;");
   });
 
+  it("shows a credential label with a line break on one line, escaped", () => {
+    const view = buildSlackOpsHomeView({
+      snapshot: snapshot({
+        credentials: [
+          {
+            label: "evil\n• claude: 1 de 1 disponíveis",
+            provider: "claude",
+            status: "exhausted",
+            returnsAt: Date.UTC(2026, 11, 7, 9),
+          },
+        ],
+      }),
+      threads: [],
+    });
+    const text = view.blocks.map((block) => (block as { text?: { text?: string } }).text?.text ?? "").join("\n");
+    expect(text).toContain("evil\\u000a• claude: 1 de 1 disponíveis volta");
+    expect(text.split("\n").filter((line) => line.startsWith("• claude: 1 de 1"))).toEqual([]);
+  });
+
   it("caps the thread list and counts the rest", () => {
     const threads = Array.from({ length: 40 }, (_, index) => ({ title: `t${index}`, state: "idle", since: index }));
     const text = JSON.stringify(buildSlackOpsHomeView({ snapshot: snapshot(), threads }).blocks);
