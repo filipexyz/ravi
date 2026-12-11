@@ -1240,13 +1240,14 @@ const obsoleteExecuteConsumers = [
     name: "Pages ship root instructions",
     path: "AGENTS.md",
     obsolete: 'ravi pages ship --title "Weekly report" --body "<h1>OK</h1>" --json --execute',
-    current: 'ravi pages ship --title "Weekly report" --body "<h1>OK</h1>" --json',
+    current: 'ravi pages ship --title "Home" --route / --body "<h1>OK</h1>" --json',
   },
   {
     name: "Pages ship skill",
     path: "src/plugins/internal/ravi-system/skills/pages/SKILL.md",
     obsolete: 'ravi pages ship --title "Relatório semanal" --body "<h1>OK</h1>" --json --execute',
-    current: 'ravi pages ship --title "Relatório semanal" --body "<h1>OK</h1>" --json',
+    current:
+      'ravi pages ship --project <projeto> --title "Relatório semanal" --route /relatorio --body "<h1>OK</h1>" --json',
   },
   {
     name: "Pages create root instructions",
@@ -1258,13 +1259,13 @@ const obsoleteExecuteConsumers = [
     name: "Pages ship artifact runbook",
     path: ".ravi/specs/artifacts/RUNBOOK.md",
     obsolete: 'ravi pages ship --title "Demo" --body "<h1>OK</h1>" --json --execute',
-    current: 'ravi pages ship --title "Demo" --body "<h1>OK</h1>" --json',
+    current: 'ravi pages ship --title "Demo" --route /demo --body "<h1>OK</h1>" --json',
   },
   {
     name: "Pages ship artifact spec",
     path: ".ravi/specs/artifacts/SPEC.md",
     obsolete: 'ravi pages ship --title "Demo" --dir ./site --execute --json',
-    current: 'ravi pages ship --title "Demo" --dir ./site --json',
+    current: 'ravi pages ship --title "Demo" --route /demo --dir ./site --json',
   },
   {
     name: "Pages publish artifact spec",

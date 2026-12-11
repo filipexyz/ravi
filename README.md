@@ -112,7 +112,7 @@ Ravi Pages publishes HTML as routes on your Console project's host (`<org>-<proj
 ```bash
 ravi login                                         # opens the browser to approve this CLI
 ravi cloud scope set --global --project <project>  # default project for this install
-ravi pages ship --title "Hello" --body "<h1>Hello</h1>" --json
+ravi pages ship --title "Hello" --route /hello --body "<h1>Hello</h1>" --json
 ```
 
 `ravi pages ship` publishes immediately, and a new route is `private` unless you pass `--visibility`. See [Log in to the Console](https://docs.ravi.bot/console/login) and [Publish pages](https://docs.ravi.bot/console/pages).

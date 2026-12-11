@@ -207,7 +207,7 @@ remains the generic primitive under the hood.
 Canonical one-shot:
 
 ```bash
-ravi pages ship --title "Demo" --dir ./site --json
+ravi pages ship --title "Demo" --route /demo --dir ./site --json
 ```
 
 Advanced directory publish (existing host):

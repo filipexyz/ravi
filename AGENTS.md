@@ -139,10 +139,12 @@ Prefixes `ravi` and `ravi-*` are reserved and are not user-creatable.
 ```bash
 ravi pages published --project <project> --json
 ravi pages ship --project <project> --title "Weekly report" --route /weekly --body "<h1>OK</h1>" --json
-ravi pages ship --title "Weekly report" --body "<h1>OK</h1>" --json
+ravi pages ship --title "Home" --route / --body "<h1>OK</h1>" --json
 ```
 
-The command without `--route` publishes the project home `/` on the default host.
+Always pass `--route`. Without it, ship publishes `/` only while the project home
+is empty; once `/` is published it exits 2 with `PAGES_HOME_EXISTS` and uploads
+nothing. Replacing the home takes an explicit `--route /`.
 A positional slug is a legacy extra host, not the happy path.
 
 `create` is host-only compatibility. `publish` is the advanced upload primitive

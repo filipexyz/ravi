@@ -3,7 +3,7 @@
 ## Confirm the binding
 
 ```bash
-ravi pages ship --title "Weekly report" --body "<h1>OK</h1>" --json --execute
+ravi pages ship --title "Weekly report" --route /weekly --body "<h1>OK</h1>" --json --execute
 ravi triggers list --json
 ```
 

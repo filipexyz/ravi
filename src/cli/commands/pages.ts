@@ -323,7 +323,7 @@ ${ACCESS_WHO_ACTS_HELP}
 const PAGES_CREATE_HELP = `
 Advanced / compatibility:
   Host-only. Does not upload HTML or assets.
-  Prefer \`ravi pages ship --title <title> --body|--html|--dir … --json\` to get a URL.
+  Prefer \`ravi pages ship --title <title> --route <path> --body|--html|--dir … --json\` to get a URL.
 
 Examples:
   ravi pages create demo --json
