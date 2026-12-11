@@ -63,7 +63,7 @@ Pass `--title` and exactly one content source:
 | `--html ./page.html` | One HTML file |
 | `--dir ./site` | A folder, served from `index.html` (change it with `--entrypoint`) |
 
-Defaults: `--route /`, `--visibility private`, `--entrypoint index.html`. `--project` overrides the saved project scope. `--json` returns `{ url, site, slug, route, visibility, artifactId, uses?, warnings? }`.
+Pass `--route` for every page. Without it, ship targets `/` only if the published routes it reads before the upload list no home on the project host; otherwise it exits 2 (`PAGES_HOME_EXISTS`), and a failed or unreadable listing exits 1, with nothing uploaded. A home published after that read is not detected. Defaults: `--visibility private`, `--entrypoint index.html`. `--project` overrides the saved project scope. `--json` returns `{ url, site, slug, route, visibility, artifactId, uses?, warnings? }`.
 
 `ship` publishes immediately. `--execute` is accepted and ignored. If a ship fails, read the error before retrying; do not probe by shipping again.
 

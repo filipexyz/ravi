@@ -142,9 +142,10 @@ ravi pages ship --project <project> --title "Weekly report" --route /weekly --bo
 ravi pages ship --title "Home" --route / --body "<h1>OK</h1>" --json
 ```
 
-Always pass `--route`. Without it, ship publishes `/` only while the project home
-is empty; once `/` is published it exits 2 with `PAGES_HOME_EXISTS` and uploads
-nothing. Replacing the home takes an explicit `--route /`.
+Always pass `--route`. Without it, ship reads the published routes before the
+upload: `/` listed on the project host exits 2 (`PAGES_HOME_EXISTS`), a failed or
+unreadable listing exits 1, and nothing is uploaded. A home published after that
+read is not detected. Replacing the home on purpose takes `--route /`.
 A positional slug is a legacy extra host, not the happy path.
 
 `create` is host-only compatibility. `publish` is the advanced upload primitive

@@ -200,13 +200,16 @@ export class RaviPagesClient {
   }
 
   async listPublishedPages(accessToken: string, options: PublishedPageListOptions): Promise<PublishedPagePayload[]> {
-    const payload = await this.request<unknown>(
+    return normalizePublishedPageListPayload(await this.listPublishedPagesPayload(accessToken, options));
+  }
+
+  async listPublishedPagesPayload(accessToken: string, options: PublishedPageListOptions): Promise<unknown> {
+    return await this.request<unknown>(
       "GET",
       `/api/cli/projects/${encodeURIComponent(requireText(options.project, "project"))}/pages/published`,
       undefined,
       accessToken,
     );
-    return normalizePublishedPageListPayload(payload);
   }
 
   async createSite(accessToken: string, options: PageSiteCreateOptions): Promise<PageSitePayload> {
@@ -390,6 +393,56 @@ export async function listPublishedPages(
     pages,
     items: pages,
   };
+}
+
+/** One active route as the published listing states it, for a decision that gates a write. */
+export interface PublishedRouteRow {
+  path: string;
+  siteId: string | null;
+  siteSlug: string | null;
+  releaseNumber: number | null;
+}
+
+/**
+ * The published listing read strictly. `ok: false` means the response cannot
+ * tell "no route there" from "listing unreadable"; the reason is fixed text
+ * and never echoes response data.
+ */
+export type PublishedRouteListing = { ok: true; rows: PublishedRouteRow[] } | { ok: false; reason: string };
+
+export function parsePublishedRouteListing(payload: unknown): PublishedRouteListing {
+  const record = Array.isArray(payload) ? null : objectValue(payload);
+  const list = Array.isArray(payload)
+    ? payload
+    : Array.isArray(record?.pages)
+      ? record.pages
+      : Array.isArray(record?.items)
+        ? record.items
+        : null;
+  if (!list) return { ok: false, reason: "The response has no pages or items list." };
+  const rows: PublishedRouteRow[] = [];
+  for (const [index, entry] of list.entries()) {
+    const row = objectValue(entry);
+    if (!row) return { ok: false, reason: `Listed route ${index + 1} is not an object.` };
+    const path = typeof row.path === "string" && row.path.startsWith("/") ? row.path : null;
+    if (!path) return { ok: false, reason: `Listed route ${index + 1} has no path.` };
+    const siteId = typeof row.siteId === "string" && row.siteId.length > 0 ? row.siteId : null;
+    const siteSlug = typeof row.siteSlug === "string" && row.siteSlug.length > 0 ? row.siteSlug : null;
+    if (!siteId && !siteSlug) return { ok: false, reason: `Listed route ${index + 1} names no host.` };
+    const releaseNumber =
+      typeof row.releaseNumber === "number" && Number.isSafeInteger(row.releaseNumber) ? row.releaseNumber : null;
+    rows.push({ path, siteId, siteSlug, releaseNumber });
+  }
+  return { ok: true, rows };
+}
+
+export async function readPublishedRouteListing(
+  options: PublishedPageListOptions,
+  deps: PagesClientDeps = {},
+): Promise<PublishedRouteListing> {
+  const auth = await createAuthenticatedPagesContext(options, deps);
+  const payload = await new RaviPagesClient(auth.client).listPublishedPagesPayload(auth.accessToken, options);
+  return parsePublishedRouteListing(payload);
 }
 
 export async function createPageSite(

@@ -19,6 +19,7 @@ import {
   createPageSite,
   listPageSites,
   listPublishedPages,
+  readPublishedRouteListing,
   managePagePassword,
   normalizePagePasswordReplacementVisibility,
   normalizePageRoutePath,
@@ -165,9 +166,11 @@ Happy path:
   Publishes a route on the project's default host (<orgSlug>-<projectSlug>.ravi.page).
   --title is the page title. It does not create a *.ravi.page host.
   Pass --route for every page: --route /<path> for a new page, --route / for
-  the project home. Without --route the ship goes to / only while the home is
-  empty; once / is published it refuses (exit 2, PAGES_HOME_EXISTS) and
-  uploads nothing. Replacing the home takes an explicit --route /.
+  the project home. Without --route, ship reads the published routes before
+  the upload: if they list / on the project host it exits 2
+  (PAGES_HOME_EXISTS); if the read fails or the listing is unreadable it
+  exits 1; either way nothing is uploaded. A home published after that read
+  is not detected. Replacing the home on purpose takes --route /.
   List routes with pages published before choosing a path.
   A positional slug is a legacy extra host. Prefixes ravi and ravi-* are reserved.
   --title is required. Pass exactly one of --body, --html, or --dir.
@@ -644,7 +647,7 @@ export class PagesCommands {
     @Option({
       flags: "--route <path>",
       description:
-        "Route to publish at. Omitted: / only while the project home is empty; pass --route / to replace a published home",
+        "Route to publish at. Omitted: / only if the routes read before upload list no home there; --route / replaces the home",
     })
     route?: string,
     @Option({ flags: "--entrypoint <path>", description: "Package entrypoint path (default: index.html)" })
@@ -2707,31 +2710,49 @@ async function resolveShipHost(
 
 const SHIP_HOME_EXISTS_HEADLINE =
   "The project home (/) is already published. Without --route, pages ship would replace it. Nothing was uploaded.";
+const SHIP_LISTING_INVALID_HEADLINE =
+  "pages ship without --route could not read the published routes, so it cannot tell whether / is free. Nothing was uploaded.";
 
 /**
- * Exit 2 when an implicit "/" would overwrite a published home. The listing
- * is the Console's active routes; a failed listing propagates and nothing is
- * uploaded.
+ * Guard for an implicit "/": read the Console's published routes before the
+ * page kit or any upload. A home listed on the target host exits 2; a listing
+ * that cannot be read strictly exits 1; a failed request propagates. The read
+ * is a point in time: a home published after it is not detected.
+ * Messages carry only the host slug, the route and the release number, never
+ * text a publisher chose (such as a title).
  */
 async function refuseImplicitHomeReplacement(
   input: { console?: string; project: string; site: PageSitePayload; slug: string },
   asJson: boolean | undefined,
   deps: PagesCommandDeps,
 ): Promise<void> {
-  const published = await listPublishedPages({ console: input.console, project: input.project }, deps);
+  const listing = await readPublishedRouteListing({ console: input.console, project: input.project }, deps);
+  if (!listing.ok) {
+    contractFail("pages ship", "PAGES_PUBLISHED_LISTING_INVALID", SHIP_LISTING_INVALID_HEADLINE, {
+      asJson,
+      details: {
+        retryable: false,
+        refusalReason: listing.reason,
+        suggestedAction: "Pass --route explicitly, or retry once ravi pages published returns the routes.",
+        issues: [SHIP_LISTING_INVALID_HEADLINE, listing.reason].map((message) => ({
+          path: [],
+          code: "PAGES_PUBLISHED_LISTING_INVALID",
+          message,
+        })),
+      },
+      diagnostic: errorDiagnostic(SHIP_LISTING_INVALID_HEADLINE, { operation: "pages ship" }),
+    });
+  }
   const siteId = stringValue(input.site.id);
-  const home = published.pages.find((page) => {
-    const onSite =
-      (siteId !== null && stringValue(page.siteId) === siteId) || stringValue(page.siteSlug) === input.slug;
-    const path = stringValue(page.path);
-    return onSite && path !== null && normalizePageRoutePath(path) === "/";
-  });
+  const home = listing.rows.find(
+    (row) =>
+      ((siteId !== null && row.siteId === siteId) || row.siteSlug === input.slug) &&
+      normalizePageRoutePath(row.path) === "/",
+  );
   if (!home) return;
-  const homeTitle = stringValue(home.title);
-  const releaseNumber = typeof home.releaseNumber === "number" ? home.releaseNumber : undefined;
   const lines = [
     SHIP_HOME_EXISTS_HEADLINE,
-    `Current home: ${homeTitle ? `"${homeTitle}" ` : ""}on ${input.slug}${releaseNumber !== undefined ? ` (release ${releaseNumber})` : ""}.`,
+    `Current home: route / on ${input.slug}${home.releaseNumber !== null ? `, release ${home.releaseNumber}` : ""}.`,
     "To publish a new page, pass its own route: --route /<path>.",
     "To replace the home on purpose, pass --route / explicitly.",
     `List the routes first: ravi pages published --project ${input.project} --json`,
@@ -2742,8 +2763,6 @@ async function refuseImplicitHomeReplacement(
     details: {
       retryable: false,
       suggestedAction: "Pass --route /<path> for a new page, or --route / to replace the home on purpose.",
-      site: input.slug,
-      route: "/",
       issues: lines.map((message) => ({ path: [], code: "PAGES_HOME_EXISTS", message })),
     },
     diagnostic: errorDiagnostic(SHIP_HOME_EXISTS_HEADLINE, { operation: "pages ship" }),

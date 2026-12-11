@@ -11,10 +11,14 @@
   and `ravi-*` MUST NOT be created.
 - `pages ship` without `--route` MUST exit 2 with `PAGES_HOME_EXISTS` and
   call neither the page kit nor the upload when the published routes list `/`
-  on the target host; `/` on another host of the project MUST NOT refuse;
-  `--route /` MUST publish without listing routes; a failed listing MUST
-  upload nothing (`pages ship without --route does not replace a published
-  home` in `src/cli/commands/pages.test.ts`).
+  on the target host, matched by site id alone or slug alone, and its output
+  MUST NOT carry the listed title; a listing without a pages/items list, or
+  with a row lacking path or host, MUST exit 1 with
+  `PAGES_PUBLISHED_LISTING_INVALID` and no kit or upload; a failed listing
+  request MUST surface its error with no kit or upload; `/` on another host
+  of the project MUST NOT refuse; `--route /` and a host created by the same
+  ship MUST publish without listing routes (`pages ship without --route does
+  not replace a published home` in `src/cli/commands/pages.test.ts`).
 - `pages ship` without `--execute` MUST ensure the host (the project default
   host, or the explicit legacy slug) then publish+activate. It MUST NOT exit 3 with
   `WRITE_REQUIRES_EXECUTE` and MUST talk to Console when args are valid.

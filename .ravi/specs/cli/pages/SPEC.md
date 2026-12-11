@@ -91,12 +91,17 @@ contract errors rethrow first, recognizable Console not-found failures map to
     project's default Pages host: a listed site with `isDefault`, otherwise
     the project-owned slug `<orgSlug>-<projectSlug>` (created once, with
     `isDefault`, when it is missing and the slug is computable). `--title`
-    MUST NOT become a host slug. Without `--route` the ship targets `/`, and
-    when the Console's published routes already list `/` on that host it MUST
-    refuse with exit 2 `PAGES_HOME_EXISTS` before the page kit or any upload;
-    an explicit `--route /` replaces the home without that listing, a `/` on
-    another host of the project does not refuse, and a failed listing fails
-    the ship with nothing uploaded. A positional slug
+    MUST NOT become a host slug. Without `--route` the ship targets `/` and
+    reads the published routes before the page kit or any upload: when they
+    list `/` on the target host (by site id or slug) it MUST exit 2
+    `PAGES_HOME_EXISTS`, naming only host, route and release number (never a
+    title); when the listing has no pages/items list, or a row without a
+    path or a host, it MUST exit 1 `PAGES_PUBLISHED_LISTING_INVALID`; a failed
+    request MUST fail the ship; in every case nothing is uploaded. An
+    explicit `--route /` replaces the home without that listing, a host
+    created by the same ship is not listed, and `/` on another host of the
+    project does not refuse. A home published after the read is not
+    detected; this guard is not a lock between writers. A positional slug
     is a legacy extra host: it MAY create or reuse that slug and MUST warn.
     Host slugs `ravi` and `ravi-*` MUST NOT be created.
     Every source (`--body`, `--html` and `--dir`) is materialized as a private
