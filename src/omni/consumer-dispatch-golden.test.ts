@@ -1073,10 +1073,30 @@ const scenarios: Scenario[] = [
       routeResult = dmRoute(PHONE_A);
     },
     run: async (consumer) => {
-      publishSessionPromptError = new Error("nats down");
+      // Refused before writing (typed): the prompt is proven not queued, so a redelivery may dispatch it.
+      consumer["inboundRetryDelay"] = async () => {};
+      publishSessionPromptError = new actualSessionStreamModule.SessionPromptPublishTimeoutError({
+        phase: "connect",
+        attempts: 0,
+        messageId: undefined,
+        waitedMs: 10_000,
+        cause: new Error("TIMEOUT"),
+      });
       await deliverMessage(consumer, dmPayload("d-p1", "oi"));
       publishSessionPromptError = null;
       await deliverMessage(consumer, dmPayload("d-p1", "oi"));
+    },
+  },
+  {
+    name: "an unconfirmed publication failure is not reopened by a redelivery",
+    setup: () => {
+      routeResult = dmRoute(PHONE_A);
+    },
+    run: async (consumer) => {
+      publishSessionPromptError = new Error("nats down");
+      await deliverMessage(consumer, dmPayload("d-p6", "oi"));
+      publishSessionPromptError = null;
+      await deliverMessage(consumer, dmPayload("d-p6", "oi"));
     },
   },
   {

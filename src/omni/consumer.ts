@@ -16,6 +16,7 @@ import { AckPolicy, DeliverPolicy, StringCodec, type JetStreamClient, type JetSt
 import { getNats, publish, nats } from "../nats.js";
 import { publishSessionPrompt } from "./session-stream.js";
 import {
+  abortableDelay,
   INBOUND_PROMPT_NOT_QUEUED_NOTICE,
   INBOUND_PROMPT_UNCONFIRMED_NOTICE,
   InboundFailureNoticeGate,
@@ -238,7 +239,7 @@ export class OmniConsumer {
   /** In-flight inbound keys: claimed before post-ledger dispatch, completed only on success/final no-turn. */
   private readonly inboundMessagesInFlight = new Map<string, number>();
   /** One failure notice per envelope and per conversation window (see InboundFailureNoticeGate). */
-  private readonly inboundFailureNotices = new InboundFailureNoticeGate();
+  private inboundFailureNotices = new InboundFailureNoticeGate();
   private readonly INBOUND_IN_FLIGHT_TTL_MS = 600_000;
 
   constructor(
@@ -377,6 +378,11 @@ export class OmniConsumer {
 
   private async delay(ms: number): Promise<void> {
     await new Promise((r) => setTimeout(r, ms));
+  }
+
+  /** Wait between inbound publish attempts; stops early when the publish deadline aborts. */
+  private inboundRetryDelay(ms: number, signal: AbortSignal): Promise<void> {
+    return abortableDelay(ms, signal);
   }
 
   /**
@@ -1106,10 +1112,9 @@ export class OmniConsumer {
     try {
       await publishInboundPromptWithRetry({
         publish: (options) => publishSessionPrompt(sessionName, dispatch.payload, options),
-        dedupKey,
-        delay: (ms) => this.delay(ms),
+        delay: (ms, signal) => this.inboundRetryDelay(ms, signal),
         onRetry: (attempt, error, waitMs) =>
-          log.warn("Prompt stream timed out for an inbound message; retrying", {
+          log.warn("Prompt stream refused an inbound message before writing; retrying", {
             sessionName,
             instanceId,
             attempt,
@@ -1120,21 +1125,24 @@ export class OmniConsumer {
       this.completeInboundMessage(dedupKey);
     } catch (err) {
       log.error("Failed to publish prompt", err);
+      const notQueued = err instanceof InboundPromptPublishError && err.outcome === "notQueued";
       if (!skipTurn) {
         await this.clearActiveTarget(sessionName);
       }
-      this.releaseInboundMessage(dedupKey);
-      // The JetStream event was acked on receipt, so nothing redelivers this message: tell the conversation it was
-      // not handled (or may be late) instead of leaving it silent.
+      // Proven not queued: a provider redelivery may dispatch it again. Otherwise the prompt may be in the stream,
+      // so a redelivery must not open it a second time.
+      if (notQueued) this.releaseInboundMessage(dedupKey);
+      else this.completeInboundMessage(dedupKey);
+      // The JetStream event was acked on receipt, so nothing in Ravi redelivers this message: tell the conversation
+      // what is known instead of leaving it silent.
       if (!skipTurn && dispatch.source) {
         const threadId = dispatch.source.threadId;
-        const unconfirmed = err instanceof InboundPromptPublishError && err.unconfirmed;
         const notify = this.inboundFailureNotices.claim({
-          envelopeKey: dedupKey,
+          envelopeKey: `${instanceId}:${event.id}`,
           conversationKey: `${instanceId}:${chatJid}:${threadId ?? ""}`,
         });
         if (notify) {
-          const notice = unconfirmed ? INBOUND_PROMPT_UNCONFIRMED_NOTICE : INBOUND_PROMPT_NOT_QUEUED_NOTICE;
+          const notice = notQueued ? INBOUND_PROMPT_NOT_QUEUED_NOTICE : INBOUND_PROMPT_UNCONFIRMED_NOTICE;
           try {
             await this.sender.send(instanceId, chatJid, notice, threadId);
           } catch (noticeError) {

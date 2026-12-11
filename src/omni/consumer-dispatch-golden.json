@@ -10609,13 +10609,210 @@
       "sendTyping": [
         ["instance-1", "5511999990001@s.whatsapp.net", true],
         ["instance-1", "5511999990001@s.whatsapp.net", false],
-        ["instance-1", "5511999990001@s.whatsapp.net", false],
         ["instance-1", "5511999990001@s.whatsapp.net", true]
       ],
       "markRead": [
         ["instance-1", "5511999990001@s.whatsapp.net", ["d-p1"]],
         ["instance-1", "5511999990001@s.whatsapp.net", ["d-p1"]]
       ]
+    },
+    "abort": []
+  },
+  "an unconfirmed publication failure is not reopened by a redelivery": {
+    "prompts": [],
+    "commitRoute": [
+      {
+        "matched": {
+          "agentId": "main",
+          "agent": {
+            "id": "main",
+            "cwd": "<state>/agent",
+            "dmScope": "main",
+            "mode": "active"
+          },
+          "dmScope": "main",
+          "sessionKey": "agent:main:main"
+        },
+        "params": {
+          "phone": "5511999990001",
+          "isGroup": false
+        }
+      }
+    ],
+    "pendingSaves": [],
+    "contactScope": [["5511999990001", "main"]],
+    "routeRejected": [],
+    "routeResolved": [
+      {
+        "sessionKey": "agent:main:whatsapp:main:dm:5511999990001",
+        "sessionName": "dm-5511999990001",
+        "agentId": "main",
+        "timestamp": 1790000000000,
+        "source": {
+          "channel": "whatsapp",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "threadId": null,
+          "messageId": "d-p6",
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "contactId": null,
+          "actorAgentId": null,
+          "platformIdentityId": null,
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "identityConfidence": null,
+          "identityProvenance": {
+            "source": "omni.message.received",
+            "eventId": "evt-d-p6",
+            "instanceId": "instance-1",
+            "accountId": "main"
+          }
+        },
+        "payloadJson": {
+          "sessionKey": "agent:main:whatsapp:main:dm:5511999990001",
+          "sessionName": "dm-5511999990001",
+          "agentId": "main",
+          "dmScope": "per-peer",
+          "route": {
+            "pattern": "5511999990001",
+            "priority": 0,
+            "policy": null,
+            "dmScope": null,
+            "session": "dm-5511999990001"
+          },
+          "peerKind": "dm",
+          "groupId": null,
+          "threadId": null
+        }
+      }
+    ],
+    "runtimeTrace": [],
+    "channelTrace": [
+      {
+        "sessionKey": "agent:main:main",
+        "sessionName": null,
+        "agentId": "main",
+        "timestamp": 1790000000000,
+        "source": {
+          "channel": "whatsapp",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "threadId": null,
+          "messageId": "d-p6",
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "contactId": null,
+          "actorAgentId": null,
+          "platformIdentityId": null,
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "identityConfidence": null,
+          "identityProvenance": {
+            "source": "omni.message.received",
+            "eventId": "evt-d-p6",
+            "instanceId": "instance-1",
+            "accountId": "main"
+          }
+        },
+        "payloadJson": {
+          "eventId": "evt-d-p6",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "omniType": "message.received",
+          "instanceId": "instance-1",
+          "channelType": "whatsapp-baileys",
+          "contentType": "text",
+          "isGroup": false,
+          "senderId": "5511999990001",
+          "resolvedSenderPhone": "5511999990001",
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "contactId": null,
+          "actorAgentId": null,
+          "platformIdentityId": null,
+          "pluginReceivedAtMs": null,
+          "consumerHandlerStartedAt": "<time>",
+          "consumerLagMs": null,
+          "chatName": null,
+          "routePhone": "5511999990001"
+        },
+        "preview": "oi"
+      }
+    ],
+    "natsEmits": [],
+    "typingStarts": [
+      [
+        "dm-5511999990001",
+        {
+          "instanceId": "instance-1",
+          "to": "5511999990001@s.whatsapp.net"
+        }
+      ]
+    ],
+    "sessionParticipants": [
+      {
+        "sessionKey": "agent:main:whatsapp:main:dm:5511999990001",
+        "ownerType": "unknown",
+        "ownerId": null,
+        "platformIdentityId": null,
+        "role": "unknown",
+        "metadata": {
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "canonicalChatId": "<chat-id>"
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "messageMeta": [
+      [
+        "d-p6",
+        "5511999990001@s.whatsapp.net",
+        {
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "identityProvenance": {
+            "source": "omni.message.received",
+            "eventId": "evt-d-p6",
+            "instanceId": "instance-1",
+            "accountId": "main"
+          }
+        }
+      ]
+    ],
+    "subscriptions": {
+      "agent:main:whatsapp:main:dm:5511999990001": [
+        {
+          "chatId": "<chat-id>",
+          "role": "primary",
+          "attachedByType": "system",
+          "attachedReason": "inbound-route",
+          "outputTarget": true
+        }
+      ]
+    },
+    "activeTargets": [],
+    "clearedTargets": ["dm-5511999990001"],
+    "slash": [],
+    "sender": {
+      "send": [
+        [
+          "instance-1",
+          "5511999990001@s.whatsapp.net",
+          "Recebi sua mensagem, mas não consegui confirmar o processamento.",
+          null
+        ]
+      ],
+      "sendTyping": [
+        ["instance-1", "5511999990001@s.whatsapp.net", true],
+        ["instance-1", "5511999990001@s.whatsapp.net", false],
+        ["instance-1", "5511999990001@s.whatsapp.net", false]
+      ],
+      "markRead": [["instance-1", "5511999990001@s.whatsapp.net", ["d-p6"]]]
     },
     "abort": []
   },
@@ -10806,7 +11003,7 @@
         [
           "instance-1",
           "120363000000000001@g.us",
-          "Não consegui processar sua mensagem agora. Pode reenviar?",
+          "Recebi sua mensagem, mas não consegui confirmar o processamento.",
           "topic-7"
         ]
       ],
