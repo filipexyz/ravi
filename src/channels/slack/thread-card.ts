@@ -268,13 +268,13 @@ function decisionBlocks(decisions: readonly SlackThreadCardDecision[]): SlackBlo
     const labels = options.map((option) => option.label);
     const repeated = new Set(labels.filter((label, at) => labels.indexOf(label) !== at));
     const shownLabel = (label: string, at: number) => (repeated.has(label) ? `${at + 1}. ${label}` : label);
-    // A full text that says more than its label, and a label long enough for the client to abbreviate on its button,
-    // are written out whole here: the person sees every option's effect before the click, whatever the button shows.
+    // A full text that says more than its label, and a button text (with its number) long enough for the client to
+    // abbreviate, are written out whole here: the person sees every option's effect before the click, whatever the button shows.
     const details = options
       .map((option, at) =>
         option.fullText.trim() !== option.label.trim()
           ? `${shownLabel(option.label, at)}: ${option.fullText}`
-          : option.label.length > SLACK_BUTTON_VISIBLE_CHARS
+          : shownLabel(option.label, at).length > SLACK_BUTTON_VISIBLE_CHARS
             ? shownLabel(option.label, at)
             : null,
       )

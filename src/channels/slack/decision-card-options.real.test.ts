@@ -797,6 +797,47 @@ describe("an option click, end to end with the real store and resolver", () => {
     }
   });
 
+  it("a repeated label is measured as its button shows it, with its number: past the limit, number and full text are written out", async () => {
+    const origin = await thread();
+    const option = (id: string, label: string) => ({ id, label, fullText: label, risk: "none" as const });
+    const detailsOf = (blocks: Array<Record<string, any>>, index: number) =>
+      blocks
+        .filter((block) => String(block.block_id).startsWith(`ravi_decision_details_${index}`))
+        .map((block) => block.text.text)
+        .join("\n");
+    // The case of the review: 30-character labels, each twice, become 33-character buttons whose target is past 30.
+    const alaA = "Consultar o relatório da ala A";
+    const alaB = "Consultar o relatório da ala B";
+    expect([alaA.length, alaB.length]).toEqual([30, 30]);
+    const wards = await ask(origin, "alas", {
+      kind: "single",
+      question: "Qual relatório consultar?",
+      options: [option("op0", alaA), option("op1", alaB), option("op2", alaA), option("op3", alaB)],
+      recommendation: null,
+    });
+    // The boundary: a repeated 27-character label shows 30 on its button and needs no detail; 28 shows 31 and does.
+    const short = "Consultar o relatório ala C";
+    const edge = "Consultar o relatório alas D";
+    expect([short.length, edge.length]).toEqual([27, 28]);
+    await ask(origin, "fronteira", {
+      kind: "single",
+      question: "Qual?",
+      options: [option("c0", short), option("c1", short), option("d0", edge), option("d1", edge)],
+      recommendation: null,
+    });
+    const card = buildSlackThreadCard("Decide", {
+      status: "waiting",
+      decisions: slackThreadCardDecisions(listDecisions({ type: "thread", id: REQUEST }, true)),
+    });
+    for (const blocks of [card.blocks, card.fallbackBlocks] as Array<Array<Record<string, any>>>) {
+      const shown = JSON.stringify(blocks);
+      // Each number is bound to its whole text before the click, and the buttons stay.
+      expect(detailsOf(blocks, 1).split("\n")).toEqual([`1. ${alaA}`, `2. ${alaB}`, `3. ${alaA}`, `4. ${alaB}`]);
+      for (const id of ["op0", "op1", "op2", "op3"]) expect(shown).toContain(`${wards.id}:${wards.revision}:${id}`);
+      expect(detailsOf(blocks, 2).split("\n")).toEqual([`3. ${edge}`, `4. ${edge}`]);
+    }
+  });
+
   it("finds a recorded click only by its decision and its own id", async () => {
     const origin = await thread();
     const decision = await ask(origin, "model");
