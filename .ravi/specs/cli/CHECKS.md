@@ -373,9 +373,13 @@ test identity and platform evidence, not only totals.
   test and through the real CLI; the queue record comes from its fields; a status, title, model, turn reason, wait
   kind, tool name and request id holding `]` or `·` are quoted. Mutants killed: wait ref in the queue record
   unquoted, token values always bare, the producer's text printed again, the wait repeated inside the queue record.
-  After the review of `1e47f20` (R1, R2): an older queue record with only its text, holding the wait ref, prints the
-  ref once (inside the record), and a record without it leaves the ref on the wait; an empty `Authorization:` header
+  After the review of `1e47f20` (R2): an empty `Authorization:` header
   followed by a public line in the model, the thread name, the parent and the title keeps that line in `sessions
   threads` and `sessions trace` (unit test; title and model also through the real CLI), and a real token after the
-  header is still redacted. Mutants killed: provider/model flattened before redaction, ref printed on the wait and in
-  the record, ref always dropped from the wait, name flattened before redaction, parent flattened before redaction.
+  header is still redacted. Mutants killed: provider/model flattened before redaction, name flattened before redaction,
+  parent flattened before redaction. After the review of `cb6c2ba` (R4, replacing R1 of `1e47f20` and R3 of `f89f26b`):
+  with an older queue record that has only its text, the wait always prints its ref, whatever the text holds (the ref
+  whole, a count equal to it, a count holding its digits, nothing, a ref past the 200-point cut), in the unit test and
+  through the real CLI with `describeSessionQueueState`; the same child with 27 saved and 2 claimed gives different
+  stdout for ref `27` and ref `2`. Mutants killed: ref dropped from the wait when the text holds it whole, ref dropped
+  when the text holds it as a count.

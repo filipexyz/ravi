@@ -252,9 +252,11 @@ violation, not a softer success.
   embeds a wait ref unquoted, so it is not printed; an older record without the
   fields keeps its text, quoted), and an open thread with no record says so
   instead of reading as idle. A wait ref is printed quoted and redacted like a
-  preview, once per line (the queue record leaves out the wait the line already
-  shows; an older record whose quoted text already holds the ref takes it, and
-  the wait leaves it out). On a thread line every value that is not a token (letters, digits,
+  preview, and the wait always prints it (the queue record rebuilt from its
+  fields leaves out the wait the line already shows). An older record with only
+  its text is opaque: the ref may appear twice on that line (once on the wait,
+  once inside the quoted text), never zero times; the renderer never tests
+  whether one text contains the other. On a thread line every value that is not a token (letters, digits,
   `_ . : / # @ + -`) is quoted: name, status, title, runtime, turn state and
   reason, wait kind, tool name, host reason, request id. Provider, model,
   name and parent are each redacted as written, line breaks included, and only

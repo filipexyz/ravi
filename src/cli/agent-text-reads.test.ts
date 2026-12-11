@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { gc } from "bun";
 import { hasAgentTextRenderer, renderAgentSuccessText } from "./agent-text.js";
-import { containsWholeToken, isReadResult, READ_RENDERERS } from "./agent-text-reads.js";
+import { isReadResult, READ_RENDERERS } from "./agent-text-reads.js";
 import { free, one, QUOTE_MARK, quoted } from "./agent-text-format.js";
 import { buildSkillVisibilitySnapshot, markLoadedFromRaviSkillToolCall } from "../runtime/skill-visibility.js";
 
@@ -907,74 +907,41 @@ describe("fatia 2: what the Codex review asked", () => {
     expect(l13).not.toContain("retorno ao pai pendente ·");
   });
 
-  it("Codex (1e47f20, R1): a queue record with only its text carries the wait ref once, never beside the wait too", () => {
-    const ref = "revisao editorial 27";
-    const legacy = {
-      ...threads.threads[0],
-      wait: { kind: "review", ref, since: null },
-      queue: { sessionName: "main-t-11", text: `idle; waiting (review ${ref})` },
-    };
-    // Control: the text does not carry the ref, so the wait keeps it.
-    const other = {
-      ...threads.threads[0],
-      childSessionName: "main-t-12",
-      wait: { kind: "review", ref, since: null },
-      queue: { sessionName: "main-t-12", text: "idle" },
-    };
-    const out = render("sessions threads", { ...threads, threads: [legacy, other] });
-    const line = (name: string) => out.split("\n").find((l) => l.startsWith(`- ${name} `)) ?? "";
-    expect(line("main-t-11").split(ref)).toHaveLength(2);
-    expect(line("main-t-11")).toContain(`[fila ${JSON.stringify(`idle; waiting (review ${ref})`)}]`);
-    expect(line("main-t-11")).toContain("espera review ·");
-    expect(line("main-t-12").split(ref)).toHaveLength(2);
-    expect(line("main-t-12")).toContain(`espera review ${JSON.stringify(ref)}`);
-    expect(line("main-t-12")).toContain('[fila "idle"]');
-  });
-
-  it("Codex (f89f26b, R3): the wait drops its ref only when the queue text shows the whole ref, never a piece of a word", () => {
-    // [queue text, wait ref, anchor dropped?]
-    const cases: [string, string, boolean][] = [
-      ["idle; 127 saved requests waiting (no_slot)", "27", false],
-      ["idle; waiting (review 27)", "27", true],
-      ["idle; waiting (review ref-27 x)", "27", false],
-      ["idle; waiting (review x27)", "27", false],
-      ["idle; waiting (review 270)", "27", false],
-      ["idle; waiting (review pr-270)", "pr-27", false],
-      ["idle; waiting (review pr-27)", "pr-27", true],
-      ["idle; waiting (review a.b*(c)+?[d])", "a.b*(c)+?[d]", true],
-      ["idle; waiting (review a.b*(c)+?[d]x)", "a.b*(c)+?[d]", false],
-      ["idle; waiting (review revisão)", "revisão", true],
-      ["idle; waiting (review revisãoX)", "revisão", false],
-      ["idle; waiting (review revis\u00e3o)", "revis", false],
-      ["idle; waiting (review 27\u0301)", "27", false],
-      ["idle; waiting (review 🚀27)", "27", false],
-      ["idle; waiting (review 27🚀)", "27", false],
-      ["idle; waiting (review 🚀)", "🚀", true],
+  it("Codex (cb6c2ba, R4): with a text-only queue record the wait always prints its ref, never deduced from the text", () => {
+    // [queue text, wait ref]: the ref whole in the text, a count equal to the ref, a count holding its digits, the ref
+    // absent, the ref cut by the 200-point limit. In every case the anchor stays and the text is printed quoted.
+    const cases: [string, string][] = [
+      ["idle; waiting (review 27)", "27"],
+      ["idle; 27 saved requests; 2 resuming; waiting (review 27)", "27"],
+      ["idle; 27 saved requests; 2 resuming; waiting (review 2)", "2"],
+      ["idle; 127 saved requests waiting (no_slot)", "27"],
+      ["idle", "revisao editorial 27"],
+      [`idle; ${"x".repeat(185)} waiting (review 27)`, "27"],
+      ["idle; waiting (review a.b*(c)+?[d])", "a.b*(c)+?[d]"],
+      ["idle; waiting (review 🚀)", "🚀"],
     ];
-    for (const [text, ref, dropped] of cases) {
+    const lines = new Map<string, string>();
+    for (const [text, ref] of cases) {
       const thread = {
         ...threads.threads[0],
         wait: { kind: "review", ref, since: null },
         queue: { sessionName: "main-t-11", text },
       };
       const line = render("sessions threads", { ...threads, threads: [thread] }).split("\n")[1];
-      const anchor = `espera review ${JSON.stringify(ref)}`;
-      if (dropped) expect({ text, ref, line }).toMatchObject({ line: expect.not.stringContaining(anchor) });
-      else expect({ text, ref, line }).toMatchObject({ line: expect.stringContaining(anchor) });
-      expect(line).toContain(`[fila ${JSON.stringify(text)}]`);
+      expect({ text, ref, line }).toMatchObject({
+        line: expect.stringContaining(`espera review ${JSON.stringify(ref)}`),
+      });
+      expect(line).toContain("[fila ");
+      lines.set(`${text}|${ref}`, line);
     }
-    // The edge rule itself: start and end of the text count as edges; an empty ref never counts as shown.
-    expect(containsWholeToken("27", "27")).toBe(true);
-    expect(containsWholeToken("127 then 27", "27")).toBe(true);
-    expect(containsWholeToken("127 then 272", "27")).toBe(false);
-    expect(containsWholeToken("x", "")).toBe(false);
-    // A ref cut by the 200-point limit of the record (the text ends in `…`) keeps the anchor.
-    const long = `idle; ${"x".repeat(185)} waiting (review 27)`;
-    const cutLine = render("sessions threads", {
-      ...threads,
-      threads: [{ ...threads.threads[0], wait: { kind: "review", ref: "27", since: null }, queue: { text: long } }],
-    }).split("\n")[1];
-    expect(cutLine).toContain('espera review "27"');
+    // The same counts with ref 27 and ref 2 give two different lines: the count never stands in for the ref.
+    expect(lines.get("idle; 27 saved requests; 2 resuming; waiting (review 27)|27")).not.toBe(
+      lines.get("idle; 27 saved requests; 2 resuming; waiting (review 2)|2"),
+    );
+    // The ref whole in the text shows twice (anchor and opaque text), never zero times.
+    const twice = lines.get("idle; waiting (review 27)|27") ?? "";
+    expect(twice).toContain('espera review "27"');
+    expect(twice).toContain(`[fila ${JSON.stringify("idle; waiting (review 27)")}]`);
   });
 
   it("Codex (1e47f20, R2): an empty Authorization header in a model, a name or a parent keeps the public line after it", () => {

@@ -203,24 +203,6 @@ function queueOf(queue: unknown, waitShown: boolean, now: number): string | null
   return `[fila: ${parts.join("; ")}]`;
 }
 
-/**
- * Characters that may sit right before or after a ref for it to count as written whole in a queue text: the producer
- * writes `waiting (<kind> <ref>)`. Anything else beside it (a letter, a digit, a mark, `-`, `_`, `.`, `/`, `#`, `…`)
- * may make it part of a longer word, so the ref does not count as shown (Codex review of f89f26b, R3).
- */
-const TOKEN_EDGE = /^[\s()[\]{}"',;]$/u;
-
-/** True when `needle` occurs in `hay` with a token edge (or the end of the text) on both sides. */
-export function containsWholeToken(hay: string, needle: string): boolean {
-  if (needle.length === 0) return false;
-  for (let at = hay.indexOf(needle); at !== -1; at = hay.indexOf(needle, at + 1)) {
-    const before = at === 0 ? "" : (Array.from(hay.slice(0, at)).at(-1) ?? "");
-    const after = Array.from(hay.slice(at + needle.length, at + needle.length + 2))[0] ?? "";
-    if ((before === "" || TOKEN_EDGE.test(before)) && (after === "" || TOKEN_EDGE.test(after))) return true;
-  }
-  return false;
-}
-
 function threadLines(threads: Rec[]): string[] {
   const now = Date.now();
   const lines: string[] = [];
@@ -239,20 +221,14 @@ function threadLines(threads: Rec[]): string[] {
       );
     }
     const waitShown = isRec(thread.wait) && Boolean(str(thread.wait.kind));
-    // One source for the wait ref on the line: an older queue record (text only) already carries it inside its quoted
-    // text, so the wait drops it there instead of printing it twice (Codex review of 1e47f20, R1).
-    // Compared as printed (redacted, one line, the text cut where the record is cut): a ref cut out of the text stays.
-    // Only the whole ref counts, never a piece of a longer word: ref `27` inside a count `127` or inside `pr-270` keeps
-    // the wait's anchor (Codex review of f89f26b, R3). In doubt the anchor stays: a repeat costs a word, a drop hides it.
-    const legacy = legacyQueueText(thread.queue);
-    const waitRef = isRec(thread.wait) ? raw(thread.wait.ref) : null;
-    const refInQueueText =
-      legacy !== null && waitRef !== null && containsWholeToken(free(legacy, QUEUE_TEXT_MAX), free(waitRef, 1_000_000));
+    // The wait always prints its ref. An older queue record (text only) is opaque: it may hold the ref too, so the ref can
+    // show twice on that line, never zero times. No test of whether one text contains the other (Codex reviews of
+    // 1e47f20 R1, f89f26b R3 and cb6c2ba R4: a substring, a token and a count each passed for the ref).
     if (isRec(thread.wait) && str(thread.wait.kind)) {
       const wait = thread.wait;
       const since = minutesSince(wait.since, now);
       parts.push(
-        `espera ${tok(wait.kind, 30)}${str(wait.ref) && !refInQueueText ? ` ${q(wait.ref, 80)}` : ""}${since ? ` ${since}` : ""}${utcDateTime(wait.deadlineAt) ? ` · prazo ${utcDateTime(wait.deadlineAt)}` : ""}${wait.parentInformed === true ? " (pai avisado)" : ""}`,
+        `espera ${tok(wait.kind, 30)}${str(wait.ref) ? ` ${q(wait.ref, 80)}` : ""}${since ? ` ${since}` : ""}${utcDateTime(wait.deadlineAt) ? ` · prazo ${utcDateTime(wait.deadlineAt)}` : ""}${wait.parentInformed === true ? " (pai avisado)" : ""}`,
       );
     }
     const decisions = count(thread.openDecisionCount);
