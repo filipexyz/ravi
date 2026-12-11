@@ -289,7 +289,7 @@ answered at once and privately.
   message exists to react to or anchor a status on.
 - A message typed with `#<name>` is expanded by the same shared step
   (`src/commands/inbound.ts`) after the route and the sender are resolved and before
-  the channel adds its header, from the text the person wrote. On Slack, the start is the start of the body after any recognized delivery prefix. Thus `>> #resumo a` invokes the command; `olha isso #resumo a` and a quoted line do not. A message of a bot or
+  the channel adds its header, from the text the person wrote. On Slack, the start is the start of the body after any recognized delivery prefix. Thus `>> #resumo a` invokes the command; `olha isso #resumo a` and a quoted line do not. The `!!` (skip-turn) prefix is recognised the same way: the command is prepared and its prompt carries the skip-turn mark, so the message is recorded as the person's without a turn of its own, and the trace says invoked. A message of a bot or
   of an agent is never an invocation. A command that fails to render (disabled,
   ambiguous) is said in the chat, as on WhatsApp. In Slack a `#word` that cannot be
   a command name (`#urgente!`, `#é-isso`) is ordinary text, as it was before: only

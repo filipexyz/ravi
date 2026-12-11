@@ -480,6 +480,28 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
     }
   });
 
+  it("ignores a thread timestamp in the raw slash payload when setting the reply target", async () => {
+    const envelope = slashEnvelope("env-extra-thread", "resumo texto");
+    (envelope.payload as Record<string, unknown>).thread_ts = "1713000000.000900";
+    await service().handleEnvelope(envelope);
+    expect(published).toHaveLength(1);
+    const source = published[0]!.payload.source as Record<string, unknown>;
+    expect(source.chatId).toBe("C1");
+    expect(source.threadId).toBeUndefined();
+  });
+
+  it("carries the skip-turn mark of a `!!` prefix with the command, and a quote still invokes nothing", async () => {
+    const runner = service();
+    await runner.handleEnvelope(messageEnvelope("env-skip", "!! #resumo calado", { ts: "1713000000.000992" }));
+    expect(published).toHaveLength(1);
+    expect(commandsOf(published[0])).toHaveLength(1);
+    expect(String(published[0]!.payload.prompt)).toContain("Resuma em tres linhas: calado");
+    expect(published[0]!.payload._skipTurn).toBe(true);
+    expect(traceEvents("command.invoked")).toHaveLength(1);
+    await runner.handleEnvelope(messageEnvelope("env-quote", "> #resumo citado", { ts: "1713000000.000993" }));
+    expect(commandsOf(published[1])).toEqual([]);
+  });
+
   it("answers in a DM too, in the session of the person's DM", async () => {
     const runner = service();
     await slash(runner, "env-dm", "resumo x", { channel: "D0DM" });
