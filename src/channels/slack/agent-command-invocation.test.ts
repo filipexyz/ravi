@@ -565,6 +565,57 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
     expect(chatPosts).toEqual([]);
   });
 
+  describe("the raw allowance of a slash text, in UTF-16 code units, whitespace included", () => {
+    const WHOLE_TEXT_TOO_LONG =
+      "O texto completo do comando ultrapassa o limite aceito. Encurte o texto e tente novamente.";
+    const daemonCommands = () => events.filter((event) => event.topic === "ravi.inbound.command").length;
+    let counter = 0;
+
+    /** One refused delivery: an empty ack, ONE private sentence, nothing in the chat, nothing published or sent to the daemon. */
+    async function expectWholeTextRefused(text: string, accepts: boolean) {
+      counter += 1;
+      const before = { published: published.length, said: sentToPerson().length, chat: chatPosts.length };
+      const commandsBefore = daemonCommands();
+      const { calls } = await slash(service(), `env-whole-${counter}`, text, { accepts });
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.payload).toBeUndefined();
+      expect(sentToPerson().slice(before.said)).toEqual([WHOLE_TEXT_TOO_LONG]);
+      expect(chatPosts).toHaveLength(before.chat);
+      expect(published).toHaveLength(before.published);
+      expect(daemonCommands()).toBe(commandsBefore);
+    }
+
+    /** One accepted delivery: a single new turn whose argument is as typed, and nothing said privately. */
+    async function expectRuns(text: string, argumentText: string) {
+      counter += 1;
+      const before = { published: published.length, said: sentToPerson().length };
+      await slash(service(), `env-whole-${counter}`, text);
+      expect(published).toHaveLength(before.published + 1);
+      expect(commandsOf(published.at(-1))[0]?.arguments).toBe(argumentText);
+      expect(sentToPerson()).toHaveLength(before.said);
+    }
+
+    for (const accepts of [true, false]) {
+      it(`refuses the whole text when the argument is also past 500 (accepts_response_payload=${accepts})`, async () => {
+        // 4,001 units and a 3,994 code-point argument: the whole text wins.
+        await expectWholeTextRefused(`resumo ${"x".repeat(3994)}`, accepts);
+      });
+    }
+
+    it("counts the whitespace before the name and the whitespace after the argument", async () => {
+      await expectWholeTextRefused(`${" ".repeat(3993)}resumo a`, true);
+      await expectWholeTextRefused(`resumo a${" ".repeat(3993)}`, true);
+    });
+
+    it("counts UTF-16 code units, not bytes and not code points", async () => {
+      // Exactly 4,000 units: one turn, the argument is the single character, nothing said.
+      await expectRuns(`resumo${" ".repeat(3993)}中`, "中");
+      await expectRuns(`resumo${" ".repeat(3992)}😀`, "😀");
+      // One more unit (the emoji is two): the whole text is past the allowance.
+      await expectWholeTextRefused(`resumo${" ".repeat(3993)}😀`, true);
+    });
+  });
+
   it("answers in a DM too, in the session of the person's DM", async () => {
     const runner = service();
     await slash(runner, "env-dm", "resumo x", { channel: "D0DM" });

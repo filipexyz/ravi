@@ -158,7 +158,7 @@ answered at once and privately.
 ### Invocation of a command of the agent
 
 - The first word after the command name decides the class, using the grammar of the
-  controls (`src/chat-commands/parse.ts`). A control word, with any case or accent
+  controls (`src/chat-commands/parse.ts`). A slash text is classified from its first 4,000 UTF-16 code units: an oversize text whose first word begins after that cut is classified from what was kept and is handled as a control. A control word, with any case or accent
   the grammar folds, is a control and never an invocation. Any other word that is a
   valid BARE command name (spec `commands`: no `#`, no namespace) is a candidate; one
   that is not (`#status`, `##resumo`, `/resumo`, `ns:resumo`) is no candidate and is
@@ -235,9 +235,12 @@ answered at once and privately.
   one), without the name or the separator: up to 500 (`SLACK_COMMAND_MAX_TEXT_LENGTH`)
   it is the command's argument as typed; past that nothing runs and the person is told
   on the response URL, whether or not Slack takes a payload in the ack. The text is
-  read whole up to `SLACK_COMMAND_RAW_TEXT_CAP` (4000, inclusive); past it nothing runs
-  and the person is told, privately, that the WHOLE text is too long (a sentence of its
-  own: the argument may be one letter); a control is published for the daemon cut to 500.
+  read whole up to `SLACK_COMMAND_RAW_TEXT_CAP`, which is 4,000 UTF-16 code units of the original Slack text, including leading and trailing whitespace (inclusive); past it nothing
+  runs and the person is told, privately, that the WHOLE text is too long (a sentence of
+  its own: the argument may be one letter), even when the argument is also past 500; a
+  control is published for the daemon cut to 500. A slash text is classified from its first
+  4,000 UTF-16 code units. An oversize text whose first word begins after that cut is
+  classified from what was kept and is handled as a control.
 - What the person typed MUST reach the renderer, the command's metadata and the trace
   as typed (spaces, line breaks, mentions as `<@U…>`); only text meant for a reader,
   never the command's, has mentions rewritten to names.
