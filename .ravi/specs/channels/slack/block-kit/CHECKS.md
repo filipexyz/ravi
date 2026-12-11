@@ -65,13 +65,13 @@
   when it stops, with no Slack event ("arms the owner Home refresh on the Hub
   gateway transport").
 - When the gateway answers `Unsupported Slack method` to `views.publish`, the
-  runner MUST stop the Home refresh for that gateway run with one warning, MUST
-  NOT call the method again on the next interval or on a manual open, and the
-  event polling MUST keep going ("stops the Home refresh once, without
-  retrying, when the gateway does not accept views.publish"). The refusal
-  belongs to the run that made the call: a refusal answered after that run
-  stopped MUST NOT switch off the next run ("ignores a views.publish refusal
-  that arrives after its gateway run ended"). Not part of this contract: a
+  Home does not update and the runner MUST NOT change behaviour: the timer
+  stays armed, the next interval and a manual open still call the method, the
+  event polling keeps going, and the warning appears at most once per run
+  ("keeps publishing the Home and polling when the gateway refuses
+  views.publish, warning once per run"); a refusal answered after a restart
+  MUST leave the next run publishing ("a views.publish refusal answered after
+  a restart leaves the next run publishing"). Not part of this contract: a
   Home on a gateway that does not support the method.
 - A thread MUST appear in the panel by its thread session name (or request id),
   never by its initial prompt, not even a one-line prompt ("lists the owner's

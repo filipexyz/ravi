@@ -958,15 +958,10 @@ export class SlackSocketModeService {
   private readonly homePublishInFlight = new Map<string, Promise<void>>();
   private readonly homePublishPending = new Map<string, Promise<void>>();
   /**
-   * Set when the Slack Web API in front of this runner (a Hub gateway) refuses `views.publish` as an unsupported
-   * method: the Home is then not published again for the rest of this gateway run (one warning, no retry per tick).
+   * Whether this run already warned that the gateway refuses `views.publish`. It only dedups the log line (reset on
+   * every start); it never changes what is published: the Home keeps being tried on every tick, open and tap.
    */
-  private homePublishUnsupported = false;
-  /**
-   * The current run of the Home refresh (bumped by every start): a `views.publish` answer that arrives after its run
-   * ended belongs to that run and must not switch off the next one.
-   */
-  private homePublishRun = 0;
+  private homePublishUnsupportedWarned = false;
   private opsSnapshotCache: { at: number; snapshot: OpsHealthSnapshot } | null = null;
   private reconcilingInbound = false;
   private readonly workDrain = new TrackedWorkDrain("slack.socket-mode");
@@ -1037,8 +1032,7 @@ export class SlackSocketModeService {
     this.setLifecycle("connecting", "opening_socket");
     this.warmLocalBotIdentity();
     this.startInboundReconciler();
-    this.homePublishRun += 1;
-    this.homePublishUnsupported = false;
+    this.homePublishUnsupportedWarned = false;
     if (this.running) this.opsHomeRefresher.start();
     this.loopPromise = this.runLoop();
   }
@@ -1732,8 +1726,7 @@ export class SlackSocketModeService {
    */
   startOpsHomeRefresh(): boolean {
     if (this.workDrain.status().phase !== "accepting") return false;
-    this.homePublishRun += 1;
-    this.homePublishUnsupported = false;
+    this.homePublishUnsupportedWarned = false;
     return this.opsHomeRefresher.start();
   }
 
@@ -2179,14 +2172,6 @@ export class SlackSocketModeService {
    * the envelope: Slack sends a new event the next time the tab opens.
    */
   private async publishDefaultAppHome(opened: SlackAppHomeOpened): Promise<void> {
-    if (this.homePublishUnsupported) {
-      log.debug("Slack App Home not published: this gateway does not accept views.publish", {
-        accountId: this.options.accountId,
-        userId: opened.userId,
-      });
-      return;
-    }
-    const run = this.homePublishRun;
     const agent = this.resolveAppHomeAgent(opened.userId);
     // The description is what the org directory shows, and the directory shows
     // only listed agents: an unlisted agent's Home shows its name alone.
@@ -2237,17 +2222,16 @@ export class SlackSocketModeService {
     } catch (error) {
       const slackError = error instanceof SlackApiError ? error.slackError : undefined;
       if (slackError === SLACK_GATEWAY_UNSUPPORTED_METHOD) {
-        // The answer of a run that already ended neither switches off the current run nor warns again.
-        if (run !== this.homePublishRun) {
-          log.debug("Slack App Home refusal from an ended gateway run ignored", { accountId: this.options.accountId });
-          return;
-        }
-        // A gateway without `views.publish` (spec "App Home do Dono", not part of the contract): stop trying for this
-        // run, say so once, and keep the event polling going.
-        if (!this.homePublishUnsupported) {
-          this.homePublishUnsupported = true;
-          this.opsHomeRefresher.stop();
+        // A gateway without `views.publish` (spec "App Home do Dono", not part of the contract): nothing changes in
+        // what is published; the warning is said at most once per run so the log is not flooded every minute.
+        if (!this.homePublishUnsupportedWarned) {
+          this.homePublishUnsupportedWarned = true;
           log.warn(SLACK_HOME_PUBLISH_UNSUPPORTED_MESSAGE, { accountId: this.options.accountId });
+        } else {
+          log.debug("Slack App Home not published: this gateway does not accept views.publish", {
+            accountId: this.options.accountId,
+            userId: opened.userId,
+          });
         }
         return;
       }

@@ -7824,8 +7824,14 @@ describe("Slack App Home", () => {
     }
   });
 
-  it("stops the Home refresh once, without retrying, when the gateway does not accept views.publish", async () => {
+  it("keeps publishing the Home and polling when the gateway refuses views.publish, warning once per run", async () => {
     const originalFetch = globalThis.fetch;
+    const originalWrite = process.stderr.write.bind(process.stderr);
+    let warnings = 0;
+    process.stderr.write = ((chunk: unknown, ...rest: unknown[]) => {
+      if (String(chunk).includes("este gateway não aceita views.publish")) warnings += 1;
+      return (originalWrite as (...args: unknown[]) => boolean)(chunk, ...rest);
+    }) as typeof process.stderr.write;
     let publishes = 0;
     let claims = 0;
     globalThis.fetch = (async (url: string | URL | Request) => {
@@ -7857,16 +7863,17 @@ describe("Slack App Home", () => {
       const processor = (transport as unknown as { options: { processor: SlackSocketModeService } }).options.processor;
 
       transport.start();
-      for (let wait = 0; wait < 200 && (publishes < 1 || processor.opsHomeRefreshActive); wait += 1) {
+      for (let wait = 0; wait < 200 && warnings < 1; wait += 1) {
         await new Promise((resolve) => setTimeout(resolve, 10));
       }
       expect(publishes).toBe(1);
-      expect(processor.opsHomeRefreshActive).toBe(false);
-
-      // The next interval and a manual open do not call the refused method again.
+      expect(warnings).toBe(1);
+      // Nothing is switched off: the timer stays armed, the next interval and a manual open still try.
+      expect(processor.opsHomeRefreshActive).toBe(true);
       await processor.refreshOwnerOpsHomes();
       await processor.handleEnvelope(homeOpenedEnvelope({ envelopeId: "Ev-unsupported" }), async () => {});
-      expect(publishes).toBe(1);
+      expect(publishes).toBe(3);
+      expect(warnings).toBe(1);
 
       // The event polling keeps going.
       const claimsBefore = claims;
@@ -7875,13 +7882,23 @@ describe("Slack App Home", () => {
       }
       expect(claims).toBeGreaterThan(claimsBefore);
       expect(transport.status().state).toBe("connected");
+
+      // A new run may warn once more.
+      await transport.stop();
+      transport.start();
+      for (let wait = 0; wait < 200 && warnings < 2; wait += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(warnings).toBe(2);
+      expect(processor.opsHomeRefreshActive).toBe(true);
       await transport.stop();
     } finally {
       globalThis.fetch = originalFetch;
+      process.stderr.write = originalWrite;
     }
   });
 
-  it("ignores a views.publish refusal that arrives after its gateway run ended", async () => {
+  it("a views.publish refusal answered after a restart leaves the next run publishing", async () => {
     const originalFetch = globalThis.fetch;
     let publishes = 0;
     let answerFirst!: (response: Response) => void;
@@ -7923,7 +7940,6 @@ describe("Slack App Home", () => {
       expect(publishes).toBe(1);
       await transport.stop();
       transport.start();
-      expect(processor.opsHomeRefreshActive).toBe(true);
 
       // The late refusal of run 1 lands while run 2 is live.
       answerFirst(Response.json({ error: "Unsupported Slack method" }, { status: 404 }));
