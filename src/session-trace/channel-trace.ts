@@ -514,13 +514,10 @@ export function recordPromptPublishFailedTrace(input: RecordPromptPublishFailedT
     status: input.outcome,
     timestamp: input.timestamp,
     ...sourceFields,
-    payloadJson: {
-      outcome: input.outcome,
-      code: input.code,
-      phase: input.phase,
-      source: input.payload.source,
-    },
+    // A failure event's payload is replaced by a normalized diagnostic, so the typed fields travel in the columns:
+    // status = outcome, error = code (or the outcome), preview = phase.
     error: input.code ?? input.outcome,
+    preview: input.phase ? `phase=${input.phase}` : null,
   });
 }
 

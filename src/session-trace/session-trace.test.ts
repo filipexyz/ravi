@@ -2,7 +2,12 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { attachChatToSession, getOrCreateSession, updateSessionName } from "../router/sessions.js";
 import { dbUpsertChat, getDb, closeRouterDb } from "../router/router-db.js";
-import { recordDeliveryTrace, recordResponseEmittedTrace, recordRouteRejectedTrace } from "./channel-trace.js";
+import {
+  recordDeliveryTrace,
+  recordPromptPublishFailedTrace,
+  recordResponseEmittedTrace,
+  recordRouteRejectedTrace,
+} from "./channel-trace.js";
 import { querySessionTrace } from "./query.js";
 import {
   recordAdapterRequestTrace,
@@ -664,6 +669,57 @@ describe("session trace query", () => {
 
     const without = recordAdapterRequestTrace({ ...base, runId: "run-no-signals", turnId: "turn-no-signals" });
     expect(getSessionTraceBlob(without!.requestBlobSha256)?.contentJson).not.toHaveProperty("signalsSurfaced");
+  });
+
+  it("records a channel inbound whose prompt could not be queued, with its typed outcome and cause", () => {
+    const sessionKey = "agent:main:publish-failed";
+    const sessionName = "main-publish-failed";
+    getOrCreateSession(sessionKey, "main", "/tmp/ravi-agent");
+    updateSessionName(sessionKey, sessionName);
+
+    const record = recordPromptPublishFailedTrace({
+      sessionName,
+      timestamp: 1_713_000_000_200,
+      payload: {
+        prompt: "[WhatsApp] oi",
+        source: { channel: "whatsapp-baileys", accountId: "main", chatId: "120363000000000001@g.us" },
+      },
+      outcome: "not_queued",
+      code: "PROMPT_PUBLISH_TIMEOUT",
+      phase: "infrastructure",
+    });
+
+    expect(record).not.toBeNull();
+    const [event] = listSessionEventsForTest(sessionKey);
+    expect(event?.eventType).toBe("prompt.publish_failed");
+    expect(event?.status).toBe("not_queued");
+    expect(event?.error).toBe("PROMPT_PUBLISH_TIMEOUT");
+    expect(event?.preview).toBe("phase=infrastructure");
+    // The prompt text stays out of the failure record.
+    expect(JSON.stringify(event)).not.toContain("[WhatsApp] oi");
+  });
+
+  it("records an unconfirmed publish failure without a code as unconfirmed, and nothing for an unknown session", () => {
+    const sessionKey = "agent:main:publish-unconfirmed";
+    const sessionName = "main-publish-unconfirmed";
+    getOrCreateSession(sessionKey, "main", "/tmp/ravi-agent");
+    updateSessionName(sessionKey, sessionName);
+
+    recordPromptPublishFailedTrace({ sessionName, payload: {}, outcome: "unconfirmed", code: null, phase: null });
+    const [event] = listSessionEventsForTest(sessionKey);
+    expect(event?.status).toBe("unconfirmed");
+    expect(event?.error).toBe("unconfirmed");
+    expect(event?.preview).toBeNull();
+
+    expect(
+      recordPromptPublishFailedTrace({
+        sessionName: "no-such-session",
+        payload: {},
+        outcome: "unconfirmed",
+        code: null,
+        phase: null,
+      }),
+    ).toBeNull();
   });
 
   it("records canonical and provider delivery receipt identity", () => {
