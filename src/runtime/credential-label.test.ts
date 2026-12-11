@@ -2,7 +2,12 @@ import { describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildRuntimeCredentialPoolsCheck } from "../cli/commands/doctor.js";
-import { displayRuntimeCredentialLabel, displayRuntimeCredentialText } from "./credential-label.js";
+import {
+  displayRuntimeCredentialIdentifier,
+  displayRuntimeCredentialLabel,
+  displayRuntimeCredentialText,
+  isRuntimeCredentialIdentifier,
+} from "./credential-label.js";
 import { formatRuntimeCredentialResolutionFailure } from "./credential-profile-env.js";
 import {
   explainRuntimeCredentialProviderFailure,
@@ -181,5 +186,74 @@ describe("source sweep: credential label interpolations go through the display f
       }
     }
     expect(offenders).toEqual([]);
+  });
+});
+
+// The forged provider a review used: stored as runtime_provider, it printed a Claude credential line.
+const FORGED_IDENTIFIER = "codex\n  status=healthy provider=claude auth=claude-oauth";
+
+describe("credential identifier fields (provider, upstream, auth method)", () => {
+  it("accepts the lowercase identifiers the product writes", () => {
+    for (const ok of [
+      "claude",
+      "codex",
+      "pi",
+      "grok",
+      "anthropic",
+      "openai",
+      "claude-oauth",
+      "api-key",
+      "codex-profile",
+      "provider-profile",
+      "a",
+      "x.y_z-1",
+    ]) {
+      expect(isRuntimeCredentialIdentifier(ok)).toBe(true);
+    }
+    expect(isRuntimeCredentialIdentifier("a".repeat(64))).toBe(true);
+  });
+
+  it("refuses a value with a line break, control, space, '=', uppercase, a leading separator, or over 64 characters", () => {
+    for (const bad of [
+      FORGED_IDENTIFIER,
+      "codex\n",
+      "\ncodex",
+      "a\rb",
+      "a\u2028b",
+      "a\u0085b",
+      "a\u0001b",
+      "a b",
+      "a\u00a0b",
+      "auth=claude-oauth",
+      "Claude",
+      "-codex",
+      ".codex",
+      "",
+      "a".repeat(65),
+    ]) {
+      expect(isRuntimeCredentialIdentifier(bad)).toBe(false);
+    }
+  });
+
+  it("prints a legacy forged value as one token: controls, blanks and '=' escaped", () => {
+    const shown = displayRuntimeCredentialIdentifier(FORGED_IDENTIFIER);
+    assertOneLogicalLine(shown);
+    expect(shown).toBe(
+      "codex\\u000a\\u0020\\u0020status\\u003dhealthy\\u0020provider\\u003dclaude\\u0020auth\\u003dclaude-oauth",
+    );
+    expect(shown).not.toMatch(/[\s=]/);
+    expect(displayRuntimeCredentialIdentifier("a\u00a0b")).toBe("a\\u00a0b");
+    expect(displayRuntimeCredentialIdentifier("claude-oauth")).toBe("claude-oauth");
+  });
+
+  it("doctor runtime.credential_pools prints a legacy forged provider as one token", () => {
+    const check = buildRuntimeCredentialPoolsCheck(
+      [{ runtimeProvider: FORGED_IDENTIFIER, total: 1, usable: 0, rejected: [] }],
+      Date.UTC(2026, 11, 1),
+    );
+    for (const line of [check.summary, ...(check.details ?? [])]) {
+      assertOneLogicalLine(line);
+      expect(line).not.toContain("status=healthy");
+    }
   });
 });

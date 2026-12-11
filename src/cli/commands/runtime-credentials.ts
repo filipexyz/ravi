@@ -26,6 +26,9 @@ import {
   resetRuntimeCredentialHealth,
   serializeRuntimeCredential,
   RuntimeCredentialLabelError,
+  RuntimeCredentialIdentifierError,
+  assertRuntimeCredentialIdentifiers,
+  displayRuntimeCredentialIdentifier,
   displayRuntimeCredentialLabel,
   displayRuntimeCredentialText,
   assertRuntimeCredentialLabelPrintable,
@@ -264,6 +267,32 @@ function failRuntimeCredentialLabel(op: string, err: RuntimeCredentialLabelError
   });
 }
 
+function failRuntimeCredentialIdentifier(op: string, err: RuntimeCredentialIdentifierError, asJson?: boolean): never {
+  contractFail(op, "USAGE_ERROR", err.message, {
+    asJson,
+    exitCode: 2,
+    details: {
+      field: err.field,
+      suggestedAction: "Use a lowercase identifier such as claude, codex, anthropic, claude-oauth or api-key",
+    },
+    diagnostic: errorDiagnostic(err.message, { operation: op }),
+  });
+}
+
+/** Refuse a provider, upstream or auth method as given (before any trim), with a `USAGE_ERROR` envelope. */
+function refuseUnsafeIdentifiers(
+  op: string,
+  fields: { runtimeProvider?: string; upstreamProvider?: string; authMethod?: string },
+  asJson: boolean | undefined,
+): void {
+  try {
+    assertRuntimeCredentialIdentifiers(fields);
+  } catch (err) {
+    if (err instanceof RuntimeCredentialIdentifierError) failRuntimeCredentialIdentifier(op, err, asJson);
+    throw err;
+  }
+}
+
 /** Refuse an unsafe label as given (before any trim), with the same `USAGE_ERROR` envelope as `rename`. */
 function refuseUnsafeLabel(op: string, label: string | undefined, asJson: boolean | undefined): void {
   if (label === undefined) return;
@@ -286,6 +315,7 @@ function createLabeledCredential(
     return createRuntimeCredential(input);
   } catch (err) {
     if (err instanceof RuntimeCredentialLabelError) failRuntimeCredentialLabel(op, err, asJson);
+    if (err instanceof RuntimeCredentialIdentifierError) failRuntimeCredentialIdentifier(op, err, asJson);
     throw err;
   }
 }
@@ -393,7 +423,7 @@ export class RuntimeCredentialsCommands {
       for (const [index, credential] of serialized.entries()) {
         console.log(`  ${credential.id}  ${displayRuntimeCredentialLabel(credential.label)}`);
         console.log(
-          `    provider=${credential.runtimeProvider} upstream=${credential.upstreamProvider ?? "-"} status=${credential.status} auth=${credential.authMethod ?? "-"}`,
+          `    provider=${displayRuntimeCredentialIdentifier(credential.runtimeProvider)} upstream=${credential.upstreamProvider ? displayRuntimeCredentialIdentifier(credential.upstreamProvider) : "-"} status=${credential.status} auth=${credential.authMethod ? displayRuntimeCredentialIdentifier(credential.authMethod) : "-"}`,
         );
         console.log(`    priority=${credential.priority} fingerprint=${credential.fingerprint}`);
         if (credential.lastErrorMessageRedacted && credential.status !== "healthy") {
@@ -441,6 +471,13 @@ export class RuntimeCredentialsCommands {
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson = false,
   ) {
     refuseUnsafeLabel("runtime credentials add", label, asJson);
+    if (provider?.trim()) {
+      refuseUnsafeIdentifiers(
+        "runtime credentials add",
+        { runtimeProvider: provider, upstreamProvider: upstream || undefined, authMethod: authMethod || undefined },
+        asJson,
+      );
+    }
     const credential = createLabeledCredential("runtime credentials add", asJson, () =>
       buildCredentialInput({
         provider,
@@ -462,7 +499,7 @@ export class RuntimeCredentialsCommands {
     const payload = { credential: serializeRuntimeCredential(credential, { includeBindings: true }) };
     printPayload(payload, asJson, () => {
       console.log(
-        `Added runtime credential ${credential.id} (${displayRuntimeCredentialLabel(credential.label)}) status=${credential.status} auth=${credential.authMethod ?? "-"}`,
+        `Added runtime credential ${credential.id} (${displayRuntimeCredentialLabel(credential.label)}) status=${credential.status} auth=${credential.authMethod ? displayRuntimeCredentialIdentifier(credential.authMethod) : "-"}`,
       );
       if (credential.status === "invalid" && credential.lastErrorMessageRedacted) {
         console.log(credential.lastErrorMessageRedacted);
@@ -487,6 +524,7 @@ export class RuntimeCredentialsCommands {
   ) {
     refuseUnsafeLabel("runtime credentials import", label, asJson);
     if (!provider?.trim()) fail("--provider is required.");
+    refuseUnsafeIdentifiers("runtime credentials import", { runtimeProvider: provider }, asJson);
     if (!label?.trim()) fail("--label is required.");
     const authProfile = codexHome?.trim() || (fromClaudeCode ? "~/.claude" : undefined);
     if (!authProfile) fail("Provide --from-codex-home <path> or --from-claude-code.");
@@ -539,7 +577,7 @@ export class RuntimeCredentialsCommands {
       printPayload(payload, asJson, () => {
         console.log(`${credential.id} (${displayRuntimeCredentialLabel(credential.label)})`);
         console.log(
-          `  status=${credential.status} provider=${credential.runtimeProvider} auth=${credential.authMethod ?? "-"}`,
+          `  status=${credential.status} provider=${displayRuntimeCredentialIdentifier(credential.runtimeProvider)} auth=${credential.authMethod ? displayRuntimeCredentialIdentifier(credential.authMethod) : "-"}`,
         );
         if (credential.lastErrorMessageRedacted && credential.status !== "healthy") {
           console.log(`  error=${displayRuntimeCredentialText(credential.lastErrorMessageRedacted)}`);
