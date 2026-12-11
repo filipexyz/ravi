@@ -26727,6 +26727,23 @@ export type SlackFilesListReturn = {
   source: string;
 };
 
+/** Input shape for `slack.files-read`. */
+export type SlackFilesReadInput = {
+  channel?: string;
+  maxBytes?: string;
+  ref: string;
+};
+
+/** Return shape for `slack.files-read`. */
+export type SlackFilesReadReturn = {
+  connection: string;
+  item?: unknown;
+  ok: boolean;
+  provider: "slack";
+  raw?: Record<string, unknown>;
+  source: string;
+};
+
 /** Input shape for `slack.interactions-respond`. */
 export type SlackInteractionsRespondInput = {
   channel?: string;

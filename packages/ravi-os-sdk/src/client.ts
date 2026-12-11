@@ -790,6 +790,7 @@ import type {
   SlackChannelsListReturn,
   SlackChannelsRenameReturn,
   SlackFilesListReturn,
+  SlackFilesReadReturn,
   SlackInteractionsRespondReturn,
   SlackMembersListReturn,
   SlackMessagesInspectReturn,
@@ -10757,6 +10758,17 @@ export class RaviClient {
         groupSegments: ["slack"],
         command: "files-list",
         body: { ...(options ?? {}) },
+      });
+    },
+    /** Read one Slack file or canvas by ID or slack.com link: metadata, plus the text when it is text */
+    filesRead: async (ref: string, options?: {
+      channel?: string;
+      maxBytes?: string;
+    }): Promise<SlackFilesReadReturn> => {
+      return this.transport.call({
+        groupSegments: ["slack"],
+        command: "files-read",
+        body: { ref, ...(options ?? {}) },
       });
     },
     /** Respond to a Slack interaction response handle; dry-run unless --execute is set */

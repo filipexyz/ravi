@@ -158115,6 +158115,106 @@
         ]
       }
     },
+    "/api/v1/slack/files-read": {
+      "post": {
+        "operationId": "slack.files-read",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "channel": {
+                    "description": "Ravi channel config",
+                    "type": "string"
+                  },
+                  "maxBytes": {
+                    "description": "Largest content to download (default 1000000, max 10000000)",
+                    "type": "string"
+                  },
+                  "ref": {
+                    "description": "File or canvas ID (F...) or a slack.com /docs/ or /files/ link",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "ref"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "connection": {
+                      "type": "string"
+                    },
+                    "item": {
+                      "$ref": "#/components/schemas/Schema0_b95130a15d1f"
+                    },
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "provider": {
+                      "const": "slack",
+                      "type": "string"
+                    },
+                    "raw": {
+                      "additionalProperties": {
+                        "$ref": "#/components/schemas/Schema0_b95130a15d1f"
+                      },
+                      "propertyNames": {
+                        "type": "string"
+                      },
+                      "type": "object"
+                    },
+                    "source": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "provider",
+                    "connection",
+                    "source"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success — body conforms to the `@Returns` schema."
+          },
+          "400": {
+            "description": "Bad request — body failed schema validation."
+          },
+          "401": {
+            "description": "Unauthorized — bearer token missing or invalid."
+          },
+          "403": {
+            "description": "Forbidden — caller lacks the required scope."
+          },
+          "500": {
+            "description": "Internal error."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Read one Slack file or canvas by ID or slack.com link: metadata, plus the text when it is text",
+        "tags": [
+          "slack"
+        ]
+      }
+    },
     "/api/v1/slack/interactions-respond": {
       "post": {
         "operationId": "slack.interactions-respond",
