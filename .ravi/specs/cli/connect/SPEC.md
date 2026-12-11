@@ -77,10 +77,11 @@ device-code login under `runtime providers <p> login`).
    environment, and the first pool credential replaces it. So an API key MUST
    NOT become the first credential in front of a subscription Ravi already uses:
    when the pool is empty and `CLAUDE_CODE_OAUTH_TOKEN` holds a subscription
-   (process or managed `.env`), connect first adopts it into the pool by
-   reference (`env:CLAUDE_CODE_OAUTH_TOKEN`, label `claude-assinatura-herdada`,
-   priority -5, value never copied), and the key is picked only when that
-   subscription cannot serve (exhausted, cooldown, invalid, disabled). The JSON
+   (process or managed `.env`) other than the code being connected, connect
+   first adopts it into the pool by reference (`env:CLAUDE_CODE_OAUTH_TOKEN`,
+   label `claude-assinatura-herdada`, priority -5, value never copied), and the
+   key is picked only when that subscription cannot serve (exhausted, cooldown,
+   invalid, disabled). A connected subscription (0) leads it. The JSON
    carries it as `adoptedInherited`. A Claude Code login without that variable
    (or an inherited `ANTHROPIC_API_KEY`) is not detected: with no subscription
    in the pool, the output says the key serves every Claude conversation.
@@ -94,6 +95,15 @@ device-code login under `runtime providers <p> login`).
     disable <id>` and `ravi runtime env unset <slot>`, and that a running daemon
     forgets the code only after `ravi daemon restart` (a daemon that booted with
     the slot keeps it in its process env).
+    The undo MUST NOT leave the next conversation without a credential when it
+    had one before the connect through an inherited subscription: the adopted
+    `claude-assinatura-herdada` stays enabled, so after the undo the session
+    resolves it, and the output says so. When this connect created the first
+    credential of an empty pool and nothing was adopted (no inherited
+    subscription, a Claude Code login, an inherited `ANTHROPIC_API_KEY`, or the
+    inherited code itself), the output MUST say that the undo leaves Claude
+    conversations without a credential until another one is connected (a
+    configured pool with nothing usable refuses the start).
 
 ## Not in scope
 

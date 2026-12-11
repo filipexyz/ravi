@@ -14,9 +14,9 @@ from the Anthropic console) at the hidden prompt and press Enter. No restart.
 
 An API key is billed per token, so it stays behind the subscriptions in the pool.
 If your Ravi already runs on a subscription in `CLAUDE_CODE_OAUTH_TOKEN` and the
-pool is empty, connecting an API key also puts that subscription in the pool
-(`claude-assinatura-herdada`, by reference) in front of the key; the output says
-so. A Claude Code login without that variable is not detected: connect a
+pool is empty, connecting a code (API key or another subscription) also puts
+that subscription in the pool (`claude-assinatura-herdada`, by reference): in
+front of a key, behind a new subscription; the output says so. A Claude Code login without that variable is not detected: connect a
 `sk-ant-oat` code (`claude setup-token`) to keep a subscription in front.
 
 ## When it fails
@@ -36,6 +36,10 @@ so. A Claude Code login without that variable is not detected: connect a
 - See it in the pool: `ravi runtime credentials list --provider claude`
   (label `claude-assinatura-<id>` or `claude-api-<id>`).
 - Stop using it: `ravi runtime credentials disable <id>` (takes effect at once).
+  If connect adopted the subscription Ravi already used
+  (`claude-assinatura-herdada`), the next conversation goes back to it. If the
+  output said this was the first credential of the pool, disabling it leaves
+  Claude conversations without a credential until you connect another one.
 - Remove the stored code: `ravi runtime env unset RAVI_CLAUDE_<12 hex>`, then
   `ravi daemon restart`: a daemon that booted with the slot keeps the code in
   its process environment until it restarts.

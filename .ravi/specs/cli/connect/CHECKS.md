@@ -24,8 +24,17 @@
   (`provider-connect.test.ts`, "B1: the first API key is a fallback ...").
 - With no subscription in the pool and none inherited, an API key's output MUST
   say it serves every Claude conversation.
+- B2: with an empty pool and an inherited subscription, connect (API key or
+  subscription), run the printed undo (disable + env unset), and the next
+  session MUST resolve the inherited subscription
+  (`provider-connect.test.ts`, "B2 (api-key|oauth): connect, undo as printed ...").
+- A connected subscription MUST lead the adopted one; reconnecting the inherited
+  code itself MUST adopt nothing and warn; with nothing inherited the output MUST
+  warn that the undo leaves Claude without a credential.
 - Mutants that MUST fail a test: removing the resolver slot fallback; widening it
   to every allowlisted name; writing the slot before verification; returning the
   fetch error message; dropping the slot from the secret-key set; removing
   `@CliOnly`; reading the file before the process value; not adopting the
-  inherited subscription; adopting it below the key (priority -20).
+  inherited subscription; adopting it below the key (priority -20); adopting
+  only before an API key; adopting it above a connected subscription
+  (priority 1); adopting the code being connected.

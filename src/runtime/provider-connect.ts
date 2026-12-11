@@ -154,10 +154,10 @@ function findConnectedCredential(slot: string): RuntimeCredentialRecord | null {
 /**
  * Whether the operator's Ravi already authenticates Claude with a subscription
  * outside the pool: the process value or the managed `.env` line of
- * `CLAUDE_CODE_OAUTH_TOKEN`, with the subscription shape. Only the presence
- * leaves this function, never the value.
+ * `CLAUDE_CODE_OAUTH_TOKEN`, with the subscription shape, other than the code
+ * being connected. Only the presence leaves this function, never the value.
  */
-function hasInheritedSubscription(env: NodeJS.ProcessEnv): boolean {
+function hasInheritedSubscription(env: NodeJS.ProcessEnv, connecting: string): boolean {
   const processValue = env.CLAUDE_CODE_OAUTH_TOKEN?.trim();
   let value = processValue;
   if (!value) {
@@ -168,20 +168,20 @@ function hasInheritedSubscription(env: NodeJS.ProcessEnv): boolean {
       value = undefined;
     }
   }
-  return Boolean(value) && classifyAnthropicSecretShape(value!) === "oauth";
+  return Boolean(value) && value !== connecting && classifyAnthropicSecretShape(value!) === "oauth";
 }
 
 /**
  * While the Claude pool is empty, a session authenticates with the process
- * environment; the first pool credential replaces it. Before an API key becomes
- * that first credential, the subscription Ravi already uses enters the pool by
- * reference (`env:CLAUDE_CODE_OAUTH_TOKEN`, the value is not copied), ahead of
- * the key, so the key stays a fallback.
+ * environment; the first pool credential replaces it. Before a connected code
+ * becomes that first credential, the subscription Ravi already uses enters the
+ * pool by reference (`env:CLAUDE_CODE_OAUTH_TOKEN`, the value is not copied):
+ * ahead of an API key, so the key stays a fallback (B1), and behind a connected
+ * subscription, so disabling what was connected leaves the session on the
+ * subscription it had before (B2).
  */
-function adoptInheritedSubscription(plan: ClaudeSecretPlan, env: NodeJS.ProcessEnv): RuntimeCredentialRecord | null {
-  if (plan.kind !== "api-key") return null;
-  const pool = listRuntimeCredentials({ runtimeProvider: "claude", includeDisabled: true, limit: 1 });
-  if (pool.items.length > 0 || !hasInheritedSubscription(env)) return null;
+function adoptInheritedSubscription(secret: string, env: NodeJS.ProcessEnv): RuntimeCredentialRecord | null {
+  if (!hasInheritedSubscription(env, secret)) return null;
   return createRuntimeCredential({
     label: "claude-assinatura-herdada",
     runtimeProvider: "claude",
@@ -227,7 +227,9 @@ export async function connectClaude(
 
   const env = deps.env ?? process.env;
   const existing = findConnectedCredential(plan.slot);
-  const adopted = existing ? null : adoptInheritedSubscription(plan, env);
+  const poolWasEmpty =
+    listRuntimeCredentials({ runtimeProvider: "claude", includeDisabled: true, limit: 1 }).items.length === 0;
+  const adopted = existing || !poolWasEmpty ? null : adoptInheritedSubscription(input.secret.trim(), env);
   // Write (or rewrite) the slot even when the credential exists: a lost .env
   // line must not leave a pool entry that points at nothing.
   setRaviEnvKey(plan.slot, input.secret.trim(), env);
@@ -259,7 +261,9 @@ export async function connectClaude(
   );
   const apiKeyText =
     plan.kind !== "api-key"
-      ? ""
+      ? adopted
+        ? ` A assinatura que o Ravi já usava (CLAUDE_CODE_OAUTH_TOKEN) entrou no pool como ${adopted.label} (${adopted.id}), atrás desta, como reserva.`
+        : ""
       : adopted
         ? ` A assinatura que o Ravi já usava (CLAUDE_CODE_OAUTH_TOKEN) entrou no pool como ${adopted.label} (${adopted.id}), na frente da chave: por ser cobrada por uso, a chave só é usada quando nenhuma assinatura do pool puder atender.`
         : subscriptionInPool
@@ -285,7 +289,12 @@ export async function connectClaude(
       : credential.status === "exhausted" || credential.status === "cooldown"
         ? `Ela está no pool do Claude, mas agora em ${credential.status === "exhausted" ? "limite de uso esgotado" : "pausa"}; volta a ser usada quando o limite liberar.`
         : `Ela já está no pool do Claude e vale a partir da próxima conversa, sem reiniciar o Ravi; uma conversa já aberta passa a poder usá-la quando for reaberta.${apiKeyText}`;
-  const undo = `Guardado em ${plan.slot}. Para desfazer: ravi runtime credentials disable ${credential.id} e ravi runtime env unset ${plan.slot}; o Ravi só esquece o código depois de ravi daemon restart.`;
+  const undoAfter = adopted
+    ? ` Desfeito, o Ravi volta à assinatura que já usava (${adopted.label}).`
+    : poolWasEmpty && !existing
+      ? " Esta é a primeira credencial do pool do Claude: desativada, o Ravi não volta sozinho ao login que usava antes, e as conversas do Claude ficam sem credencial até outra ser conectada."
+      : "";
+  const undo = `Guardado em ${plan.slot}. Para desfazer: ravi runtime credentials disable ${credential.id} e ravi runtime env unset ${plan.slot}; o Ravi só esquece o código depois de ravi daemon restart.${undoAfter}`;
   return {
     outcome: existing ? "already_connected" : "connected",
     kind: plan.kind,

@@ -427,4 +427,47 @@ describe("connectClaude next to a subscription Ravi already uses", () => {
     expect(JSON.stringify(result)).not.toContain(INHERITED);
     expect(JSON.stringify(subscription)).not.toContain(INHERITED);
   });
+  for (const [kind, secret] of [
+    ["api-key", API_KEY],
+    ["oauth", OAUTH],
+  ] as const) {
+    it(`B2 (${kind}): connect, undo as printed, and the next session still resolves a credential`, async () => {
+      const result = await connectClaude({ secret }, { fetch: fakeFetch(200) });
+      const id = result.credential!.id as string;
+      expect(result.message).toContain(`ravi runtime credentials disable ${id}`);
+      expect(result.message).toContain(`ravi runtime env unset ${result.slot}`);
+      // The printed undo: disable the credential and unset the slot.
+      setRuntimeCredentialEnabled(id, false);
+      unsetRaviEnvKey(result.slot, process.env);
+      expect(result.message).toContain("o Ravi volta à assinatura que já usava");
+      expect(await nextSessionClaudeAuth(daemonEnv, `b2-${kind}`)).toBe(INHERITED);
+    });
+  }
+
+  it("B2: the connected subscription leads and the inherited one is its reserve", async () => {
+    const result = await connectClaude({ secret: OAUTH }, { fetch: fakeFetch(200) });
+    expect(result.adoptedInherited?.label).toBe("claude-assinatura-herdada");
+    expect(result.message).toContain("atrás desta, como reserva");
+    expect(await nextSessionClaudeAuth(daemonEnv, "b2-leads")).toBe(OAUTH);
+    expect(JSON.stringify(result)).not.toContain(INHERITED);
+  });
+
+  it("B2: reconnecting the inherited code itself adopts nothing and warns that the undo empties the pool", async () => {
+    const result = await connectClaude({ secret: INHERITED }, { fetch: fakeFetch(200) });
+    expect(result.adoptedInherited).toBeNull();
+    expect(claudeCredentials()).toHaveLength(1);
+    expect(result.message).toContain("primeira credencial do pool do Claude");
+  });
+
+  it("B2: with nothing inherited, the output says the undo leaves Claude without a credential (and it does)", async () => {
+    delete process.env.CLAUDE_CODE_OAUTH_TOKEN;
+    unsetRaviEnvKey("CLAUDE_CODE_OAUTH_TOKEN", process.env);
+    delete daemonEnv.CLAUDE_CODE_OAUTH_TOKEN;
+    const result = await connectClaude({ secret: OAUTH }, { fetch: fakeFetch(200) });
+    expect(result.adoptedInherited).toBeNull();
+    expect(result.message).toContain("ficam sem credencial até outra ser conectada");
+    setRuntimeCredentialEnabled(result.credential!.id as string, false);
+    unsetRaviEnvKey(result.slot, process.env);
+    expect(await nextSessionClaudeAuth(daemonEnv, "b2-nothing-inherited")).toBe("unavailable");
+  });
 });
