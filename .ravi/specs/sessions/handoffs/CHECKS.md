@@ -1,6 +1,8 @@
 # Session Handoffs Checks
 
 - `src/handoffs/handoffs.test.ts`: policy (nothing before 15 min, one parent reminder, one owner notice at 45 min grouped by parent, closed handoffs ignored), supersede, explicit-reference acknowledgement, no claim on a failed delivery, owner text, event contract, and a guard that the core never names a channel.
+- `src/handoffs/handoffs.test.ts` (#1448): the owner notice goes only to waits whose parent was not reminded for certain. A reminded parent, one reminded in the same tick, a wait listed in a confirmed reminder of another wait, a reminder of unknown outcome, and a confirmed reminder whose receipt write failed (recovered next tick, or still failing on the next tick) never yield a notice, and the same batch is not resent while the process lives (a later reminder about another wait may still list them: backlog). When a pending receipt is finally written, the wait's `ravi.handoff.stale` event is published then, once (`a delivered reminder whose receipt fails to write…`). The default owner port sends fixed text with no note, ref, thread or session name (hostile markers in note and ref). Mutants: dropping the `parentNudgedAt` condition in `planHandoffActions`, dropping `remindedNow`, `uncertainParentReminders` or `remindedUnrecorded` from the escalation filter, dropping `remindedUnrecorded` from the reminder filter, recording only `due` instead of `handoffsNewToParent`, and interpolating the wait lines into `ownerHandoffNoticeText` each fail a named test.
+- `src/channels/slack/thread-lifecycle.test.ts` (#1448): a reminder publish that timed out in phase `publish` is `HandoffDeliveryUncertain`; one that never went out (`connect`) stays a plain failure.
 - `src/cli/commands/sessions.test.ts` ("report --awaiting opens a handoff…"): `--awaiting` validation, `--ref` only with `--awaiting`, the report carries the handoff id, unrelated `thread-send` keeps it open, `thread-send` to the thread closes it.
 - `src/channels/slack/thread-lifecycle.test.ts` ("reminds the parent of every open handoff…"): the Slack reminder is an internal `session.return` turn to the parent listing the open handoffs; a non-thread child is refused.
 - `src/router/thread-identity.test.ts` ("session handoffs schema"): columns and the kind/status checks.
@@ -76,7 +78,7 @@
     - the summaries built outside the read transaction;
     - the CLI not asking the listing for the page;
     - the text output skipping findings with no reason.
-  - Accepted, documented in the SPEC: N5, a wait listed but not due yet is listed again until its own deadline.
+  - Accepted, documented in the SPEC: N5, a wait listed but not due yet is listed again until its own deadline. Superseded by #1448: a wait listed in a confirmed reminder counts as reminded (`a wait listed in a confirmed reminder is reminded`).
 - (11/12, #1435 round 11) `thread-list-audit.test.ts`:
   - "open means the live lifecycle states only…": one thread in each status. Open is exactly `queued`, `root_delivered`, `starting` and `open` (`SLACK_THREAD_STATUS_IS_LIVE`, a `Record` over the status type, so a new status must be classified). This holds for the page, `total`, `openTotal`, the audit entries, the one-query sweep and the plain count. `all` still lists `closed` and `failed`;
   - "thirty failed review creations take none of the audit's PR reads…": this is the Codex probe. The totals are 1, there is one read, and the open thread is `pr-ended`.
