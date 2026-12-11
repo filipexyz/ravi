@@ -75,7 +75,7 @@ export function listOpenHandoffs(parentSessionKey?: string): Handoff[] {
   return listHandoffs({ parentSessionKey });
 }
 
-/** Owner notice text: one aggregated message per parent, never per handoff. */
+/** Owner notice text: one aggregated message per parent, never per handoff, for waits whose parent was not reached. */
 export function ownerHandoffNoticeText(parentSessionKey: string, handoffs: readonly Handoff[], now: number): string {
   const parentName = sessionDisplayName(parentSessionKey);
   const lines = handoffs.map((h) => describeHandoff(h, sessionDisplayName(h.childSessionKey), now));
@@ -83,9 +83,9 @@ export function ownerHandoffNoticeText(parentSessionKey: string, handoffs: reado
   return [
     `${count === 1 ? "1 thread espera" : `${count} threads esperam`} a sessão ${parentName} há mais de 45 min:`,
     ...lines,
-    handoffs.every((h) => h.parentNudgedAt !== null)
-      ? `A sessão ${parentName} já foi lembrada. Ver: ravi sessions handoffs`
-      : `O lembrete à sessão ${parentName} não foi confirmado. Ver: ravi sessions handoffs`,
+    // Only waits whose parent was never reminded reach the owner (planHandoffActions): it is the parent that
+    // could not be reached, so that is what the notice says.
+    `O lembrete à sessão ${parentName} não foi confirmado. Ver: ravi sessions handoffs`,
   ].join("\n");
 }
 

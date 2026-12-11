@@ -15,7 +15,12 @@ const log = logger.child("handoffs");
 
 /** The parent gets one reminder when a handoff has waited this long. */
 export const HANDOFF_PARENT_NUDGE_MS = 15 * 60_000;
-/** The owner gets one aggregated notice for handoffs that waited this long. */
+/**
+ * The owner gets one aggregated notice for handoffs that waited this long AND whose parent was never reminded
+ * (no notifyParent port, or every reminder failed or has an unknown outcome). A parent that was reminded owns
+ * the wait: the owner is not told (11/12: "1 thread espera a sessão main" reached the owner's DM every time a
+ * wait crossed 45 min, while the main session had already been reminded of each one).
+ */
 export const HANDOFF_OWNER_ESCALATION_MS = 45 * 60_000;
 /** A reminder lists the waits that are due plus the ones opened in this window, not every old one. */
 export const HANDOFF_REMINDER_WINDOW_MS = 24 * 60 * 60_000;
@@ -79,7 +84,7 @@ export function planHandoffActions(open: readonly Handoff[], now: number): Hando
       continue;
     }
     if (age >= HANDOFF_PARENT_NUDGE_MS && handoff.parentNudgedAt === null) nudge.push(handoff);
-    if (age >= HANDOFF_OWNER_ESCALATION_MS && handoff.ownerEscalatedAt === null) {
+    if (age >= HANDOFF_OWNER_ESCALATION_MS && handoff.ownerEscalatedAt === null && handoff.parentNudgedAt === null) {
       const group = escalate.get(handoff.parentSessionKey) ?? [];
       group.push(handoff);
       escalate.set(handoff.parentSessionKey, group);
@@ -299,8 +304,11 @@ async function reconcileOnce(options: {
     }
   }
 
-  for (const [parentSessionKey, due] of plan.escalate) {
+  for (const [parentSessionKey, owed] of plan.escalate) {
     if (!ports.notifyOwner) break;
+    // A parent reminded in this same tick owns the wait now: the owner is not told about it.
+    const due = owed.filter((h) => !nudgedNow.has(h.id));
+    if (due.length === 0) continue;
     // Claim before delivering: a delivery that is slow, or a crash right after it, must not send the notice
     // twice. A delivery that did not happen releases the claim, so the next tick tries again.
     const claimed = new Set(
@@ -311,18 +319,10 @@ async function reconcileOnce(options: {
     );
     const handoffs = due.filter((h) => claimed.has(h.id)).map((h) => ({ ...h, ownerEscalatedAt: now }));
     if (handoffs.length === 0) continue;
-    // The parent may have been reminded in this same tick: the notice states what actually happened.
-    const reminded = handoffs.map((h) =>
-      h.parentNudgedAt === null && nudgedNow.has(h.id) ? { ...h, parentNudgedAt: now } : h,
-    );
     let delivered = false;
     let maybeDelivered = false;
     try {
-      delivered = await withTimeout(
-        ports.notifyOwner({ parentSessionKey, handoffs: reminded, now }),
-        "Owner notice",
-        timeoutMs,
-      );
+      delivered = await withTimeout(ports.notifyOwner({ parentSessionKey, handoffs, now }), "Owner notice", timeoutMs);
     } catch (error) {
       failures++;
       // At most once: the timeout does not cancel the delivery, so a timed-out notice keeps its claim and is

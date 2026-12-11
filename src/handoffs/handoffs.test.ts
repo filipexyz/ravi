@@ -82,6 +82,12 @@ describe("planHandoffActions", () => {
     expect(planHandoffActions([done], now + 60 * 60_000).escalate.size).toBe(0);
   });
 
+  it("never escalates a wait whose parent was reminded: the parent owns it, the owner is not told", () => {
+    const reminded = handoff({ parentNudgedAt: T0 + HANDOFF_PARENT_NUDGE_MS });
+    expect(planHandoffActions([reminded], T0 + HANDOFF_OWNER_ESCALATION_MS).escalate.size).toBe(0);
+    expect(planHandoffActions([reminded], T0 + 6 * 24 * 60 * 60_000).escalate.size).toBe(0);
+  });
+
   it("ignores closed handoffs", () => {
     const plan = planHandoffActions([handoff({ status: "acknowledged" })], T0 + 2 * HANDOFF_OWNER_ESCALATION_MS);
     expect(plan.nudge).toHaveLength(0);
@@ -134,7 +140,7 @@ describe("handoffs store and reconciler", () => {
     expect(listOpenHandoffs()).toHaveLength(0);
   });
 
-  it("reminds the parent once, then tells the owner once, aggregated", async () => {
+  it("reminds the parent once and, once the parent was reminded, never tells the owner", async () => {
     await declareHandoff({ childSessionKey: CHILD_A, parentSessionKey: PARENT, kind: "review", ref: "sha1", now: T0 });
     await declareHandoff({ childSessionKey: CHILD_B, parentSessionKey: PARENT, kind: "decision", now: T0 });
     const parentCalls: string[] = [];
@@ -168,6 +174,32 @@ describe("handoffs store and reconciler", () => {
     expect(parentCalls).toHaveLength(1);
     expect(await reconcileHandoffs({ now: T0 + HANDOFF_OWNER_ESCALATION_MS, ports })).toEqual({
       nudged: 0,
+      escalated: 0,
+      expired: 0,
+      failures: 0,
+    });
+    await reconcileHandoffs({ now: T0 + 2 * HANDOFF_OWNER_ESCALATION_MS, ports });
+    // 11/12: the owner's DM got "1 thread espera a sessão main" for every wait the main session had already
+    // been reminded of. A reminded parent owns the wait; nothing reaches the owner.
+    expect(ownerCalls).toEqual([]);
+  });
+
+  it("tells the owner once, aggregated, only for waits whose parent could not be reminded", async () => {
+    await declareHandoff({ childSessionKey: CHILD_A, parentSessionKey: PARENT, kind: "review", ref: "sha1", now: T0 });
+    await declareHandoff({ childSessionKey: CHILD_B, parentSessionKey: PARENT, kind: "decision", now: T0 });
+    const ownerCalls: string[][] = [];
+    const ports: HandoffDeliveryPorts = {
+      // The parent session refuses the reminder (no route, session gone): the wait reaches nobody.
+      notifyParent: async () => false,
+      notifyOwner: async ({ handoffs }) => {
+        ownerCalls.push(handoffs.map((h) => h.childSessionKey));
+        return true;
+      },
+    };
+    await reconcileHandoffs({ now: T0 + HANDOFF_PARENT_NUDGE_MS, ports });
+    expect(ownerCalls).toEqual([]);
+    expect(await reconcileHandoffs({ now: T0 + HANDOFF_OWNER_ESCALATION_MS, ports })).toEqual({
+      nudged: 0,
       escalated: 2,
       expired: 0,
       failures: 0,
@@ -175,6 +207,27 @@ describe("handoffs store and reconciler", () => {
     expect(ownerCalls).toEqual([[CHILD_A, CHILD_B]]);
     await reconcileHandoffs({ now: T0 + 2 * HANDOFF_OWNER_ESCALATION_MS, ports });
     expect(ownerCalls).toHaveLength(1);
+  });
+
+  it("a parent reminded in the same tick the wait turns 45 min owns it: the owner is not told", async () => {
+    // First tick after a long gap (daemon restart): the wait is due both a reminder and an owner notice.
+    await declareHandoff({ childSessionKey: CHILD_A, parentSessionKey: PARENT, kind: "merge", now: T0 });
+    let ownerCalls = 0;
+    const ports: HandoffDeliveryPorts = {
+      notifyParent: async () => true,
+      notifyOwner: async () => {
+        ownerCalls++;
+        return true;
+      },
+    };
+    expect(await reconcileHandoffs({ now: T0 + HANDOFF_OWNER_ESCALATION_MS, ports })).toEqual({
+      nudged: 1,
+      escalated: 0,
+      expired: 0,
+      failures: 0,
+    });
+    await reconcileHandoffs({ now: T0 + 2 * HANDOFF_OWNER_ESCALATION_MS, ports });
+    expect(ownerCalls).toBe(0);
   });
 
   it("does not claim a delivery it could not make", async () => {
@@ -219,14 +272,9 @@ describe("handoffs store and reconciler", () => {
     expect(text).toContain("2 threads esperam a sessão main há mais de 45 min");
     expect(text).toContain("thread-a espera revisão (sha1) há 45 min");
     expect(text).toContain("thread-b espera decisão há 45 min");
-    // The parent was never reminded in these rows: the notice must not claim it was.
-    expect(text).toContain("O lembrete à sessão main não foi confirmado");
-    const reminded = ownerHandoffNoticeText(
-      PARENT,
-      [handoff({ parentNudgedAt: T0 + 1 })],
-      T0 + HANDOFF_OWNER_ESCALATION_MS,
-    );
-    expect(reminded).toContain("A sessão main já foi lembrada");
+    // Only waits whose parent was not reached get a notice: it says so, and never claims a reminder.
+    expect(text).toContain("O lembrete à sessão main não foi confirmado. Ver: ravi sessions handoffs");
+    expect(text).not.toContain("já foi lembrada");
   });
 
   it("a message to the thread closes only instruction and decision waits", async () => {
