@@ -325,6 +325,7 @@ import {
   decideReviewDispatch,
   followsPullRequest,
   formatPullRequestHandoffRef,
+  handoffRefSha,
   replayedReviewDecision,
   isFullSha,
   parsePullRequestRef,
@@ -989,7 +990,43 @@ export const sessionThreadsReturnSchema = z
       sessionName: z.string(),
     }),
     includeClosed: z.boolean(),
+    state: z.enum(["open", "closed", "all"]),
+    limit: z.number(),
+    offset: z.number(),
+    total: z.number(),
+    openTotal: z.number(),
     threads: z.array(slackThreadSummarySchema),
+    audit: z
+      .object({
+        openTotal: z.number(),
+        prsRead: z.number(),
+        readFailures: z.number(),
+        counts: z
+          .object({
+            live: z.number(),
+            prEnded: z.number(),
+            headMoved: z.number(),
+            untied: z.number(),
+            unread: z.number(),
+            targetConflict: z.number(),
+          })
+          .strict(),
+        findings: z.array(
+          z
+            .object({
+              requestId: z.string(),
+              childSessionName: z.string().nullable(),
+              title: z.string().nullable(),
+              via: z.enum(["wait", "review"]).nullable(),
+              verdict: z.enum(["live", "pr-ended", "head-moved", "untied", "unread", "target-conflict"]),
+              pr: z.string().nullable(),
+              reason: z.string().nullable(),
+            })
+            .strict(),
+        ),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 const slackThreadReportReturnSchema = z
@@ -1078,6 +1115,32 @@ export const sessionHandoffsReturnSchema = z
         })
         .strict(),
     ),
+    audit: z
+      .object({
+        prsRead: z.number(),
+        readFailures: z.number(),
+        counts: z
+          .object({
+            live: z.number(),
+            prEnded: z.number(),
+            headMoved: z.number(),
+            untied: z.number(),
+            unread: z.number(),
+          })
+          .strict(),
+        findings: z.array(
+          z
+            .object({
+              handoffId: z.string(),
+              verdict: z.enum(["live", "pr-ended", "head-moved", "untied", "unread"]),
+              pr: z.string().nullable(),
+              reason: z.string().nullable(),
+            })
+            .strict(),
+        ),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 const sessionObservationSchema = z
@@ -9371,6 +9434,21 @@ export class SessionCommands {
     sessionOverride?: string,
     @Option({ flags: "--json", description: "Print raw JSON result" })
     asJson?: boolean,
+    @Option({
+      flags: "--state <state>",
+      description: "Which threads to list: open (default), closed or all (--all is all)",
+    })
+    stateOption?: string,
+    @Option({ flags: "--limit <n>", description: "Threads per page, newest first (1-500, default 50)" })
+    limitOption?: string,
+    @Option({ flags: "--offset <n>", description: "Skip this many threads of the state before the page (default 0)" })
+    offsetOption?: string,
+    @Option({
+      flags: "--audit",
+      description:
+        "Judge every open thread, all pages, against its PR (the PR and SHA of a review the runtime opened, or else the PR its open wait names): live, pr-ended, head-moved, untied, unread, or target-conflict when a review's wait names another PR. Reads at most 30 PRs within 20 s; changes nothing",
+    })
+    audit?: boolean,
   ) {
     const target = sessionOverride?.trim() || resolveCurrentSessionRef();
     if (!target) {
@@ -9379,9 +9457,23 @@ export class SessionCommands {
       );
       return;
     }
+    const state = stateOption?.trim() || (includeClosed ? "all" : "open");
+    if (state !== "open" && state !== "closed" && state !== "all")
+      throw new CliExpectedError(`--state must be open, closed or all (got ${state})`, "USAGE_ERROR", 2);
+    if (stateOption?.trim() && includeClosed && state !== "all")
+      throw new CliExpectedError("--all lists every state; use --state alone", "USAGE_ERROR", 2);
+    const parseCount = (value: string | undefined, flag: string, min: number, max: number, fallback: number) => {
+      if (value === undefined) return fallback;
+      const n = Number(value.trim());
+      if (!Number.isInteger(n) || n < min || n > max)
+        throw new CliExpectedError(`${flag} must be an integer from ${min} to ${max} (got ${value})`, "USAGE_ERROR", 2);
+      return n;
+    };
+    const limit = parseCount(limitOption, "--limit", 1, 500, 50);
+    const offset = parseCount(offsetOption, "--offset", 0, Number.MAX_SAFE_INTEGER, 0);
     const session = this.resolveTarget(target);
     if (!session) return;
-    const listed = listSlackThreadsForSession(session, { includeClosed: Boolean(includeClosed) });
+    const listed = listSlackThreadsForSession(session, { state, limit, offset, withAudit: Boolean(audit) });
     const threadScope = getScopeContext();
     const threadScopeEnforced = isScopeEnforced(threadScope);
     // The live activity of a child is shown only when the caller may read that child, and never for a
@@ -9430,17 +9522,52 @@ export class SessionCommands {
         sessionKey: listed.parentSessionKey,
         sessionName: listed.parentSessionName,
       },
-      includeClosed: Boolean(includeClosed),
+      // Legacy field: true whenever closed threads can appear (`closed` or `all`); `state` says which.
+      includeClosed: state !== "open",
+      state,
+      limit,
+      offset,
+      total: listed.total,
+      openTotal: listed.openTotal,
       threads: listed.threads.map((thread) => {
         const queue = queueByRequest.get(thread.requestId);
         return queue ? { ...thread, queue } : thread;
       }),
     };
-    if (asJson) printJson(payload);
+    let auditResult: z.infer<typeof sessionThreadsReturnSchema>["audit"];
+    if (audit) {
+      const { auditSlackThreadsForSession } = await import("../../channels/slack/thread-lifecycle.js");
+      const { readPullLifecycle, reviewGithubRead } = await import("../../handoffs/review-dispatch.js");
+      const read = reviewGithubRead();
+      const result = await auditSlackThreadsForSession(session, (pr) => readPullLifecycle(pr, read), {
+        ...(listed.auditSnapshot ? { snapshot: listed.auditSnapshot } : {}),
+      });
+      const count = (verdict: string) => result.findings.filter((finding) => finding.verdict === verdict).length;
+      auditResult = {
+        openTotal: result.openTotal,
+        prsRead: result.prsRead,
+        readFailures: result.readFailures,
+        counts: {
+          live: count("live"),
+          prEnded: count("pr-ended"),
+          headMoved: count("head-moved"),
+          untied: count("untied"),
+          unread: count("unread"),
+          targetConflict: count("target-conflict"),
+        },
+        findings: result.findings,
+      };
+    }
+    const output = auditResult ? { ...payload, audit: auditResult } : payload;
+    const shownFrom = listed.threads.length === 0 ? 0 : offset + 1;
+    const header = `${state === "all" ? "" : `${state} `}Slack threads for ${listed.parentSessionName}: ${shownFrom}-${offset + listed.threads.length} of ${listed.total} (${listed.openTotal} open)`;
+    if (asJson) printJson(output);
     else if (listed.threads.length === 0) {
-      console.log(`No ${includeClosed ? "" : "open "}Slack threads for ${listed.parentSessionName}`);
+      console.log(
+        `No ${state === "all" ? "" : `${state} `}Slack threads for ${listed.parentSessionName} in this page (${listed.total} in total, ${listed.openTotal} open)`,
+      );
     } else {
-      console.log(`Slack threads for ${listed.parentSessionName}:`);
+      console.log(header);
       for (const thread of payload.threads) {
         const name = thread.childSessionName ?? thread.requestId;
         const title = thread.title ? ` — ${thread.title}` : "";
@@ -9466,8 +9593,26 @@ export class SessionCommands {
           `  [${thread.status}${health}] ${name}${title}${pending}${missing}${decisions}${answers}${uncertain}${wait}${runtime ? ` (${runtime})` : ""}${queue}`,
         );
       }
+      if (offset + listed.threads.length < listed.total)
+        console.log(
+          `  (${listed.total - offset - listed.threads.length} more: --offset ${offset + listed.threads.length})`,
+        );
     }
-    return payload;
+    if (auditResult && !asJson) {
+      const { counts } = auditResult;
+      console.log(
+        `Auditoria de ${auditResult.openTotal} thread(s) aberta(s): ${counts.live} viva(s), ${counts.prEnded} com a PR encerrada, ` +
+          `${counts.headMoved} em head antigo, ${counts.untied} sem PR, ${counts.unread} sem leitura, ` +
+          `${counts.targetConflict} com conflito de alvo ` +
+          `(${auditResult.prsRead} PR lidas de no máximo 30, ${auditResult.readFailures} falha(s) de leitura).`,
+      );
+      for (const finding of auditResult.findings)
+        if (finding.verdict !== "live")
+          console.log(
+            `- ${finding.childSessionName ?? finding.requestId} ${finding.pr ?? ""} ${finding.verdict}${finding.reason ? `: ${finding.reason}` : ""}`,
+          );
+    }
+    return output;
   }
 
   @Command({
@@ -9632,10 +9777,15 @@ export class SessionCommands {
     if (awaitingKind === "merge") {
       // Only a review the runtime itself opened is checked: its request id is the one derived from its own brief. A review
       // a person opened by hand (the lens model main uses while the dispatch is still the old one) carries a title and
-      // nothing else, and is not refused.
+      // nothing else, and is not refused. The record line names the SHA, so it is compared with the SHA of the ref
+      // (plain or inside `owner/repo#n@<sha>`, the form `handoffs --audit` prints to tie a wait to its PR).
       const reviewRecord = findSlackThreadLifecycleByChildSession(session.sessionKey);
       if (reviewRecord && isRuntimeReviewRecord(reviewRecord, slackThreadRequestIdForKey)) {
-        const problem = reviewMergeReportProblem(reviewRecord.initialPrompt ?? "", reportText, ref ?? null);
+        const problem = reviewMergeReportProblem(
+          reviewRecord.initialPrompt ?? "",
+          reportText,
+          handoffRefSha(ref?.trim() || null),
+        );
         if (problem) throw new CliExpectedError(problem, "REVIEW_RECORD_REQUIRED", 2);
       }
     }
@@ -10064,6 +10214,12 @@ export class SessionCommands {
         "Also list closed handoffs (acknowledged, superseded, expired), newest 100, to audit how each wait ended",
     })
     includeClosed?: boolean,
+    @Option({
+      flags: "--audit",
+      description:
+        "Read the PR of each open wait (at most 30 PRs within 20 s) and report the waits that outlived it: PR merged or closed, or a head the PR no longer has. Reads only and closes nothing: the parent closes a wait (handoff-ack); the reconciler closes only a review or merge wait whose PR ended",
+    })
+    audit?: boolean,
   ) {
     let parentSessionKey: string | undefined;
     if (sessionOverride?.trim()) {
@@ -10102,14 +10258,54 @@ export class SessionCommands {
         ackReason: handoff.ackReason,
       })),
     };
-    if (asJson) printJson(payload);
+    let auditResult: z.infer<typeof sessionHandoffsReturnSchema>["audit"];
+    if (audit) {
+      const { auditHandoffPullRequests } = await import("../../handoffs/audit.js");
+      const { readPullLifecycle, reviewGithubRead } = await import("../../handoffs/review-dispatch.js");
+      const read = reviewGithubRead();
+      // Every open wait the caller can see, before the 100-row cut of the history listing (review of #1435, B5).
+      const result = await auditHandoffPullRequests(
+        visible.filter((handoff) => handoff.status === "open"),
+        (target) => readPullLifecycle(target, read),
+      );
+      const count = (verdict: string) => result.findings.filter((finding) => finding.verdict === verdict).length;
+      auditResult = {
+        prsRead: result.prsRead,
+        readFailures: result.readFailures,
+        counts: {
+          live: count("live"),
+          prEnded: count("pr-ended"),
+          headMoved: count("head-moved"),
+          untied: count("untied"),
+          unread: count("unread"),
+        },
+        findings: result.findings,
+      };
+    }
+    const output = auditResult ? { ...payload, audit: auditResult } : payload;
+    if (asJson) printJson(output);
     else if (handoffs.length === 0) console.log(includeClosed ? "No handoffs" : "No open handoffs");
     else
       for (const handoff of handoffs) {
         const line = describeHandoff(handoff, sessionDisplayName(handoff.childSessionKey), now);
         console.log(handoff.status === "open" ? line : `${line} — ${handoff.status}: ${handoff.ackReason ?? ""}`);
       }
-    return payload;
+    if (auditResult && !asJson) {
+      const { counts } = auditResult;
+      console.log(
+        `Auditoria: ${counts.live} viva(s), ${counts.prEnded} com a PR encerrada, ${counts.headMoved} em head antigo, ` +
+          `${counts.untied} sem PR identificável, ${counts.unread} sem leitura (${auditResult.prsRead} PR lidas de no máximo 30, ` +
+          `${auditResult.readFailures} falha(s) de leitura).`,
+      );
+      // Every finding with something to act on is printed: an untied wait with a reason carries the command
+      // that ties it (review of #1435, B9).
+      for (const finding of auditResult.findings)
+        if (finding.verdict !== "live")
+          console.log(
+            `- ${finding.handoffId} ${finding.pr ?? ""} ${finding.verdict}${finding.reason ? `: ${finding.reason}` : ""}`,
+          );
+    }
+    return output;
   }
 
   /**

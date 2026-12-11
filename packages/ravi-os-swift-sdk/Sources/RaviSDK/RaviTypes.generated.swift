@@ -31456,21 +31456,27 @@ public struct SessionsHandoffAckReturn: Codable, Sendable {
 
 public struct SessionsHandoffsOptions: Codable, Sendable {
   public var all: Bool?
+  public var audit: Bool?
   public var session: String?
 
-  public init(all: Bool? = nil, session: String? = nil) {
+  public init(all: Bool? = nil, audit: Bool? = nil, session: String? = nil) {
     self.all = all
+    self.audit = audit
     self.session = session
   }
 
   enum CodingKeys: String, CodingKey {
     case all = "all"
+    case audit = "audit"
     case session = "session"
   }
 
   func encodeBody(into body: inout [String: RaviJSON]) throws {
     if let value = self.all {
       body["all"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.audit {
+      body["audit"] = try RaviJSON.fromEncodable(value)
     }
     if let value = self.session {
       body["session"] = try RaviJSON.fromEncodable(value)
@@ -31479,13 +31485,16 @@ public struct SessionsHandoffsOptions: Codable, Sendable {
 }
 
 public struct SessionsHandoffsReturn: Codable, Sendable {
+  public var audit: RaviJSON?
   public var handoffs: [RaviJSON]
 
-  public init(handoffs: [RaviJSON]) {
+  public init(audit: RaviJSON? = nil, handoffs: [RaviJSON]) {
+    self.audit = audit
     self.handoffs = handoffs
   }
 
   enum CodingKeys: String, CodingKey {
+    case audit = "audit"
     case handoffs = "handoffs"
   }
 }
@@ -32881,43 +32890,85 @@ public struct SessionsThreadSendReturn: Codable, Sendable {
 
 public struct SessionsThreadsOptions: Codable, Sendable {
   public var all: Bool?
+  public var audit: Bool?
+  public var limit: String?
+  public var offset: String?
   public var session: String?
+  public var state: String?
 
-  public init(all: Bool? = nil, session: String? = nil) {
+  public init(all: Bool? = nil, audit: Bool? = nil, limit: String? = nil, offset: String? = nil, session: String? = nil, state: String? = nil) {
     self.all = all
+    self.audit = audit
+    self.limit = limit
+    self.offset = offset
     self.session = session
+    self.state = state
   }
 
   enum CodingKeys: String, CodingKey {
     case all = "all"
+    case audit = "audit"
+    case limit = "limit"
+    case offset = "offset"
     case session = "session"
+    case state = "state"
   }
 
   func encodeBody(into body: inout [String: RaviJSON]) throws {
     if let value = self.all {
       body["all"] = try RaviJSON.fromEncodable(value)
     }
+    if let value = self.audit {
+      body["audit"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.limit {
+      body["limit"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.offset {
+      body["offset"] = try RaviJSON.fromEncodable(value)
+    }
     if let value = self.session {
       body["session"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.state {
+      body["state"] = try RaviJSON.fromEncodable(value)
     }
   }
 }
 
 public struct SessionsThreadsReturn: Codable, Sendable {
+  public var audit: RaviJSON?
   public var includeClosed: Bool
+  public var limit: Double
+  public var offset: Double
+  public var openTotal: Double
   public var parentSession: RaviJSON
+  public var state: String
   public var threads: [RaviJSON]
+  public var total: Double
 
-  public init(includeClosed: Bool, parentSession: RaviJSON, threads: [RaviJSON]) {
+  public init(audit: RaviJSON? = nil, includeClosed: Bool, limit: Double, offset: Double, openTotal: Double, parentSession: RaviJSON, state: String, threads: [RaviJSON], total: Double) {
+    self.audit = audit
     self.includeClosed = includeClosed
+    self.limit = limit
+    self.offset = offset
+    self.openTotal = openTotal
     self.parentSession = parentSession
+    self.state = state
     self.threads = threads
+    self.total = total
   }
 
   enum CodingKeys: String, CodingKey {
+    case audit = "audit"
     case includeClosed = "includeClosed"
+    case limit = "limit"
+    case offset = "offset"
+    case openTotal = "openTotal"
     case parentSession = "parentSession"
+    case state = "state"
     case threads = "threads"
+    case total = "total"
   }
 }
 

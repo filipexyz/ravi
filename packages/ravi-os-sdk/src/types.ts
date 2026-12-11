@@ -22721,11 +22721,29 @@ export type SessionsHandoffAckReturn = {
 /** Input shape for `sessions.handoffs`. */
 export type SessionsHandoffsInput = {
   all?: boolean;
+  audit?: boolean;
   session?: string;
 };
 
 /** Return shape for `sessions.handoffs`. */
 export type SessionsHandoffsReturn = {
+  audit?: {
+    counts: {
+      headMoved: number;
+      live: number;
+      prEnded: number;
+      unread: number;
+      untied: number;
+    };
+    findings: Array<{
+      handoffId: string;
+      pr: string | null;
+      reason: string | null;
+      verdict: "live" | "pr-ended" | "head-moved" | "untied" | "unread";
+    }>;
+    prsRead: number;
+    readFailures: number;
+  };
   handoffs: Array<{
     ackReason: string | null;
     acknowledgedAt: number | null;
@@ -24009,16 +24027,46 @@ export type SessionsThreadSendReturn = {
 /** Input shape for `sessions.threads`. */
 export type SessionsThreadsInput = {
   all?: boolean;
+  audit?: boolean;
+  limit?: string;
+  offset?: string;
   session?: string;
+  state?: string;
 };
 
 /** Return shape for `sessions.threads`. */
 export type SessionsThreadsReturn = {
+  audit?: {
+    counts: {
+      headMoved: number;
+      live: number;
+      prEnded: number;
+      targetConflict: number;
+      unread: number;
+      untied: number;
+    };
+    findings: Array<{
+      childSessionName: string | null;
+      pr: string | null;
+      reason: string | null;
+      requestId: string;
+      title: string | null;
+      verdict: "live" | "pr-ended" | "head-moved" | "untied" | "unread" | "target-conflict";
+      via: ("wait" | "review") | null;
+    }>;
+    openTotal: number;
+    prsRead: number;
+    readFailures: number;
+  };
   includeClosed: boolean;
+  limit: number;
+  offset: number;
+  openTotal: number;
   parentSession: {
     sessionKey: string;
     sessionName: string;
   };
+  state: "open" | "closed" | "all";
   threads: Array<{
     childSessionKey: string | null;
     childSessionMissing: boolean;
@@ -24116,6 +24164,7 @@ export type SessionsThreadsReturn = {
       since: number;
     }) | null;
   }>;
+  total: number;
 };
 
 /** Input shape for `sessions.trace`. */

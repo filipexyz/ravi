@@ -221,8 +221,9 @@ violation, not a softer success.
   never reruns blind on a bare `PR_PUBLICATION_INCOMPLETE`.
 - A truncated listing says so (`pagination.hasMore`, `total`), never a page
   presented as the whole. `sessions list` and `pages published` do this today.
-  Not yet implemented for `sessions threads --json`, which returns at most 50
-  threads with no `pagination` field (follow-up).
+  `sessions threads --json` pages with `--state open|closed|all`, `--limit`
+  (1-500, default 50) and `--offset`, and returns `total` (the state asked) and
+  `openTotal` from one read; it has no `pagination.hasMore` yet (follow-up).
 
 Each guard has a test that fails when the guard is removed (mutant check).
 

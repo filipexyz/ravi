@@ -26,7 +26,19 @@ export function handoffEventPayload(type: HandoffEventType, handoff: Handoff, no
   };
 }
 
+type HandoffEventPublisher = (subject: string, payload: Record<string, unknown>) => Promise<void>;
+let publisherOverride: HandoffEventPublisher | null = null;
+
+/** Tests replace the publisher so a test never sends events to the host's NATS (review of #1435, N2). */
+export function setHandoffEventPublisherForTest(publisher: HandoffEventPublisher | null): void {
+  publisherOverride = publisher;
+}
+
 export async function publishHandoffEvent(type: HandoffEventType, handoff: Handoff, now: number): Promise<void> {
+  if (publisherOverride) {
+    await publisherOverride(`ravi.handoff.${type}`, handoffEventPayload(type, handoff, now));
+    return;
+  }
   try {
     const { publish } = await import("../nats.js");
     await publish(`ravi.handoff.${type}`, handoffEventPayload(type, handoff, now), { quietConnect: true });

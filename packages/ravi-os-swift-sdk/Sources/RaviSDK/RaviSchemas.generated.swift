@@ -118778,6 +118778,10 @@ public enum RaviSchemas {
         "description": "Also list closed handoffs (acknowledged, superseded, expired), newest 100, to audit how each wait ended",
         "type": "boolean"
       },
+      "audit": {
+        "description": "Read the PR of each open wait (at most 30 PRs within 20 s) and report the waits that outlived it: PR merged or closed, or a head the PR no longer has. Reads only and closes nothing: the parent closes a wait (handoff-ack); the reconciler closes only a review or merge wait whose PR ended",
+        "type": "boolean"
+      },
       "session": {
         "description": "Only handoffs waiting on this parent session (defaults to all)",
         "type": "string"
@@ -118791,6 +118795,100 @@ public enum RaviSchemas {
   {
     "additionalProperties": false,
     "properties": {
+      "audit": {
+        "additionalProperties": false,
+        "properties": {
+          "counts": {
+            "additionalProperties": false,
+            "properties": {
+              "headMoved": {
+                "type": "number"
+              },
+              "live": {
+                "type": "number"
+              },
+              "prEnded": {
+                "type": "number"
+              },
+              "unread": {
+                "type": "number"
+              },
+              "untied": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "live",
+              "prEnded",
+              "headMoved",
+              "untied",
+              "unread"
+            ],
+            "type": "object"
+          },
+          "findings": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "handoffId": {
+                  "type": "string"
+                },
+                "pr": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "reason": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "verdict": {
+                  "enum": [
+                    "live",
+                    "pr-ended",
+                    "head-moved",
+                    "untied",
+                    "unread"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "handoffId",
+                "verdict",
+                "pr",
+                "reason"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "prsRead": {
+            "type": "number"
+          },
+          "readFailures": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "prsRead",
+          "readFailures",
+          "counts",
+          "findings"
+        ],
+        "type": "object"
+      },
       "handoffs": {
         "items": {
           "additionalProperties": false,
@@ -126038,8 +126136,24 @@ public enum RaviSchemas {
         "description": "Include closed threads",
         "type": "boolean"
       },
+      "audit": {
+        "description": "Judge every open thread, all pages, against its PR (the PR and SHA of a review the runtime opened, or else the PR its open wait names): live, pr-ended, head-moved, untied, unread, or target-conflict when a review's wait names another PR. Reads at most 30 PRs within 20 s; changes nothing",
+        "type": "boolean"
+      },
+      "limit": {
+        "description": "Threads per page, newest first (1-500, default 50)",
+        "type": "string"
+      },
+      "offset": {
+        "description": "Skip this many threads of the state before the page (default 0)",
+        "type": "string"
+      },
       "session": {
         "description": "Explicit session (defaults to current session)",
+        "type": "string"
+      },
+      "state": {
+        "description": "Which threads to list: open (default), closed or all (--all is all)",
         "type": "string"
       }
     },
@@ -126051,8 +126165,157 @@ public enum RaviSchemas {
   {
     "additionalProperties": false,
     "properties": {
+      "audit": {
+        "additionalProperties": false,
+        "properties": {
+          "counts": {
+            "additionalProperties": false,
+            "properties": {
+              "headMoved": {
+                "type": "number"
+              },
+              "live": {
+                "type": "number"
+              },
+              "prEnded": {
+                "type": "number"
+              },
+              "targetConflict": {
+                "type": "number"
+              },
+              "unread": {
+                "type": "number"
+              },
+              "untied": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "live",
+              "prEnded",
+              "headMoved",
+              "untied",
+              "unread",
+              "targetConflict"
+            ],
+            "type": "object"
+          },
+          "findings": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "childSessionName": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "pr": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "reason": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "requestId": {
+                  "type": "string"
+                },
+                "title": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "verdict": {
+                  "enum": [
+                    "live",
+                    "pr-ended",
+                    "head-moved",
+                    "untied",
+                    "unread",
+                    "target-conflict"
+                  ],
+                  "type": "string"
+                },
+                "via": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "wait",
+                        "review"
+                      ],
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "requestId",
+                "childSessionName",
+                "title",
+                "via",
+                "verdict",
+                "pr",
+                "reason"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "openTotal": {
+            "type": "number"
+          },
+          "prsRead": {
+            "type": "number"
+          },
+          "readFailures": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "openTotal",
+          "prsRead",
+          "readFailures",
+          "counts",
+          "findings"
+        ],
+        "type": "object"
+      },
       "includeClosed": {
         "type": "boolean"
+      },
+      "limit": {
+        "type": "number"
+      },
+      "offset": {
+        "type": "number"
+      },
+      "openTotal": {
+        "type": "number"
       },
       "parentSession": {
         "additionalProperties": false,
@@ -126069,6 +126332,14 @@ public enum RaviSchemas {
           "sessionName"
         ],
         "type": "object"
+      },
+      "state": {
+        "enum": [
+          "open",
+          "closed",
+          "all"
+        ],
+        "type": "string"
       },
       "threads": {
         "items": {
@@ -126836,11 +127107,19 @@ public enum RaviSchemas {
           "type": "object"
         },
         "type": "array"
+      },
+      "total": {
+        "type": "number"
       }
     },
     "required": [
       "parentSession",
       "includeClosed",
+      "state",
+      "limit",
+      "offset",
+      "total",
+      "openTotal",
       "threads"
     ],
     "type": "object"

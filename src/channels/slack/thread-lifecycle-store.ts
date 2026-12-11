@@ -919,9 +919,45 @@ export function listPendingSlackThreadParentReturns(
   return rows.map(rowToSlackThreadLifecycle);
 }
 
+/**
+ * Which threads a listing covers: `open` (anything not closed), `closed`, or `all`. `includeClosed` is the older
+ * spelling of `all`; an explicit `state` wins.
+ */
+export type SlackThreadListState = "open" | "closed" | "all";
+
+function threadListState(input: { includeClosed?: boolean; state?: SlackThreadListState }): SlackThreadListState {
+  return input.state ?? (input.includeClosed ? "all" : "open");
+}
+
+/**
+ * Whether each lifecycle status is a live thread: the states of a creation in progress or a thread running. `closed`
+ * and `failed` (a creation the runtime gave up on) are terminal. "Open" in a listing, its totals and the thread audit
+ * means exactly the live ones (review of #1435, round 11, B18: thirty failed creations counted as open used up every
+ * PR read of the audit). A `Record` over the status type, so a new status must be classified here.
+ */
+export const SLACK_THREAD_STATUS_IS_LIVE: Record<SlackThreadLifecycleStatus, boolean> = {
+  queued: true,
+  root_delivered: true,
+  starting: true,
+  open: true,
+  closed: false,
+  failed: false,
+};
+
+const LIVE_STATUSES_SQL = (Object.keys(SLACK_THREAD_STATUS_IS_LIVE) as SlackThreadLifecycleStatus[])
+  .filter((status) => SLACK_THREAD_STATUS_IS_LIVE[status])
+  .map((status) => `'${status}'`)
+  .join(", ");
+
+const THREAD_STATE_CLAUSE: Record<SlackThreadListState, string> = {
+  open: `status IN (${LIVE_STATUSES_SQL})`,
+  closed: "status = 'closed'",
+  all: "1 = 1",
+};
+
 export function listSlackThreadLifecyclesByParent(
   parentSessionKey: string,
-  input: { includeClosed?: boolean; limit?: number; offset?: number } = {},
+  input: { includeClosed?: boolean; state?: SlackThreadListState; limit?: number; offset?: number } = {},
 ): SlackThreadLifecycleRecord[] {
   const limit = Math.max(1, Math.min(input.limit ?? 50, 500));
   const offset = Math.max(0, Math.floor(input.offset ?? 0));
@@ -931,19 +967,19 @@ export function listSlackThreadLifecyclesByParent(
       SELECT *
       FROM slack_thread_lifecycle
       WHERE parent_session_key = ?
-        AND (? = 1 OR status != 'closed')
+        AND ${THREAD_STATE_CLAUSE[threadListState(input)]}
       ORDER BY created_at DESC, request_id DESC
       LIMIT ? OFFSET ?
     `,
     )
-    .all(parentSessionKey, input.includeClosed ? 1 : 0, limit, offset) as SlackThreadLifecycleRow[];
+    .all(parentSessionKey, limit, offset) as SlackThreadLifecycleRow[];
   return rows.map(rowToSlackThreadLifecycle);
 }
 
 /** How many threads a parent session has, with no page limit: a count never undercounts. */
 export function countSlackThreadLifecyclesByParent(
   parentSessionKey: string,
-  input: { includeClosed?: boolean } = {},
+  input: { includeClosed?: boolean; state?: SlackThreadListState } = {},
 ): number {
   const row = getDb()
     .prepare(
@@ -951,11 +987,35 @@ export function countSlackThreadLifecyclesByParent(
       SELECT COUNT(*) AS count
       FROM slack_thread_lifecycle
       WHERE parent_session_key = ?
-        AND (? = 1 OR status != 'closed')
+        AND ${THREAD_STATE_CLAUSE[threadListState(input)]}
     `,
     )
-    .get(parentSessionKey, input.includeClosed ? 1 : 0) as { count: number };
+    .get(parentSessionKey) as { count: number };
   return row.count;
+}
+
+/**
+ * Every thread of a parent in a state, in the listing's order, with no cap, in ONE read: paging with OFFSET while
+ * threads close or open in between skips a thread that stayed open the whole time (review of #1435, B6), and a
+ * sweep that must not stop at the newest page (11/12: 252 thread sessions of `main` were older than the 50 the
+ * listing shows) must not lose one either.
+ */
+export function listAllSlackThreadLifecyclesByParent(
+  parentSessionKey: string,
+  state: SlackThreadListState,
+): SlackThreadLifecycleRecord[] {
+  const rows = getDb()
+    .prepare(
+      `
+      SELECT *
+      FROM slack_thread_lifecycle
+      WHERE parent_session_key = ?
+        AND ${THREAD_STATE_CLAUSE[state]}
+      ORDER BY created_at DESC, request_id DESC
+    `,
+    )
+    .all(parentSessionKey) as SlackThreadLifecycleRow[];
+  return rows.map(rowToSlackThreadLifecycle);
 }
 
 /** Reopen a closed thread for new work; a pending parent completion is kept. */

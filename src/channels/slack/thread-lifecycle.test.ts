@@ -1901,6 +1901,27 @@ describe("Slack thread orchestration", () => {
     const stranger = { ...handoff, childSessionKey: "agent:main:not-a-thread" };
     expect(await notify({ parentSessionKey: parent.sessionKey, due: [stranger], open: [stranger], now })).toBe(false);
     expect(prompts).toHaveLength(1);
+
+    // The next reminder names what is new to the parent; the waits it was already reminded of, unchanged, are only
+    // counted (11/12: a list of ~60 waits came back with every reminder).
+    const told = { ...handoff, id: "hof_told-1", parentNudgedAt: now - 60_000 };
+    const toldToo = { ...handoff, id: "hof_told-2", parentNudgedAt: now - 120_000 };
+    const neverTold = { ...handoff, id: "hof_new-1", parentNudgedAt: null };
+    prompts.length = 0;
+    expect(
+      await notify({
+        parentSessionKey: parent.sessionKey,
+        due: [handoff],
+        open: [handoff, told, toldToo, neverTold],
+        now,
+      }),
+    ).toBe(true);
+    const text = prompts[0]!.payload.prompt as string;
+    expect(text).toContain(handoff.id);
+    expect(text).toContain("hof_new-1");
+    expect(text).not.toContain("hof_told-1");
+    expect(text).not.toContain("hof_told-2");
+    expect(text).toContain("(+2 esperas abertas já lembradas, sem mudança: ravi sessions handoffs)");
   });
 
   it("closing a waiting thread through the shared close path ends its handoff", async () => {

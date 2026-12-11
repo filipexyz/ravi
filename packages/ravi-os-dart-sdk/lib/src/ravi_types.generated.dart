@@ -26856,14 +26856,18 @@ class SessionsHandoffAckReturn {
 SessionsHandoffAckReturn sessionsHandoffAckReturnFromJson(Object? json) => SessionsHandoffAckReturn.fromJsonValue(json);
 
 class SessionsHandoffsOptions {
-  const SessionsHandoffsOptions({this.all, this.session});
+  const SessionsHandoffsOptions({this.all, this.audit, this.session});
 
   final bool? all;
+  final bool? audit;
   final String? session;
 
   void encodeBody(Map<String, RaviJson> into) {
     if (all != null) {
       into["all"] = RaviJson.from(all);
+    }
+    if (audit != null) {
+      into["audit"] = RaviJson.from(audit);
     }
     if (session != null) {
       into["session"] = RaviJson.from(session);
@@ -26872,12 +26876,14 @@ class SessionsHandoffsOptions {
 }
 
 class SessionsHandoffsReturn {
-  const SessionsHandoffsReturn({required this.handoffs});
+  const SessionsHandoffsReturn({this.audit, required this.handoffs});
 
+  final RaviJson? audit;
   final List<RaviJson> handoffs;
 
   factory SessionsHandoffsReturn.fromJson(Map<String, Object?> json) {
     return SessionsHandoffsReturn(
+      audit: json["audit"] == null ? null : RaviJson.from(json["audit"]),
       handoffs: raviJsonAsList(json["handoffs"], RaviJson.from),
     );
   }
@@ -28048,33 +28054,61 @@ class SessionsThreadSendReturn {
 SessionsThreadSendReturn sessionsThreadSendReturnFromJson(Object? json) => SessionsThreadSendReturn.fromJsonValue(json);
 
 class SessionsThreadsOptions {
-  const SessionsThreadsOptions({this.all, this.session});
+  const SessionsThreadsOptions({this.all, this.audit, this.limit, this.offset, this.session, this.state});
 
   final bool? all;
+  final bool? audit;
+  final String? limit;
+  final String? offset;
   final String? session;
+  final String? state;
 
   void encodeBody(Map<String, RaviJson> into) {
     if (all != null) {
       into["all"] = RaviJson.from(all);
     }
+    if (audit != null) {
+      into["audit"] = RaviJson.from(audit);
+    }
+    if (limit != null) {
+      into["limit"] = RaviJson.from(limit);
+    }
+    if (offset != null) {
+      into["offset"] = RaviJson.from(offset);
+    }
     if (session != null) {
       into["session"] = RaviJson.from(session);
+    }
+    if (state != null) {
+      into["state"] = RaviJson.from(state);
     }
   }
 }
 
 class SessionsThreadsReturn {
-  const SessionsThreadsReturn({required this.includeClosed, required this.parentSession, required this.threads});
+  const SessionsThreadsReturn({this.audit, required this.includeClosed, required this.limit, required this.offset, required this.openTotal, required this.parentSession, required this.state, required this.threads, required this.total});
 
+  final RaviJson? audit;
   final bool includeClosed;
+  final double limit;
+  final double offset;
+  final double openTotal;
   final RaviJson parentSession;
+  final String state;
   final List<RaviJson> threads;
+  final double total;
 
   factory SessionsThreadsReturn.fromJson(Map<String, Object?> json) {
     return SessionsThreadsReturn(
+      audit: json["audit"] == null ? null : RaviJson.from(json["audit"]),
       includeClosed: raviJsonAsBool(json["includeClosed"]),
+      limit: raviJsonAsDouble(json["limit"]),
+      offset: raviJsonAsDouble(json["offset"]),
+      openTotal: raviJsonAsDouble(json["openTotal"]),
       parentSession: RaviJson.from(json["parentSession"]),
+      state: raviJsonAsString(json["state"]),
       threads: raviJsonAsList(json["threads"], RaviJson.from),
+      total: raviJsonAsDouble(json["total"]),
     );
   }
 
