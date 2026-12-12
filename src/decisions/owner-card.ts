@@ -13,6 +13,7 @@
 import { resolveVerifiedSenderOwner } from "../approval/grantor.js";
 import { DecisionError } from "./model.js";
 import { answerDecision } from "./service.js";
+import { isWithdrawnDecision } from "./store.js";
 import type { Decision } from "./types.js";
 
 export type OwnerCardScope = "origin" | "org";
@@ -37,6 +38,7 @@ export type OwnerCardRefusal =
   | "unknown_actor"
   | "not_owner"
   | "stale"
+  | "withdrawn"
   | "not_found"
   | "scope_not_authorized"
   | "invalid_answer"
@@ -91,7 +93,8 @@ export async function answerDecisionFromOwnerCard(
         return { kind: "refused", reason: "not_owner" };
       case "DECISION_STALE_CARD":
       case "DECISION_NOT_OPEN":
-        return { kind: "refused", reason: "stale" };
+        // A question its asker withdrew says so, instead of "changed or already answered".
+        return { kind: "refused", reason: isWithdrawnDecision(decisionId) ? "withdrawn" : "stale" };
       case "DECISION_NOT_FOUND":
         return { kind: "refused", reason: "not_found" };
       case "DECISION_SCOPE_NOT_AUTHORIZED":

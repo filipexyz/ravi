@@ -27,7 +27,10 @@ import {
   WITHDRAWN_WAIT_REASON,
   withdrawDecisionRecord,
 } from "./store.js";
-import { reconcileDecisionDeliveries, withdrawDecisionAndRefreshCard, type DecisionDeliveryDeps } from "./delivery.js";
+import { withdrawDecisionAndNotify } from "./delivery.js";
+import { answerDecision } from "./service.js";
+import { answerDecisionFromOwnerCard } from "./owner-card.js";
+import { DECISION_ANSWER_NOTICES } from "../channels/slack/decision-answer.js";
 import { setHandoffEventPublisherForTest } from "../handoffs/events.js";
 import { dbCreateTask } from "../tasks/task-db.js";
 import type { DecisionOrigin } from "./types.js";
@@ -254,35 +257,47 @@ describe("decisions withdraw", () => {
     expect(open.n).toBe(0);
   });
 
-  it("refreshes the thread card after the withdrawal, so it no longer offers the question, and reports the closed wait", async () => {
+  it("tells observers the closed wait was acknowledged, without the reason; the card itself is not touched", async () => {
     const origin = await thread("8");
     const { decision, handoff } = await waitOnDecision(origin, "Qual contrato a main quer?");
-    const jobs: unknown[] = [];
-    const deps = {
-      publishOutbound: async (job: unknown) => {
-        jobs.push(job);
-        return { ok: true };
-      },
-      publishPrompt: async () => {},
-    } as unknown as DecisionDeliveryDeps;
-    // The question is delivered and the card shows it.
-    await reconcileDecisionDeliveries(deps, decision.id);
-    expect(jobs.some((job) => JSON.stringify(job).includes(decision.id))).toBe(true);
     const events: Array<{ subject: string; payload: unknown }> = [];
     setHandoffEventPublisherForTest(async (subject, payload) => {
       events.push({ subject, payload });
     });
 
-    const before = jobs.length;
-    await runWithContext(caller(origin.sessionKey!), () =>
-      withdrawDecisionAndRefreshCard(decision.id, "PR fechada", deps),
-    );
-    const after = jobs.slice(before);
-    expect(after.length).toBeGreaterThan(0);
-    expect(after.some((job) => JSON.stringify(job).includes(decision.id))).toBe(false);
+    await runWithContext(caller(origin.sessionKey!), () => withdrawDecisionAndNotify(decision.id, "PR fechada"));
     expect(events.map((event) => event.subject)).toEqual(["ravi.handoff.acknowledged"]);
     expect(JSON.stringify(events[0]!.payload)).toContain(handoff.id);
     expect(JSON.stringify(events[0]!.payload)).not.toContain("PR fechada");
+  });
+
+  it("a click on the old card of a withdrawn question is refused as withdrawn; an answered one stays stale", async () => {
+    const owner = { resolveSender: () => ({ ownerType: "contact", ownerId: OWNER }) as never, answer: answerDecision };
+    const click = (decisionId: string) =>
+      answerDecisionFromOwnerCard(
+        {
+          decisionId,
+          revision: 1,
+          answer: "Sim",
+          scope: "origin",
+          actor: { channel: "slack", senderId: "U-owner" },
+          interactionRef: "slack:view:V1",
+        },
+        owner,
+      );
+    const withdrawnOrigin = await thread("12");
+    const withdrawn = await orphanDecision(withdrawnOrigin);
+    await runWithContext(caller(PARENT), async () => withdrawDecision(withdrawn.id, "PR fechada"));
+    expect(await click(withdrawn.id)).toEqual({ kind: "refused", reason: "withdrawn" });
+    expect(getDecision(withdrawn.id)).toMatchObject({ status: "superseded", answer: null });
+    expect(DECISION_ANSWER_NOTICES.withdrawn).toBe(
+      "Esta pergunta foi retirada por quem a fez e não aceita mais resposta. A resposta não foi registrada.",
+    );
+
+    const answeredOrigin = await thread("13");
+    const answered = await orphanDecision(answeredOrigin);
+    answerDecisionRecord(answered.id, "Não", "operator");
+    expect(await click(answered.id)).toEqual({ kind: "refused", reason: "stale" });
   });
 
   it("each open check refuses on its own: the preview before any write, the store in its transaction", async () => {

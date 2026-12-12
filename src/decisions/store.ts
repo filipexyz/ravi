@@ -423,6 +423,13 @@ export function retireDecisionForWait(decisionId: string, reason: string, now = 
   });
 }
 
+/** True when the decision left the open set by a withdrawal (its history says so), not by an answer or a replacement. */
+export function isWithdrawnDecision(id: string): boolean {
+  return Boolean(
+    getDb().query("SELECT 1 FROM decision_history WHERE decision_id = ? AND type = 'withdrawn' LIMIT 1").get(id),
+  );
+}
+
 /** The fixed reason a wait gets when its question is withdrawn; never the withdrawal's free text. */
 export const WITHDRAWN_WAIT_REASON = "decision withdrawn";
 

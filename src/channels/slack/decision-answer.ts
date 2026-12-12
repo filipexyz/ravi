@@ -828,7 +828,8 @@ function matchesOpenedForm(submission: SlackDecisionAnswerSubmission, deps: Slac
   );
 }
 
-const NOTICES: Record<OwnerCardRefusal | SlackFormRefusal, string> = {
+/** What the person reads privately for each refusal; fixed texts, never a text the decision supplied. */
+export const DECISION_ANSWER_NOTICES: Record<OwnerCardRefusal | SlackFormRefusal, string> = {
   not_this_form: "Este formulário não veio do cartão da decisão. A resposta não foi registrada.",
   invalid_scope: "Escolha só esta thread ou toda a org. A resposta não foi registrada.",
   invalid_choice: "Esta opção não estava no formulário. A resposta não foi registrada.",
@@ -837,6 +838,7 @@ const NOTICES: Record<OwnerCardRefusal | SlackFormRefusal, string> = {
   unknown_actor: "Não reconheci quem respondeu. A resposta não foi registrada.",
   not_owner: "Só a pessoa responsável por esta decisão pode respondê-la. A resposta não foi registrada.",
   stale: "Esta pergunta mudou ou já foi respondida. A resposta não foi registrada.",
+  withdrawn: "Esta pergunta foi retirada por quem a fez e não aceita mais resposta. A resposta não foi registrada.",
   not_found: "Não encontrei esta decisão. A resposta não foi registrada.",
   scope_not_authorized:
     "Só quem administra a instalação pode fazer a resposta valer para a org. A resposta não foi registrada.",
@@ -876,7 +878,7 @@ export async function handleSlackDecisionAnswerSubmission(
       ? outcome.decision.scope.type === "org"
         ? "Resposta registrada. Vale para toda a org."
         : "Resposta registrada para esta thread."
-      : NOTICES[outcome.reason];
+      : DECISION_ANSWER_NOTICES[outcome.reason];
   await dependencies
     .requestReply(
       "ravi.outbound.deliver",
@@ -1036,7 +1038,7 @@ export async function handleSlackDecisionOptionAnswer(
       ? "Resposta registrada."
       : outcome.reason === "not_this_form"
         ? "Este clique não veio do cartão da decisão. A resposta não foi registrada."
-        : NOTICES[outcome.reason];
+        : DECISION_ANSWER_NOTICES[outcome.reason];
   await dependencies
     .requestReply(
       "ravi.outbound.deliver",

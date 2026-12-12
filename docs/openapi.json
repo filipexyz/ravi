@@ -84345,7 +84345,7 @@
           }
         },
         "security": [],
-        "summary": "Withdraw an open thread question that lost its object, without an answer, so the thread can close; only the asking thread, its parent session or the local operator; history keeps it",
+        "summary": "Withdraw an open thread question that lost its object, without an answer, so the thread can close; only the asking thread, its parent session or the local operator's internal terminal role (not the default bootstrap credential); history keeps it",
         "tags": [
           "decisions"
         ]

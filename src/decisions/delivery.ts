@@ -166,16 +166,14 @@ async function deliver(candidate: DeliveryRow, deps: DecisionDeliveryDeps): Prom
 }
 
 /**
- * Withdraw an open thread question (see `withdrawDecision`), then do what an asked or answered decision already does
- * after its write: settle its deliveries and refresh the thread's card, so the card drops the question (it reads
- * only open decisions), and tell observers that each wait it closed was acknowledged. Both run after the commit and
- * never undo it; a card that could not be refreshed now is refreshed by the thread's next card update, and a click on
- * the old button is refused as stale (only an open decision is answered).
+ * Withdraw an open thread question (see `withdrawDecision`), then tell observers that each wait it closed was
+ * acknowledged (after the commit; never undoes it). The thread's card is NOT refreshed here: a card already posted can
+ * keep the question's buttons until the thread's next card update, and a click on one is refused with the
+ * "withdrawn" notice (only an open decision is answered). Closing the card through the adapter is a separate change.
  */
-export async function withdrawDecisionAndRefreshCard(
+export async function withdrawDecisionAndNotify(
   id: string,
   reason: string,
-  deps: DecisionDeliveryDeps = defaults,
 ): Promise<ReturnType<typeof withdrawDecision>> {
   const result = withdrawDecision(id, reason);
   const now = Date.now();
@@ -183,7 +181,6 @@ export async function withdrawDecisionAndRefreshCard(
     const handoff = getHandoff(waitId);
     if (handoff) await publishHandoffEvent("acknowledged", handoff, now);
   }
-  await reconcileDecisionDeliveries(deps, result.decision.id);
   return result;
 }
 

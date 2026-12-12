@@ -34,7 +34,7 @@ import {
   resetFailedDecisionDeliveries,
   validateDeliveryResolution,
   resolveUncertainDecisionDelivery,
-  withdrawDecisionAndRefreshCard,
+  withdrawDecisionAndNotify,
 } from "../../decisions/delivery.js";
 
 export const decisionSchema = z.object({
@@ -432,7 +432,7 @@ export class DecisionsCommands {
   @Command({
     name: "withdraw",
     description:
-      "Withdraw an open thread question that lost its object, without an answer, so the thread can close; only the asking thread, its parent session or the local operator; history keeps it",
+      "Withdraw an open thread question that lost its object, without an answer, so the thread can close; only the asking thread, its parent session or the local operator's internal terminal role (not the default bootstrap credential); history keeps it",
     requiredAnyOfOptions: ["reason"],
   })
   @CommandAccess({
@@ -462,7 +462,7 @@ export class DecisionsCommands {
       const decision = checkWithdrawDecision(id, reason);
       if (!execute)
         contractDryRun("decisions withdraw", { decisionId: decision.id, reason: reason.trim() }, { asJson });
-      const { decision: withdrawn, acknowledgedWaitIds } = await withdrawDecisionAndRefreshCard(decision.id, reason);
+      const { decision: withdrawn, acknowledgedWaitIds } = await withdrawDecisionAndNotify(decision.id, reason);
       const waits = acknowledgedWaitIds.length ? ` Closed wait ${acknowledgedWaitIds.join(", ")}.` : "";
       return output(
         { withdrawn: { id: withdrawn.id, status: "superseded" as const, reason: reason.trim() }, acknowledgedWaitIds },
