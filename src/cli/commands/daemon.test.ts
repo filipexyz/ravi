@@ -1,3 +1,4 @@
+import { FAKE_PM2_ENV_PRELUDE, shellQuote, writeFakePm2Env } from "../../test/fake-pm2-env.js";
 import { seedPreparedThreadState, preparedThreadStateTables } from "../../test/prepared-thread-state.js";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { Database } from "bun:sqlite";
@@ -51,9 +52,15 @@ function clearDaemonRuntimeEnv(): void {
   delete process.env.RAVI_DAEMON_CWD;
 }
 
+function withFakePm2Env(binDir: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  writeFakePm2Env(binDir, env);
+  return env;
+}
+
 function statefulFakePm2Script(): string {
   return [
     "#!/bin/sh",
+    FAKE_PM2_ENV_PRELUDE,
     'printf "%s\\n" "$*" >> "$DAEMON_TEST_PM2_LOG"',
     'if [ "$1" = "start" ]; then date +%s000 > "$DAEMON_TEST_STARTED"; fi',
     // The PATH each `pm2 start` was given: what the new process will run with.
@@ -107,7 +114,7 @@ function restartCliEnv(
   options: { seed?: boolean } = {},
 ): NodeJS.ProcessEnv {
   if (options.seed !== false) seedPreparedThreadState(join(tempRoot, "state"));
-  return {
+  const env = {
     ...withoutRaviRuntimeContextEnv(process.env),
     HOME: join(tempRoot, "home"),
     PATH: `${join(tempRoot, "bin")}${delimiter}${process.env.PATH ?? ""}`,
@@ -123,6 +130,9 @@ function restartCliEnv(
     DAEMON_TEST_CHILD_MARKER: join(tempRoot, "handoff-child.log"),
     ...extra,
   };
+  mkdirSync(join(tempRoot, "bin"), { recursive: true });
+  writeFakePm2Env(join(tempRoot, "bin"), env);
+  return env;
 }
 
 beforeEach(clearDaemonRuntimeEnv);
@@ -301,7 +311,7 @@ describe("daemon runtime target", () => {
     const result = spawnSync("bun", ["src/cli/index.ts", "daemon", "restart", "-m", "restart once", "--json"], {
       cwd: process.cwd(),
       encoding: "utf8",
-      env: {
+      env: withFakePm2Env(fakeBinDir, {
         ...withoutRaviRuntimeContextEnv(process.env),
         HOME: join(tempRoot, "home"),
         PATH: `${fakeBinDir}${delimiter}${process.env.PATH ?? ""}`,
@@ -316,7 +326,7 @@ describe("daemon runtime target", () => {
         DAEMON_TEST_DELETED: join(tempRoot, "deleted"),
         DAEMON_TEST_LIVE_PID: String(process.pid),
         DAEMON_TEST_CHILD_MARKER: childMarkerPath,
-      },
+      }),
     });
 
     await new Promise((resolve) => setTimeout(resolve, 250));
@@ -554,6 +564,7 @@ describe("DaemonCommands --json", () => {
       join(binDir, "pm2"),
       [
         "#!/bin/sh",
+        FAKE_PM2_ENV_PRELUDE,
         'if [ "$1" = "start" ]; then',
         '  exec "$RAVI_PM2_EXECUTABLE" "$RAVI_BUNDLE" daemon run < /dev/null',
         "fi",
@@ -654,6 +665,7 @@ describe("DaemonCommands --json", () => {
 function firstStartFakePm2Script(): string {
   return [
     "#!/bin/sh",
+    FAKE_PM2_ENV_PRELUDE,
     'printf "%s\\n" "$*" >> "$DAEMON_TEST_PM2_LOG"',
     'if [ "$1" = "start" ]; then date +%s000 > "$DAEMON_TEST_STARTED"; exit 0; fi',
     'if [ "$1" = "jlist" ]; then',
@@ -675,6 +687,7 @@ function firstStartFakePm2Script(): string {
 function registrationFakePm2Script(): string {
   return [
     "#!/bin/sh",
+    FAKE_PM2_ENV_PRELUDE,
     'printf "%s\\n" "$*" >> "$DAEMON_TEST_PM2_LOG"',
     'if [ "$1" = "delete" ]; then [ -z "$DAEMON_TEST_DELETE_STATUS" ] || exit "$DAEMON_TEST_DELETE_STATUS"; : > "$DAEMON_TEST_DELETED"; exit 0; fi',
     // The PATH PM2 hands the new registration (what it keeps from its predecessor).
@@ -973,7 +986,7 @@ describe("DaemonCommands log transport", () => {
     const fakeScript =
       process.platform === "win32"
         ? '@echo invoked>>"%RAVI_F012_PROCESS_MARKER%"\r\n@exit /b 0\r\n'
-        : '#!/bin/sh\nprintf invoked >> "$RAVI_F012_PROCESS_MARKER"\nexit 0\n';
+        : `#!/bin/sh\nprintf invoked >> ${shellQuote(markerPath)}\nexit 0\n`;
     for (const executable of ["which", "pm2"]) {
       const executablePath = join(fakeBin, `${executable}${executableSuffix}`);
       writeFileSync(executablePath, fakeScript, "utf8");

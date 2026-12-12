@@ -35,6 +35,7 @@ import {
   type ManagedRuntimeProcessSnapshot,
   type ManagedRuntimeTarget,
 } from "./managed-runtime.js";
+import { pm2ReadEnv } from "./pm2-env-allowlist.js";
 import { CHANNELS_PM2_PROCESS_NAME, clearedPm2ContextEnv, PM2_PROCESS_NAME, type Pm2Process } from "./pm2.js";
 import { readRuntimeBootReceipt } from "./runtime-process-identity.js";
 import { observeStableManagedRuntime } from "./runtime-stability.js";
@@ -1259,7 +1260,7 @@ export async function rollBackUpdate(deps: UpdateRollbackDependencies): Promise<
     for (const entry of entries) if (entry.pid > 0) pids.add(entry.pid);
     for (const name of [CHANNELS_PM2_PROCESS_NAME, PM2_PROCESS_NAME]) {
       for (const entry of entries.filter((process) => process.name === name)) {
-        const result = await deps.run("pm2", ["delete", String(entry.pm_id)], { env, stream: false });
+        const result = await deps.run("pm2", ["delete", String(entry.pm_id)], { env: pm2ReadEnv(env), stream: false });
         if (!result.success) {
           return failed(
             "stop",
@@ -1397,7 +1398,7 @@ export async function rollBackUpdate(deps: UpdateRollbackDependencies): Promise<
 
     // 5. Saved and checked like an update, then held for the stability window.
     step = "verify";
-    const save = await deps.run("pm2", ["save", "--force"], { env, stream: false });
+    const save = await deps.run("pm2", ["save", "--force"], { env: pm2ReadEnv(env), stream: false });
     if (!save.success || !matches(deps.getProcesses())) {
       return failed(
         "verify",

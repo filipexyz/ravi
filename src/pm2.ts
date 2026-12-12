@@ -10,6 +10,9 @@ import { homedir } from "node:os";
 import { delimiter, dirname, isAbsolute } from "node:path";
 import { which } from "bun";
 import { parsePm2Jlist } from "./pm2-output.js";
+import { pm2AllowedEnv, pm2ReadEnv } from "./pm2-env-allowlist.js";
+
+export { pm2ReadEnv } from "./pm2-env-allowlist.js";
 
 export const PM2_PROCESS_NAME = "ravi";
 export const CHANNELS_PM2_PROCESS_NAME = "ravi-channels";
@@ -121,7 +124,11 @@ export interface Pm2EnvOptions {
   knownDirs?: readonly string[];
 }
 
-export function buildPm2Env(
+/**
+ * The caller's whole environment with Ravi's launch settings and without its runtime context, for a Ravi CLI started
+ * as a child (the update supervisor). Not for PM2: `buildPm2Env` keeps only the allowed names of this.
+ */
+export function composeRuntimeCliEnv(
   envOverrides?: Record<string, string>,
   options: Pm2EnvOptions = {},
 ): Record<string, string> {
@@ -136,6 +143,18 @@ export function buildPm2Env(
   const path = mergePathEntries(inherited, (options.knownDirs ?? knownRuntimeBinDirs(env)).join(delimiter));
   if (path !== undefined) env.PATH = path;
   return env;
+}
+
+/**
+ * The environment for a `pm2` call that starts or restarts a process. Filters the composed caller environment by name
+ * (`src/pm2-env-allowlist.ts`) after applying overrides. Sends the runtime-context names with empty values for PM2
+ * restarts that merge environments.
+ */
+export function buildPm2Env(
+  envOverrides?: Record<string, string>,
+  options: Pm2EnvOptions = {},
+): Record<string, string> {
+  return { ...pm2AllowedEnv(composeRuntimeCliEnv(envOverrides, options)), ...clearedPm2ContextEnv() };
 }
 
 /**
@@ -175,6 +194,7 @@ export function runPm2(
 export function capturePm2(...args: string[]): string {
   try {
     return execSync(`pm2 ${args.join(" ")}`, {
+      env: pm2ReadEnv(),
       encoding: "utf-8",
       stdio: ["pipe", "pipe", "pipe"],
     }).trim();
@@ -455,6 +475,7 @@ export function pm2JlistOptions(strict: boolean) {
     timeout: strict ? STRICT_PM2_READ_TIMEOUT_MS : PM2_READ_TIMEOUT_MS,
     maxBuffer: PM2_READ_MAX_BUFFER,
     cwd: stableWorkingDirectory(),
+    env: pm2ReadEnv(),
   };
 }
 
