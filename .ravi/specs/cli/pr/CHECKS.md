@@ -82,6 +82,14 @@
   address and suggests it when the profile email is hidden", "never checks
   commits GitHub already holds, only the ones it uploads" and "uploads nothing
   when the publishing account cannot be read" (`PR_AUTHOR_UNRESOLVED` for a
-  refused and for a malformed `GET /user`). "projects only a well-formed
+  refused and for a malformed `GET /user`), and "authors every published commit
+  as the configured identity, with the operator allowed only as committer"
+  (operator-authored commit refused with the configured `authorCheck`; author
+  configured + committer operator accepted; committer placeholder refused; a
+  GitHub App `<slug>[bot]` resolves; an unknown configured login is
+  `PR_AUTHOR_UNRESOLVED` with no upload). `bun test
+  src/cli/commands/settings.test.ts` "lets only the installation owner set or
+  delete the commit identity of pr publish, and only to a GitHub login".
+  "projects only a well-formed
   authorCheck and names commit and account in the headline" covers what
   crosses the gateway.

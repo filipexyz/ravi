@@ -92,15 +92,24 @@ a success claim.
 - Missing signed/noncanonical commits, non-UTF-8 paths/messages, new gitlinks,
   LFS pointer uploads, SHA-256 repos and new root history are refused in v1.
   Existing remote ancestry may contain these commits without reconstruction.
-- Every commit the publication uploads MUST be authored and committed with an
-  email GitHub links to the account whose token publishes (`GET /user`): its
-  profile email, `<id>+<login>@users.noreply.github.com` or
-  `<login>@users.noreply.github.com`, compared without case. Otherwise the
+- Every commit the publication uploads MUST carry a GitHub identity, read from
+  GitHub and never typed by an agent. An account's addresses are its profile
+  email, `<id>+<login>@users.noreply.github.com` and
+  `<login>@users.noreply.github.com`, compared without case; the name is not
+  compared. Without the setting `pr.publish.commit_identity`, author and
+  committer MUST be the account whose token publishes (`GET /user`, the
+  operator). With it (a GitHub login: a user, or a GitHub App bot user as
+  `<slug>[bot]`, read through `GET /users/<login>`), the author MUST be that
+  account and the committer that account or the operator. Otherwise the
   preflight fails with `PR_AUTHOR_MISMATCH` and `authorCheck` (the commit, the
-  account login, its name and the email to configure: the profile email, else
-  the `<id>+<login>` noreply address) before any upload. An unreadable account
-  fails with `PR_AUTHOR_UNRESOLVED`, also before any upload. Commits GitHub
-  already holds are never checked or rewritten; the name is not compared.
+  required login, its name and the email to configure: the profile email,
+  else the `<id>+<login>` noreply address) before any upload. An unreadable
+  operator account or configured identity fails with `PR_AUTHOR_UNRESOLVED`,
+  also before any upload; a configured identity never falls back to the
+  operator. Commits GitHub already holds are never checked or rewritten.
+- Only the installation owner (the operator at the host terminal, or the
+  owner's own direct turn) sets or deletes `pr.publish.commit_identity`, and
+  only to a GitHub login.
 - Bounds: 100 missing commits, 5,000 objects, 50 MiB total, 8 MiB per blob.
   Exceeding them fails.
 - The time budget scales with the upload and is never unbounded. The preflight

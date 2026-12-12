@@ -51,6 +51,11 @@ export function publicationFixture() {
     name: "Fixture",
     email: "fixture@example.test",
   };
+  /** Public GitHub profiles by login, for a configured commit identity (`users/<login>`). */
+  const identities: Record<string, { login: string; id: number; name: string | null; email: string | null }> = {
+    "ravi-bot": { login: "ravi-bot", id: 77, name: "Ravi", email: null },
+    "ravi-app[bot]": { login: "ravi-app[bot]", id: 88, name: null, email: null },
+  };
   let pr: ReturnType<typeof makePr> | null = null;
   const makePr = (draft: boolean) => ({
     number: 7,
@@ -72,6 +77,11 @@ export function publicationFixture() {
     calls.push({ endpoint, method, body });
     if (endpoint === "repos/o/r") return { full_name: "o/r", default_branch: "dev" };
     if (endpoint === "user") return structuredClone(account);
+    if (endpoint.startsWith("users/")) {
+      const found = identities[decodeURIComponent(endpoint.slice(6))];
+      if (!found) throw new GithubError(404);
+      return structuredClone(found);
+    }
     if (endpoint.includes("/git/ref/heads/")) {
       const name = decodeURIComponent(endpoint.split("/heads/")[1]!);
       try {
@@ -207,6 +217,7 @@ export function publicationFixture() {
     hash,
     calls,
     account,
+    identities,
     request,
     input,
     options,

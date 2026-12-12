@@ -4,6 +4,10 @@ import { ContractError } from "../cli/agent-contract.js";
 
 export const SHA = /^[a-f0-9]{40}$/;
 export const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+/** The GitHub login every published commit is authored as; unset means the operator whose token publishes. */
+export const PR_COMMIT_IDENTITY_SETTING = "pr.publish.commit_identity";
+/** A GitHub user login, or the bot user of a GitHub App (`<slug>[bot]`). */
+export const GITHUB_LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\[bot\])?$/;
 export const LIMITS = { commits: 100, objects: 5000, bytes: 50 * 1024 * 1024, blobBytes: 8 * 1024 * 1024 };
 export const PUBLICATION_CONTEXT_REQUIRED_MESSAGE =
   "pr publish requires an authenticated session context; run through the gateway/agent.";
@@ -84,7 +88,7 @@ export type PublicationTimeout = z.infer<typeof timeoutSchema>;
 /** Which unpublished commit carries an identity other than the publishing account, and the identity to use. */
 export const authorCheckSchema = z.object({
   commit: sha,
-  login: z.string().regex(/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/),
+  login: z.string().regex(GITHUB_LOGIN),
   name: z
     .string()
     .min(1)
@@ -178,11 +182,11 @@ const PUBLICATION_RECOVERY_ACTIONS: ReadonlyMap<string, string> = new Map([
   ["PR_CONFLICT", "Resolve the existing PR explicitly or choose another branch; no automatic retarget or reopen."],
   [
     "PR_AUTHOR_MISMATCH",
-    "Set the repository identity to the publishing account (git config user.name and user.email with details.authorCheck.name and details.authorCheck.expectedEmail), rewrite only the commits that are not on GitHub yet (one commit: git commit --amend --no-edit --reset-author; several: git rebase --rebase-merges --exec 'git commit --amend --no-edit --reset-author' <last commit already on GitHub>), and rerun ravi pr publish with the new HEAD as --expect-sha. Never force-push.",
+    "Set the repository identity to the publishing identity (git config user.name and user.email with details.authorCheck.name and details.authorCheck.expectedEmail), rewrite only the commits that are not on GitHub yet (one commit: git commit --amend --no-edit --reset-author; several: git rebase --rebase-merges --exec 'git commit --amend --no-edit --reset-author' <last commit already on GitHub>), and rerun ravi pr publish with the new HEAD as --expect-sha. Never force-push.",
   ],
   [
     "PR_AUTHOR_UNRESOLVED",
-    "Check the GitHub login of the Ravi host (gh auth status), then rerun ravi pr publish with the same --expect-sha.",
+    "Check the GitHub login of the Ravi host (gh auth status) and, if set, the login in the pr.publish.commit_identity setting (an operator setting), then rerun ravi pr publish with the same --expect-sha.",
   ],
 ]);
 
@@ -254,11 +258,11 @@ export function publicationFailureHeadline(code: string, details: Record<string,
     case "PR_AUTHOR_MISMATCH": {
       const check = authorCheckSchema.safeParse(details.authorCheck);
       return check.success
-        ? `Commit ${check.data.commit.slice(0, 7)} is not authored and committed as the publishing GitHub account ${check.data.login}; nothing was uploaded.`
-        : "A commit is not authored and committed as the publishing GitHub account; nothing was uploaded.";
+        ? `Commit ${check.data.commit.slice(0, 7)} is not authored as the publishing identity ${check.data.login}; nothing was uploaded.`
+        : "A commit is not authored as the publishing identity; nothing was uploaded.";
     }
     case "PR_AUTHOR_UNRESOLVED":
-      return "pr publish could not read the publishing GitHub account, so nothing was uploaded.";
+      return "pr publish could not read the publishing GitHub identity, so nothing was uploaded.";
     case "PUBLICATION_RESPONSE_TOO_LARGE":
       return "A git or GitHub response of pr publish exceeded the output limit; a rerun hits the same limit.";
     default:

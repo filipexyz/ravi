@@ -1,4 +1,5 @@
 import { callerIsInstallationOwner } from "../../permissions/source/owner-check.js";
+import { GITHUB_LOGIN, PR_COMMIT_IDENTITY_SETTING } from "../../pr/contracts.js";
 import {
   DISK_CRITICAL_FREE_GIB_SETTING,
   DISK_WARN_FREE_GIB_SETTING,
@@ -100,6 +101,17 @@ function assertNotConnectorModeSetting(key: string, command: "set" | "delete"): 
   );
 }
 
+/**
+ * `pr.publish.commit_identity` decides whose name every published commit carries. Only the installation owner (the
+ * operator at the host terminal, or the owner's own direct turn) sets or deletes it; an agent never picks the identity.
+ */
+function assertOwnerOnlyCommitIdentity(key: string): void {
+  if (key !== PR_COMMIT_IDENTITY_SETTING || callerIsInstallationOwner()) return;
+  fail(
+    `Permission denied: ${key} decides whose name every published commit carries, so only the installation owner may change it: the operator at the host terminal, or the owner in their own direct message.`,
+  );
+}
+
 /** Notify gateway that config changed */
 function emitConfigChanged() {
   nats.emit("ravi.config.changed", {}).catch(() => {});
@@ -165,6 +177,13 @@ function isValidTimezone(tz: string): boolean {
 }
 
 const KNOWN_SETTINGS: Record<string, { description: string; validate?: (value: string) => void }> = {
+  [PR_COMMIT_IDENTITY_SETTING]: {
+    description:
+      "GitHub login (a user, or a GitHub App bot as <slug>[bot]) that authors every commit ravi pr publish uploads; its noreply address comes from GitHub. Unset: the account whose token publishes. Owner only",
+    validate: (value: string) => {
+      if (!GITHUB_LOGIN.test(value.trim())) throw new Error("expected a GitHub login, e.g. ravi-bot or ravi-app[bot]");
+    },
+  },
   [DISK_WARN_FREE_GIB_SETTING]: {
     description:
       "Free space (GiB) on the state disk below which the owner is warned and doctor warns. Default 15; must stay above the critical band",
@@ -591,6 +610,7 @@ export class SettingsCommands {
     }
     assertCanMutatePermissionSetting(key);
     assertNotConnectorModeSetting(key, "set");
+    assertOwnerOnlyCommitIdentity(key);
 
     // Validate known settings (exact match first, then pattern-based)
     const meta = KNOWN_SETTINGS[key];
@@ -651,6 +671,7 @@ export class SettingsCommands {
   ) {
     assertCanMutatePermissionSetting(key);
     assertNotConnectorModeSetting(key, "delete");
+    assertOwnerOnlyCommitIdentity(key);
     const legacy = isLegacyAccountSetting(key);
     const currentValue = dbGetSetting(key);
     // Not-found fires BEFORE the brake (exit 1, never 3).

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { publicationRequestTimeoutMs } from "./budget.js";
-import { LIMITS, prError, REPO, SHA } from "./contracts.js";
+import { GITHUB_LOGIN, LIMITS, prError, REPO, SHA } from "./contracts.js";
 import { runProcess } from "./process.js";
 
 export type GithubRequest = (
@@ -178,7 +178,7 @@ export async function findPublicationPr(
   return null;
 }
 
-/** The GitHub account whose token publishes; the only identity a published commit may carry. */
+/** A GitHub identity commits may carry, read from GitHub and never typed by an agent. */
 export interface PublishingAccount {
   login: string;
   /** Every address GitHub links to this account for commit attribution, lower-cased. */
@@ -188,14 +188,14 @@ export interface PublishingAccount {
   name: string;
 }
 const accountSchema = z.object({
-  login: z.string().regex(/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/),
+  login: z.string().regex(GITHUB_LOGIN),
   id: z.number().int().positive(),
   name: z.string().nullish(),
   email: z.string().nullish(),
 });
 const EMAIL = /^[^\s<>@]+@[^\s<>@]+$/;
-export async function readPublishingAccount(request: GithubRequest): Promise<PublishingAccount> {
-  const account = parseGithub(accountSchema, await request("user", "GET"));
+function accountFrom(value: unknown): PublishingAccount {
+  const account = parseGithub(accountSchema, value);
   const noreply = `${account.id}+${account.login}@users.noreply.github.com`.toLowerCase();
   const legacy = `${account.login}@users.noreply.github.com`.toLowerCase();
   const profile = account.email && EMAIL.test(account.email) ? account.email.toLowerCase() : null;
@@ -205,4 +205,17 @@ export async function readPublishingAccount(request: GithubRequest): Promise<Pub
     expectedEmail: profile ?? noreply,
     name: account.name?.trim() || account.login,
   };
+}
+/** The account whose token publishes (the operator). */
+export async function readPublishingAccount(request: GithubRequest): Promise<PublishingAccount> {
+  return accountFrom(await request("user", "GET"));
+}
+/** A configured identity, by login, from GitHub's public profile: its id gives the noreply address. */
+export async function readGithubIdentity(request: GithubRequest, login: string): Promise<PublishingAccount> {
+  if (!GITHUB_LOGIN.test(login))
+    throw prError("PR_AUTHOR_UNRESOLVED", "The configured commit identity is not a GitHub login.");
+  const account = accountFrom(await request(`users/${encodeURIComponent(login)}`, "GET"));
+  if (account.login.toLowerCase() !== login.toLowerCase())
+    throw prError("PR_AUTHOR_UNRESOLVED", "GitHub resolved the configured commit identity to another login.");
+  return account;
 }

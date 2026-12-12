@@ -539,7 +539,7 @@ function projectOperationalControls(details: unknown, op: string): Record<string
     typeof check.commit === "string" &&
     /^[a-f0-9]{40}$/.test(check.commit) &&
     typeof check.login === "string" &&
-    /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(check.login) &&
+    /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\[bot\])?$/.test(check.login) &&
     typeof check.name === "string" &&
     check.name.length <= 256 &&
     /^[^\x00-\x1f\x7f<>]+$/.test(check.name) &&

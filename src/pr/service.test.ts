@@ -20,7 +20,7 @@ import { ContractError } from "../cli/agent-contract.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { registerInboundSlackThread, closeSlackThreadLifecycle } from "../channels/slack/thread-lifecycle-store.js";
 import { deleteSession, getOrCreateSession } from "../router/sessions.js";
-import { getDb } from "../router/router-db.js";
+import { dbDeleteSetting, dbSetSetting, getDb } from "../router/router-db.js";
 
 let f: ReturnType<typeof publicationFixture>;
 let state: string | null = null;
@@ -295,6 +295,66 @@ describe("verified Git Data API publication", () => {
     f.account.login = "-bad login";
     await expect(publish()).rejects.toMatchObject({ code: "PR_AUTHOR_UNRESOLVED" });
     expect(mutations()).toHaveLength(0);
+  });
+
+  it("authors every published commit as the configured identity, with the operator allowed only as committer", async () => {
+    f = publicationFixture();
+    dbSetSetting("pr.publish.commit_identity", "ravi-bot");
+    try {
+      // The operator's own commit is no longer enough: the author must be the configured account.
+      const failure = await publish().catch((error) => error);
+      expect(failure).toMatchObject({ code: "PR_AUTHOR_MISMATCH" });
+      expect((failure as ContractError).details.authorCheck).toEqual({
+        commit: f.sha(),
+        login: "ravi-bot",
+        name: "Ravi",
+        expectedEmail: "77+ravi-bot@users.noreply.github.com",
+      });
+      expect(mutations()).toHaveLength(0);
+      // Authored as the configured account, committed by the operator: published.
+      f.git([
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.test",
+        "commit",
+        "--amend",
+        "--no-edit",
+        "--author=Ravi <77+ravi-bot@users.noreply.github.com>",
+      ]);
+      expect((await preparePublication(f.input(), f.request)).plan.commitCount).toBe(1);
+      // Authored as the configured account, committed by a placeholder: refused.
+      f.git([
+        "-c",
+        "user.name=r",
+        "-c",
+        "user.email=r@x",
+        "commit",
+        "--amend",
+        "--no-edit",
+        "--author=Ravi <77+ravi-bot@users.noreply.github.com>",
+      ]);
+      await expect(preparePublication(f.input(), f.request)).rejects.toMatchObject({ code: "PR_AUTHOR_MISMATCH" });
+      // A GitHub App bot user resolves the same way.
+      dbSetSetting("pr.publish.commit_identity", "ravi-app[bot]");
+      f.git([
+        "-c",
+        "user.name=ravi-app[bot]",
+        "-c",
+        "user.email=88+ravi-app[bot]@users.noreply.github.com",
+        "commit",
+        "--amend",
+        "--no-edit",
+        "--reset-author",
+      ]);
+      expect((await preparePublication(f.input(), f.request)).plan.commitCount).toBe(1);
+      // A configured identity GitHub does not know uploads nothing, and never falls back to the operator.
+      dbSetSetting("pr.publish.commit_identity", "nobody-here");
+      await expect(publish()).rejects.toMatchObject({ code: "PR_AUTHOR_UNRESOLVED" });
+      expect(mutations()).toHaveLength(0);
+    } finally {
+      dbDeleteSetting("pr.publish.commit_identity");
+    }
   });
 
   it("rejects unsupported missing commit headers and dirty worktrees before any remote write", async () => {
@@ -801,7 +861,7 @@ describe("publishing identity refusal across the gateway", () => {
     const projected = projectPublicationDetails({ authorCheck, other: "dropped" });
     expect(projected).toEqual({ authorCheck });
     expect(publicationFailureHeadline("PR_AUTHOR_MISMATCH", projected)).toBe(
-      "Commit aaaaaaa is not authored and committed as the publishing GitHub account fixture; nothing was uploaded.",
+      "Commit aaaaaaa is not authored as the publishing identity fixture; nothing was uploaded.",
     );
     expect(publicationRecoveryAction("PR_AUTHOR_MISMATCH")).toContain("--reset-author");
     expect(publicationRecoveryAction("PR_AUTHOR_MISMATCH")).toContain("Never force-push");
@@ -814,10 +874,10 @@ describe("publishing identity refusal across the gateway", () => {
     ])
       expect(projectPublicationDetails({ authorCheck: hostile })).toEqual({});
     expect(publicationFailureHeadline("PR_AUTHOR_MISMATCH", {})).toBe(
-      "A commit is not authored and committed as the publishing GitHub account; nothing was uploaded.",
+      "A commit is not authored as the publishing identity; nothing was uploaded.",
     );
     expect(publicationFailureHeadline("PR_AUTHOR_UNRESOLVED")).toBe(
-      "pr publish could not read the publishing GitHub account, so nothing was uploaded.",
+      "pr publish could not read the publishing GitHub identity, so nothing was uploaded.",
     );
   });
 });

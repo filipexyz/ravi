@@ -145,6 +145,19 @@ describe("SettingsCommands", () => {
     expect(settingsStore["permissions.no_owner.grace_days"]).toBe("30");
   });
 
+  it("lets only the installation owner set or delete the commit identity of pr publish, and only to a GitHub login", () => {
+    const commands = new SettingsCommands();
+    // An admin agent is not the owner: it can neither pick nor drop the identity every published commit carries.
+    expect(() => commands.set("pr.publish.commit_identity", "ravi-bot")).toThrow(/only the installation owner/);
+    expect(() => commands.delete("pr.publish.commit_identity", false, true)).toThrow(/only the installation owner/);
+    expect(settingsStore["pr.publish.commit_identity"]).toBeUndefined();
+
+    scopeAgentId = null;
+    expect(() => commands.set("pr.publish.commit_identity", "r <r@x>")).toThrow(/expected a GitHub login/);
+    captureLogs(() => commands.set("pr.publish.commit_identity", "ravi-app[bot]"));
+    expect(settingsStore["pr.publish.commit_identity"]).toBe("ravi-app[bot]");
+  });
+
   it("rejects unknown permission provider ids", () => {
     expect(() => new SettingsCommands().set("permissions.provider_ids", "operator-control,nao-existe")).toThrow(
       /nao-existe/,
@@ -175,7 +188,7 @@ describe("SettingsCommands", () => {
       new SettingsCommands().list(true);
     });
 
-    expect(output).toContain("Settings (31 returned of 31, limit 50, offset 0):");
+    expect(output).toContain("Settings (32 returned of 32, limit 50, offset 0):");
     expect(output).toContain("account.main.dmPolicy: pairing");
     expect(output).toContain("section: legacy");
   });

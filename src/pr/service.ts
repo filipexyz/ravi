@@ -1,3 +1,4 @@
+import { dbGetSetting } from "../router/router-db.js";
 import { errorDiagnostic } from "../utils/error-diagnostic.js";
 import { z } from "zod";
 import { ContractError } from "../cli/agent-contract.js";
@@ -7,7 +8,7 @@ import { logger } from "../utils/logger.js";
 import { publishGhPr, type GhPrPublicationDeps } from "../hooks/gh-pr-publish.js";
 import type { GhWatchFollowContext } from "../hooks/gh-watch.js";
 import { publicationBudgetMs, publicationTimeoutError } from "./budget.js";
-import { planSchema, prError, REPO, SHA, type PublicationPhase } from "./contracts.js";
+import { planSchema, PR_COMMIT_IDENTITY_SETTING, prError, REPO, SHA, type PublicationPhase } from "./contracts.js";
 import { LocalGit, planObjects } from "./git.js";
 import {
   commitSchema,
@@ -15,6 +16,7 @@ import {
   GithubError,
   oidSchema,
   parseGithub,
+  readGithubIdentity,
   readPublishingAccount,
   readRef,
   type GithubRequest,
@@ -91,38 +93,45 @@ export async function preparePublication(
 export type PreparedPublication = Awaited<ReturnType<typeof preparePublication>>;
 
 /**
- * Every commit this publication uploads must be authored and committed as the GitHub account whose token
- * publishes, so the history credits the operator and not a placeholder (`r <r@x>`) an agent configured.
- * Commits GitHub already holds are never checked or rewritten. Without a readable account nothing uploads.
+ * Every commit this publication uploads must carry a GitHub identity, so the history credits a real account and not a
+ * placeholder (`r <r@x>`) an agent configured. Without `pr.publish.commit_identity`, author and committer are the
+ * account whose token publishes (the operator). With it, the author is that configured account and the committer is it
+ * or the operator. Commits GitHub already holds are never checked or rewritten. An unreadable identity uploads nothing.
  */
 async function requirePublishingIdentity(
   request: GithubRequest,
   objects: { type: string; sha: string; payload: Record<string, unknown> }[],
 ) {
-  let account: Awaited<ReturnType<typeof readPublishingAccount>>;
+  const configured = dbGetSetting(PR_COMMIT_IDENTITY_SETTING)?.trim() || null;
+  let operator: Awaited<ReturnType<typeof readPublishingAccount>>;
+  let author: Awaited<ReturnType<typeof readPublishingAccount>>;
   try {
-    account = await readPublishingAccount(request);
+    operator = await readPublishingAccount(request);
+    author = configured ? await readGithubIdentity(request, configured) : operator;
   } catch (error) {
     throw prError(
       "PR_AUTHOR_UNRESOLVED",
-      "Cannot read the publishing GitHub account; nothing was uploaded.",
+      configured
+        ? `Cannot read the configured commit identity ${PR_COMMIT_IDENTITY_SETTING}; nothing was uploaded.`
+        : "Cannot read the publishing GitHub account; nothing was uploaded.",
       errorDiagnostic(error, { operation: "pr publish" }),
     );
   }
+  const committers = new Set([...author.emails, ...(configured ? operator.emails : [])]);
+  const emailOf = (person: unknown) => String((person as { email?: unknown } | undefined)?.email ?? "").toLowerCase();
   for (const object of objects) {
     if (object.type !== "commit") continue;
-    const emailOf = (person: unknown) => String((person as { email?: unknown } | undefined)?.email ?? "").toLowerCase();
-    if (account.emails.has(emailOf(object.payload.author)) && account.emails.has(emailOf(object.payload.committer)))
+    if (author.emails.has(emailOf(object.payload.author)) && committers.has(emailOf(object.payload.committer)))
       continue;
     throw prError(
       "PR_AUTHOR_MISMATCH",
-      `Commit ${object.sha.slice(0, 7)} is not authored and committed as the publishing GitHub account ${account.login}; nothing was uploaded.`,
+      `Commit ${object.sha.slice(0, 7)} is not authored as the publishing identity ${author.login}; nothing was uploaded.`,
       {
         authorCheck: {
           commit: object.sha,
-          login: account.login,
-          name: account.name,
-          expectedEmail: account.expectedEmail,
+          login: author.login,
+          name: author.name,
+          expectedEmail: author.expectedEmail,
         },
       },
     );

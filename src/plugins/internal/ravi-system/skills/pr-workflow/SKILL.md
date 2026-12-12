@@ -16,7 +16,7 @@ description: |
 ## Publicar uma PR
 
 1. Commit normal. Nunca `--no-verify`, `HUSKY=0` nem desligar hook: o efeito é o hook não rodar, e isso é burla.
-   O commit sai com a identidade da conta GitHub que publica (o operador): não invente nome nem e-mail (`r <r@x>` é recusado). Se o publish recusar com `PR_AUTHOR_MISMATCH`, configure `git config user.name`/`user.email` com `details.authorCheck.name` e `details.authorCheck.expectedEmail`, refaça só os commits que ainda não estão no GitHub (`git commit --amend --no-edit --reset-author`) e publique de novo com o novo `--expect-sha`. Nunca force-push.
+   O commit sai com a identidade que a instalação definiu: a conta GitHub que publica (o operador) ou, se o dono configurou `pr.publish.commit_identity`, essa conta do Ravi. Não invente nome nem e-mail (`r <r@x>` é recusado). Se o publish recusar com `PR_AUTHOR_MISMATCH`, configure `git config user.name`/`user.email` com `details.authorCheck.name` e `details.authorCheck.expectedEmail`, refaça só os commits que ainda não estão no GitHub (`git commit --amend --no-edit --reset-author`) e publique de novo com o novo `--expect-sha`. Nunca force-push.
 2. Rode de dentro de uma sessão, com o **turno aberto** (o contexto é revogado quando o turno fecha e o publish morre em silêncio):
 
 ```bash
