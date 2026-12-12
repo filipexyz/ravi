@@ -101,6 +101,7 @@ import {
 } from "./thread-lifecycle-store.js";
 import { SlackGatewayModeService } from "./gateway-mode.js";
 import { addOpsHomeRecipient } from "./ops-home.js";
+import { readOwnerHomeTab, writeOwnerHomeTab } from "../../ops/owner-home.js";
 import type { SlackNormalizedMessage, SlackRoutingPolicy, SlackSocketEnvelope } from "./types.js";
 
 class FakeSlackWebSocket extends EventEmitter {
@@ -7516,6 +7517,7 @@ describe("Slack App Home", () => {
     config: RouterConfig,
     viewsPublish: (input: PublishedHome) => Promise<unknown>,
     options: { appHomePublishTimeoutMs?: number } = {},
+    viewsOpen?: (input: { triggerId: string; view: Record<string, unknown> }) => Promise<unknown>,
   ) {
     return new SlackSocketModeService({
       appToken: "xapp-test",
@@ -7529,6 +7531,7 @@ describe("Slack App Home", () => {
       },
       webClient: {
         viewsPublish,
+        ...(viewsOpen ? { viewsOpen } : {}),
         authTest: async () => ({ ok: true, bot_id: "B0BOT", user_id: "U0BOT", team_id: "T123" }),
       } as never,
     });
@@ -7602,12 +7605,120 @@ describe("Slack App Home", () => {
     expect(view.private_metadata.startsWith("ravi.home.ops.v1:")).toBe(true);
     expect(view.blocks.length).toBeLessThanOrEqual(100);
     const rendered = JSON.stringify(view.blocks);
-    expect(rendered).toContain("Máquina");
-    expect(rendered).toContain("Fila de vagas");
-    expect(rendered).toContain("Threads abertas");
-    expect(rendered).toContain("Credenciais");
+    // Opens on Visão geral: the four cards and the tabs that lead to the rest.
+    expect(rendered).toContain("Decisões esperando você");
+    expect(rendered).toContain("Threads que precisam de atenção");
+    expect(rendered).toContain("ravi_home_tab_machine");
+    expect(rendered).toContain("ravi_home_tab_credentials");
     expect(rendered).toContain("ravi_home_refresh");
     expect(rendered).not.toContain("Nada por aqui ainda");
+  });
+
+  function homeTabEnvelope(input: { envelopeId: string; tab: string; userId?: string; teamId?: string }) {
+    return {
+      envelope_id: input.envelopeId,
+      type: "interactive",
+      payload: {
+        type: "block_actions",
+        user: { id: input.userId ?? "U123" },
+        ...(input.teamId ? { team: { id: input.teamId } } : {}),
+        view: { id: "V123", type: "home" },
+        actions: [{ action_id: `ravi_home_tab_${input.tab}`, value: input.tab }],
+      },
+    } as SlackSocketEnvelope;
+  }
+
+  it("switches the owner's panel to the clicked tab, keeps it on the next refresh, and never starts a turn", async () => {
+    seedHomeOwner({ tagOwner: true });
+    const published: PublishedHome[] = [];
+    const service = homeService(
+      homeRouterConfig({ agents: { hana: { id: "hana", name: "Hana", cwd: "/tmp/hana" } }, instanceAgent: "hana" }),
+      async (input) => {
+        published.push(input);
+        return { ok: true };
+      },
+    );
+
+    await expect(
+      service.handleEnvelope(homeTabEnvelope({ envelopeId: "Ev-tab-1", tab: "machine" }), async () => {}),
+    ).resolves.toBe("processed");
+    const primary = (view: PublishedHome["view"]) =>
+      view.blocks
+        .find((block) => block.block_id === "ravi_ops_nav")
+        .elements.filter((button: { style?: string }) => button.style === "primary")
+        .map((button: { value: string }) => button.value);
+    expect(published).toHaveLength(1);
+    expect(primary(published[0]!.view)).toEqual(["machine"]);
+    expect(JSON.stringify(published[0]!.view.blocks)).toContain("Fila de vagas");
+
+    await service.refreshOwnerOpsHomes();
+    expect(primary(published.at(-1)!.view)).toEqual(["machine"]);
+  });
+
+  it("saves no tab for anyone but the owner and gives them the default Home", async () => {
+    seedHomeOwner({ tagOwner: true });
+    const published: PublishedHome[] = [];
+    const service = homeService(
+      homeRouterConfig({ agents: { hana: { id: "hana", name: "Hana", cwd: "/tmp/hana" } }, instanceAgent: "hana" }),
+      async (input) => {
+        published.push(input);
+        return { ok: true };
+      },
+    );
+
+    await service.handleEnvelope(
+      homeTabEnvelope({ envelopeId: "Ev-tab-2", tab: "credentials", userId: "U0STRANGER" }),
+      async () => {},
+    );
+    await service.handleEnvelope(
+      homeTabEnvelope({ envelopeId: "Ev-tab-3", tab: "credentials", teamId: "T999OTHER" }),
+      async () => {},
+    );
+
+    expect(published.map((entry) => entry.view.private_metadata.startsWith("ravi.home.default.v1:"))).toEqual([
+      true,
+      true,
+    ]);
+    expect(readOwnerHomeTab("slack-main", "U0STRANGER")).toBe("overview");
+    expect(readOwnerHomeTab("slack-main", "U123")).toBe("overview");
+  });
+
+  it("answers a decision click on the Home with the card's form check, never a turn: a stranger gets the notice", async () => {
+    seedHomeOwner({ tagOwner: true });
+    const opened: Array<{ triggerId: string; view: Record<string, unknown> }> = [];
+    const service = homeService(
+      homeRouterConfig({ agents: { hana: { id: "hana", name: "Hana", cwd: "/tmp/hana" } }, instanceAgent: "hana" }),
+      async () => ({ ok: true }),
+      {},
+      async (input) => {
+        opened.push(input);
+        return { ok: true, view: { id: "V-form" } };
+      },
+    );
+    const ack = mock(async () => {});
+
+    await expect(
+      service.handleEnvelope(
+        {
+          envelope_id: "Ev-home-dec",
+          type: "interactive",
+          payload: {
+            type: "block_actions",
+            trigger_id: "trig-home",
+            user: { id: "U0STRANGER" },
+            view: { id: "V123", type: "home" },
+            actions: [{ action_id: "ravi_home_decision_0", value: "dec_missing:1:sonnet" }],
+          },
+        } as SlackSocketEnvelope,
+        ack,
+      ),
+    ).resolves.toBe("processed");
+
+    expect(ack).toHaveBeenCalledWith("Ev-home-dec");
+    expect(opened).toHaveLength(1);
+    expect(opened[0]!.triggerId).toBe("trig-home");
+    expect(opened[0]!.view.callback_id).toBeUndefined();
+    expect(opened[0]!.view.submit).toBeUndefined();
   });
 
   it("keeps the public default Home for anyone who is not the owner, even an allowed contact", async () => {
@@ -7766,8 +7877,9 @@ describe("Slack App Home", () => {
     expect(published.length).toBeLessThanOrEqual(2);
   });
 
-  it("lists the owner's open threads of this app only, by session name and never by prompt", async () => {
+  it("lists the owner's open threads of this app only, by the title of their request", async () => {
     seedHomeOwner({ tagOwner: true });
+    writeOwnerHomeTab("slack-main", "U123", "threads");
     const config = homeRouterConfig({
       agents: { hana: { id: "hana", name: "Hana", cwd: "/tmp/hana" } },
       instanceAgent: "hana",
@@ -7814,14 +7926,15 @@ describe("Slack App Home", () => {
     await service.handleEnvelope(homeOpenedEnvelope({ envelopeId: "Ev-ops-threads" }), async () => {});
 
     const rendered = JSON.stringify(published[0]!.view.blocks);
-    expect(rendered).toContain("hana-t-panel-1");
-    expect(rendered).not.toContain("Corrigir o indicador");
+    // Only the owner sees the panel: the thread is named by its request, the other account's thread is left out.
+    expect(rendered).toContain("Corrigir o indicador do Slack");
     expect(rendered).not.toContain("Texto de outra conversa");
-    expect(rendered).toContain("Threads abertas* (1");
+    expect(rendered).toContain("Threads (1)");
   });
 
   it("says the DM session does not exist yet instead of 'no threads'", async () => {
     seedHomeOwner({ tagOwner: true });
+    writeOwnerHomeTab("slack-main", "U123", "threads");
     const published: PublishedHome[] = [];
     const service = homeService(
       homeRouterConfig({ agents: { hana: { id: "hana", name: "Hana", cwd: "/tmp/hana" } }, instanceAgent: "hana" }),

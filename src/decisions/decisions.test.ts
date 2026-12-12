@@ -38,6 +38,7 @@ import {
   askDecisionRecord,
   answerDecisionRecord,
   getDecisionWaitSummary,
+  listOwnedDecisions,
 } from "./store.js";
 import {
   admitDecisionAnswer as admit,
@@ -670,6 +671,42 @@ describe("generic decisions and managed threads", () => {
     expect(() => answerDecisionRecord(first.id, "Two", "other")).toThrow("immutable");
     expect(getDecision(second.id)?.status).toBe("open");
     expect(listDecisions(origin)).toHaveLength(2);
+  });
+});
+
+describe("a person's own decisions (owner Home)", () => {
+  it("reads only that person's decisions: open oldest first, the latest answered, the replaced, and the totals", () => {
+    const origin = (id: string): DecisionOrigin => ({ type: "task", id, chatId: null, sessionKey: null });
+    const mine = { ownerType: "human" as const, ownerId: "contact-mine" };
+    const older = askDecisionRecord(origin("t1"), { key: "a", ask: "Older?", ...mine }).decision;
+    const newer = askDecisionRecord(origin("t2"), { key: "b", ask: "Newer?", ...mine }).decision;
+    runThreadMutation(getDb(), "UPDATE decisions SET asked_at=1 WHERE id=?", older.id);
+    runThreadMutation(getDb(), "UPDATE decisions SET asked_at=2 WHERE id=?", newer.id);
+    askDecisionRecord(origin("t3"), { key: "c", ask: "Someone else's?", ownerType: "human", ownerId: "contact-other" });
+    askDecisionRecord(origin("t4"), { key: "d", ask: "An agent's?", ownerType: "agent", ownerId: "main" });
+    const first = askDecisionRecord(origin("t5"), { key: "e", ask: "Answered first?", ...mine }).decision;
+    answerDecisionRecord(first.id, "One", "actor");
+    const second = askDecisionRecord(origin("t6"), { key: "f", ask: "Answered second?", ...mine }).decision;
+    answerDecisionRecord(second.id, "Two", "actor");
+    runThreadMutation(getDb(), "UPDATE decisions SET answered_at=10 WHERE id=?", first.id);
+    runThreadMutation(getDb(), "UPDATE decisions SET answered_at=20 WHERE id=?", second.id);
+
+    const owned = listOwnedDecisions("contact-mine", { answered: 1 });
+    expect(owned.open.map((decision) => decision.ask)).toEqual(["Older?", "Newer?"]);
+    expect(owned.openTotal).toBe(2);
+    expect(owned.answered.map((decision) => decision.ask)).toEqual(["Answered second?"]);
+    expect(owned.answeredTotal).toBe(2);
+    expect(owned.closed).toEqual([]);
+    const capped = listOwnedDecisions("contact-mine", { open: 1 });
+    expect(capped.open.map((decision) => decision.ask)).toEqual(["Older?"]);
+    expect(capped.openTotal).toBe(2);
+    expect(listOwnedDecisions("contact-nobody")).toEqual({
+      open: [],
+      answered: [],
+      closed: [],
+      openTotal: 0,
+      answeredTotal: 0,
+    });
   });
 });
 

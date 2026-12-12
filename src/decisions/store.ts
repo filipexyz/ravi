@@ -90,6 +90,37 @@ export function listDecisions(origin?: Pick<DecisionOrigin, "type" | "id">, open
   ).map(decisionFromRow);
 }
 
+/**
+ * The decisions one person owns, for the owner's Home: every open one, the last `answeredLimit` answered and the last
+ * `closedLimit` replaced, plus how many were answered in total. Read only; a person is matched by owner id with a
+ * human owner, so an agent's or an unassigned question is never listed.
+ */
+export function listOwnedDecisions(
+  ownerId: string,
+  limits: { open?: number; answered?: number; closed?: number } = {},
+): { open: Decision[]; answered: Decision[]; closed: Decision[]; openTotal: number; answeredTotal: number } {
+  const db = getDb();
+  const rows = (status: Decision["status"], order: string, limit: number) =>
+    (
+      db
+        .query(`SELECT * FROM decisions WHERE owner_type='human' AND owner_id=? AND status=? ORDER BY ${order} LIMIT ?`)
+        .all(ownerId, status, limit) as DecisionRow[]
+    ).map(decisionFromRow);
+  const total = (status: Decision["status"]) =>
+    (
+      db
+        .query("SELECT COUNT(*) AS n FROM decisions WHERE owner_type='human' AND owner_id=? AND status=?")
+        .get(ownerId, status) as { n: number } | null
+    )?.n ?? 0;
+  return {
+    open: rows("open", "asked_at ASC, id ASC", Math.max(1, limits.open ?? 200)),
+    answered: rows("answered", "answered_at DESC, id DESC", Math.max(1, limits.answered ?? 15)),
+    closed: rows("superseded", "updated_at DESC, id DESC", Math.max(1, limits.closed ?? 5)),
+    openTotal: total("open"),
+    answeredTotal: total("answered"),
+  };
+}
+
 export interface DecisionWaitSummary {
   openDecisionCount: number;
   pendingAnswerCount: number;

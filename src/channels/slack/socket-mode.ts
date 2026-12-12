@@ -94,8 +94,19 @@ import {
   readOpsHomeRecipients,
   removeOpsHomeRecipient,
   slackOpsHomeRefreshFromEnvelope,
+  slackOpsHomeTabFromEnvelope,
+  isSlackOpsHomeDecisionEnvelope,
   type SlackOpsHomeThread,
 } from "./ops-home.js";
+import {
+  ownerHomeDecisions,
+  ownerHomeThreadTitle,
+  readOwnerHomeTab,
+  writeOwnerHomeTab,
+  DEFAULT_OWNER_HOME_LAYOUT,
+  type OwnerHomeDecisions,
+} from "../../ops/owner-home.js";
+import { listOwnedDecisions } from "../../decisions/store.js";
 import { readOpsHealthSnapshot, type OpsHealthSnapshot } from "../../ops/health-snapshot.js";
 import { installationOwnerContactIds, isInstallationOwnerContact } from "../../permissions/source/owner-contacts.js";
 import { SlackApiError, SlackWebApiClient } from "./client.js";
@@ -143,6 +154,7 @@ import {
   isSlackDecisionOptionEnvelope,
   isSlackDecisionAnswerSubmitEnvelope,
   openSlackDecisionAnswerForm,
+  openSlackDecisionAnswerFormFromHome,
   SLACK_DECISION_ANSWER_SUBMIT_CALLBACK_ID,
   slackDecisionAnswerFormErrors,
 } from "./decision-answer.js";
@@ -167,8 +179,10 @@ import {
   registerSlackThreadInboundLifecycle,
   slackThreadParentSessionKey,
   summarizeSlackThread,
+  slackThreadTitle,
+  slackThreadLink,
 } from "./thread-lifecycle.js";
-import { listSlackThreadLifecyclesByParent } from "./thread-lifecycle-store.js";
+import { getSlackThreadLifecycle, listSlackThreadLifecyclesByParent } from "./thread-lifecycle-store.js";
 import { SLACK_LINK_OPEN_ACTION_ID } from "./link-open.js";
 import { OpsHomeRefresher } from "./ops-home-refresher.js";
 import { buildSlackThreadCard, isSlackInvalidBlocksError, type SlackThreadCardMessage } from "./thread-card.js";
@@ -1151,6 +1165,18 @@ export class SlackSocketModeService {
       });
       return "processed";
     }
+    // A decision button on the owner's Home: the same form as the decision's thread card, opened within the three
+    // seconds of the click's trigger; who may answer is checked exactly as on the card.
+    if (isSlackOpsHomeDecisionEnvelope(envelope)) {
+      await openSlackDecisionAnswerFormFromHome({
+        envelope,
+        client: this.webClient,
+        ack,
+        accountId: this.options.accountId,
+        instanceId: this.options.instanceId ?? this.options.accountId,
+      });
+      return "processed";
+    }
     // A decision form whose answer the core would refuse for its shape stays open with the draft.
     if (isSlackDecisionAnswerSubmitEnvelope(envelope)) {
       const errors = slackDecisionAnswerFormErrors(envelope);
@@ -1210,6 +1236,28 @@ export class SlackSocketModeService {
         userId: homeRefresh.userId,
         tab: "home",
         ...(homeRefresh.teamId ? { teamId: homeRefresh.teamId } : {}),
+      });
+      return "processed";
+    }
+
+    // A tab of the owner's Home: saved for that person only when they are the owner (anyone else's click saves
+    // nothing and gets the default Home again), then the Home is published on the chosen tab. Never an agent turn.
+    const homeTab = slackOpsHomeTabFromEnvelope(envelope);
+    if (homeTab) {
+      if (await this.slackHomeViewerIsOwner(homeTab.userId, homeTab.teamId)) {
+        try {
+          writeOwnerHomeTab(this.options.accountId, homeTab.userId, homeTab.tab);
+        } catch (error) {
+          log.warn("Slack owner Home tab could not be saved", {
+            accountId: this.options.accountId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+      await this.queueAppHomePublish({
+        userId: homeTab.userId,
+        tab: "home",
+        ...(homeTab.teamId ? { teamId: homeTab.teamId } : {}),
       });
       return "processed";
     }
@@ -2204,12 +2252,13 @@ export class SlackSocketModeService {
     // opened the tab is "not the owner": the bot's own workspace unknown (auth.test failed), an event from another
     // workspace, no identity on this instance (a legacy identity with no instance does not count), an ambiguous
     // alias or a lookup error.
-    const owner =
-      identity !== null &&
-      (!opened.teamId || opened.teamId === identity.teamId) &&
-      this.slackUserIsInstallationOwner(opened.userId);
-    const view = owner
-      ? this.buildOwnerOpsHome(opened.userId, agent)
+    const ownerContactId =
+      identity !== null && (!opened.teamId || opened.teamId === identity.teamId)
+        ? this.slackUserOwnerContactId(opened.userId)
+        : null;
+    const owner = ownerContactId !== null;
+    const view = ownerContactId
+      ? this.buildOwnerOpsHome(opened.userId, ownerContactId, agent)
       : buildSlackDefaultHomeView({
           ...(agent ? { agentId: agent.id, agentName: agent.name ?? agent.id } : {}),
           description: library?.listed === true ? library.description : null,
@@ -2273,11 +2322,20 @@ export class SlackSocketModeService {
     }
   }
 
+  /** Whether the person who clicked on a Home is the owner, with the same checks as publishing the Home. */
+  private async slackHomeViewerIsOwner(userId: string, teamId: string | undefined): Promise<boolean> {
+    const identity = await this.resolveLocalBotIdentity();
+    return (
+      identity !== null && (!teamId || teamId === identity.teamId) && this.slackUserOwnerContactId(userId) !== null
+    );
+  }
+
   /**
-   * Whether this Slack user is the installation owner: the platform identity of this instance resolves to the contact
-   * that is the installation owner (`isInstallationOwnerContact`). Fails closed: no identity, an ambiguous alias or any error is not the owner.
+   * The installation owner's contact id when this Slack user is that owner: the platform identity of this instance
+   * resolves to the contact that is the installation owner (`isInstallationOwnerContact`). Fails closed: no identity,
+   * an ambiguous alias or any error is null.
    */
-  private slackUserIsInstallationOwner(userId: string): boolean {
+  private slackUserOwnerContactId(userId: string): string | null {
     try {
       const routerConfig = this.getRouterConfig();
       const aliases = resolveSlackInstanceAliases(routerConfig, this.options.instanceId ?? this.options.accountId);
@@ -2286,17 +2344,19 @@ export class SlackSocketModeService {
         (instanceId) => resolvePlatformIdentity({ channel: "slack", instanceId, platformUserId: userId }),
         (identity) => (identity.ownerType && identity.ownerId ? `${identity.ownerType}:${identity.ownerId}` : null),
       );
-      if (scoped.reason === SLACK_AMBIGUOUS_INSTANCE_ALIAS_REASON) return false;
+      if (scoped.reason === SLACK_AMBIGUOUS_INSTANCE_ALIAS_REASON) return null;
       // Only an identity bound to this instance: the legacy fallback (no instance) is not scoped to a workspace.
-      if (!scoped.matchedInstance) return false;
+      if (!scoped.matchedInstance) return null;
       const identity = scoped.identity;
-      return identity?.ownerType === "contact" && isInstallationOwnerContact(identity.ownerId);
+      return identity?.ownerType === "contact" && identity.ownerId && isInstallationOwnerContact(identity.ownerId)
+        ? identity.ownerId
+        : null;
     } catch (error) {
       log.warn("Slack App Home could not tell whether the user is the owner; publishing the default Home", {
         accountId: this.options.accountId,
         error: error instanceof Error ? error.message : String(error),
       });
-      return false;
+      return null;
     }
   }
 
@@ -2305,7 +2365,7 @@ export class SlackSocketModeService {
    * the open threads of the owner's DM session on this account and instance. A failure shows a fixed reason; the raw
    * error goes only to the log.
    */
-  private buildOwnerOpsHome(userId: string, agent: AgentConfig | undefined) {
+  private buildOwnerOpsHome(userId: string, ownerContactId: string, agent: AgentConfig | undefined) {
     const now = this.now();
     if (!this.opsSnapshotCache || now - this.opsSnapshotCache.at >= OPS_HOME_SNAPSHOT_REUSE_MS) {
       this.opsSnapshotCache = { at: now, snapshot: readOpsHealthSnapshot() };
@@ -2346,11 +2406,57 @@ export class SlackSocketModeService {
         error: error instanceof Error ? error.message : String(error),
       });
     }
+    const layout = DEFAULT_OWNER_HOME_LAYOUT;
+    let tab = layout.tabs[0]!.id;
+    try {
+      tab = readOwnerHomeTab(this.options.accountId, userId, layout);
+    } catch (error) {
+      log.warn("Slack owner Home tab could not be read; showing the first tab", {
+        accountId: this.options.accountId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    let decisions: OwnerHomeDecisions | null = null;
+    let decisionsError: string | null = null;
+    try {
+      const instanceId = this.options.instanceId ?? this.options.accountId;
+      decisions = ownerHomeDecisions(
+        listOwnedDecisions(ownerContactId, {
+          answered: layout.answeredDecisions,
+          closed: layout.closedDecisions,
+        }),
+        (decision) => {
+          if (decision.origin.type !== "thread") return null;
+          const record = getSlackThreadLifecycle(decision.origin.id);
+          if (!record) return null;
+          return {
+            title: ownerHomeThreadTitle(slackThreadTitle(record), record.childSessionName ?? record.requestId),
+            link: slackThreadLink(record) ?? null,
+            // Its form opens from here only when its card is a root this app posted, in this instance.
+            answerHere:
+              record.source === "action" &&
+              record.accountId === this.options.accountId &&
+              record.instanceId === instanceId,
+          };
+        },
+        layout,
+      );
+    } catch (error) {
+      decisionsError = "a leitura das decisões falhou (detalhe no log do runner)";
+      log.warn("Slack owner Home could not read the decisions", {
+        accountId: this.options.accountId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
     return buildSlackOpsHomeView({
       snapshot,
       threads,
       threadsError,
       threadsTruncated,
+      tab,
+      decisions,
+      decisionsError,
+      layout,
       ...(agent ? { agentName: agent.name ?? agent.id } : {}),
     });
   }

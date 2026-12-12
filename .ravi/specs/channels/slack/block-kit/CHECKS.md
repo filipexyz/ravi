@@ -73,11 +73,46 @@
   MUST leave the next run publishing ("a views.publish refusal answered after
   a restart leaves the next run publishing"). Not part of this contract: a
   Home on a gateway that does not support the method.
-- A thread MUST appear in the panel by its thread session name (or request id),
-  never by its initial prompt, not even a one-line prompt ("lists the owner's
-  open threads of this app only, by session name and never by prompt").
+- A thread MUST appear in the panel by the first line of its request, without
+  the brief's capital label and cut to 60, and by its session name when it has
+  none ("lists the owner's open threads of this app only, by the title of their
+  request"; "names threads by their request's title"; "titles a thread by its
+  request, without the brief's capital label, cut to 60").
+- The panel MUST have the layout's tabs in order, the open one `primary`, with
+  counts on Decisões and Threads, and MUST take the tabs from the layout as data
+  ("shows the five tabs in the layout's order…"; "takes the tabs from the
+  layout, as data"). Every tab MUST stay within 100 blocks and 3000 characters
+  per text ("renders every tab within Block Kit limits…").
+- A tab click MUST be read only on a Home view, for a tab the layout knows and
+  named by its own button ("recognises a tab click only on a Home view…"), MUST
+  be saved only for the owner, and anyone else's click MUST save nothing and get
+  the default Home ("saves no tab for anyone but the owner and gives them the
+  default Home"); the owner's tab MUST survive the refresh timer and MUST NOT
+  start a turn ("switches the owner's panel to the clicked tab…"). The tab store
+  MUST refuse an unknown tab or a user id that is not Slack's and read a corrupt
+  file as the first tab (`src/ops/owner-home.test.ts`).
+- Visão geral MUST show a reading that failed as "indisponível agora", never as
+  zero ("Visão geral shows the four cards, and a reading that failed as
+  unavailable, never as zero").
+- Decisões MUST list only the owner's decisions (`listOwnedDecisions`, "reads
+  only that person's decisions…"), open ones oldest first with one button per
+  option (recommended `primary`) and *Outra resposta…*, *Responder…* for free
+  text, no button where the decision's card is not in this app, and say so when
+  nothing waits or the read failed (the "Decisões …" tests in
+  `src/channels/slack/ops-home.test.ts`).
+- Agent text on the panel MUST be plain text or escaped mrkdwn on one line: no
+  `<!channel>`, `<@U…>` or `<url|…>` an agent wrote reaches Slack as markup
+  ("prints agent text as plain text or escaped…").
+- A decision button on the Home MUST open the same form as the decision's
+  thread card, pointed at that card, with the option preselected, and record it
+  like the card does; for anyone but the owner, an older revision, a decision
+  without its card or a card of another instance it MUST open only the notice
+  and record nothing ("answering from the owner's Home" in
+  `src/channels/slack/decision-answer.test.ts`; "answers a decision click on the
+  Home with the card's form check, never a turn").
 - A `ravi_home_refresh` tap on a Home view MUST republish the Home for the
   tapping user (owner check again) and MUST NOT start a turn.
 - `bun test --preload ./src/test/isolated-runtime-preload.ts src/ops/ src/channels/slack/ops-home.test.ts src/channels/slack/ops-home-refresher.test.ts`
 - `bun test --preload ./src/test/isolated-runtime-preload.ts src/channels/slack/app-home.test.ts src/channels/slack/client.test.ts`
 - `bun test --preload ./src/test/isolated-runtime-preload.ts src/channels/slack/socket-mode.test.ts -t "Slack App Home"`
+- `bun test --preload ./src/test/isolated-runtime-preload.ts src/channels/slack/decision-answer.test.ts src/decisions/decisions.test.ts -t "owner Home|Home"`

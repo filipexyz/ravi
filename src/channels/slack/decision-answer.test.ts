@@ -3,6 +3,7 @@ import {
   buildSlackDecisionAnswerModal,
   handleSlackDecisionAnswerSubmission,
   openSlackDecisionAnswerForm,
+  openSlackDecisionAnswerFormFromHome,
   parseSlackDecisionAnswerForm,
   parseSlackDecisionAnswerSubmission,
   slackDecisionAnswerFormErrors,
@@ -237,6 +238,155 @@ describe("opening the form", () => {
       element: { initial_option: { value: string } };
     };
     expect(scope.element.initial_option.value).toBe("origin");
+  });
+});
+
+function homeEnvelope(input: { value?: string; user?: string; viewType?: string; actionId?: string } = {}) {
+  return {
+    envelope_id: "env-home",
+    type: "interactive",
+    payload: {
+      type: "block_actions",
+      trigger_id: "trig-home",
+      user: { id: input.user ?? "UOWNER" },
+      view: { type: input.viewType ?? "home", id: "VHOME" },
+      actions: [{ action_id: input.actionId ?? "ravi_home_decision_0", value: input.value ?? "dec_abc123:2:sonnet" }],
+    },
+  };
+}
+
+const CHOICE_DECISION = {
+  ...DECISION,
+  choice: {
+    kind: "choice",
+    question: "Revisão em Sonnet ou Opus?",
+    options: [
+      { id: "sonnet", label: "Sonnet", fullText: "Sonnet", risk: "none" },
+      { id: "opus", label: "Opus", fullText: "Opus", risk: "unknown" },
+    ],
+    recommendation: { text: "Sonnet", optionId: "sonnet" },
+  },
+} as unknown as Decision;
+
+async function openFromHome(envelope: Record<string, unknown>, deps: SlackDecisionAnswerFormDependencies) {
+  const opened: Array<{ triggerId: string; view: Record<string, unknown> }> = [];
+  const acked: string[] = [];
+  await openSlackDecisionAnswerFormFromHome({
+    envelope: envelope as never,
+    client: {
+      viewsOpen: async (input) => {
+        opened.push(input as never);
+        return { ok: true, view: { id: "V-home" } } as never;
+      },
+    },
+    ack: (id) => {
+      acked.push(id);
+    },
+    ...SLACK,
+    dependencies: deps,
+  });
+  return { opened, acked };
+}
+
+describe("answering from the owner's Home", () => {
+  it("opens the same form as the thread card, pointed at that card, with the clicked option preselected", async () => {
+    const { deps, recorded } = formDeps({ decision: CHOICE_DECISION });
+    const { opened, acked } = await openFromHome(homeEnvelope(), deps);
+    expect(acked).toEqual(["env-home"]);
+    const view = opened[0]!.view as {
+      callback_id: string;
+      private_metadata: string;
+      blocks: Record<string, unknown>[];
+    };
+    expect(opened[0]!.triggerId).toBe("trig-home");
+    expect(view.callback_id).toBe(SLACK_DECISION_ANSWER_SUBMIT_CALLBACK_ID);
+    // The card's channel and root, from the decision's own thread: the same form the card opens.
+    expect(parseSlackDecisionAnswerForm(view.private_metadata)).toEqual(FORM);
+    const radio = view.blocks.find((block) => block.block_id === SLACK_DECISION_ANSWER_CHOICE_BLOCK) as {
+      element: { initial_option?: { value: string } };
+    };
+    expect(radio.element.initial_option?.value).toBe("n:sonnet");
+    expect(recorded).toEqual([
+      {
+        formId: "V-home",
+        revision: 2,
+        senderId: "UOWNER",
+        channel: "slack",
+        chatId: "C123",
+        threadId: "1713000000.000100",
+      },
+    ]);
+  });
+
+  it("preselects nothing for an option the decision does not have, and nothing for Outra resposta", async () => {
+    for (const value of ["dec_abc123:2:ghost", "dec_abc123:2"]) {
+      const { deps, recorded } = formDeps({ decision: CHOICE_DECISION });
+      const { opened } = await openFromHome(homeEnvelope({ value }), deps);
+      const radio = (opened[0]!.view.blocks as Record<string, unknown>[]).find(
+        (block) => block.block_id === SLACK_DECISION_ANSWER_CHOICE_BLOCK,
+      ) as { element: { initial_option?: unknown } };
+      expect(radio.element.initial_option).toBeUndefined();
+      expect(recorded).toHaveLength(1);
+    }
+  });
+
+  it("opens no form, and records nothing, for anyone but the owner, an older revision or a decision without its card", async () => {
+    const cases: Array<[Record<string, unknown>, ReturnType<typeof formDeps>]> = [
+      [homeEnvelope({ user: "USTRANGER" }), formDeps({ decision: CHOICE_DECISION })],
+      [homeEnvelope({ value: "dec_abc123:1:sonnet" }), formDeps({ decision: CHOICE_DECISION })],
+      [homeEnvelope(), formDeps({ decision: { ...CHOICE_DECISION, status: "answered" } as Decision })],
+      [homeEnvelope(), formDeps({ decision: { ...CHOICE_DECISION, ownerType: "agent" } as Decision })],
+      [homeEnvelope(), formDeps({ decision: null })],
+      [homeEnvelope(), formDeps({ decision: CHOICE_DECISION, thread: null })],
+      // A thread a person started (no card), and a card of another instance.
+      [
+        homeEnvelope(),
+        formDeps({
+          decision: CHOICE_DECISION,
+          thread: {
+            source: "message",
+            initialPrompt: "x",
+            platformChatId: "C123",
+            providerThreadId: "1713000000.000100",
+            instanceId: "fixture-slack",
+          },
+        }),
+      ],
+      [
+        homeEnvelope(),
+        formDeps({
+          decision: CHOICE_DECISION,
+          thread: {
+            source: "action",
+            initialPrompt: "x",
+            platformChatId: "C123",
+            providerThreadId: "1713000000.000100",
+            instanceId: "other",
+          },
+        }),
+      ],
+    ];
+    for (const [envelope, { deps, recorded }] of cases) {
+      const { opened } = await openFromHome(envelope, deps);
+      expect(opened).toHaveLength(1);
+      expect(opened[0]!.view.callback_id).toBeUndefined();
+      expect(opened[0]!.view.submit).toBeUndefined();
+      expect(recorded).toEqual([]);
+    }
+  });
+
+  it("ignores the click when it is not on a Home view or the value is not a decision", async () => {
+    for (const envelope of [
+      homeEnvelope({ viewType: "modal" }),
+      homeEnvelope({ value: "dec_abc123" }),
+      homeEnvelope({ value: "dec_abc123:2:Opus Bad" }),
+      homeEnvelope({ actionId: "ravi_home_refresh" }),
+    ]) {
+      const { deps, recorded } = formDeps({ decision: CHOICE_DECISION });
+      const { opened } = await openFromHome(envelope, deps);
+      expect(opened).toEqual([]);
+      expect(recorded).toEqual([]);
+    }
   });
 });
 
