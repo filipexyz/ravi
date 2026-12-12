@@ -14,7 +14,7 @@ pm2 jlist | python3 -I -c 'import json,sys; ls=[l for l in sys.stdin.read().spli
 Names the saved process list holds (`dump.pm2`; run it again with `dump.pm2.bak`):
 
 ```sh
-python3 -I -c 'import json,sys; [print(a.get("name"), sorted(a.get("env") or {})) for a in json.load(open(sys.argv[1])) if a.get("name") in ("ravi", "ravi-channels")]' "${PM2_HOME:-$HOME/.pm2}/dump.pm2"
+python3 -I -c 'import json,os,sys; p=sys.argv[1]; [print(a.get("name"), sorted(a.get("env") or {})) for a in (json.load(open(p)) if os.path.exists(p) else []) if a.get("name") in ("ravi", "ravi-channels")]; os.path.exists(p) or print("(no " + os.path.basename(p) + ")")' "${PM2_HOME:-$HOME/.pm2}/dump.pm2"
 ```
 
 Names in the state-directory `.env`: only the upper-case name of a `NAME=value` line. A line in any other shape prints
