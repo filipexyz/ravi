@@ -67,6 +67,29 @@ export function migrateDecisions(db: Database): void {
     if (!columns.some((column) => column.name === "transport_message_id")) {
       db.exec("ALTER TABLE decision_deliveries ADD COLUMN transport_message_id TEXT");
     }
+    // Additive (decision card in the owner's DM): one row per card a channel posts for a decision's revision, so a
+    // click on that card is checked against the message the Ravi itself posted. An older release ignores the table.
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS decision_card_emissions (
+        id TEXT PRIMARY KEY,
+        decision_id TEXT NOT NULL REFERENCES decisions(id),
+        revision INTEGER NOT NULL,
+        surface TEXT NOT NULL CHECK(surface IN ('owner_dm')),
+        recipient_contact_id TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','shown','settled','failed')),
+        instance_id TEXT,
+        conversation_ref TEXT,
+        message_ref TEXT,
+        settled_state TEXT,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        next_attempt_at INTEGER NOT NULL DEFAULT 0,
+        last_error TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        UNIQUE(decision_id, revision, surface, recipient_contact_id)
+      );
+      CREATE INDEX IF NOT EXISTS decision_card_emissions_work ON decision_card_emissions(status, next_attempt_at);
+    `);
     const legacy = db.query("SELECT name FROM sqlite_master WHERE type='table' AND name='task_decisions'").get();
     if (!legacy) return;
     // Strict insert: an unexpected collision rolls the entire migration back.

@@ -87,8 +87,8 @@ describe("the card of a question with options", () => {
     const risky = elements(waitingCard(recommendedRisky).blocks).filter((element) => element.type === "button");
     expect(risky[1]!.style).toBe("danger");
     const notes = JSON.stringify(waitingCard().blocks.filter((block) => block.type === "context"));
-    expect(notes).toContain("Apagar sessões: irreversível, pede confirmação");
-    expect(notes).toContain("Talvez: risco não informado, pede confirmação");
+    expect(notes).toContain("Apagar sessões: irreversível, pede sua confirmação antes de gravar");
+    expect(notes).toContain("Talvez: pede sua confirmação antes de gravar");
     expect(notes).toContain("Recomendada: Sonnet");
   });
 

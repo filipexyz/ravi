@@ -113,6 +113,7 @@ import {
   type SlackThreadListState,
 } from "./thread-lifecycle-store.js";
 import { slackThreadCardDecisions, type SlackThreadCardState } from "./thread-card.js";
+import { decisionsOfferedOnThreadRoot } from "../../decisions/card-emissions.js";
 import { getLatestSessionTurn, getSessionTurn, listLatestSessionTurns } from "../../session-trace/session-trace-db.js";
 import { classifyAbortRecovery } from "../../runtime/recovery-classification.js";
 import { getThreadRecoveryExhausted, THREAD_NOTICE_CAUSE_DEDUPE_MS } from "./thread-turn-health.js";
@@ -2764,11 +2765,14 @@ export async function updateSlackThreadCard(
       ? "Resposta registrada; entrega pendente."
       : state.note;
   const humanDecision = pending.some((decision) => decision.ownerType === "human");
+  // A decision whose own card is shown in its owner's DM is answered there: the root card names it, without buttons.
+  const offered = decisionsOfferedOnThreadRoot(pending);
   const cardKey = threadCardStateKey({
     status,
     ...(!pending.length && status === "waiting" && state.waitingOn ? { waitingOn: state.waitingOn } : {}),
     ...(status === "waiting" && !pending.length && state.note?.trim() ? { waitRef: state.note.trim() } : {}),
     decisionIds: pending.map((decision) => `${decision.id}:${decision.revision}`),
+    offeredDecisionIds: offered.map((decision) => `${decision.id}:${decision.revision}`),
     humanDecision,
     pendingAnswer: Boolean(pendingAnswer),
     ...(status === "closed" && note?.trim() ? { closeResult: note.trim() } : {}),
@@ -2800,8 +2804,8 @@ export async function updateSlackThreadCard(
         ...(record.requestedBy ? { requestedBy: record.requestedBy } : {}),
         ...(slackThreadRuntimeLabel(record) ? { runtime: slackThreadRuntimeLabel(record) } : {}),
         // Responder is for a person; a question for an agent or with no owner is answered elsewhere.
-        ...(pending.some((decision) => decision.ownerType === "human")
-          ? { decisions: slackThreadCardDecisions(pending) }
+        ...(offered.some((decision) => decision.ownerType === "human")
+          ? { decisions: slackThreadCardDecisions(offered) }
           : {}),
       },
     },

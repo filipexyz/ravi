@@ -17,6 +17,11 @@ export interface ThreadCardVisibleState {
   waitRef?: string;
   /** Open decisions shown on the card, by id and revision (a re-asked question rewrites its buttons). */
   decisionIds: readonly string[];
+  /**
+   * The open decisions the card offers buttons for (a decision whose card is shown in its owner's DM is named, not
+   * offered): when one moves to the DM, the root card drops its buttons.
+   */
+  offeredDecisionIds?: readonly string[];
   /** Whether a person can answer from the card. */
   humanDecision: boolean;
   /** An answer recorded but not delivered yet. */
@@ -33,6 +38,7 @@ export function threadCardStateKey(state: ThreadCardVisibleState): string {
     state.status === "waiting" ? (state.waitingOn ?? null) : null,
     state.status === "waiting" ? (state.waitRef ?? null) : null,
     [...state.decisionIds].sort(),
+    [...(state.offeredDecisionIds ?? state.decisionIds)].sort(),
     state.humanDecision,
     state.pendingAnswer,
     state.status === "closed" ? (state.closeResult ?? null) : null,

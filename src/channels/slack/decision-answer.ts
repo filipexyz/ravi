@@ -29,6 +29,11 @@ import {
 import { WIDE_DECISION_ANSWER_MAX } from "../../decisions/service.js";
 import { decisionCardDecisions, decisionCardShowsOption } from "../../decisions/card-view.js";
 import {
+  decisionHasShownOwnerCard,
+  findOwnerCardByMessage,
+  findShownOwnerCard,
+} from "../../decisions/card-emissions.js";
+import {
   findDecisionCardClick,
   findDecisionCardForm,
   getDecision,
@@ -188,7 +193,7 @@ export function buildSlackDecisionAnswerModal(
  */
 function choiceBlocks(choice: DecisionChoice, preselect?: string): Record<string, unknown>[] {
   const riskNote = (risk: string) =>
-    risk === "irreversible" ? " (irreversível)" : risk === "unknown" ? " (risco não informado)" : "";
+    risk === "irreversible" ? " (irreversível)" : risk === "unknown" ? " (pede sua confirmação)" : "";
   // One block per option, never cut: label (70) + full text (500) + risk note fit one block's 3000 characters, and
   // at most 6 options + the recommendation stay far under Slack's 100 blocks.
   // Numbered, so two options with the same label are told apart; the recommended one is marked, never preselected.
@@ -331,6 +336,13 @@ export interface SlackDecisionAnswerFormDependencies {
   readonly resolveSender: typeof resolveVerifiedSenderOwner;
   readonly recordForm: typeof recordDecisionCardForm;
   readonly isInstallationOwner: (contactId: string) => boolean;
+  /** The decision's card shown in its owner's DM at this very message, if any (core: card-emissions). Absent: none. */
+  readonly findShownOwnerCard?: typeof findShownOwnerCard;
+  /**
+   * True when the decision's current revision has its card shown in the owner's DM: the root no longer offers it.
+   * Absent: no decision has such a card.
+   */
+  readonly hasShownOwnerCard?: typeof decisionHasShownOwnerCard;
 }
 
 const defaultFormDependencies: SlackDecisionAnswerFormDependencies = {
@@ -340,21 +352,33 @@ const defaultFormDependencies: SlackDecisionAnswerFormDependencies = {
   resolveSender: resolveVerifiedSenderOwner,
   recordForm: recordDecisionCardForm,
   isInstallationOwner,
+  findShownOwnerCard,
+  hasShownOwnerCard: decisionHasShownOwnerCard,
 };
 
+/** Which card a click came from: the thread's root card, or the decision's own card in the owner's DM. */
+export type SlackDecisionCardSurface = "thread_root" | "owner_dm";
+
 /**
- * The decision this click may answer, or null: the clicked message is the root of the decision's own thread, in this
- * workspace instance, the decision is open at the card's revision and has a human owner, and the person who clicked
- * resolves to that owner. Anything else (a copied button on another message, an older card, another person) is null.
+ * The decision this click may answer, or null: the decision is open at the card's revision, asked by a thread and
+ * owned by a person, the person who clicked resolves to that owner, and the clicked message is one of the decision's
+ * real cards in this workspace instance:
+ *
+ * - the root card the Ravi posted for the decision's own thread, while that root still offers the decision (once its
+ *   card is shown in the owner's DM, the root names it without buttons and a click there answers nothing); or
+ * - the decision's own card in the owner's DM: the very conversation and message the Ravi recorded when it posted that
+ *   card, for this revision, for this person.
+ *
+ * Anything else (a copied button on another message, an older card, another person) is null.
  */
-export function resolveSlackDecisionCard(
+export function resolveSlackDecisionCardSurface(
   open: { userId: string; form: SlackDecisionAnswerFormRef },
   slack: { accountId: string; instanceId: string },
   deps: Pick<
     SlackDecisionAnswerFormDependencies,
-    "getDecision" | "getThread" | "resolveSender"
+    "getDecision" | "getThread" | "resolveSender" | "findShownOwnerCard" | "hasShownOwnerCard"
   > = defaultFormDependencies,
-): Decision | null {
+): { decision: Decision; surface: SlackDecisionCardSurface } | null {
   const decision = deps.getDecision(open.form.decisionId);
   if (
     !decision ||
@@ -365,16 +389,7 @@ export function resolveSlackDecisionCard(
   )
     return null;
   const thread = deps.getThread(decision.origin.id);
-  // Only a root the Ravi posted as a card (`action`): a thread a person started has no card to click.
-  if (
-    !thread ||
-    thread.source !== "action" ||
-    !thread.initialPrompt ||
-    thread.platformChatId !== open.form.channelId ||
-    thread.providerThreadId !== open.form.threadTs ||
-    thread.instanceId !== slack.instanceId
-  )
-    return null;
+  if (!thread || thread.instanceId !== slack.instanceId) return null;
   const owner = deps.resolveSender({
     channel: "slack",
     senderId: open.userId,
@@ -383,7 +398,43 @@ export function resolveSlackDecisionCard(
   });
   // Also refuses a decision without an owner: the resolver never returns an identity without an id (grantor.ts).
   if (owner?.ownerType !== "contact" || owner.ownerId !== decision.ownerId) return null;
-  return decision;
+  // Only a root the Ravi posted as a card (`action`): a thread a person started has no card to click.
+  const onRoot =
+    thread.source === "action" &&
+    Boolean(thread.initialPrompt) &&
+    thread.platformChatId === open.form.channelId &&
+    thread.providerThreadId === open.form.threadTs;
+  if (onRoot) return deps.hasShownOwnerCard?.(decision) ? null : { decision, surface: "thread_root" };
+  const card = deps.findShownOwnerCard?.({
+    decisionId: decision.id,
+    revision: decision.revision,
+    conversationRef: open.form.channelId,
+    messageRef: open.form.threadTs,
+  });
+  if (!card || card.recipientContactId !== owner.ownerId || card.instanceId !== thread.instanceId) return null;
+  return { decision, surface: "owner_dm" };
+}
+
+/** The decision this click may answer, or null (see resolveSlackDecisionCardSurface). */
+export function resolveSlackDecisionCard(
+  open: { userId: string; form: SlackDecisionAnswerFormRef },
+  slack: { accountId: string; instanceId: string },
+  deps: Pick<
+    SlackDecisionAnswerFormDependencies,
+    "getDecision" | "getThread" | "resolveSender" | "findShownOwnerCard" | "hasShownOwnerCard"
+  > = defaultFormDependencies,
+): Decision | null {
+  return resolveSlackDecisionCardSurface(open, slack, deps)?.decision ?? null;
+}
+
+/** The decisions the clicked card offers, in its order: the DM card offers one; the root offers what it still shows. */
+function decisionsOnCard(
+  resolved: { decision: Decision; surface: SlackDecisionCardSurface },
+  deps: Pick<SlackDecisionAnswerFormDependencies, "listOpenDecisions" | "hasShownOwnerCard">,
+) {
+  if (resolved.surface === "owner_dm") return decisionCardDecisions([resolved.decision]);
+  const pending = deps.listOpenDecisions(resolved.decision.origin.id);
+  return decisionCardDecisions(pending.filter((decision) => !deps.hasShownOwnerCard?.(decision)));
 }
 
 /** A modal that only says something: closing it changes nothing. */
@@ -569,8 +620,9 @@ export async function handleSlackDecisionOptionClick(input: {
   if (!click) return "ignored";
   const slack = { accountId: input.accountId, instanceId: input.instanceId };
   try {
-    const decision = resolveSlackDecisionCard(click, slack, deps);
-    const shown = decision ? decisionCardDecisions(deps.listOpenDecisions(decision.origin.id)) : [];
+    const resolved = resolveSlackDecisionCardSurface(click, slack, deps);
+    const decision = resolved?.decision ?? null;
+    const shown = resolved ? decisionsOnCard(resolved, deps) : [];
     const option =
       decision &&
       decisionCardShowsOption(shown, click.position, {
@@ -802,6 +854,19 @@ export interface SlackDecisionAnswerDependencies {
   readonly answer: typeof answerDecisionFromOwnerCard;
   readonly requestReply: typeof runtimeRequestReply;
   readonly findForm: typeof findDecisionCardForm;
+  /** True when this message is a decision's own card in an owner's DM (its receipt is not threaded under it). */
+  readonly isOwnerCard?: (channelId: string, messageTs: string) => boolean;
+}
+
+const isOwnerCardMessage = (channelId: string, messageTs: string) =>
+  findOwnerCardByMessage(channelId, messageTs) !== null;
+
+/**
+ * Where the private receipt of an answer goes: under the thread's root card, in its thread; for a card in the owner's
+ * DM, in the DM itself (an ephemeral in a thread with no replies would not show).
+ */
+function receiptThread(channelId: string, messageTs: string, isOwnerCard = isOwnerCardMessage) {
+  return isOwnerCard(channelId, messageTs) ? {} : { threadId: messageTs };
 }
 
 const defaultDependencies: SlackDecisionAnswerDependencies = {
@@ -884,7 +949,7 @@ export async function handleSlackDecisionAnswerSubmission(
         channel: "slack",
         accountId: submission.accountId,
         to: submission.form.channelId,
-        threadId: submission.form.threadTs,
+        ...receiptThread(submission.form.channelId, submission.form.threadTs, dependencies.isOwnerCard),
         text: notice,
         privateTo: [submission.userId],
       },
@@ -961,6 +1026,7 @@ export interface SlackDecisionOptionAnswerDependencies {
   readonly requestReply: typeof runtimeRequestReply;
   readonly findClick: typeof findDecisionCardClick;
   readonly getDecision: (id: string) => Decision | null;
+  readonly isOwnerCard?: (channelId: string, messageTs: string) => boolean;
 }
 
 const defaultOptionAnswerDependencies: SlackDecisionOptionAnswerDependencies = {
@@ -1044,7 +1110,7 @@ export async function handleSlackDecisionOptionAnswer(
         channel: "slack",
         accountId: click.accountId,
         to: click.channelId,
-        threadId: click.threadTs,
+        ...receiptThread(click.channelId, click.threadTs, dependencies.isOwnerCard),
         text: notice,
         privateTo: [click.userId],
       },

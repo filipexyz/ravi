@@ -223,7 +223,11 @@ export function parseSlackDecisionOptionActionId(
   return match ? { decisionIndex: Number(match[1]) - 1, optionIndex: Number(match[2]) - 1 } : null;
 }
 
-const RISK_NOTES = { irreversible: "irreversível", unknown: "risco não informado" } as const;
+/** Plain words for an option that asks the person to confirm before it records (shown on the card, after the label). */
+const RISK_NOTES = {
+  irreversible: "irreversível, pede sua confirmação antes de gravar",
+  unknown: "pede sua confirmação antes de gravar",
+} as const;
 
 /**
  * The controls for the pending decisions a person owns, in the order the core offers them (`decisionCardDecisions`):
@@ -342,10 +346,7 @@ function decisionBlocks(decisions: readonly SlackThreadCardDecision[]): SlackBlo
         .map((label) => `${label}: conteúdo omitido neste canal; responda em “Outra resposta…”`),
       ...options
         .filter((option) => option.needsConfirmation)
-        .map(
-          (option) =>
-            `${option.label}: ${RISK_NOTES[option.risk === "irreversible" ? "irreversible" : "unknown"]}, pede confirmação`,
-        ),
+        .map((option) => `${option.label}: ${RISK_NOTES[option.risk === "irreversible" ? "irreversible" : "unknown"]}`),
       ...options.filter((option) => option.recommended).map((option) => `Recomendada: ${option.label}`),
     ];
     if (notes.length)
