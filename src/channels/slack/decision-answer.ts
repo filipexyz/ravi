@@ -55,6 +55,7 @@ import {
 } from "./thread-card.js";
 import { isInstallationOwner } from "../../decisions/org-tag.js";
 import type { SlackSocketEnvelope } from "./types.js";
+import { isPrivateDecisionAction, privateDecisionClick } from "./decision-presentations.js";
 import { slackOpsHomeDecisionFromEnvelope } from "./ops-home.js";
 
 const log = logger.child("slack:decision-answer");
@@ -355,6 +356,7 @@ export function resolveSlackDecisionCard(
     SlackDecisionAnswerFormDependencies,
     "getDecision" | "getThread" | "resolveSender"
   > = defaultFormDependencies,
+  privateReceipt = false,
 ): Decision | null {
   const decision = deps.getDecision(open.form.decisionId);
   if (
@@ -366,10 +368,10 @@ export function resolveSlackDecisionCard(
   )
     return null;
   const thread = deps.getThread(decision.origin.id);
-  // Only a root the Ravi posted as a card (`action`): a thread a person started has no card to click.
+  // Only a separately verified private message can offer a form without a Ravi-authored root.
   if (
     !thread ||
-    !slackThreadHasDecisionCard(thread) ||
+    (!privateReceipt && !slackThreadHasDecisionCard(thread)) ||
     thread.platformChatId !== open.form.channelId ||
     thread.providerThreadId !== open.form.threadTs ||
     thread.instanceId !== slack.instanceId
@@ -488,7 +490,19 @@ export async function openSlackDecisionAnswerFormFromHome(input: {
   const deps = input.dependencies ?? defaultFormDependencies;
   const envelopeId = text(input.envelope.envelope_id);
   if (envelopeId) await input.ack(envelopeId);
-  const click = slackOpsHomeDecisionFromEnvelope(input.envelope);
+  const privateReceipt = isPrivateDecisionAction(input.envelope);
+  let click;
+  try {
+    click = privateReceipt
+      ? privateDecisionClick(input.envelope, {
+          accountId: input.accountId,
+          instanceAliases: input.instanceAliases ?? [input.instanceId],
+        })
+      : slackOpsHomeDecisionFromEnvelope(input.envelope);
+  } catch (error) {
+    log.warn("Could not resolve private decision receipt", { cause: error instanceof Error ? error.name : "unknown" });
+    return;
+  }
   if (!click) return;
   try {
     const stored = deps.getDecision(click.decisionId);
@@ -507,7 +521,12 @@ export async function openSlackDecisionAnswerFormFromHome(input: {
         ? threadInstance
         : input.instanceId;
     const decision = form
-      ? resolveSlackDecisionCard({ userId: click.userId, form }, { accountId: input.accountId, instanceId }, deps)
+      ? resolveSlackDecisionCard(
+          { userId: click.userId, form },
+          { accountId: input.accountId, instanceId },
+          deps,
+          privateReceipt,
+        )
       : null;
     if (!decision || !form) {
       await input.client.viewsOpen({ triggerId: click.triggerId, view: unavailableView() });

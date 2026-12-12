@@ -6,7 +6,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
 import { runWithContext, type ToolContext } from "../../cli/context.js";
-import { dbUpsertChat, getDb } from "../../router/router-db.js";
+import { dbUpsertChat, dbUpsertChatParticipant, getDb } from "../../router/router-db.js";
 import { getOrCreateSession, getSession } from "../../router/index.js";
 import { createSlackThreadLifecycle, markSlackThreadRootDelivered } from "./thread-lifecycle-store.js";
 import { finalizeSlackThreadCreation } from "./thread-lifecycle.js";
@@ -22,7 +22,10 @@ import {
   handleSlackDecisionOptionClick,
   openSlackDecisionAnswerForm,
 } from "./decision-answer.js";
-import { decisionDeliveries } from "../../decisions/delivery.js";
+import { reconcilePrivateDecisions } from "./decision-presentations.js";
+import { findDecisionCardForm } from "../../decisions/store.js";
+import { handleSlackDecisionAnswerSubmission, openSlackDecisionAnswerFormFromHome } from "./decision-answer.js";
+import { decisionDeliveries, reconcileDecisionDeliveries } from "../../decisions/delivery.js";
 import { guardChannelOutboundJob } from "../outbound-consumer.js";
 import type { ChannelOutboundJob } from "../outbound-stream.js";
 import { buildSlackThreadCard, slackThreadCardDecisions } from "./thread-card.js";
@@ -89,16 +92,28 @@ function caller(sessionKey: string): ToolContext {
   };
 }
 
-async function thread(): Promise<DecisionOrigin> {
+async function thread(channel = "C123"): Promise<DecisionOrigin> {
   getOrCreateSession(PARENT, "main", state!, { name: PARENT, chatType: "channel" });
-  const root = dbUpsertChat({ channel: "slack", instanceId: INSTANCE, platformChatId: "C123", chatType: "channel" });
+  const root = dbUpsertChat({
+    channel: "slack",
+    instanceId: INSTANCE,
+    platformChatId: channel,
+    chatType: channel.startsWith("D") ? "dm" : "channel",
+  });
+  dbUpsertChatParticipant({
+    chatId: root.id,
+    contactId: OWNER,
+    normalizedPlatformUserId: "UOWNERA1",
+    rawPlatformUserId: "UOWNERA1",
+    status: "active",
+  });
   createSlackThreadLifecycle({
     requestId: REQUEST,
     parentSessionKey: PARENT,
     parentSessionName: PARENT,
     accountId: INSTANCE,
     instanceId: INSTANCE,
-    platformChatId: "C123",
+    platformChatId: channel,
     rootCanonicalChatId: root.id,
     initialPrompt: "Decide\nA thread that waits for a decision.",
   });
@@ -856,5 +871,142 @@ describe("an option click, end to end with the real store and resolver", () => {
     expect(findDecisionCardClick(decision.id, "slack:click:C123:1.1:2.2:UOWNERA1")?.optionId).toBe("sonnet");
     expect(findDecisionCardClick(decision.id, "slack:click:C123:1.1:2.3:UOWNERA1")).toBeNull();
     expect(findDecisionCardClick(other.id, "slack:click:C123:1.1:2.2:UOWNERA1")).toBeNull();
+  });
+});
+
+describe("one private decision in the thread, conversation and Home", () => {
+  const scope = { accountId: INSTANCE, instanceAliases: [INSTANCE] };
+  async function fixture(channel: string) {
+    const decision = await ask(await thread(channel), "model");
+    const publicJobs: unknown[] = [];
+    await reconcileDecisionDeliveries(
+      {
+        publishPrompt: async () => {},
+        publishOutbound: async (job) => {
+          publicJobs.push(job);
+        },
+      },
+      decision.id,
+    );
+    expect(JSON.stringify(publicJobs)).not.toContain(CHOICE.question);
+    const posts: Array<{
+      ts: string;
+      threadTs?: string;
+      user?: string;
+      channel: string;
+      blocks?: readonly Record<string, unknown>[];
+    }> = [];
+    const edits: unknown[] = [];
+    const post = async (input: Omit<(typeof posts)[number], "ts">) => {
+      const ts = "1713000100.00000" + (posts.length + 1);
+      posts.push({ ...input, ts });
+      return { channel: input.channel, ts, messageId: ts, raw: {} };
+    };
+    const client = {
+      postMessage: post,
+      postEphemeral: post,
+      updateMessage: async (input: unknown) => {
+        edits.push(input);
+        return {} as never;
+      },
+    };
+    return { decision, posts, edits, client };
+  }
+  for (const source of ["thread", "origin", "home"])
+    it("answers from " + source + " once and invalidates every other surface", async () => {
+      const channel = "D123";
+      const { decision, posts, client, edits } = await fixture(channel);
+      await Promise.all([reconcilePrivateDecisions(scope, client), reconcilePrivateDecisions(scope, client)]);
+      await reconcilePrivateDecisions(scope, client);
+      expect(posts).toHaveLength(2);
+      const reply = posts.find((p) => p.threadTs)!;
+      const dm = posts.find((p) => !p.threadTs)!;
+      expect(reply).toMatchObject({ channel, user: "UOWNERA1", threadTs: ROOT_TS });
+      expect(dm.user).toBeUndefined();
+      expect(dm.channel).toBe(channel);
+      const open = async (where: string, who = "UOWNERA1", overrideTs?: string) => {
+        const msg = where === "thread" ? reply : dm;
+        const action = (
+          msg.blocks!.find((b) => b.type === "actions")!.elements as { value: string; action_id: string }[]
+        )[0]!;
+        const ts = overrideTs ?? msg.ts;
+        const views: Record<string, unknown>[] = [];
+        await openSlackDecisionAnswerFormFromHome({
+          ...scope,
+          instanceId: INSTANCE,
+          ack: () => {},
+          envelope: {
+            type: "interactive",
+            payload: {
+              type: "block_actions",
+              user: { id: who },
+              trigger_id: "TRIG",
+              ...(where === "home"
+                ? {
+                    view: { type: "home" },
+                    actions: [{ action_id: "ravi_home_decision_0", value: decision.id + ":1:sonnet" }],
+                  }
+                : {
+                    channel: { id: channel },
+                    container: { type: "message", channel_id: channel, message_ts: ts },
+                    message: { ts },
+                    actions: [action],
+                  }),
+            },
+          },
+          client: {
+            viewsOpen: async (input) => {
+              views.push(input.view);
+              return { ok: true, view: { id: "V-" + where } } as never;
+            },
+          },
+        });
+        return views[0];
+      };
+      expect(await open("thread", "UOTHER01")).toBeUndefined();
+      expect(await open("origin", "UOWNERA1", ROOT_TS)).toBeUndefined();
+      const modal = await open(source);
+      expect(modal?.callback_id).toBe("ravi_decision_answer_submit");
+      const event = {
+        provider: "slack",
+        source: "slack.socket_mode",
+        interactionType: "view_submission",
+        accountId: INSTANCE,
+        instanceId: INSTANCE,
+        userId: "UOWNERA1",
+        viewId: "V-" + source,
+        viewCallbackId: modal!.callback_id,
+        viewPrivateMetadata: modal!.private_metadata,
+        stateValues: { ravi_decision_answer_choice: { choice: { selected_option: { value: "n:sonnet" } } } },
+      };
+      const deps = { ...(await daemonDeps()), findForm: findDecisionCardForm };
+      expect((await handleSlackDecisionAnswerSubmission(event, deps))?.kind).toBe("answered");
+      expect((await handleSlackDecisionAnswerSubmission(event, deps))?.kind).toBe("refused");
+      await reconcilePrivateDecisions(scope, client);
+      await reconcilePrivateDecisions(scope, client);
+      expect(getDecision(decision.id)?.answer).toBe("Sonnet");
+      expect(decisionDeliveries(decision.id).filter((d) => d.kind === "answer")).toHaveLength(1);
+      expect(posts).toHaveLength(2);
+      expect(edits).toHaveLength(1);
+      expect(edits[0]).toMatchObject({ channel, ts: dm.ts, text: "Decisão respondida" });
+      expect(JSON.stringify(edits)).not.toContain("actions");
+      for (const surface of ["thread", "origin", "home"]) expect((await open(surface))?.callback_id).toBeUndefined();
+    });
+  it("never posts a group question publicly or repeats a post after a lost receipt", async () => {
+    const { client, posts } = await fixture("C123");
+    await reconcilePrivateDecisions({ ...scope, accountId: "elsewhere" }, client);
+    expect(posts).toHaveLength(0);
+    const transport = {
+      ...client,
+      postEphemeral: async (input: Parameters<typeof client.postEphemeral>[0]) => {
+        const result = await client.postEphemeral(input);
+        if (input.threadTs) throw new Error("lost receipt");
+        return result;
+      },
+    };
+    await reconcilePrivateDecisions(scope, transport);
+    await reconcilePrivateDecisions(scope, transport);
+    expect(posts.map((p) => p.user)).toEqual(["UOWNERA1", "UOWNERA1"]);
+    expect(posts.map((p) => p.threadTs)).toEqual([ROOT_TS, undefined]);
   });
 });

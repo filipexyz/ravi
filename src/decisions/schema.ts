@@ -29,6 +29,15 @@ export function migrateDecisions(db: Database): void {
         id INTEGER PRIMARY KEY AUTOINCREMENT, decision_id TEXT NOT NULL REFERENCES decisions(id),
         type TEXT NOT NULL, actor TEXT, snapshot_json TEXT NOT NULL, created_at INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS decision_presentations (
+        id TEXT PRIMARY KEY, decision_id TEXT NOT NULL REFERENCES decisions(id) ON DELETE CASCADE,
+        revision INTEGER NOT NULL, surface TEXT NOT NULL CHECK(surface IN ('thread','origin')),
+        state TEXT NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','sending','sent','unknown','failed','closed')),
+        recipient TEXT, conversation TEXT, message_id TEXT, editable INTEGER NOT NULL DEFAULT 0,
+        next_attempt_at INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0,
+        UNIQUE(decision_id, revision, surface)
+      );
+      CREATE INDEX IF NOT EXISTS decision_presentations_due ON decision_presentations(state,next_attempt_at);
       CREATE TABLE IF NOT EXISTS decision_deliveries (
         id TEXT PRIMARY KEY, decision_id TEXT NOT NULL REFERENCES decisions(id),
         kind TEXT NOT NULL CHECK(kind IN ('question','answer')),

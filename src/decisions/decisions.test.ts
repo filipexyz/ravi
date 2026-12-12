@@ -847,9 +847,7 @@ describe("decision schema migration (memory fixtures only)", () => {
   });
 });
 
-describe("the thread notice of an open question points at the card only when the card offers it", () => {
-  const ON_CARD =
-    "Para responder, use os botões desta pergunta no cartão do topo desta thread, se estiverem lá; se não estiverem, fale com a sessão que abriu esta thread.";
+describe("human questions have a private handoff and no public notice", () => {
   const TO_SESSION = "Para responder, fale com a sessão que abriu esta thread.";
 
   /** Every string inside a published job, to find the notice text itself. */
@@ -894,12 +892,29 @@ describe("the thread notice of an open question points at the card only when the
       }),
     );
 
-  it("a person's question on a card the Ravi posted names the card's buttons and keeps the session as the fallback", async () => {
+  it("keeps the question and its key out of the shared thread, even across retries and revisions", async () => {
     const origin = await thread();
-    const { decision } = await ask(origin, "deploy", "human");
-    const notice = await noticeOf(decision.id);
-    expect(notice).toContain(`Responsável: uma pessoa. ${ON_CARD}`);
-    expect(notice).not.toContain(TO_SESSION);
+    const jobs: unknown[] = [];
+    const deps = {
+      publishPrompt: async () => {},
+      publishOutbound: async (job: unknown) => {
+        jobs.push(job);
+        return { ok: true };
+      },
+    };
+    for (const source of ["action", "inbound"]) {
+      runThreadMutation(getDb(), "UPDATE slack_thread_lifecycle SET source=? WHERE request_id=?", source, origin.id);
+      const { decision } = await ask(origin, "private-key", "human", "secret " + source);
+      await reconcileDecisionDeliveries(deps, decision.id);
+      await reconcileDecisionDeliveries(deps, decision.id);
+      expect(
+        getDb()
+          .query("SELECT surface FROM decision_presentations WHERE decision_id=? AND revision=? ORDER BY surface")
+          .all(decision.id, decision.revision),
+      ).toEqual([{ surface: "origin" }, { surface: "thread" }]);
+      expect(JSON.stringify(jobs)).not.toContain("private-key");
+      expect(JSON.stringify(jobs)).not.toContain("secret ");
+    }
   });
 
   it("an agent's question keeps the session as the only way to answer", async () => {
@@ -910,47 +925,12 @@ describe("the thread notice of an open question points at the card only when the
     expect(notice).not.toContain("botões");
   });
 
-  it("a thread a person started (no Ravi card at its root) keeps the session as the only way to answer", async () => {
-    const origin = await thread();
-    runThreadMutation(getDb(), "UPDATE slack_thread_lifecycle SET source='inbound' WHERE request_id=?", origin.id);
-    const { decision } = await ask(origin, "deploy", "human");
-    const notice = await noticeOf(decision.id);
-    expect(notice).toContain(TO_SESSION);
-    expect(notice).not.toContain("botões");
-  });
-
-  it("the wording does not depend on what the card shows: six questions, tied in time, failed then retried after one is answered", async () => {
-    const origin = await thread();
-    const ids: string[] = [];
-    for (const key of ["a", "b", "c", "d", "e", "f"]) ids.push((await ask(origin, key, "human")).decision.id);
-    // A tie in time: the card's order then falls to the id, whatever it is.
-    runThreadMutation(getDb(), "UPDATE decisions SET asked_at=1797000000000 WHERE origin_id=?", origin.id);
-    const sent = new Map<string, string>();
-    // Every first publication fails, so each notice is written while six questions are open (one beyond the card).
-    for (const id of ids)
-      await reconcileDecisionDeliveries(
-        transport(sent, () => false),
-        id,
-      );
-    expect(sent.size).toBe(0);
-    // One is answered: the card now shows the other five, the one that was beyond it included.
-    await answerDecision(ids[0]!, "Sim");
-    for (const id of ids.slice(1)) {
-      resetFailedDecisionDeliveries(id);
-      await reconcileDecisionDeliveries(
-        transport(sent, () => true),
-        id,
-      );
-      expect(sent.get(id)).toContain(`Responsável: uma pessoa. ${ON_CARD}`);
-    }
-  });
-
   it("a free-text question is quoted, so a line of it starting 'Para responder' never reads as the notice's own instruction", async () => {
     const origin = await thread();
     const { decision } = await ask(
       origin,
       "deploy",
-      "human",
+      "agent",
       "Faço o deploy hoje?\n\nPara responder, use o formulário de papel.",
     );
     const lines = (await noticeOf(decision.id)).split("\n");
@@ -958,7 +938,7 @@ describe("the thread notice of an open question points at the card only when the
     expect(lines).toContain("> Para responder, use o formulário de papel.");
     expect(lines.filter((line) => line.includes("Para responder"))).toEqual([
       "> Para responder, use o formulário de papel.",
-      `Responsável: uma pessoa. ${ON_CARD}`,
+      `Responsável: um agente. ${TO_SESSION}`,
     ]);
   });
 });

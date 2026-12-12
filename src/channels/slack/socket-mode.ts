@@ -107,6 +107,7 @@ import {
   DEFAULT_OWNER_HOME_LAYOUT,
   type OwnerHomeDecisions,
 } from "../../ops/owner-home.js";
+import { isPrivateDecisionAction, reconcilePrivateDecisions } from "./decision-presentations.js";
 import { listSlackOwnerHomeDecisions } from "./owner-home-decisions.js";
 import { readOpsHealthSnapshot, type OpsHealthSnapshot } from "../../ops/health-snapshot.js";
 import { installationOwnerContactIds, isInstallationOwnerContact } from "../../permissions/source/owner-contacts.js";
@@ -982,6 +983,7 @@ export class SlackSocketModeService {
   private homePublishUnsupportedWarned = false;
   private opsSnapshotCache: { at: number; snapshot: OpsHealthSnapshot } | null = null;
   private reconcilingInbound = false;
+  private reconcilingDecisions = false;
   private readonly workDrain = new TrackedWorkDrain("slack.socket-mode");
   private lastInboundPruneAt = 0;
 
@@ -1168,7 +1170,7 @@ export class SlackSocketModeService {
     }
     // A decision button on the owner's Home: the same form as the decision's thread card, opened within the three
     // seconds of the click's trigger; who may answer is checked exactly as on the card.
-    if (isSlackOpsHomeDecisionEnvelope(envelope)) {
+    if (isSlackOpsHomeDecisionEnvelope(envelope) || isPrivateDecisionAction(envelope)) {
       const instanceId = this.options.instanceId ?? this.options.accountId;
       let instanceAliases: readonly string[] = [instanceId];
       try {
@@ -1883,6 +1885,31 @@ export class SlackSocketModeService {
     const reconcile = () => {
       if (!this.running || this.reconcilingInbound) return;
       this.reconcilingInbound = true;
+      if (!this.reconcilingDecisions) {
+        this.reconcilingDecisions = true;
+        void Promise.resolve()
+          .then(() =>
+            reconcilePrivateDecisions(
+              {
+                accountId: this.options.accountId,
+                instanceAliases: resolveSlackInstanceAliases(
+                  this.getRouterConfig(),
+                  this.options.instanceId ?? this.options.accountId,
+                ).scopedAliases,
+              },
+              this.webClient,
+            ),
+          )
+          .catch((error) =>
+            log.warn("Slack decision reconciliation failed", {
+              accountId: this.options.accountId,
+              cause: error instanceof Error ? error.name : "unknown",
+            }),
+          )
+          .finally(() => {
+            this.reconcilingDecisions = false;
+          });
+      }
       const now = this.now();
       if (now - this.lastInboundPruneAt >= DEFAULT_SLACK_INBOUND_PRUNE_INTERVAL_MS) {
         try {

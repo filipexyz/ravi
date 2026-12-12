@@ -237,7 +237,10 @@ const RISK_NOTES = { irreversible: "irreversível", unknown: "risco não informa
  *
  * Everything the decision supplies (question, labels, full texts) is plain text: nothing in it formats or mentions.
  */
-function decisionBlocks(decisions: readonly SlackThreadCardDecision[]): SlackBlockKitBlock[] {
+export function decisionBlocks(
+  decisions: readonly SlackThreadCardDecision[],
+  presentation?: string,
+): SlackBlockKitBlock[] {
   const shown = decisions.slice(0, SLACK_DECISION_ANSWER_MAX_BUTTONS);
   const blocks: SlackBlockKitBlock[] = [];
   const responders: Record<string, unknown>[] = [];
@@ -246,14 +249,14 @@ function decisionBlocks(decisions: readonly SlackThreadCardDecision[]): SlackBlo
     if (!options.length) {
       responders.push({
         type: "button",
-        action_id: slackDecisionAnswerActionId(index),
+        action_id: presentation ? "ravi_private_decision" : slackDecisionAnswerActionId(index),
         text: {
           type: "plain_text",
           text: decision.key ? `Responder: ${decision.key.slice(0, 40)}` : "Responder",
           emoji: true,
         },
         ...(index === 0 ? { style: "primary" } : {}),
-        value: encodeSlackDecisionAnswerValue(decision),
+        value: presentation ?? encodeSlackDecisionAnswerValue(decision),
       });
       return;
     }
@@ -310,23 +313,31 @@ function decisionBlocks(decisions: readonly SlackThreadCardDecision[]): SlackBlo
             : [
                 {
                   type: "button",
-                  action_id: slackDecisionOptionActionId(index, optionIndex),
+                  action_id: presentation
+                    ? `ravi_private_decision_${optionIndex + 1}`
+                    : slackDecisionOptionActionId(index, optionIndex),
                   text: { type: "plain_text", text: shownLabel(option.label, optionIndex), emoji: false },
                   // Risk outranks the recommendation: a recommended irreversible option is still red.
-                  ...(option.needsConfirmation ? { style: "danger" } : option.recommended ? { style: "primary" } : {}),
-                  value: encodeSlackDecisionOptionValue({
-                    id: decision.id,
-                    revision: decision.revision,
-                    optionId: option.id,
-                  }),
+                  ...((presentation ? option.risk === "irreversible" : option.needsConfirmation)
+                    ? { style: "danger" }
+                    : option.recommended
+                      ? { style: "primary" }
+                      : {}),
+                  value: presentation
+                    ? `${presentation}:${option.id}`
+                    : encodeSlackDecisionOptionValue({
+                        id: decision.id,
+                        revision: decision.revision,
+                        optionId: option.id,
+                      }),
                 },
               ],
         ),
         {
           type: "button",
-          action_id: slackDecisionAnswerActionId(index),
+          action_id: presentation ? "ravi_private_decision" : slackDecisionAnswerActionId(index),
           text: { type: "plain_text", text: SLACK_DECISION_OTHER_ANSWER_LABEL, emoji: false },
-          value: encodeSlackDecisionAnswerValue(decision),
+          value: presentation ?? encodeSlackDecisionAnswerValue(decision),
         },
       ],
     });
@@ -340,8 +351,9 @@ function decisionBlocks(decisions: readonly SlackThreadCardDecision[]): SlackBlo
         .map((option, at) => (option.contentWithheld && !noDirectButtons ? shownLabel(option.label, at) : null))
         .filter((label): label is string => label !== null)
         .map((label) => `${label}: conteúdo omitido neste canal; responda em “Outra resposta…”`),
+      ...(presentation ? ["Confirme no formulário"] : []),
       ...options
-        .filter((option) => option.needsConfirmation)
+        .filter((option) => option.needsConfirmation && (!presentation || option.risk === "irreversible"))
         .map(
           (option) =>
             `${option.label}: ${RISK_NOTES[option.risk === "irreversible" ? "irreversible" : "unknown"]}, pede confirmação`,
