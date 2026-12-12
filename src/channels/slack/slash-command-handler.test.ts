@@ -553,6 +553,10 @@ describe("what each command does", () => {
     const decisions = refused("THREAD_DECISIONS_PENDING");
     await handleSlackCommand(eventFor("close t"), decisions.deps);
     expect(text(decisions.replies[0])).toContain("open question");
+    // The way out is named: the owner answers, the thread withdraws a question that lost its object, a late answer is retried.
+    expect(text(decisions.replies[0])).toContain("ravi decisions withdraw <id> --reason");
+    expect(text(decisions.replies[0])).toContain("ravi decisions retry <id>");
+    expect(text(decisions.replies[0])).not.toContain("Answer it and confirm");
 
     const returning = refused("THREAD_PARENT_RETURN_PENDING");
     await handleSlackCommand(eventFor("close t"), returning.deps);

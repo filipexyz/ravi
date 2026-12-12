@@ -2370,7 +2370,7 @@ describe("Slack thread orchestration", () => {
 
     it("leaves the follows with the thread while a pending decision refuses the close", async () => {
       const { fixture, child, dependencies, publishEvent, follow } = await threadWithFollow();
-      askDecisionRecord(
+      const { decision } = askDecisionRecord(
         {
           type: "thread",
           id: fixture.requestId,
@@ -2380,8 +2380,10 @@ describe("Slack thread orchestration", () => {
         { key: "which-branch", ask: "Which branch?" },
       );
 
+      // The refusal names the open question and its way out, never "answer it" for the agent.
       await expect(closeSlackThread(child, "done", dependencies)).rejects.toMatchObject({
         code: "THREAD_DECISIONS_PENDING",
+        suggestedAction: `Open question ${decision.id}: the owner answers it on the card, or, when it lost its object, the asking thread or its parent withdraws it with ravi decisions withdraw <id> --reason "<why>" --execute. Then retry sessions close-thread.`,
       });
 
       // The thread is still open and still the one that must react to its CI.
