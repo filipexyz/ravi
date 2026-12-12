@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { getDb, getDbChanges } from "../router/router-db.js";
-import { clearLocalWatchSnapshot } from "./local-state.js";
+import { beginLocalWatchGeneration } from "./local-state.js";
 import type { EffectiveWatchPlacement, WatchListPage, WatchRecord, WatchStatus } from "./types.js";
 
 interface WatchRow {
@@ -47,7 +47,13 @@ export interface WatchUpsertInput {
 
 export function upsertWatch(input: WatchUpsertInput): WatchRecord {
   ensureWatchSchema();
-  const now = Date.now();
+  // Serialize the lifecycle read and write with deletion and cursor advancement.
+  return getDb()
+    .transaction(() => saveWatch(input))
+    .immediate();
+}
+
+function saveWatch(input: WatchUpsertInput): WatchRecord {
   const id = input.id ?? randomUUID();
   // A busca inclui linhas soft-deleted de propósito. O id do watch local é
   // determinístico (provider + resourceRef + eventTypes), então recriar o mesmo
@@ -56,6 +62,9 @@ export function upsertWatch(input: WatchUpsertInput): WatchRecord {
   // nenhum watch local nascia e o CI ficava mudo.
   const existing = getWatchRow(id);
   const reviving = existing !== null && existing.deleted_at !== null;
+  // A deterministic ID may be revived twice within one clock tick.
+  const now = reviving ? Math.max(Date.now(), existing.created_at + 1) : Date.now();
+  if ((!existing || reviving) && input.placement === "local") beginLocalWatchGeneration({ id, createdAt: now });
   // Uma linha soft-deleted tem status `deleted`. Reaproveitar esse status na
   // revivência produziria um watch com `deleted_at` nulo e status `deleted`,
   // que não aparece em `listWatches` nem produz evento.
@@ -108,11 +117,6 @@ export function upsertWatch(input: WatchUpsertInput): WatchRecord {
         status === "disabled" ? ((reviving ? null : existing.disabled_at) ?? now) : null,
         id,
       );
-    if (reviving && input.placement === "local") {
-      // O snapshot do poller descreve a leitura do ciclo anterior. Mantê-lo faria
-      // o watch recriado despejar toda a diferença desde então como evento novo.
-      clearLocalWatchSnapshot(id);
-    }
     return getWatch(id)!;
   }
 
@@ -205,12 +209,37 @@ export function listWatches(input: {
  * marcava nada, então `ravi watch list` mostrava `lastEventAt: null` para um watch
  * que estava publicando. A camada de cima mentia sobre a de baixo.
  */
-export function markWatchEventDelivered(id: string, at: Date = new Date()): boolean {
+export function markWatchEventDelivered(id: string, at: Date = new Date(), createdAt?: number): boolean {
   ensureWatchSchema();
   getDb()
-    .prepare("UPDATE watches SET last_event_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL")
-    .run(at.toISOString(), Date.now(), id);
+    .prepare(
+      "UPDATE watches SET last_event_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL AND (? IS NULL OR created_at = ?)",
+    )
+    .run(at.toISOString(), Date.now(), id, createdAt ?? null, createdAt ?? null);
   return getDbChanges() > 0;
+}
+
+export function isActiveGeneration(watch: WatchRecord, row: WatchRecord | null): boolean {
+  return (
+    row !== null &&
+    row.id === watch.id &&
+    row.createdAt === watch.createdAt &&
+    row.status === "active" &&
+    row.placement === "local" &&
+    row.provider === watch.provider &&
+    row.resourceRef === watch.resourceRef
+  );
+}
+
+/** No provider or network I/O inside the writer lock. */
+export function advanceLocalWatch(watch: WatchRecord, advance: () => void): boolean {
+  return getDb()
+    .transaction(() => {
+      if (!isActiveGeneration(watch, getWatch(watch.id))) return false;
+      advance();
+      return true;
+    })
+    .immediate();
 }
 
 export function updateWatchStatus(id: string, status: Exclude<WatchStatus, "deleted">): WatchRecord {

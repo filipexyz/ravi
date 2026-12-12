@@ -107,3 +107,57 @@ ravi triggers disable <trigger-id>
 
 Disabling a watch stops event production. Disabling a trigger only stops the
 chat reaction; the watch may continue producing events for other consumers.
+
+## Local snapshot upgrade
+
+Before rollout, take a consistent backup of the watch rows and the entire
+`watch-local` tree. Work on a private offline copy with no pollers or other
+writers. Keep files with their installation. Never delete or flatten a directory.
+Do not deploy until every active local watch with legacy files has a resolution.
+
+From this revision, set `ROOT` to the absolute installation state root of that
+copy. The first command lists file metadata only in the two known directories.
+It counts unrecognized entries separately. Unmatched IDs, retired generations
+and temporary files stay in place. No command here opens SQLite or calls GitHub.
+
+```bash
+bun scripts/watch-local-state.ts "$ROOT"
+bun scripts/watch-local-state.ts "$ROOT" "$ID" "$CREATED_MS"
+```
+
+For the second command, obtain the exact local watch ID and integer `createdAt`
+from the corresponding trusted watch record. The tool relies on this input.
+It reads the named candidates for hashes and checks any generation cursor.
+Keep output private. For each record use the following rules.
+
+| Status | Action |
+| --- | --- |
+| empty | First poll records a baseline. |
+| bound | Keep the existing cursor. No import needed. |
+| unbound | Verify the last successful poll from this lifecycle against backup or audit evidence. Even identical files lack a generation. |
+| conflict | Establish which source is the last valid reading of this generation. Never select by date or merge fields. |
+
+If proof is missing, leave the watch paused and investigate. The runner reports
+`WATCH_STATE_UNBOUND` for unconfirmed files. For a verified decision only, set
+`CHOICE` to `single` or `nested`. Use `fresh` only with evidence that no source
+belongs to the current lifecycle. Set both hashes from the inspection, using
+a literal dash for each missing file. Keep the recorded decision with its proof.
+
+```bash
+bun scripts/watch-local-state.ts "$ROOT" "$ID" "$CREATED_MS" --execute "$CHOICE" "$SINGLE_SHA" "$NESTED_SHA"
+bun scripts/watch-local-state.ts "$ROOT" "$ID" "$CREATED_MS"
+```
+
+Expect `bound`. Repeat the same command after interruption. A temporary file
+alone has no authority. Installation uses a create-only hard link on the same
+filesystem. A different choice, changed source, wrong generation, symlink,
+invalid selected JSON or a file over 8 MiB requires investigation. Preserve
+all copies and re-inventory instead of forcing a retry. Keep both v1 files
+unchanged after binding because the runner verifies their hashes.
+
+Before an authorized cutover, quiesce writers, recheck identities and hashes
+against the final backup, and repeat verified decisions on the matching state.
+Do not run old and new writers concurrently. A rollback requires the matching
+database and file backup with writers stopped. An old runner can replay stale
+v1 history against a newer database. Account separately for events already
+delivered since the backup. This procedure does not replay events.

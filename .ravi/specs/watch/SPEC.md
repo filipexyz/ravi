@@ -241,3 +241,29 @@ second trigger runner.
   `ravi.watch...` subjects.
 - Ordinary `ravi triggers` subscriptions can react to watch events and reply in
   the chat where the trigger was created.
+
+## Local snapshot ownership
+
+- A local poller MUST use the installation state root once. The only writable
+  cursor is `watch-local/<id>.<createdAt>.json`. Its v2 envelope MUST match
+  the row's ID and creation time in milliseconds. An edit keeps this identity.
+  A revival MUST advance creation time even with a stalled or regressing clock.
+  Removal MUST retire the generation and retain its files.
+- Old v1 snapshots at `watch-local/<id>.json` and
+  `watch-local/watch-local/<id>.json` contain no generation. For an existing
+  watch, the runner MUST pause on unbound files, even a single or identical
+  pair. File timestamps, equal bytes and deterministic IDs cannot prove ownership.
+  A verified operator MAY bind exactly one valid source, or explicitly attest
+  that both predate this generation, following RUNBOOK. The decision MUST pin
+  both SHA-256 values including absence. Never combine histories, pick by mtime,
+  overwrite a bound cursor on retry, or delete originals.
+- For an insert or revival the DB writer knows that any pre-existing raw files
+  precede this generation. It MUST record that fact before exposing the row.
+  A first successful reading without prior state MUST publish nothing. A valid
+  imported reading MUST participate in the very next comparison, including
+  comments, workflow runs and mergeability.
+- An invalid cursor, changed source set, or generation mismatch MUST block that
+  poll without advancing or emitting. Advancement MUST reject a changed cursor
+  and revalidate the active generation under the lifecycle writer lock.
+  Before each publish and delivery mark the runner MUST recheck the generation.
+  Already submitted sends cannot be recalled.

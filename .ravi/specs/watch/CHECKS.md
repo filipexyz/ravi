@@ -104,3 +104,21 @@ Expected:
 - trigger reply source is the current chat;
 - event fires the trigger once after cooldown/dedupe rules;
 - disabling the trigger does not delete the watch.
+
+## Local generation regressions
+
+Run `RAVI_STATE_DIR="$(mktemp -d)" bun test src/watch/`. Use a temporary DB,
+synthetic GitHub observations and a recording publisher only.
+
+- `local-generation.test.ts` runs the actual DB and removal operation. An empty
+  baseline, removal, same-ID revival and PR 1 produce zero events. Adding PR 2
+  produces exactly PR 2 once. Exercise removal during reading and publishing,
+  a backwards clock, and a delivery mark from the retired row.
+- For a single v1, nested v1 and divergent pair, the poll blocks until an
+  explicit binding. Resume after binding, retry after advancement and rename the
+  watch. Only the new PR fires. Both generations and original files survive.
+- `local-state.test.ts` covers duplicate candidates, changed digests, invalid
+  JSON and shape, symlinks, stale writers, generation mismatch, interruption
+  before installation and after a fresh marker, and metadata-only inventory.
+  A blocked operation must leave files intact. Repeating the same decision
+  must never rewind the cursor.

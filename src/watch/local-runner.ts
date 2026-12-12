@@ -12,13 +12,12 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { join } from "node:path";
 import { latestConsoleWatchItemAt } from "../inbox/inbox-db.js";
 import { nats } from "../nats.js";
 import { logger } from "../utils/logger.js";
 import { getRaviStateDir } from "../utils/paths.js";
 import { eventSubject } from "./connectors.js";
-import { readLocalWatchSnapshot, writeLocalWatchSnapshot } from "./local-state.js";
+import { openLocalWatchState } from "./local-state.js";
 import {
   deriveLocalGitHubEvents,
   PULL_REQUEST_COMMENT_EVENT,
@@ -29,7 +28,7 @@ import {
   type LocalWorkflowRunState,
 } from "./local-events.js";
 import type { WatchNatsPayload, WatchRecord } from "./types.js";
-import { listWatches, markWatchEventDelivered } from "./watch-db.js";
+import { advanceLocalWatch, getWatch, isActiveGeneration, listWatches, markWatchEventDelivered } from "./watch-db.js";
 
 const log = logger.child("watch:local-runner");
 
@@ -378,7 +377,9 @@ export class LocalWatchRunner {
   private readonly source: LocalWatchSource;
   private readonly listLocalWatches: () => WatchRecord[];
   private readonly publish: (subject: string, payload: WatchNatsPayload) => Promise<void>;
-  private readonly markEventDelivered: (watchId: string) => void;
+  private readonly markEventDelivered: (watchId: string, createdAt: number) => void;
+  private readonly isCurrent: (watch: WatchRecord) => boolean;
+  private readonly advance: typeof advanceLocalWatch;
   private readonly lastConsoleDeliveryAt: (watchId: string) => number | null;
   private readonly now: () => number;
   private readonly stateDir: string;
@@ -389,10 +390,21 @@ export class LocalWatchRunner {
     this.listLocalWatches =
       options.listLocalWatches ?? (() => listWatches({ provider: "github", status: "active" }).items);
     this.publish = options.publish ?? ((subject, payload) => nats.emit(subject, { ...payload }));
-    this.markEventDelivered = options.markEventDelivered ?? markWatchEventDelivered;
+    this.markEventDelivered =
+      options.markEventDelivered ?? ((id, createdAt) => markWatchEventDelivered(id, new Date(), createdAt));
+    this.isCurrent = options.listLocalWatches
+      ? (watch) => this.running && this.listLocalWatches().some((row) => isActiveGeneration(watch, row))
+      : (watch) => this.running && isActiveGeneration(watch, getWatch(watch.id));
+    this.advance = options.listLocalWatches
+      ? (watch, save) => {
+          if (!this.isCurrent(watch)) return false;
+          save();
+          return true;
+        }
+      : advanceLocalWatch;
     this.lastConsoleDeliveryAt = options.lastConsoleDeliveryAt ?? latestConsoleWatchItemAt;
     this.now = options.now ?? Date.now;
-    this.stateDir = join(options.stateDir ?? getRaviStateDir(), "watch-local");
+    this.stateDir = options.stateDir ?? getRaviStateDir();
   }
 
   async start(): Promise<void> {
@@ -444,7 +456,8 @@ export class LocalWatchRunner {
     const repo = watch.resourceRef.trim();
     if (!repo) return 0;
 
-    const previous = this.readSnapshotState(watch.id);
+    const cursor = openLocalWatchState(watch, this.stateDir);
+    const previous = cursor.previous;
     const snapshot = this.source.readSnapshot(repo);
     // Só pergunta o estado final de quem de fato saiu da lista de abertas.
     const departedNumbers = departedNumbersBetween(previous, snapshot);
@@ -462,7 +475,7 @@ export class LocalWatchRunner {
       departed,
       ...(comments ? { comments } : {}),
     });
-    this.writeSnapshotState(watch.id, next);
+    if (!this.running || !this.advance(watch, () => cursor.advance(next))) return 0;
 
     // O watch declara em quais eventos ele tem interesse; o que o Console já entrega
     // e o resto são descartados aqui, antes de virar tráfego no barramento.
@@ -472,12 +485,13 @@ export class LocalWatchRunner {
       // O watch declara em quais eventos ele tem interesse; o resto é descartado
       // aqui e nunca chega a virar tráfego no barramento.
       if (!allowed.has(event.eventType)) continue;
+      if (!this.isCurrent(watch)) break;
       const payload = this.buildPayload(watch, event.eventType, event.payload);
       await this.publish(payload.subject, payload);
       published += 1;
     }
     if (published > 0) {
-      this.markEventDelivered(watch.id);
+      if (this.isCurrent(watch)) this.markEventDelivered(watch.id, watch.createdAt);
       log.info("Local watch published events", { watchId: watch.id, resourceRef: repo, count: published });
     }
     return published;
@@ -501,14 +515,6 @@ export class LocalWatchRunner {
       occurredAt: now,
       createdAt: now,
     };
-  }
-
-  private readSnapshotState(watchId: string): LocalWatchSnapshot | null {
-    return readLocalWatchSnapshot(watchId, this.stateDir);
-  }
-
-  private writeSnapshotState(watchId: string, snapshot: LocalWatchSnapshot): void {
-    writeLocalWatchSnapshot(watchId, snapshot, this.stateDir);
   }
 
   private armTimer(delayMs: number): void {

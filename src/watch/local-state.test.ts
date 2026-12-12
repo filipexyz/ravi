@@ -1,65 +1,128 @@
-import { describe, expect, it } from "bun:test";
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { afterEach, beforeEach, expect, it } from "bun:test";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LocalWatchSnapshot } from "./local-events.js";
 import {
-  clearLocalWatchSnapshot,
+  beginLocalWatchGeneration,
+  inspectLocalWatchState,
+  inventoryLocalWatchState,
   localWatchSnapshotPath,
-  readLocalWatchSnapshot,
-  writeLocalWatchSnapshot,
+  openLocalWatchState,
+  reconcileLocalWatchState,
 } from "./local-state.js";
 
-function snapshot(): LocalWatchSnapshot {
-  return { version: 1, pullRequests: {}, workflowRuns: {} };
-}
+const watch = { id: "watch_1", createdAt: 100 };
+const snapshot: LocalWatchSnapshot = {
+  version: 1,
+  pullRequests: { "1": { number: 1, title: "private", url: "", draft: false, mergeable: "CONFLICTING" } },
+  workflowRuns: { "7": { id: 7, name: "ci", status: "queued", conclusion: null } },
+  comments: { "issue:3": { updatedAt: "yesterday" } },
+  mergeableTracked: true,
+};
+let root: string;
+let dir: string;
+let single: string;
+let nested: string;
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), "watch-state-"));
+  dir = join(root, "watch-local");
+  single = join(dir, "watch_1.json");
+  nested = join(dir, "watch-local", "watch_1.json");
+});
+afterEach(() => rmSync(root, { recursive: true, force: true }));
 
-function withTempDir(run: (dir: string) => void): void {
-  const dir = mkdtempSync(join(tmpdir(), "ravi-local-state-"));
-  try {
-    run(dir);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
+it("uses exactly one segment and rejects stale writers, truncated data and a copied generation", () => {
+  expect(openLocalWatchState(watch, root).previous).toBeNull();
+  expect(existsSync(dir)).toBe(false);
+  openLocalWatchState(watch, root).advance(snapshot);
+  const cursor = openLocalWatchState(watch, root);
+  expect(cursor.previous).toEqual(snapshot);
+  expect(readdirSync(dir)).toEqual(["watch_1.100.json"]);
+  cursor.advance({ ...snapshot, comments: {} });
+  expect(() => cursor.advance(snapshot)).toThrow("WATCH_STATE_ADVANCED");
+  const other = { ...watch, createdAt: 101 };
+  const target = localWatchSnapshotPath(other, root);
+  copyFileSync(localWatchSnapshotPath(watch, root), target);
+  expect(() => openLocalWatchState(other, root)).toThrow("GENERATION_MISMATCH");
+  writeFileSync(target, "{");
+  expect(() => openLocalWatchState(other, root)).toThrow("INVALID");
+  expect(readFileSync(target, "utf8")).toBe("{");
+});
+
+it("inventory omits contents and preserves unidentified files and links", () => {
+  expect(inventoryLocalWatchState(root).map((row) => row.files)).toEqual([[], []]);
+  expect(existsSync(dir)).toBe(false);
+  mkdirSync(join(dir, "watch-local"), { recursive: true });
+  writeFileSync(nested, JSON.stringify(snapshot));
+  writeFileSync(join(dir, "private.tmp"), "interrupted");
+  symlinkSync(nested, single);
+  const inventory = inventoryLocalWatchState(root);
+  expect(JSON.stringify(inventory)).not.toContain("private");
+  expect(inventory.map((row) => [row.files.length, row.other])).toEqual([
+    [0, 2],
+    [1, 0],
+  ]);
+  expect(() => openLocalWatchState(watch, root)).toThrow("UNSAFE_FILE");
+  expect(() => openLocalWatchState({ ...watch, id: "../x" }, root)).toThrow();
+});
+
+it("does not treat invalid or incomplete v1 data as an empty baseline", () => {
+  mkdirSync(dir);
+  for (const invalid of [
+    "{",
+    "null",
+    JSON.stringify({ ...snapshot, workflowRuns: [] }),
+    JSON.stringify({ ...snapshot, pullRequests: { "2": snapshot.pullRequests["1"] } }),
+  ]) {
+    writeFileSync(single, invalid);
+    const plan = inspectLocalWatchState(watch, root);
+    expect(() => reconcileLocalWatchState(watch, root, plan.sources, "single")).toThrow("INVALID");
+    expect(readFileSync(single, "utf8")).toEqual(invalid);
+    expect(existsSync(localWatchSnapshotPath(watch, root))).toBe(false);
   }
-}
+});
 
-describe("local watch state", () => {
-  it("round-trips a snapshot", () => {
-    withTempDir((dir) => {
-      writeLocalWatchSnapshot("watch_1", snapshot(), dir);
-      expect(readLocalWatchSnapshot("watch_1", dir)).toEqual(snapshot());
-    });
-  });
+it("pins both candidates, detects drift and never rolls an advanced generation back", () => {
+  mkdirSync(join(dir, "watch-local"), { recursive: true });
+  writeFileSync(single, JSON.stringify(snapshot));
+  writeFileSync(nested, JSON.stringify({ ...snapshot, comments: {} }));
+  const first = inspectLocalWatchState(watch, root);
+  expect(first.status).toBe("conflict");
+  expect(() => openLocalWatchState(watch, root)).toThrow("UNBOUND");
+  writeFileSync(nested, JSON.stringify(snapshot));
+  expect(() => reconcileLocalWatchState(watch, root, first.sources, "single")).toThrow("SOURCES_CHANGED");
+  const plan = inspectLocalWatchState(watch, root);
+  expect(plan.status).toBe("unbound");
+  const retry = () => reconcileLocalWatchState(watch, root, plan.sources, "single");
+  writeFileSync(localWatchSnapshotPath(watch, root) + ".interrupted.tmp", "{");
+  retry();
+  retry();
+  expect(openLocalWatchState(watch, root).previous).toEqual(snapshot);
+  openLocalWatchState(watch, root).advance({ ...snapshot, comments: {} });
+  retry();
+  expect(openLocalWatchState(watch, root).previous?.comments).toEqual({});
+  expect(() => reconcileLocalWatchState(watch, root, plan.sources, "nested")).toThrow("ALREADY_BOUND");
+  writeFileSync(nested, "{}");
+  expect(() => openLocalWatchState(watch, root)).toThrow("SOURCES_CHANGED");
+});
 
-  it("returns null for a watch with no state", () => {
-    withTempDir((dir) => {
-      expect(readLocalWatchSnapshot("watch_missing", dir)).toBeNull();
-    });
-  });
-
-  it("returns null for a corrupt snapshot instead of throwing", () => {
-    withTempDir((dir) => {
-      writeLocalWatchSnapshot("watch_1", snapshot(), dir);
-      writeFileSync(localWatchSnapshotPath("watch_1", dir), "{ truncado");
-      expect(readLocalWatchSnapshot("watch_1", dir)).toBeNull();
-    });
-  });
-
-  it("leaves no temp file behind after writing", () => {
-    withTempDir((dir) => {
-      writeLocalWatchSnapshot("watch_1", snapshot(), dir);
-      // Escrita por tmp + rename: um .tmp sobrevivendo seria lixo acumulando.
-      expect(readdirSync(join(dir, "watch-local"))).toEqual(["watch_1.json"]);
-    });
-  });
-
-  it("clears the snapshot and is idempotent", () => {
-    withTempDir((dir) => {
-      writeLocalWatchSnapshot("watch_1", snapshot(), dir);
-      expect(clearLocalWatchSnapshot("watch_1", dir)).toBe(true);
-      expect(readLocalWatchSnapshot("watch_1", dir)).toBeNull();
-      // Apagar duas vezes não é erro.
-      expect(clearLocalWatchSnapshot("watch_1", dir)).toBe(false);
-    });
-  });
+it("resumes after a fresh marker before row commit, but refuses a populated collision", () => {
+  mkdirSync(dir);
+  writeFileSync(single, JSON.stringify(snapshot));
+  beginLocalWatchGeneration(watch, root);
+  beginLocalWatchGeneration(watch, root);
+  expect(openLocalWatchState(watch, root).previous).toBeNull();
+  openLocalWatchState(watch, root).advance(snapshot);
+  expect(() => beginLocalWatchGeneration(watch, root)).toThrow("COLLISION");
 });
