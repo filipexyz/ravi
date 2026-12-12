@@ -56,17 +56,17 @@ ravi decisions answer <id> --text "Sem confirmação em grupos" --scope org \
 # Substitui uma decisão respondida; a antiga sai do contexto e mantém o histórico
 ravi decisions answer <id-novo> --text "..." --supersedes <id-antigo> --execute --json
 ravi decisions supersede <id-antigo> --by <id-novo> --execute --json
+# Decisões da org respondidas hoje (digest e status do dia)
+ravi decisions list --scope org --answered-since 2026-11-26T00:00:00-03:00 --json
+```
 
-Pergunta aberta que perdeu o objeto (a PR fechou, o trabalho acabou) e segura a thread aberta: retire sem resposta, só pela thread que perguntou, pelo pai dela ou pelo operador local. Nada é respondido nem liberado; o histórico guarda quem retirou e por quê, e a espera que apontava para ela fecha junto:
+Pergunta aberta que perdeu o objeto (a PR fechou, o trabalho acabou) e segura a thread aberta: retire sem resposta, só pela thread que perguntou, pelo pai dela ou pelo papel interno do operador local sem contexto (o mesmo que responde; o terminal com credencial padrão ainda não conta). Nada é respondido nem liberado; o histórico guarda quem retirou e por quê, a espera que apontava para ela fecha junto (com motivo fixo: o seu texto não vai ao pai) e o cartão da thread deixa de oferecer a pergunta:
 
 ```bash
 ravi decisions withdraw <id> --reason "a PR #1454 foi fechada" --execute --json
 ```
 
 Resposta já registrada nunca é retirada (`DECISION_NOT_OPEN`). Quando `close-thread` recusa com `THREAD_DECISIONS_PENDING`, a mensagem diz quais decisões seguram a thread e qual saída vale para cada uma.
-# Decisões da org respondidas hoje (digest e status do dia)
-ravi decisions list --scope org --answered-since 2026-11-26T00:00:00-03:00 --json
-```
 
 Substituir uma decisão de thread pede a mesma autoridade de responder nela (o worker que espera não substitui); substituir uma mais ampla pede o papel interno legado do operador local sem contexto (não o terminal com credencial padrão) ou uma substituta com fonte do dono da instalação no mesmo escopo ou na org. A substituta precisa ter sido respondida depois da antiga; a resposta antiga ainda não entregue à thread é retirada.
 

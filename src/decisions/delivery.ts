@@ -13,7 +13,9 @@ import { publishChannelOutboundJobDurably } from "../channels/outbound-publish-o
 import { getDecision, decisionWrite } from "./store.js";
 import type { Decision } from "./types.js";
 import { parseDecisionQuestion } from "./question.js";
-import { requireDecisionThread } from "./service.js";
+import { requireDecisionThread, withdrawDecision } from "./service.js";
+import { publishHandoffEvent } from "../handoffs/events.js";
+import { getHandoff } from "../handoffs/store.js";
 import { DecisionError, DecisionDispatchRejectedError } from "./model.js";
 import { logger } from "../utils/logger.js";
 import { reportErrorDiagnostic } from "../utils/error-reporting.js";
@@ -161,6 +163,28 @@ async function deliver(candidate: DeliveryRow, deps: DecisionDeliveryDeps): Prom
       claim,
     );
   }
+}
+
+/**
+ * Withdraw an open thread question (see `withdrawDecision`), then do what an asked or answered decision already does
+ * after its write: settle its deliveries and refresh the thread's card, so the card drops the question (it reads
+ * only open decisions), and tell observers that each wait it closed was acknowledged. Both run after the commit and
+ * never undo it; a card that could not be refreshed now is refreshed by the thread's next card update, and a click on
+ * the old button is refused as stale (only an open decision is answered).
+ */
+export async function withdrawDecisionAndRefreshCard(
+  id: string,
+  reason: string,
+  deps: DecisionDeliveryDeps = defaults,
+): Promise<ReturnType<typeof withdrawDecision>> {
+  const result = withdrawDecision(id, reason);
+  const now = Date.now();
+  for (const waitId of result.acknowledgedWaitIds) {
+    const handoff = getHandoff(waitId);
+    if (handoff) await publishHandoffEvent("acknowledged", handoff, now);
+  }
+  await reconcileDecisionDeliveries(deps, result.decision.id);
+  return result;
 }
 
 async function refreshDecisionCard(decisionId: string, deps: DecisionDeliveryDeps): Promise<void> {

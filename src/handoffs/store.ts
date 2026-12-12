@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { executeWrite } from "../db/write-retry.js";
 import { getDb } from "../router/router-db.js";
 import { retireDecisionForWait } from "../decisions/store.js";
+import { CliExpectedError } from "../cli/expected-error.js";
 
 /**
  * Handoffs: the structured "this child session waits for its parent to act".
@@ -105,6 +106,20 @@ export function openHandoff(input: {
   return executeWrite(
     getDb(),
     (db) => {
+      // Checked in the transaction that opens the wait: a question withdrawn or answered between the report's two
+      // writes never gets an open wait (nor a reminder) pointing at it.
+      if (input.decisionId && !input.closedReason) {
+        const decision = db.prepare("SELECT status FROM decisions WHERE id = ?").get(input.decisionId) as
+          | { status: string }
+          | undefined;
+        if (decision && decision.status !== "open")
+          throw new CliExpectedError(
+            `Decision ${input.decisionId} is no longer open (answered or withdrawn); no wait was recorded.`,
+            "DECISION_NOT_OPEN",
+            1,
+            "Read it with ravi decisions show <id>; ask again only if the question still holds.",
+          );
+      }
       const previous = (
         db
           .prepare("SELECT * FROM session_handoffs WHERE child_session_key = ? AND status = 'open'")

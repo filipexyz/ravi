@@ -423,12 +423,16 @@ export function retireDecisionForWait(decisionId: string, reason: string, now = 
   });
 }
 
+/** The fixed reason a wait gets when its question is withdrawn; never the withdrawal's free text. */
+export const WITHDRAWN_WAIT_REASON = "decision withdrawn";
+
 /**
  * The asker withdraws an open question that lost its object (the work it was about ended): the decision leaves the
  * open set without an answer, so it stops blocking the thread's close, and its unsent question notice is dropped.
  * Stored like a retired wait (status `superseded`, no replacement) with a `withdrawn` history entry that keeps who
- * withdrew it and why. Each open wait still pointing at it is acknowledged with the same reason, so the parent stops
- * being reminded of it. Only an open decision is withdrawn; an answered one never is.
+ * withdrew it and why. Each open wait still pointing at it is acknowledged with a fixed reason, so the parent stops
+ * being reminded of it: the free reason stays in this decision's history and never reaches a wait, a reminder or a
+ * turn's context. Only an open decision is withdrawn; an answered one never is.
  */
 export function withdrawDecisionRecord(
   decisionId: string,
@@ -463,7 +467,7 @@ export function withdrawDecisionRecord(
         `UPDATE session_handoffs SET status = 'acknowledged', acknowledged_at = ?, ack_reason = ?, updated_at = ?
          WHERE id = ? AND status = 'open'`,
         now,
-        `decision withdrawn: ${reason}`,
+        WITHDRAWN_WAIT_REASON,
         now,
         wait.id,
       );

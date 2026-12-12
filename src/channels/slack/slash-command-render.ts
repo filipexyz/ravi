@@ -68,7 +68,7 @@ function refusalText(name: string, code: string, message: string): string {
     ].join("\n");
   }
   if (code === "THREAD_DECISIONS_PENDING") {
-    return `Did not close ${label}: there is an open question or an answer not yet delivered. The owner answers the question on the card, or the thread withdraws a question that lost its object (\`ravi decisions withdraw <id> --reason "<why>" --execute\`); an undelivered answer is retried (\`ravi decisions retry <id>\`).`;
+    return `Did not close ${label}: there is an open question or an answer not yet delivered. The owner answers the question on the card, or the thread withdraws a question that lost its object (\`ravi decisions withdraw <id> --reason "<why>" --execute\`); an undelivered answer is retried (\`ravi decisions retry <id> --execute\`).`;
   }
   if (code === "THREAD_PARENT_RETURN_PENDING") {
     return `Did not close ${label}: the previous return to the channel session is still pending. Try again in a moment.`;

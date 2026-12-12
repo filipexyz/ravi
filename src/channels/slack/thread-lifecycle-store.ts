@@ -1226,7 +1226,7 @@ export function threadDecisionsPendingAdvice(pending: ReadonlyArray<{ id: string
     );
   if (undelivered.length)
     parts.push(
-      `Answer not yet delivered for ${undelivered.join(", ")}: read ravi decisions show <id> and retry with ravi decisions retry <id>.`,
+      `Answer not yet delivered for ${undelivered.join(", ")}: read ravi decisions show <id> and retry with ravi decisions retry <id> --execute.`,
     );
   return `${parts.join(" ")} Then retry sessions close-thread.`;
 }

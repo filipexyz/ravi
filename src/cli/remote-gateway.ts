@@ -842,7 +842,7 @@ const THREAD_COMMAND_COPY: Readonly<Record<string, { message: string; suggestedA
   THREAD_DECISIONS_PENDING: {
     message: "Thread has open decisions or an undelivered answer.",
     suggestedAction:
-      'The owner answers an open question on the card, or the asking thread or its parent withdraws one that lost its object (ravi decisions withdraw <id> --reason "<why>" --execute); an undelivered answer is retried (ravi decisions retry <id>). Then retry sessions close-thread.',
+      'The owner answers an open question on the card, or the asking thread or its parent withdraws one that lost its object (ravi decisions withdraw <id> --reason "<why>" --execute); an undelivered answer is retried (ravi decisions retry <id> --execute). Then retry sessions close-thread.',
   },
   THREAD_TRIGGERS_PENDING: {
     message: "Thread still receives active triggers and cannot close.",

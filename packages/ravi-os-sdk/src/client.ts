@@ -5602,9 +5602,9 @@ export class RaviClient {
       });
     },
     /** Withdraw an open thread question that lost its object, without an answer, so the thread can close; only the asking thread, its parent session or the local operator; history keeps it */
-    withdraw: async (id: string, options?: {
+    withdraw: async (id: string, options: {
       execute?: boolean;
-      reason?: string;
+      reason: string;
     }): Promise<DecisionsWithdrawReturn> => {
       return this.transport.call({
         groupSegments: ["decisions"],

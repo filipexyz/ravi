@@ -917,17 +917,19 @@ function callerIsAskingThread(decision: Decision): boolean {
 
 /**
  * Withdraw an open thread decision whose question lost its object, so the thread can close. Only who asked it (the
- * thread's own session), the thread's parent session or the local operator withdraws; a withdrawal records no answer,
+ * thread's own session), the thread's parent session or the local operator withdraws (`isLocalOperatorCaller`, the
+ * same terminal role answers and delivery recovery recognize, with its known restriction: the default bootstrap
+ * credential is not recognized yet); a withdrawal records no answer,
  * grants nothing and keeps the question in the history. An answered or superseded decision is never withdrawn.
  */
-export function withdrawDecision(id: string, rawReason: string) {
+export function checkWithdrawDecision(id: string, rawReason: string): Decision {
   assertNoUserOverlayAutomationWrite("decisions");
   const reason = rawReason.trim();
   if (!reason)
     throw new DecisionError("DECISION_WITHDRAW_REASON_REQUIRED", "Say why the question is withdrawn (--reason).", {
       exitCode: 2,
     });
-  if (reason.length > DECISION_WITHDRAW_REASON_MAX || hasHiddenDecisionCharacter(reason) || /[\r\n]/.test(reason))
+  if (reason.length > DECISION_WITHDRAW_REASON_MAX || hasHiddenDecisionCharacter(reason) || /[\t\r\n]/.test(reason))
     throw new DecisionError(
       "DECISION_WITHDRAW_REASON_INVALID",
       `The reason must be plain text up to ${DECISION_WITHDRAW_REASON_MAX} characters.`,
@@ -953,7 +955,13 @@ export function withdrawDecision(id: string, rawReason: string) {
         suggestedAction: "Ask the thread's parent session to withdraw it, or the owner to answer it on the card.",
       },
     );
-  return withdrawDecisionRecord(decision.id, actor().actor, reason);
+  return decision;
+}
+
+/** `checkWithdrawDecision`, then the write; the store checks the state again in its transaction. */
+export function withdrawDecision(id: string, rawReason: string) {
+  const decision = checkWithdrawDecision(id, rawReason);
+  return withdrawDecisionRecord(decision.id, actor().actor, rawReason.trim());
 }
 
 export function decisionHistory(id: string) {

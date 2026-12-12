@@ -4904,7 +4904,7 @@ class DecisionsNamespace {
     );
   }
 
-  Future<DecisionsWithdrawReturn> withdraw(String id, [DecisionsWithdrawOptions options = const DecisionsWithdrawOptions()]) async {
+  Future<DecisionsWithdrawReturn> withdraw(String id, DecisionsWithdrawOptions options) async {
     final requestBody = <String, RaviJson>{};
     requestBody["id"] = RaviJson.from(id);
     options.encodeBody(requestBody);

@@ -75723,6 +75723,30 @@ export const DecisionsSupersedeReturnSchema = {
 /** JSON Schema for the input body of `decisions.withdraw`. */
 export const DecisionsWithdrawInputSchema = {
   "additionalProperties": false,
+  "anyOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "execute": {
+          "description": "Record the withdrawal",
+          "type": "boolean"
+        },
+        "id": {
+          "description": "Open thread decision to withdraw",
+          "type": "string"
+        },
+        "reason": {
+          "description": "Why the question lost its object (plain text, <= 500)",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "reason"
+      ],
+      "type": "object"
+    }
+  ],
   "properties": {
     "execute": {
       "description": "Record the withdrawal",

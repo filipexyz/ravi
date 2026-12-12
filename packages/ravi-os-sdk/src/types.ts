@@ -14304,7 +14304,7 @@ export type DecisionsSupersedeReturn = {
 export type DecisionsWithdrawInput = {
   execute?: boolean;
   id: string;
-  reason?: string;
+  reason: string;
 };
 
 /** Return shape for `decisions.withdraw`. */

@@ -25,7 +25,7 @@ import {
   resolveChosenAnswer,
   checkSupersede,
   supersedeDecision,
-  withdrawDecision,
+  checkWithdrawDecision,
   decisionHistory,
 } from "../../decisions/service.js";
 import {
@@ -34,6 +34,7 @@ import {
   resetFailedDecisionDeliveries,
   validateDeliveryResolution,
   resolveUncertainDecisionDelivery,
+  withdrawDecisionAndRefreshCard,
 } from "../../decisions/delivery.js";
 
 export const decisionSchema = z.object({
@@ -432,6 +433,7 @@ export class DecisionsCommands {
     name: "withdraw",
     description:
       "Withdraw an open thread question that lost its object, without an answer, so the thread can close; only the asking thread, its parent session or the local operator; history keeps it",
+    requiredAnyOfOptions: ["reason"],
   })
   @CommandAccess({
     kind: "mutate",
@@ -453,13 +455,14 @@ export class DecisionsCommands {
     @Option({ flags: "--json", description: "Print JSON" }) asJson?: boolean,
     @Option({ flags: "--execute", description: "Record the withdrawal" }) execute?: boolean,
   ) {
-    return run(() => {
+    return run(async () => {
       if (!reason?.trim())
         throw new CliExpectedError("Pass --reason <text>: why the question lost its object.", "USAGE_ERROR", 2);
-      const decision = requireVisibleDecision(id);
+      // The preview refuses what the write would refuse (who, state, reason), and writes nothing.
+      const decision = checkWithdrawDecision(id, reason);
       if (!execute)
         contractDryRun("decisions withdraw", { decisionId: decision.id, reason: reason.trim() }, { asJson });
-      const { decision: withdrawn, acknowledgedWaitIds } = withdrawDecision(decision.id, reason);
+      const { decision: withdrawn, acknowledgedWaitIds } = await withdrawDecisionAndRefreshCard(decision.id, reason);
       const waits = acknowledgedWaitIds.length ? ` Closed wait ${acknowledgedWaitIds.join(", ")}.` : "";
       return output(
         { withdrawn: { id: withdrawn.id, status: "superseded" as const, reason: reason.trim() }, acknowledgedWaitIds },

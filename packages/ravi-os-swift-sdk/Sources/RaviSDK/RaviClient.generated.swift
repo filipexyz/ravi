@@ -3564,7 +3564,7 @@ public struct DecisionsNamespace: Sendable {
     return try await transport.call(groupSegments: ["decisions"], command: "supersede", body: requestBody, as: DecisionsSupersedeReturn.self)
   }
 
-  public func withdraw(_ id: String, _ options: DecisionsWithdrawOptions = .init()) async throws -> DecisionsWithdrawReturn {
+  public func withdraw(_ id: String, _ options: DecisionsWithdrawOptions) async throws -> DecisionsWithdrawReturn {
     var requestBody: [String: RaviJSON] = [:]
     requestBody["id"] = try RaviJSON.fromEncodable(id)
     try options.encodeBody(into: &requestBody)
