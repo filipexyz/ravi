@@ -31,8 +31,9 @@ at least:
 ## Recreate both registrations once
 
 A registration stored before this release keeps the values PM2 stored until it is deleted and started again. The check
-below reads the names in `<state dir>/.env`, plus any name given after the PM2 home (credentials exported only in the
-shell), and reports where they remain: on the `ravi` and `ravi-channels` registrations (`pm2 jlist`) and on their
+below reads the names in `<state dir>/.env` (none when the file is absent), plus any name given as an argument
+(credentials exported only in the shell), drops the names on the allowed list (they may stay: Ravi forwards them on
+purpose), and reports where the others remain: on the `ravi` and `ravi-channels` registrations (`pm2 jlist`) and on their
 entries in `dump.pm2` and `dump.pm2.bak`. It also counts the registrations of each service and their status. It ends
 with `CLEAN` or `NOT CLEAN`.
 
@@ -41,12 +42,26 @@ ravi_pm2_check() {
   pm2 jlist | python3 -I -c '
 import json, os, sys
 env_file, pm2_home, extra = sys.argv[1], sys.argv[2], sys.argv[3:]
+# The allowed names of src/pm2-env-allowlist.ts (kept equal by src/pm2-env-allowlist-spec.test.ts): they may stay.
+ALLOWED = {"PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "LANGUAGE", "TZ", "TERM",
+    "COLORTERM", "NO_COLOR", "FORCE_COLOR", "__CF_USER_TEXT_ENCODING", "SSH_AUTH_SOCK", "IS_SANDBOX",
+    "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR", "CODEX_HOME",
+    "CLAUDE_CONFIG_DIR", "GROK_HOME", "PI_CODING_AGENT_DIR", "NODE_ENV", "BUN_INSTALL", "PM2_HOME",
+    "NATS_URL", "NATS_PORT", "OMNI_API_URL", "OMNI_API_PORT", "RAVI_STATE_DIR", "RAVI_HOME",
+    "RAVI_PM2_EXECUTABLE", "RAVI_BUNDLE", "RAVI_DAEMON_CWD", "RAVI_REPO", "RAVI_CHANNELS_CONSUME_OUTBOUND",
+    "RAVI_LOG_LEVEL", "RAVI_SLACK_SUBSCRIPTION_SCOPE", "RAVI_SLACK_THREAD_REPLY_MODE",
+    "RAVI_SLACK_ROOT_REPLY_MODE", "RAVI_SLACK_WORKING_REACTION"}
+def allowed(name):
+    return name in ALLOWED or (name.startswith("LC_") and name[3:].isalpha() and name[3:].isupper())
 names = set(extra)
-for line in open(env_file):
+lines = open(env_file).read().splitlines() if os.path.exists(env_file) else []
+for line in lines:
     line = line.strip()
     if line and not line.startswith("#") and "=" in line:
         key = line.split("=", 1)[0].strip()
         names.add(key[7:].strip() if key.startswith("export ") else key)
+names = {name for name in names if not allowed(name)}
+print("names that must be gone:", len(names))
 services = ("ravi", "ravi-channels")
 def held(entry):
     env = entry.get("env") or {}
