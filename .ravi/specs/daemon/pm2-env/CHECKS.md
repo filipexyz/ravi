@@ -25,5 +25,6 @@
 - `bun test src/update-preflight.test.ts` MUST pass, including "the update supervisor keeps the caller's environment;
   only its own pm2 calls get the PM2 list".
 - `bun test src/pm2.test.ts src/daemon-stdin.test.ts src/channels/pm2-env.test.ts` MUST pass.
-- The RUNBOOK's read commands print names only and give no verdict; the comparison is manual (see the pull request for
+- The RUNBOOK's read commands print the names the registrations and the dump files hold and give no verdict; none
+  reads `.env`, which the operator opens in an editor; the comparison is manual (see the pull request for
   the run).
