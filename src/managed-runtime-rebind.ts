@@ -40,6 +40,7 @@ import { observeStableManagedRuntime } from "./runtime-stability.js";
 import { performSupervisedDaemonRestart, type ManagedDaemonProcess } from "./cli/daemon-restart-supervision.js";
 import {
   buildPm2Env,
+  composeRuntimeCliEnv,
   CHANNELS_PM2_PROCESS_NAME,
   getPm2Processes,
   PM2_PROCESS_NAME,
@@ -1099,7 +1100,9 @@ export function buildManagedRuntimeRebindSupervisorInvocation(
         previousProcesses: managedRuntimeSnapshot(processes),
         ...(options.declaredRunningRelease ? { declaredRunningRelease: options.declaredRunningRelease } : {}),
       };
-  const env = buildPm2Env({
+  // The supervisor is a Ravi CLI, not a PM2 call: it keeps the caller's environment, and its own PM2 calls go through
+  // buildPm2Env, which keeps only the allowed names.
+  const env = composeRuntimeCliEnv({
     ...(baseEnv as Record<string, string>),
     RAVI_BUNDLE: target.bundlePath,
     RAVI_DAEMON_CWD: target.cwd,

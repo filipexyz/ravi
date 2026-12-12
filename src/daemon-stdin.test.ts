@@ -389,6 +389,10 @@ it.skipIf(!isolatedPm2Executable)(
         join(packageRoot, "dist", "bundle", "state-boundary.ts"),
       );
       copyFileSync(new URL("./pm2-output.ts", import.meta.url), join(packageRoot, "dist", "pm2-output.ts"));
+      copyFileSync(
+        new URL("./pm2-env-allowlist.ts", import.meta.url),
+        join(packageRoot, "dist", "pm2-env-allowlist.ts"),
+      );
       mkdirSync(join(packageRoot, "dist", "utils"), { recursive: true });
       copyFileSync(
         new URL("./utils/account-home.ts", import.meta.url),
@@ -597,6 +601,7 @@ it.skipIf(!isolatedPm2Executable)(
     mkdirSync(bundleDir, { recursive: true });
     writeFileSync(join(packageRoot, "package.json"), JSON.stringify({ name: "ravi.bot", type: "module" }));
     copyFileSync(new URL("./pm2-output.ts", import.meta.url), join(packageRoot, "dist", "pm2-output.ts"));
+    copyFileSync(new URL("./pm2-env-allowlist.ts", import.meta.url), join(packageRoot, "dist", "pm2-env-allowlist.ts"));
     copyFileSync(
       new URL("./utils/account-home.ts", import.meta.url),
       join(packageRoot, "dist", "utils", "account-home.ts"),
