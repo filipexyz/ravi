@@ -4,33 +4,19 @@ import { ContractError } from "../cli/agent-contract.js";
 
 export const SHA = /^[a-f0-9]{40}$/;
 export const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
-/** The GitHub login every published commit is authored as; unset means the operator whose token publishes. */
-export const PR_COMMIT_IDENTITY_SETTING = "pr.publish.commit_identity";
 /** A GitHub user login, or the bot user of a GitHub App (`<slug>[bot]`). */
 export const GITHUB_LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\[bot\])?$/;
 /** Whether published commits must credit Ravi and new PR bodies end with the Ravi footer: "on" (unset) or "off". */
 export const PR_ATTRIBUTION_SETTING = "pr.publish.attribution";
 /**
- * Ravi's public co-author identity, the bot user of the project's GitHub App, so GitHub shows Ravi on every commit
- * `ravi pr publish` uploads, as Claude Code does with its own trailer: the public bot user `ravi-in-git[bot]` (user
- * id 286731866) of the project's GitHub App `ravi-in-git`. Its noreply address uses the bot USER id, not the App id. It
- * is public, not a credential (no App key or installation id lives here). Null would turn the trailer requirement off.
- * A fork names its own with RAVI_PR_COAUTHOR in the publishing process.
+ * Ravi's public co-author, so GitHub shows Ravi on every commit `ravi pr publish` uploads, as Claude Code does with its
+ * own trailer: the bot user `ravi-in-git[bot]` (user id 286731866) of the project's GitHub App `ravi-in-git`. Its
+ * noreply address uses the bot USER id, not the App id. It is public, not a credential (no App key or installation id).
  */
-export const RAVI_COAUTHOR: string | null = "ravi-in-git[bot] <286731866+ravi-in-git[bot]@users.noreply.github.com>";
+export const RAVI_COAUTHOR = "ravi-in-git[bot] <286731866+ravi-in-git[bot]@users.noreply.github.com>";
 /** The last line Ravi adds to the body of a PR it creates, linking the project. */
 export const RAVI_PR_FOOTER = "🤖 Generated with [Ravi](https://github.com/filipexyz/ravi)";
 export const COAUTHOR_IDENTITY = /^[^<>\x00-\x1f\x7f]+ <[^\s<>@\x00-\x1f\x7f]+@[^\s<>@\x00-\x1f\x7f]+>$/;
-/**
- * The co-author trailer value a published commit must carry. `invalid` when RAVI_PR_COAUTHOR is set but malformed: the
- * publication then refuses instead of silently requiring nothing.
- */
-export function raviCoauthor(env: NodeJS.ProcessEnv = process.env): { value: string | null; invalid: boolean } {
-  const configured = env.RAVI_PR_COAUTHOR?.trim();
-  if (configured)
-    return COAUTHOR_IDENTITY.test(configured) ? { value: configured, invalid: false } : { value: null, invalid: true };
-  return { value: RAVI_COAUTHOR, invalid: false };
-}
 export const LIMITS = { commits: 100, objects: 5000, bytes: 50 * 1024 * 1024, blobBytes: 8 * 1024 * 1024 };
 export const PUBLICATION_CONTEXT_REQUIRED_MESSAGE =
   "pr publish requires an authenticated session context; run through the gateway/agent.";
@@ -211,19 +197,15 @@ const PUBLICATION_RECOVERY_ACTIONS: ReadonlyMap<string, string> = new Map([
   ["PR_CONFLICT", "Resolve the existing PR explicitly or choose another branch; no automatic retarget or reopen."],
   [
     "PR_AUTHOR_MISMATCH",
-    "Na sua própria worktree, refaça só os commits que ainda não estão no GitHub com a identidade no escopo do comando: git -c user.name=<details.authorCheck.name> -c user.email=<details.authorCheck.expectedEmail> commit --amend --no-edit --reset-author (vários commits: o mesmo -c num git rebase --rebase-merges --exec com esse comando, a partir do último commit já publicado). Depois rode ravi pr publish de novo com o NOVO HEAD em --expect-sha. Não use git config: a configuração do repositório vale para todas as worktrees. Nunca force-push.",
+    "Na sua própria worktree, refaça só os commits que ainda não estão no GitHub com a identidade no escopo do comando: git -c user.name=<details.authorCheck.name> -c user.email=<details.authorCheck.expectedEmail> commit --amend --no-edit --reset-author (vários commits: o mesmo -c num git rebase --rebase-merges --no-update-refs --exec com esse comando, a partir do último commit já publicado). Depois rode ravi pr publish de novo com o NOVO HEAD em --expect-sha. Não use git config: a configuração do repositório vale para todas as worktrees. Nunca force-push.",
   ],
   [
     "PR_ATTRIBUTION_MISSING",
-    "Na sua própria worktree, acrescente Co-Authored-By: <details.attributionCheck.coauthor> ao bloco final de trailers de cada commit que ainda não está no GitHub (git commit --amend, ou git rebase -i --rebase-merges a partir do último commit já publicado) e rode ravi pr publish de novo com o NOVO HEAD em --expect-sha. Nunca force-push. O dono da instalação pode desligar com pr.publish.attribution=off.",
+    "Na sua própria worktree, acrescente Co-Authored-By: <details.attributionCheck.coauthor> ao bloco final de trailers de cada commit que ainda não está no GitHub (git commit --amend, ou git rebase -i --rebase-merges --no-update-refs a partir do último commit já publicado) e rode ravi pr publish de novo com o NOVO HEAD em --expect-sha. Nunca force-push. O dono da instalação pode desligar com pr.publish.attribution=off.",
   ],
   [
     "PR_AUTHOR_UNRESOLVED",
-    "Confira o login do GitHub no host do Ravi (gh auth status) e, se definido, o login em pr.publish.commit_identity (setting do dono); depois rode ravi pr publish de novo com o mesmo --expect-sha.",
-  ],
-  [
-    "PR_ATTRIBUTION_UNRESOLVED",
-    "Corrija ou remova RAVI_PR_COAUTHOR no processo que publica (o daemon) e rode ravi pr publish de novo com o mesmo --expect-sha.",
+    "Confira o login do GitHub no host do Ravi (gh auth status) e se o GitHub está respondendo; depois rode ravi pr publish de novo com o mesmo --expect-sha (o commit não precisa mudar).",
   ],
 ]);
 
@@ -294,9 +276,9 @@ export function publicationFailureHeadline(code: string, details: Record<string,
       return "pr publish could not write its publication record in the Ravi database; check the remote state before retrying.";
     case "PR_AUTHOR_MISMATCH": {
       const check = authorCheckSchema.safeParse(details.authorCheck);
-      if (!check.success) return "Um commit não está com a identidade que publica; nada foi enviado.";
+      if (!check.success) return "Um commit não está com a conta do GitHub que publica; nada foi enviado.";
       const who = { author: "O autor", committer: "O committer", both: "O autor e o committer" }[check.data.field];
-      return `${who} do commit ${check.data.commit.slice(0, 7)} não é a identidade que publica (${check.data.login}); nada foi enviado.`;
+      return `${who} do commit ${check.data.commit.slice(0, 7)} não é a conta do GitHub que publica (${check.data.login}); nada foi enviado.`;
     }
     case "PR_ATTRIBUTION_MISSING": {
       const check = attributionCheckSchema.safeParse(details.attributionCheck);
@@ -305,9 +287,7 @@ export function publicationFailureHeadline(code: string, details: Record<string,
         : "Um commit não traz o Ravi como coautor no bloco final de trailers; nada foi enviado.";
     }
     case "PR_AUTHOR_UNRESOLVED":
-      return "pr publish não conseguiu ler no GitHub a identidade que publica; nada foi enviado.";
-    case "PR_ATTRIBUTION_UNRESOLVED":
-      return "RAVI_PR_COAUTHOR está malformado, então pr publish não sabe qual coautor exigir; nada foi enviado.";
+      return "pr publish não conseguiu ler a conta do GitHub que publica; nada foi enviado.";
     case "PUBLICATION_RESPONSE_TOO_LARGE":
       return "A git or GitHub response of pr publish exceeded the output limit; a rerun hits the same limit.";
     default:

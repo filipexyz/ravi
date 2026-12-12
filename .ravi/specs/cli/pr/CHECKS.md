@@ -76,26 +76,21 @@
   CI and comment subjects. It skips explicitly when `nats-server` is absent;
   topic reconciliation remains covered by the always-on helper tests.
 - `bun test src/pr/service.test.ts`: "publishes only commits authored and
-  committed as the publishing GitHub account"; "accepts the account's noreply
-  address and suggests it when the profile email is hidden"; "never checks
-  commits GitHub already holds, only the ones it uploads"; "uploads nothing
-  when the publishing account cannot be read"; "authors every published commit
-  as the configured identity, with the operator allowed only as committer";
-  "requires the configured identity's noreply address, from its GitHub user
-  id, for a bot and for a user account" (profile email and legacy noreply
-  refused, Bot/User type checked); "reconciles a branch with nothing new to
-  upload without reading any identity or requiring the trailer"; "names only a
-  command-scoped identity, so following it never touches a sibling worktree or
-  the shared config"; "requires the Ravi co-author trailer on every uploaded
-  commit, in both identity modes, unless the owner turns it off" (exact
-  default trailer, fork override, malformed override refused, trailer in the
-  body or with another display name refused); "recognizes Ravi's trailer only
-  in the final trailer block, with the exact name, next to the model's"; "ends
-  an attributed PR body with the footer once as its last line, and adds
-  nothing of Ravi's when off"; "ends a new PR body with the Ravi footer once,
-  unless the owner turns attribution off"; and "projects only a well-formed
-  authorCheck and names commit, field and account in Portuguese" (what crosses
-  the gateway and the next step).
+  committed as the publishing GitHub account" (both fields, committer only with
+  `field: committer`); "accepts the account's noreply address and suggests it
+  when the profile email is hidden"; "never checks commits GitHub already
+  holds, only the ones it uploads"; "uploads nothing when the publishing
+  account cannot be read" (Portuguese next step; a request timeout keeps its
+  code); "reconciles a branch with nothing new to upload without reading any
+  identity or requiring the trailer"; "names only a command-scoped identity, so
+  following it never touches a sibling worktree or the shared config";
+  "requires the constant Ravi co-author trailer in the final block of every
+  uploaded commit, unless the owner turns it off"; "recognizes Ravi's trailer
+  only in the final trailer block, with the exact name, next to the model's"
+  (two blank lines, closed and open code fences); "ends an attributed PR body
+  with the footer once as its last line, and adds nothing of Ravi's when off";
+  "ends a new PR body with the Ravi footer once, unless the owner turns
+  attribution off"; "projects only a well-formed authorCheck and names commit,
+  field and account in Portuguese".
 - `bun test src/cli/commands/settings.test.ts` "lets only the installation
-  owner set or delete the commit identity of pr publish, and only to a GitHub
-  login" (also `pr.publish.attribution`, only on/off).
+  owner turn the Ravi attribution of pr publish on or off".

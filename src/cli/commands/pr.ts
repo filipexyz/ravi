@@ -42,12 +42,13 @@ REGRAS HARD
   Clean named branch, github.com origin matching --repo, head distinct from base/default.
   Exact local/remote tree AND commit SHA. Only fast-forward ref updates. No hook configuration changes.
   Missing signed/nonstandard commits, new submodules, LFS and SHA-256 repositories are unsupported.
-  Every commit to upload must be authored and committed as the publishing identity (the account of the host's gh
-  login, or the login in pr.publish.commit_identity, an owner setting); otherwise PR_AUTHOR_MISMATCH and nothing is
-  uploaded. With pr.publish.attribution on (default; owner setting), every commit to upload must end with the trailer
-  Co-Authored-By: ravi-in-git[bot] <286731866+ravi-in-git[bot]@users.noreply.github.com> (PR_ATTRIBUTION_MISSING),
-  and a PR it creates ends with the Ravi footer. Fix commits in your own worktree with a command-scoped identity
-  (git -c user.name=... -c user.email=...), never git config, and rerun with the NEW head as --expect-sha.
+  Every commit to upload must be authored and committed with an email of the account of the host's gh login (its
+  profile email or <id>+<login>@users.noreply.github.com); otherwise PR_AUTHOR_MISMATCH and nothing is uploaded.
+  With pr.publish.attribution on (default; owner setting), every commit to upload must end its final trailer block
+  with Co-Authored-By: ravi-in-git[bot] <286731866+ravi-in-git[bot]@users.noreply.github.com> (PR_ATTRIBUTION_MISSING;
+  the model's own trailer is optional), and a PR it creates ends with the Ravi footer. Fix commits in your own worktree
+  with a command-scoped identity (git -c user.name=... -c user.email=...), never git config, and rerun with the NEW
+  head as --expect-sha. With no commit to upload, none of this is checked.
   Limits: ${LIMITS.commits} missing commits, ${LIMITS.objects} objects, 50 MiB total, 8 MiB per blob.
   Time budget: 180s plus 1s per 250 KiB of measured upload, at most ${PUBLICATION_TIMEOUT_CEILING_MS / 1000}s.
   ${PUBLICATION_TIMEOUT_ENV}=<ms> in the publishing process replaces it, under the same ceiling.

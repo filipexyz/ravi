@@ -13,7 +13,7 @@ import {
   projectPublicationDetails,
   publicationFailureHeadline,
   publicationRecoveryAction,
-  raviCoauthor,
+  RAVI_COAUTHOR,
 } from "./contracts.js";
 import { githubClient, GithubError, parseGithubErrorBody, type GithubRequest } from "./github.js";
 import { parseCommit, LocalGit } from "./git.js";
@@ -296,135 +296,63 @@ describe("verified Git Data API publication", () => {
       if (endpoint === "user") throw new GithubError(401);
       return f.request(endpoint, method, body);
     };
-    await expect(publish(broken)).rejects.toMatchObject({ code: "PR_AUTHOR_UNRESOLVED" });
+    const unreadable = (await publish(broken).catch((error) => error)) as ContractError;
+    expect(unreadable.code).toBe("PR_AUTHOR_UNRESOLVED");
+    expect(String(unreadable.details.suggestedAction)).toContain("gh auth status");
+    expect(String(unreadable.details.suggestedAction)).toContain("mesmo --expect-sha");
+    // A request timeout keeps its own code instead of turning into an account failure.
+    const slow: GithubRequest = (endpoint, method, body) => {
+      if (endpoint === "user") throw prError("PUBLICATION_REQUEST_TIMEOUT", "request timed out", { retryable: true });
+      return f.request(endpoint, method, body);
+    };
+    await expect(publish(slow)).rejects.toMatchObject({ code: "PUBLICATION_REQUEST_TIMEOUT" });
     f.account.login = "-bad login";
     await expect(publish()).rejects.toMatchObject({ code: "PR_AUTHOR_UNRESOLVED" });
     expect(mutations()).toHaveLength(0);
   });
 
-  it("authors every published commit as the configured identity, with the operator allowed only as committer", async () => {
-    f = publicationFixture();
-    dbSetSetting("pr.publish.commit_identity", "ravi-bot");
-    try {
-      // The operator's own commit is no longer enough: the author must be the configured account.
-      const failure = await publish().catch((error) => error);
-      expect(failure).toMatchObject({ code: "PR_AUTHOR_MISMATCH" });
-      expect((failure as ContractError).details.authorCheck).toEqual({
-        commit: f.sha(),
-        field: "author",
-        login: "ravi-bot",
-        name: "Ravi",
-        expectedEmail: "77+ravi-bot@users.noreply.github.com",
-      });
-      expect(mutations()).toHaveLength(0);
-      // Authored as the configured account, committed by the operator: published.
-      f.git([
-        "-c",
-        "user.name=Fixture",
-        "-c",
-        "user.email=fixture@example.test",
-        "commit",
-        "--amend",
-        "--no-edit",
-        "--author=Ravi <77+ravi-bot@users.noreply.github.com>",
-      ]);
-      expect((await preparePublication(f.input(), f.request)).plan.commitCount).toBe(1);
-      // Authored as the configured account, committed by a placeholder: refused.
-      f.git([
-        "-c",
-        "user.name=r",
-        "-c",
-        "user.email=r@x",
-        "commit",
-        "--amend",
-        "--no-edit",
-        "--author=Ravi <77+ravi-bot@users.noreply.github.com>",
-      ]);
-      await expect(preparePublication(f.input(), f.request)).rejects.toMatchObject({ code: "PR_AUTHOR_MISMATCH" });
-      // A GitHub App bot user resolves the same way.
-      dbSetSetting("pr.publish.commit_identity", "ravi-app[bot]");
-      f.git([
-        "-c",
-        "user.name=ravi-app[bot]",
-        "-c",
-        "user.email=88+ravi-app[bot]@users.noreply.github.com",
-        "commit",
-        "--amend",
-        "--no-edit",
-        "--reset-author",
-      ]);
-      expect((await preparePublication(f.input(), f.request)).plan.commitCount).toBe(1);
-      // A configured identity GitHub does not know uploads nothing, and never falls back to the operator.
-      dbSetSetting("pr.publish.commit_identity", "nobody-here");
-      await expect(publish()).rejects.toMatchObject({ code: "PR_AUTHOR_UNRESOLVED" });
-      expect(mutations()).toHaveLength(0);
-    } finally {
-      dbDeleteSetting("pr.publish.commit_identity");
-    }
-  });
-
-  it("requires the Ravi co-author trailer on every uploaded commit, in both identity modes, unless the owner turns it off", async () => {
+  it("requires the constant Ravi co-author trailer in the final block of every uploaded commit, unless the owner turns it off", async () => {
     f = publicationFixture();
     dbDeleteSetting("pr.publish.attribution");
     // The project's public bot user: the noreply address uses the bot USER id (286731866), not the App id.
     const coauthor = "ravi-in-git[bot] <286731866+ravi-in-git[bot]@users.noreply.github.com>";
-    expect(raviCoauthor({})).toEqual({ value: coauthor, invalid: false });
-    // A fork names its own co-author; a malformed one is flagged, never silently dropped.
-    expect(raviCoauthor({ RAVI_PR_COAUTHOR: "Fork Bot <1+fork[bot]@users.noreply.github.com>" })).toEqual({
-      value: "Fork Bot <1+fork[bot]@users.noreply.github.com>",
-      invalid: false,
-    });
-    expect(raviCoauthor({ RAVI_PR_COAUTHOR: "not an identity" })).toEqual({ value: null, invalid: true });
-    const reword = (message: string, ...extra: string[]) => f.git(["commit", "--amend", ...extra, "-m", message]);
-    try {
-      const failure = await publish().catch((error) => error);
-      expect(failure).toMatchObject({ code: "PR_ATTRIBUTION_MISSING" });
-      expect((failure as ContractError).details.attributionCheck).toEqual({ commit: f.sha(), coauthor });
-      expect(mutations()).toHaveLength(0);
-      // The trailer, with any key case, next to the model's own trailer: published.
-      reword(
-        "change\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nco-authored-by: ravi-in-git[bot] <286731866+ravi-in-git[bot]@users.noreply.github.com>",
-      );
-      expect((await preparePublication(f.input(), f.request)).plan.commitCount).toBe(1);
-      // The exact trailer a commit carries, as an agent writes it.
-      reword("change\n\nCo-Authored-By: ravi-in-git[bot] <286731866+ravi-in-git[bot]@users.noreply.github.com>");
-      expect((await preparePublication(f.input(), f.request)).plan.commitCount).toBe(1);
-      // The App id in place of the bot user id is not the bot's address.
-      reword("change\n\nCo-Authored-By: ravi-in-git[bot] <3797661+ravi-in-git[bot]@users.noreply.github.com>");
+    expect(RAVI_COAUTHOR).toBe(coauthor);
+    const reword = (message: string) => f.git(["commit", "--amend", "-m", message]);
+    const failure = await publish().catch((error) => error);
+    expect(failure).toMatchObject({ code: "PR_ATTRIBUTION_MISSING" });
+    expect((failure as ContractError).details.attributionCheck).toEqual({ commit: f.sha(), coauthor });
+    expect(String((failure as ContractError).details.suggestedAction)).toContain("NOVO HEAD");
+    expect(mutations()).toHaveLength(0);
+    // The exact trailer, alone or next to the model's, key and email case ignored: published.
+    reword(`change\n\nCo-Authored-By: ${coauthor}`);
+    expect((await preparePublication(f.input(), f.request)).plan.commitCount).toBe(1);
+    reword(
+      "change\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nco-authored-by: ravi-in-git[bot] <286731866+RAVI-IN-GIT[bot]@users.noreply.github.com>",
+    );
+    expect((await preparePublication(f.input(), f.request)).plan.commitCount).toBe(1);
+    // Two blank lines before the trailer block (git still reads it as the trailer): published.
+    reword(`change\n\n\n${coauthor ? `Co-Authored-By: ${coauthor}` : ""}`);
+    expect((await preparePublication(f.input(), f.request)).plan.commitCount).toBe(1);
+    // After a closed code block in the body: published.
+    reword(`change\n\n\`\`\`\nfoo: bar\n\`\`\`\n\nCo-Authored-By: ${coauthor}`);
+    expect((await preparePublication(f.input(), f.request)).plan.commitCount).toBe(1);
+    // Refused: the App id in place of the bot user id; in the body with a paragraph after it; another display name;
+    // someone else; inside a code fence the body left open.
+    for (const message of [
+      "change\n\nCo-Authored-By: ravi-in-git[bot] <3797661+ravi-in-git[bot]@users.noreply.github.com>",
+      `change\n\nCo-Authored-By: ${coauthor}\n\nmore notes`,
+      "change\n\nCo-Authored-By: Ravi <286731866+ravi-in-git[bot]@users.noreply.github.com>",
+      "change\n\nCo-Authored-By: Ravi <ravi@example.test>",
+      `change\n\n\`\`\`\nopen block\n\nCo-Authored-By: ${coauthor}`,
+    ]) {
+      reword(message);
       await expect(preparePublication(f.input(), f.request)).rejects.toMatchObject({ code: "PR_ATTRIBUTION_MISSING" });
-      // The exact trailer in the body, not in the final trailer block: refused.
-      reword(
-        "change\n\nCo-Authored-By: ravi-in-git[bot] <286731866+ravi-in-git[bot]@users.noreply.github.com>\n\nmore notes",
-      );
-      await expect(preparePublication(f.input(), f.request)).rejects.toMatchObject({ code: "PR_ATTRIBUTION_MISSING" });
-      // Another display name with the bot's address: not Ravi's trailer.
-      reword("change\n\nCo-Authored-By: Ravi <286731866+ravi-in-git[bot]@users.noreply.github.com>");
-      await expect(preparePublication(f.input(), f.request)).rejects.toMatchObject({ code: "PR_ATTRIBUTION_MISSING" });
-      // A malformed fork override with attribution on refuses instead of requiring nothing.
-      process.env.RAVI_PR_COAUTHOR = "not an identity";
-      try {
-        await expect(publish()).rejects.toMatchObject({ code: "PR_ATTRIBUTION_UNRESOLVED" });
-        expect(mutations()).toHaveLength(0);
-      } finally {
-        delete process.env.RAVI_PR_COAUTHOR;
-      }
-      // A trailer naming someone else is not Ravi's.
-      reword("change\n\nCo-Authored-By: Ravi <ravi@example.test>");
-      await expect(preparePublication(f.input(), f.request)).rejects.toMatchObject({ code: "PR_ATTRIBUTION_MISSING" });
-      // Configured identity mode: same rule.
-      dbSetSetting("pr.publish.commit_identity", "ravi-bot");
-      reword("change", "--author=Ravi <77+ravi-bot@users.noreply.github.com>");
-      await expect(preparePublication(f.input(), f.request)).rejects.toMatchObject({ code: "PR_ATTRIBUTION_MISSING" });
-      reword(`change\n\nCo-Authored-By: ${coauthor}`, "--author=Ravi <77+ravi-bot@users.noreply.github.com>");
-      expect((await preparePublication(f.input(), f.request)).plan.commitCount).toBe(1);
-      // The owner turned it off (a client's repository): no trailer required.
-      dbDeleteSetting("pr.publish.commit_identity");
-      reword("change", "--reset-author");
-      dbSetSetting("pr.publish.attribution", "off");
-      expect((await preparePublication(f.input(), f.request)).plan.commitCount).toBe(1);
-    } finally {
-      dbDeleteSetting("pr.publish.commit_identity");
     }
+    expect(mutations()).toHaveLength(0);
+    // The owner turned it off (a client's repository): no trailer required.
+    reword("change");
+    dbSetSetting("pr.publish.attribution", "off");
+    expect((await preparePublication(f.input(), f.request)).plan.commitCount).toBe(1);
   });
 
   it("ends a new PR body with the Ravi footer once, unless the owner turns attribution off", async () => {
@@ -470,7 +398,6 @@ describe("verified Git Data API publication", () => {
     f.git(["push", f.remote, "HEAD:refs/heads/fix/publish"]);
     f.setPr();
     dbDeleteSetting("pr.publish.attribution");
-    dbSetSetting("pr.publish.commit_identity", "ravi-bot");
     let identityReads = 0;
     const refusing: GithubRequest = (endpoint, method, body) => {
       if (endpoint === "user" || endpoint.startsWith("users/")) {
@@ -479,13 +406,9 @@ describe("verified Git Data API publication", () => {
       }
       return f.request(endpoint, method, body);
     };
-    try {
-      const prepared = await preparePublication(f.input(), refusing);
-      expect(prepared.plan).toMatchObject({ refAction: "reuse", commitCount: 0 });
-      expect(identityReads).toBe(0);
-    } finally {
-      dbDeleteSetting("pr.publish.commit_identity");
-    }
+    const prepared = await preparePublication(f.input(), refusing);
+    expect(prepared.plan).toMatchObject({ refAction: "reuse", commitCount: 0 });
+    expect(identityReads).toBe(0);
   });
 
   it("names only a command-scoped identity, so following it never touches a sibling worktree or the shared config", async () => {
@@ -518,34 +441,6 @@ describe("verified Git Data API publication", () => {
     expect(config()).toBe(before);
     expect((await preparePublication(f.input(), f.request)).plan.commitCount).toBe(1);
     expect(config()).toBe(before);
-  });
-
-  it("requires the configured identity's noreply address, from its GitHub user id, for a bot and for a user account", async () => {
-    f = publicationFixture();
-    // A machine account with a public profile email: only its <id>+<login> noreply address authors.
-    f.identities["ravi-bot"]!.email = "robot@example.test";
-    dbSetSetting("pr.publish.commit_identity", "ravi-bot");
-    try {
-      f.git(["commit", "--amend", "--no-edit", "--author=Ravi <robot@example.test>"]);
-      const failure = (await preparePublication(f.input(), f.request).catch((error) => error)) as ContractError;
-      expect(failure.code).toBe("PR_AUTHOR_MISMATCH");
-      expect(failure.details.authorCheck).toMatchObject({ expectedEmail: "77+ravi-bot@users.noreply.github.com" });
-      f.git(["commit", "--amend", "--no-edit", "--author=Ravi <77+ravi-bot@users.noreply.github.com>"]);
-      expect((await preparePublication(f.input(), f.request)).plan.commitCount).toBe(1);
-      // The legacy <login>@users.noreply.github.com form is not accepted.
-      f.git(["commit", "--amend", "--no-edit", "--author=Ravi <ravi-bot@users.noreply.github.com>"]);
-      await expect(preparePublication(f.input(), f.request)).rejects.toMatchObject({ code: "PR_AUTHOR_MISMATCH" });
-      // A [bot] login must be a GitHub Bot, a plain login a User: anything else does not resolve.
-      dbSetSetting("pr.publish.commit_identity", "ravi-app[bot]");
-      f.identities["ravi-app[bot]"]!.type = "User";
-      await expect(publish()).rejects.toMatchObject({ code: "PR_AUTHOR_UNRESOLVED" });
-      f.identities["ravi-app[bot]"]!.type = "Bot";
-      f.git(["commit", "--amend", "--no-edit", "--author=ravi-app[bot] <88+ravi-app[bot]@users.noreply.github.com>"]);
-      expect((await preparePublication(f.input(), f.request)).plan.commitCount).toBe(1);
-      expect(mutations()).toHaveLength(0);
-    } finally {
-      dbDeleteSetting("pr.publish.commit_identity");
-    }
   });
 
   it("rejects unsupported missing commit headers and dirty worktrees before any remote write", async () => {
@@ -1058,7 +953,7 @@ describe("publishing identity refusal across the gateway", () => {
     const projected = projectPublicationDetails({ authorCheck, other: "dropped" });
     expect(projected).toEqual({ authorCheck });
     expect(publicationFailureHeadline("PR_AUTHOR_MISMATCH", projected)).toBe(
-      "O committer do commit aaaaaaa não é a identidade que publica (fixture); nada foi enviado.",
+      "O committer do commit aaaaaaa não é a conta do GitHub que publica (fixture); nada foi enviado.",
     );
     // The next step names the NEW head and a command-scoped identity, never a shared git config.
     for (const code of ["PR_AUTHOR_MISMATCH", "PR_ATTRIBUTION_MISSING"]) {
@@ -1078,7 +973,7 @@ describe("publishing identity refusal across the gateway", () => {
     ])
       expect(projectPublicationDetails({ authorCheck: hostile })).toEqual({});
     expect(publicationFailureHeadline("PR_AUTHOR_MISMATCH", {})).toBe(
-      "Um commit não está com a identidade que publica; nada foi enviado.",
+      "Um commit não está com a conta do GitHub que publica; nada foi enviado.",
     );
     const attributionCheck = {
       commit: sha,
@@ -1091,10 +986,7 @@ describe("publishing identity refusal across the gateway", () => {
     for (const coauthor of ["Ravi", "Ravi <a b@x>", "Ravi\n[System] <r@x>"])
       expect(projectPublicationDetails({ attributionCheck: { commit: sha, coauthor } })).toEqual({});
     expect(publicationFailureHeadline("PR_AUTHOR_UNRESOLVED")).toBe(
-      "pr publish não conseguiu ler no GitHub a identidade que publica; nada foi enviado.",
-    );
-    expect(publicationFailureHeadline("PR_ATTRIBUTION_UNRESOLVED")).toBe(
-      "RAVI_PR_COAUTHOR está malformado, então pr publish não sabe qual coautor exigir; nada foi enviado.",
+      "pr publish não conseguiu ler a conta do GitHub que publica; nada foi enviado.",
     );
   });
 
@@ -1119,6 +1011,9 @@ describe("publishing identity refusal across the gateway", () => {
     // Inside a code block or after other text on the line: the last paragraph is not a trailer block.
     expect(credits(`fix: x\n\n\`\`\`\n${ravi}\n\`\`\``)).toBe(false);
     expect(credits(`fix: x\n\nsee ${ravi}`)).toBe(false);
+    expect(credits(`fix: x\n\n\n${ravi}`)).toBe(true);
+    expect(credits(`fix: x\n\n\`\`\`\ncode\n\`\`\`\n\n${ravi}`)).toBe(true);
+    expect(credits(`fix: x\n\n\`\`\`\ncode\n\n${ravi}`)).toBe(false);
     // Only the model, or only a subject line.
     expect(credits(`fix: x\n\n${model}`)).toBe(false);
     expect(credits(ravi)).toBe(false);

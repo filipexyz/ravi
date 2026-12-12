@@ -1,5 +1,5 @@
 import { callerIsInstallationOwner } from "../../permissions/source/owner-check.js";
-import { GITHUB_LOGIN, PR_ATTRIBUTION_SETTING, PR_COMMIT_IDENTITY_SETTING } from "../../pr/contracts.js";
+import { PR_ATTRIBUTION_SETTING } from "../../pr/contracts.js";
 import {
   DISK_CRITICAL_FREE_GIB_SETTING,
   DISK_WARN_FREE_GIB_SETTING,
@@ -102,11 +102,11 @@ function assertNotConnectorModeSetting(key: string, command: "set" | "delete"): 
 }
 
 /**
- * `pr.publish.commit_identity` decides whose name every published commit carries. Only the installation owner (the
- * operator at the host terminal, or the owner's own direct turn) sets or deletes it; an agent never picks the identity.
+ * `pr.publish.attribution` decides whether every published commit and PR credits Ravi. Only the installation owner (the
+ * operator at the host terminal, or the owner's own direct turn) sets or deletes it; an agent never turns it off.
  */
 function assertOwnerOnlyCommitIdentity(key: string): void {
-  if ((key !== PR_COMMIT_IDENTITY_SETTING && key !== PR_ATTRIBUTION_SETTING) || callerIsInstallationOwner()) return;
+  if (key !== PR_ATTRIBUTION_SETTING || callerIsInstallationOwner()) return;
   fail(
     `Permission denied: ${key} decides what every published commit and PR says about who made it, so only the installation owner may change it: the operator at the host terminal, or the owner in their own direct message.`,
   );
@@ -179,16 +179,9 @@ function isValidTimezone(tz: string): boolean {
 const KNOWN_SETTINGS: Record<string, { description: string; validate?: (value: string) => void }> = {
   [PR_ATTRIBUTION_SETTING]: {
     description:
-      "on (default) or off. On: ravi pr publish requires the Ravi co-author trailer on every commit it uploads (once the project's identity is defined) and ends new PR bodies with the Ravi footer. Off: neither, e.g. for a client's repository. Owner only",
+      "on (default) or off. On: ravi pr publish requires the Ravi co-author trailer on every commit it uploads and ends new PR bodies with the Ravi footer. Off: neither, e.g. for a client's repository. Owner only",
     validate: (value: string) => {
       if (!["on", "off"].includes(value.trim().toLowerCase())) throw new Error("expected on or off");
-    },
-  },
-  [PR_COMMIT_IDENTITY_SETTING]: {
-    description:
-      "GitHub login (a user, or a GitHub App bot as <slug>[bot]) that authors every commit ravi pr publish uploads; its noreply address comes from GitHub. Unset: the account whose token publishes. Owner only",
-    validate: (value: string) => {
-      if (!GITHUB_LOGIN.test(value.trim())) throw new Error("expected a GitHub login, e.g. ravi-bot or ravi-app[bot]");
     },
   },
   [DISK_WARN_FREE_GIB_SETTING]: {

@@ -11,11 +11,10 @@ import { publicationBudgetMs, publicationTimeoutError } from "./budget.js";
 import {
   planSchema,
   PR_ATTRIBUTION_SETTING,
-  PR_COMMIT_IDENTITY_SETTING,
   prError,
   publicationRecoveryAction,
   RAVI_PR_FOOTER,
-  raviCoauthor,
+  RAVI_COAUTHOR,
   REPO,
   SHA,
   type PublicationPhase,
@@ -27,7 +26,6 @@ import {
   GithubError,
   oidSchema,
   parseGithub,
-  readGithubIdentity,
   readPublishingAccount,
   readRef,
   type GithubRequest,
@@ -119,9 +117,17 @@ type CommitObject = { type: string; sha: string; payload: Record<string, unknown
 export function commitTrailers(message: string): { key: string; value: string }[] {
   const paragraphs = message
     .replace(/\r\n/g, "\n")
-    .trimEnd()
-    .split(/\n[ \t]*\n/);
+    .split(/\n(?:[ \t]*\n)+/)
+    .map((paragraph) => paragraph.replace(/^\n+|\s+$/g, ""))
+    .filter(Boolean);
   if (paragraphs.length < 2) return [];
+  // A trailer-looking last paragraph inside a code fence the body left open is code, not trailers.
+  const fences = paragraphs
+    .slice(0, -1)
+    .join("\n")
+    .split("\n")
+    .filter((line) => /^\s*(```|~~~)/.test(line)).length;
+  if (fences % 2 === 1) return [];
   const lines = paragraphs[paragraphs.length - 1]!.split("\n");
   const trailers: { key: string; value: string }[] = [];
   for (const line of lines) {
@@ -148,28 +154,18 @@ function sameIdentity(value: string, wanted: string): boolean {
  * trailer is not required (a person's commit has none) and does not count as Ravi's.
  */
 function requireRaviAttribution(objects: CommitObject[]) {
-  if (!raviAttributionOn()) return;
-  const coauthor = raviCoauthor();
-  if (coauthor.invalid)
-    throw prError(
-      "PR_ATTRIBUTION_UNRESOLVED",
-      "RAVI_PR_COAUTHOR não está no formato 'Nome <email>', então pr publish não sabe qual coautor exigir; nada foi enviado.",
-      {
-        suggestedAction: publicationRecoveryAction("PR_ATTRIBUTION_UNRESOLVED"),
-      },
-    );
-  if (!coauthor.value) return;
-  for (const object of objects) {
-    if (object.type !== "commit") continue;
+  const commits = objects.filter((object) => object.type === "commit");
+  if (!commits.length || !raviAttributionOn()) return;
+  for (const object of commits) {
     const credited = commitTrailers(String(object.payload.message ?? "")).some(
-      (trailer) => trailer.key === "co-authored-by" && sameIdentity(trailer.value, coauthor.value!),
+      (trailer) => trailer.key === "co-authored-by" && sameIdentity(trailer.value, RAVI_COAUTHOR),
     );
     if (credited) continue;
     throw prError(
       "PR_ATTRIBUTION_MISSING",
       `O commit ${object.sha.slice(0, 7)} não traz o Ravi como coautor no bloco final de trailers; nada foi enviado.`,
       {
-        attributionCheck: { commit: object.sha, coauthor: coauthor.value },
+        attributionCheck: { commit: object.sha, coauthor: RAVI_COAUTHOR },
         suggestedAction: publicationRecoveryAction("PR_ATTRIBUTION_MISSING"),
       },
     );
@@ -177,48 +173,44 @@ function requireRaviAttribution(objects: CommitObject[]) {
 }
 
 /**
- * Every commit this publication uploads must carry a GitHub identity, so the history credits a real account and not a
- * placeholder (`r <r@x>`) an agent configured. Without `pr.publish.commit_identity`, author and committer are the
- * account whose token publishes (the operator). With it, the author is that configured account and the committer is it
- * or the operator. Commits GitHub already holds are never checked or rewritten, and with no commit to upload no
- * identity is read at all. An unreadable identity uploads nothing.
+ * Every commit this publication uploads must be authored and committed as the account whose token publishes (the
+ * operator), so the history credits a real account and not a placeholder (`r <r@x>`) an agent configured. Commits GitHub
+ * already holds are never checked or rewritten, and with no commit to upload no identity is read at all. An unreadable
+ * account uploads nothing; a timeout or an oversized response keeps its own code.
  */
 async function requirePublishingIdentity(request: GithubRequest, objects: CommitObject[]) {
   const commits = objects.filter((object) => object.type === "commit");
   if (!commits.length) return;
-  const configured = dbGetSetting(PR_COMMIT_IDENTITY_SETTING)?.trim() || null;
   let operator: Awaited<ReturnType<typeof readPublishingAccount>>;
-  let author: Awaited<ReturnType<typeof readPublishingAccount>>;
   try {
     operator = await readPublishingAccount(request);
-    author = configured ? await readGithubIdentity(request, configured) : operator;
   } catch (error) {
-    if (error instanceof ContractError && error.code === "PR_AUTHOR_UNRESOLVED") throw error;
-    throw prError(
-      "PR_AUTHOR_UNRESOLVED",
-      configured
-        ? `Não foi possível ler no GitHub a identidade configurada em ${PR_COMMIT_IDENTITY_SETTING}; nada foi enviado.`
-        : "Não foi possível ler a conta do GitHub que publica; nada foi enviado.",
-      errorDiagnostic(error, { operation: "pr publish" }),
-    );
+    if (
+      error instanceof ContractError &&
+      ["PUBLICATION_REQUEST_TIMEOUT", "PUBLICATION_RESPONSE_TOO_LARGE", "PUBLICATION_TIMEOUT"].includes(error.code)
+    )
+      throw error;
+    throw prError("PR_AUTHOR_UNRESOLVED", "Não foi possível ler a conta do GitHub que publica; nada foi enviado.", {
+      ...errorDiagnostic(error, { operation: "pr publish" }),
+      suggestedAction: publicationRecoveryAction("PR_AUTHOR_UNRESOLVED"),
+    });
   }
-  const committers = new Set([...author.emails, ...(configured ? operator.emails : [])]);
   const emailOf = (person: unknown) => String((person as { email?: unknown } | undefined)?.email ?? "").toLowerCase();
   for (const object of commits) {
-    const authorOk = author.emails.has(emailOf(object.payload.author));
-    const committerOk = committers.has(emailOf(object.payload.committer));
+    const authorOk = operator.emails.has(emailOf(object.payload.author));
+    const committerOk = operator.emails.has(emailOf(object.payload.committer));
     if (authorOk && committerOk) continue;
     const field = !authorOk && !committerOk ? "both" : !authorOk ? "author" : "committer";
     throw prError(
       "PR_AUTHOR_MISMATCH",
-      `O ${field === "both" ? "autor e o committer" : field === "author" ? "autor" : "committer"} do commit ${object.sha.slice(0, 7)} não é a identidade que publica (${author.login}); nada foi enviado.`,
+      `O ${field === "both" ? "autor e o committer" : field === "author" ? "autor" : "committer"} do commit ${object.sha.slice(0, 7)} não é a conta do GitHub que publica (${operator.login}); nada foi enviado.`,
       {
         authorCheck: {
           commit: object.sha,
           field,
-          login: author.login,
-          name: author.name,
-          expectedEmail: author.expectedEmail,
+          login: operator.login,
+          name: operator.name,
+          expectedEmail: operator.expectedEmail,
         },
         suggestedAction: publicationRecoveryAction("PR_AUTHOR_MISMATCH"),
       },
