@@ -111,6 +111,20 @@ describe("appCommandEscapes", () => {
     expect(sites).toEqual(["interfaces.cli.command", "interfaces.cli.health", "health.checks[0].command"]);
   });
 
+  it("does not throw on a script handoff whose flags is not an array (the manifest check reports it)", () => {
+    const app = manifest("fx", "bun ./cli.ts list {args}", {
+      operations: {
+        "fx.build": {
+          interface: "script",
+          script: "lib/build.js",
+          handoff: { command: "bun /x/cli.ts {args}", outputFlag: "--dir", flags: 7 },
+          mutating: false,
+        },
+      },
+    } as unknown as Partial<RaviAppManifest>);
+    expect(appCommandEscapes(app).map((escape) => escape.site)).toEqual(["operations.fx.build.handoff.command"]);
+  });
+
   it("leaves the {args} placeholder alone: what the caller passes is data, not part of the approved command", () => {
     expect(escapesOf("bun ./cli.ts {args}")).toEqual([]);
   });

@@ -35,7 +35,8 @@ running `ravi apps index block` without `--id`.
   folder (typically `bun /path/to/checkout/cli.ts`), so the approved copy is
   not what would run. Change every command to a path relative to the app
   folder (`bun ./cli.ts {args}`), then install the folder again
-  (`ravi apps install --from <folder> --execute`): the tree hash and grants
+  (`ravi apps install --from <folder> --allow-code --execute`, since an app
+  that runs anything but `ravi` is a `code` app): the tree hash and grants
   change, so the owner approves the new copy and allows it to its agents
   again.
 
@@ -45,8 +46,12 @@ The check refuses to run store apps whose commands still name a checkout, so
 fix them before installing the Ravi that carries it, not after:
 
 1. `ravi apps check --json` and `ravi apps verify --json` on the current
-   release list nothing new yet; list the installed manifests instead:
-   `grep -l '"command": *"[^"]* /' $RAVI_STATE_DIR/apps/*/ravi.app.json`.
+   release list nothing new yet. List the candidates (a superset: it also
+   matches a `ravi` path, which the check exempts) under every app id,
+   nested ones included, with the default state directory when
+   `RAVI_STATE_DIR` is unset:
+   `grep -rlE '"(command|health)": *"([^"]*[ =])?(/|~|([^" ]*/)?\.\.(/|"| ))' "${RAVI_STATE_DIR:-$HOME/.ravi}/apps" --include=ravi.app.json`.
+   After the upgrade, `ravi apps verify` is the authority.
 2. For each store app found, make every command in its source folder relative
    (`bun ./cli.ts {args}`), confirm the folder reads as a package (no dot
    files, symlinks or binary files, at most 100 files and 1 MiB) and that the

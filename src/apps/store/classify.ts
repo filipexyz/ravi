@@ -159,7 +159,7 @@ function collectCommandSites(manifest: RaviAppManifest, reasons: string[]): Comm
       } catch {
         // no-cause: a command that does not parse is reported by checkSite for the same site.
       }
-      const declared = [handoff.outputFlag, ...(handoff.flags ?? [])];
+      const declared = [handoff.outputFlag, ...(Array.isArray(handoff.flags) ? handoff.flags : [])];
       for (const flag of declared) {
         if (tokens.some((token) => token === flag || token.startsWith(`${flag}=`))) {
           reasons.push(`operations.${id}.handoff sets ${flag} in its command and lets the script set it too`);

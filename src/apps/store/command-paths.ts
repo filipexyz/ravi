@@ -88,4 +88,4 @@ export function describeAppCommandEscapes(escapes: readonly AppCommandEscape[]):
 
 /** The fix the operator applies: the same command with paths relative to the app folder. */
 export const APP_COMMAND_OUTSIDE_PACKAGE_HINT =
-  "Every file an app command names must be inside the installed app folder, which is its working directory: write `bun ./cli.ts {args}`, not `bun /path/to/checkout/cli.ts {args}`, then install the corrected folder again (`ravi apps install --from <folder> --execute`).";
+  "Every file an app command names must be inside the installed app folder, which is its working directory: write `bun ./cli.ts {args}`, not `bun /path/to/checkout/cli.ts {args}`, then install the corrected folder again (`ravi apps install --from <folder> --allow-code --execute`; an app that runs `bun` is a `code` app).";
