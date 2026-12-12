@@ -119609,7 +119609,7 @@ export const SessionsReportInputSchema = {
       "type": "string"
     },
     "choiceJson": {
-      "description": "With --awaiting decision, instead of --ask/--options/--recommend: the structured choice (same rules as decisions ask --choice-json). Example: {\"kind\":\"single\",\"question\":\"Faço o deploy hoje?\",\"options\":[{\"id\":\"hoje\",\"label\":\"Sim, hoje\",\"fullText\":\"Sim, hoje às 22h\",\"risk\":\"irreversible\"},{\"id\":\"esperar\",\"label\":\"Esperar\",\"risk\":\"none\"}],\"recommendation\":{\"text\":\"Esperar a revisão\",\"optionId\":\"esperar\"}}",
+      "description": "With --awaiting decision, instead of --ask/--options/--recommend: the structured choice (same rules as decisions ask --choice-json, except that a decision a report opens records risk \"none\" as \"unknown\": the owner always confirms). Example: {\"kind\":\"single\",\"question\":\"Faço o deploy hoje?\",\"options\":[{\"id\":\"hoje\",\"label\":\"Sim, hoje\",\"fullText\":\"Sim, hoje às 22h\",\"risk\":\"irreversible\"},{\"id\":\"esperar\",\"label\":\"Esperar\",\"risk\":\"none\"}],\"recommendation\":{\"text\":\"Esperar a revisão\",\"optionId\":\"esperar\"}}",
       "type": "string"
     },
     "message": {

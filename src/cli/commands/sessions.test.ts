@@ -854,6 +854,17 @@ mock.module("../../permissions/source/no-owner.js", () => ({
   readOwnerPresence: () => ownerReading,
 }));
 
+// The decision a report records is checked here at the call the command makes: the settled question, whole.
+const settledWaitCalls: Array<{ sessionKey: string; ref: string | null | undefined; settled: unknown }> = [];
+const actualDecisionsServiceModule = await import("../../decisions/service.js");
+mock.module("../../decisions/service.js", () => ({
+  ...actualDecisionsServiceModule,
+  askDecisionForSettledWait: async (sessionKey: string, ref: string | null | undefined, settled: unknown) => {
+    settledWaitCalls.push({ sessionKey, ref, settled });
+    return { id: `dec_fixture_${settledWaitCalls.length}` };
+  },
+}));
+
 mock.module("../../tags/service.js", () => ({
   searchTagBindingsForSelector: () => ({
     bindings: [],
@@ -4198,9 +4209,51 @@ describe("SessionCommands attach hints", () => {
       "vinculado",
     )) as Record<string, any>;
     expect(decisionWait.handoff).toMatchObject({ kind: "decision" });
+    // The command hands the settled question whole: the text the owner reads and the choices as data.
+    expect(settledWaitCalls.at(-1)?.settled).toEqual({
+      text: "Qual modo é o padrão?\nOpções:\n- vinculado\n- conversa\nRecomendação: vinculado",
+      choice: {
+        kind: "single",
+        question: "Qual modo é o padrão?",
+        options: [
+          { id: "o1", label: "vinculado", fullText: "vinculado", risk: "unknown" },
+          { id: "o2", label: "conversa", fullText: "conversa", risk: "unknown" },
+        ],
+        recommendation: { text: "vinculado", optionId: "o1" },
+      },
+    });
+    expect(decisionWait.handoff.decisionId).toBe(`dec_fixture_${settledWaitCalls.length}`);
     expect(listOpenHandoffs(parentKey).find((h) => h.id === decisionWait.handoff.id)?.note).toBe(
       "Qual modo é o padrão?",
     );
+    // Choices the owner cannot read as recorded are refused before anything is published.
+    await expect(
+      new SessionCommands().report(
+        "x",
+        undefined,
+        true,
+        "decision",
+        undefined,
+        undefined,
+        "Qual modo?",
+        "vin\u2028culado; conversa",
+      ),
+    ).rejects.toMatchObject({ code: "DECISION_QUESTION_INVALID" });
+    // At the edge of a choice, where splitting and trimming would remove it, it is refused too, and nothing is sent.
+    const callsBefore = settledWaitCalls.length;
+    await expect(
+      new SessionCommands().report(
+        "x",
+        undefined,
+        true,
+        "decision",
+        undefined,
+        undefined,
+        "Qual modo?",
+        "vinculado\uFEFF; conversa",
+      ),
+    ).rejects.toMatchObject({ code: "DECISION_QUESTION_INVALID" });
+    expect(settledWaitCalls.length).toBe(callsBefore);
     // --choice-json goes only with a decision wait and never with the text flags.
     const choiceJson = JSON.stringify({
       kind: "yes_no",
