@@ -13,6 +13,7 @@ import {
   projectPublicationDetails,
   publicationFailureHeadline,
   publicationRecoveryAction,
+  raviCoauthor,
 } from "./contracts.js";
 import { githubClient, GithubError, parseGithubErrorBody, type GithubRequest } from "./github.js";
 import { parseCommit, LocalGit } from "./git.js";
@@ -359,8 +360,15 @@ describe("verified Git Data API publication", () => {
 
   it("requires the Ravi co-author trailer on every uploaded commit, in both identity modes, unless the owner turns it off", async () => {
     f = publicationFixture();
-    const coauthor = "Ravi <123+ravi-app[bot]@users.noreply.github.com>";
-    process.env.RAVI_PR_COAUTHOR = coauthor;
+    dbDeleteSetting("pr.publish.attribution");
+    // The project's public bot user: the noreply address uses the bot USER id (286731866), not the App id.
+    const coauthor = "ravi-in-git[bot] <286731866+ravi-in-git[bot]@users.noreply.github.com>";
+    expect(raviCoauthor({})).toBe(coauthor);
+    // A fork names its own co-author; an invalid value requires none.
+    expect(raviCoauthor({ RAVI_PR_COAUTHOR: "Fork Bot <1+fork[bot]@users.noreply.github.com>" })).toBe(
+      "Fork Bot <1+fork[bot]@users.noreply.github.com>",
+    );
+    expect(raviCoauthor({ RAVI_PR_COAUTHOR: "not an identity" })).toBeNull();
     const reword = (message: string, ...extra: string[]) => f.git(["commit", "--amend", ...extra, "-m", message]);
     try {
       const failure = await publish().catch((error) => error);
@@ -368,8 +376,16 @@ describe("verified Git Data API publication", () => {
       expect((failure as ContractError).details.attributionCheck).toEqual({ commit: f.sha(), coauthor });
       expect(mutations()).toHaveLength(0);
       // The trailer, with any key case, next to the model's own trailer: published.
-      reword(`change\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nco-authored-by: ${coauthor}`);
+      reword(
+        "change\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nco-authored-by: ravi-in-git[bot] <286731866+ravi-in-git[bot]@users.noreply.github.com>",
+      );
       expect((await preparePublication(f.input(), f.request)).plan.commitCount).toBe(1);
+      // The exact trailer a commit carries, as an agent writes it.
+      reword("change\n\nCo-Authored-By: ravi-in-git[bot] <286731866+ravi-in-git[bot]@users.noreply.github.com>");
+      expect((await preparePublication(f.input(), f.request)).plan.commitCount).toBe(1);
+      // The App id in place of the bot user id is not the bot's address.
+      reword("change\n\nCo-Authored-By: ravi-in-git[bot] <3797661+ravi-in-git[bot]@users.noreply.github.com>");
+      await expect(preparePublication(f.input(), f.request)).rejects.toMatchObject({ code: "PR_ATTRIBUTION_MISSING" });
       // A trailer naming someone else is not Ravi's.
       reword("change\n\nCo-Authored-By: Ravi <ravi@example.test>");
       await expect(preparePublication(f.input(), f.request)).rejects.toMatchObject({ code: "PR_ATTRIBUTION_MISSING" });
@@ -385,14 +401,21 @@ describe("verified Git Data API publication", () => {
       dbSetSetting("pr.publish.attribution", "off");
       expect((await preparePublication(f.input(), f.request)).plan.commitCount).toBe(1);
     } finally {
-      delete process.env.RAVI_PR_COAUTHOR;
       dbDeleteSetting("pr.publish.commit_identity");
-      dbDeleteSetting("pr.publish.attribution");
     }
   });
 
   it("ends a new PR body with the Ravi footer once, unless the owner turns attribution off", async () => {
+    const credited = (fixture: ReturnType<typeof publicationFixture>) =>
+      fixture.git([
+        "commit",
+        "--amend",
+        "-m",
+        "change\n\nCo-Authored-By: ravi-in-git[bot] <286731866+ravi-in-git[bot]@users.noreply.github.com>",
+      ]);
     f = publicationFixture();
+    dbDeleteSetting("pr.publish.attribution");
+    credited(f);
     await publish();
     const footer = "🤖 Generated with [Ravi](https://github.com/filipexyz/ravi)";
     expect(f.pr()!.body.trimEnd().endsWith(footer)).toBe(true);
@@ -408,6 +431,8 @@ describe("verified Git Data API publication", () => {
     }
     f.close();
     f = publicationFixture();
+    dbDeleteSetting("pr.publish.attribution");
+    credited(f);
     const input = f.input();
     await executePublication(
       await preparePublication({ ...input, body: `${input.body}\n\n${footer}` }, f.request),

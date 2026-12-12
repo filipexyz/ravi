@@ -116,9 +116,11 @@ a success claim.
   value compared without case), else the preflight fails with
   `PR_ATTRIBUTION_MISSING` and `attributionCheck` (commit, trailer value)
   before any upload; this applies in both identity modes. The Ravi co-author
-  is the public bot identity of the project's GitHub App, a constant in
-  `src/pr/contracts.ts` (still unset: while unset no trailer is required) or
-  `RAVI_PR_COAUTHOR` in the publishing process for a fork. A PR the
+  is the public bot user of the project's GitHub App `ravi-in-git`:
+  `ravi-in-git[bot] <286731866+ravi-in-git[bot]@users.noreply.github.com>`
+  (the noreply address uses the bot user id, not the App id), a constant in
+  `src/pr/contracts.ts`, or `RAVI_PR_COAUTHOR` in the publishing process for a
+  fork. No App key or installation id is involved. A PR the
   publication creates ends its body with the Ravi footer line, once; an
   existing PR's body is not changed.
 - Bounds: 100 missing commits, 5,000 objects, 50 MiB total, 8 MiB per blob.

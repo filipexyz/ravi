@@ -12,11 +12,12 @@ export const GITHUB_LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\[bot\])?$/;
 export const PR_ATTRIBUTION_SETTING = "pr.publish.attribution";
 /**
  * Ravi's public co-author identity, the bot user of the project's GitHub App, so GitHub shows Ravi on every commit
- * `ravi pr publish` uploads, as Claude Code does with its own trailer. It is public, not a credential. PLACEHOLDER:
- * null until the project's App id and slug are set here (`Ravi <ID+SLUG[bot]@users.noreply.github.com>`); while null
- * the trailer is not required. A fork names its own with RAVI_PR_COAUTHOR in the publishing process.
+ * `ravi pr publish` uploads, as Claude Code does with its own trailer: the public bot user `ravi-in-git[bot]` (user
+ * id 286731866) of the project's GitHub App `ravi-in-git`. Its noreply address uses the bot USER id, not the App id. It
+ * is public, not a credential (no App key or installation id lives here). Null would turn the trailer requirement off.
+ * A fork names its own with RAVI_PR_COAUTHOR in the publishing process.
  */
-export const RAVI_COAUTHOR: string | null = null;
+export const RAVI_COAUTHOR: string | null = "ravi-in-git[bot] <286731866+ravi-in-git[bot]@users.noreply.github.com>";
 /** The last line Ravi adds to the body of a PR it creates, linking the project. */
 export const RAVI_PR_FOOTER = "🤖 Generated with [Ravi](https://github.com/filipexyz/ravi)";
 export const COAUTHOR_IDENTITY = /^[^<>\x00-\x1f\x7f]+ <[^\s<>@\x00-\x1f\x7f]+@[^\s<>@\x00-\x1f\x7f]+>$/;

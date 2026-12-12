@@ -9,10 +9,13 @@ import type { GhWatchFollowDeps } from "../hooks/gh-watch.js";
 import type { WatchRecord } from "../watch/types.js";
 import type { Trigger } from "../triggers/types.js";
 import { getOrCreateSession } from "../router/sessions.js";
+import { dbSetSetting } from "../router/router-db.js";
 
 /** Real Git databases at both ends; only HTTP and the unrelated daemon are simulated. */
 export function publicationFixture() {
   getOrCreateSession("agent:test:publisher", "test", "/tmp/publication-test", { name: "publisher" });
+  // Ravi attribution is on in a real installation; tests that do not exercise it publish plain fixture commits.
+  dbSetSetting("pr.publish.attribution", "off");
   const root = mkdtempSync(join(tmpdir(), "ravi-pr-publish-"));
   const cwd = join(root, "local");
   const remote = join(root, "remote.git");
