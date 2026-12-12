@@ -1,18 +1,38 @@
 # Daemon PM2 Environment / RUNBOOK
 
-Run from the operator's terminal, with the installed CLI, in the shell that normally restarts Ravi. Names only: no step
-prints a value.
+Run from the operator's terminal, with the installed CLI, in the shell that normally restarts Ravi. The commands below
+print names only, never values. The comparison is manual and informative: no command here gives a verdict.
+
+## Read the names
+
+Names the two service registrations hold now (the `env` of each, from `pm2 jlist`):
+
+```sh
+pm2 jlist | python3 -I -c 'import json,sys; ls=[l for l in sys.stdin.read().splitlines() if l.startswith("[") and not l.startswith("[PM2")]; [print(p["name"], "pm_id", p["pm_id"], p["pm2_env"].get("status"), sorted(p["pm2_env"].get("env") or {})) for p in (json.loads(ls[-1]) if ls else []) if p.get("name") in ("ravi", "ravi-channels")]'
+```
+
+Names the saved process list holds (`dump.pm2`; run it again with `dump.pm2.bak`):
+
+```sh
+python3 -I -c 'import json,sys; [print(a.get("name"), sorted(a.get("env") or {})) for a in json.load(open(sys.argv[1])) if a.get("name") in ("ravi", "ravi-channels")]' "${PM2_HOME:-$HOME/.pm2}/dump.pm2"
+```
+
+Names in the state-directory `.env`:
+
+```sh
+grep -o '^[^#=]*' "${RAVI_STATE_DIR:-$HOME/.ravi}/.env" 2>/dev/null || echo "(no .env)"
+```
+
+Compare by eye. A name may stay on a registration when it is on `## Allowed names` in `SPEC.md` (for example
+`NATS_URL`, `RAVI_LOG_LEVEL`), when it is a runtime-context name sent empty, or when PM2 adds it (`PM2_USAGE`, `PWD`,
+`unique_id`, the process name). A name from `.env` or a credential exported in the shell that is none of these should
+not be on a registration created or recreated by this release.
 
 ## Before the first restart on this release
 
-A value exported only in that shell (not in `<state dir>/.env`, not on the list in `SPEC.md`) stops reaching the daemon
-and the runner. Before the first restart, list the names the current registrations hold and move to `<state dir>/.env`
-every one the daemon or its agents need:
-
-`pm2 jlist | python3 -I -c 'import json,sys; t=sys.stdin.read(); [print(p["name"], sorted(p["pm2_env"].get("env",{}))) for p in json.loads(t[t.index("["):])]'`
-
-PM2 adds names of its own (`PM2_USAGE`, `PWD`, `unique_id`, the process name); they stay on every registration. Check
-at least:
+A value exported only in the shell that restarts Ravi (not in `<state dir>/.env`, not on the allowed list) stops
+reaching the daemon and the runner. Read the names above and move to `<state dir>/.env` every one the daemon or its
+agents need. Check at least:
 
 - security and availability policy: `RAVI_REQUIRE_PRIVATE_NATS`, `RAVI_HTTP_PORT`, `RAVI_HTTP_HOST` and the gateway's
   bind, network and CORS settings, webhook secrets;
@@ -30,78 +50,17 @@ at least:
 
 ## Recreate both registrations once
 
-A registration stored before this release keeps the values PM2 stored until it is deleted and started again. The check
-below reads the names in `<state dir>/.env` (none when the file is absent), plus any name given as an argument
-(credentials exported only in the shell), drops the names on the allowed list (they may stay: Ravi forwards them on
-purpose), and reports where the others remain: on the `ravi` and `ravi-channels` registrations (`pm2 jlist`) and on their
-entries in `dump.pm2` and `dump.pm2.bak`. It also counts the registrations of each service and their status. It ends
-with `CLEAN` or `NOT CLEAN`.
+A registration stored before this release keeps the values PM2 stored until it is deleted and started again.
 
-```sh
-ravi_pm2_check() {
-  pm2 jlist | python3 -I -c '
-import json, os, sys
-env_file, pm2_home, extra = sys.argv[1], sys.argv[2], sys.argv[3:]
-# The allowed names of src/pm2-env-allowlist.ts (kept equal by src/pm2-env-allowlist-spec.test.ts): they may stay.
-ALLOWED = {"PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "LANGUAGE", "TZ", "TERM",
-    "COLORTERM", "NO_COLOR", "FORCE_COLOR", "__CF_USER_TEXT_ENCODING", "SSH_AUTH_SOCK", "IS_SANDBOX",
-    "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR", "CODEX_HOME",
-    "CLAUDE_CONFIG_DIR", "GROK_HOME", "PI_CODING_AGENT_DIR", "NODE_ENV", "BUN_INSTALL", "PM2_HOME",
-    "NATS_URL", "NATS_PORT", "OMNI_API_URL", "OMNI_API_PORT", "RAVI_STATE_DIR", "RAVI_HOME",
-    "RAVI_PM2_EXECUTABLE", "RAVI_BUNDLE", "RAVI_DAEMON_CWD", "RAVI_REPO", "RAVI_CHANNELS_CONSUME_OUTBOUND",
-    "RAVI_LOG_LEVEL", "RAVI_SLACK_SUBSCRIPTION_SCOPE", "RAVI_SLACK_THREAD_REPLY_MODE",
-    "RAVI_SLACK_ROOT_REPLY_MODE", "RAVI_SLACK_WORKING_REACTION"}
-def allowed(name):
-    return name in ALLOWED or (name.startswith("LC_") and name[3:].isalpha() and name[3:].isupper())
-names = set(extra)
-lines = open(env_file).read().splitlines() if os.path.exists(env_file) else []
-for line in lines:
-    line = line.strip()
-    if line and not line.startswith("#") and "=" in line:
-        key = line.split("=", 1)[0].strip()
-        names.add(key[7:].strip() if key.startswith("export ") else key)
-names = {name for name in names if not allowed(name)}
-print("names that must be gone:", len(names))
-services = ("ravi", "ravi-channels")
-def held(entry):
-    env = entry.get("env") or {}
-    return sorted(names & (set(entry) | set(env)))
-text = sys.stdin.read()
-apps = [a for a in json.loads(text[text.index("["):]) if a.get("name") in services]
-ok = True
-for name in services:
-    mine = [a for a in apps if a["name"] == name]
-    states = [a.get("pm2_env", {}).get("status") for a in mine]
-    print("jlist", name, "registrations:", len(mine), "status:", states)
-    ok = ok and len(mine) == 1 and states == ["online"]
-    for a in mine:
-        left = held(a.get("pm2_env") or {})
-        print("  pm_id", a.get("pm_id"), "names left:", left or "none")
-        ok = ok and not left
-for dump in ("dump.pm2", "dump.pm2.bak"):
-    path = os.path.join(pm2_home, dump)
-    entries = [a for a in json.load(open(path)) if a.get("name") in services] if os.path.exists(path) else []
-    for a in entries:
-        left = held(a)
-        print(dump, a.get("name"), "names left:", left or "none")
-        ok = ok and not left
-print("CLEAN" if ok else "NOT CLEAN")
-' "${RAVI_STATE_DIR:-$HOME/.ravi}/.env" "${PM2_HOME:-$HOME/.pm2}" "$@"
-}
-```
-
-1. Paste the function above, then run `ravi_pm2_check` (add the names of credentials exported only in the shell, for
-   example `ravi_pm2_check OPENROUTER_API_KEY`). Before the migration it prints `NOT CLEAN`: the names left are what
-   the old registrations hold.
-2. `ravi daemon restart -m "recreate the PM2 registration"`. With the daemon online, the supervised restart starts a new
-   registration and deletes the old one by PM2 ID.
-3. `ravi_pm2_check` again. The `ravi` line must show 1 registration, `online`, no names left. If it shows 2 (an old
-   `stopped` entry survives when the old daemon was not running, or a pre-fence upgrade adopted the existing one), run
-   step 2 once more now that the daemon is online, then this step. If it still shows a name left or 2 registrations,
-   stop and escalate: do not repeat.
-4. `ravi channels restart` (deletes the runner's registration and starts a new one).
-5. `pm2 save --force`, then `pm2 save --force` again: the first writes `dump.pm2`, the second rotates `dump.pm2.bak`.
-6. `ravi_pm2_check` must print `CLEAN`.
+1. Read the names and note the `pm_id` of `ravi` and `ravi-channels`.
+2. `ravi daemon restart -m "recreate the PM2 registration"`. With the old daemon online, the supervised restart starts a
+   new registration and deletes the old one by `pm_id`. With the old daemon stopped, PM2 may instead keep the old entry
+   next to the new one, or start the old entry again under the same `pm_id`; either way that entry still holds the old
+   names. Read the names: if the noted `pm_id` is still listed, run this step once more now that the daemon is online.
+3. `ravi channels restart`: deletes the runner's registration and starts a new one.
+4. `pm2 save --force`, then `pm2 save --force` again: the first writes `dump.pm2`, the second rotates `dump.pm2.bak`.
+5. Read the names on the registrations and on both dump files, and check that each file lists one `ravi` and one
+   `ravi-channels`.
 
 ## A setting stopped reaching the daemon
 

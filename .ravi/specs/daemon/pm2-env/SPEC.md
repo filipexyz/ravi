@@ -45,8 +45,9 @@ role credentials live in files under the state directory (`src/nats-auth.ts`).
   an environment built from an empty object with only the allowed names below (`src/pm2-env-allowlist.ts`). The calls
   are the ones in `src/` that spawn `pm2`: the callers of `buildPm2Env` (starts and mutations) and of `pm2ReadEnv` or
   `pm2JlistOptions` (reads, `save`, `delete`, `logs`).
-- The list is applied after every override (`buildPm2Env`), so an override cannot bring a value back. After the filter,
-  the update supervisor may add only allowed names or emptied context names to that environment.
+- Ravi filters caller-supplied values by name on its managed PM2 calls. `buildPm2Env` applies the filter after
+  overrides and sends the listed runtime-context names empty. The update supervisor may add allowed names or emptied
+  context names after filtering.
 - The runtime context names (`clearedPm2ContextEnv` in `src/pm2.ts`) go to PM2 empty: PM2 merges a restarted process's
   environment with the stored one, and an empty value is what clears an old copy.
 - A Ravi CLI started as a child (the update supervisor) is not a PM2 call: it keeps the caller's environment
@@ -109,7 +110,8 @@ Prefix: `LC_` followed by upper-case letters only (`LC_ALL`, `LC_CTYPE`) — loc
 - A registration stored before this release. `pm2 start <name>` on an existing registration (the upgrade restart that
   adopts a registration already on the target: `src/cli/daemon-upgrade-restart.ts`,
   `src/threads/fence-adoption-live.ts`) does not replace what PM2 stored; only `pm2 delete` followed by a start does. Follow the
-  RUNBOOK to replace both service registrations and verify removal of every legacy entry, including stopped entries.
+  RUNBOOK to replace both service registrations and read the names left, including on stopped entries; the RUNBOOK's
+  comparison is manual.
   `dump.pm2.bak` keeps the previous dump until the next `pm2 save`.
 - Values: a credential embedded in a URL on the list (see Intent).
 - A `pm2` started by something other than Ravi's own calls: `pm2` run by hand, by an agent's shell command, or as the

@@ -146,10 +146,9 @@ export function composeRuntimeCliEnv(
 }
 
 /**
- * The environment for a `pm2` call that starts or restarts a process: the allowed names (`src/pm2-env-allowlist.ts`)
- * of the composed environment, applied after every override, so neither an override nor an inherited environment
- * brings a name off the list to PM2. The runtime context names go along empty: PM2 merges a restarted process's environment
- * with the stored one, and an empty value is what clears an old copy.
+ * The environment for a `pm2` call that starts or restarts a process. Filters the composed caller environment by name
+ * (`src/pm2-env-allowlist.ts`) after applying overrides. Sends the runtime-context names with empty values for PM2
+ * restarts that merge environments.
  */
 export function buildPm2Env(
   envOverrides?: Record<string, string>,

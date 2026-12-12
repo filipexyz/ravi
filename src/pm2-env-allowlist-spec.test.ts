@@ -13,12 +13,3 @@ it("every name in the list has its line in the SPEC, and no other", () => {
   expect(PM2_ENV_ALLOWED_PREFIXES).toEqual(["LC_"]);
   expect(section).toContain("Prefix: `LC_`");
 });
-
-it("the RUNBOOK check keeps the same allowed names as the code", () => {
-  const runbook = readFileSync(new URL("../.ravi/specs/daemon/pm2-env/RUNBOOK.md", import.meta.url), "utf8");
-  const block = /ALLOWED = \{([^}]*)\}/.exec(runbook)?.[1] ?? "";
-  const listed = [...block.matchAll(/"([^"]+)"/g)].map((match) => match[1]);
-  expect(new Set(listed).size).toBe(listed.length);
-  expect([...listed].sort()).toEqual([...PM2_ENV_ALLOWED_NAMES].sort());
-  expect(runbook).toContain('name.startswith("LC_")');
-});

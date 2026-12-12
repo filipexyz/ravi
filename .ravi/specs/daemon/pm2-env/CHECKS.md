@@ -14,9 +14,9 @@
     executable resolved by `which("pm2")` finds none without `pm2ReadEnv`, `pm2JlistOptions` or `buildPm2Env` in the
     call; the update supervisor's `run("pm2", …)` is accepted only when every `execute` passes `runtimeEnv` or a
     `buildPm2Env(...)`. It does not see a `pm2` resolved under another name.
-  - "the update supervisor adds only allowed or emptied context names after the filter": the source scan checks direct
-    property and literal-key assignments on `runtimeEnv`, resolves the supported constant-key pattern, reports a
-    computed key, and flags `Object.assign`, `Reflect.set`, `Object.defineProperty` on `runtimeEnv` and an alias of it.
+  - "the update supervisor adds only allowed or emptied context names after the filter": the source scan recognizes
+    direct writes, the tested computed-key expression, direct `Object.assign`, `Reflect.set` and
+    `Object.defineProperty` calls on `runtimeEnv`, and the simple alias assignment used by the fixture.
     The check compares names; the production assignment to the context key sets an empty string.
   - "a real PM2 neither stores nor dumps the value, and the started process reads it from the file": the real-PM2
     case checks the new registration and both rotated dumps, preserves `RAVI_STATE_DIR`, and observes the probe load
@@ -25,4 +25,5 @@
 - `bun test src/update-preflight.test.ts` MUST pass, including "the update supervisor keeps the caller's environment;
   only its own pm2 calls get the PM2 list".
 - `bun test src/pm2.test.ts src/daemon-stdin.test.ts src/channels/pm2-env.test.ts` MUST pass.
-- The RUNBOOK procedure is checked by hand, not by a test (see the pull request for the run).
+- The RUNBOOK's read commands print names only and give no verdict; the comparison is manual (see the pull request for
+  the run).
