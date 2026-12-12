@@ -67,13 +67,20 @@ can do without the operator's explicit, per-agent decision.
   in the sandbox (spec apps/router, "Script Operations"), whose `handoff.command`
   meets the same rules and does not itself set `handoff.outputFlag` or any
   `handoff.flags`. Anything else is `code`.
-- Every file a command of the package names MUST be inside the package. The
-  router runs each command with the installed copy as its working directory,
-  and the tree hash covers only that copy, so the executable is a bare name
-  looked up in `PATH` or a path relative to the app folder, and no static
-  argument of the template (a token, or the value after `=` in `--flag=value`)
-  is an absolute path, a home path (`~`) or a relative path with a `..`
-  segment. `ravi` (by name or as the last path segment) is exempt: the router
+- A command of the package MUST NOT name a file outside the package in the
+  forms below. The router runs each command with the installed copy as its
+  working directory, and the tree hash covers only that copy, so the
+  executable is a bare name looked up in `PATH` or a path relative to the app
+  folder, and no static argument of the template (a token, or the value after
+  `=` in a token that starts with `-`) is an absolute path, a home path (`~`)
+  or a relative path with a `..` segment. This is a static check of those
+  token forms, not a guarantee that the command reads nothing outside the
+  copy. It does not see: a value glued to a short flag (`-r/abs/x.js`), a
+  `file:` URL, an assignment that does not start with `-` (`env FOO=/abs`,
+  `NODE_OPTIONS=--require=/abs`), a value inside a compound token
+  (`--out=a:/abs`), or code and shell passed inline (`sh -c '...'`,
+  `bun -e '...'`). Nor does it see what the app's own code imports or
+  reads at run time. `ravi` (by name or as the last path segment) is exempt: the router
   runs it as the running CLI. Arguments the caller passes through `{args}` are
   data and are not checked. Every command site counts: `interfaces.cli.command`
   and `interfaces.cli.health`, `health.checks[].command`, CLI operations and

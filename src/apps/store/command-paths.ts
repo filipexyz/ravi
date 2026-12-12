@@ -7,11 +7,16 @@
  * which anyone who can write that checkout controls after the owner approved
  * the copy.
  *
- * So every file a command of a store app names MUST be inside its package: the
- * executable is either a bare name looked up in PATH (`bun`, `node`, `ravi`) or
- * a path relative to the app folder, and no static argument is an absolute
- * path, a home path (`~`) or a path that climbs out with `..`. `ravi` itself is
- * resolved by the router to the running CLI and is exempt. The check reads the
+ * So a command of a store app must not name a file outside its package in the
+ * forms this check reads: the executable is either a bare name looked up in
+ * PATH (`bun`, `node`, `ravi`) or a path relative to the app folder, and no
+ * static argument (a token, or the value after `=` in a token starting with
+ * `-`) is an absolute path, a home path (`~`) or a path that climbs out with
+ * `..`. `ravi` itself is resolved by the router to the running CLI and is
+ * exempt. It is a static check of token forms, not a guarantee: a value glued
+ * to a short flag, a `file:` URL, an `env VAR=/abs` assignment, a compound
+ * value or inline code (`sh -c`, `bun -e`) pass, and so does whatever the
+ * app's own code reads (spec apps/store lists these). The check reads the
  * manifest only: it never runs the app.
  */
 

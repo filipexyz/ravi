@@ -134,7 +134,22 @@ describe("store install, check, verify and run", () => {
   it("refuses to install a package whose commands name a file outside it", () => {
     const dir = join(work, "pkg-abs");
     writeApp(dir, manifest("pkgabs", `bun ${join(outside, "cli.ts")} list {args} --json`));
-    expect(storeCode(() => prepareLocalInstall(dir, { allowCode: true }, ctx))).toBe(APP_COMMAND_OUTSIDE_PACKAGE);
+    let refusal: AppStoreError | null = null;
+    try {
+      prepareLocalInstall(dir, { allowCode: true }, ctx);
+    } catch (error) {
+      refusal = error as AppStoreError;
+    }
+    expect(refusal?.code).toBe(APP_COMMAND_OUTSIDE_PACKAGE);
+    // An install refusal is an input error (exit 1); the run refusal is exit 3.
+    expect(refusal?.exitCode).toBe(1);
+  });
+
+  it("documents the forms the static check does not see (spec apps/store)", () => {
+    expect(escapesOf("node -r/abs/x.js ./cli.js {args}")).toEqual([]);
+    expect(escapesOf("bun file:///abs/cli.ts {args}")).toEqual([]);
+    expect(escapesOf("env FOO=/abs bun ./cli.ts {args}")).toEqual([]);
+    expect(escapesOf("bun ./cli.ts --out=a:/abs {args}")).toEqual([]);
   });
 
   it("installs and runs the same package once its commands are relative to the app folder", () => {
