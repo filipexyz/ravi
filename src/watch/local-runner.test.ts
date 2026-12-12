@@ -1,10 +1,11 @@
 import { describe, expect, it } from "bun:test";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { LocalCommentObservation, LocalWatchSnapshot } from "./local-events.js";
-import { LocalWatchRunner, type LocalWatchSource } from "./local-runner.js";
+import { GhDeadlineError } from "./local-gh.js";
+import { createGhLocalWatchSource, LocalWatchRunner, type LocalWatchSource } from "./local-runner.js";
 import { readLocalWatchSnapshot } from "./local-state.js";
 import type { WatchNatsPayload, WatchRecord } from "./types.js";
 
@@ -499,6 +500,148 @@ echo '[]'
       } finally {
         await runner.stop();
         rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  }
+});
+
+describe("local watch ownership", () => {
+  // One finite direct process, no grandchildren and no GitHub or PATH lookup.
+  // The readiness marker proves stdin reached EOF before we attempt stop.
+  for (const mode of ["stop", "timeout", "late-success"] as const) {
+    it(`waits for a real child that handles SIGTERM: ${mode}`, async () => {
+      const dir = mkdtempSync(join(tmpdir(), "watch-child-"));
+      const ghExecutable = join(dir, "gh");
+      const watch = makeWatch();
+      const runner = new LocalWatchRunner({
+        stateDir: dir,
+        ghExecutable,
+        ghTimeoutMs: mode === "stop" ? 10_000 : 700,
+        listLocalWatches: () => [watch],
+      });
+      writeFileSync(
+        ghExecutable,
+        `#!/usr/bin/perl
+use strict;
+use FindBin;
+chdir $FindBin::Bin or die;
+sub mark { open(my $f, ">", $_[0]) or die; print $f $$; close $f; }
+if ($ARGV[0] eq "pr" && !-e "ready") {
+  $SIG{TERM} = sub { mark("term"); ${mode === "late-success" ? 'mark("late"); print "[]"; exit 0;' : ""} };
+  alarm 4;
+  die if defined(<STDIN>);
+  mark("ready");
+  while (1) { select(undef, undef, undef, 0.1); }
+}
+mark("next");
+print "[]";
+`,
+        { mode: 0o700 },
+      );
+      try {
+        await runner.start();
+        const tick = runner.tick();
+        for (let i = 0; i < 120 && !existsSync(join(dir, "ready")); i++) await delay(5);
+        const pid = Number(readFileSync(join(dir, "ready"), "utf8"));
+        const start = performance.now();
+        if (mode === "stop") {
+          const stopping = runner.stop();
+          await runner.start();
+          expect((await runner.tick()).watchesScanned).toBe(0);
+          await stopping;
+          expect(() => process.kill(pid, 0)).toThrow();
+        }
+        expect(await tick).toEqual({ watchesScanned: 1, eventsPublished: 0, errors: mode === "stop" ? 0 : 1 });
+        expect(performance.now() - start).toBeLessThan(2000);
+        expect(existsSync(join(dir, "term"))).toBe(true);
+        expect(existsSync(join(dir, "late"))).toBe(mode === "late-success");
+        expect(() => process.kill(pid, 0)).toThrow();
+        expect(existsSync(join(dir, "next"))).toBe(false);
+        expect(readLocalWatchSnapshot(watch.id, join(dir, "watch-local"))).toBeNull();
+        await runner.start();
+        expect(await runner.tick()).toEqual({ watchesScanned: 1, eventsPublished: 0, errors: 0 });
+        expect(existsSync(join(dir, "next"))).toBe(true);
+      } finally {
+        await runner.stop();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  }
+
+  it("does not convert an expired optional read into a fallback or keep reading", async () => {
+    let calls = 0;
+    const source = createGhLocalWatchSource(async () => {
+      calls++;
+      throw new GhDeadlineError("expired");
+    });
+    await expect(source.readDeparted("o/r", [1, 2])).rejects.toBeInstanceOf(GhDeadlineError);
+    expect(calls).toBe(1);
+    await expect(source.readComments!("o/r", [1])).rejects.toBeInstanceOf(GhDeadlineError);
+    expect(calls).toBe(2);
+  });
+
+  it("skips remaining subprocesses after removal and still polls the next watch", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "watch-remove-"));
+    const ghExecutable = join(dir, "gh");
+    const removed = makeWatch({ eventTypes: ["pull_request_comment.created"] });
+    const other = makeWatch({ id: "other", resourceRef: "other/repo" });
+    const runner = new LocalWatchRunner({
+      stateDir: dir,
+      ghExecutable,
+      listLocalWatches: () => (existsSync(join(dir, "removed")) ? [other] : [removed, other]),
+    });
+    writeFileSync(
+      ghExecutable,
+      `#!/bin/sh
+cd "\${0%/*}" || exit 1
+echo "$1 $4" >> calls
+: > removed
+echo '[]'
+`,
+      { mode: 0o700 },
+    );
+    try {
+      await runner.start();
+      expect(await runner.tick()).toEqual({ watchesScanned: 2, eventsPublished: 0, errors: 0 });
+      expect(readFileSync(join(dir, "calls"), "utf8").trim().split("\n")).toEqual([
+        "pr o/r",
+        "pr other/repo",
+        "run other/repo",
+      ]);
+      expect(readLocalWatchSnapshot(removed.id, join(dir, "watch-local"))).toBeNull();
+      expect(readLocalWatchSnapshot(other.id, join(dir, "watch-local"))).not.toBeNull();
+    } finally {
+      await runner.stop();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  for (const change of ["stop", "remove", "disable", "replace"] as const) {
+    it(`ends a batch on ${change} without marking it or replaying its prefix`, async () => {
+      const watch = makeWatch();
+      const watches = [watch];
+      const h = harness({
+        watches,
+        snapshots: [snapshot([]), snapshot([{ number: 1 }, { number: 2 }])],
+        publish: async () => {
+          if (change === "stop") await h.runner.stop();
+          if (change === "remove") watches.length = 0;
+          if (change === "disable") watches[0] = { ...watch, status: "disabled" };
+          if (change === "replace") watches[0] = { ...watch, createdAt: watch.createdAt + 1 };
+        },
+      });
+      try {
+        await h.runner.start();
+        await h.runner.tick();
+        expect((await h.runner.tick()).eventsPublished).toBe(1);
+        expect(h.deliveredMarks).toEqual([]);
+        watches[0] = watch;
+        await h.runner.start();
+        await h.runner.tick();
+        expect(h.published.map((p) => p.payload.payload.number)).toEqual([1]);
+      } finally {
+        await h.runner.stop();
+        h.cleanup();
       }
     });
   }

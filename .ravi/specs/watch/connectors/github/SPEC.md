@@ -315,8 +315,18 @@ Local placement MUST NOT persist raw GitHub tokens inside the watch record.
 
 The local runner MUST await GitHub subprocesses asynchronously so a slow
 network request cannot block unrelated timers or deliveries in the daemon.
-It MUST bound each call, keep one tick in flight and discard results if
-the runner stops or the watch changes during a read.
+The local runner MUST keep one tick in flight. The deadline for accepting a
+GitHub response is 20 seconds per call. A timeout MUST fail that watch's
+read even if the direct child subsequently exits successfully. On timeout or
+stop the runner MUST send SIGTERM, escalate to SIGKILL after 250 ms if the
+direct child is still alive, and await close before releasing the tick or
+completing a stop that interrupted a child.
+
+The runner MUST check watch identity and status before another GitHub call
+and discard results if the runner stops or the watch changes during a read.
+It MUST recheck after each publish before further sends or delivery marking.
+The snapshot advances before publication. An interrupted batch ends without
+replaying the sent prefix or scheduling the remaining events for retry.
 
 Local polling MUST use provider-specific endpoints, not only the repository
 events feed, when the user asks for fine-grained events.

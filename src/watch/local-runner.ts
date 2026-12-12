@@ -11,9 +11,7 @@
  * Console, para que filtros e triggers funcionem igual.
  */
 
-import { execFile } from "node:child_process";
 import { join } from "node:path";
-import { promisify } from "node:util";
 import { latestConsoleWatchItemAt } from "../inbox/inbox-db.js";
 import { nats } from "../nats.js";
 import { logger } from "../utils/logger.js";
@@ -30,11 +28,18 @@ import {
   type LocalWorkflowRunState,
 } from "./local-events.js";
 import type { WatchNatsPayload, WatchRecord } from "./types.js";
-import { listWatches, markWatchEventDelivered } from "./watch-db.js";
+import { GhDeadlineError, runLocalGh } from "./local-gh.js";
+import { getWatch, listWatches, markWatchEventDelivered } from "./watch-db.js";
 
 const log = logger.child("watch:local-runner");
 
 const DEFAULT_INTERVAL_MS = 60_000;
+class WatchChangedError extends Error {}
+
+function sameWatch(watch: WatchRecord, live: WatchRecord | null | undefined): boolean {
+  return live?.status === "active" && live.createdAt === watch.createdAt && live.updatedAt === watch.updatedAt;
+}
+
 /** Teto por tick: um repo com dezenas de PRs abertas não pode virar um poll caro. */
 const MAX_PULL_REQUESTS = 30;
 const MAX_WORKFLOW_RUNS = 30;
@@ -69,6 +74,7 @@ export interface LocalWatchRunnerOptions {
   source?: LocalWatchSource;
   /** Absolute test executable or the installed gh on PATH. */
   ghExecutable?: string;
+  ghTimeoutMs?: number;
   listLocalWatches?: () => WatchRecord[];
   publish?: (subject: string, payload: WatchNatsPayload) => Promise<void>;
   /** Injetável para teste: sem fake, o teste escreveria no banco de verdade. */
@@ -149,7 +155,8 @@ async function readRecentComments(
       return parseJson<Array<GhIssueComment & GhReviewComment>>(
         await runner(["api", `repos/${repo}/${endpoint}/comments?${RECENT_COMMENTS_QUERY}`]),
       );
-    } catch {
+    } catch (error) {
+      if (error instanceof GhDeadlineError || error instanceof WatchChangedError) throw error;
       // Sem leitura de comentário não afirmamos nada: o estado anterior fica.
       return null;
     }
@@ -281,7 +288,8 @@ export function createGhLocalWatchSource(runner: (args: string[]) => Promise<str
             title: parsed.title ?? "",
             url: parsed.url ?? "",
           };
-        } catch {
+        } catch (error) {
+          if (error instanceof GhDeadlineError || error instanceof WatchChangedError) throw error;
           // Sem estado final não afirmamos nada: a derivação cai em CLOSED, e um
           // merge lido como fechamento é menos ruim que um evento inventado.
         }
@@ -379,7 +387,11 @@ export class LocalWatchRunner {
   private readonly intervalMs: number;
   private readonly source?: LocalWatchSource;
   private readonly ghExecutable: string;
+  private readonly ghTimeoutMs: number;
+  private readonly lookup: (id: string) => WatchRecord | null | undefined;
   private activePoll?: AbortController;
+  private pendingTick?: Promise<LocalWatchTickResult>;
+  private childActive = false;
   private readonly listLocalWatches: () => WatchRecord[];
   private readonly publish: (subject: string, payload: WatchNatsPayload) => Promise<void>;
   private readonly markEventDelivered: (watchId: string) => void;
@@ -391,8 +403,10 @@ export class LocalWatchRunner {
     this.intervalMs = options.intervalMs ?? resolveLocalWatchIntervalMs();
     this.source = options.source;
     this.ghExecutable = options.ghExecutable ?? "gh";
+    this.ghTimeoutMs = Math.min(20_000, options.ghTimeoutMs ?? 20_000);
     this.listLocalWatches =
       options.listLocalWatches ?? (() => listWatches({ provider: "github", status: "active" }).items);
+    this.lookup = options.listLocalWatches ? (id) => this.listLocalWatches().find((item) => item.id === id) : getWatch;
     this.publish = options.publish ?? ((subject, payload) => nats.emit(subject, { ...payload }));
     this.markEventDelivered = options.markEventDelivered ?? markWatchEventDelivered;
     this.lastConsoleDeliveryAt = options.lastConsoleDeliveryAt ?? latestConsoleWatchItemAt;
@@ -408,13 +422,15 @@ export class LocalWatchRunner {
   }
 
   async stop(): Promise<void> {
-    if (!this.running) return;
     this.running = false;
     this.activePoll?.abort();
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = null;
     }
+    // A publisher may itself stop the runner. Only wait for a tick that
+    // owns a subprocess, never for the caller's own publish callback.
+    if (this.childActive) await this.pendingTick;
     log.info("Local watch runner stopped");
   }
 
@@ -422,29 +438,51 @@ export class LocalWatchRunner {
     if (!this.running || this.activePoll) return { watchesScanned: 0, eventsPublished: 0, errors: 0 };
     const poll = new AbortController();
     this.activePoll = poll;
-    const source =
-      this.source ?? createGhLocalWatchSource((args) => defaultGhRunner(this.ghExecutable, args, poll.signal));
-    const result: LocalWatchTickResult = { watchesScanned: 0, eventsPublished: 0, errors: 0 };
-    try {
-      const watches = this.listLocalWatches();
-      for (const watch of watches) {
-        if (poll.signal.aborted) break;
-        // Um watch local só é útil para provider que a gente sabe pollar.
-        if (watch.placement !== "local" || watch.provider !== "github") continue;
-        result.watchesScanned += 1;
-        try {
-          result.eventsPublished += await this.pollWatch(watch, source, poll.signal);
-        } catch (error) {
-          if (poll.signal.aborted) break;
-          result.errors += 1;
-          log.warn("Local watch poll failed", { watchId: watch.id, resourceRef: watch.resourceRef, error });
-        }
-      }
-    } finally {
+    this.pendingTick = this.runTick(poll.signal).finally(() => {
       this.activePoll = undefined;
-      this.armTimer(this.intervalMs);
+      this.pendingTick = undefined;
+      this.armTimer(poll.signal.aborted ? 1_000 : this.intervalMs);
+    });
+    return this.pendingTick;
+  }
+
+  private async runTick(signal: AbortSignal): Promise<LocalWatchTickResult> {
+    const result: LocalWatchTickResult = { watchesScanned: 0, eventsPublished: 0, errors: 0 };
+    const watches = this.listLocalWatches();
+    for (const watch of watches) {
+      if (signal.aborted) break;
+      // Um watch local só é útil para provider que a gente sabe pollar.
+      if (watch.placement !== "local" || watch.provider !== "github") continue;
+      result.watchesScanned += 1;
+      try {
+        // An injected source exposes read boundaries. For the built-in source
+        // validate at each subprocess, including multiple calls within a read.
+        if (this.source) this.checkWatch(watch, signal);
+        const source =
+          this.source ??
+          createGhLocalWatchSource(async (args) => {
+            this.checkWatch(watch, signal);
+            this.childActive = true;
+            try {
+              return await runLocalGh(this.ghExecutable, args, signal, this.ghTimeoutMs);
+            } finally {
+              this.childActive = false;
+            }
+          });
+        result.eventsPublished += await this.pollWatch(watch, source, signal);
+      } catch (error) {
+        if (signal.aborted) break;
+        if (error instanceof WatchChangedError) continue;
+        result.errors += 1;
+        log.warn("Local watch poll failed", { watchId: watch.id, resourceRef: watch.resourceRef, error });
+      }
     }
     return result;
+  }
+
+  private checkWatch(watch: WatchRecord, signal: AbortSignal): void {
+    signal.throwIfAborted();
+    if (!sameWatch(watch, this.lookup(watch.id))) throw new WatchChangedError("Local watch changed during poll");
   }
 
   private async pollWatch(watch: WatchRecord, source: LocalWatchSource, signal: AbortSignal): Promise<number> {
@@ -453,11 +491,11 @@ export class LocalWatchRunner {
 
     const previous = this.readSnapshotState(watch.id);
     const snapshot = await source.readSnapshot(repo);
-    signal.throwIfAborted();
+    if (this.source) this.checkWatch(watch, signal);
     // Só pergunta o estado final de quem de fato saiu da lista de abertas.
     const departedNumbers = departedNumbersBetween(previous, snapshot);
     const departed = departedNumbers.length > 0 ? await source.readDeparted(repo, departedNumbers) : {};
-    signal.throwIfAborted();
+    if (this.source && departedNumbers.length) this.checkWatch(watch, signal);
     // Comentário é caro (duas chamadas) e só quem assina paga.
     const comments = watch.eventTypes.includes(PULL_REQUEST_COMMENT_EVENT)
       ? await source.readComments?.(
@@ -470,8 +508,7 @@ export class LocalWatchRunner {
     // disabled. Never recreate a discarded snapshot or publish a stale result.
     const current = this.listLocalWatches();
     const live = current.find((item) => item.id === watch.id);
-    if (!live || live.status !== "active" || live.createdAt !== watch.createdAt || live.updatedAt !== watch.updatedAt)
-      return 0;
+    if (!sameWatch(watch, live)) return 0;
     const consoleCovered = consoleCoveredEventTypes(current, watch.provider, watch.resourceRef, {
       now: this.now(),
       lastConsoleDeliveryAt: this.lastConsoleDeliveryAt,
@@ -495,6 +532,9 @@ export class LocalWatchRunner {
       const payload = this.buildPayload(watch, event.eventType, event.payload);
       await this.publish(payload.subject, payload);
       published += 1;
+      // The snapshot already advanced. Never replay the sent prefix or
+      // send the rest of a stale batch, including its delivery marker.
+      if (signal.aborted || !sameWatch(watch, this.lookup(watch.id))) return published;
     }
     if (published > 0) {
       this.markEventDelivered(watch.id);
@@ -542,17 +582,6 @@ export class LocalWatchRunner {
     );
     this.timer.unref?.();
   }
-}
-
-const execFileAsync = promisify(execFile);
-
-// Polls share the daemon event loop. Wait for one child at a time without
-// blocking unrelated timers, deliveries or lease renewals on network I/O.
-async function defaultGhRunner(executable: string, args: string[], signal: AbortSignal): Promise<string> {
-  signal.throwIfAborted();
-  const request = execFileAsync(executable, args, { encoding: "utf8", timeout: 20_000, signal });
-  request.child.stdin?.end();
-  return (await request).stdout;
 }
 
 export function resolveLocalWatchIntervalMs(value = process.env.RAVI_WATCH_LOCAL_INTERVAL_MS): number {
