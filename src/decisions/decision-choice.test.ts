@@ -598,7 +598,7 @@ describe("a decision wait's question", () => {
         refused({ report: "x", ask: "Cor?", options: ["roxo", "azul"], recommend: `ro${hidden}xo` })?.message,
       ).toContain("--recommend tem um caractere invisível");
     }
-    // What was typed is checked before `--options` is split and each choice trimmed: a character the trim would
+    // The value of `--options` as the asker typed it is checked: a character the trim would
     // remove at a choice's edge, or a whole segment of it, is still refused.
     for (const optionsRaw of ["roxo\uFEFF; azul", "roxo; \u2028 ; azul", "\u000Broxo; azul"]) {
       const edge = refused({
@@ -618,7 +618,7 @@ describe("a decision wait's question", () => {
       "DECISION_QUESTION_INVALID",
     );
     expect(refused({ report: "x", ask: "Co\u200Br?", options: ["…", "sim"] })?.code).toBe("DECISION_QUESTION_INVALID");
-    // With a single choice (plain text, no buttons) what was typed is still checked, before that branch.
+    // With a single choice (plain text, no buttons) the flags are still checked.
     for (const optionsRaw of ["s\u200Bim", "sim\uFEFF", "sim; \u2028"]) {
       const single = refused({
         report: "x",

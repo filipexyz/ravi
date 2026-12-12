@@ -4226,7 +4226,7 @@ describe("SessionCommands attach hints", () => {
     expect(listOpenHandoffs(parentKey).find((h) => h.id === decisionWait.handoff.id)?.note).toBe(
       "Qual modo é o padrão?",
     );
-    // Choices the owner cannot read as recorded are refused before anything is published (raw, before normalizing).
+    // Choices the owner cannot read as recorded are refused before anything is published.
     await expect(
       new SessionCommands().report(
         "x",

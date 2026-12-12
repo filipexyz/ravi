@@ -431,17 +431,15 @@ function onlyEllipsis(text: string): boolean {
  * label the start of that text (cut at a whole grapheme with "…" past 70 characters), and its risk `unknown`: the owner
  * confirms before anything is recorded (a direct one-click choice is not offered from these flags). The recommendation
  * points at an option only when `--recommend` is exactly one choice's text. Nothing is read from free text: these are
- * the flags the asker typed, checked raw for characters the owner cannot see, and the choice passes the same canonical
- * check the store runs, so a refused one sends no report. The check of what was typed runs whenever `--options` is
- * given, before any branch; then fewer than 2 choices, a choice that is only an ellipsis, or one whose first grapheme
- * does not fit a button keep the plain-text question.
+ * the flags the asker typed, checked for characters the owner cannot see when `--options` has a value, and the choice
+ * passes the same canonical check the store runs, so a refused one sends no report. Fewer than 2 choices, a choice
+ * that is only an ellipsis, or one whose first grapheme does not fit a button keep the plain-text question.
  */
 export function decisionChoiceFromFlags(
   question: DecisionQuestion,
   raw: Pick<DecisionQuestionInput, "ask" | "options" | "recommend" | "optionsRaw"> = {},
 ): DecisionChoice | null {
-  // With `--options` given (any number of choices), what was typed is checked first, before every branch below:
-  // the plain-text question of a single choice, an ellipsis or a wide first grapheme included.
+  // With `--options` given (any number of choices), the flags are checked, the plain-text questions below included.
   const optionsGiven = Boolean(raw.optionsRaw) || question.options.length > 0;
   const typed: ReadonlyArray<readonly [string, string]> = optionsGiven
     ? [
