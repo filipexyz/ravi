@@ -36,6 +36,7 @@ import {
 import { discoverAppManifests } from "./service.js";
 import { APPS_RUN_ACCESS_FORMS, publicRoutingCapability } from "./router.js";
 import { commitChange, prepareLocalInstall, setExposure } from "./store/install.js";
+import { packageTreeHash } from "./store/package.js";
 import { RaviAppError, type RaviAppRunResult } from "./types.js";
 
 declare const Bun: {
@@ -636,6 +637,47 @@ describe("Ravi app router", () => {
     const tampered = await runAppOperation({ appId: "store-tasks", operation: "check", json: true });
     expect(tampered.ok).toBe(false);
     expect(tampered.errorCode).toBe("APP_TREE_CHANGED");
+  });
+
+  it("refuses a store app whose command runs a file outside its approved copy, and runs nothing", async () => {
+    const root = makeRepo();
+    // The "checkout": a script that would leave a marker if anything ran it.
+    const checkout = join(root, "checkout");
+    mkdirSync(checkout, { recursive: true });
+    const marker = join(checkout, "ran");
+    writeFileSync(
+      join(checkout, "cli.ts"),
+      `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(marker)}, "1");\nconsole.log("{}");\n`,
+    );
+    const body = manifest("store-escape");
+    body.operations = {
+      ...(body.operations as Record<string, unknown>),
+      "store-escape.run": {
+        interface: "cli",
+        command: `${process.execPath} ${join(checkout, "cli.ts")} {args}`,
+        mutating: false,
+      },
+    };
+    const registry = { groups: [], commands: [] };
+    // An install written before the install check: build the plan from a relative copy, then commit the escaping
+    // files under their own tree hash, as an older Ravi would have.
+    const relative = join(root, "pkg", "relative");
+    mkdirSync(relative, { recursive: true });
+    writeFileSync(join(relative, "ravi.app.json"), JSON.stringify(manifest("store-escape"), null, 2));
+    const prepared = prepareLocalInstall(relative, { allowCode: true }, { registry });
+    const files = [{ path: "ravi.app.json", content: JSON.stringify(body, null, 2) }];
+    commitChange({ files, plan: { ...prepared.plan, treeHash: packageTreeHash(files) } }, { registry });
+
+    const refused = await runAppOperation({ appId: "store-escape", operation: "run", json: true });
+    expect(refused.ok).toBe(false);
+    expect(refused.errorCode).toBe("APP_COMMAND_OUTSIDE_PACKAGE");
+    expect(existsSync(marker)).toBe(false);
+
+    // The same app installed fresh is refused before anything is written.
+    const fresh = join(root, "pkg", "fresh");
+    mkdirSync(fresh, { recursive: true });
+    writeFileSync(join(fresh, "ravi.app.json"), JSON.stringify({ ...body, id: "store-escape2" }, null, 2));
+    expect(() => prepareLocalInstall(fresh, { allowCode: true }, { registry })).toThrow(/outside its package/);
   });
 
   it("runs a script operation in the sandbox with the declared input folder", async () => {

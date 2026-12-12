@@ -26,6 +26,7 @@ import packageInfo from "../../../package.json" with { type: "json" };
 import { isExactVersion, satisfiesRange } from "../composition.js";
 import { disableAppHooks } from "../hooks/bindings.js";
 import { DIRECTORY_SKIPLIST, discoverAppManifests, readAppManifestFile } from "../service.js";
+import type { RaviAppManifest } from "../types.js";
 import { classifyAppManifest, type ClassifyOptions } from "./classify.js";
 import {
   APP_COMMAND_OUTSIDE_PACKAGE,
@@ -986,9 +987,14 @@ export function verifyInstalled(id: string | undefined, ctx: StoreOperationConte
   } catch (error) {
     sourceProblem = error instanceof Error ? error.message : String(error);
   }
+  // Keyed by manifest path: only the copy at the app's own store folder counts.
+  const installed = new Map<string, RaviAppManifest>();
+  for (const record of discoverAppManifests({ cwd: ctx.cwd, env: ctx.env, source: "state" })) {
+    if (record.manifest) installed.set(record.path, record.manifest);
+  }
   return receipts.map((receipt) => {
     const problems = checkReceiptTree(receipt, ctx);
-    problems.push(...installedCommandEscapes(receipt, ctx));
+    problems.push(...installedCommandEscapes(resolve(activeDirFor(receipt.id, ctx), "ravi.app.json"), installed));
     if (receipt.state === "quarantined") problems.push(`quarantined: ${receipt.quarantine?.reason ?? ""}`);
     if (receipt.source === "official") {
       if (sourceProblem) problems.push(`the cached index cannot be verified: ${sourceProblem}`);
@@ -1018,13 +1024,13 @@ export function checkReceiptTree(receipt: AppReceipt, ctx: StoreOperationContext
   }
 }
 
-/** The commands of the installed copy that name files outside it (see command-paths.ts). */
-function installedCommandEscapes(receipt: AppReceipt, ctx: StoreOperationContext): string[] {
-  const manifestPath = join(activeDirFor(receipt.id, ctx), "ravi.app.json");
-  if (!existsSync(manifestPath)) return [];
-  const record = readAppManifestFile(manifestPath, stateAppsRoot(ctx.env));
-  if (!record.manifest) return [];
-  return describeAppCommandEscapes(appCommandEscapes(record.manifest));
+/**
+ * The commands of the installed copy that name files outside it (see command-paths.ts). The manifest comes from the
+ * discovery read verify already does, never from a read of its own.
+ */
+function installedCommandEscapes(manifestPath: string, installed: ReadonlyMap<string, RaviAppManifest>): string[] {
+  const manifest = installed.get(manifestPath);
+  return manifest ? describeAppCommandEscapes(appCommandEscapes(manifest)) : [];
 }
 
 /** Mark blocked official apps quarantined. Returns the ids that changed. */
