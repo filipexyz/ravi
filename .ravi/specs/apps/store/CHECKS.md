@@ -15,6 +15,11 @@ capability: store
 - A refresh MUST fail with `APP_STORE_ROLLBACK` for an older serial, and with `APP_STORE_SOURCE_EXPIRED` for an expired file.
 - An install MUST leave the app hidden from every agent until `allow`; the agent run fails with `not_found` before and passes after (`src/apps/router.test.ts`).
 - A run MUST fail with `APP_TREE_CHANGED` after a file under the installed app changes.
+- A command template naming an absolute path, a `~` path, a `..` path, an absolute `--flag=value` or a non-`ravi` absolute executable MUST be reported; `bun ./cli.ts`, `bun cli.ts`, `bun src/cli.ts`, `./bin/run.sh`, a URL flag, `{args}` and `ravi` (bare or by path) MUST NOT (`src/apps/store/command-paths.test.ts`, "appCommandEscapes").
+- A local install of a package whose command names a file outside it MUST fail with `APP_COMMAND_OUTSIDE_PACKAGE`; the same package with `bun ./cli.ts` MUST install, run, verify and check clean ("refuses to install a package…", "installs and runs the same package…").
+- A store app installed before the check, whose receipt matches its tree but whose command names a file outside the copy, MUST stay listed as valid, MUST be refused at run with `APP_COMMAND_OUTSIDE_PACKAGE` exit 3 and a message naming `bun ./cli.ts`, and MUST be reported by `apps verify` and as an error by `apps check` ("refuses to run, and reports, an install written before this check existed").
+- An edited installed copy MUST be refused as `APP_TREE_CHANGED` before the command-path check runs ("checks the tree hash before the command paths…").
+- `apps check` MUST only warn for a sideloaded app whose command names a file outside its folder ("only warns in apps check…").
 - A folder added to the state apps directory after the store started MUST be invalid; one present before MUST stay valid.
 - A blocked version MUST be quarantined and hidden after a refresh.
 - An update MUST fail with `APP_UPDATE_COOLDOWN` inside 24 hours; rollback MUST return the previous version.

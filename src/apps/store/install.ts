@@ -28,6 +28,12 @@ import { disableAppHooks } from "../hooks/bindings.js";
 import { DIRECTORY_SKIPLIST, discoverAppManifests, readAppManifestFile } from "../service.js";
 import { classifyAppManifest, type ClassifyOptions } from "./classify.js";
 import {
+  APP_COMMAND_OUTSIDE_PACKAGE,
+  APP_COMMAND_OUTSIDE_PACKAGE_HINT,
+  appCommandEscapes,
+  describeAppCommandEscapes,
+} from "./command-paths.js";
+import {
   type AppPackageFile,
   checkPackageFiles,
   packageTreeHash,
@@ -296,6 +302,18 @@ export function inspectPackage(
       throw new AppStoreError(
         "APP_PACKAGE_INVALID",
         `The package declares version ${version}, expected ${expected.version}.`,
+      );
+    }
+    // The tree hash is all the owner approves, and the router runs each command inside the installed copy: a command
+    // that names a file elsewhere would run code the hash does not cover.
+    const escapes = appCommandEscapes(record.manifest);
+    if (escapes.length > 0) {
+      const problems = describeAppCommandEscapes(escapes);
+      throw new AppStoreError(
+        APP_COMMAND_OUTSIDE_PACKAGE,
+        `${id} runs files outside its package: ${problems.join("; ")}. ${APP_COMMAND_OUTSIDE_PACKAGE_HINT}`,
+        1,
+        { id, problems },
       );
     }
     // A script hook's grant line carries the sha256 of the script's content: a version that changes only what the
@@ -970,6 +988,7 @@ export function verifyInstalled(id: string | undefined, ctx: StoreOperationConte
   }
   return receipts.map((receipt) => {
     const problems = checkReceiptTree(receipt, ctx);
+    problems.push(...installedCommandEscapes(receipt, ctx));
     if (receipt.state === "quarantined") problems.push(`quarantined: ${receipt.quarantine?.reason ?? ""}`);
     if (receipt.source === "official") {
       if (sourceProblem) problems.push(`the cached index cannot be verified: ${sourceProblem}`);
@@ -997,6 +1016,15 @@ export function checkReceiptTree(receipt: AppReceipt, ctx: StoreOperationContext
   } catch (error) {
     return [error instanceof Error ? error.message : String(error)];
   }
+}
+
+/** The commands of the installed copy that name files outside it (see command-paths.ts). */
+function installedCommandEscapes(receipt: AppReceipt, ctx: StoreOperationContext): string[] {
+  const manifestPath = join(activeDirFor(receipt.id, ctx), "ravi.app.json");
+  if (!existsSync(manifestPath)) return [];
+  const record = readAppManifestFile(manifestPath, stateAppsRoot(ctx.env));
+  if (!record.manifest) return [];
+  return describeAppCommandEscapes(appCommandEscapes(record.manifest));
 }
 
 /** Mark blocked official apps quarantined. Returns the ids that changed. */

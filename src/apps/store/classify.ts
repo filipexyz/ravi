@@ -180,6 +180,14 @@ function collectCommandSites(manifest: RaviAppManifest, reasons: string[]): Comm
   return sites;
 }
 
+/**
+ * Every command the manifest declares that Ravi can run: the CLI interface and its health command, health checks,
+ * CLI operations and script handoffs. Builtins run no command.
+ */
+export function collectAppCommandSites(manifest: RaviAppManifest): Array<{ path: string; command: string }> {
+  return collectCommandSites(manifest, []).map(({ path, command }) => ({ path, command }));
+}
+
 function checkSite(site: CommandSite, registry: RegistrySnapshot, reasons: string[]): void {
   let template: ReturnType<typeof parseRaviAppCommand>;
   try {

@@ -31,5 +31,29 @@ running `ravi apps index block` without `--id`.
   suspect a stale mirror or a replay, never delete `state.json` to pass it.
 - `APP_TREE_CHANGED`: files under `$RAVI_STATE_DIR/apps/<id>` changed after
   install; reinstall or roll back.
+- `APP_COMMAND_OUTSIDE_PACKAGE`: a command of the app names a file outside its
+  folder (typically `bun /path/to/checkout/cli.ts`), so the approved copy is
+  not what would run. Change every command to a path relative to the app
+  folder (`bun ./cli.ts {args}`), then install the folder again
+  (`ravi apps install --from <folder> --execute`): the tree hash and grants
+  change, so the owner approves the new copy and allows it to its agents
+  again.
+
+## Upgrading to a Ravi that checks command paths
+
+The check refuses to run store apps whose commands still name a checkout, so
+fix them before installing the Ravi that carries it, not after:
+
+1. `ravi apps check --json` and `ravi apps verify --json` on the current
+   release list nothing new yet; list the installed manifests instead:
+   `grep -l '"command": *"[^"]* /' $RAVI_STATE_DIR/apps/*/ravi.app.json`.
+2. For each store app found, make every command in its source folder relative
+   (`bun ./cli.ts {args}`), confirm the folder reads as a package (no dot
+   files, symlinks or binary files, at most 100 files and 1 MiB) and that the
+   app does not import files outside it or packages it does not ship.
+3. Reinstall each corrected folder and allow it again. Until it is reinstalled,
+   the old copy keeps running on the old release.
+4. Install the new Ravi, then run `ravi apps verify`: no store app should show
+   "outside the app folder".
 - An app that "disappeared" for an agent: check `ravi apps verify` for
   `visible to` and quarantine.
