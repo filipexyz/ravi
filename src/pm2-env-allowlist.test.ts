@@ -305,7 +305,8 @@ describe("a real PM2", () => {
       const pm2Home = join(home, "pm2");
       mkdirSync(stateDir, { recursive: true });
       writeFileSync(join(stateDir, ".env"), `RAVI_TEST_PM2_ENV_SECRET=${fileSecret}\n`);
-      const report = join(home, "report.json");
+      // Both probes can be live. A late report from the old registration must never satisfy the new one.
+      const report = join(home, "ravi-env-new.json");
       const envFileModule = new URL("./cli/env-file.ts", import.meta.url).pathname;
       // What the daemon does at boot (src/cli/env.ts): find the state dir in its environment, reload `.env` over it.
       const probe = join(home, "probe.ts");
@@ -317,7 +318,7 @@ describe("a real PM2", () => {
           `import { applyRaviEnvFile } from ${JSON.stringify(envFileModule)};`,
           `const before = process.env.RAVI_TEST_PM2_ENV_SECRET === ${JSON.stringify(fileSecret)};`,
           `applyRaviEnvFile(process.env, join(process.env.RAVI_STATE_DIR ?? "", ".env"), true);`,
-          `writeFileSync(${JSON.stringify(report)}, JSON.stringify({ before, after: process.env.RAVI_TEST_PM2_ENV_SECRET === ${JSON.stringify(fileSecret)} }));`,
+          `writeFileSync(join(${JSON.stringify(home)}, process.env.name + ".json"), JSON.stringify({ before, after: process.env.RAVI_TEST_PM2_ENV_SECRET === ${JSON.stringify(fileSecret)} }));`,
           `setInterval(() => {}, 1000);`,
         ].join("\n"),
       );
@@ -359,7 +360,6 @@ describe("a real PM2", () => {
             OPENROUTER_API_KEY: shellSecret,
           },
           () => {
-            rmSync(report, { force: true });
             const started = runPm2(
               ["start", probe, "--name", "ravi-env-new", "--interpreter", process.execPath],
               { RAVI_TEST_PM2_ENV_OVERRIDE: overrideSecret },

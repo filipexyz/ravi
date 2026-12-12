@@ -605,6 +605,18 @@ describe("DaemonCommands --json", () => {
     start("state", true, "/installation.pem");
     rmSync(file);
     start("state", false, "");
+
+    // The restart worker must use the same state even when RAVI_DAEMON_CWD differs from PM2's --cwd.
+    const handoff = spawnSync(process.execPath, [cli, "daemon", "restart", "-m", "CA rotation", "--json"], {
+      cwd: caller,
+      env: { ...env, RAVI_STATE_DIR: "state", RAVI_SESSION_NAME: "main" },
+      encoding: "utf8",
+      timeout: 20_000,
+    });
+    expect(handoff.status).toBe(0);
+    expect(handoff.stdout).toContain('"mode": "handoff"');
+    expect(readFileSync(join(state, "restart-reason.txt"), "utf8")).toContain("CA rotation");
+    expect(existsSync(join(caller, "state", "restart-reason.txt"))).toBe(false);
   }, 90_000);
 
   it("starts a quiet daemon with Bun and without inherited session routing", () => {

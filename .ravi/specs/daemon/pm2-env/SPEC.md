@@ -111,8 +111,15 @@ Prefix: `LC_` followed by upper-case letters only (`LC_ALL`, `LC_CTYPE`) — loc
 
 Bun initializes trust before the service loads its environment file. When creating a daemon registration (including
 restart, upgrade replacement and update), Ravi MUST read this path from the current `<state dir>/.env` with the
-daemon's parsing and override rules. A relative `RAVI_STATE_DIR` MUST resolve against the successor's PM2
-`--cwd` derived from the bundle. Use that absolute directory for both the file read and the registration.
+daemon's parsing and override rules. The file read and the registration MUST use the same state directory.
+
+- For a direct daemon launch, resolve a relative `RAVI_STATE_DIR` against the successor's PM2 `--cwd` derived
+  from the bundle and pass the absolute directory to PM2.
+- For `ravi update`, the CLI resolves a relative directory against its own working directory before launching
+  the supervisor. The supervisor MUST preserve that absolute path across the change of working directory
+  so the daemon uses the same state as the update lock, log, snapshot and result (see [CLI update](../../cli/update/SPEC.md)).
+  With an older CLI that passes a relative path, the supervisor anchors it to its starting directory.
+
 Ravi MUST omit missing, empty, relative or NUL/CR/LF-containing paths. Only the
 path is passed. Ravi does not read or copy the certificate contents into PM2. The operator controls that file and
 MUST keep it and the trust bundle protected. The path is public to readers of the registration.
@@ -133,7 +140,8 @@ Changing or removing the path requires recreating the daemon registration and sa
 - Values: a credential embedded in a URL on the list (see Intent).
 - A `pm2` started by something other than Ravi's own calls: `pm2` run by hand, by an agent's shell command, or as the
   executable of a Ravi App operation (the app's environment, not this list). Those get whatever environment they have.
-- A rollback to an earlier release starts that release's CLI, which hands PM2 its whole environment again.
+- A rollback starts the restored release's CLI. Releases before the PM2 allowlist can forward the entire environment.
+  Releases with the allowlist but without the daemon CA exception omit the CA path even when present in `.env`.
 - A PM2 addressed by its own sockets or ports (`PM2_DAEMON_RPC_PORT`, `PM2_DAEMON_PUB_PORT`) instead of `PM2_HOME`:
   those names are not on the list, so Ravi's calls reach the PM2 of `PM2_HOME` (the default one when unset).
 - A value exported only in the operator's shell and not listed above no longer reaches the daemon or the runner; it

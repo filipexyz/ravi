@@ -521,6 +521,7 @@ type WindowScenario = {
   /** The PATH of the shell that ran the update, as the supervisor inherits it. */
   callerPath?: string;
   installationCa?: string;
+  relativeSupervisorState?: boolean;
   /** Each `pm2 start`: the process, PATH and additional trust bundle its environment carried. */
   onStart?: (name: "ravi" | "ravi-channels", path: string | undefined, ca: string | undefined) => void;
 };
@@ -531,7 +532,10 @@ type WindowScenario = {
  */
 async function rebindWithWindow(scenario: WindowScenario): Promise<{ ok: boolean; windowElapsedMs: number }> {
   const inherited = process.env.RAVI_STATE_DIR;
-  const stateDir = mkdtempSync(join(tmpdir(), "ravi-window-state-"));
+  const originalCwd = process.cwd();
+  const caller = realpathSync(mkdtempSync(join(tmpdir(), "ravi-window-state-")));
+  const stateDir = scenario.relativeSupervisorState ? join(caller, "state") : caller;
+  if (scenario.relativeSupervisorState) mkdirSync(stateDir);
   process.env.RAVI_STATE_DIR = stateDir;
   const inheritedPath = process.env.PATH;
   if (scenario.callerPath !== undefined) process.env.PATH = scenario.callerPath;
@@ -573,7 +577,6 @@ async function rebindWithWindow(scenario: WindowScenario): Promise<{ ok: boolean
     let windowStart: number | null = null;
     const after = (ms: number | undefined) => ms !== undefined && windowStart !== null && t - windowStart >= ms;
     const deps: NonNullable<Parameters<typeof rebindManagedRuntimeProcesses>[2]> = {
-      stateDir,
       bunPath: process.execPath,
       assertPrepared: () => "ready",
       runnerEnv: () => ({}),
@@ -602,6 +605,7 @@ async function rebindWithWindow(scenario: WindowScenario): Promise<{ ok: boolean
           processes = processes.filter((process) => String(process.pm_id) !== args[1]);
         } else if (args[0] === "start") {
           const name = args[args.indexOf("--name") + 1] as "ravi" | "ravi-channels";
+          if (name === "ravi" && scenario.relativeSupervisorState) expect(options?.env?.RAVI_STATE_DIR).toBe(stateDir);
           scenario.onStart?.(name, options?.env?.PATH, options?.env?.NODE_EXTRA_CA_CERTS);
           const envTime = existsSync(envFile) ? statSync(envFile).mtimeMs : 0;
           const startedAt = Math.ceil(Math.max(bundleTime, envTime)) + 1;
@@ -631,18 +635,61 @@ async function rebindWithWindow(scenario: WindowScenario): Promise<{ ok: boolean
       // Read when the window is sized, right after convergence.
       Object.defineProperty(deps, "stabilityDeadlineMs", { get: () => (windowStart ?? t) + deadlineAfterMs });
     }
+    if (scenario.relativeSupervisorState) {
+      mkdirSync(join(next.root, "state"));
+      writeFileSync(join(next.root, "state", ".env"), "NODE_EXTRA_CA_CERTS=/target.pem\n");
+      process.chdir(caller);
+      process.env.RAVI_STATE_DIR = "state";
+      const invocation = buildManagedRuntimeRebindSupervisorInvocation(next.target, processes);
+      expect(invocation.env.RAVI_STATE_DIR).toBe(stateDir);
+      expect(invocation.cwd).toBe(next.root);
+      process.chdir(invocation.cwd);
+      process.env.RAVI_STATE_DIR = invocation.env.RAVI_STATE_DIR;
+      const inheritedRequest = process.env[REBIND_ENV];
+      const inheritedBudget = process.env[MANAGED_RUNTIME_SUPERVISOR_BUDGET_ENV];
+      try {
+        process.env[REBIND_ENV] = invocation.env[REBIND_ENV];
+        process.env[MANAGED_RUNTIME_SUPERVISOR_BUDGET_ENV] = invocation.env[MANAGED_RUNTIME_SUPERVISOR_BUDGET_ENV];
+        const ok = await maybeRunManagedRuntimeRebindFromEnv(
+          () => false,
+          (snapshot, target) => rebindManagedRuntimeProcesses(snapshot, target, deps),
+        );
+        return { ok, windowElapsedMs: windowStart === null ? 0 : t - windowStart };
+      } finally {
+        if (inheritedRequest === undefined) delete process.env[REBIND_ENV];
+        else process.env[REBIND_ENV] = inheritedRequest;
+        if (inheritedBudget === undefined) delete process.env[MANAGED_RUNTIME_SUPERVISOR_BUDGET_ENV];
+        else process.env[MANAGED_RUNTIME_SUPERVISOR_BUDGET_ENV] = inheritedBudget;
+      }
+    }
     const ok = await rebindManagedRuntimeProcesses(previous, next.target, deps);
     return { ok, windowElapsedMs: windowStart === null ? 0 : t - windowStart };
   } finally {
+    if (scenario.relativeSupervisorState) process.chdir(originalCwd);
     if (inheritedPath === undefined) delete process.env.PATH;
     else process.env.PATH = inheritedPath;
     rmSync(next.root, { recursive: true, force: true });
     rmSync(old.root, { recursive: true, force: true });
     if (inherited === undefined) delete process.env.RAVI_STATE_DIR;
     else process.env.RAVI_STATE_DIR = inherited;
-    rmSync(stateDir, { recursive: true, force: true });
+    rmSync(caller, { recursive: true, force: true });
   }
 }
+
+it("the update supervisor keeps the caller's relative state and CA after changing to the target directory", async () => {
+  const starts: Array<[string, string | undefined]> = [];
+  const result = await rebindWithWindow({
+    plan: { stabilityWindowMs: 0 },
+    relativeSupervisorState: true,
+    installationCa: "/caller.pem",
+    onStart: (name, _path, ca) => starts.push([name, ca]),
+  });
+  expect(result.ok).toBe(true);
+  expect(starts).toEqual([
+    ["ravi", "/caller.pem"],
+    ["ravi-channels", undefined],
+  ]);
+});
 
 it("the update passes the installation CA only to the daemon registration", async () => {
   const starts: Array<[string, string | undefined]> = [];
