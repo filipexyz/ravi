@@ -25,6 +25,7 @@
   - The separate daemon CA test uses OpenSSL, a loopback HTTPS server and a real isolated PM2. It checks the
     environment before and after the file reload, TLS, `jlist` and `dump.pm2` on creation, replacement and
     resurrection. After removing the path and recreating the registration, the server certificate must be rejected.
+    The managed runtime launcher job requires PM2 and OpenSSL and runs this file on Linux and on pull request macOS runners.
   - The parity test checks the installation-only name separately from the generic caller list.
 - `bun test src/update-preflight.test.ts` MUST pass, including "the update supervisor keeps the caller's environment;
   only its own pm2 calls get the PM2 list".

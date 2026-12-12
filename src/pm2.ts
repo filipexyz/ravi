@@ -115,7 +115,7 @@ export function knownRuntimeBinDirs(
 }
 
 export interface Pm2EnvOptions {
-  /** Only when creating a daemon registration, including its supervised replacement. */
+  /** Absolute state dir at the daemon’s PM2 cwd, only when creating a daemon registration. */
   daemonStateDir?: string;
   /**
    * The PATH of the registration this process replaces. PM2 gives a new process the environment of whoever
@@ -159,6 +159,7 @@ export function buildPm2Env(
 ): Record<string, string> {
   const env = { ...pm2AllowedEnv(composeRuntimeCliEnv(envOverrides, options)), ...clearedPm2ContextEnv() };
   if (options.daemonStateDir) {
+    if (env.RAVI_STATE_DIR) env.RAVI_STATE_DIR = options.daemonStateDir;
     // Bun sets up trust before cli/env.ts runs. Read the current installation even if the
     // shell, a previous daemon or the update supervisor still holds a different CA.
     const installation: NodeJS.ProcessEnv = Object.create(null);

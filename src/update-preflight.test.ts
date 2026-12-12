@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { Database } from "bun:sqlite";
 import { spawn } from "bun";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { supervisorRefusalCode } from "./cli/commands/update.js";
@@ -538,8 +538,14 @@ async function rebindWithWindow(scenario: WindowScenario): Promise<{ ok: boolean
   const next = runtimePackage("3.261119.9", scenario.targetUnder);
   const old = runtimePackage("3.261019.1");
   try {
-    if (scenario.installationCa)
-      writeFileSync(join(stateDir, ".env"), `NODE_EXTRA_CA_CERTS=${scenario.installationCa}\n`);
+    const envFile = join(stateDir, ".env");
+    const bundleTime = statSync(next.bundlePath).mtimeMs;
+    if (scenario.installationCa) {
+      writeFileSync(envFile, `NODE_EXTRA_CA_CERTS=${scenario.installationCa}\n`);
+      // Force a later write even on a fast filesystem. A bundle-only clock would mark this boot stale.
+      const later = new Date(bundleTime + 2_000);
+      utimesSync(envFile, later, later);
+    }
     const recordedPath = (name: "ravi" | "ravi-channels") => {
       const path = scenario.predecessorPaths?.[name];
       return path === undefined ? {} : { pathEnv: path };
@@ -597,14 +603,15 @@ async function rebindWithWindow(scenario: WindowScenario): Promise<{ ok: boolean
         } else if (args[0] === "start") {
           const name = args[args.indexOf("--name") + 1] as "ravi" | "ravi-channels";
           scenario.onStart?.(name, options?.env?.PATH, options?.env?.NODE_EXTRA_CA_CERTS);
-          const startedAt = Math.ceil(statSync(next.bundlePath).mtimeMs) + 1;
+          const envTime = existsSync(envFile) ? statSync(envFile).mtimeMs : 0;
+          const startedAt = Math.ceil(Math.max(bundleTime, envTime)) + 1;
           const pid = name === "ravi" ? 11 : 21;
           processes.push(managedProcess(name, next.bundlePath, next.root, { pid, createdAt: 2, startedAt }));
           writeRuntimeBootReceipt({
             ...observeRuntimeBoot({
               bundlePath: next.bundlePath,
               runningVersion: next.target.version,
-              envFile: join(stateDir, ".env"),
+              envFile,
               now: startedAt,
             }),
             schemaVersion: 1,

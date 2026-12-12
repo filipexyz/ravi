@@ -111,7 +111,9 @@ Prefix: `LC_` followed by upper-case letters only (`LC_ALL`, `LC_CTYPE`) — loc
 
 Bun initializes trust before the service loads its environment file. When creating a daemon registration (including
 restart, upgrade replacement and update), Ravi MUST read this path from the current `<state dir>/.env` with the
-daemon's parsing and override rules. It MUST omit missing, empty, relative or NUL/CR/LF-containing paths. Only the
+daemon's parsing and override rules. A relative `RAVI_STATE_DIR` MUST resolve against the successor's PM2
+`--cwd` derived from the bundle. Use that absolute directory for both the file read and the registration.
+Ravi MUST omit missing, empty, relative or NUL/CR/LF-containing paths. Only the
 path is passed. Ravi does not read or copy the certificate contents into PM2. The operator controls that file and
 MUST keep it and the trust bundle protected. The path is public to readers of the registration.
 

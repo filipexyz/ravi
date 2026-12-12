@@ -279,7 +279,7 @@ describe("every pm2 spawn passes the allowed environment in the call", () => {
     const source = readFileSync(new URL("./managed-runtime-rebind.ts", import.meta.url), "utf8");
     expect(supervisorCallsUseTheList(source)).toBe(true);
     const mutated = source.replace(
-      "execute(args, buildPm2Env(runtimeEnv, { daemonStateDir: stateDir }), target.cwd)",
+      "execute(args, buildPm2Env(runtimeEnv, { daemonStateDir }), target.cwd)",
       "execute(args, process.env, target.cwd)",
     );
     expect(mutated).not.toBe(source);

@@ -60,7 +60,7 @@ import {
   daemonStatusReturnSchema,
   daemonUpdateReturnSchema,
 } from "./operational-return-schemas.js";
-import { buildDaemonPm2StartArgs, maybeNeuterDaemonStdin } from "../../daemon-stdin.js";
+import { buildDaemonPm2StartArgs, daemonPm2Cwd, maybeNeuterDaemonStdin } from "../../daemon-stdin.js";
 import {
   DAEMON_RESTART_HANDOFF_ENV,
   DAEMON_RESTART_HANDOFF_WORKER_ENV,
@@ -408,7 +408,8 @@ function startDaemonRegistration(
   // A supervised standby has to exist before the running owner is stopped.
   // PM2 refuses that unless the start is forced; the old pm id is deleted later.
   if (force) args.splice(1, 0, "--force");
-  const options = { cwd, inheritPath, daemonStateDir: getRaviStateDir() };
+  const daemonStateDir = resolveHandoffStateDir(process.env, daemonPm2Cwd(bundlePath)) ?? getRaviStateDir();
+  const options = { cwd, inheritPath, daemonStateDir };
   return (quiet ? runPm2Quiet(args, options) : runPm2(args, undefined, options)).status;
 }
 
@@ -799,9 +800,9 @@ export class DaemonCommands {
     if (decision === "handoff") {
       const target = this.requireRuntimeTarget({ build });
       const sessionName = getContext()?.sessionName ?? process.env.RAVI_SESSION_NAME;
-      // The daemon resolves a relative RAVI_STATE_DIR against target.cwd; the reason file, the worker and the
+      // The daemon resolves a relative RAVI_STATE_DIR against its PM2 cwd; the reason file, the worker and the
       // successor must all use that one directory, whatever cwd this caller is in.
-      const handoffStateDir = resolveHandoffStateDir(process.env, target.cwd);
+      const handoffStateDir = resolveHandoffStateDir(process.env, daemonPm2Cwd(target.bundlePath));
       writeRestartReason(message, sessionName, {
         file: getRestartReasonPath(handoffStateDir ? { ...process.env, RAVI_STATE_DIR: handoffStateDir } : process.env),
       });

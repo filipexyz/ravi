@@ -108,8 +108,13 @@ export function maybeNeuterDaemonStdin(argv: readonly string[] = process.argv): 
   return neuterDaemonStdin();
 }
 
+/** PM2 sets the daemon's cwd independently of the directory the CLI spawns PM2 in. */
+export function daemonPm2Cwd(bundlePath: string): string {
+  return resolve(dirname(bundlePath), "../..");
+}
+
 export function buildDaemonPm2StartArgs(input: { bundlePath: string }): string[] {
-  const cwd = resolve(dirname(input.bundlePath), "../..");
+  const cwd = daemonPm2Cwd(input.bundlePath);
   return [
     "start",
     // PM2 rewrites absolute script paths containing spaces into bash commands.

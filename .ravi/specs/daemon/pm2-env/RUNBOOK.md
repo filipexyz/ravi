@@ -28,7 +28,8 @@ not be on a registration created or recreated by this release.
 
 For the daemon only, `NODE_EXTRA_CA_CERTS` may also appear. Set it to an absolute path in the installation's
 `.env` before creating the registration. Recreate the daemon and save after changing or removing that path.
-A shell export alone does not configure the managed daemon's trust roots.
+Starting an existing stopped entry with `pm2 start ravi` reuses its saved environment. Follow the restart and
+save steps below to replace it. A shell export alone does not configure the managed daemon's trust roots.
 
 ## Before the first restart on this release
 
@@ -66,6 +67,7 @@ A registration stored before this release keeps the values PM2 stored until it i
 
 ## A setting stopped reaching the daemon
 
-Put it in `<state dir>/.env`; the daemon and the runner read that file at boot. If the name is a path or a flag the
-daemon needs before it reads the file, add it to `src/pm2-env-allowlist.ts` and to `## Allowed names` in the SPEC,
-never a credential.
+Set it in `<state dir>/.env` for the service to read at boot. For `NODE_EXTRA_CA_CERTS`, follow
+`## Installation-only daemon names` in the SPEC and recreate the daemon registration. Keep it out of the caller list.
+Only a non-secret setting explicitly intended for forwarding from the shell belongs in the caller list in
+`src/pm2-env-allowlist.ts` and `## Allowed names` in the SPEC.
