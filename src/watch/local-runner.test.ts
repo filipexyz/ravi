@@ -1,9 +1,11 @@
 import { describe, expect, it } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import type { LocalCommentObservation, LocalWatchSnapshot } from "./local-events.js";
 import { LocalWatchRunner, type LocalWatchSource } from "./local-runner.js";
+import { readLocalWatchSnapshot } from "./local-state.js";
 import type { WatchNatsPayload, WatchRecord } from "./types.js";
 
 const NOW = Date.parse("2026-12-01T01:00:00Z");
@@ -67,16 +69,16 @@ function harness(options: {
   const deliveredMarks: string[] = [];
   let index = 0;
   const source: LocalWatchSource = {
-    readSnapshot() {
+    async readSnapshot() {
       const current = options.snapshots[Math.min(index, options.snapshots.length - 1)]!;
       index += 1;
       return current;
     },
-    readDeparted(_repo, numbers) {
+    async readDeparted(_repo, numbers) {
       departedCalls.push(numbers);
       return options.departed?.(numbers) ?? {};
     },
-    readComments(_repo, numbers) {
+    async readComments(_repo, numbers) {
       commentCalls.push(numbers);
       return options.comments?.(numbers) ?? [];
     },
@@ -430,4 +432,74 @@ describe("local watch runner", () => {
       h.cleanup();
     }
   });
+});
+
+describe("local watch polling while the daemon is busy", () => {
+  it("runs a timer while a real child waits and rejects overlapping ticks", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "watch-gh-"));
+    const ghExecutable = join(dir, "gh");
+    const watch = makeWatch();
+    const runner = new LocalWatchRunner({ stateDir: dir, ghExecutable, listLocalWatches: () => [watch] });
+    // Use an absolute path. A synchronous call cannot see the
+    // timer's reply and the finite loop makes that regression fail closed.
+    writeFileSync(
+      ghExecutable,
+      `#!/bin/sh
+cd "\${0%/*}" || exit 1
+if [ "$1" = pr ]; then
+  : > waiting
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    [ -f reply ] && break
+    /bin/sleep 0.05
+  done
+  [ -f reply ] || exit 1
+fi
+echo '[]'
+`,
+      { mode: 0o700 },
+    );
+    try {
+      await runner.start();
+      const poll = runner.tick();
+      await delay(5);
+      for (let i = 0; i < 100 && !existsSync(join(dir, "waiting")); i++) await delay(5);
+      expect(existsSync(join(dir, "waiting"))).toBe(true);
+      expect((await runner.tick()).watchesScanned).toBe(0);
+      writeFileSync(join(dir, "reply"), "");
+      expect(await poll).toEqual({ watchesScanned: 1, eventsPublished: 0, errors: 0 });
+      expect(readLocalWatchSnapshot(watch.id, join(dir, "watch-local"))).not.toBeNull();
+    } finally {
+      await runner.stop();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  for (const change of ["stop", "remove", "replace"] as const) {
+    it(`discards stale results after ${change} during a read`, async () => {
+      const dir = mkdtempSync(join(tmpdir(), "watch-stale-"));
+      const watch = makeWatch();
+      let watches = [watch];
+      let resolve!: (value: LocalWatchSnapshot) => void;
+      const pending = new Promise<LocalWatchSnapshot>((done) => {
+        resolve = done;
+      });
+      const runner = new LocalWatchRunner({
+        stateDir: dir,
+        listLocalWatches: () => watches,
+        source: { readSnapshot: () => pending, readDeparted: async () => ({}) },
+      });
+      try {
+        await runner.start();
+        const poll = runner.tick();
+        if (change === "stop") await runner.stop();
+        else watches = change === "remove" ? [] : [{ ...watch, updatedAt: watch.updatedAt + 1 }];
+        resolve(snapshot([{ number: 1 }]));
+        expect(await poll).toEqual({ watchesScanned: 1, eventsPublished: 0, errors: 0 });
+        expect(readLocalWatchSnapshot(watch.id, join(dir, "watch-local"))).toBeNull();
+      } finally {
+        await runner.stop();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  }
 });

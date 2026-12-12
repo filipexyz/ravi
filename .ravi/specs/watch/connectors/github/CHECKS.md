@@ -27,6 +27,10 @@ Simulate provider events and verify derived event types:
 
 ## Local Polling Checks
 
+- A local test child waits for a timer on the daemon event loop. A second
+  tick skips the active poll. Stopping the runner, removing or replacing a
+  watch during a read leaves no stale snapshot (`src/watch/local-runner.test.ts`).
+
 - Polling stores per-endpoint cursors and ETags.
 - `304 Not Modified` emits no event.
 - Overlapping endpoint windows dedupe before NATS publish.

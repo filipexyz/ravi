@@ -11,8 +11,9 @@
  * Console, para que filtros e triggers funcionem igual.
  */
 
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import { latestConsoleWatchItemAt } from "../inbox/inbox-db.js";
 import { nats } from "../nats.js";
 import { logger } from "../utils/logger.js";
@@ -45,7 +46,7 @@ export interface LocalWatchTickResult {
 }
 
 export interface LocalWatchSource {
-  readSnapshot(repo: string): LocalWatchSnapshot;
+  readSnapshot(repo: string): Promise<LocalWatchSnapshot>;
   /**
    * Comentários recentes das PRs abertas.
    *
@@ -53,7 +54,7 @@ export interface LocalWatchSource {
    * watch que assina o evento de comentário. `null` = não deu pra ler (não
    * afirmamos nada, o estado anterior fica).
    */
-  readComments?(repo: string, openPullRequests: number[]): LocalCommentObservation[] | null;
+  readComments?(repo: string, openPullRequests: number[]): Promise<LocalCommentObservation[] | null>;
   /**
    * Estado final das PRs que saíram da lista de abertas desde a última leitura.
    *
@@ -61,11 +62,13 @@ export interface LocalWatchSource {
    * abertas, e o estado final só existe numa consulta específica. A interface
    * separa de propósito — só consultamos quando alguma PR realmente saiu.
    */
-  readDeparted(repo: string, numbers: number[]): Record<string, DepartedPullRequest>;
+  readDeparted(repo: string, numbers: number[]): Promise<Record<string, DepartedPullRequest>>;
 }
 export interface LocalWatchRunnerOptions {
   intervalMs?: number;
   source?: LocalWatchSource;
+  /** Absolute test executable or the installed gh on PATH. */
+  ghExecutable?: string;
   listLocalWatches?: () => WatchRecord[];
   publish?: (subject: string, payload: WatchNatsPayload) => Promise<void>;
   /** Injetável para teste: sem fake, o teste escreveria no banco de verdade. */
@@ -135,16 +138,16 @@ function trailingNumber(value: string | undefined): number | null {
  * Um comentário em PR fechada não interessa ao acompanhamento, e o número da PR
  * só existe na URL (`issue_url` / `pull_request_url`), não no corpo do comentário.
  */
-function readRecentComments(
-  runner: (args: string[]) => string,
+async function readRecentComments(
+  runner: (args: string[]) => Promise<string>,
   repo: string,
   openPullRequests: Set<number>,
-): LocalCommentObservation[] | null {
+): Promise<LocalCommentObservation[] | null> {
   const observed: LocalCommentObservation[] = [];
-  const read = (endpoint: "issues" | "pulls"): Array<GhIssueComment & GhReviewComment> | null => {
+  const read = async (endpoint: "issues" | "pulls"): Promise<Array<GhIssueComment & GhReviewComment> | null> => {
     try {
       return parseJson<Array<GhIssueComment & GhReviewComment>>(
-        runner(["api", `repos/${repo}/${endpoint}/comments?${RECENT_COMMENTS_QUERY}`]),
+        await runner(["api", `repos/${repo}/${endpoint}/comments?${RECENT_COMMENTS_QUERY}`]),
       );
     } catch {
       // Sem leitura de comentário não afirmamos nada: o estado anterior fica.
@@ -152,7 +155,7 @@ function readRecentComments(
     }
   };
 
-  const issueComments = read("issues");
+  const issueComments = await read("issues");
   if (issueComments === null) return null;
   for (const comment of issueComments) {
     const number = trailingNumber(comment.issue_url);
@@ -168,7 +171,7 @@ function readRecentComments(
     });
   }
 
-  const reviewComments = read("pulls");
+  const reviewComments = await read("pulls");
   if (reviewComments === null) return null;
   for (const comment of reviewComments) {
     const number = trailingNumber(comment.pull_request_url);
@@ -192,12 +195,12 @@ function readRecentComments(
  * (duas chamadas por repo por tick), e comentário acrescenta duas chamadas só para
  * watch que assina o evento.
  */
-export function createGhLocalWatchSource(runner: (args: string[]) => string): LocalWatchSource {
+export function createGhLocalWatchSource(runner: (args: string[]) => Promise<string>): LocalWatchSource {
   return {
-    readSnapshot(repo: string) {
+    async readSnapshot(repo: string) {
       const prs =
         parseJson<GhPullRequest[]>(
-          runner([
+          await runner([
             "pr",
             "list",
             "--repo",
@@ -213,7 +216,7 @@ export function createGhLocalWatchSource(runner: (args: string[]) => string): Lo
         ) ?? [];
       const runs =
         parseJson<GhWorkflowRun[]>(
-          runner([
+          await runner([
             "run",
             "list",
             "--repo",
@@ -265,12 +268,12 @@ export function createGhLocalWatchSource(runner: (args: string[]) => string): Lo
     readComments(repo: string, openPullRequests: number[]) {
       return readRecentComments(runner, repo, new Set(openPullRequests));
     },
-    readDeparted(repo: string, numbers: number[]) {
+    async readDeparted(repo: string, numbers: number[]) {
       const departed: Record<string, DepartedPullRequest> = {};
       for (const number of numbers) {
         try {
           const parsed = parseJson<{ state?: string; title?: string; url?: string }>(
-            runner(["pr", "view", String(number), "--repo", repo, "--json", "state,title,url"]),
+            await runner(["pr", "view", String(number), "--repo", repo, "--json", "state,title,url"]),
           );
           if (!parsed?.state) continue;
           departed[String(number)] = {
@@ -373,9 +376,10 @@ export class LocalWatchRunner {
   }
   private timer: ReturnType<typeof setTimeout> | null = null;
   private running = false;
-  private processing = false;
   private readonly intervalMs: number;
-  private readonly source: LocalWatchSource;
+  private readonly source?: LocalWatchSource;
+  private readonly ghExecutable: string;
+  private activePoll?: AbortController;
   private readonly listLocalWatches: () => WatchRecord[];
   private readonly publish: (subject: string, payload: WatchNatsPayload) => Promise<void>;
   private readonly markEventDelivered: (watchId: string) => void;
@@ -385,7 +389,8 @@ export class LocalWatchRunner {
 
   constructor(options: LocalWatchRunnerOptions = {}) {
     this.intervalMs = options.intervalMs ?? resolveLocalWatchIntervalMs();
-    this.source = options.source ?? createGhLocalWatchSource(defaultGhRunner);
+    this.source = options.source;
+    this.ghExecutable = options.ghExecutable ?? "gh";
     this.listLocalWatches =
       options.listLocalWatches ?? (() => listWatches({ provider: "github", status: "active" }).items);
     this.publish = options.publish ?? ((subject, payload) => nats.emit(subject, { ...payload }));
@@ -405,6 +410,7 @@ export class LocalWatchRunner {
   async stop(): Promise<void> {
     if (!this.running) return;
     this.running = false;
+    this.activePoll?.abort();
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = null;
@@ -413,49 +419,63 @@ export class LocalWatchRunner {
   }
 
   async tick(): Promise<LocalWatchTickResult> {
-    if (!this.running || this.processing) return { watchesScanned: 0, eventsPublished: 0, errors: 0 };
-    this.processing = true;
+    if (!this.running || this.activePoll) return { watchesScanned: 0, eventsPublished: 0, errors: 0 };
+    const poll = new AbortController();
+    this.activePoll = poll;
+    const source =
+      this.source ?? createGhLocalWatchSource((args) => defaultGhRunner(this.ghExecutable, args, poll.signal));
     const result: LocalWatchTickResult = { watchesScanned: 0, eventsPublished: 0, errors: 0 };
     try {
       const watches = this.listLocalWatches();
       for (const watch of watches) {
+        if (poll.signal.aborted) break;
         // Um watch local só é útil para provider que a gente sabe pollar.
         if (watch.placement !== "local" || watch.provider !== "github") continue;
         result.watchesScanned += 1;
         try {
-          const consoleCovered = consoleCoveredEventTypes(watches, watch.provider, watch.resourceRef, {
-            now: this.now(),
-            lastConsoleDeliveryAt: this.lastConsoleDeliveryAt,
-          });
-          result.eventsPublished += await this.pollWatch(watch, consoleCovered);
+          result.eventsPublished += await this.pollWatch(watch, source, poll.signal);
         } catch (error) {
+          if (poll.signal.aborted) break;
           result.errors += 1;
           log.warn("Local watch poll failed", { watchId: watch.id, resourceRef: watch.resourceRef, error });
         }
       }
     } finally {
-      this.processing = false;
+      this.activePoll = undefined;
       this.armTimer(this.intervalMs);
     }
     return result;
   }
 
-  private async pollWatch(watch: WatchRecord, consoleCovered: Set<string> = new Set()): Promise<number> {
+  private async pollWatch(watch: WatchRecord, source: LocalWatchSource, signal: AbortSignal): Promise<number> {
     const repo = watch.resourceRef.trim();
     if (!repo) return 0;
 
     const previous = this.readSnapshotState(watch.id);
-    const snapshot = this.source.readSnapshot(repo);
+    const snapshot = await source.readSnapshot(repo);
+    signal.throwIfAborted();
     // Só pergunta o estado final de quem de fato saiu da lista de abertas.
     const departedNumbers = departedNumbersBetween(previous, snapshot);
-    const departed = departedNumbers.length > 0 ? this.source.readDeparted(repo, departedNumbers) : {};
+    const departed = departedNumbers.length > 0 ? await source.readDeparted(repo, departedNumbers) : {};
+    signal.throwIfAborted();
     // Comentário é caro (duas chamadas) e só quem assina paga.
     const comments = watch.eventTypes.includes(PULL_REQUEST_COMMENT_EVENT)
-      ? (this.source.readComments?.(
+      ? await source.readComments?.(
           repo,
           Object.values(snapshot.pullRequests).map((pullRequest) => pullRequest.number),
-        ) ?? undefined)
+        )
       : undefined;
+    signal.throwIfAborted();
+    // While gh was running a watch could have been removed, replaced or
+    // disabled. Never recreate a discarded snapshot or publish a stale result.
+    const current = this.listLocalWatches();
+    const live = current.find((item) => item.id === watch.id);
+    if (!live || live.status !== "active" || live.createdAt !== watch.createdAt || live.updatedAt !== watch.updatedAt)
+      return 0;
+    const consoleCovered = consoleCoveredEventTypes(current, watch.provider, watch.resourceRef, {
+      now: this.now(),
+      lastConsoleDeliveryAt: this.lastConsoleDeliveryAt,
+    });
     const { events, snapshot: next } = deriveLocalGitHubEvents(repo, {
       previous,
       current: snapshot,
@@ -524,18 +544,15 @@ export class LocalWatchRunner {
   }
 }
 
-function defaultGhRunner(args: string[]): string {
-  // `require` dentro de módulo ESM depende do bundler resolver: no bundle do
-  // daemon isso é bomba-relógio. Import estático de node:child_process é barato e
-  // não depende de shim.
-  //
-  // Timeout existe porque este runner roda dentro do tick do poller: um `gh`
-  // travado (rede, prompt de auth) pararia o poll de todos os watches.
-  return execFileSync("gh", args, {
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-    timeout: 20_000,
-  }) as string;
+const execFileAsync = promisify(execFile);
+
+// Polls share the daemon event loop. Wait for one child at a time without
+// blocking unrelated timers, deliveries or lease renewals on network I/O.
+async function defaultGhRunner(executable: string, args: string[], signal: AbortSignal): Promise<string> {
+  signal.throwIfAborted();
+  const request = execFileAsync(executable, args, { encoding: "utf8", timeout: 20_000, signal });
+  request.child.stdin?.end();
+  return (await request).stdout;
 }
 
 export function resolveLocalWatchIntervalMs(value = process.env.RAVI_WATCH_LOCAL_INTERVAL_MS): number {

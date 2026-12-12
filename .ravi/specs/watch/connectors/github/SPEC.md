@@ -313,6 +313,11 @@ Local placement MUST NOT persist raw GitHub tokens inside the watch record.
 
 ## Local Polling Strategy
 
+The local runner MUST await GitHub subprocesses asynchronously so a slow
+network request cannot block unrelated timers or deliveries in the daemon.
+It MUST bound each call, keep one tick in flight and discard results if
+the runner stops or the watch changes during a read.
+
 Local polling MUST use provider-specific endpoints, not only the repository
 events feed, when the user asks for fine-grained events.
 
