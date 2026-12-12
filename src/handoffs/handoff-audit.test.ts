@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { closeSessionStore, getOrCreateSession } from "../router/sessions.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { dbCreateTrigger, dbDeleteTrigger, dbUpdateTrigger } from "../triggers/triggers-db.js";
@@ -95,7 +95,7 @@ describe("sessions handoffs --audit: each open wait judged against its PR, repor
     for (const w of [ended, moved, live, plain, unread]) expect(getHandoff(w.id)?.status).toBe("open");
   });
 
-  it("stops at the PR cap and at the time budget, and says which limit it hit", async () => {
+  it("stops at the PR cap and names the limit", async () => {
     await wait("merge", `filipexyz/ravi#71@${HEAD}`);
     await wait("merge", `filipexyz/ravi#72@${HEAD}`);
     const capped = await auditHandoffPullRequests(listHandoffs(), async () => ({ state: "open", headSha: HEAD }), {
@@ -105,23 +105,42 @@ describe("sessions handoffs --audit: each open wait judged against its PR, repor
     });
     expect(capped.findings.map((f) => f.verdict).sort()).toEqual(["live", "unread"]);
     expect(capped.findings.find((f) => f.verdict === "unread")?.reason).toBe("audit PR limit reached (1 PRs per run)");
-    // A slow GitHub: the audit answers inside its budget instead of outlasting the caller's request time.
-    const started = Date.now();
-    let calls = 0;
-    const slow = await auditHandoffPullRequests(
-      listHandoffs(),
-      () => {
-        calls++;
-        return new Promise((resolve) => setTimeout(() => resolve({ state: "open", headSha: HEAD }), 200));
-      },
-      { budgetMs: 50, now: LATER, followedRepositories: FOLLOWED },
-    );
-    expect(Date.now() - started).toBeLessThan(1_000);
-    expect(slow.findings.every((f) => f.verdict === "unread")).toBe(true);
-    expect(slow.findings.map((f) => f.reason)).toContain("audit time budget reached (0.05 s per run)");
-    // Once the budget is spent no further read starts.
-    expect(calls).toBe(1);
   });
+
+  for (const elapsed of [49, 50, 51]) {
+    it(`bounds slow reads by the remaining budget at ${elapsed} ms of 50 ms`, async () => {
+      await wait("merge", `filipexyz/ravi#71@${HEAD}`);
+      await wait("merge", `filipexyz/ravi#72@${HEAD}`);
+      const waits = listHandoffs();
+      // A timer can fire while Date.now() still shows 1 ms left. Control the deadline
+      // clock independently of the real read timeout and the elapsed-time assertion.
+      const clock = spyOn(Date, "now").mockReturnValue(T0);
+      try {
+        const started = performance.now();
+        let calls = 0;
+        const slow = await auditHandoffPullRequests(
+          waits,
+          () => {
+            calls++;
+            clock.mockReturnValue(T0 + elapsed);
+            return new Promise<never>(() => {});
+          },
+          { budgetMs: 50, now: LATER, followedRepositories: FOLLOWED },
+        );
+        expect(performance.now() - started).toBeLessThan(1_000);
+        expect(slow.findings.map((f) => f.verdict)).toEqual(["unread", "unread"]);
+        expect(slow.findings.map((f) => f.reason)).toEqual([
+          "PR state read timed out after 0.05 s",
+          elapsed < 50 ? "PR state read timed out after 0.001 s" : "audit time budget reached (0.05 s per run)",
+        ]);
+        expect(calls).toBe(elapsed < 50 ? 2 : 1);
+        expect(slow.readFailures).toBe(calls);
+      } finally {
+        clock.mockRestore();
+      }
+    });
+  }
+
   it("the audit prints a read failure redacted like any other diagnostic", async () => {
     await wait("merge", `filipexyz/ravi#70@${HEAD}`);
     const secret = `ghp_${"x".repeat(36)}`;
