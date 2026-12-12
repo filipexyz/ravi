@@ -322,16 +322,13 @@ export function resolveUncertainDecisionDelivery(decisionId: string, outcome: st
 }
 
 /**
- * Whether the thread's root is a card the Ravi posted (the only root that can carry decision buttons). Fixed for the
- * thread's life, unlike which decisions the card shows at a given moment: the notice is written once and frozen, so it
- * never depends on the card's current state.
+ * Whether the thread's root is a card the Ravi posted (the only root that can carry decision buttons): its source is
+ * `action`. That is fixed for the thread's life, unlike which decisions the card shows at a given moment: the notice is
+ * written once and frozen, so it never depends on the card's current state. An `action` thread always has its initial
+ * prompt (required at creation), and a delivered question's thread always has its root id (`requireDecisionThread`).
  */
-function threadRootIsRaviCard(record: {
-  source?: string | null;
-  initialPrompt?: string | null;
-  providerThreadId?: string | null;
-}): boolean {
-  return record.source === "action" && Boolean(record.initialPrompt) && Boolean(record.providerThreadId);
+function threadRootIsRaviCard(record: { source?: string | null }): boolean {
+  return record.source === "action";
 }
 
 /**
