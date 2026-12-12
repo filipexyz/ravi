@@ -208,7 +208,7 @@ function runPm2Quiet(args: string[], options: { cwd?: string } & Pm2EnvOptions =
     stdio: ["ignore", "pipe", "pipe"],
     encoding: "utf-8",
     cwd: options.cwd,
-    env: buildPm2Env(undefined, { inheritPath: options.inheritPath }),
+    env: buildPm2Env(undefined, options),
   });
   return { status: result.status ?? 1 };
 }
@@ -397,12 +397,19 @@ function requirePm2() {
   }
 }
 
-function startDaemonPm2Args(bundlePath: string, options: { force?: boolean } = {}): string[] {
+function startDaemonRegistration(
+  target: { bundlePath: string; cwd: string },
+  quiet: boolean,
+  inheritPath?: string | null,
+  force = false,
+): number {
+  const { bundlePath, cwd } = target;
   const args = buildDaemonPm2StartArgs({ bundlePath });
   // A supervised standby has to exist before the running owner is stopped.
   // PM2 refuses that unless the start is forced; the old pm id is deleted later.
-  if (options.force) args.splice(1, 0, "--force");
-  return args;
+  if (force) args.splice(1, 0, "--force");
+  const options = { cwd, inheritPath, daemonStateDir: getRaviStateDir() };
+  return (quiet ? runPm2Quiet(args, options) : runPm2(args, undefined, options)).status;
 }
 
 /**
@@ -677,12 +684,7 @@ export class DaemonCommands {
     // Clean up old launchd/systemd if present
     this.cleanupLegacyServices({ silent: Boolean(asJson) });
 
-    const args = startDaemonPm2Args(target.bundlePath);
-    // A recreated registration keeps the PATH its predecessor ran with, as the other recreations do.
-    const inheritPath = replacement.pathEnv;
-    const { status } = asJson
-      ? runPm2Quiet(args, { cwd: target.cwd, inheritPath })
-      : runPm2(args, undefined, { cwd: target.cwd, inheritPath });
+    const status = startDaemonRegistration(target, Boolean(asJson), replacement.pathEnv);
     // Saved, or the next PM2 resurrect (a reboot with `pm2 startup`) brings the earlier registration back.
     if (status === 0 && replaced && persistPm2ProcessList() !== 0)
       console.error(
@@ -884,8 +886,7 @@ export class DaemonCommands {
     // Read before the upgrade restart removes the registration: the new daemon keeps that process's PATH.
     const predecessor = getPm2Processes().find((process) => process.name === PM2_PROCESS_NAME);
     const predecessorPath = predecessor?.pathEnv ?? null;
-    const runPm2Status = (args: string[], cwd?: string, inheritPath?: string | null) =>
-      (asJson ? runPm2Quiet(args, { cwd, inheritPath }) : runPm2(args, undefined, { cwd, inheritPath })).status;
+    const runPm2Status = (args: string[]) => (asJson ? runPm2Quiet(args) : runPm2(args)).status;
     if (readiness === "adopt-on-start") {
       // No overlap here: the new daemon only adopts once every legacy writer is gone.
       const upgrade = await performUpgradeRestart({
@@ -904,7 +905,7 @@ export class DaemonCommands {
           if (name === PM2_PROCESS_NAME && predecessor) recordReplacedDaemonRegistration(predecessor);
           return runPm2Status(["delete", name]);
         },
-        startNew: () => runPm2Status(startDaemonPm2Args(target.bundlePath), target.cwd, predecessorPath),
+        startNew: () => startDaemonRegistration(target, Boolean(asJson), predecessorPath),
         daemonReady: () => {
           const daemon = getPm2Processes({ strict: true }).find(
             (process) => process.name === PM2_PROCESS_NAME && process.status === "online",
@@ -957,10 +958,11 @@ export class DaemonCommands {
           })),
       // The standby starts while the predecessor is still registered: it keeps that process's PATH.
       start: ({ force }) =>
-        runPm2Status(
-          startDaemonPm2Args(target.bundlePath, { force }),
-          target.cwd,
+        startDaemonRegistration(
+          target,
+          Boolean(asJson),
           getPm2Processes().find((process) => process.name === PM2_PROCESS_NAME)?.pathEnv,
+          force,
         ),
       deletePmId: (pmId) => runPm2Status(["delete", String(pmId)]),
       save: () => persistPm2ProcessList(),

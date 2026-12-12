@@ -22,6 +22,10 @@
     case checks the new registration and both rotated dumps, preserves `RAVI_STATE_DIR`, and observes the probe load
     its file value. It does not run `pm2
     resurrect`, an upgrade restart that adopts a registration, or a full daemon boot.
+  - The separate daemon CA test uses OpenSSL, a loopback HTTPS server and a real isolated PM2. It checks the
+    environment before and after the file reload, TLS, `jlist` and `dump.pm2` on creation, replacement and
+    resurrection. After removing the path and recreating the registration, the server certificate must be rejected.
+  - The parity test checks the installation-only name separately from the generic caller list.
 - `bun test src/update-preflight.test.ts` MUST pass, including "the update supervisor keeps the caller's environment;
   only its own pm2 calls get the PM2 list".
 - `bun test src/pm2.test.ts src/daemon-stdin.test.ts src/channels/pm2-env.test.ts` MUST pass.

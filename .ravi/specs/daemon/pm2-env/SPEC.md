@@ -35,7 +35,7 @@ registration metadata (`PM2_USAGE`, `PWD`, `unique_id`, the process name). Both 
 state-directory `.env` at boot (`src/cli/env.ts`, with override); the real-PM2 test observes its probe recover one file
 value using `RAVI_STATE_DIR`.
 
-The guarantee does not inspect values: a name on the list is copied whole. A URL on the list (`NATS_URL`,
+The caller list filters by name only. A URL on the list (`NATS_URL`,
 `OMNI_API_URL`) with credentials embedded in it would reach PM2. Do not put credentials in those URLs; the broker's
 role credentials live in files under the state directory (`src/nats-auth.ts`).
 
@@ -104,6 +104,21 @@ role credentials live in files under the state directory (`src/nats-auth.ts`).
 - `RAVI_SLACK_WORKING_REACTION` — channel runner behavior kept across recreations.
 
 Prefix: `LC_` followed by upper-case letters only (`LC_ALL`, `LC_CTYPE`) — locale categories.
+
+## Installation-only daemon names
+
+- `NODE_EXTRA_CA_CERTS` — absolute path to the installation's additional trust roots, visible in PM2 and its dumps.
+
+Bun initializes trust before the service loads its environment file. When creating a daemon registration (including
+restart, upgrade replacement and update), Ravi MUST read this path from the current `<state dir>/.env` with the
+daemon's parsing and override rules. It MUST omit missing, empty, relative or NUL/CR/LF-containing paths. Only the
+path is passed. Ravi does not read or copy the certificate contents into PM2. The operator controls that file and
+MUST keep it and the trust bundle protected. The path is public to readers of the registration.
+
+Shell values, overrides and previous registrations MUST NOT supply the path. Runner registrations and PM2
+administrative calls MUST NOT receive this addition. `SSL_CERT_FILE`, `NODE_OPTIONS` and `NODE_TLS_REJECT_UNAUTHORIZED`
+remain outside both lists. TLS verification stays enabled. A saved registration carries its path through resurrection.
+Changing or removing the path requires recreating the daemon registration and saving again.
 
 ## Not part of this contract
 

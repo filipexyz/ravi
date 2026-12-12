@@ -690,7 +690,7 @@ export async function rebindManagedRuntimeProcesses(
         start: ({ force }) => {
           const args = [...daemonStart.args];
           if (force) args.splice(args.indexOf("--"), 0, "--force");
-          return execute(args, runtimeEnv, target.cwd);
+          return execute(args, buildPm2Env(runtimeEnv, { daemonStateDir: stateDir }), target.cwd);
         },
         deletePmId: (pmId) => execute(["delete", String(pmId)]),
         save,

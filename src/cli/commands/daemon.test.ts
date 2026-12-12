@@ -63,6 +63,7 @@ function statefulFakePm2Script(): string {
     FAKE_PM2_ENV_PRELUDE,
     'printf "%s\\n" "$*" >> "$DAEMON_TEST_PM2_LOG"',
     'if [ "$1" = "start" ]; then date +%s000 > "$DAEMON_TEST_STARTED"; fi',
+    'if [ "$1" = "start" ]; then printf "%s\\n" "$NODE_EXTRA_CA_CERTS" >> "$DAEMON_TEST_PM2_LOG.start-ca"; fi',
     // The PATH each `pm2 start` was given: what the new process will run with.
     'if [ "$1" = "start" ]; then printf "%s\\n" "$PATH" >> "$DAEMON_TEST_PM2_LOG.start-path"; fi',
     'if [ "$1" = "delete" ]; then printf "%s\\n" "$2" >> "$DAEMON_TEST_DELETED"; fi',
@@ -406,6 +407,7 @@ describe("daemon runtime target", () => {
       RAVI_SESSION_NAME: "main",
       RAVI_DAEMON_RESTART_POLL_MS: "20",
     });
+    writeFileSync(join(tempRoot, "state", ".env"), "NODE_EXTRA_CA_CERTS=/installation.pem\n");
     const result = spawnSync("bun", ["src/cli/index.ts", "daemon", "restart", "-m", "keep the path", "--json"], {
       cwd: process.cwd(),
       encoding: "utf8",
@@ -416,6 +418,7 @@ describe("daemon runtime target", () => {
     const started = readFileSync(`${pm2LogPath}.start-path`, "utf8").trim().split("\n");
     expect(started).toHaveLength(1);
     const entries = started[0]!.split(delimiter);
+    expect(readFileSync(`${pm2LogPath}.start-ca`, "utf8").trim()).toBe("/installation.pem");
     expect(entries).toContain("/opt/login-only/bin");
     // Appended: the caller's own directories still come first.
     expect(entries.indexOf("/opt/login-only/bin")).toBeGreaterThan(entries.indexOf(fakeBinDir));

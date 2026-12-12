@@ -520,8 +520,9 @@ type WindowScenario = {
   targetUnder?: string;
   /** The PATH of the shell that ran the update, as the supervisor inherits it. */
   callerPath?: string;
-  /** Each `pm2 start`: the process and the PATH its environment carried. */
-  onStart?: (name: "ravi" | "ravi-channels", path: string | undefined) => void;
+  installationCa?: string;
+  /** Each `pm2 start`: the process, PATH and additional trust bundle its environment carried. */
+  onStart?: (name: "ravi" | "ravi-channels", path: string | undefined, ca: string | undefined) => void;
 };
 
 /**
@@ -537,6 +538,8 @@ async function rebindWithWindow(scenario: WindowScenario): Promise<{ ok: boolean
   const next = runtimePackage("3.261119.9", scenario.targetUnder);
   const old = runtimePackage("3.261019.1");
   try {
+    if (scenario.installationCa)
+      writeFileSync(join(stateDir, ".env"), `NODE_EXTRA_CA_CERTS=${scenario.installationCa}\n`);
     const recordedPath = (name: "ravi" | "ravi-channels") => {
       const path = scenario.predecessorPaths?.[name];
       return path === undefined ? {} : { pathEnv: path };
@@ -593,7 +596,7 @@ async function rebindWithWindow(scenario: WindowScenario): Promise<{ ok: boolean
           processes = processes.filter((process) => String(process.pm_id) !== args[1]);
         } else if (args[0] === "start") {
           const name = args[args.indexOf("--name") + 1] as "ravi" | "ravi-channels";
-          scenario.onStart?.(name, options?.env?.PATH);
+          scenario.onStart?.(name, options?.env?.PATH, options?.env?.NODE_EXTRA_CA_CERTS);
           const startedAt = Math.ceil(statSync(next.bundlePath).mtimeMs) + 1;
           const pid = name === "ravi" ? 11 : 21;
           processes.push(managedProcess(name, next.bundlePath, next.root, { pid, createdAt: 2, startedAt }));
@@ -633,6 +636,20 @@ async function rebindWithWindow(scenario: WindowScenario): Promise<{ ok: boolean
     rmSync(stateDir, { recursive: true, force: true });
   }
 }
+
+it("the update passes the installation CA only to the daemon registration", async () => {
+  const starts: Array<[string, string | undefined]> = [];
+  const result = await rebindWithWindow({
+    plan: { stabilityWindowMs: 0 },
+    installationCa: "/installation.pem",
+    onStart: (name, _path, ca) => starts.push([name, ca]),
+  });
+  expect(result.ok).toBe(true);
+  expect(starts).toEqual([
+    ["ravi", "/installation.pem"],
+    ["ravi-channels", undefined],
+  ]);
+});
 
 describe("the update's successors keep the PATH of the processes they replace", () => {
   // `ravi update` run over a non-interactive SSH command: no ~/.bun/bin, where `omni` and the other global tools live.

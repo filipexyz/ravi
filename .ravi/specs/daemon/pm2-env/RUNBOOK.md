@@ -26,6 +26,10 @@ Compare by eye. A name may stay on a registration when it is on `## Allowed name
 `unique_id`, the process name). A name from `.env` or a credential exported in the shell that is none of these should
 not be on a registration created or recreated by this release.
 
+For the daemon only, `NODE_EXTRA_CA_CERTS` may also appear. Set it to an absolute path in the installation's
+`.env` before creating the registration. Recreate the daemon and save after changing or removing that path.
+A shell export alone does not configure the managed daemon's trust roots.
+
 ## Before the first restart on this release
 
 A value exported only in the shell that restarts Ravi (not in `<state dir>/.env`, not on the allowed list) stops
