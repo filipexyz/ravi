@@ -317,8 +317,8 @@ export function ensureAgentCeilingCapability(input: EnsureAgentCeilingInput): En
     message: result.keptBehindBreakGlass
       ? `Não gravei ${formatCanonicalCapability(capability)} no teto do agente ${input.agentId}: hoje ela só vem do curinga de break-glass, que fica retido no turno de pessoas sem grant de chat. Gravá-la explícita liberaria isso para qualquer pessoa sem grant de chat que fale com este agente. Segue valendo nos turnos que não são de pessoa (operador, cron, o próprio agente). ${
           isBreakGlassCapability(capability)
-            ? `Para uma pessoa num chat, peça acesso total com aprovação do dono: ravi permissions request full-access --to contact:<id> --chat <chat> --agent ${input.agentId}.`
-            : `Para liberar a uma pessoa, conceda no chat dela: ravi permissions allow <perfil> --to contact:<id> --chat <chat> --agent ${input.agentId} --capabilities ${formatCanonicalCapability(capability)}.`
+            ? `Para uma pessoa num chat, peça acesso total com aprovação do dono: ravi permissions request full-access --to contact:<id> --chat <chat> --agent ${input.agentId} --execute. A aprovação concede acesso total (admin:system:*) a essa pessoa nesse chat, não só ${formatCanonicalCapability(capability)}.`
+            : `Para liberar a uma pessoa, conceda no chat dela: ravi permissions allow <perfil> --to contact:<id> --chat <chat> --agent ${input.agentId} --capabilities ${formatCanonicalCapability(capability)} --apply.`
         }`
       : !result.changed
         ? "Agent runtime ceiling already includes this capability."

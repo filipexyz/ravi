@@ -107,3 +107,7 @@
   the wildcard (`execute:executable:<x>`, `admin:system:<x>`) unwritten with the
   message, the preview included; a person with no grant in another chat MUST
   stay held from it (`agent-ceiling-explicit.test.ts`).
+- On an agent `full-access` only through its profile, `allow --to agent
+  --capabilities use:skill:<x> --apply` MUST write `use:skill:<x>`, and it MUST
+  still be on the ceiling after `agents permissions <agent> bootstrap`; no
+  break-glass entry is written (`agent-ceiling-explicit.test.ts`).

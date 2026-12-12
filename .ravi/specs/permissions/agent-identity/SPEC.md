@@ -259,7 +259,13 @@ follows one rule:
   owner-approved `permissions request full-access` for a named admin entry);
   the preview says the same.
 - A break-glass entry covers only itself when deciding "already includes"; the
-  identical entry still counts, so it is never written twice.
+  identical explicit entry still counts, so it is never written twice.
+- Only explicit entries decide "already includes". The `full-access` profile
+  (which expands to the break-glass wildcards and to `use:skill:*`,
+  `use:tool:*`, `use:toolgroup:*`) only tells that break-glass reaches the
+  capability: an ordinary capability asked on a `full-access` agent is written
+  explicitly, so it survives the operator taking the profile away
+  (`ravi agents permissions <agent> bootstrap`).
 
 `ravi agents permissions <agent>` still sets a ceiling directly, including named
 executables; that path is outside this rule.

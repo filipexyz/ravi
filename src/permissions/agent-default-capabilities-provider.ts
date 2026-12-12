@@ -215,18 +215,20 @@ export function ensureAgentRuntimeCapability(
 
   const current = getAgentRuntimePermissionsConfigFromDefaults(agent.defaults);
   const existingCapabilities = explicitCapabilities(current?.capabilities, "existing").map(stripCapabilitySource);
-  // What the agent holds also through its profile (`full-access` expands to the break-glass wildcards): it decides
-  // coverage, never what is written.
+  // What the agent holds also through its profile (`full-access` expands to the break-glass wildcards and to
+  // use:skill:*, use:tool:*, use:toolgroup:*). It only tells whether break-glass reached the capability, never that the
+  // capability is already there: the profile can be taken away, and an explicit grant must outlive it.
   const heldCapabilities = options.explicitOverBreakGlass
     ? [
         ...existingCapabilities,
         ...materializeAgentRuntimeProfileCapabilities(current?.profile, "existing").map(stripCapabilitySource),
       ]
     : existingCapabilities;
-  // A break-glass entry covers only itself: any other one (admin:system:* for an execute:executable:* request too) is
-  // set aside, and the identical entry still counts, so it is not written twice.
+  // Only explicit entries cover. A break-glass entry covers only itself: any other one (admin:system:* for an
+  // execute:executable:* request too) is set aside, and the identical explicit entry still counts, so it is not
+  // written twice.
   const coveringCapabilities = options.explicitOverBreakGlass
-    ? heldCapabilities.filter(
+    ? existingCapabilities.filter(
         (existing) => !isBreakGlassCapability(existing) || sameCapability(existing, normalizedCapability),
       )
     : existingCapabilities;
@@ -238,8 +240,7 @@ export function ensureAgentRuntimeCapability(
       normalizedCapability.objectId,
     );
   const alreadyCovered = covers(coveringCapabilities);
-  const coveredByBreakGlass =
-    !alreadyCovered && coveringCapabilities !== existingCapabilities && covers(heldCapabilities);
+  const coveredByBreakGlass = !alreadyCovered && options.explicitOverBreakGlass === true && covers(heldCapabilities);
   // A named entry under a break-glass wildcard (`execute:executable:ssh`) is never written over that wildcard: a
   // person's turn holds the wildcard back but would let the explicit entry through, so writing it would open the
   // command to every person with no chat grant, whoever asked for it. It stays reachable only through the wildcard.

@@ -1,11 +1,13 @@
 // What a grant writes on an agent's ceiling when a break-glass wildcard the agent holds already covers the capability.
 // One rule for every caller (allow --to agent, allow --to contact --agent, resolve, an approved card):
 // - an ordinary capability (mutate:apps:run) is written explicitly, so it outlives the break-glass and the inventory
-//   names its source; nothing a turn may do changes, because the admin shortcut already reached it;
+//   names its source, and it outlives a full-access profile being taken away; while break-glass is held a turn
+//   reaches nothing new, because the admin shortcut already reached it;
 // - a named entry under a break-glass wildcard (execute:executable:ssh, admin:system:users) is never written: a
 //   person's turn holds the wildcard back but would let the explicit entry through, so writing it would open that power
 //   to every person with no chat grant. The ceiling stays unchanged and the operator is told why and what to do.
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { AgentsCommands } from "../cli/commands/agents.js";
 import { PermissionsCommands } from "../cli/commands/permissions.js";
 import { createContact } from "../contacts.js";
 import { dbCreateAgent, dbGetAgent, dbUpdateAgent, dbUpsertChat, type ContextCapability } from "../router/router-db.js";
@@ -126,6 +128,29 @@ describe("an ordinary capability only break-glass covered is written explicitly"
     expect(ceilingKeys()).toEqual(before);
   });
 
+  it("a full-access profile never counts as already covering: an explicit skill outlives leaving full-access", () => {
+    runApprovedBreakGlassGrant("test fixture", () =>
+      dbUpdateAgent(AGENT, { defaults: { runtimePermissions: { profile: "full-access" } } }),
+    );
+    // The profile expands to use:skill:*; the grant is still written, so it is the agent's own and not the profile's.
+    const payload = new PermissionsCommands().allow(
+      "tom-de-voz",
+      `agent:${AGENT}`,
+      undefined,
+      "use:skill:tom-de-voz",
+      undefined,
+      undefined,
+      true,
+      true,
+    );
+    expect(payload.operations.find((op) => op.kind === "agent-profile")?.status).toBe("applied");
+    expect(ceilingKeys()).toEqual(["use:skill:tom-de-voz"]);
+    // The operator takes full-access away; the skill granted explicitly stays, and nothing break-glass was written.
+    new AgentsCommands().permissions(AGENT, "bootstrap", undefined, true, undefined, undefined, true);
+    expect(getAgentRuntimePermissionsConfigFromDefaults(dbGetAgent(AGENT)?.defaults)?.profile).toBe("bootstrap");
+    expect(ceilingKeys()).toEqual(["use:skill:tom-de-voz"]);
+  });
+
   it("does not duplicate the break-glass entry the agent already holds", () => {
     withBreakGlass(cap("admin", "system", "*"));
     const again = runApprovedBreakGlassGrant("test fixture", () =>
@@ -143,6 +168,7 @@ describe("a named entry under break-glass is never written, by any caller", () =
     expect(result.status).toBe("unchanged");
     expect(result.message).toContain("Não gravei execute:executable:ssh");
     expect(result.message).toContain("--to contact:<id> --chat");
+    expect(result.message).toContain("--capabilities execute:executable:ssh --apply");
     expect(ceilingKeys()).not.toContain("execute:executable:ssh");
     expect(ceilingKeys()).toContain("execute:executable:*");
     expect(strangerCan("execute", "executable", "ssh")).toBe(false);
@@ -275,6 +301,9 @@ describe("a named entry under break-glass is never written, by any caller", () =
     expect(ceilingKeys()).not.toContain("admin:system:users");
     // A named admin entry is break-glass: the way for one person is the owner-approved request, not allow.
     expect(result.message).toContain("ravi permissions request full-access");
+    expect(result.message).toContain(`--agent ${AGENT} --execute`);
+    // The approval is broader than the named entry, and the message says so.
+    expect(result.message).toContain("admin:system:*");
     expect(result.message).not.toContain("permissions allow");
   });
 });
