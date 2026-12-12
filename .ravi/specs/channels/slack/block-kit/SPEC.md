@@ -250,15 +250,14 @@ aba Home do app e ve o estado do Ravi em vez da Home padrao:
   que nao leu, nunca "nada esperando";
 - o botao de decisao da Home (`ravi_home_decision_<n>`, valor
   `<id>:<revisao>[:<opcao>]`) MUST abrir o MESMO formulario do cartao da thread
-  da decisao, apontado para esse cartao (canal e raiz lidos da thread da
-  decisao, nunca do clique), passando pela mesma checagem
-  (`resolveSlackDecisionCard`: aberta, mesma revisao, cartao desta instancia,
-  quem clicou e o dono; a instancia conta pelos seus nomes equivalentes, slug
-  ou id canonico, e qualquer outra instancia segue recusada) e registrado do
-  mesmo jeito; a opcao do botao vem
-  pre-selecionada e nada e respondido antes de a pessoa enviar. Falha na
-  checagem MUST abrir so o aviso, sem formulario. Uma decisao cujo cartao nao
-  esta neste app MUST aparecer sem botao, apontando para a thread;
+  da decisao. A conta, a instancia (slug ou id canonico), a conversa e a
+  sessao da thread MUST corresponder a origem registrada. O canal e a raiz
+  vem do registro da thread. A Home aceita raiz iniciada por pessoa ou pelo
+  app. Apenas controles na propria raiz exigem autoria do app. Conferir dono
+  verificado, decisao aberta e revisao no clique e no envio. Pre-selecionar
+  a opcao do botao e registrar o formulario, sem responder antes do envio.
+  Falha nessa checagem MUST abrir apenas o aviso. Uma thread sem vinculo
+  valido neste app MUST aparecer sem botao quando visivel ao dono.
 - Threads MUST agrupar as threads (precisa de atencao, esperando decisao,
   esperando CI/revisao/merge com o numero da PR, rodando, esperando outra
   coisa, paradas), cada grupo da mais antiga para a mais nova (no maximo 8, o

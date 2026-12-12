@@ -157,7 +157,7 @@ import {
   isSlackDecisionAnswerSubmitEnvelope,
   openSlackDecisionAnswerForm,
   openSlackDecisionAnswerFormFromHome,
-  slackThreadHasDecisionCard,
+  canAnswerSlackDecisionFromHome,
   SLACK_DECISION_ANSWER_SUBMIT_CALLBACK_ID,
   slackDecisionAnswerFormErrors,
 } from "./decision-answer.js";
@@ -984,6 +984,7 @@ export class SlackSocketModeService {
   private opsSnapshotCache: { at: number; snapshot: OpsHealthSnapshot } | null = null;
   private reconcilingInbound = false;
   private reconcilingDecisions = false;
+  private decisionTimer: ReturnType<typeof setInterval> | null = null;
   private readonly workDrain = new TrackedWorkDrain("slack.socket-mode");
   private lastInboundPruneAt = 0;
 
@@ -1052,6 +1053,7 @@ export class SlackSocketModeService {
     this.setLifecycle("connecting", "opening_socket");
     this.warmLocalBotIdentity();
     this.startInboundReconciler();
+    this.startDecisionReconciler();
     this.homePublishUnsupportedWarned = false;
     if (this.running) this.opsHomeRefresher.start();
     this.loopPromise = this.runLoop();
@@ -1063,6 +1065,8 @@ export class SlackSocketModeService {
 
   async requestDrain(timeoutMs?: number): Promise<WorkDrainProof> {
     this.workDrain.beginDrain();
+    if (this.decisionTimer) clearInterval(this.decisionTimer);
+    this.decisionTimer = null;
     this.running = false;
     if (this.inboundReconcileTimer) {
       clearInterval(this.inboundReconcileTimer);
@@ -1880,36 +1884,46 @@ export class SlackSocketModeService {
     return next;
   }
 
+  /** Both transports own exactly one independent timer for this account. No inbound traffic required. */
+  startDecisionReconciler(): void {
+    if (this.decisionTimer || this.workDrain.status().phase !== "accepting") return;
+    const accepting = () => this.decisionTimer !== null && this.workDrain.status().phase === "accepting";
+    const tick = () => {
+      if (!accepting() || this.reconcilingDecisions) return;
+      this.reconcilingDecisions = true;
+      void this.workDrain.run("decision-reconciliation", async () => {
+        try {
+          await reconcilePrivateDecisions(
+            {
+              accountId: this.options.accountId,
+              instanceAliases: resolveSlackInstanceAliases(
+                this.getRouterConfig(),
+                this.options.instanceId ?? this.options.accountId,
+              ).scopedAliases,
+            },
+            this.webClient,
+            accepting,
+          );
+        } catch (error) {
+          log.warn("Slack decision reconciliation failed", {
+            accountId: this.options.accountId,
+            cause: error instanceof Error ? error.name : "unknown",
+          });
+        } finally {
+          this.reconcilingDecisions = false;
+        }
+      });
+    };
+    this.decisionTimer = setInterval(tick, DEFAULT_SLACK_INBOUND_RECONCILE_INTERVAL_MS);
+    this.decisionTimer.unref?.();
+    tick();
+  }
+
   private startInboundReconciler(): void {
     if (this.inboundReconcileTimer) return;
     const reconcile = () => {
       if (!this.running || this.reconcilingInbound) return;
       this.reconcilingInbound = true;
-      if (!this.reconcilingDecisions) {
-        this.reconcilingDecisions = true;
-        void Promise.resolve()
-          .then(() =>
-            reconcilePrivateDecisions(
-              {
-                accountId: this.options.accountId,
-                instanceAliases: resolveSlackInstanceAliases(
-                  this.getRouterConfig(),
-                  this.options.instanceId ?? this.options.accountId,
-                ).scopedAliases,
-              },
-              this.webClient,
-            ),
-          )
-          .catch((error) =>
-            log.warn("Slack decision reconciliation failed", {
-              accountId: this.options.accountId,
-              cause: error instanceof Error ? error.name : "unknown",
-            }),
-          )
-          .finally(() => {
-            this.reconcilingDecisions = false;
-          });
-      }
       const now = this.now();
       if (now - this.lastInboundPruneAt >= DEFAULT_SLACK_INBOUND_PRUNE_INTERVAL_MS) {
         try {
@@ -2483,8 +2497,7 @@ export class SlackSocketModeService {
           return {
             title: ownerHomeThreadTitle(record.initialPrompt, record.childSessionName ?? record.requestId),
             link: slackThreadLink(record) ?? null,
-            // The same condition the card's form checks (`slackThreadHasDecisionCard`): a root this app posted.
-            answerHere: slackThreadHasDecisionCard(record),
+            answerHere: canAnswerSlackDecisionFromHome(decision, record, this.options.accountId),
           };
         },
         layout,

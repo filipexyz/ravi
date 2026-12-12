@@ -132,7 +132,7 @@ export function buildSlackDecisionAnswerModal(
 ): Record<string, unknown> {
   const choice = options.choice ?? null;
   // With a choice, the stored text repeats the options: the heading is only the question (at most 280), and each
-  // option comes whole in its own block below, so nothing is cut.
+  // option is shown whole below, in its radio or a separate section.
   const heading = choice ? choice.question.trim() : question.trim();
   const shown = heading.length > QUESTION_MAX_LENGTH ? `${heading.slice(0, QUESTION_MAX_LENGTH - 1)}…` : heading;
   return {
@@ -183,23 +183,32 @@ export function buildSlackDecisionAnswerModal(
   };
 }
 
-/**
- * The options as radio buttons (the short label), and the full text of each one above them: what is recorded is the
- * full text, so it is shown whole before anything is submitted. The recommendation is only text: nothing is
- * preselected. A confirmation box appears when some option's risk is not `none`.
- */
+/** One complete effect per choice. Only effects too long for a Slack radio need a numbered section. */
 function choiceBlocks(choice: DecisionChoice, preselect?: string): Record<string, unknown>[] {
-  const riskNote = (risk: string) =>
-    risk === "irreversible" ? " (irreversível)" : risk === "unknown" ? " (risco não informado)" : "";
-  // One block per option, never cut: label (70) + full text (500) + risk note fit one block's 3000 characters, and
-  // at most 6 options + the recommendation stay far under Slack's 100 blocks.
-  // Numbered, so two options with the same label are told apart; the recommended one is marked, never preselected.
-  const recommended = choice.recommendation?.optionId ?? null;
-  const details = choice.options.map(
-    (option, index) =>
-      `${index + 1}. ${option.label}: ${option.fullText}${riskNote(option.risk)}${option.id === recommended ? " · recomendada" : ""}`,
-  );
-  if (choice.recommendation) details.push(`Recomendação: ${choice.recommendation.text}`);
+  const details: string[] = [];
+  const radios = choice.options.map((option, index) => {
+    const number = index + 1;
+    const effect = String(number) + ". " + option.fullText;
+    const long = effect.length > 75;
+    if (long) details.push(effect);
+    const description = [
+      option.id === choice.recommendation?.optionId ? "Recomendada" : "",
+      option.risk === "irreversible"
+        ? "Irreversível, confirme abaixo"
+        : option.risk === "unknown"
+          ? "Risco não informado, confirme abaixo"
+          : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    return {
+      text: { type: "plain_text", text: long ? "Opção " + number : effect, emoji: false },
+      value: (decisionOptionNeedsConfirmation(option) ? "c:" : "n:") + option.id,
+      ...(description ? { description: { type: "plain_text", text: description, emoji: false } } : {}),
+    };
+  });
+  const initial = radios[choice.options.findIndex((option) => option.id === preselect)];
+  if (choice.recommendation) details.push("Recomendação: " + choice.recommendation.text);
   const needsConfirmation = choice.options.some(decisionOptionNeedsConfirmation);
   return [
     ...details.map((text) => ({ type: "section", text: { type: "plain_text", text, emoji: false } })),
@@ -212,23 +221,9 @@ function choiceBlocks(choice: DecisionChoice, preselect?: string): Record<string
         type: "radio_buttons",
         action_id: SLACK_DECISION_ANSWER_CHOICE_ACTION,
         // Opened from an option's own button (a risky one): that option comes marked; the confirmation stays empty.
-        ...(preselectedOption(choice, preselect) ? { initial_option: preselectedOption(choice, preselect) } : {}),
+        ...(initial ? { initial_option: initial } : {}),
         options: [
-          ...choice.options.map((option, index) => ({
-            text: { type: "plain_text", text: `${index + 1}. ${option.label}` },
-            value: `${decisionOptionNeedsConfirmation(option) ? "c" : "n"}:${option.id}`,
-            ...(option.risk !== "none"
-              ? {
-                  description: {
-                    type: "plain_text",
-                    text:
-                      option.risk === "irreversible"
-                        ? "Irreversível: confirme abaixo"
-                        : "Risco não informado: confirme abaixo",
-                  },
-                }
-              : {}),
-          })),
+          ...radios,
           // A radio cannot be cleared once picked: this one goes back to the free-text answer.
           { text: { type: "plain_text", text: "Outra resposta (escreva abaixo)" }, value: CHOICE_OTHER },
         ],
@@ -255,27 +250,6 @@ function choiceBlocks(choice: DecisionChoice, preselect?: string): Record<string
         ]
       : []),
   ];
-}
-
-/** The radio entry for the option the card's button named, exactly as the radio lists it; null for any other id. */
-function preselectedOption(choice: DecisionChoice, optionId?: string): Record<string, unknown> | null {
-  if (!optionId) return null;
-  const index = choice.options.findIndex((option) => option.id === optionId);
-  if (index < 0) return null;
-  const option = choice.options[index]!;
-  return {
-    text: { type: "plain_text", text: `${index + 1}. ${option.label}` },
-    value: `${decisionOptionNeedsConfirmation(option) ? "c" : "n"}:${option.id}`,
-    ...(option.risk !== "none"
-      ? {
-          description: {
-            type: "plain_text",
-            text:
-              option.risk === "irreversible" ? "Irreversível: confirme abaixo" : "Risco não informado: confirme abaixo",
-          },
-        }
-      : {}),
-  };
 }
 
 function scopeOption(scope: "origin" | "org") {
@@ -356,7 +330,7 @@ export function resolveSlackDecisionCard(
     SlackDecisionAnswerFormDependencies,
     "getDecision" | "getThread" | "resolveSender"
   > = defaultFormDependencies,
-  privateReceipt = false,
+  surface: "root" | "private" | "home" = "root",
 ): Decision | null {
   const decision = deps.getDecision(open.form.decisionId);
   if (
@@ -368,10 +342,11 @@ export function resolveSlackDecisionCard(
   )
     return null;
   const thread = deps.getThread(decision.origin.id);
-  // Only a separately verified private message can offer a form without a Ravi-authored root.
+  // Only controls on the root need a Ravi-authored root. Home and private messages have their own bindings.
   if (
     !thread ||
-    (!privateReceipt && !slackThreadHasDecisionCard(thread)) ||
+    (surface === "root" && !slackThreadHasDecisionCard(thread)) ||
+    (surface === "home" && !canAnswerSlackDecisionFromHome(decision, thread, slack.accountId)) ||
     thread.platformChatId !== open.form.channelId ||
     thread.providerThreadId !== open.form.threadTs ||
     thread.instanceId !== slack.instanceId
@@ -388,7 +363,27 @@ export function resolveSlackDecisionCard(
   return decision;
 }
 
-/** Whether a thread has the card whose form answers its decisions: a root the Ravi posted (`action`) with its request. */
+/** Home uses the decision's stored origin, independently of who wrote the root. */
+export function canAnswerSlackDecisionFromHome(
+  decision: Decision,
+  thread: NonNullable<ReturnType<typeof getSlackThreadLifecycle>>,
+  accountId: string,
+): boolean {
+  const origin = decision.origin;
+  return (
+    origin.type === "thread" &&
+    thread.requestId === origin.id &&
+    thread.accountId === accountId &&
+    Boolean(origin.chatId && origin.sessionKey) &&
+    thread.threadCanonicalChatId === origin.chatId &&
+    thread.childSessionKey === origin.sessionKey &&
+    SLACK_ID.test(thread.platformChatId) &&
+    SLACK_TS.test(thread.providerThreadId ?? "") &&
+    (thread.source === "action" || thread.source === "inbound")
+  );
+}
+
+/** Only an existing control on a Ravi-authored root can use the root action path. */
 export function slackThreadHasDecisionCard(
   thread: Pick<NonNullable<ReturnType<typeof getSlackThreadLifecycle>>, "source" | "initialPrompt">,
 ): boolean {
@@ -396,10 +391,10 @@ export function slackThreadHasDecisionCard(
 }
 
 /** A modal that only says something: closing it changes nothing. */
-function noticeView(message: string): Record<string, unknown> {
+function noticeView(message: string, title = "Responder decisão"): Record<string, unknown> {
   return {
     type: "modal",
-    title: { type: "plain_text", text: "Responder decisão" },
+    title: { type: "plain_text", text: title },
     close: { type: "plain_text", text: "Fechar" },
     blocks: [{ type: "section", text: { type: "plain_text", text: message.slice(0, 2900), emoji: false } }],
   };
@@ -525,9 +520,16 @@ export async function openSlackDecisionAnswerFormFromHome(input: {
           { userId: click.userId, form },
           { accountId: input.accountId, instanceId },
           deps,
-          privateReceipt,
+          privateReceipt ? "private" : "home",
         )
       : null;
+    if (privateReceipt && "answered" in click && click.answered) {
+      await input.client.viewsOpen({
+        triggerId: click.triggerId,
+        view: noticeView("Esta decisão já foi respondida.", "Status da decisão"),
+      });
+      return;
+    }
     if (!decision || !form) {
       await input.client.viewsOpen({ triggerId: click.triggerId, view: unavailableView() });
       return;

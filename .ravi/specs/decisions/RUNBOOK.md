@@ -25,3 +25,13 @@ ravi decisions resolve-delivery <decision-id> --outcome not_received --evidence 
 The finding is persisted in decision history. `received` permits closure without another turn; `not_received` retries the same immutable answer. This is an explicit operator recovery claim, not automated proof of execution.
 
 Tables: decisions, decision_history, decision_deliveries. Legacy task_events remain available. The migration drops only the copied legacy table, inside one transaction. Never run old binaries against the upgraded DB: they would recreate a divergent task_decisions table. Roll back by stopping new writers and restoring a verified pre-upgrade backup, retaining a snapshot/export of post-upgrade answers for reviewed reconciliation. Do not drop generic tables as a rollback.
+
+## Upgrading thread decisions to private delivery
+
+Drain the previous runners and publishers before activating the new consumers together. An old process can still send its saved public payload. Already published Slack history cannot be recalled by this migration.
+
+Check open decisions with the authorized list and show commands above. The migration preserves current open revisions with a completed question handoff. Pending handoffs resume normally. Each revision has at most one thread presentation and one origin presentation. Delivery of a reference alone does not prove Slack display.
+
+If delivery is missing, check the runner warnings and the account, instance, unique identity and active participant binding. Unresolved recipients and confirmed refusals stop after five attempts. An unknown post outcome must never be reset for blind replay. Use Home or the authorized answer command for the same open revision. An ephemeral can remain visible after another surface answers.
+
+For rollback keep dispatch paused until both the outbox and already published jobs are covered by the privacy checks. Preserve the presentation ledger and receipts. Do not resume an older public sender with outstanding human notices.

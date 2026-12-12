@@ -20,6 +20,8 @@ export interface SlackGatewayEnvelopeProcessor {
   warmLocalBotIdentity?(): void;
   /** Optional: arm the owner Home refresh, which runs without any inbound event (spec "App Home do Dono"). */
   startOpsHomeRefresh?(): unknown;
+  startDecisionReconciler?(): void;
+  requestDrain?(timeoutMs?: number): Promise<unknown>;
   /** Optional: disarm the owner Home refresh when the gateway stops. */
   stopOpsHomeRefresh?(): void;
 }
@@ -61,16 +63,22 @@ export class SlackGatewayModeService {
     this.reconnectCount = 0;
     this.setLifecycle("connecting", "polling_gateway");
     this.options.processor.startOpsHomeRefresh?.();
+    this.options.processor.startDecisionReconciler?.();
     this.loopPromise = this.runLoop();
   }
 
-  async stop(): Promise<void> {
+  async requestDrain(timeoutMs?: number): Promise<void> {
     this.running = false;
     this.options.processor.stopOpsHomeRefresh?.();
     this.activeRequest?.abort();
     this.activeRequest = null;
     this.interruptRetryDelay?.();
     this.interruptRetryDelay = null;
+    await this.options.processor.requestDrain?.(timeoutMs);
+  }
+
+  async stop(): Promise<void> {
+    await this.requestDrain();
     await this.loopPromise?.catch(() => {});
     this.loopPromise = null;
     this.connectedAt = undefined;

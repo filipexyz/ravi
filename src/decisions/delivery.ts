@@ -1,3 +1,4 @@
+import { enqueueDecisionPresentations } from "./schema.js";
 import { runThreadMutation } from "../threads/schema-fence.js";
 import { RuntimeStartCapacityError } from "../runtime/start-admission.js";
 import { randomUUID } from "node:crypto";
@@ -112,16 +113,7 @@ async function deliver(candidate: DeliveryRow, deps: DecisionDeliveryDeps): Prom
         // Hand the adapter two references, never a public text job (even on retry of a frozen notice).
         // A crash before finish is harmless: the unique key preserves both claims and receipts.
         decisionWrite((db) => {
-          for (const surface of ["thread", "origin"])
-            runThreadMutation(
-              db,
-              `INSERT INTO decision_presentations(id,decision_id,revision,surface)
-              VALUES(?,?,?,?) ON CONFLICT(decision_id,revision,surface) DO NOTHING`,
-              randomUUID(),
-              decision.id,
-              row.revision,
-              surface,
-            );
+          enqueueDecisionPresentations(db, decision.id, row.revision);
           finish(row.id, claim, "delivered");
         });
         await refreshDecisionCard(row.decisionId, deps);

@@ -1,3 +1,4 @@
+import { obsoleteDecisionPublication } from "./decision-outbound-policy.js";
 import { TrackedWorkDrain, type WorkDrainProof, type WorkDrainStatus } from "../runtime/work-drain.js";
 import { createHash, randomUUID } from "node:crypto";
 import { StringCodec } from "nats";
@@ -545,6 +546,7 @@ export async function processChannelOutboundJob(
   const t0 = (options.now ?? Date.now)();
   let automatic: PreparedSlackAutomaticText;
   try {
+    if (obsoleteDecisionPublication(inputJob)) return { disposition: "ack", status: "dropped", retryable: false };
     automatic = prepareSlackAutomaticText(inputJob);
   } catch (error) {
     return outboundProcessingFailure(error, { disposition: "nak", status: "failed", retryable: true, phase: "policy" });

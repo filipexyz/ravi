@@ -1,3 +1,10 @@
+import { buildChannelTextOutboundJob, buildChannelChatActionJob } from "../channels/outbound-stream.js";
+import {
+  getChannelOutboundPublishJob,
+  saveChannelOutboundPublishJob,
+  reconcileDueChannelOutboundPublishes,
+} from "../channels/outbound-publish-outbox.js";
+import { processChannelOutboundJob } from "../channels/outbound-consumer.js";
 import {
   installThreadFenceTriggers,
   prepareThreadFence,
@@ -892,6 +899,85 @@ describe("human questions have a private handoff and no public notice", () => {
       }),
     );
 
+  for (const order of ["outbox-first", "decisions-first"]) {
+    it("suppresses old human notices and root edits on upgrade, " + order, async () => {
+      const origin = await thread();
+      const human = (await ask(origin, "upgrade", "human")).decision;
+      const nonHuman = (await ask(origin, "agent", "agent")).decision;
+      const former = (await ask(origin, "former", "human")).decision;
+      const alreadyOpen = (await ask(origin, "existing", "human")).decision;
+      const answered = (await ask(origin, "finished", "human")).decision;
+      const target = { channel: "slack", accountId: "fixture-slack", instanceId: "fixture-slack", chatId: "C123" };
+      function notice(id: string) {
+        const key = decisionDeliveries(id)[0]!.id;
+        return buildChannelTextOutboundJob({
+          requestId: key,
+          emitId: key,
+          idempotencyKey: key,
+          sessionName: "decision-parent",
+          text: "fixture " + id,
+          target: { ...target, threadId: "1713000000.000001" },
+        });
+      }
+      const old = notice(human.id);
+      const other = notice(nonHuman.id);
+      const changed = notice(former.id);
+      const root = buildChannelChatActionJob({
+        sessionName: "decision-parent",
+        target,
+        requestId: "slack-thread-card:fixture",
+        content: {
+          type: "chat_action",
+          actionId: "message.edit",
+          providerMessageId: "1713000000.000001",
+          text: "fixture",
+          threadCard: { status: "waiting", note: "hidden headline", decisions: [{ id: human.id, revision: 1 }] },
+        },
+      });
+      for (const job of [old, other, changed, root]) saveChannelOutboundPublishJob(job);
+      const db = getDb();
+      runThreadMutation(
+        db,
+        "UPDATE decision_deliveries SET status='failed',payload_json=?,next_attempt_at=0 WHERE id=?",
+        JSON.stringify(old),
+        old.request.idempotencyKey,
+      );
+      for (const d of [alreadyOpen, answered])
+        runThreadMutation(db, "UPDATE decision_deliveries SET status='delivered' WHERE decision_id=?", d.id);
+      answerDecisionRecord(answered.id, "done");
+      await ask(origin, "former", "agent", "Now for an agent");
+      // Recreate the prior schema, with a queued notice and no private presentation table.
+      db.exec("DROP TABLE decision_presentations");
+      migrateDecisions(db);
+      migrateDecisions(db);
+      const visible: string[] = [];
+      const publish = async (job: typeof old) => {
+        visible.push(job.request.idempotencyKey);
+      };
+      const drain = () =>
+        reconcileDueChannelOutboundPublishes({
+          publisher: publish,
+          emitEvent: async () => {},
+          now: () => Date.now() + 60000,
+        });
+      if (order === "outbox-first") await drain();
+      await reconcileDecisionDeliveries(deps([]), human.id);
+      await drain();
+      await reconcileDecisionDeliveries(deps([]), human.id);
+      expect(visible).toEqual([other.request.idempotencyKey]);
+      for (const job of [old, changed, root]) {
+        expect(getChannelOutboundPublishJob(job.request.idempotencyKey)?.status).toBe("suppressed");
+        // A copy already on the stream must stop before adapter dispatch as well.
+        expect(await processChannelOutboundJob(job, { deliveries: [] })).toMatchObject({
+          disposition: "ack",
+          status: "dropped",
+        });
+      }
+      expect(db.query("SELECT decision_id FROM decision_presentations ORDER BY decision_id").all()).toEqual(
+        [human.id, human.id, alreadyOpen.id, alreadyOpen.id].sort().map((decision_id) => ({ decision_id })),
+      );
+    });
+  }
   it("keeps the question and its key out of the shared thread, even across retries and revisions", async () => {
     const origin = await thread();
     const jobs: unknown[] = [];

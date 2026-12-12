@@ -8031,8 +8031,17 @@ describe("Slack App Home", () => {
           ...(withChoice ? { choice } : {}),
         } as never,
       ).decision;
+    for (const { requestId } of [here, typed]) {
+      runThreadMutation(
+        getDb(),
+        "UPDATE slack_thread_lifecycle SET thread_canonical_chat_id=?, child_session_key=? WHERE request_id=?",
+        "slack:D123",
+        "agent:hana:slack:thread:" + requestId,
+        requestId,
+      );
+    }
     const decision = ask(here.requestId, "k1", "Qual modelo?", true);
-    ask(typed.requestId, "k2", "Pergunta na thread de pessoa?");
+    const typedDecision = ask(typed.requestId, "k2", "Pergunta na thread de pessoa?");
     ask(otherAccount.requestId, "k3", "SEGREDO pergunta de outra conta?");
     ask(otherInstance.requestId, "k4", "SEGREDO pergunta de outra instância?");
     const published: PublishedHome[] = [];
@@ -8060,13 +8069,12 @@ describe("Slack App Home", () => {
     const buttons = blocks
       .filter((block) => block.type === "actions" && String(block.block_id).startsWith("ravi_ops_decision_"))
       .flatMap((block) => block.elements as Array<{ value: string; action_id: string }>);
-    // Only the decision on this app's card (recorded under the canonical id) has buttons; the person's thread none.
-    expect(buttons.map((button) => button.value)).toEqual([
-      `${decision.id}:${decision.revision}:o1`,
-      `${decision.id}:${decision.revision}:o2`,
-      `${decision.id}:${decision.revision}`,
-    ]);
-    expect(rendered).toContain("Responda no cartão da thread onde ela foi feita");
+    const humanRoot = buttons.find((b) => b.value === typedDecision.id + ":" + typedDecision.revision);
+    expect(humanRoot).toBeDefined();
+    expect(buttons.map((b) => b.value).sort()).toEqual(
+      [decision.id + ":1:o1", decision.id + ":1:o2", decision.id + ":1", typedDecision.id + ":1"].sort(),
+    );
+    expect(rendered).not.toContain("Responda no cartão da thread onde ela foi feita");
 
     await expect(
       service.handleEnvelope(
@@ -8078,7 +8086,7 @@ describe("Slack App Home", () => {
             trigger_id: "trig-owner",
             user: { id: "U123" },
             view: { id: "V123", type: "home" },
-            actions: [{ action_id: buttons[1]!.action_id, value: buttons[1]!.value }],
+            actions: [{ action_id: humanRoot!.action_id, value: humanRoot!.value }],
           },
         } as SlackSocketEnvelope,
         async () => {},
@@ -8087,10 +8095,10 @@ describe("Slack App Home", () => {
     expect(opened).toHaveLength(1);
     expect(opened[0]!.view.callback_id).toBe("ravi_decision_answer_submit");
     expect(JSON.parse(String(opened[0]!.view.private_metadata))).toEqual({
-      d: decision.id,
-      r: decision.revision,
+      d: typedDecision.id,
+      r: typedDecision.revision,
       c: "D123",
-      t: "1713000000.000301",
+      t: "1713000000.000302",
     });
   });
 

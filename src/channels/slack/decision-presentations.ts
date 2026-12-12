@@ -9,11 +9,14 @@ import { guardedSessionForChat, guardTextForGuardedSession } from "../../knowled
 import { getDb } from "../../router/router-db.js";
 import { runThreadMutation } from "../../threads/schema-fence.js";
 import { logger } from "../../utils/logger.js";
-import { SlackApiError, type SlackWebApiClient } from "./client.js";
+import { SlackApiError, SlackTransportError, type SlackWebApiClient } from "./client.js";
 import "./grantors.js";
 import { decisionBlocks } from "./thread-card.js";
 import type { SlackThreadLifecycleRecord } from "./thread-lifecycle-store.js";
 import type { SlackSocketEnvelope } from "./types.js";
+
+const MAX_ATTEMPTS = 5;
+const backoff = (attempts: number) => 60_000 * 2 ** Math.min(attempts, 4);
 
 type Scope = { accountId: string; instanceAliases: readonly string[] };
 type Client = Pick<SlackWebApiClient, "postMessage" | "postEphemeral" | "updateMessage">;
@@ -27,6 +30,8 @@ interface Presentation {
   conversation: string | null;
   message_id: string | null;
   editable: number;
+  /** Null when even the question was withheld. Never persist the rendered content. */
+  visible_option_ids: string | null;
   attempts: number;
 }
 
@@ -60,7 +65,7 @@ function recipient(decision: Decision, thread: SlackThreadLifecycleRecord, scope
   return { user: senderId, dm: participant?.kind === "dm" && /^D[A-Z0-9]+$/.test(thread.platformChatId) };
 }
 
-export function privateDecisionBlocks(decision: Decision, id: string, channel: string) {
+function guardedDecision(decision: Decision, channel: string) {
   const guarded = guardedSessionForChat("slack", channel);
   const guard = (s: string) => (guarded ? guardTextForGuardedSession(s, guarded).text : s);
   const view = decisionCardDecisions([decision])[0]!;
@@ -71,13 +76,55 @@ export function privateDecisionBlocks(decision: Decision, id: string, channel: s
     const fullText = guard(o.fullText);
     return { ...o, label, fullText, contentWithheld: label !== o.label || fullText !== o.fullText };
   });
-  const blocks = decisionBlocks([{ ...view, question: safe, questionWithheld: safe !== question, options }], id);
+  return { ...view, question: safe.slice(0, 2900) || "Decisão", questionWithheld: safe !== question, options };
+}
+
+function presentationBlocks(view: ReturnType<typeof guardedDecision>, id: string) {
+  const blocks = decisionBlocks([view], id);
+  const { options, question } = view;
   if (!options?.length)
     blocks.unshift({
       type: "section",
-      text: { type: "plain_text", text: safe.slice(0, 2900) || "Decisão", emoji: false },
+      text: { type: "plain_text", text: question, emoji: false },
     });
   return blocks;
+}
+
+export function privateDecisionBlocks(decision: Decision, id: string, channel: string) {
+  return presentationBlocks(guardedDecision(decision, channel), id);
+}
+
+function answeredRevision(decision: Decision, row: Presentation) {
+  return decision.status === "answered" && decision.revision === row.revision + 1;
+}
+
+/** Only restate content this very DM already showed and may still show. Never copy answer text. */
+function receiptBlocks(decision: Decision, row: Presentation, scope: Scope, status: string) {
+  const plain = (text: string) => ({ type: "plain_text" as const, text, emoji: false });
+  const neutral = [{ type: "section" as const, text: plain(status) }];
+  if (!answeredRevision(decision, row) || row.surface !== "origin" || !row.visible_option_ids || !row.conversation)
+    return neutral;
+  const { record } = requireDecisionThread(decision.origin);
+  if (
+    record.accountId !== scope.accountId ||
+    !scope.instanceAliases.includes(record.instanceId) ||
+    record.platformChatId !== row.conversation
+  )
+    return neutral;
+  const target = recipient(decision, record, scope);
+  if (!target?.dm || target.user !== row.recipient) return neutral;
+  const view = guardedDecision(decision, row.conversation);
+  if (view.questionWithheld) return neutral;
+  const shown: unknown = JSON.parse(row.visible_option_ids);
+  const selected = view.options?.find((o) => o.id === decision.answerChoiceId);
+  const choice =
+    selected && !selected.contentWithheld && Array.isArray(shown) && shown.includes(selected.id)
+      ? selected.fullText
+      : null;
+  return [
+    { type: "section" as const, text: plain(view.question) },
+    { type: "context" as const, elements: [plain(choice ? status + " · " + choice : status)] },
+  ];
 }
 
 function mutate(sql: string, ...args: (string | number | null)[]) {
@@ -100,16 +147,13 @@ async function present(row: Presentation, scope: Scope, client: Client) {
         )
       )
         return;
-      const text =
-        decision.status === "answered" && decision.revision === row.revision + 1
-          ? "Decisão respondida"
-          : "Pergunta encerrada";
+      const text = answeredRevision(decision, row) ? "Decisão respondida" : "Pergunta encerrada";
       try {
         await client.updateMessage({
           channel: row.conversation,
           ts: row.message_id,
           text,
-          blocks: [{ type: "section", text: { type: "plain_text", text } }],
+          blocks: receiptBlocks(decision, row, scope, text),
         });
       } catch (error) {
         if (!(error instanceof SlackApiError && error.slackError === "message_not_found")) throw error;
@@ -128,26 +172,36 @@ async function present(row: Presentation, scope: Scope, client: Client) {
     return;
   const target = recipient(decision, record, scope);
   if (!target) {
+    const exhausted = row.attempts + 1 >= MAX_ATTEMPTS;
     mutate(
-      "UPDATE decision_presentations SET next_attempt_at=?,attempts=attempts+1 WHERE id=? AND state='pending'",
-      Date.now() + 60000,
+      "UPDATE decision_presentations SET state=?,next_attempt_at=?,attempts=attempts+1 WHERE id=? AND state='pending' AND attempts=?",
+      exhausted ? "failed" : "pending",
+      Date.now() + backoff(row.attempts),
       row.id,
+      row.attempts,
     );
-    if (!row.attempts) logger.warn("No verified decision recipient in this conversation", { presentation: row.id });
+    if (exhausted || !row.attempts)
+      logger.warn("No verified decision recipient in this conversation", { presentation: row.id });
     return;
   }
   const channel = record.platformChatId;
   const editable = row.surface === "origin" && target.dm;
-  const blocks = privateDecisionBlocks(decision, row.id, channel);
+  const view = guardedDecision(decision, channel);
+  const blocks = presentationBlocks(view, row.id);
+  const visibleIds =
+    editable && !view.questionWithheld
+      ? JSON.stringify(view.options?.filter((o) => !o.contentWithheld).map((o) => o.id) ?? [])
+      : null;
   // A process loss after this commit is ambiguous. Never reclaim a post by lease expiry.
   if (
     !mutate(
-      `UPDATE decision_presentations SET state='sending',recipient=?,conversation=?,editable=?,attempts=attempts+1,next_attempt_at=?
+      `UPDATE decision_presentations SET state='sending',recipient=?,conversation=?,editable=?,visible_option_ids=?,attempts=attempts+1,next_attempt_at=?
     WHERE id=? AND state='pending' AND next_attempt_at<=? AND EXISTS
     (SELECT 1 FROM decisions d WHERE d.id=decision_id AND d.status='open' AND d.revision=decision_presentations.revision AND d.owner_id=?)`,
       target.user,
       channel,
       Number(editable),
+      visibleIds,
       Date.now() + 120000,
       row.id,
       Date.now(),
@@ -171,20 +225,29 @@ async function present(row: Presentation, scope: Scope, client: Client) {
       row.id,
     );
   } catch (error) {
+    const limited = error instanceof SlackApiError && error.slackError === "ratelimited";
+    const unsent = error instanceof SlackTransportError && error.details?.mayHaveRun === false;
+    const safeRetry = limited || unsent;
     const state =
-      error instanceof SlackApiError ? (error.slackError === "ratelimited" ? "pending" : "failed") : "unknown";
+      safeRetry && row.attempts + 1 < MAX_ATTEMPTS
+        ? "pending"
+        : safeRetry || error instanceof SlackApiError
+          ? "failed"
+          : "unknown";
+    const delay =
+      limited && error.retryAfterMs !== undefined ? Math.max(1000, error.retryAfterMs) : backoff(row.attempts);
     mutate(
       "UPDATE decision_presentations SET state=?,next_attempt_at=? WHERE id=? AND state='sending'",
       state,
-      Date.now() + 60000,
+      Date.now() + delay,
       row.id,
     );
     logger.warn("Private decision post did not return a receipt", { presentation: row.id, state });
   }
 }
 
-/** Independent of the answer dispatcher. No posting on startup for already delivered, pre-migration questions. */
-export async function reconcilePrivateDecisions(scope: Scope, client: Client) {
+/** Finish the current receipt on drain, leaving every unclaimed row for the next runner. */
+export async function reconcilePrivateDecisions(scope: Scope, client: Client, accepting: () => boolean = () => true) {
   if (!scope.instanceAliases.length) return;
   const rows = getDb()
     .query(`SELECT p.* FROM decision_presentations p JOIN decisions d ON d.id=p.decision_id
@@ -194,6 +257,7 @@ export async function reconcilePrivateDecisions(scope: Scope, client: Client) {
     ORDER BY p.next_attempt_at,p.rowid LIMIT 20`)
     .all(scope.accountId, ...scope.instanceAliases, Date.now()) as Presentation[];
   for (const row of rows) {
+    if (!accepting()) break;
     try {
       if (row.state === "sending")
         mutate("UPDATE decision_presentations SET state='unknown' WHERE id=? AND state='sending'", row.id);
@@ -201,7 +265,7 @@ export async function reconcilePrivateDecisions(scope: Scope, client: Client) {
     } catch (error) {
       mutate(
         "UPDATE decision_presentations SET next_attempt_at=? WHERE id=? AND state=?",
-        Date.now() + 60000,
+        Date.now() + Math.max(60_000, error instanceof SlackApiError ? (error.retryAfterMs ?? 0) : 0),
         row.id,
         row.state,
       );
@@ -269,14 +333,21 @@ export function privateDecisionClick(envelope: SlackSocketEnvelope, scope: Scope
   )
     return null;
   const optionId = match[2] ?? null;
-  if (d.status === "open" && d.revision === row.revision) {
-    if (row.state !== "sent" || recipient(d, record, scope)?.user !== row.recipient) return null;
-    if (
-      optionId
-        ? d.choice?.options[Number(button.action_id?.split("_").at(-1)) - 1]?.id !== optionId
-        : button.action_id !== "ravi_private_decision"
-    )
-      return null;
-  }
-  return { userId: row.recipient, triggerId: payload.trigger_id, decisionId: d.id, revision: row.revision, optionId };
+  const current = d.status === "open" && d.revision === row.revision;
+  const answered = answeredRevision(d, row);
+  const matchesAction = optionId
+    ? d.choice?.options[Number(button.action_id?.split("_").at(-1)) - 1]?.id === optionId
+    : button.action_id === "ravi_private_decision";
+  const target = recipient(d, record, scope);
+  const verified = matchesAction && target?.user === row.recipient && (!row.editable || target.dm);
+  if (current && (row.state !== "sent" || !verified)) return null;
+  const showReceipt = answered && verified && (row.state === "sent" || row.state === "closed");
+  return {
+    answered: showReceipt,
+    userId: row.recipient,
+    triggerId: payload.trigger_id,
+    decisionId: d.id,
+    revision: row.revision,
+    optionId,
+  };
 }

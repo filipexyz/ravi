@@ -3,7 +3,8 @@
  * check of who may click (owner, stranger, homonym, agent identity, unknown sender, conversation, card origin, button
  * position) and the daemon's recorded-click match, each one with its own case.
  */
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { sleep } from "bun";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
 import { runWithContext, type ToolContext } from "../../cli/context.js";
 import { dbUpsertChat, dbUpsertChatParticipant, getDb } from "../../router/router-db.js";
@@ -22,8 +23,13 @@ import {
   handleSlackDecisionOptionClick,
   openSlackDecisionAnswerForm,
 } from "./decision-answer.js";
-import { reconcilePrivateDecisions } from "./decision-presentations.js";
-import { findDecisionCardForm } from "../../decisions/store.js";
+import * as grantors from "../../approval/grantor.js";
+import { getKnowledgeDb } from "../../knowledge/store/db.js";
+import { SlackApiError, SlackTransportError, SlackWebApiClient } from "./client.js";
+import { SlackSocketModeService } from "./socket-mode.js";
+import { SlackGatewayModeService } from "./gateway-mode.js";
+import { privateDecisionClick, privateDecisionBlocks, reconcilePrivateDecisions } from "./decision-presentations.js";
+import { answerDecisionRecord, findDecisionCardForm } from "../../decisions/store.js";
 import { handleSlackDecisionAnswerSubmission, openSlackDecisionAnswerFormFromHome } from "./decision-answer.js";
 import { decisionDeliveries, reconcileDecisionDeliveries } from "../../decisions/delivery.js";
 import { guardChannelOutboundJob } from "../outbound-consumer.js";
@@ -558,7 +564,7 @@ describe("an option click, end to end with the real store and resolver", () => {
     const content = guarded.request.content as { text: string; threadCard: Parameters<typeof buildSlackThreadCard>[1] };
     const card = buildSlackThreadCard(content.text, content.threadCard);
     const shown = JSON.stringify(card.blocks);
-    expect(shown).toContain("Consultar: Consultar [link removido]");
+    expect(shown).toContain("Consultar [link removido]");
     expect(shown).not.toContain("acme.ravi.page");
     // What a click on "Consultar" would record is the canonical text, with the link the card hides.
     const recorded = getDecision(decision.id)!.choice!.options.find((option) => option.id === "consultar")!;
@@ -665,8 +671,8 @@ describe("an option click, end to end with the real store and resolver", () => {
       expect(shown).not.toContain(`${decision.id}:${decision.revision}:sim`);
       expect(shown).not.toContain(`${decision.id}:${decision.revision}:depois`);
       expect(shown).not.toContain("ravi_decision_option_");
-      expect(shown).toContain("Outra resposta…");
-      expect(shown).toContain("O texto da pergunta foi alterado pelo filtro de saída neste canal");
+      expect(shown).toContain("Escolher…");
+      expect(shown).toContain("Parte da pergunta foi omitida nesta conversa.");
     }
     expect(getDecision(decision.id)!.ask).toContain("https://example.invalid/relatorio-azul");
     expect(clickRows(decision.id)).toBe(0);
@@ -696,8 +702,8 @@ describe("an option click, end to end with the real store and resolver", () => {
       const shown = JSON.stringify(blocks);
       expect(shown).not.toContain("ravi_decision_option_");
       expect(shown).not.toContain(`${lookAlike.id}:${lookAlike.revision}:verde`);
-      expect(shown).toContain("Outra resposta…");
-      expect(shown).toContain("Alguns botões ficariam iguais no Slack; responda em “Outra resposta…”");
+      expect(shown).toContain("Escolher…");
+      expect(shown).not.toContain("Outra resposta…");
     }
     expect(clickRows(lookAlike.id)).toBe(0);
     // The control: long labels that differ within what the client shows keep their buttons.
@@ -766,10 +772,7 @@ describe("an option click, end to end with the real store and resolver", () => {
       const decision = await ask(origin, key, choice);
       const card = cardOf(key);
       for (const blocks of [card.blocks, card.fallbackBlocks]) {
-        expect(buttonsOf(blocks)).toEqual([{ action: "ravi_decision_answer", text: "Outra resposta…" }]);
-        expect(JSON.stringify(blocks)).toContain(
-          "Alguns botões ficariam iguais no Slack; responda em “Outra resposta…”",
-        );
+        expect(buttonsOf(blocks)).toEqual([{ action: "ravi_decision_answer", text: "Escolher…" }]);
       }
       expect(clickRows(decision.id)).toBe(0);
     }
@@ -876,8 +879,8 @@ describe("an option click, end to end with the real store and resolver", () => {
 
 describe("one private decision in the thread, conversation and Home", () => {
   const scope = { accountId: INSTANCE, instanceAliases: [INSTANCE] };
-  async function fixture(channel: string) {
-    const decision = await ask(await thread(channel), "model");
+  async function fixture(channel: string, existing?: Decision) {
+    const decision = existing ?? (await ask(await thread(channel), "model"));
     const publicJobs: unknown[] = [];
     await reconcileDecisionDeliveries(
       {
@@ -912,76 +915,88 @@ describe("one private decision in the thread, conversation and Home", () => {
     };
     return { decision, posts, edits, client };
   }
+  async function submitChoice({ decision, posts }: Awaited<ReturnType<typeof fixture>>, source: string) {
+    const channel = "D123";
+    expect(posts).toHaveLength(2);
+    const reply = posts.find((p) => p.threadTs)!;
+    const dm = posts.find((p) => !p.threadTs)!;
+    expect(reply).toMatchObject({ channel, user: "UOWNERA1", threadTs: ROOT_TS });
+    expect(dm.user).toBeUndefined();
+    expect(dm.channel).toBe(channel);
+    const open = async (where: string, who = "UOWNERA1", overrideTs?: string) => {
+      const msg = where === "thread" ? reply : dm;
+      const action = (
+        msg.blocks!.find((b) => b.type === "actions")!.elements as { value: string; action_id: string }[]
+      )[0]!;
+      const ts = overrideTs ?? msg.ts;
+      const views: Record<string, unknown>[] = [];
+      await openSlackDecisionAnswerFormFromHome({
+        ...scope,
+        instanceId: INSTANCE,
+        ack: () => {},
+        envelope: {
+          type: "interactive",
+          payload: {
+            type: "block_actions",
+            user: { id: who },
+            trigger_id: "TRIG",
+            ...(where === "home"
+              ? {
+                  view: { type: "home" },
+                  actions: [{ action_id: "ravi_home_decision_0", value: decision.id + ":1:sonnet" }],
+                }
+              : {
+                  channel: { id: channel },
+                  container: { type: "message", channel_id: channel, message_ts: ts },
+                  message: { ts },
+                  actions: [action],
+                }),
+          },
+        },
+        client: {
+          viewsOpen: async (input) => {
+            views.push(input.view);
+            return { ok: true, view: { id: "V-" + where } } as never;
+          },
+        },
+      });
+      return views[0];
+    };
+    expect(await open("thread", "UOTHER01")).toBeUndefined();
+    expect(await open("origin", "UOWNERA1", ROOT_TS)).toBeUndefined();
+    const modal = await open(source);
+    expect(modal?.callback_id).toBe("ravi_decision_answer_submit");
+    const event = {
+      provider: "slack",
+      source: "slack.socket_mode",
+      interactionType: "view_submission",
+      accountId: INSTANCE,
+      instanceId: INSTANCE,
+      userId: "UOWNERA1",
+      viewId: "V-" + source,
+      viewCallbackId: modal!.callback_id,
+      viewPrivateMetadata: modal!.private_metadata,
+      stateValues: { ravi_decision_answer_choice: { choice: { selected_option: { value: "n:sonnet" } } } },
+    };
+    const deps = { ...(await daemonDeps()), findForm: findDecisionCardForm };
+    expect((await handleSlackDecisionAnswerSubmission(event, deps))?.kind).toBe("answered");
+    expect((await handleSlackDecisionAnswerSubmission(event, deps))?.kind).toBe("refused");
+    return { open, dm };
+  }
   for (const source of ["thread", "origin", "home"])
     it("answers from " + source + " once and invalidates every other surface", async () => {
       const channel = "D123";
-      const { decision, posts, client, edits } = await fixture(channel);
+      const sample = await fixture(channel);
+      const { decision, posts, client, edits } = sample;
+      if (source === "home")
+        runThreadMutation(
+          getDb(),
+          "UPDATE slack_thread_lifecycle SET source='inbound',initial_prompt=NULL WHERE request_id=?",
+          REQUEST,
+        );
       await Promise.all([reconcilePrivateDecisions(scope, client), reconcilePrivateDecisions(scope, client)]);
       await reconcilePrivateDecisions(scope, client);
-      expect(posts).toHaveLength(2);
-      const reply = posts.find((p) => p.threadTs)!;
-      const dm = posts.find((p) => !p.threadTs)!;
-      expect(reply).toMatchObject({ channel, user: "UOWNERA1", threadTs: ROOT_TS });
-      expect(dm.user).toBeUndefined();
-      expect(dm.channel).toBe(channel);
-      const open = async (where: string, who = "UOWNERA1", overrideTs?: string) => {
-        const msg = where === "thread" ? reply : dm;
-        const action = (
-          msg.blocks!.find((b) => b.type === "actions")!.elements as { value: string; action_id: string }[]
-        )[0]!;
-        const ts = overrideTs ?? msg.ts;
-        const views: Record<string, unknown>[] = [];
-        await openSlackDecisionAnswerFormFromHome({
-          ...scope,
-          instanceId: INSTANCE,
-          ack: () => {},
-          envelope: {
-            type: "interactive",
-            payload: {
-              type: "block_actions",
-              user: { id: who },
-              trigger_id: "TRIG",
-              ...(where === "home"
-                ? {
-                    view: { type: "home" },
-                    actions: [{ action_id: "ravi_home_decision_0", value: decision.id + ":1:sonnet" }],
-                  }
-                : {
-                    channel: { id: channel },
-                    container: { type: "message", channel_id: channel, message_ts: ts },
-                    message: { ts },
-                    actions: [action],
-                  }),
-            },
-          },
-          client: {
-            viewsOpen: async (input) => {
-              views.push(input.view);
-              return { ok: true, view: { id: "V-" + where } } as never;
-            },
-          },
-        });
-        return views[0];
-      };
-      expect(await open("thread", "UOTHER01")).toBeUndefined();
-      expect(await open("origin", "UOWNERA1", ROOT_TS)).toBeUndefined();
-      const modal = await open(source);
-      expect(modal?.callback_id).toBe("ravi_decision_answer_submit");
-      const event = {
-        provider: "slack",
-        source: "slack.socket_mode",
-        interactionType: "view_submission",
-        accountId: INSTANCE,
-        instanceId: INSTANCE,
-        userId: "UOWNERA1",
-        viewId: "V-" + source,
-        viewCallbackId: modal!.callback_id,
-        viewPrivateMetadata: modal!.private_metadata,
-        stateValues: { ravi_decision_answer_choice: { choice: { selected_option: { value: "n:sonnet" } } } },
-      };
-      const deps = { ...(await daemonDeps()), findForm: findDecisionCardForm };
-      expect((await handleSlackDecisionAnswerSubmission(event, deps))?.kind).toBe("answered");
-      expect((await handleSlackDecisionAnswerSubmission(event, deps))?.kind).toBe("refused");
+      const { open, dm } = await submitChoice(sample, source);
       await reconcilePrivateDecisions(scope, client);
       await reconcilePrivateDecisions(scope, client);
       expect(getDecision(decision.id)?.answer).toBe("Sonnet");
@@ -990,8 +1005,80 @@ describe("one private decision in the thread, conversation and Home", () => {
       expect(edits).toHaveLength(1);
       expect(edits[0]).toMatchObject({ channel, ts: dm.ts, text: "Decisão respondida" });
       expect(JSON.stringify(edits)).not.toContain("actions");
+      expect(JSON.stringify(edits)).toContain(CHOICE.question);
+      expect(JSON.stringify(edits)).toContain("Decisão respondida · Sonnet");
+      expect(JSON.stringify(edits)).not.toContain("Opus");
+      expect(JSON.stringify(await open("thread"))).toContain("Esta decisão já foi respondida.");
+      expect(await open("thread", "UOTHER01")).toBeUndefined();
+      expect(await open("thread", "UOWNERA1", ROOT_TS)).toBeUndefined();
       for (const surface of ["thread", "origin", "home"]) expect((await open(surface))?.callback_id).toBeUndefined();
+      runThreadMutation(getDb(), "DELETE FROM chat_participants WHERE contact_id=?", OWNER);
+      const unavailable = JSON.stringify(await open("thread"));
+      expect(unavailable).toContain("Este cartão não está disponível");
+      expect(unavailable).not.toContain("respondida");
     });
+  it("shows full private effects once and opens a single chooser for similar labels", async () => {
+    const { decision } = await fixture("D123");
+    const first = "Reunião de acompanhamento da equipe pela manhã";
+    const blocks = (second: string) =>
+      privateDecisionBlocks(
+        {
+          ...decision,
+          choice: {
+            ...CHOICE,
+            options: [first, second].map((label, i) => ({
+              id: "o" + i,
+              label,
+              fullText: label + " com convidados",
+              risk: "none" as const,
+            })),
+          },
+        },
+        "opaque",
+        "D123",
+      );
+    const similar = blocks("Reunião de acompanhamento da equipe à tarde");
+    expect(JSON.stringify(similar).split(first)).toHaveLength(2);
+    expect(JSON.stringify(similar)).toContain("Escolher…");
+    expect(JSON.stringify(similar)).not.toContain("Outra resposta…");
+    const distinct = blocks("Demonstração em outro horário");
+    expect(JSON.stringify(distinct)).toContain("Opção 1");
+    expect(JSON.stringify(distinct)).toContain("1. " + first + " com convidados");
+    expect(JSON.stringify(distinct).split(first)).toHaveLength(2);
+  });
+  it("keeps the question but never echoes a free answer, even when it matches a choice", async () => {
+    const { decision, client, edits } = await fixture("D123");
+    await reconcilePrivateDecisions(scope, client);
+    answerDecisionRecord(decision.id, "Sonnet");
+    await reconcilePrivateDecisions(scope, client);
+    expect(edits).toHaveLength(1);
+    expect(JSON.stringify(edits)).toContain(CHOICE.question);
+    expect(JSON.stringify(edits)).not.toContain("Sonnet");
+  });
+  it("keeps previously withheld options out of a receipt even after a guard expires", async () => {
+    const { decision, client, edits } = await fixture("D123");
+    await reconcilePrivateDecisions(scope, client);
+    runThreadMutation(
+      getDb(),
+      "UPDATE decision_presentations SET visible_option_ids='[]' WHERE decision_id=?",
+      decision.id,
+    );
+    answerDecisionRecord(decision.id, "Sonnet", undefined, undefined, "sonnet");
+    await reconcilePrivateDecisions(scope, client);
+    expect(JSON.stringify(edits)).toContain(CHOICE.question);
+    expect(JSON.stringify(edits)).not.toContain("Sonnet");
+  });
+  it("rechecks the original DM participant before restoring any content", async () => {
+    const { decision, client, edits } = await fixture("D123");
+    await reconcilePrivateDecisions(scope, client);
+    runThreadMutation(getDb(), "DELETE FROM chat_participants WHERE contact_id=?", OWNER);
+    answerDecisionRecord(decision.id, "Sonnet", undefined, undefined, "sonnet");
+    await reconcilePrivateDecisions(scope, client);
+    expect(edits).toHaveLength(1);
+    expect(JSON.stringify(edits)).toContain("Decisão respondida");
+    expect(JSON.stringify(edits)).not.toContain(CHOICE.question);
+    expect(JSON.stringify(edits)).not.toContain("Sonnet");
+  });
   it("never posts a group question publicly or repeats a post after a lost receipt", async () => {
     const { client, posts } = await fixture("C123");
     await reconcilePrivateDecisions({ ...scope, accountId: "elsewhere" }, client);
@@ -1005,8 +1092,262 @@ describe("one private decision in the thread, conversation and Home", () => {
       },
     };
     await reconcilePrivateDecisions(scope, transport);
+    due();
     await reconcilePrivateDecisions(scope, transport);
+    expect(states().map((r) => r.state)).toEqual(["sent", "unknown"]);
     expect(posts.map((p) => p.user)).toEqual(["UOWNERA1", "UOWNERA1"]);
     expect(posts.map((p) => p.threadTs)).toEqual([ROOT_TS, undefined]);
   });
+  function states() {
+    return getDb()
+      .query("SELECT surface,state,attempts,next_attempt_at FROM decision_presentations ORDER BY surface")
+      .all() as { surface: string; state: string; attempts: number; next_attempt_at: number }[];
+  }
+  function due() {
+    runThreadMutation(getDb(), "UPDATE decision_presentations SET next_attempt_at=0");
+  }
+  for (const cause of ["absent", "ambiguous", "different sender"] as const)
+    it("withholds both presentations when the owner is " + cause, async () => {
+      const { client, posts } = await fixture("D123");
+      if (cause === "absent") runThreadMutation(getDb(), "DELETE FROM chat_participants WHERE contact_id=?", OWNER);
+      if (cause === "ambiguous")
+        linkContactIdentity(OWNER, { channel: "slack", instanceId: INSTANCE, platformUserId: "UOWNERA2" });
+      const resolver =
+        cause === "different sender"
+          ? spyOn(grantors, "resolveVerifiedSenderOwner").mockReturnValue({ ownerType: "contact", ownerId: "other" })
+          : null;
+      try {
+        await reconcilePrivateDecisions(scope, client);
+        expect(posts).toHaveLength(0);
+        expect(states().map((r) => r.state)).toEqual(["pending", "pending"]);
+        if (cause === "absent") {
+          for (let n = 0; n < 6; n++) {
+            due();
+            await reconcilePrivateDecisions(scope, client);
+          }
+          expect(states().map((r) => [r.state, r.attempts])).toEqual([
+            ["failed", 5],
+            ["failed", 5],
+          ]);
+        }
+      } finally {
+        resolver?.mockRestore();
+      }
+    });
+  it("rechecks the open revision when the owner answers between selection and claim", async () => {
+    const { decision, client, posts } = await fixture("D123");
+    const original = grantors.resolveVerifiedSenderOwner;
+    const resolver = spyOn(grantors, "resolveVerifiedSenderOwner").mockImplementationOnce((input) => {
+      const actor = original(input);
+      answerDecisionRecord(decision.id, "already resolved");
+      return actor;
+    });
+    try {
+      await reconcilePrivateDecisions(scope, client);
+      expect(getDecision(decision.id)?.status).toBe("answered");
+      expect(posts).toHaveLength(0);
+    } finally {
+      resolver.mockRestore();
+    }
+  });
+  it("guards a private choice on both posts, even if the guard later expires", async () => {
+    const origin = await thread("D123");
+    const choice: DecisionChoice = {
+      ...CHOICE,
+      options: [
+        { ...CHOICE.options[0]!, label: "Consultar", fullText: "Consultar https://acme.ravi.page/relatorio" },
+        CHOICE.options[1]!,
+      ],
+    };
+    const decision = await ask(origin, "guard", choice);
+    getKnowledgeDb()
+      .query(
+        "INSERT INTO knowledge_guarded_sessions(session_name,agent_id,instance_id,channel,chat_id,normalized_chat_id,contact_id,guarded_until) VALUES(?,?,?,?,?,?,?,?)",
+      )
+      .run(PARENT, "main", INSTANCE, "slack", "D123", "D123", OWNER, Date.now() + 60000);
+    const { posts, edits, client } = await fixture("D123", decision);
+    await reconcilePrivateDecisions(scope, client);
+    expect(posts).toHaveLength(2);
+    for (const post of posts) {
+      expect(JSON.stringify(post)).not.toContain("acme.ravi.page");
+      expect(JSON.stringify(post)).not.toContain("ravi_private_decision_1");
+      expect(JSON.stringify(post)).toContain("ravi_private_decision_2");
+    }
+    getKnowledgeDb().query("DELETE FROM knowledge_guarded_sessions WHERE session_name=?").run(PARENT);
+    answerDecisionRecord(decision.id, choice.options[0]!.fullText, undefined, undefined, "sonnet");
+    await reconcilePrivateDecisions(scope, client);
+    expect(edits).toHaveLength(1);
+    expect(JSON.stringify(edits)).not.toContain("acme.ravi.page");
+  });
+  it("checks the sole container receipt, button position and current recipient", async () => {
+    const { client, posts } = await fixture("D123");
+    await reconcilePrivateDecisions(scope, client);
+    const reply = posts.find((p) => p.threadTs)!;
+    const button = (reply.blocks!.find((b) => b.type === "actions")!.elements as Record<string, string>[])[0]!;
+    const payload = {
+      type: "block_actions",
+      user: { id: "UOWNERA1" },
+      trigger_id: "trigger",
+      actions: [button],
+      container: { type: "message", channel_id: "D123", message_ts: reply.ts },
+    };
+    const click = (change = {}, account = scope) =>
+      privateDecisionClick({ type: "interactive", payload: { ...payload, ...change } } as never, account);
+    expect(click({})?.optionId).toBe("sonnet");
+    for (const change of [{ type: "view" }, { channel_id: "D999" }, { message_ts: ROOT_TS }])
+      expect(click({ container: { ...payload.container, ...change } })).toBeNull();
+    expect(click({ actions: [{ ...button, action_id: "ravi_private_decision_2" }] })).toBeNull();
+    expect(click({}, { ...scope, accountId: "other" })).toBeNull();
+    expect(click({}, { ...scope, instanceAliases: ["other"] })).toBeNull();
+    runThreadMutation(getDb(), "UPDATE decision_presentations SET state='unknown' WHERE surface='thread'");
+    expect(click()).toBeNull();
+    runThreadMutation(getDb(), "UPDATE decision_presentations SET state='sent' WHERE surface='thread'");
+    runThreadMutation(getDb(), "DELETE FROM chat_participants WHERE contact_id=?", OWNER);
+    expect(click()).toBeNull();
+  });
+  it("recovers only after definitive non-delivery and preserves Retry-After", async () => {
+    const { client, posts } = await fixture("D123");
+    const limited = new SlackWebApiClient({
+      appToken: "test",
+      botToken: "test",
+      fetchImpl: (async () =>
+        new Response(null, { status: 429, headers: { "Retry-After": "173" } })) as unknown as typeof fetch,
+    });
+    const start = Date.now();
+    await reconcilePrivateDecisions(scope, {
+      ...client,
+      postEphemeral: (input) => limited.postEphemeral(input),
+      postMessage: async () => {
+        throw new SlackTransportError("chat.postMessage", "test", "ECONNREFUSED", new Error("offline"));
+      },
+    });
+    expect(states().map((r) => r.state)).toEqual(["pending", "pending"]);
+    expect(states()[1]!.next_attempt_at).toBeGreaterThanOrEqual(start + 173000);
+    await reconcilePrivateDecisions(scope, client);
+    expect(posts).toHaveLength(0);
+    due();
+    await Promise.all([reconcilePrivateDecisions(scope, client), reconcilePrivateDecisions(scope, client)]);
+    expect(posts).toHaveLength(2);
+    expect(states().map((r) => r.state)).toEqual(["sent", "sent"]);
+  });
+  it("caps safe retries and never repeats an uncertain transport effect", async () => {
+    const { client } = await fixture("D123");
+    const calls = { dm: 0, thread: 0 };
+    for (let i = 0; i < 7; i++) {
+      due();
+      await reconcilePrivateDecisions(scope, {
+        ...client,
+        postMessage: async () => {
+          calls.dm++;
+          throw new SlackTransportError(
+            "chat.postMessage",
+            "test",
+            "ECONNREFUSED",
+            new Error("offline"),
+            "earlier effect",
+          );
+        },
+        postEphemeral: async () => {
+          calls.thread++;
+          throw new SlackApiError("chat.postEphemeral", "ratelimited");
+        },
+      });
+    }
+    expect(calls).toEqual({ dm: 1, thread: 5 });
+    expect(states().map((r) => r.state)).toEqual(["unknown", "failed"]);
+  });
+  for (const transport of ["socket", "gateway"] as const) {
+    function start(client: object) {
+      const processor = new SlackSocketModeService({
+        accountId: INSTANCE,
+        instanceId: INSTANCE,
+        appToken: "app",
+        botToken: "bot",
+        getRouterConfig: () => ({}) as never,
+        opsHomeRefreshIntervalMs: 0,
+        webClient: {
+          ...client,
+          authTest: async () => ({ ok: true, user_id: "UBOT0001" }),
+          openSocketConnection: async () => {
+            throw new Error("fixture offline");
+          },
+        } as never,
+      });
+      const service =
+        transport === "socket"
+          ? processor
+          : new SlackGatewayModeService({
+              processor,
+              claimUrl: "https://fixture.invalid",
+              completionBaseUrl: "https://fixture.invalid",
+              requestHeaders: {},
+              fetchImpl: (async (_url: unknown, init: RequestInit) =>
+                new Promise<Response>((_resolve, reject) =>
+                  init.signal!.addEventListener("abort", () => reject(new Error("stopped"))),
+                )) as unknown as typeof fetch,
+            });
+      service.start();
+      service.start();
+      return service;
+    }
+    it(transport +
+      " delivers without inbound events and reconciles the original DM after Home submission", async () => {
+      const sample = await fixture("D123");
+      const { client, posts, edits } = sample;
+      runThreadMutation(
+        getDb(),
+        "UPDATE slack_thread_lifecycle SET source='inbound',initial_prompt=NULL WHERE request_id=?",
+        REQUEST,
+      );
+      const service = start(client);
+      try {
+        for (let i = 0; i < 100 && posts.length < 2; i++) await sleep(10);
+        expect(posts).toHaveLength(2);
+        await submitChoice(sample, "home");
+        for (let i = 0; i < 140 && !edits.length; i++) await sleep(50);
+        expect(edits).toHaveLength(1);
+        expect(edits[0]).toMatchObject({ channel: "D123", ts: posts.find((p) => !p.threadTs)!.ts });
+        expect(JSON.stringify(edits)).toContain("Decisão respondida · Sonnet");
+        expect(posts).toHaveLength(2);
+      } finally {
+        await service.stop();
+      }
+    }, 12000);
+    it(transport + " drains the admitted receipt and leaves the next post pending", async () => {
+      const { client, posts } = await fixture("D123");
+      let release!: () => void;
+      const suspended = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const slow: typeof client.postMessage = async (input) => {
+        const result = await client.postMessage(input);
+        await suspended;
+        return result;
+      };
+      const service = start({ ...client, postMessage: slow, postEphemeral: slow });
+      let done = false;
+      try {
+        for (let i = 0; i < 100 && !posts.length; i++) await sleep(10);
+        expect(posts).toHaveLength(1);
+        const drain = service.requestDrain(2000).then(() => {
+          done = true;
+        });
+        await sleep(30);
+        expect(done).toBe(false);
+        release();
+        await drain;
+        expect(
+          states()
+            .map((r) => r.state)
+            .sort(),
+        ).toEqual(["pending", "sent"]);
+        expect(posts).toHaveLength(1);
+      } finally {
+        release();
+        await service.stop();
+      }
+      await reconcilePrivateDecisions(scope, client);
+      expect(posts).toHaveLength(2);
+    });
+  }
 });
