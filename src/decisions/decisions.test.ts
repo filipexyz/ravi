@@ -846,3 +846,71 @@ describe("decision schema migration (memory fixtures only)", () => {
     db.close();
   });
 });
+
+describe("the thread notice of an open question points at the card only when the card offers it", () => {
+  const ON_CARD =
+    "use os botões do cartão no topo desta thread; se eles não aparecerem, fale com a sessão que abriu esta thread.";
+  const TO_SESSION = "Para responder, fale com a sessão que abriu esta thread.";
+
+  /** The notice text the delivery publishes for this decision's question. */
+  async function noticeOf(decisionId: string): Promise<string> {
+    const jobs: string[] = [];
+    await reconcileDecisionDeliveries(
+      {
+        publishPrompt: async () => {},
+        publishOutbound: async (job) => {
+          jobs.push(JSON.stringify(job));
+          return { ok: true };
+        },
+      },
+      decisionId,
+    );
+    const question = jobs.find((job) => job.includes(`Ref. ${decisionId}`));
+    expect(question).toBeDefined();
+    return question!;
+  }
+
+  const ask = (origin: DecisionOrigin, key: string, ownerType: "human" | "agent") =>
+    runWithContext(caller(origin.sessionKey!), () =>
+      askDecision(origin, {
+        key,
+        ask: `Pergunta ${key}?`,
+        ownerType,
+        ownerId: ownerType === "human" ? "contact-fixture" : "agent-fixture",
+      }),
+    );
+
+  it("a person's question on a card the Ravi posted names the card and keeps the session as the fallback", async () => {
+    const origin = await thread();
+    const { decision } = await ask(origin, "deploy", "human");
+    const notice = await noticeOf(decision.id);
+    expect(notice).toContain(ON_CARD);
+    expect(notice).not.toContain(TO_SESSION);
+  });
+
+  it("an agent's question keeps the session as the only way to answer", async () => {
+    const origin = await thread();
+    const { decision } = await ask(origin, "deploy", "agent");
+    const notice = await noticeOf(decision.id);
+    expect(notice).toContain(TO_SESSION);
+    expect(notice).not.toContain("botões do cartão");
+  });
+
+  it("a thread a person started (no Ravi card at its root) keeps the session as the only way to answer", async () => {
+    const origin = await thread();
+    runThreadMutation(getDb(), "UPDATE slack_thread_lifecycle SET source='inbound' WHERE request_id=?", origin.id);
+    const { decision } = await ask(origin, "deploy", "human");
+    const notice = await noticeOf(decision.id);
+    expect(notice).toContain(TO_SESSION);
+    expect(notice).not.toContain("botões do cartão");
+  });
+
+  it("a person's question beyond the decisions the card shows keeps the session as the only way to answer", async () => {
+    const origin = await thread();
+    for (const key of ["a", "b", "c", "d", "e"]) await ask(origin, key, "human");
+    const { decision } = await ask(origin, "f", "human");
+    const notice = await noticeOf(decision.id);
+    expect(notice).toContain(TO_SESSION);
+    expect(notice).not.toContain("botões do cartão");
+  });
+});

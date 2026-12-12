@@ -10,7 +10,8 @@ import { publishSessionPrompt } from "../omni/session-stream.js";
 import type { RuntimeLaunchPrompt } from "../runtime/message-types.js";
 import { buildChannelTextOutboundJob } from "../channels/outbound-stream.js";
 import { publishChannelOutboundJobDurably } from "../channels/outbound-publish-outbox.js";
-import { getDecision, decisionWrite } from "./store.js";
+import { getDecision, decisionWrite, listDecisions } from "./store.js";
+import { decisionCardDecisions } from "./card-view.js";
 import type { Decision } from "./types.js";
 import { parseDecisionQuestion } from "./question.js";
 import { requireDecisionThread } from "./service.js";
@@ -108,7 +109,7 @@ async function deliver(candidate: DeliveryRow, deps: DecisionDeliveryDeps): Prom
       threadId: record.providerThreadId,
     };
     if (row.kind === "question") {
-      const text = decisionQuestionNotice(decision);
+      const text = decisionQuestionNotice(decision, { cardOffersAnswer: threadCardOffersAnswer(record, decision) });
       const job = row.payload
         ? (JSON.parse(row.payload) as ReturnType<typeof buildChannelTextOutboundJob>)
         : buildChannelTextOutboundJob({
@@ -322,11 +323,24 @@ export function resolveUncertainDecisionDelivery(decisionId: string, outcome: st
 }
 
 /**
+ * Whether the thread's root card carries a control (an option button or Responder) for this decision: the root is a card the Ravi posted, and the card offers the decision (person-owned, among the first
+ * DECISION_CARD_MAX_DECISIONS open ones), as `updateSlackThreadCard` renders it. Presentation can still fail after
+ * this, so the notice that relies on it keeps a way to answer that does not need the card.
+ */
+function threadCardOffersAnswer(
+  record: { source?: string | null; initialPrompt?: string | null; providerThreadId?: string | null },
+  decision: Decision,
+): boolean {
+  if (record.source !== "action" || !record.initialPrompt || !record.providerThreadId) return false;
+  return decisionCardDecisions(listDecisions(decision.origin, true)).some((shown) => shown.id === decision.id);
+}
+
+/**
  * The thread notice for an open question. A question asked by a wait is the wait's whole report, which reaches
  * the parent session but is not necessarily posted in the thread: the notice keeps its first line (bounded)
  * instead of repeating the full report. The owner is named by role, never by an internal contact id.
  */
-export function decisionQuestionNotice(decision: Decision): string {
+export function decisionQuestionNotice(decision: Decision, options: { cardOffersAnswer?: boolean } = {}): string {
   const askedByWait = Boolean(
     getDb().query("SELECT 1 FROM session_handoffs WHERE decision_id = ? LIMIT 1").get(decision.id),
   );
@@ -338,7 +352,11 @@ export function decisionQuestionNotice(decision: Decision): string {
         : "ainda sem responsável";
   const structured = parseDecisionQuestion(decision.ask);
   const title = decision.key === "default" ? "**Decisão pendente**" : `**Decisão pendente: ${decision.key}**`;
-  const how = "Para responder, fale com a sessão que abriu esta thread.";
+  // A person answers on the root card when it offers this decision (the card offers only a person's questions); the
+  // session that opened the thread stays the way to answer when the card cannot show its controls.
+  const how = options.cardOffersAnswer
+    ? "Para responder, use os botões do cartão no topo desta thread; se eles não aparecerem, fale com a sessão que abriu esta thread."
+    : "Para responder, fale com a sessão que abriu esta thread.";
   if (structured) {
     const lines = [title, "", `> ${structured.question}`];
     if (structured.options.length) lines.push("", ...structured.options.map((option) => `- ${option}`));
