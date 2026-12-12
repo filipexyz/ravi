@@ -569,6 +569,8 @@ describe("DaemonCommands --json", () => {
     mkdirSync(join(bundle, ".."), { recursive: true });
     writeFileSync(bundle, "export {};\n");
     mkdirSync(caller);
+    // Bun needs the project decorator settings to register commands when running the source CLI outside the repo.
+    symlinkSync(join(process.cwd(), "tsconfig.json"), join(caller, "tsconfig.json"));
     seedPreparedThreadState(state);
     const env = restartCliEnv(caller, log, { RAVI_BUNDLE: bundle, RAVI_DAEMON_CWD: caller });
     const fake = join(caller, "bin", "pm2");
