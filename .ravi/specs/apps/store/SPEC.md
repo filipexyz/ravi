@@ -85,8 +85,13 @@ can do without the operator's explicit, per-agent decision.
   data and are not checked. Every command site counts: `interfaces.cli.command`
   and `interfaces.cli.health`, `health.checks[].command`, CLI operations and
   script handoffs. Install, update and rollback refuse such a package with
-  `APP_COMMAND_OUTSIDE_PACKAGE` (exit 1) before anything is written; the fix
-  is a relative command (`bun ./cli.ts {args}`).
+  `APP_COMMAND_OUTSIDE_PACKAGE` (exit 1) before the active copy or the receipt
+  changes (the inspection's temporary folder is removed; an official install or
+  update may already have refreshed the source cache). The fix is an
+  interpreter from `PATH` with a relative script (`bun ./cli.ts {args}`).
+  Passing this check does not make a file executable: package files are
+  written with mode 0644, so a relative executable (`./bin/run.sh`) passes the
+  check but cannot be started directly.
 - The official index MUST list only `compose` apps. A local `code` app needs
   `--allow-code`.
 - A published version MUST NOT change: a rebuild with other files for the same
@@ -209,12 +214,15 @@ can do without the operator's explicit, per-agent decision.
 - After the tree hash matches, the router MUST refuse a store app whose
   installed manifest names a file outside its copy with
   `APP_COMMAND_OUTSIDE_PACKAGE`, exit 3, naming the relative form
-  (`bun ./cli.ts`) and the reinstall step. This covers apps installed before
+  (`bun ./cli.ts`) and the reinstall step with `--allow-code`; the public
+  contract of `apps run` and of the `ravi <app>` alias keeps that code, exit
+  and next step, and names no host path. This covers apps installed before
   the install check existed; nothing is repaired automatically. Discovery keeps
   listing such an app as valid, so the refusal is this typed one and not a
   generic invalid manifest.
 - `ravi apps verify` MUST list each such command as a problem of the installed
-  app, and `ravi apps check` MUST report it as an error for a store app and as
+  app, read from the same files its tree hash was computed on, so the report of
+  one app does not depend on any other app root being readable, and `ravi apps check` MUST report it as an error for a store app and as
   a warning for any other app (a sideloaded or repository app has no approved
   copy, but the store would refuse to install it as it is).
 - Not covered here: the turn-hook runner (spec apps/hooks) spawns a store app's

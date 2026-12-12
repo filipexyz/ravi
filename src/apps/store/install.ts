@@ -987,14 +987,13 @@ export function verifyInstalled(id: string | undefined, ctx: StoreOperationConte
   } catch (error) {
     sourceProblem = error instanceof Error ? error.message : String(error);
   }
-  // Keyed by manifest path: only the copy at the app's own store folder counts.
-  const installed = new Map<string, RaviAppManifest>();
-  for (const record of discoverAppManifests({ cwd: ctx.cwd, env: ctx.env, source: "state" })) {
-    if (record.manifest) installed.set(record.path, record.manifest);
-  }
   return receipts.map((receipt) => {
-    const problems = checkReceiptTree(receipt, ctx);
-    problems.push(...installedCommandEscapes(resolve(activeDirFor(receipt.id, ctx), "ravi.app.json"), installed));
+    // The manifest comes from the same read the tree hash used, so one app's report never depends on another folder.
+    let installedFiles: AppPackageFile[] | null = null;
+    const problems = checkReceiptTree(receipt, ctx, (files) => {
+      installedFiles = files;
+    });
+    problems.push(...installedCommandEscapes(installedFiles));
     if (receipt.state === "quarantined") problems.push(`quarantined: ${receipt.quarantine?.reason ?? ""}`);
     if (receipt.source === "official") {
       if (sourceProblem) problems.push(`the cached index cannot be verified: ${sourceProblem}`);
@@ -1013,24 +1012,40 @@ export function verifyInstalled(id: string | undefined, ctx: StoreOperationConte
   });
 }
 
-export function checkReceiptTree(receipt: AppReceipt, ctx: StoreOperationContext = {}): string[] {
+export function checkReceiptTree(
+  receipt: AppReceipt,
+  ctx: StoreOperationContext = {},
+  /** Receives the files the hash matched, so a caller reads the copy once. Not called when the tree differs. */
+  onMatchedFiles?: (files: AppPackageFile[]) => void,
+): string[] {
   const active = activeDirFor(receipt.id, ctx);
   if (!existsSync(active)) return [`the app folder ${active} is missing`];
   try {
-    const hash = packageTreeHash(readPackageDir(active));
-    return hash === receipt.treeHash ? [] : [`the files in ${active} changed since install`];
+    const files = readPackageDir(active);
+    const hash = packageTreeHash(files);
+    if (hash !== receipt.treeHash) return [`the files in ${active} changed since install`];
+    onMatchedFiles?.(files);
+    return [];
   } catch (error) {
     return [error instanceof Error ? error.message : String(error)];
   }
 }
 
 /**
- * The commands of the installed copy that name files outside it (see command-paths.ts). The manifest comes from the
- * discovery read verify already does, never from a read of its own.
+ * The commands of the installed copy that name files outside it (see command-paths.ts), from the files the tree hash
+ * was computed on. A manifest that does not parse is reported for this app only.
  */
-function installedCommandEscapes(manifestPath: string, installed: ReadonlyMap<string, RaviAppManifest>): string[] {
-  const manifest = installed.get(manifestPath);
-  return manifest ? describeAppCommandEscapes(appCommandEscapes(manifest)) : [];
+function installedCommandEscapes(files: readonly AppPackageFile[] | null): string[] {
+  const manifestFile = files?.find((file) => file.path === "ravi.app.json");
+  if (!manifestFile) return [];
+  let manifest: unknown;
+  try {
+    manifest = JSON.parse(manifestFile.content);
+  } catch (error) {
+    return [`ravi.app.json does not parse: ${error instanceof Error ? error.message : String(error)}`];
+  }
+  if (typeof manifest !== "object" || manifest === null || Array.isArray(manifest)) return [];
+  return describeAppCommandEscapes(appCommandEscapes(manifest as RaviAppManifest));
 }
 
 /** Mark blocked official apps quarantined. Returns the ids that changed. */

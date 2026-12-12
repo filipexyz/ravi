@@ -11,7 +11,13 @@ import { join } from "node:path";
 import { checkAppManifests, discoverAppManifests } from "../service.js";
 import type { RaviAppManifest } from "../types.js";
 import { appCommandEscapes, APP_COMMAND_OUTSIDE_PACKAGE } from "./command-paths.js";
-import { commitChange, prepareLocalInstall, verifyInstalled, type StoreOperationContext } from "./install.js";
+import {
+  commitChange,
+  planRollback,
+  prepareLocalInstall,
+  verifyInstalled,
+  type StoreOperationContext,
+} from "./install.js";
 import { checkPackageFiles, packageTreeHash, readPackageDir } from "./package.js";
 import { assertStoreAppRunnable } from "./run-guard.js";
 import { AppStoreError } from "./types.js";
@@ -194,6 +200,54 @@ describe("store install, check, verify and run", () => {
     const checked = checkAppManifests("pkgold", { env: ctx.env, cwd: work })[0]!;
     expect(checked.ok).toBe(false);
     expect(checked.errors.join(" ")).toContain("outside the app folder");
+  });
+
+  it("verifies one app from its own copy even when another app root cannot be read", () => {
+    const dir = join(work, "pkg-iso");
+    writeApp(dir, manifest("pkgiso", "bun ./cli.ts list {args} --json"));
+    commitChange(prepareLocalInstall(dir, { allowCode: true }, ctx), ctx);
+    // A repository root whose `src/apps` is a file: discovery of that root fails with ENOTDIR.
+    const brokenRepo = join(work, "broken-repo");
+    mkdirSync(join(brokenRepo, "src"), { recursive: true });
+    writeFileSync(join(brokenRepo, "package.json"), "{}\n");
+    writeFileSync(join(brokenRepo, "src", "apps"), "not a folder\n");
+    const isolated = { ...ctx, cwd: brokenRepo };
+    expect(() => discoverAppManifests({ env: ctx.env, cwd: brokenRepo })).toThrow();
+    const report = verifyInstalled("pkgiso", isolated)[0]!;
+    expect(report.ok).toBe(true);
+    expect(report.problems).toEqual([]);
+  });
+
+  it("refuses a rollback to a kept version whose command names a file outside it", () => {
+    // 0.1.0 written before the check (its own tree hash), then 0.2.0 relative: rollback would bring 0.1.0 back.
+    const old = join(work, "pkg-rb-old");
+    writeApp(old, manifest("pkgrb", `bun ${join(outside, "cli.ts")} list {args} --json`));
+    const oldFiles = checkPackageFiles(readPackageDir(old));
+    const plan = join(work, "pkg-rb-plan");
+    writeApp(plan, manifest("pkgrb", "bun ./cli.ts list {args} --json"));
+    const prepared = prepareLocalInstall(plan, { allowCode: true }, ctx);
+    commitChange({ files: oldFiles, plan: { ...prepared.plan, treeHash: packageTreeHash(oldFiles) } }, ctx);
+    const next = join(work, "pkg-rb-next");
+    writeApp(next, { ...manifest("pkgrb", "bun ./cli.ts list {args} --json"), version: "0.2.0" });
+    commitChange(prepareLocalInstall(next, { allowCode: true }, ctx), ctx);
+    expect(storeCode(() => planRollback("pkgrb", ctx))).toBe(APP_COMMAND_OUTSIDE_PACKAGE);
+  });
+
+  it("reports every site that names a file outside the copy, one problem each", () => {
+    const old = join(work, "pkg-multi");
+    const app = manifest("pkgmulti", `bun ${join(outside, "cli.ts")} list {args} --json`, {
+      interfaces: { cli: { command: "bun ./cli.ts", json: true, health: `bun ${join(outside, "cli.ts")} health` } },
+    });
+    writeApp(old, app);
+    const files = checkPackageFiles(readPackageDir(old));
+    const plan = join(work, "pkg-multi-plan");
+    writeApp(plan, manifest("pkgmulti", "bun ./cli.ts list {args} --json"));
+    const prepared = prepareLocalInstall(plan, { allowCode: true }, ctx);
+    commitChange({ files, plan: { ...prepared.plan, treeHash: packageTreeHash(files) } }, ctx);
+    const problems = verifyInstalled("pkgmulti", ctx)[0]!.problems;
+    expect(problems.filter((problem) => problem.includes("outside the app folder"))).toHaveLength(2);
+    expect(problems.some((problem) => problem.startsWith("interfaces.cli.health"))).toBe(true);
+    expect(problems.some((problem) => problem.startsWith("operations.pkgmulti.list.command"))).toBe(true);
   });
 
   it("checks the tree hash before the command paths, so an edited copy reads as changed", () => {

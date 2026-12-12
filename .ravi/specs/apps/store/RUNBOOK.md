@@ -59,8 +59,12 @@ fix them before installing the Ravi that carries it, not after:
    (`bun ./cli.ts {args}`), confirm the folder reads as a package (no dot
    files, symlinks or binary files, at most 100 files and 1 MiB) and that the
    app does not import files outside it or packages it does not ship.
-3. Reinstall each corrected folder and allow it again. Until it is reinstalled,
-   the old copy keeps running on the old release.
+3. Reinstall each corrected folder. Read the install plan: when it says the
+   grants changed, exposure is cleared and the app must be allowed again for
+   each agent (`ravi apps allow <id> --agent <agent> --execute`); when grants
+   are unchanged (for example, only `interfaces.cli.health` moved), exposure
+   is kept. Confirm the agents with `ravi apps verify <id>`. Until it is
+   reinstalled, the old copy keeps running on the old release.
 4. Install the new Ravi, then run `ravi apps verify`: no store app should show
    "outside the app folder".
 - An app that "disappeared" for an agent: check `ravi apps verify` for
