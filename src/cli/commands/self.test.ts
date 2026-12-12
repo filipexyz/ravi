@@ -425,7 +425,6 @@ describe("self knowledge", () => {
 
   beforeEach(() => {
     seedLinkedContext();
-    selfKnowledgeDeps.exposure = () => ({ ok: true, offenders: [], checkedAgents: 2 });
     selfKnowledgeDeps.classify = operatorVerdict;
     selfKnowledgeDeps.loggedIn = () => true;
     selfKnowledgeDeps.contactMemoryAgents = () => ["main"];
@@ -441,29 +440,6 @@ describe("self knowledge", () => {
     const { result } = captureConsole(() => new SelfCommands().knowledge(true));
     return result as { status: string; reason?: string; data?: Record<string, unknown> };
   }
-
-  it("reports blocked/exposure_unsafe with an offender, before the turn check", () => {
-    selfKnowledgeDeps.exposure = () => ({
-      ok: false,
-      offenders: [{ agentId: "main", profile: "bootstrap", reasons: ["instance wa-main admits open DMs"] }],
-      checkedAgents: 1,
-    });
-    selfKnowledgeDeps.classify = () => {
-      throw new Error("must not matter");
-    };
-    const section = knowledgeData();
-    expect(section.status).toBe("partial");
-    expect(section.data).toEqual({
-      status: "blocked",
-      audience: "none",
-      reason: "exposure_unsafe",
-      commands: [],
-      contactMemory: true,
-      exposure: { ok: false, offenders: 1 },
-      specIds: ["knowledge"],
-    });
-    expect(JSON.stringify(section)).not.toContain("wa-main");
-  });
 
   it("reports blocked/turn_not_operator on a turn that is not the operator's", () => {
     selfKnowledgeDeps.classify = () =>
@@ -500,7 +476,6 @@ describe("self knowledge", () => {
         "ravi knowledge marks",
       ],
       contactMemory: false,
-      exposure: { ok: true, offenders: 0 },
       specIds: ["knowledge"],
     });
   });

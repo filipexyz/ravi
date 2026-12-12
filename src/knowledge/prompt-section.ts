@@ -1,6 +1,6 @@
 // The static `knowledge.tools` system prompt section (spec knowledge, contract
 // §12.1). It only tells the agent how to call `ravi knowledge`; the CLI
-// rechecks every call (turn classifier and exposure gate), so this text never
+// rechecks every call (turn classifier), so this text never
 // grants anything by itself.
 
 import { askSnapshotSource } from "../permissions/source/snapshot-ask.js";

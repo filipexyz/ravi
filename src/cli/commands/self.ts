@@ -18,7 +18,6 @@ import {
 import { RAVI_CONTEXT_KEY_ENV, resolveRuntimeContextOrThrow } from "../../runtime/context-registry.js";
 import { resolveSession } from "../../router/sessions.js";
 import { readCloudCredentials } from "../../cloud-auth/storage.js";
-import { type KnowledgeExposureReport, inspectKnowledgeExposure } from "../../knowledge/safety/exposure.js";
 import { type KnowledgeTurnVerdict, classifyKnowledgeTurn } from "../../knowledge/safety/turn.js";
 import { knowledgeSettings } from "../../knowledge/settings.js";
 import type { RouteConfig, SessionEntry } from "../../router/types.js";
@@ -203,25 +202,22 @@ interface SelfPermissionsSummary {
 interface SelfKnowledgeSummary {
   status: "available" | "blocked" | "unavailable";
   audience: "operator" | "none";
-  reason: "turn_not_operator" | "exposure_unsafe" | "not_logged_in" | null;
+  reason: "turn_not_operator" | "not_logged_in" | null;
   /** Commands usable now; [] when blocked. */
   commands: string[];
   /** This agent is opted in to contact memory (`knowledge.contactMemory.agents`). */
   contactMemory: boolean;
-  exposure: { ok: boolean; offenders: number };
   specIds: string[];
 }
 
 /** Lookups behind `ravi self knowledge`; tests replace them. */
 export interface SelfKnowledgeDeps {
-  exposure: () => KnowledgeExposureReport;
   classify: () => KnowledgeTurnVerdict;
   loggedIn: () => boolean;
   contactMemoryAgents: () => string[];
 }
 
 const defaultSelfKnowledgeDeps: SelfKnowledgeDeps = {
-  exposure: () => inspectKnowledgeExposure(),
   classify: () => classifyKnowledgeTurn(),
   loggedIn: () => readCloudCredentials() !== null,
   contactMemoryAgents: () => knowledgeSettings().contactMemoryAgents,
@@ -561,16 +557,9 @@ export class SelfCommands {
     };
   }
 
-  /** Mirrors the `ravi knowledge` gate (spec knowledge): exposure first, then the turn, then the login. */
+  /** Mirrors the `ravi knowledge` gate (spec knowledge): the turn, then the login. */
   private buildKnowledgeSection(agentId: string | null): SelfSection<SelfKnowledgeSummary> {
     const deps = selfKnowledgeDeps;
-    let exposure: { ok: boolean; offenders: number };
-    try {
-      const report = deps.exposure();
-      exposure = { ok: report.ok, offenders: report.offenders.length };
-    } catch {
-      exposure = { ok: false, offenders: 0 };
-    }
     let operatorTurn = false;
     try {
       operatorTurn = deps.classify().ok;
@@ -583,15 +572,8 @@ export class SelfCommands {
     } catch {
       contactMemory = false;
     }
-    const base = { exposure, contactMemory, specIds: ["knowledge"] };
+    const base = { contactMemory, specIds: ["knowledge"] };
 
-    if (!exposure.ok) {
-      return {
-        status: "partial",
-        reason: `ravi knowledge refuses everywhere (exit 3): ${exposure.offenders} agent(s) reachable by outsiders can run tools; see ravi doctor`,
-        data: { status: "blocked", audience: "none", reason: "exposure_unsafe", commands: [], ...base },
-      };
-    }
     if (!operatorTurn) {
       return {
         status: "partial",

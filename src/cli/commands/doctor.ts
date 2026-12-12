@@ -104,7 +104,8 @@ import { dbListCronJobs } from "../../cron/cron-db.js";
 import { dbListTriggers } from "../../triggers/triggers-db.js";
 import { resolveCronTarget, type CronTargetState } from "../../cron/target-resolver.js";
 import { resolveSession } from "../../router/sessions.js";
-import { inspectKnowledgeExposure, agentHasNoExec } from "../../knowledge/safety/exposure.js";
+import { inspectOutsideReachableExec, agentHasNoExec } from "../../knowledge/safety/exposure.js";
+import { redactDiagnosticText } from "../../utils/error-diagnostic.js";
 import { knowledgeSettings } from "../../knowledge/settings.js";
 import { resolveOwnerDirectTarget } from "../../knowledge/owner.js";
 import { codexKnowledgeParityHolds } from "../../permissions/codex-knowledge-parity.js";
@@ -335,7 +336,7 @@ type DoctorDeps = {
   /** Whether Omni's own database logs Omni's user in without a password. */
   probeOmniDatabaseAuth: () => Promise<OmniDbAuthReport>;
   inspectStateDirPermissions: typeof inspectStateDirPermissions;
-  inspectKnowledgeExposure: typeof inspectKnowledgeExposure;
+  inspectOutsideReachableExec: typeof inspectOutsideReachableExec;
   knowledgeSettings: typeof knowledgeSettings;
   resolveOwnerDirectTarget: () => ReturnType<typeof resolveOwnerDirectTarget>;
   agentHasNoExec: (agentId: string) => boolean;
@@ -454,7 +455,7 @@ const DEFAULT_DEPS: DoctorDeps = {
   probeNatsExposure: () => probeNatsExposure(resolveNatsUrl()),
   probeOmniDatabaseAuth: () => probeOmniDatabaseAuth(omniDatabaseUrlFromConfig(readOmniConfig())),
   inspectStateDirPermissions,
-  inspectKnowledgeExposure,
+  inspectOutsideReachableExec,
   knowledgeSettings,
   resolveOwnerDirectTarget: () => resolveOwnerDirectTarget(),
   agentHasNoExec: (agentId: string) => agentHasNoExec(agentId),
@@ -778,7 +779,7 @@ export function inspectDoctor(overrides: Partial<DoctorDeps> = {}, options: Insp
   addCheck(checks, () => buildPermissionBootstrapScopeCheck(deps));
   addCheck(checks, () => buildPermissionChatOnlyCeilingCheck(deps));
   addCheck(checks, () => buildPermissionAgentIdentityReadinessCheck(deps));
-  addCheck(checks, () => buildKnowledgeExposureCheck(deps));
+  addCheck(checks, () => buildOutsideReachableExecCheck(deps));
   addCheck(checks, () => buildShellAutomationWorkspaceCheck(deps));
   addCheck(checks, () => buildKnowledgeF2SetupCheck(deps));
   const filtered = filterChecksByDomain(checks, options.domain);
@@ -4386,46 +4387,49 @@ function readPackageVersion(): string | undefined {
   }
 }
 
-const KNOWLEDGE_EXPOSURE_FIX_HINT =
-  "Make these agents chat-only (`ravi agents permissions <id> chat-only`) or close their outside routes before enabling Knowledge.";
+const OUTSIDE_REACHABLE_EXEC_FIX_HINT =
+  "Make these agents chat-only (`ravi agents permissions <id> chat-only`) or close their outside routes if outsiders should not be able to drive them: such an agent can read local files and run commands, and a full-access one can run them as the operator (including `ravi knowledge`).";
 
 /**
- * Knowledge gate (spec knowledge): no agent reachable by people outside the
- * org may read files or run code. `ravi knowledge` refuses while this fails.
+ * Agents people outside the org can reach and that can read local files or
+ * run code (warning). It never gates `ravi knowledge`: the operator's own
+ * turn does not depend on other agents (spec knowledge, owner decision
+ * 07/12/2026). It stays here because such an agent can be talked into
+ * reading what other sessions left on disk.
  */
-function buildKnowledgeExposureCheck(deps: DoctorDeps): LegacyDoctorCheck {
-  let report: ReturnType<typeof inspectKnowledgeExposure>;
+function buildOutsideReachableExecCheck(deps: DoctorDeps): LegacyDoctorCheck {
+  let report: ReturnType<typeof inspectOutsideReachableExec>;
   try {
-    report = deps.inspectKnowledgeExposure({
+    report = deps.inspectOutsideReachableExec({
       listAgents: deps.dbListAgents,
       listInstances: deps.dbListInstances,
       listRoutes: deps.dbListRoutes,
     });
-  } catch {
-    // `ravi knowledge` treats unreadable exposure as unsafe; doctor says so.
+  } catch (error) {
     return {
-      id: "permissions.knowledge_exposure",
+      id: "permissions.outside_reachable_exec",
       domain: "permissions",
-      title: "Knowledge exposure",
-      status: "fail",
-      severity: "error",
-      summary: "cannot read agents, instances and routes, so Knowledge exposure is unknown",
-      fixHint: KNOWLEDGE_EXPOSURE_FIX_HINT,
-      data: { reason: "exposure_unavailable" },
+      title: "Outside-reachable agents that run code",
+      status: "warn",
+      summary: "cannot read agents, instances and routes, so outside-reachable agents are unknown",
+      fixHint: OUTSIDE_REACHABLE_EXEC_FIX_HINT,
+      data: {
+        reason: "exposure_unavailable",
+        cause: redactDiagnosticText(error instanceof Error ? error.message : String(error)),
+      },
     };
   }
   if (!report.ok) {
     return {
-      id: "permissions.knowledge_exposure",
+      id: "permissions.outside_reachable_exec",
       domain: "permissions",
-      title: "Knowledge exposure",
-      status: "fail",
-      severity: "error",
-      summary: `${report.offenders.length} agent(s) reachable from outside the org can read files or run code`,
+      title: "Outside-reachable agents that run code",
+      status: "warn",
+      summary: `${report.offenders.length} agent(s) reachable from outside the org can read files or run code (a full-access one can run commands as the operator)`,
       details: report.offenders.map(
         (offender) => `agent:${offender.agentId} (${offender.profile}): ${offender.reasons.join("; ")}`,
       ),
-      fixHint: KNOWLEDGE_EXPOSURE_FIX_HINT,
+      fixHint: OUTSIDE_REACHABLE_EXEC_FIX_HINT,
       data: {
         checkedAgents: report.checkedAgents,
         offenders: report.offenders.map((offender) => offender.agentId),
@@ -4433,9 +4437,9 @@ function buildKnowledgeExposureCheck(deps: DoctorDeps): LegacyDoctorCheck {
     };
   }
   return {
-    id: "permissions.knowledge_exposure",
+    id: "permissions.outside_reachable_exec",
     domain: "permissions",
-    title: "Knowledge exposure",
+    title: "Outside-reachable agents that run code",
     status: "ok",
     summary: `no outside-reachable agent can read files or run code (${report.checkedAgents} agent(s) checked)`,
     data: { checkedAgents: report.checkedAgents, offenders: [] },

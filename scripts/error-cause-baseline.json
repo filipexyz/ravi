@@ -878,13 +878,6 @@
       "count": 1
     },
     {
-      "id": "src/cli/commands/doctor.ts:3d1065e06934075b7f60368c",
-      "file": "src/cli/commands/doctor.ts",
-      "boundary": "cli",
-      "rule": "catch-without-binding",
-      "count": 1
-    },
-    {
       "id": "src/cli/commands/doctor.ts:3ff0d45cb8a488b9efe0b603",
       "file": "src/cli/commands/doctor.ts",
       "boundary": "cli",
@@ -1113,13 +1106,6 @@
       "file": "src/cli/commands/runtime-presets.ts",
       "boundary": "cli",
       "rule": "rejection-without-binding",
-      "count": 1
-    },
-    {
-      "id": "src/cli/commands/self.ts:3162e2079aa2243bf0fe3789",
-      "file": "src/cli/commands/self.ts",
-      "boundary": "cli",
-      "rule": "catch-without-binding",
       "count": 1
     },
     {
@@ -2644,13 +2630,6 @@
     {
       "id": "src/knowledge/safety/exposure.ts:ee46243922b909a48da10b32",
       "file": "src/knowledge/safety/exposure.ts",
-      "boundary": "knowledge",
-      "rule": "catch-without-binding",
-      "count": 1
-    },
-    {
-      "id": "src/knowledge/safety/guard.ts:06cfc3465e36525af5cd05ba",
-      "file": "src/knowledge/safety/guard.ts",
       "boundary": "knowledge",
       "rule": "catch-without-binding",
       "count": 1
@@ -5625,7 +5604,7 @@
     }
   ],
   "totals": {
-    "violations": 841,
+    "violations": 838,
     "byDirectory": {
       "src/access": 2,
       "src/adapters": 2,
@@ -5644,7 +5623,7 @@
       "src/channels/slack": 14,
       "src/ci": 1,
       "src/cli": 32,
-      "src/cli/commands": 139,
+      "src/cli/commands": 137,
       "src/cloud-agents": 30,
       "src/cloud-auth": 11,
       "src/console-scope": 5,
@@ -5672,7 +5651,7 @@
       "src/knowledge/items": 3,
       "src/knowledge/mirror": 3,
       "src/knowledge/packet": 3,
-      "src/knowledge/safety": 12,
+      "src/knowledge/safety": 11,
       "src/knowledge/store": 6,
       "src/knowledge/turn": 5,
       "src/leader": 4,
