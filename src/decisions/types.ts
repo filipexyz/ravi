@@ -63,6 +63,8 @@ export interface DecisionAsk {
   ownerId?: string | null;
   blocks?: boolean;
   actor?: string;
+  /** The verified session key of the asker (an issued context's own session), never a display name. */
+  actorSessionKey?: string | null;
   /** Proposed scope; the answer settles it. */
   scope?: DecisionScope;
 }

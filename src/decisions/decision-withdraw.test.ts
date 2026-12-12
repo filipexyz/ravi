@@ -356,6 +356,23 @@ describe("decisions withdraw", () => {
     expect(notice()?.status).toBe("superseded");
   });
 
+  it("the thread never withdraws a question its parent asked on it; the parent does, and only then the close passes", async () => {
+    const origin = await thread("15");
+    // The parent asks the owner, on the thread (`decisions ask --thread`).
+    const { decision } = await runWithContext(caller(PARENT), () =>
+      askDecision(origin, { key: "deploy", ask: "Posso fazer deploy?", ownerType: "human", ownerId: OWNER }),
+    );
+
+    await expect(
+      runWithContext(caller(origin.sessionKey!), async () => withdrawDecision(decision.id, "nao importa mais")),
+    ).rejects.toMatchObject({ code: "DECISION_WITHDRAW_NOT_ALLOWED" });
+    expect(getDecision(decision.id)!.status).toBe("open");
+    expect(() => close(origin)).toThrow(expect.objectContaining({ code: "THREAD_DECISIONS_PENDING" }));
+
+    await runWithContext(caller(PARENT), async () => withdrawDecision(decision.id, "PR fechada"));
+    expect(close(origin).changed).toBe(true);
+  });
+
   it("names the open question and the way out in the close refusal", () => {
     const advice = threadDecisionsPendingAdvice([
       { id: "dec_open", status: "open" },

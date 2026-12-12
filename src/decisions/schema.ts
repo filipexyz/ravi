@@ -57,6 +57,8 @@ export function migrateDecisions(db: Database): void {
       // The structured choice behind the question text, and the option an answer chose (card v2).
       ["choice_json", "TEXT"],
       ["answer_choice_id", "TEXT"],
+      // The verified session key of whoever asked (or last revised) the question; a withdrawal by a thread needs it.
+      ["asked_by_session_key", "TEXT"],
     ];
     for (const [name, definition] of added)
       if (!decisionColumns.has(name)) db.exec(`ALTER TABLE decisions ADD COLUMN ${name} ${definition}`);

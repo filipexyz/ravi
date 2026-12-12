@@ -432,7 +432,7 @@ export class DecisionsCommands {
   @Command({
     name: "withdraw",
     description:
-      "Withdraw an open thread question that lost its object, without an answer, so the thread can close; only the asking thread, its parent session or the local operator's internal terminal role (not the default bootstrap credential); history keeps it",
+      "Withdraw an open thread question that lost its object, without an answer, so the thread can close; only the thread that asked it (not a question its parent asked on it), its parent session or the local operator's internal terminal role (not the default bootstrap credential); history keeps it",
     requiredAnyOfOptions: ["reason"],
   })
   @CommandAccess({
@@ -450,7 +450,11 @@ export class DecisionsCommands {
   )
   async withdraw(
     @Arg("id", { description: "Open thread decision to withdraw" }) id: string,
-    @Option({ flags: "--reason <text>", description: "Why the question lost its object (plain text, <= 500)" })
+    @Option({
+      flags: "--reason <text>",
+      description:
+        "Why the question lost its object (one line, at most 500 UTF-16 code units after trimming leading and trailing whitespace).",
+    })
     reason?: string,
     @Option({ flags: "--json", description: "Print JSON" }) asJson?: boolean,
     @Option({ flags: "--execute", description: "Record the withdrawal" }) execute?: boolean,

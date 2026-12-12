@@ -180,7 +180,7 @@ export function askDecisionRecord(origin: DecisionOrigin, raw: DecisionAsk): { d
     if (existing) {
       runThreadMutation(
         db,
-        "UPDATE decisions SET ask=?,choice_json=?,owner_type=?,owner_id=?,blocks=?,scope_type=?,scope_id=?,revised_at=?,updated_at=?,revision=revision+1 WHERE id=?",
+        "UPDATE decisions SET ask=?,choice_json=?,owner_type=?,owner_id=?,blocks=?,scope_type=?,scope_id=?,revised_at=?,updated_at=?,asked_by_session_key=?,revision=revision+1 WHERE id=?",
         input.ask,
         choiceText(input.choice ?? null),
         input.ownerType!,
@@ -190,13 +190,14 @@ export function askDecisionRecord(origin: DecisionOrigin, raw: DecisionAsk): { d
         input.scope!.id,
         now,
         now,
+        input.actorSessionKey ?? null,
         id,
       );
     } else {
       runThreadMutation(
         db,
-        `INSERT INTO decisions(id,origin_type,origin_id,chat_id,session_key,key,status,owner_type,owner_id,ask,choice_json,asked_by,asked_at,revised_at,blocks,scope_type,scope_id,created_at,updated_at)
-        VALUES (?,?,?,?,?,?,'open',?,?,?,?,?,?,?,?,?,?,?,?)`,
+        `INSERT INTO decisions(id,origin_type,origin_id,chat_id,session_key,key,status,owner_type,owner_id,ask,choice_json,asked_by,asked_at,revised_at,blocks,scope_type,scope_id,created_at,updated_at,asked_by_session_key)
+        VALUES (?,?,?,?,?,?,'open',?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         id,
         origin.type,
         origin.id,
@@ -215,6 +216,7 @@ export function askDecisionRecord(origin: DecisionOrigin, raw: DecisionAsk): { d
         input.scope!.id,
         now,
         now,
+        input.actorSessionKey ?? null,
       );
     }
     const decision = getDecision(id)!;
@@ -421,6 +423,14 @@ export function retireDecisionForWait(decisionId: string, reason: string, now = 
     appendHistory(getDecision(decisionId)!, "superseded", reason);
     return true;
   });
+}
+
+/** The verified session key of whoever asked (or last revised) the decision; null when unknown (asked before it was kept). */
+export function decisionAskerSessionKey(id: string): string | null {
+  const row = getDb().query("SELECT asked_by_session_key AS key FROM decisions WHERE id = ?").get(id) as
+    | { key: string | null }
+    | undefined;
+  return row?.key ?? null;
 }
 
 /** True when the decision left the open set by a withdrawal (its history says so), not by an answer or a replacement. */

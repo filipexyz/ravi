@@ -5601,7 +5601,7 @@ export class RaviClient {
         body: { id, ...(options ?? {}) },
       });
     },
-    /** Withdraw an open thread question that lost its object, without an answer, so the thread can close; only the asking thread, its parent session or the local operator's internal terminal role (not the default bootstrap credential); history keeps it */
+    /** Withdraw an open thread question that lost its object, without an answer, so the thread can close; only the thread that asked it (not a question its parent asked on it), its parent session or the local operator's internal terminal role (not the default bootstrap credential); history keeps it */
     withdraw: async (id: string, options: {
       execute?: boolean;
       reason: string;

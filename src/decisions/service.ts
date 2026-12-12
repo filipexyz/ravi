@@ -43,6 +43,7 @@ import {
   settleAnsweredDecisionScope,
   supersedeDecisionRecord,
   withdrawDecisionRecord,
+  decisionAskerSessionKey,
 } from "./store.js";
 import {
   decisionOptionNeedsConfirmation,
@@ -156,6 +157,8 @@ function actor() {
     actor: session ?? "operator",
     agentId: ctx?.agentId,
     sessionName: session,
+    // The same identity rule as the parent check: an issued context's own session key, never a name.
+    actorSessionKey: (ctx?.context ? ctx.context.sessionKey : ctx?.sessionKey) ?? null,
   };
 }
 
@@ -908,11 +911,17 @@ export function supersedeDecision(oldId: string, replacementId: string): Decisio
 /** Longest reason a withdrawal keeps in the decision's history. */
 export const DECISION_WITHDRAW_REASON_MAX = 500;
 
-/** The caller is the thread that asked the decision: the verified session key, never a display name. */
+/**
+ * The caller is the thread that asked the decision: its verified session key is the thread's own session AND the key
+ * recorded as the decision's asker. A question the parent (or another session) asked on the thread is not the
+ * thread's to withdraw; a decision asked before the asker's key was kept has none, so only the parent or the operator
+ * withdraws it.
+ */
 function callerIsAskingThread(decision: Decision): boolean {
   const ctx = getScopeContext();
   const sessionKey = ctx?.context ? ctx.context.sessionKey : ctx?.sessionKey;
-  return Boolean(sessionKey && decision.origin.sessionKey && sessionKey === decision.origin.sessionKey);
+  if (!sessionKey || !decision.origin.sessionKey || sessionKey !== decision.origin.sessionKey) return false;
+  return decisionAskerSessionKey(decision.id) === sessionKey;
 }
 
 /**

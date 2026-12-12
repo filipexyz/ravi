@@ -75736,7 +75736,7 @@ export const DecisionsWithdrawInputSchema = {
           "type": "string"
         },
         "reason": {
-          "description": "Why the question lost its object (plain text, <= 500)",
+          "description": "Why the question lost its object (one line, at most 500 UTF-16 code units after trimming leading and trailing whitespace).",
           "type": "string"
         }
       },
@@ -75757,7 +75757,7 @@ export const DecisionsWithdrawInputSchema = {
       "type": "string"
     },
     "reason": {
-      "description": "Why the question lost its object (plain text, <= 500)",
+      "description": "Why the question lost its object (one line, at most 500 UTF-16 code units after trimming leading and trailing whitespace).",
       "type": "string"
     }
   },
