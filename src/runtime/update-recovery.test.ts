@@ -182,8 +182,9 @@ function fixture(
   if (!options.safe || options.effect === "startedTool" || options.effect === "materializedOutput") {
     markRuntimeTurnAttemptSafety({
       attemptId,
-      startedTool: options.effect !== "materializedOutput",
-      materializedOutput: options.effect === "materializedOutput",
+      ...(options.effect === "materializedOutput"
+        ? { materializedOutput: true as const }
+        : { startedTool: true as const }),
       markedAt: now + 1,
     });
   }
