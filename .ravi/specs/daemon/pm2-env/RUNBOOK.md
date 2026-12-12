@@ -31,6 +31,12 @@ For the daemon only, `NODE_EXTRA_CA_CERTS` may also appear. Set it to an absolut
 Starting an existing stopped entry with `pm2 start ravi` reuses its saved environment. Follow the restart and
 save steps below to replace it. A shell export alone does not configure the managed daemon's trust roots.
 
+## Rolling back to an earlier release
+
+When you execute a rollback with `ravi update --rollback --execute`, the previous release runs its own
+`daemon start`. If that release filters out `NODE_EXTRA_CA_CERTS`, the new PM2 registration loses the CA path
+even when it remains in the installation's `.env`. Connections that depend on that private CA can fail.
+
 ## Before the first restart on this release
 
 A value exported only in the shell that restarts Ravi (not in `<state dir>/.env`, not on the allowed list) stops
