@@ -132,9 +132,25 @@ export function diffGrants(before: AppGrants | null, after: AppGrants): GrantsDi
   };
 }
 
+/**
+ * The credential providers a change adds or drops (`grants.connections`). Kept apart from `GrantsDiff`, whose shape is
+ * part of the plans `ravi apps update` and `ravi apps rollback` return.
+ */
+export function diffConnections(before: AppGrants | null, after: AppGrants): { added: string[]; removed: string[] } {
+  const prev = new Set(before?.connections ?? []);
+  const next = new Set(after.connections ?? []);
+  return {
+    added: [...next].filter((entry) => !prev.has(entry)).sort(),
+    removed: [...prev].filter((entry) => !next.has(entry)).sort(),
+  };
+}
+
 function grantsEqual(left: AppGrants, right: AppGrants): boolean {
   const diff = diffGrants(left, right);
+  const connections = diffConnections(left, right);
   return (
+    connections.added.length === 0 &&
+    connections.removed.length === 0 &&
     diff.contextAllow.added.length === 0 &&
     diff.contextAllow.removed.length === 0 &&
     diff.operations.added.length === 0 &&
@@ -188,7 +204,7 @@ function pickVersion(
         version: requested,
       });
     }
-    checkEngine(id, version, raviVersion);
+    checkEngine(id, version.version, version.engines, raviVersion);
     return version;
   }
   const candidates = entry.versions
@@ -209,13 +225,13 @@ function pickVersion(
   return chosen;
 }
 
-function checkEngine(id: string, version: AppIndexVersion, raviVersion: string): void {
-  if (version.engines.ravi && !satisfiesRange(raviVersion, version.engines.ravi)) {
+function checkEngine(id: string, version: string, engines: AppIndexVersion["engines"], raviVersion: string): void {
+  if (engines.ravi && !satisfiesRange(raviVersion, engines.ravi)) {
     throw new AppStoreError(
       "APP_ENGINE_MISMATCH",
-      `${id}@${version.version} needs Ravi ${version.engines.ravi}; this is ${raviVersion}.`,
+      `${id}@${version} needs Ravi ${engines.ravi}; this is ${raviVersion}.`,
       1,
-      { id, version: version.version, engines: version.engines },
+      { id, version, engines },
     );
   }
 }
@@ -273,7 +289,15 @@ export function inspectPackage(
   files: AppPackageFile[],
   expected: { id?: string; version?: string },
   ctx: StoreOperationContext = {},
-): { id: string; version: string; class: RaviAppClass; reasons: string[]; grants: AppGrants; treeHash: string } {
+): {
+  id: string;
+  version: string;
+  class: RaviAppClass;
+  reasons: string[];
+  grants: AppGrants;
+  engines: AppIndexVersion["engines"];
+  treeHash: string;
+} {
   const sorted = checkPackageFiles(files);
   // Planning never writes store state: the manifest check runs in a throwaway folder outside it.
   const scratch = mkdtempSync(join(tmpdir(), "ravi-app-inspect-"));
@@ -305,12 +329,14 @@ export function inspectPackage(
       ...ctx,
       scriptSha256: (scriptPath) => byPath.get(scriptPath) ?? null,
     });
+    const engineRange = record.manifest.engines?.ravi;
     return {
       id,
       version,
       class: classification.class,
       reasons: classification.reasons,
       grants: classification.grants,
+      engines: typeof engineRange === "string" ? { ravi: engineRange } : {},
       treeHash: packageTreeHash(sorted),
     };
   } finally {
@@ -429,7 +455,11 @@ function assertMatchesIndex(
       "APP_GRANTS_MISMATCH",
       `The grants of ${id}@${version.version} differ from the ones the index shows.`,
       1,
-      { id, diff: diffGrants(version.grants, inspected.grants) },
+      {
+        id,
+        diff: diffGrants(version.grants, inspected.grants),
+        connections: diffConnections(version.grants, inspected.grants),
+      },
     );
   }
 }
@@ -441,6 +471,7 @@ export function prepareLocalInstall(
 ): PreparedChange {
   const files = readPackageDir(dir);
   const inspected = inspectPackage(files, {}, ctx);
+  checkEngine(inspected.id, inspected.version, inspected.engines, ctx.raviVersion ?? packageInfo.version);
   if (inspected.class === "code" && !options.allowCode) {
     throw new AppStoreError(
       "APP_CODE_REQUIRES_OPT_IN",

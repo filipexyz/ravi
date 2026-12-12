@@ -22,6 +22,7 @@
 - The focused client, app, and CLI suites MUST pass without network access or a real credential.
 - `yt health --json` MUST pass metadata-only with `authenticated=false` and `externalCheckPerformed=false`.
 - `yt info --json` with isolated empty state MUST fail before any Google request with an actionable missing-credential error.
+- `src/apps/youtube/credential-authority.test.ts` MUST prove that `credentials.youtube` in the manifest declares the `--connection` flag, `youtube.health`, and, for each operation that reaches the broker, exactly the actions its client entry point sends; that a read operation's actions need no approval while a mutating operation's include one that does; and that every registered read is declared.
 - `src/apps/youtube/credential-authority.test.ts` MUST prove the read list equals the client's GET actions and that each of the seven writes is refused in a granted agent turn before the secret is read; `src/apps/youtube/client.test.ts` MUST prove the three setup codes keep the onboarding message and a refusal stays typed; `src/cli/commands/youtube.test.ts` MUST prove the next step of a turn refusal, an external approval and a disabled connection.
 - Generated command and SDK artifacts MUST remain current, and typecheck, build, Biome, and diff checks MUST pass.
 - Static preservation checks MUST find no SDE dependency, legacy credential path, monetary scope, or monetary metric in implementation code.

@@ -5,7 +5,12 @@ import { loadInternalPlugins } from "../plugins/internal-loader.js";
 import { discoverPlugins } from "../plugins/index.js";
 import { getRaviStateDir } from "../utils/paths.js";
 import { parseRaviAppCapability, parseRaviAppCommand, tokenizeRaviAppCommand } from "./command.js";
-import { markCompositionCycles, markUnavailableDependencies, validateComposition } from "./composition.js";
+import {
+  isVersionRange,
+  markCompositionCycles,
+  markUnavailableDependencies,
+  validateComposition,
+} from "./composition.js";
 import { markStoreOwnership } from "./store/discovery-guard.js";
 import { validateAppHooks } from "./hooks/manifest.js";
 import {
@@ -30,6 +35,14 @@ const APP_ID_PATTERN = /^[a-z][a-z0-9-]*(\/[a-z][a-z0-9-]*)*$/;
 const APP_LOCAL_ID_PATTERN = /^[a-z][a-z0-9-]*$/;
 const APP_OPERATION_ID_PATTERN = /^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$/;
 const APP_PROVIDER_ID_PATTERN = /^[a-z][a-z0-9._-]*$/;
+/**
+ * The broker's identifier rule for credential providers and connections (`normalizeCredentialIdentifier`), in its
+ * canonical lowercase form.
+ */
+export const CREDENTIAL_ID_PATTERN = /^[a-z0-9][a-z0-9._-]*$/;
+const CREDENTIAL_ACTION_PATTERN = /^\S+$/;
+const CREDENTIAL_KEYS = new Set(["connection", "health", "actions"]);
+const CREDENTIAL_CONNECTION_KEYS = new Set(["flag", "default"]);
 const VALID_SOURCES = new Set<RaviAppManifestSource>(["repo", "plugin", "state"]);
 const VALID_INTERFACES = new Set(["cli", "sdk", "stream", "tool", "ui"]);
 export const RAVI_APP_BUILTIN_OPERATION_HANDLERS = new Set([
@@ -379,6 +392,8 @@ function validateManifest(
   } else {
     validatePermissions(manifest.permissions, manifest.operations, errors);
   }
+  validateCredentials(manifest.credentials, manifest.operations, errors, warnings);
+  validateEngines(manifest.engines, errors);
 
   validateStorage(manifest.storage, errors, warnings);
   validateEvents(manifest.events, errors, warnings);
@@ -1108,6 +1123,96 @@ function validatePermissionProvider(value: unknown, operations: unknown, errors:
     if (/\bRAVI_CONTEXT_KEY\b/.test(command)) {
       errors.push(`${path}.operation command must not interpolate or expose RAVI_CONTEXT_KEY.`);
     }
+  }
+}
+
+/**
+ * `credentials` declares, per broker provider, the connection flag, the health operation and the provider actions each
+ * operation performs (spec apps/manifest, "Credential Rules"). It is checked against the declared operations only:
+ * nothing runs, and the broker stays the authority on which actions are reads.
+ */
+function validateCredentials(value: unknown, operations: unknown, errors: string[], warnings: string[]): void {
+  if (value === undefined) return;
+  if (!isObject(value)) {
+    errors.push("credentials must be an object keyed by credential provider id when present.");
+    return;
+  }
+  const declared = isObject(operations) ? operations : {};
+  // Own entries only: `declared["__proto__"]` reads `Object.prototype`, which would pass for a declared operation.
+  const declaredOperation = (id: string): unknown => (Object.hasOwn(declared, id) ? declared[id] : undefined);
+  for (const [provider, entry] of Object.entries(value)) {
+    const path = `credentials.${provider}`;
+    if (!CREDENTIAL_ID_PATTERN.test(provider)) {
+      errors.push(
+        `${path} provider id must use lowercase letters, numbers, dot, underscore or dash, as the credential broker requires (${CREDENTIAL_ID_PATTERN.source}).`,
+      );
+    }
+    if (!isObject(entry)) {
+      errors.push(`${path} must be an object.`);
+      continue;
+    }
+    for (const key of Object.keys(entry)) {
+      if (!CREDENTIAL_KEYS.has(key)) errors.push(`Unknown ${path} key: ${key}.`);
+    }
+    if (entry.connection !== undefined) validateCredentialConnection(entry.connection, `${path}.connection`, errors);
+    if (entry.health !== undefined) {
+      const operation = typeof entry.health === "string" ? declaredOperation(entry.health) : undefined;
+      if (typeof entry.health !== "string" || !entry.health.trim()) {
+        errors.push(`${path}.health must be the id of a declared operation.`);
+      } else if (!isObject(operation)) {
+        errors.push(`${path}.health references undeclared operation "${entry.health}".`);
+      } else if (operation.mutating === true) {
+        errors.push(`${path}.health must not reference a mutating operation.`);
+      }
+    }
+    if (entry.actions !== undefined && !isObject(entry.actions)) {
+      errors.push(`${path}.actions must be an object of operation id -> provider action names.`);
+      continue;
+    }
+    const actions = Object.entries(entry.actions ?? {});
+    if (actions.length === 0) {
+      warnings.push(`${path}.actions is empty or missing; declare the provider actions each operation performs.`);
+    }
+    for (const [operationId, names] of actions) {
+      const actionPath = `${path}.actions.${operationId}`;
+      if (!isObject(declaredOperation(operationId))) {
+        errors.push(`${actionPath} references undeclared operation "${operationId}".`);
+      }
+      if (
+        !Array.isArray(names) ||
+        names.length === 0 ||
+        !names.every((name) => typeof name === "string" && CREDENTIAL_ACTION_PATTERN.test(name))
+      ) {
+        errors.push(`${actionPath} must be a non-empty array of provider action names.`);
+      }
+    }
+  }
+}
+
+function validateCredentialConnection(value: unknown, path: string, errors: string[]): void {
+  if (!isObject(value)) {
+    errors.push(`${path} must be an object with flag and default.`);
+    return;
+  }
+  for (const key of Object.keys(value)) {
+    if (!CREDENTIAL_CONNECTION_KEYS.has(key)) errors.push(`Unknown ${path} key: ${key}.`);
+  }
+  if (typeof value.flag !== "string" || !SCRIPT_FLAG_PATTERN.test(value.flag)) {
+    errors.push(`${path}.flag must be a long flag such as --connection.`);
+  }
+  if (typeof value.default !== "string" || !CREDENTIAL_ID_PATTERN.test(value.default)) {
+    errors.push(`${path}.default must be a connection id such as default.`);
+  }
+}
+
+function validateEngines(value: unknown, errors: string[]): void {
+  if (value === undefined) return;
+  if (!isObject(value)) {
+    errors.push("engines must be an object when present.");
+    return;
+  }
+  if (value.ravi !== undefined && !isVersionRange(value.ravi)) {
+    errors.push("engines.ravi must be a version range such as >=3.261 or ^3.261.0.");
   }
 }
 

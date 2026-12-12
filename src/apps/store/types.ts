@@ -44,7 +44,10 @@ export const appGrantsSchema = z.object({
   contextAllow: z.array(z.string()),
   operations: z.record(z.string(), appOperationGrantSchema),
   hosts: z.array(z.string()).default([]),
-  /** Credential connections the app may use (connector class; empty for compose). */
+  /**
+   * Credential providers the manifest declares in `credentials` (spec apps/manifest), as provider ids: the connection
+   * is chosen per installation. Declaring grants nothing; a change of providers is a change of grants.
+   */
   connections: z.array(z.string()).default([]),
   /**
    * The turn hooks the app declares, one line each (spec apps/hooks): a hook runs on every turn of an agent the app is

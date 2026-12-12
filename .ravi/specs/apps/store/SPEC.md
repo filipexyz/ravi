@@ -69,6 +69,11 @@ can do without the operator's explicit, per-agent decision.
   `handoff.flags`. Anything else is `code`.
 - The official index MUST list only `compose` apps. A local `code` app needs
   `--allow-code`.
+- `grants.connections` MUST be derived from the manifest's `credentials` block
+  (spec apps/manifest, "Credential Rules"): the sorted provider ids, never a
+  connection id, which belongs to each installation. Declaring credentials
+  grants nothing and does not change the class. `grants.hosts` stays empty; it
+  is reserved for the `connector` class.
 - A published version MUST NOT change: a rebuild with other files for the same
   version MUST fail.
 
@@ -161,7 +166,25 @@ can do without the operator's explicit, per-agent decision.
   version the one the plan replaces.
 - Installing MUST check the bundle's size and SHA-256 against the index, the
   tree hash, the manifest id and version, and that the derived class and grants
-  equal the ones the index shows.
+  (`connections` included) equal the ones the index shows.
+- A provider added to or dropped from `grants.connections` is a change of
+  grants. The owner's card names every one, as `credential provider <id>`,
+  ahead of context and operations, and caps only those other entries, so no
+  number of providers or operations hides a provider. Each id the broker
+  accepts is shown whole, never cut and with its `_` kept; one whose `_` could
+  pair into italics (`legacy_`) is shown as inline code. A card too long for
+  one Slack section goes out in several, so every provider still reaches the
+  owner (see `permissions/profiles`). The terminal plan
+  prints `credentials: <providers>`. The diff of providers is computed apart
+  from `grantsDiff`, whose shape the `update` and `rollback` results already
+  declare, and the plan carries it apart from `grantsAdded` and
+  `grantsRemoved` (`credentialProviders`).
+- `engines.ravi` binds installs. Without `--version`, an official `install`
+  or `update` picks the newest version whose range the running Ravi satisfies
+  and skips the others; when none is left it fails with
+  `APP_NO_INSTALLABLE_VERSION`. A version named with `--version`, and an
+  install from a folder, whose range the running Ravi does not satisfy fail
+  with `APP_ENGINE_MISMATCH`.
 - An id that another source already declares MUST NOT be installed.
 - An update MUST wait 24 hours after `publishedAt` unless the version is marked
   `security` or the operator passes `--now`. When the grants change, exposure

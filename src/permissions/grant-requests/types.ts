@@ -165,6 +165,12 @@ export interface AppInstallGrantPlan {
   /** What the new version may do that the installed one could not, as the store computed it. */
   readonly grantsAdded: readonly string[];
   readonly grantsRemoved: readonly string[];
+  /**
+   * The credential providers the new version starts and stops declaring (`grants.connections`), kept apart from
+   * `grantsAdded` and `grantsRemoved`: the card names every provider and caps only the other grants. Absent when no
+   * provider changes.
+   */
+  readonly credentialProviders?: { readonly added: readonly string[]; readonly removed: readonly string[] };
   /** Agents that will see and run it after the install (sorted, unique). */
   readonly allowAgents: readonly string[];
   /** Set: the same approval also trusts the installed manifest for restricted turns. */

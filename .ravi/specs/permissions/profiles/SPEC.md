@@ -418,7 +418,12 @@ Semantics:
   handled by the core; `src/channels/whatsapp/grant-request-adapter.ts`: a message
   to the grantor's WhatsApp DM, answered by quote-replying `aprovo` or `nego`). A
   channel with no adapter fails closed with a clear error; the core contract does
-  not change when one is added.
+  not change when one is added. A Slack card whose body is longer than one
+  section (3,000 characters, past which Slack refuses the whole card) goes out
+  in consecutive sections, a long line cut after the comma or semicolon between
+  two of its items, nothing dropped; a card needing more blocks than Slack
+  allows (50) is not sent. A WhatsApp request is always one message, since the
+  answer quotes it.
 - A WhatsApp answer is a quote-reply to the message the adapter sent. Who answered
   is the platform's sender id of the reply event, resolved to a contact by the same
   gate as any channel; the words only choose approve or reject, and only a whole
