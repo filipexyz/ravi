@@ -5456,20 +5456,6 @@
       "count": 1
     },
     {
-      "id": "src/watch/local-runner.ts:b427d06483f0405ff7fa3340",
-      "file": "src/watch/local-runner.ts",
-      "boundary": "watch",
-      "rule": "catch-without-binding",
-      "count": 1
-    },
-    {
-      "id": "src/watch/local-runner.ts:f8defe4eb7a5d300bc1c944e",
-      "file": "src/watch/local-runner.ts",
-      "boundary": "watch",
-      "rule": "catch-without-binding",
-      "count": 1
-    },
-    {
       "id": "src/watch/local-state.ts:e486db63f0b7728d2d99eecc",
       "file": "src/watch/local-state.ts",
       "boundary": "watch",
@@ -5625,7 +5611,7 @@
     }
   ],
   "totals": {
-    "violations": 841,
+    "violations": 839,
     "byDirectory": {
       "src/access": 2,
       "src/adapters": 2,
@@ -5713,7 +5699,7 @@
       "src/tui/hooks": 5,
       "src/tui/lib": 2,
       "src/utils": 2,
-      "src/watch": 7,
+      "src/watch": 5,
       "src/webhooks": 9,
       "src/whatsapp-overlay": 7,
       "src/work-objects/adapters": 1,

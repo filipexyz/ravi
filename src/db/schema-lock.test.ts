@@ -17,7 +17,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readDaemonSchemaPhase } from "./daemon-schema-owner.js";
 import { acquireSchemaFileLock, withSchemaMigrationLock } from "./schema-lock.js";
-import { STATE_SCHEMA_VERSION } from "./schema-owner.js";
+import { initializeStateSchema, STATE_SCHEMA_VERSION } from "./schema-owner.js";
 
 const fixture = join(import.meta.dir, "fixtures/schema-lock-worker.ts");
 const roots: string[] = [];
@@ -118,6 +118,56 @@ describe("schema locks with independent processes", () => {
       );
     } finally {
       reader.close();
+    }
+  });
+
+  it("waits for schema ownership before reading the fence during an exclusive SQLite write", async () => {
+    const root = temporaryRoot();
+    const path = join(root, "exclusive.db");
+    const owner = new Database(path);
+    const lock = acquireSchemaFileLock(`${path}.schema.lock`);
+    try {
+      owner.exec("BEGIN EXCLUSIVE");
+      owner.exec("CREATE TABLE first_migration (value TEXT)");
+      const contender = worker(root, "state-schema-contender", "second", path);
+      await marker(root, "second", "blocked");
+      // Keep both locks held through an independent lock probe while the
+      // contender enters initializeStateSchema with SQLite's default busy policy.
+      const probe = worker(root, "try", "probe", `${path}.schema.lock`);
+      await finished(probe);
+      expect(existsSync(join(root, "probe.busy"))).toBe(true);
+      expect(existsSync(join(root, "second.entered"))).toBe(false);
+      owner.exec("COMMIT");
+      lock.release();
+      await finished(contender);
+      expect(owner.query("SELECT owner FROM migrated").all()).toEqual([{ owner: "second" }]);
+      expect(owner.query("SELECT version FROM state_schema_versions WHERE component = 'race-component'").get()).toEqual(
+        {
+          version: STATE_SCHEMA_VERSION,
+        },
+      );
+    } finally {
+      owner.close();
+      lock.release();
+    }
+  });
+
+  it("surfaces SQLITE_BUSY when an independent writer holds only the SQLite lock", () => {
+    const path = join(temporaryRoot(), "uncoordinated.db");
+    const writer = new Database(path);
+    const contender = new Database(path);
+    let migrations = 0;
+    const initialize = () => initializeStateSchema(contender, "busy", () => migrations++);
+    try {
+      writer.exec("BEGIN EXCLUSIVE");
+      expect(initialize).toThrow(expect.objectContaining({ code: "SQLITE_BUSY" }));
+      expect(migrations).toBe(0);
+      writer.exec("ROLLBACK");
+      initialize();
+      expect(migrations).toBe(1);
+    } finally {
+      writer.close();
+      contender.close();
     }
   });
 
