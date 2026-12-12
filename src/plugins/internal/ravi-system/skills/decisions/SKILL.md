@@ -60,7 +60,7 @@ ravi decisions supersede <id-antigo> --by <id-novo> --execute --json
 ravi decisions list --scope org --answered-since 2026-11-26T00:00:00-03:00 --json
 ```
 
-Pergunta aberta que perdeu o objeto (a PR fechou, o trabalho acabou) e segura a thread aberta: retire sem resposta, só pela thread que perguntou, pelo pai dela ou pelo papel interno do operador local sem contexto (o mesmo que responde; o terminal com credencial padrão ainda não conta). Nada é respondido nem liberado; o histórico guarda quem retirou e por quê, a espera que apontava para ela fecha junto (com motivo fixo: o seu texto não vai ao pai). O cartão já postado pode continuar mostrando os botões até a próxima atualização da thread; um clique neles é recusado com o aviso de que a pergunta foi retirada:
+Pergunta aberta que perdeu o objeto (a PR fechou, o trabalho acabou) e segura a thread aberta: retire sem resposta, só pela thread que perguntou, pelo pai dela ou pelo papel interno do operador local sem contexto (o mesmo que responde; o terminal com credencial padrão ainda não conta). Nada é respondido nem liberado; o histórico guarda quem retirou e por quê, a espera que apontava para ela fecha junto (com motivo fixo: o seu texto não vai ao pai). O cartão já postado pode continuar mostrando os botões até a próxima atualização da thread; um clique neles não grava resposta nem retoma trabalho (no Slack, abre a tela de cartão indisponível):
 
 ```bash
 ravi decisions withdraw <id> --reason "a PR #1454 foi fechada" --execute --json

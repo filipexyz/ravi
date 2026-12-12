@@ -136,6 +136,20 @@ async function open(envelope: Record<string, unknown>, deps: SlackDecisionAnswer
 }
 
 describe("opening the form", () => {
+  it("a card of a withdrawn question opens the unavailable form and records nothing", async () => {
+    // Withdrawn = no longer open (superseded with no replacement): the card may still show Responder until the next
+    // card update; Slack shows the generic unavailable form, never the question, and records no form.
+    const withdrawn = { ...DECISION, status: "superseded" } as unknown as Decision;
+    const { deps, recorded } = formDeps({ decision: withdrawn });
+    const { opened } = await open(responderEnvelope(), deps);
+    expect(opened).toHaveLength(1);
+    expect(JSON.stringify(opened[0]!.view)).toContain(
+      "Este cartão não está disponível para você: só a pessoa responsável responde, e só pela pergunta atual.",
+    );
+    expect(JSON.stringify(opened[0]!.view)).not.toContain("Revisão em Sonnet ou Opus?");
+    expect(recorded).toHaveLength(0);
+  });
+
   it("opens the stored question for the owner on the real card and records the form", async () => {
     const { deps, recorded } = formDeps();
     const { opened, acked } = await open(responderEnvelope(), deps);

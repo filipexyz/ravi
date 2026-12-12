@@ -168,8 +168,9 @@ async function deliver(candidate: DeliveryRow, deps: DecisionDeliveryDeps): Prom
 /**
  * Withdraw an open thread question (see `withdrawDecision`), then tell observers that each wait it closed was
  * acknowledged (after the commit; never undoes it). The thread's card is NOT refreshed here: a card already posted can
- * keep the question's buttons until the thread's next card update, and a click on one is refused with the
- * "withdrawn" notice (only an open decision is answered). Closing the card through the adapter is a separate change.
+ * keep the question's buttons until the thread's next card update; a click on one records no answer (only an open
+ * decision is answered: the core refuses it as "withdrawn", and Slack opens its unavailable form). Closing the card
+ * through the adapter is a separate change.
  */
 export async function withdrawDecisionAndNotify(
   id: string,

@@ -271,7 +271,7 @@ describe("decisions withdraw", () => {
     expect(JSON.stringify(events[0]!.payload)).not.toContain("PR fechada");
   });
 
-  it("a click on the old card of a withdrawn question is refused as withdrawn; an answered one stays stale", async () => {
+  it("core: an answer on the old card of a withdrawn question is refused as withdrawn; an answered one stays stale", async () => {
     const owner = { resolveSender: () => ({ ownerType: "contact", ownerId: OWNER }) as never, answer: answerDecision };
     const click = (decisionId: string) =>
       answerDecisionFromOwnerCard(
@@ -342,6 +342,18 @@ describe("decisions withdraw", () => {
       expect.objectContaining({ code: "DECISION_WITHDRAW_THREAD_ONLY" }),
     );
     expect(getDecision(decision.id)!.status).toBe("open");
+  });
+
+  it("drops the unsent question notice in the withdrawal itself, without a reconcile", async () => {
+    const origin = await thread("14");
+    const decision = await orphanDecision(origin);
+    const notice = () =>
+      getDb()
+        .query("SELECT status FROM decision_deliveries WHERE decision_id = ? AND kind = 'question'")
+        .get(decision.id) as { status: string } | null;
+    expect(notice()?.status).toBe("pending");
+    await runWithContext(caller(origin.sessionKey!), async () => withdrawDecision(decision.id, "PR fechada"));
+    expect(notice()?.status).toBe("superseded");
   });
 
   it("names the open question and the way out in the close refusal", () => {
