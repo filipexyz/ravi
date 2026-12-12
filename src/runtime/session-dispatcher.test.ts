@@ -7581,6 +7581,55 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
     }
   }
 
+  it.each([1, 2])("keeps %i distinct identical after-task inputs through two planned updates", async (count) => {
+    await withTaskSession("ravi-task-repeat-", async ({ sessionName }) => {
+      const taskId = createRunningTask(sessionName);
+      const sessionKey = `agent:main:test:${sessionName}`;
+      let dispatcher = createDispatcher();
+      for (let i = 0; i < count; i++)
+        await dispatcher.handlePromptImmediate(sessionName, {
+          prompt: "independent",
+          deliveryBarrier: "after_task",
+          deliveryBarrierSource: "explicit",
+          taskBarrierTaskId: "another-task",
+        });
+      const ids: string[][] = [];
+      for (const restartEpoch of ["first", "second"]) {
+        dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: Date.now() });
+        dispatcher.recordDaemonRestartSnapshot({ restartEpoch, reason: "test", stoppedAt: Date.now() });
+        const pending = dbGetDaemonRestartPendingMessages(restartEpoch, sessionKey) as RuntimeUserMessage[];
+        expect(pending).toHaveLength(count);
+        ids.push(pending.map((m) => m.pendingId!));
+        dispatcher = createDispatcher();
+        await dispatcher.handlePromptImmediate(
+          sessionName,
+          buildDaemonRestartResumePrompt({
+            restartEpoch,
+            reason: "test",
+            sessionKey,
+            plannedUpdate: true,
+            mode: "pending_only",
+          }),
+        );
+        expect(dispatcher.deferredAfterTaskStarts.get(sessionName)).toHaveLength(1);
+      }
+      expect(ids[0]).toEqual(ids[1]);
+      expect(new Set(ids[1]).size).toBe(count);
+      dbCompleteTask(taskId, { actor: "test", agentId: "main", sessionName, message: "done" });
+      const streaming = createTaskBoundSession({
+        turnActive: false,
+        pendingMessages: dispatcher.stashedMessages.get(sessionName) ?? [],
+      });
+      const released = getDeliverableRuntimeMessages(sessionName, streaming);
+      expect(released.map((message) => message.pendingId)).toEqual(ids[0]);
+      expect(
+        released
+          .map((message) => message.message.content)
+          .join("\n")
+          .match(/independent/g),
+      ).toHaveLength(count);
+    });
+  });
   it("queues an inform on the running task turn with the task binding instead of restarting", async () => {
     await withTaskSession("ravi-task-inform-", async ({ sessionName }) => {
       const taskId = createRunningTask(sessionName);

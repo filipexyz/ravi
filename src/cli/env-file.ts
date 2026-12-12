@@ -8,6 +8,7 @@
  * both import it before anything else.
  */
 import { existsSync, readFileSync } from "node:fs";
+import { UPDATE_EPOCH_ENV } from "../runtime/planned-update.js";
 import { markRaviEnvFileSourced } from "../runtime/ravi-env-file-origin.js";
 
 export function applyRaviEnvFile(env: NodeJS.ProcessEnv, envFile: string, override: boolean): void {
@@ -21,6 +22,7 @@ export function applyRaviEnvFile(env: NodeJS.ProcessEnv, envFile: string, overri
     if (eqIndex === -1) continue;
 
     const key = trimmed.slice(0, eqIndex).trim();
+    if (key === UPDATE_EPOCH_ENV) continue;
     let value = trimmed.slice(eqIndex + 1).trim();
 
     // Remove quotes if present

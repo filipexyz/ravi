@@ -113,6 +113,8 @@ normative: true
 
 Under the update lock, a forward replacement of an online daemon MUST pair the predecessor stop and successor launch with one fresh restart epoch. Before removing the predecessor, the supervisor creates the state directory's restart reason exclusively, preserving an existing caller's file. It records the predecessor PID, creation time and epoch. It supplies that epoch to the daemon launch through the PM2 allowlist. The runner does not use it. Operator rollback MUST NOT issue a forward update checkpoint.
 
+If removal fails and PM2 still lists the same online daemon and PID, the supervisor MUST withdraw only the unchanged checkpoint it created. A missing or replaced checkpoint, an uncertain stop or a stopped predecessor MUST NOT cause any caller intent to be deleted. A retry pairs a new epoch with its launch.
+
 Only a consumed checkpoint matching that launch within the one-hour window, with a valid predecessor PID and no caller override, selects the planned path in `daemon/restart/crash-recovery`. Neither a restart message, a version change, a leftover environment variable nor a previous update result qualifies.
 
 ## Waypoint and stability (supervisor)

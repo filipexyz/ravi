@@ -154,7 +154,7 @@ import {
   updateSessionMatches,
   hasUpdateWait,
 } from "./runtime/update-recovery.js";
-import { plannedUpdatePredecessor, UPDATE_EPOCH_ENV } from "./runtime/planned-update.js";
+import { launchUpdateEpoch, plannedUpdatePredecessor, UPDATE_EPOCH_ENV } from "./runtime/planned-update.js";
 import { anchorStateDirEnv, getRestartReasonPath, resolveBootRestartReason } from "./runtime/restart-reason.js";
 import { getRaviStateDir } from "./utils/paths.js";
 
@@ -165,10 +165,6 @@ const log = logger.child("daemon");
 
 // Pin a relative RAVI_STATE_DIR to this process cwd before anything reads it or starts a child.
 anchorStateDirEnv(process.env, process.cwd());
-
-// A launch fact, never read from the state .env or inherited by tools.
-const launchUpdateEpoch = process.env[UPDATE_EPOCH_ENV];
-delete process.env[UPDATE_EPOCH_ENV];
 
 // Load environment from ~/.ravi/.env
 function loadEnvFile() {
@@ -186,6 +182,7 @@ function loadEnvFile() {
     if (eqIndex === -1) continue;
 
     const key = trimmed.slice(0, eqIndex).trim();
+    if (key === UPDATE_EPOCH_ENV) continue;
     let value = trimmed.slice(eqIndex + 1).trim();
 
     if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
@@ -1056,6 +1053,9 @@ async function notifyRestartReason() {
   }
 
   for (const snapshot of snapshots) {
+    // The deferred claim owns the matching snapshot as well. Publishing its
+    // successors now would fence out the verification after lease expiry.
+    if (restartInfo.updatePredecessorPid && orphaned.pendingSessionKeys.includes(snapshot.sessionKey)) continue;
     if (eligibleCallerSnapshot?.sessionKey === snapshot.sessionKey) {
       continue;
     }
@@ -1158,6 +1158,7 @@ function orphanedTurnDeps(restartInfo: RestartReasonInfo | undefined): OrphanedR
     ...createLedgerOrphanedRestartTurnDeps(bot?.crashRecoveryBootEpoch ?? "", {
       runMetadata: { restartEpoch: restartInfo?.restartEpoch ?? null },
     }),
+    updatePredecessorPid: restartInfo?.updatePredecessorPid,
     updateState: (attempt) => updateAttemptState(attempt, restartInfo?.updatePredecessorPid),
     hasDelivery: dbHasDaemonRestartResumeDelivery,
     resolveSessionName: resolveOrphanedTurnSessionNameFromStore,
@@ -1211,7 +1212,7 @@ async function deliverOrphanedRestartTurn(
   const payload = buildOrphanedRestartTurnInput({
     restartEpoch: restartInfo.restartEpoch,
     reason: restartInfo.reason,
-    plannedUpdate: updateAttemptState(attempt, restartInfo.updatePredecessorPid) === "planned",
+    plannedUpdate: Boolean(restartInfo.updatePredecessorPid),
     verdict,
   });
   const deliveryKind = verdict.kind === "resume" ? "resume" : "notice";
@@ -1280,15 +1281,17 @@ async function publishRestartResumeEvent(
   } = { kind: "active" },
 ): Promise<boolean> {
   const updatePid = restartInfo.updatePredecessorPid;
+  const taskId = options.snapshot?.metadata?.currentTaskBarrierTaskId;
   const snapshot = options.snapshot;
-  if (updatePid && (!snapshot || !updateSessionMatches(snapshot))) return false;
   const outcome = await deliverDaemonRestartSessionEvent(
     {
       restartEpoch: restartInfo.restartEpoch,
       reason: restartInfo.reason,
       sessionName,
       plannedUpdate: Boolean(updatePid),
-      updateHeld: Boolean(updatePid && snapshot && hasUpdateWait(snapshot.sessionKey)),
+      updateHeld: Boolean(
+        updatePid && snapshot && hasUpdateWait(snapshot.sessionKey, typeof taskId === "string" ? taskId : null),
+      ),
       sessionKey: options.snapshot?.sessionKey ?? resolveRestartSessionKey(sessionName),
       kind: options.kind,
       snapshot: options.snapshot,
@@ -1306,6 +1309,7 @@ async function publishRestartResumeEvent(
         : publishSessionPrompt,
       isTerminalTaskSession: shouldSkipRestartResumeForTerminalTaskSession,
       resolveSource: resolveRestartResumeSource,
+      updateSessionMatches,
       bindUpdateCohort,
       judgeInterruptedAttempt: ({ attemptId }) =>
         updatePid && snapshot

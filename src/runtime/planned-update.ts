@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 /**
@@ -9,18 +9,35 @@ import { join } from "node:path";
  * The old daemon already preserves a fully specified epoch on shutdown.
  */
 export const UPDATE_EPOCH_ENV = "RAVI_UPDATE_RESTART_EPOCH";
+// The CLI imports this before applying the state environment. Consume the
+// launch fact once, before the entry point can start any child process.
+export const launchUpdateEpoch = process.env[UPDATE_EPOCH_ENV];
+delete process.env[UPDATE_EPOCH_ENV];
 
 export function planUpdateRestart(stateDir: string, predecessorPid: number) {
   const restartEpoch = `update_${randomUUID()}`;
+  const path = join(stateDir, "restart-reason.txt");
+  let owned: string | undefined;
   return {
     restartEpoch,
     beforeStop() {
       const record = { reason: "supervised_restart", restartEpoch, createdAt: Date.now(), predecessorPid };
       try {
-        writeFileSync(join(stateDir, "restart-reason.txt"), JSON.stringify(record), { flag: "wx", mode: 0o600 });
+        const contents = JSON.stringify(record);
+        writeFileSync(path, contents, { flag: "wx", mode: 0o600 });
+        owned = contents;
       } catch (error) {
         // A caller already owns this restart. Never replace its intent.
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      }
+    },
+    /** Only after PM2 confirms that the same predecessor is still online. */
+    cancelFailedStop() {
+      if (!owned) return;
+      try {
+        if (readFileSync(path, "utf8") === owned) unlinkSync(path);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       }
     },
   };

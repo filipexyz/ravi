@@ -870,7 +870,10 @@ describe("update command helpers", () => {
     }
   });
 
-  it("deletes, recreates, verifies, and persists the managed runtime", async () => {
+  it("deletes, recreates, verifies, and persists the managed runtime", () => exerciseRebind(false));
+  it("pairs a fresh update checkpoint after a failed daemon stop", () => exerciseRebind(true));
+
+  async function exerciseRebind(retry: boolean) {
     const previousStateDir = process.env.RAVI_STATE_DIR;
     const stateDir = mkdtempSync(join(tmpdir(), "ravi-update-rebind-state-"));
     process.env.RAVI_STATE_DIR = stateDir;
@@ -884,10 +887,17 @@ describe("update command helpers", () => {
             pm2Process("ravi-channels", old.bundlePath, old.root, { pid: 20, createdAt: 1 }),
           ];
           const calls: string[] = [];
-          const ok = await rebindManagedRuntimeProcesses(
-            processes.map(({ name, status, pid, createdAt }) => ({ name, status, pid, createdAt: createdAt ?? null })),
-            runtime.target,
-            {
+          // Isolate a rejected daemon stop from the separate lifecycle of the runner.
+          if (retry) processes = processes.filter((process) => process.name === "ravi");
+          let failStop = retry;
+          const original = processes.map(({ name, status, pid, createdAt }) => ({
+            name,
+            status,
+            pid,
+            createdAt: createdAt ?? null,
+          }));
+          const attempt = () =>
+            rebindManagedRuntimeProcesses(original, runtime.target, {
               bunPath: process.execPath,
               assertPrepared: () => "ready" as const,
               plannedUpdate: true,
@@ -900,6 +910,10 @@ describe("update command helpers", () => {
               run: async (_command, args, options) => {
                 calls.push(args.join(" "));
                 if (args[0] === "delete") {
+                  if (failStop && args[1] === "1") {
+                    failStop = false;
+                    return { success: false, output: "predecessor still serving" };
+                  }
                   processes = processes.filter((process) => String(process.pm_id) !== args[1]);
                 } else if (args[0] === "start") {
                   const name = args[args.indexOf("--name") + 1] as "ravi" | "ravi-channels";
@@ -937,18 +951,26 @@ describe("update command helpers", () => {
                 }
                 return { success: true, output: "" };
               },
-            },
-          );
+            });
 
-          expect(ok).toBe(true);
+          if (retry) {
+            expect(await attempt()).toBe(false);
+            expect(existsSync(join(stateDir, "restart-reason.txt"))).toBe(false);
+          }
+          expect(await attempt()).toBe(true);
           expect(calls.map((call) => call.split(" ").slice(0, 2).join(" "))).toEqual([
-            "delete 2",
+            ...(retry ? [] : ["delete 2"]),
+            ...(retry ? ["delete 1"] : []),
             "delete 1",
             buildDaemonPm2StartArgs({ bundlePath: runtime.bundlePath }).slice(0, 2).join(" "),
             "save --force",
-            buildChannelsPm2StartArgs({ bundlePath: runtime.bundlePath, bunPath: process.execPath })
-              .slice(0, 2)
-              .join(" "),
+            ...(retry
+              ? []
+              : [
+                  buildChannelsPm2StartArgs({ bundlePath: runtime.bundlePath, bunPath: process.execPath })
+                    .slice(0, 2)
+                    .join(" "),
+                ]),
             "save --force",
           ]);
         } finally {
@@ -964,7 +986,7 @@ describe("update command helpers", () => {
     }
     expect(process.env.RAVI_STATE_DIR).toBe(previousStateDir);
     expect(existsSync(stateDir)).toBe(false);
-  });
+  }
 });
 
 describe("native channel runner update warning", () => {

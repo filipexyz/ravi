@@ -605,10 +605,29 @@ export async function rebindManagedRuntimeProcesses(
     return result.success ? 0 : 1;
   };
   const save = () => execute(["save", "--force"]);
+  const deleteRegistration = async (pmId: number, replacingDaemon: boolean): Promise<number> => {
+    const checkpoint = replacingDaemon ? update : undefined;
+    checkpoint?.beforeStop();
+    const result = await execute(["delete", String(pmId)]);
+    if (
+      result !== 0 &&
+      checkpoint &&
+      daemon &&
+      getProcesses().some(
+        (entry) =>
+          entry.name === PM2_PROCESS_NAME &&
+          entry.pm_id === pmId &&
+          entry.pid === daemon.pid &&
+          entry.status === "online",
+      )
+    )
+      checkpoint.cancelFailedStop();
+    return result;
+  };
   const remove = async (name: string, removed?: string[]): Promise<number> => {
     for (const process of getProcesses().filter((entry) => entry.name === name)) {
-      if (name === PM2_PROCESS_NAME && process.pid === daemon?.pid) update?.beforeStop();
-      if ((await execute(["delete", String(process.pm_id)])) !== 0) return 1;
+      if ((await deleteRegistration(process.pm_id, name === PM2_PROCESS_NAME && process.pid === daemon?.pid)) !== 0)
+        return 1;
       if (removed && !removed.includes(name)) removed.push(name);
     }
     return 0;
@@ -701,10 +720,7 @@ export async function rebindManagedRuntimeProcesses(
           if (force) args.splice(args.indexOf("--"), 0, "--force");
           return execute(args, runtimeEnv, target.cwd);
         },
-        deletePmId: (pmId) => {
-          if (pmId === predecessor?.pm_id) update?.beforeStop();
-          return execute(["delete", String(pmId)]);
-        },
+        deletePmId: (pmId) => deleteRegistration(pmId, pmId === predecessor?.pm_id),
         save,
         beforePredecessorStop: () => remove(CHANNELS_PM2_PROCESS_NAME),
         pidAlive:

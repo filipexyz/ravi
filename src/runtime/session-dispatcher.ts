@@ -36,11 +36,7 @@ import {
   newAppTurnNonce,
   withAppPromptHooks,
 } from "../apps/hooks/prompt-preamble.js";
-import {
-  dbGetDaemonRestartPendingMessages,
-  dbGetSetting,
-  dbRecordDaemonRestartSessionSnapshot,
-} from "../router/router-db.js";
+import { dbGetSetting, dbRecordDaemonRestartSessionSnapshot } from "../router/router-db.js";
 import {
   createSessionTraceTurnId,
   recordRuntimeTraceEvent,
@@ -82,6 +78,7 @@ import { normalizePromptTaskBarrierTaskId } from "./host-env.js";
 import {
   CRASH_RECOVERY_RESTART_RESUME_MODE_METADATA_KEY,
   captureRestartTurnAuthority,
+  readRestartPendingMessages,
   DAEMON_RESTART_INTERRUPTED_ATTEMPT_METADATA_KEY,
   RESTART_TURN_AUTHORITY_METADATA_KEY,
   resolveCrashRecoveryRestartResumeMode,
@@ -486,6 +483,15 @@ export class RuntimeSessionDispatcher {
     };
 
     const addPrompt = (sessionName: string, prompt: RuntimeLaunchPrompt, source: string) => {
+      // A restored cold start deferred behind a task already has its
+      // original atoms in the stash. Its launch envelope is only a wake.
+      const restart = prompt._daemonRestartResume;
+      if (
+        prompt._resumeStashedMessages &&
+        (restart?.updateCohortIds || restart?.updateContinuation) &&
+        this.stashedMessages.get(sessionName)?.length
+      )
+        return;
       const queued = createQueuedRuntimeUserMessage(prompt);
       queued.queuedAt = prompt.context?.timestamp ?? queued.queuedAt;
       const snapshot = getAccumulator(sessionName, {
@@ -2068,12 +2074,16 @@ export class RuntimeSessionDispatcher {
     }
 
     const sessionKey = restartResume.sessionKey ?? sessionEntry?.sessionKey ?? sessionName;
-    const excluded = new Set(restartResume.excludePendingIds ?? []);
     const pendingMessages = restartResume.noticeOnly
       ? []
-      : normalizePersistedRuntimeMessages(
-          dbGetDaemonRestartPendingMessages(restartResume.restartEpoch, sessionKey),
-        ).filter((message) => !message.pendingId || !excluded.has(message.pendingId));
+      : readRestartPendingMessages(restartResume.restartEpoch, sessionKey, restartResume.excludePendingIds).map(
+          (message) => cloneRuntimeUserMessage(message),
+        );
+    const priorCohort = new Set(restartResume.updateCohortIds);
+    for (const message of pendingMessages) {
+      if (message.pendingId && priorCohort.has(message.pendingId))
+        message.updateCohortEpoch = restartResume.restartEpoch;
+    }
     if (pendingMessages.length === 0 && restartResume.pendingOnly) {
       return null;
     }
@@ -4339,22 +4349,6 @@ function appendRestartPendingMessages(snapshot: RestartSnapshotAccumulator, mess
 
 function newestRuntimeMessageQueuedAt(messages: RuntimeUserMessage[], fallback: number): number {
   return messages.reduce((newest, message) => Math.max(newest, message.queuedAt ?? newest), fallback);
-}
-
-function normalizePersistedRuntimeMessages(messages: unknown[]): RuntimeUserMessage[] {
-  return messages.filter(isRuntimeUserMessage).map((message) => cloneRuntimeUserMessage(message));
-}
-
-function isRuntimeUserMessage(value: unknown): value is RuntimeUserMessage {
-  if (!value || typeof value !== "object") return false;
-  const candidate = value as Partial<RuntimeUserMessage>;
-  return (
-    candidate.type === "user" &&
-    candidate.message !== undefined &&
-    typeof candidate.message === "object" &&
-    (candidate.message as { role?: unknown; content?: unknown }).role === "user" &&
-    typeof (candidate.message as { content?: unknown }).content === "string"
-  );
 }
 
 /** Tool that an explicit abort cancels mid-flight, for logs, traces, and runtime events. */

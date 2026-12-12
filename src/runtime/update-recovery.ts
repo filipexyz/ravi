@@ -1,3 +1,4 @@
+import { hasOpenTurnApprovalForSession } from "../approval/store.js";
 import { listHandoffs } from "../handoffs/store.js";
 import { getDb, type DaemonRestartSessionSnapshotRecord } from "../router/router-db.js";
 import { getSession } from "../router/sessions.js";
@@ -11,20 +12,22 @@ import {
 import { judgeRestartInterruptedAttempt, type RestartAttemptVerdict } from "./restart-turn-recovery.js";
 
 /** The wake source that owns a wait keeps it. Never acknowledge it here. */
-export function hasUpdateWait(sessionKey: string): boolean {
+export function hasUpdateWait(sessionKey: string, taskId?: string | null): boolean {
+  if (hasOpenTurnApprovalForSession(sessionKey, Date.now())) return true;
   if (listHandoffs({ childSessionKey: sessionKey, limit: 1 }).length) return true;
   return Boolean(
     getDb()
-      .query(`SELECT 1 FROM decisions d WHERE d.session_key=? AND
+      .query(`SELECT 1 FROM decisions d WHERE
+    (d.session_key=? OR (d.origin_type='task' AND d.origin_id=?)) AND
     (d.status='open' OR EXISTS (SELECT 1 FROM decision_deliveries x WHERE x.decision_id=d.id
       AND x.kind='answer' AND x.status NOT IN ('delivered','superseded'))) LIMIT 1`)
-      .get(sessionKey),
+      .get(sessionKey, taskId ?? null),
   );
 }
 
 export function updateAttemptState(attempt: RuntimeTurnAttemptRecord, predecessorPid: number | undefined) {
   if (!predecessorPid || getRuntimeBootEpoch(attempt.bootEpoch)?.pid !== predecessorPid) return undefined;
-  return hasUpdateWait(attempt.sessionKey) ? ("held" as const) : ("planned" as const);
+  return hasUpdateWait(attempt.sessionKey, attempt.taskBarrierTaskId) ? ("held" as const) : ("planned" as const);
 }
 
 /** A graceful shutdown terminalizes the physical attempt *after* taking the snapshot. */

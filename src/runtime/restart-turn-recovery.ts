@@ -220,6 +220,8 @@ export function buildOrphanedRestartTurnInput(input: {
           sessionKey: attempt.sessionKey,
           mode: "verify_continue",
           plannedUpdate: input.plannedUpdate,
+          // Shutdown can leave both a live attempt and a snapshot for this epoch.
+          excludePendingIds: input.plannedUpdate ? attempt.pendingIds : undefined,
           runtimeProvider,
           evidence: describeInterruptedAttemptEvidence(attempt),
           taskBarrierTaskId: attempt.taskBarrierTaskId ?? undefined,
@@ -250,6 +252,7 @@ interface RecoveryPlan {
 }
 
 export interface OrphanedRestartTurnDeps {
+  updatePredecessorPid?: number;
   updateState?(attempt: RuntimeTurnAttemptRecord): "held" | "planned" | undefined;
   now(): number;
   /** Boots that may own orphaned attempts: `active` and `abandoned`. */
@@ -315,12 +318,17 @@ function isOrphanCandidate(attempt: RuntimeTurnAttemptRecord, now: number): bool
 
 function scanOrphanedRestartTurns(
   input: { currentBootEpoch: string; windowMs: number },
-  deps: Pick<OrphanedRestartTurnDeps, "now" | "listBootEpochs" | "abandonBootEpoch" | "listRunningAttempts">,
+  deps: Pick<
+    OrphanedRestartTurnDeps,
+    "updatePredecessorPid" | "now" | "listBootEpochs" | "abandonBootEpoch" | "listRunningAttempts"
+  >,
   options: { fence: boolean },
 ): OrphanScan {
   const now = deps.now();
   const scan: OrphanScan = { ready: [], waitingBoots: [], waitingAttempts: [] };
   for (const boot of deps.listBootEpochs()) {
+    // Out-of-scope boots must not be fenced, awaited or claimed by this update.
+    if (deps.updatePredecessorPid !== undefined && boot.pid !== deps.updatePredecessorPid) continue;
     if (!isWithinWindow(boot, input, now)) continue;
     if (boot.status === "active") {
       if (boot.leaseExpiresAt > now) {
@@ -353,7 +361,10 @@ function scanOrphanedRestartTurns(
 /** Whether any recent dead or still-leased boot left a turn running (no writes). */
 export function hasOrphanedRestartTurns(
   input: { currentBootEpoch: string | null; windowMs: number },
-  deps: Pick<OrphanedRestartTurnDeps, "now" | "listBootEpochs" | "abandonBootEpoch" | "listRunningAttempts">,
+  deps: Pick<
+    OrphanedRestartTurnDeps,
+    "updatePredecessorPid" | "now" | "listBootEpochs" | "abandonBootEpoch" | "listRunningAttempts"
+  >,
 ): boolean {
   if (!input.currentBootEpoch) return false;
   const scan = scanOrphanedRestartTurns({ currentBootEpoch: input.currentBootEpoch, windowMs: input.windowMs }, deps, {
@@ -390,7 +401,8 @@ export async function recoverOrphanedRestartTurns(
     outcome.retryAt = Math.max(outcome.retryAt ?? 0, boot.leaseExpiresAt);
   }
   for (const attempt of scan.waitingAttempts) {
-    if (!wouldResumeWaitingAttempt(attempt) && deps.updateState?.(attempt) !== "planned") continue;
+    const update = deps.updateState?.(attempt);
+    if (update === "held" || (!wouldResumeWaitingAttempt(attempt) && update !== "planned")) continue;
     if (!outcome.pendingSessionKeys.includes(attempt.sessionKey)) {
       outcome.pendingSessionKeys.push(attempt.sessionKey);
       outcome.pending.push(attempt.sessionName ?? attempt.sessionKey);
@@ -427,8 +439,14 @@ export async function recoverOrphanedRestartTurns(
     plans.push({ attempt, sessionName, plan: planRecovery(input.restartEpoch, attempt, sessionName, deps) });
   }
 
-  for (const { attempt, plan, sessionName } of plans) {
+  for (const { attempt, plan: initial, sessionName } of plans) {
     try {
+      // Publishing a previous candidate yielded to other writers. A newly
+      // recorded wait still belongs to its owner, even after planning.
+      const plan: RecoveryPlan =
+        initial.verdict && deps.updateState?.(attempt) === "held"
+          ? { decision: "ignore_stale", reasonCode: "update_held", action: "none" }
+          : initial;
       deps.recordCandidate({
         recoveryRunId,
         attempt,

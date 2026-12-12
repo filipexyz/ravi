@@ -1,4 +1,9 @@
-import type { DaemonRestartDeliveryKind, DaemonRestartSessionSnapshotRecord } from "../router/router-db.js";
+import type { RuntimeUserMessage } from "./host-session.js";
+import {
+  dbGetDaemonRestartPendingMessages,
+  type DaemonRestartDeliveryKind,
+  type DaemonRestartSessionSnapshotRecord,
+} from "../router/router-db.js";
 import { logger } from "../utils/logger.js";
 import type { RuntimeTurnAuthorityEnvelope } from "./delivery-queue.js";
 import type { MessageTarget, RuntimeLaunchPrompt } from "./message-types.js";
@@ -204,6 +209,7 @@ export function resolveCrashRecoveryRestartResumeDecision(input: {
 
 interface DaemonRestartResumePromptInput {
   excludePendingIds?: string[];
+  updateCohortIds?: string[];
   plannedUpdate?: boolean;
   restartEpoch: string;
   reason: string;
@@ -247,6 +253,7 @@ export function buildDaemonRestartResumePrompt(
       sessionKey: input.sessionKey,
       ...(input.excludePendingIds?.length ? { excludePendingIds: input.excludePendingIds } : {}),
       ...(pendingOnly ? { pendingOnly: true } : {}),
+      ...(pendingOnly && input.plannedUpdate ? { updateCohortIds: input.updateCohortIds ?? [] } : {}),
       ...(input.plannedUpdate && input.mode === "verify_continue" ? { updateContinuation: true } : {}),
       ...(runtimeProvider ? { runtimeProvider: runtimeProvider as RuntimeProviderId } : {}),
     },
@@ -387,6 +394,7 @@ export interface DaemonRestartSessionEventDeps {
    * Without it, an unsafe snapshot keeps the notice-only path. The delivery
    * ledger keeps this to one event per restart epoch and session.
    */
+  updateSessionMatches?(snapshot: DaemonRestartSessionSnapshotRecord): boolean;
   bindUpdateCohort?(snapshot: DaemonRestartSessionSnapshotRecord): string | undefined;
   judgeInterruptedAttempt?(input: { attemptId: string }): RestartAttemptVerdict;
 }
@@ -432,6 +440,30 @@ function snapshotInterruptedAttemptId(snapshot?: DaemonRestartSessionSnapshotRec
   return cleanString(metadata[DAEMON_RESTART_INTERRUPTED_ATTEMPT_METADATA_KEY]);
 }
 
+function isRuntimeUserMessage(value: unknown): value is RuntimeUserMessage {
+  if (!value || typeof value !== "object") return false;
+  const candidate = value as Partial<RuntimeUserMessage>;
+  return (
+    candidate.type === "user" &&
+    candidate.message !== undefined &&
+    typeof candidate.message === "object" &&
+    (candidate.message as { role?: unknown; content?: unknown }).role === "user" &&
+    typeof (candidate.message as { content?: unknown }).content === "string"
+  );
+}
+
+/** The planner and dispatcher must agree on whether there is work to deliver. */
+export function readRestartPendingMessages(
+  epoch: string,
+  key: string,
+  excludeIds: string[] = [],
+): RuntimeUserMessage[] {
+  const excluded = new Set(excludeIds);
+  return dbGetDaemonRestartPendingMessages(epoch, key)
+    .filter(isRuntimeUserMessage)
+    .filter((message) => !message.pendingId || !excluded.has(message.pendingId));
+}
+
 /** Never synthesize work from recency, the fallback caller or a completed turn. */
 function planUpdateSnapshot(
   input: DaemonRestartSessionEventInput,
@@ -440,6 +472,7 @@ function planUpdateSnapshot(
   decision: CrashRecoveryRestartResumeDecision;
   authority?: RestartTurnAuthorityFields;
   excludePendingIds?: string[];
+  updateCohortIds?: string[];
 } | null {
   const snapshot = input.snapshot;
   if (
@@ -447,11 +480,13 @@ function planUpdateSnapshot(
     input.snapshotEligible === false ||
     snapshot.restartEpoch !== input.restartEpoch ||
     snapshot.sessionKey !== input.sessionKey ||
-    snapshot.sessionName !== input.sessionName
+    snapshot.sessionName !== input.sessionName ||
+    !deps.updateSessionMatches?.(snapshot)
   )
     return null;
   const meta = snapshot.metadata;
-  const pending = snapshot.pendingMessageCount > 0;
+  const pending =
+    snapshot.pendingMessageCount > 0 ? readRestartPendingMessages(snapshot.restartEpoch, snapshot.sessionKey) : [];
   const pendingOnly = { mode: "pending_only", publish: true, reason: "pending_only" } as const;
   // Terminal, capacity-retry and not-yet-started snapshots already contain
   // only independent envelopes. The dispatcher must not append 'continue'.
@@ -462,7 +497,7 @@ function planUpdateSnapshot(
       !snapshotInterruptedAttemptId(snapshot) &&
       !meta.updateAttemptId)
   ) {
-    return pending ? { decision: pendingOnly } : null;
+    return pending.length ? { decision: pendingOnly } : null;
   }
   const safety = asRecord(meta.crashRecoveryReplaySafety);
   const currentIds = Array.isArray(meta.currentTurnPendingIds)
@@ -473,7 +508,7 @@ function planUpdateSnapshot(
     cleanString(meta.updateAttemptId) ??
     snapshotInterruptedAttemptId(snapshot) ??
     (safety?.durableBinding === "active" && safety.replayable === true ? deps.bindUpdateCohort?.(snapshot) : undefined);
-  if (!held && pending && safety?.durableBinding === "none" && safety.replayable === true && !attemptId) {
+  if (!held && pending.length && safety?.durableBinding === "none" && safety.replayable === true && !attemptId) {
     return { decision: pendingOnly };
   }
   const verdict = !held && attemptId ? deps.judgeInterruptedAttempt?.({ attemptId }) : undefined;
@@ -481,14 +516,14 @@ function planUpdateSnapshot(
     // Only the host's replay-safe original cohort may be delivered as-is.
     // Otherwise send a new reconciliation turn and keep the original out.
     if (
-      pending &&
+      pending.length &&
       safety?.replayable === true &&
       verdict.attempt.metadata?.toolEffectFence === "host_write_ahead" &&
       !verdict.attempt.startedTool &&
       !verdict.attempt.materializedOutput &&
       !verdict.attempt.metadata?.inputMutated
     ) {
-      return { decision: pendingOnly };
+      return { decision: pendingOnly, updateCohortIds: currentIds };
     }
     return {
       decision: { mode: "verify_continue", publish: true, reason: "verify_continue" },
@@ -496,8 +531,14 @@ function planUpdateSnapshot(
       excludePendingIds: currentIds,
     };
   }
-  if (pending && (safety?.replayable === false || currentIds.length > 0)) {
+  if (
+    (safety?.replayable === false || currentIds.length > 0) &&
+    pending.some((message) => !message.pendingId || !currentIds.includes(message.pendingId))
+  ) {
     return { decision: pendingOnly, excludePendingIds: currentIds };
+  }
+  if (!held && !attemptId && pending.length && safety?.durableBinding === "active" && safety.replayable === true) {
+    return { decision: { mode: "skip", publish: false, reason: "authority_unreadable" } };
   }
   if (verdict?.kind === "notice" && verdict.fenceReason !== "resume_loop") {
     return { decision: { mode: "skip", publish: false, reason: verdict.fenceReason } };
@@ -550,12 +591,14 @@ export async function deliverDaemonRestartSessionEvent(
   const snapshotAuthority = restoreRestartTurnAuthority(snapshot?.metadata?.[RESTART_TURN_AUTHORITY_METADATA_KEY]);
   let authority: RestartTurnAuthorityFields | undefined;
   let excludePendingIds: string[] | undefined;
+  let updateCohortIds: string[] | undefined;
   if (input.plannedUpdate) {
     const plan = planUpdateSnapshot(input, deps);
     if (!plan) return { status: "skipped_update" };
     decision = plan.decision;
     authority = plan.authority;
     excludePendingIds = plan.excludePendingIds;
+    updateCohortIds = plan.updateCohortIds;
   } else if (decision.reason === "unsafe_snapshot" || decision.reason === "pending_only") {
     const attemptId = snapshotInterruptedAttemptId(snapshot);
     if (attemptId && deps.judgeInterruptedAttempt) {
@@ -602,6 +645,7 @@ export async function deliverDaemonRestartSessionEvent(
       mode: decision.mode,
       plannedUpdate: input.plannedUpdate,
       excludePendingIds,
+      updateCohortIds,
       runtimeProvider,
       evidence,
       taskBarrierTaskId: cleanString(snapshot?.metadata?.currentTaskBarrierTaskId),

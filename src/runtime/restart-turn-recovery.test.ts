@@ -1,4 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { openHandoff } from "../handoffs/store.js";
+import { createApprovalRequest, getApprovalRequest } from "../approval/store.js";
+import { dbCreateContext, dbGetContext } from "../router/router-db.js";
+import { askDecisionRecord, getDecision } from "../decisions/store.js";
+import { updateAttemptState } from "./update-recovery.js";
 import { deleteSession, getOrCreateSession } from "../router/sessions.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import {
@@ -40,12 +45,12 @@ afterEach(async () => {
 });
 
 /** Defaults to a boot that died: its last heartbeat is older than its 120 s lease. */
-function createBoot(bootEpoch: string, input: { lastHeartbeatAt?: number } = {}) {
+function createBoot(bootEpoch: string, input: { lastHeartbeatAt?: number; pid?: number } = {}) {
   const lastHeartbeatAt = input.lastHeartbeatAt ?? NOW - 130_000;
   return createRuntimeBootEpoch({
     bootEpoch,
     instanceId: `instance-${bootEpoch}`,
-    pid: 4242,
+    pid: input.pid ?? 4242,
     startedAt: lastHeartbeatAt - 600_000,
     lastHeartbeatAt,
     leaseExpiresAt: lastHeartbeatAt + 120_000,
@@ -171,6 +176,138 @@ describe("orphaned turn recovery after an unclean restart", () => {
     expect(winner.deliveries).toHaveLength(1);
     expect(loser.deliveries).toEqual([]);
     expect(lost.skipped).toEqual([expect.objectContaining({ attemptId: "attempt-1", reason: "claimed_elsewhere" })]);
+  });
+
+  it.each(["direct", "derived", "other", "none", "ordinary"])(
+    "reconciles an orphan with a %s approval wait without settling or transferring it",
+    async (mode) => {
+      createLiveBoot();
+      createBoot("dead");
+      const sessionKey = "agent:main:main:thread:1";
+      createAttempt({ attemptId: "orphan", bootEpoch: "dead", sessionKey, originKind: "human" });
+      const now = Date.now();
+      for (const key of [sessionKey, "another", "child-session"]) getOrCreateSession(key, "main", stateDir!);
+      const caller = dbCreateContext({
+        contextId: "ctx_wait",
+        contextKey: "fixture_wait",
+        kind: "turn-runtime",
+        sessionKey: mode === "other" ? "another" : sessionKey,
+        capabilities: [],
+        createdAt: now,
+      });
+      const owner =
+        mode === "derived"
+          ? dbCreateContext({
+              contextId: "ctx_derived",
+              contextKey: "fixture_derived",
+              kind: "child",
+              sessionKey: "child-session",
+              metadata: { parentContextId: caller.contextId },
+              capabilities: [],
+              createdAt: now,
+            })
+          : caller;
+      if (mode !== "none")
+        createApprovalRequest({
+          id: "request",
+          type: "permission",
+          channel: "slack",
+          accountId: "test",
+          chatId: "isolated",
+          callerContextId: owner.contextId,
+          createdAt: now,
+          expiresAt: now + 300_000,
+        });
+      const { deps, deliveries } = harness();
+      if (mode !== "ordinary") {
+        deps.updatePredecessorPid = 4242;
+        deps.updateState = (attempt) => updateAttemptState(attempt, 4242);
+      }
+      const held = mode === "direct" || mode === "derived";
+      const outcome = await recover(deps);
+      if (held) expect(outcome.skipped[0]?.reason).toBe("update_held");
+      await recoverOrphanedRestartTurns(
+        { restartEpoch: "second", currentBootEpoch: "boot-live", windowMs: WINDOW_MS },
+        deps,
+      );
+      expect(deliveries.map((d) => d.kind)).toEqual(held ? [] : ["resume"]);
+      expect(dbGetContext(caller.contextId)?.revokedAt).toBeFalsy();
+      if (mode !== "none")
+        expect(getApprovalRequest("request")).toMatchObject({ status: "pending", callerContextId: owner.contextId });
+    },
+  );
+
+  it("keeps task decisions with the task even without a session-bound decision", async () => {
+    createLiveBoot();
+    createBoot("dead");
+    createAttempt({ attemptId: "waiting", bootEpoch: "dead", taskBarrierTaskId: "task-a" });
+    const { decision } = askDecisionRecord(
+      { type: "task", id: "task-a", sessionKey: null, chatId: null },
+      { key: "wait", ask: "Continue?" },
+    );
+    const { deps, deliveries } = harness();
+    deps.updatePredecessorPid = 4242;
+    deps.updateState = (attempt) => updateAttemptState(attempt, 4242);
+    const outcome = await recover(deps);
+    expect(outcome.skipped[0]?.reason).toBe("update_held");
+    expect(deliveries).toEqual([]);
+    expect(getDecision(decision.id)?.status).toBe("open");
+  });
+
+  it("honors a wait opened while another orphan was being delivered", async () => {
+    createLiveBoot();
+    createBoot("dead");
+    for (const name of ["one", "two"])
+      createAttempt({ bootEpoch: "dead", attemptId: name, sessionKey: name, sessionName: name });
+    const { deps } = harness();
+    deps.updatePredecessorPid = 4242;
+    deps.updateState = (attempt) => updateAttemptState(attempt, 4242);
+    deps.deliver = async ({ sessionName }) => {
+      openHandoff({
+        childSessionKey: sessionName === "one" ? "two" : "one",
+        parentSessionKey: "parent",
+        kind: "decision",
+        now: Date.now(),
+      });
+      return true;
+    };
+    const result = await recover(deps);
+    expect(result.resumed).toHaveLength(1);
+    expect(result.skipped.map((s) => s.reason)).toEqual(["update_held"]);
+  });
+  it("neither fences nor awaits unrelated boots during a paired update", async () => {
+    createLiveBoot();
+    createBoot("paired");
+    createBoot("other", { pid: 555 });
+    createBoot("leased", { pid: 556, lastHeartbeatAt: NOW });
+    for (const bootEpoch of ["paired", "other", "leased"])
+      createAttempt({ attemptId: bootEpoch, bootEpoch, sessionKey: bootEpoch, sessionName: bootEpoch });
+    const { deps, deliveries } = harness();
+    deps.updatePredecessorPid = 4242;
+    deps.updateState = (attempt) => updateAttemptState(attempt, 4242);
+    const outcome = await recover(deps);
+    expect(outcome.retryAt).toBeNull();
+    expect(outcome.pending).toEqual([]);
+    expect(deliveries.map((d) => d.sessionName)).toEqual(["paired"]);
+    expect(getRuntimeBootEpoch("other")?.status).toBe("active");
+    expect(getRuntimeTurnAttempt("other")?.recoveryClaimId).toBeNull();
+    expect((await recover(harness().deps)).resumed).toEqual(["other"]);
+  });
+
+  it("does not turn a previous ordinary restart into an update continuation", async () => {
+    createLiveBoot();
+    createBoot("dead");
+    createAttempt({
+      attemptId: "ordinary",
+      bootEpoch: "dead",
+      originKind: "daemon-restart",
+      metadata: { restartResume: true },
+    });
+    const { deps, deliveries } = harness();
+    deps.updatePredecessorPid = 4242;
+    deps.updateState = (attempt) => updateAttemptState(attempt, 4242);
+    await recover(deps);
+    expect(deliveries.map((d) => d.kind)).toEqual(["notice"]);
   });
 
   it("claims an interrupted update reconciliation only on another paired update", async () => {

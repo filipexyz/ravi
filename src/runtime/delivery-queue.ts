@@ -150,12 +150,18 @@ export function hasIsolatedRuntimeTurnEnvelope(
   prompt:
     | Pick<
         RuntimeLaunchPrompt,
-        "_channelBackend" | "_turnOrigin" | "_cronRunId" | "_triggerAuthority" | "_observationNotice"
+        | "_channelBackend"
+        | "_turnOrigin"
+        | "_cronRunId"
+        | "_triggerAuthority"
+        | "_observationNotice"
+        | "_daemonRestartResume"
       >
     | null
     | undefined,
 ): boolean {
   return (
+    prompt?._daemonRestartResume?.updateContinuation === true ||
     prompt?._channelBackend !== undefined ||
     prompt?._turnOrigin !== undefined ||
     prompt?._cronRunId !== undefined ||
@@ -506,7 +512,9 @@ export function getDeliverableRuntimeMessages(
       })(),
     ),
   );
-  const deliverable = prioritizeHumanRuntimeMessages(releasable);
+  const prioritized = prioritizeHumanRuntimeMessages(releasable);
+  const boundary = prioritized.findIndex((message) => message.updateCohortEpoch !== prioritized[0]?.updateCohortEpoch);
+  const deliverable = boundary < 0 ? prioritized : prioritized.slice(0, boundary);
   const reports = getCompatibleProgressReports(deliverable);
   if (reports.length > 1) return reports;
   // These envelopes bind authority to one logical turn. Never let adjacent

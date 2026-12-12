@@ -77,6 +77,8 @@ export interface RuntimeUserMessage extends RuntimePromptMessage {
   /** Original launch envelope used to recreate session metadata after an interrupt restart. */
   launchPrompt?: RuntimeLaunchPrompt;
   pendingId?: string;
+  /** Keep the safe input of a previous physical turn separate from later arrivals. */
+  updateCohortEpoch?: string;
   queuedAt?: number;
   /** Original work for a fresh continuation after yielding to another reply surface. */
   yieldedRequest?: string;
