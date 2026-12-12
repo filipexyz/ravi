@@ -311,8 +311,9 @@ describe("supervisor refusal reaches the CLI", () => {
       [pm2("ravi", 10), pm2("ravi-channels", 11)],
       { PATH: "/usr/bin", RAVI_STATE_DIR: stateDir },
     );
-    const plans: SupervisorStabilityPlan[] = [];
-    const rebind = async (_previous: unknown, _target: unknown, plan?: SupervisorStabilityPlan) => {
+    type RebindOptions = NonNullable<Parameters<typeof rebindManagedRuntimeProcesses>[2]>;
+    const plans: RebindOptions[] = [];
+    const rebind = async (_previous: unknown, _target: unknown, plan?: RebindOptions) => {
       plans.push({ ...plan });
       return true;
     };
