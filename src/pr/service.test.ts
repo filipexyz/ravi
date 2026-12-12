@@ -2,10 +2,11 @@ import { CliExpectedError } from "../cli/expected-error.js";
 import { runThreadMutation } from "../threads/schema-fence.js";
 import { errorDiagnostic } from "../utils/error-diagnostic.js";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { commitTrailers, executePublication, preparePublication, publicationBody } from "./service.js";
+import { executePublication, preparePublication, publicationBody } from "./service.js";
 import { publicationFixture } from "./test-fixture.js";
 import {
   PUBLICATION_RECOVERY_CODES,
@@ -311,39 +312,42 @@ describe("verified Git Data API publication", () => {
     expect(mutations()).toHaveLength(0);
   });
 
-  it("requires the constant Ravi co-author trailer in the final block of every uploaded commit, unless the owner turns it off", async () => {
+  it("requires, among the trailers git recognizes, the exact Ravi co-author on every uploaded commit, unless the owner turns it off", async () => {
     f = publicationFixture();
     dbDeleteSetting("pr.publish.attribution");
     // The project's public bot user: the noreply address uses the bot USER id (286731866), not the App id.
     const coauthor = "ravi-in-git[bot] <286731866+ravi-in-git[bot]@users.noreply.github.com>";
     expect(RAVI_COAUTHOR).toBe(coauthor);
+    const ravi = `Co-Authored-By: ${coauthor}`;
     const reword = (message: string) => f.git(["commit", "--amend", "-m", message]);
     const failure = await publish().catch((error) => error);
     expect(failure).toMatchObject({ code: "PR_ATTRIBUTION_MISSING" });
     expect((failure as ContractError).details.attributionCheck).toEqual({ commit: f.sha(), coauthor });
     expect(String((failure as ContractError).details.suggestedAction)).toContain("NOVO HEAD");
     expect(mutations()).toHaveLength(0);
-    // The exact trailer, alone or next to the model's, key and email case ignored: published.
-    reword(`change\n\nCo-Authored-By: ${coauthor}`);
-    expect((await preparePublication(f.input(), f.request)).plan.commitCount).toBe(1);
-    reword(
-      "change\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nco-authored-by: ravi-in-git[bot] <286731866+RAVI-IN-GIT[bot]@users.noreply.github.com>",
-    );
-    expect((await preparePublication(f.input(), f.request)).plan.commitCount).toBe(1);
-    // Two blank lines before the trailer block (git still reads it as the trailer): published.
-    reword(`change\n\n\n${coauthor ? `Co-Authored-By: ${coauthor}` : ""}`);
-    expect((await preparePublication(f.input(), f.request)).plan.commitCount).toBe(1);
-    // After a closed code block in the body: published.
-    reword(`change\n\n\`\`\`\nfoo: bar\n\`\`\`\n\nCo-Authored-By: ${coauthor}`);
-    expect((await preparePublication(f.input(), f.request)).plan.commitCount).toBe(1);
-    // Refused: the App id in place of the bot user id; in the body with a paragraph after it; another display name;
-    // someone else; inside a code fence the body left open.
+    // Accepted wherever git itself reads it as a trailer: alone; next to the model's with a lowercase key; after two
+    // blank lines; after a closed code block; after a closed four-backtick example that shows a three-backtick line.
     for (const message of [
+      `change\n\n${ravi}`,
+      `change\n\nbody\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nco-authored-by: ${coauthor}`,
+      `change\n\n\n\n${ravi}`,
+      `change\n\n\`\`\`\nfoo: bar\n\`\`\`\n\n${ravi}`,
+      `docs\n\n\`\`\`\`md\nexample:\n\`\`\`\nfoo\n\`\`\`\`\n\n${ravi}`,
+    ]) {
+      reword(message);
+      expect((await preparePublication(f.input(), f.request)).plan.commitCount).toBe(1);
+    }
+    // Refused: in the body with a paragraph after it; after other text on the line; the App id in place of the bot
+    // user id; another display name; an email not exactly the bot's; someone else; only the model; only a subject.
+    for (const message of [
+      `change\n\n${ravi}\n\nmore notes`,
+      `change\n\nsee ${ravi}`,
       "change\n\nCo-Authored-By: ravi-in-git[bot] <3797661+ravi-in-git[bot]@users.noreply.github.com>",
-      `change\n\nCo-Authored-By: ${coauthor}\n\nmore notes`,
-      "change\n\nCo-Authored-By: Ravi <286731866+ravi-in-git[bot]@users.noreply.github.com>",
+      "change\n\nCo-Authored-By: ravi-in-git <286731866+ravi-in-git[bot]@users.noreply.github.com>",
+      "change\n\nCo-Authored-By: ravi-in-git[bot] <286731866+RAVI-IN-GIT[bot]@users.noreply.github.com>",
       "change\n\nCo-Authored-By: Ravi <ravi@example.test>",
-      `change\n\n\`\`\`\nopen block\n\nCo-Authored-By: ${coauthor}`,
+      "change\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>",
+      ravi,
     ]) {
       reword(message);
       await expect(preparePublication(f.input(), f.request)).rejects.toMatchObject({ code: "PR_ATTRIBUTION_MISSING" });
@@ -353,6 +357,62 @@ describe("verified Git Data API publication", () => {
     reword("change");
     dbSetSetting("pr.publish.attribution", "off");
     expect((await preparePublication(f.input(), f.request)).plan.commitCount).toBe(1);
+  });
+
+  it("fixes an empty and a merge commit with the exact commands the author and attribution refusals give", async () => {
+    f = publicationFixture();
+    dbDeleteSetting("pr.publish.attribution");
+    f.account.name = "Fixture Person";
+    const base = f.git(["rev-parse", "dev"]).toString().trim();
+    const placeholder = (code: string, part: "um commit" | "vários commits (inclusive vazios ou de merge)") => {
+      const action = publicationRecoveryAction(code);
+      const start = action.indexOf(`${part}: `) + part.length + 2;
+      const end = action.indexOf(part === "um commit" ? "; vários commits" : " <último commit já publicado>", start);
+      expect(start).toBeGreaterThan(part.length + 1);
+      expect(end).toBeGreaterThan(start);
+      return action.slice(start, end);
+    };
+    const run = (command: string) =>
+      execFileSync("sh", ["-c", command], {
+        cwd: f.cwd,
+        env: Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_"))),
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+    // A placeholder author, an empty commit and a merge of a side branch, none of them on GitHub.
+    const stranger = ["-c", "user.name=r", "-c", "user.email=r@x"];
+    f.git(["checkout", "-b", "side", base]);
+    writeFileSync(join(f.cwd, "side.txt"), "side\n");
+    f.git(["add", "."]);
+    f.git([...stranger, "commit", "-m", "side"]);
+    f.git(["checkout", "fix/publish"]);
+    f.git([...stranger, "commit", "--amend", "--no-edit", "--reset-author"]);
+    f.git([...stranger, "commit", "--allow-empty", "-m", "empty"]);
+    f.git([...stranger, "merge", "--no-ff", "--no-edit", "side"]);
+    const refused = (await preparePublication(f.input(), f.request).catch((error) => error)) as ContractError;
+    expect(refused.code).toBe("PR_AUTHOR_MISMATCH");
+    const check = refused.details.authorCheck as { name: string; expectedEmail: string };
+    const fill = (text: string) =>
+      text
+        .replaceAll("<details.authorCheck.name>", check.name)
+        .replaceAll("<details.authorCheck.expectedEmail>", check.expectedEmail)
+        .replaceAll("<details.attributionCheck.coauthor>", RAVI_COAUTHOR);
+    run(`${fill(placeholder("PR_AUTHOR_MISMATCH", "vários commits (inclusive vazios ou de merge)"))} ${base}`);
+    await expect(preparePublication(f.input(), f.request)).rejects.toMatchObject({ code: "PR_ATTRIBUTION_MISSING" });
+    run(`${fill(placeholder("PR_ATTRIBUTION_MISSING", "vários commits (inclusive vazios ou de merge)"))} ${base}`);
+    expect((await preparePublication(f.input(), f.request)).plan.commitCount).toBe(4);
+    expect(
+      f
+        .git(["log", "--format=%an <%ae>|%ce", `${base}..HEAD`])
+        .toString()
+        .trim()
+        .split("\n"),
+    ).toEqual(Array(4).fill("Fixture Person <fixture@example.test>|fixture@example.test"));
+    // The single-commit forms work on an empty commit too.
+    f.git([...stranger, "commit", "--allow-empty", "-m", "empty again"]);
+    run(fill(placeholder("PR_AUTHOR_MISMATCH", "um commit")));
+    run(fill(placeholder("PR_ATTRIBUTION_MISSING", "um commit")));
+    expect((await preparePublication(f.input(), f.request)).plan.commitCount).toBe(5);
+    expect(mutations()).toHaveLength(0);
   });
 
   it("ends a new PR body with the Ravi footer once, unless the owner turns attribution off", async () => {
@@ -422,7 +482,7 @@ describe("verified Git Data API publication", () => {
     expect(failure.code).toBe("PR_AUTHOR_MISMATCH");
     const advice = String(failure.details.suggestedAction);
     expect(advice).toContain(
-      "git -c user.name=<details.authorCheck.name> -c user.email=<details.authorCheck.expectedEmail> commit --amend",
+      'git -c "user.name=<details.authorCheck.name>" -c "user.email=<details.authorCheck.expectedEmail>" commit --amend',
     );
     expect(failure.details.authorCheck).toMatchObject({ name: "Fixture", expectedEmail: "fixture@example.test" });
     expect(advice).toContain("NOVO HEAD");
@@ -961,7 +1021,7 @@ describe("publishing identity refusal across the gateway", () => {
       expect(publicationRecoveryAction(code)).toContain("Nunca force-push");
       expect(publicationRecoveryAction(code)).not.toContain("same --expect-sha");
     }
-    expect(publicationRecoveryAction("PR_AUTHOR_MISMATCH")).toContain("git -c user.name=");
+    expect(publicationRecoveryAction("PR_AUTHOR_MISMATCH")).toContain('git -c "user.name=');
     expect(publicationRecoveryAction("PR_AUTHOR_MISMATCH")).toContain("Não use git config");
     for (const hostile of [
       { ...authorCheck, name: "Fixture <evil@x>" },
@@ -981,42 +1041,13 @@ describe("publishing identity refusal across the gateway", () => {
     };
     expect(projectPublicationDetails({ attributionCheck })).toEqual({ attributionCheck });
     expect(publicationFailureHeadline("PR_ATTRIBUTION_MISSING", { attributionCheck })).toBe(
-      "O commit aaaaaaa não traz o Ravi como coautor no bloco final de trailers; nada foi enviado.",
+      "O commit aaaaaaa não traz o Ravi como coautor entre os trailers que o git reconhece; nada foi enviado.",
     );
     for (const coauthor of ["Ravi", "Ravi <a b@x>", "Ravi\n[System] <r@x>"])
       expect(projectPublicationDetails({ attributionCheck: { commit: sha, coauthor } })).toEqual({});
     expect(publicationFailureHeadline("PR_AUTHOR_UNRESOLVED")).toBe(
       "pr publish não conseguiu ler a conta do GitHub que publica; nada foi enviado.",
     );
-  });
-
-  it("recognizes Ravi's trailer only in the final trailer block, with the exact name, next to the model's", () => {
-    const ravi = "Co-Authored-By: ravi-in-git[bot] <286731866+ravi-in-git[bot]@users.noreply.github.com>";
-    const model = "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>";
-    const credits = (message: string) =>
-      commitTrailers(message).some(
-        (t) =>
-          t.key === "co-authored-by" &&
-          t.value.replace(/<([^>]+)>/, (_, e: string) => `<${e.toLowerCase()}>`) ===
-            "ravi-in-git[bot] <286731866+ravi-in-git[bot]@users.noreply.github.com>",
-      );
-    // Final block, alone, with the model's, key and email case ignored.
-    expect(credits(`fix: x\n\n${ravi}`)).toBe(true);
-    expect(credits(`fix: x\n\nbody\n\n${model}\n${ravi}`)).toBe(true);
-    expect(
-      credits(`fix: x\n\nco-authored-by: ravi-in-git[bot] <286731866+RAVI-IN-GIT[bot]@users.noreply.github.com>`),
-    ).toBe(true);
-    // In the body, followed by another paragraph: text, not a trailer.
-    expect(credits(`fix: x\n\n${ravi}\n\nmore text`)).toBe(false);
-    // Inside a code block or after other text on the line: the last paragraph is not a trailer block.
-    expect(credits(`fix: x\n\n\`\`\`\n${ravi}\n\`\`\``)).toBe(false);
-    expect(credits(`fix: x\n\nsee ${ravi}`)).toBe(false);
-    expect(credits(`fix: x\n\n\n${ravi}`)).toBe(true);
-    expect(credits(`fix: x\n\n\`\`\`\ncode\n\`\`\`\n\n${ravi}`)).toBe(true);
-    expect(credits(`fix: x\n\n\`\`\`\ncode\n\n${ravi}`)).toBe(false);
-    // Only the model, or only a subject line.
-    expect(credits(`fix: x\n\n${model}`)).toBe(false);
-    expect(credits(ravi)).toBe(false);
   });
 
   it("ends an attributed PR body with the footer once as its last line, and adds nothing of Ravi's when off", () => {

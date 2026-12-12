@@ -84,10 +84,12 @@
   code); "reconciles a branch with nothing new to upload without reading any
   identity or requiring the trailer"; "names only a command-scoped identity, so
   following it never touches a sibling worktree or the shared config";
-  "requires the constant Ravi co-author trailer in the final block of every
-  uploaded commit, unless the owner turns it off"; "recognizes Ravi's trailer
-  only in the final trailer block, with the exact name, next to the model's"
-  (two blank lines, closed and open code fences); "ends an attributed PR body
+  "requires, among the trailers git recognizes, the exact Ravi co-author on
+  every uploaded commit, unless the owner turns it off" (two blank lines, a
+  closed code block, a closed four-backtick example, lowercase key; refused in
+  the body, after other text, App id, other name, other-case email, someone
+  else, only the model, subject only); "fixes an empty and a merge commit with
+  the exact commands the author and attribution refusals give"; "ends an attributed PR body
   with the footer once as its last line, and adds nothing of Ravi's when off";
   "ends a new PR body with the Ravi footer once, unless the owner turns
   attribution off"; "projects only a well-formed authorCheck and names commit,

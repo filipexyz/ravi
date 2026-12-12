@@ -105,7 +105,7 @@ function assertNotConnectorModeSetting(key: string, command: "set" | "delete"): 
  * `pr.publish.attribution` decides whether every published commit and PR credits Ravi. Only the installation owner (the
  * operator at the host terminal, or the owner's own direct turn) sets or deletes it; an agent never turns it off.
  */
-function assertOwnerOnlyCommitIdentity(key: string): void {
+function assertOwnerOnlyAttribution(key: string): void {
   if (key !== PR_ATTRIBUTION_SETTING || callerIsInstallationOwner()) return;
   fail(
     `Permission denied: ${key} decides what every published commit and PR says about who made it, so only the installation owner may change it: the operator at the host terminal, or the owner in their own direct message.`,
@@ -610,7 +610,7 @@ export class SettingsCommands {
     }
     assertCanMutatePermissionSetting(key);
     assertNotConnectorModeSetting(key, "set");
-    assertOwnerOnlyCommitIdentity(key);
+    assertOwnerOnlyAttribution(key);
 
     // Validate known settings (exact match first, then pattern-based)
     const meta = KNOWN_SETTINGS[key];
@@ -671,7 +671,7 @@ export class SettingsCommands {
   ) {
     assertCanMutatePermissionSetting(key);
     assertNotConnectorModeSetting(key, "delete");
-    assertOwnerOnlyCommitIdentity(key);
+    assertOwnerOnlyAttribution(key);
     const legacy = isLegacyAccountSetting(key);
     const currentValue = dbGetSetting(key);
     // Not-found fires BEFORE the brake (exit 1, never 3).

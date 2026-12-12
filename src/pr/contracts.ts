@@ -9,9 +9,9 @@ export const GITHUB_LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\[bot\])?$/;
 /** Whether published commits must credit Ravi and new PR bodies end with the Ravi footer: "on" (unset) or "off". */
 export const PR_ATTRIBUTION_SETTING = "pr.publish.attribution";
 /**
- * Ravi's public co-author, so GitHub shows Ravi on every commit `ravi pr publish` uploads, as Claude Code does with its
- * own trailer: the bot user `ravi-in-git[bot]` (user id 286731866) of the project's GitHub App `ravi-in-git`. Its
- * noreply address uses the bot USER id, not the App id. It is public, not a credential (no App key or installation id).
+ * Public bot identity required among the trailers Git recognizes in each uploaded commit when attribution is on: the bot
+ * user `ravi-in-git[bot]` (user id 286731866) of the project's GitHub App `ravi-in-git`. Its noreply address uses the bot
+ * USER id, not the App id. It is public, not a credential (no App key or installation id).
  */
 export const RAVI_COAUTHOR = "ravi-in-git[bot] <286731866+ravi-in-git[bot]@users.noreply.github.com>";
 /** The last line Ravi adds to the body of a PR it creates, linking the project. */
@@ -197,11 +197,11 @@ const PUBLICATION_RECOVERY_ACTIONS: ReadonlyMap<string, string> = new Map([
   ["PR_CONFLICT", "Resolve the existing PR explicitly or choose another branch; no automatic retarget or reopen."],
   [
     "PR_AUTHOR_MISMATCH",
-    "Na sua própria worktree, refaça só os commits que ainda não estão no GitHub com a identidade no escopo do comando: git -c user.name=<details.authorCheck.name> -c user.email=<details.authorCheck.expectedEmail> commit --amend --no-edit --reset-author (vários commits: o mesmo -c num git rebase --rebase-merges --no-update-refs --exec com esse comando, a partir do último commit já publicado). Depois rode ravi pr publish de novo com o NOVO HEAD em --expect-sha. Não use git config: a configuração do repositório vale para todas as worktrees. Nunca force-push.",
+    'Na sua própria worktree, refaça só os commits que ainda não estão no GitHub com a identidade no escopo do comando: um commit: git -c "user.name=<details.authorCheck.name>" -c "user.email=<details.authorCheck.expectedEmail>" commit --amend --no-edit --reset-author --allow-empty; vários commits (inclusive vazios ou de merge): git -c "user.name=<details.authorCheck.name>" -c "user.email=<details.authorCheck.expectedEmail>" rebase --rebase-merges --no-update-refs --exec "git commit --amend --no-edit --reset-author --allow-empty" <último commit já publicado>. Depois rode ravi pr publish de novo com o NOVO HEAD em --expect-sha. Não use git config: a configuração do repositório vale para todas as worktrees. Nunca force-push.',
   ],
   [
     "PR_ATTRIBUTION_MISSING",
-    "Na sua própria worktree, acrescente Co-Authored-By: <details.attributionCheck.coauthor> ao bloco final de trailers de cada commit que ainda não está no GitHub (git commit --amend, ou git rebase -i --rebase-merges --no-update-refs a partir do último commit já publicado) e rode ravi pr publish de novo com o NOVO HEAD em --expect-sha. Nunca force-push. O dono da instalação pode desligar com pr.publish.attribution=off.",
+    'Na sua própria worktree, acrescente o trailer a cada commit que ainda não está no GitHub: um commit: git commit --amend --no-edit --allow-empty --trailer "Co-Authored-By: <details.attributionCheck.coauthor>"; vários commits (inclusive vazios ou de merge): git rebase --rebase-merges --no-update-refs --exec "git commit --amend --no-edit --allow-empty --trailer \'Co-Authored-By: <details.attributionCheck.coauthor>\'" <último commit já publicado>. Depois rode ravi pr publish de novo com o NOVO HEAD em --expect-sha. Nunca force-push. O dono da instalação pode desligar com pr.publish.attribution=off.',
   ],
   [
     "PR_AUTHOR_UNRESOLVED",
@@ -283,8 +283,8 @@ export function publicationFailureHeadline(code: string, details: Record<string,
     case "PR_ATTRIBUTION_MISSING": {
       const check = attributionCheckSchema.safeParse(details.attributionCheck);
       return check.success
-        ? `O commit ${check.data.commit.slice(0, 7)} não traz o Ravi como coautor no bloco final de trailers; nada foi enviado.`
-        : "Um commit não traz o Ravi como coautor no bloco final de trailers; nada foi enviado.";
+        ? `O commit ${check.data.commit.slice(0, 7)} não traz o Ravi como coautor entre os trailers que o git reconhece; nada foi enviado.`
+        : "Um commit não traz o Ravi como coautor entre os trailers que o git reconhece; nada foi enviado.";
     }
     case "PR_AUTHOR_UNRESOLVED":
       return "pr publish não conseguiu ler a conta do GitHub que publica; nada foi enviado.";

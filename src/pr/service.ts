@@ -81,7 +81,7 @@ export async function preparePublication(
     throw prError("USAGE_ERROR", "PR title or body exceeds the publication limit.", {}, 2);
   const objects = await planObjects(git, request, repo, snapshot.sha);
   await requirePublishingIdentity(request, objects);
-  requireRaviAttribution(objects);
+  await requireRaviAttribution(git, objects);
   const plan = planSchema.parse({
     repo,
     head: snapshot.head,
@@ -110,60 +110,39 @@ export function raviAttributionOn(): boolean {
 type CommitObject = { type: string; sha: string; payload: Record<string, unknown> };
 
 /**
- * The trailer block of a commit message: its last paragraph, when every line in it is a `Key: value` trailer (or a
- * folded continuation). A `Co-Authored-By` line anywhere else (the body, a code block, a line with text before it) is
- * text, not a trailer, and does not credit anyone.
+ * The `Co-Authored-By` values Git itself recognizes as trailers of `sha` (`%(trailers)`: the final trailer block, with
+ * Git's own rules for blank lines, continuations and where the block starts). Ravi does not parse the message itself.
  */
-export function commitTrailers(message: string): { key: string; value: string }[] {
-  const paragraphs = message
-    .replace(/\r\n/g, "\n")
-    .split(/\n(?:[ \t]*\n)+/)
-    .map((paragraph) => paragraph.replace(/^\n+|\s+$/g, ""))
-    .filter(Boolean);
-  if (paragraphs.length < 2) return [];
-  // A trailer-looking last paragraph inside a code fence the body left open is code, not trailers.
-  const fences = paragraphs
-    .slice(0, -1)
-    .join("\n")
+async function coauthorTrailers(git: LocalGit, sha: string): Promise<string[]> {
+  const output = await git.text([
+    "-c",
+    "log.showSignature=false",
+    "show",
+    "-s",
+    "--no-notes",
+    "--format=%(trailers:key=Co-authored-by,valueonly,unfold)",
+    sha,
+  ]);
+  return output
     .split("\n")
-    .filter((line) => /^\s*(```|~~~)/.test(line)).length;
-  if (fences % 2 === 1) return [];
-  const lines = paragraphs[paragraphs.length - 1]!.split("\n");
-  const trailers: { key: string; value: string }[] = [];
-  for (const line of lines) {
-    const field = /^([A-Za-z0-9][A-Za-z0-9-]*):[ \t]+(\S.*)$/.exec(line);
-    if (field) trailers.push({ key: field[1]!.toLowerCase(), value: field[2]!.trim() });
-    else if (/^[ \t]+\S/.test(line) && trailers.length) trailers[trailers.length - 1]!.value += ` ${line.trim()}`;
-    else return [];
-  }
-  return trailers;
-}
-
-/** `Name <email>` with the exact name and the email compared without case. */
-function sameIdentity(value: string, wanted: string): boolean {
-  const split = (text: string) => /^(.*\S) <([^<>]+)>$/.exec(text.trim());
-  const a = split(value);
-  const b = split(wanted);
-  return Boolean(a && b && a[1] === b[1] && a[2]!.toLowerCase() === b[2]!.toLowerCase());
+    .map((line) => line.trim())
+    .filter(Boolean);
 }
 
 /**
- * With attribution on, every commit this publication uploads must carry `Co-Authored-By: <Ravi co-author>` in its
- * trailer block, so GitHub shows Ravi on it. Commits are uploaded byte for byte, so the trailer belongs in the local
- * commit; a commit without it is refused before any upload. Commits GitHub holds are not checked. The model's own
- * trailer is not required (a person's commit has none) and does not count as Ravi's.
+ * With attribution on, every commit this publication uploads must carry, among the trailers Git recognizes, a
+ * `Co-Authored-By` whose value is exactly the Ravi co-author. Commits are uploaded byte for byte, so the trailer
+ * belongs in the local commit; a commit without it is refused before any upload. Commits GitHub holds are not checked.
+ * The model's own trailer is not required and does not count as Ravi's.
  */
-function requireRaviAttribution(objects: CommitObject[]) {
+async function requireRaviAttribution(git: LocalGit, objects: CommitObject[]) {
   const commits = objects.filter((object) => object.type === "commit");
   if (!commits.length || !raviAttributionOn()) return;
   for (const object of commits) {
-    const credited = commitTrailers(String(object.payload.message ?? "")).some(
-      (trailer) => trailer.key === "co-authored-by" && sameIdentity(trailer.value, RAVI_COAUTHOR),
-    );
-    if (credited) continue;
+    if ((await coauthorTrailers(git, object.sha)).includes(RAVI_COAUTHOR)) continue;
     throw prError(
       "PR_ATTRIBUTION_MISSING",
-      `O commit ${object.sha.slice(0, 7)} não traz o Ravi como coautor no bloco final de trailers; nada foi enviado.`,
+      `O commit ${object.sha.slice(0, 7)} não traz o Ravi como coautor entre os trailers que o git reconhece; nada foi enviado.`,
       {
         attributionCheck: { commit: object.sha, coauthor: RAVI_COAUTHOR },
         suggestedAction: publicationRecoveryAction("PR_ATTRIBUTION_MISSING"),

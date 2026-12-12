@@ -102,11 +102,14 @@ a success claim.
   request timeout or an oversized response keeps its own code. With no commit
   to upload, no account is read. Commits GitHub already holds are never
   checked or rewritten.
-- The recovery advice names a command-scoped identity (`git -c user.name=…
-  -c user.email=…`), `--no-update-refs` for a multi-commit rebase, and the new
-  head as `--expect-sha`; it never tells the agent to run `git config`,
-  because repository config is shared by every worktree. `pr publish` itself
-  writes no local configuration. Messages and next steps are in Portuguese.
+- The recovery advice names a command-scoped identity (`git -c
+  "user.name=…" -c "user.email=…"`), `--allow-empty`, `--rebase-merges` and
+  `--no-update-refs` for a multi-commit rebase, and the new head as
+  `--expect-sha`; following its one-commit and multi-commit commands verbatim
+  fixes a branch with an empty commit and a merge commit. It never tells the
+  agent to run `git config`, because repository config is shared by every
+  worktree. `pr publish` itself writes no local configuration. Messages and
+  next steps are in Portuguese.
 - Only the installation owner (the operator at the host terminal, or the
   owner's own direct turn) sets or deletes `pr.publish.attribution`, only to
   `on` or `off`.
@@ -115,9 +118,9 @@ a success claim.
   ravi-in-git[bot] <286731866+ravi-in-git[bot]@users.noreply.github.com>` (the
   bot user of the project's GitHub App `ravi-in-git`; the address uses the bot
   user id, not the App id; a public constant, no App key or installation id) in
-  its final trailer block: the last paragraph after one or more blank lines,
-  made only of `Key: value` lines, outside a code fence the body left open; the
-  key and email without case, the display name exact. Otherwise
+  among the trailers Git itself recognizes in the commit
+  (`%(trailers:key=Co-authored-by,valueonly,unfold)`; Ravi does not parse the
+  message): the key without case, the value exactly that string. Otherwise
   `PR_ATTRIBUTION_MISSING` with `attributionCheck` before any upload. The
   model's own trailer is not required. With no commit to upload, no trailer is
   required.
@@ -127,7 +130,8 @@ a success claim.
   written and a neutral publication note that does not name Ravi. An existing
   PR's body is not changed. Not part of this contract: removing Ravi text the
   author wrote in an off installation; how GitHub renders the co-author, the
-  squash author or the avatar (no test merges on GitHub); confirming the
+  squash author or the avatar (no test merges on GitHub); Markdown code fences
+  (only Git's trailer rules decide what is a trailer); confirming the
   operator email against the public profile; a configurable commit author or
   co-author (backlog).
 - Bounds: 100 missing commits, 5,000 objects, 50 MiB total, 8 MiB per blob.

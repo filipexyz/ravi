@@ -44,10 +44,11 @@ REGRAS HARD
   Missing signed/nonstandard commits, new submodules, LFS and SHA-256 repositories are unsupported.
   Every commit to upload must be authored and committed with an email of the account of the host's gh login (its
   profile email or <id>+<login>@users.noreply.github.com); otherwise PR_AUTHOR_MISMATCH and nothing is uploaded.
-  With pr.publish.attribution on (default; owner setting), every commit to upload must end its final trailer block
-  with Co-Authored-By: ravi-in-git[bot] <286731866+ravi-in-git[bot]@users.noreply.github.com> (PR_ATTRIBUTION_MISSING;
-  the model's own trailer is optional), and a PR it creates ends with the Ravi footer. Fix commits in your own worktree
-  with a command-scoped identity (git -c user.name=... -c user.email=...), never git config, and rerun with the NEW
+  With pr.publish.attribution on (default; owner setting), every commit to upload must include, among the trailers git
+  recognizes, Co-Authored-By: ravi-in-git[bot] <286731866+ravi-in-git[bot]@users.noreply.github.com>
+  (PR_ATTRIBUTION_MISSING); the model's trailer is optional and may appear before or after it. A PR it creates ends
+  with the Ravi footer. Fix commits in your own worktree with a command-scoped identity (git -c "user.name=..." -c
+  "user.email=..."), --allow-empty for empty commits, never git config, and rerun with the NEW
   head as --expect-sha. With no commit to upload, none of this is checked.
   Limits: ${LIMITS.commits} missing commits, ${LIMITS.objects} objects, 50 MiB total, 8 MiB per blob.
   Time budget: 180s plus 1s per 250 KiB of measured upload, at most ${PUBLICATION_TIMEOUT_CEILING_MS / 1000}s.
