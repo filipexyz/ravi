@@ -10,8 +10,7 @@ import { publishSessionPrompt } from "../omni/session-stream.js";
 import type { RuntimeLaunchPrompt } from "../runtime/message-types.js";
 import { buildChannelTextOutboundJob } from "../channels/outbound-stream.js";
 import { publishChannelOutboundJobDurably } from "../channels/outbound-publish-outbox.js";
-import { getDecision, decisionWrite, listDecisions } from "./store.js";
-import { decisionCardDecisions } from "./card-view.js";
+import { getDecision, decisionWrite } from "./store.js";
 import type { Decision } from "./types.js";
 import { parseDecisionQuestion } from "./question.js";
 import { requireDecisionThread } from "./service.js";
@@ -109,7 +108,7 @@ async function deliver(candidate: DeliveryRow, deps: DecisionDeliveryDeps): Prom
       threadId: record.providerThreadId,
     };
     if (row.kind === "question") {
-      const text = decisionQuestionNotice(decision, { cardOffersAnswer: threadCardOffersAnswer(record, decision) });
+      const text = decisionQuestionNotice(decision, { rootIsRaviCard: threadRootIsRaviCard(record) });
       const job = row.payload
         ? (JSON.parse(row.payload) as ReturnType<typeof buildChannelTextOutboundJob>)
         : buildChannelTextOutboundJob({
@@ -323,16 +322,16 @@ export function resolveUncertainDecisionDelivery(decisionId: string, outcome: st
 }
 
 /**
- * Whether the thread's root card carries a control (an option button or Responder) for this decision: the root is a card the Ravi posted, and the card offers the decision (person-owned, among the first
- * DECISION_CARD_MAX_DECISIONS open ones), as `updateSlackThreadCard` renders it. Presentation can still fail after
- * this, so the notice that relies on it keeps a way to answer that does not need the card.
+ * Whether the thread's root is a card the Ravi posted (the only root that can carry decision buttons). Fixed for the
+ * thread's life, unlike which decisions the card shows at a given moment: the notice is written once and frozen, so it
+ * never depends on the card's current state.
  */
-function threadCardOffersAnswer(
-  record: { source?: string | null; initialPrompt?: string | null; providerThreadId?: string | null },
-  decision: Decision,
-): boolean {
-  if (record.source !== "action" || !record.initialPrompt || !record.providerThreadId) return false;
-  return decisionCardDecisions(listDecisions(decision.origin, true)).some((shown) => shown.id === decision.id);
+function threadRootIsRaviCard(record: {
+  source?: string | null;
+  initialPrompt?: string | null;
+  providerThreadId?: string | null;
+}): boolean {
+  return record.source === "action" && Boolean(record.initialPrompt) && Boolean(record.providerThreadId);
 }
 
 /**
@@ -340,7 +339,7 @@ function threadCardOffersAnswer(
  * the parent session but is not necessarily posted in the thread: the notice keeps its first line (bounded)
  * instead of repeating the full report. The owner is named by role, never by an internal contact id.
  */
-export function decisionQuestionNotice(decision: Decision, options: { cardOffersAnswer?: boolean } = {}): string {
+export function decisionQuestionNotice(decision: Decision, options: { rootIsRaviCard?: boolean } = {}): string {
   const askedByWait = Boolean(
     getDb().query("SELECT 1 FROM session_handoffs WHERE decision_id = ? LIMIT 1").get(decision.id),
   );
@@ -352,11 +351,13 @@ export function decisionQuestionNotice(decision: Decision, options: { cardOffers
         : "ainda sem responsável";
   const structured = parseDecisionQuestion(decision.ask);
   const title = decision.key === "default" ? "**Decisão pendente**" : `**Decisão pendente: ${decision.key}**`;
-  // A person answers on the root card when it offers this decision (the card offers only a person's questions); the
-  // session that opened the thread stays the way to answer when the card cannot show its controls.
-  const how = options.cardOffersAnswer
-    ? "Para responder, use os botões do cartão no topo desta thread; se eles não aparecerem, fale com a sessão que abriu esta thread."
-    : "Para responder, fale com a sessão que abriu esta thread.";
+  // A person's question on a thread whose root is a Ravi card may have buttons there, depending on what the card
+  // shows when the person looks (it shows at most five). The notice is frozen when first written, so it says what holds
+  // in every state: the buttons if they are there, else the session that opened the thread.
+  const how =
+    options.rootIsRaviCard && decision.ownerType === "human"
+      ? "Para responder, use os botões desta pergunta no cartão do topo desta thread, se estiverem lá; se não estiverem, fale com a sessão que abriu esta thread."
+      : "Para responder, fale com a sessão que abriu esta thread.";
   if (structured) {
     const lines = [title, "", `> ${structured.question}`];
     if (structured.options.length) lines.push("", ...structured.options.map((option) => `- ${option}`));
@@ -366,18 +367,24 @@ export function decisionQuestionNotice(decision: Decision, options: { cardOffers
     lines.push(`_Ref. ${decision.id}_`);
     return lines.join("\n");
   }
-  const body = askedByWait ? summarizeWaitQuestion(decision.ask) : decision.ask;
-  return `${title}\n\n${body}\n\nResponsável: ${owner}. ${how}\n_Ref. ${decision.id}_`;
+  // The question is the asker's text: quoted line by line, so nothing it says reads as the notice's own instruction.
+  const wait = askedByWait ? summarizeWaitQuestion(decision.ask) : null;
+  const body = (wait ? wait.text : decision.ask.trim())
+    .split("\n")
+    .map((line) => (line.trim() ? `> ${line}` : ">"))
+    .join("\n");
+  const report = wait?.clipped ? "\n(relatório completo enviado à sessão que abriu esta thread)" : "";
+  return `${title}\n\n${body}${report}\n\nResponsável: ${owner}. ${how}\n_Ref. ${decision.id}_`;
 }
 
 const WAIT_QUESTION_MAX = 280;
 
-function summarizeWaitQuestion(ask: string): string {
+function summarizeWaitQuestion(ask: string): { text: string; clipped: boolean } {
   const first =
     ask
       .split("\n")
       .find((line) => line.trim())
       ?.trim() ?? ask.trim();
   const clipped = first.length > WAIT_QUESTION_MAX ? `${first.slice(0, WAIT_QUESTION_MAX - 1)}…` : first;
-  return clipped === ask.trim() ? clipped : `${clipped}\n(relatório completo enviado à sessão que abriu esta thread)`;
+  return { text: clipped, clipped: clipped !== ask.trim() };
 }
