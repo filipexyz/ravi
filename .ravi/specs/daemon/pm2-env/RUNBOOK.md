@@ -17,10 +17,11 @@ Names the saved process list holds (`dump.pm2`; run it again with `dump.pm2.bak`
 python3 -I -c 'import json,sys; [print(a.get("name"), sorted(a.get("env") or {})) for a in json.load(open(sys.argv[1])) if a.get("name") in ("ravi", "ravi-channels")]' "${PM2_HOME:-$HOME/.pm2}/dump.pm2"
 ```
 
-Names in the state-directory `.env`:
+Names in the state-directory `.env`: only the upper-case name of a `NAME=value` line. A line in any other shape prints
+nothing: a pasted token, a PEM block (its base64 lines end in `=` padding), a lower-case name or an empty value.
 
 ```sh
-grep -o '^[^#=]*' "${RAVI_STATE_DIR:-$HOME/.ravi}/.env" 2>/dev/null || echo "(no .env)"
+sed -nE 's/^(export[[:space:]]+)?([A-Z_][A-Z0-9_]*)=[^=].*/\2/p' "${RAVI_STATE_DIR:-$HOME/.ravi}/.env" 2>/dev/null || echo "(no .env)"
 ```
 
 Compare by eye. A name may stay on a registration when it is on `## Allowed names` in `SPEC.md` (for example
