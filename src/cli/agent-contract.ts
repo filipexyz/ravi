@@ -527,6 +527,27 @@ function projectOperationalControls(details: unknown, op: string): Record<string
     }
     controls.timeout = projected;
   }
+  // Which unpublished commit is not the publishing account's, and the account identity to commit as.
+  const authorCheck = read("authorCheck");
+  const check = {
+    commit: safeDiagnosticField(authorCheck, "commit"),
+    login: safeDiagnosticField(authorCheck, "login"),
+    name: safeDiagnosticField(authorCheck, "name"),
+    expectedEmail: safeDiagnosticField(authorCheck, "expectedEmail"),
+  };
+  if (
+    typeof check.commit === "string" &&
+    /^[a-f0-9]{40}$/.test(check.commit) &&
+    typeof check.login === "string" &&
+    /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(check.login) &&
+    typeof check.name === "string" &&
+    check.name.length <= 256 &&
+    /^[^\x00-\x1f\x7f<>]+$/.test(check.name) &&
+    typeof check.expectedEmail === "string" &&
+    check.expectedEmail.length <= 320 &&
+    /^[^\s<>@\x00-\x1f\x7f]+@[^\s<>@\x00-\x1f\x7f]+$/.test(check.expectedEmail)
+  )
+    controls.authorCheck = check;
   return controls;
 }
 

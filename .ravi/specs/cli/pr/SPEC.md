@@ -92,6 +92,15 @@ a success claim.
 - Missing signed/noncanonical commits, non-UTF-8 paths/messages, new gitlinks,
   LFS pointer uploads, SHA-256 repos and new root history are refused in v1.
   Existing remote ancestry may contain these commits without reconstruction.
+- Every commit the publication uploads MUST be authored and committed with an
+  email GitHub links to the account whose token publishes (`GET /user`): its
+  profile email, `<id>+<login>@users.noreply.github.com` or
+  `<login>@users.noreply.github.com`, compared without case. Otherwise the
+  preflight fails with `PR_AUTHOR_MISMATCH` and `authorCheck` (the commit, the
+  account login, its name and the email to configure: the profile email, else
+  the `<id>+<login>` noreply address) before any upload. An unreadable account
+  fails with `PR_AUTHOR_UNRESOLVED`, also before any upload. Commits GitHub
+  already holds are never checked or rewritten; the name is not compared.
 - Bounds: 100 missing commits, 5,000 objects, 50 MiB total, 8 MiB per blob.
   Exceeding them fails.
 - The time budget scales with the upload and is never unbounded. The preflight

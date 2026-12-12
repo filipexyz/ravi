@@ -75,3 +75,13 @@
   broker on an ephemeral loopback port and verifies actual delivery of PR,
   CI and comment subjects. It skips explicitly when `nats-server` is absent;
   topic reconciliation remains covered by the always-on helper tests.
+- `bun test src/pr/service.test.ts` "publishes only commits authored and
+  committed as the publishing GitHub account" (an `r <r@x>` author, and a
+  placeholder committer under the right author, fail with `PR_AUTHOR_MISMATCH`,
+  the exact `authorCheck`, and no mutation), "accepts the account's noreply
+  address and suggests it when the profile email is hidden", "never checks
+  commits GitHub already holds, only the ones it uploads" and "uploads nothing
+  when the publishing account cannot be read" (`PR_AUTHOR_UNRESOLVED` for a
+  refused and for a malformed `GET /user`). "projects only a well-formed
+  authorCheck and names commit and account in the headline" covers what
+  crosses the gateway.

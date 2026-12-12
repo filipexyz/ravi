@@ -81,6 +81,20 @@ export const timeoutSchema = z.object({
   uploadBytes: z.number().int().nonnegative().nullable(),
 });
 export type PublicationTimeout = z.infer<typeof timeoutSchema>;
+/** Which unpublished commit carries an identity other than the publishing account, and the identity to use. */
+export const authorCheckSchema = z.object({
+  commit: sha,
+  login: z.string().regex(/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/),
+  name: z
+    .string()
+    .min(1)
+    .max(256)
+    .regex(/^[^\x00-\x1f\x7f<>]+$/),
+  expectedEmail: z
+    .string()
+    .max(320)
+    .regex(/^[^\s<>@\x00-\x1f\x7f]+@[^\s<>@\x00-\x1f\x7f]+$/),
+});
 
 export function prError(
   code: string,
@@ -162,6 +176,14 @@ const PUBLICATION_RECOVERY_ACTIONS: ReadonlyMap<string, string> = new Map([
   ],
   ["WORKTREE_DIRTY", "Commit the intended changes before publishing the branch."],
   ["PR_CONFLICT", "Resolve the existing PR explicitly or choose another branch; no automatic retarget or reopen."],
+  [
+    "PR_AUTHOR_MISMATCH",
+    "Set the repository identity to the publishing account (git config user.name and user.email with details.authorCheck.name and details.authorCheck.expectedEmail), rewrite only the commits that are not on GitHub yet (one commit: git commit --amend --no-edit --reset-author; several: git rebase --rebase-merges --exec 'git commit --amend --no-edit --reset-author' <last commit already on GitHub>), and rerun ravi pr publish with the new HEAD as --expect-sha. Never force-push.",
+  ],
+  [
+    "PR_AUTHOR_UNRESOLVED",
+    "Check the GitHub login of the Ravi host (gh auth status), then rerun ravi pr publish with the same --expect-sha.",
+  ],
 ]);
 
 /** Every code with its own next step; each also has its own headline (`publicationFailureHeadline`). */
@@ -229,6 +251,14 @@ export function publicationFailureHeadline(code: string, details: Record<string,
       return "A local git object does not match its identity, so pr publish stopped before moving the ref.";
     case "PUBLICATION_AUDIT_FAILED":
       return "pr publish could not write its publication record in the Ravi database; check the remote state before retrying.";
+    case "PR_AUTHOR_MISMATCH": {
+      const check = authorCheckSchema.safeParse(details.authorCheck);
+      return check.success
+        ? `Commit ${check.data.commit.slice(0, 7)} is not authored and committed as the publishing GitHub account ${check.data.login}; nothing was uploaded.`
+        : "A commit is not authored and committed as the publishing GitHub account; nothing was uploaded.";
+    }
+    case "PR_AUTHOR_UNRESOLVED":
+      return "pr publish could not read the publishing GitHub account, so nothing was uploaded.";
     case "PUBLICATION_RESPONSE_TOO_LARGE":
       return "A git or GitHub response of pr publish exceeded the output limit; a rerun hits the same limit.";
     default:
@@ -245,6 +275,8 @@ export function projectPublicationDetails(value: Record<string, unknown>): Recor
   if (partial.success) result.partial = partial.data;
   const timeout = timeoutSchema.safeParse(value.timeout);
   if (timeout.success) result.timeout = timeout.data;
+  const authorCheck = authorCheckSchema.safeParse(value.authorCheck);
+  if (authorCheck.success) result.authorCheck = authorCheck.data;
   for (const key of ["expectedSha", "actualSha"])
     if (typeof value[key] === "string" && SHA.test(value[key] as string)) result[key] = value[key];
   if (["blob", "tree", "commit"].includes(String(value.objectType))) result.objectType = value.objectType;

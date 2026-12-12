@@ -177,3 +177,32 @@ export async function findPublicationPr(
     );
   return null;
 }
+
+/** The GitHub account whose token publishes; the only identity a published commit may carry. */
+export interface PublishingAccount {
+  login: string;
+  /** Every address GitHub links to this account for commit attribution, lower-cased. */
+  emails: ReadonlySet<string>;
+  /** The address to configure: the public profile email, else the account's noreply address. */
+  expectedEmail: string;
+  name: string;
+}
+const accountSchema = z.object({
+  login: z.string().regex(/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/),
+  id: z.number().int().positive(),
+  name: z.string().nullish(),
+  email: z.string().nullish(),
+});
+const EMAIL = /^[^\s<>@]+@[^\s<>@]+$/;
+export async function readPublishingAccount(request: GithubRequest): Promise<PublishingAccount> {
+  const account = parseGithub(accountSchema, await request("user", "GET"));
+  const noreply = `${account.id}+${account.login}@users.noreply.github.com`.toLowerCase();
+  const legacy = `${account.login}@users.noreply.github.com`.toLowerCase();
+  const profile = account.email && EMAIL.test(account.email) ? account.email.toLowerCase() : null;
+  return {
+    login: account.login,
+    emails: new Set([noreply, legacy, ...(profile ? [profile] : [])]),
+    expectedEmail: profile ?? noreply,
+    name: account.name?.trim() || account.login,
+  };
+}

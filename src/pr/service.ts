@@ -1,3 +1,4 @@
+import { errorDiagnostic } from "../utils/error-diagnostic.js";
 import { z } from "zod";
 import { ContractError } from "../cli/agent-contract.js";
 import { CliExpectedError } from "../cli/expected-error.js";
@@ -14,6 +15,7 @@ import {
   GithubError,
   oidSchema,
   parseGithub,
+  readPublishingAccount,
   readRef,
   type GithubRequest,
 } from "./github.js";
@@ -67,6 +69,7 @@ export async function preparePublication(
   if ((input.title?.length ?? 0) > 256 || (input.body?.length ?? 0) > 60_000)
     throw prError("USAGE_ERROR", "PR title or body exceeds the publication limit.", {}, 2);
   const objects = await planObjects(git, request, repo, snapshot.sha);
+  await requirePublishingIdentity(request, objects);
   const plan = planSchema.parse({
     repo,
     head: snapshot.head,
@@ -86,6 +89,45 @@ export async function preparePublication(
   return { input: { ...input, repo }, plan, objects, git };
 }
 export type PreparedPublication = Awaited<ReturnType<typeof preparePublication>>;
+
+/**
+ * Every commit this publication uploads must be authored and committed as the GitHub account whose token
+ * publishes, so the history credits the operator and not a placeholder (`r <r@x>`) an agent configured.
+ * Commits GitHub already holds are never checked or rewritten. Without a readable account nothing uploads.
+ */
+async function requirePublishingIdentity(
+  request: GithubRequest,
+  objects: { type: string; sha: string; payload: Record<string, unknown> }[],
+) {
+  let account: Awaited<ReturnType<typeof readPublishingAccount>>;
+  try {
+    account = await readPublishingAccount(request);
+  } catch (error) {
+    throw prError(
+      "PR_AUTHOR_UNRESOLVED",
+      "Cannot read the publishing GitHub account; nothing was uploaded.",
+      errorDiagnostic(error, { operation: "pr publish" }),
+    );
+  }
+  for (const object of objects) {
+    if (object.type !== "commit") continue;
+    const emailOf = (person: unknown) => String((person as { email?: unknown } | undefined)?.email ?? "").toLowerCase();
+    if (account.emails.has(emailOf(object.payload.author)) && account.emails.has(emailOf(object.payload.committer)))
+      continue;
+    throw prError(
+      "PR_AUTHOR_MISMATCH",
+      `Commit ${object.sha.slice(0, 7)} is not authored and committed as the publishing GitHub account ${account.login}; nothing was uploaded.`,
+      {
+        authorCheck: {
+          commit: object.sha,
+          login: account.login,
+          name: account.name,
+          expectedEmail: account.expectedEmail,
+        },
+      },
+    );
+  }
+}
 
 async function readChecks(request: GithubRequest, repo: string, sha: string) {
   const status = parseGithub(

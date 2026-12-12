@@ -44,6 +44,13 @@ export function publicationFixture() {
   const hash = (type: string, content: Buffer | string) =>
     git(["hash-object", "-w", "-t", type, "--stdin"], content, remote).toString().trim();
   const calls: { endpoint: string; method: string; body?: Record<string, unknown> }[] = [];
+  /** The GitHub account the token publishes as; fixture commits are authored with its profile email. */
+  const account: { login: string; id: number; name: string | null; email: string | null } = {
+    login: "fixture",
+    id: 4242,
+    name: "Fixture",
+    email: "fixture@example.test",
+  };
   let pr: ReturnType<typeof makePr> | null = null;
   const makePr = (draft: boolean) => ({
     number: 7,
@@ -64,6 +71,7 @@ export function publicationFixture() {
   const request: GithubRequest = (endpoint, method, body) => {
     calls.push({ endpoint, method, body });
     if (endpoint === "repos/o/r") return { full_name: "o/r", default_branch: "dev" };
+    if (endpoint === "user") return structuredClone(account);
     if (endpoint.includes("/git/ref/heads/")) {
       const name = decodeURIComponent(endpoint.split("/heads/")[1]!);
       try {
@@ -198,6 +206,7 @@ export function publicationFixture() {
     tree,
     hash,
     calls,
+    account,
     request,
     input,
     options,
