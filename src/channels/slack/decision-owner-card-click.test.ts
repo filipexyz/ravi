@@ -56,11 +56,7 @@ const SHOWN: OwnerCopy = {
   messageRef: CARD.ts,
   postedAt: 1,
   phase: "live",
-  drawnKey: "open:1",
-  actionKey: null,
-  actionTarget: null,
-  actionAt: null,
-  attempts: 0,
+  drawn: true,
   lastError: null,
 };
 
@@ -200,15 +196,29 @@ describe("which card a click came from", () => {
 });
 
 describe("a click on the DM card", () => {
-  it("an option button names the card's only decision (position 1): recorded on the card's own message", async () => {
-    const { deps: d, clicks } = deps();
-    const { result, published } = await click(
+  it("R9 an option button on a reminder is never one click: even a risk-none option opens the form, bound to the reminder's own message", async () => {
+    const { deps: d, clicks, forms } = deps();
+    const { result, published, opened } = await click(
       envelope({ ...CARD, channel: CARD.channel, actionId: "ravi_decision_option_1_2", value: `${DECISION.id}:1:o2` }),
       d,
     );
+    expect(result).toBe("form");
+    expect(clicks).toEqual([]);
+    expect(published).toEqual([]);
+    expect(opened).toHaveLength(1);
+    expect(forms).toEqual([
+      expect.objectContaining({ formId: "V-1", chatId: CARD.channel, threadId: CARD.ts, senderId: "UOWNER" }),
+    ]);
+  });
+
+  it("R9 the same risk-none option on the thread's root card still records in one click (the root is unchanged)", async () => {
+    const { deps: d, clicks } = deps();
+    const { result } = await click(
+      envelope({ ...ROOT, actionId: "ravi_decision_option_2_2", value: `${DECISION.id}:1:o2` }),
+      d,
+    );
     expect(result).toBe("recorded");
-    expect(clicks[0]).toMatchObject({ optionId: "o2", chatId: CARD.channel, threadId: CARD.ts });
-    expect(published[0]).toMatchObject({ channelId: CARD.channel, threadTs: CARD.ts, optionId: "o2" });
+    expect(clicks[0]).toMatchObject({ optionId: "o2", chatId: ROOT.channel, threadId: ROOT.ts });
   });
 
   it("the root's positions are not the DM card's: position 2 (the root's) on the DM card answers nothing", async () => {

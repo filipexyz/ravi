@@ -318,11 +318,15 @@ export class DecisionsCommands {
       return output(
         { decision, deliveries: decisionDeliveries(id), history: decisionHistory(id) },
         asJson,
-        `${id} [${decision.status}] ${decision.ask}\n${decision.answer ?? "Waiting for an explicit answer."}\n${decisionDeliveries(
-          id,
-        )
-          .map((d) => `${d.kind}: ${d.status}`)
-          .join("\n")}`,
+        `${id} [${decision.status}] ${decision.ask}\n${decision.answer ?? "Waiting for an explicit answer."}\n${[
+          ...decisionDeliveries(id).map((d) => `${d.kind}: ${d.status}`),
+          // A reminder in the owner's DM that failed (owner-copies.ts) says so here, with its reason.
+          ...decisionHistory(id)
+            .filter((entry) => entry.type === "owner-copy-failed")
+            .map(
+              (entry) => `reminder failed: ${(JSON.parse(entry.snapshot) as { reason?: string }).reason ?? "unknown"}`,
+            ),
+        ].join("\n")}`,
       );
     });
   }

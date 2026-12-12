@@ -67,8 +67,8 @@ export function migrateDecisions(db: Database): void {
     if (!columns.some((column) => column.name === "transport_message_id")) {
       db.exec("ALTER TABLE decision_deliveries ADD COLUMN transport_message_id TEXT");
     }
-    // Additive (the decision comes back to the end of the owner's DM, owner-copies.ts): one row per copy of a decision's
-    // card a channel posted, with what the channel confirmed about it. Older releases ignore it.
+    // Additive (the decision comes back to the end of the owner's DM, owner-copies.ts): one row per reminder of a decision
+    // posted to the installation owner's DM. Older releases ignore it.
     db.exec(`
       CREATE TABLE IF NOT EXISTS decision_owner_copies (
         id TEXT PRIMARY KEY,
@@ -83,18 +83,15 @@ export function migrateDecisions(db: Database): void {
         post_key TEXT NOT NULL,
         message_ref TEXT,
         posted_at INTEGER NOT NULL,
-        phase TEXT NOT NULL CHECK(phase IN ('posting','live','done','gone','failed')),
-        drawn_key TEXT,
-        action_key TEXT,
-        action_target TEXT,
-        action_at INTEGER,
-        attempts INTEGER NOT NULL DEFAULT 0,
+        phase TEXT NOT NULL CHECK(phase IN ('posting','live','failed')),
+        drawn INTEGER NOT NULL DEFAULT 0,
         last_error TEXT,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL,
         UNIQUE(decision_id, seq)
       );
-      CREATE INDEX IF NOT EXISTS decision_owner_copies_phase ON decision_owner_copies(phase, decision_id);
+      CREATE INDEX IF NOT EXISTS decision_owner_copies_work ON decision_owner_copies(phase, drawn, decision_id);
+      CREATE INDEX IF NOT EXISTS decision_owner_copies_recipient ON decision_owner_copies(recipient_contact_id, posted_at);
       CREATE INDEX IF NOT EXISTS decision_owner_copies_message ON decision_owner_copies(conversation_ref, message_ref);
     `);
     const legacy = db.query("SELECT name FROM sqlite_master WHERE type='table' AND name='task_decisions'").get();

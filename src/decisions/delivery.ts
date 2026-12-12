@@ -72,17 +72,6 @@ export async function reconcileDecisionDeliveries(
     .all(now, now, ...(decisionId ? [decisionId] : [])) as DeliveryRow[];
   for (const row of rows) await deliver(row, deps);
   if (decisionId) await refreshDecisionCard(decisionId, deps);
-  await reconcileOwnerCards(deps);
-}
-
-/** The decision cards in the owners' DMs (post, draw, settle), on the same reconciler pass. Best effort. */
-async function reconcileOwnerCards(deps: DecisionDeliveryDeps): Promise<void> {
-  try {
-    const { reconcileSlackOwnerDecisionCards } = await import("../channels/slack/decision-owner-card.js");
-    await reconcileSlackOwnerDecisionCards({ publishOutbound: deps.publishOutbound });
-  } catch (error) {
-    reportErrorDiagnostic(logger, "Decision owner cards failed", error, { operation: "decisions.owner_card" });
-  }
 }
 
 async function deliver(candidate: DeliveryRow, deps: DecisionDeliveryDeps): Promise<void> {

@@ -26,7 +26,7 @@ import {
   type OwnerCardAnswerOutcome,
   type OwnerCardRefusal,
 } from "../../decisions/owner-card.js";
-import { WIDE_DECISION_ANSWER_MAX } from "../../decisions/service.js";
+import { WIDE_DECISION_ANSWER_MAX, ownerConfirmsEveryOption } from "../../decisions/service.js";
 import { decisionCardDecisions, decisionCardShowsOption } from "../../decisions/card-view.js";
 import { findOwnerCardByMessage, findShownOwnerCard } from "../../decisions/owner-copies.js";
 import {
@@ -332,7 +332,7 @@ export interface SlackDecisionAnswerFormDependencies {
   readonly resolveSender: typeof resolveVerifiedSenderOwner;
   readonly recordForm: typeof recordDecisionCardForm;
   readonly isInstallationOwner: (contactId: string) => boolean;
-  /** The decision's copy in force in its owner's DM at this very message, if any (core: owner-copies). Absent: none. */
+  /** The decision's live reminder in its owner's DM at this very message, if any (core: owner-copies). Absent: none. */
   readonly findShownOwnerCard?: (click: {
     decisionId: string;
     revision: number;
@@ -360,11 +360,12 @@ export type SlackDecisionCardSurface = "thread_root" | "owner_dm";
  * real cards in this workspace instance:
  *
  * - the root card the Ravi posted for the decision's own thread; or
- * - the copy of the decision in force at the end of the owner's DM: the very conversation and message the Ravi recorded
- *   when it posted that copy, for this revision, for this person. A copy a newer one replaced answers nothing.
+ * - a live reminder of the decision at the end of the installation owner's DM: the very conversation and message the
+ *   Ravi recorded when it posted it, at the decision's current revision, for this person. Every option there opens the
+ *   form (never one click).
  *
- * Anything else (a copied button on another message, an older card or copy, another person) is null. Two places
- * answering at once (the root and a copy) record one answer: the core's transaction decides.
+ * Anything else (a copied button on another message, an older card or reminder, another person) is null. Two places
+ * answering at once record one answer: the core's transaction decides.
  */
 export function resolveSlackDecisionCardSurface(
   open: { userId: string; form: SlackDecisionAnswerFormRef },
@@ -427,7 +428,10 @@ function decisionsOnCard(
   resolved: { decision: Decision; surface: SlackDecisionCardSurface },
   deps: Pick<SlackDecisionAnswerFormDependencies, "listOpenDecisions">,
 ) {
-  if (resolved.surface === "owner_dm") return decisionCardDecisions([resolved.decision]);
+  if (resolved.surface === "owner_dm")
+    return decisionCardDecisions([
+      { ...resolved.decision, choice: ownerConfirmsEveryOption(resolved.decision.choice ?? null) } as Decision,
+    ]);
   return decisionCardDecisions(deps.listOpenDecisions(resolved.decision.origin.id));
 }
 
@@ -630,7 +634,8 @@ export async function handleSlackDecisionOptionClick(input: {
       await input.client.viewsOpen({ triggerId: click.triggerId, view: unavailableView() });
       return "unavailable";
     }
-    if (decisionOptionNeedsConfirmation(option)) {
+    // A reminder in the owner's DM is never one click: every option there opens the form to confirm.
+    if (resolved?.surface === "owner_dm" || decisionOptionNeedsConfirmation(option)) {
       const result = await input.client.viewsOpen({
         triggerId: click.triggerId,
         view: buildSlackDecisionAnswerModal(click.form, decision.ask, {

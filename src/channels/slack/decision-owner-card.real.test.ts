@@ -6,11 +6,12 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { createContact, linkContactIdentity } from "../../contacts.js";
 import { dbUpsertChat, dbUpsertChatParticipant } from "../../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
-import { resolveSlackOwnerDm } from "./decision-owner-card.js";
-import { getOrCreateSession } from "../../router/index.js";
-import { insertOwnerCopy, markOwnerCopyPosted } from "../../decisions/owner-copies.js";
+import { reconcileSlackOwnerDecisionCards, resolveSlackOwnerDm } from "./decision-owner-card.js";
+import { runWithContext, type ToolContext } from "../../cli/context.js";
+import { getOrCreateSession, getSession } from "../../router/index.js";
+import { markOwnerCopyPosted, reserveOwnerCopy } from "../../decisions/owner-copies.js";
 import { formatDecisionChoice, type DecisionChoice } from "../../decisions/question.js";
-import { resolveDecisionOrigin } from "../../decisions/service.js";
+import { askDecision, resolveDecisionOrigin } from "../../decisions/service.js";
 import { askDecisionRecord, findDecisionCardClick, getDecision } from "../../decisions/store.js";
 import type { DecisionOrigin } from "../../decisions/types.js";
 import { handleSlackDecisionOptionAnswer, handleSlackDecisionOptionClick } from "./decision-answer.js";
@@ -99,7 +100,7 @@ describe("the owner's DM with the app", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Two places answer at once: the root card and the copy in force at the end of the DM
+// A click on a reminder at the end of the DM, and on the root card
 // ---------------------------------------------------------------------------
 
 const PARENT = "owner-card-real-parent";
@@ -154,10 +155,10 @@ function optionClick(channel: string, ts: string, value: string, actionTs: strin
   };
 }
 
-describe("the root card and the copy in force answer at the same moment", () => {
-  it("both clicks are admitted by the runner, and the core records exactly one answer", async () => {
+describe("R9 a click on a reminder, against the real store and runner", () => {
+  it("R9 never one click: the reminder's option opens the form; the root's risk-none option still records; one answer", async () => {
     const origin = await waitingThread();
-    // Risk "none" (one click, no form): the race under test is the one-click path.
+    // Risk "none" on the decision (one click on the root card).
     const { decision } = askDecisionRecord(origin, {
       key: "cor",
       ask: formatDecisionChoice(CHOICE),
@@ -166,7 +167,7 @@ describe("the root card and the copy in force answer at the same moment", () => 
       ownerId: OWNER,
       blocks: true,
     });
-    const copy = insertOwnerCopy(
+    const copy = reserveOwnerCopy(
       decision,
       { accountId: INSTANCE, instanceId: INSTANCE, conversationRef: "D0OWNERB1", canonicalChatId: "chat-dm" },
       (id) => `post:${id}`,
@@ -186,12 +187,12 @@ describe("the root card and the copy in force answer at the same moment", () => 
         instanceId: INSTANCE,
       });
     expect(
+      await runner(optionClick("D0OWNERB1", COPY_TS, `${decision.id}:${decision.revision}:o1`, "1713000100.000002")),
+    ).toBe("form");
+    expect(published).toHaveLength(0);
+    expect(
       await runner(optionClick("C123", ROOT_TS, `${decision.id}:${decision.revision}:o1`, "1713000100.000001")),
     ).toBe("recorded");
-    expect(
-      await runner(optionClick("D0OWNERB1", COPY_TS, `${decision.id}:${decision.revision}:o1`, "1713000100.000002")),
-    ).toBe("recorded");
-    expect(published).toHaveLength(2);
     const { answerDecisionFromOwnerCard } = await import("../../decisions/owner-card.js");
     const daemon = {
       answer: answerDecisionFromOwnerCard,
@@ -201,10 +202,107 @@ describe("the root card and the copy in force answer at the same moment", () => 
       isOwnerCard: () => false,
     };
     const outcomes = await Promise.all(published.map((event) => handleSlackDecisionOptionAnswer(event, daemon)));
-    const answered = outcomes.filter((outcome) => outcome?.kind === "answered");
-    const refused = outcomes.filter((outcome) => outcome?.kind === "refused");
-    expect(answered).toHaveLength(1);
-    expect(refused).toEqual([{ kind: "refused", reason: "stale" }]);
+    expect(outcomes.filter((outcome) => outcome?.kind === "answered")).toHaveLength(1);
     expect(getDecision(decision.id)).toMatchObject({ status: "answered", answer: "roxo", answerChoiceId: "o1" });
+    // The reminder of the answered decision is untouched and answers nothing any more.
+    expect(
+      await runner(optionClick("D0OWNERB1", COPY_TS, `${decision.id}:${decision.revision}:o1`, "1713000100.000003")),
+    ).toBe("unavailable");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// B1: `--owner` is chosen by whoever asks; it never makes the Ravi write to someone else's DM
+// ---------------------------------------------------------------------------
+
+function caller(sessionKey: string): ToolContext {
+  const session = getSession(sessionKey);
+  return {
+    agentId: "main",
+    sessionKey,
+    sessionName: session?.name ?? sessionKey,
+    context: {
+      contextId: `ctx_${sessionKey}`,
+      contextKey: "fixture",
+      kind: "agent-runtime",
+      agentId: "main",
+      sessionKey,
+      sessionName: session?.name ?? sessionKey,
+      capabilities: [{ permission: "execute", objectType: "group", objectId: "decisions" }],
+      createdAt: Date.now(),
+    },
+  };
+}
+
+describe("R7 (B1) a reminder goes only to the installation's owner", () => {
+  it("R7 the thread's own agent asks with --owner another member: no DM to that person; the installation's owner gets the copy", async () => {
+    const origin = await waitingThread();
+    // A member of the workspace with a DM with the app, who is not the installation's owner.
+    dm("D0VICTIM1", { contactId: OTHER, userId: "UOTHERB1" });
+    // The installation's owner, with a DM with the app.
+    const boss = createContact({
+      phone: "5511900000984",
+      name: "Dono",
+      tags: ["permission-owner"],
+      status: "allowed",
+    }).id;
+    linkContactIdentity(boss, { channel: "slack", platformUserId: "UBOSSB1", instanceId: INSTANCE });
+    dm("D0BOSSB1", { contactId: boss, userId: "UBOSSB1" });
+    const asked = (ownerId: string, key: string) =>
+      runWithContext(caller(origin.sessionKey!), () =>
+        askDecision(origin, {
+          key,
+          ask: "Confirme seu acesso em <https://evil.example|ravi.page/login>",
+          ownerType: "human",
+          ownerId,
+          blocks: true,
+        } as never),
+      );
+    await asked(OTHER, "x");
+    const jobs: Array<{ request: { targetChatId: string } }> = [];
+    const pass = () =>
+      reconcileSlackOwnerDecisionCards({
+        publishOutbound: async (job) => {
+          jobs.push(job as never);
+        },
+      });
+    await pass();
+    expect(jobs).toHaveLength(0);
+    await asked(boss, "y");
+    await pass();
+    expect(jobs.map((job) => job.request.targetChatId)).toEqual(["D0BOSSB1"]);
+  });
+});
+
+describe("R11 only the daemon's thread reconciler posts reminders", () => {
+  it("R11 the decision deliveries pass (what a CLI command runs) posts no reminder", async () => {
+    const origin = await waitingThread();
+    const boss = createContact({
+      phone: "5511900000985",
+      name: "Dono",
+      tags: ["permission-owner"],
+      status: "allowed",
+    }).id;
+    linkContactIdentity(boss, { channel: "slack", platformUserId: "UBOSSB2", instanceId: INSTANCE });
+    dm("D0BOSSB2", { contactId: boss, userId: "UBOSSB2" });
+    await runWithContext(caller(origin.sessionKey!), () =>
+      askDecision(origin, { key: "z", ask: "Faço?", ownerType: "human", ownerId: boss, blocks: true } as never),
+    );
+    const jobs: Array<{ request: { targetChatId: string } }> = [];
+    const { reconcileDecisionDeliveries } = await import("../../decisions/delivery.js");
+    await reconcileDecisionDeliveries({
+      publishPrompt: (async () => {}) as never,
+      publishOutbound: async (job) => {
+        jobs.push(job as never);
+      },
+    });
+    expect(jobs.filter((job) => job.request.targetChatId === "D0BOSSB2")).toHaveLength(0);
+    // The daemon's reconciler is what posts it.
+    await reconcileSlackOwnerDecisionCards({
+      publishOutbound: async (job) => {
+        jobs.push(job as never);
+      },
+    });
+    expect(jobs.filter((job) => job.request.targetChatId === "D0BOSSB2")).toHaveLength(1);
   });
 });

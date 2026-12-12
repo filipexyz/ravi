@@ -423,6 +423,16 @@ export async function reconcileSlackThreadLifecycle(
     publishPrompt: dependencies.publishPrompt,
     publishOutbound: dependencies.publishOutbound ?? publishChannelOutboundJobDurably,
   });
+  // The decision reminder at the end of the installation owner's DM: only this reconciler (the daemon) posts it.
+  try {
+    const { reconcileSlackOwnerDecisionCards } = await import("./decision-owner-card.js");
+    await reconcileSlackOwnerDecisionCards({
+      publishOutbound: dependencies.publishOutbound ?? publishChannelOutboundJobDurably,
+    });
+  } catch (error) {
+    failures++;
+    log.warn("Failed to reconcile decision reminders", { error: errorMessage(error) });
+  }
   // A review that never answers, or dies without a verdict, is reopened on the fallback runtime (review-liveness.ts).
   try {
     const liveness = await reconcileReviewLiveness(buildReviewLivenessPorts(dependencies));
