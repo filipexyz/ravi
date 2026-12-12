@@ -28,11 +28,7 @@ import {
 } from "../../decisions/owner-card.js";
 import { WIDE_DECISION_ANSWER_MAX } from "../../decisions/service.js";
 import { decisionCardDecisions, decisionCardShowsOption } from "../../decisions/card-view.js";
-import {
-  decisionHasShownOwnerCard,
-  findOwnerCardByMessage,
-  findShownOwnerCard,
-} from "../../decisions/card-emissions.js";
+import { findOwnerCardByMessage, findShownOwnerCard } from "../../decisions/card-emissions.js";
 import {
   findDecisionCardClick,
   findDecisionCardForm,
@@ -336,13 +332,8 @@ export interface SlackDecisionAnswerFormDependencies {
   readonly resolveSender: typeof resolveVerifiedSenderOwner;
   readonly recordForm: typeof recordDecisionCardForm;
   readonly isInstallationOwner: (contactId: string) => boolean;
-  /** The decision's card shown in its owner's DM at this very message, if any (core: card-emissions). Absent: none. */
+  /** The decision's copy in force in its owner's DM at this very message, if any (core: card-emissions). Absent: none. */
   readonly findShownOwnerCard?: typeof findShownOwnerCard;
-  /**
-   * True when the decision's current revision has its card shown in the owner's DM: the root no longer offers it.
-   * Absent: no decision has such a card.
-   */
-  readonly hasShownOwnerCard?: typeof decisionHasShownOwnerCard;
 }
 
 const defaultFormDependencies: SlackDecisionAnswerFormDependencies = {
@@ -353,7 +344,6 @@ const defaultFormDependencies: SlackDecisionAnswerFormDependencies = {
   recordForm: recordDecisionCardForm,
   isInstallationOwner,
   findShownOwnerCard,
-  hasShownOwnerCard: decisionHasShownOwnerCard,
 };
 
 /** Which card a click came from: the thread's root card, or the decision's own card in the owner's DM. */
@@ -364,19 +354,19 @@ export type SlackDecisionCardSurface = "thread_root" | "owner_dm";
  * owned by a person, the person who clicked resolves to that owner, and the clicked message is one of the decision's
  * real cards in this workspace instance:
  *
- * - the root card the Ravi posted for the decision's own thread, while that root still offers the decision (once its
- *   card is shown in the owner's DM, the root names it without buttons and a click there answers nothing); or
- * - the decision's own card in the owner's DM: the very conversation and message the Ravi recorded when it posted that
- *   card, for this revision, for this person.
+ * - the root card the Ravi posted for the decision's own thread; or
+ * - the copy of the decision in force at the end of the owner's DM: the very conversation and message the Ravi recorded
+ *   when it posted that copy, for this revision, for this person. A copy a newer one replaced answers nothing.
  *
- * Anything else (a copied button on another message, an older card, another person) is null.
+ * Anything else (a copied button on another message, an older card or copy, another person) is null. Two places
+ * answering at once (the root and a copy) record one answer: the core's transaction decides.
  */
 export function resolveSlackDecisionCardSurface(
   open: { userId: string; form: SlackDecisionAnswerFormRef },
   slack: { accountId: string; instanceId: string },
   deps: Pick<
     SlackDecisionAnswerFormDependencies,
-    "getDecision" | "getThread" | "resolveSender" | "findShownOwnerCard" | "hasShownOwnerCard"
+    "getDecision" | "getThread" | "resolveSender" | "findShownOwnerCard"
   > = defaultFormDependencies,
 ): { decision: Decision; surface: SlackDecisionCardSurface } | null {
   const decision = deps.getDecision(open.form.decisionId);
@@ -404,7 +394,7 @@ export function resolveSlackDecisionCardSurface(
     Boolean(thread.initialPrompt) &&
     thread.platformChatId === open.form.channelId &&
     thread.providerThreadId === open.form.threadTs;
-  if (onRoot) return deps.hasShownOwnerCard?.(decision) ? null : { decision, surface: "thread_root" };
+  if (onRoot) return { decision, surface: "thread_root" };
   const card = deps.findShownOwnerCard?.({
     decisionId: decision.id,
     revision: decision.revision,
@@ -421,20 +411,19 @@ export function resolveSlackDecisionCard(
   slack: { accountId: string; instanceId: string },
   deps: Pick<
     SlackDecisionAnswerFormDependencies,
-    "getDecision" | "getThread" | "resolveSender" | "findShownOwnerCard" | "hasShownOwnerCard"
+    "getDecision" | "getThread" | "resolveSender" | "findShownOwnerCard"
   > = defaultFormDependencies,
 ): Decision | null {
   return resolveSlackDecisionCardSurface(open, slack, deps)?.decision ?? null;
 }
 
-/** The decisions the clicked card offers, in its order: the DM card offers one; the root offers what it still shows. */
+/** The decisions the clicked card offers, in its order: a copy in the DM offers one; the root offers the thread's. */
 function decisionsOnCard(
   resolved: { decision: Decision; surface: SlackDecisionCardSurface },
-  deps: Pick<SlackDecisionAnswerFormDependencies, "listOpenDecisions" | "hasShownOwnerCard">,
+  deps: Pick<SlackDecisionAnswerFormDependencies, "listOpenDecisions">,
 ) {
   if (resolved.surface === "owner_dm") return decisionCardDecisions([resolved.decision]);
-  const pending = deps.listOpenDecisions(resolved.decision.origin.id);
-  return decisionCardDecisions(pending.filter((decision) => !deps.hasShownOwnerCard?.(decision)));
+  return decisionCardDecisions(deps.listOpenDecisions(resolved.decision.origin.id));
 }
 
 /** A modal that only says something: closing it changes nothing. */

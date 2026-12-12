@@ -39,7 +39,7 @@ const DECISION = {
   origin: { type: "thread", id: "thread-req", chatId: "chat-1", sessionKey: "sk" },
 } as unknown as Decision;
 
-// Another open decision of the same thread, still offered on the root: on the root it comes first.
+// Another open decision of the same thread: on the root it comes first.
 const OTHER = { ...DECISION, id: "dec_other", key: "outra" } as unknown as Decision;
 
 const SHOWN: DecisionCardEmission = {
@@ -48,10 +48,12 @@ const SHOWN: DecisionCardEmission = {
   revision: 1,
   surface: "owner_dm",
   recipientContactId: "contact-owner",
+  copy: 1,
   status: "shown",
   instanceId: "fixture-slack",
   conversationRef: CARD.channel,
   messageRef: CARD.ts,
+  postedAt: 1,
   settledState: null,
   attempts: 0,
   nextAttemptAt: 0,
@@ -90,7 +92,6 @@ function deps(overrides: { shown?: DecisionCardEmission | null } = {}) {
       click.messageRef === shown.messageRef
         ? shown
         : null,
-    hasShownOwnerCard: (decision) => Boolean(shown && decision.id === shown.decisionId && decision.revision === 1),
   };
   return { deps: value, clicks, forms };
 }
@@ -181,15 +182,16 @@ describe("which card a click came from", () => {
     }
   });
 
-  it("the root no longer answers a decision whose card is shown in the DM; it still answers the others", () => {
+  it("the root keeps answering while a copy is in force; a copy a newer one replaced answers nothing", () => {
     const { deps: d } = deps();
+    expect(resolveSlackDecisionCardSurface({ userId: "UOWNER", form: form(ROOT.channel, ROOT.ts) }, SLACK, d)).toEqual({
+      decision: DECISION,
+      surface: "thread_root",
+    });
+    const { deps: retired } = deps({ shown: null });
     expect(
-      resolveSlackDecisionCardSurface({ userId: "UOWNER", form: form(ROOT.channel, ROOT.ts) }, SLACK, d),
+      resolveSlackDecisionCardSurface({ userId: "UOWNER", form: form(CARD.channel, CARD.ts) }, SLACK, retired),
     ).toBeNull();
-    const { deps: before } = deps({ shown: null });
-    expect(
-      resolveSlackDecisionCardSurface({ userId: "UOWNER", form: form(ROOT.channel, ROOT.ts) }, SLACK, before),
-    ).toEqual({ decision: DECISION, surface: "thread_root" });
   });
 });
 

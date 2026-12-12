@@ -1,17 +1,24 @@
 /**
- * A thread decision a person owns also gets its own card, posted as a separate message in that person's direct
- * conversation with the app (the "owner DM"), instead of only living inside the thread's root card.
+ * An open thread decision a person owns comes back to the end of that person's direct conversation with the app (the
+ * "owner DM") while it stays unanswered: a copy of its card, with the question and one button per option, posted as a
+ * new message at the end once the place where the person last saw it (the thread's root card, when it lives in that
+ * DM, or the last copy) has been pushed up by the conversation.
  *
- * Channel-free: this module keeps one row per card ("emission") and decides what each card must show. A channel adapter
- * (Slack today) posts the card, records where it went and edits it when the decision moves on. The row is also the
- * proof of origin for a click: a click answers only when it arrives on the very message recorded here, for the
- * revision the card showed, and the clicker resolves to the decision's owner (the owner check is the core's, as for
- * every card answer).
+ * Channel-free: this module keeps one row per copy ("emission") and decides, with plain rules over plain signals,
+ * when the next copy is due, which copies leave the conversation and what each copy shows. A channel adapter (Slack
+ * today) posts, edits and removes the copies and supplies the signals (how many messages came after the place the
+ * person last saw the decision). The row is also the proof of origin for a click: a click answers only when it
+ * arrives on the very message recorded here, for the revision that copy showed, while it is the copy in force, and the
+ * clicker resolves to the decision's owner (the owner check is the core's, as for every card answer). The answer goes
+ * through the one answer path, so two copies (or a copy and the root) answering at once record one answer.
  *
- * One card per (decision, revision, surface, recipient). A new revision of the question gets a new card; the old one is
- * settled to say the question changed. An answered or withdrawn decision settles its card (no buttons).
+ * Noise ceiling: at most one copy in force per decision (a new copy retires the previous one, which the adapter
+ * removes from the conversation); a copy only for a decision that blocks its thread; a minimum interval between
+ * copies; at most OWNER_CARD_MAX_COPIES copies per revision and none after OWNER_CARD_TTL_MS since the question. Once
+ * the decision is answered, changed or withdrawn, no new copy is posted and the copy in force is rewritten to say so,
+ * without buttons.
  *
- * Spec: decisions (card in the owner's DM).
+ * Spec: decisions (the decision comes back to the end of the owner's DM).
  */
 
 import { getDb } from "../router/router-db.js";
@@ -19,9 +26,23 @@ import { runThreadMutation } from "../threads/schema-fence.js";
 import type { Decision } from "./types.js";
 
 export type DecisionCardSurface = "owner_dm";
-export type DecisionCardEmissionStatus = "pending" | "shown" | "settled" | "failed";
-/** What a settled card says, decided here from the decision's current state. */
+/**
+ * pending: to post; shown: the copy in force (a click there may answer); retired: replaced by a newer copy, to remove
+ * from the conversation; removed: its removal was handed to the channel; settled: rewritten to the decision's final
+ * state; failed: could not be posted (the root card is still where the decision is answered).
+ */
+export type DecisionCardEmissionStatus = "pending" | "shown" | "retired" | "removed" | "settled" | "failed";
+/** What a settled copy says, decided here from the decision's current state. */
 export type DecisionCardSettledState = "answered" | "revised" | "withdrawn" | "superseded";
+
+/** Messages after the place the person last saw the decision that make it "old" in the conversation. */
+export const OWNER_CARD_REMIND_AFTER_MESSAGES = 5;
+/** Minimum time between two copies of the same decision, whatever the conversation does. */
+export const OWNER_CARD_MIN_INTERVAL_MS = 15 * 60_000;
+/** At most this many copies per revision of the question. */
+export const OWNER_CARD_MAX_COPIES = 6;
+/** No new copy this long after the question was asked (or last reworded). */
+export const OWNER_CARD_TTL_MS = 24 * 60 * 60_000;
 
 export interface DecisionCardEmission {
   readonly id: string;
@@ -29,10 +50,14 @@ export interface DecisionCardEmission {
   readonly revision: number;
   readonly surface: DecisionCardSurface;
   readonly recipientContactId: string;
+  /** 1 for the first copy of a revision, then 2, 3, … */
+  readonly copy: number;
   readonly status: DecisionCardEmissionStatus;
   readonly instanceId: string | null;
   readonly conversationRef: string | null;
   readonly messageRef: string | null;
+  /** When the copy was recorded as shown (ms). */
+  readonly postedAt: number | null;
   readonly settledState: DecisionCardSettledState | null;
   readonly attempts: number;
   readonly nextAttemptAt: number;
@@ -45,10 +70,12 @@ interface EmissionRow {
   revision: number;
   surface: DecisionCardSurface;
   recipient_contact_id: string;
+  copy: number;
   status: DecisionCardEmissionStatus;
   instance_id: string | null;
   conversation_ref: string | null;
   message_ref: string | null;
+  posted_at: number | null;
   settled_state: DecisionCardSettledState | null;
   attempts: number;
   next_attempt_at: number;
@@ -62,10 +89,12 @@ function rowToEmission(row: EmissionRow): DecisionCardEmission {
     revision: row.revision,
     surface: row.surface,
     recipientContactId: row.recipient_contact_id,
+    copy: row.copy,
     status: row.status,
     instanceId: row.instance_id,
     conversationRef: row.conversation_ref,
     messageRef: row.message_ref,
+    postedAt: row.posted_at,
     settledState: row.settled_state,
     attempts: row.attempts,
     nextAttemptAt: row.next_attempt_at,
@@ -75,15 +104,16 @@ function rowToEmission(row: EmissionRow): DecisionCardEmission {
 
 const SELECT = "SELECT * FROM decision_card_emissions";
 
-/** The card's stable id: the same decision, revision and recipient always name the same card. */
-export function ownerCardEmissionId(decisionId: string, revision: number, contactId: string): string {
-  return `dce_${decisionId}_${revision}_${contactId}`;
+/** A copy's stable id: the same decision, revision, recipient and copy number always name the same copy. */
+export function ownerCardEmissionId(decisionId: string, revision: number, contactId: string, copy = 1): string {
+  return `dce_${decisionId}_${revision}_${contactId}_${copy}`;
 }
 
-/** A decision that gets a card in its owner's DM: open, asked by a thread, and owned by one person. */
+/** A decision that may come back to its owner's DM: open, blocking its thread, asked by a thread, owned by one person. */
 export function decisionWantsOwnerCard(decision: Decision): boolean {
   return (
     decision.status === "open" &&
+    decision.blocks === true &&
     decision.origin.type === "thread" &&
     decision.ownerType === "human" &&
     typeof decision.ownerId === "string" &&
@@ -91,24 +121,32 @@ export function decisionWantsOwnerCard(decision: Decision): boolean {
   );
 }
 
-/** Creates the pending card for the decision's current revision when it wants one; never changes an existing row. */
-export function ensureOwnerCardEmission(decision: Decision, now = Date.now()): DecisionCardEmission | null {
-  if (!decisionWantsOwnerCard(decision)) return null;
+function insertCopy(decision: Decision, copy: number, now: number): DecisionCardEmission | null {
   const contactId = decision.ownerId!.trim();
-  const id = ownerCardEmissionId(decision.id, decision.revision, contactId);
+  const id = ownerCardEmissionId(decision.id, decision.revision, contactId, copy);
   runThreadMutation(
     getDb(),
     `INSERT OR IGNORE INTO decision_card_emissions
-      (id,decision_id,revision,surface,recipient_contact_id,status,created_at,updated_at)
-      VALUES (?,?,?,'owner_dm',?,'pending',?,?)`,
+      (id,decision_id,revision,surface,recipient_contact_id,copy,status,created_at,updated_at)
+      VALUES (?,?,?,'owner_dm',?,?,'pending',?,?)`,
     id,
     decision.id,
     decision.revision,
     contactId,
+    copy,
     now,
     now,
   );
   return getOwnerCardEmission(id);
+}
+
+/**
+ * Written with the question (same write): the first copy of this revision, pending. It is posted only when it is due
+ * (ownerCardCopyDue). Decisions asked before this release have no row and never come back.
+ */
+export function ensureOwnerCardEmission(decision: Decision, now = Date.now()): DecisionCardEmission | null {
+  if (!decisionWantsOwnerCard(decision)) return null;
+  return insertCopy(decision, 1, now);
 }
 
 export function getOwnerCardEmission(id: string): DecisionCardEmission | null {
@@ -117,29 +155,69 @@ export function getOwnerCardEmission(id: string): DecisionCardEmission | null {
 }
 
 export function listOwnerCardEmissions(decisionId: string): DecisionCardEmission[] {
-  return (
-    getDb().query(`${SELECT} WHERE decision_id=? ORDER BY revision, created_at`).all(decisionId) as EmissionRow[]
-  ).map(rowToEmission);
+  return (getDb().query(`${SELECT} WHERE decision_id=? ORDER BY revision, copy`).all(decisionId) as EmissionRow[]).map(
+    rowToEmission,
+  );
 }
 
-/**
- * Cards with work due now, oldest first: a pending card (to post), or a shown card whose decision is no longer open at
- * its revision (to settle). A shown card still current is not work, so it never crowds out a pending one.
- */
-export function listOwnerCardWork(now = Date.now(), limit = 25): DecisionCardEmission[] {
+/** Decisions with copies that may need work now: something to post, edit or remove. Oldest first. */
+export function listOwnerCardDecisionsWithWork(now = Date.now(), limit = 25): string[] {
   return (
     getDb()
       .query(
-        `SELECT e.* FROM decision_card_emissions e LEFT JOIN decisions d ON d.id = e.decision_id
-         WHERE e.next_attempt_at <= ? AND (e.status = 'pending'
-           OR (e.status = 'shown' AND (d.id IS NULL OR d.status <> 'open' OR d.revision <> e.revision)))
-         ORDER BY e.created_at LIMIT ?`,
+        `SELECT e.decision_id AS id, MIN(e.created_at) AS first FROM decision_card_emissions e
+         WHERE e.status IN ('pending','shown','retired') AND e.next_attempt_at <= ?
+         GROUP BY e.decision_id ORDER BY first LIMIT ?`,
       )
-      .all(now, limit) as EmissionRow[]
-  ).map(rowToEmission);
+      .all(now, limit) as Array<{ id: string }>
+  ).map((row) => row.id);
 }
 
-/** The card was posted at this message of this conversation: from now on a click there may answer. */
+/**
+ * What the place where the person last saw the decision looks like now, supplied by the channel adapter:
+ * `anchorAt` is when that place was posted (ms) and `messagesAfter` how many messages of the conversation came after
+ * it; `anchorAt` null means the decision is not visible anywhere in that conversation (the thread lives elsewhere and
+ * no copy is in force).
+ */
+export interface OwnerCardSignals {
+  readonly now: number;
+  readonly anchorAt: number | null;
+  readonly messagesAfter: number;
+}
+
+/**
+ * Whether the decision's next copy is due at the end of the conversation: the decision may come back
+ * (decisionWantsOwnerCard), its question is younger than OWNER_CARD_TTL_MS, fewer than OWNER_CARD_MAX_COPIES copies of
+ * this revision were shown, the last copy (if any) is at least OWNER_CARD_MIN_INTERVAL_MS old, and the place where the
+ * person last saw it is missing from the conversation or was pushed up by OWNER_CARD_REMIND_AFTER_MESSAGES messages.
+ */
+export function ownerCardCopyDue(
+  decision: Decision,
+  copies: readonly Pick<DecisionCardEmission, "revision" | "status" | "postedAt">[],
+  signals: OwnerCardSignals,
+): boolean {
+  if (!decisionWantsOwnerCard(decision)) return false;
+  if (signals.now - decision.revisedAt >= OWNER_CARD_TTL_MS) return false;
+  const thisRevision = copies.filter((copy) => copy.revision === decision.revision);
+  const posted = thisRevision.filter((copy) => copy.postedAt !== null);
+  if (posted.length >= OWNER_CARD_MAX_COPIES) return false;
+  const lastPostedAt = Math.max(0, ...posted.map((copy) => copy.postedAt ?? 0));
+  if (lastPostedAt > 0 && signals.now - lastPostedAt < OWNER_CARD_MIN_INTERVAL_MS) return false;
+  if (signals.anchorAt === null) return true;
+  return signals.messagesAfter >= OWNER_CARD_REMIND_AFTER_MESSAGES;
+}
+
+/** The next copy of the decision's current revision, pending (a no-op when one is already pending). */
+export function nextOwnerCardCopy(decision: Decision, now = Date.now()): DecisionCardEmission | null {
+  if (!decisionWantsOwnerCard(decision)) return null;
+  const copies = listOwnerCardEmissions(decision.id).filter((copy) => copy.revision === decision.revision);
+  const pending = copies.find((copy) => copy.status === "pending");
+  if (pending) return pending;
+  const last = Math.max(0, ...copies.map((copy) => copy.copy));
+  return insertCopy(decision, last + 1, now);
+}
+
+/** The copy was posted at this message of this conversation: from now on a click there may answer. */
 export function markOwnerCardShown(
   id: string,
   where: { instanceId: string; conversationRef: string; messageRef: string },
@@ -148,18 +226,46 @@ export function markOwnerCardShown(
   return (
     runThreadMutation(
       getDb(),
-      `UPDATE decision_card_emissions SET status='shown',instance_id=?,conversation_ref=?,message_ref=?,
+      `UPDATE decision_card_emissions SET status='shown',instance_id=?,conversation_ref=?,message_ref=?,posted_at=?,
         last_error=NULL,next_attempt_at=0,updated_at=? WHERE id=? AND status='pending'`,
       where.instanceId,
       where.conversationRef,
       where.messageRef,
+      now,
       now,
       id,
     ).changes > 0
   );
 }
 
-/** The card now says the decision's final state and offers nothing to click. */
+/**
+ * Every other shown copy of the decision leaves the conversation: a click on it answers nothing from now on, and the
+ * adapter removes it. Called once a newer copy is in force, so there is at most one copy in force.
+ */
+export function retireOwnerCardCopiesExcept(decisionId: string, keepId: string, now = Date.now()): number {
+  return runThreadMutation(
+    getDb(),
+    `UPDATE decision_card_emissions SET status='retired',next_attempt_at=0,updated_at=?
+      WHERE decision_id=? AND id<>? AND status='shown'`,
+    now,
+    decisionId,
+    keepId,
+  ).changes;
+}
+
+/** The removal of a retired copy was handed to the channel. */
+export function markOwnerCardRemoved(id: string, now = Date.now()): boolean {
+  return (
+    runThreadMutation(
+      getDb(),
+      `UPDATE decision_card_emissions SET status='removed',last_error=NULL,updated_at=? WHERE id=? AND status='retired'`,
+      now,
+      id,
+    ).changes > 0
+  );
+}
+
+/** The copy now says the decision's final state and offers nothing to click (or, never posted, will never be). */
 export function markOwnerCardSettled(id: string, state: DecisionCardSettledState, now = Date.now()): boolean {
   return (
     runThreadMutation(
@@ -173,10 +279,7 @@ export function markOwnerCardSettled(id: string, state: DecisionCardSettledState
   );
 }
 
-/**
- * The card could not be posted for a reason a retry will not fix (no DM with the app, unknown platform user): the
- * decision stays answerable on the thread's root card, which keeps its buttons for it.
- */
+/** The copy could not be posted for a reason a retry will not fix (no DM with the app). */
 export function markOwnerCardFailed(id: string, reason: string, now = Date.now()): boolean {
   return (
     runThreadMutation(
@@ -189,10 +292,13 @@ export function markOwnerCardFailed(id: string, reason: string, now = Date.now()
   );
 }
 
-/** Attempts after which a card that never got posted gives up (the root card keeps its buttons). */
+/** Attempts after which a copy that never got posted gives up. */
 export const OWNER_CARD_MAX_POST_ATTEMPTS = 10;
 
-/** A transient failure: try again later (bounded backoff). A card never posted gives up after a bounded number. */
+/**
+ * A transient failure: try this copy again later (bounded backoff). A copy never posted gives up after a bounded
+ * number of attempts; a copy to edit or remove is retried (its click is already refused or settled meanwhile).
+ */
 export function deferOwnerCard(id: string, reason: string, now = Date.now()): void {
   const row = getOwnerCardEmission(id);
   if (!row) return;
@@ -204,7 +310,7 @@ export function deferOwnerCard(id: string, reason: string, now = Date.now()): vo
   runThreadMutation(
     getDb(),
     `UPDATE decision_card_emissions SET attempts=attempts+1,next_attempt_at=?,last_error=?,updated_at=?
-      WHERE id=? AND status IN ('pending','shown')`,
+      WHERE id=? AND status IN ('pending','shown','retired')`,
     now + delay,
     reason.slice(0, 200),
     now,
@@ -213,8 +319,8 @@ export function deferOwnerCard(id: string, reason: string, now = Date.now()): vo
 }
 
 /**
- * What a card must show now, read from the decision's current state (never from an event): `open` while the decision
- * is open at the card's revision; otherwise the settled state. A missing decision settles as withdrawn.
+ * What a copy must show now, read from the decision's current state (never from an event): `open` while the decision
+ * is open at the copy's revision; otherwise the settled state. A missing decision settles as withdrawn.
  */
 export function ownerCardTargetState(
   emission: Pick<DecisionCardEmission, "decisionId" | "revision">,
@@ -232,8 +338,8 @@ export function ownerCardTargetState(
 }
 
 /**
- * The shown card a click arrived on, or null: the same decision and revision, the same conversation and message the
- * Ravi recorded when it posted the card, still open. Who clicked is checked by the caller (the owner check).
+ * The copy in force a click arrived on, or null: the same decision and revision, the same conversation and message the
+ * Ravi recorded when it posted that copy, still the copy in force. Who clicked is checked by the caller (owner check).
  */
 export function findShownOwnerCard(click: {
   decisionId: string;
@@ -249,21 +355,7 @@ export function findShownOwnerCard(click: {
   return row ? rowToEmission(row) : null;
 }
 
-/** True when the decision's current revision has a shown card in its owner's DM: the thread root then omits its buttons. */
-export function decisionHasShownOwnerCard(decision: Pick<Decision, "id" | "revision">): boolean {
-  return Boolean(
-    getDb()
-      .query(`SELECT 1 FROM decision_card_emissions WHERE decision_id=? AND revision=? AND status='shown' LIMIT 1`)
-      .get(decision.id, decision.revision),
-  );
-}
-
-/** The open decisions the thread's root card still offers buttons for: those without a shown card in the owner's DM. */
-export function decisionsOfferedOnThreadRoot<T extends Pick<Decision, "id" | "revision">>(pending: readonly T[]): T[] {
-  return pending.filter((decision) => !decisionHasShownOwnerCard(decision));
-}
-
-/** The card posted at this message, whatever its state, or null: tells a click's receipt where to go. */
+/** The copy posted at this message, whatever its state, or null: tells a click's receipt where to go. */
 export function findOwnerCardByMessage(conversationRef: string, messageRef: string): DecisionCardEmission | null {
   const row = getDb()
     .query(`${SELECT} WHERE conversation_ref=? AND message_ref=? LIMIT 1`)

@@ -67,8 +67,8 @@ export function migrateDecisions(db: Database): void {
     if (!columns.some((column) => column.name === "transport_message_id")) {
       db.exec("ALTER TABLE decision_deliveries ADD COLUMN transport_message_id TEXT");
     }
-    // Additive (decision card in the owner's DM): one row per card a channel posts for a decision's revision, so a
-    // click on that card is checked against the message the Ravi itself posted. An older release ignores the table.
+    // Additive (the decision comes back to the end of the owner's DM): one row per copy of a decision's card a channel
+    // posts, so a click on a copy is checked against the message the Ravi itself posted. Older releases ignore it.
     db.exec(`
       CREATE TABLE IF NOT EXISTS decision_card_emissions (
         id TEXT PRIMARY KEY,
@@ -76,19 +76,23 @@ export function migrateDecisions(db: Database): void {
         revision INTEGER NOT NULL,
         surface TEXT NOT NULL CHECK(surface IN ('owner_dm')),
         recipient_contact_id TEXT NOT NULL,
-        status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','shown','settled','failed')),
+        copy INTEGER NOT NULL DEFAULT 1,
+        status TEXT NOT NULL DEFAULT 'pending'
+          CHECK(status IN ('pending','shown','retired','removed','settled','failed')),
         instance_id TEXT,
         conversation_ref TEXT,
         message_ref TEXT,
+        posted_at INTEGER,
         settled_state TEXT,
         attempts INTEGER NOT NULL DEFAULT 0,
         next_attempt_at INTEGER NOT NULL DEFAULT 0,
         last_error TEXT,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL,
-        UNIQUE(decision_id, revision, surface, recipient_contact_id)
+        UNIQUE(decision_id, revision, surface, recipient_contact_id, copy)
       );
       CREATE INDEX IF NOT EXISTS decision_card_emissions_work ON decision_card_emissions(status, next_attempt_at);
+      CREATE INDEX IF NOT EXISTS decision_card_emissions_message ON decision_card_emissions(conversation_ref, message_ref);
     `);
     const legacy = db.query("SELECT name FROM sqlite_master WHERE type='table' AND name='task_decisions'").get();
     if (!legacy) return;

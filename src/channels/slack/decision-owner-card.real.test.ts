@@ -7,6 +7,16 @@ import { createContact, linkContactIdentity } from "../../contacts.js";
 import { dbUpsertChat, dbUpsertChatParticipant } from "../../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
 import { resolveSlackOwnerDm } from "./decision-owner-card.js";
+import { runWithContext, type ToolContext } from "../../cli/context.js";
+import { getOrCreateSession, getSession } from "../../router/index.js";
+import { markOwnerCardShown, ownerCardEmissionId } from "../../decisions/card-emissions.js";
+import { formatDecisionChoice, type DecisionChoice } from "../../decisions/question.js";
+import { askDecision, resolveDecisionOrigin } from "../../decisions/service.js";
+import { findDecisionCardClick, getDecision } from "../../decisions/store.js";
+import type { DecisionOrigin } from "../../decisions/types.js";
+import { handleSlackDecisionOptionAnswer, handleSlackDecisionOptionClick } from "./decision-answer.js";
+import { createSlackThreadLifecycle, markSlackThreadRootDelivered } from "./thread-lifecycle-store.js";
+import { finalizeSlackThreadCreation } from "./thread-lifecycle.js";
 import { setApprovalGrantorRouterConfigForTest } from "./grantors.js";
 
 const INSTANCE = "fixture-slack";
@@ -86,5 +96,133 @@ describe("the owner's DM with the app", () => {
     expect(resolveSlackOwnerDm({ contactId: OWNER, instanceId: INSTANCE })).toBeNull();
     const nobody = createContact({ phone: "5511900000983", name: "Sem Slack", status: "allowed" }).id;
     expect(resolveSlackOwnerDm({ contactId: nobody, instanceId: INSTANCE })).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Two places answer at once: the root card and the copy in force at the end of the DM
+// ---------------------------------------------------------------------------
+
+const PARENT = "owner-card-real-parent";
+const REQUEST = "owner-card-real-thread";
+const ROOT_TS = "1713000000.000100";
+const COPY_TS = "1713000000.000900";
+
+function caller(sessionKey: string): ToolContext {
+  const session = getSession(sessionKey);
+  return {
+    agentId: "main",
+    sessionKey,
+    sessionName: session?.name ?? sessionKey,
+    context: {
+      contextId: `ctx_${sessionKey}`,
+      contextKey: "fixture",
+      kind: "agent-runtime",
+      agentId: "main",
+      sessionKey,
+      sessionName: session?.name ?? sessionKey,
+      capabilities: [{ permission: "execute", objectType: "group", objectId: "decisions" }],
+      createdAt: Date.now(),
+    },
+  };
+}
+
+async function waitingThread(): Promise<DecisionOrigin> {
+  getOrCreateSession(PARENT, "main", state!, { name: PARENT, chatType: "channel" });
+  const root = dbUpsertChat({ channel: "slack", instanceId: INSTANCE, platformChatId: "C123", chatType: "channel" });
+  createSlackThreadLifecycle({
+    requestId: REQUEST,
+    parentSessionKey: PARENT,
+    parentSessionName: PARENT,
+    accountId: INSTANCE,
+    instanceId: INSTANCE,
+    platformChatId: "C123",
+    rootCanonicalChatId: root.id,
+    initialPrompt: "Decide\nA thread that waits for a decision.",
+  });
+  markSlackThreadRootDelivered({ requestId: REQUEST, providerThreadId: ROOT_TS, canonicalRootMessageId: "root-1" });
+  const result = await finalizeSlackThreadCreation(REQUEST, {
+    publishPrompt: async () => {},
+    publishEvent: async () => {},
+  });
+  return resolveDecisionOrigin(undefined, result.childSessionName!);
+}
+
+const CHOICE: DecisionChoice = {
+  kind: "single",
+  question: "Qual cor?",
+  options: [
+    { id: "o1", label: "roxo", fullText: "roxo", risk: "none" },
+    { id: "o2", label: "azul", fullText: "azul", risk: "none" },
+  ],
+  recommendation: null,
+};
+
+function optionClick(channel: string, ts: string, value: string, actionTs: string) {
+  return {
+    envelope_id: `env-${actionTs}`,
+    type: "interactive",
+    payload: {
+      type: "block_actions",
+      trigger_id: "trig-1",
+      user: { id: "UOWNERB1" },
+      channel: { id: channel },
+      container: { type: "message", channel_id: channel, message_ts: ts },
+      message: { ts },
+      actions: [{ action_id: "ravi_decision_option_1_1", value, action_ts: actionTs }],
+    },
+  };
+}
+
+describe("the root card and the copy in force answer at the same moment", () => {
+  it("both clicks are admitted by the runner, and the core records exactly one answer", async () => {
+    const origin = await waitingThread();
+    const { decision } = await runWithContext(caller(PARENT), () =>
+      askDecision(origin, {
+        key: "cor",
+        ask: formatDecisionChoice(CHOICE),
+        choice: CHOICE,
+        ownerType: "human",
+        ownerId: OWNER,
+        blocks: true,
+      } as never),
+    );
+    const copyId = ownerCardEmissionId(decision.id, decision.revision, OWNER, 1);
+    expect(
+      markOwnerCardShown(copyId, { instanceId: INSTANCE, conversationRef: "D0OWNERB1", messageRef: COPY_TS }),
+    ).toBe(true);
+    const published: Record<string, unknown>[] = [];
+    const runner = (env: Record<string, unknown>) =>
+      handleSlackDecisionOptionClick({
+        envelope: env as never,
+        client: { viewsOpen: async () => ({ ok: true, view: { id: "V1" } }) as never },
+        ack: () => {},
+        publish: async (event) => {
+          published.push(event);
+        },
+        accountId: INSTANCE,
+        instanceId: INSTANCE,
+      });
+    expect(
+      await runner(optionClick("C123", ROOT_TS, `${decision.id}:${decision.revision}:o1`, "1713000100.000001")),
+    ).toBe("recorded");
+    expect(
+      await runner(optionClick("D0OWNERB1", COPY_TS, `${decision.id}:${decision.revision}:o1`, "1713000100.000002")),
+    ).toBe("recorded");
+    expect(published).toHaveLength(2);
+    const { answerDecisionFromOwnerCard } = await import("../../decisions/owner-card.js");
+    const daemon = {
+      answer: answerDecisionFromOwnerCard,
+      findClick: findDecisionCardClick,
+      getDecision,
+      requestReply: (async () => ({})) as never,
+      isOwnerCard: () => false,
+    };
+    const outcomes = await Promise.all(published.map((event) => handleSlackDecisionOptionAnswer(event, daemon)));
+    const answered = outcomes.filter((outcome) => outcome?.kind === "answered");
+    const refused = outcomes.filter((outcome) => outcome?.kind === "refused");
+    expect(answered).toHaveLength(1);
+    expect(refused).toEqual([{ kind: "refused", reason: "stale" }]);
+    expect(getDecision(decision.id)).toMatchObject({ status: "answered", answer: "roxo", answerChoiceId: "o1" });
   });
 });
