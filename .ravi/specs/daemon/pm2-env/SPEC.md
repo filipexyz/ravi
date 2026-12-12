@@ -115,10 +115,17 @@ daemon's parsing and override rules. The file read and the registration MUST use
 
 - For a direct daemon launch, resolve a relative `RAVI_STATE_DIR` against the successor's PM2 `--cwd` derived
   from the bundle and pass the absolute directory to PM2.
-- For `ravi update`, the CLI resolves a relative directory against its own working directory before launching
-  the supervisor. The supervisor MUST preserve that absolute path across the change of working directory
-  so the daemon uses the same state as the update lock, log, snapshot and result (see [CLI update](../../cli/update/SPEC.md)).
-  With an older CLI that passes a relative path, the supervisor anchors it to its starting directory.
+- For `ravi update` outside the daemon's process tree, the CLI MUST resolve a relative `RAVI_STATE_DIR`
+  against its own working directory before launching the supervisor.
+- For an update handed off from inside the daemon's process tree, the CLI MUST resolve an inherited relative
+  `RAVI_STATE_DIR` against the running daemon's working directory and pass the absolute path to the detached worker.
+  If the daemon's working directory is unknown and the value is relative, the CLI MUST refuse the handoff with
+  `UPDATE_DETACH_FAILED` before spawning the worker.
+
+In both update paths, the supervisor MUST preserve the selected absolute path when it changes working directory.
+Ravi MUST read the daemon's CA path from the `.env` file in the same state directory as the update lock, log,
+snapshot and result (see [CLI update](../../cli/update/SPEC.md)). If an older CLI passes a relative path to the
+supervisor, the supervisor MUST resolve it against its own starting directory before leaving it.
 
 Ravi MUST omit missing, empty, relative or NUL/CR/LF-containing paths. Only the
 path is passed. Ravi does not read or copy the certificate contents into PM2. The operator controls that file and
