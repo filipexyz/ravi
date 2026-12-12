@@ -531,6 +531,7 @@ function projectOperationalControls(details: unknown, op: string): Record<string
   const authorCheck = read("authorCheck");
   const check = {
     commit: safeDiagnosticField(authorCheck, "commit"),
+    field: safeDiagnosticField(authorCheck, "field"),
     login: safeDiagnosticField(authorCheck, "login"),
     name: safeDiagnosticField(authorCheck, "name"),
     expectedEmail: safeDiagnosticField(authorCheck, "expectedEmail"),
@@ -538,6 +539,7 @@ function projectOperationalControls(details: unknown, op: string): Record<string
   if (
     typeof check.commit === "string" &&
     /^[a-f0-9]{40}$/.test(check.commit) &&
+    (check.field === "author" || check.field === "committer" || check.field === "both") &&
     typeof check.login === "string" &&
     /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\[bot\])?$/.test(check.login) &&
     typeof check.name === "string" &&

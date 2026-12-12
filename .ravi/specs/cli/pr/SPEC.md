@@ -93,36 +93,47 @@ a success claim.
   LFS pointer uploads, SHA-256 repos and new root history are refused in v1.
   Existing remote ancestry may contain these commits without reconstruction.
 - Every commit the publication uploads MUST carry a GitHub identity, read from
-  GitHub and never typed by an agent. An account's addresses are its profile
-  email, `<id>+<login>@users.noreply.github.com` and
-  `<login>@users.noreply.github.com`, compared without case; the name is not
-  compared. Without the setting `pr.publish.commit_identity`, author and
-  committer MUST be the account whose token publishes (`GET /user`, the
-  operator). With it (a GitHub login: a user, or a GitHub App bot user as
-  `<slug>[bot]`, read through `GET /users/<login>`), the author MUST be that
-  account and the committer that account or the operator. Otherwise the
-  preflight fails with `PR_AUTHOR_MISMATCH` and `authorCheck` (the commit, the
-  required login, its name and the email to configure: the profile email,
-  else the `<id>+<login>` noreply address) before any upload. An unreadable
-  operator account or configured identity fails with `PR_AUTHOR_UNRESOLVED`,
-  also before any upload; a configured identity never falls back to the
-  operator. Commits GitHub already holds are never checked or rewritten.
+  GitHub and never typed by an agent; the name is not compared. Without the
+  setting `pr.publish.commit_identity`, author and committer MUST use an email
+  of the account whose token publishes (`GET /user`, the operator): its public
+  profile email or `<id>+<login>@users.noreply.github.com`, compared without
+  case. With it (a GitHub login, read through `GET /users/<login>`: a
+  `<slug>[bot]` login MUST be a GitHub `Bot`, any other login a `User`), the
+  author MUST use that account's `<id>+<login>` noreply address only, and the
+  committer that address or an operator email. Otherwise the preflight fails
+  with `PR_AUTHOR_MISMATCH` and `authorCheck` (the commit, which field failed,
+  the required login, its name and the email to commit with) before any
+  upload. An unreadable operator account or configured identity fails with
+  `PR_AUTHOR_UNRESOLVED`, also before any upload, and never falls back. With no
+  commit to upload, no identity is read. Commits GitHub already holds are never
+  checked or rewritten.
+- The recovery advice names a command-scoped identity (`git -c user.name=…
+  -c user.email=…`) and the new head as `--expect-sha`; it never tells the
+  agent to run `git config`, because repository config is shared by every
+  worktree. `pr publish` itself writes no local configuration.
 - Only the installation owner (the operator at the host terminal, or the
-  owner's own direct turn) sets or deletes `pr.publish.commit_identity`, and
-  only to a GitHub login.
-- Ravi attribution, on unless the installation owner sets
-  `pr.publish.attribution=off`: every commit the publication uploads MUST
-  carry the trailer `Co-Authored-By: <Ravi co-author>` (key case ignored,
-  value compared without case), else the preflight fails with
-  `PR_ATTRIBUTION_MISSING` and `attributionCheck` (commit, trailer value)
-  before any upload; this applies in both identity modes. The Ravi co-author
-  is the public bot user of the project's GitHub App `ravi-in-git`:
-  `ravi-in-git[bot] <286731866+ravi-in-git[bot]@users.noreply.github.com>`
-  (the noreply address uses the bot user id, not the App id), a constant in
-  `src/pr/contracts.ts`, or `RAVI_PR_COAUTHOR` in the publishing process for a
-  fork. No App key or installation id is involved. A PR the
-  publication creates ends its body with the Ravi footer line, once; an
-  existing PR's body is not changed.
+  owner's own direct turn) sets or deletes `pr.publish.commit_identity` (only
+  to a GitHub login) and `pr.publish.attribution` (only `on` or `off`).
+- Ravi attribution, on unless the owner sets `pr.publish.attribution=off`:
+  every commit the publication uploads MUST carry `Co-Authored-By: <Ravi
+  co-author>` in its final trailer block (the last paragraph, made only of
+  `Key: value` lines; the key without case, the display name exact, the email
+  without case), else `PR_ATTRIBUTION_MISSING` with `attributionCheck` before
+  any upload, in both identity modes. A line in the body, in a code block or
+  after other text is not a trailer. The model's own trailer is not required.
+  The Ravi co-author is the public bot user of the project's GitHub App
+  `ravi-in-git`: `ravi-in-git[bot]
+  <286731866+ravi-in-git[bot]@users.noreply.github.com>` (the bot user id, not
+  the App id), a constant in `src/pr/contracts.ts`, or `RAVI_PR_COAUTHOR` in
+  the publishing process for a fork; a malformed `RAVI_PR_COAUTHOR` fails with
+  `PR_ATTRIBUTION_UNRESOLVED`. No App key or installation id is involved.
+- The body of a PR the publication creates: with attribution on, the author's
+  text without copies of the Ravi footer line, the publication note, then the
+  footer once as the last line; with attribution off, the author's text as
+  written and a neutral publication note that does not name Ravi. An existing
+  PR's body is not changed. Not part of this contract: removing Ravi text the
+  author wrote in an off installation, and how GitHub renders the co-author,
+  the squash author or the avatar (no test merges on GitHub).
 - Bounds: 100 missing commits, 5,000 objects, 50 MiB total, 8 MiB per blob.
   Exceeding them fails.
 - The time budget scales with the upload and is never unbounded. The preflight

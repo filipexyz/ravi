@@ -75,26 +75,27 @@
   broker on an ephemeral loopback port and verifies actual delivery of PR,
   CI and comment subjects. It skips explicitly when `nats-server` is absent;
   topic reconciliation remains covered by the always-on helper tests.
-- `bun test src/pr/service.test.ts` "publishes only commits authored and
-  committed as the publishing GitHub account" (an `r <r@x>` author, and a
-  placeholder committer under the right author, fail with `PR_AUTHOR_MISMATCH`,
-  the exact `authorCheck`, and no mutation), "accepts the account's noreply
-  address and suggests it when the profile email is hidden", "never checks
-  commits GitHub already holds, only the ones it uploads" and "uploads nothing
-  when the publishing account cannot be read" (`PR_AUTHOR_UNRESOLVED` for a
-  refused and for a malformed `GET /user`), and "authors every published commit
-  as the configured identity, with the operator allowed only as committer"
-  (operator-authored commit refused with the configured `authorCheck`; author
-  configured + committer operator accepted; committer placeholder refused; a
-  GitHub App `<slug>[bot]` resolves; an unknown configured login is
-  `PR_AUTHOR_UNRESOLVED` with no upload). `bun test
-  src/cli/commands/settings.test.ts` "lets only the installation owner set or
-  delete the commit identity of pr publish, and only to a GitHub login".
-  `bun test src/pr/service.test.ts` "requires the Ravi co-author trailer on
-  every uploaded commit, in both identity modes, unless the owner turns it
-  off" and "ends a new PR body with the Ravi footer once, unless the owner
-  turns attribution off"; the settings test also refuses a non-owner and a
-  value other than on/off for `pr.publish.attribution`.
-  "projects only a well-formed
-  authorCheck and names commit and account in the headline" covers what
-  crosses the gateway.
+- `bun test src/pr/service.test.ts`: "publishes only commits authored and
+  committed as the publishing GitHub account"; "accepts the account's noreply
+  address and suggests it when the profile email is hidden"; "never checks
+  commits GitHub already holds, only the ones it uploads"; "uploads nothing
+  when the publishing account cannot be read"; "authors every published commit
+  as the configured identity, with the operator allowed only as committer";
+  "requires the configured identity's noreply address, from its GitHub user
+  id, for a bot and for a user account" (profile email and legacy noreply
+  refused, Bot/User type checked); "reconciles a branch with nothing new to
+  upload without reading any identity or requiring the trailer"; "names only a
+  command-scoped identity, so following it never touches a sibling worktree or
+  the shared config"; "requires the Ravi co-author trailer on every uploaded
+  commit, in both identity modes, unless the owner turns it off" (exact
+  default trailer, fork override, malformed override refused, trailer in the
+  body or with another display name refused); "recognizes Ravi's trailer only
+  in the final trailer block, with the exact name, next to the model's"; "ends
+  an attributed PR body with the footer once as its last line, and adds
+  nothing of Ravi's when off"; "ends a new PR body with the Ravi footer once,
+  unless the owner turns attribution off"; and "projects only a well-formed
+  authorCheck and names commit, field and account in Portuguese" (what crosses
+  the gateway and the next step).
+- `bun test src/cli/commands/settings.test.ts` "lets only the installation
+  owner set or delete the commit identity of pr publish, and only to a GitHub
+  login" (also `pr.publish.attribution`, only on/off).

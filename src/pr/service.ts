@@ -13,6 +13,7 @@ import {
   PR_ATTRIBUTION_SETTING,
   PR_COMMIT_IDENTITY_SETTING,
   prError,
+  publicationRecoveryAction,
   RAVI_PR_FOOTER,
   raviCoauthor,
   REPO,
@@ -108,26 +109,69 @@ export function raviAttributionOn(): boolean {
   return dbGetSetting(PR_ATTRIBUTION_SETTING)?.trim().toLowerCase() !== "off";
 }
 
+type CommitObject = { type: string; sha: string; payload: Record<string, unknown> };
+
 /**
- * With attribution on and a Ravi co-author defined, every commit this publication uploads must carry the trailer
- * `Co-Authored-By: <Ravi co-author>`, so GitHub shows Ravi on it. Commits are uploaded byte for byte, so the trailer
- * belongs in the local commit; a commit without it is refused before any upload. Commits GitHub holds are not checked.
+ * The trailer block of a commit message: its last paragraph, when every line in it is a `Key: value` trailer (or a
+ * folded continuation). A `Co-Authored-By` line anywhere else (the body, a code block, a line with text before it) is
+ * text, not a trailer, and does not credit anyone.
  */
-function requireRaviAttribution(objects: { type: string; sha: string; payload: Record<string, unknown> }[]) {
+export function commitTrailers(message: string): { key: string; value: string }[] {
+  const paragraphs = message
+    .replace(/\r\n/g, "\n")
+    .trimEnd()
+    .split(/\n[ \t]*\n/);
+  if (paragraphs.length < 2) return [];
+  const lines = paragraphs[paragraphs.length - 1]!.split("\n");
+  const trailers: { key: string; value: string }[] = [];
+  for (const line of lines) {
+    const field = /^([A-Za-z0-9][A-Za-z0-9-]*):[ \t]+(\S.*)$/.exec(line);
+    if (field) trailers.push({ key: field[1]!.toLowerCase(), value: field[2]!.trim() });
+    else if (/^[ \t]+\S/.test(line) && trailers.length) trailers[trailers.length - 1]!.value += ` ${line.trim()}`;
+    else return [];
+  }
+  return trailers;
+}
+
+/** `Name <email>` with the exact name and the email compared without case. */
+function sameIdentity(value: string, wanted: string): boolean {
+  const split = (text: string) => /^(.*\S) <([^<>]+)>$/.exec(text.trim());
+  const a = split(value);
+  const b = split(wanted);
+  return Boolean(a && b && a[1] === b[1] && a[2]!.toLowerCase() === b[2]!.toLowerCase());
+}
+
+/**
+ * With attribution on, every commit this publication uploads must carry `Co-Authored-By: <Ravi co-author>` in its
+ * trailer block, so GitHub shows Ravi on it. Commits are uploaded byte for byte, so the trailer belongs in the local
+ * commit; a commit without it is refused before any upload. Commits GitHub holds are not checked. The model's own
+ * trailer is not required (a person's commit has none) and does not count as Ravi's.
+ */
+function requireRaviAttribution(objects: CommitObject[]) {
+  if (!raviAttributionOn()) return;
   const coauthor = raviCoauthor();
-  if (!coauthor || !raviAttributionOn()) return;
-  const wanted = coauthor.toLowerCase();
+  if (coauthor.invalid)
+    throw prError(
+      "PR_ATTRIBUTION_UNRESOLVED",
+      "RAVI_PR_COAUTHOR não está no formato 'Nome <email>', então pr publish não sabe qual coautor exigir; nada foi enviado.",
+      {
+        suggestedAction: publicationRecoveryAction("PR_ATTRIBUTION_UNRESOLVED"),
+      },
+    );
+  if (!coauthor.value) return;
   for (const object of objects) {
     if (object.type !== "commit") continue;
-    const message = String(object.payload.message ?? "");
-    const credited = message
-      .split("\n")
-      .some((line) => /^co-authored-by:/i.test(line.trim()) && line.trim().slice(15).trim().toLowerCase() === wanted);
+    const credited = commitTrailers(String(object.payload.message ?? "")).some(
+      (trailer) => trailer.key === "co-authored-by" && sameIdentity(trailer.value, coauthor.value!),
+    );
     if (credited) continue;
     throw prError(
       "PR_ATTRIBUTION_MISSING",
-      `Commit ${object.sha.slice(0, 7)} does not credit Ravi as co-author; nothing was uploaded.`,
-      { attributionCheck: { commit: object.sha, coauthor } },
+      `O commit ${object.sha.slice(0, 7)} não traz o Ravi como coautor no bloco final de trailers; nada foi enviado.`,
+      {
+        attributionCheck: { commit: object.sha, coauthor: coauthor.value },
+        suggestedAction: publicationRecoveryAction("PR_ATTRIBUTION_MISSING"),
+      },
     );
   }
 }
@@ -136,12 +180,12 @@ function requireRaviAttribution(objects: { type: string; sha: string; payload: R
  * Every commit this publication uploads must carry a GitHub identity, so the history credits a real account and not a
  * placeholder (`r <r@x>`) an agent configured. Without `pr.publish.commit_identity`, author and committer are the
  * account whose token publishes (the operator). With it, the author is that configured account and the committer is it
- * or the operator. Commits GitHub already holds are never checked or rewritten. An unreadable identity uploads nothing.
+ * or the operator. Commits GitHub already holds are never checked or rewritten, and with no commit to upload no
+ * identity is read at all. An unreadable identity uploads nothing.
  */
-async function requirePublishingIdentity(
-  request: GithubRequest,
-  objects: { type: string; sha: string; payload: Record<string, unknown> }[],
-) {
+async function requirePublishingIdentity(request: GithubRequest, objects: CommitObject[]) {
+  const commits = objects.filter((object) => object.type === "commit");
+  if (!commits.length) return;
   const configured = dbGetSetting(PR_COMMIT_IDENTITY_SETTING)?.trim() || null;
   let operator: Awaited<ReturnType<typeof readPublishingAccount>>;
   let author: Awaited<ReturnType<typeof readPublishingAccount>>;
@@ -149,33 +193,53 @@ async function requirePublishingIdentity(
     operator = await readPublishingAccount(request);
     author = configured ? await readGithubIdentity(request, configured) : operator;
   } catch (error) {
+    if (error instanceof ContractError && error.code === "PR_AUTHOR_UNRESOLVED") throw error;
     throw prError(
       "PR_AUTHOR_UNRESOLVED",
       configured
-        ? `Cannot read the configured commit identity ${PR_COMMIT_IDENTITY_SETTING}; nothing was uploaded.`
-        : "Cannot read the publishing GitHub account; nothing was uploaded.",
+        ? `Não foi possível ler no GitHub a identidade configurada em ${PR_COMMIT_IDENTITY_SETTING}; nada foi enviado.`
+        : "Não foi possível ler a conta do GitHub que publica; nada foi enviado.",
       errorDiagnostic(error, { operation: "pr publish" }),
     );
   }
   const committers = new Set([...author.emails, ...(configured ? operator.emails : [])]);
   const emailOf = (person: unknown) => String((person as { email?: unknown } | undefined)?.email ?? "").toLowerCase();
-  for (const object of objects) {
-    if (object.type !== "commit") continue;
-    if (author.emails.has(emailOf(object.payload.author)) && committers.has(emailOf(object.payload.committer)))
-      continue;
+  for (const object of commits) {
+    const authorOk = author.emails.has(emailOf(object.payload.author));
+    const committerOk = committers.has(emailOf(object.payload.committer));
+    if (authorOk && committerOk) continue;
+    const field = !authorOk && !committerOk ? "both" : !authorOk ? "author" : "committer";
     throw prError(
       "PR_AUTHOR_MISMATCH",
-      `Commit ${object.sha.slice(0, 7)} is not authored as the publishing identity ${author.login}; nothing was uploaded.`,
+      `O ${field === "both" ? "autor e o committer" : field === "author" ? "autor" : "committer"} do commit ${object.sha.slice(0, 7)} não é a identidade que publica (${author.login}); nada foi enviado.`,
       {
         authorCheck: {
           commit: object.sha,
+          field,
           login: author.login,
           name: author.name,
           expectedEmail: author.expectedEmail,
         },
+        suggestedAction: publicationRecoveryAction("PR_AUTHOR_MISMATCH"),
       },
     );
   }
+}
+
+/**
+ * The body of a PR the publication creates. Attribution on: the author's text without any copy of the Ravi footer line,
+ * the publication note, and the footer once as the last line. Attribution off: the author's text as written and a
+ * neutral note that does not name Ravi; Ravi adds nothing of its own.
+ */
+export function publicationBody(text: string, sha: string, attribution: boolean): string {
+  if (!attribution)
+    return `${text}\n\nPublished through the GitHub Git Data API; head ${sha}. No git push or pre-push hook was run. Validation is described above and in CI.\n`;
+  const own = text
+    .split("\n")
+    .filter((line) => line.trim() !== RAVI_PR_FOOTER)
+    .join("\n")
+    .trimEnd();
+  return `${own}\n\nPublication: Git Data API via ravi pr publish; head ${sha}. No git push or pre-push hook was run by this command. Validation is described above and in CI.\n\n${RAVI_PR_FOOTER}\n`;
 }
 
 async function readChecks(request: GithubRequest, repo: string, sha: string) {
@@ -350,10 +414,7 @@ export async function executePublication(
     if ((await readRef(request, plan.repo, plan.head)) !== plan.localSha)
       throw prError("REMOTE_REF_CHANGED", "Remote branch moved before PR publication.");
     partial.refPublished = true;
-    const footer = raviAttributionOn() && !input.body?.includes(RAVI_PR_FOOTER) ? `\n${RAVI_PR_FOOTER}\n` : "";
-    const body = input.body
-      ? `${input.body}\n\nPublication: Git Data API via ravi pr publish; head ${plan.localSha}. No git push or pre-push hook was run by this command. Validation is described above and in CI.\n${footer}`
-      : undefined;
+    const body = input.body ? publicationBody(input.body, plan.localSha, raviAttributionOn()) : undefined;
     const published = await publishGhPr(
       {
         repo: plan.repo,

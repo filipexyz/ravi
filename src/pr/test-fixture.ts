@@ -55,9 +55,12 @@ export function publicationFixture() {
     email: "fixture@example.test",
   };
   /** Public GitHub profiles by login, for a configured commit identity (`users/<login>`). */
-  const identities: Record<string, { login: string; id: number; name: string | null; email: string | null }> = {
-    "ravi-bot": { login: "ravi-bot", id: 77, name: "Ravi", email: null },
-    "ravi-app[bot]": { login: "ravi-app[bot]", id: 88, name: null, email: null },
+  const identities: Record<
+    string,
+    { login: string; id: number; type: string; name: string | null; email: string | null }
+  > = {
+    "ravi-bot": { login: "ravi-bot", id: 77, type: "User", name: "Ravi", email: null },
+    "ravi-app[bot]": { login: "ravi-app[bot]", id: 88, type: "Bot", name: null, email: null },
   };
   let pr: ReturnType<typeof makePr> | null = null;
   const makePr = (draft: boolean) => ({
