@@ -8931,6 +8931,34 @@ describe("Responder on a decision card", () => {
     });
   }
 
+  it("acknowledges a private decision action without a matching receipt and never starts a turn", async () => {
+    const opened: unknown[] = [];
+    const published: unknown[] = [];
+    const acks: string[] = [];
+    const result = await decisionService(opened, published).handleEnvelope(
+      {
+        type: "interactive",
+        envelope_id: "env-private-decision",
+        payload: {
+          type: "block_actions",
+          trigger_id: "trigger-private",
+          user: { id: "UOWNER" },
+          container: { type: "message", channel_id: "C123", message_ts: "1713000000.000102" },
+          actions: [
+            { type: "button", action_id: "ravi_private_decision_1", value: "12345678-1234-1234-1234-123456789012:one" },
+          ],
+        },
+      },
+      (id) => {
+        acks.push(id);
+      },
+    );
+    expect(result).toBe("processed");
+    expect(acks).toEqual(["env-private-decision"]);
+    expect(opened).toEqual([]);
+    expect(published).toEqual([]);
+  });
+
   it("handles Responder in the runner and publishes nothing; a card that is not a real decision opens no form", async () => {
     const opened: unknown[] = [];
     const published: unknown[] = [];
