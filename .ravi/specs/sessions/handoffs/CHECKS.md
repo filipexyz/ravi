@@ -27,7 +27,7 @@
 - (11/12, waits and threads seen against their PRs; #1435 after the round-7 cut, read only)
   - `src/handoffs/handoff-audit.test.ts`:
     - the audit verdicts per wait (`pr-ended`, `head-moved`, `live`, `untied` with the tie command, a decision `untied`, a failed read `unread` with its cause). Every wait stays open;
-    - the PR cap and the time budget each name their limit;
+    - the PR cap and the time budget each name their limit. With a controlled clock and a 50 ms budget, a second slow read gets 1 ms at 49 ms. At 50 and 51 ms it never starts and the finding names the audit time budget;
     - a read failure is redacted;
     - a repository not followed is `unread` with no read;
     - the followed repositories (round 10): this install's own repository and the enabled follows. A disabled follow, a watch and another trigger name do not count. A follow disabled, re-enabled and removed moves its wait between `unread` and `pr-ended`, with no read while unfollowed and the wait always open;
