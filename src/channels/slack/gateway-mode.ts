@@ -20,6 +20,7 @@ export interface SlackGatewayEnvelopeProcessor {
   warmLocalBotIdentity?(): void;
   /** Optional: arm the owner Home refresh, which runs without any inbound event (spec "App Home do Dono"). */
   startOpsHomeRefresh?(): unknown;
+  beginGatewayRun?(): void;
   startDecisionReconciler?(): void;
   requestDrain?(timeoutMs?: number): Promise<unknown>;
   /** Optional: disarm the owner Home refresh when the gateway stops. */
@@ -58,6 +59,9 @@ export class SlackGatewayModeService {
 
   start(): void {
     if (this.running) return;
+    // A stopped Gateway can be started again, but a drain alone has not joined the old polling loop.
+    if (this.loopPromise) throw new Error("WORK_DRAIN_ADMISSION_CLOSED");
+    this.options.processor.beginGatewayRun?.();
     this.running = true;
     this.connectedAt = undefined;
     this.reconnectCount = 0;

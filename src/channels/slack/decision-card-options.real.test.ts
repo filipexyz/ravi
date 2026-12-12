@@ -1334,6 +1334,7 @@ describe("one private decision in the thread, conversation and Home", () => {
         });
         await sleep(30);
         expect(done).toBe(false);
+        expect(() => service.start()).toThrow("WORK_DRAIN_ADMISSION_CLOSED");
         release();
         await drain;
         expect(
@@ -1346,8 +1347,16 @@ describe("one private decision in the thread, conversation and Home", () => {
         release();
         await service.stop();
       }
-      await reconcilePrivateDecisions(scope, client);
-      expect(posts).toHaveLength(2);
+      // Socket Mode gets a fresh runner. Gateway restarts the same processor after a complete stop.
+      const restarted = transport === "gateway" ? service : start(client);
+      try {
+        restarted.start();
+        for (let i = 0; i < 100 && posts.length < 2; i++) await sleep(10);
+        expect(posts).toHaveLength(2);
+      } finally {
+        await restarted.stop();
+      }
+      expect(states().map((row) => row.state)).toEqual(["sent", "sent"]);
     });
   }
 });

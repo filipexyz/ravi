@@ -985,7 +985,7 @@ export class SlackSocketModeService {
   private reconcilingInbound = false;
   private reconcilingDecisions = false;
   private decisionTimer: ReturnType<typeof setInterval> | null = null;
-  private readonly workDrain = new TrackedWorkDrain("slack.socket-mode");
+  private workDrain = new TrackedWorkDrain("slack.socket-mode");
   private lastInboundPruneAt = 0;
 
   constructor(private readonly options: SlackSocketModeServiceOptions) {
@@ -1057,6 +1057,14 @@ export class SlackSocketModeService {
     this.homePublishUnsupportedWarned = false;
     if (this.running) this.opsHomeRefresher.start();
     this.loopPromise = this.runLoop();
+  }
+
+  /** Only the Gateway reuses its processor across completed stop/start cycles. */
+  beginGatewayRun(): void {
+    const { phase } = this.workDrain.status();
+    if (phase === "accepting") return;
+    if (phase !== "drained") throw new Error("WORK_DRAIN_ADMISSION_CLOSED");
+    this.workDrain = new TrackedWorkDrain("slack.socket-mode");
   }
 
   drainStatus(): WorkDrainStatus {
