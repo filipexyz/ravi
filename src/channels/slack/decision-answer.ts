@@ -369,8 +369,7 @@ export function resolveSlackDecisionCard(
   // Only a root the Ravi posted as a card (`action`): a thread a person started has no card to click.
   if (
     !thread ||
-    thread.source !== "action" ||
-    !thread.initialPrompt ||
+    !slackThreadHasDecisionCard(thread) ||
     thread.platformChatId !== open.form.channelId ||
     thread.providerThreadId !== open.form.threadTs ||
     thread.instanceId !== slack.instanceId
@@ -385,6 +384,13 @@ export function resolveSlackDecisionCard(
   // Also refuses a decision without an owner: the resolver never returns an identity without an id (grantor.ts).
   if (owner?.ownerType !== "contact" || owner.ownerId !== decision.ownerId) return null;
   return decision;
+}
+
+/** Whether a thread has the card whose form answers its decisions: a root the Ravi posted (`action`) with its request. */
+export function slackThreadHasDecisionCard(
+  thread: Pick<NonNullable<ReturnType<typeof getSlackThreadLifecycle>>, "source" | "initialPrompt">,
+): boolean {
+  return thread.source === "action" && Boolean(thread.initialPrompt);
 }
 
 /** A modal that only says something: closing it changes nothing. */
@@ -472,6 +478,11 @@ export async function openSlackDecisionAnswerFormFromHome(input: {
   ack: (envelopeId: string, payload?: Record<string, unknown>) => Promise<void> | void;
   accountId: string;
   instanceId: string;
+  /**
+   * The ids this runner's instance goes by (its slug and its canonical id): a decision whose thread was recorded under
+   * either is this instance's. Any other instance is still refused.
+   */
+  instanceAliases?: readonly string[];
   dependencies?: SlackDecisionAnswerFormDependencies;
 }): Promise<void> {
   const deps = input.dependencies ?? defaultFormDependencies;
@@ -488,12 +499,15 @@ export async function openSlackDecisionAnswerFormFromHome(input: {
       SLACK_ID.test(channelId) && SLACK_TS.test(threadTs)
         ? { decisionId: click.decisionId, revision: click.revision, channelId, threadTs }
         : null;
+    // The card is checked against the instance id its thread was recorded under, when that id is one of this
+    // instance's own names; any other instance keeps this runner's id and is refused by the check.
+    const threadInstance = thread?.instanceId ?? "";
+    const instanceId =
+      threadInstance && (input.instanceAliases ?? [input.instanceId]).includes(threadInstance)
+        ? threadInstance
+        : input.instanceId;
     const decision = form
-      ? resolveSlackDecisionCard(
-          { userId: click.userId, form },
-          { accountId: input.accountId, instanceId: input.instanceId },
-          deps,
-        )
+      ? resolveSlackDecisionCard({ userId: click.userId, form }, { accountId: input.accountId, instanceId }, deps)
       : null;
     if (!decision || !form) {
       await input.client.viewsOpen({ triggerId: click.triggerId, view: unavailableView() });

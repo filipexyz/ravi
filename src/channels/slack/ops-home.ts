@@ -45,6 +45,8 @@ export const SLACK_OPS_HOME_DECISION_ACTION_PREFIX = "ravi_home_decision_";
 export const SLACK_OPS_HOME_THREAD_READ_LIMIT = 500;
 
 const SECTION_TEXT_MAX = 2900;
+/** Elements one Block Kit `actions` block holds. */
+const SLACK_ACTIONS_MAX_ELEMENTS = 25;
 
 export interface SlackOpsHomeThread {
   title: string;
@@ -92,7 +94,7 @@ export function buildSlackOpsHomeView(input: SlackOpsHomeInput): SlackHomeView {
     block_id: "ravi_ops_title",
     text: { type: "plain_text", text: cut(`${input.agentName ?? "Ravi"} · painel`, 150), emoji: true },
   });
-  blocks.push(navBlock(layout, tab, decisions, input.threads));
+  blocks.push(navBlock(layout, tab, decisions, input.threads, input.threadsTruncated === true));
   blocks.push({
     type: "context",
     block_id: "ravi_ops_taken_at",
@@ -147,10 +149,12 @@ function navBlock(
   active: OwnerHomeTabId,
   decisions: OwnerHomeDecisions | null,
   threads: SlackOpsHomeThread[] | null,
+  threadsTruncated: boolean,
 ): Record<string, unknown> {
   const count = (id: OwnerHomeTabId): string => {
     if (id === "decisions" && decisions) return ` (${decisions.pendingTotal})`;
-    if (id === "threads" && threads) return ` (${threads.length})`;
+    // A read that hit its page limit is a floor, never an exact count.
+    if (id === "threads" && threads) return ` (${threads.length}${threadsTruncated ? "+" : ""})`;
     return "";
   };
   return {
@@ -258,12 +262,20 @@ function decisionsBlocks(
   decisions.pending.forEach((decision, index) => {
     // The question is agent text: plain text, so no mention, link or markup in it is ever rendered.
     blocks.push(plainSection(`ravi_ops_decision_${index}`, cut(agentText(decision.question), 280)));
+    const where = decision.origin.type === "task" ? "_pergunta de uma tarefa_" : threadRefText(decision.thread);
     blocks.push(
-      context(
-        `ravi_ops_decision_${index}_where`,
-        `${threadRefText(decision.thread)} · esperando há ${shortAge(now - decision.waitingSince)}`,
-      ),
+      context(`ravi_ops_decision_${index}_where`, `${where} · esperando há ${shortAge(now - decision.waitingSince)}`),
     );
+    if (decision.origin.type === "task") {
+      // A task has no card: its decision is answered where tasks are, never from a button here.
+      blocks.push(
+        context(
+          `ravi_ops_decision_${index}_elsewhere`,
+          `_Responda pela tarefa: \`ravi decisions answer ${escape(decision.id)}\`._`,
+        ),
+      );
+      return;
+    }
     if (decision.thread?.answerHere !== true) {
       blocks.push(
         context(`ravi_ops_decision_${index}_elsewhere`, "_Responda no cartão da thread onde ela foi feita._"),
@@ -271,8 +283,8 @@ function decisionsBlocks(
       return;
     }
     const value = `${decision.id}:${decision.revision}`;
-    // Five buttons at most per row: up to four options and "Outra resposta…"; more options go through the form.
-    const options = decision.options.length <= 4 ? decision.options : [];
+    // One button per option (a question has at most six) and "Outra resposta…"; an actions block holds 25.
+    const options = decision.options.length <= SLACK_ACTIONS_MAX_ELEMENTS - 1 ? decision.options : [];
     const elements: Record<string, unknown>[] = options.map((option, optionIndex) => ({
       type: "button",
       action_id: `${SLACK_OPS_HOME_DECISION_ACTION_PREFIX}${optionIndex}`,
@@ -288,6 +300,14 @@ function decisionsBlocks(
     });
     blocks.push({ type: "actions", block_id: `ravi_ops_decision_${index}_actions`, elements });
   });
+  if (decisions.pendingElsewhere > 0) {
+    blocks.push(
+      context(
+        "ravi_ops_decisions_elsewhere",
+        `_Mais ${decisions.pendingElsewhere} esperando você em outro workspace do Slack: responda por lá._`,
+      ),
+    );
+  }
   if (decisions.pendingTotal > decisions.pending.length) {
     blocks.push(
       context(
@@ -302,7 +322,9 @@ function decisionsBlocks(
     block_id: "ravi_ops_decisions_answered_title",
     text: {
       type: "plain_text",
-      text: `✅ Decididas por você (${decisions.answered.length} de ${decisions.answeredTotal})`,
+      text: decisions.answered.length
+        ? `✅ Decididas por você (últimas ${decisions.answered.length})`
+        : "✅ Decididas por você",
       emoji: true,
     },
   });
@@ -350,7 +372,15 @@ function threadsBlocks(
         `*Threads abertas*\n_Não li as threads agora${error ? `: ${escape(cut(error, 200))}` : ""}._`,
       ),
     ];
-  if (threads.length === 0) return [section("ravi_ops_threads", "*Threads abertas*\nNenhuma thread aberta.")];
+  const truncatedNote = context(
+    "ravi_ops_threads_truncated",
+    "_Há mais threads do que as lidas agora; a lista toda em `ravi sessions threads`._",
+  );
+  if (threads.length === 0)
+    return [
+      section("ravi_ops_threads", "*Threads abertas*\nNenhuma thread aberta."),
+      ...(truncated ? [truncatedNote] : []),
+    ];
   const icon: Record<string, string> = {
     attention: "🔴",
     decision: "🟡",
@@ -372,16 +402,28 @@ function threadsBlocks(
       return `• ${titleText} · há ${shortAge(now - row.since)}${row.pr ? ` · PR ${escape(row.pr)}` : ""}`;
     });
     if (group.total > group.rows.length) lines.push(`_e mais ${group.total - group.rows.length}_`);
-    blocks.push(section(`ravi_ops_threads_${group.id}`, lines.join("\n")));
+    // Whole lines per section: a section never cuts a line (or a link) in the middle.
+    linesInSections(lines).forEach((text, part) => {
+      blocks.push(section(part === 0 ? `ravi_ops_threads_${group.id}` : `ravi_ops_threads_${group.id}_${part}`, text));
+    });
   }
-  if (truncated)
-    blocks.push(
-      context(
-        "ravi_ops_threads_truncated",
-        "_Há mais threads do que as lidas agora; a lista toda em `ravi sessions threads`._",
-      ),
-    );
+  if (truncated) blocks.push(truncatedNote);
   return blocks;
+}
+
+/** Joins lines into texts of at most `SECTION_TEXT_MAX` characters, never splitting a line. */
+function linesInSections(lines: readonly string[]): string[] {
+  const texts: string[] = [];
+  let current = "";
+  for (const line of lines) {
+    const bounded = cut(line, SECTION_TEXT_MAX);
+    if (current && current.length + 1 + bounded.length > SECTION_TEXT_MAX) {
+      texts.push(current);
+      current = bounded;
+    } else current = current ? `${current}\n${bounded}` : bounded;
+  }
+  if (current) texts.push(current);
+  return texts;
 }
 
 function plainSection(blockId: string, text: string): Record<string, unknown> {
@@ -558,11 +600,13 @@ function homeAction(
  */
 export function slackOpsHomeTabFromEnvelope(
   envelope: SlackSocketEnvelope,
-): { userId: string; teamId?: string; tab: OwnerHomeTabId } | null {
+): { userId: string; teamId?: string; tab: OwnerHomeTabId | null } | null {
   const found = homeAction(envelope, (id) => id.startsWith(SLACK_OPS_HOME_TAB_ACTION_PREFIX));
   if (!found) return null;
-  const tab = ownerHomeTabId(found.action.value);
-  if (!tab || found.action.action_id !== `${SLACK_OPS_HOME_TAB_ACTION_PREFIX}${tab}`) return null;
+  // A tab button the layout does not know, or whose value is not its own, still belongs to the Home: `tab` is null
+  // (nothing is saved) and the click is never handed to an agent.
+  const known = ownerHomeTabId(found.action.value);
+  const tab = known && found.action.action_id === `${SLACK_OPS_HOME_TAB_ACTION_PREFIX}${known}` ? known : null;
   return { userId: found.userId, ...(found.teamId ? { teamId: found.teamId } : {}), tab };
 }
 
@@ -642,7 +686,10 @@ export function opsHomeThreadsFromSummaries(summaries: readonly OpsHomeThreadSum
   return summaries
     .filter((thread) => !isBridgeSessionRef(thread.childSessionKey) && !isBridgeSessionRef(thread.childSessionName))
     .map((thread) => {
-      const waiting = Boolean(thread.wait) && thread.turnHealth?.state !== "running";
+      const health = thread.turnHealth?.state;
+      // A failed or interrupted turn is shown as such even when the thread also waits: attention comes first.
+      const waiting =
+        Boolean(thread.wait) && health !== "running" && health !== "attention" && health !== "interrupted";
       return {
         // Only the owner sees the panel: the first line of the thread's request, without the brief's leading label,
         // cut to 60 characters, is what tells threads apart (the session name is the fallback).

@@ -68,10 +68,12 @@ function decisions(overrides: Partial<OwnerHomeDecisions> = {}): OwnerHomeDecisi
           link: "slack://channel?team=T1&id=D1&thread_ts=1.2",
           answerHere: true,
         },
+        origin: { type: "thread", id: "slack-thread:a1" },
         waitingSince: Date.UTC(2026, 11, 5, 10, 0, 0),
       },
     ],
     pendingTotal: 1,
+    pendingElsewhere: 0,
     answered: [
       {
         id: "dec_b1",
@@ -81,7 +83,6 @@ function decisions(overrides: Partial<OwnerHomeDecisions> = {}): OwnerHomeDecisi
         thread: { title: "PM2", link: null },
       },
     ],
-    answeredTotal: 35,
     closed: [],
     ...overrides,
   };
@@ -209,7 +210,7 @@ describe("owner operations Home", () => {
     const text = allText(view);
     expect(text).toContain("Precisa de você (1)");
     expect(text).toContain("<slack://channel?team=T1&id=D1&thread_ts=1.2|Correção · indicador> · esperando há 3 h");
-    expect(text).toContain("Decididas por você (1 de 35)");
+    expect(text).toContain("Decididas por você (últimas 1)");
     expect(text).toContain("Fecho a #1442?\\n→ sim");
   });
 
@@ -240,7 +241,7 @@ describe("owner operations Home", () => {
         snapshot: snapshot(),
         threads: [],
         tab: "decisions",
-        decisions: decisions({ pending: [], pendingTotal: 0, answered: [], answeredTotal: 0 }),
+        decisions: decisions({ pending: [], pendingTotal: 0, answered: [] }),
       }),
     );
     expect(empty).toContain("Nada esperando você agora");
@@ -397,15 +398,120 @@ describe("owner operations Home", () => {
     expect(text.split("\n").filter((line) => line.startsWith("• claude: 1 de 1"))).toEqual([]);
   });
 
-  it("caps each thread group and counts the rest, and says when the read hit its limit", () => {
+  it("caps each thread group and counts the rest, and says when the read hit its limit (the tab count is then a floor)", () => {
     const threads = Array.from({ length: 40 }, (_, index) => ({ title: `t${index}`, state: "idle", since: index }));
-    const text = allText(buildSlackOpsHomeView({ snapshot: snapshot(), threads, tab: "threads" }));
+    const view = buildSlackOpsHomeView({ snapshot: snapshot(), threads, tab: "threads" });
+    const text = allText(view);
     expect(text).toContain("Paradas (40)");
     expect(text).toContain("e mais 32");
-    const truncated = allText(
-      buildSlackOpsHomeView({ snapshot: snapshot(), threads, threadsTruncated: true, tab: "threads" }),
+    expect(navButtons(view)[2]!.text.text).toBe("Threads (40)");
+    const truncated = buildSlackOpsHomeView({ snapshot: snapshot(), threads, threadsTruncated: true, tab: "threads" });
+    expect(allText(truncated)).toContain("Há mais threads do que as lidas agora");
+    expect(navButtons(truncated)[2]!.text.text).toBe("Threads (40+)");
+    // A read that hit its limit with nothing of this app still says it was partial.
+    const empty = allText(
+      buildSlackOpsHomeView({ snapshot: snapshot(), threads: [], threadsTruncated: true, tab: "threads" }),
     );
-    expect(truncated).toContain("Há mais threads do que as lidas agora");
+    expect(empty).toContain("Há mais threads do que as lidas agora");
+  });
+
+  it("never cuts a line or a link of a thread group in the middle", () => {
+    const threads = Array.from({ length: 8 }, (_, index) => ({
+      title: "&".repeat(60),
+      state: "idle",
+      since: index,
+      link: `slack://channel?team=T1&id=D1&thread_ts=1713000000.00010${index}`,
+    }));
+    const view = buildSlackOpsHomeView({ snapshot: snapshot(), threads, tab: "threads" });
+    const sections = (view.blocks as Block[]).filter((block) =>
+      String(block.block_id).startsWith("ravi_ops_threads_idle"),
+    );
+    expect(sections.length).toBeGreaterThan(1);
+    let links = 0;
+    for (const block of sections) {
+      const body = block.text!.text!;
+      expect(body.length).toBeLessThanOrEqual(3000);
+      expect(body.endsWith("…")).toBe(false);
+      const opens = body.split("<slack://").length - 1;
+      expect(body.split(">").length - 1).toBe(opens);
+      links += opens;
+    }
+    expect(links).toBe(8);
+  });
+
+  it("offers one button per option, up to the six a question holds, plus Outra resposta", () => {
+    const options = Array.from({ length: 6 }, (_, index) => ({
+      id: `o${index + 1}`,
+      label: `Opção ${index + 1}`,
+      recommended: index === 4,
+    }));
+    const view = buildSlackOpsHomeView({
+      snapshot: snapshot(),
+      threads: [],
+      tab: "decisions",
+      decisions: decisions({ pending: [{ ...decisions().pending[0]!, options }] }),
+    });
+    const actions = (view.blocks as Block[]).find((block) => block.block_id === "ravi_ops_decision_0_actions")!;
+    expect(actions.elements!.map((element) => element.value)).toEqual([
+      "dec_a1:2:o1",
+      "dec_a1:2:o2",
+      "dec_a1:2:o3",
+      "dec_a1:2:o4",
+      "dec_a1:2:o5",
+      "dec_a1:2:o6",
+      "dec_a1:2",
+    ]);
+    expect(actions.elements!.filter((element) => element.style === "primary").map((element) => element.value)).toEqual([
+      "dec_a1:2:o5",
+    ]);
+  });
+
+  it("points a task's decision to the task, with no button, and only counts the ones of another workspace", () => {
+    const view = buildSlackOpsHomeView({
+      snapshot: snapshot(),
+      threads: [],
+      tab: "decisions",
+      decisions: decisions({
+        pending: [{ ...decisions().pending[0]!, origin: { type: "task", id: "task-9" }, thread: null }],
+        pendingElsewhere: 2,
+      }),
+    });
+    const text = allText(view);
+    expect(text).not.toContain("ravi_home_decision_");
+    expect(text).toContain("_pergunta de uma tarefa_");
+    expect(text).toContain("Responda pela tarefa: `ravi decisions answer dec_a1`");
+    expect(text).not.toContain("Responda no cartão da thread");
+    expect(text).toContain("Mais 2 esperando você em outro workspace do Slack");
+  });
+
+  it("prints an answered decision on lines it controls: an agent's line separators never add lines", () => {
+    const view = buildSlackOpsHomeView({
+      snapshot: snapshot(),
+      threads: [],
+      tab: "decisions",
+      decisions: decisions({
+        answered: [{ ...decisions().answered[0]!, question: "Pergunta • falsa", answer: "sim\n• linha falsa\r\nfim" }],
+      }),
+    });
+    const answered = (view.blocks as Block[]).find((block) => block.block_id === "ravi_ops_answered_0")!;
+    expect(answered.text?.type).toBe("plain_text");
+    expect(answered.text?.text).toBe("Pergunta • falsa\n→ sim • linha falsa fim");
+  });
+
+  it("keeps a layout with long lists within 100 blocks", () => {
+    const many = decisions({
+      pending: Array.from({ length: 60 }, (_, index) => ({ ...decisions().pending[0]!, id: `dec_p${index}` })),
+      pendingTotal: 60,
+      answered: Array.from({ length: 60 }, (_, index) => ({ ...decisions().answered[0]!, id: `dec_q${index}` })),
+    });
+    const view = buildSlackOpsHomeView({
+      snapshot: snapshot(),
+      threads: [],
+      tab: "decisions",
+      decisions: many,
+      layout: { ...DEFAULT_OWNER_HOME_LAYOUT, pendingDecisions: 60, answeredDecisions: 60 },
+    });
+    expect(view.blocks.length).toBe(100);
   });
 
   it("recognises only a refresh tap on a Home view", () => {
@@ -440,8 +546,10 @@ describe("owner operations Home", () => {
       }) as never;
     expect(slackOpsHomeTabFromEnvelope(tap())).toEqual({ userId: "U1ABC", teamId: "T1", tab: "decisions" });
     expect(slackOpsHomeTabFromEnvelope(tap({ viewType: "modal" }))).toBeNull();
-    expect(slackOpsHomeTabFromEnvelope(tap({ value: "admin" }))).toBeNull();
-    expect(slackOpsHomeTabFromEnvelope(tap({ actionId: "ravi_home_tab_threads" }))).toBeNull();
+    // A tab button the layout does not know (or whose value is not its own) is still the Home's: no tab, never null.
+    expect(slackOpsHomeTabFromEnvelope(tap({ value: "admin" }))).toEqual({ userId: "U1ABC", teamId: "T1", tab: null });
+    expect(slackOpsHomeTabFromEnvelope(tap({ actionId: "ravi_home_tab_threads" }))?.tab).toBeNull();
+    expect(slackOpsHomeTabFromEnvelope(tap({ actionId: "ravi_home_tab_gone", value: "gone" }))?.tab).toBeNull();
     expect(slackOpsHomeTabFromEnvelope(tap({ user: "not-a-user" }))).toBeNull();
     expect(slackOpsHomeTabFromEnvelope(tap({ actionId: "ravi_home_refresh" }))).toBeNull();
     expect(isSlackOpsHomeDecisionEnvelope(tap())).toBe(false);
@@ -472,6 +580,29 @@ describe("owner operations Home", () => {
       expect(slackOpsHomeDecisionFromEnvelope(tap(value))).toBeNull();
     expect(slackOpsHomeDecisionFromEnvelope(tap("dec_a1:2", "modal"))).toBeNull();
     expect(isSlackOpsHomeDecisionEnvelope(tap("dec_a1:2"))).toBe(true);
+  });
+
+  it("keeps a failed or interrupted turn in attention even when the thread also waits, and counts it on Visão geral", () => {
+    const base = {
+      requestId: "r",
+      updatedAt: 5,
+      link: null,
+      childSessionKey: "agent:main:main:thread:9",
+      childSessionName: "t",
+    };
+    const wait = { kind: "decision", ref: null, since: 7 };
+    const rows = opsHomeThreadsFromSummaries([
+      { ...base, title: "falhou", turnHealth: { state: "attention", since: 3 }, wait, openDecisionCount: 1 },
+      { ...base, title: "interrompida", turnHealth: { state: "interrupted", since: 4 }, wait },
+      { ...base, title: "esperando", turnHealth: { state: "idle", since: 2 }, wait },
+    ]);
+    expect(rows.map((row) => [row.title, row.state])).toEqual([
+      ["falhou", "attention"],
+      ["interrompida", "interrupted"],
+      ["esperando", "waiting"],
+    ]);
+    const overview = allText(buildSlackOpsHomeView({ snapshot: snapshot(), threads: rows, decisions: decisions() }));
+    expect(overview).toContain("*Threads que precisam de atenção*\\n🔴 2");
   });
 
   it("leaves human bridge threads out, names threads by their request's title and keeps what a waiting thread waits for", () => {

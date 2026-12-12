@@ -80,6 +80,12 @@ export interface OwnerHomeThreadRef {
   readonly answerHere?: boolean;
 }
 
+/**
+ * What the `thread` lookup of `ownerHomeDecisions` returns for a decision asked in a place this panel does not show
+ * (another account or instance of the same channel): the decision is left out of every list and only counted.
+ */
+export const OWNER_HOME_ELSEWHERE = "elsewhere" as const;
+
 export interface OwnerHomePendingDecision {
   readonly id: string;
   readonly revision: number;
@@ -87,6 +93,8 @@ export interface OwnerHomePendingDecision {
   readonly question: string;
   /** The structured options; empty for a free-text question (answered through the form). */
   readonly options: readonly OwnerHomeDecisionOption[];
+  /** Where it was asked: a thread (with its card) or a task (no card; answered through the task). */
+  readonly origin: { readonly type: Decision["origin"]["type"]; readonly id: string };
   readonly thread: OwnerHomeThreadRef | null;
   readonly waitingSince: number;
 }
@@ -108,58 +116,71 @@ export interface OwnerHomeClosedDecision {
 
 export interface OwnerHomeDecisions {
   readonly pending: readonly OwnerHomePendingDecision[];
-  /** All open decisions of the owner, also those beyond the layout's list. */
+  /** Every open decision of the owner listed here, also those beyond the layout's list. */
   readonly pendingTotal: number;
+  /** Open decisions of the owner asked where this panel does not reach (counted, never shown). */
+  readonly pendingElsewhere: number;
+  /** The last decisions the owner answered personally (newest first). */
   readonly answered: readonly OwnerHomeAnsweredDecision[];
-  readonly answeredTotal: number;
   readonly closed: readonly OwnerHomeClosedDecision[];
+}
+
+/** The first non-empty line of a text, whatever line separator it uses (LF, CRLF, CR, NEL, LS, PS). */
+export function firstLine(text: string): string {
+  return (
+    text
+      .split(/\r\n|[\n\r\u0085\u2028\u2029]/)
+      .map((line) => line.trim())
+      .find(Boolean) ?? ""
+  );
 }
 
 /** The question a person reads: the structured one, else the first non-empty line of the ask. */
 export function decisionHeadline(decision: Pick<Decision, "ask" | "choice">): string {
   const structured = decision.choice?.question?.trim();
-  if (structured) return structured;
-  return (
-    decision.ask
-      .split("\n")
-      .map((line) => line.trim())
-      .find(Boolean) ?? ""
-  );
+  if (structured) return firstLine(structured);
+  return firstLine(decision.ask);
 }
 
 function answerText(decision: Decision): string {
   if (decision.answerChoiceId && decision.choice) {
     const option = decision.choice.options.find((entry) => entry.id === decision.answerChoiceId);
-    if (option) return option.label;
+    if (option) return firstLine(option.label);
   }
-  return (
-    (decision.answer ?? "")
-      .split("\n")
-      .map((line) => line.trim())
-      .find(Boolean) ?? ""
-  );
+  return firstLine(decision.answer ?? "");
 }
 
 /**
- * The owner's decision rows: open ones owned by this person (oldest first), the last answered ones (newest first) and
- * the last replaced ones. Only decisions owned by a person are listed: an agent's or an unassigned question is never
- * offered on the Home. `thread` names the thread a decision came from (a title, never an id), when known.
+ * Whether the owner answered this decision personally: their own message was recorded as its source, or their click
+ * on its card (`sourceMessageId`). An answer a session recorded without the owner's message is not theirs.
+ */
+export function answeredByOwner(decision: Pick<Decision, "status" | "sourceMessageId">): boolean {
+  return decision.status === "answered" && Boolean(decision.sourceMessageId);
+}
+
+/**
+ * The owner's decision rows: open ones owned by this person (oldest first), the last ones the owner answered
+ * personally (newest first) and the last replaced ones. Only decisions owned by a person are listed: an agent's or an
+ * unassigned question is never offered on the Home. `thread` names the thread a decision came from (a title, never an
+ * id), null when it has none, or `OWNER_HOME_ELSEWHERE` when it belongs where this panel does not reach.
  */
 export function ownerHomeDecisions(
-  input: {
-    open: readonly Decision[];
-    answered: readonly Decision[];
-    closed: readonly Decision[];
-    /** Every open decision of the owner, when the list above was cut; the list's length otherwise. */
-    openTotal?: number;
-    answeredTotal: number;
-  },
-  thread: (decision: Decision) => OwnerHomeThreadRef | null,
+  input: { open: readonly Decision[]; answered: readonly Decision[]; closed: readonly Decision[] },
+  thread: (decision: Decision) => OwnerHomeThreadRef | null | typeof OWNER_HOME_ELSEWHERE,
   layout: OwnerHomeLayout = DEFAULT_OWNER_HOME_LAYOUT,
 ): OwnerHomeDecisions {
-  const open = input.open.filter((decision) => decision.status === "open" && decision.ownerType === "human");
-  open.sort((a, b) => a.askedAt - b.askedAt || a.id.localeCompare(b.id));
-  const pending = open.slice(0, layout.pendingDecisions).map((decision) => {
+  const place = (decision: Decision) => {
+    const ref = thread(decision);
+    return { decision, ref };
+  };
+  const here = <T extends { ref: OwnerHomeThreadRef | null | typeof OWNER_HOME_ELSEWHERE }>(
+    entry: T,
+  ): entry is T & { ref: OwnerHomeThreadRef | null } => entry.ref !== OWNER_HOME_ELSEWHERE;
+  const human = (decision: Decision) => decision.ownerType === "human";
+  const openAll = input.open.filter((decision) => decision.status === "open" && human(decision)).map(place);
+  const open = openAll.filter(here);
+  open.sort((a, b) => a.decision.askedAt - b.decision.askedAt || a.decision.id.localeCompare(b.decision.id));
+  const pending = open.slice(0, layout.pendingDecisions).map(({ decision, ref }) => {
     const recommended = decision.choice?.recommendation?.optionId ?? null;
     return {
       id: decision.id,
@@ -170,29 +191,34 @@ export function ownerHomeDecisions(
         label: option.label,
         recommended: option.id === recommended,
       })),
-      thread: thread(decision),
+      origin: { type: decision.origin.type, id: decision.origin.id },
+      thread: ref,
       waitingSince: decision.revisedAt || decision.askedAt,
     };
   });
   const answered = input.answered
-    .filter((decision) => decision.status === "answered")
+    .filter((decision) => answeredByOwner(decision) && human(decision))
+    .map(place)
+    .filter(here)
     .slice(0, layout.answeredDecisions)
-    .map((decision) => ({
+    .map(({ decision, ref }) => ({
       id: decision.id,
       question: decisionHeadline(decision),
       answer: answerText(decision),
       answeredAt: decision.answeredAt ?? decision.updatedAt,
-      thread: thread(decision),
+      thread: ref,
     }));
   const closed = input.closed
-    .filter((decision) => decision.status === "superseded")
+    .filter((decision) => decision.status === "superseded" && human(decision))
+    .map(place)
+    .filter(here)
     .slice(0, layout.closedDecisions)
-    .map((decision) => ({ id: decision.id, question: decisionHeadline(decision), closedAt: decision.updatedAt }));
+    .map(({ decision }) => ({ id: decision.id, question: decisionHeadline(decision), closedAt: decision.updatedAt }));
   return {
     pending,
-    pendingTotal: Math.max(open.length, input.openTotal ?? 0),
+    pendingTotal: open.length,
+    pendingElsewhere: openAll.length - open.length,
     answered,
-    answeredTotal: input.answeredTotal,
     closed,
   };
 }
@@ -282,17 +308,17 @@ export function ownerHomeThreadGroups(
 }
 
 /**
- * A thread's title for a list: the first line of its request, without the leading label in capitals and the
- * parenthesis that briefs open with ("CORREÇÃO (core ravi, Opus, effort high). Pedido do Luís…" becomes
- * "Correção · Pedido do Luís…"), cut to `max` characters.
+ * A thread's title for a list: the first line of its request (whatever line separator it uses), without the leading
+ * label in capitals and the parenthesis that briefs open with ("CORREÇÃO (core ravi, Opus…). Pedido do Luís…" becomes
+ * "Correção · Pedido do Luís…"), cut to `max` characters. Nothing past the first line ever enters it.
  */
 export function ownerHomeThreadTitle(raw: string | null | undefined, fallback: string, max = 60): string {
-  const line = (raw ?? "").replace(/\s+/g, " ").trim();
+  const line = firstLine(raw ?? "").replace(/\s+/g, " ");
   let title = line || fallback;
-  // The label is in capitals and always followed by its parenthesis ("DESENHO + IMPLEMENTAÇÃO (core, Opus). …").
-  const match = title.match(/^([^a-z(]{3,60}?)\s*(\([^)]{0,120}\))[.:]?\s+(.+)$/u);
-  if (match && /\p{Lu}/u.test(match[1]) && match[1] === match[1].toUpperCase()) {
-    const tag = match[1].replace(/[.:\s]+$/u, "").toLocaleLowerCase("pt-BR");
+  // The label is words in capitals (no digits nor signs but `+ & / -`), always followed by its parenthesis.
+  const match = title.match(/^([\p{Lu}][\p{Lu}\s+&/-]{2,59}?)\s*(\([^)]{0,120}\))[.:]?\s+(.+)$/u);
+  if (match) {
+    const tag = match[1].replace(/[\s+&/-]+$/u, "").toLocaleLowerCase("pt-BR");
     title = `${tag.charAt(0).toLocaleUpperCase("pt-BR")}${tag.slice(1)} · ${match[3]}`;
   }
   return cut(title, max);
@@ -314,7 +340,7 @@ function cut(text: string, max: number): string {
 
 const log = logger.child("ops:owner-home");
 
-/** The tab each Slack user of an account has open: a small file in the state dir, written atomically. */
+/** The tab each person of a channel account has open (keyed by the channel's user id): a small file in the state dir. */
 export function ownerHomeTabsFile(accountId: string): string {
   const safe = accountId.replace(/[^A-Za-z0-9._-]/g, "_") || "default";
   return path.join(getRaviStateDir(), "owner-home", `${safe}.tabs.json`);
@@ -353,7 +379,8 @@ export function writeOwnerHomeTab(
   layout: OwnerHomeLayout = DEFAULT_OWNER_HOME_LAYOUT,
 ): boolean {
   const id = ownerHomeTabId(tab, layout);
-  if (!id || !/^[UW][A-Z0-9]{2,}$/.test(userId)) return false;
+  // The channel validates its own user ids; the store only refuses what could not be a plain key.
+  if (!id || !/^[A-Za-z0-9._:-]{1,64}$/.test(userId) || userId === "__proto__") return false;
   const file = ownerHomeTabsFile(accountId);
   let current: Record<string, string> = {};
   if (existsSync(file)) {

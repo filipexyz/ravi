@@ -268,7 +268,11 @@ const CHOICE_DECISION = {
   },
 } as unknown as Decision;
 
-async function openFromHome(envelope: Record<string, unknown>, deps: SlackDecisionAnswerFormDependencies) {
+async function openFromHome(
+  envelope: Record<string, unknown>,
+  deps: SlackDecisionAnswerFormDependencies,
+  instanceAliases?: readonly string[],
+) {
   const opened: Array<{ triggerId: string; view: Record<string, unknown> }> = [];
   const acked: string[] = [];
   await openSlackDecisionAnswerFormFromHome({
@@ -283,12 +287,38 @@ async function openFromHome(envelope: Record<string, unknown>, deps: SlackDecisi
       acked.push(id);
     },
     ...SLACK,
+    ...(instanceAliases ? { instanceAliases } : {}),
     dependencies: deps,
   });
   return { opened, acked };
 }
 
 describe("answering from the owner's Home", () => {
+  it("opens the form when the thread was recorded under the instance's other name, and refuses any other instance", async () => {
+    const thread = (instanceId: string) => ({
+      source: "action",
+      initialPrompt: "Decide",
+      platformChatId: "C123",
+      providerThreadId: "1713000000.000100",
+      instanceId,
+    });
+    const aliases = ["fixture-slack", "0b4f6c1e-1d2a-4c3b-9e8f-7a6b5c4d3e2f"];
+    const same = formDeps({ decision: CHOICE_DECISION, thread: thread(aliases[1]!) });
+    const { opened } = await openFromHome(homeEnvelope(), same.deps, aliases);
+    expect(opened[0]!.view.callback_id).toBe(SLACK_DECISION_ANSWER_SUBMIT_CALLBACK_ID);
+    expect(same.recorded).toHaveLength(1);
+    // Without the alias list only the literal id counts; another instance is refused either way.
+    for (const [instanceId, list] of [
+      [aliases[1]!, undefined],
+      ["other-instance", aliases],
+    ] as const) {
+      const other = formDeps({ decision: CHOICE_DECISION, thread: thread(instanceId) });
+      const result = await openFromHome(homeEnvelope(), other.deps, list);
+      expect(result.opened[0]!.view.callback_id).toBeUndefined();
+      expect(other.recorded).toEqual([]);
+    }
+  });
+
   it("opens the same form as the thread card, pointed at that card, with the clicked option preselected", async () => {
     const { deps, recorded } = formDeps({ decision: CHOICE_DECISION });
     const { opened, acked } = await openFromHome(homeEnvelope(), deps);

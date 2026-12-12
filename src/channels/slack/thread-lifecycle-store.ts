@@ -957,10 +957,23 @@ const THREAD_STATE_CLAUSE: Record<SlackThreadListState, string> = {
 
 export function listSlackThreadLifecyclesByParent(
   parentSessionKey: string,
-  input: { includeClosed?: boolean; state?: SlackThreadListState; limit?: number; offset?: number } = {},
+  input: {
+    includeClosed?: boolean;
+    state?: SlackThreadListState;
+    limit?: number;
+    offset?: number;
+    /** Only threads of this Slack account and these instance ids, applied before the page limit. */
+    scope?: { accountId: string; instanceIds: readonly string[] };
+  } = {},
 ): SlackThreadLifecycleRecord[] {
   const limit = Math.max(1, Math.min(input.limit ?? 50, 500));
   const offset = Math.max(0, Math.floor(input.offset ?? 0));
+  const instanceIds = input.scope ? [...new Set(input.scope.instanceIds)] : [];
+  // A scope with no instance id matches nothing (never "every instance").
+  const scopeClause = input.scope
+    ? `AND account_id = ? AND instance_id IN (${instanceIds.length ? instanceIds.map(() => "?").join(",") : "NULL"})`
+    : "";
+  const scopeParams = input.scope ? [input.scope.accountId, ...instanceIds] : [];
   const rows = getDb()
     .prepare(
       `
@@ -968,11 +981,12 @@ export function listSlackThreadLifecyclesByParent(
       FROM slack_thread_lifecycle
       WHERE parent_session_key = ?
         AND ${THREAD_STATE_CLAUSE[threadListState(input)]}
+        ${scopeClause}
       ORDER BY created_at DESC, request_id DESC
       LIMIT ? OFFSET ?
     `,
     )
-    .all(parentSessionKey, limit, offset) as SlackThreadLifecycleRow[];
+    .all(parentSessionKey, ...scopeParams, limit, offset) as SlackThreadLifecycleRow[];
   return rows.map(rowToSlackThreadLifecycle);
 }
 

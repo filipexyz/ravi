@@ -73,18 +73,27 @@
   MUST leave the next run publishing ("a views.publish refusal answered after
   a restart leaves the next run publishing"). Not part of this contract: a
   Home on a gateway that does not support the method.
-- A thread MUST appear in the panel by the first line of its request, without
-  the brief's capital label and cut to 60, and by its session name when it has
-  none ("lists the owner's open threads of this app only, by the title of their
-  request"; "names threads by their request's title"; "titles a thread by its
-  request, without the brief's capital label, cut to 60").
+- A thread MUST appear in the panel by the first line of its request, whatever
+  separates its lines (LF, CRLF, CR, NEL, LS, PS), without the brief's capital
+  label and cut to 60, and by its session name when it has none ("lists the
+  owner's open threads of this app only, by the title of their request";
+  "names threads by their request's title"; "titles a thread by its request,
+  without the brief's capital label, cut to 60").
+- The panel's threads MUST be read in this account and instance before the
+  page limit, and the Threads tab count MUST read as a floor (`+`) when the
+  read hit the limit ("reads this app's threads before the page limit…"; "caps
+  each thread group and counts the rest…"). A section MUST NOT cut a line or a
+  link ("never cuts a line or a link of a thread group in the middle"). A
+  failed or interrupted turn MUST stay in attention when the thread also waits
+  ("keeps a failed or interrupted turn in attention…").
 - The panel MUST have the layout's tabs in order, the open one `primary`, with
   counts on Decisões and Threads, and MUST take the tabs from the layout as data
   ("shows the five tabs in the layout's order…"; "takes the tabs from the
   layout, as data"). Every tab MUST stay within 100 blocks and 3000 characters
   per text ("renders every tab within Block Kit limits…").
 - A tab click MUST be read only on a Home view, for a tab the layout knows and
-  named by its own button ("recognises a tab click only on a Home view…"), MUST
+  named by its own button; any other tab button of the Home is consumed with no
+  tab ("recognises a tab click only on a Home view…"), MUST
   be saved only for the owner, and anyone else's click MUST save nothing and get
   the default Home ("saves no tab for anyone but the owner and gives them the
   default Home"); the owner's tab MUST survive the refresh timer and MUST NOT
@@ -96,10 +105,20 @@
   unavailable, never as zero").
 - Decisões MUST list only the owner's decisions (`listOwnedDecisions`, "reads
   only that person's decisions…"), open ones oldest first with one button per
-  option (recommended `primary`) and *Outra resposta…*, *Responder…* for free
-  text, no button where the decision's card is not in this app, and say so when
-  nothing waits or the read failed (the "Decisões …" tests in
-  `src/channels/slack/ops-home.test.ts`).
+  option (recommended `primary`, "offers one button per option, up to the six a
+  question holds…") and *Outra resposta…*, *Responder…* for free text, no
+  button where the decision's card is not in this app, a task's decision
+  pointed to the task, and say so when nothing waits or the read failed (the
+  "Decisões …" tests in `src/channels/slack/ops-home.test.ts`; "points a task's
+  decision to the task…"). "Decididas por você" MUST list only what the owner
+  answered personally ("shows only what the owner answered personally…").
+  A decision whose thread is of another Slack account or instance MUST NOT
+  appear (open ones only counted), and a decision on this app's card MUST get
+  its buttons under either name of the instance, opening the card's form
+  ("lists the owner's decisions of this app with their buttons under either
+  name of the instance…"; "leaves out a decision asked where the panel does not
+  reach…"; "opens the form when the thread was recorded under the instance's
+  other name, and refuses any other instance").
 - Agent text on the panel MUST be plain text or escaped mrkdwn on one line: no
   `<!channel>`, `<@U…>` or `<url|…>` an agent wrote reaches Slack as markup
   ("prints agent text as plain text or escaped…").

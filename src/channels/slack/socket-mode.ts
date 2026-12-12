@@ -103,6 +103,7 @@ import {
   ownerHomeThreadTitle,
   readOwnerHomeTab,
   writeOwnerHomeTab,
+  OWNER_HOME_ELSEWHERE,
   DEFAULT_OWNER_HOME_LAYOUT,
   type OwnerHomeDecisions,
 } from "../../ops/owner-home.js";
@@ -155,6 +156,7 @@ import {
   isSlackDecisionAnswerSubmitEnvelope,
   openSlackDecisionAnswerForm,
   openSlackDecisionAnswerFormFromHome,
+  slackThreadHasDecisionCard,
   SLACK_DECISION_ANSWER_SUBMIT_CALLBACK_ID,
   slackDecisionAnswerFormErrors,
 } from "./decision-answer.js";
@@ -179,7 +181,6 @@ import {
   registerSlackThreadInboundLifecycle,
   slackThreadParentSessionKey,
   summarizeSlackThread,
-  slackThreadTitle,
   slackThreadLink,
 } from "./thread-lifecycle.js";
 import { getSlackThreadLifecycle, listSlackThreadLifecyclesByParent } from "./thread-lifecycle-store.js";
@@ -1168,12 +1169,23 @@ export class SlackSocketModeService {
     // A decision button on the owner's Home: the same form as the decision's thread card, opened within the three
     // seconds of the click's trigger; who may answer is checked exactly as on the card.
     if (isSlackOpsHomeDecisionEnvelope(envelope)) {
+      const instanceId = this.options.instanceId ?? this.options.accountId;
+      let instanceAliases: readonly string[] = [instanceId];
+      try {
+        instanceAliases = resolveSlackInstanceAliases(this.getRouterConfig(), instanceId).scopedAliases;
+      } catch (error) {
+        log.warn("Slack owner Home could not read the instance aliases; using this instance's own id", {
+          accountId: this.options.accountId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
       await openSlackDecisionAnswerFormFromHome({
         envelope,
         client: this.webClient,
         ack,
         accountId: this.options.accountId,
-        instanceId: this.options.instanceId ?? this.options.accountId,
+        instanceId,
+        instanceAliases,
       });
       return "processed";
     }
@@ -1242,9 +1254,10 @@ export class SlackSocketModeService {
 
     // A tab of the owner's Home: saved for that person only when they are the owner (anyone else's click saves
     // nothing and gets the default Home again), then the Home is published on the chosen tab. Never an agent turn.
+    // A tab button the layout does not know (an old Home) is consumed the same way and saves nothing.
     const homeTab = slackOpsHomeTabFromEnvelope(envelope);
     if (homeTab) {
-      if (await this.slackHomeViewerIsOwner(homeTab.userId, homeTab.teamId)) {
+      if (homeTab.tab && (await this.slackHomeViewerIsOwner(homeTab.userId, homeTab.teamId))) {
         try {
           writeOwnerHomeTab(this.options.accountId, homeTab.userId, homeTab.tab);
         } catch (error) {
@@ -2389,15 +2402,17 @@ export class SlackSocketModeService {
       if (!session) {
         threadsError = "a sessão da sua DM ainda não existe (ela nasce na primeira mensagem)";
       } else {
-        // The parent session may hold threads of other accounts or instances: only this app's own are shown.
-        const page = listSlackThreadLifecyclesByParent(slackThreadParentSessionKey(session.sessionKey), {
+        // The parent session may hold threads of other accounts or instances: only this app's own are read, and
+        // the scope is applied before the page limit, so a page full of other threads never reads as "none".
+        const records = listSlackThreadLifecyclesByParent(slackThreadParentSessionKey(session.sessionKey), {
           limit: SLACK_OPS_HOME_THREAD_READ_LIMIT,
+          scope: { accountId: this.options.accountId, instanceIds: aliases.scopedAliases },
         });
-        threadsTruncated = page.length >= SLACK_OPS_HOME_THREAD_READ_LIMIT;
-        const records = page.filter(
-          (record) => record.accountId === this.options.accountId && aliases.scopedAliases.includes(record.instanceId),
+        threadsTruncated = records.length >= SLACK_OPS_HOME_THREAD_READ_LIMIT;
+        // The title comes from the request itself (its first line), not from the summary's 80-character cut.
+        threads = opsHomeThreadsFromSummaries(
+          records.map((record) => ({ ...summarizeSlackThread(record), title: record.initialPrompt ?? null })),
         );
-        threads = opsHomeThreadsFromSummaries(records.map(summarizeSlackThread));
       }
     } catch (error) {
       threadsError = "a leitura das threads falhou (detalhe no log do runner)";
@@ -2419,24 +2434,24 @@ export class SlackSocketModeService {
     let decisions: OwnerHomeDecisions | null = null;
     let decisionsError: string | null = null;
     try {
-      const instanceId = this.options.instanceId ?? this.options.accountId;
+      const aliases = resolveSlackInstanceAliases(
+        this.getRouterConfig(),
+        this.options.instanceId ?? this.options.accountId,
+      ).scopedAliases;
       decisions = ownerHomeDecisions(
-        listOwnedDecisions(ownerContactId, {
-          answered: layout.answeredDecisions,
-          closed: layout.closedDecisions,
-        }),
+        listOwnedDecisions(ownerContactId),
         (decision) => {
           if (decision.origin.type !== "thread") return null;
           const record = getSlackThreadLifecycle(decision.origin.id);
           if (!record) return null;
+          // A thread of another Slack account or instance (another workspace) is never shown here: only counted.
+          if (record.accountId !== this.options.accountId || !aliases.includes(record.instanceId))
+            return OWNER_HOME_ELSEWHERE;
           return {
-            title: ownerHomeThreadTitle(slackThreadTitle(record), record.childSessionName ?? record.requestId),
+            title: ownerHomeThreadTitle(record.initialPrompt, record.childSessionName ?? record.requestId),
             link: slackThreadLink(record) ?? null,
-            // Its form opens from here only when its card is a root this app posted, in this instance.
-            answerHere:
-              record.source === "action" &&
-              record.accountId === this.options.accountId &&
-              record.instanceId === instanceId,
+            // The same condition the card's form checks (`slackThreadHasDecisionCard`): a root this app posted.
+            answerHere: slackThreadHasDecisionCard(record),
           };
         },
         layout,

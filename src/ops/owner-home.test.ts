@@ -12,6 +12,7 @@ import {
   ownerHomeThreadGroupOf,
   ownerHomeThreadGroups,
   ownerHomeThreadTitle,
+  OWNER_HOME_ELSEWHERE,
   readOwnerHomeTab,
   writeOwnerHomeTab,
 } from "./owner-home.js";
@@ -69,7 +70,7 @@ describe("owner Home decisions", () => {
       decision({ id: "dec_agent", askedAt: 50, ownerType: "agent" as never }),
       ...Array.from({ length: 9 }, (_, index) => decision({ id: `dec_${index}`, askedAt: 400 + index })),
     ];
-    const result = ownerHomeDecisions({ open, answered: [], closed: [], answeredTotal: 0 }, (entry) => ({
+    const result = ownerHomeDecisions({ open, answered: [], closed: [] }, (entry) => ({
       title: `thread de ${entry.id}`,
       link: null,
     }));
@@ -84,6 +85,7 @@ describe("owner Home decisions", () => {
         { id: "sonnet", label: "Sonnet", recommended: false },
         { id: "opus", label: "Opus", recommended: true },
       ],
+      origin: { type: "thread", id: "thread-1" },
       thread: { title: "thread de dec_old", link: null },
       waitingSince: 150,
     });
@@ -91,7 +93,7 @@ describe("owner Home decisions", () => {
     expect(result.pending[1]!.options).toEqual([]);
   });
 
-  it("shows what was answered (the option's label for a choice) and what was replaced, within the layout's sizes", () => {
+  it("shows only what the owner answered personally (the option's label for a choice) and what was replaced", () => {
     const choice = {
       kind: "choice",
       question: "Q",
@@ -106,18 +108,83 @@ describe("owner Home decisions", () => {
         answer: "Texto completo A",
         choice: choice as never,
         answeredAt: 900,
+        sourceMessageId: "slack:view:V1",
       } as never),
-      decision({ id: "dec_t", status: "answered", answer: "\n  sim, pode\nmais", answeredAt: 800 } as never),
+      decision({
+        id: "dec_t",
+        status: "answered",
+        answer: "\n  sim, pode mais",
+        answeredAt: 800,
+        sourceMessageId: "msg-1",
+      } as never),
+      // Recorded by a session without the owner's message: not the owner's decision.
+      decision({
+        id: "dec_parent",
+        status: "answered",
+        answer: "eu acho",
+        answeredAt: 850,
+        sourceMessageId: null,
+      } as never),
+      // An agent's question with the same owner id is never the person's.
+      decision({
+        id: "dec_agent",
+        status: "answered",
+        ownerType: "agent",
+        answer: "x",
+        answeredAt: 870,
+        sourceMessageId: "m",
+      } as never),
       decision({ id: "dec_skip", status: "open" }),
     ];
-    const closed = [decision({ id: "dec_s", status: "superseded", updatedAt: 700 } as never)];
-    const result = ownerHomeDecisions({ open: [], answered, closed, answeredTotal: 40 }, () => null);
+    const closed = [
+      decision({ id: "dec_s", status: "superseded", updatedAt: 700 } as never),
+      decision({ id: "dec_s_agent", status: "superseded", ownerType: "agent", updatedAt: 710 } as never),
+    ];
+    const result = ownerHomeDecisions({ open: [], answered, closed }, () => null);
     expect(result.answered.map((entry) => [entry.id, entry.answer, entry.answeredAt])).toEqual([
       ["dec_c", "Rótulo A", 900],
       ["dec_t", "sim, pode", 800],
     ]);
-    expect(result.answeredTotal).toBe(40);
     expect(result.closed).toEqual([{ id: "dec_s", question: "Pergunta?", closedAt: 700 }]);
+  });
+
+  it("leaves out a decision asked where the panel does not reach, counting the open ones, and keeps a task's origin", () => {
+    const open = [
+      decision({ id: "dec_here", askedAt: 1, origin: { type: "thread", id: "here" } as never }),
+      decision({ id: "dec_away", askedAt: 2, origin: { type: "thread", id: "away" } as never }),
+      decision({ id: "dec_task", askedAt: 3, origin: { type: "task", id: "task-9" } as never }),
+    ];
+    const answered = [
+      decision({
+        id: "dec_away_answered",
+        status: "answered",
+        answeredAt: 5,
+        sourceMessageId: "m",
+        origin: { type: "thread", id: "away" } as never,
+      } as never),
+    ];
+    const closed = [
+      decision({
+        id: "dec_away_closed",
+        status: "superseded",
+        origin: { type: "thread", id: "away" } as never,
+      } as never),
+    ];
+    const result = ownerHomeDecisions({ open, answered, closed }, (entry) =>
+      entry.origin.id === "away"
+        ? OWNER_HOME_ELSEWHERE
+        : entry.origin.type === "thread"
+          ? { title: "t", link: null }
+          : null,
+    );
+    expect(result.pending.map((entry) => [entry.id, entry.origin])).toEqual([
+      ["dec_here", { type: "thread", id: "here" }],
+      ["dec_task", { type: "task", id: "task-9" }],
+    ]);
+    expect(result.pendingTotal).toBe(2);
+    expect(result.pendingElsewhere).toBe(1);
+    expect(result.answered).toEqual([]);
+    expect(result.closed).toEqual([]);
   });
 
   it("reads the headline from the structured question, else the first non-empty line", () => {
@@ -162,7 +229,12 @@ describe("owner Home threads", () => {
     expect(ownerHomeThreadTitle("CORREÇÃO (core ravi, Opus, effort high). Pedido do Luís: a home", "s")).toBe(
       "Correção · Pedido do Luís: a home",
     );
-    expect(ownerHomeThreadTitle("Revisar a #1457\nbrief", "s")).toBe("Revisar a #1457 brief");
+    // Only the first line, whatever separates the lines: nothing past it enters the title.
+    for (const separator of ["\n", "\r\n", "\r", "\u0085", "\u2028", "\u2029"])
+      expect(ownerHomeThreadTitle(`Revisar a #1457${separator}SEGREDO da segunda linha`, "s")).toBe("Revisar a #1457");
+    expect(ownerHomeThreadTitle("\n\n  Pedido\u2028resto", "s")).toBe("Pedido");
+    // A label is words in capitals: a PR number is not one.
+    expect(ownerHomeThreadTitle("PR #1459 (foo) bar baz", "s")).toBe("PR #1459 (foo) bar baz");
     expect(ownerHomeThreadTitle("INVESTIGAÇÃO + CORREÇÃO (core ravi, Opus, effort high): o hook falha", "s")).toBe(
       "Investigação + correção · o hook falha",
     );
@@ -194,6 +266,12 @@ describe("owner Home tab per person", () => {
     stateDir = null;
   });
 
+  it("keys the tab by the channel's own user id, without imposing one channel's format", () => {
+    expect(writeOwnerHomeTab("whatsapp-x", "5511900000000:12@lid", "threads")).toBe(false);
+    expect(writeOwnerHomeTab("whatsapp-x", "lid:5511900000000", "threads")).toBe(true);
+    expect(readOwnerHomeTab("whatsapp-x", "lid:5511900000000")).toBe("threads");
+  });
+
   it("keeps each person's tab apart, private to the owner of the file", () => {
     expect(readOwnerHomeTab("slack-main", "U1AAA")).toBe("overview");
     expect(writeOwnerHomeTab("slack-main", "U1AAA", "decisions")).toBe(true);
@@ -204,12 +282,14 @@ describe("owner Home tab per person", () => {
     expect(statSync(ownerHomeTabsFile("slack-main")).mode & 0o777).toBe(0o600);
   });
 
-  it("refuses a tab the layout does not know or a user id that is not Slack's, and writes nothing", () => {
+  it("refuses a tab the layout does not know or a user id that cannot be a plain key, and writes nothing", () => {
     for (const [user, tab] of [
       ["U1AAA", "admin"],
       ["U1AAA", "__proto__"],
       ["../../x", "decisions"],
-      ["u1aaa", "decisions"],
+      ["__proto__", "decisions"],
+      ["", "decisions"],
+      ["a".repeat(65), "decisions"],
     ] as const) {
       expect(writeOwnerHomeTab("slack-main", user, tab)).toBe(false);
     }
