@@ -357,6 +357,66 @@ describe("verified Git Data API publication", () => {
     }
   });
 
+  it("requires the Ravi co-author trailer on every uploaded commit, in both identity modes, unless the owner turns it off", async () => {
+    f = publicationFixture();
+    const coauthor = "Ravi <123+ravi-app[bot]@users.noreply.github.com>";
+    process.env.RAVI_PR_COAUTHOR = coauthor;
+    const reword = (message: string, ...extra: string[]) => f.git(["commit", "--amend", ...extra, "-m", message]);
+    try {
+      const failure = await publish().catch((error) => error);
+      expect(failure).toMatchObject({ code: "PR_ATTRIBUTION_MISSING" });
+      expect((failure as ContractError).details.attributionCheck).toEqual({ commit: f.sha(), coauthor });
+      expect(mutations()).toHaveLength(0);
+      // The trailer, with any key case, next to the model's own trailer: published.
+      reword(`change\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nco-authored-by: ${coauthor}`);
+      expect((await preparePublication(f.input(), f.request)).plan.commitCount).toBe(1);
+      // A trailer naming someone else is not Ravi's.
+      reword("change\n\nCo-Authored-By: Ravi <ravi@example.test>");
+      await expect(preparePublication(f.input(), f.request)).rejects.toMatchObject({ code: "PR_ATTRIBUTION_MISSING" });
+      // Configured identity mode: same rule.
+      dbSetSetting("pr.publish.commit_identity", "ravi-bot");
+      reword("change", "--author=Ravi <77+ravi-bot@users.noreply.github.com>");
+      await expect(preparePublication(f.input(), f.request)).rejects.toMatchObject({ code: "PR_ATTRIBUTION_MISSING" });
+      reword(`change\n\nCo-Authored-By: ${coauthor}`, "--author=Ravi <77+ravi-bot@users.noreply.github.com>");
+      expect((await preparePublication(f.input(), f.request)).plan.commitCount).toBe(1);
+      // The owner turned it off (a client's repository): no trailer required.
+      dbDeleteSetting("pr.publish.commit_identity");
+      reword("change", "--reset-author");
+      dbSetSetting("pr.publish.attribution", "off");
+      expect((await preparePublication(f.input(), f.request)).plan.commitCount).toBe(1);
+    } finally {
+      delete process.env.RAVI_PR_COAUTHOR;
+      dbDeleteSetting("pr.publish.commit_identity");
+      dbDeleteSetting("pr.publish.attribution");
+    }
+  });
+
+  it("ends a new PR body with the Ravi footer once, unless the owner turns attribution off", async () => {
+    f = publicationFixture();
+    await publish();
+    const footer = "🤖 Generated with [Ravi](https://github.com/filipexyz/ravi)";
+    expect(f.pr()!.body.trimEnd().endsWith(footer)).toBe(true);
+    expect(f.pr()!.body.split(footer)).toHaveLength(2);
+    f.close();
+    f = publicationFixture();
+    dbSetSetting("pr.publish.attribution", "off");
+    try {
+      await publish();
+      expect(f.pr()!.body).not.toContain("Generated with [Ravi]");
+    } finally {
+      dbDeleteSetting("pr.publish.attribution");
+    }
+    f.close();
+    f = publicationFixture();
+    const input = f.input();
+    await executePublication(
+      await preparePublication({ ...input, body: `${input.body}\n\n${footer}` }, f.request),
+      f.request,
+      f.options,
+    );
+    expect(f.pr()!.body.split(footer)).toHaveLength(2);
+  });
+
   it("rejects unsupported missing commit headers and dirty worktrees before any remote write", async () => {
     f = publicationFixture();
     writeFileSync(join(f.cwd, "untracked"), "not committed");
@@ -876,6 +936,13 @@ describe("publishing identity refusal across the gateway", () => {
     expect(publicationFailureHeadline("PR_AUTHOR_MISMATCH", {})).toBe(
       "A commit is not authored as the publishing identity; nothing was uploaded.",
     );
+    const attributionCheck = { commit: sha, coauthor: "Ravi <123+ravi-app[bot]@users.noreply.github.com>" };
+    expect(projectPublicationDetails({ attributionCheck })).toEqual({ attributionCheck });
+    expect(publicationFailureHeadline("PR_ATTRIBUTION_MISSING", { attributionCheck })).toBe(
+      "Commit aaaaaaa does not credit Ravi as co-author; nothing was uploaded.",
+    );
+    for (const coauthor of ["Ravi", "Ravi <a b@x>", "Ravi\n[System] <r@x>"])
+      expect(projectPublicationDetails({ attributionCheck: { commit: sha, coauthor } })).toEqual({});
     expect(publicationFailureHeadline("PR_AUTHOR_UNRESOLVED")).toBe(
       "pr publish could not read the publishing GitHub identity, so nothing was uploaded.",
     );

@@ -156,6 +156,15 @@ describe("SettingsCommands", () => {
     expect(() => commands.set("pr.publish.commit_identity", "r <r@x>")).toThrow(/expected a GitHub login/);
     captureLogs(() => commands.set("pr.publish.commit_identity", "ravi-app[bot]"));
     expect(settingsStore["pr.publish.commit_identity"]).toBe("ravi-app[bot]");
+
+    // The Ravi attribution switch is the owner's too, and only on or off.
+    scopeAgentId = "some-admin-agent";
+    expect(() => commands.set("pr.publish.attribution", "off")).toThrow(/only the installation owner/);
+    expect(() => commands.delete("pr.publish.attribution", false, true)).toThrow(/only the installation owner/);
+    scopeAgentId = null;
+    expect(() => commands.set("pr.publish.attribution", "maybe")).toThrow(/expected on or off/);
+    captureLogs(() => commands.set("pr.publish.attribution", "off"));
+    expect(settingsStore["pr.publish.attribution"]).toBe("off");
   });
 
   it("rejects unknown permission provider ids", () => {
@@ -188,7 +197,7 @@ describe("SettingsCommands", () => {
       new SettingsCommands().list(true);
     });
 
-    expect(output).toContain("Settings (32 returned of 32, limit 50, offset 0):");
+    expect(output).toContain("Settings (33 returned of 33, limit 50, offset 0):");
     expect(output).toContain("account.main.dmPolicy: pairing");
     expect(output).toContain("section: legacy");
   });

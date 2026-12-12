@@ -90,6 +90,11 @@
   `PR_AUTHOR_UNRESOLVED` with no upload). `bun test
   src/cli/commands/settings.test.ts` "lets only the installation owner set or
   delete the commit identity of pr publish, and only to a GitHub login".
+  `bun test src/pr/service.test.ts` "requires the Ravi co-author trailer on
+  every uploaded commit, in both identity modes, unless the owner turns it
+  off" and "ends a new PR body with the Ravi footer once, unless the owner
+  turns attribution off"; the settings test also refuses a non-owner and a
+  value other than on/off for `pr.publish.attribution`.
   "projects only a well-formed
   authorCheck and names commit and account in the headline" covers what
   crosses the gateway.

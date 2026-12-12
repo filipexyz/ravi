@@ -110,6 +110,17 @@ a success claim.
 - Only the installation owner (the operator at the host terminal, or the
   owner's own direct turn) sets or deletes `pr.publish.commit_identity`, and
   only to a GitHub login.
+- Ravi attribution, on unless the installation owner sets
+  `pr.publish.attribution=off`: every commit the publication uploads MUST
+  carry the trailer `Co-Authored-By: <Ravi co-author>` (key case ignored,
+  value compared without case), else the preflight fails with
+  `PR_ATTRIBUTION_MISSING` and `attributionCheck` (commit, trailer value)
+  before any upload; this applies in both identity modes. The Ravi co-author
+  is the public bot identity of the project's GitHub App, a constant in
+  `src/pr/contracts.ts` (still unset: while unset no trailer is required) or
+  `RAVI_PR_COAUTHOR` in the publishing process for a fork. A PR the
+  publication creates ends its body with the Ravi footer line, once; an
+  existing PR's body is not changed.
 - Bounds: 100 missing commits, 5,000 objects, 50 MiB total, 8 MiB per blob.
   Exceeding them fails.
 - The time budget scales with the upload and is never unbounded. The preflight

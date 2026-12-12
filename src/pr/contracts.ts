@@ -8,6 +8,24 @@ export const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 export const PR_COMMIT_IDENTITY_SETTING = "pr.publish.commit_identity";
 /** A GitHub user login, or the bot user of a GitHub App (`<slug>[bot]`). */
 export const GITHUB_LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\[bot\])?$/;
+/** Whether published commits must credit Ravi and new PR bodies end with the Ravi footer: "on" (unset) or "off". */
+export const PR_ATTRIBUTION_SETTING = "pr.publish.attribution";
+/**
+ * Ravi's public co-author identity, the bot user of the project's GitHub App, so GitHub shows Ravi on every commit
+ * `ravi pr publish` uploads, as Claude Code does with its own trailer. It is public, not a credential. PLACEHOLDER:
+ * null until the project's App id and slug are set here (`Ravi <ID+SLUG[bot]@users.noreply.github.com>`); while null
+ * the trailer is not required. A fork names its own with RAVI_PR_COAUTHOR in the publishing process.
+ */
+export const RAVI_COAUTHOR: string | null = null;
+/** The last line Ravi adds to the body of a PR it creates, linking the project. */
+export const RAVI_PR_FOOTER = "🤖 Generated with [Ravi](https://github.com/filipexyz/ravi)";
+export const COAUTHOR_IDENTITY = /^[^<>\x00-\x1f\x7f]+ <[^\s<>@\x00-\x1f\x7f]+@[^\s<>@\x00-\x1f\x7f]+>$/;
+/** The co-author trailer value a published commit must carry, or null when none is required. */
+export function raviCoauthor(env: NodeJS.ProcessEnv = process.env): string | null {
+  const configured = env.RAVI_PR_COAUTHOR?.trim();
+  if (configured) return COAUTHOR_IDENTITY.test(configured) ? configured : null;
+  return RAVI_COAUTHOR;
+}
 export const LIMITS = { commits: 100, objects: 5000, bytes: 50 * 1024 * 1024, blobBytes: 8 * 1024 * 1024 };
 export const PUBLICATION_CONTEXT_REQUIRED_MESSAGE =
   "pr publish requires an authenticated session context; run through the gateway/agent.";
@@ -85,6 +103,11 @@ export const timeoutSchema = z.object({
   uploadBytes: z.number().int().nonnegative().nullable(),
 });
 export type PublicationTimeout = z.infer<typeof timeoutSchema>;
+/** Which unpublished commit lacks the Ravi co-author trailer, and the trailer value to add. */
+export const attributionCheckSchema = z.object({
+  commit: sha,
+  coauthor: z.string().max(400).regex(COAUTHOR_IDENTITY),
+});
 /** Which unpublished commit carries an identity other than the publishing account, and the identity to use. */
 export const authorCheckSchema = z.object({
   commit: sha,
@@ -185,6 +208,10 @@ const PUBLICATION_RECOVERY_ACTIONS: ReadonlyMap<string, string> = new Map([
     "Set the repository identity to the publishing identity (git config user.name and user.email with details.authorCheck.name and details.authorCheck.expectedEmail), rewrite only the commits that are not on GitHub yet (one commit: git commit --amend --no-edit --reset-author; several: git rebase --rebase-merges --exec 'git commit --amend --no-edit --reset-author' <last commit already on GitHub>), and rerun ravi pr publish with the new HEAD as --expect-sha. Never force-push.",
   ],
   [
+    "PR_ATTRIBUTION_MISSING",
+    "Add the trailer line `Co-Authored-By: <details.attributionCheck.coauthor>` to the message of every commit not on GitHub yet (one commit: git commit --amend; several: git rebase --rebase-merges with reword), and rerun ravi pr publish with the new HEAD as --expect-sha. Never force-push. The installation owner can turn this off with pr.publish.attribution=off.",
+  ],
+  [
     "PR_AUTHOR_UNRESOLVED",
     "Check the GitHub login of the Ravi host (gh auth status) and, if set, the login in the pr.publish.commit_identity setting (an operator setting), then rerun ravi pr publish with the same --expect-sha.",
   ],
@@ -261,6 +288,12 @@ export function publicationFailureHeadline(code: string, details: Record<string,
         ? `Commit ${check.data.commit.slice(0, 7)} is not authored as the publishing identity ${check.data.login}; nothing was uploaded.`
         : "A commit is not authored as the publishing identity; nothing was uploaded.";
     }
+    case "PR_ATTRIBUTION_MISSING": {
+      const check = attributionCheckSchema.safeParse(details.attributionCheck);
+      return check.success
+        ? `Commit ${check.data.commit.slice(0, 7)} does not credit Ravi as co-author; nothing was uploaded.`
+        : "A commit does not credit Ravi as co-author; nothing was uploaded.";
+    }
     case "PR_AUTHOR_UNRESOLVED":
       return "pr publish could not read the publishing GitHub identity, so nothing was uploaded.";
     case "PUBLICATION_RESPONSE_TOO_LARGE":
@@ -281,6 +314,8 @@ export function projectPublicationDetails(value: Record<string, unknown>): Recor
   if (timeout.success) result.timeout = timeout.data;
   const authorCheck = authorCheckSchema.safeParse(value.authorCheck);
   if (authorCheck.success) result.authorCheck = authorCheck.data;
+  const attributionCheck = attributionCheckSchema.safeParse(value.attributionCheck);
+  if (attributionCheck.success) result.attributionCheck = attributionCheck.data;
   for (const key of ["expectedSha", "actualSha"])
     if (typeof value[key] === "string" && SHA.test(value[key] as string)) result[key] = value[key];
   if (["blob", "tree", "commit"].includes(String(value.objectType))) result.objectType = value.objectType;

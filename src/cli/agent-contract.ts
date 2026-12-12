@@ -548,6 +548,20 @@ function projectOperationalControls(details: unknown, op: string): Record<string
     /^[^\s<>@\x00-\x1f\x7f]+@[^\s<>@\x00-\x1f\x7f]+$/.test(check.expectedEmail)
   )
     controls.authorCheck = check;
+  // Which unpublished commit lacks the Ravi co-author trailer, and the trailer value.
+  const attributionCheck = read("attributionCheck");
+  const attribution = {
+    commit: safeDiagnosticField(attributionCheck, "commit"),
+    coauthor: safeDiagnosticField(attributionCheck, "coauthor"),
+  };
+  if (
+    typeof attribution.commit === "string" &&
+    /^[a-f0-9]{40}$/.test(attribution.commit) &&
+    typeof attribution.coauthor === "string" &&
+    attribution.coauthor.length <= 400 &&
+    /^[^<>\x00-\x1f\x7f]+ <[^\s<>@\x00-\x1f\x7f]+@[^\s<>@\x00-\x1f\x7f]+>$/.test(attribution.coauthor)
+  )
+    controls.attributionCheck = attribution;
   return controls;
 }
 

@@ -8,7 +8,17 @@ import { logger } from "../utils/logger.js";
 import { publishGhPr, type GhPrPublicationDeps } from "../hooks/gh-pr-publish.js";
 import type { GhWatchFollowContext } from "../hooks/gh-watch.js";
 import { publicationBudgetMs, publicationTimeoutError } from "./budget.js";
-import { planSchema, PR_COMMIT_IDENTITY_SETTING, prError, REPO, SHA, type PublicationPhase } from "./contracts.js";
+import {
+  planSchema,
+  PR_ATTRIBUTION_SETTING,
+  PR_COMMIT_IDENTITY_SETTING,
+  prError,
+  RAVI_PR_FOOTER,
+  raviCoauthor,
+  REPO,
+  SHA,
+  type PublicationPhase,
+} from "./contracts.js";
 import { LocalGit, planObjects } from "./git.js";
 import {
   commitSchema,
@@ -72,6 +82,7 @@ export async function preparePublication(
     throw prError("USAGE_ERROR", "PR title or body exceeds the publication limit.", {}, 2);
   const objects = await planObjects(git, request, repo, snapshot.sha);
   await requirePublishingIdentity(request, objects);
+  requireRaviAttribution(objects);
   const plan = planSchema.parse({
     repo,
     head: snapshot.head,
@@ -91,6 +102,35 @@ export async function preparePublication(
   return { input: { ...input, repo }, plan, objects, git };
 }
 export type PreparedPublication = Awaited<ReturnType<typeof preparePublication>>;
+
+/** Whether this installation credits Ravi on published commits and new PR bodies (`pr.publish.attribution`, default on). */
+export function raviAttributionOn(): boolean {
+  return dbGetSetting(PR_ATTRIBUTION_SETTING)?.trim().toLowerCase() !== "off";
+}
+
+/**
+ * With attribution on and a Ravi co-author defined, every commit this publication uploads must carry the trailer
+ * `Co-Authored-By: <Ravi co-author>`, so GitHub shows Ravi on it. Commits are uploaded byte for byte, so the trailer
+ * belongs in the local commit; a commit without it is refused before any upload. Commits GitHub holds are not checked.
+ */
+function requireRaviAttribution(objects: { type: string; sha: string; payload: Record<string, unknown> }[]) {
+  const coauthor = raviCoauthor();
+  if (!coauthor || !raviAttributionOn()) return;
+  const wanted = coauthor.toLowerCase();
+  for (const object of objects) {
+    if (object.type !== "commit") continue;
+    const message = String(object.payload.message ?? "");
+    const credited = message
+      .split("\n")
+      .some((line) => /^co-authored-by:/i.test(line.trim()) && line.trim().slice(15).trim().toLowerCase() === wanted);
+    if (credited) continue;
+    throw prError(
+      "PR_ATTRIBUTION_MISSING",
+      `Commit ${object.sha.slice(0, 7)} does not credit Ravi as co-author; nothing was uploaded.`,
+      { attributionCheck: { commit: object.sha, coauthor } },
+    );
+  }
+}
 
 /**
  * Every commit this publication uploads must carry a GitHub identity, so the history credits a real account and not a
@@ -310,8 +350,9 @@ export async function executePublication(
     if ((await readRef(request, plan.repo, plan.head)) !== plan.localSha)
       throw prError("REMOTE_REF_CHANGED", "Remote branch moved before PR publication.");
     partial.refPublished = true;
+    const footer = raviAttributionOn() && !input.body?.includes(RAVI_PR_FOOTER) ? `\n${RAVI_PR_FOOTER}\n` : "";
     const body = input.body
-      ? `${input.body}\n\nPublication: Git Data API via ravi pr publish; head ${plan.localSha}. No git push or pre-push hook was run by this command. Validation is described above and in CI.\n`
+      ? `${input.body}\n\nPublication: Git Data API via ravi pr publish; head ${plan.localSha}. No git push or pre-push hook was run by this command. Validation is described above and in CI.\n${footer}`
       : undefined;
     const published = await publishGhPr(
       {
