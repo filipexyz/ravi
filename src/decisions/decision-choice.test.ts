@@ -545,8 +545,16 @@ describe("a decision wait's question", () => {
     expect(cut("a".repeat(71), "")).toBe(`${"a".repeat(69)}…`);
   });
 
-  it("--options: a choice whose first grapheme does not fit a button keeps the plain-text question", () => {
+  it("--options: a choice that must be abbreviated and whose first grapheme does not fit beside the ellipsis keeps the plain-text question", () => {
     // One letter with 70 combining accents: one grapheme of 71 code units, under the 160 a choice may have.
+    // On the boundary: a first grapheme of 70 units is the whole button when nothing needs cutting, but one more
+    // letter means abbreviating, and only 69 units are left beside the ellipsis.
+    const seventy = `a${"\u0301".repeat(69)}`;
+    expect(seventy.length).toBe(70);
+    expect(
+      decisionWaitQuestion({ report: "x", ask: "Faço?", options: [seventy, "sim"] }).choice?.options[0]?.label,
+    ).toBe(seventy);
+    expect(decisionWaitQuestion({ report: "x", ask: "Faço?", options: [`${seventy}b`, "sim"] }).choice).toBeNull();
     const wide = `a${"\u0301".repeat(70)}`;
     expect(wide.length).toBe(71);
     expect(decisionWaitQuestion({ report: "x", ask: "Faço?", options: [wide, "sim"] })).toEqual({
@@ -570,7 +578,7 @@ describe("a decision wait's question", () => {
     );
   });
 
-  it("--options: invisible characters are refused raw, before the flags are normalized", () => {
+  it("--options: invisible characters in the flags are refused before anything is sent", () => {
     const refused = (input: Parameters<typeof decisionWaitQuestion>[0]) => {
       try {
         decisionWaitQuestion(input);
