@@ -60,7 +60,7 @@ A session MUST NOT be eligible when all of the following are true:
 
 ## Event Contract
 
-- Daemon boot MUST emit a restart resume event to every eligible session.
+- Daemon boot MUST emit a restart resume event to every eligible session. On a paired forward update the narrower eligibility rules in `daemon/restart/crash-recovery` apply. A planned skip MUST NOT be counted as delivery or suppress the separate lost-background-task check.
 - The event MUST be delivered as a session input, not as a direct channel output.
 - The event MUST be persisted in session history/trace like other system commands.
 - The event MUST include restart reason/message when available.

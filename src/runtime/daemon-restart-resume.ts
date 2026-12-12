@@ -203,6 +203,8 @@ export function resolveCrashRecoveryRestartResumeDecision(input: {
 }
 
 interface DaemonRestartResumePromptInput {
+  excludePendingIds?: string[];
+  plannedUpdate?: boolean;
   restartEpoch: string;
   reason: string;
   sessionKey: string;
@@ -234,17 +236,31 @@ export function buildDaemonRestartResumePrompt(
     prompt: pendingOnly
       ? `[System] Daemon reiniciou (${input.reason}). Processe somente as mensagens pendentes duráveis anexadas; não continue o turn interrompido.`
       : input.mode === "verify_continue"
-        ? buildVerifyContinueText(input.reason, input.evidence ?? [])
+        ? input.plannedUpdate
+          ? updateReconciliationText()
+          : buildVerifyContinueText(input.reason, input.evidence ?? [])
         : `[System] Daemon reiniciou (${input.reason}). Continue de onde parou.`,
     deliveryBarrier: "after_response",
     deliveryBarrierSource: "default",
     _daemonRestartResume: {
       restartEpoch: input.restartEpoch,
       sessionKey: input.sessionKey,
+      ...(input.excludePendingIds?.length ? { excludePendingIds: input.excludePendingIds } : {}),
       ...(pendingOnly ? { pendingOnly: true } : {}),
+      ...(input.plannedUpdate && input.mode === "verify_continue" ? { updateContinuation: true } : {}),
       ...(runtimeProvider ? { runtimeProvider: runtimeProvider as RuntimeProviderId } : {}),
     },
   };
+}
+
+function updateReconciliationText(): string {
+  return [
+    "[System] O update interrompeu um turno autorizado. Confira o último estado durável da sessão, das tarefas, das threads filhas, dos jobs e dos acompanhamentos de CI e release.",
+    "Verifique na origem o resultado de cada efeito incerto antes de agir. Se não puder confirmar que falta, não repita.",
+    "Respeite cancelamentos, pausas, aprovações, decisões humanas e esperas externas. Preserve os acompanhamentos existentes.",
+    "Continue uma única vez só o próximo passo comprovadamente pendente e já autorizado, sem pedir retomada.",
+    "Se já terminou, foi entregue, está em andamento ou depende de evento externo, fique em silêncio.",
+  ].join(" ");
 }
 
 function buildVerifyContinueText(reason: string, evidence: string[]): string {
@@ -341,6 +357,8 @@ function describeUnsafeSnapshotEvidence(metadata?: Record<string, unknown>): str
 }
 
 export interface DaemonRestartSessionEventInput {
+  updateHeld?: boolean;
+  plannedUpdate?: boolean;
   restartEpoch: string;
   reason: string;
   sessionName: string;
@@ -369,6 +387,7 @@ export interface DaemonRestartSessionEventDeps {
    * Without it, an unsafe snapshot keeps the notice-only path. The delivery
    * ledger keeps this to one event per restart epoch and session.
    */
+  bindUpdateCohort?(snapshot: DaemonRestartSessionSnapshotRecord): string | undefined;
   judgeInterruptedAttempt?(input: { attemptId: string }): RestartAttemptVerdict;
 }
 
@@ -413,7 +432,81 @@ function snapshotInterruptedAttemptId(snapshot?: DaemonRestartSessionSnapshotRec
   return cleanString(metadata[DAEMON_RESTART_INTERRUPTED_ATTEMPT_METADATA_KEY]);
 }
 
+/** Never synthesize work from recency, the fallback caller or a completed turn. */
+function planUpdateSnapshot(
+  input: DaemonRestartSessionEventInput,
+  deps: DaemonRestartSessionEventDeps,
+): {
+  decision: CrashRecoveryRestartResumeDecision;
+  authority?: RestartTurnAuthorityFields;
+  excludePendingIds?: string[];
+} | null {
+  const snapshot = input.snapshot;
+  if (
+    !snapshot?.nonIdle ||
+    input.snapshotEligible === false ||
+    snapshot.restartEpoch !== input.restartEpoch ||
+    snapshot.sessionKey !== input.sessionKey ||
+    snapshot.sessionName !== input.sessionName
+  )
+    return null;
+  const meta = snapshot.metadata;
+  const pending = snapshot.pendingMessageCount > 0;
+  const pendingOnly = { mode: "pending_only", publish: true, reason: "pending_only" } as const;
+  // Terminal, capacity-retry and not-yet-started snapshots already contain
+  // only independent envelopes. The dispatcher must not append 'continue'.
+  if (
+    meta?.turnActive !== true ||
+    meta.crashRecoveryTerminalStatus ||
+    (meta.crashRecoveryRestartResumeMode === "pending_only" &&
+      !snapshotInterruptedAttemptId(snapshot) &&
+      !meta.updateAttemptId)
+  ) {
+    return pending ? { decision: pendingOnly } : null;
+  }
+  const safety = asRecord(meta.crashRecoveryReplaySafety);
+  const currentIds = Array.isArray(meta.currentTurnPendingIds)
+    ? meta.currentTurnPendingIds.filter((id): id is string => typeof id === "string" && id.length > 0)
+    : [];
+  const held = input.updateHeld || meta.updateHold || meta.pendingAbort || meta.currentTurnSuperseded;
+  const attemptId =
+    cleanString(meta.updateAttemptId) ??
+    snapshotInterruptedAttemptId(snapshot) ??
+    (safety?.durableBinding === "active" && safety.replayable === true ? deps.bindUpdateCohort?.(snapshot) : undefined);
+  if (!held && pending && safety?.durableBinding === "none" && safety.replayable === true && !attemptId) {
+    return { decision: pendingOnly };
+  }
+  const verdict = !held && attemptId ? deps.judgeInterruptedAttempt?.({ attemptId }) : undefined;
+  if (verdict?.kind === "resume") {
+    // Only the host's replay-safe original cohort may be delivered as-is.
+    // Otherwise send a new reconciliation turn and keep the original out.
+    if (
+      pending &&
+      safety?.replayable === true &&
+      verdict.attempt.metadata?.toolEffectFence === "host_write_ahead" &&
+      !verdict.attempt.startedTool &&
+      !verdict.attempt.materializedOutput &&
+      !verdict.attempt.metadata?.inputMutated
+    ) {
+      return { decision: pendingOnly };
+    }
+    return {
+      decision: { mode: "verify_continue", publish: true, reason: "verify_continue" },
+      authority: verdict.authority,
+      excludePendingIds: currentIds,
+    };
+  }
+  if (pending && (safety?.replayable === false || currentIds.length > 0)) {
+    return { decision: pendingOnly, excludePendingIds: currentIds };
+  }
+  if (verdict?.kind === "notice" && verdict.fenceReason !== "resume_loop") {
+    return { decision: { mode: "skip", publish: false, reason: verdict.fenceReason } };
+  }
+  return null;
+}
+
 export type DaemonRestartSessionEventOutcome =
+  | { status: "skipped_update" }
   | { status: "already_delivered" }
   | { status: "skipped_terminal_task" }
   | {
@@ -456,23 +549,29 @@ export async function deliverDaemonRestartSessionEvent(
   let evidence: string[] = [];
   const snapshotAuthority = restoreRestartTurnAuthority(snapshot?.metadata?.[RESTART_TURN_AUTHORITY_METADATA_KEY]);
   let authority: RestartTurnAuthorityFields | undefined;
-  const interruptedAttemptId =
-    decision.reason === "unsafe_snapshot" || decision.reason === "pending_only"
-      ? snapshotInterruptedAttemptId(snapshot)
-      : undefined;
-  if (interruptedAttemptId && deps.judgeInterruptedAttempt) {
-    const verdict = deps.judgeInterruptedAttempt({ attemptId: interruptedAttemptId });
-    log.info("Restart snapshot interrupted attempt verdict", {
-      ...logContext,
-      attemptId: interruptedAttemptId,
-      verdict: verdict.kind === "skip" ? `skip:${verdict.reason}` : verdict.kind,
-    });
-    if (verdict.kind === "resume") {
-      decision = { mode: "verify_continue", publish: true, reason: "verify_continue" };
-      evidence = describeUnsafeSnapshotEvidence(snapshot?.metadata);
-      authority = verdict.authority;
-    } else if (verdict.kind === "notice" && !decision.publish) {
-      decision = { mode: "skip", publish: false, reason: verdict.fenceReason };
+  let excludePendingIds: string[] | undefined;
+  if (input.plannedUpdate) {
+    const plan = planUpdateSnapshot(input, deps);
+    if (!plan) return { status: "skipped_update" };
+    decision = plan.decision;
+    authority = plan.authority;
+    excludePendingIds = plan.excludePendingIds;
+  } else if (decision.reason === "unsafe_snapshot" || decision.reason === "pending_only") {
+    const attemptId = snapshotInterruptedAttemptId(snapshot);
+    if (attemptId && deps.judgeInterruptedAttempt) {
+      const verdict = deps.judgeInterruptedAttempt({ attemptId });
+      log.info("Restart snapshot interrupted attempt verdict", {
+        ...logContext,
+        attemptId,
+        verdict: verdict.kind === "skip" ? `skip:${verdict.reason}` : verdict.kind,
+      });
+      if (verdict.kind === "resume") {
+        decision = { mode: "verify_continue", publish: true, reason: "verify_continue" };
+        evidence = describeUnsafeSnapshotEvidence(snapshot?.metadata);
+        authority = verdict.authority;
+      } else if (verdict.kind === "notice" && !decision.publish) {
+        decision = { mode: "skip", publish: false, reason: verdict.fenceReason };
+      }
     }
   }
   if (decision.mode === "continue") {
@@ -501,6 +600,8 @@ export async function deliverDaemonRestartSessionEvent(
       reason: input.reason,
       sessionKey,
       mode: decision.mode,
+      plannedUpdate: input.plannedUpdate,
+      excludePendingIds,
       runtimeProvider,
       evidence,
       taskBarrierTaskId: cleanString(snapshot?.metadata?.currentTaskBarrierTaskId),

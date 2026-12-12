@@ -123,6 +123,10 @@ export interface DaemonRestartResumePromptMetadata {
   pendingOnly?: true;
   /** Restart notice for a fenced resume: deliver only this prompt; never hydrate persisted pending work. */
   noticeOnly?: true;
+  /** A reconciliation of interrupted work, never a restart notice. */
+  updateContinuation?: true;
+  /** Omit the consumed or held cohort when hydrating queued successors. */
+  excludePendingIds?: string[];
   /**
    * Last-used / live provider captured on the restart snapshot. Resume selection
    * treats this as a last-used hint, not a launch override.

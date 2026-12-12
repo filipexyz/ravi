@@ -69,6 +69,7 @@ import {
   runtimeTurnActorKey,
   hasDeliverableRuntimeMessages,
   prepareRuntimeInterruptSuccessor,
+  turnHasOpenApprovalRequest,
   pendingApprovalHoldNotice,
   pendingApprovalHoldNoticeTarget,
   shouldInterruptRuntimeForIncoming,
@@ -558,6 +559,17 @@ export class RuntimeSessionDispatcher {
           compacting: session.compacting,
           toolRunning: session.toolRunning,
           pendingAbort: session.pendingAbort,
+          updateHold: Boolean(
+            session.internalAbortReason ||
+              session.abortController.signal.aborted ||
+              session.pendingAbort ||
+              session.currentTurnSuperseded ||
+              (session.turnActive && turnHasOpenApprovalRequest(sessionName, session, true)),
+          ),
+          updateAttemptId:
+            session.turnActive && !terminalTurnConsumed && !hasScheduledCapacityRetry
+              ? (session.currentCrashRecoveryAttemptId ?? null)
+              : null,
           pendingWake: session.pendingWake,
           currentSource: session.currentSource ? cloneRuntimeMessageTarget(session.currentSource) : null,
           currentToolName: session.currentToolName ?? null,
@@ -2056,9 +2068,12 @@ export class RuntimeSessionDispatcher {
     }
 
     const sessionKey = restartResume.sessionKey ?? sessionEntry?.sessionKey ?? sessionName;
+    const excluded = new Set(restartResume.excludePendingIds ?? []);
     const pendingMessages = restartResume.noticeOnly
       ? []
-      : normalizePersistedRuntimeMessages(dbGetDaemonRestartPendingMessages(restartResume.restartEpoch, sessionKey));
+      : normalizePersistedRuntimeMessages(
+          dbGetDaemonRestartPendingMessages(restartResume.restartEpoch, sessionKey),
+        ).filter((message) => !message.pendingId || !excluded.has(message.pendingId));
     if (pendingMessages.length === 0 && restartResume.pendingOnly) {
       return null;
     }

@@ -129,3 +129,7 @@ bun test src/daemon-stdin.test.ts
 bun run typecheck
 bun run build
 ```
+
+## Paired forward update
+
+Run `bun test src/runtime/update-recovery.test.ts src/runtime/restart-turn-recovery.test.ts src/runtime/restart-snapshot-redelivery.test.ts src/runtime/restart-background-tasks.test.ts` in isolated state. Check the paired epoch and PID, stale and conflicting intent, the ordinary notice control, consumed output, safe single delivery, interrupted verification across updates, missing authority, queued successors and held work. No live service restart is needed.

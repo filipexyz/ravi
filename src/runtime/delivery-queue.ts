@@ -792,27 +792,32 @@ export function shouldInterruptRuntimeForIncoming(
   return { interrupt: true, reason: "response" };
 }
 
-function turnHasOpenApprovalRequest(sessionName: string, session: RuntimeHostStreamingSession): boolean {
-  return turnOpenApprovalRequestTypes(sessionName, session).length > 0;
+export function turnHasOpenApprovalRequest(
+  sessionName: string,
+  session: RuntimeHostStreamingSession,
+  onUnreadable = false,
+): boolean {
+  const types = turnOpenApprovalRequestTypes(sessionName, session);
+  return types === null ? onUnreadable : types.length > 0;
 }
 
 /** The types of the requests still waiting for a person under this turn's credential; none when it has none. */
 function turnOpenApprovalRequestTypes(
   sessionName: string,
   session: RuntimeHostStreamingSession,
-): ApprovalRequestType[] {
+): ApprovalRequestType[] | null {
   const key = session.currentRuntimeContextKey;
   if (!key) return [];
   let contextId: string | undefined;
   try {
     contextId = dbGetContextByKey(key)?.contextId;
-    if (!contextId) return [];
+    if (!contextId) return null;
     return openApprovalRequestTypesForCaller(contextId, Date.now());
   } catch (error) {
     // Reading state must not hold a person's message: keep the old behavior.
     // The context id names the credential without exposing its key.
     log.warn("Could not read open approvals for the turn", { sessionName, contextId: contextId ?? null, error });
-    return [];
+    return null;
   }
 }
 
@@ -831,7 +836,7 @@ export const PENDING_QUESTION_HOLD_NOTICE =
  * can no longer be read.
  */
 export function pendingApprovalHoldNotice(sessionName: string, session: RuntimeHostStreamingSession): string {
-  const types = turnOpenApprovalRequestTypes(sessionName, session);
+  const types = turnOpenApprovalRequestTypes(sessionName, session) ?? [];
   return types.length > 0 && types.every((type) => type === "elicitation")
     ? PENDING_QUESTION_HOLD_NOTICE
     : PENDING_APPROVAL_HOLD_NOTICE;

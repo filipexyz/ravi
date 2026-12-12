@@ -75,6 +75,7 @@ export function isRestartResumeAttempt(attempt: Pick<RuntimeTurnAttemptRecord, "
 }
 
 export type RestartAttemptSkipReason =
+  | "update_held"
   | "attempt_missing"
   | "turn_completed"
   | "superseded"
@@ -106,6 +107,7 @@ export type RestartAttemptVerdict =
 export function judgeRestartInterruptedAttempt(
   attempt: RuntimeTurnAttemptRecord | null,
   reader: { hasLaterAttempt(attempt: RuntimeTurnAttemptRecord): boolean },
+  plannedUpdate = false,
 ): RestartAttemptVerdict {
   if (!attempt) {
     return { kind: "skip", reason: "attempt_missing" };
@@ -122,7 +124,9 @@ export function judgeRestartInterruptedAttempt(
     attempt,
     restoreRestartTurnAuthority(attempt.metadata?.[RESTART_TURN_AUTHORITY_METADATA_KEY]),
   );
-  if (isRestartResumeAttempt(attempt)) {
+  const continuingUpdate =
+    plannedUpdate && isRestartResumeAttempt(attempt) && attempt.metadata?.updateContinuation === true;
+  if (isRestartResumeAttempt(attempt) && !continuingUpdate) {
     // This turn was itself a restart resume and the daemon went down again:
     // resuming once more could loop on whatever brought the daemon down.
     return {
@@ -135,7 +139,10 @@ export function judgeRestartInterruptedAttempt(
   if (SCHEDULED_TURN_ORIGINS.has(attempt.originKind)) {
     return { kind: "skip", reason: "origin_scheduled", attempt };
   }
-  if (!RESUMABLE_TURN_ORIGINS.has(attempt.originKind)) {
+  if (
+    !RESUMABLE_TURN_ORIGINS.has(attempt.originKind) &&
+    !(continuingUpdate && attempt.originKind === "daemon-restart")
+  ) {
     return { kind: "skip", reason: "origin_not_resumable", attempt };
   }
   if (!restored.ok) {
@@ -197,6 +204,7 @@ function crossCheckTurnOrigin(
  * notice) with the turn's recorded authority envelope and its recorded source.
  */
 export function buildOrphanedRestartTurnInput(input: {
+  plannedUpdate?: boolean;
   restartEpoch: string;
   reason: string;
   verdict: RestartAttemptVerdict & { kind: "resume" | "notice" };
@@ -211,6 +219,7 @@ export function buildOrphanedRestartTurnInput(input: {
           reason: input.reason,
           sessionKey: attempt.sessionKey,
           mode: "verify_continue",
+          plannedUpdate: input.plannedUpdate,
           runtimeProvider,
           evidence: describeInterruptedAttemptEvidence(attempt),
           taskBarrierTaskId: attempt.taskBarrierTaskId ?? undefined,
@@ -241,6 +250,7 @@ interface RecoveryPlan {
 }
 
 export interface OrphanedRestartTurnDeps {
+  updateState?(attempt: RuntimeTurnAttemptRecord): "held" | "planned" | undefined;
   now(): number;
   /** Boots that may own orphaned attempts: `active` and `abandoned`. */
   listBootEpochs(): RuntimeBootEpochRecord[];
@@ -380,7 +390,7 @@ export async function recoverOrphanedRestartTurns(
     outcome.retryAt = Math.max(outcome.retryAt ?? 0, boot.leaseExpiresAt);
   }
   for (const attempt of scan.waitingAttempts) {
-    if (!wouldResumeWaitingAttempt(attempt)) continue;
+    if (!wouldResumeWaitingAttempt(attempt) && deps.updateState?.(attempt) !== "planned") continue;
     if (!outcome.pendingSessionKeys.includes(attempt.sessionKey)) {
       outcome.pendingSessionKeys.push(attempt.sessionKey);
       outcome.pending.push(attempt.sessionName ?? attempt.sessionKey);
@@ -492,7 +502,7 @@ function planRecovery(
   restartEpoch: string,
   attempt: RuntimeTurnAttemptRecord,
   sessionName: string | null,
-  deps: Pick<OrphanedRestartTurnDeps, "hasDelivery" | "isTerminalTaskSession" | "hasLaterAttempt">,
+  deps: Pick<OrphanedRestartTurnDeps, "hasDelivery" | "isTerminalTaskSession" | "hasLaterAttempt" | "updateState">,
 ): RecoveryPlan {
   if (deps.hasDelivery(restartEpoch, attempt.sessionKey)) {
     // The restart snapshot already resumed or notified this session.
@@ -504,7 +514,9 @@ function planRecovery(
   if (deps.isTerminalTaskSession(sessionName, attempt.taskBarrierTaskId)) {
     return { decision: "ignore_stale", reasonCode: "terminal_task", action: "none" };
   }
-  const verdict = judgeRestartInterruptedAttempt(attempt, deps);
+  const update = deps.updateState?.(attempt);
+  if (update === "held") return { decision: "ignore_stale", reasonCode: "update_held", action: "none" };
+  const verdict = judgeRestartInterruptedAttempt(attempt, deps, update === "planned");
   switch (verdict.kind) {
     case "resume":
       return { decision: "resume", reasonCode: "verify_continue", action: "publish_verify_continue", verdict };

@@ -31,7 +31,7 @@ Restart should also preserve work continuity for other sessions that were active
 - `-m` / `--message` MUST remain required.
 - Restart context SHOULD be captured transparently from the current runtime context.
 - Users SHOULD NOT need to pass a manual notify-session flag for normal restarts.
-- Daemon boot MUST emit a restart resume event to every non-idle session that had runtime activity or pending work less than 1 hour before restart.
+- Except for consumed or held snapshots on a paired forward update (see `daemon/restart/crash-recovery`), daemon boot MUST emit a restart resume event to every non-idle session that had runtime activity or pending work less than 1 hour before restart.
 - Daemon boot MUST NOT emit restart resume events to idle sessions or to sessions whose eligible activity is older than 1 hour.
 - Restart resume events MUST be delivered as session inputs, not direct channel sends.
 - `restart-reason.txt` MUST live in the Ravi state directory (`RAVI_STATE_DIR`, `~/.ravi` by default), for the daemon, the operator CLI and the detached restart worker alike.

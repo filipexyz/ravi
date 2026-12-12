@@ -173,6 +173,33 @@ describe("orphaned turn recovery after an unclean restart", () => {
     expect(lost.skipped).toEqual([expect.objectContaining({ attemptId: "attempt-1", reason: "claimed_elsewhere" })]);
   });
 
+  it("claims an interrupted update reconciliation only on another paired update", async () => {
+    createLiveBoot();
+    createBoot("boot-update");
+    createAttempt({
+      attemptId: "update-again",
+      bootEpoch: "boot-update",
+      originKind: "daemon-restart",
+      metadata: { restartResume: true, updateContinuation: true },
+    });
+    const { deps, deliveries } = harness();
+    deps.updateState = () => "planned";
+    await recover(deps);
+    await recover(deps);
+    expect(deliveries.map((d) => d.kind)).toEqual(["resume"]);
+  });
+
+  it("a held orphan is claimed without a new instruction", async () => {
+    createLiveBoot();
+    createBoot("boot-held");
+    createAttempt({ attemptId: "held", bootEpoch: "boot-held" });
+    const { deps, deliveries } = harness();
+    deps.updateState = () => "held";
+    await recover(deps);
+    expect(deliveries).toHaveLength(0);
+    expect(getRuntimeTurnAttempt("held")?.recoveryClaimId).toBeTruthy();
+  });
+
   it("only notifies a turn that was itself a restart resume, so a crashing turn cannot loop", async () => {
     createLiveBoot();
     createBoot("boot-dead");

@@ -852,16 +852,25 @@ describe("runtime request durable attempt preparation", () => {
   });
 
   it.each([
-    { label: "a restart resume", restartResume: true },
-    { label: "an ordinary prompt", restartResume: false },
-  ])("marks the durable attempt of $label so restart recovery cannot loop on it", async ({ restartResume }) => {
+    { label: "an update reconciliation", restartResume: true, update: true },
+    { label: "a restart resume", restartResume: true, update: false },
+    { label: "an ordinary prompt", restartResume: false, update: false },
+  ])("marks the durable attempt of $label so restart recovery cannot loop on it", async ({ restartResume, update }) => {
     const sessionCwd = stateDir!;
     const streamingSession = traceStreamingSession();
     streamingSession.pendingMessages = [
       createQueuedRuntimeUserMessage({
         prompt: "persist me",
         source: traceSource,
-        ...(restartResume ? { _daemonRestartResume: { restartEpoch: "epoch-1", sessionKey: TRACE_SESSION_KEY } } : {}),
+        ...(restartResume
+          ? {
+              _daemonRestartResume: {
+                restartEpoch: "epoch-1",
+                sessionKey: TRACE_SESSION_KEY,
+                ...(update ? { updateContinuation: true as const } : {}),
+              },
+            }
+          : {}),
         _turnOrigin: {
           protocol: "ravi.runtime.turn-origin",
           schemaVersion: 1,
@@ -918,6 +927,7 @@ describe("runtime request durable attempt preparation", () => {
       v: 1,
       _turnOrigin: { producer: "session-relay", callerContextId: "ctx_caller" },
     });
+    expect(attemptInput?.metadata?.updateContinuation).toBe(update ? true : undefined);
     if (restartResume) {
       expect(attemptInput?.metadata?.[RESTART_RESUME_ATTEMPT_METADATA_KEY]).toBe(true);
     } else {

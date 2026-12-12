@@ -890,6 +890,7 @@ describe("update command helpers", () => {
             {
               bunPath: process.execPath,
               assertPrepared: () => "ready" as const,
+              plannedUpdate: true,
               // Real clock here; the window has its own tests (src/update-preflight.test.ts).
               stabilityWindowMs: 0,
               runnerEnv: () => ({ RAVI_CHANNELS_CONSUME_OUTBOUND: "1" }),
@@ -923,7 +924,13 @@ describe("update command helpers", () => {
                     pid,
                     startedAt,
                   });
+                  if (name === "ravi") {
+                    const checkpoint = JSON.parse(readFileSync(join(stateDir, "restart-reason.txt"), "utf8"));
+                    expect(checkpoint.predecessorPid).toBe(10);
+                    expect(options?.env?.RAVI_UPDATE_RESTART_EPOCH).toBe(checkpoint.restartEpoch);
+                  }
                   if (name === "ravi-channels") {
+                    expect(options?.env?.RAVI_UPDATE_RESTART_EPOCH).toBe("");
                     expect(options?.env?.RAVI_CHANNELS_CONSUME_OUTBOUND).toBe("1");
                   }
                   expect(options?.env?.RAVI_PM2_EXECUTABLE).toBe(process.execPath);

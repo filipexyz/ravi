@@ -129,6 +129,18 @@ attempt stays terminal. Historical retry state alone MUST NOT grant this
 exception; the live scheduling checkpoint must match the failed input cohort
 and remain free of abort, supersession, tool, output, or input-mutation fences.
 
+### Planned forward update
+
+The paired forward update checkpoint defined by `cli/update` is a distinct recovery boundary. Its rules take precedence over the ordinary notice and loop rules below.
+
+- Boot MUST reconcile only the session and agent that own an eligible snapshot or an orphan of the recorded predecessor. It MUST NOT manufacture work from the fallback caller, a previous response, a recent session, children, a follow, a running job or a release dependency.
+- A consumed provider turn (including `complete` with materialized output) MUST NOT be resent or generate a request to resume. Queued successors and scheduled capacity retries keep their own envelopes and deadlines. Each safe original cohort MUST be hydrated at most once per epoch without an appended generic prompt.
+- A shutdown-interrupted attempt MUST be checked against the durable ledger, identity, task, later attempts, authority and wait state. A stop, supersession, terminal task, open handoff, decision or recorded approval wait MUST NOT become permission to proceed. Independent successors remain separate. No wake in this path acknowledges a wait, cancels a job or changes CI, child or release ownership.
+- If effects are possible, the runtime MUST exclude the physical input and issue only a verification turn under the recorded authority. It directs the session to check outcomes at the source before any write, act only on the proven missing authorized step, and respect human pauses and external dependencies. It MUST NOT infer delivery from emission. Unconfirmed effects must not be repeated.
+- A later paired update may interrupt that verification. Only a recorded update continuation with readable authority can pass the restart loop fence again. Ordinary restarts retain their loop fence. Orphans retain their lease, claim and latest-attempt requirements. The graceful path uses the epoch/session ledger and a stable message id.
+
+### Ordinary restart notices
+
 Suppressing continuation MUST NOT suppress the restart notice. A `skip` decision (`unsafe_snapshot`, `missing_snapshot`, `ineligible_snapshot`, `resume_loop`, or an `authority_*` fence) MUST still deliver one notice-only session input, marked `_daemonRestartResume.noticeOnly`, that carries the restart reason, says why the interrupted work was not resumed, and tells the agent not to continue or repeat that work on its own. The dispatcher MUST NOT hydrate a snapshot's persisted pending work into a notice-only input. A dedicated task session whose task is no longer active receives neither a resume nor a notice. A caller whose own interrupted attempt is still waiting for the previous boot's lease to expire gets its notice only after the orphaned-turn pass, and only if that pass delivered nothing to it. The notice also lists the sessions that resume on their own.
 
 Provider-owned ambiguous-turn reconciliation is distinct from generic replay. The host MAY retain an unsafe current turn solely for a live provider handle that advertises `reconcile_by_client_message_id`; the adapter MUST reattach or hydrate the matching native turn and MUST NOT issue another provider start after a failed/interrupted match without separate terminal replay authority. A provider without that advertised strategy MUST receive only replay-safe current input or independent successors.

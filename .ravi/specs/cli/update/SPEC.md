@@ -109,6 +109,12 @@ normative: true
   recorded PATH no longer has it. Only PATH is carried: every other variable
   still follows the caller, and the retained runtime context is still cleared.
 
+## Forward update checkpoint
+
+Under the update lock, a forward replacement of an online daemon MUST pair the predecessor stop and successor launch with one fresh restart epoch. Before removing the predecessor, the supervisor creates the state directory's restart reason exclusively, preserving an existing caller's file. It records the predecessor PID, creation time and epoch. It supplies that epoch to the daemon launch through the PM2 allowlist. The runner does not use it. Operator rollback MUST NOT issue a forward update checkpoint.
+
+Only a consumed checkpoint matching that launch within the one-hour window, with a valid predecessor PID and no caller override, selects the planned path in `daemon/restart/crash-recovery`. Neither a restart message, a version change, a leftover environment variable nor a previous update result qualifies.
+
 ## Waypoint and stability (supervisor)
 
 These rules run in the supervisor, which is the target release's bundle, so

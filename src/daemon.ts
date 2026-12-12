@@ -147,6 +147,14 @@ import {
   type NatsExposureReport,
 } from "./security/nats-exposure.js";
 import { tightenStateDirPermissions } from "./security/state-dir-permissions.js";
+import {
+  bindUpdateCohort,
+  judgeUpdateSnapshotAttempt,
+  updateAttemptState,
+  updateSessionMatches,
+  hasUpdateWait,
+} from "./runtime/update-recovery.js";
+import { plannedUpdatePredecessor, UPDATE_EPOCH_ENV } from "./runtime/planned-update.js";
 import { anchorStateDirEnv, getRestartReasonPath, resolveBootRestartReason } from "./runtime/restart-reason.js";
 import { getRaviStateDir } from "./utils/paths.js";
 
@@ -157,6 +165,10 @@ const log = logger.child("daemon");
 
 // Pin a relative RAVI_STATE_DIR to this process cwd before anything reads it or starts a child.
 anchorStateDirEnv(process.env, process.cwd());
+
+// A launch fact, never read from the state .env or inherited by tools.
+const launchUpdateEpoch = process.env[UPDATE_EPOCH_ENV];
+delete process.env[UPDATE_EPOCH_ENV];
 
 // Load environment from ~/.ravi/.env
 function loadEnvFile() {
@@ -194,6 +206,7 @@ const RESTART_REASON_FILE = getRestartReasonPath();
 const RESTART_RESUME_WINDOW_MS = 60 * 60 * 1000;
 
 type RestartReasonInfo = {
+  updatePredecessorPid?: number;
   reason: string;
   sessionName?: string;
   restartEpoch: string;
@@ -201,6 +214,7 @@ type RestartReasonInfo = {
 };
 
 type RestartReasonFile = {
+  predecessorPid?: number;
   reason?: string;
   sessionName?: string;
   restartEpoch?: string;
@@ -239,6 +253,9 @@ function readRestartReasonInfo(options: { consume?: boolean; ensureEpoch?: boole
     const createdAt = parsed.createdAt ?? Date.now();
     const restartEpoch = parsed.restartEpoch ?? newRestartEpoch(createdAt);
     const info: RestartReasonInfo = {
+      updatePredecessorPid: options.consume
+        ? plannedUpdatePredecessor(parsed, launchUpdateEpoch, Date.now())
+        : undefined,
       reason: parsed.reason,
       sessionName: parsed.sessionName,
       restartEpoch,
@@ -1027,28 +1044,34 @@ async function notifyRestartReason() {
   // resumed by the deferred pass; a notice now would record a delivery for it
   // and tell it to stop, so its notice waits for that pass instead.
   const callerAwaitsRecovery = Boolean(callerSessionKey && orphaned.pendingSessionKeys.includes(callerSessionKey));
+  const notified = new Set<string>();
   if (callerEvent && !callerAwaitsRecovery) {
-    await publishRestartResumeEvent(callerEvent.sessionName, restartInfo, {
+    const published = await publishRestartResumeEvent(callerEvent.sessionName, restartInfo, {
       kind: "caller",
       snapshot: callerEvent.snapshot,
       snapshotEligible: callerEvent.snapshotEligible,
       resumedSessionNames: [...orphaned.resumed, ...orphaned.pending],
     });
+    if (published && callerSessionKey) notified.add(callerSessionKey);
   }
 
   for (const snapshot of snapshots) {
     if (eligibleCallerSnapshot?.sessionKey === snapshot.sessionKey) {
       continue;
     }
-    await publishRestartResumeEvent(snapshot.sessionName, restartInfo, { kind: "active", snapshot });
+    if (await publishRestartResumeEvent(snapshot.sessionName, restartInfo, { kind: "active", snapshot })) {
+      notified.add(snapshot.sessionKey);
+    }
   }
 
   // Sessions this restart already wakes report their own open tasks on that turn.
   const wokenByRestart = new Set<string>([
-    ...snapshots.map((snapshot) => snapshot.sessionKey),
+    ...(restartInfo.updatePredecessorPid ? notified : snapshots.map((snapshot) => snapshot.sessionKey)),
     ...orphaned.pendingSessionKeys,
     ...[...orphaned.resumed, ...orphaned.noticed].map(resolveRestartSessionKey),
-    ...(callerEvent && !callerAwaitsRecovery ? [resolveRestartSessionKey(callerEvent.sessionName)] : []),
+    ...(!restartInfo.updatePredecessorPid && callerEvent && !callerAwaitsRecovery
+      ? [resolveRestartSessionKey(callerEvent.sessionName)]
+      : []),
   ]);
   await recoverLostBackgroundTasksNow(restartInfo, wokenByRestart);
 
@@ -1135,6 +1158,7 @@ function orphanedTurnDeps(restartInfo: RestartReasonInfo | undefined): OrphanedR
     ...createLedgerOrphanedRestartTurnDeps(bot?.crashRecoveryBootEpoch ?? "", {
       runMetadata: { restartEpoch: restartInfo?.restartEpoch ?? null },
     }),
+    updateState: (attempt) => updateAttemptState(attempt, restartInfo?.updatePredecessorPid),
     hasDelivery: dbHasDaemonRestartResumeDelivery,
     resolveSessionName: resolveOrphanedTurnSessionNameFromStore,
     isTerminalTaskSession: (sessionName, taskId) =>
@@ -1187,6 +1211,7 @@ async function deliverOrphanedRestartTurn(
   const payload = buildOrphanedRestartTurnInput({
     restartEpoch: restartInfo.restartEpoch,
     reason: restartInfo.reason,
+    plannedUpdate: updateAttemptState(attempt, restartInfo.updatePredecessorPid) === "planned",
     verdict,
   });
   const deliveryKind = verdict.kind === "resume" ? "resume" : "notice";
@@ -1254,11 +1279,16 @@ async function publishRestartResumeEvent(
     resumedSessionNames?: string[];
   } = { kind: "active" },
 ): Promise<boolean> {
+  const updatePid = restartInfo.updatePredecessorPid;
+  const snapshot = options.snapshot;
+  if (updatePid && (!snapshot || !updateSessionMatches(snapshot))) return false;
   const outcome = await deliverDaemonRestartSessionEvent(
     {
       restartEpoch: restartInfo.restartEpoch,
       reason: restartInfo.reason,
       sessionName,
+      plannedUpdate: Boolean(updatePid),
+      updateHeld: Boolean(updatePid && snapshot && hasUpdateWait(snapshot.sessionKey)),
       sessionKey: options.snapshot?.sessionKey ?? resolveRestartSessionKey(sessionName),
       kind: options.kind,
       snapshot: options.snapshot,
@@ -1268,13 +1298,21 @@ async function publishRestartResumeEvent(
     {
       hasDelivery: dbHasDaemonRestartResumeDelivery,
       markDelivered: dbMarkDaemonRestartResumeDelivered,
-      publish: publishSessionPrompt,
+      publish: updatePid
+        ? (name, payload) =>
+            publishSessionPrompt(name, payload, {
+              messageId: `update:${restartInfo.restartEpoch}:${snapshot!.sessionKey}`,
+            })
+        : publishSessionPrompt,
       isTerminalTaskSession: shouldSkipRestartResumeForTerminalTaskSession,
       resolveSource: resolveRestartResumeSource,
+      bindUpdateCohort,
       judgeInterruptedAttempt: ({ attemptId }) =>
-        judgeRestartInterruptedAttempt(getRuntimeTurnAttempt(attemptId), {
-          hasLaterAttempt: hasLaterRuntimeTurnAttempt,
-        }),
+        updatePid && snapshot
+          ? judgeUpdateSnapshotAttempt(snapshot, attemptId, updatePid)
+          : judgeRestartInterruptedAttempt(getRuntimeTurnAttempt(attemptId), {
+              hasLaterAttempt: hasLaterRuntimeTurnAttempt,
+            }),
     },
   );
   return outcome.status === "delivered";

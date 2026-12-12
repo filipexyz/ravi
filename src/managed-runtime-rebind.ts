@@ -3,6 +3,7 @@ import {
   processExitState,
   runtimeReplacementReadiness,
 } from "./runtime-maintenance.js";
+import { planUpdateRestart, UPDATE_EPOCH_ENV } from "./runtime/planned-update.js";
 import { spawn } from "node:child_process";
 import { which } from "bun";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
@@ -155,6 +156,8 @@ type ManagedRuntimeRebindRequest = {
 };
 
 type ManagedRuntimeRebindDependencies = {
+  /** Set only by the forward update supervisor under its exclusive lock. */
+  plannedUpdate?: boolean;
   stateDir?: string;
   run?: (command: string, args: string[], options?: RunOptions) => Promise<RunResult>;
   getProcesses?: () => Pm2Process[];
@@ -580,8 +583,13 @@ export async function rebindManagedRuntimeProcesses(
   // shell that ran the update, and a non-interactive one lacks the directories a login shell adds (~/.bun/bin).
   const predecessorPath = (name: string): string | null =>
     initial.find((process) => process.name === name)?.pathEnv ?? null;
+  const update =
+    dependencies.plannedUpdate && daemon?.status === "online" && daemon.pid > 0
+      ? planUpdateRestart(stateDir, daemon.pid)
+      : undefined;
   const runtimeEnv = buildPm2Env(
     {
+      [UPDATE_EPOCH_ENV]: update?.restartEpoch ?? "",
       RAVI_BUNDLE: target.bundlePath,
       RAVI_DAEMON_CWD: target.cwd,
       RAVI_PM2_EXECUTABLE: bunPath,
@@ -599,6 +607,7 @@ export async function rebindManagedRuntimeProcesses(
   const save = () => execute(["save", "--force"]);
   const remove = async (name: string, removed?: string[]): Promise<number> => {
     for (const process of getProcesses().filter((entry) => entry.name === name)) {
+      if (name === PM2_PROCESS_NAME && process.pid === daemon?.pid) update?.beforeStop();
       if ((await execute(["delete", String(process.pm_id)])) !== 0) return 1;
       if (removed && !removed.includes(name)) removed.push(name);
     }
@@ -692,7 +701,10 @@ export async function rebindManagedRuntimeProcesses(
           if (force) args.splice(args.indexOf("--"), 0, "--force");
           return execute(args, runtimeEnv, target.cwd);
         },
-        deletePmId: (pmId) => execute(["delete", String(pmId)]),
+        deletePmId: (pmId) => {
+          if (pmId === predecessor?.pm_id) update?.beforeStop();
+          return execute(["delete", String(pmId)]);
+        },
         save,
         beforePredecessorStop: () => remove(CHANNELS_PM2_PROCESS_NAME),
         pidAlive:
@@ -733,7 +745,10 @@ export async function rebindManagedRuntimeProcesses(
       channelStart &&
       (await execute(
         channelStart.args,
-        buildPm2Env({ ...runtimeEnv, ...runnerEnv }, { inheritPath: predecessorPath(CHANNELS_PM2_PROCESS_NAME) }),
+        buildPm2Env(
+          { ...runtimeEnv, ...runnerEnv, [UPDATE_EPOCH_ENV]: "" },
+          { inheritPath: predecessorPath(CHANNELS_PM2_PROCESS_NAME) },
+        ),
         target.cwd,
       )) !== 0
     )
@@ -1277,11 +1292,11 @@ export async function maybeRunManagedRuntimeRebindFromEnv(
     const plan = supervisorStabilityPlan(declaredBudget, Date.now() - process.uptime() * 1000);
     let converged: boolean;
     try {
-      converged = await rebind(
-        request.previousProcesses,
-        request.target,
-        request.declaredRunningRelease ? { ...plan, declaredRunningRelease: request.declaredRunningRelease } : plan,
-      );
+      converged = await rebind(request.previousProcesses, request.target, {
+        ...plan,
+        plannedUpdate: true,
+        ...(request.declaredRunningRelease ? { declaredRunningRelease: request.declaredRunningRelease } : {}),
+      });
     } catch (error) {
       // Refusals before any stop: the running release keeps serving, and the reason reaches the CLI.
       const code = (error as { code?: unknown } | null)?.code;

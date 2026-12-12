@@ -3212,6 +3212,36 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
     }
   });
 
+  it("an update queue with only a cancelled input hydrates no provider prompt", async () => {
+    const stateDir = await createIsolatedRaviState("ravi-update-cancelled-");
+    try {
+      const now = Date.now();
+      const sessionKey = "agent:dev:test:update-cancelled";
+      const sessionName = "update-cancelled";
+      const restartEpoch = "epoch-cancelled";
+      getOrCreateSession(sessionKey, "dev", stateDir, { name: sessionName });
+      dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: now });
+      const dispatcher = createDispatcher(1, 0);
+      const atom = createQueuedRuntimeUserMessage({ prompt: "cancelled" });
+      dispatcher.stashedMessages.set(sessionName, [atom]);
+      dispatcher.recordDaemonRestartSnapshot({ restartEpoch, reason: "test", stoppedAt: now });
+      const payload = buildDaemonRestartResumePrompt({
+        restartEpoch,
+        reason: "test",
+        sessionKey,
+        mode: "pending_only",
+        plannedUpdate: true,
+        excludePendingIds: [atom.pendingId!],
+      });
+      const prepare = dispatcher as unknown as {
+        prepareDaemonRestartResumePrompt(name: string, prompt: RuntimeLaunchPrompt, entry: null): unknown;
+      };
+      expect(prepare.prepareDaemonRestartResumePrompt(sessionName, payload, null)).toBeNull();
+    } finally {
+      await cleanupIsolatedRaviState(stateDir);
+    }
+  });
+
   it("records the interrupted attempt of an unsafe live turn and hydrates its successors with the verify note", async () => {
     const stateDir = await createIsolatedRaviState("ravi-runtime-dispatcher-verify-continue-restart-");
     try {
