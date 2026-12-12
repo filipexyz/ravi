@@ -1,3 +1,4 @@
+import { shellQuote } from "./test/fake-pm2-env.js";
 import { expect, it } from "bun:test";
 import { Database } from "bun:sqlite";
 import { spawnSync } from "node:child_process";
@@ -69,7 +70,8 @@ it.each([
     writeFileSync(log, "");
     writeFileSync(bundle, "throw new Error('preparation must prevent launch');");
     const pm2 = join(bin, "pm2");
-    writeFileSync(pm2, '#!/bin/sh\nprintf "%s\\n" "$*" >> "$TEST_PM2_LOG"\nprintf "[]\\n"\n');
+    // Ravi hands pm2 only the allowed names, so the log path is written into the script.
+    writeFileSync(pm2, `#!/bin/sh\nprintf "%s\\n" "$*" >> ${shellQuote(log)}\nprintf "[]\\n"\n`);
     chmodSync(pm2, 0o755);
     const db = new Database(join(stateDir, "ravi.db"));
     db.exec("CREATE TABLE accepted_work (id TEXT); INSERT INTO accepted_work VALUES ('retained')");

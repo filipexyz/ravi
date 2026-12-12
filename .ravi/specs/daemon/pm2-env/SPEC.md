@@ -43,7 +43,7 @@ from PM2.
   environment with the stored one, and an empty value is what clears an old copy.
 - A Ravi CLI started as a child (the update supervisor) is not a PM2 call: it keeps the caller's environment
   (`composeRuntimeCliEnv`), and its own `pm2` calls get the list.
-- Adding a name to the list MUST add its line here; `src/pm2-env-allowlist.test.ts` compares both.
+- Adding a name to the list MUST add its line here; `src/pm2-env-allowlist-spec.test.ts` compares both.
 
 ## Allowed names
 

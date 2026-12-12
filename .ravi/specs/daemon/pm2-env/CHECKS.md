@@ -2,7 +2,7 @@
 
 ## Checks
 
-- `bun test src/pm2-env-allowlist.test.ts` MUST pass. Its named cases prove:
+- `bun test src/pm2-env-allowlist.test.ts src/pm2-env-allowlist-spec.test.ts` MUST pass (the second also runs in `test:docs`). Their named cases prove:
   - "keeps only the allowed names": a credential name, a shell-only key, an unlisted `RAVI_*` and a lower-case or empty
     locale name are dropped; every allowed name and an `LC_*` category are kept.
   - "an override cannot bring a value back": a value passed to `buildPm2Env` as an override, or present in the

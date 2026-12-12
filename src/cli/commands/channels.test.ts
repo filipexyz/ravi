@@ -1,3 +1,4 @@
+import { shellQuote } from "../../test/fake-pm2-env.js";
 import { seedPreparedThreadState, preparedThreadStateTables } from "../../test/prepared-thread-state.js";
 import { afterAll, afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import { listen, spawn } from "bun";
@@ -89,9 +90,10 @@ function createFakeChannelsRuntime(prefix: string, channelsEntry: Record<string,
     fakePm2Path,
     [
       "#!/bin/sh",
-      'printf "%s\\n" "$*" >> "$CHANNELS_TEST_PM2_LOG"',
+      // Ravi hands pm2 only the allowed names, so the log path is written into the script.
+      `printf "%s\\n" "$*" >> ${shellQuote(pm2LogPath)}`,
       // The PATH each `pm2 start` was given: what the new process will run with.
-      'if [ "$1" = "start" ]; then printf "%s\\n" "$PATH" >> "$CHANNELS_TEST_PM2_LOG.start-path"; fi',
+      `if [ "$1" = "start" ]; then printf "%s\\n" "$PATH" >> ${shellQuote(`${pm2LogPath}.start-path`)}; fi`,
       'if [ "$1" = "jlist" ]; then',
       `  printf '%s\\n' '${JSON.stringify([
         {

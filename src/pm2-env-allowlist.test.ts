@@ -4,13 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sleepSync, which } from "bun";
-import {
-  isPm2EnvNameAllowed,
-  PM2_ENV_ALLOWED_NAMES,
-  PM2_ENV_ALLOWED_PREFIXES,
-  pm2AllowedEnv,
-  pm2ReadEnv,
-} from "./pm2-env-allowlist.js";
+import { isPm2EnvNameAllowed, PM2_ENV_ALLOWED_NAMES, pm2AllowedEnv, pm2ReadEnv } from "./pm2-env-allowlist.js";
 import { buildPm2Env, clearedPm2ContextEnv, runPm2 } from "./pm2.js";
 
 /** Synthetic values, built at run time: never a real credential. */
@@ -86,16 +80,6 @@ describe("the PM2 environment", () => {
     for (const name of Object.keys(env)) {
       expect(isPm2EnvNameAllowed(name) || Object.hasOwn(clearedPm2ContextEnv(), name)).toBe(true);
     }
-  });
-
-  it("every name in the list has its line in the SPEC, and no other", () => {
-    const spec = readFileSync(new URL("../.ravi/specs/daemon/pm2-env/SPEC.md", import.meta.url), "utf8");
-    const section = spec.split("## Allowed names")[1]?.split("\n## ")[0] ?? "";
-    const listed = [...section.matchAll(/^- `([^`]+)` — /gm)].map((match) => match[1]);
-    expect(new Set(listed).size).toBe(listed.length);
-    expect([...listed].sort()).toEqual([...PM2_ENV_ALLOWED_NAMES].sort());
-    expect(PM2_ENV_ALLOWED_PREFIXES).toEqual(["LC_"]);
-    expect(section).toContain("Prefix: `LC_`");
   });
 });
 

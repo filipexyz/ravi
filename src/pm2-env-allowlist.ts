@@ -10,8 +10,8 @@
  * The daemon and the channel runner reload `.env` themselves at boot (`src/cli/env.ts`, with override), so they need
  * none of its values from PM2.
  *
- * Each name is listed in `.ravi/specs/daemon/pm2-env/SPEC.md`; `src/pm2-env-allowlist.test.ts` refuses a name added
- * here without its line there. Dependency-free on purpose: `src/db/state-boundary.ts` ships as a standalone file next
+ * Each name is listed in `.ravi/specs/daemon/pm2-env/SPEC.md`; a test refuses a name added
+ * here without its line there (`src/pm2-env-allowlist-spec.test.ts`). Dependency-free on purpose: `src/db/state-boundary.ts` ships as a standalone file next
  * to its imports.
  */
 
