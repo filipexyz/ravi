@@ -27,22 +27,30 @@ normative: true
 
 ## Intent
 
-PM2 stores the environment of whoever runs `pm2 start`, prints it in `pm2 jlist` and writes it to `dump.pm2`. No value
-that Ravi loads from `<state dir>/.env`, and no credential exported in the operator's shell, may reach PM2. The daemon
-and the channel runner read `.env` themselves at boot (`src/cli/env.ts`, with override), so they need none of its values
-from PM2.
+PM2 stores the environment of whoever runs `pm2 start` in the registration, prints it in `pm2 jlist` and writes it to
+`dump.pm2`. The guarantee is BY NAME: a name off the list below never reaches PM2 through the `pm2` calls Ravi makes, so
+the credentials Ravi loads from `<state dir>/.env` and the ones exported in the operator's shell stay out of a
+registration Ravi creates. The daemon and the channel runner read `.env` themselves at boot (`src/cli/env.ts`, with
+override), so they need none of its values from PM2.
+
+The guarantee does not inspect values: a name on the list is copied whole. A URL on the list (`NATS_URL`,
+`OMNI_API_URL`) with credentials embedded in it would reach PM2. Do not put credentials in those URLs; the broker's
+role credentials live in files under the state directory (`src/nats-auth.ts`).
 
 ## Invariants
 
-- Every `pm2` call Ravi makes (start, delete, save, `jlist`, `info`, `logs`; sync, async or streaming) MUST get an
-  environment built from an empty object with only the allowed names below (`src/pm2-env-allowlist.ts`). A name off the
-  list MUST NOT reach PM2, whatever composed the environment (the shell, the `.env` loader, an override, a parent that
-  only inherited it).
-- The list is applied after every override (`buildPm2Env`), so an override cannot bring a value back.
+- Every `pm2` call Ravi itself makes (start, delete, save, `jlist`, `info`, `logs`; sync, async or streaming) MUST get
+  an environment built from an empty object with only the allowed names below (`src/pm2-env-allowlist.ts`). The calls
+  are the ones in `src/` that spawn `pm2`: the callers of `buildPm2Env` (starts and mutations) and of `pm2ReadEnv` or
+  `pm2JlistOptions` (reads, `save`, `delete`, `logs`).
+- The list is applied after every override (`buildPm2Env`), so an override cannot bring a value back. After the filter,
+  the update supervisor may add only allowed names or emptied context names to that environment.
 - The runtime context names (`clearedPm2ContextEnv` in `src/pm2.ts`) go to PM2 empty: PM2 merges a restarted process's
   environment with the stored one, and an empty value is what clears an old copy.
 - A Ravi CLI started as a child (the update supervisor) is not a PM2 call: it keeps the caller's environment
   (`composeRuntimeCliEnv`), and its own `pm2` calls get the list.
+- The guarantee covers a registration created or recreated by a release with this list. A registration stored before
+  it keeps the values PM2 stored until it is deleted and started again (`RUNBOOK.md`, once per installation).
 - Adding a name to the list MUST add its line here; `src/pm2-env-allowlist-spec.test.ts` compares both.
 
 ## Allowed names
@@ -96,10 +104,15 @@ Prefix: `LC_` followed by upper-case letters only (`LC_ALL`, `LC_CTYPE`) — loc
 
 ## Not part of this contract
 
-- A registration stored before this release keeps its old environment until it is recreated: `ravi daemon restart`,
-  `ravi channels restart` and `ravi update` start new registrations and remove the old ones. `dump.pm2.bak` keeps the
-  previous dump until the next `pm2 save`.
+- A registration stored before this release. `pm2 start <name>` on an existing registration (the upgrade restart that
+  adopts a registration already on the target: `src/cli/daemon-upgrade-restart.ts`,
+  `src/threads/fence-adoption-live.ts`) does not replace what PM2 stored; only `pm2 delete` followed by a start does. `ravi daemon restart` replaces the daemon's registration; `ravi channels
+  restart` replaces the runner's. `dump.pm2.bak` keeps the previous dump until the next `pm2 save`.
+- Values: a credential embedded in a URL on the list (see Intent).
+- A `pm2` started by something other than Ravi's own calls: `pm2` run by hand, by an agent's shell command, or as the
+  executable of a Ravi App operation (the app's environment, not this list). Those get whatever environment they have.
 - A rollback to an earlier release starts that release's CLI, which hands PM2 its whole environment again.
-- `pm2` run by hand, or by an agent's own shell command, gets whatever environment that shell has.
+- A PM2 addressed by its own sockets or ports (`PM2_DAEMON_RPC_PORT`, `PM2_DAEMON_PUB_PORT`) instead of `PM2_HOME`:
+  those names are not on the list, so Ravi's calls reach the PM2 of `PM2_HOME` (the default one when unset).
 - A value exported only in the operator's shell and not listed above no longer reaches the daemon or the runner; it
-  belongs in `<state dir>/.env`.
+  belongs in `<state dir>/.env` (`RUNBOOK.md` lists what to check before the first restart).

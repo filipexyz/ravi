@@ -174,6 +174,42 @@ describe("every pm2 spawn passes the allowed environment in the call", () => {
     expect(unfiltered).toEqual([]);
   });
 
+  /**
+   * Names the update supervisor writes into its PM2 environment after `buildPm2Env` filtered it
+   * (`runtimeEnv.NAME = …`, `runtimeEnv[CONSTANT] = …`, `Object.assign(runtimeEnv, …)`) that are neither allowed nor an
+   * emptied context name. A constant it cannot resolve is reported as is.
+   */
+  function namesAddedAfterTheFilter(text: string): string[] {
+    // String constants the file declares (`export const MANAGED_RUNTIME_REBIND_ENV = "…"`), read from the same text.
+    const constants: Record<string, string> = Object.fromEntries(
+      [...text.matchAll(/\bconst ([A-Z][A-Z0-9_]*) = "([^"]+)"/g)].map((match) => [match[1], match[2]]),
+    );
+    const context = clearedPm2ContextEnv();
+    const offending: string[] = [];
+    for (const match of text.matchAll(
+      /\bruntimeEnv(?:\.([A-Za-z_$][\w$]*)|\[\s*(?:([A-Za-z_$][\w$]*)|["'`]([^"'`]+)["'`])\s*\]|\[)\s*=(?!=)/g,
+    )) {
+      const name =
+        match[1] ?? match[3] ?? (match[2] ? (constants[match[2]] ?? `unresolved ${match[2]}`) : "computed key");
+      if (!isPm2EnvNameAllowed(name) && !Object.hasOwn(context, name)) offending.push(name);
+    }
+    if (/Object\.assign\(\s*runtimeEnv\b/.test(text)) offending.push("Object.assign(runtimeEnv, …)");
+    return offending;
+  }
+
+  it("the update supervisor adds only allowed or emptied context names after the filter", () => {
+    const source = readFileSync(new URL("./managed-runtime-rebind.ts", import.meta.url), "utf8");
+    expect(namesAddedAfterTheFilter(source)).toEqual([]);
+    const anchor = "  runtimeEnv.RAVI_REPO =";
+    expect(source).toContain(anchor);
+    for (const added of ['  runtimeEnv.RAVI_TEST_EXTRA = "";\n', '  runtimeEnv["RAVI_TEST_EXTRA"] = "";\n']) {
+      const mutated = source.replace(anchor, `${added}${anchor}`);
+      expect(namesAddedAfterTheFilter(mutated).length).toBeGreaterThan(0);
+    }
+    const assigned = source.replace(anchor, `  Object.assign(runtimeEnv, process.env);\n${anchor}`);
+    expect(namesAddedAfterTheFilter(assigned)).toContain("Object.assign(runtimeEnv, …)");
+  });
+
   it("refuses an update supervisor call that hands PM2 another environment", () => {
     const source = readFileSync(new URL("./managed-runtime-rebind.ts", import.meta.url), "utf8");
     expect(supervisorCallsUseTheList(source)).toBe(true);
