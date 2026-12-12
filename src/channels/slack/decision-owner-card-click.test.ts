@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import type { DecisionCardEmission } from "../../decisions/card-emissions.js";
+import type { OwnerCopy } from "../../decisions/owner-copies.js";
 import type { DecisionChoice } from "../../decisions/question.js";
 import type { DecisionCardClick, DecisionCardForm } from "../../decisions/store.js";
 import type { Decision } from "../../decisions/types.js";
@@ -42,25 +42,29 @@ const DECISION = {
 // Another open decision of the same thread: on the root it comes first.
 const OTHER = { ...DECISION, id: "dec_other", key: "outra" } as unknown as Decision;
 
-const SHOWN: DecisionCardEmission = {
-  id: "dce_dec_card123_1_contact-owner",
+const SHOWN: OwnerCopy = {
+  id: "doc_dec_card123_1",
   decisionId: DECISION.id,
   revision: 1,
-  surface: "owner_dm",
+  seq: 1,
   recipientContactId: "contact-owner",
-  copy: 1,
-  status: "shown",
+  accountId: "fixture-slack",
   instanceId: "fixture-slack",
   conversationRef: CARD.channel,
+  canonicalChatId: "chat-dm",
+  postKey: "decision-owner-card:doc_dec_card123_1",
   messageRef: CARD.ts,
   postedAt: 1,
-  settledState: null,
+  phase: "live",
+  drawnKey: "open:1",
+  actionKey: null,
+  actionTarget: null,
+  actionAt: null,
   attempts: 0,
-  nextAttemptAt: 0,
   lastError: null,
 };
 
-function deps(overrides: { shown?: DecisionCardEmission | null } = {}) {
+function deps(overrides: { shown?: OwnerCopy | null } = {}) {
   const shown = "shown" in overrides ? overrides.shown! : SHOWN;
   const clicks: DecisionCardClick[] = [];
   const forms: DecisionCardForm[] = [];

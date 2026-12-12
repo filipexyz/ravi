@@ -78,7 +78,7 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     // Option buttons on the decision card: one per option, the click checked and recorded, answered only when recorded.
     "src/channels/slack/decision-card-options.test.ts",
     "src/channels/slack/decision-card-options.real.test.ts",
-    // The decision's own card in the owner's DM: posted, drawn, settled; a click answers only on that recorded card.
+    // The decision comes back to the end of the owner's DM: the design table D1–D20, one test per row.
     "src/channels/slack/decision-owner-card.test.ts",
     "src/channels/slack/decision-owner-card-click.test.ts",
     // A parent's threads: one page of a state with its totals, the full sweep, and the audit of every open thread.

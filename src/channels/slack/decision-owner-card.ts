@@ -1,42 +1,46 @@
 /**
- * Slack adapter that brings an open decision back to the end of its owner's DM (core: src/decisions/card-emissions.ts).
+ * Slack adapter that brings an open decision back to the end of its owner's DM (core: src/decisions/owner-copies.ts).
  *
- * For each decision with copies the core keeps, one pass:
+ * One pass, one writer per process (a pass requested while one runs makes it run once more afterwards), walks every
+ * decision with a copy not yet terminal and every decision that may want one, page by page until none is left, and for
+ * each compares the desired state (core) with the observed one and takes the smallest action:
  *
- * - retired copies (replaced by a newer one) are removed from the conversation (`message.delete`); until then a click on
- *   them answers nothing (the core only admits the copy in force);
- * - once the decision is no longer open at a copy's revision, the copy in force is rewritten to the final state
- *   (answered, question changed, withdrawn, superseded) with no buttons, and a copy never posted is dropped;
- * - while the decision is open: in the owner's DM with the app in the thread's workspace (a DM chat whose recorded
- *   participant is that contact AND the Slack user that contact owns there; never a guess, never a channel), it
- *   measures how far the place where the person last saw the decision (the copy in force, or the thread's root card
- *   when it lives in that DM) was pushed up, and when the core says the next copy is due it posts a short notice at the
- *   end of the conversation (receipt kept, so a pass that dies after the post never posts again), rewrites that message
- *   as the card (the question, one button per option, "Outra resposta…") once the receipt names it, records it as the
- *   copy in force and retires the previous one. No DM: the copy fails with the reason and nothing is posted.
+ * - a copy handed to the outbox becomes live once the kept receipt names its message; a final refusal, a receipt
+ *   without a message id, a suppressed send or no answer within the timeout makes it failed, with the reason;
+ * - an edit or removal handed off is recorded as done only once the outbox receipt says the provider accepted it; a
+ *   refusal is retried a bounded number of times ("message not found" means the message is gone);
+ * - a live copy whose confirmed content differs from what it must show is edited (open card, final note) or removed,
+ *   always in the conversation recorded when it was posted;
+ * - a new copy is posted at the end of the owner's DM (exactly one DM chat of the thread's instance whose participant
+ *   is the owner AND the Slack user that contact owns there; never a guess, never a channel) when the core says it is
+ *   due. No such DM: nothing is posted.
  *
- * The thread's root card is not changed: it keeps its buttons, and any copy or the root may answer; the core records
- * one answer. Every write goes through the durable outbound outbox (egress guard and retries are the outbox's). One
- * decision's failure never stops the others.
- *
- * Spec: decisions (the decision comes back to the end of the owner's DM).
+ * The thread's root card is not changed: it keeps its buttons. Every write goes through the durable outbound outbox.
+ * One decision's failure never stops the others. Spec: decisions (the decision comes back to the end of the owner's DM).
  */
 
 import {
-  deferOwnerCard,
-  listOwnerCardDecisionsWithWork,
-  listOwnerCardEmissions,
-  markOwnerCardFailed,
-  markOwnerCardRemoved,
-  markOwnerCardSettled,
-  markOwnerCardShown,
-  nextOwnerCardCopy,
-  ownerCardCopyDue,
-  ownerCardTargetState,
-  retireOwnerCardCopiesExcept,
-  type DecisionCardEmission,
-  type DecisionCardSettledState,
-} from "../../decisions/card-emissions.js";
+  OWNER_COPY_PAGE,
+  OWNER_COPY_RECEIPT_TIMEOUT_MS,
+  beginOwnerCopyAction,
+  confirmOwnerCopyAction,
+  decisionWantsOwnerCopy,
+  failOwnerCopyAction,
+  insertOwnerCopy,
+  listOwnerCopies,
+  markOwnerCopyDone,
+  markOwnerCopyFailed,
+  markOwnerCopyPosted,
+  ownerCopyDue,
+  ownerCopyInForce,
+  ownerCopyTarget,
+  ownerCopyTargetKey,
+  pageOwnerCopyCandidates,
+  pageOwnerCopyDecisions,
+  type OwnerCopy,
+  type OwnerCopyFinal,
+  type OwnerCopyTarget,
+} from "../../decisions/owner-copies.js";
 import { decisionCardDecisions } from "../../decisions/card-view.js";
 import { requireDecisionThread } from "../../decisions/service.js";
 import { getDecision } from "../../decisions/store.js";
@@ -52,14 +56,18 @@ import { splitSlackThreadBrief, type SlackThreadCardState } from "./thread-card.
 
 const log = logger.child("slack:decision-owner-card");
 
+/** What the outbox's receipt says about a handed-off job: the provider accepted it, and the message it names. */
+export interface OwnerCardReceipt {
+  readonly state: string;
+  readonly platformMessageId?: string;
+}
+
 export interface SlackOwnerCardDependencies {
   publishOutbound: (job: ChannelOutboundJob) => Promise<unknown>;
   getDecision: (id: string) => Decision | null;
   resolveOwnerDm: typeof resolveSlackOwnerDm;
-  /** Where a post went, once the channel says (the outbox's kept receipt). */
-  getReceipt: (idempotencyKey: string) => { platformMessageId?: string } | null;
-  /** A post the outbox gave up on for good. */
-  getFinalFailure: (idempotencyKey: string) => unknown;
+  getReceipt: (idempotencyKey: string) => OwnerCardReceipt | null;
+  getFinalFailure: (idempotencyKey: string) => { error: string } | null;
   /** How many messages of this canonical chat came after this moment (ms). */
   countMessagesAfter: (canonicalChatId: string, afterMs: number) => number;
   now: () => number;
@@ -75,6 +83,9 @@ const defaults: SlackOwnerCardDependencies = {
   now: () => Date.now(),
 };
 
+/** Receipt states in which the provider already accepted the job. */
+const ACCEPTED = new Set(["sent", "persisted", "complete"]);
+
 /** Messages of the conversation (any author, not deleted) after a moment: what pushed a place up. */
 export function countSlackDmMessagesAfter(canonicalChatId: string, afterMs: number): number {
   const row = getDb()
@@ -83,9 +94,9 @@ export function countSlackDmMessagesAfter(canonicalChatId: string, afterMs: numb
   return row?.n ?? 0;
 }
 
-/** The idempotency key of a copy's post: its receipt says where the copy is. */
-export function ownerCardPostKey(emissionId: string): string {
-  return `decision-owner-card:${emissionId}`;
+/** The idempotency key of a copy's post: its kept receipt says where the copy is. */
+export function ownerCardPostKey(copyId: string): string {
+  return `decision-owner-card:${copyId}`;
 }
 
 /**
@@ -113,64 +124,99 @@ export function resolveSlackOwnerDm(input: {
   return { platformChatId: dms[0]!.platform_chat_id, canonicalChatId: dms[0]!.id };
 }
 
-/** What the card says before its buttons are drawn, and as the DM's notification. Plain, short, no formatting. */
+function firstLine(decision: Decision): string {
+  return (decision.choice?.question ?? decision.ask.split("\n")[0] ?? "").trim().slice(0, 280);
+}
+
+/** The plain notice a copy is posted as (and the DM's notification): no buttons until it is drawn. */
 function ownerCardNoticeText(decision: Decision): string {
-  const question = (decision.choice?.question ?? decision.ask.split("\n")[0] ?? "").trim();
-  return `Decisão pendente para você: ${question.slice(0, 280)}`;
+  return `Decisão pendente para você: ${firstLine(decision)}`;
 }
 
-/** The card's title line: the thread it came from. */
-function ownerCardBrief(initialPrompt: string | undefined, requestId: string): string {
-  const title = initialPrompt ? splitSlackThreadBrief(initialPrompt).title : requestId;
-  return `Decisão · ${title}`;
-}
-
-const SETTLED_NOTES: Record<DecisionCardSettledState, string> = {
+const FINAL_NOTES: Record<OwnerCopyFinal, string> = {
   answered: "Resposta registrada",
-  revised: "A pergunta mudou; a versão nova está num card abaixo.",
   withdrawn: "Pedido retirado pela thread, sem resposta.",
   superseded: "Substituída por outra decisão.",
+  expired: "Ficou 24 h sem resposta por aqui; responda no card da thread.",
 };
 
-/** The card's state: open (question and buttons) or settled (final note, no buttons). */
+/** The card a copy shows: open (question and buttons) or final (note, no buttons). */
 export function ownerCardState(
-  decision: Decision,
-  target: "open" | DecisionCardSettledState,
+  decision: Decision | null,
+  target: Exclude<OwnerCopyTarget, { kind: "delete" }>,
   requestedBy: string | undefined,
 ): SlackThreadCardState {
-  if (target === "open")
+  if (target.kind === "open" && decision)
     return {
       status: "waiting",
-      note: ownerCardNoticeText(decision).replace(/^Decisão pendente para você: /, ""),
+      note: firstLine(decision),
       ...(requestedBy ? { requestedBy } : {}),
       updatedAt: decision.revisedAt,
       decisions: decisionCardDecisions([decision]),
     };
-  const answered =
-    target === "answered" && decision.answer
-      ? `${SETTLED_NOTES.answered}: ${decision.answer.replace(/\s+/g, " ").trim().slice(0, 200)}`
-      : SETTLED_NOTES[target];
+  const state = target.kind === "final" ? target.state : "withdrawn";
+  const note =
+    state === "answered" && decision?.answer
+      ? `${FINAL_NOTES.answered}: ${decision.answer.replace(/\s+/g, " ").trim().slice(0, 200)}`
+      : FINAL_NOTES[state];
   return {
     status: "closed",
-    note: answered,
+    note,
     ...(requestedBy ? { requestedBy } : {}),
-    updatedAt: decision.answeredAt ?? decision.updatedAt,
+    ...(decision ? { updatedAt: decision.answeredAt ?? decision.updatedAt } : {}),
   };
 }
 
-/** One pass over the decisions whose copies may need work. */
+let running = false;
+let again = false;
+
+/**
+ * One pass over every decision whose copies may need work, page by page until none is left. Single writer per process:
+ * a call while a pass runs makes that pass run once more when it ends, so an answer recorded meanwhile is seen.
+ */
 export async function reconcileSlackOwnerDecisionCards(
   dependencies: Partial<SlackOwnerCardDependencies> = {},
 ): Promise<void> {
-  const deps = { ...defaults, ...dependencies };
-  for (const decisionId of listOwnerCardDecisionsWithWork(deps.now())) {
-    try {
-      await advanceOwnerCardDecision(decisionId, deps);
-    } catch (error) {
-      log.warn("Decision copy in the owner's DM could not advance", {
-        decisionId,
-        error: error instanceof Error ? error.message : String(error),
-      });
+  if (running) {
+    again = true;
+    return;
+  }
+  running = true;
+  try {
+    do {
+      again = false;
+      await pass({ ...defaults, ...dependencies });
+    } while (again);
+  } finally {
+    running = false;
+  }
+}
+
+async function pass(deps: SlackOwnerCardDependencies): Promise<void> {
+  const seen = new Set<string>();
+  // Decisions with a copy still moving first (an answer's final note before a new post), then candidates.
+  const sources = [
+    (after: string) => pageOwnerCopyDecisions(after, OWNER_COPY_PAGE),
+    (after: string) => pageOwnerCopyCandidates(after, deps.now(), OWNER_COPY_PAGE),
+  ];
+  for (const page of sources) {
+    let after = "";
+    for (;;) {
+      const ids = page(after);
+      if (!ids.length) break;
+      for (const id of ids) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+        try {
+          await advanceOwnerCardDecision(id, deps);
+        } catch (error) {
+          log.warn("Decision copy in the owner's DM could not advance", {
+            decisionId: id,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+      after = ids[ids.length - 1]!;
     }
   }
 }
@@ -178,201 +224,149 @@ export async function reconcileSlackOwnerDecisionCards(
 async function handOff(deps: SlackOwnerCardDependencies, job: ChannelOutboundJob): Promise<void> {
   const result = await deps.publishOutbound(job);
   if (result && typeof result === "object" && "ok" in result && (result as { ok: unknown }).ok === false)
-    throw new Error("OUTBOUND_PENDING");
+    throw new Error("OUTBOUND_NOT_ACCEPTED");
 }
 
-/** One copy's step, deferred (bounded backoff) when it throws, so the decision's other copies still move. */
-async function step(copy: DecisionCardEmission, deps: SlackOwnerCardDependencies, run: () => Promise<void>) {
-  try {
-    await run();
-  } catch (error) {
-    deferOwnerCard(copy.id, error instanceof Error ? error.message : String(error), deps.now());
-    log.warn("Decision copy step failed", {
-      emissionId: copy.id,
-      error: error instanceof Error ? error.message : String(error),
-    });
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** Observed state: what the outbox says about posts and actions already handed off. */
+function observe(copies: readonly OwnerCopy[], deps: SlackOwnerCardDependencies, now: number): void {
+  for (const copy of copies) {
+    if (copy.phase === "posting") {
+      const receipt = deps.getReceipt(copy.postKey);
+      const ts = receipt?.platformMessageId?.trim();
+      const refused = deps.getFinalFailure(copy.postKey);
+      if (ts) markOwnerCopyPosted(copy.id, ts, now);
+      else if (refused) markOwnerCopyFailed(copy.id, `POST_REFUSED: ${refused.error}`, now);
+      else if (receipt?.state === "suppressed") markOwnerCopyFailed(copy.id, "POST_SUPPRESSED", now);
+      else if (receipt && ACCEPTED.has(receipt.state)) markOwnerCopyFailed(copy.id, "POST_WITHOUT_MESSAGE_ID", now);
+      else if (now - copy.postedAt >= OWNER_COPY_RECEIPT_TIMEOUT_MS)
+        markOwnerCopyFailed(copy.id, "POST_RECEIPT_TIMEOUT", now);
+      continue;
+    }
+    if (copy.phase !== "live" || !copy.actionKey) continue;
+    const receipt = deps.getReceipt(copy.actionKey);
+    const refused = deps.getFinalFailure(copy.actionKey);
+    if (receipt && ACCEPTED.has(receipt.state)) {
+      const decision = deps.getDecision(copy.decisionId);
+      confirmOwnerCopyAction(copy.id, copy.actionKey, !decision || decision.status !== "open", now);
+    } else if (refused)
+      failOwnerCopyAction(copy.id, copy.actionKey, refused.error, /message_not_found/.test(refused.error), now);
+    else if (receipt?.state === "suppressed") failOwnerCopyAction(copy.id, copy.actionKey, "SUPPRESSED", false, now);
+    else if (now - (copy.actionAt ?? now) >= OWNER_COPY_RECEIPT_TIMEOUT_MS)
+      failOwnerCopyAction(copy.id, copy.actionKey, "ACTION_RECEIPT_TIMEOUT", false, now);
   }
 }
 
-interface CopyContext {
-  sessionName: string;
-  accountId: string;
-  instanceId: string;
-  brief: string;
-  requestedBy: string | undefined;
-}
-
-function dmTarget(ctx: CopyContext, chatId: string, canonicalChatId?: string) {
-  return {
-    channel: "slack",
-    accountId: ctx.accountId,
-    instanceId: ctx.instanceId,
-    chatId,
-    ...(canonicalChatId ? { canonicalChatId } : {}),
-    actorType: "system" as const,
-    suppressPresence: true,
-  };
-}
-
-function editCopy(
-  ctx: CopyContext,
-  copy: DecisionCardEmission,
-  messageRef: string,
-  conversationRef: string,
-  state: SlackThreadCardState,
-  suffix: string,
-) {
-  return buildChannelChatActionJob({
-    sessionName: ctx.sessionName,
-    requestId: `${ownerCardPostKey(copy.id)}:${suffix}`,
-    target: dmTarget(ctx, conversationRef),
-    content: {
-      type: "chat_action",
-      actionId: "message.edit",
-      providerMessageId: messageRef,
-      text: ctx.brief,
-      threadCard: state,
-    },
-  });
+/** The decision's thread, or null when it can no longer be read: copies already posted are still settled. */
+function threadOf(decision: Decision): ReturnType<typeof requireDecisionThread> | null {
+  try {
+    return requireDecisionThread(decision.origin);
+  } catch (error) {
+    log.warn("Decision thread unreadable for its owner copies", { decisionId: decision.id, error: errorText(error) });
+    return null;
+  }
 }
 
 export async function advanceOwnerCardDecision(
   decisionId: string,
   deps: SlackOwnerCardDependencies = defaults,
 ): Promise<void> {
+  const now = deps.now();
+  observe(listOwnerCopies(decisionId), deps, now);
   const decision = deps.getDecision(decisionId);
-  const copies = listOwnerCardEmissions(decisionId);
-  if (!decision) {
-    for (const copy of copies) if (copy.status === "pending") markOwnerCardSettled(copy.id, "withdrawn", deps.now());
-    return;
-  }
-  const { record, child } = requireDecisionThread(decision.origin);
-  const ctx: CopyContext = {
-    sessionName: child.name ?? child.sessionKey,
-    accountId: record.accountId,
-    instanceId: record.instanceId,
-    brief: ownerCardBrief(record.initialPrompt, record.requestId),
-    requestedBy: record.requestedBy,
-  };
+  const copies = listOwnerCopies(decisionId);
+  const thread = decision ? threadOf(decision) : null;
+  const record = thread?.record ?? null;
+  const sessionName = thread ? (thread.child.name ?? thread.child.sessionKey) : `decision:${decisionId}`;
+  const brief = `Decisão · ${record?.initialPrompt ? splitSlackThreadBrief(record.initialPrompt).title : (record?.requestId ?? "thread")}`;
 
-  // 1. Retired copies leave the conversation.
-  for (const copy of copies.filter((c) => c.status === "retired" && c.conversationRef && c.messageRef))
-    await step(copy, deps, async () => {
-      await handOff(
-        deps,
-        buildChannelChatActionJob({
-          sessionName: ctx.sessionName,
-          requestId: `${ownerCardPostKey(copy.id)}:remove`,
-          target: dmTarget(ctx, copy.conversationRef!),
-          content: { type: "chat_action", actionId: "message.delete", providerMessageId: copy.messageRef! },
-        }),
-      );
-      markOwnerCardRemoved(copy.id, deps.now());
-    });
-
-  // 2. Copies whose revision is no longer open settle: the copy in force says the final state; a copy never drawn is
-  //    dropped (a notice already posted is rewritten too).
-  for (const copy of copies.filter((c) => c.status === "pending" || c.status === "shown")) {
-    const target = ownerCardTargetState(copy, deps.getDecision);
-    if (target === "open") continue;
-    await step(copy, deps, async () => {
-      const messageRef =
-        copy.messageRef ?? deps.getReceipt(ownerCardPostKey(copy.id))?.platformMessageId?.trim() ?? null;
-      const conversationRef = copy.conversationRef ?? null;
-      if (messageRef && conversationRef)
-        await handOff(
-          deps,
-          editCopy(ctx, copy, messageRef, conversationRef, ownerCardState(decision, target, ctx.requestedBy), target),
-        );
-      else if (messageRef && !conversationRef) {
-        // Posted (notice) but never drawn: rewrite it where it was posted, in the owner's DM.
-        const dm = deps.resolveOwnerDm({ contactId: copy.recipientContactId, instanceId: record.instanceId });
-        if (dm)
-          await handOff(
-            deps,
-            editCopy(
-              ctx,
-              copy,
-              messageRef,
-              dm.platformChatId,
-              ownerCardState(decision, target, ctx.requestedBy),
-              target,
-            ),
-          );
-      }
-      markOwnerCardSettled(copy.id, target, deps.now());
-    });
-  }
-
-  if (ownerCardTargetState({ decisionId, revision: decision.revision }, deps.getDecision) !== "open") return;
-  const current = listOwnerCardEmissions(decisionId).filter((c) => c.revision === decision.revision);
-  if (!current.length) return; // asked before this release, or not a decision that comes back
-  const dm = deps.resolveOwnerDm({ contactId: decision.ownerId ?? "", instanceId: record.instanceId });
-  const pending = current.find((c) => c.status === "pending");
-  if (!dm) {
-    if (pending) markOwnerCardFailed(pending.id, "NO_OWNER_DM", deps.now());
-    return;
-  }
-  const inForce = current.filter((c) => c.status === "shown").sort((a, b) => b.copy - a.copy)[0];
-
-  // 3. A pending copy whose notice is already posted is drawn and becomes the copy in force.
-  if (pending) {
-    const posted = deps.getReceipt(ownerCardPostKey(pending.id));
-    if (posted) {
-      const messageRef = posted.platformMessageId?.trim();
-      if (!messageRef) return; // the channel has not said where yet: a later pass draws it
-      await step(pending, deps, async () => {
-        await handOff(
-          deps,
-          editCopy(
-            ctx,
-            pending,
-            messageRef,
-            dm.platformChatId,
-            ownerCardState(decision, "open", ctx.requestedBy),
-            "open",
-          ),
-        );
-        markOwnerCardShown(
-          pending.id,
-          { instanceId: record.instanceId, conversationRef: dm.platformChatId, messageRef },
-          deps.now(),
-        );
-        retireOwnerCardCopiesExcept(decisionId, pending.id, deps.now());
-      });
-      return;
+  // Desired vs observed, per live copy with nothing in flight: the smallest action.
+  for (const copy of copies) {
+    if (copy.phase !== "live" || copy.actionKey || !copy.messageRef) continue;
+    const target = ownerCopyTarget(copy, decision, copies, now);
+    const key = ownerCopyTargetKey(target);
+    if (target.kind !== "delete" && copy.drawnKey === key) {
+      if (target.kind === "final" && (!decision || decision.status !== "open")) markOwnerCopyDone(copy.id, now);
+      continue;
     }
-    if (deps.getFinalFailure(ownerCardPostKey(pending.id))) {
-      markOwnerCardFailed(pending.id, "POST_FAILED", deps.now());
-      return;
+    const job = buildChannelChatActionJob({
+      sessionName,
+      requestId: `${ownerCardPostKey(copy.id)}:${key}:${copy.attempts}`,
+      target: {
+        channel: "slack",
+        accountId: copy.accountId,
+        instanceId: copy.instanceId,
+        chatId: copy.conversationRef,
+        actorType: "system",
+        suppressPresence: true,
+      },
+      content:
+        target.kind === "delete"
+          ? { type: "chat_action", actionId: "message.delete", providerMessageId: copy.messageRef }
+          : {
+              type: "chat_action",
+              actionId: "message.edit",
+              providerMessageId: copy.messageRef,
+              text: brief,
+              threadCard: ownerCardState(decision, target, record?.requestedBy),
+            },
+    });
+    if (!beginOwnerCopyAction(copy.id, key, job.request.idempotencyKey, now)) continue;
+    try {
+      await handOff(deps, job);
+    } catch (error) {
+      failOwnerCopyAction(copy.id, job.request.idempotencyKey, errorText(error), false, now);
     }
   }
 
-  // 4. Is a copy due at the end of the conversation?
+  // A new copy at the end of the owner's DM, when due.
+  if (!decision || !record || !decisionWantsOwnerCopy(decision, now)) return;
+  const dm = deps.resolveOwnerDm({ contactId: decision.ownerId!.trim(), instanceId: record.instanceId });
+  if (!dm) return;
+  const inForce = ownerCopyInForce(decision, copies);
   const anchorTs =
     inForce?.messageRef ?? (record.platformChatId === dm.platformChatId ? record.providerThreadId : null);
   const anchorAt = anchorTs ? slackTsToMs(anchorTs, 0) : null;
-  const signals = {
-    now: deps.now(),
-    anchorAt,
-    messagesAfter: anchorAt === null ? 0 : deps.countMessagesAfter(dm.canonicalChatId, anchorAt),
-  };
-  if (!ownerCardCopyDue(decision, current, signals)) return;
-  const next = pending ?? nextOwnerCardCopy(decision, deps.now());
-  if (!next) return;
-  await step(next, deps, async () => {
-    const postKey = ownerCardPostKey(next.id);
+  const counted = inForce?.canonicalChatId ?? dm.canonicalChatId;
+  const signals = { anchorAt, messagesAfter: anchorAt === null ? 0 : deps.countMessagesAfter(counted, anchorAt) };
+  if (!ownerCopyDue(decision, copies, signals, now)) return;
+  const copy = insertOwnerCopy(
+    decision,
+    {
+      accountId: record.accountId,
+      instanceId: record.instanceId,
+      conversationRef: dm.platformChatId,
+      canonicalChatId: dm.canonicalChatId,
+    },
+    ownerCardPostKey,
+    now,
+  );
+  if (!copy) return;
+  try {
     await handOff(
       deps,
       buildChannelTextOutboundJob({
-        requestId: postKey,
-        emitId: postKey,
-        idempotencyKey: postKey,
-        sessionName: ctx.sessionName,
+        requestId: copy.postKey,
+        emitId: copy.postKey,
+        idempotencyKey: copy.postKey,
+        sessionName,
         text: ownerCardNoticeText(decision),
-        target: dmTarget(ctx, dm.platformChatId, dm.canonicalChatId),
+        target: {
+          channel: "slack",
+          accountId: copy.accountId,
+          instanceId: copy.instanceId,
+          chatId: copy.conversationRef,
+          canonicalChatId: copy.canonicalChatId,
+          actorType: "system",
+          suppressPresence: true,
+        },
         retainReceipt: true,
       }),
     );
-  });
+  } catch (error) {
+    markOwnerCopyFailed(copy.id, `POST_HANDOFF_FAILED: ${errorText(error)}`, now);
+  }
 }

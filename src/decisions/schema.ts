@@ -67,32 +67,35 @@ export function migrateDecisions(db: Database): void {
     if (!columns.some((column) => column.name === "transport_message_id")) {
       db.exec("ALTER TABLE decision_deliveries ADD COLUMN transport_message_id TEXT");
     }
-    // Additive (the decision comes back to the end of the owner's DM): one row per copy of a decision's card a channel
-    // posts, so a click on a copy is checked against the message the Ravi itself posted. Older releases ignore it.
+    // Additive (the decision comes back to the end of the owner's DM, owner-copies.ts): one row per copy of a decision's
+    // card a channel posted, with what the channel confirmed about it. Older releases ignore it.
     db.exec(`
-      CREATE TABLE IF NOT EXISTS decision_card_emissions (
+      CREATE TABLE IF NOT EXISTS decision_owner_copies (
         id TEXT PRIMARY KEY,
         decision_id TEXT NOT NULL REFERENCES decisions(id),
         revision INTEGER NOT NULL,
-        surface TEXT NOT NULL CHECK(surface IN ('owner_dm')),
+        seq INTEGER NOT NULL,
         recipient_contact_id TEXT NOT NULL,
-        copy INTEGER NOT NULL DEFAULT 1,
-        status TEXT NOT NULL DEFAULT 'pending'
-          CHECK(status IN ('pending','shown','retired','removed','settled','failed')),
-        instance_id TEXT,
-        conversation_ref TEXT,
+        account_id TEXT NOT NULL,
+        instance_id TEXT NOT NULL,
+        conversation_ref TEXT NOT NULL,
+        canonical_chat_id TEXT NOT NULL,
+        post_key TEXT NOT NULL,
         message_ref TEXT,
-        posted_at INTEGER,
-        settled_state TEXT,
+        posted_at INTEGER NOT NULL,
+        phase TEXT NOT NULL CHECK(phase IN ('posting','live','done','gone','failed')),
+        drawn_key TEXT,
+        action_key TEXT,
+        action_target TEXT,
+        action_at INTEGER,
         attempts INTEGER NOT NULL DEFAULT 0,
-        next_attempt_at INTEGER NOT NULL DEFAULT 0,
         last_error TEXT,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL,
-        UNIQUE(decision_id, revision, surface, recipient_contact_id, copy)
+        UNIQUE(decision_id, seq)
       );
-      CREATE INDEX IF NOT EXISTS decision_card_emissions_work ON decision_card_emissions(status, next_attempt_at);
-      CREATE INDEX IF NOT EXISTS decision_card_emissions_message ON decision_card_emissions(conversation_ref, message_ref);
+      CREATE INDEX IF NOT EXISTS decision_owner_copies_phase ON decision_owner_copies(phase, decision_id);
+      CREATE INDEX IF NOT EXISTS decision_owner_copies_message ON decision_owner_copies(conversation_ref, message_ref);
     `);
     const legacy = db.query("SELECT name FROM sqlite_master WHERE type='table' AND name='task_decisions'").get();
     if (!legacy) return;

@@ -7,12 +7,11 @@ import { createContact, linkContactIdentity } from "../../contacts.js";
 import { dbUpsertChat, dbUpsertChatParticipant } from "../../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
 import { resolveSlackOwnerDm } from "./decision-owner-card.js";
-import { runWithContext, type ToolContext } from "../../cli/context.js";
-import { getOrCreateSession, getSession } from "../../router/index.js";
-import { markOwnerCardShown, ownerCardEmissionId } from "../../decisions/card-emissions.js";
+import { getOrCreateSession } from "../../router/index.js";
+import { insertOwnerCopy, markOwnerCopyPosted } from "../../decisions/owner-copies.js";
 import { formatDecisionChoice, type DecisionChoice } from "../../decisions/question.js";
-import { askDecision, resolveDecisionOrigin } from "../../decisions/service.js";
-import { findDecisionCardClick, getDecision } from "../../decisions/store.js";
+import { resolveDecisionOrigin } from "../../decisions/service.js";
+import { askDecisionRecord, findDecisionCardClick, getDecision } from "../../decisions/store.js";
 import type { DecisionOrigin } from "../../decisions/types.js";
 import { handleSlackDecisionOptionAnswer, handleSlackDecisionOptionClick } from "./decision-answer.js";
 import { createSlackThreadLifecycle, markSlackThreadRootDelivered } from "./thread-lifecycle-store.js";
@@ -108,25 +107,6 @@ const REQUEST = "owner-card-real-thread";
 const ROOT_TS = "1713000000.000100";
 const COPY_TS = "1713000000.000900";
 
-function caller(sessionKey: string): ToolContext {
-  const session = getSession(sessionKey);
-  return {
-    agentId: "main",
-    sessionKey,
-    sessionName: session?.name ?? sessionKey,
-    context: {
-      contextId: `ctx_${sessionKey}`,
-      contextKey: "fixture",
-      kind: "agent-runtime",
-      agentId: "main",
-      sessionKey,
-      sessionName: session?.name ?? sessionKey,
-      capabilities: [{ permission: "execute", objectType: "group", objectId: "decisions" }],
-      createdAt: Date.now(),
-    },
-  };
-}
-
 async function waitingThread(): Promise<DecisionOrigin> {
   getOrCreateSession(PARENT, "main", state!, { name: PARENT, chatType: "channel" });
   const root = dbUpsertChat({ channel: "slack", instanceId: INSTANCE, platformChatId: "C123", chatType: "channel" });
@@ -177,20 +157,22 @@ function optionClick(channel: string, ts: string, value: string, actionTs: strin
 describe("the root card and the copy in force answer at the same moment", () => {
   it("both clicks are admitted by the runner, and the core records exactly one answer", async () => {
     const origin = await waitingThread();
-    const { decision } = await runWithContext(caller(PARENT), () =>
-      askDecision(origin, {
-        key: "cor",
-        ask: formatDecisionChoice(CHOICE),
-        choice: CHOICE,
-        ownerType: "human",
-        ownerId: OWNER,
-        blocks: true,
-      } as never),
-    );
-    const copyId = ownerCardEmissionId(decision.id, decision.revision, OWNER, 1);
-    expect(
-      markOwnerCardShown(copyId, { instanceId: INSTANCE, conversationRef: "D0OWNERB1", messageRef: COPY_TS }),
-    ).toBe(true);
+    // Risk "none" (one click, no form): the race under test is the one-click path.
+    const { decision } = askDecisionRecord(origin, {
+      key: "cor",
+      ask: formatDecisionChoice(CHOICE),
+      choice: CHOICE,
+      ownerType: "human",
+      ownerId: OWNER,
+      blocks: true,
+    });
+    const copy = insertOwnerCopy(
+      decision,
+      { accountId: INSTANCE, instanceId: INSTANCE, conversationRef: "D0OWNERB1", canonicalChatId: "chat-dm" },
+      (id) => `post:${id}`,
+      Date.now(),
+    )!;
+    expect(markOwnerCopyPosted(copy.id, COPY_TS, Date.now())).toBe(true);
     const published: Record<string, unknown>[] = [];
     const runner = (env: Record<string, unknown>) =>
       handleSlackDecisionOptionClick({

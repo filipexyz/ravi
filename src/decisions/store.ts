@@ -2,7 +2,6 @@ import { runThreadMutation } from "../threads/schema-fence.js";
 import { randomUUID } from "node:crypto";
 import { executeWrite } from "../db/write-retry.js";
 import { getDb } from "../router/router-db.js";
-import { ensureOwnerCardEmission } from "./card-emissions.js";
 import { DecisionError, normalizeDecisionKey, parseDecisionOwner, sameDecisionScope } from "./model.js";
 import {
   parseDecisionChoice,
@@ -220,11 +219,7 @@ export function askDecisionRecord(origin: DecisionOrigin, raw: DecisionAsk): { d
     }
     const decision = getDecision(id)!;
     appendHistory(decision, "asked", input.actor);
-    if (origin.type === "thread") {
-      enqueueDelivery(decision, "question");
-      // The owner's own card, for this revision of the question, in the same write (spec: card in the owner's DM).
-      ensureOwnerCardEmission(decision, now);
-    }
+    if (origin.type === "thread") enqueueDelivery(decision, "question");
     return { decision, created: !existing };
   });
 }

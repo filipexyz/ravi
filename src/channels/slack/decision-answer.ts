@@ -28,7 +28,7 @@ import {
 } from "../../decisions/owner-card.js";
 import { WIDE_DECISION_ANSWER_MAX } from "../../decisions/service.js";
 import { decisionCardDecisions, decisionCardShowsOption } from "../../decisions/card-view.js";
-import { findOwnerCardByMessage, findShownOwnerCard } from "../../decisions/card-emissions.js";
+import { findOwnerCardByMessage, findShownOwnerCard } from "../../decisions/owner-copies.js";
 import {
   findDecisionCardClick,
   findDecisionCardForm,
@@ -332,8 +332,13 @@ export interface SlackDecisionAnswerFormDependencies {
   readonly resolveSender: typeof resolveVerifiedSenderOwner;
   readonly recordForm: typeof recordDecisionCardForm;
   readonly isInstallationOwner: (contactId: string) => boolean;
-  /** The decision's copy in force in its owner's DM at this very message, if any (core: card-emissions). Absent: none. */
-  readonly findShownOwnerCard?: typeof findShownOwnerCard;
+  /** The decision's copy in force in its owner's DM at this very message, if any (core: owner-copies). Absent: none. */
+  readonly findShownOwnerCard?: (click: {
+    decisionId: string;
+    revision: number;
+    conversationRef: string;
+    messageRef: string;
+  }) => { recipientContactId: string; instanceId: string } | null;
 }
 
 const defaultFormDependencies: SlackDecisionAnswerFormDependencies = {
@@ -343,7 +348,7 @@ const defaultFormDependencies: SlackDecisionAnswerFormDependencies = {
   resolveSender: resolveVerifiedSenderOwner,
   recordForm: recordDecisionCardForm,
   isInstallationOwner,
-  findShownOwnerCard,
+  findShownOwnerCard: (click) => findShownOwnerCard(click),
 };
 
 /** Which card a click came from: the thread's root card, or the decision's own card in the owner's DM. */
