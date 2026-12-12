@@ -5,10 +5,10 @@
  * to `dump.pm2`. Ravi used to hand PM2 its whole environment, so the values the CLI loads from `<state dir>/.env`
  * (model tokens, channel tokens, provider keys) and whatever the shell exported ended up on disk in plain text.
  *
- * Every `pm2` call now gets only the names below: an empty object, then each allowed name the caller has. A name off
- * the list never reaches PM2, whoever composed the environment and whatever it recorded about where a value came from.
- * The daemon and the channel runner reload `.env` themselves at boot (`src/cli/env.ts`, with override), so they need
- * none of its values from PM2.
+ * Ravi filters caller-supplied values by name for its managed PM2 calls: an empty object, then each allowed name the
+ * caller has. `buildPm2Env` also sends its context keys empty; PM2 constructs the stored registration from that input.
+ * Values are not inspected: an allowed name carries whatever value it has. The daemon and the channel runner reload
+ * `.env` themselves at boot (`src/cli/env.ts`, with override).
  *
  * Each name is listed in `.ravi/specs/daemon/pm2-env/SPEC.md`; a test refuses a name added
  * here without its line there (`src/pm2-env-allowlist-spec.test.ts`). Dependency-free on purpose: `src/db/state-boundary.ts` ships as a standalone file next
@@ -25,7 +25,7 @@ export const RUNNER_BEHAVIOR_ENV_KEYS = [
   "RAVI_SLACK_WORKING_REACTION",
 ] as const;
 
-/** Every name PM2 may receive. Paths, locale, terminal and Ravi's own launch settings; no credential. */
+/** Every name Ravi forwards to PM2: paths, locale, terminal and Ravi's own launch settings, never a credential name. */
 export const PM2_ENV_ALLOWED_NAMES: readonly string[] = [
   // Where things are, and who runs them.
   "PATH",
@@ -90,8 +90,8 @@ export function isPm2EnvNameAllowed(name: string): boolean {
 }
 
 /**
- * The allowed names of `env` with a value, and nothing else. The environment of every `pm2` call: a read (`jlist`,
- * `info`, `logs`, `save`, `delete`) starts the PM2 daemon when none is running, and a start stores it.
+ * The allowed names of `env` with a value, and nothing else. The environment of Ravi's managed `pm2` calls: a read
+ * (`jlist`, `info`, `logs`, `save`, `delete`) starts the PM2 daemon when none is running, and a start stores it.
  */
 export function pm2AllowedEnv(env: Record<string, string | undefined>): Record<string, string> {
   const out: Record<string, string> = {};

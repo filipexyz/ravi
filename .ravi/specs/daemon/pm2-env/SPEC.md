@@ -28,10 +28,12 @@ normative: true
 ## Intent
 
 PM2 stores the environment of whoever runs `pm2 start` in the registration, prints it in `pm2 jlist` and writes it to
-`dump.pm2`. The guarantee is BY NAME: a name off the list below never reaches PM2 through the `pm2` calls Ravi makes, so
-the credentials Ravi loads from `<state dir>/.env` and the ones exported in the operator's shell stay out of a
-registration Ravi creates. The daemon and the channel runner read `.env` themselves at boot (`src/cli/env.ts`, with
-override), so they need none of its values from PM2.
+`dump.pm2`. For registrations created or recreated by this release, Ravi forwards caller-supplied values to its
+managed PM2 calls only under allowed names. It also sends the listed runtime-context names empty on mutation paths that
+use `buildPm2Env`. Allowed names can carry any value, including a credential embedded in a URL. PM2 adds its own
+registration metadata (`PM2_USAGE`, `PWD`, `unique_id`, the process name). Both service entry points load the
+state-directory `.env` at boot (`src/cli/env.ts`, with override); the real-PM2 test observes its probe recover one file
+value using `RAVI_STATE_DIR`.
 
 The guarantee does not inspect values: a name on the list is copied whole. A URL on the list (`NATS_URL`,
 `OMNI_API_URL`) with credentials embedded in it would reach PM2. Do not put credentials in those URLs; the broker's
@@ -106,8 +108,9 @@ Prefix: `LC_` followed by upper-case letters only (`LC_ALL`, `LC_CTYPE`) — loc
 
 - A registration stored before this release. `pm2 start <name>` on an existing registration (the upgrade restart that
   adopts a registration already on the target: `src/cli/daemon-upgrade-restart.ts`,
-  `src/threads/fence-adoption-live.ts`) does not replace what PM2 stored; only `pm2 delete` followed by a start does. `ravi daemon restart` replaces the daemon's registration; `ravi channels
-  restart` replaces the runner's. `dump.pm2.bak` keeps the previous dump until the next `pm2 save`.
+  `src/threads/fence-adoption-live.ts`) does not replace what PM2 stored; only `pm2 delete` followed by a start does. Follow the
+  RUNBOOK to replace both service registrations and verify removal of every legacy entry, including stopped entries.
+  `dump.pm2.bak` keeps the previous dump until the next `pm2 save`.
 - Values: a credential embedded in a URL on the list (see Intent).
 - A `pm2` started by something other than Ravi's own calls: `pm2` run by hand, by an agent's shell command, or as the
   executable of a Ravi App operation (the app's environment, not this list). Those get whatever environment they have.

@@ -268,6 +268,17 @@ describe("stability window", () => {
   });
 });
 
+it("the update supervisor keeps the caller's environment; only its own pm2 calls get the PM2 list", () => {
+  const invocation = buildManagedRuntimeRebindSupervisorInvocation(
+    { bundlePath: "/opt/ravi/dist/bundle/index.js", cwd: "/opt/ravi", version: "3.261119.9" },
+    [pm2("ravi", 10)],
+    { PATH: "/usr/bin", RAVI_TEST_SUPERVISOR_ONLY: "kept", RAVI_CONTEXT_KEY: "stale" },
+  );
+  // Not on the PM2 list: the supervisor is a Ravi CLI and must still receive it.
+  expect(invocation.env.RAVI_TEST_SUPERVISOR_ONLY).toBe("kept");
+  expect(invocation.env.RAVI_CONTEXT_KEY).toBe("");
+});
+
 describe("supervisor refusal reaches the CLI", () => {
   let stateDir: string;
   let inheritedStateDir: string | undefined;

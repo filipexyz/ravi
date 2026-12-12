@@ -11,9 +11,10 @@ The first fix (#1442) blanked, by name, every key the `.env` file held, and carr
 finding another child that lost the names (a job, a provider, a Ravi App) or a name a provider received after the
 filter. Each child was a new boundary to protect.
 
-A list of allowed names protects the one boundary that matters: what reaches PM2. It does not depend on where a value
-came from or on what an intermediate process recorded. A name off the list does not reach PM2, whoever composed the
-environment.
+A list of allowed names protects the one boundary that matters: what reaches PM2. Ravi filters caller-supplied values
+by name for its managed PM2 calls; `buildPm2Env` also sends its context keys empty; PM2 constructs the stored
+registration from that input. It does not depend on where a value came from or on what an intermediate process
+recorded.
 
 ## What it costs
 

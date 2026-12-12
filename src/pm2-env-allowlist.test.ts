@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sleepSync, which } from "bun";
 import { isPm2EnvNameAllowed, PM2_ENV_ALLOWED_NAMES, pm2AllowedEnv, pm2ReadEnv } from "./pm2-env-allowlist.js";
-import { buildPm2Env, clearedPm2ContextEnv, runPm2 } from "./pm2.js";
+import { buildPm2Env, clearedPm2ContextEnv, pm2JlistOptions, runPm2 } from "./pm2.js";
 
 /** Synthetic values, built at run time: never a real credential. */
 const fileSecret = `file-${"v".repeat(4)}-${process.pid}`;
@@ -57,6 +57,18 @@ describe("the PM2 environment", () => {
     expect(isPm2EnvNameAllowed("NODE_AUTH_TOKEN")).toBe(false);
     expect(isPm2EnvNameAllowed("BUN_AUTH_TOKEN")).toBe(false);
     expect(pm2ReadEnv({ HOME: "/h", ANTHROPIC_API_KEY: shellSecret })).toEqual({ HOME: "/h" });
+  });
+
+  it("the jlist read gets only the allowed names", () => {
+    const options = withProcessEnv({ RAVI_TEST_PM2_ENV_SECRET: fileSecret, HOME: "/home/someone" }, () => [
+      pm2JlistOptions(true),
+      pm2JlistOptions(false),
+    ]);
+    for (const option of options) {
+      expect(JSON.stringify(option.env)).not.toContain(fileSecret);
+      expect(option.env.HOME).toBe("/home/someone");
+      for (const name of Object.keys(option.env)) expect(isPm2EnvNameAllowed(name)).toBe(true);
+    }
   });
 
   it("an override cannot bring a value back", () => {
@@ -186,12 +198,19 @@ describe("every pm2 spawn passes the allowed environment in the call", () => {
     );
     const context = clearedPm2ContextEnv();
     const offending: string[] = [];
-    for (const match of text.matchAll(
-      /\bruntimeEnv(?:\.([A-Za-z_$][\w$]*)|\[\s*(?:([A-Za-z_$][\w$]*)|["'`]([^"'`]+)["'`])\s*\]|\[)\s*=(?!=)/g,
-    )) {
-      const name =
-        match[1] ?? match[3] ?? (match[2] ? (constants[match[2]] ?? `unresolved ${match[2]}`) : "computed key");
+    for (const match of text.matchAll(/\bruntimeEnv(?:\.([A-Za-z_$][\w$]*)|\[([^\]]*)\])\s*=(?!=)/g)) {
+      const key = (match[2] ?? "").trim();
+      const literal = /^(["'`])([^"'`]+)\1$/.exec(key)?.[2];
+      const name = match[1] ?? literal ?? constants[key] ?? `computed key ${key}`;
       if (!isPm2EnvNameAllowed(name) && !Object.hasOwn(context, name)) offending.push(name);
+    }
+    // Other ways to write into it, and aliases of it, are refused outright.
+    for (const pattern of [
+      /Reflect\.set\(\s*runtimeEnv\b/,
+      /Object\.defineProperty\(\s*runtimeEnv\b/,
+      /=\s*runtimeEnv\s*;/,
+    ]) {
+      if (pattern.test(text)) offending.push(pattern.source);
     }
     if (/Object\.assign\(\s*runtimeEnv\b/.test(text)) offending.push("Object.assign(runtimeEnv, …)");
     return offending;
@@ -202,7 +221,13 @@ describe("every pm2 spawn passes the allowed environment in the call", () => {
     expect(namesAddedAfterTheFilter(source)).toEqual([]);
     const anchor = "  runtimeEnv.RAVI_REPO =";
     expect(source).toContain(anchor);
-    for (const added of ['  runtimeEnv.RAVI_TEST_EXTRA = "";\n', '  runtimeEnv["RAVI_TEST_EXTRA"] = "";\n']) {
+    for (const added of [
+      '  runtimeEnv.RAVI_TEST_EXTRA = "";\n',
+      '  runtimeEnv["RAVI_TEST_EXTRA"] = "";\n',
+      '  runtimeEnv["RAVI_TEST" + "_EXTRA"] = "";\n',
+      '  Reflect.set(runtimeEnv, "RAVI_TEST_EXTRA", "");\n',
+      "  const alias = runtimeEnv;\n",
+    ]) {
       const mutated = source.replace(anchor, `${added}${anchor}`);
       expect(namesAddedAfterTheFilter(mutated).length).toBeGreaterThan(0);
     }
