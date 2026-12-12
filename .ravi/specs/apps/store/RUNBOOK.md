@@ -46,10 +46,13 @@ The check refuses to run store apps whose commands still name a checkout, so
 fix them before installing the Ravi that carries it, not after:
 
 1. `ravi apps check --json` and `ravi apps verify --json` on the current
-   release list nothing new yet. List the candidates (a superset: it also
-   matches a `ravi` path, which the check exempts) under every app id,
-   nested ones included, with the default state directory when
-   `RAVI_STATE_DIR` is unset:
+   release list nothing new yet. List every installed manifest, nested app
+   ids included, with the default state directory when `RAVI_STATE_DIR` is
+   unset, and read each command by hand:
+   `find "${RAVI_STATE_DIR:-$HOME/.ravi}/apps" -name ravi.app.json`.
+   To sort them, this grep finds the unquoted forms (an absolute, `~` or `..`
+   path, also after `=`); it does not see a path inside quotes
+   (`"bun \"../x/cli.ts\""`), so it is a hint, not the inventory:
    `grep -rlE '"(command|health)": *"([^"]*[ =])?(/|~|([^" ]*/)?\.\.(/|"| ))' "${RAVI_STATE_DIR:-$HOME/.ravi}/apps" --include=ravi.app.json`.
    After the upgrade, `ravi apps verify` is the authority.
 2. For each store app found, make every command in its source folder relative
