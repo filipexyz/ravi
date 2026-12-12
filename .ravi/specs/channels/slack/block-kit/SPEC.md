@@ -241,8 +241,12 @@ aba Home do app e ve o estado do Ravi em vez da Home padrao:
   dele nao entra) e as ultimas 5 substituidas. Uma decisao cuja thread e de
   outra conta ou instancia do Slack (outro workspace) MUST NOT aparecer: as
   abertas sao so contadas ("responda por la"). O recorte por workspace MUST
-  vir na leitura, ANTES de qualquer limite (listas e contagens): decisoes de
-  outro workspace nunca empurram as deste para fora. Leitura que falhou MUST dizer
+  vir na leitura, ANTES de qualquer limite: decisoes de outro workspace nunca
+  empurram as deste para fora. As decisoes abertas e as contagens delas
+  (deste workspace e de outro) MUST sair de UMA leitura so, sem contagem em
+  leitura separada: o numero e o tamanho da lista que essa leitura trouxe, e
+  quando a leitura bate no teto (500) cada numero aparece como piso (`N+`).
+  Leitura que falhou MUST dizer
   que nao leu, nunca "nada esperando";
 - o botao de decisao da Home (`ravi_home_decision_<n>`, valor
   `<id>:<revisao>[:<opcao>]`) MUST abrir o MESMO formulario do cartao da thread
@@ -278,12 +282,11 @@ aba Home do app e ve o estado do Ravi em vez da Home padrao:
 - uma secao que nao pode ser medida MUST dizer isso ("nao consegui medir"),
   nunca aparecer vazia ou zerada; o painel nunca fica em branco;
 - o painel MUST NOT carregar segredo nem argv de processo; como so o dono o
-  ve, a thread MUST aparecer pelo titulo do pedido (a primeira linha do prompt
-  inicial, qualquer que seja o separador de linha: LF, CRLF, CR, NEL, LS ou PS;
-  sem o rotulo em maiusculas do brief, cortada em 60 caracteres) e, quando a
-  primeira linha e vazia, pelo nome da sessao da thread (nunca por uma linha
-  seguinte); nenhum outro trecho do prompt entra
-  no painel. O titulo pode ser texto de terceiro (uma thread iniciada por outra
+  ve, a thread MUST aparecer pelo titulo do pedido gravado (a primeira linha
+  nao vazia, depois de aparar espacos, qualquer que seja o que a termina: CRLF,
+  LF, CR, VT, FF, NEL, LS, PS ou espaco de largura zero; sem o rotulo em
+  maiusculas do brief, cortada em 60 caracteres) e, sem nenhuma linha, pelo
+  nome da sessao da thread; nenhum outro trecho do prompt entra no painel. O titulo pode ser texto de terceiro (uma thread iniciada por outra
   pessoa num canal);
 - texto escrito por agente (titulo de thread, pergunta, resposta) MUST ir como
   `plain_text` ou, em mrkdwn, numa linha so e escapado (`&`, `<`, `>`), de modo

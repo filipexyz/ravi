@@ -4,7 +4,7 @@ import type { DecisionOrigin } from "../../decisions/types.js";
 import { getDb } from "../../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
 import { runThreadMutation } from "../../threads/schema-fence.js";
-import { listSlackOwnerHomeDecisions } from "./owner-home-decisions.js";
+import { listSlackOwnerHomeDecisions, SLACK_OWNER_HOME_OPEN_READ_CAP } from "./owner-home-decisions.js";
 import { createSlackThreadLifecycle } from "./thread-lifecycle-store.js";
 
 let stateDir: string | null = null;
@@ -22,7 +22,7 @@ const OWNER = "contact-mine";
 const mine = { ownerType: "human" as const, ownerId: OWNER };
 const set = (sql: string, ...params: Array<string | number>) => runThreadMutation(getDb(), sql, ...params);
 const task = (id: string): DecisionOrigin => ({ type: "task", id, chatId: null, sessionKey: null });
-const LIMITS = { open: 8, answered: 15, closed: 5 };
+const LIMITS = { answered: 15, closed: 5 };
 
 function thread(accountId: string, instanceId: string): DecisionOrigin {
   const record = createSlackThreadLifecycle({
@@ -75,10 +75,11 @@ describe("the owner's decisions for one Slack app's Home", () => {
     }
     const scope = { accountId: "slack-main", instanceIds: ["slack-main"] };
 
-    const owned = listSlackOwnerHomeDecisions(OWNER, scope, { open: 1, answered: 1, closed: 5 });
-    expect(owned.open.map((decision) => decision.ask)).toEqual(["Older?"]);
+    const owned = listSlackOwnerHomeDecisions(OWNER, scope, { answered: 1, closed: 5 });
+    expect(owned.open.map((decision) => decision.ask)).toEqual(["Older?", "Newer?"]);
     expect(owned.openTotal).toBe(2);
     expect(owned.openElsewhere).toBe(0);
+    expect(owned.openCapped).toBe(false);
     expect(owned.answered.map((decision) => decision.ask)).toEqual(["Answered second?"]);
     expect(listSlackOwnerHomeDecisions(OWNER, scope, LIMITS).answered.map((decision) => decision.ask)).toEqual([
       "Answered second?",
@@ -95,6 +96,7 @@ describe("the owner's decisions for one Slack app's Home", () => {
       open: [],
       openTotal: 0,
       openElsewhere: 0,
+      openCapped: false,
       answered: [],
       closed: [],
     });
@@ -125,7 +127,7 @@ describe("the owner's decisions for one Slack app's Home", () => {
         );
       else set("UPDATE decisions SET status='superseded', updated_at=? WHERE id=?", 100 + index, other.id);
     }
-    const limits = { open: 3, answered: 3, closed: 3 };
+    const limits = { answered: 3, closed: 3 };
 
     const rows = listSlackOwnerHomeDecisions(
       OWNER,
@@ -147,4 +149,21 @@ describe("the owner's decisions for one Slack app's Home", () => {
     expect(otherAccount.openElsewhere).toBe(11);
     expect(listSlackOwnerHomeDecisions(OWNER, { accountId: "slack-main", instanceIds: [] }, limits).openTotal).toBe(0);
   });
+
+  it("takes the list and its counts from one read: the count is the list's own length, and a capped read says so", () => {
+    const here = thread("slack-main", "slack-main");
+    const away = thread("other-account", "other-instance");
+    for (let index = 0; index < 3; index++)
+      askDecisionRecord(here, { key: `h${index}`, ask: `Aqui ${index}?`, ...mine });
+    // More of another workspace than the read reaches, all older: this workspace's still come first.
+    for (let index = 0; index < SLACK_OWNER_HOME_OPEN_READ_CAP; index++) {
+      const other = askDecisionRecord(away, { key: `a${index}`, ask: `Lá ${index}?`, ...mine }).decision;
+      set("UPDATE decisions SET asked_at=? WHERE id=?", index, other.id);
+    }
+    const rows = listSlackOwnerHomeDecisions(OWNER, { accountId: "slack-main", instanceIds: ["slack-main"] }, LIMITS);
+    expect(rows.open.map((decision) => decision.ask).sort()).toEqual(["Aqui 0?", "Aqui 1?", "Aqui 2?"]);
+    expect(rows.openTotal).toBe(rows.open.length);
+    expect(rows.openElsewhere).toBe(SLACK_OWNER_HOME_OPEN_READ_CAP - 3);
+    expect(rows.openCapped).toBe(true);
+  }, 120_000);
 });

@@ -2442,7 +2442,7 @@ export class SlackSocketModeService {
       const rows = listSlackOwnerHomeDecisions(
         ownerContactId,
         { accountId: this.options.accountId, instanceIds: aliases },
-        { open: layout.pendingDecisions, answered: layout.answeredDecisions, closed: layout.closedDecisions },
+        { answered: layout.answeredDecisions, closed: layout.closedDecisions },
       );
       decisions = ownerHomeDecisions(
         rows,

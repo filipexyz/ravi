@@ -73,10 +73,11 @@
   MUST leave the next run publishing ("a views.publish refusal answered after
   a restart leaves the next run publishing"). Not part of this contract: a
   Home on a gateway that does not support the method.
-- A thread MUST appear in the panel by the first line of its request, whatever
-  separates its lines (LF, CRLF, CR, NEL, LS, PS), without the brief's capital
-  label and cut to 60, and by its session name when that line is empty, never
-  by a later line ("lists the
+- A thread MUST appear in the panel by the first non-empty line of its recorded
+  request, whatever ends it (CRLF, LF, CR, VT, FF, NEL, LS, PS, zero-width
+  space), without the brief's capital label and cut to 60, and by its session
+  name when it has no line at all, in both tabs ("titles each thread by its
+  first line in both tabs, whatever separator ends it"; "lists the
   owner's open threads of this app only, by the title of their request";
   "names threads by their request's title"; "titles a thread by its request,
   without the brief's capital label, cut to 60").
@@ -120,7 +121,11 @@
   name of the instance…"; the workspace is narrowed in the read, before every
   limit and count: "narrows to this workspace before the limits…" and "reads
   only that person's decisions…" in
-  `src/channels/slack/owner-home-decisions.test.ts`; "leaves out a decision asked where the panel does not
+  `src/channels/slack/owner-home-decisions.test.ts`; the open list and its
+  counts come from one read, a capped read shown as a floor `N+`: "takes the
+  list and its counts from one read…", "counts the open decisions from the
+  rows of the same read…", "shows a count from a capped read as a floor
+  everywhere it appears"; "leaves out a decision asked where the panel does not
   reach…"; "opens the form when the thread was recorded under the instance's
   other name, and refuses any other instance").
 - Agent text on the panel MUST be plain text or escaped mrkdwn on one line: no

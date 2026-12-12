@@ -74,6 +74,7 @@ function decisions(overrides: Partial<OwnerHomeDecisions> = {}): OwnerHomeDecisi
     ],
     pendingTotal: 1,
     pendingElsewhere: 0,
+    pendingCapped: false,
     answered: [
       {
         id: "dec_b1",
@@ -260,6 +261,18 @@ describe("owner operations Home", () => {
     expect(
       navButtons(buildSlackOpsHomeView({ snapshot: snapshot(), threads: [], decisions: null }))[1]!.text.text,
     ).toBe("Decisões");
+  });
+
+  it("shows a count from a capped read as a floor everywhere it appears", () => {
+    const capped = decisions({ pendingTotal: 9, pendingElsewhere: 2, pendingCapped: true });
+    const tab = buildSlackOpsHomeView({ snapshot: snapshot(), threads: [], tab: "decisions", decisions: capped });
+    expect(navButtons(tab)[1]!.text.text).toBe("Decisões (9+)");
+    const text = allText(tab);
+    expect(text).toContain("Precisa de você (9+)");
+    expect(text).toContain("e mais 8+");
+    expect(text).toContain("Mais 2+ esperando você em outro workspace");
+    const overview = allText(buildSlackOpsHomeView({ snapshot: snapshot(), threads: [], decisions: capped }));
+    expect(overview).toContain("*Decisões esperando você*\\n🟡 9+");
   });
 
   it("counts the decisions beyond the list instead of hiding them", () => {

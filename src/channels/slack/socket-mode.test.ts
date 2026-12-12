@@ -8094,6 +8094,63 @@ describe("Slack App Home", () => {
     });
   });
 
+  it.each([
+    [0, 5],
+    [5, 9],
+  ])(
+    "titles each thread by its first line in both tabs, whatever separator ends it (separators %i–%i)",
+    async (from, to) => {
+      const ownerId = seedHomeOwner({ tagOwner: true });
+      const config = homeRouterConfig({
+        agents: { hana: { id: "hana", name: "Hana", cwd: "/tmp/hana" } },
+        instanceAgent: "hana",
+      });
+      const session = getOrCreateSession(
+        matchRoute(config, {
+          phone: "U123",
+          channel: "slack",
+          accountId: "slack-main",
+          isGroup: false,
+          peerKind: "dm",
+        })!.sessionKey,
+        "hana",
+        "/tmp/hana",
+      );
+      // Written here, not read from the implementation: a separator removed there leaks a second line here.
+      const separators = ["\r\n", "\n", "\r", "\v", "\f", "\u0085", "\u2028", "\u2029", "\u200b"].slice(from, to);
+      separators.forEach((separator, index) => {
+        const record = homeThread(session, {
+          accountId: "slack-main",
+          instanceId: "slack-main",
+          prompt: `Titulo${from + index}${separator}SEGREDO${from + index}`,
+          ts: `1713000000.00050${index}`,
+        });
+        askDecisionRecord(
+          {
+            type: "thread",
+            id: record.requestId,
+            chatId: "slack:D123",
+            sessionKey: `agent:hana:slack:thread:${record.requestId}`,
+          },
+          { key: `k${index}`, ask: `Pergunta ${from + index}?`, ownerType: "human", ownerId } as never,
+        );
+      });
+      const published: PublishedHome[] = [];
+      const service = homeService(config, async (input) => {
+        published.push(input);
+        return { ok: true };
+      });
+
+      for (const tab of ["threads", "decisions"] as const) {
+        writeOwnerHomeTab("slack-main", "U123", tab);
+        await service.handleEnvelope(homeOpenedEnvelope({ envelopeId: `Ev-sep-${from}-${tab}` }), async () => {});
+        const rendered = JSON.stringify(published.at(-1)!.view.blocks);
+        for (let index = from; index < to; index++) expect(rendered).toContain(`Titulo${index}`);
+        expect(rendered).not.toContain("SEGREDO");
+      }
+    },
+  );
+
   it("reads this app's threads before the page limit: a page full of another account's threads is not 'none'", async () => {
     seedHomeOwner({ tagOwner: true });
     writeOwnerHomeTab("slack-main", "U123", "threads");

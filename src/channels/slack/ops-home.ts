@@ -152,7 +152,7 @@ function navBlock(
   threadsTruncated: boolean,
 ): Record<string, unknown> {
   const count = (id: OwnerHomeTabId): string => {
-    if (id === "decisions" && decisions) return ` (${decisions.pendingTotal})`;
+    if (id === "decisions" && decisions) return ` (${pendingCount(decisions)})`;
     // A read that hit its page limit is a floor, never an exact count.
     if (id === "threads" && threads) return ` (${threads.length}${threadsTruncated ? "+" : ""})`;
     return "";
@@ -190,7 +190,7 @@ function overviewBlocks(
     fields: [
       field(
         decisions
-          ? `*Decisões esperando você*\n${decisions.pendingTotal === 0 ? "✅ nenhuma" : `🟡 ${decisions.pendingTotal}`}`
+          ? `*Decisões esperando você*\n${decisions.pendingTotal === 0 ? "✅ nenhuma" : `🟡 ${pendingCount(decisions)}`}`
           : "*Decisões esperando você*\n_indisponível agora_",
       ),
       field(
@@ -254,7 +254,7 @@ function decisionsBlocks(
   blocks.push({
     type: "header",
     block_id: "ravi_ops_decisions_pending_title",
-    text: { type: "plain_text", text: `🟡 Precisa de você (${decisions.pendingTotal})`, emoji: true },
+    text: { type: "plain_text", text: `🟡 Precisa de você (${pendingCount(decisions)})`, emoji: true },
   });
   if (decisions.pending.length === 0) {
     blocks.push(section("ravi_ops_decisions_pending_empty", "Nada esperando você agora. 🎉"));
@@ -304,7 +304,7 @@ function decisionsBlocks(
     blocks.push(
       context(
         "ravi_ops_decisions_elsewhere",
-        `_Mais ${decisions.pendingElsewhere} esperando você em outro workspace do Slack: responda por lá._`,
+        `_Mais ${decisions.pendingElsewhere}${decisions.pendingCapped ? "+" : ""} esperando você em outro workspace do Slack: responda por lá._`,
       ),
     );
   }
@@ -312,7 +312,7 @@ function decisionsBlocks(
     blocks.push(
       context(
         "ravi_ops_decisions_more",
-        `_e mais ${decisions.pendingTotal - decisions.pending.length}; responda as primeiras ou abra no cartão da thread._`,
+        `_e mais ${decisions.pendingTotal - decisions.pending.length}${decisions.pendingCapped ? "+" : ""}; responda as primeiras ou abra no cartão da thread._`,
       ),
     );
   }
@@ -424,6 +424,11 @@ function linesInSections(lines: readonly string[]): string[] {
   }
   if (current) texts.push(current);
   return texts;
+}
+
+/** The count of open decisions as the read saw it: "N", or "N+" when the read stopped at its cap. */
+function pendingCount(decisions: OwnerHomeDecisions): string {
+  return `${decisions.pendingTotal}${decisions.pendingCapped ? "+" : ""}`;
 }
 
 function plainSection(blockId: string, text: string): Record<string, unknown> {

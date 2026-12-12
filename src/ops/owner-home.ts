@@ -116,8 +116,10 @@ export interface OwnerHomeClosedDecision {
 
 export interface OwnerHomeDecisions {
   readonly pending: readonly OwnerHomePendingDecision[];
-  /** Every open decision of the owner listed here, also those beyond the layout's list. */
+  /** Open decisions of the owner here that the read reached, also those beyond the layout's list. */
   readonly pendingTotal: number;
+  /** The read stopped at its cap: `pendingTotal` and `pendingElsewhere` are floors, shown as "N+". */
+  readonly pendingCapped: boolean;
   /** Open decisions of the owner asked where this panel does not reach (counted, never shown). */
   readonly pendingElsewhere: number;
   /** The last decisions the owner answered personally (newest first). */
@@ -126,9 +128,27 @@ export interface OwnerHomeDecisions {
 }
 
 /** What separates lines: LF, CRLF, CR, NEL, LS and PS. */
-const LINE_SEPARATORS = /\r\n|[\n\r\u0085\u2028\u2029]/;
+/**
+ * What ends a line of a title or a question: LF, CR (so CRLF too: the empty piece between them is skipped), VT, FF,
+ * NEL, LS and PS, plus the zero-width space (it renders as nothing, so a "line" after it would read as the same one).
+ */
+export const OWNER_HOME_LINE_SEPARATORS: readonly string[] = [
+  "\n",
+  "\r",
+  "\u000b",
+  "\u000c",
+  "\u0085",
+  "\u2028",
+  "\u2029",
+  "\u200b",
+];
+const LINE_SEPARATORS = new RegExp(OWNER_HOME_LINE_SEPARATORS.map((separator) => escapeRegExp(separator)).join("|"));
 
-/** The first non-empty line of a text, whatever line separator it uses (LF, CRLF, CR, NEL, LS, PS). */
+function escapeRegExp(text: string): string {
+  return [...text].map((char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`).join("");
+}
+
+/** The first non-empty line of a text, whatever separator ends its lines (`OWNER_HOME_LINE_SEPARATORS`). */
 export function firstLine(text: string): string {
   return (
     text
@@ -172,10 +192,10 @@ export function ownerHomeDecisions(
     open: readonly Decision[];
     answered: readonly Decision[];
     closed: readonly Decision[];
-    /** Every open decision of the panel's place, when `open` was cut by a limit; `open`'s length otherwise. */
-    openTotal?: number;
-    /** Open decisions the reader already left out as asked elsewhere (counted, never listed). */
+    /** Open decisions the reader already left out as asked elsewhere, counted in the same read as `open`. */
     openElsewhere?: number;
+    /** The read of open decisions stopped at its cap: every count is then a floor. */
+    openCapped?: boolean;
   },
   thread: (decision: Decision) => OwnerHomeThreadRef | null | typeof OWNER_HOME_ELSEWHERE,
   layout: OwnerHomeLayout = DEFAULT_OWNER_HOME_LAYOUT,
@@ -228,8 +248,10 @@ export function ownerHomeDecisions(
   const movedElsewhere = openAll.length - open.length;
   return {
     pending,
-    pendingTotal: input.openTotal === undefined ? open.length : Math.max(open.length, input.openTotal - movedElsewhere),
+    // Counted from the rows themselves: the list and its count always come from the same read.
+    pendingTotal: open.length,
     pendingElsewhere: (input.openElsewhere ?? 0) + movedElsewhere,
+    pendingCapped: input.openCapped === true,
     answered,
     closed,
   };
@@ -320,14 +342,14 @@ export function ownerHomeThreadGroups(
 }
 
 /**
- * A thread's title for a list: the first line of its request (whatever line separator it uses), without the leading
+ * A thread's title for a list: the first non-empty line of its recorded request (whatever ends it), without the leading
  * label in capitals and the parenthesis that briefs open with ("CORREÇÃO (core ravi, Opus…). Pedido do Luís…" becomes
- * "Correção · Pedido do Luís…"), cut to `max` characters. Nothing past the first line ever enters it: an empty first
- * line gives the fallback.
+ * "Correção · Pedido do Luís…"), cut to `max` characters. Nothing past that line ever enters it; a request with no
+ * line at all gives the fallback.
  */
 export function ownerHomeThreadTitle(raw: string | null | undefined, fallback: string, max = 60): string {
-  // Only the first segment: when it is empty the title is the fallback, never a later line.
-  const line = (raw ?? "").split(LINE_SEPARATORS, 1)[0]!.replace(/\s+/g, " ").trim();
+  // The first non-empty line, after trimming, whatever ends it; none at all gives the fallback (the session name).
+  const line = firstLine(raw ?? "").replace(/\s+/g, " ");
   let title = line || fallback;
   // The label is words in capitals (no digits nor signs but `+ & / -`), always followed by its parenthesis.
   const match = title.match(/^([\p{Lu}][\p{Lu}\s+&/-]{2,59}?)\s*(\([^)]{0,120}\))[.:]?\s+(.+)$/u);

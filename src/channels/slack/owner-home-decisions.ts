@@ -19,22 +19,31 @@ export interface SlackOwnerHomeDecisionScope {
 }
 
 export interface SlackOwnerHomeDecisionRows {
-  /** Open decisions of this workspace, oldest first, up to the limit. */
+  /** Open decisions of this workspace, oldest first (all of them the read reached). */
   readonly open: Decision[];
-  /** Every open decision of this workspace (not only the listed ones). */
+  /** How many open decisions of this workspace the read reached: `open`'s length. */
   readonly openTotal: number;
-  /** Open decisions of the same person asked in another workspace. */
+  /** Open decisions of the same person asked in another workspace, in the same read. */
   readonly openElsewhere: number;
+  /** The read stopped at its cap: both counts are then floors ("N+"), never exact. */
+  readonly openCapped: boolean;
   /** The last ones this person answered personally (their message or their click is the source), newest first. */
   readonly answered: Decision[];
   /** The last replaced ones, newest first. */
   readonly closed: Decision[];
 }
 
+/** Open decisions one read reaches; this workspace's come first, so another's never push them out. */
+export const SLACK_OWNER_HOME_OPEN_READ_CAP = 500;
+
+/**
+ * One read for the open decisions: the list and its counts come from the same rows (no separate COUNT), so the panel
+ * never says "1" next to an empty list. This workspace's rows sort first, then the oldest.
+ */
 export function listSlackOwnerHomeDecisions(
   ownerId: string,
   scope: SlackOwnerHomeDecisionScope,
-  limits: { open: number; answered: number; closed: number },
+  limits: { answered: number; closed: number },
 ): SlackOwnerHomeDecisionRows {
   const db = getDb();
   const instanceIds = [...new Set(scope.instanceIds)];
@@ -44,19 +53,29 @@ export function listSlackOwnerHomeDecisions(
     LEFT JOIN slack_thread_lifecycle t ON d.origin_type = 'thread' AND t.request_id = d.origin_id
     WHERE d.owner_type = 'human' AND d.owner_id = ?`;
   const here = `(t.request_id IS NULL OR (t.account_id = ? AND t.instance_id IN (${names})))`;
-  const params = [ownerId, scope.accountId, ...instanceIds];
+  const hereParams = [scope.accountId, ...instanceIds];
   const rows = (where: string, order: string, limit: number) =>
     (
       db
         .query(`SELECT d.* ${from} AND ${here} AND ${where} ORDER BY ${order} LIMIT ?`)
-        .all(...params, Math.max(1, limit)) as DecisionRow[]
+        .all(ownerId, ...hereParams, Math.max(1, limit)) as DecisionRow[]
     ).map(decisionFromRow);
-  const count = (where: string) =>
-    (db.query(`SELECT COUNT(*) AS n ${from} AND ${where}`).get(...params) as { n: number } | null)?.n ?? 0;
+  const openRows = db
+    .query(
+      `SELECT d.*, CASE WHEN ${here} THEN 1 ELSE 0 END AS owner_home_here ${from} AND d.status = 'open'
+       ORDER BY owner_home_here DESC, d.asked_at ASC, d.id ASC LIMIT ?`,
+    )
+    .all(...hereParams, ownerId, SLACK_OWNER_HOME_OPEN_READ_CAP + 1) as Array<
+    DecisionRow & { owner_home_here: number }
+  >;
+  const openCapped = openRows.length > SLACK_OWNER_HOME_OPEN_READ_CAP;
+  const reached = openRows.slice(0, SLACK_OWNER_HOME_OPEN_READ_CAP);
+  const open = reached.filter((row) => row.owner_home_here === 1).map(decisionFromRow);
   return {
-    open: rows("d.status = 'open'", "d.asked_at ASC, d.id ASC", limits.open),
-    openTotal: count(`${here} AND d.status = 'open'`),
-    openElsewhere: count(`NOT ${here} AND d.status = 'open'`),
+    open,
+    openTotal: open.length,
+    openElsewhere: reached.length - open.length,
+    openCapped,
     answered: rows(
       "d.status = 'answered' AND d.source_message_id IS NOT NULL",
       "d.answered_at DESC, d.id DESC",
