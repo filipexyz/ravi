@@ -56,6 +56,14 @@ ravi decisions answer <id> --text "Sem confirmação em grupos" --scope org \
 # Substitui uma decisão respondida; a antiga sai do contexto e mantém o histórico
 ravi decisions answer <id-novo> --text "..." --supersedes <id-antigo> --execute --json
 ravi decisions supersede <id-antigo> --by <id-novo> --execute --json
+
+Pergunta aberta que perdeu o objeto (a PR fechou, o trabalho acabou) e segura a thread aberta: retire sem resposta, só pela thread que perguntou, pelo pai dela ou pelo operador local. Nada é respondido nem liberado; o histórico guarda quem retirou e por quê, e a espera que apontava para ela fecha junto:
+
+```bash
+ravi decisions withdraw <id> --reason "a PR #1454 foi fechada" --execute --json
+```
+
+Resposta já registrada nunca é retirada (`DECISION_NOT_OPEN`). Quando `close-thread` recusa com `THREAD_DECISIONS_PENDING`, a mensagem diz quais decisões seguram a thread e qual saída vale para cada uma.
 # Decisões da org respondidas hoje (digest e status do dia)
 ravi decisions list --scope org --answered-since 2026-11-26T00:00:00-03:00 --json
 ```

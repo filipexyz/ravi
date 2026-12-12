@@ -75720,6 +75720,68 @@ export const DecisionsSupersedeReturnSchema = {
   "type": "object"
 } as const satisfies SdkJsonSchema;
 
+/** JSON Schema for the input body of `decisions.withdraw`. */
+export const DecisionsWithdrawInputSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "execute": {
+      "description": "Record the withdrawal",
+      "type": "boolean"
+    },
+    "id": {
+      "description": "Open thread decision to withdraw",
+      "type": "string"
+    },
+    "reason": {
+      "description": "Why the question lost its object (plain text, <= 500)",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the return shape of `decisions.withdraw`. */
+export const DecisionsWithdrawReturnSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "acknowledgedWaitIds": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "withdrawn": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "status": {
+          "const": "superseded",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "status",
+        "reason"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "withdrawn",
+    "acknowledgedWaitIds"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
 /** JSON Schema for the input body of `devin.auth.check`. */
 export const DevinAuthCheckInputSchema = {
   "additionalProperties": false,

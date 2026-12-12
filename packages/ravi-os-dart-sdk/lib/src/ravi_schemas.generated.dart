@@ -76439,6 +76439,70 @@ class RaviSchemas {
 }
 ''';
 
+  static const decisionsWithdrawInputSchema = r'''
+{
+  "additionalProperties": false,
+  "properties": {
+    "execute": {
+      "description": "Record the withdrawal",
+      "type": "boolean"
+    },
+    "id": {
+      "description": "Open thread decision to withdraw",
+      "type": "string"
+    },
+    "reason": {
+      "description": "Why the question lost its object (plain text, <= 500)",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id"
+  ],
+  "type": "object"
+}
+''';
+
+  static const decisionsWithdrawReturnSchema = r'''
+{
+  "additionalProperties": false,
+  "properties": {
+    "acknowledgedWaitIds": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "withdrawn": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "status": {
+          "const": "superseded",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "status",
+        "reason"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "withdrawn",
+    "acknowledgedWaitIds"
+  ],
+  "type": "object"
+}
+''';
+
   static const devinAuthCheckInputSchema = r'''
 {
   "additionalProperties": false,

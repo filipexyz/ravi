@@ -42,8 +42,14 @@ import {
   recordDecisionAnswerSource,
   settleAnsweredDecisionScope,
   supersedeDecisionRecord,
+  withdrawDecisionRecord,
 } from "./store.js";
-import { decisionOptionNeedsConfirmation, type DecisionChoice, type DecisionChoiceOption } from "./question.js";
+import {
+  decisionOptionNeedsConfirmation,
+  hasHiddenDecisionCharacter,
+  type DecisionChoice,
+  type DecisionChoiceOption,
+} from "./question.js";
 import type { Decision, DecisionAsk, DecisionOrigin, DecisionScope } from "./types.js";
 
 function notFound(): never {
@@ -897,6 +903,57 @@ export function supersedeDecision(oldId: string, replacementId: string): Decisio
     const { old, replacement } = checkSupersede(oldId, replacementId);
     return supersedeDecisionRecord(old.id, replacement.id, actor().actor);
   });
+}
+
+/** Longest reason a withdrawal keeps in the decision's history. */
+export const DECISION_WITHDRAW_REASON_MAX = 500;
+
+/** The caller is the thread that asked the decision: the verified session key, never a display name. */
+function callerIsAskingThread(decision: Decision): boolean {
+  const ctx = getScopeContext();
+  const sessionKey = ctx?.context ? ctx.context.sessionKey : ctx?.sessionKey;
+  return Boolean(sessionKey && decision.origin.sessionKey && sessionKey === decision.origin.sessionKey);
+}
+
+/**
+ * Withdraw an open thread decision whose question lost its object, so the thread can close. Only who asked it (the
+ * thread's own session), the thread's parent session or the local operator withdraws; a withdrawal records no answer,
+ * grants nothing and keeps the question in the history. An answered or superseded decision is never withdrawn.
+ */
+export function withdrawDecision(id: string, rawReason: string) {
+  assertNoUserOverlayAutomationWrite("decisions");
+  const reason = rawReason.trim();
+  if (!reason)
+    throw new DecisionError("DECISION_WITHDRAW_REASON_REQUIRED", "Say why the question is withdrawn (--reason).", {
+      exitCode: 2,
+    });
+  if (reason.length > DECISION_WITHDRAW_REASON_MAX || hasHiddenDecisionCharacter(reason) || /[\r\n]/.test(reason))
+    throw new DecisionError(
+      "DECISION_WITHDRAW_REASON_INVALID",
+      `The reason must be plain text up to ${DECISION_WITHDRAW_REASON_MAX} characters.`,
+      { exitCode: 2 },
+    );
+  const decision = requireVisibleDecision(id);
+  if (decision.origin.type !== "thread")
+    throw new DecisionError(
+      "DECISION_WITHDRAW_THREAD_ONLY",
+      "Only a thread's decision is withdrawn; a task's decision follows the task.",
+      { exitCode: 2 },
+    );
+  if (decision.status !== "open")
+    throw new DecisionError("DECISION_NOT_OPEN", "Only an open decision can be withdrawn; answers are immutable.", {
+      exitCode: 2,
+    });
+  if (!callerIsAskingThread(decision) && !callerIsThreadParent(decision) && !isLocalOperatorCaller())
+    throw new DecisionError(
+      "DECISION_WITHDRAW_NOT_ALLOWED",
+      `Decision ${decision.id} is withdrawn only by the thread that asked it, by its parent session or by the local operator.`,
+      {
+        exitCode: 2,
+        suggestedAction: "Ask the thread's parent session to withdraw it, or the owner to answer it on the card.",
+      },
+    );
+  return withdrawDecisionRecord(decision.id, actor().actor, reason);
 }
 
 export function decisionHistory(id: string) {

@@ -235,6 +235,11 @@ function hiddenCharacter(value: string): string | null {
   return null;
 }
 
+/** True when the text carries a character the reader cannot see (the same rule as the question's fields). */
+export function hasHiddenDecisionCharacter(value: string): boolean {
+  return hiddenCharacter(value) !== null;
+}
+
 function boundedText(value: unknown, max: number, what: string, required = true): string {
   if (value === undefined || value === null) {
     if (required) throw choiceError(`${what} is required.`);

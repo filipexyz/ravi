@@ -4903,6 +4903,18 @@ class DecisionsNamespace {
       decode: decisionsSupersedeReturnFromJson,
     );
   }
+
+  Future<DecisionsWithdrawReturn> withdraw(String id, [DecisionsWithdrawOptions options = const DecisionsWithdrawOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    requestBody["id"] = RaviJson.from(id);
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["decisions"],
+      command: "withdraw",
+      body: requestBody,
+      decode: decisionsWithdrawReturnFromJson,
+    );
+  }
 }
 
 class DevinNamespace {

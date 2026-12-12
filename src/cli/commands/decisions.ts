@@ -25,6 +25,7 @@ import {
   resolveChosenAnswer,
   checkSupersede,
   supersedeDecision,
+  withdrawDecision,
   decisionHistory,
 } from "../../decisions/service.js";
 import {
@@ -424,6 +425,47 @@ export class DecisionsCommands {
       // The replaced decision may come from an origin the caller cannot read: only its id and new state return.
       const replaced = { id: superseded.id, status: "superseded" as const, supersededBy: replacement.id };
       return output({ replaced, replacement }, asJson, `${superseded.id} superseded by ${replacement.id}.`);
+    });
+  }
+
+  @Command({
+    name: "withdraw",
+    description:
+      "Withdraw an open thread question that lost its object, without an answer, so the thread can close; only the asking thread, its parent session or the local operator; history keeps it",
+  })
+  @CommandAccess({
+    kind: "mutate",
+    resource: "decisions",
+    action: "withdraw",
+    risk: "medium",
+    requiresConfirmation: true,
+  })
+  @Returns(
+    z.object({
+      withdrawn: z.object({ id: z.string(), status: z.literal("superseded"), reason: z.string() }),
+      acknowledgedWaitIds: z.array(z.string()),
+    }),
+  )
+  async withdraw(
+    @Arg("id", { description: "Open thread decision to withdraw" }) id: string,
+    @Option({ flags: "--reason <text>", description: "Why the question lost its object (plain text, <= 500)" })
+    reason?: string,
+    @Option({ flags: "--json", description: "Print JSON" }) asJson?: boolean,
+    @Option({ flags: "--execute", description: "Record the withdrawal" }) execute?: boolean,
+  ) {
+    return run(() => {
+      if (!reason?.trim())
+        throw new CliExpectedError("Pass --reason <text>: why the question lost its object.", "USAGE_ERROR", 2);
+      const decision = requireVisibleDecision(id);
+      if (!execute)
+        contractDryRun("decisions withdraw", { decisionId: decision.id, reason: reason.trim() }, { asJson });
+      const { decision: withdrawn, acknowledgedWaitIds } = withdrawDecision(decision.id, reason);
+      const waits = acknowledgedWaitIds.length ? ` Closed wait ${acknowledgedWaitIds.join(", ")}.` : "";
+      return output(
+        { withdrawn: { id: withdrawn.id, status: "superseded" as const, reason: reason.trim() }, acknowledgedWaitIds },
+        asJson,
+        `${withdrawn.id} withdrawn without an answer.${waits}`,
+      );
     });
   }
 

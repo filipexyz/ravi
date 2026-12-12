@@ -14921,6 +14921,42 @@ class DecisionsSupersedeReturn {
 
 DecisionsSupersedeReturn decisionsSupersedeReturnFromJson(Object? json) => DecisionsSupersedeReturn.fromJsonValue(json);
 
+class DecisionsWithdrawOptions {
+  const DecisionsWithdrawOptions({this.execute, this.reason});
+
+  final bool? execute;
+  final String? reason;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (execute != null) {
+      into["execute"] = RaviJson.from(execute);
+    }
+    if (reason != null) {
+      into["reason"] = RaviJson.from(reason);
+    }
+  }
+}
+
+class DecisionsWithdrawReturn {
+  const DecisionsWithdrawReturn({required this.acknowledgedWaitIds, required this.withdrawn});
+
+  final List<String> acknowledgedWaitIds;
+  final RaviJson withdrawn;
+
+  factory DecisionsWithdrawReturn.fromJson(Map<String, Object?> json) {
+    return DecisionsWithdrawReturn(
+      acknowledgedWaitIds: raviJsonAsList(json["acknowledgedWaitIds"], raviJsonAsString),
+      withdrawn: RaviJson.from(json["withdrawn"]),
+    );
+  }
+
+  static DecisionsWithdrawReturn fromJsonValue(Object? json) {
+    return DecisionsWithdrawReturn.fromJson(raviJsonObject(json, "DecisionsWithdrawReturn"));
+  }
+}
+
+DecisionsWithdrawReturn decisionsWithdrawReturnFromJson(Object? json) => DecisionsWithdrawReturn.fromJsonValue(json);
+
 class DevinAuthCheckReturn {
   const DevinAuthCheckReturn({required this.baseUrl, this.configuredOrgId, required this.ok, required this.self});
 

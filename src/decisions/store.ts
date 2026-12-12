@@ -269,7 +269,7 @@ export function answerDecisionRecord(
 
 function appendHistory(
   decision: Decision,
-  type: "asked" | "answered" | "superseded" | "answer-source" | "card-form-opened" | "card-click",
+  type: "asked" | "answered" | "superseded" | "withdrawn" | "answer-source" | "card-form-opened" | "card-click",
   actor?: string,
   snapshot: unknown = decision,
 ): void {
@@ -420,6 +420,56 @@ export function retireDecisionForWait(decisionId: string, reason: string, now = 
     );
     appendHistory(getDecision(decisionId)!, "superseded", reason);
     return true;
+  });
+}
+
+/**
+ * The asker withdraws an open question that lost its object (the work it was about ended): the decision leaves the
+ * open set without an answer, so it stops blocking the thread's close, and its unsent question notice is dropped.
+ * Stored like a retired wait (status `superseded`, no replacement) with a `withdrawn` history entry that keeps who
+ * withdrew it and why. Each open wait still pointing at it is acknowledged with the same reason, so the parent stops
+ * being reminded of it. Only an open decision is withdrawn; an answered one never is.
+ */
+export function withdrawDecisionRecord(
+  decisionId: string,
+  actor: string,
+  reason: string,
+  now = Date.now(),
+): { decision: Decision; acknowledgedWaitIds: string[] } {
+  return decisionWrite((db) => {
+    const current = getDecision(decisionId);
+    if (!current) throw new DecisionError("DECISION_NOT_FOUND", "Decision not found.");
+    if (current.status !== "open")
+      throw new DecisionError("DECISION_NOT_OPEN", "Only an open decision can be withdrawn; answers are immutable.", {
+        exitCode: 2,
+      });
+    runThreadMutation(
+      db,
+      "UPDATE decisions SET status='superseded', updated_at=? WHERE id=? AND status='open'",
+      now,
+      decisionId,
+    );
+    runThreadMutation(
+      db,
+      "UPDATE decision_deliveries SET status='superseded' WHERE decision_id=? AND kind='question' AND status IN ('pending','failed')",
+      decisionId,
+    );
+    const waits = db
+      .query("SELECT id FROM session_handoffs WHERE decision_id = ? AND status = 'open' ORDER BY id")
+      .all(decisionId) as Array<{ id: string }>;
+    for (const wait of waits)
+      runThreadMutation(
+        db,
+        `UPDATE session_handoffs SET status = 'acknowledged', acknowledged_at = ?, ack_reason = ?, updated_at = ?
+         WHERE id = ? AND status = 'open'`,
+        now,
+        `decision withdrawn: ${reason}`,
+        now,
+        wait.id,
+      );
+    const withdrawn = getDecision(decisionId)!;
+    appendHistory(withdrawn, "withdrawn", actor, { ...withdrawn, withdrawnReason: reason });
+    return { decision: withdrawn, acknowledgedWaitIds: waits.map((wait) => wait.id) };
   });
 }
 

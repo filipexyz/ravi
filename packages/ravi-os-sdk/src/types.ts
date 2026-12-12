@@ -14300,6 +14300,23 @@ export type DecisionsSupersedeReturn = {
   };
 };
 
+/** Input shape for `decisions.withdraw`. */
+export type DecisionsWithdrawInput = {
+  execute?: boolean;
+  id: string;
+  reason?: string;
+};
+
+/** Return shape for `decisions.withdraw`. */
+export type DecisionsWithdrawReturn = {
+  acknowledgedWaitIds: string[];
+  withdrawn: {
+    id: string;
+    reason: string;
+    status: "superseded";
+  };
+};
+
 /** Input shape for `devin.auth.check`. */
 export type DevinAuthCheckInput = Record<string, never>;
 

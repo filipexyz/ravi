@@ -84237,6 +84237,96 @@
         ]
       }
     },
+    "/api/v1/decisions/withdraw": {
+      "post": {
+        "operationId": "decisions.withdraw",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "execute": {
+                    "description": "Record the withdrawal",
+                    "type": "boolean"
+                  },
+                  "id": {
+                    "description": "Open thread decision to withdraw",
+                    "type": "string"
+                  },
+                  "reason": {
+                    "description": "Why the question lost its object (plain text, <= 500)",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "acknowledgedWaitIds": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "withdrawn": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": "string"
+                        },
+                        "status": {
+                          "const": "superseded",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "status",
+                        "reason"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "withdrawn",
+                    "acknowledgedWaitIds"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success — body conforms to the `@Returns` schema."
+          },
+          "400": {
+            "description": "Bad request — body failed schema validation."
+          },
+          "500": {
+            "description": "Internal error."
+          }
+        },
+        "security": [],
+        "summary": "Withdraw an open thread question that lost its object, without an answer, so the thread can close; only the asking thread, its parent session or the local operator; history keeps it",
+        "tags": [
+          "decisions"
+        ]
+      }
+    },
     "/api/v1/devin/auth/check": {
       "post": {
         "operationId": "devin.auth.check",

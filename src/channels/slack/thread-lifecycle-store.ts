@@ -730,15 +730,16 @@ export function closeSlackThreadLifecycle(input: {
         );
       }
       const pending = database
-        .query(`SELECT 1 FROM decisions d WHERE d.origin_type='thread' AND d.origin_id=?
-        AND (d.status='open' OR EXISTS (SELECT 1 FROM decision_deliveries x WHERE x.decision_id=d.id AND x.kind='answer' AND x.status NOT IN ('delivered','superseded'))) LIMIT 1`)
-        .get(existing.requestId);
-      if (pending)
+        .query(`SELECT d.id AS id, d.status AS status FROM decisions d WHERE d.origin_type='thread' AND d.origin_id=?
+        AND (d.status='open' OR EXISTS (SELECT 1 FROM decision_deliveries x WHERE x.decision_id=d.id AND x.kind='answer' AND x.status NOT IN ('delivered','superseded')))
+        ORDER BY d.asked_at, d.id LIMIT 5`)
+        .all(existing.requestId) as Array<{ id: string; status: string }>;
+      if (pending.length > 0)
         throw new CliExpectedError(
           "Thread has an open decision or an undelivered answer.",
           "THREAD_DECISIONS_PENDING",
           1,
-          "Answer the pending question and verify delivery before closing.",
+          threadDecisionsPendingAdvice(pending),
         );
       if (existing.status === "closed") {
         return { record: existing, changed: false };
@@ -1209,4 +1210,23 @@ function parseChildAgentCeiling(value: string): ContextCapability[] {
     // no-cause: an unreadable ceiling fails closed (empty), it is not an error to report.
     return [];
   }
+}
+
+/**
+ * What unblocks a close refused by its decisions: an open question is answered by its owner on the card, or
+ * withdrawn without an answer when it lost its object; an answer not yet delivered is retried. Names at most five ids.
+ */
+export function threadDecisionsPendingAdvice(pending: ReadonlyArray<{ id: string; status: string }>): string {
+  const open = pending.filter((d) => d.status === "open").map((d) => d.id);
+  const undelivered = pending.filter((d) => d.status !== "open").map((d) => d.id);
+  const parts: string[] = [];
+  if (open.length)
+    parts.push(
+      `Open question ${open.join(", ")}: the owner answers it on the card, or, when it lost its object, the asking thread or its parent withdraws it with ravi decisions withdraw <id> --reason "<why>" --execute.`,
+    );
+  if (undelivered.length)
+    parts.push(
+      `Answer not yet delivered for ${undelivered.join(", ")}: read ravi decisions show <id> and retry with ravi decisions retry <id>.`,
+    );
+  return `${parts.join(" ")} Then retry sessions close-thread.`;
 }

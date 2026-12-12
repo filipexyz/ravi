@@ -367,6 +367,7 @@ import type {
   DecisionsRetryReturn,
   DecisionsShowReturn,
   DecisionsSupersedeReturn,
+  DecisionsWithdrawReturn,
   DevinAuthCheckReturn,
   DevinSessionsArchiveReturn,
   DevinSessionsAttachmentsReturn,
@@ -5597,6 +5598,17 @@ export class RaviClient {
       return this.transport.call({
         groupSegments: ["decisions"],
         command: "supersede",
+        body: { id, ...(options ?? {}) },
+      });
+    },
+    /** Withdraw an open thread question that lost its object, without an answer, so the thread can close; only the asking thread, its parent session or the local operator; history keeps it */
+    withdraw: async (id: string, options?: {
+      execute?: boolean;
+      reason?: string;
+    }): Promise<DecisionsWithdrawReturn> => {
+      return this.transport.call({
+        groupSegments: ["decisions"],
+        command: "withdraw",
         body: { id, ...(options ?? {}) },
       });
     }

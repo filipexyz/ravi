@@ -17543,6 +17543,45 @@ public struct DecisionsSupersedeReturn: Codable, Sendable {
   }
 }
 
+public struct DecisionsWithdrawOptions: Codable, Sendable {
+  public var execute: Bool?
+  public var reason: String?
+
+  public init(execute: Bool? = nil, reason: String? = nil) {
+    self.execute = execute
+    self.reason = reason
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case execute = "execute"
+    case reason = "reason"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.reason {
+      body["reason"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct DecisionsWithdrawReturn: Codable, Sendable {
+  public var acknowledgedWaitIds: [String]
+  public var withdrawn: RaviJSON
+
+  public init(acknowledgedWaitIds: [String], withdrawn: RaviJSON) {
+    self.acknowledgedWaitIds = acknowledgedWaitIds
+    self.withdrawn = withdrawn
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case acknowledgedWaitIds = "acknowledgedWaitIds"
+    case withdrawn = "withdrawn"
+  }
+}
+
 public struct DevinAuthCheckReturn: Codable, Sendable {
   public var baseUrl: String
   public var configuredOrgId: String?
