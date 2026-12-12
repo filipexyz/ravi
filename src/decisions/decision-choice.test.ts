@@ -610,6 +610,23 @@ describe("a decision wait's question", () => {
       "DECISION_QUESTION_INVALID",
     );
     expect(refused({ report: "x", ask: "Co\u200Br?", options: ["…", "sim"] })?.code).toBe("DECISION_QUESTION_INVALID");
+    // With a single choice (plain text, no buttons) what was typed is still checked, before that branch.
+    for (const optionsRaw of ["s\u200Bim", "sim\uFEFF", "sim; \u2028"]) {
+      const single = refused({
+        report: "x",
+        ask: "Faço?",
+        options: optionsRaw
+          .split(";")
+          .map((choice) => choice.trim())
+          .filter(Boolean),
+        optionsRaw,
+      });
+      expect(single?.code).toBe("DECISION_QUESTION_INVALID");
+    }
+    expect(decisionWaitQuestion({ report: "x", ask: "Faço?", options: ["sim"], optionsRaw: " sim ; " })).toEqual({
+      text: "Faço?\nOpções:\n- sim",
+      choice: null,
+    });
     // Plain whitespace the contract allows still passes (and is folded to one line, as before).
     expect(
       decisionWaitQuestion({ report: "x", ask: "Cor?", options: ["ro\txo", "azul"] }).choice?.options[0]?.fullText,
