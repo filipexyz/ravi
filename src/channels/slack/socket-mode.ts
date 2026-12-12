@@ -107,7 +107,7 @@ import {
   DEFAULT_OWNER_HOME_LAYOUT,
   type OwnerHomeDecisions,
 } from "../../ops/owner-home.js";
-import { listOwnedDecisions } from "../../decisions/store.js";
+import { listSlackOwnerHomeDecisions } from "./owner-home-decisions.js";
 import { readOpsHealthSnapshot, type OpsHealthSnapshot } from "../../ops/health-snapshot.js";
 import { installationOwnerContactIds, isInstallationOwnerContact } from "../../permissions/source/owner-contacts.js";
 import { SlackApiError, SlackWebApiClient } from "./client.js";
@@ -2438,8 +2438,14 @@ export class SlackSocketModeService {
         this.getRouterConfig(),
         this.options.instanceId ?? this.options.accountId,
       ).scopedAliases;
+      // Narrowed to this app's account and instance in the query, before any limit (`listSlackOwnerHomeDecisions`).
+      const rows = listSlackOwnerHomeDecisions(
+        ownerContactId,
+        { accountId: this.options.accountId, instanceIds: aliases },
+        { open: layout.pendingDecisions, answered: layout.answeredDecisions, closed: layout.closedDecisions },
+      );
       decisions = ownerHomeDecisions(
-        listOwnedDecisions(ownerContactId),
+        rows,
         (decision) => {
           if (decision.origin.type !== "thread") return null;
           const record = getSlackThreadLifecycle(decision.origin.id);

@@ -75,7 +75,8 @@
   Home on a gateway that does not support the method.
 - A thread MUST appear in the panel by the first line of its request, whatever
   separates its lines (LF, CRLF, CR, NEL, LS, PS), without the brief's capital
-  label and cut to 60, and by its session name when it has none ("lists the
+  label and cut to 60, and by its session name when that line is empty, never
+  by a later line ("lists the
   owner's open threads of this app only, by the title of their request";
   "names threads by their request's title"; "titles a thread by its request,
   without the brief's capital label, cut to 60").
@@ -103,8 +104,8 @@
 - Visão geral MUST show a reading that failed as "indisponível agora", never as
   zero ("Visão geral shows the four cards, and a reading that failed as
   unavailable, never as zero").
-- Decisões MUST list only the owner's decisions (`listOwnedDecisions`, "reads
-  only that person's decisions…"), open ones oldest first with one button per
+- Decisões MUST list only the owner's decisions (`listSlackOwnerHomeDecisions`,
+  "reads only that person's decisions…"), open ones oldest first with one button per
   option (recommended `primary`, "offers one button per option, up to the six a
   question holds…") and *Outra resposta…*, *Responder…* for free text, no
   button where the decision's card is not in this app, a task's decision
@@ -116,7 +117,10 @@
   appear (open ones only counted), and a decision on this app's card MUST get
   its buttons under either name of the instance, opening the card's form
   ("lists the owner's decisions of this app with their buttons under either
-  name of the instance…"; "leaves out a decision asked where the panel does not
+  name of the instance…"; the workspace is narrowed in the read, before every
+  limit and count: "narrows to this workspace before the limits…" and "reads
+  only that person's decisions…" in
+  `src/channels/slack/owner-home-decisions.test.ts`; "leaves out a decision asked where the panel does not
   reach…"; "opens the form when the thread was recorded under the instance's
   other name, and refuses any other instance").
 - Agent text on the panel MUST be plain text or escaped mrkdwn on one line: no
@@ -134,4 +138,4 @@
 - `bun test --preload ./src/test/isolated-runtime-preload.ts src/ops/ src/channels/slack/ops-home.test.ts src/channels/slack/ops-home-refresher.test.ts`
 - `bun test --preload ./src/test/isolated-runtime-preload.ts src/channels/slack/app-home.test.ts src/channels/slack/client.test.ts`
 - `bun test --preload ./src/test/isolated-runtime-preload.ts src/channels/slack/socket-mode.test.ts -t "Slack App Home"`
-- `bun test --preload ./src/test/isolated-runtime-preload.ts src/channels/slack/decision-answer.test.ts src/decisions/decisions.test.ts -t "owner Home|Home"`
+- `bun test --preload ./src/test/isolated-runtime-preload.ts src/channels/slack/decision-answer.test.ts src/channels/slack/owner-home-decisions.test.ts`

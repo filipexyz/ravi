@@ -240,7 +240,9 @@ aba Home do app e ve o estado do Ravi em vez da Home padrao:
   clique dele no cartao; resposta registrada por uma sessao sem a palavra
   dele nao entra) e as ultimas 5 substituidas. Uma decisao cuja thread e de
   outra conta ou instancia do Slack (outro workspace) MUST NOT aparecer: as
-  abertas sao so contadas ("responda por la"). Leitura que falhou MUST dizer
+  abertas sao so contadas ("responda por la"). O recorte por workspace MUST
+  vir na leitura, ANTES de qualquer limite (listas e contagens): decisoes de
+  outro workspace nunca empurram as deste para fora. Leitura que falhou MUST dizer
   que nao leu, nunca "nada esperando";
 - o botao de decisao da Home (`ravi_home_decision_<n>`, valor
   `<id>:<revisao>[:<opcao>]`) MUST abrir o MESMO formulario do cartao da thread
@@ -278,8 +280,9 @@ aba Home do app e ve o estado do Ravi em vez da Home padrao:
 - o painel MUST NOT carregar segredo nem argv de processo; como so o dono o
   ve, a thread MUST aparecer pelo titulo do pedido (a primeira linha do prompt
   inicial, qualquer que seja o separador de linha: LF, CRLF, CR, NEL, LS ou PS;
-  sem o rotulo em maiusculas do brief, cortada em 60 caracteres) e, sem
-  titulo, pelo nome da sessao da thread; nenhum outro trecho do prompt entra
+  sem o rotulo em maiusculas do brief, cortada em 60 caracteres) e, quando a
+  primeira linha e vazia, pelo nome da sessao da thread (nunca por uma linha
+  seguinte); nenhum outro trecho do prompt entra
   no painel. O titulo pode ser texto de terceiro (uma thread iniciada por outra
   pessoa num canal);
 - texto escrito por agente (titulo de thread, pergunta, resposta) MUST ir como

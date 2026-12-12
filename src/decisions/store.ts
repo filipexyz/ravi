@@ -90,35 +90,6 @@ export function listDecisions(origin?: Pick<DecisionOrigin, "type" | "id">, open
   ).map(decisionFromRow);
 }
 
-/**
- * The decisions one person owns, for the owner's Home: the open ones (oldest first), the last ones that person
- * answered personally and the last replaced ones (newest first). Read only; a person is matched by owner id with a
- * human owner, so an agent's or an unassigned question is never listed. The caller narrows the rows further (to the
- * places its panel reaches), so the limits leave room for that.
- */
-export function listOwnedDecisions(
-  ownerId: string,
-  limits: { open?: number; answered?: number; closed?: number } = {},
-): { open: Decision[]; answered: Decision[]; closed: Decision[] } {
-  const db = getDb();
-  const rows = (where: string, order: string, limit: number) =>
-    (
-      db
-        .query(`SELECT * FROM decisions WHERE owner_type='human' AND owner_id=? AND ${where} ORDER BY ${order} LIMIT ?`)
-        .all(ownerId, limit) as DecisionRow[]
-    ).map(decisionFromRow);
-  return {
-    open: rows("status='open'", "asked_at ASC, id ASC", Math.max(1, limits.open ?? 200)),
-    // Only what the owner answered personally: their own message or their click on the card is the recorded source.
-    answered: rows(
-      "status='answered' AND source_message_id IS NOT NULL",
-      "answered_at DESC, id DESC",
-      Math.max(1, limits.answered ?? 100),
-    ),
-    closed: rows("status='superseded'", "updated_at DESC, id DESC", Math.max(1, limits.closed ?? 50)),
-  };
-}
-
 export interface DecisionWaitSummary {
   openDecisionCount: number;
   pendingAnswerCount: number;

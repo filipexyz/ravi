@@ -125,11 +125,14 @@ export interface OwnerHomeDecisions {
   readonly closed: readonly OwnerHomeClosedDecision[];
 }
 
+/** What separates lines: LF, CRLF, CR, NEL, LS and PS. */
+const LINE_SEPARATORS = /\r\n|[\n\r\u0085\u2028\u2029]/;
+
 /** The first non-empty line of a text, whatever line separator it uses (LF, CRLF, CR, NEL, LS, PS). */
 export function firstLine(text: string): string {
   return (
     text
-      .split(/\r\n|[\n\r\u0085\u2028\u2029]/)
+      .split(LINE_SEPARATORS)
       .map((line) => line.trim())
       .find(Boolean) ?? ""
   );
@@ -165,7 +168,15 @@ export function answeredByOwner(decision: Pick<Decision, "status" | "sourceMessa
  * id), null when it has none, or `OWNER_HOME_ELSEWHERE` when it belongs where this panel does not reach.
  */
 export function ownerHomeDecisions(
-  input: { open: readonly Decision[]; answered: readonly Decision[]; closed: readonly Decision[] },
+  input: {
+    open: readonly Decision[];
+    answered: readonly Decision[];
+    closed: readonly Decision[];
+    /** Every open decision of the panel's place, when `open` was cut by a limit; `open`'s length otherwise. */
+    openTotal?: number;
+    /** Open decisions the reader already left out as asked elsewhere (counted, never listed). */
+    openElsewhere?: number;
+  },
   thread: (decision: Decision) => OwnerHomeThreadRef | null | typeof OWNER_HOME_ELSEWHERE,
   layout: OwnerHomeLayout = DEFAULT_OWNER_HOME_LAYOUT,
 ): OwnerHomeDecisions {
@@ -214,10 +225,11 @@ export function ownerHomeDecisions(
     .filter(here)
     .slice(0, layout.closedDecisions)
     .map(({ decision }) => ({ id: decision.id, question: decisionHeadline(decision), closedAt: decision.updatedAt }));
+  const movedElsewhere = openAll.length - open.length;
   return {
     pending,
-    pendingTotal: open.length,
-    pendingElsewhere: openAll.length - open.length,
+    pendingTotal: input.openTotal === undefined ? open.length : Math.max(open.length, input.openTotal - movedElsewhere),
+    pendingElsewhere: (input.openElsewhere ?? 0) + movedElsewhere,
     answered,
     closed,
   };
@@ -310,10 +322,12 @@ export function ownerHomeThreadGroups(
 /**
  * A thread's title for a list: the first line of its request (whatever line separator it uses), without the leading
  * label in capitals and the parenthesis that briefs open with ("CORREÇÃO (core ravi, Opus…). Pedido do Luís…" becomes
- * "Correção · Pedido do Luís…"), cut to `max` characters. Nothing past the first line ever enters it.
+ * "Correção · Pedido do Luís…"), cut to `max` characters. Nothing past the first line ever enters it: an empty first
+ * line gives the fallback.
  */
 export function ownerHomeThreadTitle(raw: string | null | undefined, fallback: string, max = 60): string {
-  const line = firstLine(raw ?? "").replace(/\s+/g, " ");
+  // Only the first segment: when it is empty the title is the fallback, never a later line.
+  const line = (raw ?? "").split(LINE_SEPARATORS, 1)[0]!.replace(/\s+/g, " ").trim();
   let title = line || fallback;
   // The label is words in capitals (no digits nor signs but `+ & / -`), always followed by its parenthesis.
   const match = title.match(/^([\p{Lu}][\p{Lu}\s+&/-]{2,59}?)\s*(\([^)]{0,120}\))[.:]?\s+(.+)$/u);

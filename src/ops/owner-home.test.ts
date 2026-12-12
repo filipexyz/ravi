@@ -187,6 +187,14 @@ describe("owner Home decisions", () => {
     expect(result.closed).toEqual([]);
   });
 
+  it("takes the counts from the reader when it narrowed and cut the rows itself", () => {
+    const open = [decision({ id: "dec_1", askedAt: 1 }), decision({ id: "dec_2", askedAt: 2 })];
+    const result = ownerHomeDecisions({ open, answered: [], closed: [], openTotal: 30, openElsewhere: 4 }, () => null);
+    expect(result.pending.map((entry) => entry.id)).toEqual(["dec_1", "dec_2"]);
+    expect(result.pendingTotal).toBe(30);
+    expect(result.pendingElsewhere).toBe(4);
+  });
+
   it("reads the headline from the structured question, else the first non-empty line", () => {
     expect(decisionHeadline({ ask: "\n\n  Primeira\nSegunda", choice: null })).toBe("Primeira");
     expect(decisionHeadline({ ask: "x", choice: { question: "  Estruturada " } as never })).toBe("Estruturada");
@@ -232,7 +240,9 @@ describe("owner Home threads", () => {
     // Only the first line, whatever separates the lines: nothing past it enters the title.
     for (const separator of ["\n", "\r\n", "\r", "\u0085", "\u2028", "\u2029"])
       expect(ownerHomeThreadTitle(`Revisar a #1457${separator}SEGREDO da segunda linha`, "s")).toBe("Revisar a #1457");
-    expect(ownerHomeThreadTitle("\n\n  Pedido\u2028resto", "s")).toBe("Pedido");
+    // An empty first line gives the fallback, never a later line.
+    for (const separator of ["\n", "\r\n", "\r", "\u0085", "\u2028", "\u2029"])
+      expect(ownerHomeThreadTitle(`  ${separator}Segunda linha apenas`, "main-t-1")).toBe("main-t-1");
     // A label is words in capitals: a PR number is not one.
     expect(ownerHomeThreadTitle("PR #1459 (foo) bar baz", "s")).toBe("PR #1459 (foo) bar baz");
     expect(ownerHomeThreadTitle("INVESTIGAÇÃO + CORREÇÃO (core ravi, Opus, effort high): o hook falha", "s")).toBe(
