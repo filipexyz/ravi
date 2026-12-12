@@ -97,7 +97,8 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   back. Because of it, a person's turn in an agent without
   break-glass is held below the agent too. The snapshot
   matcher honors `deny_*` before the admin shortcut and wildcards (an explicit,
-  non-wildcard capability for the exact object still allows it), and the Bash
+  non-wildcard capability for the exact object still allows it, so a named
+  executable written on the agent's ceiling runs in that turn), and the Bash
   PreToolUse hook honors it before the live executor ceiling, so the person gets
   neither system admin nor arbitrary commands. The contact's own capabilities
   count in full; turns with no contact actor (cron, trigger, agent-to-agent)
@@ -367,6 +368,34 @@ For denials recorded with `authorityMode=agent-identity`, `resolve` MUST infer
 `agent:<executorAgentId>` as the recurring target. When the denial also has
 `actorAuthorizationMode=user-overlay`, `resolve` MUST plan a chat-scoped grant
 for `contact:<actorId>` in the denied chat plus the executor agent ceiling.
+
+When the agent already reaches the asked capability only through a
+break-glass wildcard it holds (`admin:system:*`, `execute:executable:*`,
+explicitly or through its `full-access` profile), every
+path that ensures the agent ceiling (`allow --to agent:<id>`, the executor
+ceiling of `allow --to contact:<id> --agent`, `resolve`, an approved grant card)
+follows one rule:
+
+- An ordinary capability (`mutate:apps:run`, `use:app:<id>`) MUST be written as
+  an explicit entry: it outlives the break-glass and the inventory names its
+  source. While the break-glass is held, a turn reaches nothing new: the admin
+  shortcut already reached it. The one exception predates this rule: where the
+  agent's own `deny_*` withheld the capability, an explicit entry for the exact
+  object overrides that deny, as any explicit grant did before.
+- A named entry under a break-glass wildcard (`execute:executable:ssh`,
+  `admin:system:users`) MUST NOT be written. A person's turn holds the wildcard
+  back (`deny_*`) but lets an explicit, named entry through (see "Break-glass
+  never reaches a person"), so writing it would open that power to every person
+  with no chat grant who talks to the agent, whoever asked. The ceiling stays
+  unchanged and the operator is told why, in Portuguese, with the way to give
+  it to one person (the per-chat contact grant for a named executable; the
+  owner-approved `permissions request full-access` for a named admin entry);
+  the preview says the same.
+- A break-glass entry covers only itself when deciding "already includes"; the
+  identical entry still counts, so it is never written twice.
+
+`ravi agents permissions <agent>` still sets a ceiling directly, including named
+executables; that path is outside this rule.
 
 Contact grants are chat-scoped (`--chat`, `--chat-tag`) or explicitly global
 (`--force`). They only narrow what the agent does for that contact; they are

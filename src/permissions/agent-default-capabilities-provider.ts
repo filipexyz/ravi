@@ -2,6 +2,7 @@ import type { ContextCapability } from "../router/router-db.js";
 import { dbGetAgent } from "../router/router-db.js";
 import * as routerDb from "../router/router-db.js";
 import type { AgentConfig } from "../router/types.js";
+import { BREAK_GLASS_CAPABILITIES, isBreakGlassCapability } from "./break-glass.js";
 import { canWithCapabilities } from "./capability-snapshot.js";
 import { contactSandboxModeOfValue } from "./contact-sandbox-mode.js";
 import type { PermissionProvider, PermissionProviderDecision, PermissionProviderRequest } from "./provider-types.js";
@@ -179,7 +180,25 @@ export const materializeAgentRuntimePermissionCapabilities = materializeAgentDef
 export function ensureAgentRuntimeCapability(
   agentId: string,
   capability: Pick<ContextCapability, "permission" | "objectType" | "objectId">,
-): { changed: boolean; agent: AgentConfig | null; runtimePermissions: AgentRuntimePermissionsConfig | null } {
+  options: {
+    /**
+     * Coverage by a break-glass wildcard (admin:system:*, execute:executable:*) does not count: the capability is written
+     * explicitly unless it is itself that break-glass entry. A grant then outlives the break-glass and shows in the
+     * inventory, instead of reporting "already includes" with nothing written (the `permissions allow --to agent` path).
+     */
+    explicitOverBreakGlass?: boolean;
+    /** Answer what an ensure would do without writing (the `allow` preview). */
+    dryRun?: boolean;
+  } = {},
+): {
+  changed: boolean;
+  agent: AgentConfig | null;
+  runtimePermissions: AgentRuntimePermissionsConfig | null;
+  /** Written although a break-glass wildcard the agent holds already reached it. */
+  coveredByBreakGlass?: boolean;
+  /** Not written: a named entry under a break-glass wildcard the agent holds (see `namesUnderBreakGlass`). */
+  keptBehindBreakGlass?: boolean;
+} {
   const agent = dbGetAgent(agentId);
   if (!agent) {
     return { changed: false, agent: null, runtimePermissions: null };
@@ -196,15 +215,39 @@ export function ensureAgentRuntimeCapability(
 
   const current = getAgentRuntimePermissionsConfigFromDefaults(agent.defaults);
   const existingCapabilities = explicitCapabilities(current?.capabilities, "existing").map(stripCapabilitySource);
-  if (
+  // What the agent holds also through its profile (`full-access` expands to the break-glass wildcards): it decides
+  // coverage, never what is written.
+  const heldCapabilities = options.explicitOverBreakGlass
+    ? [
+        ...existingCapabilities,
+        ...materializeAgentRuntimeProfileCapabilities(current?.profile, "existing").map(stripCapabilitySource),
+      ]
+    : existingCapabilities;
+  // A break-glass entry covers only itself: any other one (admin:system:* for an execute:executable:* request too) is
+  // set aside, and the identical entry still counts, so it is not written twice.
+  const coveringCapabilities = options.explicitOverBreakGlass
+    ? heldCapabilities.filter(
+        (existing) => !isBreakGlassCapability(existing) || sameCapability(existing, normalizedCapability),
+      )
+    : existingCapabilities;
+  const covers = (capabilities: ContextCapability[]) =>
     canWithCapabilities(
-      existingCapabilities,
+      capabilities,
       normalizedCapability.permission,
       normalizedCapability.objectType,
       normalizedCapability.objectId,
-    )
-  ) {
-    return { changed: false, agent, runtimePermissions: current };
+    );
+  const alreadyCovered = covers(coveringCapabilities);
+  const coveredByBreakGlass =
+    !alreadyCovered && coveringCapabilities !== existingCapabilities && covers(heldCapabilities);
+  // A named entry under a break-glass wildcard (`execute:executable:ssh`) is never written over that wildcard: a
+  // person's turn holds the wildcard back but would let the explicit entry through, so writing it would open the
+  // command to every person with no chat grant, whoever asked for it. It stays reachable only through the wildcard.
+  const keptBehindBreakGlass = coveredByBreakGlass && namesUnderBreakGlass(normalizedCapability);
+  // Covered, or kept behind break-glass: nothing to write. A preview answers what the write would be and stops here.
+  if (alreadyCovered || keptBehindBreakGlass || options.dryRun) {
+    const changed = !alreadyCovered && !keptBehindBreakGlass;
+    return { changed, agent, runtimePermissions: current, coveredByBreakGlass, keptBehindBreakGlass };
   }
 
   const nextConfig: AgentRuntimePermissionsConfig = {
@@ -213,7 +256,7 @@ export function ensureAgentRuntimeCapability(
   };
   const nextDefaults = buildAgentRuntimePermissionsDefaults(agent.defaults, nextConfig);
   const updated = routerDb.dbRebaseAgentDefaults(agentId, agent.defaults, nextDefaults);
-  return { changed: true, agent: updated, runtimePermissions: nextConfig };
+  return { changed: true, agent: updated, runtimePermissions: nextConfig, coveredByBreakGlass };
 }
 
 export function ensureAgentCanViewAgent(agentId: string | null | undefined, targetAgentId: string): boolean {
@@ -385,4 +428,29 @@ function notApplicableDecision(request: PermissionProviderRequest): PermissionPr
     objectId: request.objectId,
     ...(request.subject ? { subject: request.subject } : {}),
   };
+}
+
+function sameCapability(
+  left: Pick<ContextCapability, "permission" | "objectType" | "objectId">,
+  right: Pick<ContextCapability, "permission" | "objectType" | "objectId">,
+): boolean {
+  return (
+    left.permission === right.permission && left.objectType === right.objectType && left.objectId === right.objectId
+  );
+}
+
+/**
+ * A named entry under a break-glass wildcard: `execute:executable:ssh` under `execute:executable:*`, or
+ * `admin:system:users` under `admin:system:*`. A person's turn holds the wildcard back with a `deny_*` but lets an
+ * explicit, named entry through, so writing it would open that one power to every person with no chat grant who talks
+ * to the agent. The wildcard itself is never named.
+ */
+export function namesUnderBreakGlass(
+  capability: Pick<ContextCapability, "permission" | "objectType" | "objectId">,
+): boolean {
+  if (capability.objectId === "*") return false;
+  return BREAK_GLASS_CAPABILITIES.some((entry) => {
+    const [permission, objectType, objectId] = entry.split(":");
+    return objectId === "*" && permission === capability.permission && objectType === capability.objectType;
+  });
 }
