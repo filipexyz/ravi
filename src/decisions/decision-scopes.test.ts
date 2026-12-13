@@ -1054,6 +1054,15 @@ describe("only the decision's owner side answers a thread decision", () => {
     const old = await ask(origin, "legacy");
     const answered = answerDecisionRecord(old.id, "Quem vai receber?", "card:user [answerer:owner_card]");
     expect(decisionAttribution(answered)).toBeNull();
+    decisionWrite((db) =>
+      runThreadMutation(
+        db,
+        "UPDATE decision_history SET snapshot_json=? WHERE decision_id=? AND type='answered'",
+        "null",
+        old.id,
+      ),
+    );
+    expect(decisionAttribution(answered)).toBeNull();
   });
 
   it("N3: a card answer is told as no session, even when the daemon's environment carries a session key", async () => {

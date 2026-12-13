@@ -283,6 +283,7 @@ export function decisionAttribution(decision: Decision): DecisionAttribution | n
       recorded.revision !== decision.revision
     )
       return null;
+    if (!recorded.attribution) return null;
     const { kind, model } = recorded.attribution;
     if (kind === "operator") return { kind, model: null };
     if (kind === "owner_card") return decision.sourceMessageId ? { kind, model: null } : null;
@@ -290,6 +291,7 @@ export function decisionAttribution(decision: Decision): DecisionAttribution | n
     if ((kind === "ravi_recorded") !== Boolean(decision.sourceMessageId)) return null;
     return { kind, model: decisionModelName(model) };
   } catch {
+    // no-cause: Unreadable answer history supplies no proof of who replied. Never display or infer its contents.
     return null;
   }
 }
