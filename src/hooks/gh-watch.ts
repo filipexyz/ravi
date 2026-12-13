@@ -16,7 +16,8 @@
  * que ele autoriza a rodar, independente de qual provider está no turno.
  */
 
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+import { promisify } from "node:util";
 import type { Database } from "bun:sqlite";
 import { isAbsolute, resolve as resolvePath } from "node:path";
 import { dbGetAgent } from "../router/router-db.js";
@@ -37,7 +38,7 @@ import { WORKFLOW_CONCLUSIONS_WITH_OUTCOME_EVENT } from "../watch/local-events.j
 import { localWatchPauseCode } from "../watch/local-state.js";
 import { getWatch, retireLocalWatchIfCurrent } from "../watch/watch-db.js";
 import type { WatchRecord } from "../watch/types.js";
-import { addPendingGhFollow, type PendingGhFollow } from "./gh-follow-pending.js";
+import { addPendingGhFollow, type PendingGhFollow, type PendingPrHead } from "./gh-follow-pending.js";
 
 const log = logger.child("gh-watch");
 
@@ -101,6 +102,8 @@ export interface GhWatchIntent {
   scope: "pr" | "run" | "repo" | "api";
   repo: string | null;
   prNumber: number | null;
+  head?: string;
+  base?: string;
   /**
    * `true` quando o comando expressa intenção de acompanhar (criar/mutar a
    * própria PR). Visualizar não acompanha.
@@ -510,10 +513,20 @@ export function parseGhWatchIntent(command: string): GhWatchIntent | null {
 
   let repo: string | null = null;
   let prNumber: number | null = null;
+  const creating = scopeToken === "pr" && subcommand === "create";
+  const creation: Pick<GhWatchIntent, "head" | "base"> = {};
   const positionals: string[] = [];
 
   for (let index = 0; index < args.length; index += 1) {
     const token = args[index]!;
+    if (creating) {
+      const flag = /^(--head|--base)(?:=(.*))?$|^(-H|-B)(?:=?(.*))?$/.exec(token);
+      if (flag) {
+        const key = flag[1] === "--head" || flag[3] === "-H" ? "head" : "base";
+        creation[key] = token === (flag[1] ?? flag[3]) ? (args[++index] ?? "") : (flag[2] ?? flag[4] ?? "");
+        continue;
+      }
+    }
     if (token === "--repo" || token === "-R") {
       const value = args[index + 1];
       repo = normalizeRepo(value) ?? repo;
@@ -524,7 +537,12 @@ export function parseGhWatchIntent(command: string): GhWatchIntent | null {
       repo = normalizeRepo(token.slice("--repo=".length)) ?? repo;
       continue;
     }
-    const url = PR_URL.exec(token);
+    if (token.startsWith("-R")) {
+      repo = normalizeRepo(token.slice(2).replace(/^=/, "")) ?? repo;
+      continue;
+    }
+    // A creation has no PR selector. Its title or body may link to another PR.
+    const url = creating ? null : PR_URL.exec(token);
     if (url) {
       repo = repo ?? normalizeRepo(`${url[1]}/${url[2]}`);
       prNumber = prNumber ?? Number.parseInt(url[3]!, 10);
@@ -545,7 +563,7 @@ export function parseGhWatchIntent(command: string): GhWatchIntent | null {
   // Um token com barra em positional (`fix/busy-turn-honest`) casa com
   // REPO_SLUG e criaria watch fantasma. Sem repo, o observe cai no remote do cwd.
   const scopePositionals = positionals.slice(1);
-  if (scopeToken === "pr") {
+  if (scopeToken === "pr" && !creating) {
     for (const token of scopePositionals) {
       const value = Number.parseInt(token, 10);
       if (Number.isFinite(value) && String(value) === token) {
@@ -568,6 +586,7 @@ export function parseGhWatchIntent(command: string): GhWatchIntent | null {
     scope: scopeToken as GhWatchIntent["scope"],
     repo,
     prNumber,
+    ...creation,
     follow: scopeToken === "pr" && !!subcommand && GH_FOLLOW_SUBCOMMANDS.has(subcommand),
   };
 }
@@ -1139,6 +1158,65 @@ function shellCdTarget(command: string, base: string | null): string | null {
   return changed ? dir : null;
 }
 
+const gitAsync = promisify(execFile);
+
+/** Match gh pr create's tracking preference at observation time. Never guess
+ * between remotes or reuse an upstream whose commit differs from HEAD. */
+async function trackedPrHead(cwd: string): Promise<PendingPrHead | undefined> {
+  const git = async (args: string[]) => (await gitAsync("git", args, { cwd, encoding: "utf8", timeout: 4000 })).stdout;
+  try {
+    const raw = await git([
+      "for-each-ref",
+      "--points-at=HEAD",
+      "--format=%(HEAD)%09%(refname)%09%(upstream)%09%(symref)",
+      "refs/heads",
+      "refs/remotes",
+    ]);
+    const refs = raw.split("\n").map((row) => row.split("\t"));
+    const current = refs.find(([marker]) => marker === "*");
+    if (!current?.[1]?.startsWith("refs/heads/")) return undefined;
+    const local = current[1].slice("refs/heads/".length);
+    const remotes = refs.flatMap(([, ref, , symbolic]) => (ref?.startsWith("refs/remotes/") && !symbolic ? [ref] : []));
+    const upstream = current[2];
+    const candidates =
+      upstream && remotes.includes(upstream)
+        ? [upstream]
+        : remotes.filter((ref) => ref.slice("refs/remotes/".length).split("/").slice(1).join("/") === local);
+    if (candidates.length !== 1) return undefined;
+    const tracking = candidates[0]!.slice("refs/remotes/".length);
+    const slash = tracking.indexOf("/");
+    if (slash <= 0) return undefined;
+    const url = (await git(["remote", "get-url", "--", tracking.slice(0, slash)])).trim();
+    const match =
+      /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/i.exec(
+        url,
+      );
+    if (!match) return undefined;
+    return { owner: match[1]!, repository: match[2]!, branch: tracking.slice(slash + 1) };
+  } catch {
+    // no-cause: Unborn or unavailable checkout. Keep the intent unbound until expiry.
+    return undefined;
+  }
+}
+
+async function capturePrHead(
+  repo: string,
+  cwd: string | null,
+  intent: GhWatchIntent,
+): Promise<PendingPrHead | undefined> {
+  const [baseOwner, repository] = repo.split("/");
+  let head: PendingPrHead | undefined;
+  if (intent.head !== undefined) {
+    const parts = intent.head.split(":");
+    if (parts.length === 1) head = { owner: baseOwner!, repository, branch: parts[0]! };
+    if (parts.length === 2) head = { owner: parts[0]!, branch: parts[1]! };
+  } else if (cwd) {
+    head = await trackedPrHead(cwd);
+  }
+  if (!head || !/^[\w.-]+$/.test(head.owner) || !head.branch) return undefined;
+  return intent.base === undefined ? head : { ...head, base: intent.base };
+}
+
 export interface GhWatchObservationDeps extends GhWatchFollowDeps {
   resolveRepoFromCwd?: (cwd: string) => string | null;
   addPending?: (entry: PendingGhFollow) => void;
@@ -1197,12 +1275,13 @@ export async function observeGhBashCommand(
     };
 
     // Sem número: registra a intenção e garante o watch. O tick de manutenção
-    // resolve a PR recém-criada pelo cwd.
+    // resolve a PR pelo head salvo antes da criação.
     //
     // Este caminho **não** memoriza. A chave seria `repo#*`, então a primeira PR
     // criada travaria o resto da vida do processo: a segunda PR do mesmo repo
     // nunca entraria na fila. Quem deduplica aqui é a própria fila.
     if (intent.prNumber === null) {
+      const head = await capturePrHead(repo, effectiveCwd, intent);
       const watch = await ensureRepoWatch(repo, deps);
       // A local cursor pause blocks CI confirmation, not the intent to follow.
       // Keep the original owner even if the PR number resolves before recovery.
@@ -1210,10 +1289,12 @@ export async function observeGhBashCommand(
         (deps.addPending ?? ((entry: PendingGhFollow) => addPendingGhFollow(entry)))({
           repo,
           cwd: effectiveCwd,
+          head,
           ...context,
           createdAt: Date.now(),
         });
-        log.info("gh follow pending queued", { repo, cwd: effectiveCwd });
+        if (!head) log.warn("Pending PR has no verified head", { repo, cwd: effectiveCwd });
+        else log.info("gh follow pending queued", { repo, cwd: effectiveCwd });
       } else {
         // Sem watch não há pendente: logar "queued" aqui mentia e escondia o miss.
         log.warn("gh follow pending not queued", { repo, reason: "no_watch" });

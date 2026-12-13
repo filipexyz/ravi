@@ -5,7 +5,7 @@
  * ("essa PR ainda existe e ainda vive?"):
  *
  * 1. Resolver pendências. `gh pr create` registra intenção sem número, porque o
- *    número nasce durante a execução. O tick seguinte descobre a PR pelo cwd.
+ *    número nasce durante a execução. O tick seguinte procura a PR pelo head salvo.
  * 2. Remover acompanhamento de PR morta. Trigger não tem TTL, então sem isso cada
  *    PR já fechada deixa um trigger eterno avaliando filtro em todo evento.
  *
@@ -193,23 +193,38 @@ async function runGh(args: string[], options: { cwd?: string; timeout: number })
 }
 
 export async function resolvePendingPrNumber(entry: PendingGhFollow, lookup = runGh): Promise<number | null> {
-  if (!entry.cwd) return null;
+  const { head } = entry;
+  if (!head?.branch || !head.owner) return null;
   try {
-    // With --repo, gh needs an explicit selector. Resolve the branch in the
-    // saved checkout and scope the lookup to the repository chosen at intake.
-    const { stdout } = await execFileAsync("git", ["symbolic-ref", "--quiet", "--short", "HEAD"], {
-      cwd: entry.cwd,
-      encoding: "utf8",
-      timeout: 4_000,
-    });
-    const branch = stdout.trim();
-    if (!branch) return null;
-    const raw = await lookup(["pr", "view", "--repo", entry.repo, "--json", "number,headRefName", "--", branch], {
-      cwd: entry.cwd,
-      timeout: 8_000,
-    });
-    const pr = JSON.parse(raw);
-    return pr.headRefName === branch && Number.isSafeInteger(pr.number) && pr.number > 0 ? pr.number : null;
+    // A positional gh pr view selector interprets numeric branch names as
+    // PR numbers. List open heads instead, then disambiguate forks locally.
+    const limit = 100;
+    const args = [
+      "pr",
+      "list",
+      "--repo",
+      entry.repo,
+      "--head",
+      head.branch,
+      "--state",
+      "open",
+      "--limit",
+      String(limit),
+      "--json",
+      "number,headRefName,headRepositoryOwner,headRepository,baseRefName",
+    ];
+    if (head.base) args.push("--base", head.base);
+    const rows = JSON.parse(await lookup(args, { timeout: 8000 }));
+    if (!Array.isArray(rows) || rows.length >= limit) return null;
+    const matches = rows.filter(
+      (pr) =>
+        pr?.headRefName === head.branch &&
+        pr.headRepositoryOwner?.login?.toLowerCase() === head.owner.toLowerCase() &&
+        (!head.repository || pr.headRepository?.name?.toLowerCase() === head.repository.toLowerCase()) &&
+        (head.base === undefined || pr.baseRefName === head.base),
+    );
+    const number = matches.length === 1 ? matches[0].number : null;
+    return Number.isSafeInteger(number) && number > 0 ? number : null;
   } catch (error) {
     // The observer runs before creation, so the branch may not have a PR yet.
     log.debug("Pending PR lookup will retry within its TTL", { repo: entry.repo, error });
@@ -336,6 +351,8 @@ export async function runGhFollowMaintenance(deps: GhFollowMaintenanceDeps = {})
   const pending = readPending();
   const active = dropExpiredPendingGhFollows(pending, now());
   result.pendingDropped = pending.length - active.length;
+  if (result.pendingDropped)
+    log.warn("Pending PR follows expired without registration", { count: result.pendingDropped });
 
   const stillPending = new Set<PendingGhFollow>();
   for (const entry of active) {

@@ -187,6 +187,18 @@ describe("gh watch intent", () => {
     });
   });
 
+  it("keeps a create head separate from links to other PRs in metadata", () => {
+    expect(
+      parseGhWatchIntent("gh pr create -Ro/r -H=123 --base=dev --body=https://github.com/a/b/pull/41"),
+    ).toMatchObject({
+      repo: "o/r",
+      head: "123",
+      base: "dev",
+      prNumber: null,
+      follow: true,
+    });
+  });
+
   it("still reads repo from --repo and PR URLs when --head is present", () => {
     expect(parseGhWatchIntent("gh pr create --head fix/busy-turn-honest --title x --repo owner/real")).toMatchObject({
       repo: "owner/real",

@@ -891,7 +891,7 @@ describe("pending PR creation during a local history pause", () => {
       };
       const sweep = () =>
         runMaintenanceRaw({
-          resolvePrNumber: () => 42,
+          resolvePrNumber: (entry) => resolvePendingPrNumber(entry, async () => JSON.stringify([listing(42, "topic")])),
           ensureFollow: (input) => ensureGhWatchFollow(input, { localOnly: true, emitTriggersRefresh: refresh }),
           listPrStates: () => new Map([[42, "OPEN"]]),
           emitTriggersRefresh: refresh,
@@ -899,7 +899,7 @@ describe("pending PR creation during a local history pause", () => {
       await runner.start();
       try {
         if (resolveEarly) expect((await runner.tick()).errors).toBe(1);
-        await observeGhBashCommand("gh pr create --repo o/r --title test --body test", context);
+        await observeGhBashCommand("gh pr create --repo o/r --head topic --title test --body test", context);
         expect(readPendingGhFollows()).toMatchObject([{ repo, ...context }]);
         expect((await ensureFollowWatchProducer(repo)).ciWatchId).toBeNull();
         if (resolveEarly) expect((await sweep()).watchesEnsured).toBe(0);
@@ -1082,14 +1082,43 @@ describe("pending claims across processes", () => {
   });
 });
 
+function checkout(cwd: string, branch: string, remoteRepo: string, tracked = branch) {
+  const git = (...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
+  mkdirSync(cwd, { recursive: true });
+  git("init", "-q", "-b", branch);
+  git(
+    "-c",
+    "user.name=Fixture",
+    "-c",
+    "user.email=fixture@example.test",
+    "commit",
+    "--allow-empty",
+    "-q",
+    "-m",
+    "fixture",
+  );
+  git("remote", "add", "origin", "https://github.com/" + remoteRepo + ".git");
+  git("update-ref", "refs/remotes/origin/" + tracked, "HEAD");
+  git("branch", "--set-upstream-to", "origin/" + tracked, branch);
+  return git;
+}
+
+function listing(number: number, branch: string, owner = "o", repository = "r", base = "dev") {
+  return {
+    number,
+    headRefName: branch,
+    headRepositoryOwner: { login: owner },
+    headRepository: { name: repository },
+    baseRefName: base,
+  };
+}
+
 describe("pending destination after cd", () => {
   for (const explicit of [false, true]) {
     it(`binds the persisted trigger to the effective checkout and saved repo (explicit=${explicit})`, async () => {
       const root = stateDir!;
-      for (const dir of ["origin", "target"]) {
-        execFileSync("git", ["init", "-q", "-b", "topic", join(root, dir)]);
-        execFileSync("git", ["-C", join(root, dir), "remote", "add", "origin", "https://github.com/o/" + dir + ".git"]);
-      }
+      checkout(join(root, "origin"), "origin-topic", "o/origin");
+      checkout(join(root, "target"), "topic", "o/target");
       const repo = explicit ? "o/override" : "o/target";
       const number = explicit ? 73 : 42;
       const ctx = { cwd: join(root, "origin"), sessionName: "publisher", sessionKey: "publisher-key", agentId: "main" };
@@ -1105,23 +1134,40 @@ describe("pending destination after cd", () => {
         ctx,
         { resolveRepoFromCwd, localOnly: true },
       );
-      expect(readPendingGhFollows()).toMatchObject([{ repo, cwd: join(root, "target"), sessionName: ctx.sessionName }]);
-      const lookups: Array<{ args: string[]; cwd?: string }> = [];
+      expect(readPendingGhFollows()).toMatchObject([
+        {
+          repo,
+          cwd: join(root, "target"),
+          sessionName: ctx.sessionName,
+          head: { owner: "o", repository: "target", branch: "topic" },
+        },
+      ]);
+      const lookups: string[][] = [];
       const result = await runMaintenance({
         resolvePrNumber: (entry) =>
-          resolvePendingPrNumber(entry, async (args, { cwd }) => {
-            lookups.push({ args, cwd });
-            return JSON.stringify({ number, headRefName: "topic" });
+          resolvePendingPrNumber(entry, async (args) => {
+            lookups.push(args);
+            return JSON.stringify([listing(number, "topic", "o", "target")]);
           }),
         ensureFollow: (input) => ensureGhWatchFollow(input, { localOnly: true, emitTriggersRefresh: async () => {} }),
         listPrStates: () => new Map([[number, "OPEN"]]),
         emitTriggersRefresh: async () => {},
       });
       expect(lookups).toEqual([
-        {
-          cwd: join(root, "target"),
-          args: ["pr", "view", "--repo", repo, "--json", "number,headRefName", "--", "topic"],
-        },
+        [
+          "pr",
+          "list",
+          "--repo",
+          repo,
+          "--head",
+          "topic",
+          "--state",
+          "open",
+          "--limit",
+          "100",
+          "--json",
+          "number,headRefName,headRepositoryOwner,headRepository,baseRefName",
+        ],
       ]);
       expect(result.pendingResolved).toBe(1);
       expect(dbListTriggers()).toMatchObject([
@@ -1130,17 +1176,137 @@ describe("pending destination after cd", () => {
       expect(readPendingGhFollows()).toEqual([]);
     });
   }
+});
 
-  it("keeps the intent if the lookup returns a different branch", async () => {
-    const cwd = stateDir!;
-    execFileSync("git", ["init", "-q", "-b", "topic", cwd]);
-    const stored = addPendingGhFollow(pending({ cwd, createdAt: Date.now() }));
-    const result = await runMaintenance({
-      resolvePrNumber: (entry) =>
-        resolvePendingPrNumber(entry, async () => JSON.stringify({ number: 42, headRefName: "elsewhere" })),
+describe("creation head identity", () => {
+  for (const scenario of [
+    { name: "explicit head differs from checkout", flags: "--head release", branch: "release" },
+    { name: "numeric head is not a PR number", flags: "-H 123", branch: "123" },
+    { name: "qualified fork with same-name heads", flags: "--head=Alice:topic", branch: "topic", owner: "alice" },
+    { name: "explicit base disambiguates two open PRs", flags: "-Htopic -Bstable", branch: "topic", base: "stable" },
+    { name: "checkout changes before the tick", flags: "", branch: "integracao", change: true },
+    { name: "tracking branch has another name", flags: "", branch: "remote/topic", tracking: "remote/topic" },
+    { name: "implicit tracked fork", flags: "", branch: "integracao", owner: "alice" },
+  ]) {
+    it(scenario.name, async () => {
+      const root = stateDir!;
+      const ctx = { cwd: root, sessionName: "publisher", sessionKey: "publisher-key", agentId: "main" };
+      getOrCreateSession(ctx.sessionKey, ctx.agentId, root, { name: ctx.sessionName });
+      const owner = scenario.owner ?? "o";
+      const git = checkout(root, "integracao", scenario.flags ? "o/r" : owner + "/r", scenario.tracking);
+      await ensureFollowWatchProducer("o/r");
+      await observeGhBashCommand("gh pr create --repo o/r --title test --body test " + scenario.flags, ctx);
+      if (scenario.change) git("switch", "-q", "-c", "other");
+      const seen: string[][] = [];
+      const result = await runMaintenance({
+        resolvePrNumber: (entry) =>
+          resolvePendingPrNumber(entry, async (args) => {
+            seen.push(args);
+            const branch = args[args.indexOf("--head") + 1];
+            const rows = [
+              listing(41, scenario.change ? "other" : "integracao"),
+              listing(50, scenario.branch, "bob"),
+              listing(73, scenario.branch, owner, "r", scenario.base),
+            ];
+            if (scenario.base) rows.push(listing(55, scenario.branch));
+            return JSON.stringify(rows.filter((row) => row.headRefName === branch));
+          }),
+        ensureFollow: (input) => ensureGhWatchFollow(input, { emitTriggersRefresh: async () => {} }),
+        listPrStates: () =>
+          new Map([
+            [41, "OPEN"],
+            [50, "OPEN"],
+            [73, "OPEN"],
+          ]),
+        emitTriggersRefresh: async () => {},
+      });
+      expect(seen).toHaveLength(1);
+      expect(seen[0]!.slice(0, 8)).toEqual([
+        "pr",
+        "list",
+        "--repo",
+        "o/r",
+        "--head",
+        scenario.branch,
+        "--state",
+        "open",
+      ]);
+      if (scenario.base) expect(seen[0]!.slice(-2)).toEqual(["--base", scenario.base]);
+      expect(result).toMatchObject({ pendingResolved: 1, errors: 0 });
+      expect(dbListTriggers()).toMatchObject([{ name: "gh-follow:o/r#73", replySession: "publisher", enabled: true }]);
+      expect(readPendingGhFollows()).toEqual([]);
     });
-    expect(result.pendingResolved).toBe(0);
-    expect(dbListTriggers()).toEqual([]);
-    expect(readPendingGhFollows()).toEqual(stored);
-  });
+  }
+
+  for (const cause of ["detached HEAD", "stale upstream", "ambiguous remotes"]) {
+    it("keeps the observation unbound after checkout recovery for " + cause, async () => {
+      const cwd = stateDir!;
+      const git = checkout(cwd, "topic", "o/r");
+      if (cause === "detached HEAD") git("switch", "-q", "--detach");
+      if (cause === "stale upstream")
+        git(
+          "-c",
+          "user.name=Fixture",
+          "-c",
+          "user.email=fixture@example.test",
+          "commit",
+          "--allow-empty",
+          "-q",
+          "-m",
+          "ahead",
+        );
+      if (cause === "ambiguous remotes") {
+        git("branch", "--unset-upstream");
+        git("remote", "add", "fork", "git@github.com:alice/r.git");
+        git("update-ref", "refs/remotes/fork/topic", "HEAD");
+      }
+      await observeGhBashCommand(
+        "gh pr create -R o/r --title test",
+        { cwd, sessionName: "publisher" },
+        { localOnly: true },
+      );
+      if (cause === "detached HEAD") git("switch", "-q", "topic");
+      git("update-ref", "refs/remotes/origin/topic", "HEAD");
+      git("branch", "--set-upstream-to", "origin/topic", "topic");
+      const stored = readPendingGhFollows();
+      expect(stored).toHaveLength(1);
+      expect(stored[0]!.head).toBeUndefined();
+      let calls = 0;
+      const result = await runMaintenance({
+        resolvePrNumber: (e) =>
+          resolvePendingPrNumber(e, async () => {
+            calls++;
+            return JSON.stringify([listing(42, "topic")]);
+          }),
+      });
+      expect(calls).toBe(0);
+      expect(result.pendingResolved).toBe(0);
+      expect(readPendingGhFollows()).toEqual(stored);
+      expect(dbListTriggers()).toEqual([]);
+    });
+  }
+
+  for (const [reason, rows] of Object.entries({
+    "different branch": [listing(42, "wrong")],
+    "different owner": [listing(42, "topic", "bob")],
+    "different repository": [listing(42, "topic", "o", "another")],
+    "ambiguous head": [listing(42, "topic"), listing(43, "topic")],
+    "truncated result": [listing(42, "topic"), ...Array(99).fill(listing(43, "topic", "bob"))],
+    "zero number": [listing(0, "topic")],
+    "negative number": [listing(-1, "topic")],
+    "fractional number": [listing(1.5, "topic")],
+    "unsafe number": [listing(Number.MAX_SAFE_INTEGER + 1, "topic")],
+  })) {
+    it("retains the intent without a trigger for " + reason, async () => {
+      const stored = addPendingGhFollow(
+        pending({ createdAt: Date.now(), head: { branch: "topic", owner: "o", repository: "r" } }),
+      );
+      const result = await runMaintenance({
+        resolvePrNumber: (entry) => resolvePendingPrNumber(entry, async () => JSON.stringify(rows)),
+      });
+      expect(result.pendingResolved).toBe(0);
+      expect(dbListTriggers()).toEqual([]);
+      expect(readPendingGhFollows()).toEqual(stored);
+    });
+  }
 });

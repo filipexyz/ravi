@@ -16,11 +16,21 @@ import { getDb } from "../router/router-db.js";
 import type { TriggerReplySource } from "../triggers/types.js";
 import { getRaviStateDir } from "../utils/paths.js";
 
+export interface PendingPrHead {
+  owner: string;
+  branch: string;
+  /** An explicit owner:branch may name a renamed fork. */
+  repository?: string;
+  base?: string;
+}
+
 export interface PendingGhFollow {
   repo: string;
   /** Pre-existing entries have no revision. Every new observation gets its own. */
   revision?: string;
-  /** cwd efetivo: é como a PR recém-criada é encontrada (branch atual). */
+  /** Captured before creation. Never infer a missing head from a later checkout. */
+  head?: PendingPrHead;
+  /** Effective working directory, also part of the queue key. */
   cwd: string | null;
   agentId?: string;
   sessionName?: string;
