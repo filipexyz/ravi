@@ -156,6 +156,7 @@ export interface GhWatchFollowDeps {
 }
 
 export interface GhBashObservationContext {
+  toolUseId?: string;
   agentId?: string;
   sessionName?: string;
   sessionKey?: string;
@@ -1348,10 +1349,12 @@ export async function observeGhBashCommand(
     if (intent.prNumber === null) {
       // Git in a preceding segment can change the checkout before gh runs.
       const tokens = tokenizeShellCommand(command);
-      const priorGit = commandStartIndexes(tokens).some(
-        (start) => commandBasename(tokens[executableIndex(tokens, start)]) === "git",
+      const executables = commandStartIndexes(tokens).map((start) =>
+        commandBasename(tokens[executableIndex(tokens, start)]),
       );
-      const head = await capturePrHead(repo, intent.creating && priorGit ? null : effectiveCwd, intent);
+      const gitIndex = executables.indexOf("git");
+      const priorGit = gitIndex !== -1 && gitIndex < executables.indexOf("gh");
+      const head = await capturePrHead(repo, priorGit ? null : effectiveCwd, intent);
       const watch = await ensureRepoWatch(repo, deps);
       // A local cursor pause blocks CI confirmation, not the intent to follow.
       // Keep the original owner even if the PR number resolves before recovery.
@@ -1361,7 +1364,12 @@ export async function observeGhBashCommand(
           cwd: effectiveCwd,
           head,
           target: intent.creating
-            ? { kind: "create", commandHash: creationCommandHash(command), base: intent.base }
+            ? {
+                kind: "create",
+                toolUseId: ctx.toolUseId?.trim() ? ctx.toolUseId : undefined,
+                commandHash: creationCommandHash(command),
+                base: intent.base,
+              }
             : { kind: "existing" },
           ...context,
           createdAt: Date.now(),

@@ -776,12 +776,12 @@ export class ContextCommands {
       const pagesLinkReason = pagesLinkGuardReason("Bash", { command });
       if (pagesLinkReason) return buildPreToolUseDenyResult(pagesLinkReason);
 
+      const toolUseId = typeof payload.tool_use_id === "string" ? payload.tool_use_id : null;
       // App tool-before hooks on this agent (spec apps/hooks): the chain runs before Ravi's checks. This hook can only
       // allow or deny the call Codex already holds, so an app's change is refused instead of letting the original run.
       if (context.agentId && context.sessionName) {
         const appHooks = await import("../../apps/hooks/tool-before.js");
         if (appHooks.appToolBeforeHooksOn(context.agentId)) {
-          const toolUseId = typeof payload.tool_use_id === "string" ? payload.tool_use_id : null;
           const chain = await appHooks.runAppToolBeforeChain(
             { agentId: context.agentId, sessionName: context.sessionName },
             {
@@ -838,6 +838,7 @@ export class ContextCommands {
       if (command.includes("gh")) {
         const { observeGhBashCommand } = await import("../../hooks/gh-watch.js");
         await observeGhBashCommand(command, {
+          toolUseId: toolUseId ?? undefined,
           agentId: context.agentId,
           sessionKey: context.sessionKey,
           sessionName: context.sessionName,

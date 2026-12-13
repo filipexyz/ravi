@@ -135,8 +135,11 @@ Distinguish the publication paths before checking completion:
 - **Creating from the shell.** Run `gh pr create` directly as the last
   command on one line. It may follow `cd`, `git switch`, `git checkout` or
   `git push` joined by `&&`. Leave the returned PR URL visible. The host
-  needs the paired successful shell result and the sweep verifies that number.
-  Wrappers, pipes, redirected or ambiguous output, a missing session key
+  needs the same tool ID in the authorization and successful shell result.
+  A push suggestion ending in `/pull/new/<branch>` can precede the single
+  numbered PR URL. The sweep verifies that number. A retry with identical
+  text needs its own observation and result.
+  Wrappers, pipes, redirected or ambiguous output, a missing session key or tool ID
   or lost completion can leave the intent unconfirmed until its 15-minute
   expiry. Older entries without an operation also expire without guessing.
   Only one intent is kept per repo and checkout. Verify the trigger before

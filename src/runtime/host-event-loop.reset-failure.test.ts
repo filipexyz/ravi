@@ -951,7 +951,7 @@ it("binds a successful shell creation to the authorized session across interleav
   const command = "gh pr create -R o/r -dHrelease --fill";
   await observeGhBashCommand(
     command,
-    { sessionKey: f.session.sessionKey, sessionName: f.session.name!, cwd: stateDir! },
+    { toolUseId: "call1", sessionKey: f.session.sessionKey, sessionName: f.session.name!, cwd: stateDir! },
     { localOnly: true },
   );
   expect(readPendingGhFollows()[0]?.target).toMatchObject({ kind: "create" });
@@ -983,4 +983,108 @@ it("binds a successful shell creation to the authorized session across interleav
   expect(readPendingGhFollows()).toMatchObject([
     { sessionKey: f.session.sessionKey, target: { kind: "create", number: 73 } },
   ]);
+});
+
+describe("creation through the command execution adapter", () => {
+  const pushed = [
+    "Enumerating objects: 3, done.",
+    "Writing objects: 100% (3/3), done.",
+    "remote: ",
+    "remote: Create a pull request for 'topic' on GitHub by visiting:",
+    "remote:      https://github.com/o/r/pull/new/topic",
+    "remote: ",
+    "To github.com:o/r.git",
+    " * [new branch]      topic -> topic",
+    "branch 'topic' set up to track 'origin/topic'.",
+    "",
+  ].join("\n");
+  const url = "https://github.com/o/r/pull/73\n";
+  for (const [name, output, exitCode, confirmed] of [
+    ["push suggestion and receipt", pushed + url, 0, true],
+    ["suggestion without receipt", pushed, 0, false],
+    ["failed creation", pushed + url, 1, false],
+    ["two numeric PR URLs", pushed + "https://github.com/o/r/pull/41\n" + url, 0, false],
+  ] as const) {
+    it(name, async () => {
+      const { createCodexRuntimeProvider } = await import("./codex-provider.js");
+      const { ContextCommands } = await import("../cli/commands/context.js");
+      const { runWithContext } = await import("../cli/context.js");
+      const { readPendingGhFollows } = await import("../hooks/gh-follow-pending.js");
+      const f = await fixture({ rejectReset: false });
+      const command = "git push -u origin topic && gh pr create -R o/r --fill";
+      const context = {
+        contextId: "fixture",
+        contextKey: "fixture",
+        kind: "agent-runtime",
+        createdAt: Date.now(),
+        agentId: "agent-a",
+        sessionKey: f.session.sessionKey,
+        sessionName: f.session.name!,
+        capabilities: ["git", "gh"].map((objectId) => ({ permission: "execute", objectType: "executable", objectId })),
+      };
+      const payload = { tool_name: "Bash", tool_use_id: "shell1", tool_input: { command } };
+      const decision = await runWithContext({ context, suppressCliOutput: true }, () =>
+        new ContextCommands().codexBashHook(false, JSON.stringify(payload)),
+      );
+      expect(decision).toEqual({});
+      const before = readPendingGhFollows();
+      expect(before).toMatchObject([
+        { sessionKey: context.sessionKey, target: { kind: "create", toolUseId: "shell1" } },
+      ]);
+      expect(before[0]?.target).not.toHaveProperty("number");
+      const item = { type: "command_execution", id: "shell1", command: "/bin/zsh -lc '" + command + "'" };
+      const provider = createCodexRuntimeProvider({
+        transport: {
+          startTurn: () => ({
+            events: (async function* () {
+              yield { type: "thread.started", thread_id: "fixture-thread" };
+              yield { type: "turn.started" };
+              yield { type: "item.started", item: { ...item, status: "in_progress" } };
+              yield {
+                type: "item.completed",
+                item: {
+                  ...item,
+                  status: exitCode ? "failed" : "completed",
+                  exit_code: exitCode,
+                  aggregated_output: output,
+                },
+              };
+              yield { type: "turn.completed", usage: { input_tokens: 1, cached_input_tokens: 0, output_tokens: 1 } };
+            })(),
+            result: Promise.resolve({ exitCode: 0, signal: null, stderr: "" }),
+            interrupt() {},
+          }),
+        },
+      });
+      const adapter = provider.startSession({
+        prompt: (async function* () {
+          yield {
+            type: "user" as const,
+            message: { role: "user" as const, content: "fixture" },
+            session_id: "",
+            parent_tool_use_id: null,
+          };
+        })(),
+        cwd: stateDir!,
+        model: "gpt-5",
+        abortController: new AbortController(),
+        systemPromptAppend: "",
+        env: { PATH: process.env.PATH ?? "", RAVI_CODEX_TRANSPORT: "stdio" },
+      });
+      const completions: unknown[] = [];
+      f.runtime.events = (async function* () {
+        for await (const event of adapter.events) {
+          if (event.type === "tool.completed") completions.push(event.content);
+          yield event;
+        }
+      })();
+      await f.run();
+      expect(completions).toEqual([output]);
+      if (confirmed)
+        expect(readPendingGhFollows()).toMatchObject([
+          { sessionKey: context.sessionKey, target: { kind: "create", number: 73 } },
+        ]);
+      else expect(readPendingGhFollows()).toEqual(before);
+    });
+  }
 });

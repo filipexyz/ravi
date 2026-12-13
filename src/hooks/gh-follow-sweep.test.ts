@@ -229,6 +229,7 @@ describe("pending queue availability", () => {
       { ...fresh, createdAt: -1 },
       { ...fresh, revision: 42 },
       { ...fresh, head: { owner: "o" } },
+      { ...fresh, target: { kind: "create", commandHash: "f".repeat(64), toolUseId: " " } },
       { ...fresh, target: { kind: "create", commandHash: "short" } },
       { ...fresh, target: { kind: "create", commandHash: "f".repeat(64), number: -1 } },
       { ...fresh, source: { chatId: "C" } },
@@ -290,6 +291,57 @@ describe("pending queue availability", () => {
     expect(() => addPendingGhFollow({ ...fresh, createdAt: Number.NaN })).toThrow();
     expect(readFileSync(file)).toEqual(before);
   });
+
+  it("repairs a pending-only producer when consumption fails only on write", async () => {
+    const orphan = await stale("o/orphan");
+    const original = JSON.stringify([expired, fresh], null, 3) + "\n";
+    const file = put(original);
+    expect(active("o/new")).toHaveLength(0);
+    const result = await runMaintenanceRaw({
+      ...tick,
+      resolvePrNumber: () => null,
+      writePending: () => {
+        throw new Error("fixture write failed");
+      },
+    });
+    expect(readFileSync(file, "utf8")).toBe(original);
+    expect(result).toMatchObject({ errors: 1, pendingResolved: 0, pendingDropped: 0, watchesRemoved: 0 });
+    expect(getWatch(orphan.id)).toEqual(orphan);
+    expect(dbListTriggers()).toHaveLength(0);
+    expect(active("o/new")).toHaveLength(1);
+    expect(result.watchesEnsured).toBe(1);
+    const recovered = await runMaintenanceRaw({ ...tick, resolvePrNumber: () => null });
+    expect(recovered).toMatchObject({ errors: 0, pendingDropped: 1, watchesRemoved: 1 });
+    expect(readPendingGhFollows()).toEqual([fresh]);
+    expect(active("o/new")).toHaveLength(1);
+    expect(getWatch(orphan.id)).toBeNull();
+  });
+
+  for (const fault of ["write", "reread"]) {
+    it("uses only a verified locked snapshot for pending repairs on failed " + fault, async () => {
+      const file = put(JSON.stringify([expired, fresh]));
+      const updated = JSON.stringify([expired, { ...fresh, repo: "o/other" }]);
+      const result = await runMaintenanceRaw({
+        ...tick,
+        resolvePrNumber: () => {
+          put(updated);
+          return null;
+        },
+        readPending: () => {
+          if (fault === "reread" && getDb().inTransaction) throw new Error("fixture reread failed");
+          return readPendingGhFollows();
+        },
+        writePending: () => {
+          throw new Error("fixture write failed");
+        },
+      });
+      expect(result).toMatchObject({ errors: 1, pendingDropped: 0, watchesRemoved: 0 });
+      expect(readFileSync(file, "utf8")).toBe(updated);
+      expect(active("o/orphan")).toHaveLength(0);
+      expect(active("o/new")).toHaveLength(0);
+      expect(active("o/other")).toHaveLength(fault === "write" ? 1 : 0);
+    });
+  }
 
   for (const fault of ["reread", "write"]) {
     it("keeps a completed registration and defers all retirement on failed consume " + fault, async () => {
@@ -1203,9 +1255,11 @@ describe("pending PR creation during a local history pause", () => {
       try {
         if (resolveEarly) expect((await runner.tick()).errors).toBe(1);
         const command = "gh pr create --repo o/r --head topic --title test --body test";
-        await observeGhBashCommand(command, context);
+        await observeGhBashCommand(command, { ...context, toolUseId: "create" });
         completeCreate(command, repo, 42);
-        expect(readPendingGhFollows()).toMatchObject([{ repo, ...context }]);
+        expect(readPendingGhFollows()).toMatchObject([
+          { repo, ...context, target: { kind: "create", toolUseId: "create", number: 42 } },
+        ]);
         expect((await ensureFollowWatchProducer(repo)).ciWatchId).toBeNull();
         if (resolveEarly) expect((await sweep()).watchesEnsured).toBe(0);
         await runner.stop();
@@ -1408,14 +1462,14 @@ function checkout(cwd: string, branch: string, remoteRepo: string, tracked = bra
   return git;
 }
 
-function completeCreate(command: string, repo: string, number: number) {
+function completeCreate(command: string, repo: string, number: number, prefix = "", id = "create") {
   const observe = createGhCreationObserver("publisher-key");
-  observe({ type: "tool.started", toolUse: { id: "create", name: "shell", input: { command } } });
+  observe({ type: "tool.started", toolUse: { id, name: "shell", input: { command } } });
   observe({
     type: "tool.completed",
-    toolUseId: "create",
+    toolUseId: id,
     isError: false,
-    content: "https://github.com/" + repo + "/pull/" + number + "\n",
+    content: prefix + "https://github.com/" + repo + "/pull/" + number + "\n",
   });
 }
 
@@ -1439,7 +1493,13 @@ describe("pending destination after cd", () => {
       checkout(join(root, "target"), "topic", "o/target");
       const repo = explicit ? "o/override" : "o/target";
       const number = explicit ? 73 : 42;
-      const ctx = { cwd: join(root, "origin"), sessionName: "publisher", sessionKey: "publisher-key", agentId: "main" };
+      const ctx = {
+        cwd: join(root, "origin"),
+        sessionName: "publisher",
+        toolUseId: "create",
+        sessionKey: "publisher-key",
+        agentId: "main",
+      };
       getOrCreateSession(ctx.sessionKey, ctx.agentId, root, { name: ctx.sessionName });
       const resolveRepoFromCwd = (cwd: string) =>
         execFileSync("git", ["remote", "get-url", "origin"], { cwd, encoding: "utf8" })
@@ -1504,7 +1564,13 @@ describe("creation head identity", () => {
   ]) {
     it(scenario.name, async () => {
       const root = stateDir!;
-      const ctx = { cwd: root, sessionName: "publisher", sessionKey: "publisher-key", agentId: "main" };
+      const ctx = {
+        cwd: root,
+        sessionName: "publisher",
+        toolUseId: "create",
+        sessionKey: "publisher-key",
+        agentId: "main",
+      };
       getOrCreateSession(ctx.sessionKey, ctx.agentId, root, { name: ctx.sessionName });
       const owner = scenario.owner ?? "o";
       const git = checkout(root, "integracao", scenario.flags ? "o/r" : owner + "/r", scenario.tracking);
@@ -1630,6 +1696,9 @@ describe("creation receipt", () => {
   for (const [name, prefix, flags, branch, oldBranch] of [
     ["body resembling a head", "", "--head release --title Teste --body '--head=stable'", "release", "stable"],
     ["title resembling a repo", "", "--head release --title -Rc/d --body test", "release", "release"],
+    ["body containing a short head", "", "--head release --title Teste --body -Hfoo", "release", "foo"],
+    ["attached grouped base", "", "-dBdev --fill", "topic", "topic"],
+    ["separated grouped base", "", "-dB dev --fill", "topic", "topic"],
     ["attached grouped flag", "", "-dHrelease --fill", "release", "topic"],
     ["separated grouped flag", "", "-dH release --fill", "release", "topic"],
     ["only another base visible", "", "--fill", "topic", "topic"],
@@ -1638,7 +1707,7 @@ describe("creation receipt", () => {
   ] as const) {
     it(name, async () => {
       const cwd = stateDir!;
-      const ctx = { cwd, sessionName: "publisher", sessionKey: "publisher-key", agentId: "main" };
+      const ctx = { cwd, sessionName: "publisher", toolUseId: "create", sessionKey: "publisher-key", agentId: "main" };
       getOrCreateSession(ctx.sessionKey, ctx.agentId, cwd, { name: ctx.sessionName });
       const git = checkout(cwd, "topic", "o/r");
       git("branch", "release");
@@ -1648,6 +1717,8 @@ describe("creation receipt", () => {
       if (prefix.startsWith("git switch")) git("switch", "-q", "release");
       const before = readPendingGhFollows();
       expect(before).toMatchObject([{ repo: "o/r", sessionKey: ctx.sessionKey }]);
+      if (flags.includes("-dB")) expect(before[0]?.head?.base).toBe("dev");
+      if (flags.includes("-Hfoo")) expect(before[0]?.head?.branch).toBe("release");
       let created = false;
       const sweep = () =>
         runMaintenance({
@@ -1669,7 +1740,12 @@ describe("creation receipt", () => {
       expect(dbListTriggers()).toEqual([]);
       expect(readPendingGhFollows()).toEqual(before);
       // Complete only this shell call, then retry while the API still reports the old PR.
-      completeCreate(command, "o/r", 73);
+      completeCreate(
+        command,
+        "o/r",
+        73,
+        prefix.startsWith("git push") ? "remote: https://github.com/o/r/pull/new/topic\n" : "",
+      );
       expect((await sweep()).pendingResolved).toBe(0);
       expect(dbListTriggers()).toEqual([]);
       created = true;
@@ -1688,7 +1764,7 @@ describe("creation result correlation", () => {
   const enqueue = (cmd = command) =>
     observeGhBashCommand(
       cmd,
-      { sessionKey: "publisher-key", sessionName: "publisher", cwd: stateDir! },
+      { toolUseId: "call", sessionKey: "publisher-key", sessionName: "publisher", cwd: stateDir! },
       { localOnly: true },
     );
 
@@ -1725,12 +1801,12 @@ describe("creation result correlation", () => {
     observe({ ...start, toolUse: { ...start.toolUse, id: "parallel" } });
     observe(finish);
     observe({ ...finish, toolUseId: "parallel" });
-    completeCreate(command + " -d", "o/r", 73);
+    completeCreate(command + " -d", "o/r", 73, "", "call");
     expect(readPendingGhFollows()).toEqual(original);
     for (const suffix of [" | tail -1", " && echo " + url, "\necho " + url]) {
       await enqueue(command + suffix);
       const queued = readPendingGhFollows();
-      completeCreate(command + suffix, "o/r", 73);
+      completeCreate(command + suffix, "o/r", 73, "", "call");
       expect(readPendingGhFollows()).toEqual(queued);
     }
   });
@@ -1749,7 +1825,7 @@ describe("creation result correlation", () => {
     expect(confirmed).toMatchObject([{ target: { kind: "create", number: 73 } }]);
     expect(confirmed[0]?.revision).not.toBe(replacement[0]?.revision);
     consumePendingGhFollows(replacement);
-    completeCreate(command, "o/r", 41);
+    completeCreate(command, "o/r", 41, "", "call");
     expect(readPendingGhFollows()).toEqual(confirmed);
   });
 
@@ -1772,5 +1848,120 @@ describe("creation result correlation", () => {
     }
     expect(await resolvePendingPrNumber(entry, async () => JSON.stringify(ok))).toBe(73);
     expect(await resolvePendingPrNumber({ ...entry, target: undefined }, async () => JSON.stringify([ok]))).toBeNull();
+  });
+});
+
+for (const mutation of ["ready", "edit --title Updated"]) {
+  it("does not follow the previous checkout after git switch and gh pr " + mutation, async () => {
+    const cwd = stateDir!;
+    const git = checkout(cwd, "topic", "o/r");
+    git("branch", "release");
+    await observeGhBashCommand(
+      "git switch release && gh pr " + mutation + " -R o/r",
+      { cwd, sessionName: "publisher", sessionKey: "publisher-key" },
+      { localOnly: true },
+    );
+    git("switch", "-q", "release");
+    const queue = readPendingGhFollows();
+    expect(queue).toHaveLength(1);
+    expect(queue[0]?.head).toBeUndefined();
+    const result = await runMaintenance({
+      resolvePrNumber: (entry) => resolvePendingPrNumber(entry, async () => JSON.stringify([listing(41, "topic")])),
+      ensureFollow: (input) => ensureGhWatchFollow(input, { localOnly: true, emitTriggersRefresh: async () => {} }),
+      listPrStates: () => new Map([[41, "OPEN"]]),
+    });
+    expect(dbListTriggers()).toEqual([]);
+    expect(result.pendingResolved).toBe(0);
+    expect(readPendingGhFollows()).toEqual(queue);
+  });
+}
+
+describe("identical creation attempts from different reply sources", () => {
+  const command = "gh pr create -R o/r --head topic --fill";
+  const start = (id: string) => ({ type: "tool.started", toolUse: { id, name: "shell", input: { command } } }) as const;
+  const finish = (id: string, n: number, isError = false) =>
+    ({ type: "tool.completed", toolUseId: id, isError, content: "https://github.com/o/r/pull/" + n }) as const;
+  const authorize = (toolUseId: string | undefined, chatId: string, writeFails = false) => {
+    const ctx = {
+      agentId: "main",
+      sessionName: "publisher",
+      sessionKey: "publisher-key",
+      cwd: stateDir!,
+      source: { channel: "slack", accountId: "test", chatId },
+      toolUseId,
+    };
+    getOrCreateSession(ctx.sessionKey, ctx.agentId, ctx.cwd, { name: ctx.sessionName });
+    return observeGhBashCommand(command, ctx, {
+      localOnly: true,
+      addPending: writeFails
+        ? () => {
+            throw new Error("fixture failed queue write");
+          }
+        : undefined,
+    });
+  };
+  const sweep = () =>
+    runMaintenance({
+      resolvePrNumber: (entry) => resolvePendingPrNumber(entry, async () => JSON.stringify(listing(73, "topic"))),
+      ensureFollow: (input) => ensureGhWatchFollow(input, { localOnly: true, emitTriggersRefresh: async () => {} }),
+      listPrStates: () => new Map([[73, "OPEN"]]),
+      emitTriggersRefresh: async () => {},
+    });
+  for (const startFirst of [false, true])
+    for (const writeFails of [false, true]) {
+      it(
+        "matches the retry to its own source (start first=" + startFirst + ", write fails=" + writeFails + ")",
+        async () => {
+          const observe = createGhCreationObserver("publisher-key");
+          await authorize("A", "first");
+          const first = readPendingGhFollows();
+          observe(start("A"));
+          observe(finish("A", 41, true));
+          expect(readPendingGhFollows()).toEqual(first);
+          if (startFirst) observe(start("B"));
+          await authorize("B", "second", writeFails);
+          if (!startFirst) observe(start("B"));
+          const queued = readPendingGhFollows();
+          observe(finish("A", 41));
+          expect(readPendingGhFollows()).toEqual(queued);
+          observe(finish("B", 73));
+          if (writeFails) {
+            expect(readPendingGhFollows()).toEqual(first);
+            expect((await sweep()).pendingResolved).toBe(0);
+            expect(dbListTriggers()).toEqual([]);
+            return;
+          }
+          const confirmed = readPendingGhFollows();
+          expect(confirmed).toMatchObject([{ target: { number: 73 }, source: { chatId: "second" } }]);
+          expect(queued[0]?.revision).not.toBe(first[0]?.revision);
+          expect(confirmed[0]?.revision).not.toBe(queued[0]?.revision);
+          consumePendingGhFollows(queued);
+          expect(readPendingGhFollows()).toEqual(confirmed);
+          expect((await sweep()).pendingResolved).toBe(1);
+          expect(dbListTriggers()).toMatchObject([
+            { name: "gh-follow:o/r#73", replySession: "publisher", replySource: { chatId: "second" } },
+          ]);
+          expect(readPendingGhFollows()).toEqual([]);
+        },
+      );
+    }
+  it("ignores a late receipt when its observation has been superseded before start", async () => {
+    await authorize("A", "first");
+    await authorize("B", "second");
+    const second = readPendingGhFollows();
+    const observe = createGhCreationObserver("publisher-key");
+    observe(start("A"));
+    observe(finish("A", 41));
+    expect(readPendingGhFollows()).toEqual(second);
+    expect((await sweep()).pendingResolved).toBe(0);
+    expect(dbListTriggers()).toEqual([]);
+  });
+  it("keeps an observation without a call ID unconfirmed", async () => {
+    await authorize(undefined, "first");
+    const first = readPendingGhFollows();
+    const observe = createGhCreationObserver("publisher-key");
+    observe(start("B"));
+    observe(finish("B", 73));
+    expect(readPendingGhFollows()).toEqual(first);
   });
 });

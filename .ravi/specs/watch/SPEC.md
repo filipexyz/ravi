@@ -225,7 +225,10 @@ second trigger runner.
   during pending registration until consumption succeeds. A queue failure
   during the tick MUST veto all further automatic retirement for that tick,
   even after an immediate repair. The next tick MUST retry from a fresh read.
-  Existing follows MUST still be reconciled. Creating a needed replacement
+  Existing follows MUST still be reconciled. If only queue replacement fails,
+  also repair producers for unexpired pending rows from the successful locked
+  read. An earlier observation cannot replace a failed locked read.
+  Creating a needed replacement
   while keeping the previous generation is allowed.
   Catalog replacement MUST recheck that the candidate still lacks coverage and that
   a healthy active local replacement covers the same repository. A failed

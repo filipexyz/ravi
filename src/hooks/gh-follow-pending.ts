@@ -37,6 +37,7 @@ const entrySchema = z.object({
       z.object({ kind: z.literal("existing") }),
       z.object({
         kind: z.literal("create"),
+        toolUseId: nonBlank.optional(),
         commandHash: z.string().regex(/^[a-f0-9]{64}$/),
         base: nonBlank.optional(),
         number: z.number().int().positive().optional(),
@@ -130,19 +131,22 @@ export function creationCommandHash(command: string) {
   return createHash("sha256").update(command.trim()).digest("hex");
 }
 
-function matchingCreations(rows: PendingGhFollow[], sessionKey: string, commandHash: string) {
+function matchingCreations(rows: PendingGhFollow[], sessionKey: string, toolUseId: string, commandHash: string) {
   return dropExpiredPendingGhFollows(rows).filter(
     (item) =>
-      item.sessionKey === sessionKey && item.target?.kind === "create" && item.target.commandHash === commandHash,
+      item.sessionKey === sessionKey &&
+      item.target?.kind === "create" &&
+      item.target.toolUseId === toolUseId &&
+      item.target.commandHash === commandHash,
   );
 }
 
 // Some runtimes authorize before tool.started, others just after. Pin any
 // already visible observation so a late result cannot claim its replacement.
-export function startGhCreation(sessionKey: string, command: string) {
+export function startGhCreation(sessionKey: string, toolUseId: string, command: string) {
   const hash = creationCommandHash(command);
-  const entries = matchingCreations(readPendingGhFollows(), sessionKey, hash);
-  return { hash, revision: entries[0]?.revision, ambiguous: entries.length > 1 };
+  const entries = matchingCreations(readPendingGhFollows(), sessionKey, toolUseId, hash);
+  return { toolUseId, hash, revision: entries[0]?.revision, ambiguous: entries.length > 1 };
 }
 
 // A receipt can advance only a live observation. Never reconstruct an owner
@@ -154,7 +158,7 @@ export function confirmPendingGhCreation(
   number: number,
 ) {
   updateQueue((current) => {
-    const matches = matchingCreations(current, sessionKey, call.hash);
+    const matches = matchingCreations(current, sessionKey, call.toolUseId, call.hash);
     const entry = matches[0];
     if (
       call.ambiguous ||

@@ -99,6 +99,11 @@ A PR follow owns its event producer, not just its trigger:
   Verify that both final reads occur inside a transaction. Restore the file
   between candidates and confirm that retirement resumes only on the next tick.
   Check that a missing producer is created and a replacement is reused.
+  Fail only the write while expiring A with B pending in another repository.
+  Ensure B's producer in the same tick with no trigger, unchanged queue bytes,
+  one error, zero drops and no retirement. Repeat with a different pending
+  repository at the locked read, then with a failed reread. Only a verified
+  pending repository gets a producer. Check cleanup after a healthy retry.
 - `bun test --preload ./src/test/isolated-runtime-preload.ts src/pr/follow-health.test.ts src/hooks/gh-pr-publish.test.ts`
   rejects persisted or loaded follow timing policies that still drop bursts.
 - `bun test --preload ./src/test/isolated-runtime-preload.ts src/hooks/gh-pr-publish.test.ts src/hooks/gh-watch.test.ts src/hooks/gh-follow-sweep.test.ts` passes.

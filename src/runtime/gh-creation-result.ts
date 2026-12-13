@@ -59,7 +59,7 @@ export function createGhCreationObserver(sessionKey: string) {
         const { id } = event.toolUse;
         const command = creationCommand(event.toolUse);
         if (!id || !command) return;
-        const started = startGhCreation(sessionKey, command);
+        const started = startGhCreation(sessionKey, id, command);
         for (const call of calls.values()) {
           if (call.hash === started.hash) {
             call.ambiguous = true;
@@ -75,7 +75,9 @@ export function createGhCreationObserver(sessionKey: string) {
         if ((item?.status && item.status !== "completed") || (item?.exit_code ?? item?.exitCode ?? 0) !== 0) return;
         if (event.isError !== false && item?.status !== "completed" && event.rawEvent?.type !== "user") return;
         const text = resultText(event.content)?.trim();
-        if (!text || text.match(/https:\/\/github\.com\/[^\s]+\/pull\//gi)?.length !== 1) return;
+        // The merged output of a first push may include a /pull/new/<branch> suggestion.
+        // Only numbered PR links identify candidates, including links earlier on the same line.
+        if (!text || text.match(/https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/gi)?.length !== 1) return;
         const match = /(?:^|\n)https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/([1-9]\d*)$/i.exec(text);
         if (!match || !Number.isSafeInteger(Number(match[2]))) return;
         confirmPendingGhCreation(sessionKey, call, match[1]!, Number(match[2]));

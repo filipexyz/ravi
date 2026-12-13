@@ -439,10 +439,14 @@ export async function runGhFollowMaintenance(deps: GhFollowMaintenanceDeps = {})
   // GitHub. Consume only the exact expired or resolved entries from this pass.
   let remaining = pending;
   if (stillPending.size !== pending.length) {
+    let lockedSnapshot: PendingGhFollow[] = [];
     try {
       const { remaining: latest, consumed } = consumePendingGhFollows(
         pending.filter((entry) => !stillPending.has(entry)),
-        readPending,
+        () => {
+          lockedSnapshot = readPending();
+          return lockedSnapshot;
+        },
         deps.writePending,
       );
       remaining = latest;
@@ -452,7 +456,8 @@ export async function runGhFollowMaintenance(deps: GhFollowMaintenanceDeps = {})
         log.warn("Pending PR follows expired without registration", { count: result.pendingDropped });
     } catch (error) {
       unavailable(error);
-      remaining = [];
+      // A write failure cannot invalidate a successful locked read for positive repairs.
+      remaining = dropExpiredPendingGhFollows(lockedSnapshot, timestamp);
     }
   }
 

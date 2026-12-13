@@ -1384,7 +1384,7 @@ function decideBashPermission(command: string, ctx: BashPermissionContext): Bash
  * 3. Session scope
  */
 export function createBashPermissionHook(options: BashHookOptions): HookCallbackMatcher {
-  const bashPermissionHook: HookCallback = async (input, _toolUseId, _context) => {
+  const bashPermissionHook: HookCallback = async (input, toolUseId, _context) => {
     const command = input.tool_input?.command as string | undefined;
 
     if (!command) {
@@ -1428,6 +1428,7 @@ export function createBashPermissionHook(options: BashHookOptions): HookCallback
     if (command.includes("gh")) {
       const { observeGhBashCommand } = await import("../hooks/gh-watch.js");
       await observeGhBashCommand(command, {
+        toolUseId: toolUseId ?? undefined,
         agentId: bashContext.agentId,
         sessionKey: bashContext.sessionKey,
         sessionName: bashContext.sessionName,
