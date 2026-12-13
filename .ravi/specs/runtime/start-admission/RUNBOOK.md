@@ -32,3 +32,5 @@ Look for `dispatch.bound_input_dropped` with the pending ID and receipt or depen
 For a held `!!` note, the latest `bootstrap_notes_waiting` event on the root lists candidate receipts. Exclude archived or dismissed notes and IDs already present in a restart snapshot for that session and root. Preparation alone does not transfer ownership. Once a carrier takes the notes, check its adapter request and each original source message in history. A carrier that never reached the adapter leaves no note in chat history.
 
 For a missing continuation, inspect `dispatch.restart_skipped` at the restart epoch. `bootstrap_not_current` indicates a generation or receipt veto. `no_pending_input` indicates an empty pending-only recovery. Check `restoredInputs` for independent work that survived. A recorded first yield consumes the original instruction. The authorized continuation can run without a supplement.
+
+For a recomposed request, correlate `dispatch.bound_input_dropped` by inbox ID and dependency. `bound_notes_changed` seals the obsolete preparation and the carrier can still run. `bootstrap_cancelled_before_yield` discards the carrier. External app hooks do not run again.

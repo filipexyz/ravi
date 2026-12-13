@@ -16,6 +16,27 @@ import { getSessionByName } from "../router/sessions.js";
 import type { RuntimeLaunchPrompt } from "./message-types.js";
 import type { RuntimeStartCapacitySnapshot } from "./start-admission.js";
 
+/** Host-only receipt per restored atom. A later restart can still restore
+ * a queued continuation with the same pending ID under its own epoch. */
+export function restartInputReceipt(root: string, sessionKey: string, restartEpoch: string, pendingId: string) {
+  const identity = { sessionKey, restartEpoch, pendingId };
+  return {
+    delivered: () =>
+      Boolean(
+        getDb()
+          .prepare(`
+      SELECT 1 FROM inbox_item_events
+      WHERE item_id = ? AND event_type = 'bootstrap_restart_yielded'
+        AND json_extract(payload_json, '$.sessionKey') = ?
+        AND json_extract(payload_json, '$.restartEpoch') = ?
+        AND json_extract(payload_json, '$.pendingId') = ?
+      LIMIT 1`)
+          .get(root, sessionKey, restartEpoch, pendingId),
+      ),
+    commit: () => recordLocalInboxSystemEvent(root, "bootstrap_restart_yielded", identity),
+  };
+}
+
 export function runtimeStartReceiptKey(
   sessionName: string,
   prompt: RuntimeLaunchPrompt,

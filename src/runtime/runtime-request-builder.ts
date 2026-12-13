@@ -1328,9 +1328,8 @@ async function buildRuntimeStartRequestInternal(
     restartNotices: options.restartNotices,
     onCapacityRetryExhausted: options.onCapacityRetryExhausted,
     onCapacityRetryCancelled: options.onCapacityRetryCancelled,
-    onBootstrapCancelled: async (attemptId) => {
+    onBootstrapCancelled: async (attemptId, reason) => {
       const completedAt = Date.now();
-      const reason = "bootstrap_cancelled_before_yield";
       const attempt = crashRecovery.terminalizeTurnAttempt({
         attemptId,
         status: "aborted",

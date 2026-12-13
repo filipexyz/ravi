@@ -106,6 +106,10 @@ A `verify_continue` input of a still-active task carries that task id, so the re
 
 For an interrupted, admitted first turn, preserve one authorized `continue` or `verify_continue` with the original caller even when there is no successor. Keep a validated supplement separate. Never replay the admitted first instruction. Recheck the generation before delivery, including when only the interrupted first input ID remains. A stale generation MUST NOT wake a closed session. Record `dispatch.restart_skipped` for that veto and keep unrelated pending input. An exact credential hold before first delivery restores the held instruction alone. An explicit `pending_only` never appends a continuation.
 
+Without a shutdown snapshot, accept an interrupted first ID only from a claimed or applied orphan recovery for the same session and restart epoch with decision `resume` and action `publish_verify_continue`. The recorded attempt must contain the exact admitted ID. An inherited bootstrap origin alone carries no such proof. A replayable continuation keeps its own pending ID and dependency. A credential retry keeps the held ID. Neither creates a new first instruction.
+
+A redelivery of a generation-bound restart MUST reuse the continuation identity for that session and epoch. Check the live queue and stash before admission. Record each restored bound input separately at adapter handoff, including any queued supplement. Redelivery after draining the queue MUST skip those receipts. A new restart epoch can restore work interrupted after that boundary.
+
 Delivery guarantees differ by path:
 - The boot sweep acts on an attempt only under that attempt's recovery claim, so each attempt is handled at most once.
 - The graceful snapshot path is bounded by the restart delivery ledger: one event per restart epoch and session.
@@ -120,7 +124,7 @@ Every restart input MUST carry the authority envelope of the turn it resumes, an
   - With nothing queued, it resolves to a notice: `authority_missing`, `authority_unreadable` or `authority_automation`.
   - The restore validates `_turnOrigin` the way the runtime does (`resolveRuntimeTurnOrigin`).
   - The sweep and the verify path also refuse an envelope without `_turnOrigin` for an attempt whose provenance came from one.
-- **Snapshots without a turn.** A snapshot of a session without a live turn (queued, stashed, debounced, starting, deferred after a task) records the empty envelope `{ v: 1 }` and keeps its `continue`.
+- **Snapshots without a turn.** A snapshot of a session without a live turn (queued, stashed, debounced, starting, deferred after a task) records the empty envelope `{ v: 1 }` and keeps its `continue`. If a generation-bound continuation is already waiting, it fulfills that continuation exactly once, retaining the original caller, task and verification evidence. A launch envelope built from a nonempty stash MUST NOT add a copy of those inputs to a snapshot. When the continuation itself is replayable and interrupted, restore it once. When it has started acting, the interrupted restart attempt receives only the `resume_loop` notice. A distinct interrupted turn still gets its own authorized continuation.
 - **Notices.** A notice carries the recorded envelope when one is readable.
 
 An explicit capacity retry authorized by the host after its replay-safety and

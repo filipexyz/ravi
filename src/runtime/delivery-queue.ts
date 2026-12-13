@@ -974,7 +974,10 @@ export interface RuntimeMessageGeneratorOptions {
     error: string;
   }) => void | Promise<void>;
   onCapacityRetryCancelled?: (input: { deliverableMessages: RuntimeUserMessage[] }) => void | Promise<void>;
-  onBootstrapCancelled?: (attemptId: string) => void | Promise<void>;
+  onBootstrapCancelled?: (
+    attemptId: string,
+    reason: "bootstrap_cancelled_before_yield" | "bound_notes_changed",
+  ) => void | Promise<void>;
   beforeTurnStart?: (input: { deliverableMessages: RuntimeUserMessage[]; combinedPrompt: string }) => void;
   /** Release the host-owned authority when the physical turn settles or cannot start. */
   afterTurnEnd?: () => void;
@@ -1434,7 +1437,10 @@ export async function* createRuntimeMessageGenerator({
         );
         if (session.currentCrashRecoveryAttemptId) {
           if (!onBootstrapCancelled) return;
-          await onBootstrapCancelled(session.currentCrashRecoveryAttemptId);
+          await onBootstrapCancelled(
+            session.currentCrashRecoveryAttemptId,
+            cancelled ? "bootstrap_cancelled_before_yield" : "bound_notes_changed",
+          );
           session.currentCrashRecoveryAttemptId = undefined;
         }
         session.currentTraceTurnId = undefined;
@@ -1470,6 +1476,7 @@ export async function* createRuntimeMessageGenerator({
       for (const message of deliverable) {
         const binding = message.launchPrompt?.[bootstrapBinding];
         if (!binding && !message.boundNotes) continue;
+        binding?.onRestartYield?.();
         if (binding?.receipt && session.currentCrashRecoveryAttemptId && session.traceRunId && message.pendingId) {
           recordLocalInboxSystemEvent(binding.receipt, "bootstrap_yielded", {
             sessionKey: session.sessionKey,

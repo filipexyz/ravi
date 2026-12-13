@@ -15,6 +15,7 @@ import {
 import { ensureLocalInboxSchema } from "../inbox/local-db.js";
 import {
   holdBootstrapNote,
+  restartInputReceipt,
   isBootstrap,
   isHeldNoteAvailable,
   retainedBootstrap,
@@ -44,7 +45,7 @@ import {
   type DeliveryBarrier,
   type DeliveryBarrierSource,
 } from "../delivery-barriers.js";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { nats } from "../nats.js";
 import { getSession, getSessionByName, type SessionEntry } from "../router/index.js";
 import { withOperatorPrivateReader } from "../knowledge/turn/audience.js";
@@ -80,7 +81,11 @@ import { refreshRuntimeCredentialPool } from "./credential-refresh.js";
 import type { RuntimeCredentialWaitSelection } from "./credential-unavailable.js";
 import { RuntimeCredentialWaiter } from "./credential-wait.js";
 import { notifyRetainedRequestExpired } from "./retained-request-expiry.js";
-import { hasRuntimeTurnAttemptInputMutation, type RuntimeTurnAttemptTerminalStatus } from "./crash-recovery-store.js";
+import {
+  claimedRestartPendingIds,
+  hasRuntimeTurnAttemptInputMutation,
+  type RuntimeTurnAttemptTerminalStatus,
+} from "./crash-recovery-store.js";
 import {
   createQueuedRuntimeUserMessage,
   getRuntimePromptDeliveryBarrier,
@@ -545,6 +550,9 @@ export class RuntimeSessionDispatcher {
     };
 
     const addPrompt = (sessionName: string, prompt: RuntimeLaunchPrompt, source: string) => {
+      // A restart launch envelope describes the stash, it is not an extra
+      // queued input. The original atoms below keep their own IDs and callers.
+      if (prompt._resumeStashedMessages && this.stashedMessages.get(sessionName)?.length) return;
       const queued = createQueuedRuntimeUserMessage(prompt);
       queued.queuedAt = prompt.context?.timestamp ?? queued.queuedAt;
       const snapshot = getAccumulator(sessionName, {
@@ -2209,10 +2217,21 @@ export class RuntimeSessionDispatcher {
       ? []
       : normalizePersistedRuntimeMessages(dbGetDaemonRestartPendingMessages(restartResume.restartEpoch, sessionKey));
     // Admission can change between two deliveries of the same restart wake.
-    // Only the snapshot can prove this input was running when the host stopped.
+    // A clean shutdown has a snapshot. An abrupt one needs the recovery
+    // claim for this exact session and epoch, even if its ACK is still pending.
+    let snapshotMetadata: Record<string, unknown> | undefined;
+    const readSnapshotMetadata = (): Record<string, unknown> => {
+      if (snapshotMetadata) return snapshotMetadata;
+      const snapshot = dbGetDaemonRestartSessionSnapshot(restartResume.restartEpoch, sessionKey);
+      snapshotMetadata = snapshot
+        ? (snapshot.metadata ?? {})
+        : {
+            currentTurnPendingIds: claimedRestartPendingIds(restartResume.restartEpoch, sessionKey),
+          };
+      return snapshotMetadata;
+    };
     const wasInterrupted = (pendingId: string | null | undefined) => {
-      const ids = dbGetDaemonRestartSessionSnapshot(restartResume.restartEpoch, sessionKey)?.metadata
-        ?.currentTurnPendingIds;
+      const ids = readSnapshotMetadata().currentTurnPendingIds;
       return !!pendingId && Array.isArray(ids) && ids.includes(pendingId);
     };
     let dependency: string | undefined;
@@ -2266,18 +2285,64 @@ export class RuntimeSessionDispatcher {
         }
       }
     }
-    const restored = [...pendingMessages];
+    // A second shutdown can capture the previous wake before the adapter
+    // takes it. Preserve its original caller, task and verification evidence.
+    // A different interrupted turn still needs its own continuation.
+    const alreadyContinuing = pendingMessages.some((message) => {
+      if (!message.bootstrapInput?.dependency || !message.launchPrompt?._daemonRestartResume) return false;
+      const metadata = readSnapshotMetadata();
+      const ids = metadata.currentTurnPendingIds;
+      if (Array.isArray(ids) && ids.length) return ids.includes(message.pendingId);
+      return metadata.turnActive !== true;
+    });
+    const candidates = [...pendingMessages];
     // A credential hold restores the first input itself. Otherwise a valid
     // generation owns exactly one wake, never another copy of the first input.
-    if (!restartResume.pendingOnly && !heldFirst && (dependency || !rejected)) {
+    if (!restartResume.pendingOnly && !heldFirst && !alreadyContinuing && (dependency || !rejected)) {
       const wake = dependency ? this.bindBootstrapInput(sessionName, prompt, { original: prompt, dependency }) : prompt;
-      restored.push(createQueuedRuntimeUserMessage(wake));
+      const message = createQueuedRuntimeUserMessage(wake);
+      if (dependency) {
+        const key = JSON.stringify([sessionKey, restartResume.restartEpoch]);
+        message.pendingId = `restart-${createHash("sha256").update(key).digest("hex")}`;
+      }
+      candidates.push(message);
     }
+    // A lost transport ACK can redeliver the whole snapshot, including a
+    // successor which already ran. Track each bound atom independently.
+    const live = this.streamingSessions.get(sessionName);
+    const restored = candidates.filter((message) => {
+      const binding = message.launchPrompt?.[bootstrapBinding];
+      if (!binding?.dependency || !message.pendingId) return true;
+      const sameInput = (other: RuntimeUserMessage) => other.pendingId === message.pendingId;
+      if (
+        this.stashedMessages.get(sessionName)?.some(sameInput) ||
+        (live && !live.done && live.pendingMessages.some(sameInput))
+      )
+        return false;
+      const receipt = restartInputReceipt(
+        binding.dependency,
+        sessionKey,
+        restartResume.restartEpoch,
+        message.pendingId,
+      );
+      if (receipt.delivered()) return false;
+      const validate = binding.validate;
+      binding.validate = () => {
+        validate?.();
+        if (receipt.delivered()) throw new CancelledBootstrapInput("Restart input already delivered");
+      };
+      binding.onRestartYield = receipt.commit;
+      return true;
+    });
     if (!restored.length || (rejected && !dependency && !heldFirst)) {
       const payloadJson = {
         restartEpoch: restartResume.restartEpoch,
         pendingOnly: restartResume.pendingOnly === true,
-        skippedReason: rejected ? "bootstrap_not_current" : "no_pending_input",
+        skippedReason: rejected
+          ? "bootstrap_not_current"
+          : candidates.length
+            ? "restart_already_accepted"
+            : "no_pending_input",
         restoredInputs: restored.length,
       };
       log.warn("Skipping daemon restart continuation", { sessionName, ...payloadJson });
@@ -3404,9 +3469,26 @@ export class RuntimeSessionDispatcher {
       root?.admitted &&
       (getSessionByName(name)?.sessionKey ?? name) === key &&
       this.options.bootstrapState?.(key, root.prompt) === "active";
-    const keep = notes.map(
-      (note) => active && note.rootReceipt === root?.receipt && (!note.inboxId || isHeldNoteAvailable(note.inboxId)),
-    );
+    const keep = notes.map((note) => {
+      const current = active && note.rootReceipt === root?.receipt;
+      if (current && (!note.inboxId || isHeldNoteAvailable(note.inboxId))) return true;
+      recordRuntimeTraceEvent({
+        sessionKey: key,
+        sessionName: name,
+        agentId: launch._agentId ?? getSessionByName(name)?.agentId,
+        eventType: "dispatch.bound_input_dropped",
+        eventGroup: "dispatch",
+        status: "cancelled",
+        payloadJson: {
+          pendingId: message.pendingId,
+          inboxId: note.inboxId,
+          receipt: root?.item.id,
+          dependency: note.rootReceipt,
+          reason: current ? "bound_note_unavailable" : "bootstrap_not_current",
+        },
+      });
+      return false;
+    });
     if (keep.every(Boolean)) return false;
 
     let index = 0;

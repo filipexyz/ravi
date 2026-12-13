@@ -243,7 +243,7 @@ export interface PromptMessage {
     parts: (string | null)[];
     refresh: (message: RuntimeUserMessage) => boolean;
   };
-  [bootstrapBinding]?: BootstrapInput & { validate?: () => void };
+  [bootstrapBinding]?: BootstrapInput & { validate?: () => void; onRestartYield?: () => void };
   /** Trusted bridge producer reference; all authority is reloaded from its durable receipt. */
   _bridgeTurnId?: string;
   prompt: string;
