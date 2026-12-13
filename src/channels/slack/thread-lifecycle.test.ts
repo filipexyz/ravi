@@ -1,3 +1,4 @@
+import { acceptSlackThreadRoot } from "./thread-root.js";
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import { createRuntimeContext } from "../../runtime/context-registry.js";
 import { runWithContext } from "../../cli/context.js";
@@ -2207,6 +2208,37 @@ describe("Slack thread orchestration", () => {
       ].join("\n"),
     );
     expect(findSlackThreadLifecycleByChildSession(child.sessionKey)?.status).toBe("closed");
+  });
+
+  it("settles a refused root once and shows the parent a safe reason without a child", async () => {
+    getOrCreateSession("ravi-parent", "ravi", "/tmp/ravi", { name: "ravi-parent", chatType: "channel" });
+    const parent = getSession("ravi-parent")!;
+    const { idempotencyKey, lifecycle } = acceptSlackThreadRoot({
+      parentSessionKey: parent.sessionKey,
+      parentSessionName: "ravi-parent",
+      accountId: "ravi-slack",
+      instanceId: "slack-instance-1",
+      platformChatId: "C123",
+      initialPrompt: "Check the branch",
+    });
+    expect(listSlackThreadsForSession(parent).openTotal).toBe(1);
+    recordChannelOutboundFinalFailure({ idempotencyKey, error: "private diagnostic" });
+    const deps = { publishPrompt: mock(async () => {}), publishEvent: mock(async () => {}) };
+    for (let tick = 0; tick < 2; tick++) {
+      expect((await reconcileSlackThreadLifecycle(deps)).creations).toBe(0);
+      const page = listSlackThreadsForSession(parent, { state: "all" });
+      expect(page.openTotal).toBe(0);
+      expect(page.threads).toHaveLength(1);
+      expect(page.threads[0]).toMatchObject({
+        requestId: lifecycle.requestId,
+        status: "failed",
+        rootIssue: "refused",
+        childSessionKey: null,
+        slackThreadTs: null,
+      });
+      expect(JSON.stringify(page)).not.toContain("private diagnostic");
+    }
+    expect(deps.publishPrompt).not.toHaveBeenCalled();
   });
 
   it("lists a parent's threads from the parent or a child, open by default", async () => {
