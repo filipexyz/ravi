@@ -1,13 +1,21 @@
 import { afterEach, beforeEach, expect, it } from "bun:test";
 import { createContact } from "../contacts.js";
 import { AGENT_IDENTITY_AUTHORITY_MODE } from "../permissions/agent-identity-permissions-provider.js";
-import { dbCreateAgent } from "../router/router-db.js";
+import { runWithContext, type ToolContext } from "../cli/context.js";
+import { dbCreateAgent, getDb } from "../router/router-db.js";
 import { getSessionByName } from "../router/sessions.js";
 import { createRuntimeContext, revokeRuntimeContext } from "../runtime/context-registry.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { createTask, dispatchTask, getDefaultTaskSessionName } from "./service.js";
 import { setTaskSessionPromptPublisherForTests } from "./session-publisher.js";
-import { dbBlockTask, dbGetActiveAssignment, dbGetTask, dbSetTaskRequesterContext } from "./task-db.js";
+import {
+  dbAddTaskDependency,
+  dbCompleteTask,
+  dbBlockTask,
+  dbGetActiveAssignment,
+  dbGetTask,
+  dbSetTaskRequesterContext,
+} from "./task-db.js";
 import type { VmDispatch, VmEnvelope, VmReceipt } from "./vm-executor.js";
 
 let dir: string | null = null;
@@ -28,17 +36,19 @@ afterEach(async () => {
 
 function fixture() {
   const contact = createContact({ phone: "5511900077999", name: "Example" });
-  const turn = createRuntimeContext({
-    kind: "turn-runtime",
-    agentId: "tester",
-    metadata: {
-      actorPrincipal: `contact:${contact.id}`,
-      actorResolution: "resolved",
-      actor: { actorType: "contact", contactId: contact.id },
-      authorityMode: AGENT_IDENTITY_AUTHORITY_MODE,
-      turnProvenance: { origin: "human" },
-    },
-  });
+  const makeTurn = () =>
+    createRuntimeContext({
+      kind: "turn-runtime",
+      agentId: "tester",
+      metadata: {
+        actorPrincipal: `contact:${contact.id}`,
+        actorResolution: "resolved",
+        actor: { actorType: "contact", contactId: contact.id },
+        authorityMode: AGENT_IDENTITY_AUTHORITY_MODE,
+        turnProvenance: { origin: "human" },
+      },
+    });
+  const turn = makeTurn();
   const task = createTask({ title: "Private title", instructions: "Private content", priority: "normal" }).task;
   dbSetTaskRequesterContext(task.id, turn.contextId);
   const sent: VmEnvelope[] = [];
@@ -65,7 +75,7 @@ function fixture() {
     expect(getSessionByName(getDefaultTaskSessionName(task.id))).toBeFalsy();
     expect(publications).toBe(0);
   }
-  return { task, vm, sent, observed, checkNoWorker, turn };
+  return { task, vm, sent, observed, checkNoWorker, turn, makeTurn };
 }
 
 it("projects only public fields and never starts a local worker", async () => {
@@ -148,3 +158,95 @@ it("records remote failure without a local retry", async () => {
   expect(dbGetTask(task.id)?.status).toBe("failed");
   checkNoWorker();
 });
+
+for (const relation of ["child", "satisfied dependency"]) {
+  it(`refuses a VM task with a ${relation}`, async () => {
+    const { task, vm, sent, checkNoWorker } = fixture();
+    const other = createTask({
+      title: "related",
+      instructions: "Check",
+      ...(relation === "child" ? { parentTaskId: task.id } : {}),
+    }).task;
+    if (relation !== "child") {
+      dbCompleteTask(other.id, { actor: "tester", message: "ok" });
+      dbAddTaskDependency(task.id, other.id);
+    }
+    await expect(dispatchTask(task.id, vm)).rejects.toThrow("independent");
+    expect(sent).toHaveLength(0);
+    checkNoWorker();
+  });
+}
+
+for (const field of ["authority", "destination", "origin"] as const) {
+  it(`rejects a changed ${field} before observation with the same contact`, async () => {
+    const { task, vm, makeTurn, observed, checkNoWorker } = fixture();
+    vm.transport.submit = async () => {
+      throw new Error("lost");
+    };
+    await expect(dispatchTask(task.id, vm)).rejects.toThrow("lost");
+    const authorize = vm.authorize;
+    if (field === "origin") {
+      getDb().query("UPDATE tasks SET requester_context_id=? WHERE id=?").run(makeTurn().contextId, task.id);
+    } else vm.authorize = (t, d) => ({ ...authorize(t, d)!, [field]: "different" });
+    await expect(dispatchTask(task.id, vm)).rejects.toThrow("binding");
+    expect(observed).toHaveLength(0);
+    checkNoWorker();
+  });
+}
+
+for (const mode of ["missing", "expired", "revoked grant", "pause"] as const) {
+  it(`rejects ${mode} at the VM admission or receipt boundary`, async () => {
+    const { task, vm, turn, sent, checkNoWorker } = fixture();
+    if (mode === "missing") getDb().query("UPDATE tasks SET requester_context_id=NULL WHERE id=?").run(task.id);
+    if (mode === "expired") getDb().query("UPDATE contexts SET created_at=1 WHERE context_id=?").run(turn.contextId);
+    const submit = vm.transport.submit;
+    vm.transport.submit = async (envelope) => {
+      const receipt = await submit(envelope);
+      if (mode === "revoked grant") vm.authorize = () => null;
+      if (mode === "pause") dbBlockTask(task.id, { actor: "tester", message: "hold" });
+      return receipt;
+    };
+    await expect(dispatchTask(task.id, vm)).rejects.toThrow(
+      mode === "pause" ? "ready" : mode === "revoked grant" ? "authorization" : "requester",
+    );
+    expect(sent).toHaveLength(mode === "missing" || mode === "expired" ? 0 : 1);
+    expect(dbGetTask(task.id)?.status).toBe(mode === "pause" ? "blocked" : "open");
+    checkNoWorker();
+  });
+}
+
+for (const patch of [{ key: "other" }, { runId: "bad id" }, { outcome: "unchanged" as const }]) {
+  it(`rejects an invalid receipt ${Object.keys(patch)[0]} independently`, async () => {
+    const { task, vm, checkNoWorker } = fixture();
+    const submit = vm.transport.submit;
+    vm.transport.submit = async (e) => ({ ...(await submit(e)), ...patch });
+    await expect(dispatchTask(task.id, vm)).rejects.toThrow("Invalid VM receipt");
+    expect(dbGetTask(task.id)?.status).toBe("open");
+    checkNoWorker();
+  });
+}
+
+for (const missing of ["dispatch", "done", "fail"]) {
+  it(`requires a distinct scoped ${missing} grant`, async () => {
+    const { task, vm, sent, checkNoWorker } = fixture();
+    const caller: ToolContext = {
+      agentId: "tester",
+      context: {
+        agentId: "tester",
+        contextId: "test",
+        contextKey: "test",
+        kind: "agent-runtime",
+        createdAt: 0,
+        capabilities: ["dispatch", "done", "fail"]
+          .filter((a) => a !== missing)
+          .map((objectId) => ({ permission: "mutate", objectType: "tasks", objectId })),
+      },
+    };
+    const submit = vm.transport.submit;
+    if (missing === "fail") vm.transport.submit = async (e) => ({ ...(await submit(e)), outcome: "failed" });
+    await expect(runWithContext(caller, () => dispatchTask(task.id, vm))).rejects.toThrow();
+    expect(sent).toHaveLength(missing === "dispatch" ? 0 : 1);
+    expect(dbGetTask(task.id)?.status).toBe("open");
+    checkNoWorker();
+  });
+}

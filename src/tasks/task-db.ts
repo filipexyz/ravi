@@ -2271,11 +2271,13 @@ export function dbBlockTask(
 export function dbFailTask(
   taskId: string,
   input: TaskTerminalInput,
+  beforeTransition?: () => void,
 ): { task: TaskRecord; event: TaskEvent; wasNoop?: boolean } {
   ensureTaskSchema();
   return getDb()
     .transaction(() => {
       const task = getTaskOrThrow(taskId);
+      beforeTransition?.();
       if (task.status === "done" || task.status === "failed") {
         return getTerminalTaskNoopResult(task);
       }
@@ -2316,11 +2318,13 @@ export function dbFailTask(
 export function dbCompleteTask(
   taskId: string,
   input: TaskTerminalInput,
+  beforeTransition?: () => void,
 ): { task: TaskRecord; event: TaskEvent; wasNoop?: boolean } {
   ensureTaskSchema();
   return getDb()
     .transaction(() => {
       const task = getTaskOrThrow(taskId);
+      beforeTransition?.();
       if (task.status === "done" || task.status === "failed") {
         return getTerminalTaskNoopResult(task, "task.done");
       }

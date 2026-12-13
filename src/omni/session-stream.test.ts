@@ -378,6 +378,31 @@ function natsTimeout(): Error {
 describe("idempotent session prompt publish under a saturated daemon", () => {
   const noDelay = async () => {};
 
+  it("rechecks admission at broker handoff after retry backoff", async () => {
+    let suspended = false;
+    let sends = 0;
+    await expect(
+      publishSessionPromptWithRetry(
+        async () => {
+          sends++;
+          throw natsTimeout();
+        },
+        {
+          messageId: "watcher",
+          beforePublish: () => {
+            if (suspended) throw new Error("suspended");
+          },
+        },
+        {
+          delay: async () => {
+            suspended = true;
+          },
+        },
+      ),
+    ).rejects.toThrow("suspended");
+    expect(sends).toBe(1);
+  });
+
   it("repeats an ack timeout with the same message id and reports it queued, confirmed after the timeout", async () => {
     const calls: Array<{ msgID?: string; timeout?: number } | undefined> = [];
     const verdicts: Array<{ duplicate: boolean; confirmedAfterTimeout?: boolean }> = [];

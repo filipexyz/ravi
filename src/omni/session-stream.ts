@@ -39,6 +39,8 @@ export interface EnsureSessionPromptInfrastructureOptions {
 }
 
 export interface PublishSessionPromptOptions {
+  /** Synchronous admission fence after connection/setup and immediately before each broker handoff. */
+  beforePublish?: () => void;
   /** Stable JetStream message id used to collapse publication retries. */
   messageId?: string;
   /**
@@ -189,6 +191,7 @@ export async function publishSessionPromptWithRetry(
   const base = resolveSessionPromptPublishOptions(options);
   if (!base) {
     try {
+      options.beforePublish?.();
       const ack = await publish(undefined);
       reportSessionPromptPublishAck(options, ack);
       return;
@@ -212,6 +215,7 @@ export async function publishSessionPromptWithRetry(
     if (remaining < SESSION_PROMPT_PUBLISH_MIN_ATTEMPT_MS) break;
     attempts = attempt;
     try {
+      options.beforePublish?.();
       const ack = await publish({ ...base, timeout: Math.min(SESSION_PROMPT_PUBLISH_ACK_TIMEOUT_MS, remaining) });
       const duplicate = ack?.duplicate === true;
       options.onAck?.({

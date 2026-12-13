@@ -196,3 +196,10 @@ a bound receipt. Terminal receipt and task transition MUST commit together.
 The pilot stores the outcome without waking a worker. A missing receipt needs
 reconciliation. This capability does not authorize general remote access,
 production activation or automatic redistribution.
+
+Independence excludes parent and child links and all incoming and outgoing
+dependency edges, including satisfied dependencies. Local dispatch prepares
+the workspace and renders templates outside the writer transaction. Before
+materializing the session it MUST recheck executor exclusion, task snapshot,
+assignment, launch plan, readiness, agent and worker identity, target authority
+and report destination under the writer lock.

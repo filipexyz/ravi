@@ -1,5 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 
+import { nats } from "../nats.js";
+import { dbListTaskEvents } from "../tasks/task-db.js";
 import { getDb } from "../router/router-db.js";
 import { runCloudTaskDispatch } from "../cli/cloud-task-dispatch.js";
 import { dbSetLibraryAgentOrigin } from "../library/agents-db.js";
@@ -330,4 +332,56 @@ describe("tasks dispatch --cloud: one paid run per dispatch", () => {
     await dispatch(fake, task, true, { newKey: () => "new-key" });
     expect(startKeys(fake)).toEqual([]);
   });
+});
+
+for (const mode of ["paused", "concurrent"] as const) {
+  it(`keeps the registered run identity through the default progress path (${mode})`, async () => {
+    const fake = createFakeCloudConsole();
+    const task = newTask();
+    if (mode === "paused") {
+      dbGetCloudTaskDispatch(task.id);
+      getDb().exec(`CREATE TEMP TRIGGER pause_after_record AFTER INSERT ON cloud_agent_task_runs BEGIN
+        UPDATE tasks SET status='blocked',blocker_reason='hold' WHERE id=NEW.task_id;
+      END`);
+    }
+    const emit = spyOn(nats, "emit").mockResolvedValue(undefined);
+    try {
+      const d = deps(fake);
+      const start = () =>
+        runCloudTaskDispatch(
+          { task, agentId: "triage", informSession: "dev-main", actor: "tester", execute: true, asJson: true },
+          { openSession: d.openSession, findLibraryAgent: d.findLibraryAgent },
+        );
+      const result = await capture(() => Promise.all(mode === "paused" ? [start()] : [start(), start()]));
+      expect(result.error).toBeUndefined();
+      expect(result.result?.map((r) => r.localProgress).sort()).toEqual(
+        mode === "paused" ? ["paused"] : ["already_in_progress", "applied"],
+      );
+      expect(result.result?.every((r) => r.cloudRun.id === "run_1")).toBe(true);
+      if (mode === "paused") expect(result.result?.[0]).toMatchObject({ task: { status: "blocked" }, event: null });
+      expect(fake.runs.size).toBe(1);
+      expect(dbListTaskEvents(task.id).filter((e) => e.type === "task.progress")).toHaveLength(
+        mode === "paused" ? 0 : 1,
+      );
+    } finally {
+      emit.mockRestore();
+    }
+  });
+}
+
+it("checks each durable cloud claim field independently", () => {
+  const claim = {
+    taskId: newTask().id,
+    binding: "stamp",
+    agentId: "triage",
+    project: "clinica",
+    sessionName: "regular",
+    installationId: "one",
+    organizationId: "org",
+  };
+  const original = dbClaimCloudTaskDispatch(claim);
+  for (const key of ["binding", "agentId", "project", "sessionName", "installationId", "organizationId"]) {
+    expect(() => dbClaimCloudTaskDispatch({ ...claim, [key]: "other" })).toThrow("binding");
+    expect(dbGetCloudTaskDispatch(claim.taskId)?.idempotencyKey).toBe(original.idempotencyKey);
+  }
 });

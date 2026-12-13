@@ -39,6 +39,7 @@ export interface CloudTaskRun {
   lastError: string | null;
   createdAt: number;
   updatedAt: number;
+  deliveryProven: boolean;
   deliveredAt: number | null;
   acknowledgedAt: number | null;
 }
@@ -57,6 +58,7 @@ interface Row {
   last_error: string | null;
   created_at: number;
   updated_at: number;
+  delivery_proof: number | null;
   delivered_at: number | null;
   acknowledged_at: number | null;
 }
@@ -108,6 +110,8 @@ function db(): Database {
       database.exec("ALTER TABLE cloud_agent_task_runs ADD COLUMN installation_id TEXT");
     if (!columns.has("organization_id"))
       database.exec("ALTER TABLE cloud_agent_task_runs ADD COLUMN organization_id TEXT");
+    if (!columns.has("delivery_proof"))
+      database.exec("ALTER TABLE cloud_agent_task_runs ADD COLUMN delivery_proof INTEGER");
     if (!columns.has("delivery_lease"))
       database.exec("ALTER TABLE cloud_agent_task_runs ADD COLUMN delivery_lease TEXT");
     if (!columns.has("lease_until")) database.exec("ALTER TABLE cloud_agent_task_runs ADD COLUMN lease_until INTEGER");
@@ -145,6 +149,7 @@ function toRun(row: Row): CloudTaskRun {
     lastError: row.last_error,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+    deliveryProven: row.delivery_proof === 1,
     deliveredAt: row.delivered_at,
     acknowledgedAt: row.acknowledged_at,
   };
@@ -168,7 +173,7 @@ export function dbRecordCloudTaskRun(
       `INSERT INTO cloud_agent_task_runs
          (run_id, task_id, agent_id, session_name, project, installation_id, organization_id, state, status, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)
-       ON CONFLICT(run_id) DO UPDATE SET status = excluded.status, updated_at = excluded.updated_at`,
+       ON CONFLICT(run_id) DO UPDATE SET status = excluded.status, updated_at = excluded.updated_at WHERE cloud_agent_task_runs.state='active'`,
     )
     .run(
       input.runId,
@@ -237,17 +242,39 @@ export function dbSetCloudTaskRunStatus(
   now = Date.now(),
 ) {
   db()
-    .prepare("UPDATE cloud_agent_task_runs SET status = ?, last_error = ?, updated_at = ? WHERE run_id = ?")
+    .prepare(
+      "UPDATE cloud_agent_task_runs SET status = ?, last_error = ?, updated_at = ? WHERE run_id = ? AND state='active'",
+    )
     .run(status, lastError, now, runId);
 }
 
-export function dbAddRelayedApprovals(runId: string, approvalIds: readonly string[], now = Date.now()): void {
-  const current = dbGetCloudTaskRun(runId);
-  if (!current) return;
-  const next = [...new Set([...current.relayedApprovals, ...approvalIds])];
-  db()
-    .prepare("UPDATE cloud_agent_task_runs SET relayed_approvals_json = ?, updated_at = ? WHERE run_id = ?")
-    .run(JSON.stringify(next), now, runId);
+/** Called under the task writer lock. Legacy delivered meant claimed, not handed off. */
+export function dbReconcileUnprovenDelivery(runId: string, reopen: boolean): boolean {
+  const changed = db()
+    .query(`UPDATE cloud_agent_task_runs SET
+    state=CASE WHEN ? THEN 'active' ELSE state END,
+    delivered_at=CASE WHEN ? THEN NULL ELSE delivered_at END,
+    last_error=?, updated_at=?
+    WHERE run_id=? AND state='delivered' AND delivery_proof IS NULL`)
+    .run(
+      Number(reopen),
+      Number(reopen),
+      reopen ? null : "LEGACY_DELIVERY_UNCERTAIN: reconcile notification before ACK",
+      Date.now(),
+      runId,
+    );
+  return reopen && changed.changes === 1;
+}
+
+export function dbRecordRelayedApproval(runId: string, approvalId: string, lease: string) {
+  const now = Date.now();
+  const changed = db()
+    .query(`UPDATE cloud_agent_task_runs
+    SET relayed_approvals_json=json_insert(relayed_approvals_json,'$[#]',?), updated_at=?
+    WHERE run_id=? AND state='active' AND delivery_lease=? AND lease_until>?
+      AND NOT EXISTS (SELECT 1 FROM json_each(relayed_approvals_json) WHERE value=?)`)
+    .run(approvalId, now, runId, lease, now, approvalId);
+  if (!changed.changes) throw new Error("Cloud approval lease lost or approval already relayed");
 }
 
 /** A crash before finish/inform must not make an ACK eligible. Fence stale owners. */
@@ -276,16 +303,16 @@ export function dbFinishCloudDelivery(runId: string, lease: string, status: stri
     db()
       .query(`UPDATE cloud_agent_task_runs SET delivery_lease=NULL,lease_until=NULL,
     state=CASE WHEN ? IS NULL THEN 'active' ELSE 'delivered' END,
-    status=COALESCE(?,status),delivered_at=?,updated_at=?
-    WHERE run_id=? AND state='active' AND delivery_lease=?`)
-      .run(status, status, status === null ? null : now, now, runId, lease).changes > 0
+    status=COALESCE(?,status),delivered_at=?,updated_at=?,delivery_proof=CASE WHEN ? IS NOT NULL THEN 1 END
+    WHERE run_id=? AND state='active' AND delivery_lease=? AND lease_until>?`)
+      .run(status, status, status === null ? null : now, now, status, runId, lease, now).changes > 0
   );
 }
 
 export function dbMarkCloudTaskRunAcknowledged(runId: string, now = Date.now()): void {
   db()
     .prepare(
-      "UPDATE cloud_agent_task_runs SET state = 'acknowledged', acknowledged_at = ?, updated_at = ? WHERE run_id = ?",
+      "UPDATE cloud_agent_task_runs SET state = 'acknowledged', acknowledged_at = ?, updated_at = ? WHERE run_id = ? AND state='delivered' AND delivery_proof=1",
     )
     .run(now, now, runId);
 }

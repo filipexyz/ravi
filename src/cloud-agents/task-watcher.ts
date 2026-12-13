@@ -34,7 +34,8 @@ import { openCloudAgentsSession, type CloudAgentsSession, type CloudAgentsSessio
 import {
   dbClaimCloudDelivery,
   dbOwnsCloudDelivery,
-  dbAddRelayedApprovals,
+  dbRecordRelayedApproval,
+  dbReconcileUnprovenDelivery,
   dbGetCloudTaskRun,
   dbGetCloudTaskDispatch,
   dbListOpenCloudTaskRuns,
@@ -62,6 +63,7 @@ export interface CloudTaskWatcherOptions {
   intervalMs?: number;
   openSession?: (options: CloudAgentsSessionOptions) => Promise<CloudAgentsSession | null>;
   /** Hands a `[System] Inform` to a session (tests replace it). */
+  publish?: typeof publishSessionPrompt;
   informSession?: (sessionName: string, prompt: string) => Promise<void>;
   /** Marks the task done or failed (tests replace it). */
   finishTask?: (input: { taskId: string; outcome: "done" | "failed"; message: string }) => Promise<void>;
@@ -279,7 +281,20 @@ export class CloudTaskWatcher {
   }
 
   private async watch(session: CloudAgentsSession, row: CloudTaskRun, result: CloudTaskWatchTickResult) {
-    if (row.state === "delivered") {
+    if (paused(row.taskId)) return;
+    if (row.state === "delivered" && !row.deliveryProven) {
+      // The previous watcher claimed before finishing. Only a nonterminal task
+      // proves it had not reached the notification step.
+      const reopened = getDb()
+        .transaction(() => {
+          const task = dbGetTask(row.taskId);
+          if (paused(row.taskId)) return false;
+          if (row.lastError?.startsWith("LEGACY_DELIVERY_UNCERTAIN")) return false;
+          return dbReconcileUnprovenDelivery(row.runId, !!task && task.status !== "done" && task.status !== "failed");
+        })
+        .immediate();
+      if (!reopened) return;
+    } else if (row.state === "delivered") {
       if (row.status === "missing") {
         dbMarkCloudTaskRunAcknowledged(row.runId);
         return;
@@ -287,7 +302,6 @@ export class CloudTaskWatcher {
       await this.acknowledge(session, row.runId, result);
       return;
     }
-    if (paused(row.taskId)) return;
     let run: CloudRun;
     try {
       run = await session.client.getRun(row.runId);
@@ -299,7 +313,7 @@ export class CloudTaskWatcher {
         (error.code === "NOT_FOUND" || error.status === 404) &&
         row.installationId !== null
       ) {
-        await this.deliverMissing(row, result);
+        await this.deliverTerminal(session, row, result, null);
         return;
       }
       throw error;
@@ -308,49 +322,33 @@ export class CloudTaskWatcher {
     if (run.id !== row.runId) throw new Error("Cloud run identity mismatch");
     dbSetCloudTaskRunStatus(row.runId, run.status);
 
-    const pending = run.approvals.filter(
-      (approval) => approval.status === "pending" && !row.relayedApprovals.includes(approval.id),
-    );
-    if (pending.length > 0 && !isTerminalCloudRunStatus(run.status)) {
-      if (row.sessionName) {
-        await this.inform(
-          row.sessionName,
-          [run.id, "approval", ...pending.map((a) => a.id).sort()],
-          buildCloudApprovalInform(run, row.taskId, pending),
-        );
-      }
-      dbAddRelayedApprovals(
-        row.runId,
-        pending.map((approval) => approval.id),
-      );
-      result.relayed += pending.length;
+    if (isTerminalCloudRunStatus(run.status)) {
+      await this.deliverTerminal(session, row, result, run);
+      return;
     }
-
-    if (!isTerminalCloudRunStatus(run.status)) return;
+    const pending = run.approvals.filter((a) => a.status === "pending" && !row.relayedApprovals.includes(a.id));
+    if (!pending.length) return;
     const lease = dbClaimCloudDelivery(row.runId);
     if (!lease) return;
+    const guard = () => assertDelivery(row, lease);
     try {
-      await this.finishTask({
-        taskId: row.taskId,
-        outcome: run.status === "completed" ? "done" : "failed",
-        message: taskSummary(run),
-      });
-      if (!dbOwnsCloudDelivery(row.runId, lease) || paused(row.taskId)) throw new Error("Cloud delivery suspended");
-      if (row.sessionName)
-        await this.inform(
-          row.sessionName,
-          [row.runId, "terminal", run.status],
-          buildCloudRunResultInform(run, row.taskId),
-        );
-    } catch (error) {
-      // Not delivered: the next tick tries again (finishing a finished task is a no-op).
+      for (const approval of pending) {
+        guard();
+        if (dbGetCloudTaskRun(row.runId)?.relayedApprovals.includes(approval.id)) continue;
+        if (row.sessionName) {
+          await this.inform(
+            row.sessionName,
+            [run.id, "approval", approval.id],
+            buildCloudApprovalInform(run, row.taskId, [approval]),
+            guard,
+          );
+        }
+        dbRecordRelayedApproval(row.runId, approval.id, lease);
+        result.relayed++;
+      }
+    } finally {
       dbFinishCloudDelivery(row.runId, lease, null);
-      throw error;
     }
-    if (!dbFinishCloudDelivery(row.runId, lease, run.status)) return;
-    result.delivered += 1;
-    log.info("Delivered a cloud task run", { runId: row.runId, taskId: row.taskId, status: run.status });
-    await this.acknowledge(session, row.runId, result);
   }
 
   /** Adopt the run of each pending claim only with positive proof of attempt identity. */
@@ -404,28 +402,78 @@ export class CloudTaskWatcher {
     }
   }
 
-  private async deliverMissing(row: CloudTaskRun, result: CloudTaskWatchTickResult): Promise<void> {
-    if (paused(row.taskId)) return;
+  private async deliverTerminal(
+    session: CloudAgentsSession,
+    row: CloudTaskRun,
+    result: CloudTaskWatchTickResult,
+    run: CloudRun | null,
+  ) {
+    const status = run?.status ?? "missing";
+    const message = run
+      ? taskSummary(run)
+      : `Cloud run ${row.runId} is no longer found on the Console for the login that started it.`;
+    const outcome = status === "completed" ? "done" : "failed";
+    const event = [row.runId, "terminal", status];
     const lease = dbClaimCloudDelivery(row.runId);
     if (!lease) return;
-    const message = `Cloud run ${row.runId} is no longer found on the Console for the login that started it.`;
+    const guard = () => assertDelivery(row, lease);
     try {
-      await this.finishTask({ taskId: row.taskId, outcome: "failed", message });
-      if (!dbOwnsCloudDelivery(row.runId, lease) || paused(row.taskId)) throw new Error("Cloud delivery suspended");
-      if (row.sessionName) {
-        await this.inform(
-          row.sessionName,
-          [row.runId, "terminal", "missing"],
-          `[System] Inform: ${message} Task ${row.taskId} is marked failed.`,
-        );
+      const input = { taskId: row.taskId, outcome, message } as const;
+      let reportMetadata: Record<string, unknown> = {};
+      if (this.options.finishTask) {
+        guard();
+        await this.options.finishTask(input);
+      } else {
+        const { completeTask, emitTaskEvent, failTask, reportTaskEvent } = await import("../tasks/service.js");
+        const terminal = { actor: ACTOR, message };
+        const finished =
+          outcome === "done" ? await completeTask(row.taskId, terminal, guard) : failTask(row.taskId, terminal, guard);
+        guard();
+        if (finished.task.status !== outcome) throw new Error("Conflicting terminal task outcome");
+        if (!finished.wasNoop) {
+          // The terminal report is part of delivery, retried independently from task automations.
+          await emitTaskEvent(finished.task, finished.event, { report: false });
+          for (const related of finished.relatedEvents) {
+            await emitTaskEvent(related.task, related.event, {
+              report: (target, payload) =>
+                this.inform(
+                  target,
+                  [row.runId, "related", String(related.event.id)],
+                  String(payload.prompt),
+                  guard,
+                  payload,
+                ),
+            });
+          }
+        }
+        await reportTaskEvent(finished.task, finished.event, async (target, payload) => {
+          if (target === row.sessionName) {
+            reportMetadata = payload;
+            return;
+          }
+          await this.inform(target, event, String(payload.prompt), guard, payload);
+        });
       }
+      if (row.sessionName) {
+        const prompt = run
+          ? buildCloudRunResultInform(run, row.taskId)
+          : `[System] Inform: ${message} Task ${row.taskId} is marked failed.`;
+        await this.inform(row.sessionName, event, prompt, guard, reportMetadata);
+      }
+      getDb()
+        .transaction(() => {
+          guard();
+          if (!dbFinishCloudDelivery(row.runId, lease, status)) throw new Error("Cloud delivery lease expired");
+        })
+        .immediate();
     } catch (error) {
       dbFinishCloudDelivery(row.runId, lease, null);
       throw error;
     }
-    if (!dbFinishCloudDelivery(row.runId, lease, "missing")) return;
-    dbMarkCloudTaskRunAcknowledged(row.runId);
-    result.delivered += 1;
+    result.delivered++;
+    if (paused(row.taskId)) return;
+    if (run) await this.acknowledge(session, row.runId, result);
+    else dbMarkCloudTaskRunAcknowledged(row.runId);
   }
 
   /** `POST runs/<id>/delivered`; on failure the row stays `delivered` and only this is retried. */
@@ -439,15 +487,26 @@ export class CloudTaskWatcher {
     result.acknowledged += 1;
   }
 
-  private inform(sessionName: string, event: string[], prompt: string): Promise<void> {
+  private inform(
+    sessionName: string,
+    event: string[],
+    prompt: string,
+    guard: () => void,
+    metadata: Record<string, unknown> = {},
+  ): Promise<void> {
+    guard();
     if (this.options.informSession) return this.options.informSession(sessionName, prompt);
     const { payload, options } = cloudWatcherPublication(sessionName, event, prompt);
-    return publishSessionPrompt(sessionName, payload, options);
+    return (this.options.publish ?? publishSessionPrompt)(
+      sessionName,
+      { ...metadata, ...payload },
+      { ...options, beforePublish: guard },
+    );
   }
+}
 
-  private finishTask(input: { taskId: string; outcome: "done" | "failed"; message: string }): Promise<void> {
-    return (this.options.finishTask ?? defaultFinishTask)(input);
-  }
+function assertDelivery(row: CloudTaskRun, lease: string) {
+  if (!dbOwnsCloudDelivery(row.runId, lease) || paused(row.taskId)) throw new Error("Cloud delivery suspended");
 }
 
 function paused(taskId: string) {
@@ -477,16 +536,6 @@ export function cloudWatcherPublication(sessionName: string, event: string[], pr
     } as const,
     options: { messageId: `cloud-watch:${id}` },
   };
-}
-
-async function defaultFinishTask(input: { taskId: string; outcome: "done" | "failed"; message: string }) {
-  const { completeTask, emitTaskEvent, failTask } = await import("../tasks/service.js");
-  const terminal = { actor: ACTOR, message: input.message };
-  const finished =
-    input.outcome === "done" ? await completeTask(input.taskId, terminal) : failTask(input.taskId, terminal);
-  if (finished.wasNoop) return;
-  await emitTaskEvent(finished.task, finished.event);
-  for (const related of finished.relatedEvents) await emitTaskEvent(related.task, related.event);
 }
 
 /** The row was started by this login: same installation and organization. */

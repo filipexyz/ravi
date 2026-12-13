@@ -52,3 +52,8 @@
   revocation, pause, invalid receipt and terminal failure.
 - Assert no local assignment, worker session or prompt publication. The
   originating turn and a possible subsequent synthesis are separate costs.
+- Refuse a child relationship and a satisfied prerequisite independently.
+- Vary grant, destination, origin context, requester age, receipt key, run ID
+  and outcome one at a time. Test dispatch, done and fail permissions separately.
+- Local admission must preserve blocked tasks on refusal and recheck remote
+  exclusion before worker session creation.

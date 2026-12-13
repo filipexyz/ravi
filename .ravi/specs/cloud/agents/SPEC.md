@@ -197,7 +197,11 @@ runs a task as a cloud run of the local agent's Library definition.
   `{ kind:"task", sessionName, taskId }` (the Console adds the installation of
   the `ravi login` session) and an idempotency key, records it in `ravi.db`
   (`cloud_agent_task_runs`, with the login's installation and organization) and marks the task
-  `in_progress` with a progress message. No local assignment is created, so
+  `in_progress` with one progress message when still eligible. The response
+  includes the recorded run and `localProgress`. A pause, existing progress
+  or terminal task MUST return `paused`, `already_in_progress` or `terminal`
+  respectively, with a null event. A new progress event returns `applied`.
+  No local assignment is created, so
   restart recovery and checkpoints never prompt a local session for it.
 - The idempotency key is claimed in `ravi.db` (`cloud_agent_task_dispatches`)
   before the Console is called. While the claim is pending (the start got no
@@ -248,6 +252,20 @@ For each open run it reads `runs/<id>`, then:
   elapsed time and incomplete lists MUST NOT imply rejection.
 - Blocked or archived tasks and open decisions suspend active delivery.
   A start reply MUST NOT clear a pause recorded during submission.
+  Success, failure and a missing run MUST check the unexpired lease and
+  suspension conditions inside the same write transaction as the terminal
+  change. Check again before committing proof of handoff. Each session send
+  is irrevocable at the broker call. Recheck after setup and before each
+  attempt, including retries. A lost owner MUST NOT commit proof or ACK.
+- Legacy `delivered` rows without proof MUST NOT authorize ACK. Reopen a
+  nonterminal task's delivery for normal reconciliation. A terminal or
+  absent task leaves an uncertain notification on hold with
+  `LEGACY_DELIVERY_UNCERTAIN`, without automatic resend or ACK.
+- Approvals have one stable ID per run, destination and approval. Persist
+  each success atomically under the lease, even as the pending set changes.
+- Terminal reports to a distinct configured session MUST also succeed before
+  proof. A matching destination gets one result with report metadata.
+  Retrying a failed handoff MUST NOT repeat the terminal transition.
 - Watcher notifications MUST use automation provenance, background admission,
   no borrowed approval origin, an after-response barrier and a stable message
   ID for the destination and event.

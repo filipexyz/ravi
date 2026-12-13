@@ -55,3 +55,11 @@ owners:
 - A 503 MUST retain the start key. Retrying with a different budget or local session MUST fail before dispatch.
 - An expired pre-delivery lease MUST recover task completion before ACK.
 - Classifying a watcher publication into a regular session MUST yield system provenance and the background lane.
+- A pause committed at lease acquisition blocks completion, failure and 404.
+- Check the real terminal service with equal and distinct report destinations.
+  Assert background provenance for each envelope and stable IDs after failure.
+- Test lease takeover before and after broker handoff, a pause during retry,
+  and the old delivered-before-finish sequence with and without task completion.
+- Losing the reply for approval A before B appears preserves A's ID.
+- Concurrent start replies produce one progress event. A pause after POST
+  returns the registered run without clearing the block.
