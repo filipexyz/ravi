@@ -24,6 +24,7 @@ capability: store
 - The public `apps run` contract for that refusal MUST keep code `APP_COMMAND_OUTSIDE_PACKAGE`, exit 3, the headline "Ravi app runs a file outside its approved copy.", a next step naming `bun ./cli.ts` and `--allow-code`, and no host path, in JSON and text (same router test).
 - `apps verify <id>` MUST report an intact app as ok while another app root cannot be read ("verifies one app from its own copy even when another app root cannot be read").
 - An edited installed copy MUST be refused as `APP_TREE_CHANGED` before the command-path check runs ("checks the tree hash before the command paths…").
+- `apps check` MUST judge a repository app by its own origin (warning) even when a store install shares its id ("judges a repository app by its own origin…").
 - `apps check` MUST only warn for a sideloaded app whose command names a file outside its folder ("only warns in apps check…").
 - The forms the SPEC lists as not seen (glued short flag, `file:` URL, `env VAR=/abs`, compound value) MUST stay unreported, so a change of coverage changes the SPEC too ("documents the forms the static check does not see").
 - A folder added to the state apps directory after the store started MUST be invalid; one present before MUST stay valid.

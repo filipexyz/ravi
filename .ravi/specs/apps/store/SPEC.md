@@ -80,7 +80,10 @@ can do without the operator's explicit, per-agent decision.
   `NODE_OPTIONS=--require=/abs`), a value inside a compound token
   (`--out=a:/abs`), or code and shell passed inline (`sh -c '...'`,
   `bun -e '...'`). Nor does it see what the app's own code imports or
-  reads at run time. `ravi` (by name or as the last path segment) is exempt: the router
+  reads at run time. Being lexical, it also refuses some forms that do not
+  escape: an absolute system executable (`/usr/bin/env`, `/usr/bin/python3`:
+  write the bare name), a `~` the spawn never expands (`--out=~/x`) and a URL
+  with a `..` segment. `ravi` (by name or as the last path segment) is exempt: the router
   runs it as the running CLI. Arguments the caller passes through `{args}` are
   data and are not checked. Every command site counts: `interfaces.cli.command`
   and `interfaces.cli.health`, `health.checks[].command`, CLI operations and

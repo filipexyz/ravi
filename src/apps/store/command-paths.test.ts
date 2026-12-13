@@ -260,6 +260,21 @@ describe("store install, check, verify and run", () => {
     expect(storeCode(() => assertStoreAppRunnable(record, ctx.env))).toBe("APP_TREE_CHANGED");
   });
 
+  it("judges a repository app by its own origin even when a store install shares its id", () => {
+    const dir = join(work, "pkg-shared");
+    writeApp(dir, manifest("shared", "bun ./cli.ts list {args} --json"));
+    commitChange(prepareLocalInstall(dir, { allowCode: true }, ctx), ctx);
+    // A repository root declaring the same id, with a command that names a file outside its folder.
+    const repo = join(work, "repo-shared");
+    mkdirSync(join(repo, "src"), { recursive: true });
+    writeFileSync(join(repo, "package.json"), "{}\n");
+    writeApp(join(repo, "src", "apps", "shared"), manifest("shared", `bun ${join(outside, "cli.ts")} list {args}`));
+    const results = checkAppManifests(undefined, { env: ctx.env, cwd: repo });
+    const fromRepo = results.find((result) => result.source === "repo" && result.id === "shared")!;
+    expect(fromRepo.errors.join(" ")).not.toContain("outside the app folder");
+    expect(fromRepo.warnings.join(" ")).toContain("the app store refuses to install it like this");
+  });
+
   it("only warns in apps check for an app the store did not install", () => {
     const sideloaded = join(ctx.env!.RAVI_STATE_DIR!, "apps", "sideload");
     writeApp(sideloaded, manifest("sideload", `bun ${join(outside, "cli.ts")} list {args} --json`));

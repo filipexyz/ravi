@@ -56,7 +56,9 @@ fix them before installing the Ravi that carries it, not after:
    `grep -rlE '"(command|health)": *"([^"]*[ =])?(/|~|([^" ]*/)?\.\.(/|"| ))' "${RAVI_STATE_DIR:-$HOME/.ravi}/apps" --include=ravi.app.json`.
    After the upgrade, `ravi apps verify` is the authority.
 2. For each store app found, make every command in its source folder relative
-   (`bun ./cli.ts {args}`), confirm the folder reads as a package (no dot
+   (`bun ./cli.ts {args}`; an absolute system executable such as
+   `/usr/bin/python3` becomes its bare name, `python3`; a `--flag=~/x` value
+   or a URL with `..` is also refused, so move it out of the static template), confirm the folder reads as a package (no dot
    files, symlinks or binary files, at most 100 files and 1 MiB) and that the
    app does not import files outside it or packages it does not ship.
 3. Reinstall each corrected folder. Read the install plan: when it says the
