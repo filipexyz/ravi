@@ -23,6 +23,7 @@ import { extractOptionName } from "./utils.js";
 import {
   ContractError,
   binaryResponseToContractError,
+  cliOnlyOptionError,
   contractFailureOutcome,
   mapExecutionErrorToContractError,
   permissionDeniedToContractError,
@@ -32,12 +33,13 @@ import { isCloudAuthError } from "../cloud-auth/errors.js";
 import { cloudErrorToContractError, commandOperation, renderCloudContractError } from "./cloud-error-contract.js";
 import { enforceCliCommandAuthorization, redactCommandAccessInput } from "./command-access.js";
 import { callerProcessCostHeaders, cliProcessUptimeMs, emitCliAuditEvent, readCliProcessCost } from "./audit.js";
-import { getContext, runWithContext } from "./context.js";
+import { runWithContext } from "./context.js";
 import { omitRenderingFlags } from "./registry-snapshot.js";
 import {
   createLocalCredentialOperatorContext,
   isLocalCredentialCommand,
   isLocalRecoveryCommand,
+  localCliContext,
   usesOperatorRecoveryPath,
 } from "./operator-runtime.js";
 import {
@@ -284,6 +286,16 @@ function registerCommand(
       process.exit(error.exitCode);
     }
 
+    // Never forward a local selector or silently downgrade it to the ordinary remote command.
+    if (
+      optionsMeta.some((opt) => opt.localOnly && finalArgs[opt.index] !== undefined) &&
+      (remoteConfig || requiresRemoteGateway(process.env))
+    ) {
+      const error = cliOnlyOptionError(commandOperation(groupName, cmdMeta.name));
+      renderContractError(error, input.json === true);
+      process.exit(error.exitCode);
+    }
+
     // A CLI-only command dispatched to the gateway answers 404, which reads as a
     // transport outage. It has no remote-call semantics: refuse it with the real
     // reason instead of sending it to a route table that excludes it by design.
@@ -329,7 +341,7 @@ function registerCommand(
       ? createLocalCredentialOperatorContext()
       : localRecovery
         ? {}
-        : (getContext() ?? {});
+        : localCliContext();
     await runWithContext(handlerContext, async () => {
       const accessResult = enforceCliCommandAuthorization({
         group: groupName,

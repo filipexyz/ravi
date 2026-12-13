@@ -25,6 +25,19 @@ class NegatedToolCommands {
   }
 }
 
+@Group({ name: "negated", description: "Local option in the middle of a signature", scope: "open" })
+class MixedOptionsCommands {
+  @Command({ name: "run", description: "Preserve later option bindings" })
+  @CommandAccess({ kind: "read", resource: "negated", action: "run", risk: "low" })
+  run(
+    @Option({ flags: "--first <text>" }) first: string,
+    @Option({ flags: "--host-only", localOnly: true }) hostOnly = false,
+    @Option({ flags: "--last <text>" }) last?: string,
+  ) {
+    console.log(JSON.stringify({ first, hostOnly, last }));
+  }
+}
+
 const context: ContextRecord = {
   contextId: "ctx_negated_test",
   contextKey: "rctx_negated_test",
@@ -197,6 +210,15 @@ describe("tools export surface", () => {
       result: { isError: false, content: [{ type: "text", text: "ok" }] },
     };
     expect(toolInvokeReturnSchema.safeParse(payload).success).toBe(true);
+  });
+
+  it("keeps the method slot of a hidden option between two public options", async () => {
+    const [tool] = extractTools([MixedOptionsCommands]);
+    expect(tool.metadata.options.map((opt) => opt.index).sort()).toEqual([0, 2]);
+    const result = await runWithContext({ agentId: context.agentId, context }, () =>
+      tool.handler({ first: "left", last: "right" }),
+    );
+    expect(JSON.parse(result.content[0].text)).toEqual({ first: "left", hostOnly: false, last: "right" });
   });
 
   it("never exports commands marked @CliOnly", () => {
