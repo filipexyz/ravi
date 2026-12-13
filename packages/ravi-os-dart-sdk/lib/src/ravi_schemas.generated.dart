@@ -76044,11 +76044,75 @@ class RaviSchemas {
         "type": "object"
       },
       "type": "array"
+    },
+    "presentationSummary": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "counts": {
+              "additionalProperties": false,
+              "properties": {
+                "closed": {
+                  "type": "number"
+                },
+                "failed": {
+                  "type": "number"
+                },
+                "pending": {
+                  "type": "number"
+                },
+                "sending": {
+                  "type": "number"
+                },
+                "sent": {
+                  "type": "number"
+                },
+                "unknown": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "pending",
+                "sending",
+                "sent",
+                "closed",
+                "unknown",
+                "failed"
+              ],
+              "type": "object"
+            },
+            "guidance": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "revision": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "revision",
+            "counts",
+            "guidance"
+          ],
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ]
     }
   },
   "required": [
     "decision",
     "deliveries",
+    "presentationSummary",
     "history"
   ],
   "type": "object"

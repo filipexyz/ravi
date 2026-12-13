@@ -14862,12 +14862,13 @@ class DecisionsRetryReturn {
 DecisionsRetryReturn decisionsRetryReturnFromJson(Object? json) => DecisionsRetryReturn.fromJsonValue(json);
 
 class DecisionsShowReturn {
-  const DecisionsShowReturn({this.created, required this.decision, required this.deliveries, required this.history});
+  const DecisionsShowReturn({this.created, required this.decision, required this.deliveries, required this.history, required this.presentationSummary});
 
   final bool? created;
   final RaviJson decision;
   final List<RaviJson> deliveries;
   final List<RaviJson> history;
+  final RaviJson presentationSummary;
 
   factory DecisionsShowReturn.fromJson(Map<String, Object?> json) {
     return DecisionsShowReturn(
@@ -14875,6 +14876,7 @@ class DecisionsShowReturn {
       decision: RaviJson.from(json["decision"]),
       deliveries: raviJsonAsList(json["deliveries"], RaviJson.from),
       history: raviJsonAsList(json["history"], RaviJson.from),
+      presentationSummary: RaviJson.from(json["presentationSummary"]),
     );
   }
 
