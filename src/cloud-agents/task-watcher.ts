@@ -24,6 +24,7 @@
  */
 
 import { createHash } from "node:crypto";
+import { resolveSession } from "../router/sessions.js";
 import { getDb } from "../router/router-db.js";
 import { dbGetTask, dbGetTaskEvent, dbListTaskDecisions } from "../tasks/task-db.js";
 import { RUNTIME_TURN_ORIGIN_PROTOCOL, RUNTIME_TURN_ORIGIN_SCHEMA_VERSION } from "../runtime/turn-origin.js";
@@ -460,11 +461,35 @@ export class CloudTaskWatcher {
       };
       // Topic publication precedes the automation claims for that event.
       // Independent sessions must not wait for one another's connection.
-      const recipients: TerminalEffect[] = [];
-      for (const effect of plan.pending) {
-        if (effect.kind === "origin" || effect.kind === "report") recipients.push(effect);
-        else await perform(effect);
+      while (true) {
+        const effect = remaining.find((item) => item.kind !== "origin" && item.kind !== "report");
+        if (!effect) break;
+        if (effect.kind === "dispatchReceipt") {
+          guard();
+          const proof = getDb()
+            .query(
+              "SELECT 1 FROM task_assignments WHERE task_id=? AND id=? AND (dispatch_published_at IS NOT NULL OR execution_status='admitted')",
+            )
+            .get(effect.taskId, effect.assignmentId);
+          if (!proof) throw new Error("Dependent dispatch requires reconciliation");
+          const next = remaining.filter((item) => item !== effect);
+          save(plan.eventId, remaining, next);
+          remaining = next;
+          continue;
+        }
+        if (effect.kind !== "launch") {
+          await perform(effect);
+          continue;
+        }
+        const { dispatchJournaledLaunch } = await import("../tasks/service.js");
+        await dispatchJournaledLaunch(effect.plan, guard, (event, assignmentId) => {
+          const fence: TerminalEffect = { kind: "dispatchReceipt", taskId: event.taskId, assignmentId };
+          const next = [fence, ...eventEffects(event.taskId, event.id), ...remaining.filter((item) => item !== effect)];
+          save(plan.eventId, remaining, next);
+          remaining = next;
+        });
       }
+      const recipients = remaining;
       const results = await Promise.allSettled(recipients.map(perform));
       const failures = results.flatMap((r) => (r.status === "rejected" ? [r.reason] : []));
       if (failures.length) throw new AggregateError(failures, "Cloud terminal recipient pending");
@@ -498,34 +523,50 @@ export class CloudTaskWatcher {
       save(null, null, row.sessionName ? [{ kind: "origin", session: row.sessionName, report: false }] : []);
       return;
     }
-    const { completeTask, failTask, taskReportDestination } = await import("../tasks/service.js");
+    const { completeTask, failTask, taskReportDestination, getTaskLaunchPlan } = await import("../tasks/service.js");
     const terminal = { actor: ACTOR, message: frozen.summary };
     const pending: TerminalEffect[] = [];
     const journal: NonNullable<Parameters<typeof failTask>[2]> = {
       guard,
-      record(task, event, wasNoop) {
+      record(task, event, wasNoop, related) {
         if (task.status !== outcome || event.type !== `task.${outcome}`)
           throw new Error("Conflicting terminal task outcome");
-        if (!wasNoop) pending.push(...eventEffects(task.id, event.id));
+        if (!wasNoop) {
+          pending.push({ kind: "document", taskId: task.id, eventId: event.id });
+          for (const item of related) {
+            const taskId = item.task.id;
+            if (item.event.type.startsWith("task.child."))
+              pending.push({ kind: "document", taskId, eventId: item.event.id });
+            pending.push(...eventEffects(taskId, item.event.id));
+            if (item.event.type === "task.ready") {
+              const launch = getTaskLaunchPlan(taskId);
+              if (launch) pending.push({ kind: "launch", plan: launch });
+            }
+          }
+          pending.push(...eventEffects(task.id, event.id));
+        }
         // Read the configured name in the transition transaction. Resolution
         // and profile rendering can fail and belong to the individual send.
         const report = taskReportDestination(task, event);
-        if (report && report !== row.sessionName) pending.push({ kind: "report", session: report });
+        if (report && report !== row.sessionName)
+          pending.push({ kind: "report", session: report, sessionKey: resolveSession(report)?.sessionKey });
         if (row.sessionName)
-          pending.push({ kind: "origin", session: row.sessionName, report: report === row.sessionName });
+          pending.push({
+            kind: "origin",
+            session: row.sessionName,
+            report: report === row.sessionName,
+            sessionKey: resolveSession(row.sessionName)?.sessionKey,
+          });
         save(event.id, null, pending);
       },
     };
-    const finished =
-      outcome === "done" ? await completeTask(row.taskId, terminal, journal) : failTask(row.taskId, terminal, journal);
-    if (finished.relatedEvents.length) {
-      const related = finished.relatedEvents.flatMap(({ task, event }) => eventEffects(task.id, event.id));
-      save(finished.event.id, pending, [...related, ...pending]);
-    }
+    if (outcome === "done") await completeTask(row.taskId, terminal, journal);
+    else failTask(row.taskId, terminal, journal);
   }
 
   private async handoff(row: CloudTaskRun, plan: TerminalDelivery, effect: TerminalEffect, guard: () => void) {
     const identity = [row.runId, "terminal", plan.status];
+    if (effect.kind === "launch" || effect.kind === "dispatchReceipt") throw new Error("Unexpected launch handoff");
     if (effect.kind === "origin") {
       const metadata = effect.report
         ? {
@@ -536,7 +577,7 @@ export class CloudTaskWatcher {
             },
           }
         : {};
-      await this.inform(effect.session, identity, plan.prompt, guard, metadata);
+      await this.inform(effect.session, identity, plan.prompt, guard, metadata, effect.sessionKey);
       return;
     }
     const taskId = effect.kind === "report" ? row.taskId : effect.taskId;
@@ -544,11 +585,17 @@ export class CloudTaskWatcher {
     const task = dbGetTask(taskId);
     if (!task || eventId === null) throw new Error("Missing cloud task or event");
     const event = dbGetTaskEvent(taskId, eventId);
-    if (effect.kind === "report") {
+    if (effect.kind === "document") {
+      const { syncJournaledDocument } = await import("../tasks/service.js");
+      guard();
+      const source = dbGetTask(row.taskId);
+      if (!source) throw new Error("Missing document source");
+      syncJournaledDocument(source, task, event);
+    } else if (effect.kind === "report") {
       const { reportTaskEvent } = await import("../tasks/service.js");
       const recipient = await reportTaskEvent(task, event, async (target, payload) => {
         if (target !== effect.session) throw new Error("Cloud report destination changed");
-        await this.inform(target, identity, String(payload.prompt), guard, payload);
+        await this.inform(target, identity, String(payload.prompt), guard, payload, effect.sessionKey);
       });
       if (!recipient) throw new Error("Cloud report destination unavailable");
     } else if (effect.kind === "topic") {
@@ -579,14 +626,25 @@ export class CloudTaskWatcher {
     prompt: string,
     guard: () => void,
     metadata: Record<string, unknown> = {},
+    sessionKey?: string,
   ): Promise<void> {
-    guard();
+    const beforePublish = () => {
+      guard();
+      const session = resolveSession(sessionName);
+      if (
+        !session ||
+        (session.name !== sessionName && session.sessionKey !== sessionName) ||
+        (sessionKey && session.sessionKey !== sessionKey)
+      )
+        throw new Error("Cloud recipient missing or changed");
+    };
+    beforePublish();
     if (this.options.informSession) return this.options.informSession(sessionName, prompt);
     const { payload, options } = cloudWatcherPublication(sessionName, event, prompt);
     return (this.options.publish ?? publishSessionPrompt)(
       sessionName,
       { ...metadata, ...payload },
-      { ...options, beforePublish: guard },
+      { ...options, beforePublish },
     );
   }
 }

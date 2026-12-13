@@ -108,7 +108,7 @@ import {
   type TaskObserverChecklistItem,
 } from "./observer-contract.js";
 import { disableTaskObserverRule, ensureTaskObserverRuleForDispatch } from "./observer-rule.js";
-import { reconcileObserverBindingsForSession } from "../runtime/observation-plane.js";
+import { ensureObservationSchema, reconcileObserverBindingsForSession } from "../runtime/observation-plane.js";
 import {
   DEFAULT_TASK_CHECKPOINT_INTERVAL_MS,
   DEFAULT_TASK_OBSERVER_STALL_INTERVAL_MS,
@@ -1128,10 +1128,14 @@ function syncRequiredTaskDocumentAfterRuntimeEvent(
     return task;
   }
 
-  return appendTaskDocumentSection(task, buildTaskRuntimeStateDocSection(task, event), {
-    profile,
-    initializeSection: buildTaskMaterializedDocSection(task),
-  });
+  return appendTaskDocumentSection(
+    task,
+    { ...buildTaskRuntimeStateDocSection(task, event), eventId: event.id },
+    {
+      profile,
+      initializeSection: buildTaskMaterializedDocSection(task),
+    },
+  );
 }
 
 function ensureResolvedTaskProfile(
@@ -2692,10 +2696,7 @@ export function getTaskLaunchPlan(taskId: string): TaskLaunchPlan | null {
   return dbGetTaskLaunchPlan(taskId);
 }
 
-async function reconcileTaskReadinessTransition(
-  taskId: string,
-  beforeUnsatisfiedCount: number,
-): Promise<Array<{ task: TaskRecord; event: TaskEvent }>> {
+function recordTaskReadiness(taskId: string, beforeUnsatisfiedCount: number): RelatedTaskEvent[] {
   const task = dbGetTask(taskId);
   if (!task) {
     return [];
@@ -2721,35 +2722,75 @@ async function reconcileTaskReadinessTransition(
     },
     { touchTask: true },
   );
-  const relatedEvents = [readyEvent];
-  if (!dependencySurface.launchPlan) {
-    return relatedEvents;
-  }
+  return [readyEvent];
+}
 
-  const dispatched = await dispatchTask(taskId, {
-    agentId: dependencySurface.launchPlan.agentId,
-    sessionName: dependencySurface.launchPlan.sessionName,
-    assignedBy: dependencySurface.launchPlan.assignedBy ?? "task.launch-plan",
-    ...(dependencySurface.launchPlan.assignedByAgentId
-      ? { assignedByAgentId: dependencySurface.launchPlan.assignedByAgentId }
+async function reconcileTaskReadinessTransition(taskId: string, beforeUnsatisfiedCount: number) {
+  const events = recordTaskReadiness(taskId, beforeUnsatisfiedCount);
+  return dispatchReadyTasks(events);
+}
+
+function launchInput(launchPlan: TaskLaunchPlan): DispatchTaskInput {
+  return {
+    agentId: launchPlan.agentId,
+    sessionName: launchPlan.sessionName,
+    assignedBy: launchPlan.assignedBy ?? "task.launch-plan",
+    ...(launchPlan.assignedByAgentId ? { assignedByAgentId: launchPlan.assignedByAgentId } : {}),
+    ...(launchPlan.assignedBySessionName ? { assignedBySessionName: launchPlan.assignedBySessionName } : {}),
+    ...(launchPlan.worktree ? { worktree: launchPlan.worktree } : {}),
+    ...(typeof launchPlan.checkpointIntervalMs === "number"
+      ? { checkpointIntervalMs: launchPlan.checkpointIntervalMs }
       : {}),
-    ...(dependencySurface.launchPlan.assignedBySessionName
-      ? { assignedBySessionName: dependencySurface.launchPlan.assignedBySessionName }
-      : {}),
-    ...(dependencySurface.launchPlan.worktree ? { worktree: dependencySurface.launchPlan.worktree } : {}),
-    ...(typeof dependencySurface.launchPlan.checkpointIntervalMs === "number"
-      ? { checkpointIntervalMs: dependencySurface.launchPlan.checkpointIntervalMs }
-      : {}),
-    ...(dependencySurface.launchPlan.reportToSessionName
-      ? { reportToSessionName: dependencySurface.launchPlan.reportToSessionName }
-      : {}),
-    ...(dependencySurface.launchPlan.reportEvents ? { reportEvents: dependencySurface.launchPlan.reportEvents } : {}),
-    ...(dependencySurface.launchPlan.runtimeOverride
-      ? { runtimeOverride: dependencySurface.launchPlan.runtimeOverride }
-      : {}),
-  });
-  relatedEvents.push({ task: dispatched.task, event: dispatched.event });
-  return relatedEvents;
+    ...(launchPlan.reportToSessionName ? { reportToSessionName: launchPlan.reportToSessionName } : {}),
+    ...(launchPlan.reportEvents ? { reportEvents: launchPlan.reportEvents } : {}),
+    ...(launchPlan.runtimeOverride ? { runtimeOverride: launchPlan.runtimeOverride } : {}),
+  };
+}
+
+type RelatedTaskEvent = { task: TaskRecord; event: TaskEvent };
+
+async function dispatchReadyTasks(events: RelatedTaskEvent[]) {
+  const related: RelatedTaskEvent[] = [];
+  for (const item of events) {
+    related.push(item);
+    if (item.event.type !== "task.ready") continue;
+    const launch = dbGetTaskLaunchPlan(item.task.id);
+    if (!launch) continue;
+    const { task, event } = await dispatchTask(item.task.id, launchInput(launch));
+    related.push({ task, event });
+  }
+  return related;
+}
+
+// The dispatch event and the handoff fence share the assignment transaction.
+// After admission, an uncertain worker publication requires reconciliation.
+export async function dispatchJournaledLaunch(
+  launch: TaskLaunchPlan,
+  guard: () => void,
+  record: (event: TaskEvent, assignmentId: string) => void,
+) {
+  const taskId = launch.taskId;
+  const input = launchInput(launch);
+  const prepared = prepareLocalTask(taskId, input);
+  const admitted = getDb()
+    .transaction(() => {
+      guard();
+      const task = dbGetTask(taskId);
+      if (
+        !task ||
+        task.archivedAt ||
+        task.status !== "open" ||
+        dbListTaskDecisions(taskId).some((d) => d.status === "open") ||
+        JSON.stringify(dbGetTaskLaunchPlan(taskId)) !== JSON.stringify(launch)
+      )
+        throw new Error("Dependent launch changed or suspended");
+      const result = admitLocalTask(taskId, input, prepared);
+      record(result.event, result.assignment.id);
+      return result;
+    })
+    .immediate();
+  guard();
+  await publishLocalTask(admitted);
 }
 
 export async function queueTaskLaunch(
@@ -2959,6 +3000,7 @@ export async function removeTaskDependency(
 function buildChildStateRelatedEvents(
   task: TaskRecord,
   event: TaskEvent,
+  deferDocument = false,
 ): Array<{ task: TaskRecord; event: TaskEvent }> {
   if (!task.parentTaskId || (task.status !== "blocked" && task.status !== "done" && task.status !== "failed")) {
     return [];
@@ -2982,18 +3024,24 @@ function buildChildStateRelatedEvents(
     },
     { touchTask: true },
   );
-  const { task: callbackTask, profile } = ensureResolvedTaskProfile(callback.task, { persistMissingProfileId: true });
-  const documentedParent = appendTaskDocumentSection(callbackTask, buildChildStateDocSection(task, callback.event), {
-    profile,
-    initializeSection: buildTaskMaterializedDocSection(callbackTask),
-  });
-  return [{ task: documentedParent, event: callback.event }];
+  if (deferDocument) return [callback];
+  return [{ task: syncCallbackDocument(task, callback), event: callback.event }];
 }
 
-async function buildDependencySatisfiedRelatedEvents(
-  task: TaskRecord,
-  event: TaskEvent,
-): Promise<Array<{ task: TaskRecord; event: TaskEvent }>> {
+function syncCallbackDocument(task: TaskRecord, callback: RelatedTaskEvent) {
+  const { task: callbackTask, profile } = ensureResolvedTaskProfile(callback.task, { persistMissingProfileId: true });
+  const documentedParent = appendTaskDocumentSection(
+    callbackTask,
+    { ...buildChildStateDocSection(task, callback.event), eventId: callback.event.id },
+    {
+      profile,
+      initializeSection: buildTaskMaterializedDocSection(callbackTask),
+    },
+  );
+  return documentedParent;
+}
+
+function recordSatisfiedDependencies(task: TaskRecord, event: TaskEvent): RelatedTaskEvent[] {
   if (task.status !== "done" || typeof event.id !== "number") {
     return [];
   }
@@ -3027,7 +3075,7 @@ async function buildDependencySatisfiedRelatedEvents(
       continue;
     }
     seen.add(dependentTask.id);
-    const readinessEvents = await reconcileTaskReadinessTransition(dependentTask.id, beforeUnsatisfiedCount);
+    const readinessEvents = recordTaskReadiness(dependentTask.id, beforeUnsatisfiedCount);
     relatedEvents.push(...readinessEvents);
   }
 
@@ -3712,13 +3760,23 @@ export function blockTask(
   };
 }
 
+export function syncJournaledDocument(source: TaskRecord, task: TaskRecord, event: TaskEvent) {
+  if (task.id !== source.id) {
+    if (event.relatedTaskId !== source.id || !event.type.startsWith("task.child."))
+      throw new Error("Unexpected parent callback");
+    syncCallbackDocument(source, { task, event });
+    return;
+  }
+  syncRequiredTaskDocumentAfterRuntimeEvent(task, resolveTaskProfileForTask(task), event);
+}
+
 type TerminalJournal = {
   guard: () => void;
-  record: (task: TaskRecord, event: TaskEvent, wasNoop: boolean) => void;
+  record: (task: TaskRecord, event: TaskEvent, wasNoop: boolean, related: RelatedTaskEvent[]) => void;
 };
 
 /** The transition and the durable event reference commit or roll back together.
- * Document, workflow and network work stays outside this writer transaction. */
+ * Document and network work stays outside this writer transaction. */
 function commitTerminal(
   transition: typeof dbFailTask,
   taskId: string,
@@ -3726,10 +3784,22 @@ function commitTerminal(
   journal?: TerminalJournal,
 ) {
   if (!journal) return transition(taskId, input);
+  // Schema caches must never outlive DDL rolled back with the journal.
+  ensureObservationSchema();
+  dbGetTaskWorkflowSurface(taskId);
   return getDb()
     .transaction(() => {
       const result = transition(taskId, input, journal.guard);
-      journal.record(result.task, result.event, !!result.wasNoop);
+      const related: RelatedTaskEvent[] = [];
+      if (!result.wasNoop) {
+        disableTaskObserverRule(taskId);
+        syncWorkflowNodeRunForTask(taskId);
+        related.push(
+          ...recordSatisfiedDependencies(result.task, result.event),
+          ...buildChildStateRelatedEvents(result.task, result.event, true),
+        );
+      }
+      journal.record(result.task, result.event, !!result.wasNoop, related);
       return result;
     })
     .immediate();
@@ -3752,6 +3822,7 @@ export function failTask(
   assertTaskMutationAuthorized(existingTask, "fail", { verb: "fail" });
   const { profile } = ensureResolvedTaskProfile(existingTask, { persistMissingProfileId: true });
   const result = commitTerminal(dbFailTask, taskId, input, journal);
+  if (journal) return { ...result, relatedEvents: [] };
   const documentedTask = result.wasNoop
     ? result.task
     : syncRequiredTaskDocumentAfterRuntimeEvent(result.task, profile, result.event);
@@ -3782,6 +3853,7 @@ export async function completeTask(
   assertTaskActorMatchesAssignment(taskId, input, "complete");
   const { profile } = ensureResolvedTaskProfile(existingTask, { persistMissingProfileId: true });
   const result = commitTerminal(dbCompleteTask, taskId, input, journal);
+  if (journal) return { ...result, relatedEvents: [] };
   const documentedTask = result.wasNoop
     ? result.task
     : syncRequiredTaskDocumentAfterRuntimeEvent(result.task, profile, result.event);
@@ -3789,7 +3861,7 @@ export async function completeTask(
   syncWorkflowNodeRunForTask(taskId);
   const dependencyRelatedEvents = result.wasNoop
     ? []
-    : await buildDependencySatisfiedRelatedEvents(result.task, result.event);
+    : await dispatchReadyTasks(recordSatisfiedDependencies(result.task, result.event));
   return {
     ...result,
     task: documentedTask,

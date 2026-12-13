@@ -303,3 +303,22 @@ started again after an interruption.
 - The client, every command's brake and JSON output, the cloud block rules,
   task dispatch and the watcher are covered by tests against a fake Console.
 - `bun run sdk:check` passes with the new commands.
+
+## Recovery of related effects
+
+Before each session handoff, including each retry, the watcher MUST resolve
+the registered session and check any session key captured during planning.
+This applies to the origin alone, the combined notification, a separate
+report and approval relays. A missing destination MUST remain pending.
+If the session was already absent at planning, the stored reference is all
+that can be checked when it returns.
+
+ACK requires proof for the full set of terminal and related effects.
+The watcher MUST resume each event by task and event ID. An automatic
+dependent launch MUST bind the original plan, recheck readiness and
+suspension, and journal the dispatched event and assignment in the same
+transaction as admission. An assignment with no proof of publication
+or admission MUST await reconciliation without another dispatch.
+Core NATS handoff proves neither subscriber receipt nor completion.
+A task trigger reserves each logical event durably before firing.
+A reservation with an unknown external outcome may require intervention.

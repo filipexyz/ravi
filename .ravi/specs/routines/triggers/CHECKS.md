@@ -148,3 +148,8 @@ A trigger with a valid filter, or with no filter, MUST behave exactly as before.
 
 - [ ] `bun test src/triggers/__tests__/runner-named-session.test.ts src/triggers/triggers.test.ts` covers each case above, in the runner and in `triggerSourceAccount` / `accountChannel` / `sourceFromSessionEntry`.
 - [ ] `bun test src/hooks/gh-follow-sweep.test.ts` ("followed PRs outside the recent listing"): a followed PR the listing missed is read directly and its follow removed once merged; an unreadable PR stays unknown; direct reads are capped per tick. Mutant (no direct read) fails it.
+
+- Run two triggers on the same task topic with immediate and debounced
+  delivery. Restart the runner and replay a changed snapshot with the
+  original event ID. Check prompt and fire counts before and after a
+  distinct event ID on that same task.

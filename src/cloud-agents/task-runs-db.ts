@@ -288,9 +288,11 @@ export function dbRecordRelayedApproval(runId: string, approvalId: string, lease
 // A null plan has no committed transition yet. An empty plan proves every
 // local step succeeded. Store only bounded presentation text, never a raw run.
 export type TerminalEffect =
-  | { kind: "topic" | "automations"; taskId: string; eventId: number }
-  | { kind: "origin"; session: string; report: boolean }
-  | { kind: "report"; session: string };
+  | { kind: "topic" | "automations" | "document"; taskId: string; eventId: number }
+  | { kind: "launch"; plan: import("../tasks/types.js").TaskLaunchPlan }
+  | { kind: "dispatchReceipt"; taskId: string; assignmentId: string }
+  | { kind: "origin"; session: string; report: boolean; sessionKey?: string }
+  | { kind: "report"; session: string; sessionKey?: string };
 
 export interface TerminalResult {
   status: string;

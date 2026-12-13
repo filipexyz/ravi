@@ -7,6 +7,7 @@ import type { ResolvedTaskProfile, TaskPriority, TaskRecord, TaskStatus } from "
 export const TASK_DOC_FILENAME = "TASK.md";
 
 export interface TaskDocSection {
+  eventId?: number;
   title: string;
   timestamp?: number;
   lines: string[];
@@ -108,10 +109,13 @@ function extractFrontmatter(content: string): string {
 }
 
 function appendSection(body: string, section: TaskDocSection): string {
+  const marker = section.eventId === undefined ? null : `<!-- ravi-task-event:${section.eventId} -->`;
+  if (marker && body.split("\n").includes(marker)) return body;
   const lines = [
     `### ${section.title} · ${formatTaskDocTimestamp(section.timestamp)}`,
     "",
     ...section.lines.map((line) => `- ${line}`),
+    ...(marker ? [marker] : []),
   ];
   const normalizedBody = body.trimEnd();
   return `${normalizedBody}\n\n${lines.join("\n")}\n`;

@@ -60,3 +60,10 @@
 - Exercise the terminal journal with the real task service, a recording
   topic transport and an enabled task automation. Verify rollback, suspension,
   ownership change and restart without a second child task.
+
+- Interrupt terminal planning before and after commit, document receipt and
+  each related topic. Verify readiness only on success, one parent callback
+  per outcome and one logical publication per event.
+- Abort the automation claim, child link, child publication, finalization
+  and watcher receipt separately. Check the linked child, status, fire count
+  and ACK. A legacy claim without a child must stay unresolved.

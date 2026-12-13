@@ -511,6 +511,42 @@ describe("reply account follows the destination", () => {
   });
 });
 
+for (const debounceMs of [0, 30]) {
+  it(`reserves each task event once per trigger across runner restart (debounce=${debounceMs})`, async () => {
+    const topic = "ravi.task.task-1.event";
+    const triggers = ["first", "second"].map((name) =>
+      dbCreateTrigger({
+        name,
+        agentId: "trigger-test-agent",
+        topic,
+        session: name,
+        message: "inspect",
+        cooldownMs: 0,
+        debounceMs,
+      }),
+    );
+    const send = (id: number, progress: number) =>
+      emit(topic, {
+        kind: "task.event",
+        taskId: "task-1",
+        progress,
+        event: { taskId: "task-1", id, type: "task.done" },
+      });
+    const first = await startRunner();
+    send(42, 100);
+    await waitFor(() => triggers.every((t) => dbGetTrigger(t.id)?.fireCount === 1));
+    await first.stop();
+    await startRunner();
+    send(42, 99);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(publishCalls).toHaveLength(2);
+    send(43, 100);
+    await waitFor(() => publishCalls.length >= 4);
+    expect(publishCalls).toHaveLength(4);
+    for (const t of triggers) expect(dbGetTrigger(t.id)?.fireCount).toBe(2);
+  });
+}
+
 describe("TriggerRunner named sessions", () => {
   const topic = "ravi.console.inbox.item";
   const commentEvent = (rowId: string, topicId: string | null) => ({

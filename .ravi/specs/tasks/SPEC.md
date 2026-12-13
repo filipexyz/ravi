@@ -209,3 +209,17 @@ publication reference MUST commit together. An interrupted watcher resumes
 the stored event by task and event ID. Completion and failure share this
 contract. The watcher checks ownership and suspension after connecting
 to the event broker and before claiming automation work.
+
+The watcher MUST commit the dependency edges, satisfaction and readiness
+events, parent callbacks, observer shutdown, workflow synchronization
+and their required delivery plan with the terminal transition. Document
+sections for that plan use the persisted event ID on replay. Document I/O
+and network publication follow the commit.
+
+For watcher automations, a filter skip is terminal. The claim, child task
+and child link MUST commit together. A creation-only run may resume the
+same child's creation event. Finalizing the run and incrementing the rule
+counter MUST commit together. Unlinked claims, failed runs and interrupted
+worker dispatches without a final outcome require reconciliation and MUST
+block acknowledgement. Never infer a completed action from a unique claim.
+SQLite rollback does not undo filesystem preparation.

@@ -3,7 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { nats } from "../nats.js";
 import { getDb, dbCreateAgent } from "../router/router-db.js";
 import { getOrCreateSession, deleteSessionByName } from "../router/sessions.js";
-import { createTask, reportTaskProgress } from "../tasks/service.js";
+import { dbClaimTaskAutomationRun } from "../tasks/automations-db.js";
+import { setTaskSessionPromptPublisherForTests } from "../tasks/session-publisher.js";
+import { createTask, queueTaskLaunch, getTaskDependencySurface, reportTaskProgress } from "../tasks/service.js";
 import { createTaskAutomation, listTaskAutomationRuns } from "../tasks/automations.js";
 import {
   dbCompleteTask,
@@ -44,6 +46,8 @@ let stateDir: string | null = null;
 
 beforeEach(async () => {
   stateDir = await createIsolatedRaviState("ravi-cloud-task-watcher-test-");
+  dbCreateAgent({ id: "watcher-fixture", cwd: stateDir! });
+  getOrCreateSession("agent:watcher-fixture:dev-main", "watcher-fixture", stateDir!, { name: "dev-main" });
 });
 
 afterEach(async () => {
@@ -328,13 +332,22 @@ describe("cloud task informs", () => {
 
 // Only the transport edges are replaced. Exercise the same terminal service,
 // event emission, target resolution and session publish retry loop as the daemon.
-function realDelivery(status: "completed" | "failed" | "missing", reportToSessionName = "regular") {
+function realDelivery(status: "completed" | "failed" | "missing", reportToSessionName = "regular", withParent = false) {
   const cwd = stateDir!;
   dbCreateAgent({ id: "watcher-test", cwd });
   for (const name of ["regular", "reports"]) {
     getOrCreateSession(`agent:watcher-test:${name}`, "watcher-test", cwd, { name });
   }
-  const { task } = createTask({ title: "Delivery", instructions: "Check", priority: "normal", reportToSessionName });
+  const parent = withParent
+    ? createTask({ title: "Parent", instructions: "Review", priority: "normal" }).task
+    : undefined;
+  const { task } = createTask({
+    title: "Delivery",
+    instructions: "Check",
+    priority: "normal",
+    ...(reportToSessionName ? { reportToSessionName } : {}),
+    ...(parent ? { parentTaskId: parent.id } : {}),
+  });
   reportTaskProgress(task.id, { actor: "tester", message: "running" });
   const origin = { ...ORIGIN, taskId: task.id, sessionName: "regular" };
   const fake = createFakeCloudConsole({ runs: status === "missing" ? [] : [fakeCloudRun({ status, origin })] });
@@ -368,13 +381,19 @@ function realDelivery(status: "completed" | "failed" | "missing", reportToSessio
 describe("watcher through task service", () => {
   let restore: () => void;
   const emitted: number[] = [];
+  const topics: number[] = [];
+  let interruptEvent: string | undefined;
   let onTopic: (() => void) | undefined;
   beforeEach(() => {
+    topics.length = 0;
+    interruptEvent = undefined;
     emitted.length = 0;
     onTopic = undefined;
     const emit = spyOn(nats, "emit").mockImplementation(async (_topic, data, options) => {
       options?.beforePublish?.();
       const event = data.event as { type: string; id: number };
+      if (event.type === interruptEvent) throw new Error("Topic unavailable");
+      topics.push(event.id);
       if (event.type === "task.done" || event.type === "task.failed") {
         onTopic?.();
         emitted.push(event.id);
@@ -450,6 +469,34 @@ describe("watcher through task service", () => {
     expect(emitted).toHaveLength(1);
   });
 
+  for (const target of ["", "regular", "reports"]) {
+    for (const at of ["plan", "publish"]) {
+      it(`retains unresolved origin at ${at} (report=${target || "none"})`, async () => {
+        const { restart, sent, hooks, fake } = realDelivery("completed", target);
+        if (at === "plan") expect(deleteSessionByName("regular")).toBe(true);
+        else
+          hooks.beforeSend = (name) => {
+            if (name === "regular") deleteSessionByName(name);
+          };
+        for (let i = 0; i < 3; i++) {
+          expect(await restart().tickOnce()).toMatchObject({ acknowledged: 0, delivered: 0 });
+          expect(sent.map((s) => s.target)).toEqual(target === "reports" ? ["reports"] : []);
+          expect(fake.writes()).toHaveLength(0);
+        }
+        delete hooks.beforeSend;
+        if (at === "publish") {
+          getOrCreateSession("agent:watcher-test:wrong", "watcher-test", stateDir!, { name: "regular" });
+          expect(await restart().tickOnce()).toMatchObject({ acknowledged: 0 });
+          deleteSessionByName("regular");
+        }
+        getOrCreateSession("agent:watcher-test:regular", "watcher-test", stateDir!, { name: "regular" });
+        expect(await restart().tickOnce()).toMatchObject({ acknowledged: 1 });
+        await restart().tickOnce();
+        expect(sent.filter((s) => s.target === "regular")).toHaveLength(1);
+        expect(fake.writes()).toHaveLength(1);
+      });
+    }
+  }
   for (const unavailable of ["reports", "regular"]) {
     it(`only repeats the unavailable recipient (${unavailable})`, async () => {
       const { restart, sent, hooks, fake } = realDelivery("failed", "reports");
@@ -521,6 +568,171 @@ describe("watcher through task service", () => {
       expect(fake.writes()).toHaveLength(1);
     });
   }
+
+  for (const status of ["completed", "failed"] as const) {
+    const callback = status === "completed" ? "task.child.done" : "task.child.failed";
+    for (const boundary of [
+      "rollback",
+      "commit",
+      "document",
+      callback,
+      ...(status === "completed" ? ["task.dependency.satisfied", "task.ready"] : []),
+    ]) {
+      it(`recovers ${status} dependencies and parent at ${boundary}`, async () => {
+        const { task, restart, fake } = realDelivery(status, "regular", true);
+        const dependent = createTask({
+          title: "Dependent",
+          instructions: "Wait",
+          priority: "normal",
+          dependsOnTaskIds: [task.id],
+        }).task;
+        const parent = task.parentTaskId!;
+        const ready = () => getTaskDependencySurface(dbGetTask(dependent.id)!).readiness.canStart;
+        expect(ready()).toBe(false);
+        if (boundary === "rollback" || boundary === "commit") {
+          const action =
+            boundary === "rollback"
+              ? "SELECT RAISE(ABORT,'plan rollback')"
+              : "UPDATE tasks SET archived_at=123 WHERE id=(SELECT task_id FROM cloud_agent_task_runs WHERE run_id=NEW.run_id)";
+          getDb().exec(
+            `CREATE TEMP TRIGGER stop AFTER UPDATE ON cloud_agent_task_terminal WHEN OLD.pending_json IS NULL BEGIN ${action}; END`,
+          );
+        } else if (boundary === "document") {
+          getDb().exec(
+            `CREATE TEMP TRIGGER stop BEFORE UPDATE ON cloud_agent_task_terminal WHEN OLD.pending_json IS NOT NULL BEGIN SELECT RAISE(ABORT,'lost document receipt'); END`,
+          );
+        } else interruptEvent = boundary;
+        expect(await restart().tickOnce()).toMatchObject({ acknowledged: 0, delivered: 0 });
+        expect(fake.writes()).toHaveLength(0);
+        expect(ready()).toBe(status === "completed" && boundary !== "rollback");
+        expect(dbListTaskEvents(parent).filter((e) => e.type === callback)).toHaveLength(
+          boundary === "rollback" ? 0 : 1,
+        );
+        getDb().exec("DROP TRIGGER IF EXISTS stop");
+        if (boundary === "commit") dbUnarchiveTask(task.id, { actor: "tester" });
+        interruptEvent = undefined;
+        fake.runs.clear();
+        expect(await restart().tickOnce()).toMatchObject({ delivered: 1 });
+        await restart().tickOnce();
+        expect(ready()).toBe(status === "completed");
+        for (const [id, type] of [
+          [parent, callback],
+          [dependent, "task.dependency.satisfied"],
+          [dependent, "task.ready"],
+        ] as const) {
+          const events = dbListTaskEvents(id).filter((e) => e.type === type);
+          expect(events).toHaveLength(id === parent || status === "completed" ? 1 : 0);
+          for (const event of events) expect(topics.filter((t) => t === event.id)).toHaveLength(1);
+        }
+      });
+    }
+  }
+
+  for (const lost of [false, true]) {
+    it(`requires a dispatch receipt for a ready dependent (lost=${lost})`, async () => {
+      const { task, restart, fake } = realDelivery("completed");
+      const dependent = createTask({
+        title: "Auto",
+        instructions: "Wait",
+        priority: "normal",
+        dependsOnTaskIds: [task.id],
+      }).task;
+      await queueTaskLaunch(dependent.id, { agentId: "watcher-test", sessionName: "next-worker" });
+      const workers: string[] = [];
+      setTaskSessionPromptPublisherForTests(async (name) => {
+        workers.push(name);
+        if (lost) throw new Error("Uncertain publish");
+        getDb().exec(
+          "CREATE TEMP TRIGGER hold_receipt BEFORE UPDATE ON cloud_agent_task_terminal BEGIN SELECT RAISE(ABORT,'no receipt'); END",
+        );
+      });
+      try {
+        expect(await restart().tickOnce()).toMatchObject({ acknowledged: 0 });
+        expect(workers).toEqual(["next-worker"]);
+        getDb().exec("DROP TRIGGER IF EXISTS hold_receipt");
+        expect(await restart().tickOnce()).toMatchObject({ acknowledged: lost ? 0 : 1 });
+        expect(workers).toHaveLength(1);
+        expect(dbListTaskEvents(dependent.id).filter((e) => e.type === "task.dispatched")).toHaveLength(1);
+        expect(fake.writes()).toHaveLength(lost ? 0 : 1);
+      } finally {
+        setTaskSessionPromptPublisherForTests();
+      }
+    });
+  }
+
+  for (const boundary of ["claim", "link", "publish", "finalize", "receipt", "legacy"]) {
+    it(`keeps child and claim consistent across ${boundary} interruption`, async () => {
+      const { task, restart, fake } = realDelivery("completed");
+      const rule = createTaskAutomation({
+        name: "followup",
+        eventTypes: ["task.done"],
+        titleTemplate: "Child",
+        instructionsTemplate: "Check",
+        inheritParentTask: true,
+      });
+      const runs = () => listTaskAutomationRuns(rule.id);
+      const children = () => dbListChildTasks(task.id);
+      if (boundary === "legacy") {
+        onTopic = () => {
+          const event = dbListTaskEvents(task.id).find((e) => e.type === "task.done")!;
+          dbClaimTaskAutomationRun({
+            automationId: rule.id,
+            triggerTaskId: task.id,
+            triggerEventId: event.id,
+            triggerEventType: "task.done",
+          });
+        };
+      } else if (boundary === "publish") interruptEvent = "task.created";
+      else {
+        const point =
+          boundary === "claim"
+            ? "AFTER INSERT ON task_automation_runs"
+            : boundary === "link"
+              ? "AFTER UPDATE OF spawned_task_id ON task_automation_runs WHEN NEW.status='claimed'"
+              : boundary === "finalize"
+                ? "AFTER UPDATE OF status ON task_automation_runs WHEN NEW.status='spawned'"
+                : "BEFORE UPDATE ON cloud_agent_task_terminal WHEN EXISTS(SELECT 1 FROM task_automation_runs WHERE status='spawned')";
+        getDb().exec(`CREATE TEMP TRIGGER stop ${point} BEGIN SELECT RAISE(ABORT,'lost receipt'); END`);
+      }
+      expect(await restart().tickOnce()).toMatchObject({ acknowledged: 0, delivered: 0 });
+      expect(fake.writes()).toHaveLength(0);
+      if (boundary === "legacy") {
+        expect(await restart().tickOnce()).toMatchObject({ acknowledged: 0, delivered: 0 });
+        expect(runs()).toMatchObject([{ status: "claimed" }]);
+        expect(dbGetCloudTaskRun("run_1")?.lastError).toContain("requires reconciliation");
+        expect(children()).toHaveLength(0);
+        return;
+      }
+      if (boundary === "claim" || boundary === "link") {
+        expect(children()).toHaveLength(0);
+        expect(runs()).toHaveLength(0);
+      } else {
+        expect(children()).toHaveLength(1);
+        expect(runs()).toMatchObject([
+          { status: boundary === "receipt" ? "spawned" : "claimed", spawnedTaskId: children()[0]!.id },
+        ]);
+      }
+      getDb().exec("DROP TRIGGER IF EXISTS stop");
+      interruptEvent = undefined;
+      expect(await restart().tickOnce()).toMatchObject({ acknowledged: 1 });
+      await restart().tickOnce();
+      expect(children()).toHaveLength(1);
+      expect(runs()).toMatchObject([{ status: "spawned", spawnedTaskId: children()[0]!.id }]);
+      expect(fake.writes()).toHaveLength(1);
+      expect(getDb().query("SELECT fire_count FROM task_automations WHERE id=?").get(rule.id)).toMatchObject({
+        fire_count: 1,
+      });
+    });
+  }
+
+  it("holds an unproven legacy delivery with a missing task", async () => {
+    const fake = createFakeCloudConsole();
+    record();
+    getDb().exec("UPDATE cloud_agent_task_runs SET state='delivered',status='completed',delivered_at=123");
+    await setup(fake).watcher.tickOnce();
+    expect(dbGetCloudTaskRun("run_1")?.lastError).toContain("LEGACY_DELIVERY_UNCERTAIN");
+    expect(fake.writes()).toHaveLength(0);
+  });
 
   it("rolls the terminal event back if journaling its emission fails", async () => {
     const { restart, task, fake } = realDelivery("failed");
@@ -595,6 +807,7 @@ it("keeps approval A's ID when B arrives after an uncertain acknowledgement", as
     runs: [fakeCloudRun({ status: "waiting_approval", approvals: [fakeCloudApproval()], origin: ORIGIN })],
   });
   record();
+
   const ids: string[] = [];
   const watcher = new CloudTaskWatcher({
     openSession: fakeCloudSessionOpener(fake),

@@ -158,3 +158,14 @@ A trigger is owned by the turn that created it. The owner decides who the trigge
 - The account MUST be a credential for the destination's channel. The channel of an account is the channel of the instance that goes by that name (`instances`), as Ravi names channels: `whatsapp-baileys` is `whatsapp`. An instance on another channel makes the account the wrong provider's credential: the runner MUST keep the account the destination carries and MUST NOT pair it with that chat. An account no instance goes by names no channel and is applied.
 - The account MUST have been set on its own (`--account`, the agent's account). An account equal to `replySource.accountId` was taken from the creator's chat and says nothing about the chat the destination reaches, which can sit in another workspace of the same channel: it MUST NOT replace an account the destination already carries, and is used only when the destination carries none.
 - The cases it exists for: a handed-off follow (`gh-follow`, `page-comment`) whose durable parent last talked on WhatsApp, or through another Slack account, than the thread that armed it; and a trigger whose account is a WhatsApp instance (`main`) replying in a session that last talked on Slack, where the reply was lost.
+
+## Task event replay
+
+For a task event on its matching task topic, the runner MUST durably
+reserve the trigger ID, task ID and numeric event ID before firing. Changes
+in the surrounding snapshot, cache expiry and restart MUST NOT repeat
+that logical trigger. Different events and different triggers remain
+independent. Apply the reservation after filtering and cooldown eligibility,
+at flush for debounce. A replay alone MUST NOT start a new cooldown.
+This is at-most-once admission. A crash after reservation can prevent an
+action from running. The reservation cannot prove external completion.

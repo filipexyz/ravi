@@ -72,3 +72,10 @@ owners:
   Assert one GET, stable status, result and publication ID across restart.
 - With the fake Console, vary only the requester on retry and disconnect the
   progress publisher after registration. Do not start another run.
+
+- Remove the sole origin, common destination or one of two sessions before
+  planning and at publication. Restart repeatedly. Keep independent receipts,
+  reject changed keys and ACK only after the missing session returns.
+- Interrupt a ready dependent after dispatch, with and without a stored
+  publication receipt. Assert a single assignment and no blind resend.
+- Retain an unproven legacy delivery even when its task is missing.

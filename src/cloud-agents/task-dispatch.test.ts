@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 
+import { getOrCreateSession } from "../router/sessions.js";
 import { nats } from "../nats.js";
 import { dbListTaskEvents } from "../tasks/task-db.js";
 import { runWithContext } from "../cli/context.js";
@@ -206,6 +207,8 @@ describe("tasks dispatch --cloud", () => {
     const run = fake.runs.get("run_1")!;
     run.status = "completed";
     run.result = "12 tickets labeled.";
+    dbCreateAgent({ id: "watcher-test", cwd: stateDir! });
+    getOrCreateSession("agent:watcher-test:dev-main", "watcher-test", stateDir!, { name: "dev-main" });
     const informs: string[] = [];
     const watcher = new CloudTaskWatcher({
       openSession: fakeCloudSessionOpener(fake),
