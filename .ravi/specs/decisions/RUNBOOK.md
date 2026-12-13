@@ -5,7 +5,8 @@ ravi decisions ask --task <task-id> --key window --ask "Which window?" --owner h
 ravi decisions ask --thread <child-session> --key window --ask "Which window?" --owner human:<contact-id> --execute --json
 ravi decisions list --thread <child-session> --json
 ravi decisions show <decision-id> --json
-# From the authorized parent or operator, never the waiting worker:
+# From the authorized parent or operator, never the waiting worker.
+# Free text answers whichever question is open at write time, even if it changed after show.
 ravi decisions answer <decision-id> --text "After 18h" --execute --json
 # Retry a thread delivery. Private Slack cards have their own retry limit.
 ravi decisions retry <decision-id> --execute --json
@@ -35,7 +36,7 @@ Check open decisions with the authorized list and show commands above. The migra
 
 If delivery is missing, check the runner warnings and the account, instance, unique identity and active participant binding. Use `ravi decisions show <id> --json` with normal read access. The optional `presentationSummary` separates reference handoff from presentation progress. A null summary means there are no applicable rows. A withdrawal keeps the question revision, including its uncertainty warning. An answer advances past that revision once, even if replaced later. Counts of `sent` indicate API receipts, while `failed` may mean delivery or editing stopped. A closed ephemeral may still be visible.
 
-Recipient resolution (including a missing live binding), rate limits and confirmed pre-send transport failures stop after five attempts. Honor Retry-After on a rate limit. Other API refusals stop the post immediately. An unknown post outcome must never be reset for blind replay. Use Home or the authorized answer command for the same open revision. An ephemeral can remain visible after another surface answers.
+Recipient resolution (including a missing live binding), rate limits and confirmed pre-send transport failures stop after five attempts. Honor Retry-After on a rate limit. Other API refusals stop the post immediately. An unknown post outcome must never be reset for blind replay. Use the revision-bound recovery steps below if the question still needs an answer. An ephemeral can remain visible after another surface answers.
 
 When the output policy is unavailable, restore read access to the knowledge store, guard rows, mirror and outbound settings. Never clear the guard or delete the store to restore delivery. Home shows a read error and a tap opens only a notice. A receipt can still clear controls without repeating content.
 
@@ -43,7 +44,13 @@ Check `presentationSummary.counts` in `ravi decisions show <id> --json` for the 
 
 - While a private post is `pending`, the adapter retries automatically. If every policy read fails, each surface makes five attempts at roughly 0, 1, 3, 7 and 15 minutes from its first attempt. Scheduling can add delay.
 - A `failed` presentation is terminal for that revision and surface. Restoring access does not restart it. `ravi decisions retry` acts on thread deliveries and cannot reopen a failed private card.
-- Once access returns, if the decision is still open, answer the same revision from Home when available or use `ravi decisions answer <id> --text "<answer>" --execute` with an authorized identity. Do not repost the question.
+
+Once access returns, check that the decision is still open. Use an authorized identity and do not repost the question. If you must answer the revision you reviewed, use Home or a structured CLI choice.
+
+- **Home** binds the answer to the revision shown in the form, including free text. If the question changes, reopen it and review the new question before answering.
+- **Structured CLI choice** — Read the option ID, full effect and `decision.revision` together in `ravi decisions show <id> --json`. Run `ravi decisions answer <id> --chosen <option-id> --revision <revision-read> --execute`. For irreversible or unknown risk, add `--confirm-risk` only after reviewing and accepting the full effect. A changed revision returns `DECISION_STALE_CARD`. Read the new question and options before choosing again.
+
+**CLI free text** (`--text`) answers whichever question is open when the answer is written. A new question can reuse the same ID. The CLI rejects `--revision` with free text, and a prior `show` cannot bind the write to that read. If Home is unavailable and no structured option fits, wait for Home when revision binding is required.
 
 For all Slack callers of `chat.postMessage`, `chat.postEphemeral` and `chat.update`, a malformed acknowledgement without an explicit refusal is inconclusive even if it names an error. Do not repeat an uncertain post. The decision adapter retries an uncertain edit only at its saved address, up to five attempts.
 
