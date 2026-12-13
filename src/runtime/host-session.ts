@@ -78,6 +78,8 @@ export interface RuntimeUserMessage extends RuntimePromptMessage {
   launchPrompt?: RuntimeLaunchPrompt;
   pendingId?: string;
   queuedAt?: number;
+  /** Keep this supplement ahead of later arrivals through provider selection and restart. */
+  retainedSupplement?: true;
   /** Original work for a fresh continuation after yielding to another reply surface. */
   yieldedRequest?: string;
   /** Bounded capacity retry budget travels with this logical input across physical attempts. */

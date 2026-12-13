@@ -3,7 +3,7 @@ import { closeSessionStore } from "../router/sessions.js";
 import { closeRouterDb, getDb } from "../router/router-db.js";
 import { createIsolatedRaviState, cleanupIsolatedRaviState } from "../test/ravi-state.js";
 import { buildChannelTurnOrigin, buildSessionRelayTurnOrigin } from "./turn-origin.js";
-import type { RuntimeLaunchPrompt } from "./message-types.js";
+import { retainedSupplement, type RuntimeLaunchPrompt } from "./message-types.js";
 import { listLocalInboxItems, markLocalInboxItem, peekLocalInboxItem } from "../inbox/local-db.js";
 import * as admissionInbox from "./start-admission-inbox.js";
 import { RuntimeStartCapacityError } from "./start-admission.js";
@@ -83,6 +83,9 @@ mock.module("../tasks/dispatch-admission.js", () => ({
 }));
 
 const { RuntimePromptSubscription } = await import("./prompt-subscription.js");
+const { SessionRetainedCommands } = await import("../cli/commands/sessions-retained.js");
+const { createQueuedRuntimeUserMessage, createRuntimeMessageGenerator, prepareRuntimeInterruptSuccessor } =
+  await import("./delivery-queue.js");
 const { InboxCommands } = await import("../cli/commands/inbox.js");
 
 afterAll(() => {
@@ -867,6 +870,39 @@ describe("RuntimePromptSubscription", () => {
     expect(h.executed).toEqual([answer]);
   });
 
+  it.each(["assigned", "seen"])("allows fresh input after an orphaned %s supplement without replay", async (status) => {
+    const h = bootstrapHarness();
+    await h.deliver(h.root, 1);
+    await h.deliver(h.follow, 2);
+    const first = listLocalInboxItems().find((item) => item.metadata.waitingForBootstrap)!;
+    h.full = false;
+    h.delayTurn = true;
+    await h.subscription.resumeRetainedStarts();
+    expect(h.executed).toEqual([h.root]);
+    const now = Date.now();
+    getDb()
+      .prepare(
+        "INSERT INTO session_turns (turn_id,session_key,status,started_at,updated_at,run_id) VALUES ('first','child','running',?,?,'root-run')",
+      )
+      .run(now, now);
+    markLocalInboxItem(first.id, "assigned", { eventType: "resume_claimed" });
+    if (status === "seen") markLocalInboxItem(first.id, "seen");
+    expect(admissionInbox.firstBootstrapDependent(String(first.metadata.waitingForBootstrap))?.id).toBe(first.id);
+    const before = Date.now() - 120_000;
+    getDb()
+      .prepare("UPDATE inbox_item_events SET created_at=? WHERE item_id=? AND event_type='resume_claimed'")
+      .run(before, first.id);
+    closeSessionStore();
+    closeRouterDb();
+    h.restart();
+    const b = { prompt: "fresh after interrupted resume" };
+    await h.deliver(b, 3);
+    await h.subscription.resumeRetainedStarts();
+    await h.deliver(h.follow, 2);
+    expect(h.executed).toEqual([h.root, b]);
+    expect(peekLocalInboxItem(first.id)?.status).toBe(status);
+  });
+
   it("keeps an earlier paused supplement ahead of an interactive one until the operator archives it", async () => {
     const h = bootstrapHarness();
     await h.deliver(h.root, 1);
@@ -877,12 +913,122 @@ describe("RuntimePromptSubscription", () => {
     await h.subscription.resumeRetainedStarts();
     const b = { prompt: "next" };
     await h.deliver(b, 3);
+    expect(
+      emitCalls.some(({ payload }) => payload.blockedBy === first.id && payload.blockingStatus === "snoozed"),
+    ).toBe(true);
     await h.subscription.resumeRetainedStarts();
     expect(h.executed).toEqual([h.root]);
     markLocalInboxItem(first.id, "archived");
     await h.subscription.resumeRetainedStarts();
     expect(h.executed).toEqual([h.root, b]);
   });
+
+  it.each(["expiry", "archive", "archive during publish"])("manual transfer respects original %s", async (mode) => {
+    const h = bootstrapHarness();
+    await h.deliver(h.root, 1);
+    const original = listLocalInboxItems()[0]!;
+    const since = Date.now() - 230 * 60_000;
+    getDb().prepare("UPDATE inbox_items SET occurred_at=? WHERE id=?").run(since, original.id);
+    await h.deliver(h.follow, 2);
+    const cmd = new SessionRetainedCommands({
+      publishSessionPrompt: async (name, envelope) => {
+        await h.deliver(envelope as unknown as RuntimeLaunchPrompt, 3, name);
+        if (mode === "archive during publish") new InboxCommands().archive(original.id);
+      },
+    });
+    await cmd.resume(original.id, false, true, true);
+    const copy = listLocalInboxItems().find((x) => x.metadata.bootstrapReceipt === original.id)!;
+    expect(copy).toBeDefined();
+    if (mode === "expiry") {
+      expect(copy.occurredAt).toBe(since);
+      await h.subscription.resumeRetainedStarts();
+      const clock = spyOn(Date, "now").mockReturnValue(since + 241 * 60_000);
+      try {
+        h.full = false;
+        await h.subscription.resumeRetainedStarts();
+        await h.deliver({ prompt: "new" }, 4);
+      } finally {
+        clock.mockRestore();
+      }
+    } else {
+      if (mode === "archive") new InboxCommands().archive(original.id);
+      expect(peekLocalInboxItem(original.id)?.status).toBe("archived");
+      h.full = false;
+      await h.subscription.resumeRetainedStarts();
+      await h.deliver({ prompt: "new" }, 4);
+    }
+    await h.deliver(h.root, 3);
+    expect(h.executed).toEqual([{ prompt: "new" }]);
+    expect(peekLocalInboxItem(copy.id)?.status).toBe("archived");
+  });
+
+  it.each([false, true])("keeps operator archive during a claim, refused=%s", async (refused) => {
+    const h = bootstrapHarness();
+    await h.deliver(h.root, 1);
+    const original = listLocalInboxItems()[0]!;
+    await h.deliver(h.follow, 2);
+    h.full = refused;
+    h.onAttempt = () => new InboxCommands().archive(original.id);
+    await h.subscription.resumeRetainedStarts();
+    h.onAttempt = undefined;
+    h.full = false;
+    h.restart();
+    await h.subscription.resumeRetainedStarts();
+    await h.deliver(h.root, 3);
+    const fresh = { prompt: "new" };
+    await h.deliver(fresh, 4);
+    expect(peekLocalInboxItem(original.id)?.status).toBe("archived");
+    expect(h.executed).toEqual(refused ? [fresh] : [h.root, fresh]);
+    expect(admissionInbox.retainedBootstrap("child")?.ended).toBe(true);
+  });
+
+  it.each([true, false])(
+    "delivers retained relay before a human through the real adapter queue, both retained=%s",
+    async (both) => {
+      const h = bootstrapHarness();
+      const session = {
+        sessionKey: "child",
+        agentId: "child",
+        queryHandle: { provider: "codex" },
+        pendingMessages: [],
+        starting: false,
+        toolRunning: false,
+        turnActive: false,
+        done: false,
+        compacting: false,
+        abortController: new AbortController(),
+      } as unknown as import("./host-session.js").RuntimeHostStreamingSession;
+      h.onAccepted = (prompt) => session.pendingMessages.push(createQueuedRuntimeUserMessage(prompt));
+      const generator = createRuntimeMessageGenerator({ sessionName: "child", session, stashedMessages: new Map() });
+      await h.deliver(h.root, 1);
+      await h.deliver(h.follow, 2);
+      const human: RuntimeLaunchPrompt = {
+        prompt: "human B",
+        source: { channel: "test", accountId: "a", chatId: "c", actorType: "contact" },
+        deliveryBarrier: "after_tool",
+      };
+      if (both) await h.deliver(human, 3);
+      h.full = false;
+      await h.subscription.resumeRetainedStarts();
+      if (!both) await h.deliver(human, 3);
+      expect(session.pendingMessages).toHaveLength(3);
+      expect((await generator.next()).value?.message.content).toContain("root");
+      expect(prepareRuntimeInterruptSuccessor("child", session)).toBeNull();
+      for (const expected of [h.follow, human]) {
+        session.turnActive = false;
+        session.onTurnComplete?.();
+        const input = await generator.next();
+        expect(input.value?.message.content).toContain(expected.prompt);
+        expect(session.pendingMessages[0]?.launchPrompt?._turnOrigin).toEqual(expected._turnOrigin);
+        expect(session.pendingMessages[0]?.deliveryBarrier).toEqual(expected.deliveryBarrier);
+      }
+      session.done = true;
+      session.turnActive = false;
+      session.onTurnComplete?.();
+      expect((await generator.next()).done).toBe(true);
+      expect(session.pendingMessages).toHaveLength(0);
+    },
+  );
 
   it("keeps a manually requeued bootstrap fenced until its own admission", async () => {
     const h = bootstrapHarness();
@@ -1197,8 +1343,9 @@ function bootstrapHarness() {
       getStreamingSessionCount: () => 12,
       markConsumerReady: () => {},
       startCapacityRetryDelaysMs: [1, 1],
-      handlePrompt: async (sessionName, prompt) => {
+      handlePrompt: async (sessionName, prompt, supplement) => {
         attempts.push(prompt.prompt);
+        h.onAttempt?.();
         if (h.full && prompt.prompt === "root")
           throw new RuntimeStartCapacityError({
             lane: "background",
@@ -1212,6 +1359,7 @@ function bootstrapHarness() {
             largestConsumer: null,
           });
         executed.push(prompt);
+        h.onAccepted?.(supplement ? { ...prompt, [retainedSupplement]: true } : prompt);
         if (h.uncertain) throw new Error("handoff uncertain");
         const now = Date.now();
         if (h.delayTurn) return;
@@ -1229,6 +1377,8 @@ function bootstrapHarness() {
     executed,
     attempts,
     full: true,
+    onAttempt: undefined as (() => void) | undefined,
+    onAccepted: undefined as ((prompt: RuntimeLaunchPrompt) => void) | undefined,
     uncertain: false,
     cancelled: false,
     confirmed: true,

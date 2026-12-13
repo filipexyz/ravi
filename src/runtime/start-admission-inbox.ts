@@ -6,6 +6,8 @@ import {
   latestLocalInboxEventOf,
 } from "../inbox/local-db.js";
 import { getDb } from "../router/router-db.js";
+import { resolveRuntimePendingStartTimeoutMs } from "./session-pool.js";
+import { RETAINED_START_FENCE } from "./start-admission-resume.js";
 import { RETAINED_REQUEST_TTL_MS } from "./retained-request-expiry.js";
 import { resolveRuntimeTurnOrigin } from "./turn-origin.js";
 import { getSessionByName } from "../router/sessions.js";
@@ -34,7 +36,7 @@ export function preserveRejectedRuntimeStart(input: {
   prompt: RuntimeLaunchPrompt;
   capacity?: RuntimeStartCapacitySnapshot;
   waitingForBootstrap?: string;
-  bootstrapReceipt?: string;
+  bootstrapTransfer?: { receipt: string; since: number };
 }) {
   const existing = findRejectedRuntimeStart(input.key);
   if (existing) return { item: existing, created: false };
@@ -51,7 +53,7 @@ export function preserveRejectedRuntimeStart(input: {
       ? `Waiting for the first instruction (receipt ${input.waitingForBootstrap}). Archive this item to discard the supplement without running it.`
       : `Session "${input.sessionName}" was refused before execution. It resumes by itself when capacity frees up (within 4 h), or with ravi sessions retained resume.`,
     assignedToAgentId: session?.agentId ?? input.prompt._agentId ?? null,
-    occurredAt: Date.now(),
+    occurredAt: input.bootstrapTransfer?.since ?? Date.now(),
     actorType: "system",
     metadata: {
       sessionKey: session?.sessionKey ?? input.sessionName,
@@ -59,7 +61,7 @@ export function preserveRejectedRuntimeStart(input: {
       prompt: input.prompt,
       ...(input.capacity ? { capacity: input.capacity } : {}),
       ...(input.waitingForBootstrap ? { waitingForBootstrap: input.waitingForBootstrap } : {}),
-      ...(input.bootstrapReceipt ? { bootstrapReceipt: input.bootstrapReceipt } : {}),
+      ...(input.bootstrapTransfer ? { bootstrapReceipt: input.bootstrapTransfer.receipt } : {}),
       providerHandoff: false,
       recovery: "auto_resume_saved_envelope",
     },
@@ -100,7 +102,18 @@ export function retainedBootstrap(sessionKey: string) {
     "dismissed",
     "done",
   ]);
-  const since = item.occurredAt ?? item.createdAt;
+  // Re-publication changes transport identity only. The original receipt
+  // still owns both the deadline and the operator's abandonment decision.
+  const owner = receipt === item.id ? item : peekLocalInboxItem(receipt);
+  const abandoned =
+    !owner ||
+    (receipt === item.id ? [item] : [item, owner]).some(
+      (entry) =>
+        entry.status === "archived" ||
+        entry.status === "dismissed" ||
+        latestLocalInboxEventOf(entry.id, ["archived", "dismissed"]) !== null,
+    );
+  const since = owner?.occurredAt ?? owner?.createdAt ?? item.occurredAt ?? item.createdAt;
   const deadline = since + RETAINED_REQUEST_TTL_MS;
   const expired = Date.now() > deadline;
   // The adapter starting a turn is the boundary. A later terminal status cannot
@@ -122,22 +135,39 @@ export function retainedBootstrap(sessionKey: string) {
     heldId: string | null;
     started: number;
   } | null;
-  const admitted = event === "resume_resumed" && Boolean(confirmation?.started);
+  const admitted = !abandoned && event === "resume_resumed" && Boolean(confirmation?.started);
   const ended =
-    !admitted && (expired || (event !== null && event !== "resume_resumed" && event !== "resume_requeue_claimed"));
-  return { item, prompt, event, receipt, admitted, ended, heldId: confirmation?.heldId };
+    !admitted &&
+    (abandoned || expired || (event !== null && event !== "resume_resumed" && event !== "resume_requeue_claimed"));
+  return { item, prompt, event, receipt, since, admitted, abandoned, ended, heldId: confirmation?.heldId };
 }
 
 /** FIFO across live intake, resume snapshots, and separate capacity lanes. */
-export function firstBootstrapDependent(receipt: string): string | undefined {
-  const row = getDb()
+export function firstBootstrapDependent(receipt: string) {
+  const now = Date.now();
+  const { claimEvents, releaseEvents } = RETAINED_START_FENCE;
+  const events = [...claimEvents, ...releaseEvents];
+  // An interrupted claim is never runnable again, even if reading the receipt
+  // changes its status to seen. Bound only its place in line, never its fence.
+  return getDb()
     .prepare(`
-    SELECT id FROM inbox_items
-    WHERE source_domain = 'system' AND source_type = 'runtime_start_rejected'
-      AND json_extract(metadata_json, '$.waitingForBootstrap') = ?
-      AND status IN ('open','seen','assigned','snoozed')
-      AND COALESCE(occurred_at,created_at) >= ?
-    ORDER BY COALESCE(occurred_at,created_at), rowid LIMIT 1`)
-    .get(receipt, Date.now() - RETAINED_REQUEST_TTL_MS) as { id: string } | null;
-  return row?.id;
+    SELECT i.id, i.status FROM inbox_items i
+    LEFT JOIN inbox_item_events e ON e.rowid = (
+      SELECT ev.rowid FROM inbox_item_events ev WHERE ev.item_id = i.id
+        AND ev.event_type IN (${events.map(() => "?").join(",")})
+      ORDER BY ev.created_at DESC, ev.rowid DESC LIMIT 1)
+    WHERE i.source_domain = 'system' AND i.source_type = 'runtime_start_rejected'
+      AND json_extract(i.metadata_json, '$.waitingForBootstrap') = ?
+      AND i.status IN ('open','seen','assigned','snoozed')
+      AND COALESCE(i.occurred_at,i.created_at) >= ?
+      AND (i.status = 'snoozed' OR e.event_type IN (${releaseEvents.map(() => "?").join(",")})
+        OR COALESCE(e.created_at,i.updated_at) >= ? OR (e.rowid IS NULL AND i.status != 'assigned'))
+    ORDER BY COALESCE(i.occurred_at,i.created_at), i.rowid LIMIT 1`)
+    .get(
+      ...events,
+      receipt,
+      now - RETAINED_REQUEST_TTL_MS,
+      ...releaseEvents,
+      now - resolveRuntimePendingStartTimeoutMs(),
+    ) as { id: string; status: string } | null;
 }

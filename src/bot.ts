@@ -107,7 +107,7 @@ export class RaviBot {
       getStreamingSessionCount: () => this.streamingSessions.size,
       getRuntimeSessionPoolSnapshot: () => this.sessionDispatcher.getRuntimeSessionPoolSnapshot(),
       markConsumerReady: () => this.markConsumerReady(),
-      handlePrompt: (sessionName, prompt) => this.handlePrompt(sessionName, prompt),
+      handlePrompt: (sessionName, prompt, supplement) => this.handlePrompt(sessionName, prompt, supplement),
     });
   }
 
@@ -296,8 +296,8 @@ export class RaviBot {
     this.sessionDispatcher.wakeStreamingSessionIfDeliverable(sessionName);
   }
 
-  private async handlePrompt(sessionName: string, prompt: PromptMessage): Promise<void> {
-    await this.sessionDispatcher.handlePrompt(sessionName, prompt);
+  private async handlePrompt(sessionName: string, prompt: PromptMessage, supplement?: true): Promise<void> {
+    await this.sessionDispatcher.handlePrompt(sessionName, prompt, supplement);
   }
 
   private async handlePromptImmediate(sessionName: string, prompt: PromptMessage): Promise<void> {

@@ -9,6 +9,7 @@ import {
   peekLocalInboxItem,
   readLocalInboxItem,
 } from "../../inbox/local-db.js";
+import { buildChannelTurnOrigin } from "../../runtime/turn-origin.js";
 import { preserveRejectedRuntimeStart } from "../../runtime/start-admission-inbox.js";
 import {
   RETAINED_START_TTL_MS,
@@ -76,6 +77,23 @@ async function contractError(run: () => Promise<unknown> | unknown) {
 }
 
 describe("ravi sessions retained", () => {
+  it.each([false, true])("rejects a forced expired bootstrap before publication, archived=%s", async (archived) => {
+    const item = preserveRejectedRuntimeStart({
+      key: "first",
+      sessionName: "child",
+      prompt: {
+        prompt: "first",
+        _turnOrigin: buildChannelTurnOrigin("session.bootstrap", { type: "agent", id: "owner" }, "ctx"),
+      },
+    }).item;
+    getDb().prepare("UPDATE inbox_items SET occurred_at=1 WHERE id=?").run(item.id);
+    if (archived) markLocalInboxItem(item.id, "archived", { eventType: "resume_expired" });
+    const { cmd, published } = command();
+    expect(codeOf(await contractError(() => cmd.resume(item.id, true, true, true)))).toBe("RETAINED_BOOTSTRAP_EXPIRED");
+    expect(published).toEqual([]);
+    expect(listLocalInboxEvents(item.id).some((e) => e.eventType === "resume_requeue_claimed")).toBe(false);
+  });
+
   it("lists saved refusals oldest first with what the daemon will do", () => {
     const old = save("a", "velho");
     getDb()

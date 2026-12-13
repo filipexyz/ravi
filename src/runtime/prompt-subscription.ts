@@ -55,7 +55,7 @@ export interface RuntimePromptSubscriptionOptions {
   /** How often saved capacity refusals are retried; 0 disables the timer (tests drive it by hand). */
   retainedStartResumeIntervalMs?: number;
   markConsumerReady(): void;
-  handlePrompt(sessionName: string, prompt: RuntimeLaunchPrompt): Promise<void>;
+  handlePrompt(sessionName: string, prompt: RuntimeLaunchPrompt, supplement?: true): Promise<void>;
 }
 
 export class RuntimePromptSubscription {
@@ -351,10 +351,14 @@ export class RuntimePromptSubscription {
           return "invalid";
         if (state === "waiting") return "deferred";
         if (!dependency) return;
-        if (!root.admitted || firstBootstrapDependent(root.receipt) !== item.id) return "deferred";
+        if (!root.admitted || firstBootstrapDependent(root.receipt)?.id !== item.id) return "deferred";
       },
-      runOnce: async (sessionName, prompt) => {
-        await this.admitAndRun(sessionName, prompt, (accepted) => this.options.handlePrompt(sessionName, accepted));
+      runOnce: async (sessionName, prompt, item) => {
+        await this.admitAndRun(sessionName, prompt, (accepted) =>
+          item.metadata.waitingForBootstrap
+            ? this.options.handlePrompt(sessionName, accepted, true)
+            : this.options.handlePrompt(sessionName, accepted),
+        );
         // The launcher can handle a preparation failure internally. A resolved promise alone
         // must not release a dependent when the host never established a runtime.
         if (isBootstrap(prompt) && this.options.bootstrapRunId) {
@@ -468,10 +472,14 @@ export class RuntimePromptSubscription {
       }
     }
     if (root && state !== "unrelated" && state !== "retired") {
-      // A closed generation never owns a new instruction. Keep its receipt
-      // solely to fence duplicate roots and the previously bound dependents.
-      const waiting = !root.ended && (!root.admitted || firstBootstrapDependent(root.receipt) !== undefined);
-      if (bootstrap || waiting || (state === "cancelled" && !prompt._decisionDeliveryId)) {
+      // Closing invalidates saved dependents. They cannot capture new work,
+      // even in the interval before the next pass archives them.
+      const first = root.admitted && state !== "cancelled" ? firstBootstrapDependent(root.receipt) : null;
+      const pending =
+        !root.admitted &&
+        !root.ended &&
+        (state !== "cancelled" || classifyTurnProvenance({ prompt }).origin !== "human");
+      if (bootstrap || pending || first) {
         if (prompt._decisionDeliveryId) {
           // A decision owns its retry. Let its ledger validate the answer and record
           // a proven refusal before ACK, without creating a second recovery owner.
@@ -504,12 +512,15 @@ export class RuntimePromptSubscription {
           key,
           sessionName,
           prompt,
-          ...(bootstrap ? { bootstrapReceipt: root.receipt } : { waitingForBootstrap: root.receipt }),
+          ...(bootstrap
+            ? { bootstrapTransfer: { receipt: root.receipt, since: root.since } }
+            : { waitingForBootstrap: root.receipt }),
         });
         msg.ack();
         await this.emitAdmissionRejected(sessionName, prompt, "waiting_for_bootstrap", {
           receipt: item.id,
           retainedBy: "inbox",
+          ...(first ? { blockedBy: first.id, blockingStatus: first.status } : {}),
         });
         return;
       }

@@ -14,7 +14,13 @@ import {
   type RuntimeMessageTarget,
   type RuntimeUserMessage,
 } from "./host-session.js";
-import type { MessageActorMetadata, RaviCommandPromptMetadata, RuntimeLaunchPrompt } from "./message-types.js";
+import {
+  retainedSupplement,
+  type MessageActorMetadata,
+  type RaviCommandPromptMetadata,
+  type RuntimeLaunchPrompt,
+} from "./message-types.js";
+
 import { combineSessionSurfacePromptContents, resolveRuntimePromptText } from "./session-surface-hint.js";
 import type { RuntimePromptMessage } from "./types.js";
 import {
@@ -81,6 +87,7 @@ export function createQueuedRuntimeUserMessage(prompt: RuntimePromptDeliveryMess
     taskBarrierTaskId: prompt.taskBarrierTaskId,
     commands: prompt.commands,
     launchPrompt: cloneRuntimeLaunchPrompt(prompt),
+    ...(prompt[retainedSupplement] ? { retainedSupplement: true as const } : {}),
     pendingId: Math.random().toString(36).slice(2, 10),
     queuedAt: Date.now(),
   };
@@ -224,7 +231,7 @@ export function prepareRuntimeInterruptSuccessor(
     (message) => !isSameRuntimeTurnSurface(nextSource, message.launchPrompt?.source),
   );
   const sameSurfaceSuccessors = nextSurfaceIndex < 0 ? successors : successors.slice(0, nextSurfaceIndex);
-  const eligible = sameSurfaceSuccessors.filter(
+  const eligible = throughFirstSupplement(sameSurfaceSuccessors).filter(
     (message) =>
       shouldInterruptRuntimeForIncoming(
         sessionName,
@@ -241,11 +248,11 @@ export function prepareRuntimeInterruptSuccessor(
   const prioritized = prioritizeHumanRuntimeMessages(eligible);
   const firstEligible = prioritized[0];
   if (!firstEligible) return null;
-  const compatibilityKey = channelSteeringCompatibilityKey(firstEligible);
+  const compatibilityKey = firstEligible.retainedSupplement ? null : channelSteeringCompatibilityKey(firstEligible);
   const cohort = [firstEligible];
   if (compatibilityKey) {
     for (const candidate of prioritized.slice(1)) {
-      if (channelSteeringCompatibilityKey(candidate) !== compatibilityKey) break;
+      if (candidate.retainedSupplement || channelSteeringCompatibilityKey(candidate) !== compatibilityKey) break;
       cohort.push(candidate);
     }
   }
@@ -491,7 +498,7 @@ export function getDeliverableRuntimeMessages(
   }
 
   const activeTaskByExemption = new Map<string, boolean>();
-  const releasable = session.pendingMessages.filter((message) =>
+  const releasable = throughFirstSupplement(session.pendingMessages).filter((message) =>
     canReleaseRuntimeDeliveryBarrier(
       sessionName,
       session,
@@ -507,12 +514,16 @@ export function getDeliverableRuntimeMessages(
     ),
   );
   const deliverable = prioritizeHumanRuntimeMessages(releasable);
+  if (deliverable[0]?.retainedSupplement) return deliverable.slice(0, 1);
   const reports = getCompatibleProgressReports(deliverable);
   if (reports.length > 1) return reports;
   // These envelopes bind authority to one logical turn. Never let adjacent
   // messages borrow their channel binding or validated internal origin.
   const firstIsolatedTurnIndex = deliverable.findIndex(
-    (message) => message.yieldedRequest !== undefined || hasIsolatedRuntimeTurnEnvelope(message.launchPrompt),
+    (message) =>
+      message.retainedSupplement ||
+      message.yieldedRequest !== undefined ||
+      hasIsolatedRuntimeTurnEnvelope(message.launchPrompt),
   );
   const envelopeBounded =
     firstIsolatedTurnIndex === 0
@@ -605,6 +616,13 @@ export function isCloneSeedRuntimeMessage(message: RuntimeUserMessage): boolean 
   }
 }
 
+// Apply the ordering boundary before eligibility, priority and batching. An
+// earlier supplement waiting on its own barrier must not be skipped.
+function throughFirstSupplement(messages: RuntimeUserMessage[]): RuntimeUserMessage[] {
+  const index = messages.findIndex((message) => message.retainedSupplement);
+  return index < 0 ? messages : messages.slice(0, index + 1);
+}
+
 function prioritizeHumanRuntimeMessages(messages: RuntimeUserMessage[]): RuntimeUserMessage[] {
   for (let index = 0; index < messages.length; index++) {
     const message = messages[index]!;
@@ -679,6 +697,7 @@ function getCompatibleProgressReports(messages: RuntimeUserMessage[]): RuntimeUs
   const batch = [first];
   let bytes = Buffer.byteLength(first.message.content);
   for (const message of messages.slice(1, MAX_PROGRESS_BATCH_MESSAGES)) {
+    if (message.retainedSupplement) break;
     const next = progressReportEnvelope(message);
     bytes += Buffer.byteLength(message.message.content) + 2;
     if (!next || bytes > MAX_PROGRESS_BATCH_BYTES || !isDeepStrictEqual(envelope, next)) break;

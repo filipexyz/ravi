@@ -1,3 +1,4 @@
+import { peekLocalInboxItem } from "../../inbox/local-db.js";
 import { RuntimePromptSubscription } from "../../runtime/prompt-subscription.js";
 import { preserveRejectedRuntimeStart } from "../../runtime/start-admission-inbox.js";
 import { nats as promptEvents } from "../../nats.js";
@@ -537,6 +538,73 @@ describe("Slack thread lifecycle", () => {
       expect(payload.source?.actorType).toBe("agent");
       closeSlackThreadLifecycle({ childSessionKey: childKey });
       expect(threadBootstrapState(childKey, payload)).toBe("cancelled");
+    },
+  );
+
+  it.each(["admitted", "admitted with supplement", "pending"])(
+    "bootstrap admission lets a human reply after closure without reopening, root=%s",
+    async (mode) => {
+      const fixture = seedPendingCreation();
+      const publishPrompt = mock(async () => {});
+      await finalizeSlackThreadCreation(fixture.requestId, { publishPrompt, publishEvent: mock(async () => {}) });
+      const [name, root] = publishPrompt.mock.calls[0] as unknown as [string, RuntimeLaunchPrompt];
+      const key = getSlackThreadLifecycle(fixture.requestId)!.childSessionKey!;
+      const ran: RuntimeLaunchPrompt[] = [];
+      const subscription = new RuntimePromptSubscription({
+        isRunning: () => true,
+        canAcceptPrompt: () => true,
+        getStreamingSessionCount: () => 0,
+        markConsumerReady: () => {},
+        bootstrapState: threadBootstrapState,
+        bootstrapRunId: () => "first-run",
+        handlePrompt: async (_, prompt) => {
+          ran.push(prompt);
+        },
+      });
+      const events = spyOn(promptEvents, "emit").mockResolvedValue();
+      try {
+        const saved = preserveRejectedRuntimeStart({ key: "root", sessionName: name, prompt: root }).item;
+        const old =
+          mode !== "admitted"
+            ? preserveRejectedRuntimeStart({
+                key: "old",
+                sessionName: name,
+                prompt: { prompt: "old supplement" },
+                waitingForBootstrap: saved.id,
+              }).item
+            : undefined;
+        const previous = mode === "pending" ? [] : [root];
+        if (mode !== "pending") {
+          await subscription.resumeRetainedStarts();
+          expect(ran).toEqual([root]);
+          expect(peekLocalInboxItem(saved.id)?.status).toBe("done");
+          const now = Date.now();
+          getDb()
+            .prepare(
+              "INSERT INTO session_turns (turn_id,session_key,status,started_at,updated_at,run_id) VALUES ('first',?,'complete',?,?,'first-run')",
+            )
+            .run(key, now, now);
+        }
+        closeSlackThreadLifecycle({ childSessionKey: key });
+        expect(threadBootstrapState(key, root)).toBe("cancelled");
+        const fresh: RuntimeLaunchPrompt = {
+          prompt: "new human request",
+          deliveryBarrier: "after_response",
+          source: { channel: "slack", accountId: "a", chatId: "thread", actorType: "contact" },
+        };
+        const ack = mock(() => {});
+        await (subscription as any).dispatchPrompt(name, fresh, { ack, info: { streamSequence: 2 } });
+        expect(ran).toEqual([...previous, fresh]);
+        await subscription.resumeRetainedStarts();
+        await (subscription as any).dispatchPrompt(name, root, { ack, info: { streamSequence: 3 } });
+        await subscription.resumeRetainedStarts();
+        expect(ack).toHaveBeenCalledTimes(2);
+        if (old) expect(peekLocalInboxItem(old.id)?.status).toBe("archived");
+        expect(ran).toEqual([...previous, fresh]);
+        if (mode === "pending") expect(peekLocalInboxItem(saved.id)?.status).toBe("archived");
+      } finally {
+        events.mockRestore();
+      }
     },
   );
 

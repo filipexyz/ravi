@@ -215,8 +215,12 @@ export type RuntimeTurnOriginMetadata =
   | ChannelTurnOriginMetadata
   | SignalTurnOriginMetadata;
 
+/** Only the local resume coordinator can attach this queue constraint. Never read it from transport JSON. */
+export const retainedSupplement = Symbol("retainedSupplement");
+
 /** Prompt message structure */
 export interface PromptMessage {
+  [retainedSupplement]?: true;
   /** Trusted bridge producer reference; all authority is reloaded from its durable receipt. */
   _bridgeTurnId?: string;
   prompt: string;

@@ -326,6 +326,8 @@ export function markLocalInboxItem(
   options: {
     eventType?: string;
     snoozedUntil?: number | null;
+    /** Record the asynchronous outcome even if an operator abandoned the item meanwhile. */
+    preserveAbandonment?: boolean;
     actorType?: LocalInboxActorType;
     actorId?: string | null;
     payload?: Record<string, unknown>;
@@ -339,8 +341,8 @@ export function markLocalInboxItem(
       db.prepare(
         `UPDATE inbox_items
          SET status = ?, snoozed_until = ?, updated_at = ?
-         WHERE id = ?`,
-      ).run(status, options.snoozedUntil ?? null, now, id);
+         WHERE id = ? AND (? = 0 OR status NOT IN ('archived','dismissed'))`,
+      ).run(status, options.snoozedUntil ?? null, now, id, options.preserveAbandonment ? 1 : 0);
       const row = db.prepare(`SELECT * FROM inbox_items WHERE id = ?`).get(id) as LocalInboxItemRow | undefined;
       if (!row) throw new Error(`Inbox item not found: ${id}`);
       appendInboxEvent(id, options.eventType ?? status, {

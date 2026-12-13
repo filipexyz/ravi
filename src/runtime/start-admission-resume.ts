@@ -54,7 +54,11 @@ export interface RetainedStartResumeDeps {
    * Runs the saved prompt once inside the session's dispatch lane. A RuntimeStartCapacityError means no
    * provider handoff happened; any other error means the turn may have started and must not run again.
    */
-  runOnce(sessionName: string, prompt: RuntimeLaunchPrompt): Promise<void> | Promise<BootstrapConfirmation | undefined>;
+  runOnce(
+    sessionName: string,
+    prompt: RuntimeLaunchPrompt,
+    item: LocalInboxItem,
+  ): Promise<void> | Promise<BootstrapConfirmation | undefined>;
   /**
    * Runs `work` inside the session's dispatch lane, after the work already queued for it. The pass re-checks the
    * request and claims it there, so a live turn that started while it waited supersedes it. Default: no lane.
@@ -222,6 +226,7 @@ function closeRetainedStart(
   extra = {},
 ) {
   markLocalInboxItem(item.id, status, {
+    preserveAbandonment: true,
     eventType: `resume_${outcome}`,
     payload: { status, outcome, ...extra },
   });
@@ -321,7 +326,7 @@ export async function resumeRetainedStarts(deps: RetainedStartResumeDeps): Promi
         )
           return;
         claimed = true;
-        const result = await deps.runOnce(target.sessionName, envelope.prompt);
+        const result = await deps.runOnce(target.sessionName, envelope.prompt, item);
         if (result) confirmation = result;
       });
     } catch (error) {
@@ -331,6 +336,7 @@ export async function resumeRetainedStarts(deps: RetainedStartResumeDeps): Promi
       }
       if (error instanceof RuntimeStartCapacityError) {
         markLocalInboxItem(item.id, "open", {
+          preserveAbandonment: true,
           eventType: "resume_deferred",
           payload: { status: "open", outcome: "deferred", reason: error.capacity.reason },
         });

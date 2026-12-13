@@ -16,7 +16,7 @@ import { isBootstrap, retainedBootstrap, type BootstrapState } from "./start-adm
 import { configStore } from "../config-store.js";
 import { interceptOwnerClaimPrompt } from "./owner-claim-intake.js";
 import { DecisionDispatchRejectedError } from "../decisions/model.js";
-import { isThreadAttentionPrompt, assertThreadAttentionSession } from "./message-types.js";
+import { retainedSupplement, isThreadAttentionPrompt, assertThreadAttentionSession } from "./message-types.js";
 import { projectChannelRuntimeEvent } from "../channels/runtime-events.js";
 import { saveMessage } from "../db.js";
 import {
@@ -1110,7 +1110,8 @@ export class RuntimeSessionDispatcher {
     wakeRuntimeSessionIfDeliverable(sessionName, this.streamingSessions);
   }
 
-  async handlePrompt(sessionName: string, prompt: RuntimeLaunchPrompt): Promise<void> {
+  async handlePrompt(sessionName: string, prompt: RuntimeLaunchPrompt, supplement?: true): Promise<void> {
+    if (supplement) prompt = { ...prompt, [retainedSupplement]: true };
     if (this.credentialWaiter.has(sessionName)) this.dropCancelledCredentialBootstrap(sessionName);
     // An owner claim code a person sends in a direct message is read here, before any agent
     // or debounce sees it (spec permissions/owner-claim). Everything else goes on untouched.
@@ -1172,6 +1173,7 @@ export class RuntimeSessionDispatcher {
     if (
       !prompt._decisionDeliveryId &&
       !prompt._taskAssignmentId &&
+      !prompt[retainedSupplement] &&
       !isThreadAttentionPrompt(prompt) &&
       debounceMs &&
       debounceMs > 0 &&
@@ -3864,6 +3866,7 @@ export function canUseNativeRuntimeSteer(
 
   return (
     barrier === "after_tool" &&
+    !prompt?.[retainedSupplement] &&
     !hasIsolatedRuntimeTurnEnvelope(prompt) &&
     // Nothing is injected into a running trigger turn that lends its owner's authority.
     !triggerAuthorityLendsOwner(session.currentTurnAuthority?._triggerAuthority) &&
