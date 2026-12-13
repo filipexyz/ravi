@@ -1,3 +1,4 @@
+import { pinFixtureNats } from "./test/nats-fixture.js";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { sleep, spawn, which } from "bun";
 import { chmodSync, existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -298,6 +299,7 @@ describeWithServer("NATS role credentials against a real nats-server", () => {
       renderNatsServerConfig({ phase: "locked", credentials, port: await freePort(), jetstreamDir: join(dir, "js") }),
     );
     const previous = process.env.RAVI_STATE_DIR;
+    pinFixtureNats(dir, server.url);
     process.env.RAVI_STATE_DIR = dir;
     const { closeNats, connectNats, getNats } = await import("./nats.js");
     try {

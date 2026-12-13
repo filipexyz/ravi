@@ -1944,6 +1944,67 @@ describe("Slack thread asked for from a WhatsApp DM", () => {
     expect(getThreadCompletionDelivery(base.requestId, 1)).toMatchObject({ state: "refused", heldAt: 2 });
   });
 
+  it("fits the complete UTF-8 envelope and keeps the longest whole result prefix", () => {
+    seedPendingCreation({ origin });
+    const base = getSlackThreadLifecycle("slack-thread:req-1")!;
+    const note = "\n… (resultado cortado aqui; a íntegra está na thread do Slack)";
+    expect(COMPLETION_MAX_BYTES).toBe(64_000);
+    for (const [title, teamId, platformChatId] of [
+      ["Pesquisa em background", "T0WORKSPACE", "D0OPERATOR05"],
+      ["Ação 🐝", "T01", "D123"],
+    ] as const) {
+      const root = dbUpsertChat({
+        channel: "slack",
+        instanceId: "slack-home",
+        platformChatId,
+        chatType: "dm",
+        rawProvenance: { source: "slack.socket_mode", teamId },
+      });
+      const providerThreadId = "1796500000.000005";
+      const record = { ...base, initialPrompt: title, rootCanonicalChatId: root.id, platformChatId, providerThreadId };
+      const head = `Thread "${title}" concluída.\n`;
+      const tail = `\nLink: slack://channel?team=${teamId}&id=${platformChatId}&thread_ts=${providerThreadId}`;
+      const room = 64_000 - Buffer.byteLength(head + tail);
+      const cut = room - Buffer.byteLength(note);
+      const check = (closeResult: string, expectedBody: string) => {
+        const text = buildCompletionForAskingChat({ ...record, closeResult });
+        const expected = head + expectedBody + tail;
+        expect(Buffer.byteLength(text)).toBeLessThanOrEqual(64_000);
+        expect(Buffer.byteLength(text)).toBe(Buffer.byteLength(expected));
+        expect(text).toBe(expected);
+        expect(text).not.toContain("\uFFFD");
+        expect(Buffer.from(text).toString("utf8")).toBe(text);
+      };
+      for (const bytes of [0, 1, room - 1, room, room + 1, 63_999, 64_000, 64_001]) {
+        const result = "a".repeat(bytes);
+        check(result, bytes <= room ? result : "a".repeat(cut) + note);
+      }
+      for (const symbol of ["a", "ç", "漢", "🐝"]) {
+        const width = Buffer.byteLength(symbol);
+        const exact = "a".repeat(room - width) + symbol;
+        check(exact, exact);
+        // The cut falls before, inside or immediately after this symbol.
+        for (let available = 0; available <= width; available++) {
+          const prefix = "a".repeat(cut - available);
+          check(prefix + symbol + "x".repeat(80), prefix + (available === width ? symbol : "") + note);
+        }
+      }
+    }
+  });
+
+  it("keeps a four-byte character whole at the title abbreviation boundary", () => {
+    seedPendingCreation({ origin });
+    const base = getSlackThreadLifecycle("slack-thread:req-1")!;
+    for (const count of [77, 78]) {
+      const prefix = "x".repeat(count);
+      const title = prefix + "🐝" + "ab";
+      const text = buildCompletionForAskingChat({ ...base, initialPrompt: title, closeResult: "ok" });
+      expect(Buffer.byteLength(text)).toBeLessThanOrEqual(64_000);
+      expect(Buffer.from(text).toString("utf8")).toBe(text);
+      expect(text.startsWith(`Thread "${prefix}${count === 77 ? "🐝" : ""}…" concluída.\nok\n`)).toBe(true);
+    }
+  });
+
   it("keeps the whole completion under the transport limit, cutting only the result and never a character", () => {
     seedPendingCreation({ origin });
     const record = { ...getSlackThreadLifecycle("slack-thread:req-1")!, closeResult: "çã".repeat(16_370) };

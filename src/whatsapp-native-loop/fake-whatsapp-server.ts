@@ -286,13 +286,17 @@ export class FakeWhatsAppServer {
     }
   }
 
-  private accept(socket: Socket): void {
+  // The fragmentation regression feeds exact data events here, independent of TCP coalescing.
+  accept(socket: Socket): void {
     socket.setNoDelay(true);
+    // A TCP read can end inside a code point, including the read that carries the introduction.
+    const decoder = new TextDecoder();
     let intro = "";
     let connection: Connection | null = null;
     socket.on("data", (chunk) => {
+      const text = decoder.decode(chunk, { stream: true });
       if (!connection) {
-        intro += chunk.toString("utf8");
+        intro += text;
         const newline = intro.indexOf("\n");
         if (newline < 0) return;
         const first = JSON.parse(intro.slice(0, newline)) as { deviceDb: string; pid: number };
@@ -320,7 +324,7 @@ export class FakeWhatsAppServer {
         this.drain(connection);
         return;
       }
-      connection.buffer += chunk.toString("utf8");
+      connection.buffer += text;
       this.drain(connection);
     });
     socket.on("close", () => {

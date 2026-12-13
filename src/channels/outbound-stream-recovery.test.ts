@@ -1,3 +1,4 @@
+import { pinFixtureNats } from "../test/nats-fixture.js";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -158,6 +159,7 @@ describe("channel outbound recovery, process-level", () => {
 
   beforeEach(async () => {
     stateDir = await createIsolatedRaviState("ravi-outbound-recovery-");
+    pinFixtureNats(stateDir, url);
     delivered.length = 0;
     await connectNats(url, { explicit: true, retry: false });
   });
