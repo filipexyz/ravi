@@ -640,7 +640,14 @@ export async function recoverDaemonRestart(input: {
       } catch (error) {
         const refused = (error as { mayHaveRun?: boolean } | null)?.mayHaveRun === false;
         log.warn("Orphan transport did not return acceptance", { ...context, refused, error });
-        return commitAck(ack, refused);
+        try {
+          commitAck(ack, refused);
+        } catch (repairError) {
+          log.error("Orphan publication awaits reconciliation", { ...context, error: repairError });
+        }
+        // Settlement can wait behind an older receipt or fail after the
+        // consumer confirmed admission. Only the witness proves acceptance.
+        return ack.awaitingConfirmationSince == null || witnessedPublications.has(ack);
       }
       observeAcceptance(ack);
       try {
