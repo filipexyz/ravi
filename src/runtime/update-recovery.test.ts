@@ -24,6 +24,7 @@ import { answerDecisionRecord, askDecisionRecord, getDecision, getDecisionWaitSu
 import { recoverLostBackgroundTasks } from "./restart-background-tasks.js";
 import { listHandoffs, openHandoff } from "../handoffs/store.js";
 import {
+  dbObserveUpdateApproval,
   dbUpdateApprovalObservations,
   dbCreateContext,
   dbDeferUpdateQueue,
@@ -48,6 +49,7 @@ import {
   heartbeatRuntimeBootEpoch,
   createRuntimeTurnAttempt,
   getRuntimeTurnAttempt,
+  getRuntimeRecoveryRun,
   getRuntimeRecoveryClaimByCandidate,
   markRuntimeTurnAttemptSafety,
   terminalizeRuntimeTurnAttempt,
@@ -1223,6 +1225,203 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
           );
         },
       );
+
+      it.each([false, true])("releases the ordinary queue after a held claim (prior queue %s)", async (prior) => {
+        const s = scenario({ partialStop: true, approval: true, successor: prior });
+        if (prior) await s.boot();
+        else dbObserveUpdateApproval(s.f.snapshot.restartEpoch, sessionKey);
+        const epoch = prior ? "new-2" : "new-1";
+        ordinarySnapshot(s.now, true, epoch);
+        await s.boot("other");
+        s.pending();
+        await s.tick(true);
+        s.pending();
+        const claim = () => getRuntimeRecoveryClaimByCandidate("attempt:" + s.f.attemptId);
+        expect(claim()).toMatchObject({ status: "applied", result: { action: "none", reasonCode: "update_held" } });
+        const held = claim();
+        expect(dbHasDaemonRestartResumeDelivery(epoch, sessionKey)).toBe(false);
+        expect(dbListPendingRestartAcks()).toEqual([]);
+        s.settle();
+        await s.tick();
+        for (let pass = 0; pass < 3; pass++) {
+          if (pass) {
+            await s.boot("other");
+            await s.tick();
+          }
+          expect(s.f.messages.map((m) => m.message.content)).toEqual(prior ? ["later", "queued"] : ["queued"]);
+          expect(s.events).toEqual(prior ? ["queue", "queue"] : ["queue"]);
+          expect(dbGetDaemonRestartResumeDelivery(epoch, sessionKey)).toMatchObject({
+            deliveryKind: "resume",
+            decisionReason: "pending_only",
+          });
+          expect(dbListDeferredUpdateQueues()).toEqual([]);
+          expect(dbListPendingRestartAcks()).toEqual([]);
+          expect(claim()).toEqual(held);
+        }
+      });
+
+      for (const boundary of ["claim", "run"] as const) {
+        it.each(["confirmed", "withdrawn"] as const)(
+          "finishes one %s publication after interrupting " + boundary + " completion",
+          async (outcome) => {
+            const calls: string[] = [];
+            let confirm!: () => void;
+            const s = scenario({
+              partialStop: true,
+              onPublish: async (name, id, _payload, ack) => {
+                if (name !== sessionName) return;
+                calls.push(id ?? "snapshot");
+                confirm = ack!;
+                throw new Error("lost acknowledgement");
+              },
+            });
+            const claim = () => getRuntimeRecoveryClaimByCandidate("attempt:" + s.f.attemptId);
+            ordinarySnapshot(s.now, true);
+            await s.boot("other");
+            await s.tick(true);
+            expect(claim()).toBeNull();
+            const delivered = outcome === "confirmed";
+            if (delivered) confirm();
+            else {
+              heartbeatRuntimeBootEpoch({
+                bootEpoch: "new-1",
+                heartbeatAt: s.now + 180000,
+                leaseExpiresAt: s.now + 4200000,
+              });
+              s.advance(3600001);
+            }
+            const target = boundary === "claim" ? "runtime_recovery_claims" : "runtime_recovery_runs";
+            getDb().exec(`CREATE TEMP TRIGGER cut_settlement BEFORE UPDATE OF status ON ${target}
+            BEGIN SELECT RAISE(ABORT,'interrupted publication settlement'); END`);
+            try {
+              await s.tick();
+            } finally {
+              getDb().exec("DROP TRIGGER cut_settlement");
+            }
+            expect(
+              getDb()
+                .query("SELECT outcome FROM daemon_restart_orphan_publications WHERE attempt_id=?")
+                .get(s.f.attemptId),
+            ).toEqual({ outcome });
+            expect(s.timers.length).toBeGreaterThan(0);
+            const interrupted = claim();
+            await s.boot("other");
+            await s.tick();
+            const settled = claim();
+            expect(settled).toMatchObject({
+              status: delivered ? "applied" : "failed",
+              result: {
+                action: "none",
+                delivered,
+                restartEpoch: "new-1",
+                reasonCode: delivered ? "restart_event_delivered" : "restart_publication_withdrawn",
+              },
+            });
+            expect(getRuntimeRecoveryRun(settled!.recoveryRunId)).toMatchObject({
+              status: "complete",
+              summary: { attemptId: s.f.attemptId, outcome },
+            });
+            expect(interrupted).toBeNull();
+            await s.boot("other");
+            await s.tick();
+            expect(claim()).toEqual(settled);
+            expect(
+              getDb()
+                .query("SELECT count(*) AS n FROM runtime_recovery_candidates WHERE attempt_id=?")
+                .get(s.f.attemptId),
+            ).toEqual({ n: 1 });
+            expect(dbHasDaemonRestartResumeDelivery("new-1", sessionKey)).toBe(delivered);
+            expect(dbListPendingRestartAcks()).toEqual([]);
+            expect(calls).toEqual(["snapshot"]);
+            expect(reports()).toEqual([]);
+          },
+        );
+      }
+
+      it.each([
+        "early",
+        "refused",
+        "same-ack",
+        "same-expire",
+        "restart-ack",
+        "restart-expire",
+        "cross-ack",
+        "cross-expire",
+      ] as const)("keeps the leased caller notice and its orphan mutually exclusive (%s)", async (mode) => {
+        const calls: string[] = [];
+        let queued!: RuntimeLaunchPrompt;
+        let confirm!: () => void;
+        const s = scenario({
+          partialStop: true,
+          ordinaryResume: true,
+          onPublish: async (name, id, payload, ack) => {
+            if (name === "other") return;
+            const meta = payload?._daemonRestartResume;
+            calls.push([name, meta?.sessionKey, meta?.restartEpoch, id ?? "caller"].join("/"));
+            if (id) return;
+            if (mode === "refused") throw Object.assign(new Error("unsent"), { mayHaveRun: false });
+            queued = payload!;
+            confirm = ack!;
+            if (mode !== "early") throw new Error("submitted without ACK");
+          },
+        });
+        const record = (step: string) => {
+          console.log(
+            "N4",
+            JSON.stringify({
+              mode,
+              step,
+              calls,
+              acks: dbListPendingRestartAcks(),
+              a: dbGetDaemonRestartResumeDelivery("new-1", sessionKey),
+              b: dbGetDaemonRestartResumeDelivery("new-2", sessionKey),
+              claim: getRuntimeRecoveryClaimByCandidate("attempt:" + s.f.attemptId)?.result,
+              admitted: s.f.messages.length,
+            }),
+          );
+        };
+        const cross = mode.startsWith("cross");
+        const restart = mode.startsWith("restart");
+        const expire = mode.endsWith("expire");
+        await s.boot("caller");
+        record("caller");
+        if (cross) await s.boot("other");
+        await s.tick(true);
+        record("lease");
+        if (restart) await s.boot("other");
+        if (expire) {
+          heartbeatRuntimeBootEpoch({
+            bootEpoch: cross || restart ? "new-2" : "new-1",
+            heartbeatAt: s.now + 180000,
+            leaseExpiresAt: s.now + 4200000,
+          });
+          s.advance(3600001);
+          await s.tick();
+          record("withdrawal");
+          await s.f.publish(sessionName, queued);
+          confirm();
+        } else if (mode.endsWith("ack")) {
+          confirm();
+          await s.tick();
+        }
+        record("after witness");
+        await s.boot("other");
+        await s.tick();
+        record("after reboot");
+        const prefix = sessionName + "/" + sessionKey + "/new-1/";
+        expect(calls).toEqual(
+          mode === "refused" ? [prefix + "caller", prefix + "orphan:" + s.f.attemptId] : [prefix + "caller"],
+        );
+        expect(dbListPendingRestartAcks()).toEqual([]);
+        expect(dbHasDaemonRestartResumeDelivery("new-2", sessionKey)).toBe(false);
+        if (expire) {
+          expect(dbGetDaemonRestartResumeDelivery("new-1", sessionKey)).toBeNull();
+          expect(s.f.messages).toEqual([]);
+        } else
+          expect(dbGetDaemonRestartResumeDelivery("new-1", sessionKey)?.decisionReason).toBe(
+            mode === "refused" ? "resume_loop" : "missing_snapshot",
+          );
+      });
 
       it("rolls back the reservation when the leased attempt cannot bind", async () => {
         const calls: string[] = [];
