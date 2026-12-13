@@ -51,14 +51,11 @@ describe("the bunfig preload", () => {
   /** A child `bun test` from the repo root, as a contributor or the ravi-stress container would run it. */
   function runChild(home: string, stateDir: string | undefined) {
     const marker = join(home, "marker.json");
-    const env: Record<string, string> = {};
-    for (const [key, value] of Object.entries(process.env)) {
-      if (value !== undefined && !key.startsWith("RAVI_")) env[key] = value;
-    }
+    const env: Record<string, string> = { NATS_URL: "nats://ambient.invalid:4222", TMPDIR: home };
     env.HOME = home;
     env.RAVI_STATE_ISOLATION_MARKER = marker;
     if (stateDir !== undefined) env.RAVI_STATE_DIR = stateDir;
-    const result = spawnSync(process.execPath, ["test", "src/test/state-isolation.child.test.ts"], {
+    const result = spawnSync(process.execPath, ["--no-env-file", "test", "src/test/state-isolation.child.test.ts"], {
       cwd: repoRoot,
       env,
       encoding: "utf8",

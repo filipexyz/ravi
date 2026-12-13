@@ -123,6 +123,28 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
+it("identifies a release for the broker only while it is outside a checkout or worktree", () => {
+  const options = fixture();
+  installRelease(options);
+  const release = join(options.homeDir, "release");
+  const probe = () => {
+    const source = `import { isInstalledRaviPackage } from ${JSON.stringify(options.modulePath)};
+      console.log(isInstalledRaviPackage());`;
+    const result = spawnSync(process.execPath, ["--no-env-file", "-e", source], {
+      env: { HOME: options.homeDir, TMPDIR: options.homeDir },
+      encoding: "utf8",
+    });
+    expect(result.status, result.stderr).toBe(0);
+    return result.stdout.trim();
+  };
+  expect(probe()).toBe("true");
+  writeFileSync(join(release, ".git"), "gitdir: /fixture/worktree");
+  expect(probe()).toBe("false");
+  rmSync(join(release, ".git"));
+  mkdirSync(join(release, "src"));
+  expect(probe()).toBe("false");
+});
+
 it("refuses implicit real state before opening SQLite, including explicit real state and inherited PM2 env", () => {
   const options = fixture();
   const root = join(options.homeDir, ".ravi");
