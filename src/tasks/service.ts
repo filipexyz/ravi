@@ -3175,7 +3175,7 @@ export async function dispatchTask(taskId: string, input: DispatchTaskInput | Vm
   return dispatchLocalTask(taskId, input);
 }
 
-export async function dispatchLocalTask(taskId: string, input: DispatchTaskInput, guard?: () => void) {
+export function dispatchLocalTask(taskId: string, input: DispatchTaskInput, guard?: () => void) {
   const plan = prepareLocalTask(taskId, input);
   const admitted = getDb()
     .transaction(() => {

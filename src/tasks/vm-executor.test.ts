@@ -95,9 +95,11 @@ it("observes a lost receipt by key, including while local dispatch races", async
     await submit(e);
     throw new Error("lost reply");
   };
+  // Attach both rejection handlers in this turn, regardless of which
+  // executor's promise settles first.
   const first = dispatchTask(task.id, vm);
-  await expect(dispatchTask(task.id, { agentId: "tester", sessionName: "local-copy" })).rejects.toThrow("delegated");
-  await expect(first).rejects.toThrow("lost reply");
+  const local = dispatchTask(task.id, { agentId: "tester", sessionName: "local-copy" });
+  await Promise.all([expect(first).rejects.toThrow("lost reply"), expect(local).rejects.toThrow("delegated")]);
   expect(getSessionByName("local-copy")).toBeFalsy();
   await expect(dispatchTask(task.id, { ...vm, input: { ...vm.input, line: 9 } })).rejects.toThrow("binding");
   expect(await dispatchTask(task.id, vm)).toMatchObject({ runId: "run-1" });
