@@ -28,6 +28,7 @@ export interface WatchCreateResult {
 
 export function listWatchRecords(input: {
   provider?: string | null;
+  resourceRef?: string;
   status?: WatchStatus | "all" | null;
   limit?: number;
   offset?: number;

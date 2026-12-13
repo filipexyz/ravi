@@ -215,7 +215,12 @@ describe("thread follow handoff delivery", () => {
           follow: {
             listWatches: () => ({ items: watches }) as never,
             createWatch: async (input) => {
-              const watch = { ...input, id: `api-${input.placement ?? "console"}`, status: "active" } as WatchRecord;
+              const watch = {
+                ...input,
+                createdAt: 1,
+                id: `api-${input.placement ?? "console"}`,
+                status: "active",
+              } as WatchRecord;
               watches.push(watch);
               return { watch, createdRemote: false };
             },

@@ -1,3 +1,4 @@
+import { spawnSync } from "bun";
 import { afterEach, beforeEach, expect, it } from "bun:test";
 import {
   copyFileSync,
@@ -14,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LocalWatchSnapshot } from "./local-events.js";
 import {
+  watchStateErrorCode,
   beginLocalWatchGeneration,
   inspectLocalWatchState,
   inventoryLocalWatchState,
@@ -159,4 +161,32 @@ it("installs an initial cursor without clobbering a winner after the last existe
   expect(won).toBe(true);
   expect(openLocalWatchState(watch, root).previous?.comments).toEqual({});
   expect(readdirSync(dir)).toEqual(["watch_1.100.json"]);
+});
+
+it("ships the guide and standalone tool and rejects nonexistent offline roots before any action", () => {
+  const pkg = JSON.parse(readFileSync(join(import.meta.dir, "../../package.json"), "utf8"));
+  expect(pkg.files).toContain("dist/bundle/");
+  expect(pkg.scripts.build).toContain("bun run build:watch-state");
+  for (const suffix of ["js", "md"])
+    expect(pkg.scripts["build:watch-state"]).toContain("dist/bundle/watch-local-state." + suffix);
+  const script = join(import.meta.dir, "../../scripts/watch-local-state.ts");
+  const run = (...args: string[]) =>
+    spawnSync([process.execPath, "--no-env-file", "--config=/dev/null", script, ...args], {
+      cwd: root,
+      env: { HOME: root, PATH: process.env.PATH },
+    });
+  const missing = join(root, "typo");
+  for (const args of [[], ["watch_1", "100"], ["watch_1", "100", "--execute", "fresh", "-", "-"]]) {
+    const result = run(missing, ...args);
+    expect(result.exitCode).not.toBe(0);
+    expect(result.stderr.toString()).toContain("existing state directory");
+    expect(existsSync(missing)).toBe(false);
+  }
+  expect(JSON.parse(run(root).stdout.toString()).map((entry: { files: unknown[] }) => entry.files)).toEqual([[], []]);
+  expect(JSON.parse(run(root, "watch_1", "100").stdout.toString()).status).toBe("empty");
+});
+
+it("keeps unknown state diagnostics private", () => {
+  expect(watchStateErrorCode(new Error("private filesystem detail"))).toBe("WATCH_STATE_IO");
+  expect(watchStateErrorCode(new Error("WATCH_STATE_INVALID: private data"))).toBe("WATCH_STATE_INVALID");
 });

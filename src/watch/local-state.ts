@@ -207,6 +207,24 @@ export function beginLocalWatchGeneration(watch: Generation, root = getRaviState
   if (info.status !== "empty") reconcileLocalWatchState(watch, root, info.sources, "fresh");
 }
 
+export function watchStateErrorCode(error: unknown): string {
+  const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  const code = /^WATCH_STATE_[A-Z_]+(?=:|$)/.exec(message)?.[0];
+  return code ?? "WATCH_STATE_IO";
+}
+
+/** Probe the exact poll cursor, including before the first tick. Never bind or advance it.
+ * A persisted pause requires a successful poll, even if the files are now readable. */
+export function localWatchPauseCode(watch: Generation & Pick<WatchRecord, "lastErrorCode">): string | null {
+  if (watch.lastErrorCode?.startsWith("WATCH_STATE_")) return watchStateErrorCode(watch.lastErrorCode);
+  try {
+    openLocalWatchState(watch);
+    return null;
+  } catch (error) {
+    return watchStateErrorCode(error);
+  }
+}
+
 export function openLocalWatchState(watch: Generation, root = getRaviStateDir()) {
   const owner = generation(watch);
   const current = load(owner, root);

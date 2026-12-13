@@ -199,6 +199,14 @@ second trigger runner.
   scoped to its installation DB path, with local producer running state and
   a fingerprint of its loaded subscription. Publication MUST confirm that
   fingerprint matches the desired follow, not merely that a DB row exists.
+- Producer eligibility MUST also require a readable generation cursor and
+  no persisted WATCH_STATE_* pause. Probe the current files read-only even
+  before the first tick. A genuinely empty history is a valid starting point.
+  Maintenance MUST count a paused producer as unavailable and preserve its
+  row, generation and files, including during catalog changes and orphan
+  cleanup. Neither maintenance nor publication may infer a binding.
+  Retry after recovery MUST reuse the selected watch and trigger when their
+  configuration still matches.
 - The follow subscription MUST use `ravi.watch.github.>`: NATS `*` matches
   one token and cannot receive `pull_request.opened` or `workflow_run.completed`.
   Reconciliation MUST repair an existing selected follow's obsolete topic;
@@ -269,7 +277,11 @@ second trigger runner.
   Already submitted sends cannot be recalled.
 - The same identity check MUST apply before each provider call, during cursor
   advancement and between sends. A changed updatedAt invalidates the in-flight
-  poll while the generation cursor survives an ordinary edit. The 20-second
+  poll while the generation cursor survives an ordinary edit. Configuration
+  edits and status changes MUST advance updatedAt even within one millisecond
+  or on a clock rollback. Health and event marks leave this revision intact.
+  An edit after advance suppresses any remaining sends, including the first
+  if none has started. The 20-second
   per-call limit and child shutdown rules in watch/connectors/github apply
   to the last call as well. A stop after advancement ends the batch, with no
   retry of its unsent remainder and no replay of its sent prefix.
@@ -277,3 +289,9 @@ second trigger runner.
   matching active row without changing its configured status. A successful
   advance clears that health signal. Releases MUST carry a standalone
   offline inventory and reconciliation tool and this domain's runbook.
+- Each uninterrupted tick MUST consider every active local GitHub watch,
+  including rows beyond the first listing page. Console coverage MUST be
+  rechecked for the same repository regardless of ordering or page size.
+- The offline tool MUST require an existing absolute directory for inventory,
+  inspection and binding. An empty directory is valid. A missing root MUST
+  fail without creating it.

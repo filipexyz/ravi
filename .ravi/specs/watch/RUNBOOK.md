@@ -15,7 +15,13 @@ primitive. Success requires the existing live runner to confirm its local CI
 producer and loaded trigger configuration. The JSON result includes both
 SHAs, PR URL and watch/trigger IDs. See `cli/pr` for limits and error recovery.
 
-After a partial failure, repeat with the same `--expect-sha` in the same session.
+If publication reports paused local polling, the PR can already exist while
+CI delivery is unavailable. Check the PR directly until recovery. Follow the
+local snapshot upgrade procedure below. A persisted warning remains through
+a failed provider call even after the files have been repaired. Wait for a
+successful cursor advance before retrying. Do not recreate the producer.
+
+After recovery from a partial failure, repeat with the same `--expect-sha` in the same session.
 The PR/follow are reused; do not create another trigger or reinstate Review Gate.
 Record independent current-head review in the PR description before merge.
 
@@ -128,8 +134,14 @@ a monitor to bypass a warning.
 Before rollout, take a consistent backup of the watch rows and the entire
 `watch-local` tree. Work on a private offline copy with no pollers or other
 writers. Keep files with their installation. Never delete or flatten a directory.
-Do not deploy until every active local watch with legacy files has a resolution.
+Publishing a candidate does not perform this check on any installation.
+Resolve each active local watch with legacy files before switching releases.
+An installation that updates early will pause those monitors and cannot
+confirm their CI follows until recovery.
 
+Verify that the offline copy belongs to the intended installation. A missing
+root is rejected. An empty existing directory is valid, so compare the expected
+inventory even when the tool reports no files.
 Set `ROOT` to the absolute installation state root of that copy and `PKG`
 to the extracted package directory containing package.json. The first command lists file metadata only in the two known directories.
 It counts unrecognized entries separately. Unmatched IDs, retired generations

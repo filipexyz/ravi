@@ -555,7 +555,9 @@ function printWatchSummary(watch: WatchRecord): void {
   console.log(`  Placement:  ${watch.placement}`);
   console.log(`  Status:     ${watchStatus(watch)}`);
   if (pausedForHistory(watch)) {
-    console.log("  Check local history before resuming. See the packaged watch-local-state.md guide.");
+    console.log(
+      "  Check local history before resuming. See dist/bundle/watch-local-state.md in the installed package.",
+    );
   }
   console.log(`  Events:     ${watch.eventTypes.join(", ") || "(none)"}`);
   console.log(`  Subjects:`);

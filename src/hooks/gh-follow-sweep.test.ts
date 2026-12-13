@@ -447,8 +447,18 @@ describe("gh follow maintenance", () => {
         [
           {
             id: "w_managed",
+            createdAt: 1,
             placement: "local",
             status: "active",
+            resourceRef: "o/r",
+            filters: { managedBy: "gh-follow" },
+          },
+          {
+            id: "paused",
+            createdAt: 1,
+            placement: "local",
+            status: "active",
+            lastErrorCode: "WATCH_STATE_UNBOUND",
             resourceRef: "o/r",
             filters: { managedBy: "gh-follow" },
           },
@@ -468,9 +478,17 @@ describe("gh follow maintenance", () => {
   it("keeps the managed watch while a subscription or a pending still needs it", async () => {
     const removed: string[] = [];
     const watches = [
-      { id: "w_a", placement: "local", status: "active", resourceRef: "o/r", filters: { managedBy: "gh-follow" } },
+      {
+        id: "w_a",
+        createdAt: 1,
+        placement: "local",
+        status: "active",
+        resourceRef: "o/r",
+        filters: { managedBy: "gh-follow" },
+      },
       {
         id: "w_b",
+        createdAt: 1,
         placement: "local",
         status: "active",
         resourceRef: "o/pending",
@@ -556,6 +574,7 @@ describe("gh follow maintenance", () => {
         [
           {
             id: "w_live",
+            createdAt: 1,
             placement: "local",
             status: "active",
             resourceRef: "o/live",
@@ -563,6 +582,7 @@ describe("gh follow maintenance", () => {
           },
           {
             id: "w_dead",
+            createdAt: 1,
             placement: "local",
             status: "active",
             resourceRef: "o/dead",

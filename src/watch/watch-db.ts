@@ -62,8 +62,8 @@ function saveWatch(input: WatchUpsertInput): WatchRecord {
   // nenhum watch local nascia e o CI ficava mudo.
   const existing = getWatchRow(id);
   const reviving = existing !== null && existing.deleted_at !== null;
-  // A deterministic ID may be revived twice within one clock tick.
-  const now = reviving ? Math.max(Date.now(), existing.created_at + 1) : Date.now();
+  // Configuration revisions must advance even on equal or regressing clocks.
+  const now = existing ? Math.max(Date.now(), existing.updated_at + 1, existing.created_at + 1) : Date.now();
   if ((!existing || reviving) && input.placement === "local") beginLocalWatchGeneration({ id, createdAt: now });
   // Uma linha soft-deleted tem status `deleted`. Reaproveitar esse status na
   // revivência produziria um watch com `deleted_at` nulo e status `deleted`,
@@ -169,6 +169,7 @@ function getWatchRow(id: string): WatchRow | null {
 
 export function listWatches(input: {
   provider?: string | null;
+  resourceRef?: string;
   status?: WatchStatus | "all" | null;
   limit?: number;
   offset?: number;
@@ -179,6 +180,10 @@ export function listWatches(input: {
   if (input.provider) {
     where.push("provider = ?");
     params.push(input.provider);
+  }
+  if (input.resourceRef !== undefined) {
+    where.push("resource_ref = ?");
+    params.push(input.resourceRef);
   }
   if (input.status && input.status !== "all") {
     where.push("status = ?");
@@ -192,7 +197,7 @@ export function listWatches(input: {
   const limit = input.limit ?? 50;
   const offset = input.offset ?? 0;
   const rows = getDb()
-    .prepare(`SELECT * FROM watches ${whereSql} ORDER BY created_at DESC LIMIT ? OFFSET ?`)
+    .prepare(`SELECT * FROM watches ${whereSql} ORDER BY created_at DESC, id LIMIT ? OFFSET ?`)
     .all(...params, limit, offset) as WatchRow[];
   return {
     total: totalRow?.total ?? 0,
@@ -209,13 +214,14 @@ export function listWatches(input: {
  * marcava nada, então `ravi watch list` mostrava `lastEventAt: null` para um watch
  * que estava publicando. A camada de cima mentia sobre a de baixo.
  */
-export function markWatchEventDelivered(id: string, at: Date = new Date(), createdAt?: number): boolean {
+export function markWatchEventDelivered(watch: WatchRecord, at: Date = new Date()): boolean {
   ensureWatchSchema();
   getDb()
     .prepare(
-      "UPDATE watches SET last_event_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL AND (? IS NULL OR created_at = ?)",
+      `UPDATE watches SET last_event_at = ? WHERE id = ? AND deleted_at IS NULL
+       AND status = 'active' AND placement = 'local' AND created_at = ? AND updated_at = ?`,
     )
-    .run(at.toISOString(), Date.now(), id, createdAt ?? null, createdAt ?? null);
+    .run(at.toISOString(), watch.id, watch.createdAt, watch.updatedAt);
   return getDbChanges() > 0;
 }
 
@@ -261,7 +267,7 @@ export function updateWatchStatus(id: string, status: Exclude<WatchStatus, "dele
   getDb()
     .prepare(
       `UPDATE watches
-       SET status = ?, updated_at = ?, disabled_at = ?
+       SET status = ?, updated_at = MAX(updated_at + 1, ?), disabled_at = ?
        WHERE id = ? AND deleted_at IS NULL`,
     )
     .run(status, now, status === "disabled" ? now : null, id);
@@ -275,7 +281,7 @@ export function deleteWatch(id: string): boolean {
   const now = Date.now();
   getDb()
     .prepare(
-      "UPDATE watches SET status = 'deleted', deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL",
+      "UPDATE watches SET status = 'deleted', deleted_at = ?, updated_at = MAX(updated_at + 1, ?) WHERE id = ? AND deleted_at IS NULL",
     )
     .run(now, now, id);
   return getDbChanges() > 0;

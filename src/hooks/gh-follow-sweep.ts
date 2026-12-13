@@ -25,6 +25,7 @@ import {
 } from "../triggers/index.js";
 import { validateFilter } from "../triggers/filter.js";
 import { removeWatch as removeWatchOperation, listWatchRecords } from "../watch/index.js";
+import { localWatchPauseCode } from "../watch/local-state.js";
 import type { WatchRecord } from "../watch/types.js";
 import { nats } from "../nats.js";
 import { logger } from "../utils/logger.js";
@@ -94,7 +95,7 @@ export function selectOrphanGhFollowWatches(watches: WatchRecord[], remainingTri
   return watches.filter((watch) => {
     if (watch.placement !== "local" || watch.status !== "active") return false;
     if (!isGhFollowManagedWatch(watch)) return false;
-    return !remainingTriggerRepos.has(watch.resourceRef);
+    return !remainingTriggerRepos.has(watch.resourceRef) && !localWatchPauseCode(watch);
   });
 }
 

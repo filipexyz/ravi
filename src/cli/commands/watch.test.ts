@@ -555,6 +555,8 @@ it("shows paused polling beside the affected watch and keeps the configured stat
     buildWatch(),
     buildWatch({ id: "needs-review", lastErrorCode: "WATCH_STATE_UNBOUND" }),
     buildWatch({ id: "inactive-row", status: "disabled", lastErrorCode: "WATCH_STATE_UNBOUND" }),
+    buildWatch({ id: "remote-row", placement: "console", lastErrorCode: "WATCH_STATE_IO" }),
+    buildWatch({ id: "provider-row", lastErrorCode: "PROVIDER_FAILURE" }),
   ];
   const lines: string[] = [];
   const log = console.log;
@@ -564,9 +566,11 @@ it("shows paused polling beside the affected watch and keeps the configured stat
     expect(lines.find((line) => line.includes("watch-gh-1"))).toContain("active");
     expect(lines.find((line) => line.includes("needs-review"))).toContain("polling paused (WATCH_STATE_UNBOUND)");
     expect(lines.find((line) => line.includes("inactive-row"))).toContain("disabled");
+    expect(lines.find((line) => line.includes("remote-row"))).toContain("active");
+    expect(lines.find((line) => line.includes("provider-row"))).toContain("active");
     expect(page.items[1]).toMatchObject({ status: "active", lastErrorCode: "WATCH_STATE_UNBOUND" });
     commands.show("needs-review");
-    expect(lines.join("\n")).toContain("watch-local-state.md");
+    expect(lines.join("\n")).toContain("dist/bundle/watch-local-state.md");
     lines.length = 0;
     watchStore[1]!.lastErrorCode = null;
     commands.show("needs-review");

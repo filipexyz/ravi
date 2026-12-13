@@ -133,3 +133,14 @@ synthetic GitHub observations and a recording publisher only.
   disposable worktree. Verify the extracted dist/bundle/watch-local-state.js
   can inventory a temporary root without src or node_modules and that
   dist/bundle/watch-local-state.md includes the individual verification steps.
+- With 51 active rows split across local and Console, check the oldest local
+  producer reports unbound history on two ticks. Hold the clock still during
+  rename and disable/enable. A stale read cannot advance or emit, and the
+  next read emits once. Check a second SQLite writer is excluded during advance.
+- Test an existing empty directory and an absent directory for the offline tool.
+  No action may create the missing root. Check the build includes both artifacts.
+- Run gh-pr-publish, gh-watch and gh-follow-sweep tests in isolated state.
+  With an unbound or changed source, ensure maintenance preserves the producer
+  and publication never confirms a follow. Repeat before the first poll and
+  after diagnosis. After explicit fixture binding and a healthy tick, verify
+  the same IDs, one outcome and one completed event.

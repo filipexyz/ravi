@@ -82,3 +82,5 @@ Compare healthy and blocked rows in list, show and compact JSON. A local
 WATCH_STATE_UNBOUND row shows polling paused and points to the packaged
 guide in show. Verify the message disappears after a healthy poll and a
 disabled watch keeps its disabled label.
+Check the full guide path, a Console watch with a similar code and a local
+provider failure. Neither control should show a local history pause.

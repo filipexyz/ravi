@@ -464,6 +464,33 @@ describe("gh watch follow", () => {
     expect(result).toMatchObject({ ciWatchId: "local_new", ciWatchReused: false });
   });
 
+  it("preserves paused managed watches through catalog changes and maintenance", async () => {
+    for (const status of ["disabled", "active"] as const) {
+      const writes: string[] = [];
+      const paused = watch({
+        status,
+        placement: "local",
+        filters: { managedBy: "gh-follow" },
+        lastErrorCode: "WATCH_STATE_UNBOUND",
+        eventTypes: status === "disabled" ? LOCAL_TYPES : ["pull_request.opened"],
+      });
+      const result = await ensureFollowWatchProducer("o/r", {
+        listWatches: () => ({ items: [paused] }) as never,
+        localEventTypes: () => LOCAL_TYPES,
+        createWatch: async () => {
+          writes.push("create");
+          return { watch: paused, createdRemote: false };
+        },
+        removeWatch: async () => {
+          writes.push("remove");
+          return true;
+        },
+      });
+      expect(writes).toEqual([]);
+      expect(result).toMatchObject({ ciWatchId: null, ciWatchError: "WATCH_STATE_UNBOUND" });
+    }
+  });
+
   it("reconciles the producer to the current event set on every maintenance pass", async () => {
     const created: string[][] = [];
     const result = await ensureFollowWatchProducer("o/r", {

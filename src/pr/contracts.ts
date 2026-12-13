@@ -70,6 +70,7 @@ export const partialSchema = z.object({
   refPublished: z.boolean(),
   prNumber: z.number().int().positive().nullable(),
   uncertain: z.boolean(),
+  localPollingPaused: z.literal(true).optional(),
 });
 /** Where a publication was when its budget ran out. Uploaded counts are objects GitHub confirmed in this attempt. */
 export const timeoutSchema = z.object({
@@ -167,7 +168,12 @@ const PUBLICATION_RECOVERY_ACTIONS: ReadonlyMap<string, string> = new Map([
 /** Every code with its own next step; each also has its own headline (`publicationFailureHeadline`). */
 export const PUBLICATION_RECOVERY_CODES: readonly string[] = [...PUBLICATION_RECOVERY_ACTIONS.keys()];
 
-export function publicationRecoveryAction(code: string): string {
+export const PAUSED_CI_RECOVERY =
+  "See dist/bundle/watch-local-state.md in the installed package. After a successful poll, rerun the same publication with --expect-sha.";
+
+export function publicationRecoveryAction(code: string, details: Record<string, unknown> = {}): string {
+  if (code === "PR_PUBLICATION_INCOMPLETE" && partialSchema.safeParse(details.partial).data?.localPollingPaused)
+    return PAUSED_CI_RECOVERY;
   return (
     PUBLICATION_RECOVERY_ACTIONS.get(code) ??
     "Inspect ravi pr publish --help and correct the reported condition before retrying."
@@ -198,7 +204,9 @@ export function publicationFailureHeadline(code: string, details: Record<string,
     case "PR_PUBLICATION_INCOMPLETE": {
       const partial = partialSchema.safeParse(details.partial);
       if (!partial.success) return "pr publish stopped before it finished; part of it may already be on GitHub.";
-      const { phase, refPublished, prNumber } = partial.data;
+      const { phase, refPublished, prNumber, localPollingPaused } = partial.data;
+      if (localPollingPaused)
+        return `Local CI polling is paused. pr publish stopped in phase ${phase}${prNumber ? ` (PR #${prNumber})` : ""}.`;
       return `pr publish stopped in phase ${phase}${refPublished ? ", after the branch reached GitHub" : ""}${prNumber ? ` (PR #${prNumber})` : ""}.`;
     }
     case "RUNTIME_CONTEXT_INACTIVE":

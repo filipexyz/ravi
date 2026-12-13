@@ -94,22 +94,23 @@ describe("watch db upsert over soft-deleted rows", () => {
 
   it("starts a fresh lifecycle: previous metrics and snapshot stay out of the revived watch", () => {
     const original = upsertWatch(localWatch());
-    markWatchEventDelivered(DETERMINISTIC_ID);
+    expect(markWatchEventDelivered(original)).toBe(true);
     openLocalWatchState(original, stateDir).advance({ version: 1, pullRequests: {}, workflowRuns: {} });
     deleteWatch(DETERMINISTIC_ID);
     const revived = upsertWatch(localWatch());
     expect(revived.lastEventAt).toBeNull();
     expect(openLocalWatchState(revived, stateDir).previous).toBeNull();
     expect(openLocalWatchState(original, stateDir).previous).not.toBeNull();
-    expect(markWatchEventDelivered(original.id, new Date(), original.createdAt)).toBe(false);
+    expect(markWatchEventDelivered({ ...original, updatedAt: revived.updatedAt })).toBe(false);
   });
 
   it("keeps normal updates untouched when the row is not deleted", () => {
-    upsertWatch(localWatch());
-    markWatchEventDelivered(DETERMINISTIC_ID);
+    const original = upsertWatch(localWatch());
+    expect(markWatchEventDelivered(original)).toBe(true);
     const createdAt = getWatch(DETERMINISTIC_ID)!.createdAt;
 
     const updated = upsertWatch(localWatch({ name: "renamed" }));
+    expect(markWatchEventDelivered(original)).toBe(false);
     expect(updated.name).toBe("renamed");
     expect(updated.createdAt).toBe(createdAt);
     expect(updated.lastEventAt).not.toBeNull();

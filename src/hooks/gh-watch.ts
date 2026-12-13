@@ -39,6 +39,7 @@ import {
   removeWatch as removeWatchOperation,
 } from "../watch/index.js";
 import { WORKFLOW_CONCLUSIONS_WITH_OUTCOME_EVENT } from "../watch/local-events.js";
+import { localWatchPauseCode } from "../watch/local-state.js";
 import type { WatchRecord } from "../watch/types.js";
 import { addPendingGhFollow, type PendingGhFollow } from "./gh-follow-pending.js";
 
@@ -126,6 +127,7 @@ export interface GhWatchFollowResult {
   /** Watch local que cobre CI e comentários. Sem ele o follow só vê ciclo de vida. */
   ciWatchId?: string | null;
   ciWatchReused?: boolean;
+  ciWatchError?: string;
   triggerId?: string;
   triggerReused?: boolean;
   /** Acompanhamento antigo que recebeu instrução/filtro atualizados nesta passagem. */
@@ -801,23 +803,27 @@ export async function ensureRepoWatch(
     localEventTypes?: () => string[];
     removeWatch?: (id: string) => Promise<boolean>;
   } = {},
-): Promise<{ watchId: string | null; reused: boolean; ciWatchId: string | null; ciWatchReused: boolean }> {
+): Promise<LocalProducer & { watchId: string | null; reused: boolean }> {
   const create = deps.createWatch ?? createWatch;
-  const activeWatches = listActiveRepoWatches(repo, deps.listWatches ?? listWatchRecords);
-  const { ciWatchId, ciWatchReused } = await reconcileLocalWatch(repo, activeWatches, deps);
-  if (deps.localOnly) return { watchId: ciWatchId, reused: ciWatchReused, ciWatchId, ciWatchReused };
-  const anyWatch = activeWatches[0];
+  const watches = listRepoWatches(repo, deps.listWatches ?? listWatchRecords);
+  const producer = await reconcileLocalWatch(repo, watches, deps);
+  const { ciWatchId, ciWatchReused } = producer;
+  if (deps.localOnly) return { watchId: ciWatchId, reused: ciWatchReused, ...producer };
+  const anyWatch = watches.find(
+    (watch) => watch.status === "active" && (watch.placement !== "local" || !producer.ciWatchError),
+  );
+  if (!anyWatch && producer.ciWatchError) return { watchId: null, reused: false, ...producer };
 
-  if (anyWatch) return { watchId: anyWatch.id, reused: true, ciWatchId, ciWatchReused };
+  if (anyWatch) return { watchId: anyWatch.id, reused: true, ...producer };
 
   try {
     const created = await create({ provider: "github", resourceRef: repo });
-    return { watchId: created.watch.id, reused: false, ciWatchId, ciWatchReused };
+    return { watchId: created.watch.id, reused: false, ...producer };
   } catch (error) {
     // Sem login de Console, o único caminho restante é polling local: o watch
     // existe e passa a produzir assim que o runner local estiver ativo.
     log.warn("Could not create console watch, relying on local", { repo, error });
-    return { watchId: ciWatchId, reused: false, ciWatchId, ciWatchReused };
+    return { watchId: ciWatchId, reused: false, ...producer };
   }
 }
 
@@ -835,59 +841,33 @@ export async function ensureFollowWatchProducer(
     localEventTypes?: () => string[];
     removeWatch?: (id: string) => Promise<boolean>;
   } = {},
-): Promise<{ ciWatchId: string | null; ciWatchReused: boolean }> {
-  const activeWatches = listActiveRepoWatches(repo, deps.listWatches ?? listWatchRecords);
-  return reconcileLocalWatch(repo, activeWatches, deps);
+): Promise<LocalProducer> {
+  const watches = listRepoWatches(repo, deps.listWatches ?? listWatchRecords);
+  return reconcileLocalWatch(repo, watches, deps);
 }
 
-function listActiveRepoWatches(repo: string, listWatches: typeof listWatchRecords): WatchRecord[] {
-  try {
-    return listWatches({ provider: "github", status: "active", limit: 200 }).items.filter(
-      (watch) => watch.resourceRef === repo,
-    );
-  } catch (error) {
-    log.warn("Could not list watches while ensuring repo watch", { repo, error });
-    return [];
-  }
+// Select all rows for this repo in one read. A failed lookup must never be
+// interpreted as permission to upsert a deterministic ID over an existing row.
+function listRepoWatches(repo: string, listWatches: typeof listWatchRecords): WatchRecord[] {
+  return listWatches({ provider: "github", status: "all", resourceRef: repo, limit: -1 }).items.filter(
+    (w) => w.resourceRef === repo,
+  );
 }
 
-/**
- * Watch local desativado do mesmo repo que cobre os mesmos eventos e não é do
- * follow.
- *
- * Criar o watch aqui o traria de volta como `active` e trocaria os filtros dele:
- * o id local é derivado de repo + eventos, então o upsert encontra essa linha.
- * Depois o sweep de órfãos poderia apagá-la. Desativado por outra pessoa não é
- * nosso para religar.
- */
-function findForeignInactiveLocalWatch(
-  repo: string,
-  localEventTypes: string[],
-  listWatches: typeof listWatchRecords,
-): WatchRecord | undefined {
-  try {
-    return listWatches({ provider: "github", status: "all", limit: 200 }).items.find(
-      (watch) =>
-        watch.resourceRef === repo &&
-        watch.placement === "local" &&
-        watch.status !== "active" &&
-        !isGhFollowManagedWatch(watch) &&
-        coversLocalEventTypes(watch, localEventTypes),
-    );
-  } catch (error) {
-    log.warn("Could not list watches while checking disabled local watches", { repo, error });
-    return undefined;
-  }
+interface LocalProducer {
+  ciWatchId: string | null;
+  ciWatchReused: boolean;
+  ciWatchError?: string;
 }
 
 async function reconcileLocalWatch(
   repo: string,
-  activeWatches: WatchRecord[],
-  deps: Pick<GhWatchFollowDeps, "createWatch" | "listWatches"> & {
+  watches: WatchRecord[],
+  deps: Pick<GhWatchFollowDeps, "createWatch"> & {
     localEventTypes?: () => string[];
     removeWatch?: (id: string) => Promise<boolean>;
   },
-): Promise<{ ciWatchId: string | null; ciWatchReused: boolean }> {
+): Promise<LocalProducer> {
   const create = deps.createWatch ?? createWatch;
   const removeWatch = deps.removeWatch ?? removeWatchOperation;
   const localEventTypes = (deps.localEventTypes ?? locallySupportedEventTypes)();
@@ -895,13 +875,17 @@ async function reconcileLocalWatch(
   // Só um watch que declara o conjunto inteiro serve. Reaproveitar um watch local
   // antigo (feito quando a derivação produzia menos eventos) deixaria o follow mudo
   // justamente no evento novo — foi o caso de CI e de comentário.
-  const reusableLocal = activeWatches.find(
-    (watch) => watch.placement === "local" && coversLocalEventTypes(watch, localEventTypes),
-  );
-  const staleManagedLocal = activeWatches.find(
-    (watch) =>
-      watch.placement === "local" && isGhFollowManagedWatch(watch) && !coversLocalEventTypes(watch, localEventTypes),
-  );
+  const locals = watches.filter((w) => w.placement === "local");
+  const active = locals.filter((w) => w.status === "active");
+  const covers = (w: WatchRecord) => coversLocalEventTypes(w, localEventTypes);
+  const reusableLocal = active.find(covers);
+  const staleManagedLocal = active.find((w) => isGhFollowManagedWatch(w) && !covers(w));
+
+  // A paused cursor belongs to its current generation, even if its event set
+  // predates the current catalog. A replacement would mask the pause.
+  const stalePause = staleManagedLocal && localWatchPauseCode(staleManagedLocal);
+  const pause = reusableLocal ? localWatchPauseCode(reusableLocal) : stalePause;
+  if (pause) return { ciWatchId: null, ciWatchReused: false, ciWatchError: pause };
 
   let ciWatchId: string | null = reusableLocal?.id ?? null;
   let ciWatchReused = Boolean(reusableLocal);
@@ -911,17 +895,16 @@ async function reconcileLocalWatch(
       // reativaria uma linha desativada de outra pessoa e trocaria os filtros
       // dela: o sweep de órfãos poderia apagar em seguida. Watch desativado que
       // não carrega a nossa marca não é nosso para religar.
-      const foreignInactive = findForeignInactiveLocalWatch(
-        repo,
-        localEventTypes,
-        deps.listWatches ?? listWatchRecords,
-      );
-      if (foreignInactive) {
-        log.warn("Local watch for this repo is disabled and belongs to the user; not taking it over", {
-          repo,
-          watchId: foreignInactive.id,
-        });
-        return { ciWatchId: null, ciWatchReused: false };
+      for (const inactive of locals.filter((w) => w.status !== "active" && covers(w))) {
+        if (!isGhFollowManagedWatch(inactive)) {
+          log.warn("Local watch for this repo is disabled and belongs to the user; not taking it over", {
+            repo,
+            watchId: inactive.id,
+          });
+          return { ciWatchId: null, ciWatchReused: false };
+        }
+        const issue = localWatchPauseCode(inactive);
+        if (issue) return { ciWatchId: null, ciWatchReused: false, ciWatchError: issue };
       }
       try {
         const created = await create({
@@ -931,6 +914,8 @@ async function reconcileLocalWatch(
           eventTypes: localEventTypes,
           filters: { ...GH_FOLLOW_MANAGED_FILTER },
         });
+        const issue = localWatchPauseCode(created.watch);
+        if (issue) return { ciWatchId: null, ciWatchReused: false, ciWatchError: issue };
         ciWatchId = created.watch.id;
         ciWatchReused = false;
       } catch (error) {
@@ -942,7 +927,7 @@ async function reconcileLocalWatch(
   // O watch antigo já foi substituído por um que cobre o conjunto atual. Só
   // removemos o que carrega a nossa marca e depois que o novo existe: apagar
   // antes de ter substituto deixaria o repo sem produtor local.
-  if (staleManagedLocal && ciWatchId && ciWatchId !== staleManagedLocal.id) {
+  if (staleManagedLocal && !stalePause && ciWatchId && ciWatchId !== staleManagedLocal.id) {
     try {
       await removeWatch(staleManagedLocal.id);
       log.info("Removed outdated local CI watch", { repo, watchId: staleManagedLocal.id, replacement: ciWatchId });
@@ -966,6 +951,7 @@ export async function ensureGhWatchFollow(
     watchReused: watch.reused,
     ciWatchId: watch.ciWatchId,
     ciWatchReused: watch.ciWatchReused,
+    ...(watch.ciWatchError ? { ciWatchError: watch.ciWatchError } : {}),
   };
 
   if (input.prNumber === null) {

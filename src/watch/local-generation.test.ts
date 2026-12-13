@@ -1,14 +1,23 @@
+import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, expect, it } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { closeRouterDb, getDb } from "../router/router-db.js";
+import { closeRouterDb, getDb, getRaviDbPath } from "../router/router-db.js";
 import type { LocalWatchSnapshot } from "./local-events.js";
 import { LocalWatchRunner } from "./local-runner.js";
 import { inspectLocalWatchState, openLocalWatchState, reconcileLocalWatchState } from "./local-state.js";
 import { removeWatch } from "./operations.js";
-import { advanceLocalWatch, deleteWatch, getWatch, setWatchStateError, upsertWatch } from "./watch-db.js";
+import {
+  advanceLocalWatch,
+  deleteWatch,
+  getWatch,
+  setWatchStateError,
+  updateWatchStatus,
+  isActiveGeneration,
+  upsertWatch,
+} from "./watch-db.js";
 
 const input = {
   id: "watch_123",
@@ -67,6 +76,75 @@ afterEach(async () => {
   if (original === undefined) delete process.env.RAVI_STATE_DIR;
   else process.env.RAVI_STATE_DIR = original;
   rmSync(root, { recursive: true, force: true });
+});
+
+it("visits the oldest unbound producer beyond 50 mixed active watches on every tick", async () => {
+  const watch = upsertWatch(input);
+  getDb().prepare("UPDATE watches SET created_at = 1 WHERE id = ?").run(watch.id);
+  mkdirSync(join(root, "watch-local"), { recursive: true });
+  writeFileSync(join(root, "watch-local", watch.id + ".json"), JSON.stringify(reading()));
+  for (let n = 0; n < 50; n++)
+    upsertWatch({ ...input, id: "other_" + n, resourceRef: "o/repo" + n, placement: n % 2 ? "console" : "local" });
+  for (let n = 0; n < 2; n++) {
+    expect(await runner.tick()).toEqual({ watchesScanned: 26, eventsPublished: 0, errors: 1 });
+    expect(getWatch(watch.id)?.lastErrorCode).toBe("WATCH_STATE_UNBOUND");
+  }
+});
+
+for (const edit of ["rename", "toggle"]) {
+  it("discards an in-flight poll on same-millisecond " + edit, async () => {
+    const clock = Date.now;
+    const now = clock();
+    Date.now = () => now;
+    try {
+      const watch = upsertWatch({ ...input, name: "before" });
+      await runner.tick();
+      current = reading(1);
+      onRead = () => {
+        if (edit === "rename") upsertWatch({ ...input, name: "after" });
+        else {
+          updateWatchStatus(input.id, "disabled");
+          updateWatchStatus(input.id, "active");
+        }
+      };
+      expect((await runner.tick()).eventsPublished).toBe(0);
+      const edited = getWatch(input.id)!;
+      expect(edited.createdAt).toBe(watch.createdAt);
+      expect(edited.updatedAt).toBeGreaterThan(watch.updatedAt);
+      expect(openLocalWatchState(watch, root).previous).toEqual(reading());
+      onRead = undefined;
+      expect((await runner.tick()).eventsPublished).toBe(1);
+      expect(getWatch(input.id)!.updatedAt).toBeGreaterThanOrEqual(edited.updatedAt);
+      expect(sent).toEqual([1]);
+      expect(getWatch(input.id)?.lastEventAt).not.toBeNull();
+    } finally {
+      Date.now = clock;
+    }
+  });
+}
+
+it("holds the writer lock before advancing and rejects mismatched owners and stale diagnostics", () => {
+  const watch = upsertWatch(input);
+  const writer = new Database(getRaviDbPath());
+  try {
+    writer.exec("PRAGMA busy_timeout=0");
+    expect(
+      advanceLocalWatch(watch, () => {
+        expect(() => writer.exec("UPDATE watches SET status='disabled'")).toThrow(/locked|busy/i);
+      }),
+    ).toBe(true);
+  } finally {
+    writer.close();
+  }
+  for (const field of ["id", "status", "placement", "provider", "resourceRef"]) {
+    expect(isActiveGeneration(watch, { ...watch, [field]: "other" })).toBe(false);
+  }
+  setWatchStateError(watch, "WATCH_STATE_UNBOUND");
+  setWatchStateError(watch, "WATCH_STATE_IO");
+  expect(getWatch(watch.id)?.lastErrorCode).toBe("WATCH_STATE_UNBOUND");
+  const disabled = updateWatchStatus(input.id, "disabled");
+  setWatchStateError(disabled, null);
+  expect(getWatch(watch.id)?.lastErrorCode).toBe("WATCH_STATE_UNBOUND");
 });
 
 it("never emits the previous lifecycle's delta after remove and recreate", async () => {

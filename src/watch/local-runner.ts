@@ -16,7 +16,7 @@ import { nats } from "../nats.js";
 import { logger } from "../utils/logger.js";
 import { getRaviStateDir } from "../utils/paths.js";
 import { eventSubject } from "./connectors.js";
-import { openLocalWatchState } from "./local-state.js";
+import { openLocalWatchState, watchStateErrorCode } from "./local-state.js";
 import {
   deriveLocalGitHubEvents,
   PULL_REQUEST_COMMENT_EVENT,
@@ -394,9 +394,9 @@ export class LocalWatchRunner {
   private activePoll?: AbortController;
   private pendingTick?: Promise<LocalWatchTickResult>;
   private childActive = false;
-  private readonly listLocalWatches: () => WatchRecord[];
+  private readonly listLocalWatches: (resourceRef?: string) => WatchRecord[];
   private readonly publish: (subject: string, payload: WatchNatsPayload) => Promise<void>;
-  private readonly markEventDelivered: (watchId: string, createdAt: number) => void;
+  private readonly markEventDelivered: (watch: WatchRecord) => void;
   private readonly advance: typeof advanceLocalWatch;
   private readonly recordStateError?: typeof setWatchStateError;
   private readonly lastConsoleDeliveryAt: (watchId: string) => number | null;
@@ -408,12 +408,14 @@ export class LocalWatchRunner {
     this.source = options.source;
     this.ghExecutable = options.ghExecutable ?? "gh";
     this.ghTimeoutMs = Math.min(20_000, options.ghTimeoutMs ?? 20_000);
+    // SQLite LIMIT -1 takes one complete snapshot. Recheck coverage only for the current repo.
     this.listLocalWatches =
-      options.listLocalWatches ?? (() => listWatches({ provider: "github", status: "active" }).items);
+      options.listLocalWatches ??
+      ((resourceRef) => listWatches({ provider: "github", status: "active", resourceRef, limit: -1 }).items);
     this.lookup = options.listLocalWatches ? (id) => this.listLocalWatches().find((item) => item.id === id) : getWatch;
     this.publish = options.publish ?? ((subject, payload) => nats.emit(subject, { ...payload }));
-    this.markEventDelivered =
-      options.markEventDelivered ?? ((id, createdAt) => markWatchEventDelivered(id, new Date(), createdAt));
+    const mark = options.markEventDelivered;
+    this.markEventDelivered = mark ? (watch) => mark(watch.id) : markWatchEventDelivered;
     if (!options.listLocalWatches) this.recordStateError = setWatchStateError;
     this.advance = options.listLocalWatches
       ? (watch, save) => {
@@ -521,7 +523,7 @@ export class LocalWatchRunner {
     signal.throwIfAborted();
     // While gh was running a watch could have been removed, replaced or
     // disabled. Never recreate a discarded snapshot or publish a stale result.
-    const current = this.listLocalWatches();
+    const current = this.listLocalWatches(watch.resourceRef);
     const live = current.find((item) => item.id === watch.id);
     if (!isActiveGeneration(watch, live)) return 0;
     const consoleCovered = consoleCoveredEventTypes(current, watch.provider, watch.resourceRef, {
@@ -554,7 +556,7 @@ export class LocalWatchRunner {
       if (signal.aborted || !isActiveGeneration(watch, this.lookup(watch.id))) return published;
     }
     if (published > 0) {
-      this.markEventDelivered(watch.id, watch.createdAt);
+      this.markEventDelivered(watch);
       log.info("Local watch published events", { watchId: watch.id, resourceRef: repo, count: published });
     }
     return published;
@@ -585,8 +587,7 @@ export class LocalWatchRunner {
     try {
       return operation();
     } catch (error) {
-      const code = error instanceof Error ? /^WATCH_STATE_[A-Z_]+(?=:|$)/.exec(error.message)?.[0] : undefined;
-      this.recordStateError?.(watch, code ?? "WATCH_STATE_IO");
+      this.recordStateError?.(watch, watchStateErrorCode(error));
       throw error;
     }
   }

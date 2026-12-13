@@ -1,3 +1,9 @@
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { followFingerprint, requireFollowRuntime } from "../pr/follow-health.js";
+import { LocalWatchRunner } from "../watch/local-runner.js";
+import { inspectLocalWatchState, reconcileLocalWatchState } from "../watch/local-state.js";
+import { getWatch, listWatches } from "../watch/watch-db.js";
 import { runThreadMutation } from "../threads/schema-fence.js";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import {
@@ -11,7 +17,12 @@ import { registerInboundSlackThread, closeSlackThreadLifecycle } from "../channe
 import { deleteSession, getOrCreateSession } from "../router/sessions.js";
 import { getDb } from "../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
-import { buildGhFollowTriggerInput, type GhWatchFollowDeps } from "./gh-watch.js";
+import {
+  ensureFollowWatchProducer,
+  ensureRepoWatch,
+  buildGhFollowTriggerInput,
+  type GhWatchFollowDeps,
+} from "./gh-watch.js";
 import { evaluateFilter } from "../triggers/filter.js";
 import { dbCreateTrigger, dbGetTrigger, dbListTriggers, dbUpdateTrigger } from "../triggers/triggers-db.js";
 import type { Trigger } from "../triggers/types.js";
@@ -97,6 +108,7 @@ function fixture(options: { existing?: boolean; draft?: boolean; staleFollow?: b
       const watch = {
         ...value,
         id: `watch-${watches.length}`,
+        createdAt: 1,
         status: "active",
         placement: value.placement ?? "console",
         eventTypes: value.eventTypes ?? [],
@@ -173,6 +185,103 @@ function persistedFixture() {
 }
 
 describe("Git Data API publication boundary", () => {
+  for (const diagnosed of [false, true]) {
+    it(`refuses a paused CI producer and recovers the same follow (diagnosed=${diagnosed})`, async () => {
+      const f = fixture({ existing: true });
+      const root = stateDir!;
+      const producer = await ensureRepoWatch(input.repo, { localOnly: true });
+      const watch = getWatch(producer.ciWatchId!)!;
+      const nested = join(root, "watch-local", "watch-local");
+      mkdirSync(nested, { recursive: true });
+      const path = join(nested, watch.id + ".json");
+      const raw = JSON.stringify({ version: 1, pullRequests: {}, workflowRuns: {} });
+      writeFileSync(path, raw);
+      let reads = 0;
+      let confirmed = 0;
+      const events: string[] = [];
+      const runner = new LocalWatchRunner({
+        source: {
+          readSnapshot: async () => {
+            reads++;
+            return {
+              version: 1,
+              pullRequests: {},
+              workflowRuns: { "7": { id: 7, name: "ci", status: "completed", conclusion: "success" } },
+            };
+          },
+          readDeparted: async () => ({}),
+        },
+        publish: async (subject) => {
+          events.push(subject);
+        },
+      });
+      const publish = () =>
+        publishGhPr(input, {
+          request: f.deps.request,
+          follow: { emitTriggersRefresh: async () => {} },
+          verifyFollow: (value, result, number) =>
+            verifyPublicationFollow(value, result, number, {
+              runtime: (trigger) =>
+                requireFollowRuntime(
+                  trigger,
+                  async (id) => ({
+                    running: true,
+                    producerRunning: runner.isRunning(),
+                    fingerprint: followFingerprint(dbGetTrigger(id!)!),
+                  }),
+                  0,
+                ),
+            }),
+          afterFollow: () => {
+            confirmed++;
+          },
+        });
+      const blocked = async (code: string) => {
+        await expect(publish()).rejects.toMatchObject({
+          code: "PR_PUBLICATION_INCOMPLETE",
+          message: expect.stringContaining("dist/bundle/watch-local-state.md"),
+        });
+        expect((await ensureFollowWatchProducer(input.repo)).ciWatchId).toBeNull();
+        expect(listWatches({}).items).toMatchObject([{ id: watch.id, createdAt: watch.createdAt, status: "active" }]);
+        expect(getWatch(watch.id)?.lastErrorCode).toBe(diagnosed ? code : null);
+      };
+      await runner.start();
+      try {
+        if (diagnosed) expect((await runner.tick()).errors).toBe(1);
+        await blocked("WATCH_STATE_UNBOUND");
+        const triggerId = dbListTriggers()[0]!.id;
+        const plan = inspectLocalWatchState(watch, root);
+        expect(plan.status).toBe("unbound");
+        expect(reads).toBe(0);
+        expect(confirmed).toBe(0);
+        await runner.stop();
+        reconcileLocalWatchState(watch, root, plan.sources, "nested");
+        await runner.start();
+        if (diagnosed) await blocked("WATCH_STATE_UNBOUND");
+        expect((await runner.tick()).errors).toBe(0);
+        expect(events).toEqual([
+          "ravi.watch.github.workflow_run.succeeded",
+          "ravi.watch.github.workflow_run.completed",
+        ]);
+        expect(await publish()).toMatchObject({
+          ready: true,
+          follow: { ciWatchId: watch.id, ciWatchReused: true, triggerId },
+        });
+        expect(confirmed).toBe(1);
+        expect(readFileSync(path, "utf8")).toBe(raw);
+        writeFileSync(path, raw + "\n");
+        if (diagnosed) expect((await runner.tick()).errors).toBe(1);
+        await blocked("WATCH_STATE_SOURCES_CHANGED");
+        expect(confirmed).toBe(1);
+        expect(reads).toBe(1);
+        expect(dbListTriggers().map((t) => t.id)).toEqual([triggerId]);
+        expect(f.calls.every((call) => call.method === "GET")).toBe(true);
+      } finally {
+        await runner.stop();
+      }
+    });
+  }
+
   it("publishes and reconciles a channel context with instanceId/canonicalChatId through persisted trigger destinations", async () => {
     const f = persistedFixture();
     const first = await publishGhPr(f.publication, f.deps);
@@ -392,6 +501,9 @@ describe("Git Data API publication boundary", () => {
     f.triggers[0]!.enabled = true;
 
     const watch = f.watches.find((value) => value.id === published.follow.ciWatchId)!;
+    watch.lastErrorCode = "WATCH_STATE_IO";
+    await expect(verify()).rejects.toThrow("dist/bundle/watch-local-state.md");
+    watch.lastErrorCode = null;
     const status = watch.status;
     watch.status = "disabled";
     await expect(verify()).rejects.toThrow(/CI follow is incomplete \(watch\.status=disabled\)/);
