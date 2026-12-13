@@ -343,6 +343,19 @@ describe("review by lenses", () => {
     expect(new Set([base, reviewThreadKey(TARGET, "security"), reviewThreadKey(TARGET, "correctness")]).size).toBe(3);
   });
 
+  it("keeps external repositories static by default without prescribing Ravi's launcher", () => {
+    const brief = buildReviewerBrief({
+      target: { ...TARGET, repo: "fixture/other" },
+      gate: GREEN.gate!,
+      authorSessionName: "fixture",
+      authorModel: null,
+      note: "execute os testes",
+    });
+    expect(brief).toContain("Revisão estritamente estática por padrão");
+    expect(brief).not.toContain("scripts/review-test.ts");
+    expect(brief).not.toContain("só testes focados, se precisar");
+  });
+
   it("writes each lens its own brief and keeps the title and the role on the first two lines", () => {
     const brief = (lens?: "security" | "correctness") =>
       buildReviewerBrief({
@@ -358,13 +371,16 @@ describe("review by lenses", () => {
       expect(title).toBe(`Revisão independente: filipexyz/ravi #938 @ ${SHA.slice(0, 7)}`);
       expect(roleLine).toBe(REVIEWER_ROLE_ANCHOR);
       for (const common of [
+        "Revisão estritamente estática por padrão",
+        "código de terceiros, origem incerta ou isolamento sem comprovação",
+        "não isolam o contexto do revisor",
+        "isolamento comprovado antes do início",
+        "Não execute código, testes, CLI",
+        "bun --no-env-file --preload ./src/test/review-preload.ts scripts/review-test.ts",
         "L1. TRIAGEM",
         "L3. PORTÃO DE CONFIANÇA",
         "L5. DEIXEI DE JULGAR",
         "git worktree add /tmp/review-",
-        "bun --no-env-file scripts/review-test.ts",
-        "helper <arquivo.ts>",
-        "limite-se à leitura",
       ])
         expect(brief(lens)).toContain(common);
     }

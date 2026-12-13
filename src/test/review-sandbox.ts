@@ -8,9 +8,15 @@ import { pinFixtureNats } from "./nats-fixture.js";
 
 export type ReviewEnv = Record<string, string> & { RAVI_STATE_DIR: string; NATS_URL: string };
 
-function ready(child: ChildProcess): Promise<string> {
-  return new Promise((resolve, reject) => {
+function ready(child: ChildProcess, signal?: AbortSignal): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error("Fixture NATS startup timed out")), 10_000);
+    const cancel = () => {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    };
+    signal?.addEventListener("abort", cancel, { once: true });
+    child.once("exit", () => signal?.removeEventListener("abort", cancel));
     let output = "";
     child.once("error", (error) => {
       clearTimeout(timer);
@@ -25,6 +31,7 @@ function ready(child: ChildProcess): Promise<string> {
       const port = /Listening for client connections on 127\.0\.0\.1:(\d+)/.exec(output)?.[1];
       if (port && output.includes("Server is ready")) {
         clearTimeout(timer);
+        signal?.removeEventListener("abort", cancel);
         resolve(`nats://127.0.0.1:${port}`);
       }
     });
@@ -32,7 +39,8 @@ function ready(child: ChildProcess): Promise<string> {
 }
 
 /** Fresh state, home and JetStream storage. Never copy a turn's environment into a child. */
-export async function withReviewSandbox<T>(run: (env: ReviewEnv) => Promise<T>): Promise<T> {
+export async function withReviewSandbox<T>(run: (env: ReviewEnv) => Promise<T>, signal?: AbortSignal): Promise<T> {
+  signal?.throwIfAborted();
   const root = mkdtempSync(join(tmpdir(), "ravi-review-"));
   let server: ChildProcess | undefined;
   try {
@@ -59,7 +67,8 @@ export async function withReviewSandbox<T>(run: (env: ReviewEnv) => Promise<T>):
       cwd: root,
       stdio: ["ignore", "ignore", "pipe"],
     });
-    env.NATS_URL = await ready(server);
+    env.NATS_URL = await ready(server, signal);
+    signal?.throwIfAborted();
     env.NATS_SERVER_BIN = binary;
     pinFixtureNats(env.RAVI_STATE_DIR, env.NATS_URL);
     if (!isFixtureBroker(env.NATS_URL, env.RAVI_STATE_DIR)) throw new Error("NATS_ISOLATION_REQUIRED");

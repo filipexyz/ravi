@@ -273,9 +273,10 @@ export async function waitForBroker(
   url = process.env.NATS_URL || "nats://127.0.0.1:4222",
   timeoutMs = 60_000,
 ): Promise<boolean> {
-  const target = natsTargetOptions(url, isInstalledRaviPackage());
   const deadline = Date.now() + timeoutMs;
   for (;;) {
+    // Each attempt is a new connection. A withdrawn fixture is terminal, not a broker outage.
+    const target = natsTargetOptions(url, isInstalledRaviPackage());
     try {
       const connection = await connect({ ...target, reconnect: false, timeout: 2_000, ...natsConnectAuthOptions() });
       await connection.close();

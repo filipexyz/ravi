@@ -115,12 +115,14 @@ Configuration changed through the CLI (agents, instances, routes, triggers, cron
 
 ## Reviewing Ravi changes
 
-Use the source launcher in a trusted worktree for each review experiment. It starts an exclusive loopback JetStream server on an OS-assigned port, waits for readiness, binds the endpoint to a fresh state directory and gives the child a clean environment. It stops the server and removes that fixture on completion. Install `nats-server` on the development machine or set `NATS_SERVER_BIN` to its trusted absolute path.
+Default to static review, including on resume. With reviewer context, uncertain code provenance, or missing external isolation, trusted launcher or review preload, use only existing evidence and state what remains unverified. Never remove markers to retry. A private broker only isolates the service.
+
+The examples below require a verified disposable external runner without operator context, credentials, processes, files or services and a trusted version of both launcher and preload. If the preload is absent from this revision, keep the review static. The source launcher manages one experiment per invocation. It starts an exclusive loopback JetStream server on an OS-assigned port, waits for readiness, binds the endpoint to a fresh state directory and gives the child a clean environment. It stops the server and removes that fixture on completion, including SIGINT and SIGTERM during startup (exit 130 and 143). Install `nats-server` on the development machine or set `NATS_SERVER_BIN` to its trusted absolute path.
 
 ```bash
-bun --no-env-file scripts/review-test.ts test src/nats-target.test.ts
-bun --no-env-file scripts/review-test.ts cli contacts list --json
-bun --no-env-file scripts/review-test.ts helper ./review-fixture.ts
+bun --no-env-file --preload ./src/test/review-preload.ts scripts/review-test.ts test src/nats-target.test.ts
+bun --no-env-file --preload ./src/test/review-preload.ts scripts/review-test.ts cli contacts list --json
+bun --no-env-file --preload ./src/test/review-preload.ts scripts/review-test.ts helper ./review-fixture.ts
 ```
 
 Each invocation is independent. Keep a multi-command experiment in one helper. Its children must run the source CLI with `--no-env-file` and the launcher's environment. Never run an installed CLI as a test subject. If the launcher or broker is unavailable, use static review and record the missing proof. Do not run untrusted changes on a live host.

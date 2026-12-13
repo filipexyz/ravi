@@ -17,11 +17,16 @@ import { logger } from "./utils/logger.js";
 const log = logger.child("nats");
 const sc = StringCodec();
 
-const DEFAULT_URL = process.env.NATS_URL || "nats://127.0.0.1:4222";
+const installedUrl = process.env.NATS_URL || "nats://127.0.0.1:4222";
+
+function defaultNatsUrl(): string {
+  // Keep the installed boot setting. Tests can close one fixture and select another in this process.
+  return isInstalledRaviPackage() && process.env.NODE_ENV !== "test" ? installedUrl : (process.env.NATS_URL ?? "");
+}
 
 let nc: NatsConnection | null = null;
 let fixtureUrl: string | undefined;
-let connecting: { promise: Promise<void>; failureLogged: boolean } | null = null;
+let connecting: { promise: Promise<void>; failureLogged: boolean; url: string } | null = null;
 let explicitConnect = false;
 
 /**
@@ -31,7 +36,7 @@ let explicitConnect = false;
  * to handle PM2 parallel startup where NATS might not be ready yet.
  */
 export async function connectNats(
-  url = DEFAULT_URL,
+  url = defaultNatsUrl(),
   opts?: { explicit?: boolean; retry?: boolean; quiet?: boolean; role?: NatsRole },
 ): Promise<void> {
   const target = natsTargetOptions(url, isInstalledRaviPackage());
@@ -105,7 +110,8 @@ export async function ensureConnected(opts?: { quiet?: boolean }): Promise<NatsC
   if (!connecting) {
     const quiet = opts?.quiet === true;
     // A loud attempt logs its own failure inside connectNats.
-    const next = { failureLogged: !quiet, promise: connectNats(DEFAULT_URL, { quiet }) };
+    const url = defaultNatsUrl();
+    const next = { url, failureLogged: !quiet, promise: connectNats(url, { quiet }) };
     next.promise = next.promise.finally(() => {
       if (connecting === next) connecting = null;
     });
@@ -117,7 +123,7 @@ export async function ensureConnected(opts?: { quiet?: boolean }): Promise<NatsC
   } catch (err) {
     if (!opts?.quiet && !attempt.failureLogged) {
       attempt.failureLogged = true;
-      log.error("Failed to connect to NATS after all retries", { url: redactNatsUrl(DEFAULT_URL), attempts: 1 });
+      log.error("Failed to connect to NATS after all retries", { url: redactNatsUrl(attempt.url), attempts: 1 });
     }
     throw err;
   }
