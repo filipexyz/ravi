@@ -1,3 +1,4 @@
+import { recordLocalInboxSystemEvent } from "../inbox/local-db.js";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { type ApprovalRequestType, openApprovalRequestTypesForCaller } from "../approval/store.js";
@@ -15,6 +16,7 @@ import {
   type RuntimeUserMessage,
 } from "./host-session.js";
 import {
+  bootstrapBinding,
   retainedSupplement,
   type MessageActorMetadata,
   type RaviCommandPromptMetadata,
@@ -1328,7 +1330,7 @@ export async function* createRuntimeMessageGenerator({
       session.restartNoticeInFlight = restartNotice
         ? { notices: restartNotices, sessionName, notice: restartNotice }
         : undefined;
-      yield {
+      const output = {
         type: "user" as const,
         message: { role: "user" as const, content: promptContent },
         session_id: "",
@@ -1342,6 +1344,21 @@ export async function* createRuntimeMessageGenerator({
           thinking: session.currentThinking,
         },
       };
+      // Nothing asynchronous may separate this receipt from the first adapter pull.
+      for (const message of deliverable) {
+        const binding = message.launchPrompt?.[bootstrapBinding];
+        if (!binding) continue;
+        binding.validate?.();
+        if (binding.receipt && session.currentCrashRecoveryAttemptId && session.traceRunId && message.pendingId) {
+          recordLocalInboxSystemEvent(binding.receipt, "bootstrap_yielded", {
+            sessionKey: session.sessionKey,
+            runId: session.traceRunId,
+            pendingId: message.pendingId,
+            attemptId: session.currentCrashRecoveryAttemptId,
+          });
+        }
+      }
+      yield output;
       await turnCompleted;
     } finally {
       session.restartNoticeInFlight = undefined;

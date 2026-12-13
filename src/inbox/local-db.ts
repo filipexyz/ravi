@@ -534,6 +534,18 @@ export function listLocalInboxSources(): Array<{ sourceDomain: string; count: nu
   return rows.map((row) => ({ sourceDomain: row.sourceDomain, count: row.count, open: row.open ?? 0 }));
 }
 
+export function recordLocalInboxSystemEvent(itemId: string, eventType: string, payload: Record<string, unknown>): void {
+  ensureLocalInboxSchema();
+  executeWrite(getDb(), () =>
+    appendInboxEvent(itemId, eventType, {
+      actorType: "system",
+      actorId: null,
+      payload,
+      now: Date.now(),
+    }),
+  );
+}
+
 function appendInboxEvent(
   itemId: string,
   eventType: string,

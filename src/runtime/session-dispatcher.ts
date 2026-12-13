@@ -16,7 +16,12 @@ import { isBootstrap, retainedBootstrap, type BootstrapState } from "./start-adm
 import { configStore } from "../config-store.js";
 import { interceptOwnerClaimPrompt } from "./owner-claim-intake.js";
 import { DecisionDispatchRejectedError } from "../decisions/model.js";
-import { retainedSupplement, isThreadAttentionPrompt, assertThreadAttentionSession } from "./message-types.js";
+import {
+  bootstrapBinding,
+  retainedSupplement,
+  isThreadAttentionPrompt,
+  assertThreadAttentionSession,
+} from "./message-types.js";
 import { projectChannelRuntimeEvent } from "../channels/runtime-events.js";
 import { saveMessage } from "../db.js";
 import {
@@ -358,9 +363,15 @@ export class RuntimeSessionDispatcher {
     if (!held?.some((m) => m.launchPrompt && isBootstrap(m.launchPrompt)) || !this.options.bootstrapState) return;
     const key = getSessionByName(name)?.sessionKey ?? name;
     const root = retainedBootstrap(key);
-    if (!root?.heldId) return;
-    if (!root.ended && !root.admitted && this.options.bootstrapState(key, root.prompt) === "active") return;
-    const keep = held.filter((message) => message.pendingId !== root.heldId);
+    const keep = held.filter(({ pendingId, launchPrompt }) => {
+      if (!launchPrompt || !isBootstrap(launchPrompt)) return true;
+      const binding = launchPrompt[bootstrapBinding];
+      const state = this.options.bootstrapState!(key, binding?.original ?? launchPrompt);
+      if (state === "unrelated") return true;
+      if (state !== "active") return false;
+      if (!binding?.receipt) return true;
+      return root?.item.id === binding.receipt && root.heldId === pendingId && !root.ended && !root.admitted;
+    });
     if (keep.length === held.length) return;
     if (keep.length) this.stashedMessages.set(name, keep);
     else {
@@ -1174,6 +1185,7 @@ export class RuntimeSessionDispatcher {
       !prompt._decisionDeliveryId &&
       !prompt._taskAssignmentId &&
       !prompt[retainedSupplement] &&
+      !prompt[bootstrapBinding] &&
       !isThreadAttentionPrompt(prompt) &&
       debounceMs &&
       debounceMs > 0 &&
@@ -1317,6 +1329,22 @@ export class RuntimeSessionDispatcher {
       }
     }
     if (!prompt._resumeStashedMessages) {
+      if (isBootstrap(prompt) && this.options.bootstrapState) {
+        const binding = prompt[bootstrapBinding] ?? { original: prompt };
+        const original = binding.original;
+        const validate = () => {
+          const key = getSessionByName(sessionName)?.sessionKey ?? sessionName;
+          const state = this.options.bootstrapState?.(key, original);
+          if (state === "retired" || state === "cancelled") throw new Error("Session bootstrap was cancelled");
+          if (binding.receipt) {
+            const root = retainedBootstrap(key);
+            if (state !== "active" || root?.item.id !== binding.receipt || root.ended) {
+              throw new Error("Session bootstrap receipt no longer active");
+            }
+          }
+        };
+        prompt = { ...prompt, [bootstrapBinding]: { ...binding, validate } };
+      }
       prompt = withSessionSurfaceHint(prompt);
     }
     const inheritedTaskBarrierTaskId = resolveInheritedTaskBindingTaskId({
@@ -1368,6 +1396,7 @@ export class RuntimeSessionDispatcher {
       });
       existing = this.streamingSessions.get(sessionName);
     }
+    prompt[bootstrapBinding]?.validate?.();
     const sessionRuntimeProviderOverride =
       prompt._observation && prompt._runtimeProviderId ? undefined : sessionEntry?.runtimeProviderOverride;
     let modelBrokerPlan: RuntimeModelBrokerPlan | undefined;
@@ -1470,6 +1499,7 @@ export class RuntimeSessionDispatcher {
     // Preflight can yield while explicit provider configuration changes.
     // The broker lease and observation override retain their higher priority.
     refreshProviderSelection();
+    prompt[bootstrapBinding]?.validate?.();
     existing = this.streamingSessions.get(sessionName);
     let retainReleasedSlot = statelessRetired;
 
@@ -2136,10 +2166,12 @@ export class RuntimeSessionDispatcher {
     this.pendingStartSessions.add(sessionName);
     let reserved = false;
     try {
+      prompt[bootstrapBinding]?.validate?.();
       reserved = await this.reserveRuntimeSessionStart(sessionName, prompt, options);
       if (!reserved) {
         return;
       }
+      prompt[bootstrapBinding]?.validate?.();
       this.pendingStartSessions.delete(sessionName);
       this.startingSessions.add(sessionName);
       this.inFlightStartPrompts.set(sessionName, prompt);

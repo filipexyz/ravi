@@ -1,4 +1,4 @@
-import { peekLocalInboxItem } from "../../inbox/local-db.js";
+import { peekLocalInboxItem, recordLocalInboxSystemEvent } from "../../inbox/local-db.js";
 import { RuntimePromptSubscription } from "../../runtime/prompt-subscription.js";
 import { preserveRejectedRuntimeStart } from "../../runtime/start-admission-inbox.js";
 import { nats as promptEvents } from "../../nats.js";
@@ -17,7 +17,7 @@ import { markThreadParentReturn } from "./thread-parent-return.js";
 import { admitThreadAttention } from "./thread-attention-admission.js";
 import { classifyRuntimeSessionStartLane } from "../../runtime/session-pool.js";
 import { classifyTurnProvenance } from "../../runtime/turn-provenance.js";
-import type { RuntimeLaunchPrompt } from "../../runtime/message-types.js";
+import { bootstrapBinding, type RuntimeLaunchPrompt } from "../../runtime/message-types.js";
 import type { PublishSessionPromptOptions } from "../../omni/session-stream.js";
 import type { ChannelOutboundJob } from "../outbound-stream.js";
 import { deleteSession, getOrCreateSession, getSession, listSessionSubscriptions } from "../../router/index.js";
@@ -558,7 +558,7 @@ describe("Slack thread lifecycle", () => {
         bootstrapState: threadBootstrapState,
         bootstrapRunId: () => "first-run",
         handlePrompt: async (_, prompt) => {
-          ran.push(prompt);
+          ran.push(prompt[bootstrapBinding]?.original ?? prompt);
         },
       });
       const events = spyOn(promptEvents, "emit").mockResolvedValue();
@@ -584,6 +584,11 @@ describe("Slack thread lifecycle", () => {
               "INSERT INTO session_turns (turn_id,session_key,status,started_at,updated_at,run_id) VALUES ('first',?,'complete',?,?,'first-run')",
             )
             .run(key, now, now);
+          recordLocalInboxSystemEvent(saved.id, "bootstrap_yielded", {
+            sessionKey: key,
+            runId: "first-run",
+            pendingId: "first",
+          });
         }
         closeSlackThreadLifecycle({ childSessionKey: key });
         expect(threadBootstrapState(key, root)).toBe("cancelled");

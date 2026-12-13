@@ -3,8 +3,13 @@ import { closeSessionStore } from "../router/sessions.js";
 import { closeRouterDb, getDb } from "../router/router-db.js";
 import { createIsolatedRaviState, cleanupIsolatedRaviState } from "../test/ravi-state.js";
 import { buildChannelTurnOrigin, buildSessionRelayTurnOrigin } from "./turn-origin.js";
-import { retainedSupplement, type RuntimeLaunchPrompt } from "./message-types.js";
-import { listLocalInboxItems, markLocalInboxItem, peekLocalInboxItem } from "../inbox/local-db.js";
+import { bootstrapBinding, retainedSupplement, type RuntimeLaunchPrompt } from "./message-types.js";
+import {
+  recordLocalInboxSystemEvent,
+  listLocalInboxItems,
+  markLocalInboxItem,
+  peekLocalInboxItem,
+} from "../inbox/local-db.js";
 import * as admissionInbox from "./start-admission-inbox.js";
 import { RuntimeStartCapacityError } from "./start-admission.js";
 import { afterAll, afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
@@ -739,8 +744,55 @@ describe("RuntimePromptSubscription", () => {
     await h.subscription.resumeRetainedStarts();
     expect(h.executed).toEqual([h.root]);
     insert.run("first", now, now, "root-run");
+    h.confirmYield("child", "another-run");
+    await h.subscription.resumeRetainedStarts();
+    expect(h.executed).toEqual([h.root]);
+    h.confirmYield();
     await h.subscription.resumeRetainedStarts();
     expect(h.executed).toEqual([h.root, human]);
+  });
+
+  it("does not release a supplement on a failed trace before the first yield, even after restart", async () => {
+    const h = bootstrapHarness();
+    await h.deliver(h.root, 1);
+    await h.deliver(h.follow, 2);
+    const pendingMessages: import("./host-session.js").RuntimeUserMessage[] = [];
+    h.delayTurn = true;
+    h.full = false;
+    h.onAccepted = (prompt) => pendingMessages.push(createQueuedRuntimeUserMessage(prompt));
+    await h.subscription.resumeRetainedStarts();
+    const session = {
+      sessionKey: "child",
+      agentId: "child",
+      traceRunId: "root-run",
+      queryHandle: { provider: "codex" },
+      pendingMessages,
+      starting: false,
+      done: false,
+      turnActive: false,
+      abortController: new AbortController(),
+    } as unknown as import("./host-session.js").RuntimeHostStreamingSession;
+    const generator = createRuntimeMessageGenerator({
+      sessionName: "child",
+      session,
+      stashedMessages: new Map(),
+      traceTurnStart: () => {
+        const now = Date.now();
+        getDb()
+          .prepare(
+            "INSERT INTO session_turns (turn_id,session_key,status,started_at,updated_at,run_id) VALUES ('first','child','failed',?,?,'root-run')",
+          )
+          .run(now, now);
+        throw new Error("attempt persistence failed");
+      },
+    });
+    await expect(generator.next()).rejects.toThrow("attempt persistence failed");
+    closeSessionStore();
+    closeRouterDb();
+    h.restart();
+    await h.subscription.resumeRetainedStarts();
+    expect(h.executed).toEqual([h.root]);
+    expect(admissionInbox.retainedBootstrap("child")?.admitted).toBe(false);
   });
 
   it.each(["failed", "interrupted", "aborted"])("does not revoke admission after a %s first turn", async (status) => {
@@ -795,6 +847,7 @@ describe("RuntimePromptSubscription", () => {
         "INSERT INTO session_turns (turn_id,session_key,status,started_at,updated_at,run_id) VALUES ('root','child','running',?,?,'root-run')",
       )
       .run(now, now);
+    h.confirmYield();
     const b = { prompt: "second", deliveryBarrier: "after_tool" as const };
     await h.deliver(b, 3);
     expect(h.executed).toEqual([h.root]);
@@ -845,6 +898,12 @@ describe("RuntimePromptSubscription", () => {
     };
     await h.deliver({ ...h.follow, _decisionDeliveryId: "answer" }, 2);
     expect(refused).toBe(true);
+    const receipts = () =>
+      emitCalls.filter(({ payload }) => payload.receipt === "answer" && payload.retryDelayMs === 30000);
+    expect(receipts()).toHaveLength(1);
+    decisionAdmission = async () => true;
+    await h.deliver({ ...h.follow, _decisionDeliveryId: "answer" }, 4);
+    expect(receipts()).toHaveLength(1);
     expect(listLocalInboxItems()).toHaveLength(1);
     expect(h.executed).toEqual([]);
     decisionAdmission = async () => false;
@@ -885,6 +944,7 @@ describe("RuntimePromptSubscription", () => {
         "INSERT INTO session_turns (turn_id,session_key,status,started_at,updated_at,run_id) VALUES ('first','child','running',?,?,'root-run')",
       )
       .run(now, now);
+    h.confirmYield();
     markLocalInboxItem(first.id, "assigned", { eventType: "resume_claimed" });
     if (status === "seen") markLocalInboxItem(first.id, "seen");
     expect(admissionInbox.firstBootstrapDependent(String(first.metadata.waitingForBootstrap))?.id).toBe(first.id);
@@ -998,6 +1058,9 @@ describe("RuntimePromptSubscription", () => {
         compacting: false,
         abortController: new AbortController(),
       } as unknown as import("./host-session.js").RuntimeHostStreamingSession;
+      const surface = { channel: "test", accountId: "a", chatId: "c" };
+      h.root.source = { ...surface, actorType: "agent" };
+      h.follow.source = { ...surface, actorType: "agent" };
       h.onAccepted = (prompt) => session.pendingMessages.push(createQueuedRuntimeUserMessage(prompt));
       const generator = createRuntimeMessageGenerator({ sessionName: "child", session, stashedMessages: new Map() });
       await h.deliver(h.root, 1);
@@ -1014,6 +1077,11 @@ describe("RuntimePromptSubscription", () => {
       expect(session.pendingMessages).toHaveLength(3);
       expect((await generator.next()).value?.message.content).toContain("root");
       expect(prepareRuntimeInterruptSuccessor("child", session)).toBeNull();
+      const control = {
+        ...session,
+        pendingMessages: session.pendingMessages.map((m) => ({ ...m, retainedSupplement: undefined })),
+      };
+      expect(prepareRuntimeInterruptSuccessor("child", control)?.message.launchPrompt?.prompt).toBe("human B");
       for (const expected of [h.follow, human]) {
         session.turnActive = false;
         session.onTurnComplete?.();
@@ -1358,7 +1426,7 @@ function bootstrapHarness() {
             occupants: [],
             largestConsumer: null,
           });
-        executed.push(prompt);
+        executed.push(prompt[bootstrapBinding]?.original ?? prompt);
         h.onAccepted?.(supplement ? { ...prompt, [retainedSupplement]: true } : prompt);
         if (h.uncertain) throw new Error("handoff uncertain");
         const now = Date.now();
@@ -1368,6 +1436,7 @@ function bootstrapHarness() {
             "INSERT INTO session_turns (turn_id,session_key,status,started_at,updated_at,run_id) VALUES (?,?,'complete',?,?,'root-run')",
           )
           .run(String(executed.length), sessionName, now, now);
+        if (prompt[bootstrapBinding]?.receipt) h.confirmYield(sessionName);
       },
     });
   }
@@ -1385,6 +1454,10 @@ function bootstrapHarness() {
     delayTurn: false,
     fenced: false,
     subscription: create(),
+    confirmYield(sessionKey = "child", runId = "root-run") {
+      const item = admissionInbox.retainedBootstrap(sessionKey)!.item;
+      recordLocalInboxSystemEvent(item.id, "bootstrap_yielded", { sessionKey, runId, pendingId: "first" });
+    },
     restart() {
       h.subscription = create();
     },

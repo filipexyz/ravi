@@ -29,7 +29,7 @@ import {
 } from "../omni/session-stream.js";
 import { isSqliteCapacityError, SQLITE_CAPACITY_USER_MESSAGE } from "../db/write-retry.js";
 import { logger } from "../utils/logger.js";
-import type { RuntimeLaunchPrompt } from "./message-types.js";
+import { bootstrapBinding, type RuntimeLaunchPrompt } from "./message-types.js";
 import { classifyTurnProvenance } from "./turn-provenance.js";
 import type { RuntimeSessionPoolSnapshot } from "./session-pool.js";
 import { formatUserFacingTurnFailure } from "./public-failure.js";
@@ -354,11 +354,19 @@ export class RuntimePromptSubscription {
         if (!root.admitted || firstBootstrapDependent(root.receipt)?.id !== item.id) return "deferred";
       },
       runOnce: async (sessionName, prompt, item) => {
-        await this.admitAndRun(sessionName, prompt, (accepted) =>
-          item.metadata.waitingForBootstrap
-            ? this.options.handlePrompt(sessionName, accepted, true)
-            : this.options.handlePrompt(sessionName, accepted),
-        );
+        await this.admitAndRun(sessionName, prompt, (accepted) => {
+          if (item.metadata.waitingForBootstrap) return this.options.handlePrompt(sessionName, accepted, true);
+          if (isBootstrap(accepted) && this.options.bootstrapState) {
+            const state = this.options.bootstrapState(String(item.metadata.sessionKey), accepted);
+            if (state === "unrelated") return this.options.handlePrompt(sessionName, accepted);
+            if (state !== "active") throw new Error("Session bootstrap no longer active");
+            return this.options.handlePrompt(sessionName, {
+              ...accepted,
+              [bootstrapBinding]: { original: accepted, receipt: item.id },
+            });
+          }
+          return this.options.handlePrompt(sessionName, accepted);
+        });
         // The launcher can handle a preparation failure internally. A resolved promise alone
         // must not release a dependent when the host never established a runtime.
         if (isBootstrap(prompt) && this.options.bootstrapRunId) {
@@ -487,8 +495,12 @@ export class RuntimePromptSubscription {
             await admitDecisionAnswer(sessionName, prompt, async () => {
               throw new DecisionDispatchRejectedError("DECISION_BOOTSTRAP_PENDING");
             });
+            // A duplicate already owned by the ledger schedules no retry.
+            msg.ack();
+            return;
           } catch (error) {
-            if (!(error instanceof DecisionDispatchRejectedError)) throw error;
+            if (!(error instanceof DecisionDispatchRejectedError) || error.reason !== "DECISION_BOOTSTRAP_PENDING")
+              throw error;
           }
           msg.ack();
           await this.emitAdmissionRejected(sessionName, prompt, "waiting_for_bootstrap", {

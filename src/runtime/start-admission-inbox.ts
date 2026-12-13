@@ -116,22 +116,21 @@ export function retainedBootstrap(sessionKey: string) {
   const since = owner?.occurredAt ?? owner?.createdAt ?? item.occurredAt ?? item.createdAt;
   const deadline = since + RETAINED_REQUEST_TTL_MS;
   const expired = Date.now() > deadline;
-  // The adapter starting a turn is the boundary. A later terminal status cannot
-  // undo that start. A credential waiter can start a different run, so bind
-  // that handoff to the exact input id in the durable turn attempt instead.
+  // Trace rows and durable attempts are prepared before the generator yields.
+  // Require the exact receipt at the adapter boundary, even after a restart.
   const confirmation = getDb()
     .prepare(`
-    SELECT json_extract(e.payload_json, '$.bootstrapPendingId') AS heldId, (
-      EXISTS (SELECT 1 FROM session_turns WHERE session_key = ?
-        AND run_id = json_extract(e.payload_json, '$.bootstrapRunId') AND started_at BETWEEN ? AND ?)
-      OR (json_extract(e.payload_json, '$.bootstrapPendingId') IS NOT NULL AND EXISTS (
-        SELECT 1 FROM runtime_turn_attempts a, json_each(a.pending_ids_json) p
-        WHERE a.session_key = ? AND a.started_at BETWEEN ? AND ?
-          AND p.value = json_extract(e.payload_json, '$.bootstrapPendingId')))
+    SELECT json_extract(e.payload_json, '$.bootstrapPendingId') AS heldId, EXISTS (
+      SELECT 1 FROM inbox_item_events y
+      WHERE y.item_id = e.item_id AND y.event_type = 'bootstrap_yielded'
+        AND y.created_at BETWEEN ? AND ?
+        AND json_extract(y.payload_json, '$.sessionKey') = ?
+        AND (json_extract(y.payload_json, '$.runId') = json_extract(e.payload_json, '$.bootstrapRunId')
+          OR json_extract(y.payload_json, '$.pendingId') = json_extract(e.payload_json, '$.bootstrapPendingId'))
     ) AS started FROM inbox_item_events e
     WHERE e.item_id = ? AND e.event_type = 'resume_resumed'
     ORDER BY e.rowid DESC LIMIT 1`)
-    .get(sessionKey, since, deadline, sessionKey, since, deadline, item.id) as {
+    .get(since, deadline, sessionKey, item.id) as {
     heldId: string | null;
     started: number;
   } | null;

@@ -1,9 +1,9 @@
 import { RuntimePromptSubscription } from "./prompt-subscription.js";
 import { buildChannelTurnOrigin, buildSessionRelayTurnOrigin } from "./turn-origin.js";
-import { createRuntimeBootEpoch, createRuntimeTurnAttempt } from "./crash-recovery-store.js";
+import { getRuntimeTurnAttempt } from "./crash-recovery-store.js";
 import { preserveRejectedRuntimeStart } from "./start-admission-inbox.js";
 import { listLocalInboxItems } from "../inbox/local-db.js";
-import type { RuntimeLaunchPrompt } from "./message-types.js";
+import { bootstrapBinding, type RuntimeLaunchPrompt } from "./message-types.js";
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { writeCachedActorBinding } from "../cloud-auth/actor-bindings.js";
 import { configStore } from "../config-store.js";
@@ -11,7 +11,8 @@ import { createContact } from "../contacts.js";
 import { nats } from "../nats.js";
 import { getOrCreateSession } from "../router/sessions.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
-import type { RuntimeCrashRecoveryCoordinator } from "./crash-recovery.js";
+import * as hooks from "../apps/hooks/prompt-preamble.js";
+import { RuntimeCrashRecoveryCoordinator } from "./crash-recovery.js";
 import {
   createRuntimeCredential,
   recordRuntimeCredentialFailure,
@@ -19,9 +20,9 @@ import {
 } from "./credential-store.js";
 import { inspectRuntimeCredentialPools } from "./credential-pool.js";
 import { RuntimeCredentialUnavailableError } from "./credential-unavailable.js";
-import { createQueuedRuntimeUserMessage } from "./delivery-queue.js";
+import { createQueuedRuntimeUserMessage, createRuntimeMessageGenerator } from "./delivery-queue.js";
 import { getRuntimeLiveState } from "./live-state.js";
-import type { RuntimeUserMessage } from "./host-session.js";
+import type { RuntimeHostStreamingSession, RuntimeUserMessage } from "./host-session.js";
 import * as runtimeRequestBuilder from "./runtime-request-builder.js";
 import { RuntimeSessionDispatcher } from "./session-dispatcher.js";
 import { startRuntimeSession } from "./session-launcher.js";
@@ -212,7 +213,10 @@ describe("a session whose start finds the credential pool empty", () => {
     dispatcher.stopPoolReclaimer();
   });
 
-  function heldDispatcher(bootstrapState?: () => "active" | "cancelled") {
+  function heldDispatcher(
+    bootstrapState?: () => "active" | "cancelled" | "retired",
+    crashRecovery = crashRecoveryStub,
+  ) {
     return new RuntimeSessionDispatcher({
       bootstrapState,
       instanceId: "test",
@@ -223,16 +227,64 @@ describe("a session whose start finds the credential pool empty", () => {
       },
       notifyRuntimeRecoveryExhausted: async () => {},
       getConfigModel: () => "sonnet",
-      crashRecovery: crashRecoveryStub,
+      crashRecovery,
       runtimeCredentialRecheckMs: 3_600_000,
     });
   }
+
+  const liveRoot: RuntimeLaunchPrompt = {
+    prompt: "original",
+    _turnOrigin: buildChannelTurnOrigin("session.bootstrap", { type: "agent", id: "main" }, "root-context"),
+  };
+
+  it.each(["cancelled", "retired"] as const)(
+    "rejects %s after asynchronous preparation before reserving a slot",
+    async (state) => {
+      let closed = false;
+      const dispatcher = heldDispatcher(() => (closed ? state : "active"));
+      spyOn(hooks, "appPromptHooksOn").mockReturnValue(true);
+      spyOn(hooks, "withAppPromptHooks").mockImplementation(async (prompt) => {
+        await Promise.resolve();
+        closed = true;
+        return prompt;
+      });
+      const start = spyOn(dispatcher, "startStreamingSession").mockResolvedValue();
+      try {
+        await expect(dispatcher.handlePrompt("main", liveRoot)).rejects.toThrow("Session bootstrap was cancelled");
+        expect(start).not.toHaveBeenCalled();
+      } finally {
+        dispatcher.stopPoolReclaimer();
+      }
+    },
+  );
+
+  it.each([false, true])("rechecks a live credential hold without a receipt, cancelled=%s", async (cancel) => {
+    const credential = exhaustedClaudeCredential();
+    let closed = false;
+    const dispatcher = heldDispatcher(() => (closed ? "cancelled" : "active"));
+    try {
+      await dispatcher.handlePrompt("main", liveRoot);
+      expect(dispatcher.credentialWaiter.has("main")).toBe(true);
+      dispatcher.stashedMessages.get("main")!.push(createQueuedRuntimeUserMessage({ prompt: "unrelated" }));
+      closed = cancel;
+      resetRuntimeCredentialHealth(credential);
+      const start = spyOn(dispatcher, "startStreamingSession").mockResolvedValue();
+      expect(await dispatcher.credentialWaiter.check("main")).toBe("resumed");
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(start.mock.calls[0]![1].prompt).toContain("unrelated");
+      expect(start.mock.calls[0]![1].prompt.includes("original")).toBe(!cancel);
+    } finally {
+      dispatcher.stopPoolReclaimer();
+    }
+  });
 
   it.each([false, true])("checks the exact first input after a credential hold, cancelled=%s", async (cancel) => {
     const credential = exhaustedClaudeCredential();
     let cancelled = false;
     const bootstrapState = () => (cancelled ? ("cancelled" as const) : ("active" as const));
-    const dispatcher = heldDispatcher(bootstrapState);
+    const recovery = new RuntimeCrashRecoveryCoordinator({ instanceId: "fixture" });
+    recovery.start();
+    const dispatcher = heldDispatcher(bootstrapState, recovery);
     const root: RuntimeLaunchPrompt = {
       prompt: "Read only. Keep all processes intact.",
       _turnOrigin: buildChannelTurnOrigin("session.bootstrap", { type: "agent", id: "main" }, "root-context"),
@@ -255,7 +307,7 @@ describe("a session whose start finds the credential pool empty", () => {
       bootstrapRunId: () => undefined,
       bootstrapHeldInput: (name, prompt) => dispatcher.heldBootstrapInput(name, prompt),
       handlePrompt: async (name, prompt) => {
-        ran.push(prompt);
+        ran.push(prompt[bootstrapBinding]?.original ?? prompt);
         if (prompt.prompt === root.prompt) await dispatcher.handlePrompt(name, prompt);
       },
     });
@@ -268,7 +320,61 @@ describe("a session whose start finds the credential pool empty", () => {
       expect(held.message.content).toContain(root.prompt);
       cancelled = cancel;
       resetRuntimeCredentialHealth(credential);
-      const start = spyOn(dispatcher, "startStreamingSession").mockResolvedValue();
+      const attempt = {
+        requestBlobSha256: "fixture",
+        sessionKey: SESSION_KEY,
+        agentId: "main",
+        provider: "codex",
+        model: "test",
+        originKind: "agent" as const,
+        deliveryBarrier: "after_tool" as const,
+      };
+      recovery.startTurnAttempt({ ...attempt, turnId: "other", runId: "unrelated", pendingIds: ["other"] });
+      await subscription.resumeRetainedStarts();
+      expect(ran).toEqual([root]);
+      // The fake provider consumes the actual waiter stash with the production generator.
+      const start = spyOn(dispatcher, "startStreamingSession").mockImplementation(async (sessionName, prompt) => {
+        expect(prompt._resumeStashedMessages).toBe(true);
+        const session = {
+          sessionKey: SESSION_KEY,
+          agentId: "main",
+          traceRunId: "recovery",
+          queryHandle: { provider: "codex" },
+          pendingMessages: [],
+          starting: false,
+          done: false,
+          turnActive: false,
+          abortController: new AbortController(),
+        } as unknown as RuntimeHostStreamingSession;
+        const generator = createRuntimeMessageGenerator({
+          sessionName,
+          session,
+          stashedMessages: dispatcher.stashedMessages,
+          traceTurnStart: ({ deliverableMessages }) => {
+            const row = recovery.startTurnAttempt({
+              ...attempt,
+              turnId: "first",
+              runId: "recovery",
+              pendingIds: deliverableMessages.map((m) => m.pendingId!),
+            });
+            return {
+              turnId: row.turnId,
+              startedAt: row.startedAt,
+              crashRecoveryAttemptId: row.attemptId,
+              userPromptSha256: "user",
+              systemPromptSha256: "system",
+              requestBlobSha256: "fixture",
+            };
+          },
+        });
+        const next = await generator.next();
+        expect(next.value?.message.content).toContain(root.prompt);
+        expect(getRuntimeTurnAttempt(session.currentCrashRecoveryAttemptId!)?.pendingIds).toEqual([held.pendingId!]);
+        session.done = true;
+        session.turnActive = false;
+        session.onTurnComplete?.();
+        expect((await generator.next()).done).toBe(true);
+      });
       expect(await dispatcher.credentialWaiter.check("main")).toBe("resumed");
       if (cancel) {
         expect(start).not.toHaveBeenCalled();
@@ -279,29 +385,13 @@ describe("a session whose start finds the credential pool empty", () => {
       }
       expect(start).toHaveBeenCalledTimes(1);
       expect(start.mock.calls[0]![1]._turnOrigin).toEqual(root._turnOrigin);
-      const leaseExpiresAt = Date.now() + 60_000;
-      const { bootEpoch } = createRuntimeBootEpoch({ instanceId: "fixture", pid: 1234, leaseExpiresAt });
-      const attempt = {
-        requestBlobSha256: "fixture",
-        sessionKey: SESSION_KEY,
-        agentId: "main",
-        provider: "codex",
-        model: "test",
-        bootEpoch,
-        leaseExpiresAt,
-        originKind: "agent" as const,
-        deliveryBarrier: "after_tool" as const,
-      };
-      createRuntimeTurnAttempt({ ...attempt, turnId: "other", runId: "unrelated", pendingIds: ["other"] });
-      await subscription.resumeRetainedStarts();
-      expect(ran).toEqual([root]);
-      createRuntimeTurnAttempt({ ...attempt, turnId: "first", runId: "recovery", pendingIds: [held.pendingId!] });
       await subscription.resumeRetainedStarts();
       await subscription.resumeRetainedStarts();
       expect(ran).toEqual([root, follow]);
       expect(listLocalInboxItems().filter((item) => item.sourceType === "runtime_start_rejected")).toHaveLength(0);
     } finally {
       dispatcher.stopPoolReclaimer();
+      recovery.stopGracefully();
     }
   });
 
