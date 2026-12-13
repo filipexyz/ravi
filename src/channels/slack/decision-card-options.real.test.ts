@@ -1323,6 +1323,227 @@ describe("one private decision in the thread, conversation and Home", () => {
     expect(JSON.stringify(edits)).not.toContain("actions");
   });
 
+  for (const result of ["internal_error", "fatal_error", "settlement failure"] as const)
+    for (const exhaust of [false, true])
+      it("applies the upgrade before the reply, " + result + ", exhausted=" + exhaust, async () => {
+        const { client, decision, edits, posts } = await fixture("D123");
+        await reconcilePrivateDecisions(scope, client);
+        const dm = posts.find((post) => !post.threadTs)!;
+        team();
+        markForUpgrade();
+        let signalStarted!: () => void;
+        const started = new Promise<void>((resolve) => {
+          signalStarted = resolve;
+        });
+        let release!: () => void;
+        const held = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        const order: string[] = [];
+        const api = new SlackWebApiClient({
+          appToken: "app",
+          botToken: "bot",
+          fetchImpl: (async (_url: unknown, init: RequestInit) => {
+            const form = new URLSearchParams(String(init.body));
+            signalStarted();
+            await held;
+            await client.updateMessage({
+              channel: form.get("channel")!,
+              ts: form.get("ts")!,
+              text: form.get("text")!,
+              blocks: JSON.parse(form.get("blocks")!),
+            });
+            order.push("applied");
+            const reply =
+              result === "settlement failure"
+                ? { ok: true, channel: dm.channel, ts: dm.ts }
+                : { ok: false, error: result };
+            order.push("reply");
+            return Response.json(reply);
+          }) as unknown as typeof fetch,
+        });
+        const request = reconcilePrivateDecisions(scope, {
+          ...client,
+          updateMessage: (input) => api.updateMessage(input),
+        });
+        const tick = async (target = client) => {
+          due();
+          await reconcilePrivateDecisions(scope, target);
+        };
+        const ledger = () =>
+          getDb()
+            .query("SELECT state,refresh_pending,edit_attempts FROM decision_presentations WHERE editable=1")
+            .get();
+        const exhaustClosures = async (phase: number) => {
+          let attempts = 0;
+          const failing = {
+            ...client,
+            updateMessage: async () => {
+              attempts++;
+              throw new Error("temporary");
+            },
+          };
+          for (let i = 0; i < 6; i++) await tick(failing);
+          expect(attempts).toBe(5);
+          expect(ledger()).toMatchObject({ state: "failed", refresh_pending: phase, edit_attempts: 5 });
+        };
+        try {
+          await Promise.race([started, request]);
+          answerDecisionRecord(decision.id, "private answer");
+          const saved = getDecision(decision.id);
+          const deliveries = decisionDeliveries(decision.id);
+          await tick();
+          const priorCloses = exhaust && result === "settlement failure" ? 1 : 2;
+          if (priorCloses === 1) await exhaustClosures(4);
+          else {
+            await tick();
+            expect(ledger()).toMatchObject({ state: "closed", refresh_pending: 4 });
+          }
+          expect(edits).toHaveLength(priorCloses);
+          if (result === "settlement failure")
+            getDb().exec(`CREATE TEMP TRIGGER fail_late_settlement BEFORE UPDATE OF refresh_pending ON decision_presentations
+              WHEN OLD.refresh_pending=4 AND NEW.refresh_pending=0 BEGIN SELECT RAISE(ABORT,'failed settlement'); END`);
+          release();
+          await request;
+          expect(order).toEqual(["applied", "reply"]);
+          expect(edits).toHaveLength(priorCloses + 1);
+          const applied = edits[priorCloses] as Edit;
+          expect(applied).toMatchObject({ channel: dm.channel, ts: dm.ts });
+          expect(JSON.stringify(applied)).toContain("actions");
+          expect(JSON.stringify(applied)).toContain(originText);
+          const event = {
+            type: "message",
+            subtype: "message_changed",
+            channel: dm.channel,
+            message: { ts: dm.ts, blocks: applied.blocks },
+          };
+          const deliver = editObserver();
+          const acks: string[] = [];
+          guardOrigin();
+          dbSetSetting("knowledge.egress.allow", JSON.stringify({ [INSTANCE]: [] }));
+          if (result === "settlement failure") {
+            expect(pendingEdits()).toHaveLength(1);
+            await tick();
+            expect(pendingEdits()).toHaveLength(1);
+            getDb().exec("DROP TRIGGER fail_late_settlement");
+          }
+          if (exhaust && result !== "settlement failure") await exhaustClosures(3);
+          if (result !== "settlement failure" || exhaust)
+            await deliver("confirmed", event, (id) => {
+              acks.push(id);
+            });
+          await tick();
+          expect(edits).toHaveLength(priorCloses + 2);
+          expect(acks).toEqual(result === "settlement failure" && !exhaust ? [] : ["confirmed"]);
+          await deliver("duplicate", event);
+          await tick();
+          await tick();
+          expect(pendingEdits()).toHaveLength(0);
+          expect(edits).toHaveLength(priorCloses + 2);
+          expect(edits[priorCloses + 1]).toMatchObject({ channel: dm.channel, ts: dm.ts, text: "Decisão respondida" });
+          expect(JSON.stringify(edits[priorCloses + 1])).not.toContain("actions");
+          expect(JSON.stringify(edits[priorCloses + 1])).not.toContain("slack://");
+          expect(ledger()).toMatchObject({ state: "closed", refresh_pending: 0 });
+          expect(getDecision(decision.id)).toEqual(saved);
+          expect(decisionDeliveries(decision.id)).toEqual(deliveries);
+          expect(posts).toHaveLength(2);
+        } finally {
+          release();
+          await request;
+          getDb().exec("DROP TRIGGER IF EXISTS fail_late_settlement");
+        }
+      });
+
+  it("recovers a confirmed upgrade after five close errors while the settlement write keeps failing", async () => {
+    const { client, decision, edits, posts } = await fixture("D123");
+    await reconcilePrivateDecisions(scope, client);
+    team();
+    markForUpgrade();
+    getDb().exec(`CREATE TEMP TRIGGER fail_confirmed BEFORE UPDATE OF refresh_pending ON decision_presentations
+      WHEN OLD.refresh_pending=2 AND NEW.refresh_pending=0 BEGIN SELECT RAISE(ABORT,'confirmation write'); END`);
+    let attempts = 0;
+    try {
+      await reconcilePrivateDecisions(scope, client);
+      expect(edits).toHaveLength(1);
+      answerDecisionRecord(decision.id, "private answer");
+      const down = {
+        ...client,
+        updateMessage: async () => {
+          attempts++;
+          throw new Error("temporary");
+        },
+      };
+      for (let i = 0; i < 6; i++) {
+        due();
+        await reconcilePrivateDecisions(scope, down);
+      }
+      expect(attempts).toBe(5);
+      expect(
+        getDb().query("SELECT state,refresh_pending,edit_attempts FROM decision_presentations WHERE editable=1").get(),
+      ).toMatchObject({ state: "failed", refresh_pending: 2, edit_attempts: 5 });
+      expect(pendingEdits()).toHaveLength(1);
+    } finally {
+      getDb().exec("DROP TRIGGER IF EXISTS fail_confirmed");
+    }
+    await reconcilePrivateDecisions(scope, client);
+    const applied = edits[0] as Edit;
+    await editObserver()("late", {
+      type: "message",
+      subtype: "message_changed",
+      channel: applied.channel,
+      message: { ts: applied.ts, blocks: applied.blocks },
+    });
+    due();
+    await reconcilePrivateDecisions(scope, client);
+    expect(edits).toHaveLength(2);
+    expect(edits[1]).toMatchObject({ channel: applied.channel, ts: applied.ts, text: "Decisão respondida" });
+    expect(JSON.stringify(edits[1])).not.toContain("actions");
+    expect(posts).toHaveLength(2);
+    expect(pendingEdits()).toHaveLength(0);
+  });
+
+  for (const fault of [false, true])
+    it("recovers the last slot on proven pre-send failure, failed settlement=" + fault, async () => {
+      const { client, decision, edits, posts } = await fixture("D123");
+      await reconcilePrivateDecisions(scope, client);
+      team();
+      markForUpgrade();
+      const e = { id: "11111111-2222-4333-8444-555555555555", channel: "D123", ts: ROOT_TS };
+      const slots = Array.from(
+        { length: 199 },
+        (_, i) => reserveDecisionEdit(INSTANCE, INSTANCE, { ...e, ts: "1713000105." + String(100 + i) })!,
+      );
+      let calls = 0;
+      const api = new SlackWebApiClient({
+        appToken: "app",
+        botToken: "bot",
+        fetchImpl: (async () => {
+          calls++;
+          throw Object.assign(new Error("fixture offline"), { code: "ECONNREFUSED" });
+        }) as unknown as typeof fetch,
+      });
+      if (fault)
+        getDb().exec(`CREATE TEMP TRIGGER fail_unsent_settlement BEFORE UPDATE OF refresh_pending ON decision_presentations
+          WHEN OLD.refresh_pending=2 BEGIN SELECT RAISE(ABORT,'failed settlement'); END`);
+      try {
+        await reconcilePrivateDecisions(scope, { ...client, updateMessage: (input) => api.updateMessage(input) });
+      } finally {
+        getDb().exec("DROP TRIGGER IF EXISTS fail_unsent_settlement");
+      }
+      expect(calls).toBe(1);
+      expect(reserveDecisionEdit(INSTANCE, INSTANCE, e)?.reservation.slot).toBe("199");
+      expect(reserveDecisionEdit(INSTANCE, INSTANCE, e)).toBeUndefined();
+      expect(issuedDecisionEdit(INSTANCE, INSTANCE, slots[0]!.blockId, "D123", "1713000105.100")).toBeDefined();
+      await reconcilePrivateDecisions(scope, client);
+      expect(edits).toHaveLength(0);
+      answerDecisionRecord(decision.id, "private answer");
+      due();
+      await reconcilePrivateDecisions(scope, client);
+      expect(edits).toHaveLength(1);
+      expect(JSON.stringify(edits)).not.toContain("actions");
+      expect(posts).toHaveLength(2);
+    }, 15000);
+
   it("reclaims an empty slot without touching a live verifier", () => {
     const e = { id: "11111111-2222-4333-8444-555555555555", channel: "D123", ts: ROOT_TS };
     const { reservation, blockId } = reserveDecisionEdit(INSTANCE, INSTANCE, e)!;

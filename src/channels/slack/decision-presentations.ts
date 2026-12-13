@@ -14,6 +14,7 @@ import { SlackApiError, SlackTransportError, type SlackWebApiClient } from "./cl
 import "./grantors.js";
 import {
   type DecisionEditEvidence,
+  deferAppliedDecisionEdit,
   issuedDecisionEdit,
   releaseDecisionEdit,
   reserveDecisionEdit,
@@ -338,6 +339,7 @@ async function refreshOpenReceipt(decision: Decision, row: Presentation, scope: 
   )
     return;
   let uncertain = false;
+  let applied = false;
   let limitedUntil = 0;
   let issued: ReturnType<typeof reserveDecisionEdit>;
   try {
@@ -362,18 +364,21 @@ async function refreshOpenReceipt(decision: Decision, row: Presentation, scope: 
     });
     if (!issued) return;
     const { blockId } = issued;
-    uncertain = true;
-    const receipt = await client.updateMessage({
+    const request = {
       signal: AbortSignal.timeout(30_000),
       channel: row.conversation,
       ts: row.message_id,
       text: "Decisão para você",
       blocks: card.blocks.map((block, index) => (index === 1 ? { ...block, block_id: blockId } : block)),
-    });
+    };
+    uncertain = true;
+    const receipt = await client.updateMessage(request);
     if (receipt.channel !== row.conversation || receipt.ts !== row.message_id || receipt.messageId !== row.message_id)
       throw new Error("Slack returned a different decision receipt during refresh");
+    applied = true;
     uncertain = false;
   } catch (error) {
+    if (error instanceof SlackTransportError && error.details?.mayHaveRun === false) uncertain = false;
     if (error instanceof SlackApiError) {
       const code = error.slackError;
       if (code === "ratelimited") limitedUntil = Date.now() + Math.max(backoff(0), error.retryAfterMs ?? 0);
@@ -382,10 +387,16 @@ async function refreshOpenReceipt(decision: Decision, row: Presentation, scope: 
     }
     throw error;
   } finally {
+    let settled = false;
     try {
       settleRefresh(row, uncertain, limitedUntil);
+      settled = true;
     } finally {
-      if (issued && !uncertain) releaseDecisionEdit(issued.reservation);
+      if (issued && !uncertain) {
+        // The exact reply itself confirms application, even if no edit event follows.
+        if (applied && !settled) deferAppliedDecisionEdit(issued.reservation);
+        else releaseDecisionEdit(issued.reservation);
+      }
     }
   }
 }

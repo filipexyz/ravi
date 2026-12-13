@@ -120,6 +120,12 @@ export function issuedDecisionEdit(account: string, instance: string, marker: un
   return { dir, slot, evidence, name };
 }
 
+export function deferAppliedDecisionEdit(r: Reservation) {
+  // The signed event may have consumed this reservation while the request was in flight.
+  const current = cache.get(r.dir)?.get(r.slot);
+  if (current?.name === r.name && current.state === "issued") deferDecisionEdit(r);
+}
+
 export function deferDecisionEdit(r: Reservation) {
   try {
     // Never create the parent on intake. A concurrent settlement may have released it.
