@@ -414,11 +414,14 @@ export class CloudTaskWatcher {
             if (
               latest?.state !== "pending" ||
               latest.idempotencyKey !== claim.idempotencyKey ||
+              !latest.originKey ||
+              latest.originKey !== claim.originKey ||
               dbGetCloudTaskRun(found.id)
             )
               return false;
             dbRecordCloudTaskRun({
               runId: found.id,
+              originKey: latest.originKey,
               taskId: claim.taskId,
               agentId: claim.agentId,
               sessionName: claim.sessionName,
@@ -494,17 +497,12 @@ export class CloudTaskWatcher {
           continue;
         }
         const { dispatchJournaledLaunch } = await import("../tasks/service.js");
-        const fulfilled = await dispatchJournaledLaunch(effect.plan, guard, (event, assignmentId) => {
+        await dispatchJournaledLaunch(effect.plan, guard, (event, assignmentId) => {
           const fence: TerminalEffect = { kind: "dispatchReceipt", taskId: event.taskId, assignmentId };
           const next = [fence, ...eventEffects(event.taskId, event.id), ...remaining.filter((item) => item !== effect)];
           save(plan.eventId, remaining, next);
           remaining = next;
         });
-        if (fulfilled) {
-          const next = remaining.filter((item) => item !== effect);
-          save(plan.eventId, remaining, next);
-          remaining = next;
-        }
       }
       const recipients = remaining;
       const results = await Promise.allSettled(recipients.map(perform));
@@ -537,7 +535,20 @@ export class CloudTaskWatcher {
     guard();
     if (this.options.finishTask) {
       await this.options.finishTask({ taskId: row.taskId, outcome, message: frozen.summary });
-      save(null, null, row.sessionName ? [{ kind: "origin", session: row.sessionName, report: false }] : []);
+      save(
+        null,
+        null,
+        row.sessionName
+          ? [
+              {
+                kind: "origin",
+                session: row.sessionName,
+                sessionKey: dbCloudOriginKey(row.runId, row.sessionName),
+                report: false,
+              },
+            ]
+          : [],
+      );
       return;
     }
     const { completeTask, failTask, taskReportDestination, getTaskLaunchPlan } = await import("../tasks/service.js");

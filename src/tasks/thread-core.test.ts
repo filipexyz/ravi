@@ -7,6 +7,7 @@ import { getThreadById, listThreadEntries, updateThreadStatus } from "../threads
 import { admitTaskDispatch, prepareTaskDispatch, publishTaskDispatch } from "./dispatch-admission.js";
 import {
   dbCreateTask,
+  dbArchiveTask,
   dbDispatchTask,
   dbCompleteTask,
   dbGetTask,
@@ -305,6 +306,15 @@ describe("channel-independent task threads", () => {
     expect(published[0]).toEqual(prompt);
     expect(dbListAssignments(task.id)).toHaveLength(1);
     expect(count("thread_handoffs")).toBe(1);
+  });
+
+  it("retains a pending assignment when archived between publication and admission", async () => {
+    const { task, prompt, assignment } = fixture();
+    dbArchiveTask(task.id, { actor: "test", reason: "on hold" });
+    const handle = mock(async () => {});
+    await admitTaskDispatch("offline-work", prompt, handle);
+    expect(handle).not.toHaveBeenCalled();
+    expect(execution(assignment.id)).toMatchObject({ execution_status: "pending" });
   });
 
   it("rejects target/envelope tampering and ignores a superseded assignment", async () => {

@@ -230,3 +230,19 @@ projection leaves the host. For watcher-driven worker prompts the source
 lease and suspension guard MUST run after setup on every broker attempt.
 A guard denial is outside broker timeout classification and time spent
 in admission counts against the publication deadline.
+
+## Recovery of a consumed launch
+
+Compare the durable assignment to the effective launch settings, including
+inherited worktree, checkpoint interval, reporting target, report event set
+and runtime override. Store a match with the dispatch event ID in the
+assignment transaction. Topic publication has its own receipt. Recheck the
+recipient task, live assignment and frozen worker identity before each send
+and reject suspended work at admission.
+
+Each Ravi writer of TASK.md MUST serialize the full read, update and replace
+cycle on a stable sibling lock. Write a complete file in the same directory,
+sync it and replace by atomic rename. Preserve previous body sections and
+progress notes. Detect visible external edits before rename and retry from
+a fresh snapshot. A non-cooperating editor racing the final rename is outside
+the locking guarantee. The guarantee covers process interruption, not power loss.

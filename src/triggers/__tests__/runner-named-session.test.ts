@@ -87,7 +87,7 @@ mock.module("../../omni/session-stream.js", () => ({
 }));
 
 const { TriggerRunner } = await import("../runner.js");
-const { dbCreateTrigger, dbGetTrigger, dbUpdateTrigger } = await import("../triggers-db.js");
+const { dbCreateTrigger, dbGetTrigger, dbUpdateTrigger, dbHasTriggerTaskEvent } = await import("../triggers-db.js");
 
 let stateDir: string | null = null;
 let markerDir: string | null = null;
@@ -546,6 +546,35 @@ for (const debounceMs of [0, 30]) {
     for (const t of triggers) expect(dbGetTrigger(t.id)?.fireCount).toBe(2);
   });
 }
+
+it("keeps a new dispatch ahead of a full batch of durable replays after restart", async () => {
+  const topic = "ravi.task.task-1.event";
+  const t = dbCreateTrigger({
+    name: "bounded",
+    agentId: "trigger-test-agent",
+    topic,
+    session: "worker",
+    message: "inspect",
+    cooldownMs: 0,
+    debounceMs: 60,
+  });
+  const send = (id: number) =>
+    emit(topic, { kind: "task.event", taskId: "task-1", event: { taskId: "task-1", id, type: "task.dispatched" } });
+  const first = await startRunner();
+  for (let id = 1; id <= 200; id++) send(id);
+  await waitFor(() => dbGetTrigger(t.id)?.fireCount === 1);
+  await first.stop();
+  for (let id = 1; id <= 200; id++) expect(dbHasTriggerTaskEvent(t.id, "task-1", id)).toBe(true);
+  await startRunner();
+  send(201);
+  for (let id = 1; id <= 200; id++) send(id);
+  await waitFor(() => dbGetTrigger(t.id)?.fireCount === 2);
+  expect(dbHasTriggerTaskEvent(t.id, "task-1", 201)).toBe(true);
+  send(201);
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  expect(publishCalls).toHaveLength(2);
+  expect(dbGetTrigger(t.id)?.fireCount).toBe(2);
+});
 
 describe("TriggerRunner named sessions", () => {
   const topic = "ravi.console.inbox.item";

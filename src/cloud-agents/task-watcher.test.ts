@@ -11,6 +11,7 @@ import {
   createTask,
   dispatchTask,
   queueTaskLaunch,
+  emitTaskEvent,
   getTaskDependencySurface,
   reportTaskProgress,
 } from "../tasks/service.js";
@@ -677,39 +678,46 @@ describe("watcher through task service", () => {
   });
 
   for (const mode of ["child", "dependent"]) {
-    it(`checks the source suspension during ${mode} prompt setup`, async () => {
-      const { task, restart, fake } = realDelivery("completed");
-      if (mode === "child")
-        createTaskAutomation({
-          name: "rule",
-          eventTypes: ["task.done"],
-          titleTemplate: "Child",
-          instructionsTemplate: "Check",
-          agentId: "watcher-test",
+    for (const pause of ["source", "target", "assignment", "session"])
+      it(`checks ${pause} suspension or replacement during ${mode} prompt setup`, async () => {
+        const { task, restart, fake } = realDelivery("completed");
+        if (mode === "child")
+          createTaskAutomation({
+            name: "rule",
+            eventTypes: ["task.done"],
+            titleTemplate: "Child",
+            instructionsTemplate: "Check",
+            agentId: "watcher-test",
+          });
+        else {
+          const next = createTask({ title: "Next", instructions: "Check", dependsOnTaskIds: [task.id] }).task;
+          await queueTaskLaunch(next.id, { agentId: "watcher-test", sessionName: "next-worker" });
+        }
+        let setup = 0;
+        let sends = 0;
+        setTaskSessionPromptPublisherForTests(async (name, payload, options) => {
+          setup++;
+          const target = String(payload.taskBarrierTaskId);
+          if (pause === "assignment")
+            getDb().query("UPDATE task_assignments SET status='superseded' WHERE task_id=?").run(target);
+          else if (pause === "session") {
+            deleteSessionByName(name);
+            getOrCreateSession("agent:watcher-test:replacement", "watcher-test", stateDir!, { name });
+          } else dbArchiveTask(pause === "source" ? task.id : target, { actor: "tester", reason: "pause" });
+          await publishSessionPromptWithRetry(async () => {
+            sends++;
+            return {};
+          }, options ?? {});
         });
-      else {
-        const next = createTask({ title: "Next", instructions: "Check", dependsOnTaskIds: [task.id] }).task;
-        await queueTaskLaunch(next.id, { agentId: "watcher-test", sessionName: "next-worker" });
-      }
-      let setup = 0;
-      let sends = 0;
-      setTaskSessionPromptPublisherForTests(async (_name, _payload, options) => {
-        setup++;
-        dbArchiveTask(task.id, { actor: "tester", reason: "pause" });
-        await publishSessionPromptWithRetry(async () => {
-          sends++;
-          return {};
-        }, options ?? {});
+        try {
+          expect(await restart().tickOnce()).toMatchObject({ acknowledged: 0 });
+          expect(setup).toBe(1);
+          expect(sends).toBe(0);
+          expect(fake.writes()).toHaveLength(0);
+        } finally {
+          setTaskSessionPromptPublisherForTests();
+        }
       });
-      try {
-        expect(await restart().tickOnce()).toMatchObject({ acknowledged: 0 });
-        expect(setup).toBe(1);
-        expect(sends).toBe(0);
-        expect(fake.writes()).toHaveLength(0);
-      } finally {
-        setTaskSessionPromptPublisherForTests();
-      }
-    });
   }
 
   for (const matches of [true, false]) {
@@ -729,6 +737,60 @@ describe("watcher through task service", () => {
         await dispatchTask(next.id, { ...launch, sessionName: matches ? launch.sessionName : "different-worker" });
         expect(await restart().tickOnce()).toMatchObject({ acknowledged: matches ? 1 : 0 });
         expect(sends).toBe(1);
+        expect(dbListAssignments(next.id)).toHaveLength(1);
+      } finally {
+        setTaskSessionPromptPublisherForTests();
+      }
+    });
+  }
+
+  for (const mode of ["missing", "published", "lost-receipt", "filter-conflict", "inherited-worktree"]) {
+    it(`recovers the manual dispatch event independently of its worker prompt (${mode})`, async () => {
+      const { task, restart } = realDelivery("completed");
+      const next = createTask({
+        title: "Next",
+        instructions: "Inspect",
+        dependsOnTaskIds: [task.id],
+        ...(mode === "inherited-worktree" ? { worktree: { mode: "path" as const, path: stateDir! } } : {}),
+        ...(mode === "filter-conflict" ? { reportEvents: ["failed" as const], reportToSessionName: "reports" } : {}),
+      }).task;
+      const launch = { agentId: "watcher-test", sessionName: "next-worker" };
+      await queueTaskLaunch(next.id, launch);
+      interruptEvent = "task.ready";
+      expect(await restart().tickOnce()).toMatchObject({ acknowledged: 0 });
+      interruptEvent = undefined;
+      let prompts = 0;
+      setTaskSessionPromptPublisherForTests(async () => {
+        prompts++;
+      });
+      try {
+        const manual = await dispatchTask(next.id, launch);
+        const event = manual.event;
+        if (mode === "filter-conflict") {
+          expect(manual.assignment.reportEvents).toEqual(["failed"]);
+          expect(await restart().tickOnce()).toMatchObject({ acknowledged: 0 });
+          expect(topics).not.toContain(event.id);
+          return;
+        }
+        if (mode === "inherited-worktree") expect(manual.assignment.worktree?.path).toBe(stateDir!);
+        if (mode === "published") await emitTaskEvent(manual.task, event);
+        if (mode === "lost-receipt") {
+          getDb().exec(
+            "CREATE TEMP TRIGGER lose_topic BEFORE UPDATE OF topic_published_at ON task_launch_dispatch_receipts BEGIN SELECT RAISE(ABORT,'lost topic receipt'); END",
+          );
+          await expect(emitTaskEvent(manual.task, event)).rejects.toThrow("lost topic receipt");
+          getDb().exec("DROP TRIGGER lose_topic");
+        }
+        if (mode === "missing") {
+          interruptEvent = "task.dispatched";
+          expect(await restart().tickOnce()).toMatchObject({ acknowledged: 0 });
+          expect(topics).not.toContain(event.id);
+          interruptEvent = undefined;
+        }
+        expect(await restart().tickOnce()).toMatchObject({ acknowledged: 1 });
+        await restart().tickOnce();
+        expect(prompts).toBe(1);
+        expect(topics.filter((id) => id === event.id)).toHaveLength(mode === "lost-receipt" ? 2 : 1);
         expect(dbListAssignments(next.id)).toHaveLength(1);
       } finally {
         setTaskSessionPromptPublisherForTests();
@@ -859,6 +921,21 @@ describe("watcher through task service", () => {
     } finally {
       setTaskSessionPromptPublisherForTests();
     }
+  });
+
+  it("does not acknowledge an empty unversioned plan from an intermediate build", async () => {
+    const { restart, fake } = realDelivery("completed");
+    interruptEvent = "task.done";
+    expect(await restart().tickOnce()).toMatchObject({ acknowledged: 0 });
+    expect(
+      getDb()
+        .query("UPDATE cloud_agent_task_terminal SET pending_json='[]',plan_version=NULL WHERE run_id='run_1'")
+        .run().changes,
+    ).toBe(1);
+    interruptEvent = undefined;
+    expect(await restart().tickOnce()).toMatchObject({ acknowledged: 0 });
+    expect(fake.writes()).toHaveLength(0);
+    expect(dbGetCloudTaskRun("run_1")?.state).toBe("active");
   });
 
   it("holds an unproven legacy delivery with a missing task", async () => {

@@ -11,6 +11,7 @@
  */
 
 import { createHash } from "node:crypto";
+import { resolveSession } from "../router/sessions.js";
 import { getDb } from "../router/router-db.js";
 import { requireRemoteTask } from "../tasks/service.js";
 import { getContext } from "../cli/context.js";
@@ -75,6 +76,7 @@ export interface CloudTaskDispatchPlan {
 
 export interface PreparedCloudTaskDispatch {
   plan: CloudTaskDispatchPlan;
+  originKey: string;
   /** The start body without its idempotency key: `execute` takes the key from the dispatch claim. */
   body: Omit<CloudRunStartBody, "idempotencyKey">;
   session: CloudAgentsSession;
@@ -101,6 +103,7 @@ export async function prepareCloudTaskDispatch(
     budgetUsd?: number;
     repositories?: Array<{ repo: string; branch?: string }>;
     informSession: string | null;
+    originKey?: string;
   },
   deps: CloudTaskDispatchDeps = {},
 ): Promise<PreparedCloudTaskDispatch> {
@@ -122,6 +125,9 @@ export async function prepareCloudTaskDispatch(
       },
     );
   }
+  const originKey = resolveSession(informSession)?.sessionKey;
+  if (!originKey || (input.originKey && input.originKey !== originKey))
+    throw new Error("Cloud recipient missing or changed");
   const active = dbGetActiveCloudTaskRunForTask(task.id);
   if (active) throw taskRunActiveError(task.id, active.runId);
 
@@ -153,6 +159,7 @@ export async function prepareCloudTaskDispatch(
   return {
     session,
     body,
+    originKey,
     ...(deps.newIdempotencyKey ? { newIdempotencyKey: deps.newIdempotencyKey } : {}),
     plan: {
       taskId: task.id,
@@ -182,6 +189,11 @@ export async function executeCloudTaskDispatch(prepared: PreparedCloudTaskDispat
   try {
     claim = getDb()
       .transaction(() => {
+        if (
+          resolveSession(plan.informSession)?.sessionKey !== prepared.originKey ||
+          prepared.body.origin?.sessionName !== plan.informSession
+        )
+          throw new Error("Cloud recipient missing or changed");
         const current = requireRemoteTask(plan.taskId, "cloud");
         if (buildCloudTaskPrompt(current) !== prepared.body.prompt)
           throw new Error("Cloud task changed after preparation");
@@ -204,6 +216,7 @@ export async function executeCloudTaskDispatch(prepared: PreparedCloudTaskDispat
         return dbClaimCloudTaskDispatch(
           {
             binding,
+            originKey: prepared.originKey,
             taskId: plan.taskId,
             agentId: plan.agentId,
             sessionName: plan.informSession,
@@ -227,6 +240,7 @@ export async function executeCloudTaskDispatch(prepared: PreparedCloudTaskDispat
       const recorded = dbGetCloudTaskRun(run.id);
       if (
         current?.idempotencyKey !== claim.idempotencyKey ||
+        current.originKey !== prepared.originKey ||
         (current.runId && current.runId !== run.id) ||
         (recorded &&
           (recorded.taskId !== plan.taskId ||
@@ -241,6 +255,7 @@ export async function executeCloudTaskDispatch(prepared: PreparedCloudTaskDispat
         throw new Error("Cloud receipt identity mismatch");
       dbRecordCloudTaskRun({
         runId: run.id,
+        originKey: current.originKey,
         taskId: plan.taskId,
         agentId: plan.agentId,
         sessionName: plan.informSession,

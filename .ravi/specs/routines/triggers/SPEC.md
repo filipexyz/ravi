@@ -169,3 +169,7 @@ independent. Apply the reservation after filtering and cooldown eligibility,
 at flush for debounce. A replay alone MUST NOT start a new cooldown.
 This is at-most-once admission. A crash after reservation can prevent an
 action from running. The reservation cannot prove external completion.
+
+A previously reserved task event MUST be discarded before it can consume
+a bounded debounce slot. This lookup does not reserve the event. Retain
+the atomic reservation at flush so a restart before flush permits replay.

@@ -3,7 +3,7 @@ import { resolveSession } from "../router/sessions.js";
 import type { RuntimeLaunchPrompt } from "../runtime/message-types.js";
 import { RuntimeStartCapacityError } from "../runtime/start-admission.js";
 import { prepareThreadHandoff, markThreadHandoffDelivered } from "../threads/service.js";
-import { dbGetTask } from "./task-db.js";
+import { dbGetTask, dbListTaskDecisions, dbGetActiveAssignment } from "./task-db.js";
 import { publishTaskSessionPrompt } from "./session-publisher.js";
 import type { TaskAssignment, TaskRecord } from "./types.js";
 
@@ -75,6 +75,15 @@ export function prepareTaskDispatch(task: TaskRecord, assignment: TaskAssignment
     .immediate();
 }
 
+function workerSuspended(task: TaskRecord, assignmentId: string) {
+  return (
+    task.archivedAt != null ||
+    ["blocked", "done", "failed"].includes(task.status) ||
+    dbGetActiveAssignment(task.id)?.id !== assignmentId ||
+    dbListTaskDecisions(task.id).some((d) => d.status === "open")
+  );
+}
+
 /** Publication and runtime admission are independent receipts. */
 export async function publishTaskDispatch(
   task: TaskRecord,
@@ -85,7 +94,27 @@ export async function publishTaskDispatch(
   const row = receipt(assignment.id);
   if (row.execution_status !== "pending") return false;
   const payload = prepareTaskDispatch(task, assignment, prompt);
-  await publishTaskSessionPrompt(assignment.sessionName, payload as unknown as Record<string, unknown>, guard);
+  const beforePublish = () => {
+    guard?.();
+    const current = dbGetTask(task.id);
+    const active = receipt(assignment.id);
+    const target = resolveSession(assignment.sessionName);
+    if (
+      !current ||
+      workerSuspended(current, assignment.id) ||
+      active.task_id !== task.id ||
+      active.execution_status !== "pending" ||
+      active.status === "blocked" ||
+      active.session_name !== assignment.sessionName ||
+      active.agent_id !== assignment.agentId ||
+      !target ||
+      target.sessionKey !== payload._taskSessionKey ||
+      target.agentId !== assignment.agentId
+    )
+      throw new Error("Worker dispatch suspended or assignment changed");
+  };
+  beforePublish();
+  await publishTaskSessionPrompt(assignment.sessionName, payload as unknown as Record<string, unknown>, beforePublish);
   getDb()
     .transaction(() => {
       getDb()
@@ -125,7 +154,7 @@ export async function admitTaskDispatch(
         prompt._decisionDeliveryId
       )
         throw new Error("Task dispatch envelope differs");
-      if (task.status === "done" || task.status === "failed" || row.status === "superseded") return null;
+      if (row.status === "blocked" || workerSuspended(task, id)) return null;
       if (row.execution_status !== "pending" && row.execution_status !== "refused") return null;
       const session = resolveSession(sessionName);
       if (session?.agentId !== row.agent_id) throw new Error("Task dispatch target differs");

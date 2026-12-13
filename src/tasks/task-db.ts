@@ -512,6 +512,14 @@ function ensureTaskSchema(): void {
       FOREIGN KEY (satisfied_by_event_id) REFERENCES task_events(id) ON DELETE SET NULL
     );
 
+    CREATE TABLE IF NOT EXISTS task_launch_dispatch_receipts (
+      task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+      assignment_id TEXT PRIMARY KEY REFERENCES task_assignments(id) ON DELETE CASCADE,
+      plan_json TEXT NOT NULL,
+      event_id INTEGER NOT NULL UNIQUE REFERENCES task_events(id) ON DELETE CASCADE,
+      topic_published_at INTEGER
+    );
+
     CREATE TABLE IF NOT EXISTS task_launch_plans (
       task_id TEXT PRIMARY KEY,
       agent_id TEXT NOT NULL,

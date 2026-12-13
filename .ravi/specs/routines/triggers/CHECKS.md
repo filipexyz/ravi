@@ -153,3 +153,6 @@ A trigger with a valid filter, or with no filter, MUST behave exactly as before.
   delivery. Restart the runner and replay a changed snapshot with the
   original event ID. Check prompt and fire counts before and after a
   distinct event ID on that same task.
+
+- Process 200 distinct task dispatch events, restart the consumer and enqueue
+  one new ID followed by those 200 replays. Only the fresh ID fires once.

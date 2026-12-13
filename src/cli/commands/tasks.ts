@@ -49,7 +49,7 @@ import {
   readTaskDocFrontmatter,
   resolveTaskProfile,
   resolveTaskProfileForTask,
-  resolveTaskReportToSessionName,
+  resolveTaskReportSession,
   resolveTaskRuntimeForRead,
   reportTaskProgress,
   saveTaskObserverChecklist,
@@ -1981,9 +1981,9 @@ export class TaskCommands {
       // The result comes back as a [System] Inform to the reporting session, or the dispatching one.
       const actor = resolveDispatchActor(actorSessionName);
       // Same resolution as a local dispatch, but before the brake: a wrong --report-to never starts a paid run.
-      let reportTo: string | undefined;
+      let reportTo: ReturnType<typeof resolveTaskReportSession>;
       try {
-        reportTo = resolveTaskReportToSessionName(reportToSessionName, { callerSessionName: actor.sessionName });
+        reportTo = resolveTaskReportSession(reportToSessionName, { callerSessionName: actor.sessionName });
       } catch (error) {
         contractFail(
           "tasks dispatch",
@@ -2003,7 +2003,8 @@ export class TaskCommands {
         agentId: normalizedAgentId,
         ...(project?.trim() ? { project: project.trim() } : {}),
         ...(budget !== undefined ? { budget } : {}),
-        informSession: reportTo || actor.sessionName || null,
+        informSession: reportTo?.name ?? reportTo?.sessionKey ?? actor.sessionName ?? null,
+        originKey: reportTo?.sessionKey,
         actor: actor.actor,
         execute: execute === true,
         asJson,

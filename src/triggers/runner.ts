@@ -57,6 +57,7 @@ import {
   dbDisableShellTriggerForOwner,
   dbListTriggers,
   dbClaimTriggerTaskEvent,
+  dbHasTriggerTaskEvent,
   dbGetTrigger,
   dbRecordTriggerFilterRejects,
   dbUpdateTriggerState,
@@ -643,6 +644,10 @@ export class TriggerRunner {
             }
 
             if (debounced) {
+              // Reject durable replays before they can evict new events. Only
+              // reserve at flush, since the bucket itself is volatile.
+              const key = taskEventIdentity(event);
+              if (key && dbHasTriggerTaskEvent(trigger.id, key.taskId, key.id)) continue;
               this.debouncer.add(keyedCooldownKey ?? trigger.id, trigger.id, debounceMs, event);
               continue;
             }

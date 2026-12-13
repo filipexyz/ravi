@@ -84,3 +84,13 @@ owners:
 - Exercise a recipient replacement during approval retry, key/name aliases,
   archive during worker setup and backoff, and competing manual launches
   with matching and conflicting settings. Count assignments directly.
+
+- Change the session owning a name during preparation, POST and adoption.
+  Verify that approval and result cannot go to the new owner.
+- Interrupt a matching manual launch after prompt publication and after topic
+  handoff. Require one assignment and one event ID. Test an inherited
+  worktree and a conflicting effective report filter.
+- Suspend the source or recipient independently during connection and replace
+  the recipient assignment or session. Require zero worker prompts for both
+  automated children and dependent tasks.
+- An unversioned pending plan with an empty effect list cannot authorize ACK.

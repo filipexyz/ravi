@@ -46,6 +46,7 @@ export async function runCloudTaskDispatch(
     project?: string;
     budget?: string;
     informSession: string | null;
+    originKey?: string;
     actor: string;
     execute: boolean;
     asJson?: boolean;
@@ -65,6 +66,7 @@ export async function runCloudTaskDispatch(
           project: input.project ?? null,
           ...(budgetUsd !== undefined ? { budgetUsd } : {}),
           informSession: input.informSession,
+          originKey: input.originKey,
         },
         deps,
       );

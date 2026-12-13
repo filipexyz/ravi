@@ -507,14 +507,24 @@ export function dbRecordTriggerFilterRejects(
 // Core NATS can replay the same task event after an interrupted publisher.
 // This is a durable at-most-once reservation. An uncertain external action
 // must not be retried automatically, even by a different runner.
-export function dbClaimTriggerTaskEvent(triggerId: string, taskId: string, eventId: number): boolean {
+function taskEventClaims() {
   const db = getDb();
   db.exec(`CREATE TABLE IF NOT EXISTS trigger_task_event_claims (
     trigger_id TEXT NOT NULL, task_id TEXT NOT NULL, event_id INTEGER NOT NULL, claimed_at INTEGER NOT NULL,
     PRIMARY KEY(trigger_id,task_id,event_id)
   ) WITHOUT ROWID`);
+  return db;
+}
+
+export function dbHasTriggerTaskEvent(triggerId: string, taskId: string, eventId: number): boolean {
+  return !!taskEventClaims()
+    .query("SELECT 1 FROM trigger_task_event_claims WHERE trigger_id=? AND task_id=? AND event_id=?")
+    .get(triggerId, taskId, eventId);
+}
+
+export function dbClaimTriggerTaskEvent(triggerId: string, taskId: string, eventId: number): boolean {
   return (
-    db
+    taskEventClaims()
       .query("INSERT OR IGNORE INTO trigger_task_event_claims VALUES(?,?,?,?)")
       .run(triggerId, taskId, eventId, Date.now()).changes === 1
   );

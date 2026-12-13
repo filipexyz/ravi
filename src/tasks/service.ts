@@ -74,6 +74,7 @@ import {
   dbGetTask,
   dbGetActiveAssignment,
   dbGetTaskLaunchPlan,
+  dbGetTaskEvent,
   dbListAssignments,
   dbListTaskComments,
   dbListTaskDecisions,
@@ -199,6 +200,14 @@ export function resolveTaskReportToSessionName(
   rawSessionName?: string | null,
   options: TaskReportTargetResolutionOptions = {},
 ): string | undefined {
+  const session = resolveTaskReportSession(rawSessionName, options);
+  return session?.name ?? session?.sessionKey;
+}
+
+export function resolveTaskReportSession(
+  rawSessionName?: string | null,
+  options: TaskReportTargetResolutionOptions = {},
+) {
   const target = rawSessionName?.trim();
   if (!target) {
     return undefined;
@@ -206,7 +215,7 @@ export function resolveTaskReportToSessionName(
 
   const session = resolveSession(target) ?? findSessionByChatId(target);
   if (session) {
-    return session.name ?? session.sessionKey;
+    return session;
   }
 
   const callerSessionName = options.callerSessionName?.trim();
@@ -2394,11 +2403,25 @@ export function getTaskActor(): { actor?: string; agentId?: string; sessionName?
 /** The watcher journals topic handoff separately from the per-event automation claims. */
 export async function publishTaskEvent(task: TaskRecord, event: TaskEvent, beforePublish?: () => void) {
   const payload = buildTaskEventPayload(task, event);
+  // A manual CLI and a resuming watcher can own the same dispatch task event.
+  // A prompt receipt is never a receipt for this topic.
+  const dispatch =
+    event.type === "task.dispatched" &&
+    (getDb()
+      .query("SELECT topic_published_at FROM task_launch_dispatch_receipts WHERE task_id=? AND event_id=?")
+      .get(task.id, event.id) as { topic_published_at: number | null } | null);
+  if (dispatch && dispatch.topic_published_at !== null) return payload;
   await nats.emit(
     `${TASK_EVENT_PREFIX}.${task.id}.event`,
     payload as unknown as Record<string, unknown>,
     beforePublish ? { beforePublish } : undefined,
   );
+  if (dispatch)
+    getDb()
+      .query(
+        "UPDATE task_launch_dispatch_receipts SET topic_published_at=COALESCE(topic_published_at,?) WHERE task_id=? AND event_id=?",
+      )
+      .run(Date.now(), task.id, event.id);
   return payload;
 }
 
@@ -2775,17 +2798,20 @@ export async function dispatchJournaledLaunch(
     .transaction(() => {
       guard();
       if (dbGetTaskLaunchPlan(taskId)) return false;
-      if (!getDb().query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='task_consumed_launch_plans'").get())
-        return false;
-      return !!getDb()
-        .query(`SELECT 1 FROM task_consumed_launch_plans p JOIN task_assignments a ON a.id=p.assignment_id
-      WHERE p.task_id=? AND p.plan_json=? AND a.task_id=p.task_id AND a.status!='superseded'
-      AND (a.dispatch_published_at IS NOT NULL OR a.execution_status='admitted')`)
-        .get(taskId, JSON.stringify(launch));
+      const manual = getDb()
+        .query(`SELECT p.assignment_id,p.event_id FROM task_launch_dispatch_receipts p
+        JOIN task_assignments a ON a.id=p.assignment_id
+        WHERE p.task_id=? AND p.plan_json=? AND a.task_id=p.task_id AND a.status!='superseded'
+        AND (a.dispatch_published_at IS NOT NULL OR a.execution_status='admitted')`)
+        .get(taskId, JSON.stringify(launch)) as { assignment_id: string; event_id: number } | null;
+      if (!manual) throw new Error("Dependent launch missing matching dispatch proof");
+      const event = dbGetTaskEvent(taskId, manual.event_id);
+      if (event.type !== "task.dispatched") throw new Error("Dependent dispatch event changed");
+      record(event, manual.assignment_id);
+      return true;
     })
     .immediate();
-  // The successful manual dispatcher owns its dispatch event.
-  if (fulfilled) return true;
+  if (fulfilled) return;
   const prepared = prepareLocalTask(taskId, input);
   const admitted = getDb()
     .transaction(() => {
@@ -2806,7 +2832,6 @@ export async function dispatchJournaledLaunch(
     .immediate();
   guard();
   await publishLocalTask(admitted, guard);
-  return false;
 }
 
 export async function queueTaskLaunch(
@@ -3270,12 +3295,12 @@ function admitLocalTask(taskId: string, input: DispatchTaskInput, plan: ReturnTy
   // Observed tasks use the checkpoint only as a silence window, so it defaults
   // far above the old worker-nudge cadence unless the caller set one.
   // A task created before it was observed carries the old 5 min default.
-  const observerStallIntervalMs =
+  const defaultInterval =
     taskProfileUsesObserver(profile) &&
-    typeof resolvedInput.checkpointIntervalMs !== "number" &&
     resolveTaskCheckpointIntervalMs(bootstrappedTask.checkpointIntervalMs) === DEFAULT_TASK_CHECKPOINT_INTERVAL_MS
       ? DEFAULT_TASK_OBSERVER_STALL_INTERVAL_MS
-      : undefined;
+      : bootstrappedTask.checkpointIntervalMs;
+  const observerStallIntervalMs = resolvedInput.checkpointIntervalMs === undefined ? defaultInterval : undefined;
 
   const { task, assignment, event } = dbDispatchTask(
     taskId,
@@ -3297,20 +3322,22 @@ function admitLocalTask(taskId: string, input: DispatchTaskInput, plan: ReturnTy
       value.sessionName,
       value.worktree,
       value.runtimeOverride,
-      value.checkpointIntervalMs,
+      resolveTaskCheckpointIntervalMs(value.checkpointIntervalMs),
       value.reportToSessionName,
-      resolveTaskReportEvents(value.reportEvents),
+      resolveTaskReportEvents(value.reportEvents).sort(),
     ];
-    if (isDeepStrictEqual(settings(expected), settings(resolvedInput))) {
-      const db = getDb();
-      db.exec(
-        "CREATE TABLE IF NOT EXISTS task_consumed_launch_plans(task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE, plan_json TEXT NOT NULL, assignment_id TEXT NOT NULL)",
-      );
-      db.query("INSERT OR REPLACE INTO task_consumed_launch_plans VALUES (?,?,?)").run(
-        taskId,
-        JSON.stringify(plan.launch),
-        assignment.id,
-      );
+    const effective = {
+      ...expected,
+      worktree: expected.worktree ?? bootstrappedTask.worktree,
+      checkpointIntervalMs: expected.checkpointIntervalMs ?? defaultInterval,
+      reportToSessionName: expected.reportToSessionName ?? bootstrappedTask.reportToSessionName,
+      reportEvents: expected.reportEvents ?? bootstrappedTask.reportEvents,
+    };
+    if (isDeepStrictEqual(settings(effective), settings(assignment))) {
+      getDb()
+        .query(`INSERT INTO task_launch_dispatch_receipts(task_id,plan_json,assignment_id,event_id)
+        VALUES (?,?,?,?)`)
+        .run(taskId, JSON.stringify(plan.launch), assignment.id, event.id);
     }
   }
   return {

@@ -1,4 +1,16 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import fs, {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+  closeSync,
+  fsyncSync,
+  openSync,
+  rmSync,
+  statSync,
+} from "node:fs";
+import { randomUUID } from "node:crypto";
+import { acquireSchemaFileLock } from "../db/schema-lock.js";
 import { join } from "node:path";
 import { getRaviStateDir } from "../utils/paths.js";
 import { resolveTaskProfileForTask, taskProfileRequiresTaskDocument, taskProfileUsesTaskDocument } from "./profiles.js";
@@ -139,7 +151,11 @@ export function readTaskDocFrontmatter(task: Pick<TaskRecord, "id" | "taskDir">)
     return {};
   }
 
-  const frontmatter = extractFrontmatter(readFileSync(docPath, "utf8"));
+  return parseTaskDocFrontmatter(readFileSync(docPath, "utf8"));
+}
+
+function parseTaskDocFrontmatter(content: string): TaskDocFrontmatterState {
+  const frontmatter = extractFrontmatter(content);
   if (!frontmatter) {
     return {};
   }
@@ -216,19 +232,37 @@ export function writeTaskDoc(
 
   mkdirSync(taskDir, { recursive: true });
 
-  const fileExists = existsSync(docPath);
-  let body = fileExists ? stripFrontmatter(readFileSync(docPath, "utf8")) : buildInitialTaskBody(docTask);
-  const preservedFrontmatter = fileExists ? readTaskDocFrontmatter(docTask) : undefined;
-
-  if (!fileExists && options.initializeSection) {
-    body = appendSection(body, options.initializeSection);
+  // The sidecar survives inode replacement. All Ravi writers hold it
+  // from the first read through the atomic rename, including initialization.
+  const lock = acquireSchemaFileLock(docPath + ".lock", 500);
+  try {
+    const snapshot = existsSync(docPath) ? readFileSync(docPath, "utf8") : null;
+    let body = snapshot === null ? buildInitialTaskBody(docTask) : stripFrontmatter(snapshot);
+    const preserved = snapshot === null ? undefined : parseTaskDocFrontmatter(snapshot);
+    if (snapshot === null && options.initializeSection) body = appendSection(body, options.initializeSection);
+    if (options.appendSection) body = appendSection(body, options.appendSection);
+    const contents = buildTaskFrontmatter(docTask, preserved) + body.trimEnd() + "\n";
+    if (contents === snapshot) return docPath;
+    const tmp = docPath + "." + randomUUID() + ".tmp";
+    const fd = openSync(tmp, "wx", snapshot === null ? 0o600 : statSync(docPath).mode & 0o777);
+    try {
+      try {
+        writeFileSync(fd, contents, "utf8");
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
+      // Also refuse a visible edit made by an editor outside our lock.
+      if ((existsSync(docPath) ? readFileSync(docPath, "utf8") : null) !== snapshot)
+        throw new Error("TASK.md changed during update");
+      fs.renameSync(tmp, docPath);
+    } finally {
+      rmSync(tmp, { force: true });
+    }
+    return docPath;
+  } finally {
+    lock.release();
   }
-  if (options.appendSection) {
-    body = appendSection(body, options.appendSection);
-  }
-
-  writeFileSync(docPath, `${buildTaskFrontmatter(docTask, preservedFrontmatter)}${body.trimEnd()}\n`, "utf8");
-  return docPath;
 }
 
 function withCanonicalTaskDir(task: TaskRecord): TaskRecord {

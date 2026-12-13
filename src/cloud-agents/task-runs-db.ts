@@ -110,6 +110,9 @@ function db(): Database {
         updated_at INTEGER NOT NULL
       );
     `);
+    const terminalColumns = database.query("PRAGMA table_info(cloud_agent_task_terminal)").all() as { name: string }[];
+    if (!terminalColumns.some((c) => c.name === "plan_version"))
+      database.exec("ALTER TABLE cloud_agent_task_terminal ADD COLUMN plan_version INTEGER");
     const columns = new Set(
       (database.prepare("PRAGMA table_info(cloud_agent_task_runs)").all() as Array<{ name: string }>).map(
         (column) => column.name,
@@ -128,6 +131,8 @@ function db(): Database {
     const dispatchColumns = database.prepare("PRAGMA table_info(cloud_agent_task_dispatches)").all() as {
       name: string;
     }[];
+    if (!dispatchColumns.some((c) => c.name === "origin_key"))
+      database.exec("ALTER TABLE cloud_agent_task_dispatches ADD COLUMN origin_key TEXT");
     if (!dispatchColumns.some((c) => c.name === "binding"))
       database.exec("ALTER TABLE cloud_agent_task_dispatches ADD COLUMN binding TEXT");
     // A surrounding dispatch may still roll back both CREATE and ALTER.
@@ -167,6 +172,7 @@ function toRun(row: Row): CloudTaskRun {
 
 export function dbRecordCloudTaskRun(
   input: {
+    originKey?: string;
     runId: string;
     taskId: string;
     agentId: string;
@@ -196,7 +202,7 @@ export function dbRecordCloudTaskRun(
       input.status,
       now,
       now,
-      input.sessionName ? (resolveSession(input.sessionName)?.sessionKey ?? null) : null,
+      input.originKey ?? (input.sessionName ? (resolveSession(input.sessionName)?.sessionKey ?? null) : null),
     );
   return dbGetCloudTaskRun(input.runId)!;
 }
@@ -327,9 +333,15 @@ export interface TerminalDelivery extends TerminalResult {
 
 export function dbGetTerminalDelivery(runId: string): TerminalDelivery | null {
   const row = db()
-    .query("SELECT status,summary,prompt,event_id,pending_json FROM cloud_agent_task_terminal WHERE run_id=?")
-    .get(runId) as (TerminalResult & { event_id: number | null; pending_json: string | null }) | null;
+    .query(
+      "SELECT status,summary,prompt,event_id,pending_json,plan_version FROM cloud_agent_task_terminal WHERE run_id=?",
+    )
+    .get(runId) as
+    | (TerminalResult & { plan_version: number | null; event_id: number | null; pending_json: string | null })
+    | null;
   if (!row) return null;
+  if (row.pending_json !== null && row.plan_version !== 1)
+    throw new Error("Unverified terminal plan requires reconciliation");
   return {
     status: row.status,
     summary: row.summary,
@@ -357,8 +369,8 @@ export function dbSaveTerminalPlan(
   pending: TerminalEffect[],
 ) {
   const changed = db()
-    .query(`UPDATE cloud_agent_task_terminal SET event_id=?,pending_json=?
-    WHERE run_id=? AND pending_json IS ? AND (event_id IS NULL OR event_id=?)`)
+    .query(`UPDATE cloud_agent_task_terminal SET event_id=?,pending_json=?,plan_version=1
+    WHERE run_id=? AND (pending_json IS NULL OR plan_version=1) AND pending_json IS ? AND (event_id IS NULL OR event_id=?)`)
     .run(eventId, JSON.stringify(pending), runId, previous === null ? null : JSON.stringify(previous), eventId);
   if (!changed.changes) throw new Error("Cloud terminal plan changed");
 }
@@ -392,7 +404,7 @@ export function dbFinishCloudDelivery(runId: string, lease: string, status: stri
     status=COALESCE(?,status),last_error=CASE WHEN ? IS NULL THEN last_error END,delivered_at=?,updated_at=?,delivery_proof=CASE WHEN ? IS NOT NULL THEN 1 END
     WHERE run_id=? AND state='active' AND delivery_lease=? AND lease_until>?
       AND (? IS NULL OR EXISTS (SELECT 1 FROM cloud_agent_task_terminal t
-        WHERE t.run_id=cloud_agent_task_runs.run_id AND t.status=? AND t.pending_json='[]'))`)
+        WHERE t.run_id=cloud_agent_task_runs.run_id AND t.status=? AND t.plan_version=1 AND t.pending_json='[]'))`)
       .run(status, status, status, status === null ? null : now, now, status, runId, lease, now, status, status)
       .changes > 0
   );
@@ -417,6 +429,7 @@ export function dbMarkCloudTaskRunAcknowledged(runId: string, now = Date.now()):
 export type CloudTaskDispatchState = "pending" | "started" | "failed" | "abandoned";
 
 export interface CloudTaskDispatch {
+  originKey: string | null;
   taskId: string;
   attempt: number;
   idempotencyKey: string;
@@ -432,6 +445,7 @@ export interface CloudTaskDispatch {
 }
 
 interface DispatchRow {
+  origin_key: string | null;
   task_id: string;
   attempt: number;
   idempotency_key: string;
@@ -450,6 +464,7 @@ function toDispatch(row: DispatchRow): CloudTaskDispatch {
   return {
     taskId: row.task_id,
     attempt: row.attempt,
+    originKey: row.origin_key,
     idempotencyKey: row.idempotency_key,
     state: row.state as CloudTaskDispatchState,
     runId: row.run_id,
@@ -492,6 +507,7 @@ export function dbClaimCloudTaskDispatch(
     installationId: string;
     organizationId: string | null;
     binding?: string;
+    originKey?: string;
   },
   options: { newKey?: () => string; now?: number } = {},
 ): CloudTaskDispatch {
@@ -506,6 +522,7 @@ export function dbClaimCloudTaskDispatch(
         .get(input.taskId, input.binding ?? null);
       if (
         !match ||
+        current.originKey !== (input.originKey ?? null) ||
         current.agentId !== input.agentId ||
         current.sessionName !== input.sessionName ||
         current.project !== input.project ||
@@ -543,8 +560,8 @@ export function dbClaimCloudTaskDispatch(
         now,
       );
     database
-      .query("UPDATE cloud_agent_task_dispatches SET binding=? WHERE task_id=?")
-      .run(input.binding ?? null, input.taskId);
+      .query("UPDATE cloud_agent_task_dispatches SET binding=?,origin_key=? WHERE task_id=?")
+      .run(input.binding ?? null, input.originKey ?? null, input.taskId);
     return dbGetCloudTaskDispatch(input.taskId)!;
   });
   return claim.immediate();

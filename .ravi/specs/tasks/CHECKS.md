@@ -70,3 +70,7 @@
 - Reject a same-timestamp instruction change before accepting a VM receipt.
   Check worker setup suspension for both automatic launch paths. Simulate a
   denied guard named TIMEOUT and budget exhaustion with and without an ID.
+
+- Archive the worker task between publication and admission. Verify no worker starts.
+- Interrupt TASK.md before rename and race a second update. Verify that the
+  prior note and each independently committed event survive exactly once.

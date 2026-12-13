@@ -336,3 +336,19 @@ Recheck pause and lease at each worker prompt handoff, including automated
 children and dependent launches. A manual dispatcher that consumes the
 same plan with matching executor settings and proven publication or
 admission satisfies the launch. A conflicting assignment does not.
+
+## Dispatch recovery boundaries
+
+The caller MUST resolve the result session before starting a paid attempt.
+Store its key with the reservation and recheck it at claim time. Direct
+registration and adoption MUST copy that key from the reservation. Never
+rebind a pending start using the current owner of its former name. An
+unverified start or a started terminal plan without a recognized format
+MUST remain pending for reconciliation, even if its list looks empty.
+
+A dependent launch satisfied manually MUST retain the assignment ID and
+the original dispatch event ID. Worker publication or admission proves
+only the worker handoff. Before ACK, resume missing dispatch event effects
+by that ID without sending another worker prompt. The CLI and watcher share
+the topic receipt. A lost receipt can repeat a physical publication.
+Recheck both source and recipient suspension at the worker handoff.

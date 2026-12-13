@@ -72,3 +72,20 @@ The same evidence requirement applies to a VM host that cannot observe a
 claim. Preserve the original key. An empty observation never permits a new
 submission. A host without a permanent negative receipt must keep the task
 pending. This pilot has no host cancellation or reset operation.
+
+## Interrupted dispatch or intermediate build
+
+Inspect the installation history before upgrading from an intermediate
+build. A pending start without the reserved origin key cannot safely be
+adopted by name alone. Keep it pending even when the run ID is known.
+A terminal plan with a non-null pending list and missing or unknown
+plan version may omit related events. Preserve the plan and prevent ACK.
+Compare task history, dependencies, parent events, assignments, document
+sections, topic receipts and automation links against the original records.
+Escalate any missing proof to the operator. Never fill a version, fabricate
+a receipt or release an assignment to make recovery progress.
+
+For a child whose dispatch is uncertain, check the exact assignment and
+publication or admission receipt before reconciling with the worker.
+Preserve a linked child and its claim. There is no automatic restart or
+privileged reset for an ambiguous handoff.
