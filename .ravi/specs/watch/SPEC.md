@@ -207,6 +207,14 @@ second trigger runner.
   cleanup. Neither maintenance nor publication may infer a binding.
   Retry after recovery MUST reuse the selected watch and trigger when their
   configuration still matches.
+- Automatic retirement MUST revalidate the selected ID, birth, configuration
+  revision, provider, resource, active local placement, management marker and
+  cursor health under the SQLite writer lock through the soft delete. No
+  provider calls or asynchronous work may run inside that transaction.
+  Orphan cleanup MUST recheck current follows and pending creations. Catalog
+  replacement MUST recheck that the candidate still lacks coverage and that
+  a healthy active local replacement covers the same repository. A failed
+  check leaves the candidate intact. Explicit operator removal is unchanged.
 - The follow subscription MUST use `ravi.watch.github.>`: NATS `*` matches
   one token and cannot receive `pull_request.opened` or `workflow_run.completed`.
   Reconciliation MUST repair an existing selected follow's obsolete topic;

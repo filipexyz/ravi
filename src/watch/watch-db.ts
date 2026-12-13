@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { getDb, getDbChanges } from "../router/router-db.js";
-import { beginLocalWatchGeneration } from "./local-state.js";
+import { beginLocalWatchGeneration, localWatchPauseCode } from "./local-state.js";
 import type { EffectiveWatchPlacement, WatchListPage, WatchRecord, WatchStatus } from "./types.js";
 
 interface WatchRow {
@@ -274,6 +274,18 @@ export function updateWatchStatus(id: string, status: Exclude<WatchStatus, "dele
   const updated = getWatch(id);
   if (!updated) throw new Error(`Watch not found: ${id}`);
   return updated;
+}
+
+/** Automatic retirement only. Keep the write lock from the fresh checks through
+ * the soft delete. Eligibility must use synchronous local reads only. */
+export function retireLocalWatchIfCurrent(selected: WatchRecord, eligible: (current: WatchRecord) => boolean): boolean {
+  return getDb()
+    .transaction(() => {
+      const current = getWatch(selected.id);
+      if (!current || !isActiveGeneration(selected, current) || localWatchPauseCode(current)) return false;
+      return eligible(current) && deleteWatch(current.id);
+    })
+    .immediate();
 }
 
 export function deleteWatch(id: string): boolean {

@@ -1,3 +1,12 @@
+import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { getOrCreateSession } from "../router/sessions.js";
+import { dbListTriggers } from "../triggers/triggers-db.js";
+import { createWatch } from "../watch/operations.js";
+import { deleteWatch, getWatch, setWatchStateError, upsertWatch } from "../watch/watch-db.js";
+import { LocalWatchRunner } from "../watch/local-runner.js";
+import type { LocalWatchSnapshot } from "../watch/local-events.js";
+import { inspectLocalWatchState, reconcileLocalWatchState } from "../watch/local-state.js";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import {
@@ -17,8 +26,16 @@ import {
   selectGhFollowMessageRepairs,
   selectStaleGhFollowTriggers,
 } from "./gh-follow-sweep.js";
-import { ghFollowFilter, ghFollowMessage, supersededGhFollowMessages } from "./gh-watch.js";
-import { validateFilter } from "../triggers/filter.js";
+import {
+  retireGhFollowWatch,
+  ensureFollowWatchProducer,
+  ensureGhWatchFollow,
+  observeGhBashCommand,
+  ghFollowFilter,
+  ghFollowMessage,
+  supersededGhFollowMessages,
+} from "./gh-watch.js";
+import { evaluateFilter, validateFilter } from "../triggers/filter.js";
 import type { Trigger } from "../triggers/index.js";
 
 // Maintenance defaults can read the watch store even when trigger I/O is injected.
@@ -464,7 +481,7 @@ describe("gh follow maintenance", () => {
           },
           { id: "w_user", placement: "local", status: "active", resourceRef: "o/other", filters: {} },
         ] as never,
-      removeWatch: async (id) => {
+      retireWatch: ({ id }) => {
         removed.push(id);
         return true;
       },
@@ -501,7 +518,7 @@ describe("gh follow maintenance", () => {
       listTriggers: () => [trigger("gh-follow:o/r#1", "t1")],
       listWatches: () => watches,
       listPrStates: () => new Map([[1, "OPEN"]]),
-      removeWatch: async (id) => {
+      retireWatch: ({ id }) => {
         removed.push(id);
         return true;
       },
@@ -520,7 +537,7 @@ describe("gh follow maintenance", () => {
       // A pendência precisa estar fresca: vencida, ela é descartada e deixa de
       // justificar o watch.
       now: () => 2_000,
-      removeWatch: async (id) => {
+      retireWatch: ({ id }) => {
         removed.push(id);
         return true;
       },
@@ -552,7 +569,7 @@ describe("gh follow maintenance", () => {
             filters: { managedBy: "gh-follow" },
           },
         ] as never,
-      removeWatch: async () => {
+      retireWatch: () => {
         removed += 1;
         return true;
       },
@@ -594,7 +611,7 @@ describe("gh follow maintenance", () => {
       },
       deleteTrigger: () => true,
       emitTriggersRefresh: async () => undefined,
-      removeWatch: async (id) => {
+      retireWatch: ({ id }) => {
         removed.push(id);
         return true;
       },
@@ -725,4 +742,196 @@ describe("followed PRs outside the recent listing", () => {
     expect(deleted).toEqual(["old"]);
     expect(result.triggersRemoved).toBe(1);
   });
+});
+
+describe("automatic follow retirement", () => {
+  const local = {
+    provider: "github",
+    resourceRef: "o/r",
+    placement: "local" as const,
+    eventTypes: ["pull_request.opened"],
+    filters: { managedBy: "gh-follow" },
+  };
+  for (const path of ["orphan", "catalog"]) {
+    for (const change of ["pause", "unbound", "revive", "edit", "unchanged"]) {
+      it(`revalidates ${path} after selection and before removal (${change})`, async () => {
+        const { watch } = await createWatch(local);
+        const file = join(stateDir!, "watch-local", watch.id + ".json");
+        const legacy = JSON.stringify({ version: 1, pullRequests: {}, workflowRuns: {} });
+        const changeSelected = () => {
+          if (change === "unbound") {
+            mkdirSync(join(stateDir!, "watch-local"), { recursive: true });
+            writeFileSync(file, legacy);
+          }
+          if (change === "pause") setWatchStateError(watch, "WATCH_STATE_UNBOUND");
+          if (change === "revive") {
+            deleteWatch(watch.id);
+            upsertWatch({ ...local, id: watch.id, eventSubjects: watch.eventSubjects });
+          }
+          if (change === "edit")
+            upsertWatch({ ...local, id: watch.id, eventSubjects: watch.eventSubjects, name: "new revision" });
+        };
+        if (path === "orphan") {
+          const result = await runMaintenance({
+            listWatches: () => [watch],
+            retireWatch: (selected, eligible) => {
+              changeSelected();
+              return retireGhFollowWatch(selected, eligible);
+            },
+            listTriggers: () => [],
+            readPending: () => [],
+          });
+          expect(result.errors).toBe(0);
+          expect(result.watchesRemoved).toBe(change === "unchanged" ? 1 : 0);
+        } else {
+          const result = await ensureFollowWatchProducer(local.resourceRef, {
+            createWatch: async (input) => {
+              const created = await createWatch(input);
+              changeSelected();
+              return created;
+            },
+          });
+          expect(result.ciWatchId).toBeTruthy();
+          expect(result.ciWatchId).not.toBe(watch.id);
+        }
+        const live = getWatch(watch.id);
+        if (change === "unchanged") expect(live).toBeNull();
+        else {
+          expect(live?.status).toBe("active");
+          if (change === "unbound") {
+            expect(live?.lastErrorCode).toBeNull();
+            expect(readFileSync(file, "utf8")).toBe(legacy);
+            expect(inspectLocalWatchState(watch, stateDir!).status).toBe("unbound");
+          }
+          if (change === "pause") expect(live?.lastErrorCode).toBe("WATCH_STATE_UNBOUND");
+          if (change === "revive") expect(live!.createdAt).toBeGreaterThan(watch.createdAt);
+          if (change === "edit") expect(live?.name).toBe("new revision");
+        }
+      });
+    }
+  }
+
+  it("requires live ownership even when the selection claimed a management marker", async () => {
+    const { watch } = await createWatch({ ...local, filters: {} });
+    const result = await runMaintenance({ listWatches: () => [{ ...watch, filters: local.filters }] });
+    expect(result.watchesRemoved).toBe(0);
+    expect(getWatch(watch.id)).toEqual(watch);
+  });
+
+  it("keeps a producer claimed by a new follow or pending create after the orphan scan", async () => {
+    for (const claim of ["trigger", "pending"]) {
+      const { watch } = await createWatch(local);
+      let claimed = false;
+      const result = await runMaintenance({
+        listWatches: () => {
+          claimed = true;
+          return [watch];
+        },
+        listTriggers: () => (claimed && claim === "trigger" ? [trigger("gh-follow:o/r#42")] : []),
+        readPending: () => (claimed && claim === "pending" ? [pending({ createdAt: Date.now() })] : []),
+      });
+      expect(result.watchesRemoved).toBe(0);
+      expect(getWatch(watch.id)).toEqual(watch);
+    }
+  });
+
+  it("keeps the older producer if the replacement loses its cursor during creation", async () => {
+    const { watch } = await createWatch(local);
+    const result = await ensureFollowWatchProducer(local.resourceRef, {
+      createWatch: async (input) => {
+        const created = await createWatch(input);
+        setWatchStateError(created.watch, "WATCH_STATE_IO");
+        return created;
+      },
+    });
+    expect(result).toMatchObject({ ciWatchId: null, ciWatchError: "WATCH_STATE_IO" });
+    expect(getWatch(watch.id)).toEqual(watch);
+  });
+});
+
+describe("pending PR creation during a local history pause", () => {
+  it("keeps a newly queued intent when an earlier resolution finishes in the same checkout", async () => {
+    const repo = "o/r";
+    const cwd = stateDir!;
+    const { ciWatchId } = await ensureFollowWatchProducer(repo);
+    setWatchStateError(getWatch(ciWatchId!)!, "WATCH_STATE_UNBOUND");
+    writePendingGhFollows([pending({ repo, cwd, sessionName: "earlier", createdAt: Date.now() })]);
+    const result = await runMaintenance({
+      resolvePrNumber: async () => {
+        await observeGhBashCommand("gh pr create --repo o/r --title test --body test", { cwd, sessionName: "later" });
+        return 41;
+      },
+      ensureFollow: async () => ({ repo, watchId: null, watchReused: false, triggerId: "old" }),
+    });
+    expect(result.pendingResolved).toBe(1);
+    expect(readPendingGhFollows()).toMatchObject([{ repo, cwd, sessionName: "later" }]);
+  });
+
+  for (const resolveEarly of [false, true]) {
+    it(`recovers exactly one follow for the original session (resolve while paused=${resolveEarly})`, async () => {
+      const root = stateDir!;
+      const repo = "o/r";
+      const context = {
+        agentId: "main",
+        sessionName: "publisher",
+        sessionKey: "publisher-key",
+        cwd: root,
+        source: { channel: "slack", accountId: "test", chatId: "C1" },
+      };
+      getOrCreateSession(context.sessionKey, context.agentId, root, { name: context.sessionName });
+      const { ciWatchId } = await ensureFollowWatchProducer(repo);
+      const watch = getWatch(ciWatchId!)!;
+      const dir = join(root, "watch-local", "watch-local");
+      mkdirSync(dir, { recursive: true });
+      const snapshot: LocalWatchSnapshot = { version: 1, pullRequests: {}, workflowRuns: {} };
+      writeFileSync(join(dir, watch.id + ".json"), JSON.stringify(snapshot));
+      const delivered: string[] = [];
+      const runner = new LocalWatchRunner({
+        source: { readSnapshot: async () => snapshot, readDeparted: async () => ({}) },
+        publish: async (_, payload) => {
+          for (const sub of dbListTriggers())
+            if (sub.enabled && evaluateFilter(sub.filter!, payload)) delivered.push(sub.replySession!);
+        },
+      });
+      let refreshes = 0;
+      const refresh = async () => {
+        refreshes++;
+      };
+      const sweep = () =>
+        runMaintenanceRaw({
+          resolvePrNumber: () => 42,
+          ensureFollow: (input) => ensureGhWatchFollow(input, { localOnly: true, emitTriggersRefresh: refresh }),
+          listPrStates: () => new Map([[42, "OPEN"]]),
+          emitTriggersRefresh: refresh,
+        });
+      await runner.start();
+      try {
+        if (resolveEarly) expect((await runner.tick()).errors).toBe(1);
+        await observeGhBashCommand("gh pr create --repo o/r --title test --body test", context);
+        expect(readPendingGhFollows()).toMatchObject([{ repo, ...context }]);
+        expect((await ensureFollowWatchProducer(repo)).ciWatchId).toBeNull();
+        if (resolveEarly) expect((await sweep()).watchesEnsured).toBe(0);
+        await runner.stop();
+        const plan = inspectLocalWatchState(watch, root);
+        expect(plan.status).toBe("unbound");
+        reconcileLocalWatchState(watch, root, plan.sources, "nested");
+        await runner.start();
+        expect((await runner.tick()).errors).toBe(0);
+        expect((await sweep()).watchesEnsured).toBe(1);
+        expect((await sweep()).pendingResolved).toBe(0);
+        expect(readPendingGhFollows()).toEqual([]);
+        expect(getWatch(watch.id)?.createdAt).toBe(watch.createdAt);
+        expect(dbListTriggers()).toMatchObject([
+          { name: "gh-follow:o/r#42", replySession: context.sessionName, replySource: context.source, enabled: true },
+        ]);
+        expect(refreshes).toBe(1);
+        snapshot.pullRequests["42"] = { number: 42, title: "new", url: "", draft: false };
+        expect((await runner.tick()).eventsPublished).toBe(1);
+        expect((await runner.tick()).eventsPublished).toBe(0);
+        expect(delivered).toEqual([context.sessionName]);
+      } finally {
+        await runner.stop();
+      }
+    });
+  }
 });

@@ -24,7 +24,7 @@ import {
   type TriggerInput,
 } from "../triggers/index.js";
 import { validateFilter } from "../triggers/filter.js";
-import { removeWatch as removeWatchOperation, listWatchRecords } from "../watch/index.js";
+import { listWatchRecords } from "../watch/index.js";
 import { localWatchPauseCode } from "../watch/local-state.js";
 import type { WatchRecord } from "../watch/types.js";
 import { nats } from "../nats.js";
@@ -38,6 +38,7 @@ import {
   ghFollowDeliveryPatch,
   ghFollowReplyTargetPatch,
   isGhFollowManagedWatch,
+  retireGhFollowWatch,
   isSupersededGhFollowFilter,
   isSupersededGhFollowMessage,
 } from "./gh-watch.js";
@@ -74,7 +75,7 @@ export interface GhFollowMaintenanceDeps {
   deleteTrigger?: (id: string) => boolean;
   updateTrigger?: (id: string, updates: Partial<TriggerInput>) => unknown;
   listWatches?: () => WatchRecord[];
-  removeWatch?: (id: string) => Promise<boolean>;
+  retireWatch?: typeof retireGhFollowWatch;
   ensureFollow?: typeof ensureGhWatchFollow;
   ensureWatches?: (repo: string) => Promise<unknown>;
   resolvePrNumber?: (entry: PendingGhFollow) => number | null | Promise<number | null>;
@@ -320,12 +321,11 @@ export async function runGhFollowMaintenance(deps: GhFollowMaintenanceDeps = {})
 
   // 1. Pendências: `gh pr create` sem número.
   const pending = readPending();
-  const expired = pending.length - dropExpiredPendingGhFollows(pending, now()).length;
-  let remaining = dropExpiredPendingGhFollows(pending, now());
-  result.pendingDropped = expired;
+  const active = dropExpiredPendingGhFollows(pending, now());
+  result.pendingDropped = pending.length - active.length;
 
-  const stillPending: PendingGhFollow[] = [];
-  for (const entry of remaining) {
+  const stillPending = new Set<PendingGhFollow>();
+  for (const entry of active) {
     let prNumber: number | null = null;
     try {
       prNumber = await resolvePrNumber(entry);
@@ -335,7 +335,7 @@ export async function runGhFollowMaintenance(deps: GhFollowMaintenanceDeps = {})
     }
     if (prNumber === null) {
       // Ainda não existe (ou não deu pra ver): tenta no próximo tick.
-      stillPending.push(entry);
+      stillPending.add(entry);
       continue;
     }
     try {
@@ -352,12 +352,18 @@ export async function runGhFollowMaintenance(deps: GhFollowMaintenanceDeps = {})
       result.pendingResolved += 1;
     } catch (error) {
       log.warn("Could not create follow trigger for resolved PR", { repo: entry.repo, prNumber, error });
-      stillPending.push(entry);
+      stillPending.add(entry);
       result.errors += 1;
     }
   }
-  remaining = stillPending;
-  if (remaining.length !== pending.length) writePending(remaining);
+  // Another observation can replace the same (repo, cwd) while resolution awaits
+  // GitHub. Consume only the exact expired or resolved entries from this pass.
+  let remaining = pending;
+  if (stillPending.size !== pending.length) {
+    const consumed = new Set(pending.filter((entry) => !stillPending.has(entry)).map((entry) => JSON.stringify(entry)));
+    remaining = readPending().filter((entry) => !consumed.has(JSON.stringify(entry)));
+    writePending(remaining);
+  }
 
   // 2. Triggers de PR morta.
   const triggers = listTriggers().filter((trigger) => parseGhFollowTriggerName(trigger.name ?? "") !== null);
@@ -464,10 +470,17 @@ export async function runGhFollowMaintenance(deps: GhFollowMaintenanceDeps = {})
     (deps.listWatches ?? (() => listWatchRecords({ status: "active", limit: 500 }).items))(),
     inUseRepos,
   );
-  const removeWatch = deps.removeWatch ?? removeWatchOperation;
+  const retireWatch = deps.retireWatch ?? retireGhFollowWatch;
   for (const watch of orphans) {
     try {
-      if (await removeWatch(watch.id)) result.watchesRemoved += 1;
+      const retired = retireWatch(
+        watch,
+        (current) =>
+          !listTriggers().some(
+            (trigger) => parseGhFollowTriggerName(trigger.name ?? "")?.repo === current.resourceRef,
+          ) && !readPending().some((entry) => entry.repo === current.resourceRef),
+      );
+      if (retired) result.watchesRemoved += 1;
     } catch (error) {
       log.warn("Could not remove orphan follow watch", { watchId: watch.id, error });
       result.errors += 1;

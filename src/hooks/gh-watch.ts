@@ -32,14 +32,10 @@ import {
 import type { TriggerReplySource } from "../triggers/types.js";
 import { logger } from "../utils/logger.js";
 import { parseBashCommand } from "../bash/parser.js";
-import {
-  createWatch,
-  listWatchConnectors,
-  listWatchRecords,
-  removeWatch as removeWatchOperation,
-} from "../watch/index.js";
+import { createWatch, listWatchConnectors, listWatchRecords } from "../watch/index.js";
 import { WORKFLOW_CONCLUSIONS_WITH_OUTCOME_EVENT } from "../watch/local-events.js";
 import { localWatchPauseCode } from "../watch/local-state.js";
+import { getWatch, retireLocalWatchIfCurrent } from "../watch/watch-db.js";
 import type { WatchRecord } from "../watch/types.js";
 import { addPendingGhFollow, type PendingGhFollow } from "./gh-follow-pending.js";
 
@@ -769,6 +765,13 @@ export function isGhFollowManagedWatch(watch: { filters?: Record<string, unknown
   return watch.filters?.managedBy === GH_FOLLOW_MANAGED_FILTER.managedBy;
 }
 
+export function retireGhFollowWatch(selected: WatchRecord, eligible: (current: WatchRecord) => boolean): boolean {
+  return retireLocalWatchIfCurrent(
+    selected,
+    (current) => current.provider === "github" && isGhFollowManagedWatch(current) && eligible(current),
+  );
+}
+
 /** Um watch local só serve se declara tudo que a derivação sabe produzir. */
 function coversLocalEventTypes(watch: WatchRecord, localEventTypes: string[]): boolean {
   return localEventTypes.every((eventType) => watch.eventTypes.includes(eventType));
@@ -801,7 +804,7 @@ export async function ensureRepoWatch(
   repo: string,
   deps: Pick<GhWatchFollowDeps, "listWatches" | "createWatch" | "localOnly"> & {
     localEventTypes?: () => string[];
-    removeWatch?: (id: string) => Promise<boolean>;
+    retireWatch?: typeof retireGhFollowWatch;
   } = {},
 ): Promise<LocalProducer & { watchId: string | null; reused: boolean }> {
   const create = deps.createWatch ?? createWatch;
@@ -839,7 +842,7 @@ export async function ensureFollowWatchProducer(
   repo: string,
   deps: Pick<GhWatchFollowDeps, "listWatches" | "createWatch"> & {
     localEventTypes?: () => string[];
-    removeWatch?: (id: string) => Promise<boolean>;
+    retireWatch?: typeof retireGhFollowWatch;
   } = {},
 ): Promise<LocalProducer> {
   const watches = listRepoWatches(repo, deps.listWatches ?? listWatchRecords);
@@ -865,11 +868,11 @@ async function reconcileLocalWatch(
   watches: WatchRecord[],
   deps: Pick<GhWatchFollowDeps, "createWatch"> & {
     localEventTypes?: () => string[];
-    removeWatch?: (id: string) => Promise<boolean>;
+    retireWatch?: typeof retireGhFollowWatch;
   },
 ): Promise<LocalProducer> {
   const create = deps.createWatch ?? createWatch;
-  const removeWatch = deps.removeWatch ?? removeWatchOperation;
+  const retireWatch = deps.retireWatch ?? retireGhFollowWatch;
   const localEventTypes = (deps.localEventTypes ?? locallySupportedEventTypes)();
 
   // Só um watch que declara o conjunto inteiro serve. Reaproveitar um watch local
@@ -929,8 +932,37 @@ async function reconcileLocalWatch(
   // antes de ter substituto deixaria o repo sem produtor local.
   if (staleManagedLocal && !stalePause && ciWatchId && ciWatchId !== staleManagedLocal.id) {
     try {
-      await removeWatch(staleManagedLocal.id);
-      log.info("Removed outdated local CI watch", { repo, watchId: staleManagedLocal.id, replacement: ciWatchId });
+      const replacementId = ciWatchId;
+      const readReplacement = () => {
+        const live = getWatch(replacementId);
+        if (
+          live?.provider !== "github" ||
+          live.resourceRef !== repo ||
+          live.placement !== "local" ||
+          live.status !== "active" ||
+          !covers(live)
+        )
+          return null;
+        return live;
+      };
+      const retired = retireWatch(staleManagedLocal, (current) => {
+        const replacement = readReplacement();
+        return !covers(current) && replacement !== null && !localWatchPauseCode(replacement);
+      });
+      if (retired) {
+        log.info("Removed outdated local CI watch", {
+          repo,
+          watchId: staleManagedLocal.id,
+          replacement: replacementId,
+        });
+      } else {
+        // The old generation can still be valid even if the new one disappeared
+        // or paused during creation. Do not report an unavailable replacement.
+        const replacement = readReplacement();
+        if (!replacement) return { ciWatchId: null, ciWatchReused: false };
+        const issue = localWatchPauseCode(replacement);
+        if (issue) return { ciWatchId: null, ciWatchReused: false, ciWatchError: issue };
+      }
     } catch (error) {
       log.warn("Could not remove outdated local CI watch", { repo, watchId: staleManagedLocal.id, error });
     }
@@ -1176,7 +1208,9 @@ export async function observeGhBashCommand(
     // nunca entraria na fila. Quem deduplica aqui é a própria fila.
     if (intent.prNumber === null) {
       const watch = await ensureRepoWatch(repo, deps);
-      if (watch.watchId) {
+      // A local cursor pause blocks CI confirmation, not the intent to follow.
+      // Keep the original owner even if the PR number resolves before recovery.
+      if (watch.watchId || watch.ciWatchError) {
         (deps.addPending ?? ((entry: PendingGhFollow) => addPendingGhFollow(entry)))({
           repo,
           cwd: effectiveCwd,

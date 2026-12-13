@@ -82,6 +82,12 @@ A PR follow owns its event producer, not just its trigger:
 - `src/hooks/gh-watch.test.ts` verifies creation without cooldown/debounce,
   repair during reuse and maintenance, preservation of paused state and saved
   recipient, no edits to unrelated triggers and an idempotent second sweep.
+- In `src/hooks/gh-follow-sweep.test.ts`, select a managed local watch for
+  orphan cleanup or catalog replacement. Before retirement, persist a pause,
+  introduce an unbound file, revive the ID or edit the configuration. Each
+  case keeps the live row and its history. The unchanged controls retire it.
+  A newly registered trigger or pending create prevents orphan cleanup. A
+  paused replacement prevents retirement of the previous catalog.
 - `bun test --preload ./src/test/isolated-runtime-preload.ts src/pr/follow-health.test.ts src/hooks/gh-pr-publish.test.ts`
   rejects persisted or loaded follow timing policies that still drop bursts.
 - `bun test --preload ./src/test/isolated-runtime-preload.ts src/hooks/gh-pr-publish.test.ts src/hooks/gh-watch.test.ts src/hooks/gh-follow-sweep.test.ts` passes.

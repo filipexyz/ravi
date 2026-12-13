@@ -343,7 +343,7 @@ describe("gh watch follow", () => {
         created.push(input.eventTypes ?? []);
         return { watch: watch({ id: "local_new", placement: "local" }), createdRemote: false };
       },
-      removeWatch: async (id) => {
+      retireWatch: ({ id }) => {
         removed.push(id);
         return true;
       },
@@ -365,7 +365,7 @@ describe("gh watch follow", () => {
         }) as never,
       localEventTypes: () => LOCAL_TYPES,
       createWatch: async () => ({ watch: watch({ id: "local_new", placement: "local" }), createdRemote: false }),
-      removeWatch: async (id) => {
+      retireWatch: ({ id }) => {
         removed.push(id);
         return true;
       },
@@ -481,7 +481,7 @@ describe("gh watch follow", () => {
           writes.push("create");
           return { watch: paused, createdRemote: false };
         },
-        removeWatch: async () => {
+        retireWatch: () => {
           writes.push("remove");
           return true;
         },
@@ -511,7 +511,7 @@ describe("gh watch follow", () => {
         created.push(input.eventTypes ?? []);
         return { watch: watch({ id: "local_new", placement: "local" }), createdRemote: false };
       },
-      removeWatch: async () => true,
+      retireWatch: () => true,
     });
 
     expect(created).toEqual([LOCAL_TYPES]);
