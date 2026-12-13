@@ -371,6 +371,9 @@ describe("review by lenses", () => {
       const [title, roleLine] = brief(lens).split("\n");
       expect(title).toBe(`Revisão independente: filipexyz/ravi #938 @ ${SHA.slice(0, 7)}`);
       expect(roleLine).toBe(REVIEWER_ROLE_ANCHOR);
+      expect(brief(lens)).toContain(
+        "Com contexto do revisor presente, faça apenas leitura estática e registre a lacuna",
+      );
       for (const common of [
         "Revisão estritamente estática por padrão",
         "código de terceiros, origem incerta ou isolamento sem comprovação",

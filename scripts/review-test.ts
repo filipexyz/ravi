@@ -22,12 +22,18 @@ try {
       env,
       stdio: ["inherit", "inherit", "inherit"],
     });
-    const stop = () => child.kill();
+    let escalation: ReturnType<typeof setTimeout> | undefined;
+    const stop = () => {
+      child.kill("SIGTERM");
+      // A helper may handle SIGTERM and stay alive. Only signal the child we spawned.
+      escalation = setTimeout(() => child.kill("SIGKILL"), 2000);
+    };
     signal.addEventListener("abort", stop, { once: true });
     try {
       return await child.exited;
     } finally {
       signal.removeEventListener("abort", stop);
+      if (escalation) clearTimeout(escalation);
     }
   }, signal);
   signal.throwIfAborted();

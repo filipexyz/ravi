@@ -222,6 +222,51 @@ for (const [signal, status] of [
   ["SIGINT", 130],
   ["SIGTERM", 143],
 ] as const) {
+  it(`bounds shutdown on ${signal} when a running helper ignores SIGTERM`, async () => {
+    await withReviewSandbox(async (outer) => {
+      const helper = join(outer.TMPDIR, "stubborn.ts");
+      const ready = join(outer.TMPDIR, "ready");
+      const requested = join(outer.TMPDIR, "requested");
+      const expired = join(outer.TMPDIR, "expired");
+      // The helper exits on its own if escalation regresses, so the test cannot strand it.
+      writeFileSync(
+        helper,
+        `
+        import { writeFileSync } from "node:fs";
+        import { dirname } from "node:path";
+        process.on("SIGTERM", () => writeFileSync(${JSON.stringify(requested)}, "received"));
+        setTimeout(() => {
+          writeFileSync(${JSON.stringify(expired)}, "timed out");
+          process.exit(1);
+        }, 8000);
+        writeFileSync(${JSON.stringify(ready)}, JSON.stringify({ pid: process.pid, root: dirname(process.env.RAVI_STATE_DIR) }));
+      `,
+      );
+      const launcher = bunSpawn([process.execPath, "--no-env-file", "scripts/review-test.ts", "helper", helper], {
+        env: outer,
+        stderr: "pipe",
+      });
+      try {
+        const deadline = Date.now() + 8000;
+        while (!existsSync(ready) || !readFileSync(ready, "utf8").length) {
+          if (launcher.exitCode !== null || Date.now() >= deadline) throw new Error("Helper did not start");
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+        const { pid, root } = JSON.parse(readFileSync(ready, "utf8"));
+        expect(existsSync(join(root, "js"))).toBe(true);
+        launcher.kill(signal);
+        expect(await launcher.exited, await new Response(launcher.stderr).text()).toBe(status);
+        expect(existsSync(requested)).toBe(true);
+        expect(existsSync(expired)).toBe(false);
+        expect(() => process.kill(pid, 0)).toThrow();
+        expect(existsSync(root)).toBe(false);
+      } finally {
+        if (launcher.exitCode === null && !launcher.signalCode) launcher.kill();
+        await launcher.exited;
+      }
+    });
+  }, 25_000);
+
   it(`reaps the server and removes the fixture on ${signal} before readiness`, async () => {
     await withReviewSandbox(async (outer) => {
       // exec preserves the PID. The server is live, but the launcher's pipe never sees readiness.
@@ -299,14 +344,14 @@ it("stops a readiness retry before a second connection when the binding disappea
   });
 }, 20_000);
 
-it("selects the current fixture after close and preserves an explicitly selected URL", async () => {
+it("selects the current fixture after live and terminal close and preserves an explicitly selected URL", async () => {
   await withReviewSandbox(async (first) => {
     await withReviewSandbox(async (second) => {
       await child(
         { ...first, NEXT_STATE: second.RAVI_STATE_DIR, NEXT_URL: second.NATS_URL },
         "-e",
         `
-        import { closeNats, connectNats, ensureConnected } from "./src/nats.ts";
+        import { closeNats, connectNats, ensureConnected, isExplicitConnect } from "./src/nats.ts";
         const env = process.env;
         const first = env.NATS_URL;
         const check = async (url) => {
@@ -316,6 +361,13 @@ it("selects the current fixture after close and preserves an explicitly selected
           } finally { await closeNats(); }
         };
         await check(first);
+        await connectNats(first, { explicit: true });
+        const terminal = await ensureConnected();
+        await terminal.close();
+        if (!terminal.isClosed() || !isExplicitConnect()) throw Error("expected a closed explicit fixture");
+        await closeNats();
+        await closeNats();
+        if (isExplicitConnect()) throw Error("explicit state survived close");
         env.RAVI_STATE_DIR = env.NEXT_STATE;
         env.NATS_URL = env.NEXT_URL;
         await check(env.NEXT_URL);

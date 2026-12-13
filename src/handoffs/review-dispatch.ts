@@ -575,6 +575,7 @@ export function reviewInstructions(target: ReviewTarget, lens: ReviewLens | "sin
   const prefix = findingsPrefix(target, lens);
   return [
     "Como revisar:",
+    "Com contexto do revisor presente, faça apenas leitura estática e registre a lacuna, mesmo com um executor externo.",
     "1. Confira que o head da PR ainda é este SHA; se mudou, diga e pare.",
     "2. Leia o diff contra a base e os comentários dos bots neste SHA (Devin, CodeRabbit) e as respostas do autor. Foque autoridade, desenho e regressões; não repita o que os bots já cobriram.",
     "3. Não edite a PR nem comente nela. Não mexa no checkout do autor.",

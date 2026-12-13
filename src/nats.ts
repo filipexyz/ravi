@@ -409,10 +409,13 @@ export async function closeNats(options: { drainTimeoutMs?: number } = {}): Prom
   }
   if (nc) {
     const current = nc;
-    if (options.drainTimeoutMs && options.drainTimeoutMs > 0) {
-      await drainWithTimeout(current, options.drainTimeoutMs);
-    } else {
-      await current.drain();
+    // Fixtures never reconnect. A terminal fixture has nothing left to drain.
+    if (!fixtureUrl || !current.isClosed()) {
+      if (options.drainTimeoutMs && options.drainTimeoutMs > 0) {
+        await drainWithTimeout(current, options.drainTimeoutMs);
+      } else {
+        await current.drain();
+      }
     }
     nc = null;
     fixtureUrl = undefined;
