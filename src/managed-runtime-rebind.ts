@@ -33,7 +33,12 @@ import {
   type ManagedRuntimeProcessSnapshot,
   type ManagedRuntimeTarget,
 } from "./managed-runtime.js";
-import { buildChannelsPm2Env, buildChannelsPm2StartArgs, buildDaemonPm2StartArgs } from "./daemon-stdin.js";
+import {
+  buildChannelsPm2Env,
+  buildChannelsPm2StartArgs,
+  buildDaemonPm2StartArgs,
+  daemonPm2Cwd,
+} from "./daemon-stdin.js";
 import { readDaemonSchemaPhase } from "./db/daemon-schema-owner.js";
 import { acquireSchemaFileLock, SchemaLockBusyError } from "./db/schema-lock.js";
 import { observeStableManagedRuntime } from "./runtime-stability.js";
@@ -690,7 +695,8 @@ export async function rebindManagedRuntimeProcesses(
         start: ({ force }) => {
           const args = [...daemonStart.args];
           if (force) args.splice(args.indexOf("--"), 0, "--force");
-          return execute(args, runtimeEnv, target.cwd);
+          const daemonStateDir = resolve(daemonPm2Cwd(target.bundlePath), stateDir);
+          return execute(args, buildPm2Env(runtimeEnv, { daemonStateDir }), target.cwd);
         },
         deletePmId: (pmId) => execute(["delete", String(pmId)]),
         save,
