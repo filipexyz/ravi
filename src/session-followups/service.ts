@@ -105,26 +105,13 @@ export async function runDueSessionFollowups(
     });
   }
 
-  const runnable = listRunnableSessionFollowupRuns(now, input.runLimit ?? 50);
-  for (const run of runnable) {
-    const target = resolveRunTarget(run);
-    if (isWorkPaused(target.sessionKey)) continue;
-    const leased = leaseSessionFollowupRun(run.id, now);
-    if (!leased) continue;
-    result.runsProcessed += 1;
-    const outcome = await executeSessionFollowupRun(leased, now, target);
-    if (outcome === "sent") result.sent += 1;
-    else if (outcome === "skipped") result.skipped += 1;
-    else result.failed += 1;
-  }
-
+  await processRunnableFollowups(result, now, input.runLimit ?? 50);
   return result;
 }
 
 export async function runSessionFollowupNow(id: string, now = Date.now()): Promise<RunDueSessionFollowupsResult> {
   const cadence = requireCadence(id);
   const plan = createRunsForCadence(cadence, now, now, "manual");
-  const runnable = listRunnableSessionFollowupRuns(now, 100).filter((run) => run.cadenceId === cadence.id);
   const result: RunDueSessionFollowupsResult = {
     cadencesScanned: 1,
     runsCreated: plan.created,
@@ -133,17 +120,7 @@ export async function runSessionFollowupNow(id: string, now = Date.now()): Promi
     skipped: 0,
     failed: 0,
   };
-  for (const run of runnable) {
-    const target = resolveRunTarget(run);
-    if (isWorkPaused(target.sessionKey)) continue;
-    const leased = leaseSessionFollowupRun(run.id, now);
-    if (!leased) continue;
-    result.runsProcessed += 1;
-    const outcome = await executeSessionFollowupRun(leased, now, target);
-    if (outcome === "sent") result.sent += 1;
-    else if (outcome === "skipped") result.skipped += 1;
-    else result.failed += 1;
-  }
+  await processRunnableFollowups(result, now, 100, cadence.id);
   updateSessionFollowupCadenceState(cadence.id, {
     lastRunAt: now,
     lastStatus: result.failed > 0 ? "failed" : result.sent > 0 ? "ok" : "skipped",
@@ -151,6 +128,36 @@ export async function runSessionFollowupNow(id: string, now = Date.now()): Promi
     now,
   });
   return result;
+}
+
+// Advance by the last row read, even if every target on the page was paused.
+// Offset pagination would skip rows as leases remove them from the runnable set.
+async function processRunnableFollowups(
+  result: RunDueSessionFollowupsResult,
+  now: number,
+  requested: number,
+  cadenceId?: string,
+): Promise<void> {
+  const limit = Math.max(1, Math.min(500, requested));
+  let after: SessionFollowupRun | undefined;
+  while (result.runsProcessed < limit) {
+    const runnable = listRunnableSessionFollowupRuns(now, 100, { cadenceId, after });
+    if (!runnable.length) return;
+    for (const run of runnable) {
+      if (result.runsProcessed >= limit) return;
+      after = run;
+      const target = resolveRunTarget(run);
+      if (isWorkPaused(target.sessionKey)) continue;
+      const leased = leaseSessionFollowupRun(run.id, now);
+      if (!leased) continue;
+      result.runsProcessed += 1;
+      const outcome = await executeSessionFollowupRun(leased, now, target);
+      if (outcome === "sent") result.sent += 1;
+      else if (outcome === "skipped") result.skipped += 1;
+      else result.failed += 1;
+    }
+    if (runnable.length < 100) return;
+  }
 }
 
 function createRunsForCadence(
