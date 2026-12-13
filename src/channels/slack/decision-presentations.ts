@@ -315,6 +315,11 @@ export function observeDecisionRefresh(evidence: DecisionEditEvidence, scope: Sc
   }
 }
 
+// Only these outcomes prove the submitted upgrade could not have applied.
+// In particular, Slack allows partial application on internal_error and fatal_error.
+const receiptRefusals = new Set(["cant_update_message", "edit_window_closed", "channel_not_found", "is_archived"]);
+const payloadRefusals = new Set(["invalid_blocks", "msg_too_long", "invalid_attachments", "block_mismatch"]);
+
 /** Upgrade an existing DM once, without a new post or a second delivery ledger. */
 async function refreshOpenReceipt(decision: Decision, row: Presentation, scope: Scope, client: Client) {
   // Reserve the original receipt against concurrent refresh and closure. A crash leaves closure eligible after the lease.
@@ -370,14 +375,18 @@ async function refreshOpenReceipt(decision: Decision, row: Presentation, scope: 
     uncertain = false;
   } catch (error) {
     if (error instanceof SlackApiError) {
-      // chat.update produces SlackApiError only on explicit refusal or HTTP 429.
-      uncertain = false;
-      if (error.slackError === "ratelimited") limitedUntil = Date.now() + Math.max(backoff(0), error.retryAfterMs ?? 0);
+      const code = error.slackError;
+      if (code === "ratelimited") limitedUntil = Date.now() + Math.max(backoff(0), error.retryAfterMs ?? 0);
+      if (limitedUntil || code === "message_not_found" || receiptRefusals.has(code) || payloadRefusals.has(code))
+        uncertain = false;
     }
     throw error;
   } finally {
-    settleRefresh(row, uncertain, limitedUntil);
-    if (issued && !uncertain) releaseDecisionEdit(issued.reservation);
+    try {
+      settleRefresh(row, uncertain, limitedUntil);
+    } finally {
+      if (issued && !uncertain) releaseDecisionEdit(issued.reservation);
+    }
   }
 }
 
@@ -435,8 +444,7 @@ function saveCloseFailure(row: Presentation, lease: number, error: unknown) {
   const keys = receiptKeys(row);
   const api = error instanceof SlackApiError ? error : undefined;
   const missing = api?.slackError === "message_not_found";
-  const permanent =
-    api && ["cant_update_message", "channel_not_found", "is_archived", "invalid_blocks"].includes(api.slackError);
+  const permanent = api && receiptRefusals.has(api.slackError);
   // These replies describe the message itself. A newer claim cannot make it editable.
   if (missing || permanent) {
     mutate(
@@ -446,6 +454,20 @@ function saveCloseFailure(row: Presentation, lease: number, error: unknown) {
       ...keys,
     );
     if (!missing) logger.warn("Private decision receipt edit refused", { presentation: row.id });
+    return;
+  }
+
+  // A rejected payload may have been superseded by a new policy or projection.
+  if (api && payloadRefusals.has(api.slackError)) {
+    mutate(
+      `UPDATE decision_presentations SET state='failed',refresh_pending=0
+       WHERE ${receiptAddress} AND state='sent' AND edit_attempts=? AND refresh_pending=? AND next_attempt_at=?`,
+      ...keys,
+      row.edit_attempts,
+      row.refresh_pending,
+      lease,
+    );
+    logger.warn("Private decision receipt payload refused", { presentation: row.id });
     return;
   }
 

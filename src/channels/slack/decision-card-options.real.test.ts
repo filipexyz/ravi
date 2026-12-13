@@ -3,7 +3,7 @@
  * check of who may click (owner, stranger, homonym, agent identity, unknown sender, conversation, card origin, button
  * position) and the daemon's recorded-click match, each one with its own case.
  */
-import { existsSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   deferDecisionEdit,
@@ -1323,6 +1323,48 @@ describe("one private decision in the thread, conversation and Home", () => {
     expect(JSON.stringify(edits)).not.toContain("actions");
   });
 
+  it("reclaims an empty slot without touching a live verifier", () => {
+    const e = { id: "11111111-2222-4333-8444-555555555555", channel: "D123", ts: ROOT_TS };
+    const { reservation, blockId } = reserveDecisionEdit(INSTANCE, INSTANCE, e)!;
+    const empty = join(reservation.dir, "199");
+    mkdirSync(empty);
+    let observations = 0;
+    retryDecisionEdits(
+      scope,
+      () => true,
+      () => {
+        observations++;
+      },
+    );
+    expect(observations).toBe(0);
+    expect(existsSync(empty)).toBe(false);
+    expect(issuedDecisionEdit(INSTANCE, INSTANCE, blockId, e.channel, e.ts)).toBeDefined();
+  });
+
+  it("releases a definite rejection even if local settlement throws", async () => {
+    const { client } = await fixture("D123");
+    await reconcilePrivateDecisions(scope, client);
+    team();
+    markForUpgrade();
+    let calls = 0;
+    getDb().exec(`CREATE TEMP TRIGGER fail_settlement BEFORE UPDATE OF refresh_pending ON decision_presentations
+      WHEN OLD.refresh_pending=2 AND NEW.refresh_pending=0 BEGIN SELECT RAISE(ABORT,'failed settlement'); END`);
+    try {
+      await reconcilePrivateDecisions(scope, {
+        ...client,
+        updateMessage: async (input) => {
+          calls++;
+          return refusedEdit("invalid_blocks").updateMessage(input);
+        },
+      });
+      expect(calls).toBe(1);
+      const root = join(state!, "slack-decision-edits");
+      expect(readdirSync(root).flatMap((d) => readdirSync(join(root, d)))).toEqual([]);
+    } finally {
+      getDb().exec("DROP TRIGGER fail_settlement");
+    }
+  });
+
   it("retries only slot cleanup after the pending marker is removed", () => {
     const e = { id: "11111111-2222-4333-8444-555555555555", channel: "D123", ts: ROOT_TS };
     const { reservation: r, blockId: previous } = reserveDecisionEdit(INSTANCE, INSTANCE, e)!;
@@ -1654,7 +1696,7 @@ describe("one private decision in the thread, conversation and Home", () => {
       expect(getDecision(decision.id)).toEqual(saved);
     });
 
-  for (const outcome of ["ratelimited", "message_not_found", "cant_update_message"] as const)
+  for (const outcome of ["ratelimited", "message_not_found", "cant_update_message", "invalid_blocks"] as const)
     it("preserves late close result across a newer claim, " + outcome, async () => {
       const { event, client, edits, dm, decision, posts } = await interruptedUpgrade();
       const start = Date.now();
@@ -1702,15 +1744,18 @@ describe("one private decision in the thread, conversation and Home", () => {
         release();
         await first;
         await deliver("repeat", event);
-        clock.mockReturnValue(start + 179999);
+        const retry = outcome === "invalid_blocks" || outcome === "ratelimited";
+        const deadline = outcome === "invalid_blocks" ? 60000 : 180000;
+        clock.mockReturnValue(start + deadline - 1);
         await reconcilePrivateDecisions(scope, client);
         expect(edits).toHaveLength(0);
-        if (outcome === "ratelimited") expect(ledger()).toMatchObject({ state: "sent", edit_attempts: 1 });
-        clock.mockReturnValue(start + 180000);
+        if (retry) expect(ledger()).toMatchObject({ state: "sent", edit_attempts: 1 });
+        clock.mockReturnValue(start + deadline);
         await reconcilePrivateDecisions(scope, client);
+        expect(edits).toHaveLength(retry ? 1 : 0);
         clock.mockReturnValue(start + 3600000);
         await reconcilePrivateDecisions(scope, client);
-        expect(edits).toHaveLength(outcome === "ratelimited" ? 1 : 0);
+        expect(edits).toHaveLength(retry ? 1 : 0);
         expect(ledger()).toMatchObject({
           state: outcome === "cant_update_message" ? "failed" : "closed",
           refresh_pending: 0,
@@ -2318,25 +2363,26 @@ describe("one private decision in the thread, conversation and Home", () => {
       expect(states().map((row) => row.state)).toEqual(["closed", "closed"]);
     });
   }
-  it("bounds permanent DM edit refusals without another post", async () => {
-    const { client, decision, posts } = await fixture("D123");
-    await reconcilePrivateDecisions(scope, client);
-    answerDecisionRecord(decision.id, "fixture");
-    let attempts = 0;
-    for (let pass = 0; pass < 7; pass++) {
-      due();
-      await reconcilePrivateDecisions(scope, {
-        ...client,
-        updateMessage: async () => {
-          attempts++;
-          throw new SlackApiError("chat.update", "cant_update_message");
-        },
-      });
-    }
-    expect(attempts).toBe(1);
-    expect(states()[0]!.state).toBe("failed");
-    expect(posts).toHaveLength(2);
-  });
+  for (const reason of ["cant_update_message", "edit_window_closed", "invalid_blocks"] as const)
+    it("bounds permanent DM edit refusals without another post, " + reason, async () => {
+      const { client, decision, posts } = await fixture("D123");
+      await reconcilePrivateDecisions(scope, client);
+      answerDecisionRecord(decision.id, "fixture");
+      let attempts = 0;
+      for (let pass = 0; pass < 7; pass++) {
+        due();
+        await reconcilePrivateDecisions(scope, {
+          ...client,
+          updateMessage: async () => {
+            attempts++;
+            throw new SlackApiError("chat.update", reason);
+          },
+        });
+      }
+      expect(attempts).toBe(1);
+      expect(states()[0]!.state).toBe("failed");
+      expect(posts).toHaveLength(2);
+    });
   it("shows full private effects once and opens a single chooser for similar labels", async () => {
     const { decision } = await fixture("D123");
     const first = "Reunião de acompanhamento da equipe pela manhã";

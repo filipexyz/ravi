@@ -6,7 +6,7 @@ import { logger } from "../../utils/logger.js";
 import { getRaviStateDir } from "../../utils/paths.js";
 
 export type DecisionEditEvidence = { id: string; channel: string; ts: string };
-type Scope = { accountId: string; instanceAliases: readonly string[] };
+type Scope = { accountId: string; connectionInstanceId?: string; instanceAliases: readonly string[] };
 type Slot = { dir: string; slot: string; name: string };
 type Reservation = Slot & { evidence: DecisionEditEvidence };
 const capacity = 200;
@@ -71,7 +71,7 @@ export function reserveDecisionEdit(account: string, instance: string, evidence:
       remember(r, "issued");
       return { reservation: r, blockId: `ravi_decision_refresh_${evidence.id}_${slot}_${signature}` };
     }
-    logger.warn("Private decision upgrade skipped at reservation capacity");
+    logger.warn("Private decision upgrade skipped at reservation capacity", { occupied: capacity });
   } catch (error) {
     logger.warn("Cannot reserve a private decision upgrade", {
       cause: error instanceof Error ? error.name : "unknown",
@@ -181,11 +181,20 @@ function pendingEdits(dir: string) {
       if (!/^(0|[1-9]\d{0,2})$/.test(slot) || Number(slot) >= capacity) continue;
       try {
         const [name] = readdirSync(join(dir, slot));
+        // A crash before writing the verifier can leave an empty slot. rmdir
+        // can only reclaim it while empty, never a concurrent issued reservation.
+        if (!name) {
+          removeEmpty(join(dir, slot));
+          continue;
+        }
         const known = cache.get(dir)?.get(slot);
         if (known?.state === "cleanup" && known.name === name) continue;
-        if (name && statSync(join(dir, slot, name, "pending")).isDirectory()) pending.set(slot, name);
+        if (statSync(join(dir, slot, name, "pending")).isDirectory()) pending.set(slot, name);
       } catch (error) {
-        if (code(error) !== "ENOENT") throw error;
+        if (code(error) !== "ENOENT")
+          logger.warn("Cannot inspect private decision slot", {
+            cause: error instanceof Error ? error.name : "unknown",
+          });
       }
     }
   } catch (error) {
@@ -195,29 +204,52 @@ function pendingEdits(dir: string) {
   return pending;
 }
 
+// Rotate by slot, not array index. Completed reservations disappear between ticks.
+// Only the position is process-local. All outstanding evidence stays in its reservation.
+const resumeAt = new Map<string, { dir: string; slot: string }>();
+
 export function retryDecisionEdits(
   scope: Scope,
   accepting: () => boolean,
   observe: (e: DecisionEditEvidence, scope: Scope) => void,
 ) {
-  let remaining = 20;
-  for (const instance of scope.instanceAliases) {
-    const dir = directory(scope.accountId, instance);
+  if (!accepting() || !scope.instanceAliases.length) return false;
+  const key = directory(scope.accountId, scope.connectionInstanceId ?? scope.instanceAliases[0]!);
+  const pending: Slot[] = [];
+  const dirs = new Set(scope.instanceAliases.map((instance) => directory(scope.accountId, instance)));
+  for (const dir of dirs) {
     for (const [slot, name] of pendingEdits(dir)) {
-      const match = stored.exec(name);
-      if (!match) continue;
-      if (!accepting()) return false;
-      const [, id, channel, ts] = match;
-      const evidence = { id, channel, ts };
-      try {
-        observe(evidence, scope);
-        releaseDecisionEdit({ dir, slot, name });
-      } catch (error) {
-        if (isBusyError(error)) return false;
-        logger.warn("Private decision edit retry deferred", { cause: error instanceof Error ? error.name : "unknown" });
-      }
-      if (--remaining === 0) return true;
+      if (stored.test(name)) pending.push({ dir, slot, name });
     }
+  }
+  const cursor = resumeAt.get(key);
+  const start = cursor
+    ? Math.max(
+        0,
+        pending.findIndex((r) => r.dir === cursor.dir && r.slot === cursor.slot),
+      )
+    : 0;
+  resumeAt.delete(key);
+  const count = Math.min(20, pending.length);
+  for (let i = 0; i < count; i++) {
+    const index = (start + i) % pending.length;
+    const r = pending[index]!;
+    const [, id, channel, ts] = stored.exec(r.name)!;
+    if (!accepting()) return false;
+    try {
+      observe({ id, channel, ts }, scope);
+      releaseDecisionEdit(r);
+    } catch (error) {
+      if (isBusyError(error)) {
+        resumeAt.set(key, { dir: r.dir, slot: r.slot });
+        return false;
+      }
+      logger.warn("Private decision edit retry deferred", { cause: error instanceof Error ? error.name : "unknown" });
+    }
+  }
+  if (pending.length > count) {
+    const next = pending[(start + count) % pending.length]!;
+    resumeAt.set(key, { dir: next.dir, slot: next.slot });
   }
   return true;
 }
