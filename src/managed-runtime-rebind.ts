@@ -754,20 +754,26 @@ export async function rebindManagedRuntimeProcesses(
       if (!verified(current)) return;
       if (!current.some((p) => p.name === CHANNELS_PM2_PROCESS_NAME)) {
         const args = buildChannelsPm2StartArgs({ bundlePath: serving.bundlePath, bunPath, processes: current });
-        const env = buildPm2Env(
-          {
-            ...runtimeEnv,
-            ...runnerEnv,
-            [UPDATE_EPOCH_ENV]: "",
-            RAVI_BUNDLE: serving.bundlePath,
-            RAVI_DAEMON_CWD: serving.cwd,
-            RAVI_REPO: existsSync(join(serving.cwd, ".git")) ? serving.cwd : "",
-          },
-          { inheritPath: predecessorPath(CHANNELS_PM2_PROCESS_NAME) },
-        );
         const latest = getProcesses();
         if (!verified(latest) || latest.some((p) => p.name === CHANNELS_PM2_PROCESS_NAME)) return;
-        if ((await execute(args, env, serving.cwd)) !== 0) return;
+        if (
+          (await execute(
+            args,
+            buildPm2Env(
+              {
+                ...runtimeEnv,
+                ...runnerEnv,
+                [UPDATE_EPOCH_ENV]: "",
+                RAVI_BUNDLE: serving.bundlePath,
+                RAVI_DAEMON_CWD: serving.cwd,
+                RAVI_REPO: existsSync(join(serving.cwd, ".git")) ? serving.cwd : "",
+              },
+              { inheritPath: predecessorPath(CHANNELS_PM2_PROCESS_NAME) },
+            ),
+            serving.cwd,
+          )) !== 0
+        )
+          return;
       }
       if (!(await waitForManagedRuntimeTarget([channels], serving, getProcesses))) return;
       const after = getProcesses();

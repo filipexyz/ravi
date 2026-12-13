@@ -1,3 +1,5 @@
+import * as launcher from "./session-launcher.js";
+import { configStore } from "../config-store.js";
 import { resolveRuntimeSessionIdentity } from "./session-resolver.js";
 import { getHistory } from "../db.js";
 import { dbCreateTask, dbDispatchTask, dbCompleteTask, dbGetTask } from "../tasks/task-db.js";
@@ -11,7 +13,7 @@ import {
   createLedgerOrphanedRestartTurnDeps,
   recoverOrphanedRestartTurns,
 } from "./restart-turn-recovery.js";
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildRuntimeRequestContext } from "./runtime-request-context.js";
@@ -729,6 +731,8 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
     } = {},
   ) {
     dbCreateAgent({ id: "dev", cwd: state });
+    configStore.refresh();
+    expect(configStore.getConfig().agents.dev?.id).toBe("dev");
     getOrCreateSession(sessionKey, "dev", state, { name: sessionName });
     const now = Date.now();
     const owner = createRuntimeContext({
@@ -1255,6 +1259,8 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
         "checks ordinary snapshot owner after waiting for caller (%s)",
         async (mode) => {
           const calls: string[] = [];
+          // The first publish is the async boundary under test. It needs a real destination.
+          getOrCreateSession("agent:dev:test:other", "dev", state, { name: "other" });
           const s = scenario({
             task: true,
             onPublish: async (name, id) => {
@@ -1443,6 +1449,25 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
         await s.tick();
         expect(reports()).toMatchObject([{ id: "lost", reason: "reported_by_restart_turn" }]);
       });
+      it("B23 confirms a cold admission only while the destination holds the slot", async () => {
+        const { s, queued } = await uncertainQueue();
+        const cold = oneSlot();
+        const start = spyOn(launcher, "startRuntimeSession").mockImplementation(async ({ restartMessages }) => {
+          expect(cold.startReservations.has(sessionName)).toBe(true);
+          expect(dbListPendingRestartAcks()[0]?.awaitingConfirmationSince).toBeNull();
+          expect(restartMessages?.map((m) => m.pendingId)).toEqual([s.f.successor.pendingId]);
+          expect(cold.stashedMessages.has(sessionName)).toBe(false);
+        });
+        try {
+          await cold.handlePromptImmediate(sessionName, queued);
+          expect(start).toHaveBeenCalledTimes(1);
+          expect(cold.startReservations.size).toBe(0);
+          await s.tick();
+          expect(reports()).toMatchObject([{ id: "lost", reason: "reported_by_restart_turn" }]);
+        } finally {
+          start.mockRestore();
+        }
+      });
       it("B23 releases the acquired slot if withdrawal wins during preflight", async () => {
         const { queued } = await uncertainQueue();
         const cold = oneSlot();
@@ -1519,6 +1544,8 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
             getOrCreateSession(peerKey, "dev", state, { name: sessionName });
           }
           const [outcome] = await Promise.allSettled([incoming]);
+          if (mode === "paired" || mode === "reserved")
+            expect(outcome.status === "rejected" && outcome.reason.message).toContain("Restart destination changed");
           expect(starts).toEqual([]);
           expect(cold.stashedMessages.size).toBe(0);
           expect(cold.streamingSessions.get(sessionName)?.pendingMessages ?? []).toEqual([]);
@@ -1780,6 +1807,8 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
       it.each([true, false])(
         "keeps only independent queued work when a leased turn completes (approval %s)",
         async (approval) => {
+          // The first publish is the async boundary under test. It needs a real destination.
+          getOrCreateSession("agent:dev:test:other", "dev", state, { name: "other" });
           const s = scenario({
             partialStop: true,
             approval,
@@ -2727,6 +2756,8 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
               deliveryKind: "notice",
               decisionReason: "fixture",
             });
+          // The first publish is the async boundary under test. It needs a real destination.
+          getOrCreateSession("agent:dev:test:other", "dev", state, { name: "other" });
           const s = scenario({
             task: true,
             onPublish: async (name, id) => {
