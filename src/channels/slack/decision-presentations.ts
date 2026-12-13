@@ -12,6 +12,7 @@ import { runThreadMutation } from "../../threads/schema-fence.js";
 import { logger } from "../../utils/logger.js";
 import { SlackApiError, SlackTransportError, type SlackWebApiClient } from "./client.js";
 import "./grantors.js";
+import { retryDecisionEdits } from "./decision-edit-retry.js";
 import { decisionOriginLink, originBlock, privateCardLayout } from "./decision-origin.js";
 import type { SlackThreadLifecycleRecord } from "./thread-lifecycle-store.js";
 import type { SlackEventPayload, SlackSocketEnvelope } from "./types.js";
@@ -535,7 +536,8 @@ export async function reconcilePrivateDecisions(
   accepting: () => boolean = () => true,
   recordFailure: (label: string) => void = () => {},
 ) {
-  if (!scope.instanceAliases.length) return;
+  if (!scope.instanceAliases.length || !accepting()) return;
+  retryDecisionEdits(scope, accepting, observeDecisionRefresh);
   const rows = getDb()
     .query(`SELECT p.* FROM decision_presentations p JOIN decisions d ON d.id=p.decision_id
     JOIN slack_thread_lifecycle t ON t.request_id=d.origin_id

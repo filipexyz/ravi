@@ -107,6 +107,7 @@ import {
   DEFAULT_OWNER_HOME_LAYOUT,
   type OwnerHomeDecisions,
 } from "../../ops/owner-home.js";
+import { deferDecisionEdit } from "./decision-edit-retry.js";
 import {
   decisionRefreshEvidence,
   guardDecisionHome,
@@ -1227,20 +1228,21 @@ export class SlackSocketModeService {
     }
     const envelopeId = cleanSlackId(envelope.envelope_id);
     const messageEvent = envelopeEvent(envelope);
-    // Only marked edits need the account lookup. Evidence is best effort, before the normal ACK.
+    // Only marked edits need an account lookup. Retain failed observations before normal ACK.
     const evidence =
       envelopeId && envelope.type === "events_api" && messageEvent && decisionRefreshEvidence(messageEvent);
     if (evidence) {
+      const accountId = this.options.accountId;
+      const instanceId = this.options.instanceId ?? accountId;
+      let stage = "config";
       try {
-        observeDecisionRefresh(evidence, {
-          accountId: this.options.accountId,
-          instanceAliases: resolveSlackInstanceAliases(
-            this.getRouterConfig(),
-            this.options.instanceId ?? this.options.accountId,
-          ).scopedAliases,
-        });
+        const instanceAliases = resolveSlackInstanceAliases(this.getRouterConfig(), instanceId).scopedAliases;
+        stage = "write";
+        observeDecisionRefresh(evidence, { accountId, instanceAliases });
       } catch (error) {
-        log.warn("Could not record a private decision edit", {
+        deferDecisionEdit(accountId, instanceId, evidence);
+        log.warn("Deferred a private decision edit", {
+          stage,
           cause: error instanceof Error ? error.name : "unknown",
         });
       }

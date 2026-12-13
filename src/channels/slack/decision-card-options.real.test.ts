@@ -3,6 +3,9 @@
  * check of who may click (owner, stranger, homonym, agent identity, unknown sender, conversation, card origin, button
  * position) and the daemon's recorded-click match, each one with its own case.
  */
+import { existsSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { deferDecisionEdit, retryDecisionEdits } from "./decision-edit-retry.js";
 import { migrateDecisions } from "../../decisions/schema.js";
 import { sleep } from "bun";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
@@ -1184,6 +1187,33 @@ describe("one private decision in the thread, conversation and Home", () => {
         expect(posts).toHaveLength(2);
       });
 
+  it("retains one scoped retry in memory if the state directory cannot accept a marker", () => {
+    const path = join(state!, "slack-decision-edits");
+    const evidence = { id: "11111111-2222-4333-8444-555555555555", channel: "D123", ts: ROOT_TS };
+    writeFileSync(path, "");
+    try {
+      deferDecisionEdit(INSTANCE, INSTANCE, evidence);
+      deferDecisionEdit(INSTANCE, INSTANCE, evidence);
+    } finally {
+      unlinkSync(path);
+    }
+    const seen: unknown[] = [];
+    const observe = (item: unknown) => {
+      seen.push(item);
+    };
+    retryDecisionEdits(scope, () => false, observe);
+    retryDecisionEdits({ ...scope, accountId: "another" }, () => true, observe);
+    expect(seen).toEqual([]);
+    retryDecisionEdits(scope, () => true, observe);
+    retryDecisionEdits(scope, () => true, observe);
+    expect(seen).toEqual([evidence]);
+  });
+
+  function pendingEdits() {
+    const root = join(state!, "slack-decision-edits");
+    return existsSync(root) ? readdirSync(root).flatMap((key) => readdirSync(join(root, key))) : [];
+  }
+
   // An already submitted update can be applied after every bounded repair.
   // The fake transport records application separately from completion of the request.
   for (const outcome of ["answered", "replaced"] as const)
@@ -1271,6 +1301,8 @@ describe("one private decision in the thread, conversation and Home", () => {
 
           // Only one inbound event, even if the local observer cannot commit before ACK.
           const acks: string[] = [];
+          const deferred = result === "config failure" || result === "write failure";
+          let pendingAtAck = -1;
           const deliver = editObserver(INSTANCE, INSTANCE, result === "config failure");
           if (result === "write failure")
             getDb().exec(`CREATE TEMP TRIGGER fail_evidence BEFORE UPDATE OF refresh_pending ON decision_presentations
@@ -1285,15 +1317,18 @@ describe("one private decision in the thread, conversation and Home", () => {
                 message: { ts: dm.ts, blocks },
               },
               (id) => {
+                pendingAtAck = pendingEdits().length;
                 acks.push(id);
               },
             );
             expect(acks).toEqual(["very-late"]);
-            if (result === "write failure" || result === "config failure") {
+            expect(pendingAtAck).toBe(deferred ? 1 : 0);
+            if (deferred) {
               expect(ledger()).toMatchObject({ state: "closed", refresh_pending: 4 });
               await reconcilePrivateDecisions({ ...scope, accountId: "other-account" }, client);
               await reconcilePrivateDecisions({ ...scope, instanceAliases: ["other-instance"] }, client);
               if (result === "write failure") await tick();
+              expect(pendingEdits()).toHaveLength(1);
               expect(ledger()).toMatchObject({ state: "closed", refresh_pending: 4 });
               expect(edits).toHaveLength(3);
             }
@@ -1306,6 +1341,7 @@ describe("one private decision in the thread, conversation and Home", () => {
           await tick();
           await tick();
           expect(acks).toEqual(["very-late"]);
+          expect(pendingEdits()).toHaveLength(0);
           expect(edits).toHaveLength(4);
           expect(edits.at(-1)).toMatchObject({ channel: dm.channel, ts: dm.ts });
           expect(decisionDeliveries(decision.id)).toEqual(deliveries);
