@@ -121,19 +121,27 @@
   executor included), what it marks `planned` MUST be exactly what the apply
   stores, per agent. A batch that carries break-glass MUST have no `planned`
   item: what the apply would otherwise write is `blocked`, its message starts
-  with "Not written" and does not say an approval writes it, the confirmation
-  says nothing would be written, there is no apply command, and `--apply`
+  with "Not written", says this batch does not write it and names the separate
+  owner-approved full-access request (never "no approval writes it"), the
+  confirmation says nothing would be written, the scope hints say the chat is
+  not changed by the batch, there is no apply command, and `--apply`
   fails with `FULL_ACCESS_APPROVAL_REQUIRED` writing nothing, in either order.
-  `allow admin` for a contact in a chat MUST preview the built-in profile as
-  `unchanged` with the upsert's message (as the approved path answers) and the
-  contact grant as `blocked`. A missing agent MUST fail the preview and the
+  `allow admin`, `Admin.`, `admin_` and `OWNER` for a contact in a
+  chat MUST preview the built-in profile as `unchanged` with the upsert's
+  message (as the upsert answers for the same slug), define nothing, and
+  preview the contact grant as `blocked`. A missing agent MUST fail the preview and the
   apply with `AGENT_NOT_FOUND` before any write, whether it is a target, an
   `--agent` executor (with an agent or a contact target) or the agent a
   `resolve` infers. Each ensure reports its `effect` (`write`, `covered`,
   `kept-behind-break-glass`). A spelling variant MUST get the canonical
   entry's decision: covered by an ordinary exact or prefix entry with no
   break-glass (never "kept"), kept behind a real break-glass wildcard, and
-  written like the canonical entry when the agent's own `deny_*` withholds it
+  written like the canonical entry when the agent's own `deny_*` withholds it.
+  Applying the same variant twice MUST give `unchanged` the second time, in
+  the preview and the apply, with one stored entry, and a variant pattern
+  before a variant name in one batch MUST leave the name `unchanged`, while a
+  canonical request over a stored variant MUST still be written; a variant of a break-glass
+  wildcard asked over the canonical wildcard MUST be `covered`
   (`agent-ceiling-explicit.test.ts`).
 - On an agent `full-access` only through its profile, `allow --to agent
   --capabilities use:skill:<x> --apply` MUST write `use:skill:<x>`, and it MUST

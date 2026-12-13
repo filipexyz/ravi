@@ -19,7 +19,7 @@ import { getDb } from "../router/router-db.js";
 import { revokeLiveRuntimeContextsForPermissionProfile } from "../runtime/context-registry.js";
 import { dbCreateTagDefinition, dbGetTagDefinition, dbUpdateTagDefinition, normalizeTagSlug } from "../tags/index.js";
 import { ensureAgentRuntimeCapability } from "./agent-default-capabilities-provider.js";
-import { isBreakGlassCapability, runApprovedBreakGlassGrant } from "./break-glass.js";
+import { isAdminProfileSlug, isBreakGlassCapability, runApprovedBreakGlassGrant } from "./break-glass.js";
 import {
   formatCanonicalCapability,
   normalizeAuthorizationCapabilityInput,
@@ -71,8 +71,13 @@ export const ADMIN_PERMISSION_PROFILES: readonly string[] = [
 
 export const FULL_ACCESS_PROFILE = "permission-admin";
 
+/**
+ * One identity for a built-in admin profile, in every spelling the CLI and the contact-policy provider accept
+ * (`admin`, `Admin.`, `admin_`, `OWNER`): resolving its capabilities, planning its definition and the
+ * upsert all ask this.
+ */
 export function isAdminPermissionProfile(profileSlug: string): boolean {
-  return ADMIN_PERMISSION_PROFILES.includes(profileSlug);
+  return ADMIN_PERMISSION_PROFILES.includes(profileSlug) || isAdminProfileSlug(profileSlug);
 }
 
 /** What an upsert answers for a built-in admin profile; the `allow` preview reports the same. */

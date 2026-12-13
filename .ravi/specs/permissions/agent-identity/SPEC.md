@@ -276,10 +276,15 @@ their preview shows the message below.
   nothing. Its preview answers each item against the ceiling as it is (no
   planned write counts), marks `blocked` what the apply would otherwise write,
   with a message that starts from that decision, and offers no apply command.
-  No approval writes a `blocked` item: the owner-approved `permissions request
-  full-access` grants full access (`admin:system:*`) to a person in a chat, and
-  raises the executor ceiling only when that plan says so, with the same
-  `admin:system:*`. A built-in admin profile (`allow admin`) has no definition:
+  The owner-approved `permissions request full-access` is a separate request,
+  not the approval of this batch: it grants full access (`admin:system:*`) to a
+  person in a chat, and raises the executor ceiling only when its plan says so,
+  with the same `admin:system:*`, so it may store a grant equal to a `blocked`
+  one (`allow admin` for that contact and chat). A `blocked` message says this
+  batch does not write the item and names that separate request; it never says
+  no approval writes it. The scope hints of such a preview say the chat is not
+  changed by the batch. A built-in admin profile (`allow admin`, and every spelling the CLI
+  reads as one: `Admin.`, `admin_`, `OWNER`) has no definition:
   its profile operation is `unchanged` in the preview, as the upsert answers on
   the approved path. Every agent of the plan, targets and `--agent` executors
   (and the agent a `resolve` infers), must exist: a missing one stops the plan
@@ -288,7 +293,12 @@ their preview shows the message below.
   (permission and type in lower case, as the break-glass classifier reads
   them): a spelling variant is covered, denied or held back exactly as the
   canonical entry, and only a real break-glass source explains a hold. What is
-  written, when something is, stays as asked.
+  written, when something is, stays as asked. For "already includes" only, the
+  request is also read as asked: an entry stored in the same spelling (the
+  identical variant, or a variant pattern before a variant name) covers it, so
+  repeating a request is `unchanged` in the preview and the apply, with no new
+  entry. A stored variant is never read in another spelling, so it never hides
+  a canonical request, which is still written.
 - Only explicit entries decide "already includes". The `full-access` profile
   (which expands to the break-glass wildcards and to `use:skill:*`,
   `use:tool:*`, `use:toolgroup:*`) only tells that break-glass reaches the

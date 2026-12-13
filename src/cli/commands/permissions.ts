@@ -1369,15 +1369,15 @@ function buildPermissionAllowPlan(input: PermissionAllowInput): PermissionAllowP
   }
 
   // A batch that carries break-glass is refused whole by `--apply` (above): its preview promises no write. An item the
-  // apply would otherwise write is `blocked`, and its message starts from that decision. No approval writes it either:
-  // the owner-approved request grants full access in a chat, not this item.
+  // apply would otherwise write is `blocked`, and its message starts from that decision. The owner-approved request is
+  // a separate path that may store an equivalent grant (full access in a chat; the executor only when its plan says so).
   if (blockedBatch) {
     for (const [index, operation] of operations.entries()) {
       if (operation.status !== "planned") continue;
       operations[index] = {
         ...operation,
         status: "blocked",
-        message: `Not written: \`allow --apply\` refuses this whole batch (FULL_ACCESS_APPROVAL_REQUIRED, break-glass: ${breakGlass.join(", ")}), and no approval writes this item. Without break-glass in the batch: ${operation.message}`,
+        message: `Not written: \`allow --apply\` refuses this whole batch (FULL_ACCESS_APPROVAL_REQUIRED, break-glass: ${breakGlass.join(", ")}), so this batch does not write this item. Full access in a chat is a separate request the owner approves (\`ravi permissions request full-access\`), which may store a grant like this one. Without break-glass in the batch: ${operation.message}`,
       };
     }
   }
@@ -2491,6 +2491,8 @@ function buildAllowHints(input: {
   breakGlassMessage?: string;
 }): string[] {
   const hints: string[] = [];
+  // A preview of a batch `--apply` refuses: nothing here changes, so the scope hints say what a stored grant would do.
+  const refusedPreview = Boolean(input.breakGlassMessage) && !input.apply;
   if (input.breakGlassMessage) {
     hints.push(input.breakGlassMessage);
   }
@@ -2515,13 +2517,19 @@ function buildAllowHints(input: {
       }
       if (!input.governedBefore.get(scope.label)) {
         hints.push(
-          `${scope.label} ${input.apply ? "is now" : "would become"} governed by contact grants: tool caps there become ` +
-            "agent_ceiling ∩ contact_chat_caps, and senders without a grant covering this chat get no tool capabilities.",
+          refusedPreview
+            ? `${scope.label} is not changed by this batch, which writes nothing. A contact grant stored there (for example ` +
+                "through an owner-approved full-access request) would make it governed by contact grants: tool caps there " +
+                "become agent_ceiling ∩ contact_chat_caps, and senders without a grant covering this chat get no tool capabilities."
+            : `${scope.label} ${input.apply ? "is now" : "would become"} governed by contact grants: tool caps there become ` +
+                "agent_ceiling ∩ contact_chat_caps, and senders without a grant covering this chat get no tool capabilities.",
         );
       }
     } else if (scope.type === "chat_tag") {
       hints.push(
-        `${scope.label} covers ${scope.taggedChatCount} chat(s) currently tagged ${scope.chatTag}; each becomes governed by contact grants.`,
+        refusedPreview
+          ? `${scope.label} covers ${scope.taggedChatCount} chat(s) currently tagged ${scope.chatTag}; this batch writes nothing, so none of them changes.`
+          : `${scope.label} covers ${scope.taggedChatCount} chat(s) currently tagged ${scope.chatTag}; each becomes governed by contact grants.`,
       );
     }
   }

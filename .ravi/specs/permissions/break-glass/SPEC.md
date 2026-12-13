@@ -60,9 +60,10 @@ person's turn the explicit entry would pass the wildcard's hold, opening it to
 every person with no chat grant (`permissions/agent-identity`). A spelling
 variant of the named entry (`Execute:executable:ssh`) gets the canonical
 entry's decision: held back by the same wildcard, covered by the same ordinary
-entry, never held back when no break-glass source reaches it. Where the agent's own `deny_*` withholds the named entry, the wildcard does
-not reach it, and a grant writes the explicit entry, as on `dev` before this
-rule; that case is left to a separate change.
+entry, never held back when no break-glass source reaches it. Where the agent's
+own `deny_*` withholds the named entry, the wildcard does not reach it, and a
+grant writes the explicit entry, as on `dev` before this rule; that case is
+left to a separate change.
 
 ## Rules
 
