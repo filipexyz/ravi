@@ -25,6 +25,7 @@ import type { SlackThreadLifecycleRecord } from "./thread-lifecycle-store.js";
 import type { SlackEventPayload, SlackSocketEnvelope } from "./types.js";
 
 const MAX_ATTEMPTS = 5;
+const EDIT_REFUSED = 5;
 const backoff = (attempts: number) => 60_000 * 2 ** Math.min(attempts, 4);
 
 type Scope = { accountId: string; connectionInstanceId?: string; instanceAliases: readonly string[] };
@@ -39,7 +40,7 @@ interface Presentation {
   conversation: string | null;
   message_id: string | null;
   editable: number;
-  /** 0 settled, 1 ready, 2 in flight, 3 outcome unknown, 4 safety edit claimed. Only 1 sends controls. */
+  /** 0 settled, 1 ready, 2 in flight, 3 outcome unknown, 4 safety edit claimed, 5 edits refused. Only 1 sends controls. */
   refresh_pending: number;
   /** Null when even the question was withheld. Never persist the rendered content. */
   visible_option_ids: string | null;
@@ -340,6 +341,7 @@ async function refreshOpenReceipt(decision: Decision, row: Presentation, scope: 
     return;
   let uncertain = false;
   let applied = false;
+  let terminal: "missing" | "refused" | undefined;
   let limitedUntil = 0;
   let issued: ReturnType<typeof reserveDecisionEdit>;
   try {
@@ -382,14 +384,28 @@ async function refreshOpenReceipt(decision: Decision, row: Presentation, scope: 
     if (error instanceof SlackApiError) {
       const code = error.slackError;
       if (code === "ratelimited") limitedUntil = Date.now() + Math.max(backoff(0), error.retryAfterMs ?? 0);
-      if (limitedUntil || code === "message_not_found" || receiptRefusals.has(code) || payloadRefusals.has(code))
-        uncertain = false;
+      if (code === "message_not_found") terminal = "missing";
+      else if (receiptRefusals.has(code)) terminal = "refused";
+      if (limitedUntil || terminal || payloadRefusals.has(code)) uncertain = false;
     }
     throw error;
   } finally {
     let settled = false;
     try {
-      settleRefresh(row, uncertain, limitedUntil);
+      if (terminal) {
+        // Keep the original DM actionable while its question is open. A refusal
+        // to edit cannot undo delivery or a close that already succeeded.
+        mutate(
+          `UPDATE decision_presentations SET
+             state=CASE WHEN ? THEN 'closed' ELSE state END,
+             refresh_pending=CASE WHEN state='sent' AND NOT ? THEN ${EDIT_REFUSED} ELSE 0 END,
+             next_attempt_at=0
+           WHERE ${receiptAddress} AND state IN ('sent','closed','failed')`,
+          Number(terminal === "missing"),
+          Number(terminal === "missing"),
+          ...receiptKeys(row),
+        );
+      } else settleRefresh(row, uncertain, limitedUntil);
       settled = true;
     } finally {
       if (issued && !uncertain) {
@@ -523,6 +539,14 @@ async function present(row: Presentation, scope: Scope, client: Client, recordFa
       // Use only the saved receipt in its original workspace, even if the waiting session was detached.
       if (row.account_id !== scope.accountId || !row.instance_id || !scope.instanceAliases.includes(row.instance_id))
         return;
+      if (row.refresh_pending === EDIT_REFUSED) {
+        mutate(
+          `UPDATE decision_presentations SET state='failed', refresh_pending=0
+           WHERE ${receiptAddress} AND state='sent' AND refresh_pending=${EDIT_REFUSED}`,
+          ...receiptKeys(row),
+        );
+        return;
+      }
       // Edits, unlike posts, can be replayed after a lost response. Address only the original receipt.
       const lease = Date.now() + 60_000;
       if (

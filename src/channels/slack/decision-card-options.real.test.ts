@@ -1544,6 +1544,111 @@ describe("one private decision in the thread, conversation and Home", () => {
       expect(posts).toHaveLength(2);
     }, 15000);
 
+  for (const reason of [
+    "edit_window_closed",
+    "cant_update_message",
+    "channel_not_found",
+    "is_archived",
+    "message_not_found",
+    "invalid_blocks",
+    "success",
+  ] as const)
+    it("B4 counts every update across upgrade, retry and closure, " + reason, async () => {
+      const sample = await fixture("D123");
+      const { client, decision, posts, edits } = sample;
+      await reconcilePrivateDecisions(scope, client);
+      const dm = posts.find((p) => !p.threadTs)!;
+      team();
+      markForUpgrade();
+      const calls: Edit[] = [];
+      const transport = {
+        ...client,
+        updateMessage: async (input: Edit) => {
+          calls.push(input);
+          if (calls.length === 1 && reason !== "success") return refusedEdit(reason).updateMessage(input);
+          return client.updateMessage(input);
+        },
+      };
+      const retry = async () => {
+        due();
+        await reconcilePrivateDecisions(scope, transport);
+      };
+      await retry();
+      expect(calls).toHaveLength(1);
+      expect(JSON.stringify(calls[0])).toContain(originText);
+      const event = {
+        type: "message",
+        subtype: "message_changed",
+        channel: dm.channel,
+        message: { ts: dm.ts, blocks: calls[0]!.blocks },
+      };
+      const deliver = editObserver();
+      await deliver("replay-open", event);
+      await retry();
+      expect(calls).toHaveLength(1);
+      expect(getDecision(decision.id)?.status).toBe("open");
+      const open = openPresentation(sample);
+      if (reason === "message_not_found") {
+        expect(await open("origin")).toBeUndefined();
+        answerDecisionRecord(decision.id, "private answer");
+      } else {
+        expect(await open("origin", "UOTHER01")).toBeUndefined();
+        await submitChoice(sample, "origin");
+        expect(getDecision(decision.id)?.answer).toBe("Sonnet");
+      }
+      const saved = getDecision(decision.id);
+      const deliveries = decisionDeliveries(decision.id);
+      const normal = reason === "success" || reason === "invalid_blocks";
+      await retry();
+      expect(calls).toHaveLength(normal ? 2 : 1);
+      for (let i = 0; i < 3; i++) {
+        await deliver("replay-closed-" + i, event);
+        await retry();
+      }
+      expect(calls).toHaveLength(normal ? 2 : 1);
+      for (const input of calls) expect(input).toMatchObject({ channel: dm.channel, ts: dm.ts });
+      if (normal) {
+        expect(calls[1]).toMatchObject({ text: "Decisão respondida" });
+        expect(JSON.stringify(calls[1])).not.toContain("actions");
+        expect(JSON.stringify(calls[1])).toContain(originText);
+      } else expect(edits).toHaveLength(0);
+      expect(states()[0]!.state).toBe(normal || reason === "message_not_found" ? "closed" : "failed");
+      expect((await open("origin"))?.callback_id).toBeUndefined();
+      expect(posts).toHaveLength(2);
+      expect(getDecision(decision.id)).toEqual(saved);
+      expect(decisionDeliveries(decision.id)).toEqual(deliveries);
+    });
+
+  it("B4 keeps an earlier close when the open upgrade returns a late edit_window_closed", async () => {
+    const { client, decision, edits, posts } = await fixture("D123");
+    await reconcilePrivateDecisions(scope, client);
+    team();
+    markForUpgrade();
+    const calls: Edit[] = [];
+    const transport = {
+      ...client,
+      updateMessage: async (input: Edit) => {
+        calls.push(input);
+        if (calls.length > 1) return client.updateMessage(input);
+        answerDecisionRecord(decision.id, "private answer");
+        due();
+        await reconcilePrivateDecisions(scope, transport);
+        return refusedEdit("edit_window_closed").updateMessage(input);
+      },
+    };
+    await reconcilePrivateDecisions(scope, transport);
+    expect(states()[0]!.state).toBe("closed");
+    for (let i = 0; i < 3; i++) {
+      due();
+      await reconcilePrivateDecisions(scope, transport);
+    }
+    expect(calls).toHaveLength(2);
+    expect(edits).toHaveLength(1);
+    expect(JSON.stringify(edits)).not.toContain("actions");
+    expect(states()[0]!.state).toBe("closed");
+    expect(posts).toHaveLength(2);
+  });
+
   it("reclaims an empty slot without touching a live verifier", () => {
     const e = { id: "11111111-2222-4333-8444-555555555555", channel: "D123", ts: ROOT_TS };
     const { reservation, blockId } = reserveDecisionEdit(INSTANCE, INSTANCE, e)!;
@@ -1917,7 +2022,13 @@ describe("one private decision in the thread, conversation and Home", () => {
       expect(getDecision(decision.id)).toEqual(saved);
     });
 
-  for (const outcome of ["ratelimited", "message_not_found", "cant_update_message", "invalid_blocks"] as const)
+  for (const outcome of [
+    "ratelimited",
+    "message_not_found",
+    "cant_update_message",
+    "edit_window_closed",
+    "invalid_blocks",
+  ] as const)
     it("preserves late close result across a newer claim, " + outcome, async () => {
       const { event, client, edits, dm, decision, posts } = await interruptedUpgrade();
       const start = Date.now();
@@ -1939,6 +2050,7 @@ describe("one private decision in the thread, conversation and Home", () => {
           attempts.push(input);
           signalStarted();
           await held;
+          if (outcome === "edit_window_closed") return refusedEdit(outcome).updateMessage(input);
           throw new SlackApiError("chat.update", outcome, "late close", outcome === "ratelimited" ? 180000 : undefined);
         },
       });
@@ -1978,7 +2090,7 @@ describe("one private decision in the thread, conversation and Home", () => {
         await reconcilePrivateDecisions(scope, client);
         expect(edits).toHaveLength(retry ? 1 : 0);
         expect(ledger()).toMatchObject({
-          state: outcome === "cant_update_message" ? "failed" : "closed",
+          state: outcome === "cant_update_message" || outcome === "edit_window_closed" ? "failed" : "closed",
           refresh_pending: 0,
         });
         for (const edit of [...edits, ...attempts]) expect(edit).toMatchObject({ channel: dm.channel, ts: dm.ts });
