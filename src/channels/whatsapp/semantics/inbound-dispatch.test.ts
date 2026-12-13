@@ -187,6 +187,19 @@ describe("dispatchInbound: outcomes", () => {
 });
 
 describe("dispatchInbound: publish", () => {
+  it("marks only a standalone direct work control before rendering the inbound envelope", async () => {
+    for (const [text, expected] of [
+      ["!pause all", "!pause all"],
+      ["quote: !pause", undefined],
+      ["!resume 0123456789ab", "!resume 0123456789ab"],
+    ] as const) {
+      const result = published(
+        await dispatchInbound(input({ message: message({ content: { type: "text", text } }) }), ports().value),
+      );
+      expect(result.payload._workControl).toBe(expected);
+    }
+  });
+
   it("builds the prompt, source and context of an active delivery", async () => {
     const result = published(await dispatchInbound(input(), ports().value));
     expect(result.delivery).toBe("active");
