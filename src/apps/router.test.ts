@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { resolveRaviAppCommand } from "./command.js";
-import { spawn } from "bun";
+import { spawn, spawnSync } from "bun";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { CONTRACT_EXIT_ERROR, CONTRACT_EXIT_USAGE, ContractError } from "../cli/agent-contract.js";
 import { runWithContext, type ToolContext } from "../cli/context.js";
 import {
@@ -681,21 +681,56 @@ describe("Ravi app router", () => {
       expect(error.message).toBe("Ravi app runs a file outside its approved copy.");
       const printed = [...stdout, ...stderr].join("\n");
       expect(printed).toContain("Ravi app runs a file outside its approved copy.");
+      expect(printed).toContain("APP_COMMAND_OUTSIDE_PACKAGE");
+      expect(printed).toContain("bun ./cli.ts");
       expect(printed).not.toContain(checkout);
       if (asJson) {
-        expect(printed).toContain("APP_COMMAND_OUTSIDE_PACKAGE");
         const envelope = JSON.parse(stdout.join("\n"));
         expect(envelope.error.suggestedAction ?? envelope.error.details?.suggestedAction).toContain("bun ./cli.ts");
         expect(JSON.stringify(envelope)).toContain("--allow-code");
       }
     }
 
+    // The real CLI, in a new process, through both public entries and both output modes: exit 3, and the code and the
+    // fix are printed (text prints the cause; JSON carries code and suggestedAction), with no host path.
+    const entry = resolve(originalCwd, "src", "cli", "index.ts");
+    const cliEnv: Record<string, string> = {
+      PATH: process.env.PATH ?? "",
+      HOME: process.env.HOME ?? root,
+      TMPDIR: process.env.TMPDIR ?? root,
+      RAVI_STATE_DIR: process.env.RAVI_STATE_DIR!,
+    };
+    for (const argv of [
+      ["apps", "run", "store-escape", "run"],
+      ["store-escape", "run"],
+    ]) {
+      for (const asJson of [false, true]) {
+        const run = spawnSync({
+          cmd: [process.execPath, entry, ...argv, ...(asJson ? ["--json"] : [])],
+          cwd: originalCwd,
+          env: cliEnv,
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        const printed = `${run.stdout.toString()}\n${run.stderr.toString()}`;
+        expect(run.exitCode).toBe(3);
+        expect(printed).toContain("Ravi app runs a file outside its approved copy.");
+        expect(printed).toContain("APP_COMMAND_OUTSIDE_PACKAGE");
+        expect(printed).toContain("bun ./cli.ts");
+        expect(printed).toContain("--allow-code");
+        expect(printed).not.toContain("[redacted");
+        expect(printed).not.toContain(checkout);
+        if (asJson) expect(JSON.parse(run.stdout.toString()).error.code).toBe("APP_COMMAND_OUTSIDE_PACKAGE");
+      }
+    }
+    expect(existsSync(marker)).toBe(false);
+
     // The same app installed fresh is refused before anything is written.
     const fresh = join(root, "pkg", "fresh");
     mkdirSync(fresh, { recursive: true });
     writeFileSync(join(fresh, "ravi.app.json"), JSON.stringify({ ...body, id: "store-escape2" }, null, 2));
     expect(() => prepareLocalInstall(fresh, { allowCode: true }, { registry })).toThrow(/outside its package/);
-  });
+  }, 120_000);
 
   it("runs a store app's relative CLI from its copy, and refuses `bun` on PATH with an outside script", async () => {
     const root = makeRepo();
@@ -706,7 +741,7 @@ describe("Ravi app router", () => {
     const body = manifest("store-rel");
     body.operations = {
       ...(body.operations as Record<string, unknown>),
-      "store-rel.run": { interface: "cli", command: `${basename(process.execPath)} ./cli.ts {args}`, mutating: false },
+      "store-rel.run": { interface: "cli", command: `bun ./cli.ts {args}`, mutating: false },
     };
     writeFileSync(join(pkg, "ravi.app.json"), JSON.stringify(body, null, 2));
     writeFileSync(
@@ -720,7 +755,8 @@ describe("Ravi app router", () => {
     expect(ran.result).toEqual({ ran: true });
     expect(existsSync(ranMarker)).toBe(true);
 
-    // The usual legacy form: `bun` from PATH with an absolute script argument.
+    // The usual legacy form: `bun` from PATH with an absolute script argument. Both fixtures name `bun` literally
+    // (the CLI and the tests run under it), not the physical name of the running binary.
     const checkout = join(root, "checkout-path");
     mkdirSync(checkout, { recursive: true });
     const outsideMarker = join(checkout, "ran");
@@ -733,7 +769,7 @@ describe("Ravi app router", () => {
       ...(legacy.operations as Record<string, unknown>),
       "store-path.run": {
         interface: "cli",
-        command: `${basename(process.execPath)} ${join(checkout, "cli.ts")} {args}`,
+        command: `bun ${join(checkout, "cli.ts")} {args}`,
         mutating: false,
       },
     };

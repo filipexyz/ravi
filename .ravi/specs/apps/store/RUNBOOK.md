@@ -36,9 +36,10 @@ running `ravi apps index block` without `--id`.
   not what would run. Change every command to a path relative to the app
   folder (`bun ./cli.ts {args}`), then install the folder again
   (`ravi apps install --from <folder> --allow-code --execute`, since an app
-  that runs anything but `ravi` is a `code` app): the tree hash and grants
-  change, so the owner approves the new copy and allows it to its agents
-  again.
+  that runs anything but `ravi` is a `code` app): the owner approves the new
+  tree hash. Exposure is kept only when grants and class are unchanged (for
+  example, only `interfaces.cli.health` moved); the install plan says which,
+  and step 3 of the upgrade path below covers re-allowing.
 
 ## Upgrading to a Ravi that checks command paths
 

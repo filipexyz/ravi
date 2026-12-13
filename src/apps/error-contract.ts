@@ -114,7 +114,11 @@ export function enforceRaviAppRunResult(result: RaviAppRunResult, asJson: boolea
       asJson,
       exitCode: CONTRACT_EXIT_POLICY,
       details: { suggestedAction: APP_COMMAND_OUTSIDE_PACKAGE_HINT },
-      diagnostic: errorDiagnostic(headline, { operation: "apps run" }),
+      // The terminal prints the cause, not the next step: the cause carries the code and the fix, so a text caller
+      // sees both (JSON carries them as `code` and `suggestedAction` too).
+      diagnostic: errorDiagnostic(`${APP_COMMAND_OUTSIDE_PACKAGE}: ${APP_COMMAND_OUTSIDE_PACKAGE_HINT}`, {
+        operation: "apps run",
+      }),
     });
   }
 

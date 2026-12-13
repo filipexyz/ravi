@@ -250,6 +250,20 @@ describe("store install, check, verify and run", () => {
     expect(problems.some((problem) => problem.startsWith("operations.pkgmulti.list.command"))).toBe(true);
   });
 
+  it("reports each flagged token of one command as its own problem, under the same site", () => {
+    const old = join(work, "pkg-tokens");
+    writeApp(old, manifest("pkgtok", `bun ${join(outside, "cli.ts")} --config=/etc/x.json list {args}`));
+    const files = checkPackageFiles(readPackageDir(old));
+    const plan = join(work, "pkg-tokens-plan");
+    writeApp(plan, manifest("pkgtok", "bun ./cli.ts list {args} --json"));
+    const prepared = prepareLocalInstall(plan, { allowCode: true }, ctx);
+    commitChange({ files, plan: { ...prepared.plan, treeHash: packageTreeHash(files) } }, ctx);
+    const problems = verifyInstalled("pkgtok", ctx)[0]!.problems.filter((problem) =>
+      problem.startsWith("operations.pkgtok.list.command"),
+    );
+    expect(problems).toHaveLength(2);
+  });
+
   it("checks the tree hash before the command paths, so an edited copy reads as changed", () => {
     const dir = join(work, "pkg-edit");
     writeApp(dir, manifest("pkgedit", "bun ./cli.ts list {args} --json"));
