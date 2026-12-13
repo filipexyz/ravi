@@ -431,21 +431,37 @@ export const REVIEW_RECORD_LENS_LABEL: Record<ReviewLens | "single", string> = {
 };
 
 /** Marker of a brief written with the lenses (the old brief does not have it). */
-const LENS_BRIEF_MARKER = "L1. TRIAGEM";
+const LENS_BRIEF_MARKER = /^L1\. TRIAGEM /m;
 const REVIEW_BRIEF_TITLE = /^Revisão independente: /;
-const REVIEW_RECORD =
-  /^REGISTRO: revisor=(\S.*?) lente=(\S.*?) sha=([0-9a-f]{40}) achados=(\/tmp\/review-\S+\.md)\s*$/m;
+const REVIEW_RECORD = /^REGISTRO: revisor=(\S.*?) lente=(\S.*?) sha=([0-9a-f]{40}) achados=(\/tmp\/review-\S+\.md)$/;
 
 /** Whether this prompt is the brief the runtime writes for an independent review. */
 export function isRuntimeReviewBrief(prompt: string | null | undefined): boolean {
   return REVIEW_BRIEF_TITLE.test(prompt ?? "");
 }
 
-/** The lens a brief asks for: what a verdict of this review has to declare. */
+/** The same runtime fields identify a dispatch, its replacement, its audit and its merge wait. */
+export function reviewBriefTarget(prompt: string): ReviewTarget | null {
+  const title = /^Revisão independente: (\S+) #(\d+) @ ([0-9a-f]{7,40})$/.exec(prompt.split("\n", 1)[0]!);
+  const sha = /^- SHA a revisar: ([0-9a-f]{40})$/m.exec(prompt)?.[1];
+  if (!title || !sha || !sha.startsWith(title[3]!)) return null;
+  const pull = parsePullRequestRef(`${title[1]}#${title[2]}`);
+  return pull ? { ...pull, sha } : null;
+}
+
+function riskLine(lens: ReviewLens): string {
+  return `Risco ALTO: esta PR tem DUAS revisões independentes no mesmo SHA, uma por lente. Esta é a lente de ${lens === "security" ? "SEGURANÇA" : "CORREÇÃO E SPEC"}.`;
+}
+
+/** Only the standalone generated line carries the lens. The author's note is free text. */
 export function briefLens(prompt: string): ReviewLens | "single" {
-  if (prompt.includes("lente de SEGURANÇA")) return "security";
-  if (prompt.includes("lente de CORREÇÃO E SPEC")) return "correctness";
-  return "single";
+  const lines = prompt.split("\n");
+  return REVIEW_LENSES.find((lens) => lines.includes(riskLine(lens))) ?? "single";
+}
+
+function findingsPrefix(target: ReviewTarget, lens: ReviewLens | "single"): string {
+  const label = { security: "seguranca", correctness: "correcao", single: "unica" }[lens];
+  return `/tmp/review-${target.repo.split("/")[1]}-${target.pr}-${target.sha.slice(0, 7)}-${label}-`;
 }
 
 /**
@@ -455,16 +471,35 @@ export function briefLens(prompt: string): ReviewLens | "single" {
  * one. The check is the flow's discipline; it adds no gate and no CI check.
  */
 export function reviewMergeReportProblem(prompt: string, message: string, ref: string | null): string | null {
-  if (!prompt.includes(LENS_BRIEF_MARKER))
+  if (!LENS_BRIEF_MARKER.test(prompt))
     return "this review was opened in the old format (no lenses) and does not count before a merge: ask the parent for a new review in the lens format (reviews/modelo-brief-revisao-lentes.md)";
-  const match = REVIEW_RECORD.exec(message);
+  const lines = message.trimEnd().split(/\r?\n/);
+  const match = REVIEW_RECORD.exec(lines.at(-1)!);
+  if (lines.slice(0, -1).some((line) => line.trimStart().startsWith("REGISTRO:")))
+    return "end the report with exactly one REGISTRO: line";
   if (!match)
-    return "a review that says MERGEÁVEL ends its report with the record line: `REGISTRO: revisor=<your model> lente=<security lens: segurança | correctness lens: correção e spec | single: única> sha=<full SHA> achados=/tmp/review-<repo>-<pr>-<sha7>.md`; the parent copies it into the PR body";
-  const wantLens = REVIEW_RECORD_LENS_LABEL[briefLens(prompt)];
+    return "a review that says MERGEÁVEL ends its report with the record line: `REGISTRO: revisor=<your model> lente=<security lens: segurança | correctness lens: correção e spec | single: única> sha=<full SHA> achados=<absolute .md path for this attempt>`; the parent copies it into the PR body";
+  const lens = briefLens(prompt);
+  const wantLens = REVIEW_RECORD_LENS_LABEL[lens];
   if (match[2]!.trim().toLowerCase() !== wantLens)
     return `the record line declares lente=${match[2]!.trim()}, but this review is the "${wantLens}" lens`;
-  if (!ref || match[3] !== ref.trim().toLowerCase())
-    return "the record line names a different SHA than the one this report waits on (--ref)";
+  const target = reviewBriefTarget(prompt);
+  const reference = ref?.trim().toLowerCase() ?? null;
+  const tied = parsePullRequestHandoffRef(reference);
+  if (!target || target.sha !== match[3] || target.sha !== (tied?.sha ?? reference))
+    return "the record line or --ref names a different SHA from the review brief";
+  if (tied && (tied.repo !== target.repo || tied.pr !== target.pr))
+    return "the merge wait names a different repository or PR than the review brief";
+  const prefix = findingsPrefix(target, lens);
+  const path = match[4]!;
+  if (
+    !prompt
+      .split("\n")
+      .some((line) => line.startsWith("Tentativa: ") && line.includes(`mktemp -d ${prefix}XXXXXXXXXXXX)`)) ||
+    !path.startsWith(prefix) ||
+    !/^[a-zA-Z0-9]{12}\.md$/.test(path.slice(prefix.length))
+  )
+    return "use the exact findings path for this attempt from the brief (the directory returned by mktemp plus .md)";
   return null;
 }
 
@@ -524,23 +559,31 @@ export function buildReviewerBrief(input: {
       : []),
     "",
     "Despachada pelo runtime porque a thread do autor declarou que espera revisão neste SHA, com o gate verde.",
-    ...(input.lens
-      ? [
-          `Risco ALTO: esta PR tem DUAS revisões independentes no mesmo SHA, uma por lente. Esta é a lente de ${input.lens === "security" ? "SEGURANÇA" : "CORREÇÃO E SPEC"}.`,
-        ]
-      : []),
+    ...(input.lens ? [riskLine(input.lens)] : []),
     "",
     ...COMMON_LENSES,
     ...(input.lens === "security" ? SECURITY_LENS : []),
     ...(input.lens === "correctness" ? CORRECTNESS_LENS : []),
     "",
+    reviewInstructions(target, input.lens ?? "single"),
+  ].join("\n");
+}
+
+// The brief is part of the idempotent request. Allocate at execution, even on a replay of the same text.
+export function reviewInstructions(target: ReviewTarget, lens: ReviewLens | "single"): string {
+  const sha7 = target.sha.slice(0, 7);
+  const prefix = findingsPrefix(target, lens);
+  return [
     "Como revisar:",
     "1. Confira que o head da PR ainda é este SHA; se mudou, diga e pare.",
     "2. Leia o diff contra a base e os comentários dos bots neste SHA (Devin, CodeRabbit) e as respostas do autor. Foque autoridade, desenho e regressões; não repita o que os bots já cobriram.",
-    "3. Não edite a PR nem comente nela. Não mexa no checkout do autor: para ler outro SHA use `git worktree add /tmp/review-<sha> <sha>` e apague depois.",
+    "3. Não edite a PR nem comente nela. Não mexa no checkout do autor.",
+    `Tentativa: a cada execução, inclusive reabertura, reserve uma pasta nova com \`d=$(mktemp -d ${prefix}XXXXXXXXXXXX) || exit 1\`. Mostre o caminho com \`printf %s "$d"\` na mesma chamada e use-o nas próximas chamadas. <id> são os 12 caracteres sorteados.`,
+    `Para ler o código use \`git worktree add --detach "\${d:?}/tree" ${target.sha}\`. Só se o add teve sucesso, ao terminar rode \`git worktree remove "\${d:?}/tree"\`. Nunca force, reutilize ou limpe outra árvore.`,
+    `Escreva o parecer completo em \`$d/parecer\`. Publique uma vez com \`python3 -I -S -c 'import os,sys; os.link(*sys.argv[1:])' "\${d:?}/parecer" "$d.md" && unlink "$d/parecer"\`. Não edite depois. Em caso de erro pare e avise, sem substituir arquivos. Ao final use \`rmdir "\${d:?}"\` só na pasta vazia. Informe o caminho real do .md nos dois vereditos.`,
     `4. Escreva os achados num arquivo (IDs estáveis: B1… bloqueante, N1… não bloqueante; arquivo:linha, prova, correção pedida) e dê o veredito por SHA: MERGEÁVEL ou NÃO MERGEÁVEL em ${sha7}.`,
     `5. Entregue com \`ravi sessions report\`: o veredito numa linha e o caminho do arquivo. Se for MERGEÁVEL, termine o report com \`--awaiting merge --ref ${target.sha} --pr ${target.repo}#${target.pr}\` (a espera fecha sozinha quando a PR for mergeada ou fechada); se não for, com \`--awaiting instruction --ref ${target.sha}\`.`,
     // The parent copies this line into the PR body, and the runtime refuses a merge wait without it.
-    `6. Se for MERGEÁVEL, termine a mensagem do report com a linha de registro, exatamente neste formato (o main a copia para o corpo da PR; sem ela o \`--awaiting merge\` é recusado): \`REGISTRO: revisor=<seu modelo> lente=${REVIEW_RECORD_LENS_LABEL[input.lens ?? "single"]} sha=${target.sha} achados=/tmp/review-<repo>-${target.pr}-${sha7}.md\``,
+    `6. Se for MERGEÁVEL, termine a mensagem do report com a linha de registro, exatamente neste formato (o main a copia para o corpo da PR; sem ela o \`--awaiting merge\` é recusado): \`REGISTRO: revisor=<seu modelo> lente=${REVIEW_RECORD_LENS_LABEL[lens]} sha=${target.sha} achados=${prefix}<id>.md\``,
   ].join("\n");
 }

@@ -6,6 +6,13 @@
 - This fixture MUST also converge with the actual PM2 7.1.1/7.1.2 version
   warning preceding every `jlist` result. Parser/consumer regressions MUST
   cover status, runtime target, channel settings and channel liveness.
+- The source-update CLI and its detached supervisor MUST resolve only the
+  fixture PM2. After teardown a late lookup MUST fail even if the caller
+  installed PM2 alongside Bun.
+- Launcher tests MUST stop only their private manager and wait for its PID
+  and recorded app PIDs to exit before removing its home, including after
+  errors, SIGINT and SIGTERM. A changed home, manager or socket MUST prevent
+  shutdown of the replacement. Exercise this with two isolated stand-ins.
 - The real-PM2 launcher regression MUST open existing fixture state after the
   manager's default PID file is removed and preserve its sentinel after package
   replacement. No production state or process manager may be used by the test.
