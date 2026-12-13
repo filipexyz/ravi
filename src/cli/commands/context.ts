@@ -287,6 +287,7 @@ export class ContextCommands {
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson = false,
     @Option({
       flags: "--origin-message",
+      localOnly: true,
       description: "Local host only. Return only the active human turn's unique journal message (requires --json)",
     })
     originMessage = false,

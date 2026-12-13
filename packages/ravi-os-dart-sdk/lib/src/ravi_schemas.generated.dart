@@ -64045,10 +64045,6 @@ class RaviSchemas {
     "contextId": {
       "description": "Context ID to inspect",
       "type": "string"
-    },
-    "originMessage": {
-      "description": "Local host only. Return only the active human turn's unique journal message (requires --json)",
-      "type": "boolean"
     }
   },
   "required": [
@@ -64097,59 +64093,103 @@ class RaviSchemas {
       ]
     }
   },
-  "anyOf": [
-    {
-      "additionalProperties": false,
-      "properties": {
-        "agentId": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "capabilities": {
-          "items": {
-            "additionalProperties": false,
-            "properties": {
-              "objectId": {
-                "type": "string"
-              },
-              "objectType": {
-                "type": "string"
-              },
-              "permission": {
-                "type": "string"
-              },
-              "source": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "permission",
-              "objectType",
-              "objectId"
-            ],
-            "type": "object"
-          },
-          "type": "array"
-        },
-        "capabilitiesCount": {
-          "type": "number"
-        },
-        "contextId": {
+  "additionalProperties": false,
+  "properties": {
+    "agentId": {
+      "anyOf": [
+        {
           "type": "string"
         },
-        "createdAt": {
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "capabilities": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "objectId": {
+            "type": "string"
+          },
+          "objectType": {
+            "type": "string"
+          },
+          "permission": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "permission",
+          "objectType",
+          "objectId"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "capabilitiesCount": {
+      "type": "number"
+    },
+    "contextId": {
+      "type": "string"
+    },
+    "createdAt": {
+      "type": "number"
+    },
+    "expiresAt": {
+      "anyOf": [
+        {
           "type": "number"
         },
-        "expiresAt": {
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "issuanceMode": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "issuedFor": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "kind": {
+      "type": "string"
+    },
+    "lastUsedAt": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "lineage": {
+      "additionalProperties": false,
+      "properties": {
+        "approvalSource": {
           "anyOf": [
             {
-              "type": "number"
+              "$ref": "#/$defs/__schema0"
             },
             {
               "type": "null"
@@ -64166,20 +64206,7 @@ class RaviSchemas {
             }
           ]
         },
-        "issuedFor": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "kind": {
-          "type": "string"
-        },
-        "lastUsedAt": {
+        "issuedAt": {
           "anyOf": [
             {
               "type": "number"
@@ -64189,90 +64216,10 @@ class RaviSchemas {
             }
           ]
         },
-        "lineage": {
-          "additionalProperties": false,
-          "properties": {
-            "approvalSource": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/__schema0"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "issuanceMode": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "issuedAt": {
-              "anyOf": [
-                {
-                  "type": "number"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "issuedFor": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "parentContextId": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "parentContextKind": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            }
-          },
-          "required": [
-            "parentContextId",
-            "parentContextKind",
-            "issuedFor",
-            "issuedAt",
-            "issuanceMode",
-            "approvalSource"
-          ],
-          "type": "object"
-        },
-        "metadata": {
+        "issuedFor": {
           "anyOf": [
             {
-              "additionalProperties": {
-                "$ref": "#/$defs/__schema0"
-              },
-              "propertyNames": {
-                "type": "string"
-              },
-              "type": "object"
+              "type": "string"
             },
             {
               "type": "null"
@@ -64289,17 +64236,7 @@ class RaviSchemas {
             }
           ]
         },
-        "revokedAt": {
-          "anyOf": [
-            {
-              "type": "number"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "sessionKey": {
+        "parentContextKind": {
           "anyOf": [
             {
               "type": "string"
@@ -64308,146 +64245,140 @@ class RaviSchemas {
               "type": "null"
             }
           ]
-        },
-        "sessionName": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "source": {
-          "anyOf": [
-            {
-              "additionalProperties": false,
-              "properties": {
-                "accountId": {
-                  "type": "string"
-                },
-                "canonicalChatId": {
-                  "type": "string"
-                },
-                "channel": {
-                  "type": "string"
-                },
-                "chatId": {
-                  "type": "string"
-                },
-                "instanceId": {
-                  "type": "string"
-                },
-                "threadId": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "channel",
-                "accountId",
-                "chatId"
-              ],
-              "type": "object"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "status": {
-          "enum": [
-            "active",
-            "expired",
-            "revoked"
-          ],
-          "type": "string"
         }
       },
       "required": [
-        "contextId",
-        "kind",
-        "status",
-        "agentId",
-        "sessionKey",
-        "sessionName",
-        "createdAt",
-        "expiresAt",
-        "lastUsedAt",
-        "revokedAt",
-        "capabilitiesCount",
         "parentContextId",
+        "parentContextKind",
         "issuedFor",
+        "issuedAt",
         "issuanceMode",
-        "source",
-        "metadata",
-        "capabilities",
-        "lineage"
+        "approvalSource"
       ],
       "type": "object"
     },
-    {
-      "additionalProperties": false,
-      "properties": {
-        "originMessage": {
+    "metadata": {
+      "anyOf": [
+        {
+          "additionalProperties": {
+            "$ref": "#/$defs/__schema0"
+          },
+          "propertyNames": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "parentContextId": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "revokedAt": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "sessionKey": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "sessionName": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "source": {
+      "anyOf": [
+        {
           "additionalProperties": false,
           "properties": {
-            "id": {
-              "exclusiveMinimum": 0,
-              "maximum": 9007199254740991,
-              "type": "integer"
-            },
-            "role": {
-              "const": "user",
+            "accountId": {
               "type": "string"
             },
-            "source": {
-              "additionalProperties": false,
-              "properties": {
-                "accountId": {
-                  "type": "string"
-                },
-                "agentId": {
-                  "type": "string"
-                },
-                "channel": {
-                  "type": "string"
-                },
-                "chatId": {
-                  "type": "string"
-                },
-                "sourceMessageId": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "agentId",
-                "channel",
-                "accountId",
-                "chatId",
-                "sourceMessageId"
-              ],
-              "type": "object"
+            "canonicalChatId": {
+              "type": "string"
             },
-            "text": {
+            "channel": {
+              "type": "string"
+            },
+            "chatId": {
+              "type": "string"
+            },
+            "instanceId": {
+              "type": "string"
+            },
+            "threadId": {
               "type": "string"
             }
           },
           "required": [
-            "id",
-            "text",
-            "role",
-            "source"
+            "channel",
+            "accountId",
+            "chatId"
           ],
           "type": "object"
+        },
+        {
+          "type": "null"
         }
-      },
-      "required": [
-        "originMessage"
+      ]
+    },
+    "status": {
+      "enum": [
+        "active",
+        "expired",
+        "revoked"
       ],
-      "type": "object"
+      "type": "string"
     }
-  ]
+  },
+  "required": [
+    "contextId",
+    "kind",
+    "status",
+    "agentId",
+    "sessionKey",
+    "sessionName",
+    "createdAt",
+    "expiresAt",
+    "lastUsedAt",
+    "revokedAt",
+    "capabilitiesCount",
+    "parentContextId",
+    "issuedFor",
+    "issuanceMode",
+    "source",
+    "metadata",
+    "capabilities",
+    "lineage"
+  ],
+  "type": "object"
 }
 ''';
 

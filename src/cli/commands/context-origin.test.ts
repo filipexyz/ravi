@@ -28,7 +28,8 @@ import { createRuntimeContext, revokeRuntimeContext } from "../../runtime/contex
 import { localCliContext } from "../operator-runtime.js";
 import { runWithContext } from "../context.js";
 import { readTurnOriginMessage } from "../turn-origin-message.js";
-import { contextInfoReturnSchema } from "./operational-return-schemas.js";
+import { RaviClient } from "../../../packages/ravi-os-sdk/src/client.js";
+import { emit } from "../../sdk/openapi/emit.js";
 
 let state: string;
 const restore = clearInheritedRuntimeContextEnv();
@@ -44,6 +45,22 @@ afterAll(async () => {
   else process.env.RAVI_CREDENTIALS_PATH = previousCredentials;
 });
 const agentId = "main";
+function setDefault(root: ReturnType<typeof createRuntimeContext>) {
+  writeCredentialsFile({
+    version: 1,
+    default: root.contextKey,
+    contexts: {
+      [root.contextKey]: {
+        context_id: root.contextId,
+        agent_id: root.agentId!,
+        label: "fixture",
+        kind: root.kind,
+        issued_at: root.createdAt,
+        expires_at: root.expiresAt ?? null,
+      },
+    },
+  });
+}
 const text = "one human message";
 let n = 0;
 function fixture(
@@ -161,7 +178,6 @@ describe("local host origin projection", () => {
       saveMessage(f.sessionName, "user", "private", null, { ...f.key, sourceMessageId: "other-" + i });
     const expected = { id: f.row.id, text, role: "user" as const, source: f.key };
     expect(f.read()).toEqual(expected);
-    expect(contextInfoReturnSchema.parse({ originMessage: f.read() })).toEqual({ originMessage: expected });
     saveMessage(f.sessionName, "user", text, null, f.key);
     expect(f.read()).toBeUndefined();
   });
@@ -170,12 +186,13 @@ describe("local host origin projection", () => {
       "[session surface] This turn came from a chat.\n[Slack room thread:123 mid:234 2026-12-10T00:00:00Z]\nPerson (<@U100>): join https://example.org/rooms/123";
     const f = fixture({ body });
     expect(f.read()).toBeDefined();
-    function cli() {
+    function cli(remote = false) {
       const result = spawnSync(
         process.execPath,
         ["--no-env-file", "src/cli/index.ts", "context", "info", f.contextId, "--origin-message", "--json"],
         {
           env: {
+            ...(remote ? { RAVI_CONTEXT_KEY: f.turn.contextKey, RAVI_GATEWAY_URL: "http://127.0.0.1:1" } : {}),
             HOME: state,
             PATH: process.env.PATH,
             RAVI_STATE_DIR: state,
@@ -192,11 +209,12 @@ describe("local host origin projection", () => {
       status: 0,
       output: { originMessage: { id: f.row.id, text: body, role: "user", source: f.key } },
     });
+    expect(cli(true)).toMatchObject({ status: 2, output: { error: { code: "CLI_ONLY_OPTION" } } });
     revokeRuntimeContext(f.contextId);
     const denied = cli();
     expect(denied).toMatchObject({ status: 1, output: { error: { code: "ORIGIN_UNPROVEN" } } });
     expect(JSON.stringify(denied)).not.toContain(body);
-  }, 35000);
+  }, 50000);
   it("rejects missing, changed, automated, ambiguous or sensitive inputs", () => {
     const f = fixture();
     journal().query("DELETE FROM messages WHERE id=?").run(f.row.id);
@@ -255,6 +273,9 @@ describe("local host origin projection", () => {
       [[info, read], false],
       [[read, scope], false],
       [[info, read, scope], true],
+      [[info, read, { ...scope, objectId: f.sessionName }], true],
+      [[info, read, { ...scope, objectId: f.sessionKey }], false],
+      [[info, read, { ...scope, objectId: "other-session" }], false],
       [[{ permission: "admin", objectType: "system", objectId: "*" }], true],
     ] as const) {
       const root = createRuntimeContext({
@@ -263,20 +284,7 @@ describe("local host origin projection", () => {
         metadata: { bootstrap: true },
         capabilities: [...capabilities],
       });
-      writeCredentialsFile({
-        version: 1,
-        default: root.contextKey,
-        contexts: {
-          [root.contextKey]: {
-            context_id: root.contextId,
-            agent_id: "bootstrap",
-            label: "fixture",
-            kind: root.kind,
-            issued_at: root.createdAt,
-            expires_at: root.expiresAt ?? null,
-          },
-        },
-      });
+      setDefault(root);
       try {
         expect(Boolean(f.read())).toBe(allowed);
         revokeRuntimeContext(root.contextId);
@@ -285,6 +293,44 @@ describe("local host origin projection", () => {
         unlinkSync(getCredentialsPath());
       }
     }
+  });
+  it("checks every bootstrap attribute on the resolved default even with admin", () => {
+    const f = fixture();
+    for (const [kind, owner, bootstrap] of [
+      ["app-runtime", "bootstrap", true],
+      ["turn-runtime", "bootstrap", true],
+      ["cli-runtime", "bootstrap", true],
+      ["admin-bootstrap", agentId, true],
+      ["admin-bootstrap", "bootstrap", false],
+    ] as const) {
+      const root = createRuntimeContext({
+        kind,
+        agentId: owner,
+        metadata: { bootstrap },
+        capabilities: [{ permission: "admin", objectType: "system", objectId: "*" }],
+      });
+      setDefault(root);
+      try {
+        const ctx = localCliContext();
+        expect(ctx.contextOrigin).toBe("default-credential");
+        expect(ctx.contextId).toBe(root.contextId);
+        expect(runWithContext(ctx, () => readTurnOriginMessage(f.contextId))).toBeUndefined();
+      } finally {
+        revokeRuntimeContext(root.contextId);
+        unlinkSync(getCredentialsPath());
+      }
+    }
+  });
+  it("publishes only the ordinary context detail on the generated HTTP route", () => {
+    const route = emit(buildRegistry([ContextCommands])).paths["/api/v1/context/info"].post;
+    const input = route.requestBody?.content["application/json"].schema;
+    expect(input).toMatchObject({ additionalProperties: false, required: ["contextId"] });
+    expect(Object.keys(input?.properties ?? {})).toEqual(["contextId"]);
+    expect(route.responses["200"].content?.["application/json"].schema).toMatchObject({
+      type: "object",
+      properties: { status: { enum: ["active", "expired", "revoked"] } },
+    });
+    expect(JSON.stringify(route)).not.toContain("originMessage");
   });
   it("refuses the actual gateway with info alone or admin even when the origin exists", async () => {
     const f = fixture();
@@ -301,20 +347,33 @@ describe("local host origin projection", () => {
         capabilities,
         metadata: { parentContextId: f.contextId },
       });
-      const call = async (originMessage: boolean) => {
+      const call = async (body: Record<string, unknown>) => {
         const res = await handleGatewayRequest(
           new Request("http://fixture/api/v1/context/info", {
             method: "POST",
             headers: { "content-type": "application/json", authorization: "Bearer " + caller.contextKey },
-            body: JSON.stringify({ contextId: f.contextId, originMessage }),
+            body: JSON.stringify(body),
           }),
           gateway,
         );
         return { status: res?.status, body: await res?.text() };
       };
-      expect((await call(false)).status).toBe(200);
-      const result = await call(true);
-      expect(result.status).toBeGreaterThanOrEqual(400);
+      const client = new RaviClient({
+        async call({ groupSegments, command, body }) {
+          expect([...groupSegments, command]).toEqual(["context", "info"]);
+          expect(body).toEqual({ contextId: f.contextId });
+          const response = await call(body);
+          expect(response.status).toBe(200);
+          return JSON.parse(response.body!);
+        },
+      });
+      const detail = await client.context.info(f.contextId);
+      const status: "active" | "expired" | "revoked" = detail.status;
+      expect(status).toBe("active");
+      expect(detail.contextId).toBe(f.contextId);
+      expect((await call({ contextId: f.contextId, originMessage: false })).status).toBe(400);
+      const result = await call({ contextId: f.contextId, originMessage: true });
+      expect(result.status).toBe(400);
       expect(result.body).not.toContain(text);
       expect(result.body).not.toContain("private provider prompt");
     }

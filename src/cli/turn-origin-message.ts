@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { credentialsFileExists } from "../runtime/credentials-store.js";
 
 import { z } from "zod";
+import { isBridgeSession } from "../bridge/isolation.js";
 import { uniqueInboundMessage } from "../db.js";
 import { TURN_SCOPED_AUTHORITY_KIND } from "../permissions/delegation.js";
 import { canAccessSession, getScopeContext } from "../permissions/scope.js";
@@ -24,6 +25,27 @@ import {
 import { enforceCliCommandAuthorization } from "./command-access.js";
 import { getContext, hasRuntimeInvocationContext } from "./context.js";
 import { isLocalCliContext } from "./operator-runtime.js";
+
+const originMessageSchema = z
+  .object({
+    originMessage: z
+      .object({
+        id: z.number().int().positive(),
+        text: z.string(),
+        role: z.literal("user"),
+        source: z
+          .object({
+            agentId: z.string(),
+            channel: z.string(),
+            accountId: z.string(),
+            chatId: z.string(),
+            sourceMessageId: z.string(),
+          })
+          .strict(),
+      })
+      .strict(),
+  })
+  .strict();
 
 const id = z
   .string()
@@ -104,11 +126,18 @@ function resolveOrigin(contextId: string) {
   )
     return;
   const { sessionKey, sessionName, agentId, metadata: m } = turn;
-  const scope = getScopeContext();
-  if (!canAccessSession(scope, sessionName) || !canAccessSession(scope, sessionKey)) return;
   const session = getSession(sessionKey);
-  if (!session || session.name !== sessionName || session.agentId !== agentId || session.createdAt > turn.createdAt)
+  if (
+    !session ||
+    session.sessionKey !== sessionKey ||
+    session.name !== sessionName ||
+    session.agentId !== agentId ||
+    session.createdAt > turn.createdAt ||
+    isBridgeSession(session)
+  )
     return;
+  // Match sessions read: authorize the resolved name, never an alias supplied by the caller.
+  if (!canAccessSession(getScopeContext(), session.name)) return;
   if (
     m?.directHumanTurn !== true ||
     m.authorityMode !== "agent-identity" ||
@@ -261,5 +290,8 @@ export function readTurnOriginMessage(contextId: string) {
   // The journal and the router live in separate stores. Recheck authority
   // after the journal read, including any rotation or detach while it waited.
   if (!canReadOrigin(contextId) || !isDeepStrictEqual(resolveOrigin(contextId), binding)) return;
-  return { id: row.id, text: row.text, role: "user" as const, source: binding.source };
+  const result = originMessageSchema.safeParse({
+    originMessage: { id: row.id, text: row.text, role: "user", source: binding.source },
+  });
+  return result.success ? result.data.originMessage : undefined;
 }

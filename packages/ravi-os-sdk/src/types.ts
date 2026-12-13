@@ -11757,11 +11757,10 @@ export type ContextCredentialsSetDefaultReturn = {
 /** Input shape for `context.info`. */
 export type ContextInfoInput = {
   contextId: string;
-  originMessage?: boolean;
 };
 
 /** Return shape for `context.info`. */
-export type ContextInfoReturn = ({
+export type ContextInfoReturn = {
   agentId: string | null;
   capabilities: Array<{
     objectId: string;
@@ -11799,20 +11798,7 @@ export type ContextInfoReturn = ({
     threadId?: string;
   }) | null;
   status: "active" | "expired" | "revoked";
-}) | ({
-  originMessage: {
-    id: number;
-    role: "user";
-    source: {
-      accountId: string;
-      agentId: string;
-      channel: string;
-      chatId: string;
-      sourceMessageId: string;
-    };
-    text: string;
-  };
-});
+};
 
 /** Input shape for `context.issue`. */
 export type ContextIssueInput = {

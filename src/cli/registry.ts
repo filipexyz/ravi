@@ -285,6 +285,18 @@ function registerCommand(
       process.exit(error.exitCode);
     }
 
+    // Never forward a local selector or silently downgrade it to the ordinary remote command.
+    if (
+      optionsMeta.some((opt) => opt.localOnly && finalArgs[opt.index] !== undefined) &&
+      (remoteConfig || requiresRemoteGateway(process.env))
+    ) {
+      const op = commandOperation(groupName, cmdMeta.name);
+      const reason = "This option is available only on the local host.";
+      const error = new ContractError(op, "CLI_ONLY_OPTION", reason, 2, errorDiagnostic(reason, { operation: op }));
+      renderContractError(error, input.json === true);
+      process.exit(error.exitCode);
+    }
+
     // A CLI-only command dispatched to the gateway answers 404, which reads as a
     // transport outage. It has no remote-call semantics: refuse it with the real
     // reason instead of sending it to a route table that excludes it by design.

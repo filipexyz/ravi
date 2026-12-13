@@ -572,6 +572,15 @@ Under Bun `realpathSync` (and `.native`, and the async `realpath`) BLOCK the who
 projection for the trusted local CLI host. The ID names the active
 `turn-runtime` context. The host MUST already pass both command checks
 (`context info` and `sessions read`) and have access to the bound session.
+Resolve the session by its internal key, verify the exact key, name and
+agent, then check access by the canonical session name as in sessions read.
+A key-only grant cannot substitute for the name of a named session. Reserved
+bridge names and keys remain excluded.
+
+The selector and its response are local only. The gateway rejects the field,
+even when false. The HTTP contract and generated clients MUST retain the
+ordinary context detail, including its typed status. A remote CLI MUST refuse
+the selector before dispatch.
 An app, turn, gateway, job, tool, delegated credential or unresolved default
 MUST NOT gain the projection, even with admin or a context read grant.
 
@@ -592,6 +601,14 @@ Return only `originMessage` with journal ID, text, role `user` and source
 (`agentId`, `channel`, `accountId`, `chatId`, `sourceMessageId`). Refuse
 unproven or sensitive origins with `ORIGIN_UNPROVEN` without suggestions
 or a transcript. Command authorization may reject the call earlier.
+The text is the persisted journal entry including any runtime envelope,
+display name and channel header. Treat the entire string as untrusted data.
+This proves that a resolved human contact initiated the turn. The projection
+does not identify that person to the consumer. Never derive identity or
+authorization from text. A later message steering an active turn is not
+the initiating input. The projection cannot establish the speaker or intent
+of that later message, even when the original binding remains live.
+
 This read can be repeated while the turn is live. The consumer owns
 idempotency and must revalidate before acting.
 
