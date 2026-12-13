@@ -2435,6 +2435,21 @@ describe("RuntimeSessionDispatcher native runtime steer", () => {
 });
 
 describe("RuntimeSessionDispatcher abort resolution", () => {
+  let reclaimState: string | undefined;
+  async function registeredOwner() {
+    const dir = await createIsolatedRaviState("ravi-reclaim-owner-");
+    reclaimState = dir;
+    return (name: string) => {
+      const sessionKey = "agent:dev:test:" + name;
+      getOrCreateSession(sessionKey, "dev", dir, { name });
+      return sessionKey;
+    };
+  }
+  afterEach(async () => {
+    if (reclaimState) await cleanupIsolatedRaviState(reclaimState);
+    reclaimState = undefined;
+  });
+
   function createActiveSession(overrides: Partial<RuntimeHostStreamingSession> = {}): RuntimeHostStreamingSession {
     return {
       sessionKey: "fixture-active-session",
@@ -2638,6 +2653,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
           yieldedRequest: request,
         }));
         const streaming = createActiveSession({
+          sessionKey: "agent:main:test:yield-abort",
           agentId: "main",
           turnActive: true,
           currentTurnToolStarted: true,
@@ -2660,7 +2676,9 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
 
         // Deferred abort and shutdown recovery must not recreate cancelled work.
         stashPendingRuntimeMessages(sessionName, streaming, dispatcher.stashedMessages);
-        expect(dispatcher.stashedMessages.get(sessionName)).toEqual([queued]);
+        expect(dispatcher.stashedMessages.get(sessionName)).toEqual([
+          { ...queued, restoredFor: { sessionKey: "agent:main:test:yield-abort", agentId: "main" } },
+        ]);
       } finally {
         await cleanupIsolatedRaviState(stateDir);
       }
@@ -6204,6 +6222,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       dispatcher.streamingSessions.set(
         sessionName,
         createActiveSession({
+          sessionKey,
           turnActive: true,
           pendingMessages: [completed, successor],
           currentTurnPendingIds: completed.pendingId ? [completed.pendingId] : [],
@@ -6955,6 +6974,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
   });
 
   it("restarts a reclaimed stuck session once; a second reclaim is suppressed, keeps the queue and frees the slot", async () => {
+    const ownerKey = await registeredOwner();
     const emitted: Array<{ topic: string; data: Record<string, unknown> }> = [];
     const alerts: RuntimeRecoveryExhaustedAlertInput[] = [];
     spyOn(nats, "emit").mockImplementation(async () => {});
@@ -6985,6 +7005,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
     };
     const stuckWithQueue = (now: number) =>
       createActiveSession({
+        sessionKey: ownerKey("stuck-dm"),
         lastActivity: now - 120_000,
         turnActive: true,
         pendingMessages: [
@@ -7018,6 +7039,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
   });
 
   it("gives the restart notice of a reclaimed turn only to that turn's chat, through the real reclaim", async () => {
+    const ownerKey = await registeredOwner();
     spyOn(nats, "emit").mockImplementation(async () => {});
     const dispatcher = new RuntimeSessionDispatcher({
       instanceId: "test",
@@ -7049,6 +7071,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       dispatcher.streamingSessions.set(
         name,
         createActiveSession({
+          sessionKey: ownerKey(name),
           lastActivity: now - 120_000,
           turnActive: true,
           currentSource: cutSource as RuntimeHostStreamingSession["currentSource"],
@@ -7067,7 +7090,12 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       name: string,
       options: Pick<Parameters<typeof createRuntimeMessageGenerator>[0], "traceTurnStart" | "transformTurnPrompt"> = {},
     ) => {
-      const session = createActiveSession({ pendingMessages: [], turnActive: false, toolRunning: false });
+      const session = createActiveSession({
+        sessionKey: ownerKey(name),
+        pendingMessages: [],
+        turnActive: false,
+        toolRunning: false,
+      });
       const generator = createRuntimeMessageGenerator({
         sessionName: name,
         session,
@@ -7117,6 +7145,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
     dispatcher.streamingSessions.set(
       "reclaim-empty",
       createActiveSession({
+        sessionKey: ownerKey("reclaim-empty"),
         lastActivity: nowEmpty - 120_000,
         turnActive: true,
         currentSource: chatA as RuntimeHostStreamingSession["currentSource"],
@@ -7136,6 +7165,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
     dispatcher.streamingSessions.set(
       "reclaim-then-edit",
       createActiveSession({
+        sessionKey: ownerKey("reclaim-then-edit"),
         lastActivity: nowEmpty - 120_000,
         turnActive: true,
         currentSource: chatA as RuntimeHostStreamingSession["currentSource"],
@@ -7219,7 +7249,12 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
     reclaim("pi-fails", chatA, queued("A para o Pi", "pi-1", chatA));
     await settle();
     {
-      const session = createActiveSession({ pendingMessages: [], turnActive: false, toolRunning: false });
+      const session = createActiveSession({
+        sessionKey: ownerKey("pi-fails"),
+        pendingMessages: [],
+        turnActive: false,
+        toolRunning: false,
+      });
       const prompt = createRuntimeMessageGenerator({
         sessionName: "pi-fails",
         session,
@@ -7302,6 +7337,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
   });
 
   it("binds the idle-gap restart notice to the chat of the session's last turn", async () => {
+    const ownerKey = await registeredOwner();
     spyOn(nats, "emit").mockImplementation(async () => {});
     const dispatcher = new RuntimeSessionDispatcher({
       instanceId: "test",
@@ -7327,6 +7363,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
     });
     // The queue stopped being consumed after a turn of chat A; a message of chat B waits.
     const stalled = createActiveSession({
+      sessionKey: ownerKey("idle-gap"),
       turnActive: false,
       toolRunning: false,
       pushMessage: null,
@@ -7341,7 +7378,12 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
     ).recoverIdleGapSession("idle-gap", stalled);
     expect(dispatcher.restartNotices.get("idle-gap")?.[0]?.cutSource).toMatchObject({ chatId: "A-chat" });
 
-    const session = createActiveSession({ pendingMessages: [], turnActive: false, toolRunning: false });
+    const session = createActiveSession({
+      sessionKey: ownerKey("idle-gap"),
+      pendingMessages: [],
+      turnActive: false,
+      toolRunning: false,
+    });
     const generator = createRuntimeMessageGenerator({
       sessionName: "idle-gap",
       session,
@@ -7656,7 +7698,15 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
         ]);
         await dispatcher.startDeferredAfterTaskSessionIfDeliverable(sessionName);
         expect(dispatcher.deferredAfterTaskStarts.has(sessionName)).toBe(false);
-        expect(live.pendingMessages.map((m) => m.message.content)).toEqual(["first", "second"]);
+        expect(live.pendingMessages.map((m) => String(m.message.content).split("\n").at(-1))).toEqual([
+          "first",
+          "second",
+        ]);
+        const pendingIds = live.pendingMessages.map((m) => m.pendingId);
+        expect(pendingIds.every(Boolean)).toBe(true);
+        expect(new Set(pendingIds).size).toBe(2);
+        const original = dbGetDaemonRestartPendingMessages(restartEpoch, sessionKey) as RuntimeUserMessage[];
+        expect(pendingIds[0]).toBe(original[0]!.pendingId);
       });
     },
   );
