@@ -1,7 +1,7 @@
 import { getSession } from "../router/index.js";
 import { logger } from "../utils/logger.js";
 import { publishHandoffEvent } from "./events.js";
-import { describeHandoff, HandoffDeliveryUncertain, registerHandoffDeliveryPorts } from "./reconcile.js";
+import { HandoffDeliveryUncertain, registerHandoffDeliveryPorts } from "./reconcile.js";
 import {
   type Handoff,
   type HandoffKind,
@@ -75,18 +75,15 @@ export function listOpenHandoffs(parentSessionKey?: string): Handoff[] {
   return listHandoffs({ parentSessionKey });
 }
 
-/** Owner notice text: one aggregated message per parent, never per handoff. */
-export function ownerHandoffNoticeText(parentSessionKey: string, handoffs: readonly Handoff[], now: number): string {
-  const parentName = sessionDisplayName(parentSessionKey);
-  const lines = handoffs.map((h) => describeHandoff(h, sessionDisplayName(h.childSessionKey), now));
-  const count = handoffs.length;
-  return [
-    `${count === 1 ? "1 thread espera" : `${count} threads esperam`} a sessão ${parentName} há mais de 45 min:`,
-    ...lines,
-    handoffs.every((h) => h.parentNudgedAt !== null)
-      ? `A sessão ${parentName} já foi lembrada. Ver: ravi sessions handoffs`
-      : `O lembrete à sessão ${parentName} não foi confirmado. Ver: ravi sessions handoffs`,
-  ].join("\n");
+/**
+ * Owner notice text: one aggregated message per parent, for waits whose parent session could not be reminded.
+ * It is FIXED text plus a count: nothing a thread, a report, a ref or a session name carries reaches the owner's
+ * direct chat (#1448 review B1: the wait's note is the first line of an agent's report, and its ref is free text).
+ * The details are one command away, in `ravi sessions handoffs`.
+ */
+export function ownerHandoffNoticeText(count: number): string {
+  const waits = count === 1 ? "1 thread espera" : `${count} threads esperam`;
+  return `${waits} há mais de 45 min e o lembrete à sessão responsável não pôde ser entregue. Ver: ravi sessions handoffs`;
 }
 
 /**
@@ -98,7 +95,7 @@ let warnedNoOwnerTarget = false;
 
 export function registerDefaultHandoffOwnerPort(): void {
   registerHandoffDeliveryPorts({
-    notifyOwner: async ({ parentSessionKey, handoffs, now }) => {
+    notifyOwner: async ({ parentSessionKey, handoffs }) => {
       const { resolveOwnerDirectTarget } = await import("../knowledge/owner.js");
       const target = resolveOwnerDirectTarget();
       if (!target) {
@@ -111,7 +108,7 @@ export function registerDefaultHandoffOwnerPort(): void {
       const { deliverToChat } = await import("../cloud-agents/chat-target.js");
       const { RequestReplyTimeoutError } = await import("../utils/request-reply.js");
       try {
-        await deliverToChat(target, { text: ownerHandoffNoticeText(parentSessionKey, handoffs, now) });
+        await deliverToChat(target, { text: ownerHandoffNoticeText(handoffs.length) });
       } catch (error) {
         // The request went out and no reply came: the notice may have been sent, so it is never sent again.
         if (error instanceof RequestReplyTimeoutError) throw new HandoffDeliveryUncertain(error.message);

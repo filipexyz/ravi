@@ -119605,11 +119605,11 @@ export const SessionsReportInputSchema = {
       "type": "string"
     },
     "awaiting": {
-      "description": "Declare that this thread now waits for the parent: review, decision, merge, dispatch, instruction. The parent is reminded after 15 min and the owner told once after 45 min until the parent acts on this thread",
+      "description": "Declare that this thread now waits for the parent: review, decision, merge, dispatch, instruction. The parent is reminded after 15 min until it acts on this thread; the owner is told once after 45 min only if the parent could not be reminded",
       "type": "string"
     },
     "choiceJson": {
-      "description": "With --awaiting decision, instead of --ask/--options/--recommend: the structured choice (same rules as decisions ask --choice-json). Example: {\"kind\":\"single\",\"question\":\"Faço o deploy hoje?\",\"options\":[{\"id\":\"hoje\",\"label\":\"Sim, hoje\",\"fullText\":\"Sim, hoje às 22h\",\"risk\":\"irreversible\"},{\"id\":\"esperar\",\"label\":\"Esperar\",\"risk\":\"none\"}],\"recommendation\":{\"text\":\"Esperar a revisão\",\"optionId\":\"esperar\"}}",
+      "description": "With --awaiting decision, instead of --ask/--options/--recommend: the structured choice (same rules as decisions ask --choice-json, except that a decision a report opens records risk \"none\" as \"unknown\": the owner always confirms). Example: {\"kind\":\"single\",\"question\":\"Faço o deploy hoje?\",\"options\":[{\"id\":\"hoje\",\"label\":\"Sim, hoje\",\"fullText\":\"Sim, hoje às 22h\",\"risk\":\"irreversible\"},{\"id\":\"esperar\",\"label\":\"Esperar\",\"risk\":\"none\"}],\"recommendation\":{\"text\":\"Esperar a revisão\",\"optionId\":\"esperar\"}}",
       "type": "string"
     },
     "message": {
@@ -139140,6 +139140,119 @@ export const SlackFilesListReturnSchema = {
     "source",
     "items",
     "pagination"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the input body of `slack.files-read`. */
+export const SlackFilesReadInputSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "channel": {
+      "description": "Ravi channel config",
+      "type": "string"
+    },
+    "maxBytes": {
+      "description": "Largest content to download (default 1000000, max 10000000)",
+      "type": "string"
+    },
+    "ref": {
+      "description": "File or canvas ID (F...) or a slack.com /docs/ or /files/ link",
+      "type": "string"
+    }
+  },
+  "required": [
+    "ref"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the return shape of `slack.files-read`. */
+export const SlackFilesReadReturnSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "connection": {
+      "type": "string"
+    },
+    "item": {
+      "additionalProperties": false,
+      "properties": {
+        "content": {
+          "enum": [
+            "text",
+            "omitted_binary",
+            "omitted_external",
+            "omitted_no_download_url",
+            "omitted_untrusted_origin",
+            "omitted_too_large",
+            "omitted_download_failed"
+          ],
+          "type": "string"
+        },
+        "contentNote": {
+          "type": "string"
+        },
+        "contentTrust": {
+          "const": "untrusted_data",
+          "type": "string"
+        },
+        "filetype": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "canvas",
+            "file"
+          ],
+          "type": "string"
+        },
+        "mimetype": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "permalink": {
+          "type": "string"
+        },
+        "size": {
+          "type": "number"
+        },
+        "text": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "contentTrust",
+        "content"
+      ],
+      "type": "object"
+    },
+    "ok": {
+      "type": "boolean"
+    },
+    "provider": {
+      "const": "slack",
+      "type": "string"
+    },
+    "source": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "ok",
+    "provider",
+    "connection",
+    "source",
+    "item"
   ],
   "type": "object"
 } as const satisfies SdkJsonSchema;

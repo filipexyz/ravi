@@ -580,3 +580,38 @@ describe("correlation ids the encoded-token rule must not hide (WA-9)", () => {
     expect(redactDiagnosticText(longLabel)).toBe("[redacted:encoded-credential]");
   });
 });
+
+describe("terminal-only denial", () => {
+  const advice =
+    "No permission grant changes this: ask the operator to run the original request in a terminal on the Ravi host, outside an agent turn";
+  function denied(stage: unknown) {
+    return buildErrorFromGateway(
+      403,
+      {
+        success: false,
+        op: "metrics show",
+        exitCode: 1,
+        outcome: "denied",
+        error: {
+          code: "PERMISSION_DENIED",
+          message: "Nothing was run: this command runs only in a terminal on the Ravi host.",
+          retryable: false,
+          suggestedAction: advice,
+          stage,
+        },
+      } as unknown as RaviErrorBody,
+      "metrics.show",
+    ) as RaviContractError;
+  }
+
+  it("keeps the stage and the terminal advice", () => {
+    const error = denied("terminal_only");
+    expect(error.contractBody?.error.stage).toBe("terminal_only");
+    expect(error.contractBody?.error.suggestedAction).toBe(advice);
+    expect(error.contractBody?.error.message).toContain("Nothing was run");
+  });
+
+  it.each(["Terminal Only", "terminal-only", "a".repeat(65), 7])("drops a stage that is not an identifier: %p", (stage) => {
+    expect(denied(stage).contractBody?.error.stage).toBeUndefined();
+  });
+});

@@ -105,6 +105,10 @@ function channelsFromLauncher(options: ReturnType<typeof fixture>) {
 function installRelease(options: ReturnType<typeof fixture>) {
   copyFileSync(resolve(import.meta.dir, "../db/state-boundary.ts"), options.modulePath);
   copyFileSync(resolve(import.meta.dir, "../pm2-output.ts"), join(options.homeDir, "release", "dist", "pm2-output.ts"));
+  copyFileSync(
+    resolve(import.meta.dir, "../pm2-env-allowlist.ts"),
+    join(options.homeDir, "release", "dist", "pm2-env-allowlist.ts"),
+  );
   const fixtureDist = join(options.homeDir, "release", "dist");
   mkdirSync(join(fixtureDist, "threads"));
   copyFileSync(resolve(import.meta.dir, "../threads/schema-fence.ts"), join(fixtureDist, "threads", "schema-fence.ts"));
@@ -415,6 +419,48 @@ it.each([false, true])(
     expect(launch(["agents", "list"]).status).not.toBe(0);
   },
 );
+
+it("the boundary's PM2 read hands PM2 only the allowed names", () => {
+  const options = fixture();
+  const realState = join(options.homeDir, ".ravi");
+  mkdirSync(realState);
+  installRelease(options);
+  const entry = options.argv[1];
+  const target = join(realState, "ravi.db");
+  writeFileSync(
+    entry,
+    `import { openStateDatabase } from '../db/state-boundary.ts';
+    const db = openStateDatabase(${JSON.stringify(target)}, undefined, { homeDir: ${JSON.stringify(options.homeDir)} });
+    db.close();`,
+  );
+  const bin = join(options.homeDir, "bin");
+  mkdirSync(bin);
+  const pm2Home = join(options.homeDir, "pm2");
+  mkdirSync(pm2Home);
+  writeFileSync(join(pm2Home, "pm2.pid"), String(process.pid));
+  const seen = join(options.homeDir, "pm2-env.json");
+  const pm2 = join(bin, "pm2");
+  writeFileSync(
+    pm2,
+    `#!/usr/bin/env bun\nrequire("node:fs").writeFileSync(${JSON.stringify(seen)}, JSON.stringify(process.env));\nconsole.log(JSON.stringify([{pid:process.ppid,name:'ravi',pm2_env:{pm_exec_path:${JSON.stringify(entry)},args:['daemon','run']}}]));\n`,
+  );
+  chmodSync(pm2, 0o755);
+  const secret = `boundary-${"v".repeat(4)}-${process.pid}`;
+  const launched = spawnSync(process.execPath, [entry, "daemon", "run"], {
+    env: {
+      PATH: `${bin}:${process.env.PATH}`,
+      PM2_HOME: pm2Home,
+      OPENROUTER_API_KEY: secret,
+      RAVI_TEST_PM2_ENV_SECRET: secret,
+    },
+    encoding: "utf8",
+    timeout: 5000,
+  });
+  expect(launched.status, launched.stderr).toBe(0);
+  const received = readFileSync(seen, "utf8");
+  expect(received).not.toContain(secret);
+  expect(JSON.parse(received).PM2_HOME).toBe(pm2Home);
+});
 
 it("a daemon whose `pm2 jlist` answers after the old 2 s limit still opens the real state", () => {
   // Siqueira (1 vCPU): `pm2 jlist` took 2.0–3.6 s under load and the guard

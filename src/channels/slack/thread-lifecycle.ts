@@ -71,7 +71,12 @@ import type { DeliveryBarrier, DeliveryBarrierSource } from "../../delivery-barr
 import { applyProviderModelRule } from "../../runtime/model-catalog.js";
 import { resolveEffectiveSessionRuntime } from "../../runtime/runtime-selection.js";
 import { logger } from "../../utils/logger.js";
-import { describeHandoff, type HandoffDeliveryPorts } from "../../handoffs/reconcile.js";
+import {
+  describeHandoff,
+  HandoffDeliveryUncertain,
+  type HandoffDeliveryPorts,
+  handoffsNewToParent,
+} from "../../handoffs/reconcile.js";
 import {
   auditPullTargets,
   type HandoffAuditVerdict,
@@ -3161,6 +3166,16 @@ function buildSlackThreadClosedEvent(record: SlackThreadLifecycleRecord): Record
   };
 }
 
+/**
+ * A session-prompt publish failure that proves nothing was sent: `PROMPT_PUBLISH_TIMEOUT` with `mayHaveRun` false
+ * (connect, infrastructure or budget phase). Read by shape, not by class: tests replace the session-stream module.
+ */
+function publishNeverSent(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const shape = error as Error & { code?: unknown; mayHaveRun?: unknown };
+  return shape.code === "PROMPT_PUBLISH_TIMEOUT" && shape.mayHaveRun === false;
+}
+
 function stringField(record: Record<string, unknown>, field: string): string | undefined {
   const value = record[field];
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
@@ -3197,8 +3212,8 @@ export function createSlackThreadHandoffParentNotifier(
     // A reminder names what is new to the parent: the waits due now and the ones it was never reminded of. The
     // waits it was already reminded of, unchanged, are only counted: repeating them every time is what made a list
     // of ~60 waits come back with every reminder (11/12).
-    const dueIds = new Set(due.map((h) => h.id));
-    const fresh = open.filter((h) => dueIds.has(h.id) || h.parentNudgedAt === null);
+    // The core records exactly these as reminded once the reminder is confirmed (handoffsNewToParent).
+    const fresh = handoffsNewToParent(due, open);
     const alreadyTold = open.length - fresh.length;
     const lines = fresh.map((h) => describeHandoff(h, sessionDisplayName(h.childSessionKey), now));
     if (alreadyTold > 0)
@@ -3206,36 +3221,45 @@ export function createSlackThreadHandoffParentNotifier(
         `(+${alreadyTold} ${alreadyTold === 1 ? "espera aberta já lembrada, sem mudança" : "esperas abertas já lembradas, sem mudança"}: ravi sessions handoffs)`,
       );
     const messageId = `handoff-reminder:${handoff.id}`;
-    await publishChannelSessionPrompt(
-      {
-        sessionName: parent.name ?? parent.sessionKey,
-        action: "session.return",
-        principal: resolveChannelLifecyclePrincipal("session.return", handoff.childSessionKey),
-        callerContextId: handoff.callerContextId ?? undefined,
-        payload: {
-          prompt: buildSlackThreadParentNotice(
-            record,
-            "espera por você há mais de 15 min.",
-            "Handoffs abertos (feche agindo na thread, ou com ravi sessions handoff-ack <id>)",
-            `\n${lines.join("\n")}`,
-          ),
-          source: buildSlackThreadParentSource(record, record.providerThreadId),
-          deliveryBarrier: "after_response",
-          deliveryBarrierSource: "default",
-          _slackThreadLifecycle: {
-            eventId: messageId,
-            eventType: "thread.handoff_reminder",
-            requestId: record.requestId,
-            parentSessionKey: record.parentSessionKey,
-            childSessionKey: handoff.childSessionKey,
-            childSessionName: record.childSessionName,
-            providerThreadId: record.providerThreadId,
+    try {
+      await publishChannelSessionPrompt(
+        {
+          sessionName: parent.name ?? parent.sessionKey,
+          action: "session.return",
+          principal: resolveChannelLifecyclePrincipal("session.return", handoff.childSessionKey),
+          callerContextId: handoff.callerContextId ?? undefined,
+          payload: {
+            prompt: buildSlackThreadParentNotice(
+              record,
+              "espera por você há mais de 15 min.",
+              "Handoffs abertos (feche agindo na thread, ou com ravi sessions handoff-ack <id>)",
+              `\n${lines.join("\n")}`,
+            ),
+            source: buildSlackThreadParentSource(record, record.providerThreadId),
+            deliveryBarrier: "after_response",
+            deliveryBarrierSource: "default",
+            _slackThreadLifecycle: {
+              eventId: messageId,
+              eventType: "thread.handoff_reminder",
+              requestId: record.requestId,
+              parentSessionKey: record.parentSessionKey,
+              childSessionKey: handoff.childSessionKey,
+              childSessionName: record.childSessionName,
+              providerThreadId: record.providerThreadId,
+            },
           },
+          options: { messageId },
         },
-        options: { messageId },
-      },
-      dependencies.publishPrompt,
-    );
+        dependencies.publishPrompt,
+      );
+    } catch (error) {
+      // Only a failure that proves nothing was sent (the typed publish failure of a step before the publish, or
+      // of a budget spent before the first attempt) is a certain non-delivery, retried on the next tick. Anything
+      // else may have reached the parent (an ack lost after the stream stored the prompt, then a closed connection
+      // on the retry; #1448 review B4): a reminder of unknown outcome, never resent and never escalated.
+      if (publishNeverSent(error)) throw error;
+      throw new HandoffDeliveryUncertain(errorMessage(error));
+    }
     return true;
   };
 }

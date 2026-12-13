@@ -211,9 +211,60 @@ aba Home do app e ve o estado do Ravi em vez da Home padrao:
   ocupacao do pool na ultima recusa; so os retomaveis: um pedido ja reivindicado,
   `assigned`, rodando ou travado apos queda, nao conta nem na fila nem no alerta
   de idade), as threads abertas da sessao de DM do dono
-  (estado, o que esperam, desde quando; no maximo 15, o resto contado) e as
+  (agrupadas na aba Threads, abaixo) e as
   credenciais habilitadas por provider (quantas disponiveis, quando a esgotada
-  volta) so por rotulo;
+  volta) so por rotulo, e as decisoes do dono (abaixo);
+- o painel MUST ter abas (botoes no topo, `action_id` `ravi_home_tab_<aba>`,
+  valor = id da aba): Visao geral, Decisoes, Threads, Maquina, Credenciais. A
+  lista de abas, a ordem e o tamanho de cada lista sao DADO do core
+  (`OwnerHomeLayout` em `src/ops/owner-home.ts`), nunca fixos no renderer; a
+  aba aberta MUST ter `style: primary`; Decisoes e Threads MUST mostrar a
+  contagem quando a leitura deu certo (a de Threads com `+` quando a leitura
+  chegou ao limite da pagina, porque ai e um piso). A aba de cada pessoa fica no state dir
+  (`owner-home/<conta>.tabs.json`, 0600); o clique MUST gravar a aba so quando
+  quem clicou e o dono (mesma checagem da publicacao) e so para uma aba que o
+  layout conhece; o clique de outra pessoa nao grava nada e recebe a Home
+  padrao. Clique de aba (inclusive de uma aba que o layout nao conhece mais)
+  MUST NOT iniciar turno nem chegar a agent;
+- Visao geral MUST mostrar quatro cartoes (decisoes esperando, threads que
+  precisam de atencao, disco e carga, credenciais) e, se uma leitura falhou,
+  "indisponivel agora", nunca zero;
+- Decisoes MUST listar as decisoes abertas cujo dono e o contato dono
+  (`owner_type = human`), a mais antiga primeiro (no maximo 8 com botoes, o
+  resto contado), com a pergunta em `plain_text`, o titulo e o link da thread
+  e o tempo de espera; uma decisao com opcoes MUST ter um botao por opcao (a
+  recomendada com `primary`) e *Outra resposta…*; sem opcoes, so
+  *Responder…*. Uma decisao de tarefa (sem cartao) MUST aparecer sem botao,
+  dizendo que e de uma tarefa e como responder por ela. Depois, as ultimas 15
+  que o dono respondeu PESSOALMENTE (a fonte registrada e a mensagem dele ou o
+  clique dele no cartao; resposta registrada por uma sessao sem a palavra
+  dele nao entra) e as ultimas 5 substituidas. Uma decisao cuja thread e de
+  outra conta ou instancia do Slack (outro workspace) MUST NOT aparecer: as
+  abertas sao so contadas ("responda por la"). O recorte por workspace MUST
+  vir na leitura, ANTES de qualquer limite: decisoes de outro workspace nunca
+  empurram as deste para fora. As decisoes abertas e as contagens delas
+  (deste workspace e de outro) MUST sair de UMA leitura so, sem contagem em
+  leitura separada: o numero e o tamanho da lista que essa leitura trouxe, e
+  quando a leitura bate no teto (500) cada numero aparece como piso (`N+`).
+  Leitura que falhou MUST dizer
+  que nao leu, nunca "nada esperando";
+- o botao de decisao da Home (`ravi_home_decision_<n>`, valor
+  `<id>:<revisao>[:<opcao>]`) MUST abrir o MESMO formulario do cartao da thread
+  da decisao, apontado para esse cartao (canal e raiz lidos da thread da
+  decisao, nunca do clique), passando pela mesma checagem
+  (`resolveSlackDecisionCard`: aberta, mesma revisao, cartao desta instancia,
+  quem clicou e o dono; a instancia conta pelos seus nomes equivalentes, slug
+  ou id canonico, e qualquer outra instancia segue recusada) e registrado do
+  mesmo jeito; a opcao do botao vem
+  pre-selecionada e nada e respondido antes de a pessoa enviar. Falha na
+  checagem MUST abrir so o aviso, sem formulario. Uma decisao cujo cartao nao
+  esta neste app MUST aparecer sem botao, apontando para a thread;
+- Threads MUST agrupar as threads (precisa de atencao, esperando decisao,
+  esperando CI/revisao/merge com o numero da PR, rodando, esperando outra
+  coisa, paradas), cada grupo da mais antiga para a mais nova (no maximo 8, o
+  resto contado); uma thread com turno em falha ou interrompido MUST ficar em
+  "precisa de atencao" mesmo quando tambem espera algo; uma secao nunca corta
+  uma linha (nem um link) ao meio; a Home MUST NOT fechar thread;
 - o painel MUST ir so para quem a identidade desta instancia (nunca o vinculo
   legado sem instancia) resolve como dono, com o workspace do bot conhecido
   (`auth.test`) e igual ao do evento quando o evento traz `team_id`;
@@ -223,14 +274,25 @@ aba Home do app e ve o estado do Ravi em vez da Home padrao:
   e uma rajada MUST virar no maximo duas publicacoes;
 - a fila e as threads do painel MUST excluir o namespace reservado do human
   bridge (`console-<uuid>`, `isBridgeSessionRef`), como toda listagem generica,
-  o dono incluso; as threads MUST ser so as desta conta e instancia;
+  o dono incluso; as threads MUST ser so as desta conta e instancia, filtradas
+  ANTES do limite de leitura (uma pagina cheia de threads de outra conta nunca
+  vira "nenhuma thread aberta");
 - falha de leitura MUST aparecer com motivo fixo (sem caminho nem mensagem
   crua); disco nao medido MUST virar alerta;
 - uma secao que nao pode ser medida MUST dizer isso ("nao consegui medir"),
   nunca aparecer vazia ou zerada; o painel nunca fica em branco;
-- o painel MUST NOT carregar segredo, argv de processo nem prompt; a thread
-  MUST aparecer pelo nome da sessao da thread (ou o id do pedido), nunca pela
-  primeira linha do prompt inicial; titulos de thread MUST ser escapados;
+- o painel MUST NOT carregar segredo nem argv de processo; como so o dono o
+  ve, a thread MUST aparecer pelo titulo do pedido gravado (a primeira linha
+  nao vazia, depois de aparar espacos, qualquer que seja o que a termina: CRLF,
+  LF, CR, VT, FF, NEL, LS, PS ou espaco de largura zero; sem o rotulo em
+  maiusculas do brief, cortada em 60 caracteres) e, sem nenhuma linha, pelo
+  nome da sessao da thread; nenhum outro trecho do prompt entra no painel. O titulo pode ser texto de terceiro (uma thread iniciada por outra
+  pessoa num canal);
+- texto escrito por agente (titulo de thread, pergunta, resposta) MUST ir como
+  `plain_text` ou, em mrkdwn, numa linha so e escapado (`&`, `<`, `>`), de modo
+  que `<@U…>`, `<!channel>` e `<url|texto>` aparecem como texto; link de thread
+  so vira link quando e um link `slack://`. Marcas de formatacao (`*`, `_`)
+  num titulo podem renderizar como estilo: nao e contrato;
 - o painel MUST ser medido e publicado de novo a cada abertura da aba e a cada
   toque no botao *Atualizar* (`action_id` `ravi_home_refresh`, so em view
   `type: "home"`); esse toque MUST NOT iniciar turno nem chegar a agent, e o
@@ -270,7 +332,8 @@ Credenciais continuam no broker/connection Slack. Agents nao recebem tokens.
 
 - modal lifecycle completo com `views.open` e `views.update`;
 - App Home customizada por agent ou por usuario (a padrao esta em
-  "App Home Padrao");
+  "App Home Padrao"; o layout do painel do dono ja e dado no core, mas nao ha
+  ainda como a pessoa mudar o seu);
 - menus externos dinâmicos;
 - renderer Markdown -> Block Kit;
 - DSL de templates Ravi para Block Kit.

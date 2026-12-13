@@ -33,13 +33,19 @@ import {
   type ManagedRuntimeProcessSnapshot,
   type ManagedRuntimeTarget,
 } from "./managed-runtime.js";
-import { buildChannelsPm2Env, buildChannelsPm2StartArgs, buildDaemonPm2StartArgs } from "./daemon-stdin.js";
+import {
+  buildChannelsPm2Env,
+  buildChannelsPm2StartArgs,
+  buildDaemonPm2StartArgs,
+  daemonPm2Cwd,
+} from "./daemon-stdin.js";
 import { readDaemonSchemaPhase } from "./db/daemon-schema-owner.js";
 import { acquireSchemaFileLock, SchemaLockBusyError } from "./db/schema-lock.js";
 import { observeStableManagedRuntime } from "./runtime-stability.js";
 import { performSupervisedDaemonRestart, type ManagedDaemonProcess } from "./cli/daemon-restart-supervision.js";
 import {
   buildPm2Env,
+  composeRuntimeCliEnv,
   CHANNELS_PM2_PROCESS_NAME,
   getPm2Processes,
   PM2_PROCESS_NAME,
@@ -689,7 +695,8 @@ export async function rebindManagedRuntimeProcesses(
         start: ({ force }) => {
           const args = [...daemonStart.args];
           if (force) args.splice(args.indexOf("--"), 0, "--force");
-          return execute(args, runtimeEnv, target.cwd);
+          const daemonStateDir = resolve(daemonPm2Cwd(target.bundlePath), stateDir);
+          return execute(args, buildPm2Env(runtimeEnv, { daemonStateDir }), target.cwd);
         },
         deletePmId: (pmId) => execute(["delete", String(pmId)]),
         save,
@@ -1099,7 +1106,9 @@ export function buildManagedRuntimeRebindSupervisorInvocation(
         previousProcesses: managedRuntimeSnapshot(processes),
         ...(options.declaredRunningRelease ? { declaredRunningRelease: options.declaredRunningRelease } : {}),
       };
-  const env = buildPm2Env({
+  // The supervisor is a Ravi CLI, not a PM2 call: it keeps the caller's environment, and its own PM2 calls go through
+  // buildPm2Env, which keeps only the allowed names.
+  const env = composeRuntimeCliEnv({
     ...(baseEnv as Record<string, string>),
     RAVI_BUNDLE: target.bundlePath,
     RAVI_DAEMON_CWD: target.cwd,

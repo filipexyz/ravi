@@ -1,3 +1,8 @@
+import {
+  displayRuntimeCredentialIdentifier,
+  displayRuntimeCredentialLabel,
+  displayRuntimeCredentialText,
+} from "../../runtime/credential-label.js";
 import { type DiskThresholds, classifyDiskFree, resolveDiskThresholds } from "../../runtime/disk-space.js";
 import {
   type MeasuredStorageArea,
@@ -1793,10 +1798,12 @@ export function buildRuntimeCredentialPoolsCheck(
   const empty = pools.filter((pool) => pool.total > 0 && pool.usable === 0);
   const details: string[] = [];
   for (const pool of pools) {
-    details.push(`${pool.runtimeProvider}: ${pool.usable} of ${pool.total} usable`);
+    details.push(`${displayRuntimeCredentialIdentifier(pool.runtimeProvider)}: ${pool.usable} of ${pool.total} usable`);
     for (const item of pool.rejected) {
       const kind = classifyRejectedCredentialReason(item.reason);
-      const parts = [`  ${item.label}: ${kind.replace(/_/g, " ")} (${item.reason})`];
+      const parts = [
+        `  ${displayRuntimeCredentialLabel(item.label)}: ${kind.replace(/_/g, " ")} (${displayRuntimeCredentialText(item.reason)})`,
+      ];
       if (item.lastFailureAt !== undefined) parts.push(`failed ${formatDuration(now - item.lastFailureAt)} ago`);
       if (item.readyAt !== undefined) {
         parts.push(
@@ -1812,7 +1819,7 @@ export function buildRuntimeCredentialPoolsCheck(
     return {
       ...base,
       status: "ok",
-      summary: `every provider pool has a usable credential (${pools.map((pool) => pool.runtimeProvider).join(", ")})`,
+      summary: `every provider pool has a usable credential (${pools.map((pool) => displayRuntimeCredentialIdentifier(pool.runtimeProvider)).join(", ")})`,
       details,
       data: { pools },
     };
@@ -1831,7 +1838,10 @@ export function buildRuntimeCredentialPoolsCheck(
       ...base,
       status: "warn",
       summary: empty
-        .map((pool) => `${pool.runtimeProvider}: usage windows ended; the pool recovers on the next start`)
+        .map(
+          (pool) =>
+            `${displayRuntimeCredentialIdentifier(pool.runtimeProvider)}: usage windows ended; the pool recovers on the next start`,
+        )
         .join("; "),
       details,
       data: { pools },
@@ -1844,7 +1854,7 @@ export function buildRuntimeCredentialPoolsCheck(
       const since = outage?.since !== undefined ? ` for ${formatDuration(now - outage.since)}` : "";
       const next =
         outage?.nextRecheckAt !== undefined ? `, first frees up in ${formatDuration(outage.nextRecheckAt - now)}` : "";
-      return `${pool.runtimeProvider}: no usable credential (${(outage?.kind ?? "unavailable").replace(/_/g, " ")})${since}${next}`;
+      return `${displayRuntimeCredentialIdentifier(pool.runtimeProvider)}: no usable credential (${(outage?.kind ?? "unavailable").replace(/_/g, " ")})${since}${next}`;
     })
     .join("; ");
   return {

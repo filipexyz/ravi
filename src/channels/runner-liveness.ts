@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { pm2ReadEnv } from "../pm2-env-allowlist.js";
 import { parsePm2Jlist } from "../pm2-output.js";
 import { CHANNELS_PM2_PROCESS_NAME, getPm2Process, isPm2Available, type Pm2Process } from "../pm2.js";
 import {
@@ -70,7 +71,7 @@ export async function inspectManagedChannelRunner(
  */
 export function readChannelRunnerPm2ProcessAsync(): Promise<Pm2Process | undefined> {
   return new Promise((resolve) => {
-    execFile("pm2", ["jlist"], { encoding: "utf-8", timeout: 15_000 }, (error, stdout) => {
+    execFile("pm2", ["jlist"], { encoding: "utf-8", timeout: 15_000, env: pm2ReadEnv() }, (error, stdout) => {
       if (error) return resolve(undefined);
       try {
         const entry = parsePm2Jlist(stdout).find((item) => item.name === CHANNELS_PM2_PROCESS_NAME);

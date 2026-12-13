@@ -7,9 +7,13 @@
 import { execSync, spawnSync } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, dirname, isAbsolute } from "node:path";
+import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { which } from "bun";
 import { parsePm2Jlist } from "./pm2-output.js";
+import { applyRaviEnvFile } from "./cli/env-file.js";
+import { PM2_DAEMON_CA_PATH, pm2AllowedEnv, pm2ReadEnv } from "./pm2-env-allowlist.js";
+
+export { pm2ReadEnv } from "./pm2-env-allowlist.js";
 
 export const PM2_PROCESS_NAME = "ravi";
 export const CHANNELS_PM2_PROCESS_NAME = "ravi-channels";
@@ -111,6 +115,8 @@ export function knownRuntimeBinDirs(
 }
 
 export interface Pm2EnvOptions {
+  /** Absolute state dir at the daemon’s PM2 cwd, only when creating a daemon registration. */
+  daemonStateDir?: string;
   /**
    * The PATH of the registration this process replaces. PM2 gives a new process the environment of whoever
    * starts it, and a non-interactive shell (an SSH command, a detached update) lacks the directories a login
@@ -121,7 +127,11 @@ export interface Pm2EnvOptions {
   knownDirs?: readonly string[];
 }
 
-export function buildPm2Env(
+/**
+ * The caller's whole environment with Ravi's launch settings and without its runtime context, for a Ravi CLI started
+ * as a child (the update supervisor). Not for PM2: `buildPm2Env` keeps only the allowed names of this.
+ */
+export function composeRuntimeCliEnv(
   envOverrides?: Record<string, string>,
   options: Pm2EnvOptions = {},
 ): Record<string, string> {
@@ -135,6 +145,28 @@ export function buildPm2Env(
   const inherited = mergePathEntries(env.PATH, options.inheritPath);
   const path = mergePathEntries(inherited, (options.knownDirs ?? knownRuntimeBinDirs(env)).join(delimiter));
   if (path !== undefined) env.PATH = path;
+  return env;
+}
+
+/**
+ * The environment for a `pm2` call that starts or restarts a process. Filters the composed caller environment by name
+ * (`src/pm2-env-allowlist.ts`) after applying overrides. Sends the runtime-context names with empty values for PM2
+ * restarts that merge environments.
+ */
+export function buildPm2Env(
+  envOverrides?: Record<string, string>,
+  options: Pm2EnvOptions = {},
+): Record<string, string> {
+  const env = { ...pm2AllowedEnv(composeRuntimeCliEnv(envOverrides, options)), ...clearedPm2ContextEnv() };
+  if (options.daemonStateDir) {
+    if (env.RAVI_STATE_DIR) env.RAVI_STATE_DIR = options.daemonStateDir;
+    // Bun sets up trust before cli/env.ts runs. Read the current installation even if the
+    // shell, a previous daemon or the update supervisor still holds a different CA.
+    const installation: NodeJS.ProcessEnv = Object.create(null);
+    applyRaviEnvFile(installation, join(options.daemonStateDir, ".env"), true);
+    const path = installation[PM2_DAEMON_CA_PATH];
+    if (path && isAbsolute(path) && !/[\0\r\n]/.test(path)) env[PM2_DAEMON_CA_PATH] = path;
+  }
   return env;
 }
 
@@ -162,7 +194,7 @@ export function runPm2(
   if (!executable) return { status: 1 };
   const result = spawnSync(executable, args, {
     stdio: "inherit",
-    env: buildPm2Env(envOverrides, { inheritPath: options.inheritPath }),
+    env: buildPm2Env(envOverrides, options),
     cwd: options.cwd,
   });
 
@@ -175,6 +207,7 @@ export function runPm2(
 export function capturePm2(...args: string[]): string {
   try {
     return execSync(`pm2 ${args.join(" ")}`, {
+      env: pm2ReadEnv(),
       encoding: "utf-8",
       stdio: ["pipe", "pipe", "pipe"],
     }).trim();
@@ -455,6 +488,7 @@ export function pm2JlistOptions(strict: boolean) {
     timeout: strict ? STRICT_PM2_READ_TIMEOUT_MS : PM2_READ_TIMEOUT_MS,
     maxBuffer: PM2_READ_MAX_BUFFER,
     cwd: stableWorkingDirectory(),
+    env: pm2ReadEnv(),
   };
 }
 

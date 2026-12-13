@@ -7328,6 +7328,13 @@ public struct SlackNamespace: Sendable {
     return try await transport.call(groupSegments: ["slack"], command: "files-list", body: requestBody, as: SlackFilesListReturn.self)
   }
 
+  public func filesRead(_ ref: String, _ options: SlackFilesReadOptions = .init()) async throws -> SlackFilesReadReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["ref"] = try RaviJSON.fromEncodable(ref)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["slack"], command: "files-read", body: requestBody, as: SlackFilesReadReturn.self)
+  }
+
   public func interactionsRespond(_ responseUrlId: String, _ file: String, _ options: SlackInteractionsRespondOptions = .init()) async throws -> SlackInteractionsRespondReturn {
     var requestBody: [String: RaviJSON] = [:]
     requestBody["responseUrlId"] = try RaviJSON.fromEncodable(responseUrlId)

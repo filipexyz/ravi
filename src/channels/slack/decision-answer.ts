@@ -55,6 +55,7 @@ import {
 } from "./thread-card.js";
 import { isInstallationOwner } from "../../decisions/org-tag.js";
 import type { SlackSocketEnvelope } from "./types.js";
+import { slackOpsHomeDecisionFromEnvelope } from "./ops-home.js";
 
 const log = logger.child("slack:decision-answer");
 
@@ -368,8 +369,7 @@ export function resolveSlackDecisionCard(
   // Only a root the Ravi posted as a card (`action`): a thread a person started has no card to click.
   if (
     !thread ||
-    thread.source !== "action" ||
-    !thread.initialPrompt ||
+    !slackThreadHasDecisionCard(thread) ||
     thread.platformChatId !== open.form.channelId ||
     thread.providerThreadId !== open.form.threadTs ||
     thread.instanceId !== slack.instanceId
@@ -384,6 +384,13 @@ export function resolveSlackDecisionCard(
   // Also refuses a decision without an owner: the resolver never returns an identity without an id (grantor.ts).
   if (owner?.ownerType !== "contact" || owner.ownerId !== decision.ownerId) return null;
   return decision;
+}
+
+/** Whether a thread has the card whose form answers its decisions: a root the Ravi posted (`action`) with its request. */
+export function slackThreadHasDecisionCard(
+  thread: Pick<NonNullable<ReturnType<typeof getSlackThreadLifecycle>>, "source" | "initialPrompt">,
+): boolean {
+  return thread.source === "action" && Boolean(thread.initialPrompt);
 }
 
 /** A modal that only says something: closing it changes nothing. */
@@ -453,6 +460,83 @@ export async function openSlackDecisionAnswerForm(input: {
   } catch (error) {
     log.warn("Could not open the decision answer form", {
       decisionId: open.form.decisionId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+/**
+ * A decision button on the owner's Home opens the SAME form as the decision's thread card, never another way to
+ * answer: the form points at that card (its channel and root message, read from the decision's own thread, not from
+ * the click), passes the same check (`resolveSlackDecisionCard`: open, same revision, card thread in this instance,
+ * clicker is the owner), is recorded the same way, and its submission is answered by the same daemon path. The option
+ * the button named comes preselected; nothing is recorded until the person submits.
+ */
+export async function openSlackDecisionAnswerFormFromHome(input: {
+  envelope: SlackSocketEnvelope;
+  client: Pick<SlackWebApiClient, "viewsOpen">;
+  ack: (envelopeId: string, payload?: Record<string, unknown>) => Promise<void> | void;
+  accountId: string;
+  instanceId: string;
+  /**
+   * The ids this runner's instance goes by (its slug and its canonical id): a decision whose thread was recorded under
+   * either is this instance's. Any other instance is still refused.
+   */
+  instanceAliases?: readonly string[];
+  dependencies?: SlackDecisionAnswerFormDependencies;
+}): Promise<void> {
+  const deps = input.dependencies ?? defaultFormDependencies;
+  const envelopeId = text(input.envelope.envelope_id);
+  if (envelopeId) await input.ack(envelopeId);
+  const click = slackOpsHomeDecisionFromEnvelope(input.envelope);
+  if (!click) return;
+  try {
+    const stored = deps.getDecision(click.decisionId);
+    const thread = stored?.origin.type === "thread" ? deps.getThread(stored.origin.id) : null;
+    const channelId = text(thread?.platformChatId);
+    const threadTs = text(thread?.providerThreadId);
+    const form: SlackDecisionAnswerFormRef | null =
+      SLACK_ID.test(channelId) && SLACK_TS.test(threadTs)
+        ? { decisionId: click.decisionId, revision: click.revision, channelId, threadTs }
+        : null;
+    // The card is checked against the instance id its thread was recorded under, when that id is one of this
+    // instance's own names; any other instance keeps this runner's id and is refused by the check.
+    const threadInstance = thread?.instanceId ?? "";
+    const instanceId =
+      threadInstance && (input.instanceAliases ?? [input.instanceId]).includes(threadInstance)
+        ? threadInstance
+        : input.instanceId;
+    const decision = form
+      ? resolveSlackDecisionCard({ userId: click.userId, form }, { accountId: input.accountId, instanceId }, deps)
+      : null;
+    if (!decision || !form) {
+      await input.client.viewsOpen({ triggerId: click.triggerId, view: unavailableView() });
+      return;
+    }
+    // The option the button named, preselected; an id the decision does not have preselects nothing (the form's
+    // builder looks it up in the decision's own options).
+    const preselect = click.optionId ?? undefined;
+    const result = await input.client.viewsOpen({
+      triggerId: click.triggerId,
+      view: buildSlackDecisionAnswerModal(form, decision.ask, {
+        offerOrg: deps.isInstallationOwner(decision.ownerId!),
+        choice: decision.choice,
+        ...(preselect ? { preselect } : {}),
+      }),
+    });
+    const viewId = text(record(result?.view)?.id);
+    if (!result?.ok || !viewId) return;
+    deps.recordForm(decision, {
+      formId: viewId,
+      revision: decision.revision,
+      senderId: click.userId,
+      channel: "slack",
+      chatId: form.channelId,
+      threadId: form.threadTs,
+    });
+  } catch (error) {
+    log.warn("Could not open the decision answer form from the Home", {
+      decisionId: click.decisionId,
       error: error instanceof Error ? error.message : String(error),
     });
   }

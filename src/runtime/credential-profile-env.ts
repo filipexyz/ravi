@@ -7,6 +7,7 @@
  * runtime-request-builder graph.
  */
 
+import { displayRuntimeCredentialLabel } from "./credential-label.js";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import type { RuntimeCredentialAttemptBinding } from "./credential-types.js";
@@ -72,8 +73,8 @@ export function formatRuntimeCredentialResolutionFailure(
   const shown = rejected.slice(0, 5).map((item) => {
     const code = safeReasonCode(item.reason);
     return item.detail
-      ? `${item.label} refused (${code}) because the ${item.detail}`
-      : `${item.label} refused (${code})`;
+      ? `${displayRuntimeCredentialLabel(item.label)} refused (${code}) because the ${item.detail}`
+      : `${displayRuntimeCredentialLabel(item.label)} refused (${code})`;
   });
   const more = rejected.length > shown.length ? `; ${rejected.length - shown.length} more refused` : "";
   return `${head} Pool refused ${rejected.length} entr${rejected.length === 1 ? "y" : "ies"} - ${shown.join("; ")}${more}.`;

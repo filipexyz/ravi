@@ -437,11 +437,18 @@ RaviContractErrorBody? tryContractBody(Map<String, Object?> body) {
   );
 }
 
+/// Denial stage identifier (e.g. `terminal_only`); anything else is dropped, never echoed.
+final RegExp _contractStagePattern = RegExp(r'^[a-z][a-z0-9_]{0,63}$');
+
 Map<String, Object?> _projectContractDetails(Map<String, Object?> source) {
   final result = <String, Object?>{};
   for (final key in ['suggestedAction', 'usage']) {
     final value = source[key];
     if (value is String) result[key] = _sanitizeContractString(value);
+  }
+  final stage = source['stage'];
+  if (stage is String && _contractStagePattern.hasMatch(stage)) {
+    result['stage'] = stage;
   }
   for (final key in [
     'suggestions',

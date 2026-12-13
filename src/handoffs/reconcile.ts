@@ -15,7 +15,12 @@ const log = logger.child("handoffs");
 
 /** The parent gets one reminder when a handoff has waited this long. */
 export const HANDOFF_PARENT_NUDGE_MS = 15 * 60_000;
-/** The owner gets one aggregated notice for handoffs that waited this long. */
+/**
+ * The owner gets one aggregated notice for handoffs that waited this long AND whose parent was never reminded
+ * (no notifyParent port, or the reminder failed for certain: refused, or a typed failure proving nothing was sent). A parent that was reminded, or may
+ * have been (unknown outcome, receipt not written), owns the wait: the owner is not told (11/12: "1 thread espera a sessão main" reached the owner's DM every time a
+ * wait crossed 45 min, while the main session had already been reminded of each one).
+ */
 export const HANDOFF_OWNER_ESCALATION_MS = 45 * 60_000;
 /** A reminder lists the waits that are due plus the ones opened in this window, not every old one. */
 export const HANDOFF_REMINDER_WINDOW_MS = 24 * 60 * 60_000;
@@ -41,10 +46,15 @@ export class HandoffDeliveryUncertain extends Error {}
 class HandoffPortTimeout extends HandoffDeliveryUncertain {}
 
 /**
- * Parent reminders whose outcome is unknown. They are not recorded as sent (the owner notice must not say the
- * parent was reminded) and not resent while this process lives.
+ * Parent reminders whose outcome is unknown. They are not recorded as sent and not resent while this process
+ * lives; a reminder that may have arrived counts as a reminder, so these waits never reach the owner either.
  */
 const uncertainParentReminders = new Set<string>();
+/**
+ * Waits a confirmed reminder described whose `parent_nudged_at` write failed. The parent has them: they are not
+ * reminded again nor escalated, and the write is retried on every tick until it lands or the wait closes.
+ */
+const remindedUnrecorded = new Set<string>();
 
 function withTimeout<T>(work: Promise<T>, label: string, timeoutMs: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -79,7 +89,7 @@ export function planHandoffActions(open: readonly Handoff[], now: number): Hando
       continue;
     }
     if (age >= HANDOFF_PARENT_NUDGE_MS && handoff.parentNudgedAt === null) nudge.push(handoff);
-    if (age >= HANDOFF_OWNER_ESCALATION_MS && handoff.ownerEscalatedAt === null) {
+    if (age >= HANDOFF_OWNER_ESCALATION_MS && handoff.ownerEscalatedAt === null && handoff.parentNudgedAt === null) {
       const group = escalate.get(handoff.parentSessionKey) ?? [];
       group.push(handoff);
       escalate.set(handoff.parentSessionKey, group);
@@ -178,6 +188,18 @@ async function closeWaitsOnEndedPullRequests(
   return { closed };
 }
 
+/**
+ * The waits a parent reminder describes one by one: the due ones and the ones the parent was never reminded of.
+ * The adapter writes exactly these lines (and only counts the rest), and a confirmed reminder records exactly
+ * these as reminded: what the parent read is what the core believes it read.
+ */
+export function handoffsNewToParent(due: readonly Handoff[], open: readonly Handoff[]): Handoff[] {
+  const dueIds = new Set(due.map((h) => h.id));
+  const fresh = open.filter((h) => dueIds.has(h.id) || h.parentNudgedAt === null);
+  for (const h of due) if (!fresh.some((f) => f.id === h.id)) fresh.push(h);
+  return fresh;
+}
+
 /** The waits a reminder to this parent lists: the due ones and the ones opened in the reminder window. */
 export function handoffsForReminder(
   open: readonly Handoff[],
@@ -256,10 +278,39 @@ async function reconcileOnce(options: {
   const expiredIds = new Set(plan.expire.map((h) => h.id));
   const open = all.filter((h) => !expiredIds.has(h.id));
 
-  const nudgedNow = new Set<string>();
+  // A reminder whose record write failed earlier: the parent has it. Record it now, never send it again.
+  const openIds = new Set(open.map((h) => h.id));
+  /** Receipts written by this retry: the plan was read before them, so they are excluded explicitly. */
+  const receiptsRecordedNow = new Set<string>();
+  for (const id of [...remindedUnrecorded]) {
+    if (!openIds.has(id)) {
+      remindedUnrecorded.delete(id);
+      continue;
+    }
+    try {
+      const recorded = claimParentNudge(id, now);
+      remindedUnrecorded.delete(id);
+      receiptsRecordedNow.add(id);
+      const handoff = recorded ? open.find((h) => h.id === id) : undefined;
+      if (handoff) {
+        nudged++;
+        await publishHandoffEvent("stale", { ...handoff, parentNudgedAt: now }, now);
+      }
+    } catch (error) {
+      log.warn("Handoff reminder receipt still not recorded", { handoffId: id, error: errorMessage(error) });
+    }
+  }
+
+  /** Waits the parent has or may have this tick: never escalated to the owner. */
+  const remindedNow = new Set<string>();
   const nudgeByParent = new Map<string, Handoff[]>();
   for (const handoff of plan.nudge) {
-    if (uncertainParentReminders.has(handoff.id)) continue;
+    if (
+      uncertainParentReminders.has(handoff.id) ||
+      remindedUnrecorded.has(handoff.id) ||
+      receiptsRecordedNow.has(handoff.id)
+    )
+      continue;
     const group = nudgeByParent.get(handoff.parentSessionKey) ?? [];
     group.push(handoff);
     nudgeByParent.set(handoff.parentSessionKey, group);
@@ -267,40 +318,66 @@ async function reconcileOnce(options: {
   for (const [parentSessionKey, due] of nudgeByParent) {
     if (!ports.notifyParent) break;
     const siblings = handoffsForReminder(open, parentSessionKey, due, now);
+    const described = handoffsNewToParent(due, siblings);
+    let delivered: boolean;
     try {
-      let delivered: boolean;
-      try {
-        delivered = await withTimeout(
-          ports.notifyParent({ parentSessionKey, due, open: siblings, now }),
-          "Parent reminder",
-          timeoutMs,
-        );
-      } catch (error) {
-        // At most once: a reminder that may have been delivered is never resent, and never reported as sent.
-        if (!(error instanceof HandoffDeliveryUncertain)) throw error;
-        failures++;
+      delivered = await withTimeout(
+        ports.notifyParent({ parentSessionKey, due, open: siblings, now }),
+        "Parent reminder",
+        timeoutMs,
+      );
+    } catch (error) {
+      failures++;
+      if (error instanceof HandoffDeliveryUncertain) {
+        // At most once: a reminder that may have been delivered is never resent. "Maybe reminded" wins over
+        // "not reminded": the owner is not told about it either.
         log.warn("Handoff parent reminder outcome unknown; not resent", {
           parentSessionKey,
           error: errorMessage(error),
         });
-        for (const handoff of due) uncertainParentReminders.add(handoff.id);
+        for (const handoff of described) {
+          uncertainParentReminders.add(handoff.id);
+          remindedNow.add(handoff.id);
+        }
+      } else {
+        log.warn("Handoff parent reminder failed", { parentSessionKey, error: errorMessage(error) });
+      }
+      continue;
+    }
+    if (!delivered) continue;
+    // The parent read every described wait: exclude them all before writing a single receipt, so a write that
+    // fails half way never turns a delivered reminder into an owner notice. Every wait owed a notice is also due a
+    // reminder (both need parent_nudged_at null), so "described" covers all of this parent's owed waits: one
+    // decision per parent per tick, and "reminded" wins over "not reminded".
+    for (const handoff of described) remindedNow.add(handoff.id);
+    for (const handoff of described) {
+      try {
+        if (!claimParentNudge(handoff.id, now)) continue;
+      } catch (error) {
+        failures++;
+        remindedUnrecorded.add(handoff.id);
+        log.warn("Handoff reminder delivered but its receipt was not recorded; retried next tick", {
+          handoffId: handoff.id,
+          error: errorMessage(error),
+        });
         continue;
       }
-      if (!delivered) continue;
-      for (const handoff of due) {
-        if (!claimParentNudge(handoff.id, now)) continue;
-        nudged++;
-        nudgedNow.add(handoff.id);
-        await publishHandoffEvent("stale", { ...handoff, parentNudgedAt: now }, now);
-      }
-    } catch (error) {
-      failures++;
-      log.warn("Handoff parent reminder failed", { parentSessionKey, error: errorMessage(error) });
+      nudged++;
+      await publishHandoffEvent("stale", { ...handoff, parentNudgedAt: now }, now);
     }
   }
 
-  for (const [parentSessionKey, due] of plan.escalate) {
+  for (const [parentSessionKey, owed] of plan.escalate) {
     if (!ports.notifyOwner) break;
+    // A wait the parent has, or may have, is the parent's: the owner is not told about it.
+    const due = owed.filter(
+      (h) =>
+        !remindedNow.has(h.id) &&
+        !uncertainParentReminders.has(h.id) &&
+        !remindedUnrecorded.has(h.id) &&
+        !receiptsRecordedNow.has(h.id),
+    );
+    if (due.length === 0) continue;
     // Claim before delivering: a delivery that is slow, or a crash right after it, must not send the notice
     // twice. A delivery that did not happen releases the claim, so the next tick tries again.
     const claimed = new Set(
@@ -311,18 +388,10 @@ async function reconcileOnce(options: {
     );
     const handoffs = due.filter((h) => claimed.has(h.id)).map((h) => ({ ...h, ownerEscalatedAt: now }));
     if (handoffs.length === 0) continue;
-    // The parent may have been reminded in this same tick: the notice states what actually happened.
-    const reminded = handoffs.map((h) =>
-      h.parentNudgedAt === null && nudgedNow.has(h.id) ? { ...h, parentNudgedAt: now } : h,
-    );
     let delivered = false;
     let maybeDelivered = false;
     try {
-      delivered = await withTimeout(
-        ports.notifyOwner({ parentSessionKey, handoffs: reminded, now }),
-        "Owner notice",
-        timeoutMs,
-      );
+      delivered = await withTimeout(ports.notifyOwner({ parentSessionKey, handoffs, now }), "Owner notice", timeoutMs);
     } catch (error) {
       failures++;
       // At most once: the timeout does not cancel the delivery, so a timed-out notice keeps its claim and is
@@ -373,4 +442,5 @@ function errorMessage(error: unknown): string {
 
 export function resetUncertainParentRemindersForTest(): void {
   uncertainParentReminders.clear();
+  remindedUnrecorded.clear();
 }

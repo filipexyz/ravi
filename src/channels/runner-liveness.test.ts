@@ -20,6 +20,24 @@ it("reads channel liveness despite PM2's version warning", () => {
   expect(JSON.parse(result.stdout)).toMatchObject({ name: "ravi-channels", pid: 5661, status: "online" });
 });
 
+it("hands PM2 only the allowed names when it reads channel liveness", () => {
+  const entry = { name: "ravi-channels", pid: 5661, pm_id: 2, pm2_env: { status: "online" } };
+  const secret = `liveness-${"v".repeat(4)}-${process.pid}`;
+  const result = runWithPm2Jlist(
+    JSON.stringify([entry]),
+    `import { readFileSync } from "node:fs";
+     import { readChannelRunnerPm2ProcessAsync } from ${JSON.stringify(new URL("./runner-liveness.ts", import.meta.url).href)};
+     process.env.OPENROUTER_API_KEY = ${JSON.stringify(secret)};
+     process.env.RAVI_TEST_PM2_ENV_SECRET = ${JSON.stringify(secret)};
+     const found = await readChannelRunnerPm2ProcessAsync();
+     const seen = readFileSync(process.env.PM2_HOME + "/../env.txt", "utf8");
+     console.log(JSON.stringify({ found: found?.name, leaked: seen.includes(${JSON.stringify(secret)}), home: seen.includes("PM2_HOME=") }));`,
+    '#!/bin/sh\n[ "$1" = "jlist" ] || exit 1\n/usr/bin/env > "$PM2_HOME/../env.txt"\n/bin/cat "$PM2_HOME/../jlist.txt"\n',
+  );
+  expect(result.status, result.stderr).toBe(0);
+  expect(JSON.parse(result.stdout)).toEqual({ found: "ravi-channels", leaked: false, home: true });
+});
+
 const HEALTHY_SNAPSHOT = createChannelRunnerHealthSnapshot({
   running: true,
   startedAt: 1,

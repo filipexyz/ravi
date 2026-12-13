@@ -10,6 +10,7 @@
  */
 
 import { CliExpectedError } from "../cli/expected-error.js";
+import { logger } from "../utils/logger.js";
 
 /** One line a person reads at a glance. */
 export const DECISION_QUESTION_MAX = 280;
@@ -27,6 +28,8 @@ export interface DecisionQuestionInput {
   options?: readonly string[] | null;
   /** `--recommend`: what the asker recommends. */
   recommend?: string | null;
+  /** `--options` exactly as typed, before it is split and trimmed: what the invisible-character check reads. */
+  optionsRaw?: string | null;
   /** The report text: used as the question only when it already is one short line. */
   report: string;
 }
@@ -376,8 +379,9 @@ export function decisionChoiceProblem(choice: DecisionChoice): string | null {
 
 /**
  * The question a decision wait records: from an explicit `--choice-json`, the generated text and its options as data;
- * from the old flags (`--ask/--options/--recommend`, or the report itself), the text exactly as before and no choice.
- * Options are never guessed from text.
+ * from `--ask --options` with 2 to 6 choices, the same text as before plus those choices as data (see
+ * `decisionChoiceFromFlags`); from `--ask` alone or the report itself, the text and no choice. Options are never
+ * guessed from free text.
  */
 export function decisionWaitQuestion(input: DecisionQuestionInput & { choiceJson?: string }): {
   text: string;
@@ -387,5 +391,107 @@ export function decisionWaitQuestion(input: DecisionQuestionInput & { choiceJson
     const choice = parseDecisionChoice(input.choiceJson);
     return { text: formatDecisionChoice(choice), choice };
   }
-  return { text: formatDecisionQuestion(resolveDecisionQuestion(input)), choice: null };
+  const question = resolveDecisionQuestion(input);
+  const choice = decisionChoiceFromFlags(question, input);
+  return { text: choice ? formatDecisionChoice(choice) : formatDecisionQuestion(question), choice };
+}
+
+function flagError(message: string, cause?: unknown): CliExpectedError {
+  const error = new CliExpectedError(message, "DECISION_QUESTION_INVALID", 2);
+  if (cause !== undefined) error.cause = cause;
+  return error;
+}
+
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+/**
+ * What a button shows for a choice typed in `--options`: the choice itself when it fits, otherwise the longest run of
+ * whole graphemes that fits with "…" after it (never half an emoji, a surrogate pair or a joined sequence); null when
+ * not even the first grapheme fits.
+ */
+function optionLabel(fullText: string): string | null {
+  if (fullText.length <= DECISION_OPTION_LABEL_MAX) return fullText;
+  let label = "";
+  for (const { segment } of graphemes.segment(fullText)) {
+    if (label.length + segment.length > DECISION_OPTION_LABEL_MAX - 1) break;
+    label += segment;
+  }
+  // Not even the first grapheme fits the button: there is no honest label, so the question stays plain text.
+  return label.trimEnd() ? `${label.trimEnd()}…` : null;
+}
+
+/** A choice a button cannot carry: only an ellipsis, which the card would read as a cut label with nothing before it. */
+function onlyEllipsis(text: string): boolean {
+  return /^[\s…]*…[\s…]*$/u.test(text);
+}
+
+/**
+ * The structured choice the explicit flags carry: `--options` with 2 to 6 choices becomes options as data, so the card
+ * shows one button per choice. Each option's id is its position (`o1`…`o6`), its full text the choice as written, its
+ * label the start of that text (cut at a whole grapheme with "…" past 70 characters), and its risk `unknown`: the owner
+ * confirms before anything is recorded (a direct one-click choice is not offered from these flags). The recommendation
+ * points at an option only when `--recommend` is exactly one choice's text. Nothing is read from free text: these are
+ * the flags the asker typed, checked for characters the owner cannot see when `--options` has a value, and the choice
+ * passes the same canonical check the store runs, so a refused one sends no report. Fewer than 2 choices, a choice
+ * that is only an ellipsis, or one whose first grapheme does not fit a button keep the plain-text question.
+ */
+export function decisionChoiceFromFlags(
+  question: DecisionQuestion,
+  raw: Pick<DecisionQuestionInput, "ask" | "options" | "recommend" | "optionsRaw"> = {},
+): DecisionChoice | null {
+  // With `--options` given (any number of choices), the flags are checked, the plain-text questions below included.
+  const optionsGiven = Boolean(raw.optionsRaw) || question.options.length > 0;
+  const typed: ReadonlyArray<readonly [string, string]> = optionsGiven
+    ? [
+        ["--ask", raw.ask ?? ""],
+        ["--options", raw.optionsRaw ?? ""],
+        ...(raw.options ?? []).map((option) => ["--options", option] as const),
+        ["--recommend", raw.recommend ?? ""],
+      ]
+    : [];
+  for (const [flag, text] of typed) {
+    const hidden = hiddenCharacter(text);
+    if (hidden)
+      throw flagError(
+        `${flag} tem um caractere invisível, de controle ou de direção (U+${hidden.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}): o dono confirma o texto que lê, então ele tem de aparecer como é gravado. Tire o caractere.`,
+      );
+  }
+  if (question.options.length < 2) return null;
+  if (question.options.some(onlyEllipsis)) return null;
+  const labels = question.options.map(optionLabel);
+  if (labels.some((label) => label === null)) {
+    logger.info("Decision options kept as plain text: a choice has no label that fits a button", {
+      reason: "first_grapheme_too_long",
+      options: question.options.length,
+    });
+    return null;
+  }
+  const options: DecisionChoiceOption[] = question.options.map((fullText, index) => ({
+    id: `o${index + 1}`,
+    label: labels[index]!,
+    fullText,
+    risk: "unknown",
+  }));
+  const matching = options.filter((option) => option.fullText === question.recommendation);
+  const choice: DecisionChoice = {
+    kind: "single",
+    question: question.question,
+    options,
+    recommendation: question.recommendation
+      ? { text: question.recommendation, optionId: matching.length === 1 ? matching[0]!.id : null }
+      : null,
+  };
+  // The same check the store runs before writing a choice: refused here, nothing is published and no wait opens.
+  let canonical: string;
+  try {
+    canonical = serializeDecisionChoice(parseDecisionChoice(serializeDecisionChoice(choice)));
+  } catch (error) {
+    throw flagError(
+      `As escolhas de --options não formam botões válidos: ${(error instanceof Error ? error.message : String(error)).replace(/^--choice-json: /, "")}`,
+      error,
+    );
+  }
+  if (canonical !== serializeDecisionChoice(choice))
+    throw flagError("As escolhas de --options não estão na forma canônica (textos de uma linha).");
+  return choice;
 }

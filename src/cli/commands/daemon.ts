@@ -60,7 +60,7 @@ import {
   daemonStatusReturnSchema,
   daemonUpdateReturnSchema,
 } from "./operational-return-schemas.js";
-import { buildDaemonPm2StartArgs, maybeNeuterDaemonStdin } from "../../daemon-stdin.js";
+import { buildDaemonPm2StartArgs, daemonPm2Cwd, maybeNeuterDaemonStdin } from "../../daemon-stdin.js";
 import {
   DAEMON_RESTART_HANDOFF_ENV,
   DAEMON_RESTART_HANDOFF_WORKER_ENV,
@@ -72,6 +72,7 @@ import {
 } from "../daemon-restart-supervision.js";
 import {
   buildPm2Env,
+  pm2ReadEnv,
   isPm2Available,
   runPm2,
   isRaviRunning,
@@ -207,7 +208,7 @@ function runPm2Quiet(args: string[], options: { cwd?: string } & Pm2EnvOptions =
     stdio: ["ignore", "pipe", "pipe"],
     encoding: "utf-8",
     cwd: options.cwd,
-    env: buildPm2Env(undefined, { inheritPath: options.inheritPath }),
+    env: buildPm2Env(undefined, options),
   });
   return { status: result.status ?? 1 };
 }
@@ -220,7 +221,7 @@ function capturePm2(
     stdio: ["ignore", "pipe", "pipe"],
     encoding: "utf-8",
     cwd: options.cwd,
-    env: process.env as Record<string, string>,
+    env: pm2ReadEnv(),
   });
   return {
     status: result.status ?? 1,
@@ -292,6 +293,7 @@ export function buildDaemonStatusJson(
 function resolvePm2OutLogPath(): string | null {
   try {
     const info = execSync(`pm2 info ${PM2_PROCESS_NAME} --no-color 2>/dev/null`, {
+      env: pm2ReadEnv(),
       encoding: "utf-8",
     });
     const line = info
@@ -395,12 +397,20 @@ function requirePm2() {
   }
 }
 
-function startDaemonPm2Args(bundlePath: string, options: { force?: boolean } = {}): string[] {
+function startDaemonRegistration(
+  target: { bundlePath: string; cwd: string },
+  quiet: boolean,
+  inheritPath?: string | null,
+  force = false,
+): number {
+  const { bundlePath, cwd } = target;
   const args = buildDaemonPm2StartArgs({ bundlePath });
   // A supervised standby has to exist before the running owner is stopped.
   // PM2 refuses that unless the start is forced; the old pm id is deleted later.
-  if (options.force) args.splice(1, 0, "--force");
-  return args;
+  if (force) args.splice(1, 0, "--force");
+  const daemonStateDir = resolveHandoffStateDir(process.env, daemonPm2Cwd(bundlePath)) ?? getRaviStateDir();
+  const options = { cwd, inheritPath, daemonStateDir };
+  return (quiet ? runPm2Quiet(args, options) : runPm2(args, undefined, options)).status;
 }
 
 /**
@@ -675,12 +685,7 @@ export class DaemonCommands {
     // Clean up old launchd/systemd if present
     this.cleanupLegacyServices({ silent: Boolean(asJson) });
 
-    const args = startDaemonPm2Args(target.bundlePath);
-    // A recreated registration keeps the PATH its predecessor ran with, as the other recreations do.
-    const inheritPath = replacement.pathEnv;
-    const { status } = asJson
-      ? runPm2Quiet(args, { cwd: target.cwd, inheritPath })
-      : runPm2(args, undefined, { cwd: target.cwd, inheritPath });
+    const status = startDaemonRegistration(target, Boolean(asJson), replacement.pathEnv);
     // Saved, or the next PM2 resurrect (a reboot with `pm2 startup`) brings the earlier registration back.
     if (status === 0 && replaced && persistPm2ProcessList() !== 0)
       console.error(
@@ -795,9 +800,9 @@ export class DaemonCommands {
     if (decision === "handoff") {
       const target = this.requireRuntimeTarget({ build });
       const sessionName = getContext()?.sessionName ?? process.env.RAVI_SESSION_NAME;
-      // The daemon resolves a relative RAVI_STATE_DIR against target.cwd; the reason file, the worker and the
+      // The daemon resolves a relative RAVI_STATE_DIR against its PM2 cwd; the reason file, the worker and the
       // successor must all use that one directory, whatever cwd this caller is in.
-      const handoffStateDir = resolveHandoffStateDir(process.env, target.cwd);
+      const handoffStateDir = resolveHandoffStateDir(process.env, daemonPm2Cwd(target.bundlePath));
       writeRestartReason(message, sessionName, {
         file: getRestartReasonPath(handoffStateDir ? { ...process.env, RAVI_STATE_DIR: handoffStateDir } : process.env),
       });
@@ -882,8 +887,7 @@ export class DaemonCommands {
     // Read before the upgrade restart removes the registration: the new daemon keeps that process's PATH.
     const predecessor = getPm2Processes().find((process) => process.name === PM2_PROCESS_NAME);
     const predecessorPath = predecessor?.pathEnv ?? null;
-    const runPm2Status = (args: string[], cwd?: string, inheritPath?: string | null) =>
-      (asJson ? runPm2Quiet(args, { cwd, inheritPath }) : runPm2(args, undefined, { cwd, inheritPath })).status;
+    const runPm2Status = (args: string[]) => (asJson ? runPm2Quiet(args) : runPm2(args)).status;
     if (readiness === "adopt-on-start") {
       // No overlap here: the new daemon only adopts once every legacy writer is gone.
       const upgrade = await performUpgradeRestart({
@@ -902,7 +906,7 @@ export class DaemonCommands {
           if (name === PM2_PROCESS_NAME && predecessor) recordReplacedDaemonRegistration(predecessor);
           return runPm2Status(["delete", name]);
         },
-        startNew: () => runPm2Status(startDaemonPm2Args(target.bundlePath), target.cwd, predecessorPath),
+        startNew: () => startDaemonRegistration(target, Boolean(asJson), predecessorPath),
         daemonReady: () => {
           const daemon = getPm2Processes({ strict: true }).find(
             (process) => process.name === PM2_PROCESS_NAME && process.status === "online",
@@ -955,10 +959,11 @@ export class DaemonCommands {
           })),
       // The standby starts while the predecessor is still registered: it keeps that process's PATH.
       start: ({ force }) =>
-        runPm2Status(
-          startDaemonPm2Args(target.bundlePath, { force }),
-          target.cwd,
+        startDaemonRegistration(
+          target,
+          Boolean(asJson),
           getPm2Processes().find((process) => process.name === PM2_PROCESS_NAME)?.pathEnv,
+          force,
         ),
       deletePmId: (pmId) => runPm2Status(["delete", String(pmId)]),
       save: () => persistPm2ProcessList(),
@@ -1289,7 +1294,7 @@ export class DaemonCommands {
     }
 
     if (asJson && follow) {
-      const child = spawn("pm2", args, { stdio: ["ignore", "pipe", "pipe"] });
+      const child = spawn("pm2", args, { stdio: ["ignore", "pipe", "pipe"], env: pm2ReadEnv() });
       const emitLines = (stream: NodeJS.ReadableStream | null, streamName: "stdout" | "stderr") => {
         if (!stream) return;
         let buffer = "";
@@ -1338,7 +1343,7 @@ export class DaemonCommands {
       return;
     }
 
-    const child = spawn("pm2", args, { stdio: "inherit" });
+    const child = spawn("pm2", args, { stdio: "inherit", env: pm2ReadEnv() });
 
     if (follow) {
       process.on("SIGINT", () => {
