@@ -267,3 +267,13 @@ second trigger runner.
   and revalidate the active generation under the lifecycle writer lock.
   Before each publish and delivery mark the runner MUST recheck the generation.
   Already submitted sends cannot be recalled.
+- The same identity check MUST apply before each provider call, during cursor
+  advancement and between sends. A changed updatedAt invalidates the in-flight
+  poll while the generation cursor survives an ordinary edit. The 20-second
+  per-call limit and child shutdown rules in watch/connectors/github apply
+  to the last call as well. A stop after advancement ends the batch, with no
+  retry of its unsent remainder and no replay of its sent prefix.
+- A local cursor failure MUST persist a WATCH_STATE_* lastErrorCode on the
+  matching active row without changing its configured status. A successful
+  advance clears that health signal. Releases MUST carry a standalone
+  offline inventory and reconciliation tool and this domain's runbook.

@@ -110,19 +110,34 @@ chat reaction; the watch may continue producing events for other consumers.
 
 ## Local snapshot upgrade
 
+A merge to dev can publish a new npm `next` after CI. Inventory each installation
+before updating. The package contains this guide at
+`dist/bundle/watch-local-state.md` and the standalone Bun tool next to it.
+Use the candidate package in a staging directory to check the upgrade before
+switching releases. No checkout or daemon startup is needed for the tool.
+
+From the current installation, collect watch metadata with
+`ravi watch list --status all --fields id,placement,status,createdAt,lastErrorCode --limit 500 --json`.
+Follow pagination and keep local rows including disabled watches. Match each
+ID individually. Resolve disabled monitors before enabling them. A monitor can
+remain configured active while polling is blocked. Look for `polling paused`
+in text list/show and `WATCH_STATE_*` in JSON lastErrorCode. A successful
+cursor advance clears the warning automatically. Do not toggle or recreate
+a monitor to bypass a warning.
+
 Before rollout, take a consistent backup of the watch rows and the entire
 `watch-local` tree. Work on a private offline copy with no pollers or other
 writers. Keep files with their installation. Never delete or flatten a directory.
 Do not deploy until every active local watch with legacy files has a resolution.
 
-From this revision, set `ROOT` to the absolute installation state root of that
-copy. The first command lists file metadata only in the two known directories.
+Set `ROOT` to the absolute installation state root of that copy and `PKG`
+to the extracted package directory containing package.json. The first command lists file metadata only in the two known directories.
 It counts unrecognized entries separately. Unmatched IDs, retired generations
-and temporary files stay in place. No command here opens SQLite or calls GitHub.
+and temporary files stay in place. The offline tool never opens SQLite or calls GitHub.
 
 ```bash
-bun scripts/watch-local-state.ts "$ROOT"
-bun scripts/watch-local-state.ts "$ROOT" "$ID" "$CREATED_MS"
+bun --no-env-file --config=/dev/null "$PKG/dist/bundle/watch-local-state.js" "$ROOT"
+bun --no-env-file --config=/dev/null "$PKG/dist/bundle/watch-local-state.js" "$ROOT" "$ID" "$CREATED_MS"
 ```
 
 For the second command, obtain the exact local watch ID and integer `createdAt`
@@ -144,8 +159,8 @@ belongs to the current lifecycle. Set both hashes from the inspection, using
 a literal dash for each missing file. Keep the recorded decision with its proof.
 
 ```bash
-bun scripts/watch-local-state.ts "$ROOT" "$ID" "$CREATED_MS" --execute "$CHOICE" "$SINGLE_SHA" "$NESTED_SHA"
-bun scripts/watch-local-state.ts "$ROOT" "$ID" "$CREATED_MS"
+bun --no-env-file --config=/dev/null "$PKG/dist/bundle/watch-local-state.js" "$ROOT" "$ID" "$CREATED_MS" --execute "$CHOICE" "$SINGLE_SHA" "$NESTED_SHA"
+bun --no-env-file --config=/dev/null "$PKG/dist/bundle/watch-local-state.js" "$ROOT" "$ID" "$CREATED_MS"
 ```
 
 Expect `bound`. Repeat the same command after interruption. A temporary file

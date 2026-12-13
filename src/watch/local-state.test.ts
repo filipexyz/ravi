@@ -126,3 +126,37 @@ it("resumes after a fresh marker before row commit, but refuses a populated coll
   openLocalWatchState(watch, root).advance(snapshot);
   expect(() => beginLocalWatchGeneration(watch, root)).toThrow("COLLISION");
 });
+
+it("refuses source drift during a poll without overwriting the last good cursor", () => {
+  mkdirSync(dir);
+  writeFileSync(single, JSON.stringify(snapshot));
+  const plan = inspectLocalWatchState(watch, root);
+  reconcileLocalWatchState(watch, root, plan.sources, "single");
+  const opened = openLocalWatchState(watch, root);
+  const target = localWatchSnapshotPath(watch, root);
+  const before = readFileSync(target);
+  writeFileSync(single, "{}");
+  expect(() => opened.advance({ ...snapshot, comments: {} })).toThrow("SOURCES_CHANGED");
+  expect(readFileSync(target)).toEqual(before);
+});
+
+it("installs an initial cursor without clobbering a winner after the last existence check", () => {
+  const slow = openLocalWatchState(watch, root);
+  const winner = openLocalWatchState(watch, root);
+  let won = false;
+  // Interleave exactly at serialization, after the slow writer checked for an existing cursor.
+  const delayed: LocalWatchSnapshot = {
+    ...snapshot,
+    get comments() {
+      if (!won) {
+        won = true;
+        winner.advance({ ...snapshot, comments: {} });
+      }
+      return snapshot.comments;
+    },
+  };
+  expect(() => slow.advance(delayed)).toThrow("EEXIST");
+  expect(won).toBe(true);
+  expect(openLocalWatchState(watch, root).previous?.comments).toEqual({});
+  expect(readdirSync(dir)).toEqual(["watch_1.100.json"]);
+});

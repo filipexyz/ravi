@@ -1,13 +1,14 @@
 import { afterEach, beforeEach, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { closeRouterDb, getDb } from "../router/router-db.js";
 import type { LocalWatchSnapshot } from "./local-events.js";
 import { LocalWatchRunner } from "./local-runner.js";
 import { inspectLocalWatchState, openLocalWatchState, reconcileLocalWatchState } from "./local-state.js";
 import { removeWatch } from "./operations.js";
-import { deleteWatch, getWatch, upsertWatch } from "./watch-db.js";
+import { advanceLocalWatch, deleteWatch, getWatch, setWatchStateError, upsertWatch } from "./watch-db.js";
 
 const input = {
   id: "watch_123",
@@ -46,11 +47,12 @@ beforeEach(async () => {
   runner = new LocalWatchRunner({
     stateDir: root,
     source: {
-      readSnapshot: () => {
+      readSnapshot: async () => {
+        await Promise.resolve();
         onRead?.();
         return current;
       },
-      readDeparted: () => ({}),
+      readDeparted: async () => ({}),
     },
     publish: async (_, payload) => {
       sent.push(Number(payload.payload.number));
@@ -95,6 +97,7 @@ for (const layout of ["single", "nested", "both"] as const) {
     current = reading(1, 2);
     expect((await runner.tick()).errors).toBe(1);
     expect(sent).toEqual([]);
+    expect(getWatch(watch.id)?.lastErrorCode).toBe("WATCH_STATE_UNBOUND");
     const plan = inspectLocalWatchState(watch, root);
     expect(plan.status).toBe(layout === "both" ? "conflict" : "unbound");
     const bind = () => reconcileLocalWatchState(watch, root, plan.sources, layout === "single" ? "single" : "nested");
@@ -103,6 +106,7 @@ for (const layout of ["single", "nested", "both"] as const) {
     await runner.start();
     expect((await runner.tick()).errors).toBe(0);
     expect(sent).toEqual([2]);
+    expect(getWatch(watch.id)?.lastErrorCode).toBeNull();
     bind();
     const edited = upsertWatch({ ...input, name: "new name" });
     expect(edited.createdAt).toBe(watch.createdAt);
@@ -156,3 +160,93 @@ it("does not commit an old reading over a revived ID, even when the clock went b
   expect((await runner.tick()).errors).toBe(0);
   expect(sent).toEqual([]);
 });
+
+it("rejects a stale generation or edit inside the SQLite lock and fences poll health", () => {
+  const watch = upsertWatch(input);
+  const stale = { ...watch, createdAt: watch.createdAt - 1 };
+  const edited = { ...watch, updatedAt: watch.updatedAt - 1 };
+  for (const candidate of [stale, edited]) {
+    expect(
+      advanceLocalWatch(candidate, () => {
+        throw new Error("unexpected commit");
+      }),
+    ).toBe(false);
+    setWatchStateError(candidate, "WATCH_STATE_UNBOUND");
+    expect(getWatch(watch.id)?.lastErrorCode).toBeNull();
+  }
+  setWatchStateError(watch, "WATCH_STATE_UNBOUND");
+  expect(getWatch(watch.id)?.lastErrorCode).toBe("WATCH_STATE_UNBOUND");
+});
+
+for (const action of ["remove", "stop", "timeout"] as const) {
+  it(`rejects success after ${action} during the last built-in GitHub call with real DB history`, async () => {
+    await runner.stop();
+    const watch = upsertWatch({ ...input, eventTypes: [...input.eventTypes, "pull_request_comment.created"] });
+    const initial = { ...reading(), comments: {} };
+    openLocalWatchState(watch, root).advance(initial);
+    const ghExecutable = join(root, "gh");
+    // Only the last API call waits. It returns a valid response, even on TERM.
+    writeFileSync(
+      ghExecutable,
+      `#!/usr/bin/perl
+use strict;
+use FindBin;
+chdir $FindBin::Bin or die;
+sub mark { open(my $f, ">", $_[0]) or die; print $f $$; close $f; }
+sub finish { mark("late"); print "[]"; exit 0; }
+if ($ARGV[0] eq "pr") { print '[{"number":1}]'; exit 0; }
+if ($ARGV[0] eq "api" && $ARGV[1] =~ m{/pulls/comments}) {
+  alarm 8;
+  $SIG{TERM} = sub { finish(); };
+  mark("ready");
+  while (!-e "release") { select(undef,undef,undef,0.01); }
+  finish();
+}
+print "[]";
+`,
+      { mode: 0o700 },
+    );
+    runner = new LocalWatchRunner({
+      stateDir: root,
+      ghExecutable,
+      ghTimeoutMs: action === "timeout" ? 800 : 6000,
+      publish: async (_, payload) => {
+        sent.push(Number(payload.payload.number));
+      },
+    });
+    await runner.start();
+    const poll = runner.tick();
+    try {
+      for (let n = 0; n < 300 && !existsSync(join(root, "ready")); n++) await delay(5);
+      const pid = Number(readFileSync(join(root, "ready"), "utf8"));
+      if (action === "remove") {
+        expect(await removeWatch(watch.id)).toBe(true);
+        const revived = upsertWatch(input);
+        expect(revived.createdAt).toBeGreaterThan(watch.createdAt);
+        writeFileSync(join(root, "release"), "");
+      } else if (action === "stop") {
+        const stopping = runner.stop();
+        await runner.start();
+        expect((await runner.tick()).watchesScanned).toBe(0);
+        await stopping;
+      }
+      expect(await poll).toEqual({ watchesScanned: 1, eventsPublished: 0, errors: action === "timeout" ? 1 : 0 });
+      expect(existsSync(join(root, "late"))).toBe(true);
+      expect(() => process.kill(pid, 0)).toThrow();
+      expect(sent).toEqual([]);
+      expect(openLocalWatchState(watch, root).previous).toEqual(initial);
+      const live = getWatch(input.id)!;
+      expect(live.lastEventAt).toBeNull();
+      expect(live.lastErrorCode).toBeNull();
+      if (action === "remove") {
+        expect(openLocalWatchState(live, root).previous).toBeNull();
+        expect(await runner.tick()).toEqual({ watchesScanned: 1, eventsPublished: 0, errors: 0 });
+        expect(openLocalWatchState(live, root).previous?.pullRequests["1"]).toBeDefined();
+      }
+    } finally {
+      writeFileSync(join(root, "release"), "");
+      await runner.stop();
+      await poll;
+    }
+  }, 12000);
+}

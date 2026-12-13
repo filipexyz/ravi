@@ -219,16 +219,28 @@ export function markWatchEventDelivered(id: string, at: Date = new Date(), creat
   return getDbChanges() > 0;
 }
 
-export function isActiveGeneration(watch: WatchRecord, row: WatchRecord | null): boolean {
+export function isActiveGeneration(watch: WatchRecord, row: WatchRecord | null | undefined): boolean {
   return (
-    row !== null &&
+    row != null &&
     row.id === watch.id &&
     row.createdAt === watch.createdAt &&
+    row.updatedAt === watch.updatedAt &&
     row.status === "active" &&
     row.placement === "local" &&
     row.provider === watch.provider &&
     row.resourceRef === watch.resourceRef
   );
+}
+
+// Poll health is separate from configuration. Do not touch updated_at or
+// disable the watch: the first good tick must be able to clear its own error.
+export function setWatchStateError(watch: WatchRecord, code: string | null): void {
+  if (watch.lastErrorCode === code) return;
+  getDb()
+    .prepare(`UPDATE watches SET last_error_code = ?
+    WHERE id = ? AND placement = 'local' AND status = 'active' AND deleted_at IS NULL
+      AND created_at = ? AND updated_at = ? AND last_error_code IS ?`)
+    .run(code, watch.id, watch.createdAt, watch.updatedAt, watch.lastErrorCode);
 }
 
 /** No provider or network I/O inside the writer lock. */
@@ -237,6 +249,7 @@ export function advanceLocalWatch(watch: WatchRecord, advance: () => void): bool
     .transaction(() => {
       if (!isActiveGeneration(watch, getWatch(watch.id))) return false;
       advance();
+      if (watch.lastErrorCode?.startsWith("WATCH_STATE_")) setWatchStateError(watch, null);
       return true;
     })
     .immediate();

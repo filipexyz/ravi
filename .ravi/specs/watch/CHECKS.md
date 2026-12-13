@@ -122,3 +122,14 @@ synthetic GitHub observations and a recording publisher only.
   before installation and after a fresh marker, and metadata-only inventory.
   A blocked operation must leave files intact. Repeating the same decision
   must never rewind the cursor.
+
+- Test the built-in reader with real SQLite, a preexisting cursor and a child
+  that completes successfully during the final comment call after removal,
+  stop or deadline. No state advance, delivery or orphan child is allowed.
+  Also exercise stop/restart and replacement within a batch.
+- Interleave a second writer after the initial existence check and change a
+  source after opening a cursor. Neither operation may overwrite the winner.
+- Run `bun run build:watch-state` and `bun pm pack --ignore-scripts` in a
+  disposable worktree. Verify the extracted dist/bundle/watch-local-state.js
+  can inventory a temporary root without src or node_modules and that
+  dist/bundle/watch-local-state.md includes the individual verification steps.
