@@ -12,7 +12,7 @@ import {
   resolveRuntimeBackgroundTaskTtlMs,
   type BackgroundWakePublisher,
 } from "./background-work.js";
-import { recordLocalInboxSystemEvent } from "../inbox/local-db.js";
+import { ensureLocalInboxSchema, recordLocalInboxSystemEvent } from "../inbox/local-db.js";
 import { isBootstrap, retainedBootstrap, waitingBootstrapNotes, type BootstrapState } from "./start-admission-inbox.js";
 import { configStore } from "../config-store.js";
 import { interceptOwnerClaimPrompt } from "./owner-claim-intake.js";
@@ -3188,6 +3188,8 @@ export class RuntimeSessionDispatcher {
     if (!this.options.bootstrapState) return;
     const key = getSessionByName(name)?.sessionKey ?? name;
     if (this.restoredNoteSessions.has(key)) return;
+    // A first ordinary turn may precede both the inbox resume pass and the first refusal.
+    ensureLocalInboxSchema();
     const root = retainedBootstrap(key);
     if (root?.admitted && root.item.metadata.sessionName === name) {
       const notes = waitingBootstrapNotes(key, root.receipt).map(({ id, prompt }) =>

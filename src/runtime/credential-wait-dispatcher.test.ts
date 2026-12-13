@@ -416,6 +416,20 @@ describe("a session whose start finds the credential pool empty", () => {
     },
   );
 
+  it("starts a fresh session before any inbox operation when restoring held notes", async () => {
+    const dispatcher = heldDispatcher(() => "active");
+    const start = spyOn(dispatcher, "startStreamingSession").mockResolvedValue();
+    try {
+      await dispatcher.handlePromptImmediate("main", { prompt: "first ordinary turn" });
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(start.mock.calls[0]![1].prompt).toBe("first ordinary turn");
+      expect(dispatcher.heldSkipTurnMessages.has("main")).toBe(false);
+      expect(retainedBootstrap(SESSION_KEY)).toBeNull();
+    } finally {
+      dispatcher.stopPoolReclaimer();
+    }
+  });
+
   function admittedRoot() {
     const saved = preserveRejectedRuntimeStart({ key: "root", sessionName: "main", prompt: liveRoot }).item;
     markLocalInboxItem(saved.id, "done", { eventType: "resume_resumed", payload: { bootstrapPendingId: saved.id } });
