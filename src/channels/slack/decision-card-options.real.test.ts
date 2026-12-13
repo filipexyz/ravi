@@ -1716,6 +1716,116 @@ describe("one private decision in the thread, conversation and Home", () => {
       }
     });
 
+  for (const outcome of ["ratelimited", "cant_update_message"] as const)
+    it("N1 consumes evidence during the fifth safety edit, " + outcome, async () => {
+      const { client, dm, event, posts, edits, decision } = await interruptedUpgrade();
+      const saved = getDecision(decision.id);
+      const deliveries = decisionDeliveries(decision.id);
+      const ledger = () =>
+        getDb()
+          .query(
+            "SELECT state,refresh_pending,edit_attempts,edit_not_before FROM decision_presentations WHERE editable=1",
+          )
+          .get();
+      await reconcilePrivateDecisions(scope, client);
+      expect(ledger()).toMatchObject({ state: "closed", refresh_pending: 3, edit_attempts: 0 });
+      expect(edits).toHaveLength(1);
+      const attempts: Edit[] = [];
+      const acks: string[] = [];
+      const deliver = editObserver();
+      const failing = {
+        ...client,
+        updateMessage: async (input: Edit) => {
+          attempts.push(input);
+          if (attempts.length < 5) throw new Error("temporary");
+          await deliver("during-fifth", event, (id) => {
+            acks.push(id);
+          });
+          throw new SlackApiError("chat.update", outcome, "fifth", outcome === "ratelimited" ? 180000 : undefined);
+        },
+      };
+      for (let i = 0; i < 4; i++) {
+        due();
+        await reconcilePrivateDecisions(scope, failing);
+      }
+      expect(ledger()).toMatchObject({ state: "sent", refresh_pending: 4, edit_attempts: 4 });
+      const start = Date.now();
+      const clock = spyOn(Date, "now").mockReturnValue(start);
+      try {
+        due();
+        await reconcilePrivateDecisions(scope, failing);
+        expect(acks).toEqual(["during-fifth"]);
+        expect(attempts).toHaveLength(5);
+        const limited = outcome === "ratelimited";
+        expect(ledger()).toMatchObject({
+          state: limited ? "sent" : "failed",
+          refresh_pending: 0,
+          edit_attempts: 4,
+          edit_not_before: limited ? start + 180000 : 0,
+        });
+        clock.mockReturnValue(start + 179999);
+        await reconcilePrivateDecisions(scope, client);
+        expect(edits).toHaveLength(1);
+        clock.mockReturnValue(start + 180000);
+        await reconcilePrivateDecisions(scope, client);
+        expect(edits).toHaveLength(limited ? 2 : 1);
+        await deliver("replay", event);
+        clock.mockReturnValue(start + 3600000);
+        await reconcilePrivateDecisions(scope, client);
+        expect(edits).toHaveLength(limited ? 2 : 1);
+        expect(ledger()).toMatchObject({ state: limited ? "closed" : "failed", refresh_pending: 0 });
+        for (const edit of [...attempts, ...edits]) expect(edit).toMatchObject({ channel: dm.channel, ts: dm.ts });
+        expect(JSON.stringify(edits)).not.toContain("actions");
+        expect(posts).toHaveLength(2);
+        expect(getDecision(decision.id)).toEqual(saved);
+        expect(decisionDeliveries(decision.id)).toEqual(deliveries);
+      } finally {
+        clock.mockRestore();
+      }
+    });
+
+  it("N3 reaches every pending receipt at capacity despite a full batch of persistent failures", () => {
+    const aliases = [INSTANCE, "another"];
+    for (let i = 0; i <= 200; i++)
+      deferDecisionEdit(
+        reserveDecisionEdit(INSTANCE, i === 200 ? aliases[1]! : INSTANCE, {
+          id: "11111111-2222-4333-8444-555555555555",
+          channel: "D123",
+          ts: "1713000105." + String(100 + i),
+        })!.reservation,
+      );
+    const blocked = new Set<string>();
+    const repaired = new Set<string>();
+    const tick = () => {
+      let calls = 0;
+      retryDecisionEdits(
+        { ...scope, instanceAliases: aliases },
+        () => true,
+        ({ ts }) => {
+          calls++;
+          if (blocked.size < 20) blocked.add(ts);
+          if (blocked.has(ts)) throw new Error("persistent receipt failure");
+          repaired.add(ts);
+        },
+      );
+      expect(calls).toBeLessThanOrEqual(20);
+    };
+    tick();
+    expect(blocked.size).toBe(20);
+    expect(pendingEdits()).toHaveLength(201);
+    for (let i = 0; i < 10; i++) tick();
+    expect(repaired.size).toBe(181);
+    expect(repaired.has("1713000105.300")).toBe(true);
+    expect(pendingEdits()).toHaveLength(20);
+    retryDecisionEdits(
+      { ...scope, instanceAliases: aliases },
+      () => true,
+      ({ ts }) => repaired.add(ts),
+    );
+    expect(repaired.size).toBe(201);
+    expect(pendingEdits()).toHaveLength(0);
+  }, 15000);
+
   it("B5 acknowledges once and processes another envelope while a second writer holds the router", async () => {
     const { client, dm, event, edits } = await interruptedUpgrade();
     await reconcilePrivateDecisions(scope, client);
