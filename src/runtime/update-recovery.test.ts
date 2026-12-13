@@ -47,6 +47,7 @@ import {
   createRuntimeBootEpoch,
   createRuntimeTurnAttempt,
   getRuntimeTurnAttempt,
+  getRuntimeRecoveryClaimByCandidate,
   markRuntimeTurnAttemptSafety,
   terminalizeRuntimeTurnAttempt,
 } from "./crash-recovery-store.js";
@@ -118,6 +119,9 @@ describe("forward update checkpoint", () => {
       { predecessorPid: 0 },
       { createdAt: Date.now() + 5000 },
       { createdAt: 1 },
+      { createdAt: undefined },
+      { createdAt: 1.5 },
+      { createdAt: Date.now() - 0.5 },
       { sessionName: "caller" },
       { reason: "manual" },
     ]) {
@@ -1219,6 +1223,100 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
         },
       );
 
+      for (const task of [true, false]) {
+        it.each(["withdraw", "reboot", "early", "withdraw-reboot"] as const)(
+          "binds the leased orphan to its ordinary publication (%s, native task " + task + ")",
+          async (mode) => {
+            const calls: string[] = [];
+            let queued!: RuntimeLaunchPrompt;
+            let confirm!: () => void;
+            const s = scenario({
+              partialStop: true,
+              task,
+              onPublish: async (name, id, payload, ack) => {
+                if (name === "other") return;
+                calls.push(name + "/" + (id ?? "snapshot"));
+                if (id) return;
+                queued = payload!;
+                confirm = ack!;
+                throw new Error("transport closed after submission");
+              },
+            });
+            const claim = () => getRuntimeRecoveryClaimByCandidate("attempt:" + s.f.attemptId);
+            const sent = [sessionName + "/snapshot"];
+            ordinarySnapshot(s.now, true);
+            await s.boot("other");
+            expect(queued._daemonRestartResume).toMatchObject({
+              sessionKey,
+              restartEpoch: "new-1",
+              reservationOwner: "dev",
+              pendingOnly: true,
+            });
+            expect(queued._daemonRestartResume?.noticeOnly).not.toBe(true);
+            expect(claim()).toBeNull();
+            expect(calls).toEqual(sent);
+            if (mode !== "withdraw") await s.boot("other");
+            if (mode === "early") {
+              await s.f.publish(sessionName, queued);
+              await s.tick();
+              expect(claim()).toBeNull();
+              await s.boot("other");
+            }
+            await s.tick(true);
+            expect(calls).toEqual(sent);
+            const withdrawn = mode.startsWith("withdraw");
+            if (mode !== "early") {
+              expect(dbHasDaemonRestartResumeDelivery("new-1", sessionKey)).toBe(false);
+              expect(reports()).toEqual([]);
+              expect(claim()).toBeNull();
+              if (withdrawn) s.advance(3600001);
+              else await s.f.publish(sessionName, queued);
+              await s.tick();
+            }
+            if (withdrawn) {
+              await s.f.publish(sessionName, queued);
+              confirm();
+            }
+            const epoch = mode === "withdraw-reboot" ? "new-2" : "new-1";
+            if (task && withdrawn)
+              sent.push(sessionName + "/native-task:" + sessionName + ":native_task_lost:lost:" + epoch);
+            const expectedTasks = task
+              ? [
+                  {
+                    owner: sessionKey,
+                    id: "lost",
+                    epoch,
+                    reason: withdrawn ? "daemon_restart" : "reported_by_restart_turn",
+                  },
+                ]
+              : [];
+            for (let pass = 0; pass < 2; pass++) {
+              if (pass) {
+                await s.boot("other");
+                await s.tick();
+              }
+              expect(calls).toEqual(sent);
+              expect(s.f.messages.map((m) => m.message.content)).toEqual(withdrawn ? [] : ["queued"]);
+              expect(reports()).toEqual(expectedTasks);
+              expect(dbListPendingRestartAcks()).toEqual([]);
+              expect(dbHasDaemonRestartResumeDelivery("new-2", sessionKey)).toBe(false);
+              const receipt = dbGetDaemonRestartResumeDelivery("new-1", sessionKey);
+              if (withdrawn) expect(receipt).toBeNull();
+              else
+                expect(receipt).toMatchObject({ sessionName, deliveryKind: "resume", decisionReason: "pending_only" });
+              expect(claim()).toMatchObject({
+                status: withdrawn ? "failed" : "applied",
+                result: {
+                  action: "none",
+                  restartEpoch: "new-1",
+                  delivered: !withdrawn,
+                  reasonCode: withdrawn ? "restart_publication_withdrawn" : "restart_event_delivered",
+                },
+              });
+            }
+          },
+        );
+      }
       it.each(["accepted", "refused", "lost", "late"] as const)(
         "coordinates ordinary snapshot and leased orphan (%s)",
         async (mode) => {
