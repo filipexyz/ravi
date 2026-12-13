@@ -1254,48 +1254,35 @@ async function publishRestartResumeEvent(
     resumedSessionNames?: string[];
   } = { kind: "active" },
 ): Promise<boolean> {
-  const deliver = (snapshot?: DaemonRestartSessionSnapshotRecord) =>
-    deliverDaemonRestartSessionEvent(
-      {
-        restartEpoch: restartInfo.restartEpoch,
-        reason: restartInfo.reason,
-        sessionName,
-        sessionKey: snapshot?.sessionKey ?? resolveRestartSessionKey(sessionName),
-        kind: options.kind,
-        snapshot,
-        snapshotEligible: options.snapshotEligible,
-        resumedSessionNames: options.resumedSessionNames,
-      },
-      {
-        hasDelivery: dbHasDaemonRestartResumeDelivery,
-        markDelivered: dbMarkDaemonRestartResumeDelivered,
-        publish: publishSessionPrompt,
-        isTerminalTaskSession: shouldSkipRestartResumeForTerminalTaskSession,
-        resolveSource: resolveRestartResumeSource,
-        judgeInterruptedAttempt: ({ attemptId }) =>
-          judgeRestartInterruptedAttempt(getRuntimeTurnAttempt(attemptId), {
-            hasLaterAttempt: hasLaterRuntimeTurnAttempt,
-          }),
-      },
-    );
-  let outcome = await deliver(options.snapshot);
-  if (outcome.status === "partial" && options.snapshot) {
-    // Retry only from a fresh, eligible snapshot with a durable receipt for
-    // the successful publication. A failed receipt write is ambiguous.
-    const remaining = dbListEligibleDaemonRestartSessionSnapshots({
+  const snapshot = options.snapshot;
+  const outcome = await deliverDaemonRestartSessionEvent(
+    {
       restartEpoch: restartInfo.restartEpoch,
-      windowMs: RESTART_RESUME_WINDOW_MS,
-    }).find((row) => row.sessionKey === options.snapshot?.sessionKey);
-    const attemptId = options.snapshot.metadata?.crashRecoveryAttemptId;
-    if (
-      remaining &&
-      typeof attemptId === "string" &&
-      remaining.metadata?.crashRecoveryAttemptId === attemptId &&
-      (remaining.metadata.loopNoticePendingFor === attemptId || remaining.metadata.loopNoticeDeliveredFor === attemptId)
-    ) {
-      outcome = await deliver(remaining);
-    }
-  }
+      reason: restartInfo.reason,
+      sessionName,
+      sessionKey: snapshot?.sessionKey ?? resolveRestartSessionKey(sessionName),
+      kind: options.kind,
+      snapshot,
+      snapshotEligible: options.snapshotEligible,
+      resumedSessionNames: options.resumedSessionNames,
+    },
+    {
+      reloadEligible: () =>
+        dbListEligibleDaemonRestartSessionSnapshots({
+          restartEpoch: restartInfo.restartEpoch,
+          windowMs: RESTART_RESUME_WINDOW_MS,
+        }).find((row) => row.sessionKey === snapshot?.sessionKey),
+      hasDelivery: dbHasDaemonRestartResumeDelivery,
+      markDelivered: dbMarkDaemonRestartResumeDelivered,
+      publish: publishSessionPrompt,
+      isTerminalTaskSession: shouldSkipRestartResumeForTerminalTaskSession,
+      resolveSource: resolveRestartResumeSource,
+      judgeInterruptedAttempt: ({ attemptId }) =>
+        judgeRestartInterruptedAttempt(getRuntimeTurnAttempt(attemptId), {
+          hasLaterAttempt: hasLaterRuntimeTurnAttempt,
+        }),
+    },
+  );
   return outcome.status === "delivered";
 }
 

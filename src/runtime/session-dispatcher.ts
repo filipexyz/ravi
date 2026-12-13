@@ -225,6 +225,11 @@ interface DaemonRestartSnapshotOptions {
   stoppedAt?: number;
 }
 
+interface DeferredAfterTaskStart {
+  prompt: RuntimeLaunchPrompt;
+  restartMessages?: RuntimeUserMessage[];
+}
+
 interface RestartSnapshotAccumulator {
   sessionKey: string;
   sessionName: string;
@@ -298,7 +303,7 @@ function promptRunsOnlyItsOwnText(prompt: RuntimeLaunchPrompt): boolean {
 export class RuntimeSessionDispatcher {
   readonly streamingSessions = new Map<string, RuntimeHostStreamingSession>();
   readonly debounceStates = new Map<string, DebounceState>();
-  readonly deferredAfterTaskStarts = new Map<string, RuntimeLaunchPrompt[]>();
+  readonly deferredAfterTaskStarts = new Map<string, DeferredAfterTaskStart[]>();
   readonly pendingStarts: PendingRuntimeSessionStart[] = [];
   readonly startReservations = new Set<string>();
   readonly stashedMessages = new Map<string, RuntimeUserMessage[]>();
@@ -668,9 +673,14 @@ export class RuntimeSessionDispatcher {
       }
     }
 
-    for (const [sessionName, prompts] of this.deferredAfterTaskStarts) {
-      for (const prompt of prompts) {
-        addPrompt(sessionName, prompt, "deferredAfterTask");
+    for (const [sessionName, starts] of this.deferredAfterTaskStarts) {
+      for (const { prompt, restartMessages } of starts) {
+        if (restartMessages) {
+          const snapshot = getAccumulator(sessionName, { activity: "queued", metadata: { deferredAfterTask: true } });
+          appendRestartPendingMessages(snapshot, restartMessages.map(cloneRuntimeUserMessage));
+        } else {
+          addPrompt(sessionName, prompt, "deferredAfterTask");
+        }
       }
     }
 
@@ -1102,7 +1112,7 @@ export class RuntimeSessionDispatcher {
       this.deferredAfterTaskStarts.delete(sessionName);
       return;
     }
-    if (dbHasActiveTaskForSession(sessionName, first.taskBarrierTaskId)) {
+    if (dbHasActiveTaskForSession(sessionName, first.prompt.taskBarrierTaskId)) {
       return;
     }
 
@@ -1133,17 +1143,17 @@ export class RuntimeSessionDispatcher {
 
     this.deferredAfterTaskStarts.delete(sessionName);
 
-    if (this.streamingSessions.has(sessionName)) {
-      for (const prompt of queued) {
-        await this.handlePromptImmediate(sessionName, prompt);
+    if (!this.streamingSessions.has(sessionName)) {
+      // Only the envelope is used for launch. Its original inputs are what
+      // the generator drains, including their individual callers and IDs.
+      if (first.restartMessages) {
+        appendUniqueRuntimeMessagesToStash(sessionName, first.restartMessages, this.stashedMessages);
       }
-      return;
+      await this.startStreamingSession(sessionName, first.prompt);
+      queued.shift();
     }
-
-    const [, ...rest] = queued;
-    await this.startStreamingSession(sessionName, first);
-    for (const prompt of rest) {
-      await this.handlePromptImmediate(sessionName, prompt);
+    for (const { prompt, restartMessages } of queued) {
+      await this.handlePromptImmediate(sessionName, prompt, undefined, restartMessages);
     }
   }
 
@@ -1331,6 +1341,7 @@ export class RuntimeSessionDispatcher {
     sessionName: string,
     prompt: RuntimeLaunchPrompt,
     sessionKeyOverride?: string,
+    deferredRestartMessages?: RuntimeUserMessage[],
   ): Promise<void> {
     const bootstrapBeforeAdmission = this.deferredBootstraps.get(sessionName);
     if (!prompt._resumeStashedMessages) {
@@ -1346,7 +1357,9 @@ export class RuntimeSessionDispatcher {
     this.assertThreadAttentionRuntime(sessionName, prompt, existing);
     let daemonRestartMessages: RuntimeUserMessage[] | undefined;
     if (prompt._daemonRestartResume) {
-      const preparedRestart = this.prepareDaemonRestartResumePrompt(sessionName, prompt, sessionEntry);
+      const preparedRestart = deferredRestartMessages
+        ? { prompt, messages: deferredRestartMessages }
+        : this.prepareDaemonRestartResumePrompt(sessionName, prompt, sessionEntry);
       if (!preparedRestart) return;
       prompt = preparedRestart.prompt;
       daemonRestartMessages = preparedRestart.messages;
@@ -2089,7 +2102,7 @@ export class RuntimeSessionDispatcher {
       dbHasActiveTaskForSession(sessionName, prompt.taskBarrierTaskId)
     ) {
       const queued = this.deferredAfterTaskStarts.get(sessionName) ?? [];
-      queued.push(prompt);
+      queued.push({ prompt, restartMessages: daemonRestartMessages });
       this.deferredAfterTaskStarts.set(sessionName, queued);
       log.info("Streaming: deferring cold start until task release", {
         sessionName,
@@ -2333,15 +2346,18 @@ export class RuntimeSessionDispatcher {
     // successor which already ran. Track each bound atom independently.
     const live = this.streamingSessions.get(sessionName);
     let alreadyDelivered = 0;
+    const deferred = this.deferredAfterTaskStarts.get(sessionName);
     const restored = candidates.filter((message) => {
-      const binding = message.launchPrompt?.[bootstrapBinding];
-      if (!binding?.dependency || !message.pendingId) return true;
+      if (!message.pendingId) return true;
       const sameInput = (other: RuntimeUserMessage) => other.pendingId === message.pendingId;
       if (
+        deferred?.some((start) => start.restartMessages?.some(sameInput)) ||
         this.stashedMessages.get(sessionName)?.some(sameInput) ||
         (live && !live.done && live.pendingMessages.some(sameInput))
       )
         return false;
+      const binding = message.launchPrompt?.[bootstrapBinding];
+      if (!binding?.dependency) return true;
       const receipt = restartInputReceipt(
         binding.dependency,
         sessionKey,

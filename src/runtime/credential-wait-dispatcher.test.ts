@@ -15,6 +15,7 @@ import {
 import { dbCompleteTask, dbCreateTask, dbDispatchTask } from "../tasks/task-db.js";
 import {
   getDb,
+  dbGetDaemonRestartPendingMessages,
   dbGetDaemonRestartSessionSnapshot,
   dbListEligibleDaemonRestartSessionSnapshots,
   dbHasDaemonRestartResumeDelivery,
@@ -981,6 +982,87 @@ describe("a session whose start finds the credential pool empty", () => {
     }
   });
 
+  it.each(["ordinary", "bound"])("releases a pending-only successor once after a task, %s", async (kind) => {
+    const state = () => "active" as const;
+    const dispatcher = heldDispatcher(state);
+    const subscription = retainedSubscription(dispatcher, state);
+    const launch = spyOn(dispatcher, "startStreamingSession").mockResolvedValue();
+    const assignment = { sessionName: "main", agentId: "main", assignedBy: "test" };
+    const blocker = dbCreateTask({ title: "Blocker", instructions: "Finish" }).task;
+    dbDispatchTask(blocker.id, assignment);
+    const restartEpoch = "waiting-for-task";
+    const now = Date.now();
+    const follow = { prompt: "queued successor", deliveryBarrier: "after_task" as const };
+    const dependency = kind === "bound" ? admittedRoot() : undefined;
+    const successor = {
+      ...createQueuedRuntimeUserMessage(follow),
+      ...(dependency ? { retainedSupplement: true, bootstrapInput: { original: follow, dependency } } : {}),
+    };
+    dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: now });
+    dbRecordDaemonRestartSessionSnapshot({
+      restartEpoch,
+      sessionName: "main",
+      sessionKey: SESSION_KEY,
+      activity: "queued",
+      nonIdle: true,
+      stoppedAt: now,
+      lastActivityAt: now,
+      pendingMessages: [successor],
+    });
+    const wake = buildDaemonRestartResumePrompt({
+      restartEpoch,
+      sessionKey: SESSION_KEY,
+      reason: "test",
+      mode: "pending_only",
+    });
+    const ack = mock(() => {});
+    const send = () => (subscription as any).dispatchPrompt("main", wake, { ack, info: { streamSequence: 107 } });
+    const session = {
+      sessionKey: SESSION_KEY,
+      agentId: "main",
+      queryHandle: { provider: "codex" },
+      pendingMessages: [],
+      starting: false,
+      turnActive: false,
+      done: false,
+      abortController: new AbortController(),
+    } as unknown as RuntimeHostStreamingSession;
+    const generator = createRuntimeMessageGenerator({
+      sessionName: "main",
+      session,
+      stashedMessages: dispatcher.stashedMessages,
+    });
+    try {
+      await send();
+      await send();
+      expect(ack).toHaveBeenCalledTimes(2);
+      await dispatcher.startDeferredAfterTaskSessionIfDeliverable("main");
+      expect(launch).not.toHaveBeenCalled();
+      expect(dispatcher.deferredAfterTaskStarts.get("main")).toHaveLength(1);
+      dbUpsertDaemonRestartEpoch({ restartEpoch: "while-waiting", reason: "test", createdAt: now });
+      dispatcher.recordDaemonRestartSnapshot({ restartEpoch: "while-waiting", reason: "test" });
+      expect(dbGetDaemonRestartPendingMessages("while-waiting", SESSION_KEY)).toMatchObject([
+        { pendingId: successor.pendingId },
+      ]);
+      dbCompleteTask(blocker.id, { ...assignment, message: "done" });
+      await dispatcher.startDeferredAfterTaskSessionIfDeliverable("main");
+      await dispatcher.startDeferredAfterTaskSessionIfDeliverable("main");
+      expect(launch).toHaveBeenCalledTimes(1);
+      const queue = dispatcher.stashedMessages.get("main");
+      expect(queue).toHaveLength(1);
+      expect(queue?.[0]?.pendingId).toBe(successor.pendingId);
+      expect(queue?.[0]?.launchPrompt?.[bootstrapBinding]?.dependency).toBe(dependency);
+      expect((await generator.next()).value?.message.content).toBe(follow.prompt);
+      session.turnActive = false;
+      session.onTurnComplete?.();
+      session.done = true;
+      expect((await generator.next()).done).toBe(true);
+      expect(session.pendingMessages).toHaveLength(0);
+    } finally {
+      dispatcher.stopPoolReclaimer();
+    }
+  });
+
   it.each([
     "queued",
     "starting",
@@ -992,6 +1074,7 @@ describe("a session whose start finds the credential pool empty", () => {
     "after tool",
     "after tool with successor",
     "after tool with queue retry",
+    "after tool with lost queue ACK",
     "after tool with notice retry",
   ] as const)("keeps one authorized verification through a second restart, %s", async (phase) => {
     const receipt = admittedRoot();
@@ -1087,6 +1170,10 @@ describe("a session whose start finds the credential pool empty", () => {
         const published: RuntimeLaunchPrompt[] = [];
         let failQueue = phase === "after tool with queue retry";
         const retryNotice = phase === "after tool with notice retry";
+        const loseQueueAck = phase === "after tool with lost queue ACK";
+        const accepted = new Set<string>();
+        const pulls: string[] = [];
+        const queueAttempts: (string | undefined)[] = [];
         const noticeIds: (string | undefined)[] = [];
         const eligible = () => dbListEligibleDaemonRestartSessionSnapshots({ restartEpoch: "second" });
         const publish = (saved = dbGetDaemonRestartSessionSnapshot("second", SESSION_KEY)!) =>
@@ -1100,6 +1187,7 @@ describe("a session whose start finds the credential pool empty", () => {
               snapshot: saved,
             },
             {
+              reloadEligible: loseQueueAck ? () => eligible()[0] : undefined,
               hasDelivery: dbHasDaemonRestartResumeDelivery,
               markDelivered: dbMarkDaemonRestartResumeDelivered,
               isTerminalTaskSession: () => false,
@@ -1115,6 +1203,21 @@ describe("a session whose start finds the credential pool empty", () => {
                 }
                 if (failQueue && payload._daemonRestartResume?.pendingOnly)
                   throw new Error("queue publication refused");
+                if (loseQueueAck) {
+                  if (payload._daemonRestartResume?.pendingOnly) queueAttempts.push(options?.messageId);
+                  if (options?.messageId && accepted.has(options.messageId)) return;
+                  if (options?.messageId) accepted.add(options.messageId);
+                  published.push(payload);
+                  // The consumer can already finish before the publisher sees the timeout.
+                  await second.handlePrompt("main", payload);
+                  if (!payload._daemonRestartResume?.pendingOnly) return;
+                  for (const _message of published) {
+                    pulls.push(String((await generator.next()).value?.message.content));
+                    session.turnActive = false;
+                    session.onTurnComplete?.();
+                  }
+                  throw new Error("queue ACK lost after delivery");
+                }
                 published.push(payload);
               },
             },
@@ -1145,6 +1248,16 @@ describe("a session whose start finds the credential pool empty", () => {
         expect(published).toHaveLength(withSuccessor ? 2 : 1);
         expect(published[retryNotice ? 1 : 0]!._daemonRestartResume?.noticeOnly).toBe(true);
         if (withSuccessor) expect(published[retryNotice ? 0 : 1]!._daemonRestartResume?.pendingOnly).toBe(true);
+        if (loseQueueAck) {
+          expect(queueAttempts).toHaveLength(2);
+          expect(queueAttempts[0]).toBeTruthy();
+          expect(queueAttempts[1]).toBe(queueAttempts[0]);
+          expect(accepted.size).toBe(2);
+          expect(pulls).toEqual([published[0]!.prompt, "independent successor"]);
+          session.done = true;
+          expect((await generator.next()).done).toBe(true);
+          return;
+        }
         for (const payload of published) await second.handlePrompt("main", payload);
         const expected = published.map((payload) =>
           payload._daemonRestartResume?.noticeOnly ? payload.prompt : "independent successor",

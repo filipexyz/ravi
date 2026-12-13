@@ -354,6 +354,8 @@ export interface DaemonRestartSessionEventInput {
 }
 
 export interface DaemonRestartSessionEventDeps {
+  /** Recheck boot eligibility before a single retry of a partial publication. */
+  reloadEligible?(): DaemonRestartSessionSnapshotRecord | undefined;
   hasDelivery(restartEpoch: string, sessionKey: string): boolean;
   markDelivered(input: {
     restartEpoch: string;
@@ -439,6 +441,28 @@ export type DaemonRestartSessionEventOutcome =
  * published, tagged with whether it was a resume or a notice.
  */
 export async function deliverDaemonRestartSessionEvent(
+  input: DaemonRestartSessionEventInput,
+  deps: DaemonRestartSessionEventDeps,
+): Promise<DaemonRestartSessionEventOutcome> {
+  const outcome = await deliverRestartEventOnce(input, deps);
+  if (outcome.status !== "partial" || !input.snapshot) return outcome;
+  // Only retry from a fresh eligible snapshot with a receipt for the
+  // successful publication. A failed receipt write is ambiguous.
+  const remaining = deps.reloadEligible?.();
+  const attemptId = snapshotInterruptedAttemptId(input.snapshot);
+  if (
+    !remaining ||
+    remaining.sessionKey !== input.sessionKey ||
+    remaining.restartEpoch !== input.restartEpoch ||
+    !attemptId ||
+    snapshotInterruptedAttemptId(remaining) !== attemptId ||
+    (remaining.metadata?.loopNoticePendingFor !== attemptId && remaining.metadata?.loopNoticeDeliveredFor !== attemptId)
+  )
+    return outcome;
+  return deliverRestartEventOnce({ ...input, snapshot: remaining }, deps);
+}
+
+async function deliverRestartEventOnce(
   input: DaemonRestartSessionEventInput,
   deps: DaemonRestartSessionEventDeps,
 ): Promise<DaemonRestartSessionEventOutcome> {
