@@ -37,6 +37,8 @@ import {
   dbGetContext,
   dbListDeferredUpdateQueues,
   dbListPendingRestartAcks,
+  dbSavePendingRestartAck,
+  dbConfirmRestartPublication,
   dbGetDaemonRestartPendingMessages,
   getDb,
   dbGetDaemonRestartSessionSnapshot,
@@ -1778,6 +1780,70 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
         expect(dbHasDaemonRestartResumeDelivery("new-1", sessionKey)).toBe(mode === "ack");
         expect(dbHasDaemonRestartResumeDelivery("new-2", sessionKey)).toBe(false);
       });
+
+      it.each(["ack", "admission", "receipt failure"] as const)(
+        "preserves orphan acceptance during delayed settlement (%s)",
+        async (witness) => {
+          const sent: string[] = [];
+          const s = scenario({
+            partialStop: true,
+            expired: true,
+            task: true,
+            onPublish: async (name, id, payload, confirm) => {
+              if (name !== sessionName || !id?.startsWith("orphan:")) return;
+              sent.push(id);
+              if (witness === "ack") confirm!();
+              else
+                dbConfirmRestartPublication(payload!._daemonRestartResume!.restartEpoch, sessionKey, "resume", {
+                  sessionName,
+                  agentId: "dev",
+                });
+              throw new Error("transport failed after acceptance");
+            },
+          });
+          const prior = s.f.snapshot.restartEpoch;
+          if (witness === "receipt failure") {
+            getDb().exec(`CREATE TEMP TRIGGER delay_orphan BEFORE UPDATE ON daemon_restart_resume_deliveries
+              WHEN OLD.decision_reason='orphan_reserved' BEGIN SELECT RAISE(ABORT,'delay receipt'); END`);
+          } else {
+            dbSavePendingRestartAck({
+              restartEpoch: prior,
+              sessionKey,
+              sessionName,
+              agentId: "dev",
+              deliveryKind: "notice",
+              decisionReason: "no_snapshot",
+              bootStartedAt: s.now - 20000,
+              deliveredAt: 0,
+              orphan: false,
+              awaitingConfirmationSince: s.now - 20000,
+            });
+          }
+          try {
+            await s.boot("other");
+            expect(sent).toEqual(["orphan:" + s.f.attemptId]);
+            expect(dbListPendingRestartAcks().find((row) => row.restartEpoch === "new-1")).toMatchObject({
+              awaitingConfirmationSince: null,
+            });
+            expect(reports()).toEqual([]);
+            expect(getRuntimeRecoveryClaimByCandidate("attempt:" + s.f.attemptId)).toMatchObject({
+              status: "applied",
+              result: { delivered: true, restartEpoch: "new-1" },
+            });
+          } finally {
+            if (witness === "receipt failure") getDb().exec("DROP TRIGGER delay_orphan");
+          }
+          if (witness !== "receipt failure")
+            expect(dbConfirmRestartPublication(prior, sessionKey, "notice")).toBe(true);
+          await s.tick();
+          await s.boot("other");
+          expect(dbListPendingRestartAcks()).toEqual([]);
+          expect(sent).toEqual(["orphan:" + s.f.attemptId]);
+          expect(reports()).toEqual([
+            { owner: sessionKey, id: "lost", epoch: "new-1", reason: "reported_by_restart_turn" },
+          ]);
+        },
+      );
 
       it.each(["ack", "withdraw", "refuse"] as const)(
         "retains ordinary orphan task ownership across boots (%s)",
