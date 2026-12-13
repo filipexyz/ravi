@@ -2194,21 +2194,7 @@
       "count": 1
     },
     {
-      "id": "src/hooks/gh-follow-pending.ts:07c422a62374ce2f7d8b3b03",
-      "file": "src/hooks/gh-follow-pending.ts",
-      "boundary": "hooks",
-      "rule": "catch-without-binding",
-      "count": 1
-    },
-    {
       "id": "src/hooks/gh-follow-sweep.ts:6136337e8208a653f431fa70",
-      "file": "src/hooks/gh-follow-sweep.ts",
-      "boundary": "hooks",
-      "rule": "catch-without-binding",
-      "count": 1
-    },
-    {
-      "id": "src/hooks/gh-follow-sweep.ts:8c3f1ef822281326b679b66b",
       "file": "src/hooks/gh-follow-sweep.ts",
       "boundary": "hooks",
       "rule": "catch-without-binding",
@@ -5435,13 +5421,6 @@
       "count": 1
     },
     {
-      "id": "src/watch/local-state.ts:e486db63f0b7728d2d99eecc",
-      "file": "src/watch/local-state.ts",
-      "boundary": "watch",
-      "rule": "catch-without-binding",
-      "count": 1
-    },
-    {
       "id": "src/watch/watch-db.ts:299bfdf9084d0f889300e91f",
       "file": "src/watch/watch-db.ts",
       "boundary": "watch",
@@ -5590,7 +5569,7 @@
     }
   ],
   "totals": {
-    "violations": 836,
+    "violations": 833,
     "byDirectory": {
       "src/access": 2,
       "src/adapters": 2,
@@ -5624,7 +5603,7 @@
       "src/eval": 3,
       "src/events": 1,
       "src/hooks-runtime": 1,
-      "src/hooks": 11,
+      "src/hooks": 9,
       "src/identity-link": 7,
       "src/identity": 2,
       "src/image": 1,
@@ -5678,7 +5657,7 @@
       "src/tui/hooks": 5,
       "src/tui/lib": 2,
       "src/utils": 2,
-      "src/watch": 5,
+      "src/watch": 4,
       "src/webhooks": 9,
       "src/whatsapp-overlay": 7,
       "src/work-objects/adapters": 1,

@@ -678,6 +678,13 @@ export type RuntimeEvent =
       toolUse: RuntimeToolUse;
       rawEvent?: Record<string, unknown>;
     } & RuntimeEventBase)
+  // In-process only. A host-approved edit after tool.started, before any transport wrapper.
+  | ({
+      type: "tool.command_rewritten";
+      toolUseId: string;
+      originalCommand: string;
+      command: string;
+    } & RuntimeEventBase)
   | ({
       type: "tool.progress";
       toolUseId: string;
