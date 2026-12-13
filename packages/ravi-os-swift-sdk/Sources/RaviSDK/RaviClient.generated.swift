@@ -2731,9 +2731,10 @@ public struct ContextNamespace: Sendable {
     return try await transport.call(groupSegments: ["context"], command: "codex-bash-hook", body: requestBody, as: ContextCodexBashHookReturn.self)
   }
 
-  public func info(_ contextId: String) async throws -> ContextInfoReturn {
+  public func info(_ contextId: String, _ options: ContextInfoOptions = .init()) async throws -> ContextInfoReturn {
     var requestBody: [String: RaviJSON] = [:]
     requestBody["contextId"] = try RaviJSON.fromEncodable(contextId)
+    try options.encodeBody(into: &requestBody)
     return try await transport.call(groupSegments: ["context"], command: "info", body: requestBody, as: ContextInfoReturn.self)
   }
 

@@ -11189,57 +11189,21 @@ class ContextCredentialsSetDefaultReturn {
 
 ContextCredentialsSetDefaultReturn contextCredentialsSetDefaultReturnFromJson(Object? json) => ContextCredentialsSetDefaultReturn.fromJsonValue(json);
 
-class ContextInfoReturn {
-  const ContextInfoReturn({required this.agentId, required this.capabilities, required this.capabilitiesCount, required this.contextId, required this.createdAt, required this.expiresAt, required this.issuanceMode, required this.issuedFor, required this.kind, required this.lastUsedAt, required this.lineage, required this.metadata, required this.parentContextId, required this.revokedAt, required this.sessionKey, required this.sessionName, required this.source, required this.status});
+class ContextInfoOptions {
+  const ContextInfoOptions({this.originMessage});
 
-  final RaviJson agentId;
-  final List<RaviJson> capabilities;
-  final double capabilitiesCount;
-  final String contextId;
-  final double createdAt;
-  final RaviJson expiresAt;
-  final RaviJson issuanceMode;
-  final RaviJson issuedFor;
-  final String kind;
-  final RaviJson lastUsedAt;
-  final RaviJson lineage;
-  final RaviJson metadata;
-  final RaviJson parentContextId;
-  final RaviJson revokedAt;
-  final RaviJson sessionKey;
-  final RaviJson sessionName;
-  final RaviJson source;
-  final String status;
+  final bool? originMessage;
 
-  factory ContextInfoReturn.fromJson(Map<String, Object?> json) {
-    return ContextInfoReturn(
-      agentId: RaviJson.from(json["agentId"]),
-      capabilities: raviJsonAsList(json["capabilities"], RaviJson.from),
-      capabilitiesCount: raviJsonAsDouble(json["capabilitiesCount"]),
-      contextId: raviJsonAsString(json["contextId"]),
-      createdAt: raviJsonAsDouble(json["createdAt"]),
-      expiresAt: RaviJson.from(json["expiresAt"]),
-      issuanceMode: RaviJson.from(json["issuanceMode"]),
-      issuedFor: RaviJson.from(json["issuedFor"]),
-      kind: raviJsonAsString(json["kind"]),
-      lastUsedAt: RaviJson.from(json["lastUsedAt"]),
-      lineage: RaviJson.from(json["lineage"]),
-      metadata: RaviJson.from(json["metadata"]),
-      parentContextId: RaviJson.from(json["parentContextId"]),
-      revokedAt: RaviJson.from(json["revokedAt"]),
-      sessionKey: RaviJson.from(json["sessionKey"]),
-      sessionName: RaviJson.from(json["sessionName"]),
-      source: RaviJson.from(json["source"]),
-      status: raviJsonAsString(json["status"]),
-    );
-  }
-
-  static ContextInfoReturn fromJsonValue(Object? json) {
-    return ContextInfoReturn.fromJson(raviJsonObject(json, "ContextInfoReturn"));
+  void encodeBody(Map<String, RaviJson> into) {
+    if (originMessage != null) {
+      into["originMessage"] = RaviJson.from(originMessage);
+    }
   }
 }
 
-ContextInfoReturn contextInfoReturnFromJson(Object? json) => ContextInfoReturn.fromJsonValue(json);
+typedef ContextInfoReturn = RaviJson;
+
+ContextInfoReturn contextInfoReturnFromJson(Object? json) => RaviJson.from(json);
 
 class ContextIssueOptions {
   const ContextIssueOptions({this.allow, this.asAgent, this.asSessionKey, this.asSessionName, this.inherit, this.ttl, this.withSessionActor});

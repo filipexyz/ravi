@@ -4467,11 +4467,13 @@ export class RaviClient {
       }
     },
     /** Show full runtime context details without exposing the context key */
-    info: async (contextId: string): Promise<ContextInfoReturn> => {
+    info: async (contextId: string, options?: {
+      originMessage?: boolean;
+    }): Promise<ContextInfoReturn> => {
       return this.transport.call({
         groupSegments: ["context"],
         command: "info",
-        body: { contextId },
+        body: { contextId, ...(options ?? {}) },
       });
     },
     /** Issue a least-privilege child context for an external CLI */

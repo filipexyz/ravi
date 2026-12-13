@@ -167,7 +167,29 @@ export const contextListReturnSchema = z
   })
   .strict();
 
-export const contextInfoReturnSchema = contextDetailReturnSchema;
+export const contextInfoReturnSchema = z.union([
+  contextDetailReturnSchema,
+  z
+    .object({
+      originMessage: z
+        .object({
+          id: z.number().int().positive(),
+          text: z.string(),
+          role: z.literal("user"),
+          source: z
+            .object({
+              agentId: z.string(),
+              channel: z.string(),
+              accountId: z.string(),
+              chatId: z.string(),
+              sourceMessageId: z.string(),
+            })
+            .strict(),
+        })
+        .strict(),
+    })
+    .strict(),
+]);
 
 export const contextWhoamiReturnSchema = contextDetailReturnSchema;
 

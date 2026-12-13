@@ -3646,9 +3646,10 @@ class ContextNamespace {
     );
   }
 
-  Future<ContextInfoReturn> info(String contextId) async {
+  Future<ContextInfoReturn> info(String contextId, [ContextInfoOptions options = const ContextInfoOptions()]) async {
     final requestBody = <String, RaviJson>{};
     requestBody["contextId"] = RaviJson.from(contextId);
+    options.encodeBody(requestBody);
     return _transport.callJson(
       groupSegments: const ["context"],
       command: "info",

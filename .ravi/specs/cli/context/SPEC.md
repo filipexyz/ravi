@@ -41,7 +41,7 @@ invariant stronger than most: context keys (`rctx_*`) ARE credentials.
    `{success:false, op, error:{code, message, retryable, suggestedAction, suggestions?}}`.
 2. Exit codes MUST follow the taxonomy: `0` success · `1` error (not-found) ·
    `2` usage error · `3` blocked by policy (write brake).
-3. `context info`, `context lineage` and `context revoke` on an unknown id MUST
+3. Ordinary `context info`, `context lineage` and `context revoke` on an unknown id MUST
    exit 1 with `CONTEXT_NOT_FOUND` and up to 3 `suggestions` built from context
    IDs only.
 4. `context credentials remove` and `context credentials set-default` on an
@@ -565,6 +565,35 @@ Under Bun `realpathSync` (and `.native`, and the async `realpath`) BLOCK the who
 | cleanup-agent-runtime | destructive (revokes stale contexts) | pre-existing dry-run default + `--revoke` (equivalent, documented) |
 | credentials add / set-default | reversible local-store writes | not braked (declared) |
 | issue | mints a revocable child context (reverse path: revoke) | not braked (declared) |
+
+## Active human origin
+
+`context info <turnContextId> --origin-message --json` MUST be a separate
+projection for the trusted local CLI host. The ID names the active
+`turn-runtime` context. The host MUST already pass both command checks
+(`context info` and `sessions read`) and have access to the bound session.
+An app, turn, gateway, job, tool, delegated credential or unresolved default
+MUST NOT gain the projection, even with admin or a context read grant.
+
+Use only a direct, resolved human turn with one fresh input. The latest
+running adapter request MUST match the live context, executor, session,
+source and verified person. Check the active subscription and canonical
+message, including the thread, contact and platform identity. Bind the text
+before provider transformations by its digest. A replay or batch has no
+such binding. Older or incomplete records MUST fail closed.
+
+Select user rows in the session journal by session name, agent, channel,
+account, chat and provider message ID **before** limiting to two. Exactly
+one matching row MUST exist, pass the reset boundary and agree with the
+digest. Recheck authority and the binding after reading. Never use a recent
+window, metadata, provider prompt or another chat as a substitute.
+
+Return only `originMessage` with journal ID, text, role `user` and source
+(`agentId`, `channel`, `accountId`, `chatId`, `sourceMessageId`). Refuse
+unproven or sensitive origins with `ORIGIN_UNPROVEN` without suggestions
+or a transcript. Command authorization may reject the call earlier.
+This read can be repeated while the turn is live. The consumer owns
+idempotency and must revalidate before acting.
 
 ## Official error cases
 

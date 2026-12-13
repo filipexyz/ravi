@@ -1,3 +1,4 @@
+import { readTurnOriginMessage } from "../turn-origin-message.js";
 import { runtimeCommandSource } from "../../runtime/context-source.js";
 import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 import "reflect-metadata";
@@ -284,7 +285,26 @@ export class ContextCommands {
   info(
     @Arg("contextId", { description: "Context ID to inspect" }) contextId: string,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson = false,
+    @Option({
+      flags: "--origin-message",
+      description: "Local host only. Return only the active human turn's unique journal message (requires --json)",
+    })
+    originMessage = false,
   ) {
+    if (originMessage) {
+      const message = asJson === true && originMessage === true && readTurnOriginMessage(contextId);
+      if (!message) {
+        const reason = "A unique active human origin is unavailable to this caller.";
+        contractFail("context info", "ORIGIN_UNPROVEN", reason, {
+          asJson,
+          diagnostic: errorDiagnostic(reason, { operation: "context info" }),
+          details: { suggestedAction: "Use --json on the authorized local host during the original turn." },
+        });
+      }
+      const payload = { originMessage: message };
+      this.printJson(payload);
+      return payload;
+    }
     const context = dbGetContext(contextId);
     if (!context) {
       failContextNotFound("context info", contextId, asJson);

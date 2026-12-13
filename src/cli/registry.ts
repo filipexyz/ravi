@@ -32,12 +32,13 @@ import { isCloudAuthError } from "../cloud-auth/errors.js";
 import { cloudErrorToContractError, commandOperation, renderCloudContractError } from "./cloud-error-contract.js";
 import { enforceCliCommandAuthorization, redactCommandAccessInput } from "./command-access.js";
 import { callerProcessCostHeaders, cliProcessUptimeMs, emitCliAuditEvent, readCliProcessCost } from "./audit.js";
-import { getContext, runWithContext } from "./context.js";
+import { runWithContext } from "./context.js";
 import { omitRenderingFlags } from "./registry-snapshot.js";
 import {
   createLocalCredentialOperatorContext,
   isLocalCredentialCommand,
   isLocalRecoveryCommand,
+  localCliContext,
   usesOperatorRecoveryPath,
 } from "./operator-runtime.js";
 import {
@@ -329,7 +330,7 @@ function registerCommand(
       ? createLocalCredentialOperatorContext()
       : localRecovery
         ? {}
-        : (getContext() ?? {});
+        : localCliContext();
     await runWithContext(handlerContext, async () => {
       const accessResult = enforceCliCommandAuthorization({
         group: groupName,

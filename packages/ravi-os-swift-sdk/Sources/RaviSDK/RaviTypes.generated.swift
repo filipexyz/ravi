@@ -13307,68 +13307,25 @@ public struct ContextCredentialsSetDefaultReturn: Codable, Sendable {
   }
 }
 
-public struct ContextInfoReturn: Codable, Sendable {
-  public var agentId: RaviJSON
-  public var capabilities: [RaviJSON]
-  public var capabilitiesCount: Double
-  public var contextId: String
-  public var createdAt: Double
-  public var expiresAt: RaviJSON
-  public var issuanceMode: RaviJSON
-  public var issuedFor: RaviJSON
-  public var kind: String
-  public var lastUsedAt: RaviJSON
-  public var lineage: RaviJSON
-  public var metadata: RaviJSON
-  public var parentContextId: RaviJSON
-  public var revokedAt: RaviJSON
-  public var sessionKey: RaviJSON
-  public var sessionName: RaviJSON
-  public var source: RaviJSON
-  public var status: String
+public struct ContextInfoOptions: Codable, Sendable {
+  public var originMessage: Bool?
 
-  public init(agentId: RaviJSON, capabilities: [RaviJSON], capabilitiesCount: Double, contextId: String, createdAt: Double, expiresAt: RaviJSON, issuanceMode: RaviJSON, issuedFor: RaviJSON, kind: String, lastUsedAt: RaviJSON, lineage: RaviJSON, metadata: RaviJSON, parentContextId: RaviJSON, revokedAt: RaviJSON, sessionKey: RaviJSON, sessionName: RaviJSON, source: RaviJSON, status: String) {
-    self.agentId = agentId
-    self.capabilities = capabilities
-    self.capabilitiesCount = capabilitiesCount
-    self.contextId = contextId
-    self.createdAt = createdAt
-    self.expiresAt = expiresAt
-    self.issuanceMode = issuanceMode
-    self.issuedFor = issuedFor
-    self.kind = kind
-    self.lastUsedAt = lastUsedAt
-    self.lineage = lineage
-    self.metadata = metadata
-    self.parentContextId = parentContextId
-    self.revokedAt = revokedAt
-    self.sessionKey = sessionKey
-    self.sessionName = sessionName
-    self.source = source
-    self.status = status
+  public init(originMessage: Bool? = nil) {
+    self.originMessage = originMessage
   }
 
   enum CodingKeys: String, CodingKey {
-    case agentId = "agentId"
-    case capabilities = "capabilities"
-    case capabilitiesCount = "capabilitiesCount"
-    case contextId = "contextId"
-    case createdAt = "createdAt"
-    case expiresAt = "expiresAt"
-    case issuanceMode = "issuanceMode"
-    case issuedFor = "issuedFor"
-    case kind = "kind"
-    case lastUsedAt = "lastUsedAt"
-    case lineage = "lineage"
-    case metadata = "metadata"
-    case parentContextId = "parentContextId"
-    case revokedAt = "revokedAt"
-    case sessionKey = "sessionKey"
-    case sessionName = "sessionName"
-    case source = "source"
-    case status = "status"
+    case originMessage = "originMessage"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.originMessage {
+      body["originMessage"] = try RaviJSON.fromEncodable(value)
+    }
   }
 }
+
+public typealias ContextInfoReturn = RaviJSON
 
 public struct ContextIssueOptions: Codable, Sendable {
   public var allow: String?
