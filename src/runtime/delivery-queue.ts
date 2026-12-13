@@ -246,12 +246,15 @@ export function prepareRuntimeInterruptSuccessor(
   if (session.currentTurnSuperseded || session.interrupted) return null;
   const activePendingIds = new Set(session.currentTurnPendingIds ?? []);
   if (activePendingIds.size === 0) return null;
-  // Supersession cannot fold a note carrier into another user's envelope.
+  // Supersession cannot fold a supplement or note carrier into another user's envelope.
   // Keep both atoms in place until the provider acknowledges the first.
   if (
     session.currentTurnProviderAcknowledged !== true &&
     session.pendingMessages.some(
-      (message) => message.boundNotes?.length && message.pendingId && activePendingIds.has(message.pendingId),
+      (message) =>
+        (message.retainedSupplement || message.boundNotes?.length) &&
+        message.pendingId &&
+        activePendingIds.has(message.pendingId),
     )
   )
     return null;
@@ -1450,7 +1453,9 @@ export async function* createRuntimeMessageGenerator({
         settlePromptTransform(sessionName, promptTransform, "release", cancelled ?? "notes changed");
         if (session.currentCrashRecoveryAttemptId) {
           if (!onBootstrapCancelled) return;
-          await onBootstrapCancelled(session.currentCrashRecoveryAttemptId, cancelled ?? "bound_notes_changed");
+          const attemptId = session.currentCrashRecoveryAttemptId;
+          await onBootstrapCancelled(attemptId, cancelled ?? "bound_notes_changed");
+          if (session.currentCrashRecoveryAttemptId && session.currentCrashRecoveryAttemptId !== attemptId) return;
           session.currentCrashRecoveryAttemptId = undefined;
         }
         session.currentTraceTurnId = undefined;

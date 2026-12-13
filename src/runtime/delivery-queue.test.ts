@@ -105,24 +105,28 @@ describe("runtime turn reader", () => {
 });
 
 describe("runtime delivery queue", () => {
-  it("keeps both inputs intact until the provider acknowledges a note carrier", () => {
-    const carrier = createQueuedRuntimeUserMessage(channelPrompt("carrier", "first-turn"));
-    carrier.boundNotes = [channelPrompt("detail", "note")];
-    const successor = createQueuedRuntimeUserMessage(channelPrompt("successor", "second-turn"));
-    const session = makeStreamingSession({
-      pendingMessages: [carrier, successor],
-      turnActive: true,
-      currentTurnPendingIds: [carrier.pendingId!],
-      currentTurnProviderAcknowledged: false,
-      currentSource: carrier.launchPrompt?.source,
-    });
-    expect(prepareRuntimeInterruptSuccessor("queue-fixture", session)).toBeNull();
-    expect(session.pendingMessages).toEqual([carrier, successor]);
-    session.currentTurnProviderAcknowledged = true;
-    expect(prepareRuntimeInterruptSuccessor("queue-fixture", session)?.message).toBe(successor);
-    expect(successor.boundNotes).toBeUndefined();
-    expect(successor.message.content).toBe("successor");
-  });
+  it.each(["note carrier", "retained supplement"])(
+    "keeps both inputs intact until the provider acknowledges a %s",
+    (kind) => {
+      const carrier = createQueuedRuntimeUserMessage(channelPrompt("carrier", "first-turn"));
+      if (kind === "retained supplement") carrier.retainedSupplement = true;
+      else carrier.boundNotes = [channelPrompt("detail", "note")];
+      const successor = createQueuedRuntimeUserMessage(channelPrompt("successor", "second-turn"));
+      const session = makeStreamingSession({
+        pendingMessages: [carrier, successor],
+        turnActive: true,
+        currentTurnPendingIds: [carrier.pendingId!],
+        currentTurnProviderAcknowledged: false,
+        currentSource: carrier.launchPrompt?.source,
+      });
+      expect(prepareRuntimeInterruptSuccessor("queue-fixture", session)).toBeNull();
+      expect(session.pendingMessages).toEqual([carrier, successor]);
+      session.currentTurnProviderAcknowledged = true;
+      expect(prepareRuntimeInterruptSuccessor("queue-fixture", session)?.message).toBe(successor);
+      expect(successor.boundNotes).toBeUndefined();
+      expect(successor.message.content).toBe("successor");
+    },
+  );
 
   for (const acknowledged of [false, true]) {
     it(`a message superseded before the provider acknowledged its turn rides with the successor (acknowledged=${acknowledged})`, async () => {

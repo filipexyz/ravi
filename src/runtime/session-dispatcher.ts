@@ -674,6 +674,15 @@ export class RuntimeSessionDispatcher {
     }
 
     for (const [sessionName, starts] of this.deferredAfterTaskStarts) {
+      const onlyPending = starts.every(
+        ({ prompt, restartMessages }) => restartMessages && prompt._daemonRestartResume?.pendingOnly,
+      );
+      if (onlyPending) {
+        const snapshot = getAccumulator(sessionName, { activity: "queued" });
+        if (!snapshot.nonIdle && snapshot.pendingMessages.length === 0 && !snapshot.metadata.turnActive) {
+          snapshot.metadata[CRASH_RECOVERY_RESTART_RESUME_MODE_METADATA_KEY] = "pending_only";
+        }
+      }
       for (const { prompt, restartMessages } of starts) {
         if (restartMessages) {
           const snapshot = getAccumulator(sessionName, { activity: "queued", metadata: { deferredAfterTask: true } });
@@ -1143,17 +1152,29 @@ export class RuntimeSessionDispatcher {
 
     this.deferredAfterTaskStarts.delete(sessionName);
 
-    if (!this.streamingSessions.has(sessionName)) {
-      // Only the envelope is used for launch. Its original inputs are what
-      // the generator drains, including their individual callers and IDs.
-      if (first.restartMessages) {
-        appendUniqueRuntimeMessagesToStash(sessionName, first.restartMessages, this.stashedMessages);
+    let launch = !this.streamingSessions.has(sessionName);
+    for (const start of queued) {
+      let { prompt, restartMessages } = start;
+      if (restartMessages) {
+        // A held envelope can inherit the binding of the last input. Rebuild
+        // from the surviving atoms so an archived tail cannot veto the head.
+        restartMessages = restartMessages.filter(isCurrentBootstrapInput);
+        for (const message of restartMessages) message.refreshBoundNotes?.(message);
+        const refreshed = buildStashedRestartPrompt(restartMessages);
+        if (!refreshed) continue;
+        prompt = {
+          ...refreshed,
+          _daemonRestartResume: prompt._daemonRestartResume,
+          _modelBrokerTurnId: prompt._modelBrokerTurnId,
+        };
       }
-      await this.startStreamingSession(sessionName, first.prompt);
-      queued.shift();
-    }
-    for (const { prompt, restartMessages } of queued) {
-      await this.handlePromptImmediate(sessionName, prompt, undefined, restartMessages);
+      if (launch) {
+        if (restartMessages) appendUniqueRuntimeMessagesToStash(sessionName, restartMessages, this.stashedMessages);
+        await this.startStreamingSession(sessionName, prompt);
+        launch = false;
+      } else {
+        await this.handlePromptImmediate(sessionName, prompt, undefined, restartMessages);
+      }
     }
   }
 
@@ -1363,17 +1384,12 @@ export class RuntimeSessionDispatcher {
       if (!preparedRestart) return;
       prompt = preparedRestart.prompt;
       daemonRestartMessages = preparedRestart.messages;
-      if (existing && !existing.done) {
-        // Keep every persisted atom on the live queue before any model/provider
-        // restart decision. If the runtime must be replaced, the normal stash
-        // path carries these exact atoms into the replacement session.
-        appendUniqueRuntimeMessages(existing.pendingMessages, daemonRestartMessages);
-      }
     }
-    // The transport owns cold inputs through planning. A live session may
-    // appear while planning and require replacement instead of a cold start.
-    const coldInputs = !existing || existing.done ? daemonRestartMessages : undefined;
+    // Keep ownership with the transport until admission. Both live enqueue
+    // paths append the actual atoms when waking the adapter. A replacement
+    // start takes them here, after planning, just like a cold start.
     const startForPrompt = async (retainReleasedSlot: boolean) => {
+      const coldInputs = daemonRestartMessages;
       if (!coldInputs) return this.startStreamingSession(sessionName, prompt, { retainReleasedSlot });
       const previousLength = this.stashedMessages.get(sessionName)?.length ?? 0;
       const queued = appendUniqueRuntimeMessagesToStash(sessionName, coldInputs, this.stashedMessages);
@@ -1437,6 +1453,20 @@ export class RuntimeSessionDispatcher {
       return;
     }
     const consumedNotes: { index: number; note: string | RuntimeLaunchPrompt }[] = [];
+    const restoreConsumedNotes = () => {
+      if (consumedNotes.length) {
+        const held = [...(this.heldSkipTurnMessages.get(sessionName) ?? [])];
+        for (const { index, note } of consumedNotes) held.splice(index, 0, note);
+        const current = held.filter(
+          (note) =>
+            typeof note === "string" ||
+            (isCurrentBootstrapInput({ launchPrompt: note }) &&
+              (!note[heldNoteId] || isHeldNoteAvailable(note[heldNoteId]))),
+        );
+        if (current.length) this.heldSkipTurnMessages.set(sessionName, current);
+        else this.heldSkipTurnMessages.delete(sessionName);
+      }
+    };
     prompt = this.consumeHeldSkipTurnMessages(sessionName, prompt, consumedNotes);
     // After held `!!` text joins the turn, so the Knowledge line sits right
     // under the surface hint, above everything the model reads this turn.
@@ -1549,12 +1579,17 @@ export class RuntimeSessionDispatcher {
       return;
     }
     const modelBrokerTurnId = prompt._modelBrokerTurnId ?? createSessionTraceTurnId();
-    modelBrokerPlan = await planRuntimeModelBrokerRoute({
-      agent,
-      sessionKey: sessionEntry?.sessionKey ?? sessionName,
-      turnId: modelBrokerTurnId,
-      globalRequiredSetting: dbGetSetting(MODEL_BROKER_REQUIRED_SETTING) ?? undefined,
-    });
+    try {
+      modelBrokerPlan = await planRuntimeModelBrokerRoute({
+        agent,
+        sessionKey: sessionEntry?.sessionKey ?? sessionName,
+        turnId: modelBrokerTurnId,
+        globalRequiredSetting: dbGetSetting(MODEL_BROKER_REQUIRED_SETTING) ?? undefined,
+      });
+    } catch (error) {
+      restoreConsumedNotes();
+      throw error;
+    }
     if (modelBrokerPlan && prompt._modelBrokerTurnId !== modelBrokerTurnId) {
       prompt = { ...prompt, _modelBrokerTurnId: modelBrokerTurnId };
     }
@@ -2149,17 +2184,7 @@ export class RuntimeSessionDispatcher {
       await startForPrompt(retainReleasedSlot);
     } catch (error) {
       if (error instanceof RuntimeStartCapacityError) {
-        // These atoms were consumed only to compose this attempt. Keep them for
-        // the redelivered original, which has not entered the provider.
-        if (consumedNotes.length) {
-          const held = [...(this.heldSkipTurnMessages.get(sessionName) ?? [])];
-          for (const { index, note } of consumedNotes) held.splice(index, 0, note);
-          const current = held.filter(
-            (note) => typeof note === "string" || isCurrentBootstrapInput({ launchPrompt: note }),
-          );
-          if (current.length) this.heldSkipTurnMessages.set(sessionName, current);
-          else this.heldSkipTurnMessages.delete(sessionName);
-        }
+        restoreConsumedNotes();
         if (bootstrapBeforeAdmission) this.deferredBootstraps.set(sessionName, bootstrapBeforeAdmission);
       }
       throw error;

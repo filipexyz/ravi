@@ -269,7 +269,7 @@ export interface OrphanedRestartTurnDeps {
   deliver(input: {
     verdict: RestartAttemptVerdict & { kind: "resume" | "notice" };
     sessionName: string;
-  }): Promise<boolean>;
+  }): Promise<boolean | "uncertain">;
 }
 
 export interface OrphanedRestartTurnOutcome {
@@ -435,14 +435,22 @@ export async function recoverOrphanedRestartTurns(
         });
         continue;
       }
-      let delivered = true;
-      if (plan.verdict && sessionName) {
-        delivered = await deps.deliver({ verdict: plan.verdict, sessionName });
-      }
+      const publication =
+        plan.verdict && sessionName ? await deps.deliver({ verdict: plan.verdict, sessionName }) : true;
+      const delivered = publication === true;
+      // A missing ACK is not proof of delivery. A later consumer can still
+      // prove the exact interrupted input against the original host claim.
+      const uncertain = publication === "uncertain";
       deps.completeClaim({
         claimId: claim.claimId,
         status: delivered ? "applied" : "failed",
-        result: { action: plan.action, reasonCode: plan.reasonCode, delivered, restartEpoch: input.restartEpoch },
+        result: {
+          action: plan.action,
+          reasonCode: plan.reasonCode,
+          delivered,
+          restartEpoch: input.restartEpoch,
+          ...(uncertain ? { publicationUncertain: true } : {}),
+        },
       });
       if (!plan.verdict) {
         outcome.skipped.push({ sessionKey: attempt.sessionKey, attemptId: attempt.attemptId, reason: plan.reasonCode });
@@ -450,7 +458,7 @@ export async function recoverOrphanedRestartTurns(
         outcome.skipped.push({
           sessionKey: attempt.sessionKey,
           attemptId: attempt.attemptId,
-          reason: "publish_failed",
+          reason: uncertain ? "publish_uncertain" : "publish_failed",
         });
       } else if (plan.verdict.kind === "resume") {
         outcome.resumed.push(sessionName as string);

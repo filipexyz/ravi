@@ -1300,7 +1300,9 @@ export function claimedRestartPendingIds(restartEpoch: string, sessionKey: strin
     JOIN runtime_turn_attempts a ON a.attempt_id = k.attempt_id AND a.session_key = k.session_key
     WHERE c.session_key = ? AND k.session_key = c.session_key AND c.attempt_id = k.attempt_id
       AND c.decision = 'resume' AND c.action = 'publish_verify_continue'
-      AND k.status IN ('claimed', 'applied') AND r.mode = 'apply'
+      AND (k.status IN ('claimed', 'applied')
+           OR (k.status = 'failed' AND json_type(k.result_json, '$.publicationUncertain') = 'true'))
+      AND r.mode = 'apply'
       AND json_extract(r.metadata_json, '$.kind') = 'daemon_restart_orphaned_turns'
       AND json_extract(r.metadata_json, '$.restartEpoch') = ?
     LIMIT 1`)

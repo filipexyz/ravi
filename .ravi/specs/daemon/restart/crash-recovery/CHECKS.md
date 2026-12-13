@@ -135,3 +135,4 @@ bun test src/daemon-stdin.test.ts
 bun run typecheck
 bun run build
 ```
+- Lose the publish ACK for a claimed orphan. After claim completion accept the exact delivered wake, reject a definite failure or different epoch and do not count an unknown result as confirmed. Snapshot a deferred pending-only successor and inspect its mode. Fail the loop notice twice with a delivered queue and expect partial status until success.

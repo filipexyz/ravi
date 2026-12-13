@@ -104,7 +104,11 @@ import { startCloudDeliveryRunner, stopCloudDeliveryRunner } from "./cloud-agent
 import { startCalendarAssistantRunner, stopCalendarAssistantRunner } from "./calendar/assistant-runner.js";
 import { createSessionAdapterBus } from "./adapters/index.js";
 import { resolveOmniConnection } from "./omni-config.js";
-import { ensureSessionPromptsStream, publishSessionPrompt } from "./omni/session-stream.js";
+import {
+  ensureSessionPromptsStream,
+  isSessionPromptPublishTimeoutError,
+  publishSessionPrompt,
+} from "./omni/session-stream.js";
 import { ensureRaviEventsStream } from "./events/audit-stream.js";
 import { startWebhookHttpServerFromEnv, type WebhookHttpServerHandle } from "./webhooks/http-server.js";
 import { startHostCliGateway, type HostCliGatewayHandle } from "./cli/host-cli-gateway.js";
@@ -1181,7 +1185,7 @@ async function recoverOrphanedRestartTurnsNow(restartInfo: RestartReasonInfo): P
 async function deliverOrphanedRestartTurn(
   restartInfo: RestartReasonInfo,
   input: Parameters<OrphanedRestartTurnDeps["deliver"]>[0],
-): Promise<boolean> {
+): Promise<boolean | "uncertain"> {
   const { verdict, sessionName } = input;
   const attempt = verdict.attempt;
   const payload = buildOrphanedRestartTurnInput({
@@ -1220,7 +1224,7 @@ async function deliverOrphanedRestartTurn(
     await publishSessionPrompt(sessionName, payload);
   } catch (error) {
     log.error("Failed to publish orphaned turn restart event", { ...context, error });
-    return false;
+    return isSessionPromptPublishTimeoutError(error) && error.mayHaveRun ? "uncertain" : false;
   }
   return true;
 }

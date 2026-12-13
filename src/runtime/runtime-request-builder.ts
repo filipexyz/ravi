@@ -1336,16 +1336,8 @@ async function buildRuntimeStartRequestInternal(
         completedAt,
         metadata: { terminalReason: reason, providerDelivered: false },
       });
-      const credential = credentialResolution.attemptBinding;
-      if (credential?.attemptId) {
-        if (credential.authMethod === "model-broker" && modelBroker) {
-          await reportAbandonedModelBrokerBinding(modelBroker, dbSessionKey);
-          credential.modelBrokerAttemptTerminal = true;
-        } else {
-          completeRuntimeCredentialAttempt(credential.attemptId, { status: "abandoned", metadata: { reason } });
-        }
-        credential.attemptId = undefined;
-      }
+      // Publish the durable terminal locally before yielding to broker feedback.
+      streamingSession.currentCrashRecoveryAttemptId = undefined;
       streamingSession.currentCrashRecoveryTerminal = {
         status: "aborted",
         completedAt,
@@ -1367,6 +1359,18 @@ async function buildRuntimeStartRequestInternal(
         completedAt,
         payloadJson: { providerDelivered: false },
       });
+      streamingSession.currentTraceTurnTerminalRecorded = true;
+      const credential = credentialResolution.attemptBinding;
+      if (credential?.attemptId) {
+        if (credential.authMethod === "model-broker" && modelBroker) {
+          credential.modelBrokerAttemptTerminal = true;
+          credential.attemptId = undefined;
+          await reportAbandonedModelBrokerBinding(modelBroker, dbSessionKey);
+        } else {
+          completeRuntimeCredentialAttempt(credential.attemptId, { status: "abandoned", metadata: { reason } });
+          credential.attemptId = undefined;
+        }
+      }
     },
     beforeTurnStart: (input) => {
       stopActiveContextLease?.();

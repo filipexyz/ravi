@@ -580,7 +580,7 @@ async function deliverRestartEventOnce(
         log.error("Restart loop notice published but its receipt write failed", { ...noticeContext, error });
       }
     }
-    if (retryNotice) return { status: noticeDelivered ? "delivered" : "failed", deliveryKind: "notice", decision };
+    if (retryNotice) return { status: noticeDelivered ? "delivered" : "partial", deliveryKind: "notice", decision };
   }
   let deliveryKind: DaemonRestartDeliveryKind;
   let payload: DaemonRestartPrompt;
