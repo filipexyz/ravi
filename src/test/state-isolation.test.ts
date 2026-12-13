@@ -109,7 +109,8 @@ describe("managed test context", () => {
   });
 
   it("refuses each turn marker before reading any value, even with disposable services", () => {
-    expect([...RAVI_RUNTIME_CONTEXT_ENV_KEYS].sort()).toEqual([...expectedMarkers].sort());
+    const actualMarkers: string[] = [...RAVI_RUNTIME_CONTEXT_ENV_KEYS];
+    expect(actualMarkers.sort()).toEqual([...expectedMarkers].sort());
     for (const key of expectedMarkers) {
       const env = { RAVI_STATE_DIR: "/fixture/state", NATS_URL: "disabled" };
       Object.defineProperty(env, key, {
