@@ -14,6 +14,7 @@ import {
 } from "./daemon-restart-resume.js";
 import { dbCompleteTask, dbCreateTask, dbDispatchTask } from "../tasks/task-db.js";
 import {
+  getDb,
   dbGetDaemonRestartSessionSnapshot,
   dbListEligibleDaemonRestartSessionSnapshots,
   dbHasDaemonRestartResumeDelivery,
@@ -693,6 +694,9 @@ describe("a session whose start finds the credential pool empty", () => {
     "alone duplicate drained",
     "successor duplicate queued",
     "successor duplicate drained",
+    "launcher failure duplicate drained",
+    "accepted then error duplicate drained",
+    "replacement duplicate drained",
     "alone closed",
     "alone archived",
     "alone previously held",
@@ -708,6 +712,7 @@ describe("a session whose start finds the credential pool empty", () => {
     const bootstrapState = () => (closed ? ("cancelled" as const) : ("active" as const));
     const dispatcher = heldDispatcher(bootstrapState);
     const subscription = retainedSubscription(dispatcher, bootstrapState);
+    const realStart = dispatcher.startStreamingSession.bind(dispatcher);
     const start = spyOn(dispatcher, "startStreamingSession").mockResolvedValue();
     const now = Date.now();
     const restartEpoch = "during-root";
@@ -772,6 +777,63 @@ describe("a session whose start finds the credential pool empty", () => {
       expect(retainedBootstrap(SESSION_KEY)?.item.id).toBe(receipt);
       if (mode === "alone archived") markLocalInboxItem(receipt, "archived");
       const ack = mock(() => {});
+      const session = {
+        sessionKey: SESSION_KEY,
+        agentId: "main",
+        queryHandle: { provider: "codex", interrupt: async () => {} },
+        pendingMessages: [],
+        starting: false,
+        turnActive: false,
+        done: false,
+        abortController: new AbortController(),
+      } as unknown as RuntimeHostStreamingSession;
+      if (mode === "accepted then error duplicate drained") {
+        const nak = mock(() => {});
+        start.mockImplementationOnce(async () => {
+          dispatcher.streamingSessions.set("main", session);
+          throw new Error("report failed after admission");
+        });
+        await (subscription as any).dispatchPrompt("main", wake, { ack, nak, info: { streamSequence: 42 } });
+        expect(nak).toHaveBeenCalledTimes(1);
+        expect(ack).not.toHaveBeenCalled();
+        expect(dispatcher.stashedMessages.get("main")).toHaveLength(2);
+      }
+      if (mode === "launcher failure duplicate drained") {
+        // Invalidate the preflight identity after the reservation. The real
+        // launcher rejects before installing a consumer or touching a provider.
+        const nak = mock(() => {});
+        start.mockImplementationOnce((name, prompt, options) =>
+          realStart(name, { ...prompt, _modelBrokerTurnId: "invalidated-route" }, options),
+        );
+        await (subscription as any).dispatchPrompt("main", wake, { ack, nak, info: { streamSequence: 42 } });
+        expect(start).toHaveBeenCalledTimes(1);
+        expect(nak).toHaveBeenCalledTimes(1);
+        expect(ack).not.toHaveBeenCalled();
+        expect(dispatcher.streamingSessions.has("main")).toBe(false);
+        expect(dispatcher.stashedMessages.has("main")).toBe(false);
+        start.mockClear();
+      }
+      if (mode === "replacement duplicate drained") {
+        // Another start installs an idle broker session during cold planning.
+        // The selected agent has no broker and must replace that session.
+        spyOn(modelBrokerPlanning, "planRuntimeModelBrokerRoute").mockImplementationOnce(async () => {
+          await Promise.resolve();
+          dispatcher.streamingSessions.set("main", {
+            sessionKey: SESSION_KEY,
+            agentId: "main",
+            currentModel: "sonnet",
+            queryHandle: { provider: "claude", interrupt: async () => {} },
+            currentRuntimeCredential: { authMethod: "model-broker" },
+            pendingMessages: [],
+            starting: false,
+            turnActive: false,
+            done: false,
+            abortController: new AbortController(),
+            lastActivity: Date.now(),
+          } as unknown as RuntimeHostStreamingSession);
+          return undefined;
+        });
+      }
       await (subscription as any).dispatchPrompt("main", wake, { ack, info: { streamSequence: 42 } });
       expect(ack).toHaveBeenCalledTimes(1);
       if (
@@ -793,6 +855,10 @@ describe("a session whose start finds the credential pool empty", () => {
         return;
       }
       expect(start).toHaveBeenCalledTimes(1);
+      if (mode === "replacement duplicate drained") {
+        expect(start.mock.calls[0]?.[2]?.retainReleasedSlot).toBe(true);
+        expect(dispatcher.streamingSessions.has("main")).toBe(false);
+      }
       const messages = dispatcher.stashedMessages.get("main")!;
       const texts = messages.map((m) => m.message.content);
       if (mode.endsWith("duplicate queued")) {
@@ -811,16 +877,6 @@ describe("a session whose start finds the credential pool empty", () => {
         expect(continuation.launchPrompt?.[bootstrapBinding]?.dependency).toBe(receipt);
         expect(continuation.pendingId).not.toBe(receipt);
       }
-      const session = {
-        sessionKey: SESSION_KEY,
-        agentId: "main",
-        queryHandle: { provider: "codex" },
-        pendingMessages: [],
-        starting: false,
-        turnActive: false,
-        done: false,
-        abortController: new AbortController(),
-      } as unknown as RuntimeHostStreamingSession;
       const generator = createRuntimeMessageGenerator({
         sessionName: "main",
         session,
@@ -882,6 +938,20 @@ describe("a session whose start finds the credential pool empty", () => {
       session.done = true;
       expect((await generator.next()).done).toBe(true);
       expect(session.pendingMessages).toHaveLength(0);
+      if (
+        mode === "launcher failure duplicate drained" ||
+        mode === "accepted then error duplicate drained" ||
+        mode === "replacement duplicate drained"
+      ) {
+        const delivered = getDb()
+          .prepare(`
+          SELECT json_extract(payload_json, '$.pendingId') AS id, COUNT(*) AS n FROM inbox_item_events
+          WHERE item_id = ? AND event_type = 'bootstrap_restart_yielded' GROUP BY 1
+        `)
+          .all(receipt);
+        expect(delivered).toHaveLength(2);
+        expect(delivered).toEqual(expect.arrayContaining(messages.map((message) => ({ id: message.pendingId, n: 1 }))));
+      }
       if (mode.endsWith("duplicate drained")) {
         // A fresh consumer has no in-memory record of the previous handoff.
         const next = heldDispatcher(bootstrapState);

@@ -417,6 +417,13 @@ function snapshotInterruptedAttemptId(snapshot?: DaemonRestartSessionSnapshotRec
   return cleanString(metadata[DAEMON_RESTART_INTERRUPTED_ATTEMPT_METADATA_KEY]);
 }
 
+function restartPublicationId(kind: "loop-notice" | "pending", epoch: string, sessionKey: string, attemptId: string) {
+  const digest = createHash("sha256")
+    .update(JSON.stringify([epoch, sessionKey, attemptId]))
+    .digest("hex");
+  return `restart-${kind}-${digest}`;
+}
+
 export type DaemonRestartSessionEventOutcome =
   | { status: "already_delivered" }
   | { status: "skipped_terminal_task" }
@@ -525,30 +532,29 @@ export async function deliverDaemonRestartSessionEvent(
       runtimeProvider,
       resumedSessionNames: input.resumedSessionNames,
     });
-    const messageId =
-      "restart-loop-notice-" +
-      createHash("sha256")
-        .update(JSON.stringify([restartEpoch, sessionKey, loopNoticeAttemptId]))
-        .digest("hex");
+    const messageId = restartPublicationId("loop-notice", restartEpoch, sessionKey, loopNoticeAttemptId);
+    const noticeContext = { ...logContext, loopNoticeAttemptId };
     try {
       await deps.publish(sessionName, withRestartTurnAuthority(notice, authority, source), { messageId });
       noticeDelivered = true;
-      deps.markDelivered({
-        restartEpoch,
-        sessionKey,
-        sessionName,
-        deliveryKind: "notice",
-        decisionReason: "resume_loop",
-        separateNoticeAttemptId: loopNoticeAttemptId,
-      });
     } catch (error) {
-      noticePending = !noticeDelivered;
-      log.error("Could not deliver or record the restart loop notice", {
-        ...logContext,
-        noticeDelivered,
-        loopNoticeAttemptId,
-        error,
-      });
+      noticePending = true;
+      log.error("Failed to publish restart loop notice", { ...noticeContext, error });
+    }
+    if (noticeDelivered) {
+      try {
+        const recorded = deps.markDelivered({
+          restartEpoch,
+          sessionKey,
+          sessionName,
+          deliveryKind: "notice",
+          decisionReason: "resume_loop",
+          separateNoticeAttemptId: loopNoticeAttemptId,
+        });
+        if (recorded === false) log.warn("Restart loop notice published but no snapshot row changed", noticeContext);
+      } catch (error) {
+        log.error("Restart loop notice published but its receipt write failed", { ...noticeContext, error });
+      }
     }
     if (retryNotice) return { status: noticeDelivered ? "delivered" : "failed", deliveryKind: "notice", decision };
   }
@@ -591,7 +597,15 @@ export async function deliverDaemonRestartSessionEvent(
       sourceActorType: source?.actorType ?? null,
       sourceContactId: source?.contactId ?? null,
     });
-    await deps.publish(sessionName, payload);
+    // After an ambiguous ACK the stream can already contain the queue.
+    // A successor starting may change the verdict before the second pass.
+    if (interruptedAttemptId && decision.mode === "pending_only") {
+      await deps.publish(sessionName, payload, {
+        messageId: restartPublicationId("pending", restartEpoch, sessionKey, interruptedAttemptId),
+      });
+    } else {
+      await deps.publish(sessionName, payload);
+    }
   } catch (error) {
     log.error("Failed to publish restart event; leaving it unrecorded", { ...eventContext, error });
     return { status: noticeDelivered ? "partial" : "failed", deliveryKind, decision };

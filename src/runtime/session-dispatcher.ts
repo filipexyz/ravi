@@ -1357,6 +1357,34 @@ export class RuntimeSessionDispatcher {
         appendUniqueRuntimeMessages(existing.pendingMessages, daemonRestartMessages);
       }
     }
+    // The transport owns cold inputs through planning. A live session may
+    // appear while planning and require replacement instead of a cold start.
+    const coldInputs = !existing || existing.done ? daemonRestartMessages : undefined;
+    const startForPrompt = async (retainReleasedSlot: boolean) => {
+      if (!coldInputs) return this.startStreamingSession(sessionName, prompt, { retainReleasedSlot });
+      const previousLength = this.stashedMessages.get(sessionName)?.length ?? 0;
+      const queued = appendUniqueRuntimeMessagesToStash(sessionName, coldInputs, this.stashedMessages);
+      const staged = new Set(queued.slice(previousLength));
+      try {
+        await this.startStreamingSession(sessionName, prompt, { retainReleasedSlot });
+      } catch (error) {
+        // A pre-admission throw can also come from the launcher after a
+        // successful reservation. Never undo a handoff, a hold, or other work.
+        const live = this.streamingSessions.get(sessionName);
+        if (
+          staged.size &&
+          (!live || live.done) &&
+          !this.credentialWaiter.has(sessionName) &&
+          !this.startingSessions.has(sessionName) &&
+          !this.pendingStartSessions.has(sessionName)
+        ) {
+          const remaining = this.stashedMessages.get(sessionName)?.filter((message) => !staged.has(message));
+          if (remaining?.length) this.stashedMessages.set(sessionName, remaining);
+          else this.stashedMessages.delete(sessionName);
+        }
+        throw error;
+      }
+    };
     if (!prompt._resumeStashedMessages) {
       const input =
         prompt[bootstrapBinding] ??
@@ -1638,7 +1666,7 @@ export class RuntimeSessionDispatcher {
           );
           shutdownRuntimeStreamingSession(existing, "model_broker_change");
           this.releaseRuntimeSessionSlot(sessionName, { drainPendingStarts: false });
-          await this.startStreamingSession(sessionName, prompt, { retainReleasedSlot: true });
+          await startForPrompt(true);
           return;
         }
         if (!existing.currentModel) {
@@ -1657,7 +1685,7 @@ export class RuntimeSessionDispatcher {
           refreshProviderSelection();
           const afterModelChange = this.streamingSessions.get(sessionName);
           if (modelStatus === "restart-next-turn" && !afterModelChange) {
-            await this.startStreamingSession(sessionName, prompt, { retainReleasedSlot: true });
+            await startForPrompt(true);
             return;
           }
           if (afterModelChange !== existing || afterModelChange?.done) {
@@ -1675,7 +1703,7 @@ export class RuntimeSessionDispatcher {
             return;
           }
           if (retireForRuntimeIdentityChange(existing)) {
-            await this.startStreamingSession(sessionName, prompt, { retainReleasedSlot });
+            await startForPrompt(retainReleasedSlot);
             return;
           }
         }
@@ -1738,7 +1766,7 @@ export class RuntimeSessionDispatcher {
             stashPromptForStartingSession(sessionName, prompt, this.stashedMessages);
             prompt = { ...prompt, _resumeStashedMessages: true };
           }
-          await this.startStreamingSession(sessionName, prompt, { retainReleasedSlot });
+          await startForPrompt(retainReleasedSlot);
           return;
         }
 
@@ -2104,24 +2132,10 @@ export class RuntimeSessionDispatcher {
         deliveryBarrierSource: prompt.deliveryBarrierSource ?? null,
       },
     });
-    // Keep cold inputs with the transport through broker planning. An unowned
-    // stash entry would suppress the redelivery after a preflight NAK.
-    let stagedRestart: RuntimeUserMessage[] | undefined;
-    if (daemonRestartMessages) {
-      const previousLength = this.stashedMessages.get(sessionName)?.length ?? 0;
-      const queued = appendUniqueRuntimeMessagesToStash(sessionName, daemonRestartMessages, this.stashedMessages);
-      stagedRestart = queued.slice(previousLength);
-    }
     try {
-      await this.startStreamingSession(sessionName, prompt, { retainReleasedSlot });
+      await startForPrompt(retainReleasedSlot);
     } catch (error) {
       if (error instanceof RuntimeStartCapacityError) {
-        if (stagedRestart?.length) {
-          const refused = new Set(stagedRestart);
-          const remaining = this.stashedMessages.get(sessionName)?.filter((message) => !refused.has(message));
-          if (remaining?.length) this.stashedMessages.set(sessionName, remaining);
-          else this.stashedMessages.delete(sessionName);
-        }
         // These atoms were consumed only to compose this attempt. Keep them for
         // the redelivered original, which has not entered the provider.
         if (consumedNotes.length) {
