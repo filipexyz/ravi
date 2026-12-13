@@ -576,7 +576,7 @@ describe("Slack thread lifecycle", () => {
       });
       closeSlackThreadLifecycle({ childSessionKey });
       reopenSlackThreadLifecycle(fixture.requestId);
-      const fresh = { prompt: "new request", deliveryBarrier: "after_response" };
+      const fresh: RuntimeLaunchPrompt = { prompt: "new request", deliveryBarrier: "after_response" };
       const ack = mock(() => {});
       await (subscription as any).dispatchPrompt(name, fresh, { ack, info: { streamSequence: 1 } });
       await subscription.resumeRetainedStarts();
