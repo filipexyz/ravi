@@ -1,4 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
+import { Gateway } from "../gateway.js";
+import {
+  getChannelOutboundPublishJob,
+  saveChannelOutboundPublishJob,
+  sqliteChannelOutboundPublishOutboxStore,
+} from "../channels/outbound-publish-outbox.js";
+import type { ResponseMessage } from "./message-types.js";
 import { writeCachedActorBinding } from "../cloud-auth/actor-bindings.js";
 import { configStore } from "../config-store.js";
 import { createContact } from "../contacts.js";
@@ -277,6 +284,62 @@ function exhaustedClaudeCredential(): string {
 }
 
 describe("a session whose start finds the credential pool empty", () => {
+  it("B5 keeps the launcher reservation across an uncertain gateway save and a late receipt", async () => {
+    exhaustedClaudeCredential();
+    const dispatcher = heldDispatcher();
+    const gateway = new Gateway({ omniSender: {} as never, omniConsumer: {} as never }) as unknown as {
+      deliverResponseTextPart(
+        sessionName: string,
+        response: ResponseMessage,
+        target: typeof SOURCE,
+        text: string,
+        partIndex: number,
+        totalParts: number,
+        guard: null,
+      ): Promise<void>;
+      emitEvent(topic: string, data: Record<string, unknown>): Promise<void>;
+    };
+    const events: Record<string, unknown>[] = [];
+    spyOn(gateway, "emitEvent").mockImplementation(async (topic, data) => {
+      if (!topic.endsWith(".delivery")) return;
+      events.push(data);
+      observeFailureNoticeDelivery(data);
+    });
+    const store = sqliteChannelOutboundPublishOutboxStore;
+    const save = spyOn(store, "save").mockImplementation((job, at) => {
+      saveChannelOutboundPublishJob(job, at);
+      throw Object.assign(new Error("lost save confirmation"), { code: "SQLITE_BUSY" });
+    });
+    const readback = spyOn(store, "get").mockImplementation(() => {
+      throw new Error("readback unavailable");
+    });
+    const ask = (prompt: string) => dispatcher.handlePromptImmediate("main", { prompt, source: SOURCE });
+    try {
+      await ask("one");
+      expect(responses).toHaveLength(1);
+      const response = responses[0] as unknown as ResponseMessage;
+      await gateway.deliverResponseTextPart("main", response, SOURCE, String(response.response), 0, 1, null);
+      readback.mockRestore();
+      expect(save).toHaveBeenCalledTimes(1);
+      const job = save.mock.calls[0]![0];
+      expect(getChannelOutboundPublishJob(job.request.idempotencyKey)?.status).toBe("pending");
+      expect(events[0]).toMatchObject({ reason: "local_outbox_error", emitId: response._emitId });
+      await ask("two before receipt");
+      expect(responses).toHaveLength(1);
+      expect(events[0]).toMatchObject({ handoffDisposition: "unknown" });
+      observeFailureNoticeDelivery({ emitId: response._emitId, status: "delivered", target: job.request.target });
+      const row = getDb()
+        .query("SELECT delivered, expires_at FROM runtime_failure_notices WHERE emit_id=?")
+        .get(String(response._emitId));
+      expect(row).toMatchObject({ delivered: 1, expires_at: expect.any(Number) });
+      await ask("three after receipt");
+      expect(responses).toHaveLength(1);
+      expect(dispatcher.stashedMessages.get("main")).toHaveLength(3);
+    } finally {
+      dispatcher.stopPoolReclaimer();
+    }
+  });
+
   it("notifies each simultaneous conversation once from pending and stashed originals, including a rebuilt start", async () => {
     exhaustedClaudeCredential();
     const dispatcher = heldDispatcher();

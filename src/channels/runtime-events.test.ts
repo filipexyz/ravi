@@ -255,7 +255,7 @@ describe("channel runtime event projection", () => {
   it.each(["unknown", "finished_pre_save_missing"] as const)(
     "distinguishes a lost confirmation from a proven missing handoff (%s)",
     async (disposition) => {
-      const metadata = await acceptedMetadata("slack");
+      const metadata = await acceptedMetadata("custom");
       const error = "HTTP 503 Service unavailable";
       const target = streamingSession(metadata, runtimeHandle([])).currentSource!;
       const notice = createFailureNotice(target, "test-provider", error);

@@ -7,6 +7,10 @@ import { join } from "node:path";
 import { getRecentHistory, saveMessage, getChatDbPath } from "../db.js";
 import { Database } from "bun:sqlite";
 import { nats } from "../nats.js";
+import * as requestBuilder from "./runtime-request-builder.js";
+import { startRuntimeSession } from "./session-launcher.js";
+import { RuntimeCredentialUnavailableError } from "./credential-unavailable.js";
+import { failureNoticeSource } from "./failure-notice.js";
 import { observeFailureNoticeDelivery, trackFailureRecovery } from "./failure-notice.js";
 import { DEFAULT_PRICING_CATALOG_URL } from "../costs/pricing-catalog.js";
 import {
@@ -5026,6 +5030,87 @@ describe("runtime session trace instrumentation", () => {
     // the session continues with a notice.
     expect(listSessionEventsForTest(SESSION_KEY).some((event) => event.eventType === "turn.failed")).toBe(false);
   });
+
+  it("B7 keeps a source-less result silent through watchdog and credential hold beside a real human", async () => {
+    const previous = process.env.RAVI_RUNTIME_PROVIDER_INACTIVITY_MS;
+    process.env.RAVI_RUNTIME_PROVIDER_INACTIVITY_MS = "1000";
+    const result = { prompt: "background result", deliveryBarrier: "after_response" as const };
+    const fallback = resolveRuntimePromptSource(result, {
+      ...makeSession(),
+      lastChannel: source.channel,
+      lastAccountId: source.accountId,
+      lastTo: source.chatId,
+    });
+    expect(fallback?.chatId).toBe(source.chatId);
+    const streaming = makeStreamingSession({
+      agentMode: "active",
+      currentSource: fallback,
+      failureNoticeSource: failureNoticeSource(result) ?? null,
+    });
+    seedAdapterTrace(streaming, "watchdog-internal-result");
+    const stash = new Map<string, RuntimeUserMessage[]>();
+    try {
+      await runTraceLoop(
+        streaming,
+        makeRuntimeSessionThenHang([
+          { type: "tool.started", toolUse: { id: "internal-call", name: "lookup", input: {} } },
+          { type: "tool.completed", toolUseId: "internal-call", toolName: "lookup", content: "ok" },
+        ]),
+        { stashedMessages: stash },
+      );
+    } finally {
+      if (previous === undefined) delete process.env.RAVI_RUNTIME_PROVIDER_INACTIVITY_MS;
+      else process.env.RAVI_RUNTIME_PROVIDER_INACTIVITY_MS = previous;
+    }
+    const continuation = stash.get(SESSION_NAME)![0]!;
+    expect(continuation.message.content).toContain("Inatividade");
+    const person = { ...source, chatId: "other-conversation" };
+    const targets: unknown[] = [];
+    natsEmitSpy?.mockImplementation(async (topic: string, data: unknown) => {
+      if (topic.endsWith(".response")) targets.push((data as { target: unknown }).target);
+    });
+    configStore.refresh();
+    const cfg = configStore.getConfig();
+    const config = spyOn(configStore, "getConfig").mockReturnValue({
+      ...cfg,
+      defaultAgent: "main",
+      agents: { main: makeAgent({ provider: "claude", model: "sonnet" }) },
+    });
+    const build = spyOn(requestBuilder, "buildRuntimeStartRequest").mockImplementation(async () => {
+      throw new RuntimeCredentialUnavailableError({
+        message: "No usable credential",
+        selection: { runtimeProvider: "claude", model: "sonnet", agentId: "main" },
+        outage: { kind: "usage_limit" },
+        now: Date.now(),
+      });
+    });
+    let held = false;
+    try {
+      await startRuntimeSession({
+        sessionName: "main",
+        prompt: { prompt: "restart", _resumeStashedMessages: true, _agentId: "main" },
+        configModel: "sonnet",
+        instanceId: "test",
+        streamingSessions: new Map(),
+        stashedMessages: new Map([
+          ["main", [continuation, createQueuedRuntimeUserMessage({ prompt: "hello", source: person })]],
+        ]),
+        safeEmit: async () => {},
+        drainPendingStarts: () => {},
+        holdForRuntimeCredential: () => {
+          held = true;
+          return true;
+        },
+        crashRecovery,
+      });
+      expect(held).toBe(true);
+      expect(targets).toEqual([expect.objectContaining(person)]);
+      expect(failureNoticeSource(continuation.launchPrompt!)).toBeUndefined();
+    } finally {
+      build.mockRestore();
+      config.mockRestore();
+    }
+  }, 15000);
 
   it("stops retrying and says so once inactivity recovery is exhausted", async () => {
     const previousTimeout = process.env.RAVI_RUNTIME_PROVIDER_INACTIVITY_MS;
