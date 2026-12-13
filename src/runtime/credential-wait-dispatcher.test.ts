@@ -464,6 +464,7 @@ describe("a session whose start finds the credential pool empty", () => {
     "alone",
     "alone closed",
     "alone archived",
+    "alone previously held",
     "mismatch",
     "alone pending",
     "empty",
@@ -499,7 +500,10 @@ describe("a session whose start finds the credential pool empty", () => {
       nonIdle: true,
       stoppedAt: now,
       lastActivityAt: now,
-      metadata: { currentTurnPendingIds: [mode === "empty mismatched" ? "other" : receipt] },
+      metadata:
+        mode === "alone previously held"
+          ? { stashed: true }
+          : { currentTurnPendingIds: [mode === "empty mismatched" ? "other" : receipt] },
       pendingMessages: mode.startsWith("empty")
         ? []
         : mode === "continue"
@@ -543,6 +547,7 @@ describe("a session whose start finds the credential pool empty", () => {
         closed ||
         mode === "empty mismatched" ||
         mode === "alone archived" ||
+        mode === "alone previously held" ||
         mode === "mismatch" ||
         mode === "alone pending"
       ) {

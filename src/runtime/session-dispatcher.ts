@@ -2208,6 +2208,13 @@ export class RuntimeSessionDispatcher {
     const saved = restartResume.noticeOnly
       ? []
       : normalizePersistedRuntimeMessages(dbGetDaemonRestartPendingMessages(restartResume.restartEpoch, sessionKey));
+    // Admission can change between two deliveries of the same restart wake.
+    // Only the snapshot can prove this input was running when the host stopped.
+    const wasInterrupted = (pendingId: string | null | undefined) => {
+      const ids = dbGetDaemonRestartSessionSnapshot(restartResume.restartEpoch, sessionKey)?.metadata
+        ?.currentTurnPendingIds;
+      return !!pendingId && Array.isArray(ids) && ids.includes(pendingId);
+    };
     let dependency: string | undefined;
     let heldFirst = false;
     let rejected = false;
@@ -2225,8 +2232,12 @@ export class RuntimeSessionDispatcher {
         const input = message.bootstrapInput;
         if (input?.dependency) dependency = input.dependency;
         else if (input) heldFirst = true;
-      } else {
+      } else if (wasInterrupted(message.pendingId)) {
         dependency = result.admitted;
+      } else {
+        // The earlier delivery restored a credential stash. A subsequent
+        // yield cannot retroactively turn that stash into an interrupted turn.
+        rejected = true;
       }
     }
     // Non-replayable turns can leave only the interrupted caller and pending
@@ -2243,13 +2254,9 @@ export class RuntimeSessionDispatcher {
       ensureLocalInboxSchema();
       const root = retainedBootstrap(sessionKey);
       if (root) {
-        const ids = dbGetDaemonRestartSessionSnapshot(restartResume.restartEpoch, sessionKey)?.metadata
-          ?.currentTurnPendingIds;
         if (
           root.admitted &&
-          root.heldId &&
-          Array.isArray(ids) &&
-          ids.includes(root.heldId) &&
+          wasInterrupted(root.heldId) &&
           (getSessionByName(sessionName)?.sessionKey ?? sessionName) === sessionKey &&
           this.options.bootstrapState(sessionKey, root.prompt) === "active"
         ) {
