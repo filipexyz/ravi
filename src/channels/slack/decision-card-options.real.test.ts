@@ -1317,7 +1317,7 @@ describe("one private decision in the thread, conversation and Home", () => {
 
   it("retries only slot cleanup after the pending marker is removed", () => {
     const e = { id: "11111111-2222-4333-8444-555555555555", channel: "D123", ts: ROOT_TS };
-    const { reservation: r } = reserveDecisionEdit(INSTANCE, INSTANCE, e)!;
+    const { reservation: r, blockId: previous } = reserveDecisionEdit(INSTANCE, INSTANCE, e)!;
     deferDecisionEdit(r);
     const blocked = join(r.dir, r.slot, r.name, "fixture");
     writeFileSync(blocked, "");
@@ -1339,6 +1339,7 @@ describe("one private decision in the thread, conversation and Home", () => {
     expect(existsSync(join(r.dir, r.slot))).toBe(false);
     const next = reserveDecisionEdit(INSTANCE, INSTANCE, e)!;
     expect(next.reservation.slot).toBe(r.slot);
+    expect(issuedDecisionEdit(INSTANCE, INSTANCE, previous, e.channel, e.ts)).toBeUndefined();
     tick();
     expect(issuedDecisionEdit(INSTANCE, INSTANCE, next.blockId, e.channel, e.ts)).toBeDefined();
   });
@@ -1357,6 +1358,10 @@ describe("one private decision in the thread, conversation and Home", () => {
     const id = marker.slice("ravi_decision_refresh_".length).split("_")[0]!;
     const root = join(state!, "slack-decision-edits");
     const before = readdirSync(root, { recursive: true }).sort();
+    const signature = marker.split("_").at(-1)!;
+    expect(signature).toMatch(/^[a-f0-9]{128}$/);
+    expect(marker.length).toBeLessThanOrEqual(255);
+    expect(before.join("/")).not.toContain(signature);
     for (const [key, block_id] of [
       ["unsigned", "ravi_decision_refresh_" + id],
       ["unknown", marker.slice(0, -1) + (marker.endsWith("0") ? "1" : "0")],

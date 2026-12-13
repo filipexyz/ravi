@@ -1,6 +1,6 @@
-import { createHash, createHmac, randomBytes } from "node:crypto";
+import { createHash, generateKeyPairSync, sign, verify } from "node:crypto";
 import { mkdirSync, readdirSync, rmdirSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { isBusyError } from "../../db/planner-stats.js";
 import { logger } from "../../utils/logger.js";
 import { getRaviStateDir } from "../../utils/paths.js";
@@ -11,8 +11,8 @@ type Slot = { dir: string; slot: string; name: string };
 type Reservation = Slot & { evidence: DecisionEditEvidence };
 const capacity = 200;
 const receipt = /^([a-f0-9-]{36})_(D[A-Z0-9]{1,31})_(\d{6,12}\.\d{1,9})$/;
-const stored = /^([a-f0-9-]{36})_(D[A-Z0-9]{1,31})_(\d{6,12}\.\d{1,9})_[a-f0-9]{64}$/;
-const block = /^ravi_decision_refresh_([a-f0-9-]{36})_(\d{1,3})_([a-f0-9]{32})$/;
+const stored = /^([a-f0-9-]{36})_(D[A-Z0-9]{1,31})_(\d{6,12}\.\d{1,9})_([a-f0-9]{88})$/;
+const block = /^ravi_decision_refresh_([a-f0-9-]{36})_(\d{1,3})_([a-f0-9]{128})$/;
 const directory = (account: string, instance: string) =>
   join(
     getRaviStateDir(),
@@ -22,26 +22,10 @@ const directory = (account: string, instance: string) =>
       .digest("hex"),
   );
 const address = (e: DecisionEditEvidence) => [e.id, e.channel, e.ts].join("_");
-// Only the sender chooses the random per-edit key. Commit to this exact receipt and
-// slot before delivery. The on-disk record contains no reusable block identifier.
-function reservationName(
-  account: string,
-  instance: string,
-  slot: string,
-  evidence: DecisionEditEvidence,
-  nonce: string,
-) {
-  const message = JSON.stringify([
-    "slack-decision-edit",
-    account,
-    instance.trim(),
-    slot,
-    evidence.id,
-    evidence.channel,
-    evidence.ts,
-  ]);
-  const tag = createHmac("sha256", Buffer.from(nonce, "hex")).update(message).digest("hex");
-  return address(evidence) + "_" + tag;
+// Each upgrade signs exactly one receipt. Only the verifier survives issuance.
+// Bind the signature to both the stored address and its connection and slot.
+function signedReceipt(dir: string, slot: string, evidence: DecisionEditEvidence) {
+  return Buffer.from(JSON.stringify(["slack-decision-edit", basename(dir), slot, address(evidence)]));
 }
 const path = (r: Slot) => join(r.dir, r.slot, r.name);
 const code = (error: unknown) => (error as NodeJS.ErrnoException)?.code;
@@ -68,8 +52,10 @@ export function reserveDecisionEdit(account: string, instance: string, evidence:
     for (let i = 0; i < capacity; i++) {
       const slot = String(i);
       if (used.has(slot) || cache.get(dir)?.get(slot)?.state === "pending") continue;
-      const nonce = randomBytes(16).toString("hex");
-      const r = { dir, slot, evidence, name: reservationName(account, instance, slot, evidence, nonce) };
+      const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+      const verifier = publicKey.export({ type: "spki", format: "der" }).toString("hex");
+      const signature = sign(null, signedReceipt(dir, slot, evidence), privateKey).toString("hex");
+      const r = { dir, slot, evidence, name: address(evidence) + "_" + verifier };
       try {
         mkdirSync(join(dir, slot), { mode: 0o700 });
       } catch (error) {
@@ -83,7 +69,7 @@ export function reserveDecisionEdit(account: string, instance: string, evidence:
         throw error;
       }
       remember(r, "issued");
-      return { reservation: r, blockId: `ravi_decision_refresh_${evidence.id}_${slot}_${nonce}` };
+      return { reservation: r, blockId: `ravi_decision_refresh_${evidence.id}_${slot}_${signature}` };
     }
     logger.warn("Private decision upgrade skipped at reservation capacity");
   } catch (error) {
@@ -98,19 +84,18 @@ export function issuedDecisionEdit(account: string, instance: string, marker: un
   if (typeof marker !== "string") return;
   const match = block.exec(marker);
   if (!match) return;
-  const [, id, slot, nonce] = match;
+  const [, id, slot, signature] = match;
   const evidence = { id, channel, ts };
   if (Number(slot) >= capacity || String(Number(slot)) !== slot || !receipt.test(address(evidence))) return;
   const dir = directory(account, instance);
-  const r = { dir, slot, evidence, name: reservationName(account, instance, slot, evidence, nonce) };
   const known = cache.get(dir)?.get(slot);
-  if (known?.state === "cleanup" && known.name === r.name) return;
+  let name: string | undefined;
   try {
-    if (!statSync(path(r)).isDirectory()) return;
+    [name] = readdirSync(join(dir, slot));
   } catch (error) {
-    // A readable scope without this grant proves retirement. Otherwise a disk failure
-    // can use only the exact grant already known in this process.
-    if (cache.get(dir)?.get(slot)?.name !== r.name) return;
+    if (!known || known.state === "cleanup") return;
+    // A missing slot in a readable scope proves retirement. If the whole
+    // store is unavailable, use only this process's previously issued key.
     if (code(error) === "ENOENT") {
       try {
         if (statSync(dir).isDirectory()) return;
@@ -120,8 +105,19 @@ export function issuedDecisionEdit(account: string, instance: string, marker: un
         });
       }
     }
+    name = known.name;
   }
-  return r;
+  if (!name || (known?.state === "cleanup" && known.name === name)) return;
+  const record = stored.exec(name);
+  if (!record || record[1] !== id || record[2] !== channel || record[3] !== ts) return;
+  try {
+    const key = { key: Buffer.from(record[4], "hex"), type: "spki", format: "der" } as const;
+    if (!verify(null, signedReceipt(dir, slot, evidence), key, Buffer.from(signature, "hex"))) return;
+  } catch (error) {
+    logger.warn("Invalid private decision verifier", { cause: error instanceof Error ? error.name : "unknown" });
+    return;
+  }
+  return { dir, slot, evidence, name };
 }
 
 export function deferDecisionEdit(r: Reservation) {
