@@ -279,11 +279,12 @@ their preview shows the message below.
   The owner-approved `permissions request full-access` is a separate request,
   not the approval of this batch: it grants full access (`admin:system:*`) to a
   person in a chat, and raises the executor ceiling only when its plan says so,
-  with the same `admin:system:*`, so it may store a grant equal to a `blocked`
-  one (`allow admin` for that contact and chat). A `blocked` message says this
-  batch does not write the item and names that separate request; it never says
-  no approval writes it. The scope hints of such a preview say the chat is not
-  changed by the batch. A built-in admin profile (`allow admin`, and every spelling the CLI
+  with the same `admin:system:*`. A `blocked` message says this batch does not
+  write the item and states what that separate request does to it: it stores
+  the same grant for an `allow admin` contact grant in that chat, it raises an
+  executor's `admin:system:*` ceiling only when its plan says so, and it never
+  writes any other item. Every scope hint of such a preview (chat, thread,
+  chat tag, `--force`) says the batch stores nothing. A built-in admin profile (`allow admin`, and every spelling the CLI
   reads as one: `Admin.`, `admin_`, `OWNER`) has no definition:
   its profile operation is `unchanged` in the preview, as the upsert answers on
   the approved path. Every agent of the plan, targets and `--agent` executors
@@ -293,11 +294,14 @@ their preview shows the message below.
   (permission and type in lower case, as the break-glass classifier reads
   them): a spelling variant is covered, denied or held back exactly as the
   canonical entry, and only a real break-glass source explains a hold. What is
-  written, when something is, stays as asked. For "already includes" only, the
-  request is also read as asked: an entry stored in the same spelling (the
-  identical variant, or a variant pattern before a variant name) covers it, so
-  repeating a request is `unchanged` in the preview and the apply, with no new
-  entry. A stored variant is never read in another spelling, so it never hides
+  written, when something is, stays as asked. For "already includes" only,
+  presence counts before coverage: an entry stored exactly as asked is there,
+  even when the agent's own `deny_*` withholds it (a deny on an object `*`
+  holds against the explicit entry too); the repeat is `unchanged`, says the
+  deny still withholds it, writes nothing and keeps the deny. The request is
+  also read as asked: an entry stored in the same spelling (a variant pattern
+  before a variant name) covers it. Repeating a request is therefore
+  `unchanged` in the preview and the apply, with no new entry. A stored variant is never read in another spelling, so it never hides
   a canonical request, which is still written.
 - Only explicit entries decide "already includes". The `full-access` profile
   (which expands to the break-glass wildcards and to `use:skill:*`,

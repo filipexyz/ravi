@@ -1377,7 +1377,7 @@ function buildPermissionAllowPlan(input: PermissionAllowInput): PermissionAllowP
       operations[index] = {
         ...operation,
         status: "blocked",
-        message: `Not written: \`allow --apply\` refuses this whole batch (FULL_ACCESS_APPROVAL_REQUIRED, break-glass: ${breakGlass.join(", ")}), so this batch does not write this item. Full access in a chat is a separate request the owner approves (\`ravi permissions request full-access\`), which may store a grant like this one. Without break-glass in the batch: ${operation.message}`,
+        message: `Not written: \`allow --apply\` refuses this whole batch (FULL_ACCESS_APPROVAL_REQUIRED, break-glass: ${breakGlass.join(", ")}), so this batch does not write this item. ${cardEffectOn(operation, tagSlug)} Without break-glass in the batch: ${operation.message}`,
       };
     }
   }
@@ -2479,6 +2479,23 @@ function confirmationMessage(input: {
     : summary;
 }
 
+/**
+ * What the separate owner-approved request (`permissions request full-access`) would do to an item this batch does not
+ * write: it grants full access (`admin:system:*`) to a person in a chat, and raises the executor ceiling with the same
+ * `admin:system:*` only when its plan says so. Only those items can come out the same; anything else it never writes.
+ */
+function cardEffectOn(operation: PermissionAllowOperation, tagSlug: string): string {
+  const request =
+    "Full access in a chat is a separate request the owner approves (`ravi permissions request full-access`)";
+  if (operation.kind === "contact-chat-grant" && isAdminPermissionProfile(normalizePermissionProfileSlug(tagSlug))) {
+    return `${request}, which stores this same full-access grant for that contact in that chat.`;
+  }
+  if (operation.kind === "agent-ceiling" && operation.capability === "admin:system:*") {
+    return `${request}, which raises this executor ceiling with admin:system:* only when its plan says so.`;
+  }
+  return `${request}: it grants admin:system:* to a person in a chat and never writes this item.`;
+}
+
 function buildAllowHints(input: {
   contacts: string[];
   scopes: ResolvedContactScope[];
@@ -2500,7 +2517,9 @@ function buildAllowHints(input: {
   if (input.force) {
     const currentChat = readCurrentChatId();
     hints.push(
-      `Global contact grant (--force): ${input.contacts.join(", ")} gets ${input.tagSlug} in every chat governed by contact grants. ` +
+      (refusedPreview
+        ? `Global contact grant (--force): this batch writes nothing; stored, it would give ${input.contacts.join(", ")} ${input.tagSlug} in every chat governed by contact grants. `
+        : `Global contact grant (--force): ${input.contacts.join(", ")} gets ${input.tagSlug} in every chat governed by contact grants. `) +
         `Safer default: confirm with the human whether this should apply only in a specific chat/group` +
         (currentChat ? ` (e.g. --chat ${currentChat}).` : " (--chat <chat-id>)."),
     );
@@ -2512,8 +2531,13 @@ function buildAllowHints(input: {
     if (scope.type === "chat") {
       if (scope.threadChatId) {
         hints.push(
-          `chat:${scope.threadChatId} is a thread; the grant is stored on its chat ${scope.label} and inherited.`,
+          refusedPreview
+            ? `chat:${scope.threadChatId} is a thread; a grant for it would be stored on its chat ${scope.label} and inherited, and this batch stores none.`
+            : `chat:${scope.threadChatId} is a thread; the grant is stored on its chat ${scope.label} and inherited.`,
         );
+      }
+      if (refusedPreview && input.governedBefore.get(scope.label)) {
+        hints.push(`${scope.label} is not changed by this batch, which writes nothing.`);
       }
       if (!input.governedBefore.get(scope.label)) {
         hints.push(

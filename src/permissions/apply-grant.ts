@@ -348,9 +348,11 @@ export function ensureAgentCeilingCapability(input: EnsureAgentCeilingInput): En
             : `Para liberar a uma pessoa, conceda no chat dela: ravi permissions allow <perfil> --to contact:<id> --chat <chat> --agent ${input.agentId} --capabilities ${formatCanonicalCapability(capability)} --apply.`
         }`
       : !result.changed
-        ? result.coveredByPlan
-          ? "Will not add it: an earlier capability of this plan already covers it."
-          : "Agent runtime ceiling already includes this capability."
+        ? result.presentButWithheld
+          ? "Agent runtime ceiling already has this entry; the agent's own deny_* still withholds it. Nothing written."
+          : result.coveredByPlan
+            ? "Will not add it: an earlier capability of this plan already covers it."
+            : "Agent runtime ceiling already includes this capability."
         : result.coveredByBreakGlass
           ? dryRun
             ? `Will add the capability to the agent runtime ceiling explicitly; today only ${coverageSource} covers it.`

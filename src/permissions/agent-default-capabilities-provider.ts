@@ -207,6 +207,8 @@ export function ensureAgentRuntimeCapability(
   coveredByProfileToo?: boolean;
   /** Preview only: covered because an earlier item of the same plan would write a covering entry. */
   coveredByPlan?: boolean;
+  /** Already stored as asked, but the agent's own deny_* withholds it: nothing written, the deny still applies. */
+  presentButWithheld?: boolean;
   /** Not written: a named entry under a break-glass wildcard the agent holds (see `namesUnderBreakGlass`). */
   keptBehindBreakGlass?: boolean;
 } {
@@ -259,24 +261,29 @@ export function ensureAgentRuntimeCapability(
   // written twice.
   const ordinaryOf = (capabilities: ContextCapability[]) =>
     options.explicitOverBreakGlass
-      ? capabilities.filter(
-          (existing) =>
-            !isBreakGlassCapability(existing) ||
-            sameCapability(existing, decision) ||
-            sameCapability(existing, normalizedCapability),
-        )
+      ? capabilities.filter((existing) => !isBreakGlassCapability(existing) || sameCapability(existing, decision))
       : capabilities;
   // The one evaluation site: in the decision spelling, or (for idempotency only) as asked.
   const covers = (
     capabilities: ContextCapability[],
     spelling: Pick<ContextCapability, "permission" | "objectType" | "objectId"> = decision,
   ) => canWithCapabilities(capabilities, spelling.permission, spelling.objectType, spelling.objectId);
-  // Covered in the canonical spelling, or as asked: an entry stored in the same spelling as the request (an identical
-  // variant, or a variant pattern before a variant name) is already there, so a repeat stays idempotent. Entries are
-  // never read in another spelling than their own, so a variant stored entry never hides a canonical request.
+  // Presence is not coverage. An entry stored exactly as asked is already there: a repeat writes nothing, even when
+  // the matcher answers "not covered" because the agent's own deny_* withholds it (a deny on an object `*` holds
+  // against the explicit entry too). The deny is kept and still applies.
+  const presentAsAsked = (capabilities: ContextCapability[]) =>
+    capabilities.some((existing) => sameCapability(existing, normalizedCapability));
+  // Covered in the canonical spelling, or as asked: an entry stored in the same spelling as the request (a variant
+  // pattern before a variant name) covers it too. Entries are never read in another spelling than their own, so a
+  // variant stored entry never hides a canonical request.
   const coveredIn = (capabilities: ContextCapability[]) =>
-    covers(ordinaryOf(capabilities)) || covers(ordinaryOf(capabilities), normalizedCapability);
+    presentAsAsked(capabilities) ||
+    covers(ordinaryOf(capabilities)) ||
+    covers(ordinaryOf(capabilities), normalizedCapability);
   const alreadyCovered = coveredIn(existingCapabilities);
+  // Present, yet withheld by the agent's own deny: reported as such, never written again.
+  const presentButWithheld =
+    alreadyCovered && presentAsAsked(existingCapabilities) && !covers(existingCapabilities, normalizedCapability);
   const coveredByPlan = alreadyCovered && options.dryRun === true && !coveredIn(storedCapabilities);
   const coveredByBreakGlass = !alreadyCovered && options.explicitOverBreakGlass === true && covers(heldCapabilities);
   const coveredByProfile = coveredByBreakGlass && !covers(existingCapabilities);
@@ -296,6 +303,7 @@ export function ensureAgentRuntimeCapability(
       coveredByProfile,
       coveredByProfileToo,
       coveredByPlan,
+      presentButWithheld,
       keptBehindBreakGlass,
     };
   }
