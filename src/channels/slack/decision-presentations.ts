@@ -81,21 +81,24 @@ function projectContent(decision: Decision, guarded: ReturnType<typeof guardedSe
   if (!allowed(question)) return null;
   if (!choice) return { question, choice: null };
   const options = choice.options.filter((o) => allowed(o.label) && allowed(o.fullText));
+  const optionNumbers = options.map((option) => choice.options.indexOf(option) + 1);
   const rec = choice.recommendation;
   const recommendation =
     rec && allowed(rec.text) && (!rec.optionId || options.some((o) => o.id === rec.optionId)) ? rec : null;
-  return { question, choice: options.length ? { ...choice, options, recommendation } : null };
+  return { question, optionNumbers, choice: options.length ? { ...choice, options, recommendation } : null };
 }
 
 /** Apply the originating chat's policy only to the bounded, workspace-scoped Home list. */
 export function guardDecisionHome(
   home: OwnerHomeDecisions,
-  origins: ReadonlyMap<string, { decision: Decision; channel: string }>,
+  origins: ReadonlyMap<string, { decision: Decision; channel: string } | "task">,
 ): OwnerHomeDecisions {
   type HomeItem = OwnerHomeDecisions["pending" | "answered" | "closed"][number];
   function project<T extends HomeItem>(item: T): T {
     const origin = origins.get(item.id);
-    if (!origin) return item;
+    if (origin === "task") return item;
+    // If a thread disappeared after the scoped query, fail the read before publishing any unfiltered text.
+    if (!origin?.channel) throw new Error("Missing decision conversation for Slack Home");
     const guard = guardedSessionForChat("slack", origin.channel);
     if (!guard) return item;
     const content = projectContent(origin.decision, guard);
@@ -211,29 +214,58 @@ function mutate(sql: string, ...args: (string | number | null)[]) {
   return runThreadMutation(getDb(), sql, ...args).changes;
 }
 
+function closeEditedReceipt(row: Presentation) {
+  // A concurrent edit may have finished first. Only a closed row for this exact receipt proves completion.
+  const address = "id=? AND conversation=? AND message_id=? AND account_id=? AND instance_id=?";
+  const keys = [row.id, row.conversation, row.message_id, row.account_id, row.instance_id];
+  mutate(`UPDATE decision_presentations SET state='closed' WHERE state='sent' AND ${address}`, ...keys);
+  if (
+    !getDb()
+      .query(`SELECT 1 FROM decision_presentations WHERE state='closed' AND ${address}`)
+      .get(...keys)
+  )
+    throw new Error("Decision receipt closure not saved");
+}
+
 async function present(row: Presentation, scope: Scope, client: Client, recordFailure: (label: string) => void) {
   const decision = getDecision(row.decision_id);
   if (!decision || decision.origin.type !== "thread") return;
   const current = decision.status === "open" && decision.revision === row.revision;
   if (!current) {
-    if (row.state === "sent" && row.editable && row.message_id && row.conversation) {
+    if (row.state === "sent" && row.editable) {
+      if (!row.message_id || !row.conversation) throw new Error("Incomplete saved decision receipt");
       // Use only the saved receipt in its original workspace, even if the waiting session was detached.
       if (row.account_id !== scope.accountId || !row.instance_id || !scope.instanceAliases.includes(row.instance_id))
         return;
       // Edits, unlike posts, can be replayed after a lost response. Address only the original receipt.
       if (
         !mutate(
-          "UPDATE decision_presentations SET next_attempt_at=? WHERE id=? AND state='sent' AND next_attempt_at<=?",
+          `UPDATE decision_presentations SET next_attempt_at=? WHERE id=? AND state='sent' AND next_attempt_at<=?
+             AND edit_attempts=? AND edit_attempts<? AND conversation=? AND message_id=? AND account_id=? AND instance_id=?`,
           Date.now() + 60000,
           row.id,
           Date.now(),
+          row.edit_attempts,
+          MAX_ATTEMPTS,
+          row.conversation,
+          row.message_id,
+          row.account_id,
+          row.instance_id,
         )
       )
         return;
       const text = answeredRevision(decision, row) ? "Decisão respondida" : "Pergunta encerrada";
       const blocks = receiptBlocks(decision, row, scope, text);
       try {
-        await client.updateMessage({ channel: row.conversation, ts: row.message_id, text, blocks });
+        const receipt = await client.updateMessage({ channel: row.conversation, ts: row.message_id, text, blocks });
+        if (
+          receipt.channel !== row.conversation ||
+          receipt.ts !== row.message_id ||
+          receipt.messageId !== row.message_id
+        )
+          throw new Error("Slack returned a different decision receipt");
+        closeEditedReceipt(row);
+        return;
       } catch (error) {
         recordFailure("decision-receipt-edit");
         if (!(error instanceof SlackApiError && error.slackError === "message_not_found")) {
@@ -282,7 +314,7 @@ async function present(row: Presentation, scope: Scope, client: Client, recordFa
   if (
     !mutate(
       `UPDATE decision_presentations SET state='sending',account_id=?,instance_id=?,recipient=?,conversation=?,editable=?,visible_option_ids=?,attempts=attempts+1,next_attempt_at=?
-    WHERE id=? AND state='pending' AND next_attempt_at<=? AND EXISTS
+    WHERE id=? AND state='pending' AND next_attempt_at<=? AND attempts=? AND attempts<? AND EXISTS
     (SELECT 1 FROM decisions d WHERE d.id=decision_id AND d.status='open' AND d.revision=decision_presentations.revision AND d.owner_id=?)`,
       record.accountId,
       record.instanceId,
@@ -293,6 +325,8 @@ async function present(row: Presentation, scope: Scope, client: Client, recordFa
       Date.now() + 120000,
       row.id,
       Date.now(),
+      row.attempts,
+      MAX_ATTEMPTS,
       decision.ownerId,
     )
   )

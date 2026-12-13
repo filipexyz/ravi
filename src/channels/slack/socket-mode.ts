@@ -2496,11 +2496,14 @@ export class SlackSocketModeService {
         { accountId: this.options.accountId, instanceIds: aliases },
         { answered: layout.answeredDecisions, closed: layout.closedDecisions },
       );
-      const origins = new Map<string, { decision: (typeof rows.open)[number]; channel: string }>();
+      const origins = new Map<string, { decision: (typeof rows.open)[number]; channel: string } | "task">();
       const home = ownerHomeDecisions(
         rows,
         (decision) => {
-          if (decision.origin.type !== "thread") return null;
+          if (decision.origin.type === "task") {
+            origins.set(decision.id, "task");
+            return null;
+          }
           const record = getSlackThreadLifecycle(decision.origin.id);
           if (!record) return null;
           // A thread of another Slack account or instance (another workspace) is never shown here: only counted.

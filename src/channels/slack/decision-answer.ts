@@ -128,7 +128,12 @@ export function parseSlackDecisionAnswerForm(value: unknown): SlackDecisionAnswe
 export function buildSlackDecisionAnswerModal(
   ref: SlackDecisionAnswerFormRef,
   question: string,
-  options: { offerOrg: boolean; choice?: DecisionChoice | null; preselect?: string } = { offerOrg: true },
+  options: {
+    offerOrg: boolean;
+    choice?: DecisionChoice | null;
+    optionNumbers?: readonly number[];
+    preselect?: string;
+  } = { offerOrg: true },
 ): Record<string, unknown> {
   const choice = options.choice ?? null;
   // With a choice, the stored text repeats the options: the heading is only the question (at most 280), and each
@@ -144,7 +149,7 @@ export function buildSlackDecisionAnswerModal(
     close: { type: "plain_text", text: "Cancelar" },
     blocks: [
       { type: "section", text: { type: "plain_text", text: shown || "(sem texto)", emoji: false } },
-      ...(choice ? choiceBlocks(choice, options.preselect) : []),
+      ...(choice ? choiceBlocks(choice, options.preselect, options.optionNumbers) : []),
       {
         type: "input",
         block_id: SLACK_DECISION_ANSWER_TEXT_BLOCK,
@@ -184,10 +189,14 @@ export function buildSlackDecisionAnswerModal(
 }
 
 /** One complete effect per choice. Only effects too long for a Slack radio need a numbered section. */
-function choiceBlocks(choice: DecisionChoice, preselect?: string): Record<string, unknown>[] {
+function choiceBlocks(
+  choice: DecisionChoice,
+  preselect?: string,
+  optionNumbers?: readonly number[],
+): Record<string, unknown>[] {
   const details: string[] = [];
   const radios = choice.options.map((option, index) => {
-    const number = index + 1;
+    const number = optionNumbers?.[index] ?? index + 1;
     const effect = String(number) + ". " + option.fullText;
     const long = effect.length > 75;
     if (long) details.push(effect);
@@ -445,6 +454,7 @@ export async function openSlackDecisionAnswerForm(input: {
       view: buildSlackDecisionAnswerModal(open.form, visible.question, {
         offerOrg: deps.isInstallationOwner(decision.ownerId!),
         choice: visible.choice,
+        optionNumbers: visible.optionNumbers,
       }),
     });
     const viewId = text(record(result?.view)?.id);
@@ -561,6 +571,7 @@ export async function openSlackDecisionAnswerFormFromHome(input: {
       view: buildSlackDecisionAnswerModal(form, visible.question, {
         offerOrg: deps.isInstallationOwner(decision.ownerId!),
         choice: visible.choice,
+        optionNumbers: visible.optionNumbers,
         ...(preselect ? { preselect } : {}),
       }),
     });
@@ -716,6 +727,7 @@ export async function handleSlackDecisionOptionClick(input: {
         view: buildSlackDecisionAnswerModal(click.form, visible.question, {
           offerOrg: deps.isInstallationOwner(decision.ownerId!),
           choice: visible.choice,
+          optionNumbers: visible.optionNumbers,
           preselect: option.id,
         }),
       });
@@ -942,18 +954,27 @@ type SlackFormRefusal = "not_this_form" | "invalid_scope" | "invalid_choice";
 
 export type SlackDecisionAnswerOutcome = OwnerCardAnswerOutcome | { kind: "refused"; reason: SlackFormRefusal };
 
-/** The submission matches the form the runner opened from the real card for this person, at this revision. */
-function matchesOpenedForm(submission: SlackDecisionAnswerSubmission, deps: SlackDecisionAnswerDependencies): boolean {
+/** Check the recorded form binding before distinguishing an option it never offered. */
+function formRefusal(
+  submission: SlackDecisionAnswerSubmission,
+  deps: SlackDecisionAnswerDependencies,
+): SlackFormRefusal | null {
   const form = deps.findForm(submission.form.decisionId, submission.viewId);
-  return Boolean(
-    form &&
-      form.channel === "slack" &&
-      form.senderId === submission.userId &&
-      form.revision === submission.form.revision &&
-      form.chatId === submission.form.channelId &&
-      form.threadId === submission.form.threadTs &&
-      (!submission.chosen || !form.visibleOptionIds || form.visibleOptionIds.includes(submission.chosen)),
-  );
+  if (
+    !form ||
+    form.channel !== "slack" ||
+    form.senderId !== submission.userId ||
+    form.revision !== submission.form.revision ||
+    form.chatId !== submission.form.channelId ||
+    form.threadId !== submission.form.threadTs
+  )
+    return "not_this_form";
+  if (
+    submission.choiceInvalid ||
+    (submission.chosen && form.visibleOptionIds && !form.visibleOptionIds.includes(submission.chosen))
+  )
+    return "invalid_choice";
+  return null;
 }
 
 const NOTICES: Record<OwnerCardRefusal | SlackFormRefusal, string> = {
@@ -979,26 +1000,25 @@ export async function handleSlackDecisionAnswerSubmission(
   const submission = parseSlackDecisionAnswerSubmission(data);
   if (!submission) return null;
   const scope = submission.scope;
-  const outcome: SlackDecisionAnswerOutcome = !matchesOpenedForm(submission, dependencies)
-    ? { kind: "refused", reason: "not_this_form" }
+  const refusal = formRefusal(submission, dependencies);
+  const outcome: SlackDecisionAnswerOutcome = refusal
+    ? { kind: "refused", reason: refusal }
     : scope === "invalid"
       ? { kind: "refused", reason: "invalid_scope" }
-      : submission.choiceInvalid
-        ? { kind: "refused", reason: "invalid_choice" }
-        : await dependencies.answer({
-            decisionId: submission.form.decisionId,
-            revision: submission.form.revision,
-            answer: submission.answer,
-            ...(submission.chosen ? { chosen: submission.chosen, riskConfirmed: submission.riskConfirmed } : {}),
-            scope,
-            actor: {
-              channel: "slack",
-              senderId: submission.userId,
-              accountId: submission.accountId,
-              instanceId: submission.instanceId,
-            },
-            interactionRef: `slack:view:${submission.viewId}`,
-          });
+      : await dependencies.answer({
+          decisionId: submission.form.decisionId,
+          revision: submission.form.revision,
+          answer: submission.answer,
+          ...(submission.chosen ? { chosen: submission.chosen, riskConfirmed: submission.riskConfirmed } : {}),
+          scope,
+          actor: {
+            channel: "slack",
+            senderId: submission.userId,
+            accountId: submission.accountId,
+            instanceId: submission.instanceId,
+          },
+          interactionRef: `slack:view:${submission.viewId}`,
+        });
   const notice =
     outcome.kind === "answered"
       ? outcome.decision.scope.type === "org"

@@ -7969,6 +7969,51 @@ describe("Slack App Home", () => {
     return record;
   }
 
+  it("omits unscoped thread questions and history from the whole Home but keeps tasks", async () => {
+    const ownerId = seedHomeOwner({ tagOwner: true });
+    writeOwnerHomeTab("slack-main", "U123", "decisions");
+    const mine = { ownerType: "human" as const, ownerId };
+    const task = askDecisionRecord(
+      { type: "task", id: "task-local", chatId: null, sessionKey: null },
+      { ...mine, key: "task", ask: "Priorizar a tarefa?" },
+    ).decision;
+    for (const status of ["open", "answered", "superseded"]) {
+      const row = askDecisionRecord(
+        {
+          type: "thread",
+          id: "missing-" + status,
+          chatId: "slack:D123",
+          sessionKey: "agent:hana:slack:thread:" + status,
+        },
+        { ...mine, key: status, ask: "ORPHAN-" + status + " https://acme.ravi.page/fixture" },
+      ).decision;
+      if (status === "answered")
+        runThreadMutation(
+          getDb(),
+          "UPDATE decisions SET status='answered',answer='HIDDEN ANSWER',answered_at=1,source_message_id='m-owner' WHERE id=?",
+          row.id,
+        );
+      if (status === "superseded")
+        runThreadMutation(getDb(), "UPDATE decisions SET status='superseded' WHERE id=?", row.id);
+    }
+    const published: PublishedHome[] = [];
+    const service = homeService(homeAliasRouterConfig(), async (input) => {
+      published.push(input);
+      return { ok: true };
+    });
+    await service.handleEnvelope(homeOpenedEnvelope({ envelopeId: "Ev-home-no-record" }), async () => {});
+    expect(published).toHaveLength(1);
+    const view = published[0]!.view;
+    const rendered = JSON.stringify(view);
+    expect(rendered).not.toContain("ORPHAN");
+    expect(rendered).not.toContain("HIDDEN ANSWER");
+    expect(rendered).not.toContain("acme.ravi.page");
+    expect(rendered).not.toContain("ravi_home_decision_");
+    expect(rendered).toContain("Decisões (1)");
+    expect(rendered).toContain("Priorizar a tarefa?");
+    expect(rendered).toContain("ravi decisions answer " + task.id);
+  });
+
   it("lists the owner's decisions of this app with their buttons under either name of the instance, only counts another workspace's, and opens the card's form", async () => {
     const ownerId = seedHomeOwner({ tagOwner: true });
     writeOwnerHomeTab("slack-main", "U123", "decisions");

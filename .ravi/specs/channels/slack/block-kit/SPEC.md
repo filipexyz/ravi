@@ -246,6 +246,9 @@ aba Home do app e ve o estado do Ravi em vez da Home padrao:
   (deste workspace e de outro) MUST sair de UMA leitura so, sem contagem em
   leitura separada: o numero e o tamanho da lista que essa leitura trouxe, e
   quando a leitura bate no teto (500) cada numero aparece como piso (`N+`).
+  Decisoes de thread sem registro de origem MUST ficar fora das listas,
+  historicos e contagens antes dos limites. Tarefas continuam visiveis.
+  Se a origem sumir durante a projecao, interromper a leitura sem exibir o texto.
   Leitura que falhou MUST dizer
   que nao leu, nunca "nada esperando";
 - o botao de decisao da Home (`ravi_home_decision_<n>`, valor
@@ -261,6 +264,7 @@ aba Home do app e ve o estado do Ravi em vez da Home padrao:
   o clique conferem a sessao em uso, o chat canonico e sua inscricao ativa.
   Apos desvincular, informar a indisponibilidade sem apontar para outro cartao.
   A lista e o formulario MUST respeitar a protecao de saida da conversa de origem.
+  Preservar a numeracao original das opcoes no cartao e no formulario.
   Pergunta retida aparece indisponivel e sem acao. Omitir efeitos que nao
   possam ser exibidos integralmente e recomendacoes restritas ou sem opcao visivel.
 - Threads MUST agrupar as threads (precisa de atencao, esperando decisao,

@@ -982,6 +982,13 @@ export class SlackWebApiClient {
 
     if (res.status === 429) throw rateLimitError(method, res.headers);
     const payload = (await res.json()) as T;
+    // A malformed post acknowledgement does not prove refusal, even if it carries an error name.
+    if (
+      (method === "chat.postMessage" || method === "chat.postEphemeral") &&
+      payload?.ok !== false &&
+      !(res.ok && payload?.ok === true)
+    )
+      throw new Error(`Slack ${method} returned an inconclusive acknowledgement`);
     if (!res.ok || payload.ok !== true) {
       const error = payload.error ?? `${res.status} ${res.statusText}`;
       if (payload.ok === false && options.okErrors?.includes(error)) {

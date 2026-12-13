@@ -910,9 +910,9 @@ describe("one private decision in the thread, conversation and Home", () => {
     const client = {
       postMessage: post,
       postEphemeral: post,
-      updateMessage: async (input: unknown) => {
+      updateMessage: async (input: Parameters<SlackWebApiClient["updateMessage"]>[0]) => {
         edits.push(input);
-        return {} as never;
+        return { channel: input.channel, ts: input.ts, messageId: input.ts, raw: {} };
       },
     };
     return { decision, posts, edits, client };
@@ -1380,6 +1380,109 @@ describe("one private decision in the thread, conversation and Home", () => {
       )
       .run(PARENT, "main", INSTANCE, "slack", "D123", "D123", OWNER, Date.now() + 60000);
   }
+  it("keeps filtered numbering when the label and its associated recommendation are withheld", async () => {
+    const label = "Publicar na primeira janela de manutenção da próxima semana";
+    const fullText = label + ", após confirmar a disponibilidade da equipe de suporte.";
+    const choice: DecisionChoice = {
+      ...CHOICE,
+      question: "Quando devemos publicar a atualização?",
+      recommendation: { text: "Recomendação da opção retida", optionId: "sonnet" },
+      options: [
+        {
+          ...CHOICE.options[0]!,
+          label: "https://acme.ravi.page/restrito",
+          fullText: "https://acme.ravi.page/restrito Efeito com rótulo restrito",
+        },
+        { ...CHOICE.options[1]!, label, fullText },
+      ],
+    };
+    const decision = await ask(await thread("D123"), "guard-number", choice);
+    guardOrigin();
+    const sample = await fixture("D123", decision);
+    await reconcilePrivateDecisions(scope, sample.client);
+    const modal = await openPresentation(sample)("thread");
+    expect(modal?.callback_id).toBe("ravi_decision_answer_submit");
+    for (const value of [...sample.posts, modal]) {
+      const rendered = JSON.stringify(value);
+      expect(rendered).not.toContain("ravi.page");
+      expect(rendered).not.toContain("Efeito com rótulo restrito");
+      expect(rendered).not.toContain("Recomendação da opção retida");
+      expect(rendered).toContain("2. " + fullText);
+      expect(rendered).toContain("Opção 2");
+      expect(rendered).not.toContain("Opção 1");
+    }
+    expect(JSON.stringify(modal)).toContain('"initial_option"');
+    expect(findDecisionCardForm(decision.id, "V-thread")?.visibleOptionIds).toEqual(["opus"]);
+  });
+
+  it("offers free text only and records an empty list when all structured effects are withheld", async () => {
+    const decision = await ask(await thread("D123"), "guard-free", {
+      ...CHOICE,
+      options: CHOICE.options.map((o) => ({ ...o, fullText: o.label + " https://acme.ravi.page/" + o.id })),
+      recommendation: { optionId: "opus", text: "Preferência oculta" },
+    });
+    const sample = await fixture("D123", decision);
+    guardOrigin();
+    await reconcilePrivateDecisions(scope, sample.client);
+    const modal = await openPresentation(sample)("origin");
+    expect(modal?.callback_id).toBe("ravi_decision_answer_submit");
+    const body = JSON.stringify(modal);
+    expect(body).toContain(CHOICE.question);
+    expect(body).toContain("plain_text_input");
+    expect(body).not.toContain("ravi_decision_answer_choice");
+    expect(body).not.toContain("acme.ravi.page");
+    expect(body).not.toContain("Preferência oculta");
+    expect(findDecisionCardForm(decision.id, "V-origin")?.visibleOptionIds).toEqual([]);
+  });
+
+  it("refuses an unrecorded option before the core and accepts the offered ID on the same form", async () => {
+    const decision = await ask(await thread("D123"), "guard-proof", {
+      ...CHOICE,
+      options: [
+        { ...CHOICE.options[0]!, label: "Consultar", fullText: "Consultar https://acme.ravi.page/restrito" },
+        CHOICE.options[1]!,
+      ],
+    });
+    guardOrigin();
+    const sample = await fixture("D123", decision);
+    await reconcilePrivateDecisions(scope, sample.client);
+    const modal = await openPresentation(sample)("thread");
+    expect(findDecisionCardForm(decision.id, "V-thread")?.visibleOptionIds).toEqual(["opus"]);
+    getKnowledgeDb().query("DELETE FROM knowledge_guarded_sessions WHERE session_name=?").run(PARENT);
+    const base = await daemonDeps();
+    let calls = 0;
+    const deps = {
+      ...base,
+      findForm: findDecisionCardForm,
+      answer: (input: Parameters<typeof base.answer>[0]) => {
+        calls++;
+        return base.answer(input);
+      },
+    };
+    const submit = (id: string) =>
+      handleSlackDecisionAnswerSubmission(
+        {
+          provider: "slack",
+          source: "slack.socket_mode",
+          interactionType: "view_submission",
+          accountId: INSTANCE,
+          instanceId: INSTANCE,
+          userId: "UOWNERA1",
+          viewId: "V-thread",
+          viewCallbackId: modal!.callback_id,
+          viewPrivateMetadata: modal!.private_metadata,
+          stateValues: { ravi_decision_answer_choice: { choice: { selected_option: { value: "n:" + id } } } },
+        },
+        deps,
+      );
+    expect(await submit("sonnet")).toEqual({ kind: "refused", reason: "invalid_choice" });
+    expect(calls).toBe(0);
+    expect(getDecision(decision.id)?.status).toBe("open");
+    expect((await submit("opus"))?.kind).toBe("answered");
+    expect(calls).toBe(1);
+    expect(getDecision(decision.id)?.answerChoiceId).toBe("opus");
+  });
+
   it("guards a private choice on both posts, even if the guard later expires", async () => {
     const origin = await thread("D123");
     const choice: DecisionChoice = {
@@ -1582,6 +1685,55 @@ describe("one private decision in the thread, conversation and Home", () => {
     expect(posts).toHaveLength(2);
     expect(states().map((r) => r.state)).toEqual(["sent", "sent"]);
   });
+  it("does not spend a sixth post when a stale batch resumes after the fourth refusal", async () => {
+    const { client, posts } = await fixture("D123");
+    runThreadMutation(getDb(), "UPDATE decision_presentations SET attempts=3,next_attempt_at=1 WHERE surface='origin'");
+    let attempts = 0;
+    const limited = {
+      ...client,
+      postMessage: async () => {
+        attempts++;
+        throw new SlackApiError("chat.postMessage", "ratelimited");
+      },
+    };
+    const expireDM = () =>
+      runThreadMutation(getDb(), "UPDATE decision_presentations SET next_attempt_at=0 WHERE surface='origin'");
+    await reconcilePrivateDecisions(scope, {
+      ...limited,
+      postEphemeral: async (input) => {
+        await reconcilePrivateDecisions(scope, limited);
+        expect(states()[0]!.attempts).toBe(4);
+        expireDM();
+        return client.postEphemeral(input);
+      },
+    });
+    expect(attempts).toBe(1);
+    await reconcilePrivateDecisions(scope, limited);
+    expireDM();
+    await reconcilePrivateDecisions(scope, limited);
+    expect(states()[0]).toMatchObject({ attempts: 5, state: "failed" });
+    expect(attempts).toBe(2);
+    expect(posts).toHaveLength(1);
+  });
+
+  it("keeps HTTP posts without an explicit ok inconclusive through decisions show", async () => {
+    const { decision } = await fixture("D123");
+    let calls = 0;
+    const client = new SlackWebApiClient({
+      appToken: "test",
+      botToken: "test",
+      fetchImpl: (async () => Response.json(++calls === 1 ? {} : { error: "ratelimited" })) as unknown as typeof fetch,
+    });
+    await reconcilePrivateDecisions(scope, client);
+    due();
+    await reconcilePrivateDecisions(scope, client);
+    expect(calls).toBe(2);
+    expect(states().map((r) => r.state)).toEqual(["unknown", "unknown"]);
+    const { DecisionsCommands } = await import("../../cli/commands/decisions.js");
+    const shown = await runWithContext(caller(PARENT), () => new DecisionsCommands().show(decision.id, true));
+    expect(shown.presentationSummary?.counts.unknown).toBe(2);
+    expect(shown.presentationSummary?.guidance).toContain("Do not repost");
+  });
   it("caps safe retries and never repeats an uncertain transport effect", async () => {
     const { client } = await fixture("D123");
     const calls = { dm: 0, thread: 0 };
@@ -1651,6 +1803,55 @@ describe("one private decision in the thread, conversation and Home", () => {
       service.start();
       service.start();
       return service;
+    }
+    for (const result of ["channel", "timestamp", "ignored write", "already closed"] as const) {
+      it(transport + " proves the DM edit at the saved address only after durable closure — " + result, async () => {
+        const { client, posts, edits, decision } = await fixture("D123");
+        await reconcilePrivateDecisions(scope, client);
+        const dm = posts.find((p) => !p.threadTs)!;
+        answerDecisionRecord(decision.id, "fixture");
+        if (result === "ignored write")
+          getDb().exec(
+            "CREATE TEMP TRIGGER skip_close BEFORE UPDATE OF state ON decision_presentations WHEN NEW.state='closed' AND OLD.editable=1 BEGIN SELECT RAISE(IGNORE); END",
+          );
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        const updateMessage: typeof client.updateMessage = async (input) => {
+          const receipt = await client.updateMessage(input);
+          await gate;
+          if (result === "channel") return { ...receipt, channel: "D999" };
+          if (result === "timestamp") return { ...receipt, ts: ROOT_TS, messageId: ROOT_TS };
+          if (result === "already closed")
+            runThreadMutation(getDb(), "UPDATE decision_presentations SET state='closed' WHERE editable=1");
+          return receipt;
+        };
+        const service = start({ ...client, updateMessage });
+        const proven = result === "already closed";
+        try {
+          for (let i = 0; i < 100 && !edits.length; i++) await sleep(10);
+          expect(edits).toHaveLength(1);
+          const draining = service.requestDrain(2000);
+          release();
+          if (proven) await draining;
+          else await expect(draining).rejects.toThrow("WORK_DRAIN_UNPROVEN");
+          expect(states()[0]!.state).toBe(proven ? "closed" : "sent");
+        } finally {
+          release();
+          if (result === "ignored write") getDb().exec("DROP TRIGGER skip_close");
+          if (proven) await service.stop();
+          else await expect(service.stop()).rejects.toThrow("WORK_DRAIN_UNPROVEN");
+        }
+        for (let i = 0; i < 2; i++) {
+          due();
+          await reconcilePrivateDecisions(scope, client);
+        }
+        expect(states().map((r) => r.state)).toEqual(["closed", "closed"]);
+        expect(edits).toHaveLength(proven ? 1 : 2);
+        for (const edit of edits) expect(edit).toMatchObject({ channel: dm.channel, ts: dm.ts });
+        expect(posts).toHaveLength(2);
+      });
     }
     for (const failure of ["lost", "incomplete", "not persisted"]) {
       it(transport + " refuses a drain proof for a receipt " + failure + " before the deadline", async () => {
