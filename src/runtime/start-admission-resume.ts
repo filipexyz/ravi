@@ -45,12 +45,17 @@ export interface RetainedStartDecision {
 
 export interface RetainedStartResumeDeps {
   now?(): number;
+  /** Check dependencies inside the session lane, immediately before claiming the saved envelope. */
+  beforeClaim?(item: LocalInboxItem, envelope: RetainedEnvelope): "deferred" | "invalid" | undefined;
   ttlMs?: number;
   /**
    * Runs the saved prompt once inside the session's dispatch lane. A RuntimeStartCapacityError means no
    * provider handoff happened; any other error means the turn may have started and must not run again.
    */
-  runOnce(sessionName: string, prompt: RuntimeLaunchPrompt): Promise<void>;
+  runOnce(
+    sessionName: string,
+    prompt: RuntimeLaunchPrompt,
+  ): Promise<void> | Promise<{ bootstrapRunId: string } | undefined>;
   /**
    * Runs `work` inside the session's dispatch lane, after the work already queued for it. The pass re-checks the
    * request and claims it there, so a live turn that started while it waited supersedes it. Default: no lane.
@@ -146,7 +151,8 @@ export function retainedStartEnvelope(
 
 /**
  * When a resume (daemon or operator) first claimed another saved request of the same session after `refusedAt`,
- * or null. Turns from that moment on may be that resume's own turn, which serves the other request, not this one.
+ * or null. A dependent can be saved during its bootstrap's provider startup, even after the claim.
+ * Include that claim and ties with a bootstrap in the same millisecond: its turn serves the root.
  */
 export function firstSiblingResumeClaimAfter(sessionKey: string, refusedAt: number, itemId: string): number | null {
   const claims = RETAINED_START_FENCE.claimEvents;
@@ -159,9 +165,13 @@ export function firstSiblingResumeClaimAfter(sessionKey: string, refusedAt: numb
           AND json_extract(i.metadata_json, '$.sessionKey') = ?
           AND i.id <> ?
           AND e.event_type IN (${claims.map(() => "?").join(",")})
-          AND e.created_at > ?`,
+          AND (e.created_at > ? OR i.id = (
+            SELECT json_extract(metadata_json, '$.waitingForBootstrap') FROM inbox_items WHERE id = ?
+          ) OR (e.created_at = ? AND json_extract(i.metadata_json, '$.prompt._turnOrigin.action') = 'session.bootstrap'))`,
     )
-    .get(RETAINED_START_SOURCE_TYPE, sessionKey, itemId, ...claims, refusedAt) as { at?: number | null } | null;
+    .get(RETAINED_START_SOURCE_TYPE, sessionKey, itemId, ...claims, refusedAt, itemId, refusedAt) as {
+    at?: number | null;
+  } | null;
   return typeof row?.at === "number" ? row.at : null;
 }
 
@@ -283,6 +293,7 @@ export async function resumeRetainedStarts(deps: RetainedStartResumeDeps): Promi
       continue;
     }
     let claimed = false;
+    let confirmation: { bootstrapRunId: string } | undefined;
     let laneDecision: RetainedStartDecision | null = null;
     try {
       await inLane(target.sessionName, async () => {
@@ -295,6 +306,13 @@ export async function resumeRetainedStarts(deps: RetainedStartResumeDeps): Promi
           laneDecision = freshReport;
           return;
         }
+        const barrier = deps.beforeClaim?.(item, envelope);
+        if (barrier) {
+          const reason = "session bootstrap " + (barrier === "invalid" ? "unavailable" : "pending");
+          if (barrier === "invalid") closeRetainedStart(item, "archived", barrier, { reason });
+          laneDecision = { ...report, outcome: barrier, reason };
+          return;
+        }
         // Claim before running: a second pass, a second daemon or an operator resume must not run it too.
         if (
           !claimRetainedStart(item.id, RESUMABLE_STATUSES, "resume_claimed", {
@@ -304,7 +322,8 @@ export async function resumeRetainedStarts(deps: RetainedStartResumeDeps): Promi
         )
           return;
         claimed = true;
-        await deps.runOnce(target.sessionName, envelope.prompt);
+        const result = await deps.runOnce(target.sessionName, envelope.prompt);
+        if (result) confirmation = result;
       });
     } catch (error) {
       if (!claimed) {
@@ -332,7 +351,7 @@ export async function resumeRetainedStarts(deps: RetainedStartResumeDeps): Promi
       continue;
     }
     if (!claimed) continue;
-    closeRetainedStart(item, "done", "resumed");
+    closeRetainedStart(item, "done", "resumed", confirmation);
     decisions.push({ ...report, sessionName: target.sessionName });
   }
   return decisions;

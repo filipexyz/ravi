@@ -1,6 +1,10 @@
-import { closeRouterDb } from "../router/router-db.js";
+import { DecisionDispatchRejectedError } from "../decisions/model.js";
+import { closeSessionStore } from "../router/sessions.js";
+import { closeRouterDb, getDb } from "../router/router-db.js";
 import { createIsolatedRaviState, cleanupIsolatedRaviState } from "../test/ravi-state.js";
-import { listLocalInboxItems } from "../inbox/local-db.js";
+import { buildChannelTurnOrigin, buildSessionRelayTurnOrigin } from "./turn-origin.js";
+import type { RuntimeLaunchPrompt } from "./message-types.js";
+import { listLocalInboxItems, markLocalInboxItem } from "../inbox/local-db.js";
 import * as admissionInbox from "./start-admission-inbox.js";
 import { RuntimeStartCapacityError } from "./start-admission.js";
 import { afterAll, afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
@@ -560,6 +564,7 @@ describe("RuntimePromptSubscription", () => {
     expect(notice?.payload.response).not.toContain("private-session");
 
     // Reopen SQLite: the receipt cannot depend on process-local dedupe state.
+    closeSessionStore();
     closeRouterDb();
     saturated = false;
     first.info.redeliveryCount = second.info.redeliveryCount = 2;
@@ -643,6 +648,122 @@ describe("RuntimePromptSubscription", () => {
     expect(listLocalInboxItems({ sourceDomain: "system" })).toHaveLength(0);
     expect(await subscription.resumeRetainedStarts()).toEqual([]);
     expect(executed).toEqual(["first", "task"]);
+  });
+
+  it("keeps a saturated bootstrap ahead of a live supplement across retries, restart and redelivery", async () => {
+    const h = bootstrapHarness();
+    await h.deliver(h.root, 1);
+    expect(h.attempts).toEqual(["root", "root", "root"]);
+    // A free slot before the next timer tick used to let the supplement start the child alone.
+    h.full = false;
+    await h.deliver(h.follow, 2);
+    expect(h.executed).toEqual([]);
+    expect(listLocalInboxItems()).toHaveLength(2);
+    closeSessionStore();
+    closeRouterDb();
+    h.restart();
+    h.full = true;
+    await h.subscription.resumeRetainedStarts();
+    expect(h.executed).toEqual([]);
+    expect(h.attempts.at(-1)).toBe("root");
+    h.full = false;
+    await Promise.all([h.subscription.resumeRetainedStarts(), h.subscription.resumeRetainedStarts()]);
+    await h.deliver(h.root, 1);
+    await h.deliver(h.root, 3);
+    await h.deliver(h.follow, 2);
+    await h.subscription.resumeRetainedStarts();
+    expect(h.executed).toEqual([h.root, h.follow]);
+    expect(listLocalInboxItems()).toHaveLength(0);
+  });
+
+  it.each(["snoozed", "dismissed", "claimed", "cancelled", "uncertain", "unconfirmed", "expired", "fenced"])(
+    "never admits a supplement behind a %s bootstrap",
+    async (kind) => {
+      const h = bootstrapHarness();
+      await h.deliver(h.root, 1);
+      const root = listLocalInboxItems()[0]!;
+      if (kind === "snoozed" || kind === "dismissed") markLocalInboxItem(root.id, kind);
+      if (kind === "claimed") markLocalInboxItem(root.id, "assigned", { eventType: "resume_claimed" });
+      if (kind === "expired") getDb().prepare("UPDATE inbox_items SET occurred_at = 1 WHERE id = ?").run(root.id);
+      h.cancelled = kind === "cancelled";
+      h.uncertain = kind === "uncertain";
+      h.confirmed = kind !== "unconfirmed";
+      h.fenced = kind === "fenced";
+      h.full = false;
+      await h.deliver(h.follow, 2);
+      await h.subscription.resumeRetainedStarts();
+      h.restart();
+      await h.subscription.resumeRetainedStarts();
+      expect(h.executed).toEqual(h.uncertain || !h.confirmed ? [h.root] : []);
+      if (kind === "snoozed" || kind === "fenced") {
+        h.fenced = false;
+        if (kind === "snoozed") markLocalInboxItem(root.id, "open");
+        await h.subscription.resumeRetainedStarts();
+        expect(h.executed).toEqual([h.root, h.follow]);
+      }
+    },
+  );
+
+  it("waits for the actual bootstrap run even when a human could overtake a pending provider pull", async () => {
+    const h = bootstrapHarness();
+    await h.deliver(h.root, 1);
+    h.full = false;
+    h.delayTurn = true;
+    await h.subscription.resumeRetainedStarts();
+    const human = {
+      prompt: "human",
+      source: { channel: "test", accountId: "a", chatId: "c", actorType: "contact" as const },
+    };
+    await h.deliver(human, 2);
+    const insert = getDb().prepare(
+      "INSERT INTO session_turns (turn_id,session_key,status,started_at,updated_at,run_id) VALUES (?,'child', 'running',?,?,?)",
+    );
+    const now = Date.now() + 10;
+    insert.run("other", now, now, "another-run");
+    await h.subscription.resumeRetainedStarts();
+    expect(h.executed).toEqual([h.root]);
+    insert.run("first", now, now, "root-run");
+    await h.subscription.resumeRetainedStarts();
+    expect(h.executed).toEqual([h.root, human]);
+  });
+
+  it("keeps a decision with its own retry owner and lets an unrelated session through", async () => {
+    const h = bootstrapHarness();
+    await h.deliver(h.root, 1);
+    let refused = false;
+    decisionAdmission = async (_session, prompt, run) => {
+      try {
+        await run(prompt);
+      } catch (error) {
+        refused = error instanceof DecisionDispatchRejectedError && error.reason === "DECISION_BOOTSTRAP_PENDING";
+        throw error;
+      }
+      return true;
+    };
+    await h.deliver({ ...h.follow, _decisionDeliveryId: "answer" }, 2);
+    expect(refused).toBe(true);
+    expect(listLocalInboxItems()).toHaveLength(1);
+    expect(h.executed).toEqual([]);
+    decisionAdmission = async () => false;
+    await h.deliver(h.follow, 3, "other");
+    expect(h.executed).toEqual([h.follow]);
+  });
+
+  it("keeps a manually requeued bootstrap fenced until its own admission", async () => {
+    const h = bootstrapHarness();
+    await h.deliver(h.root, 1);
+    const receipt = listLocalInboxItems()[0]!;
+    markLocalInboxItem(receipt.id, "assigned", { eventType: "resume_requeue_claimed" });
+    markLocalInboxItem(receipt.id, "done", { eventType: "resume_requeued" });
+    h.full = false;
+    await h.deliver(h.follow, 2);
+    await h.subscription.resumeRetainedStarts();
+    expect(h.executed).toEqual([]);
+    await h.deliver(h.root, 3);
+    await h.deliver(h.root, 4);
+    await h.subscription.resumeRetainedStarts();
+    await h.subscription.resumeRetainedStarts();
+    expect(h.executed).toEqual([h.root, h.follow]);
   });
 
   it("the daemon timer runs resume passes on its own and stops with the health check", async () => {
@@ -917,4 +1038,77 @@ async function waitUntil(predicate: () => boolean, timeoutMs = 1000): Promise<vo
     }
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
+}
+
+function bootstrapHarness() {
+  const root: RuntimeLaunchPrompt = {
+    prompt: "root",
+    _turnOrigin: buildChannelTurnOrigin("session.bootstrap", { type: "agent", id: "owner" }, "root-authority"),
+    deliveryBarrier: "after_tool",
+  };
+  const follow: RuntimeLaunchPrompt = {
+    prompt: "supplement",
+    _turnOrigin: buildSessionRelayTurnOrigin("execute", { agentId: "helper", contextId: "different-authority" }),
+    deliveryBarrier: "after_response",
+  };
+  const executed: RuntimeLaunchPrompt[] = [];
+  const attempts: string[] = [];
+  function create(): InstanceType<typeof RuntimePromptSubscription> {
+    return new RuntimePromptSubscription({
+      isRunning: () => true,
+      canAcceptPrompt: () => !h.fenced,
+      bootstrapState: () => (h.cancelled ? "cancelled" : "active"),
+      bootstrapRunId: () => (h.confirmed ? "root-run" : undefined),
+      getStreamingSessionCount: () => 12,
+      markConsumerReady: () => {},
+      startCapacityRetryDelaysMs: [1, 1],
+      handlePrompt: async (sessionName, prompt) => {
+        attempts.push(prompt.prompt);
+        if (h.full && prompt.prompt === "root")
+          throw new RuntimeStartCapacityError({
+            lane: "background",
+            reason: "interactive_reserved_capacity",
+            active: 12,
+            reserved: 0,
+            max: 16,
+            backgroundLimit: 12,
+            queuePosition: null,
+            occupants: [],
+            largestConsumer: null,
+          });
+        executed.push(prompt);
+        if (h.uncertain) throw new Error("handoff uncertain");
+        const now = Date.now();
+        if (h.delayTurn) return;
+        getDb()
+          .prepare(
+            "INSERT INTO session_turns (turn_id,session_key,status,started_at,updated_at,run_id) VALUES (?,?,'complete',?,?,'root-run')",
+          )
+          .run(String(executed.length), sessionName, now, now);
+      },
+    });
+  }
+  const h = {
+    root,
+    follow,
+    executed,
+    attempts,
+    full: true,
+    uncertain: false,
+    cancelled: false,
+    confirmed: true,
+    delayTurn: false,
+    fenced: false,
+    subscription: create(),
+    restart() {
+      h.subscription = create();
+    },
+    async deliver(prompt: RuntimeLaunchPrompt, seq: number, name = "child") {
+      const message = makePromptMessage("ravi.session." + name + ".prompt", { ...prompt });
+      message.info = { stream: "SESSION_PROMPTS", streamSequence: seq, redeliveryCount: 1 };
+      await (h.subscription as any).dispatchPrompt(name, prompt, message);
+      expect(message.ack).toHaveBeenCalledTimes(1);
+    },
+  };
+  return h;
 }

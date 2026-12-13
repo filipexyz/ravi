@@ -11,6 +11,7 @@ import {
 import type { RuntimeHostStreamingSession } from "./runtime/host-session.js";
 import type { PromptMessage } from "./runtime/message-types.js";
 import { RuntimeHostSubscriptions } from "./runtime/host-subscriptions.js";
+import { threadBootstrapState } from "./channels/slack/thread-bootstrap-state.js";
 import { RuntimePromptSubscription } from "./runtime/prompt-subscription.js";
 import { notifyRuntimeRecoveryExhausted } from "./runtime/runtime-recovery-alert.js";
 import { safeEmit } from "./runtime/safe-emit.js";
@@ -96,6 +97,11 @@ export class RaviBot {
     this.promptSubscription = new RuntimePromptSubscription({
       isRunning: () => this.running,
       canAcceptPrompt: () => this.crashRecovery.acceptingDeliveries,
+      bootstrapState: threadBootstrapState,
+      bootstrapRunId: (name, key) => {
+        const live = this.streamingSessions.get(name);
+        return live?.sessionKey === key && !live.starting && !live.done ? live.traceRunId : undefined;
+      },
       getStreamingSessionCount: () => this.streamingSessions.size,
       getRuntimeSessionPoolSnapshot: () => this.sessionDispatcher.getRuntimeSessionPoolSnapshot(),
       markConsumerReady: () => this.markConsumerReady(),

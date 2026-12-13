@@ -1,3 +1,4 @@
+import { threadBootstrapState } from "./thread-bootstrap-state.js";
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import { createRuntimeContext } from "../../runtime/context-registry.js";
 import { runWithContext } from "../../cli/context.js";
@@ -518,11 +519,18 @@ describe("Slack thread lifecycle", () => {
       const publishPrompt = mock(async () => {});
       await finalizeSlackThreadCreation(fixture.requestId, { publishPrompt, publishEvent: mock(async () => {}) });
       const [sessionName, payload] = publishPrompt.mock.calls[0] as unknown as [string, RuntimeLaunchPrompt];
+      const childKey = getSlackThreadLifecycle(fixture.requestId)!.childSessionKey!;
+      expect(threadBootstrapState(childKey, payload)).toBe("active");
+      expect(threadBootstrapState("different-child", payload)).toBe("cancelled");
+      expect(threadBootstrapState(childKey, { ...payload, _turnOrigin: undefined })).toBe("cancelled");
+      expect(threadBootstrapState(childKey, { prompt: "other" })).toBe("unrelated");
       expect(classifyRuntimeSessionStartLane(sessionName, payload)).toBe(
         origin === "human" ? "interactive" : "background",
       );
       expect(classifyTurnProvenance({ prompt: payload }).origin).toBe("agent");
       expect(payload.source?.actorType).toBe("agent");
+      closeSlackThreadLifecycle({ childSessionKey: childKey });
+      expect(threadBootstrapState(childKey, payload)).toBe("cancelled");
     },
   );
 

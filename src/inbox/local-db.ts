@@ -121,6 +121,11 @@ export function ensureLocalInboxSchema(): void {
     CREATE INDEX IF NOT EXISTS idx_inbox_items_snoozed
       ON inbox_items(snoozed_until);
 
+    CREATE INDEX IF NOT EXISTS idx_inbox_runtime_bootstrap
+      ON inbox_items(json_extract(metadata_json, '$.sessionKey'))
+      WHERE source_domain = 'system' AND source_type = 'runtime_start_rejected'
+        AND json_extract(metadata_json, '$.prompt._turnOrigin.action') = 'session.bootstrap';
+
     CREATE TABLE IF NOT EXISTS inbox_item_events (
       id TEXT PRIMARY KEY,
       item_id TEXT NOT NULL REFERENCES inbox_items(id) ON DELETE CASCADE,
