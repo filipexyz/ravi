@@ -1,4 +1,6 @@
-import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
+import { sleepSync, spawn } from "bun";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { getOrCreateSession } from "../router/sessions.js";
 import { dbListTriggers } from "../triggers/triggers-db.js";
@@ -10,17 +12,18 @@ import { inspectLocalWatchState, reconcileLocalWatchState } from "../watch/local
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import {
+  addPendingGhFollow,
   dropExpiredPendingGhFollows,
   PENDING_GH_FOLLOW_TTL_MS,
   type PendingGhFollow,
   readPendingGhFollows,
-  removePendingGhFollow,
-  writePendingGhFollows,
+  consumePendingGhFollows,
 } from "./gh-follow-pending.js";
 import {
   GH_FOLLOW_DIRECT_LOOKUP_LIMIT,
   parseGhFollowTriggerName,
   resolveFollowedPrStates,
+  resolvePendingPrNumber,
   runGhFollowMaintenance as runMaintenanceRaw,
   selectGhFollowFilterRepairs,
   selectGhFollowMessageRepairs,
@@ -75,21 +78,14 @@ function pending(overrides: Partial<PendingGhFollow> = {}): PendingGhFollow {
 
 describe("gh follow pending queue", () => {
   it("keeps one pending per repo and cwd", () => {
-    let store: PendingGhFollow[] = [];
-    const write = (entries: PendingGhFollow[]) => {
-      store = entries;
-    };
-    // Simula a leitura do store em memória.
-    const read = () => store;
-
-    const first = addPendingWith(read, write, pending({ createdAt: 1 }));
+    const first = addPendingGhFollow(pending({ createdAt: 1 }));
     expect(first).toHaveLength(1);
-    const second = addPendingWith(read, write, pending({ createdAt: 2 }));
+    const second = addPendingGhFollow(pending({ createdAt: 2 }));
     expect(second).toHaveLength(1);
     expect(second[0]!.createdAt).toBe(2);
 
     // Repo diferente é outra pendência.
-    const third = addPendingWith(read, write, pending({ repo: "o/other", createdAt: 3 }));
+    const third = addPendingGhFollow(pending({ repo: "o/other", createdAt: 3 }));
     expect(third).toHaveLength(2);
   });
 
@@ -101,28 +97,24 @@ describe("gh follow pending queue", () => {
     expect(dropExpiredPendingGhFollows([fresh, old], now)).toEqual([fresh]);
   });
 
+  it("does not overwrite unreadable queue contents or retire an unverified orphan", async () => {
+    const { ciWatchId } = await ensureFollowWatchProducer("o/r");
+    const file = join(stateDir!, "gh-follow/pending.json");
+    mkdirSync(join(stateDir!, "gh-follow"), { recursive: true });
+    writeFileSync(file, "[");
+    expect(() => addPendingGhFollow(pending())).toThrow();
+    await expect(runMaintenance()).rejects.toThrow();
+    expect(readFileSync(file, "utf8")).toBe("[");
+    expect(getWatch(ciWatchId!)?.status).toBe("active");
+  });
+
   it("writes and reads the queue from disk", () => {
-    const dir = stateDir!;
-    writePendingGhFollows([pending()], dir);
-    expect(readPendingGhFollows(dir)).toEqual([pending()]);
-    const left = removePendingGhFollow(readPendingGhFollows(dir), (entry) => entry.repo === "o/r", dir);
-    expect(left).toEqual([]);
-    expect(readPendingGhFollows(dir)).toEqual([]);
+    const stored = addPendingGhFollow(pending());
+    expect(readPendingGhFollows()).toEqual(stored);
+    expect(consumePendingGhFollows(stored)).toEqual([]);
+    expect(readPendingGhFollows()).toEqual([]);
   });
 });
-
-function addPendingWith(
-  read: () => PendingGhFollow[],
-  write: (entries: PendingGhFollow[]) => void,
-  entry: PendingGhFollow,
-) {
-  const current = read();
-  const key = `${entry.repo}\0${entry.cwd ?? ""}`;
-  const next = current.filter((item) => `${item.repo}\0${item.cwd ?? ""}` !== key);
-  next.push(entry);
-  write(next);
-  return next;
-}
 
 describe("gh follow trigger names", () => {
   it("parses repo and PR number", () => {
@@ -855,7 +847,7 @@ describe("pending PR creation during a local history pause", () => {
     const cwd = stateDir!;
     const { ciWatchId } = await ensureFollowWatchProducer(repo);
     setWatchStateError(getWatch(ciWatchId!)!, "WATCH_STATE_UNBOUND");
-    writePendingGhFollows([pending({ repo, cwd, sessionName: "earlier", createdAt: Date.now() })]);
+    addPendingGhFollow(pending({ repo, cwd, sessionName: "earlier", createdAt: Date.now() }));
     const result = await runMaintenance({
       resolvePrNumber: async () => {
         await observeGhBashCommand("gh pr create --repo o/r --title test --body test", { cwd, sessionName: "later" });
@@ -934,4 +926,221 @@ describe("pending PR creation during a local history pause", () => {
       }
     });
   }
+});
+
+// The child opens the same isolated DB before the parent enters its critical
+// section. A zero busy timeout gives a deterministic answer at the barrier.
+// Only the test retries explicitly, after the parent has completed its write.
+function pendingWriter(root: string, entry: PendingGhFollow) {
+  const child = spawn(
+    [
+      process.execPath,
+      "--no-env-file",
+      "-e",
+      `
+    import { getDb } from "./src/router/router-db.ts";
+    import { addPendingGhFollow } from "./src/hooks/gh-follow-pending.ts";
+    import { existsSync, writeFileSync, renameSync } from "node:fs";
+    const root = process.env.RAVI_STATE_DIR;
+    const entry = JSON.parse(process.env.TEST_ENTRY);
+    getDb().exec("PRAGMA busy_timeout=0");
+    writeFileSync(root + "/ready", "");
+    for (const stage of ["attempt", "retry"]) {
+      const until = Date.now() + 10000;
+      while (!existsSync(root + "/" + stage)) {
+        if (Date.now() > until) throw Error("missing " + stage);
+        Bun.sleepSync(2);
+      }
+      try {
+        addPendingGhFollow(entry);
+        writeFileSync(root + "/status", "added");
+        renameSync(root + "/status", root + "/" + stage + ".result");
+        break;
+      } catch (error) {
+        if (error.code !== "SQLITE_BUSY" || stage === "retry") throw error;
+        writeFileSync(root + "/status", "busy");
+        renameSync(root + "/status", root + "/" + stage + ".result");
+      }
+    }
+  `,
+    ],
+    {
+      cwd: join(import.meta.dir, "../.."),
+      env: { HOME: root, TMPDIR: root, RAVI_STATE_DIR: root, TEST_ENTRY: JSON.stringify(entry) },
+      stdout: "ignore",
+      stderr: "inherit",
+    },
+  );
+  const wait = (name: string) => {
+    const file = join(root, name);
+    const until = Date.now() + 10000;
+    while (!existsSync(file)) {
+      if (Date.now() > until) throw new Error("missing child barrier " + name);
+      sleepSync(2);
+    }
+    return readFileSync(file, "utf8");
+  };
+  try {
+    wait("ready");
+  } catch (error) {
+    child.kill();
+    throw error;
+  }
+  let done = false;
+  return {
+    signal(stage: "attempt" | "retry") {
+      writeFileSync(join(root, stage), "");
+      const status = wait(stage + ".result");
+      done = status === "added";
+      return status;
+    },
+    close: async () => {
+      if (!done) child.kill();
+      return await child.exited;
+    },
+  };
+}
+
+describe("pending claims across processes", () => {
+  for (const first of ["observer", "sweep"]) {
+    for (const action of ["retire", "consume same checkout", "consume other checkout"]) {
+      it(`${first} first during ${action}`, async () => {
+        const root = stateDir!;
+        const { ciWatchId } = await ensureFollowWatchProducer("o/r");
+        const watch = getWatch(ciWatchId!)!;
+        getOrCreateSession("main", "main", root, { name: "main" });
+        const a = pending({ agentId: "main", sessionKey: "main", createdAt: Date.now() });
+        const other = pending({ repo: "other/stored", cwd: "/old", createdAt: a.createdAt });
+        const b = pending({
+          ...a,
+          cwd: action === "consume other checkout" ? "/different" : a.cwd,
+          sessionName: "new",
+        });
+        const retiring = action === "retire";
+        mkdirSync(join(root, "gh-follow"), { recursive: true });
+        // Existing installations have no entry revision. Leave one untouched.
+        writeFileSync(join(root, "gh-follow/pending.json"), JSON.stringify(retiring ? [other] : [other, a]));
+        const writer = pendingWriter(root, b);
+        let reads = 0;
+        let attempt = "";
+        try {
+          const result = await runMaintenance({
+            listPrStates: () => new Map([[41, "OPEN"]]),
+            emitTriggersRefresh: async () => {},
+            listWatches: () => {
+              if (retiring && first === "observer") attempt = writer.signal("attempt");
+              return [watch];
+            },
+            readPending: () => {
+              const snapshot = readPendingGhFollows();
+              if (++reads === 2 && first === "sweep") attempt = writer.signal("attempt");
+              return snapshot;
+            },
+            resolvePrNumber: (entry) => {
+              if (entry.repo !== a.repo) return null;
+              if (first === "observer") attempt = writer.signal("attempt");
+              return 41;
+            },
+            ensureFollow: (input) =>
+              ensureGhWatchFollow(input, { localOnly: true, emitTriggersRefresh: async () => {} }),
+          });
+          expect(attempt).toBe(first === "observer" ? "added" : "busy");
+          if (attempt === "busy") expect(writer.signal("retry")).toBe("added");
+          expect(result.errors).toBe(0);
+          expect(result.pendingResolved).toBe(retiring ? 0 : 1);
+          expect(dbListTriggers().map((t) => t.name)).toEqual(retiring ? [] : ["gh-follow:o/r#41"]);
+          expect(readPendingGhFollows()).toMatchObject([other, b]);
+          expect(readPendingGhFollows()[0]).toEqual(other);
+          const retired = retiring && first === "sweep";
+          expect(result.watchesRemoved).toBe(retired ? 1 : 0);
+          if (retired) expect(getWatch(watch.id)).toBeNull();
+          else expect(getWatch(watch.id)?.createdAt).toBe(watch.createdAt);
+          const ensured = await ensureFollowWatchProducer(a.repo);
+          expect(ensured.ciWatchId).toBe(watch.id);
+          const birth = getWatch(watch.id)!.createdAt;
+          if (retired) expect(birth).toBeGreaterThan(watch.createdAt);
+          else expect(birth).toBe(watch.createdAt);
+        } finally {
+          expect(await writer.close()).toBe(0);
+        }
+      }, 20000);
+    }
+  }
+
+  it("keeps an identical same-millisecond replacement", async () => {
+    const a = pending({ createdAt: Date.now() });
+    addPendingGhFollow(a);
+    const result = await runMaintenance({
+      resolvePrNumber: () => {
+        addPendingGhFollow(a);
+        return 41;
+      },
+      ensureFollow: async () => ({ repo: a.repo, watchId: null, watchReused: false, triggerId: "old" }),
+    });
+    expect(result.pendingResolved).toBe(1);
+    expect(readPendingGhFollows()).toMatchObject([a]);
+  });
+});
+
+describe("pending destination after cd", () => {
+  for (const explicit of [false, true]) {
+    it(`binds the persisted trigger to the effective checkout and saved repo (explicit=${explicit})`, async () => {
+      const root = stateDir!;
+      for (const dir of ["origin", "target"]) {
+        execFileSync("git", ["init", "-q", "-b", "topic", join(root, dir)]);
+        execFileSync("git", ["-C", join(root, dir), "remote", "add", "origin", "https://github.com/o/" + dir + ".git"]);
+      }
+      const repo = explicit ? "o/override" : "o/target";
+      const number = explicit ? 73 : 42;
+      const ctx = { cwd: join(root, "origin"), sessionName: "publisher", sessionKey: "publisher-key", agentId: "main" };
+      getOrCreateSession(ctx.sessionKey, ctx.agentId, root, { name: ctx.sessionName });
+      const resolveRepoFromCwd = (cwd: string) =>
+        execFileSync("git", ["remote", "get-url", "origin"], { cwd, encoding: "utf8" })
+          .trim()
+          .slice("https://github.com/".length, -4);
+      expect(resolveRepoFromCwd(ctx.cwd)).toBe("o/origin");
+      expect(resolveRepoFromCwd(join(root, "target"))).toBe("o/target");
+      await observeGhBashCommand(
+        "cd ../target && gh pr create --title test --body test" + (explicit ? " --repo o/override" : ""),
+        ctx,
+        { resolveRepoFromCwd, localOnly: true },
+      );
+      expect(readPendingGhFollows()).toMatchObject([{ repo, cwd: join(root, "target"), sessionName: ctx.sessionName }]);
+      const lookups: Array<{ args: string[]; cwd?: string }> = [];
+      const result = await runMaintenance({
+        resolvePrNumber: (entry) =>
+          resolvePendingPrNumber(entry, async (args, { cwd }) => {
+            lookups.push({ args, cwd });
+            return JSON.stringify({ number, headRefName: "topic" });
+          }),
+        ensureFollow: (input) => ensureGhWatchFollow(input, { localOnly: true, emitTriggersRefresh: async () => {} }),
+        listPrStates: () => new Map([[number, "OPEN"]]),
+        emitTriggersRefresh: async () => {},
+      });
+      expect(lookups).toEqual([
+        {
+          cwd: join(root, "target"),
+          args: ["pr", "view", "--repo", repo, "--json", "number,headRefName", "--", "topic"],
+        },
+      ]);
+      expect(result.pendingResolved).toBe(1);
+      expect(dbListTriggers()).toMatchObject([
+        { name: "gh-follow:" + repo + "#" + number, replySession: ctx.sessionName, enabled: true },
+      ]);
+      expect(readPendingGhFollows()).toEqual([]);
+    });
+  }
+
+  it("keeps the intent if the lookup returns a different branch", async () => {
+    const cwd = stateDir!;
+    execFileSync("git", ["init", "-q", "-b", "topic", cwd]);
+    const stored = addPendingGhFollow(pending({ cwd, createdAt: Date.now() }));
+    const result = await runMaintenance({
+      resolvePrNumber: (entry) =>
+        resolvePendingPrNumber(entry, async () => JSON.stringify({ number: 42, headRefName: "elsewhere" })),
+    });
+    expect(result.pendingResolved).toBe(0);
+    expect(dbListTriggers()).toEqual([]);
+    expect(readPendingGhFollows()).toEqual(stored);
+  });
 });

@@ -47,7 +47,7 @@ import {
   dropExpiredPendingGhFollows,
   readPendingGhFollows,
   type PendingGhFollow,
-  writePendingGhFollows,
+  consumePendingGhFollows,
 } from "./gh-follow-pending.js";
 
 const log = logger.child("gh-follow");
@@ -192,13 +192,27 @@ async function runGh(args: string[], options: { cwd?: string; timeout: number })
   return String(stdout);
 }
 
-async function defaultResolvePrNumber(entry: PendingGhFollow): Promise<number | null> {
+export async function resolvePendingPrNumber(entry: PendingGhFollow, lookup = runGh): Promise<number | null> {
   if (!entry.cwd) return null;
   try {
-    const raw = await runGh(["pr", "view", "--json", "number", "-q", ".number"], { cwd: entry.cwd, timeout: 8_000 });
-    const value = Number.parseInt(raw.trim(), 10);
-    return Number.isFinite(value) ? value : null;
-  } catch {
+    // With --repo, gh needs an explicit selector. Resolve the branch in the
+    // saved checkout and scope the lookup to the repository chosen at intake.
+    const { stdout } = await execFileAsync("git", ["symbolic-ref", "--quiet", "--short", "HEAD"], {
+      cwd: entry.cwd,
+      encoding: "utf8",
+      timeout: 4_000,
+    });
+    const branch = stdout.trim();
+    if (!branch) return null;
+    const raw = await lookup(["pr", "view", "--repo", entry.repo, "--json", "number,headRefName", "--", branch], {
+      cwd: entry.cwd,
+      timeout: 8_000,
+    });
+    const pr = JSON.parse(raw);
+    return pr.headRefName === branch && Number.isSafeInteger(pr.number) && pr.number > 0 ? pr.number : null;
+  } catch (error) {
+    // The observer runs before creation, so the branch may not have a PR yet.
+    log.debug("Pending PR lookup will retry within its TTL", { repo: entry.repo, error });
     return null;
   }
 }
@@ -281,14 +295,13 @@ async function defaultListRecentPrStates(repo: string): Promise<Map<number, stri
 
 export async function runGhFollowMaintenance(deps: GhFollowMaintenanceDeps = {}): Promise<GhFollowMaintenanceResult> {
   const now = deps.now ?? (() => Date.now());
-  const readPending = deps.readPending ?? (() => readPendingGhFollows());
-  const writePending = deps.writePending ?? ((entries: PendingGhFollow[]) => writePendingGhFollows(entries));
+  const readPending = deps.readPending ?? readPendingGhFollows;
   const listTriggers = deps.listTriggers ?? dbListTriggers;
   const deleteTrigger = deps.deleteTrigger ?? dbDeleteTrigger;
   const updateTrigger = deps.updateTrigger ?? dbUpdateTrigger;
   const ensureFollow = deps.ensureFollow ?? ensureGhWatchFollow;
   const ensureWatches = deps.ensureWatches ?? ensureFollowWatchProducer;
-  const resolvePrNumber = deps.resolvePrNumber ?? defaultResolvePrNumber;
+  const resolvePrNumber = deps.resolvePrNumber ?? resolvePendingPrNumber;
   const listPrStates = deps.listPrStates ?? defaultListPrStates;
   const emitRefresh = deps.emitTriggersRefresh ?? (() => nats.emit("ravi.triggers.refresh", {}));
 
@@ -360,9 +373,11 @@ export async function runGhFollowMaintenance(deps: GhFollowMaintenanceDeps = {})
   // GitHub. Consume only the exact expired or resolved entries from this pass.
   let remaining = pending;
   if (stillPending.size !== pending.length) {
-    const consumed = new Set(pending.filter((entry) => !stillPending.has(entry)).map((entry) => JSON.stringify(entry)));
-    remaining = readPending().filter((entry) => !consumed.has(JSON.stringify(entry)));
-    writePending(remaining);
+    remaining = consumePendingGhFollows(
+      pending.filter((entry) => !stillPending.has(entry)),
+      readPending,
+      deps.writePending,
+    );
   }
 
   // 2. Triggers de PR morta.

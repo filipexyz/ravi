@@ -9,15 +9,18 @@
  * que é justamente a regra errada.
  */
 
-import { existsSync, mkdirSync, readFileSync, renameSync } from "node:fs";
-import { writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { getDb } from "../router/router-db.js";
 import type { TriggerReplySource } from "../triggers/types.js";
 import { getRaviStateDir } from "../utils/paths.js";
 
 export interface PendingGhFollow {
   repo: string;
-  /** cwd da sessão: é como a PR recém-criada é encontrada (branch atual). */
+  /** Pre-existing entries have no revision. Every new observation gets its own. */
+  revision?: string;
+  /** cwd efetivo: é como a PR recém-criada é encontrada (branch atual). */
   cwd: string | null;
   agentId?: string;
   sessionName?: string;
@@ -33,48 +36,62 @@ export function pendingGhFollowPath(stateDir = getRaviStateDir()): string {
   return join(stateDir, "gh-follow", "pending.json");
 }
 
-export function readPendingGhFollows(stateDir?: string): PendingGhFollow[] {
-  const file = pendingGhFollowPath(stateDir);
-  if (!existsSync(file)) return [];
+export function readPendingGhFollows(): PendingGhFollow[] {
+  let raw: string;
   try {
-    const parsed = JSON.parse(readFileSync(file, "utf8"));
-    return Array.isArray(parsed) ? (parsed as PendingGhFollow[]) : [];
-  } catch {
-    return [];
+    raw = readFileSync(pendingGhFollowPath(), "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
   }
+  const parsed = JSON.parse(raw);
+  if (!Array.isArray(parsed)) throw new Error("Expected a pending GitHub follow queue");
+  return parsed;
 }
 
-export function writePendingGhFollows(entries: PendingGhFollow[], stateDir?: string): void {
-  const file = pendingGhFollowPath(stateDir);
+function writePendingGhFollows(entries: PendingGhFollow[]): void {
+  const file = pendingGhFollowPath();
   mkdirSync(dirname(file), { recursive: true });
   const temp = `${file}.${process.pid}.tmp`;
   writeFileSync(temp, `${JSON.stringify(entries, null, 2)}\n`);
   renameSync(temp, file);
 }
 
-/**
- * Idempotente por (repo, cwd): criar cinco PRs do mesmo repo no mesmo cwd não
- * deve enfileirar cinco resoluções idênticas que resolveriam a mesma PR.
- */
-export function addPendingGhFollow(entry: PendingGhFollow, stateDir?: string): PendingGhFollow[] {
-  const current = readPendingGhFollows(stateDir);
-  const key = `${entry.repo}\0${entry.cwd ?? ""}`;
-  const next = current.filter((item) => `${item.repo}\0${item.cwd ?? ""}` !== key);
-  next.push(entry);
-  writePendingGhFollows(next, stateDir);
-  return next;
+// The DB writer is also the orphan retirement lock. The queue remains a
+// single atomic rename. Never await GitHub or trigger registration here.
+function updateQueue(
+  change: (current: PendingGhFollow[]) => PendingGhFollow[],
+  read = readPendingGhFollows,
+  write = writePendingGhFollows,
+): PendingGhFollow[] {
+  return getDb()
+    .transaction(() => {
+      const next = change(read());
+      write(next);
+      return next;
+    })
+    .immediate();
+}
+
+export function addPendingGhFollow(entry: PendingGhFollow): PendingGhFollow[] {
+  return updateQueue((current) => [
+    ...current.filter((item) => item.repo !== entry.repo || (item.cwd ?? "") !== (entry.cwd ?? "")),
+    { ...entry, revision: randomUUID() },
+  ]);
+}
+
+export function consumePendingGhFollows(
+  observed: PendingGhFollow[],
+  read = readPendingGhFollows,
+  write = writePendingGhFollows,
+): PendingGhFollow[] {
+  // Old entries have no revision. A concurrent replacement always has one,
+  // even when its timestamp and context are identical to the observation.
+  const identity = (item: PendingGhFollow) => item.revision ?? JSON.stringify(item);
+  const consumed = new Set(observed.map(identity));
+  return updateQueue((current) => current.filter((item) => !consumed.has(identity(item))), read, write);
 }
 
 export function dropExpiredPendingGhFollows(entries: PendingGhFollow[], now = Date.now()): PendingGhFollow[] {
   return entries.filter((entry) => now - entry.createdAt < PENDING_GH_FOLLOW_TTL_MS);
-}
-
-export function removePendingGhFollow(
-  entries: PendingGhFollow[],
-  match: (entry: PendingGhFollow) => boolean,
-  stateDir?: string,
-): PendingGhFollow[] {
-  const next = entries.filter((entry) => !match(entry));
-  writePendingGhFollows(next, stateDir);
-  return next;
 }

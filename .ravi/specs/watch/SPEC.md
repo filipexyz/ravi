@@ -20,6 +20,7 @@ applies_to:
   - src/triggers
   - src/hooks/gh-watch.ts
   - src/hooks/gh-follow-sweep.ts
+  - src/hooks/gh-follow-pending.ts
   - src/hooks/gh-pr-publish.ts
   - src/cli/commands/pr.ts
   - src/pr/follow-health.ts
@@ -211,8 +212,13 @@ second trigger runner.
   revision, provider, resource, active local placement, management marker and
   cursor health under the SQLite writer lock through the soft delete. No
   provider calls or asynchronous work may run inside that transaction.
-  Orphan cleanup MUST recheck current follows and pending creations. Catalog
-  replacement MUST recheck that the candidate still lacks coverage and that
+  Orphan cleanup MUST recheck current follows and pending creations. Queue
+  writers MUST take the same installation's SQLite writer lock before reading
+  the queue and hold it through atomic replacement. A committed claim keeps
+  the existing generation. If retirement wins, the later claim MUST survive
+  for reconciliation with a new generation. An unreadable queue MUST block
+  orphan removal and queue replacement. A missing file means an empty queue.
+  Catalog replacement MUST recheck that the candidate still lacks coverage and that
   a healthy active local replacement covers the same repository. A failed
   check leaves the candidate intact. Explicit operator removal is unchanged.
 - The follow subscription MUST use `ravi.watch.github.>`: NATS `*` matches

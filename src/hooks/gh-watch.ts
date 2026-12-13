@@ -1115,9 +1115,7 @@ function resolveCwd(ctx: GhBashObservationContext): string | null {
  * em ordem sobre o cwd da sessão. `cd /srv && cd checkout/repo` termina em
  * `/srv/checkout/repo`, não em `<cwd>/checkout/repo`.
  *
- * O cwd da sessão pode não ser um repo (ex.: o workspace do agent), então este
- * é o último recurso antes de desistir — e é o diretório que o autor do comando
- * realmente quis.
+ * Se houve cd, o repo da sessão não identifica o destino do comando.
  */
 function shellCdTarget(command: string, base: string | null): string | null {
   const tokens = tokenizeShellCommand(command);
@@ -1181,9 +1179,7 @@ export async function observeGhBashCommand(
     const cdTarget = shellCdTarget(command, cwd);
     const effectiveCwd = cdTarget ?? cwd;
     const resolveRepo = deps.resolveRepoFromCwd ?? defaultResolveRepoFromCwd;
-    let repo: string | null = intent.repo;
-    if (!repo && cwd) repo = resolveRepo(cwd);
-    if (!repo && cdTarget) repo = resolveRepo(cdTarget);
+    const repo = intent.repo ?? (effectiveCwd ? resolveRepo(effectiveCwd) : null);
     if (!repo) {
       // Silêncio aqui foi o que escondeu a PR que nunca ganhou follow: o cwd do
       // agent não era repo e nada foi registrado. Um miss precisa de rastro.

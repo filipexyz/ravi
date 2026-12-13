@@ -2208,21 +2208,7 @@
       "count": 1
     },
     {
-      "id": "src/hooks/gh-follow-pending.ts:07c422a62374ce2f7d8b3b03",
-      "file": "src/hooks/gh-follow-pending.ts",
-      "boundary": "hooks",
-      "rule": "catch-without-binding",
-      "count": 1
-    },
-    {
       "id": "src/hooks/gh-follow-sweep.ts:6136337e8208a653f431fa70",
-      "file": "src/hooks/gh-follow-sweep.ts",
-      "boundary": "hooks",
-      "rule": "catch-without-binding",
-      "count": 1
-    },
-    {
-      "id": "src/hooks/gh-follow-sweep.ts:8c3f1ef822281326b679b66b",
       "file": "src/hooks/gh-follow-sweep.ts",
       "boundary": "hooks",
       "rule": "catch-without-binding",
@@ -5604,7 +5590,7 @@
     }
   ],
   "totals": {
-    "violations": 838,
+    "violations": 836,
     "byDirectory": {
       "src/access": 2,
       "src/adapters": 2,
@@ -5638,7 +5624,7 @@
       "src/eval": 3,
       "src/events": 1,
       "src/hooks-runtime": 1,
-      "src/hooks": 11,
+      "src/hooks": 9,
       "src/identity-link": 7,
       "src/identity": 2,
       "src/image": 1,

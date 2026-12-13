@@ -1112,8 +1112,24 @@ describe("gh watch observation", () => {
       }),
     );
 
-    expect(asked).toEqual(["/workspace", "/workspace/checkout/repo"]);
+    expect(asked).toEqual(["/workspace/checkout/repo"]);
     expect(queued).toEqual([{ repo: "o/r", cwd: "/workspace/checkout/repo" }]);
+  });
+
+  it("never falls back to the starting repo if the cd destination has no repo", async () => {
+    resetGhWatchCaches();
+    const queued: string[] = [];
+    await observeGhBashCommand(
+      "cd ../missing && gh pr create --title x",
+      { cwd: "/workspace/repo" },
+      deps({
+        resolveRepoFromCwd: (cwd) => (cwd === "/workspace/repo" ? "o/source" : null),
+        addPending: (entry) => {
+          queued.push(entry.repo);
+        },
+      }),
+    );
+    expect(queued).toEqual([]);
   });
 
   it("keeps the cd directory for the pending entry when the repository is explicit", async () => {
@@ -1155,7 +1171,7 @@ describe("gh watch observation", () => {
     );
 
     // O segundo `cd` é relativo ao primeiro, não ao cwd da sessão.
-    expect(asked).toEqual(["/workspace", "/srv/checkout/repo"]);
+    expect(asked).toEqual(["/srv/checkout/repo"]);
     expect(queued).toEqual([{ repo: "o/r", cwd: "/srv/checkout/repo" }]);
   });
 

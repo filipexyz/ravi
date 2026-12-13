@@ -86,7 +86,11 @@ A PR follow owns its event producer, not just its trigger:
   orphan cleanup or catalog replacement. Before retirement, persist a pause,
   introduce an unbound file, revive the ID or edit the configuration. Each
   case keeps the live row and its history. The unchanged controls retire it.
-  A newly registered trigger or pending create prevents orphan cleanup. A
+  In two processes, commit a pending creation before the final check, then
+  reverse the order by attempting the write immediately after that read.
+  Assert writer exclusion, the surviving queue and the generation after
+  reconciliation in each order. A malformed queue blocks cleanup and remains
+  unchanged. A newly registered trigger or pending create prevents orphan cleanup. A
   paused replacement prevents retirement of the previous catalog.
 - `bun test --preload ./src/test/isolated-runtime-preload.ts src/pr/follow-health.test.ts src/hooks/gh-pr-publish.test.ts`
   rejects persisted or loaded follow timing policies that still drop bursts.
