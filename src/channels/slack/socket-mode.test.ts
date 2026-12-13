@@ -1248,15 +1248,19 @@ describe("Slack Socket Mode routing", () => {
       },
     });
 
-    const card = buildSlackThreadCard("Investigate this branch", { status: "open", runtime });
+    const card = buildSlackThreadCard("Investigate this branch", {
+      status: "open",
+      activity: { kind: "starting" },
+      runtime,
+    });
     expect(postMessage).toHaveBeenCalledWith(
       expect.objectContaining({
         channel: "C123",
-        text: "Investigate this branch",
+        text: "Investigate this branch — Aguardando início",
         blocks: card.blocks,
       }),
     );
-    expect(JSON.stringify(card.blocks)).toContain(`runtime ${runtime}`);
+    expect(JSON.stringify(card.blocks)).toContain(runtime);
   });
 
   it("creates a native Slack thread root with a stable client message id", async () => {
@@ -1292,8 +1296,9 @@ describe("Slack Socket Mode routing", () => {
     });
     expect(postMessage).toHaveBeenCalledWith({
       channel: "C123",
-      text: "Investigate this branch",
-      blocks: buildSlackThreadCard("Investigate this branch", { status: "open" }).blocks,
+      text: "Investigate this branch — Aguardando início",
+      blocks: buildSlackThreadCard("Investigate this branch", { status: "open", activity: { kind: "starting" } })
+        .blocks,
       clientMsgId: slackClientMessageId(idempotencyKey),
     });
     // A one-line brief fits the card: nothing more is posted in the thread.
@@ -1320,12 +1325,12 @@ describe("Slack Socket Mode routing", () => {
       action: { type: "chat_action", actionId: "thread.create", text: brief, requestedBy: "Luís" },
     });
 
-    const card = buildSlackThreadCard(brief, { status: "open", requestedBy: "Luís" });
+    const card = buildSlackThreadCard(brief, { status: "open", activity: { kind: "starting" }, requestedBy: "Luís" });
     expect(JSON.stringify(card.blocks)).toContain("pedido por Luís");
     expect(card.fullBrief).toBeDefined();
     expect(postMessage).toHaveBeenNthCalledWith(1, {
       channel: "C123",
-      text: "Estudo do Ravi Knowledge para o Luis.",
+      text: "Estudo do Ravi Knowledge para o Luis. — Aguardando início",
       blocks: card.blocks,
       clientMsgId: slackClientMessageId("thread-long"),
     });
@@ -1356,7 +1361,7 @@ describe("Slack Socket Mode routing", () => {
       }),
     ).resolves.toMatchObject({ platformMessageId: "1713000000.000400" });
 
-    const card = buildSlackThreadCard("Investigate this branch", { status: "open" });
+    const card = buildSlackThreadCard("Investigate this branch", { status: "open", activity: { kind: "starting" } });
     expect(posted.map((input) => input.blocks)).toEqual([card.blocks, card.fallbackBlocks]);
     expect(posted[0]!.clientMsgId).toBe(posted[1]!.clientMsgId);
   });
@@ -1404,7 +1409,7 @@ describe("Slack Socket Mode routing", () => {
     expect(updateMessage).toHaveBeenCalledWith({
       channel: "C123",
       ts: "1713000000.000100",
-      text: "Investigate this branch",
+      text: buildSlackThreadCard("Investigate this branch", threadCard).text,
       blocks: buildSlackThreadCard("Investigate this branch", threadCard).blocks,
     });
   });
@@ -1448,9 +1453,10 @@ describe("Slack Socket Mode routing", () => {
 
     expect(postMessage).toHaveBeenCalledWith({
       channel: "C123",
-      text: "Look at this diff",
+      text: "Look at this diff — Aguardando início",
       blocks: buildSlackThreadCard("Look at **this** [diff](https://example.com/diff)", {
         status: "open",
+        activity: { kind: "starting" },
       }).blocks,
       clientMsgId: slackClientMessageId("thread-md"),
     });

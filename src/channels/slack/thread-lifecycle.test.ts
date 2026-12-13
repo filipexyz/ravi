@@ -1,3 +1,6 @@
+import { deliverCardEdit } from "./thread-card-store.js";
+import { refreshSlackThreadCards } from "./thread-lifecycle.js";
+import type { SessionQueueLiveSnapshot } from "../../runtime/session-queue-state.js";
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import { createRuntimeContext } from "../../runtime/context-registry.js";
 import { runWithContext } from "../../cli/context.js";
@@ -89,13 +92,11 @@ import {
 import { decodeLiteralLineBreaks } from "./thread-text.js";
 import { reviewThreadKey } from "../../handoffs/review-dispatch.js";
 import { slackThreadRequestIdForKey } from "./thread-request-identity.js";
-import { resetThreadCardStatesForTests } from "../../threads/card-state.js";
 
 let stateDir: string | null = null;
 
 beforeEach(async () => {
   stateDir = await createIsolatedRaviState("ravi-slack-thread-lifecycle-");
-  resetThreadCardStatesForTests();
 });
 
 afterEach(async () => {
@@ -593,6 +594,109 @@ describe("Slack thread lifecycle", () => {
     ).toBe(true);
     expect((await closeSlackThreadRecord(record, undefined, deps)).changed).toBe(false);
     expect(findSlackThreadLifecycleByChildRef("unknown")).toBeNull();
+  });
+
+  it("reconciles capacity, verified pickup and progress, then fences a late edit after close", async () => {
+    const fixture = seedPendingCreation();
+    let now = Date.now();
+    const jobs: ChannelOutboundJob[] = [];
+    const deps = {
+      publishPrompt: mock(async () => {}),
+      publishEvent: mock(async () => {}),
+      publishOutbound: mock(async (job: ChannelOutboundJob) => {
+        jobs.push(job);
+      }),
+      now: () => now,
+    };
+    await finalizeSlackThreadCreation(fixture.requestId, deps);
+    const record = getSlackThreadLifecycle(fixture.requestId)!;
+    const sessionName = record.childSessionName!;
+    const sessionKey = record.childSessionKey!;
+    const live: SessionQueueLiveSnapshot = {
+      takenAt: now,
+      pool: { active: 0, limit: 2, backgroundLimit: 1, interactiveReserved: 1, pendingStarts: 0 },
+      sessions: [],
+      pendingStarts: [],
+      credentialHolds: [],
+    };
+    let truncated = false;
+    const tick = () =>
+      refreshSlackThreadCards(
+        [sessionKey],
+        false,
+        deps,
+        async () => ({ live: { ...live, takenAt: now }, liveError: null }),
+        () => ({
+          items: [
+            {
+              sessionName,
+              sessionKey,
+              itemId: "a",
+              eligibility: "eligible",
+              refusedAt: record.createdAt,
+              lane: "background",
+            },
+          ],
+          truncated,
+          coverage: { status: "ok", error: null },
+        }),
+      );
+    const last = () => {
+      const content = jobs.at(-1)!.request.content;
+      if (content.type !== "chat_action" || content.actionId !== "message.edit") throw new Error("Expected card edit");
+      return content;
+    };
+    await tick();
+    expect(last().threadCard?.activity).toEqual({ kind: "queued", position: 1 });
+    await tick();
+    expect(jobs).toHaveLength(1);
+    truncated = true;
+    now += 31_000;
+    await tick();
+    expect(last().threadCard?.activity).toEqual({ kind: "queued" });
+    live.sessions.push({
+      sessionName,
+      busy: true,
+      activity: "turn",
+      toolName: null,
+      toolSince: null,
+      heldMessages: 2,
+      heldSince: now,
+      lastActivity: now,
+    });
+    await tick();
+    expect(last().threadCard?.activity).toEqual({ kind: "starting" });
+    const turnId = "turn-card";
+    upsertSessionTurn({ turnId, sessionKey, startedAt: now, updatedAt: now, status: "running" });
+    const event = (eventType: string) =>
+      recordSessionEvent({
+        turnId,
+        sessionKey,
+        eventType,
+        eventGroup: "runtime",
+        timestamp: now,
+        status: "complete",
+        payloadJson: { text: "private detail" },
+      });
+    event("adapter.request");
+    await tick();
+    expect(last().threadCard?.activity).toEqual({ kind: "running", behind: 2 });
+    event("tool.end");
+    await tick();
+    expect(last().threadCard?.note).toBeUndefined();
+    now += 31_000;
+    await tick();
+    expect(last().threadCard?.note).toContain("1 operação");
+    expect(JSON.stringify(jobs)).not.toContain("private detail");
+    const late = last().threadCardRevision!;
+    await closeSlackThreadRecord(record, "feito", deps);
+    expect(last().threadCard?.status).toBe("closed");
+    const send = mock(async () => "sent");
+    expect(await deliverCardEdit(last().threadCardRevision!, send)).toBe("sent");
+    expect(await deliverCardEdit(late, send)).toBeNull();
+    await tick();
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(last().threadCard?.status).toBe("closed");
   });
 
   it("rewrites the card only when its visible state changes", async () => {

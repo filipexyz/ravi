@@ -75,6 +75,7 @@ export type ChannelChatActionContent =
       readonly text: string;
       /** Re-render a thread root card: `text` is the thread brief, this is its new state. */
       readonly threadCard?: SlackThreadCardState;
+      readonly threadCardRevision?: { requestId: string; id: string };
     }
   | {
       readonly type: "chat_action";

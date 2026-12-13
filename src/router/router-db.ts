@@ -2130,6 +2130,18 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
     -- One row per thread: the last return it sent its parent, and the single follow-up
     -- (nudge, then Inform) owed for the last turn that ended without one. Written only by
     -- this release (thread-parent-return.ts); no legacy writer, so it is outside the fence.
+    CREATE TABLE IF NOT EXISTS slack_thread_card_updates (
+      request_id TEXT PRIMARY KEY REFERENCES slack_thread_lifecycle(request_id) ON DELETE CASCADE,
+      revision TEXT NOT NULL,
+      state_key TEXT NOT NULL,
+      phase_key TEXT NOT NULL,
+      claimed_at INTEGER NOT NULL,
+      retry_at INTEGER,
+      attempts INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_slack_thread_card_retry ON slack_thread_card_updates(retry_at)
+      WHERE retry_at IS NOT NULL;
+
     CREATE TABLE IF NOT EXISTS slack_thread_return_watch (
       request_id TEXT PRIMARY KEY REFERENCES slack_thread_lifecycle(request_id) ON DELETE CASCADE,
       last_return_at INTEGER,

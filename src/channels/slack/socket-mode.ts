@@ -187,6 +187,7 @@ import {
 import { getSlackThreadLifecycle, listSlackThreadLifecyclesByParent } from "./thread-lifecycle-store.js";
 import { SLACK_LINK_OPEN_ACTION_ID } from "./link-open.js";
 import { OpsHomeRefresher } from "./ops-home-refresher.js";
+import { deliverCardEdit } from "./thread-card-store.js";
 import { buildSlackThreadCard, isSlackInvalidBlocksError, type SlackThreadCardMessage } from "./thread-card.js";
 import { interceptCloudChatMessage } from "../../cloud-agents/chat-routing.js";
 import {
@@ -576,6 +577,20 @@ export class SlackTextDelivery implements NativeTextDelivery {
 }
 
 export class SlackChatActionDelivery implements NativeChatActionDelivery {
+  private cardRetryAfter = 0;
+
+  private async updateCard<T>(send: () => Promise<T>): Promise<T> {
+    const remaining = this.cardRetryAfter - Date.now();
+    if (remaining > 0) throw new SlackApiError("chat.update", "ratelimited", "HTTP 429", remaining);
+    try {
+      return await send();
+    } catch (error) {
+      if (error instanceof SlackApiError && error.slackError === "ratelimited")
+        this.cardRetryAfter = Math.max(this.cardRetryAfter, Date.now() + Math.max(1000, error.retryAfterMs ?? 60_000));
+      throw error;
+    }
+  }
+
   readonly channelId = "slack";
 
   constructor(
@@ -593,6 +608,7 @@ export class SlackChatActionDelivery implements NativeChatActionDelivery {
     if (action.actionId === "thread.create") {
       const card = buildSlackThreadCard(action.text, {
         status: "open",
+        activity: { kind: "starting" },
         ...(action.requestedBy ? { requestedBy: action.requestedBy } : {}),
         ...(action.runtime ? { runtime: action.runtime } : {}),
       });
@@ -633,11 +649,16 @@ export class SlackChatActionDelivery implements NativeChatActionDelivery {
     if (action.actionId === "message.edit") {
       const ts = resolveSlackApiTimestamp(action.providerMessageId);
       const card = action.threadCard ? buildSlackThreadCard(action.text, action.threadCard) : undefined;
-      const result = card
-        ? await withThreadCardFallback(card, (blocks) =>
-            this.webClient.updateMessage({ channel, ts, text: card.text, blocks }),
-          )
-        : await updateSlackMarkdown(this.webClient, { channel, ts, markdown: action.text });
+      const send = () =>
+        card
+          ? withThreadCardFallback(card, (blocks) =>
+              this.webClient.updateMessage({ channel, ts, text: card.text, blocks }),
+            )
+          : updateSlackMarkdown(this.webClient, { channel, ts, markdown: action.text });
+      const result = action.threadCardRevision
+        ? await deliverCardEdit(action.threadCardRevision, () => this.updateCard(send))
+        : await send();
+      if (!result) return { provider: "slack", platformMessageId: ts, raw: { superseded: true } };
       return {
         provider: "slack",
         messageId: result.messageId,

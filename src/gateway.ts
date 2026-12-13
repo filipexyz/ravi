@@ -78,7 +78,11 @@ import { prepareOmniMentionMessage, type OmniUserMention } from "./omni/mentions
 import { resolveOmniConnection } from "./omni-config.js";
 import { resolveOmniGroupMetadata } from "./omni/group-metadata-cache.js";
 import { buildRaviTtsRequest, handleRaviTtsRequest, RAVI_TTS_TOPIC, shouldAutoTtsForAgent } from "./audio/tts.js";
-import { handleSlackThreadCreationDelivery, reconcileSlackThreadLifecycle } from "./channels/slack/thread-lifecycle.js";
+import {
+  handleSlackThreadCreationDelivery,
+  reconcileSlackThreadLifecycle,
+  refreshSlackThreadCards,
+} from "./channels/slack/thread-lifecycle.js";
 import { reconcileHandoffs } from "./handoffs/reconcile.js";
 import { sendSlackMedia } from "./channels/slack/media.js";
 import { deliverSlackAutomaticMedia } from "./channels/slack/automatic-media-output.js";
@@ -482,6 +486,44 @@ export class Gateway {
   private postDeliveryRenewals = new Map<string, ReturnType<typeof setTimeout>>();
   private presenceTransitions = new Map<string, { active: boolean; at: number }>();
   private interruptedPresenceStops = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly cardSessions = new Set<string>();
+  private cardSweep = false;
+  private cardRefresh?: ReturnType<typeof setTimeout>;
+  private cardBusy = false;
+
+  private scheduleCardRefresh(name?: string): void {
+    if (!this.running) return;
+    if (name) this.cardSessions.add(name);
+    else this.cardSweep = true;
+    this.flushCardRefreshSoon();
+  }
+
+  private flushCardRefreshSoon(): void {
+    if (!this.running || this.cardRefresh || this.cardBusy) return;
+    this.cardRefresh = setTimeout(async () => {
+      this.cardRefresh = undefined;
+      if (!this.running) return;
+      const sweep = this.cardSweep;
+      const sessions = [...this.cardSessions];
+      this.cardSessions.clear();
+      this.cardSweep = false;
+      this.cardBusy = true;
+      try {
+        const keys = sessions.flatMap((session) => {
+          const key = getSessionByName(session)?.sessionKey;
+          return key ? [key] : [];
+        });
+        await refreshSlackThreadCards(keys, sweep);
+      } catch (error) {
+        log.warn("Slack card refresh failed", { error });
+      } finally {
+        this.cardBusy = false;
+        if (this.cardSweep || this.cardSessions.size) this.flushCardRefreshSoon();
+      }
+    }, 1500);
+    this.cardRefresh.unref?.();
+  }
+
   private slackThreadReconciliationTimer?: ReturnType<typeof setInterval>;
   /** The reconciliation run in flight; a timer tick that finds one joins it instead of overlapping. */
   private slackThreadReconciliationInFlight: Promise<void> | null = null;
@@ -537,6 +579,10 @@ export class Gateway {
     this.workDrain.beginDrain();
     this.clearPostDeliveryRenewals();
     this.clearInterruptedPresenceStops();
+    if (this.cardRefresh) clearTimeout(this.cardRefresh);
+    this.cardRefresh = undefined;
+    this.cardSessions.clear();
+    this.cardSweep = false;
     if (this.slackThreadReconciliationTimer) {
       clearInterval(this.slackThreadReconciliationTimer);
       this.slackThreadReconciliationTimer = undefined;
@@ -570,6 +616,10 @@ export class Gateway {
     this.terminalPresenceStopped.clear();
     this.clearPostDeliveryRenewals();
     this.clearInterruptedPresenceStops();
+    if (this.cardRefresh) clearTimeout(this.cardRefresh);
+    this.cardRefresh = undefined;
+    this.cardSessions.clear();
+    this.cardSweep = false;
     if (this.slackThreadReconciliationTimer) {
       clearInterval(this.slackThreadReconciliationTimer);
       this.slackThreadReconciliationTimer = undefined;
@@ -1426,7 +1476,7 @@ export class Gateway {
     this.conversationPostedAt.set(sessionName, Date.now());
 
     if (data.actionId === "thread.create") {
-      await handleSlackThreadCreationDelivery(data).catch((error) => {
+      const opened = await handleSlackThreadCreationDelivery(data).catch((error) => {
         this.workDrain.recordFailure("thread-create-delivery-callback");
         log.warn("Failed to finalize Slack thread create delivery", {
           sessionName,
@@ -1434,6 +1484,7 @@ export class Gateway {
           error,
         });
       });
+      if (opened?.childSessionName) this.scheduleCardRefresh(opened.childSessionName);
     }
 
     const target = parsePresenceTarget(data.target);
@@ -1509,6 +1560,7 @@ export class Gateway {
       // hides the Slack result: each is caught on its own.
       let slackError: unknown;
       try {
+        this.scheduleCardRefresh();
         const result = await reconcileSlackThreadLifecycle();
         if (result.failures > 0) this.workDrain.recordFailure("slack-thread-reconciliation-record");
         if (result.creations > 0 || result.parentReturns > 0 || result.failures > 0) {
@@ -2445,6 +2497,14 @@ export class Gateway {
         };
 
         const eventType = event.topic.endsWith(".stream") ? "stream.chunk" : data.type;
+        if (
+          sessionName &&
+          (this.isPresenceStartEvent(eventType, data.nativeEvent) ||
+            this.isTerminalRuntimeEvent(eventType, data.status, data.nativeEvent) ||
+            eventType === "tool.end" ||
+            (eventType === "status" && data.status === "queued"))
+        )
+          this.scheduleCardRefresh(sessionName);
         await this.handleRuntimePresenceEvent(sessionName, { ...data, type: eventType });
       },
     );

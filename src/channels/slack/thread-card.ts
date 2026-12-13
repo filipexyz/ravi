@@ -4,9 +4,8 @@
  *
  * The thread's initial message is the child session's whole brief. Posted as
  * plain text it fills the channel, so the root is a Slack `card` block
- * instead: the first line as the title, the latest progress or result as the
- * subtitle, a short summary of the rest as the body, and a status line (status,
- * who asked, when) as the subtext. Slack rejecting `card` falls back to the
+ * instead. On live cards the subtitle is the measured state, the body shows
+ * the latest confirmed milestone or a short brief, and the footer holds metadata. Slack rejecting `card` falls back to the
  * same content as classic blocks. When the summary leaves part of the brief
  * out, the full brief goes as the first reply inside the thread. Report, close and reopen re-render the
  * card in place (`chat.update`) with the new status and the latest progress or
@@ -20,6 +19,7 @@
  * any option of a decision whose question or key it changed (`questionWithheld`).
  */
 
+import type { ThreadCardActivity } from "../../threads/card-activity.js";
 import type { SlackBlockKitBlock } from "./block-kit.js";
 import { markdownToSlackMrkdwn } from "./mrkdwn.js";
 import { decodeLiteralLineBreaks } from "./thread-text.js";
@@ -42,6 +42,8 @@ export const SLACK_DECISION_ANSWER_MAX_BUTTONS = DECISION_CARD_MAX_DECISIONS;
 
 export interface SlackThreadCardState {
   readonly status: SlackThreadCardStatus;
+  readonly activity?: ThreadCardActivity;
+  readonly progressAt?: number;
   /** Latest progress (open, reopened) or the close result (closed). */
   readonly note?: string;
   /** When the card last changed, in ms; shown as Slack-localized time. */
@@ -82,7 +84,7 @@ const SUBTEXT_MAX_LENGTH = 200;
 
 const STATUS_LABELS: Record<SlackThreadCardStatus, string> = {
   waiting: ":large_yellow_circle: *Aguardando decisão*",
-  open: ":large_green_circle: *Em andamento*",
+  open: ":white_circle: *Aberta*",
   closed: ":white_check_mark: *Concluída*",
   reopened: ":arrows_counterclockwise: *Reaberta*",
 };
@@ -94,52 +96,84 @@ const NOTE_LABELS: Record<SlackThreadCardStatus, string> = {
   reopened: "Progresso",
 };
 
+function activityLine(activity: ThreadCardActivity): [string, string] {
+  switch (activity.kind) {
+    case "queued":
+      return [":white_circle:", activity.position ? `Na fila · ${activity.position}º na retomada` : "Na fila"];
+    case "running":
+      return [
+        ":large_green_circle:",
+        activity.behind
+          ? `Em andamento · ${activity.behind} ${activity.behind === 1 ? "mensagem pendente" : "mensagens pendentes"}`
+          : "Em andamento",
+      ];
+    case "starting":
+      return [":white_circle:", "Aguardando início"];
+    case "credential":
+      return [":large_yellow_circle:", "Aguardando credencial"];
+    case "idle":
+      return [":white_circle:", "Turno concluído"];
+    case "interrupted":
+      return [":large_yellow_circle:", "Interrompida"];
+    case "attention":
+      return [":large_yellow_circle:", "Precisa de atenção"];
+    case "failed":
+      return [":red_circle:", "Falha na execução"];
+    case "unknown":
+      return [":white_circle:", "Estado indisponível"];
+  }
+}
+
 export function buildSlackThreadCard(rawBrief: string, state: SlackThreadCardState): SlackThreadCardMessage {
   // Threads opened before the CLI decoded shell-typed `\n` still store them literally.
   const brief = decodeLiteralLineBreaks(rawBrief);
   const { title, body } = splitSlackThreadBrief(brief);
-  const summary = body ? fitMrkdwn(body, BODY_MAX_LENGTH) : undefined;
+  const summary = body ? fitMrkdwn(body, state.activity ? 125 : BODY_MAX_LENGTH) : undefined;
   const truncated = summary !== undefined && summary.cut;
   const note = state.note === undefined ? undefined : decodeLiteralLineBreaks(state.note).trim();
   const waitingOn = state.status === "waiting" ? state.waitingOn?.trim() : undefined;
   const noteLabel = `*${waitingOn ? "Aguardando" : NOTE_LABELS[state.status]}:* `;
   const noteText = note ? fitMrkdwn(note, SUBTITLE_MAX_LENGTH - noteLabel.length) : undefined;
 
-  const status = [
-    waitingOn ? `:large_yellow_circle: *Aguardando ${escapeSlackText(waitingOn)}*` : STATUS_LABELS[state.status],
-  ];
+  const activity = state.status === "open" && state.activity ? activityLine(state.activity) : null;
+  const status = activity
+    ? []
+    : [waitingOn ? `:large_yellow_circle: *Aguardando ${escapeSlackText(waitingOn)}*` : STATUS_LABELS[state.status]];
   const requestedBy = state.requestedBy?.trim();
   const runtime = state.runtime?.trim();
-  if (runtime) status.push(`runtime ${escapeSlackText(runtime)}`);
-  if (requestedBy) status.push(`pedido por ${escapeSlackText(requestedBy)}`);
-  if (state.updatedAt !== undefined) status.push(slackLocalTime(state.updatedAt));
+  if (runtime && !activity) status.push(`runtime ${escapeSlackText(runtime)}`);
+  if (requestedBy) status.push(`pedido por ${escapedWithin(requestedBy, 80)}`);
+  if (state.updatedAt !== undefined && !activity) status.push(slackLocalTime(state.updatedAt));
   if (truncated) status.push("instruções completas na thread");
-  const statusLine = joinWithin(status, SUBTEXT_MAX_LENGTH);
+  if (activity && runtime) status.push(escapedWithin(runtime, 90));
+  const statusLine = joinWithin(status, SUBTEXT_MAX_LENGTH).slice(0, SUBTEXT_MAX_LENGTH);
+  const subtitle = activity ? `${activity[0]} *${activity[1]}*` : noteText ? `${noteLabel}${noteText.text}` : undefined;
+  const progress = activity && noteText ? `${noteLabel}${noteText.text}` : undefined;
+  const time = state.progressAt
+    ? ` · <!date^${Math.floor(state.progressAt / 1000)}^{time}|${new Date(state.progressAt).toISOString().slice(11, 16)} UTC>`
+    : "";
+  const detail = progress
+    ? progress.length + time.length <= BODY_MAX_LENGTH
+      ? progress + time
+      : progress
+    : summary?.text;
 
   const card: SlackBlockKitBlock = {
     type: "card",
     block_id: "ravi_thread_card",
     title: { type: "mrkdwn", text: escapedWithin(title, TITLE_MAX_LENGTH), verbatim: false },
-    ...(noteText ? { subtitle: { type: "mrkdwn", text: `${noteLabel}${noteText.text}`, verbatim: false } } : {}),
-    ...(summary ? { body: { type: "mrkdwn", text: summary.text, verbatim: false } } : {}),
-    subtext: { type: "mrkdwn", text: statusLine, verbatim: false },
+    ...(subtitle ? { subtitle: { type: "mrkdwn", text: subtitle, verbatim: false } } : {}),
+    ...(detail ? { body: { type: "mrkdwn", text: detail, verbatim: false } } : {}),
+    ...(statusLine ? { subtext: { type: "mrkdwn", text: statusLine, verbatim: false } } : {}),
   };
 
   const fallbackBlocks: SlackBlockKitBlock[] = [
     { type: "header", block_id: "ravi_thread_title", text: { type: "plain_text", text: title, emoji: true } },
-    ...(noteText
-      ? [
-          {
-            type: "section",
-            block_id: "ravi_thread_note",
-            text: { type: "mrkdwn", text: `${noteLabel}${noteText.text}` },
-          },
-        ]
+    ...(subtitle ? [{ type: "section", block_id: "ravi_thread_note", text: { type: "mrkdwn", text: subtitle } }] : []),
+    ...(detail ? [{ type: "section", block_id: "ravi_thread_summary", text: { type: "mrkdwn", text: detail } }] : []),
+    ...(statusLine
+      ? [{ type: "context", block_id: "ravi_thread_status", elements: [{ type: "mrkdwn", text: statusLine }] }]
       : []),
-    ...(summary
-      ? [{ type: "section", block_id: "ravi_thread_summary", text: { type: "mrkdwn", text: summary.text } }]
-      : []),
-    { type: "context", block_id: "ravi_thread_status", elements: [{ type: "mrkdwn", text: statusLine }] },
   ];
 
   // The only control on a card is Responder, for the decisions a person owns. Closing and stopping a thread
@@ -147,10 +181,21 @@ export function buildSlackThreadCard(rawBrief: string, state: SlackThreadCardSta
   const controls = [...(state.status === "waiting" && state.decisions?.length ? decisionBlocks(state.decisions) : [])];
 
   return {
-    text:
-      state.status === "waiting"
+    text: activity
+      ? [
+          escapedWithin(title, TITLE_MAX_LENGTH),
+          activity[1],
+          ...(note ? [escapedWithin(note, SUBTITLE_MAX_LENGTH)] : []),
+        ].join(" — ")
+      : state.status === "waiting"
         ? `${title} — Aguardando ${waitingOn ? escapeSlackText(waitingOn) : "decisão"}: ${note ? escapedWithin(note, SUBTITLE_MAX_LENGTH) : ""}`.trimEnd()
-        : title,
+        : state.status === "closed"
+          ? [
+              escapedWithin(title, TITLE_MAX_LENGTH),
+              "Concluída",
+              ...(note ? [escapedWithin(note, SUBTITLE_MAX_LENGTH)] : []),
+            ].join(" — ")
+          : title,
     blocks: [card, ...controls],
     fallbackBlocks: [...fallbackBlocks, ...controls],
     ...(truncated ? { fullBrief: `**Instruções completas**\n\n${brief.trim()}` } : {}),

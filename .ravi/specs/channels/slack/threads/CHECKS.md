@@ -243,7 +243,7 @@ bun run build
 
 - `src/channels/slack/thread-lifecycle.test.ts` checks a human initiating context survives durable root delivery into the bootstrap runtime actor, with agent producer provenance retained and Bases attribution restored.
 - `owner_lost` MUST wait `THREAD_OWNER_LOST_GRACE_MS` after the loss and, for an earlier boot's attempt, after the current boot started; an attempt with a recovery claim MUST be `interrupted` and publish no notice (`thread-turn-health.test.ts`).
-- [ ] Three progress reports of the same thread MUST make zero card edits; a
+- [ ] Three progress reports during the same wait MUST make zero card edits; a
       change of visible state (a wait that starts or ends, close, reopen) MUST make
       exactly one; a failed edit MUST be retried on the next change
       (`src/channels/slack/thread-lifecycle.test.ts`).
@@ -254,3 +254,11 @@ bun run build
 - [ ] The completion delivery MUST be one forward-only state per close and its notices derived from it: for each of refused, held and delivered-after-held, and each crash point (none, before the notice is handed off, after the Slack notice and before the inbox), the next passes end with exactly one Slack notice post (edited in place to the current state, never before its receipt), exactly one inbox item per close and state, and the current state pending in the inbox; a refused or delivered completion never moves again; a retried hand-off publishes the text first prepared; a reopened thread keeps the earlier close's refusal (`src/channels/slack/thread-lifecycle.test.ts`). The consumer MUST NOT send again a job whose refusal is recorded, and a refusal whose record failed is written by the redelivery without the transport (`src/channels/outbound-consumer.test.ts`). In the full loop a refusal stays refused past the hold time, and a held completion delivered late withdraws the hold (`src/whatsapp-native-loop/thread-return.test.ts`). An operator DM on a disabled connection MUST not hide a usable one; with several owners the operator's DM opens even when another owner's comes first; `THREAD_NO_SLACK_SURFACE` MUST carry its `refusalReason` and the relay its own next step (`src/cli/commands/sessions.test.ts`, `src/cli/remote-gateway.test.ts`).
 - [ ] The WhatsApp sidecar MUST derive the message id of a text send with a `clientId` from that id and the sender (`messageIDForClient`), the same in every process, and keep a random id without one (`sidecars/whatsapp/message_id_test.go`).
 - [ ] Measure the complete UTF-8 text including title, separators and link. Check empty, one byte, the available result budget and 64,000 bytes, including both adjacent sizes. Results that fit MUST remain intact without a cut note. Otherwise keep the longest whole prefix after reserving the note. Exercise every cut position for one- through four-byte characters, different links and multibyte titles, including a surrogate pair at the title abbreviation boundary (`src/channels/slack/thread-lifecycle.test.ts`).
+
+
+- [ ] Verify neutral start, retained position with and without complete coverage,
+      real pickup with held messages, coalesced success counts, closure and
+      reversed edit delivery in `src/channels/slack/thread-lifecycle.test.ts`.
+- [ ] Check accessible text and classic fallback against the activity line in
+      `src/channels/slack/thread-card.test.ts` and the creation payload in
+      `src/channels/slack/socket-mode.test.ts`.

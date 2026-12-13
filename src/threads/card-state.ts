@@ -1,16 +1,8 @@
-/**
- * The visible state of a thread's root card, decided in the core without any channel.
- *
- * The card is rewritten only when this state changes: status, the wait it shows, open decisions and
- * whether an answer is pending delivery. A progress note alone never rewrites it (2026-12-04: one card
- * was edited 161 times in a morning, ~1.3 k card edits in 12 h, each one a post in the person's DM that
- * the platform answers by clearing the activity indicator).
- *
- * The last shown state lives in memory: after a restart the first change of each card rewrites it once.
- */
-
+/** The key contains only visible facts. Sampling times are not progress. */
 export interface ThreadCardVisibleState {
   status: string;
+  activity?: string;
+  progress?: string;
   /** The wait label, only while the card shows a wait. */
   waitingOn?: string;
   /** The wait reference (PR, SHA) shown with a wait; ignored for any other status. */
@@ -30,6 +22,8 @@ export interface ThreadCardVisibleState {
 export function threadCardStateKey(state: ThreadCardVisibleState): string {
   return JSON.stringify([
     state.status,
+    state.activity ?? null,
+    state.progress ?? null,
     state.status === "waiting" ? (state.waitingOn ?? null) : null,
     state.status === "waiting" ? (state.waitRef ?? null) : null,
     [...state.decisionIds].sort(),
@@ -38,23 +32,4 @@ export function threadCardStateKey(state: ThreadCardVisibleState): string {
     state.status === "closed" ? (state.closeResult ?? null) : null,
     state.runtime ?? null,
   ]);
-}
-
-const shownCardKeys = new Map<string, string>();
-
-/** True when the card must be rewritten; records the key as shown. */
-export function claimThreadCardState(requestId: string, key: string): boolean {
-  if (shownCardKeys.get(requestId) === key) return false;
-  shownCardKeys.set(requestId, key);
-  return true;
-}
-
-/** The rewrite failed: forget the claim so the next change (or retry) rewrites it. */
-export function releaseThreadCardState(requestId: string, key: string): void {
-  if (shownCardKeys.get(requestId) === key) shownCardKeys.delete(requestId);
-}
-
-/** Test seam. */
-export function resetThreadCardStatesForTests(): void {
-  shownCardKeys.clear();
 }

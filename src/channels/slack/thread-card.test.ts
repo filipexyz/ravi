@@ -87,7 +87,7 @@ describe("Slack thread card", () => {
     expect(texts.body?.length).toBeLessThanOrEqual(200);
     expect(texts.body).toStartWith("O Luis pediu: estuda como funciona o *ravi knowledge*.");
     expect(texts.body).not.toContain("close-thread");
-    expect(texts.subtext).toBe(":large_green_circle: *Em andamento*  ·  instruções completas na thread");
+    expect(texts.subtext).toBe(":white_circle: *Aberta*  ·  instruções completas na thread");
     expect(card.fullBrief).toContain("close-thread --return");
     expect(card.fullBrief).toStartWith("**Instruções completas**\n\nEstudo do Ravi Knowledge para o Luis.");
   });
@@ -98,7 +98,7 @@ describe("Slack thread card", () => {
     const texts = cardTexts(card.blocks);
 
     expect(card.fallbackBlocks.map((block) => block.type)).toEqual(["header", "section", "section", "context"]);
-    expect(fallbackTexts(card.fallbackBlocks)).toEqual([card.text, texts.subtitle, texts.body, texts.subtext]);
+    expect(fallbackTexts(card.fallbackBlocks)).toEqual([texts.title, texts.subtitle, texts.body, texts.subtext]);
   });
 
   it("keeps a short brief whole in the card, with nothing posted in the thread", () => {
@@ -107,7 +107,7 @@ describe("Slack thread card", () => {
     expect(cardTexts(card.blocks)).toEqual({
       title: "Revisar a PR 690",
       body: "Só o prompt.",
-      subtext: ":large_green_circle: *Em andamento*",
+      subtext: ":white_circle: *Aberta*",
     });
     expect(card.fullBrief).toBeUndefined();
   });
@@ -134,7 +134,7 @@ describe("Slack thread card", () => {
 
     expect(cardTexts(card.blocks)).toEqual({
       title: "Investigar &amp; &lt;ver&gt;",
-      subtext: ":large_green_circle: *Em andamento*  ·  pedido por Ana &lt;ops&gt; &amp; Co",
+      subtext: ":white_circle: *Aberta*  ·  pedido por Ana &lt;ops&gt; &amp; Co",
     });
   });
 
@@ -145,7 +145,7 @@ describe("Slack thread card", () => {
     expect(cardTexts(open.blocks)).toEqual({
       title: "Investigar",
       subtitle: "*Progresso:* Metade feita",
-      subtext: ":large_green_circle: *Em andamento*",
+      subtext: ":white_circle: *Aberta*",
     });
     expect(cardTexts(reopened.blocks)).toEqual({
       title: "Investigar",
@@ -355,5 +355,36 @@ describe("splitSlackThreadBrief with a reviewer brief", () => {
     // The title is how cards, thread lists and stall notices tell one review from another.
     expect(title).toBe("Revisão independente: filipexyz/ravi #1209 @ 3e25931");
     expect(body?.startsWith(REVIEWER_ROLE_ANCHOR)).toBe(true);
+  });
+});
+
+describe("thread activity", () => {
+  it("exposes the same status in accessible text and both renderings", () => {
+    for (const [activity, label] of [
+      [{ kind: "starting" }, "Aguardando início"],
+      [{ kind: "unknown" }, "Estado indisponível"],
+      [{ kind: "queued", position: 4 }, "Na fila · 4º"],
+      [{ kind: "queued" }, "Na fila"],
+      [{ kind: "running", behind: 2 }, "Em andamento · 2 mensagens pendentes"],
+      [{ kind: "credential" }, "Aguardando credencial"],
+      [{ kind: "failed" }, "Falha na execução"],
+      [{ kind: "idle" }, "Turno concluído"],
+    ] as const) {
+      const card = buildSlackThreadCard(LONG_BRIEF, {
+        status: "open",
+        activity,
+        runtime: "worker",
+        note: "Etapa confirmada",
+      });
+      validateSlackBlockKitMessage(card);
+      validateSlackBlockKitMessage({ text: card.text, blocks: card.fallbackBlocks });
+      const fields = cardTexts(card.blocks);
+      expect(fields.subtitle).toContain(label);
+      expect(card.text).toContain(label);
+      expect(fields.body).toContain("Etapa confirmada");
+      expect(fields.subtext).not.toContain("Etapa confirmada");
+      expect(fallbackTexts(card.fallbackBlocks)).toContain(fields.subtitle!);
+      if (activity.kind !== "running") expect(card.text).not.toContain("Em andamento");
+    }
   });
 });
