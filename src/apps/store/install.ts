@@ -26,7 +26,14 @@ import packageInfo from "../../../package.json" with { type: "json" };
 import { isExactVersion, satisfiesRange } from "../composition.js";
 import { disableAppHooks } from "../hooks/bindings.js";
 import { DIRECTORY_SKIPLIST, discoverAppManifests, readAppManifestFile } from "../service.js";
+import type { RaviAppManifest } from "../types.js";
 import { classifyAppManifest, type ClassifyOptions } from "./classify.js";
+import {
+  APP_COMMAND_OUTSIDE_PACKAGE,
+  APP_COMMAND_OUTSIDE_PACKAGE_HINT,
+  appCommandEscapes,
+  describeAppCommandEscapes,
+} from "./command-paths.js";
 import {
   type AppPackageFile,
   checkPackageFiles,
@@ -296,6 +303,18 @@ export function inspectPackage(
       throw new AppStoreError(
         "APP_PACKAGE_INVALID",
         `The package declares version ${version}, expected ${expected.version}.`,
+      );
+    }
+    // The tree hash is all the owner approves, and the router runs each command inside the installed copy: a command
+    // that names a file elsewhere would run code the hash does not cover.
+    const escapes = appCommandEscapes(record.manifest);
+    if (escapes.length > 0) {
+      const problems = describeAppCommandEscapes(escapes);
+      throw new AppStoreError(
+        APP_COMMAND_OUTSIDE_PACKAGE,
+        `${id} runs files outside its package: ${problems.join("; ")}. ${APP_COMMAND_OUTSIDE_PACKAGE_HINT}`,
+        1,
+        { id, problems },
       );
     }
     // A script hook's grant line carries the sha256 of the script's content: a version that changes only what the
@@ -969,7 +988,12 @@ export function verifyInstalled(id: string | undefined, ctx: StoreOperationConte
     sourceProblem = error instanceof Error ? error.message : String(error);
   }
   return receipts.map((receipt) => {
-    const problems = checkReceiptTree(receipt, ctx);
+    // The manifest comes from the same read the tree hash used, so one app's report never depends on another folder.
+    let installedFiles: AppPackageFile[] | null = null;
+    const problems = checkReceiptTree(receipt, ctx, (files) => {
+      installedFiles = files;
+    });
+    problems.push(...installedCommandEscapes(installedFiles));
     if (receipt.state === "quarantined") problems.push(`quarantined: ${receipt.quarantine?.reason ?? ""}`);
     if (receipt.source === "official") {
       if (sourceProblem) problems.push(`the cached index cannot be verified: ${sourceProblem}`);
@@ -988,15 +1012,40 @@ export function verifyInstalled(id: string | undefined, ctx: StoreOperationConte
   });
 }
 
-export function checkReceiptTree(receipt: AppReceipt, ctx: StoreOperationContext = {}): string[] {
+export function checkReceiptTree(
+  receipt: AppReceipt,
+  ctx: StoreOperationContext = {},
+  /** Receives the files the hash matched, so a caller reads the copy once. Not called when the tree differs. */
+  onMatchedFiles?: (files: AppPackageFile[]) => void,
+): string[] {
   const active = activeDirFor(receipt.id, ctx);
   if (!existsSync(active)) return [`the app folder ${active} is missing`];
   try {
-    const hash = packageTreeHash(readPackageDir(active));
-    return hash === receipt.treeHash ? [] : [`the files in ${active} changed since install`];
+    const files = readPackageDir(active);
+    const hash = packageTreeHash(files);
+    if (hash !== receipt.treeHash) return [`the files in ${active} changed since install`];
+    onMatchedFiles?.(files);
+    return [];
   } catch (error) {
     return [error instanceof Error ? error.message : String(error)];
   }
+}
+
+/**
+ * The commands of the installed copy that name files outside it (see command-paths.ts), from the files the tree hash
+ * was computed on. A manifest that does not parse is reported for this app only.
+ */
+function installedCommandEscapes(files: readonly AppPackageFile[] | null): string[] {
+  const manifestFile = files?.find((file) => file.path === "ravi.app.json");
+  if (!manifestFile) return [];
+  let manifest: unknown;
+  try {
+    manifest = JSON.parse(manifestFile.content);
+  } catch (error) {
+    return [`ravi.app.json does not parse: ${error instanceof Error ? error.message : String(error)}`];
+  }
+  if (typeof manifest !== "object" || manifest === null || Array.isArray(manifest)) return [];
+  return describeAppCommandEscapes(appCommandEscapes(manifest as RaviAppManifest));
 }
 
 /** Mark blocked official apps quarantined. Returns the ids that changed. */
