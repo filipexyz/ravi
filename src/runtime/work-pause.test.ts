@@ -255,7 +255,7 @@ it("pages past 100 blocked senders and a capacity refusal to release an unrelate
 });
 
 it("boot partitions a mixed snapshot once across repeated restarts and releases", async () => {
-  const { dbRecordDaemonRestartSessionSnapshot } = await import("../router/router-db.js");
+  const { dbUpsertDaemonRestartEpoch, dbRecordDaemonRestartSessionSnapshot } = await import("../router/router-db.js");
   const { createQueuedRuntimeUserMessage } = await import("./delivery-queue.js");
   const pause = applyWorkControl(root, "owner", "pause", "!pause all", 100);
   const prior = direct("old", "contact", "old");
@@ -263,6 +263,7 @@ it("boot partitions a mixed snapshot once across repeated restarts and releases"
   const pendingMessages = [prior, direct("fresh", "contact", "fresh"), direct("started", "contact", "started")].map(
     (p) => createQueuedRuntimeUserMessage(p),
   );
+  dbUpsertDaemonRestartEpoch({ restartEpoch: "mixed", reason: "update", createdAt: 390 });
   const snapshot = dbRecordDaemonRestartSessionSnapshot({
     sessionKey: root,
     sessionName: "desk",
