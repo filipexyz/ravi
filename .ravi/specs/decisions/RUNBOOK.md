@@ -28,7 +28,7 @@ Tables: decisions, decision_history, decision_deliveries. Legacy task_events rem
 
 ## Upgrading thread decisions to private delivery
 
-Drain the previous runners and publishers before activating the new consumers together. An old process can still send its saved public payload. Already published Slack history cannot be recalled by this migration.
+Drain the previous runners and publishers before activating the new consumers together. An old process can still send its saved public payload. Already published Slack history is outside this migration. Backfilling private references does not rewrite previous root messages. A managed root can still display its earlier question until the next normal card update. That update omits human questions and controls. Do not edit a person’s root.
 
 Check open decisions with the authorized list and show commands above. The migration preserves current open revisions with a completed question handoff. Pending handoffs resume normally. Each revision has at most one thread presentation and one origin presentation. Delivery of a reference alone does not prove Slack display.
 

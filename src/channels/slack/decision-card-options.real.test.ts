@@ -1488,6 +1488,16 @@ describe("one private decision in the thread, conversation and Home", () => {
     expect(calls).toEqual({ dm: 1, thread: 5 });
     expect(states().map((r) => r.state)).toEqual(["unknown", "failed"]);
   });
+  it("never reclaims an expired post whose process stopped before storing its receipt", async () => {
+    const { client, posts } = await fixture("D123");
+    runThreadMutation(getDb(), "UPDATE decision_presentations SET state='sending', attempts=1, next_attempt_at=0");
+    for (let i = 0; i < 3; i++) {
+      due();
+      await reconcilePrivateDecisions(scope, client);
+      expect(states().map((row) => row.state)).toEqual(["unknown", "unknown"]);
+    }
+    expect(posts).toHaveLength(0);
+  });
   for (const transport of ["socket", "gateway"] as const) {
     function start(client: object) {
       const processor = new SlackSocketModeService({
@@ -1545,6 +1555,25 @@ describe("one private decision in the thread, conversation and Home", () => {
         await service.stop();
       }
     }, 12000);
+    if (transport === "gateway") {
+      it("clears the single decision interval on each Gateway stop", async () => {
+        const { client } = await fixture("D123");
+        const created = spyOn(globalThis, "setInterval");
+        const cleared = spyOn(globalThis, "clearInterval");
+        try {
+          const service = start(client);
+          await service.stop();
+          service.start();
+          await service.stop();
+          const timers = created.mock.results.map((result) => result.value);
+          expect(timers).toHaveLength(2);
+          for (const timer of timers) expect(cleared).toHaveBeenCalledWith(timer);
+        } finally {
+          created.mockRestore();
+          cleared.mockRestore();
+        }
+      });
+    }
     it(transport + " drains the admitted receipt and leaves the next post pending", async () => {
       const { client, posts } = await fixture("D123");
       let release!: () => void;
