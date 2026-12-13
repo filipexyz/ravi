@@ -103643,7 +103643,8 @@ export const PermissionsAllowReturnSchema = {
             "enum": [
               "planned",
               "applied",
-              "unchanged"
+              "unchanged",
+              "blocked"
             ],
             "type": "string"
           },
@@ -104178,7 +104179,8 @@ export const PermissionsDenyReturnSchema = {
             "enum": [
               "planned",
               "applied",
-              "unchanged"
+              "unchanged",
+              "blocked"
             ],
             "type": "string"
           },
@@ -105941,7 +105943,8 @@ export const PermissionsResolveReturnSchema = {
             "enum": [
               "planned",
               "applied",
-              "unchanged"
+              "unchanged",
+              "blocked"
             ],
             "type": "string"
           },
