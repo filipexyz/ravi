@@ -31,7 +31,7 @@ import {
 } from "./capacity-retry-exhaustion.js";
 import { resolvePersistedUserText } from "./session-surface-hint.js";
 import { normalizePromptTaskBarrierTaskId } from "./host-env.js";
-import { runRuntimeEventLoop, type RuntimeSafeEmit } from "./host-event-loop.js";
+import { runRuntimeEventLoop, type RunRuntimeEventLoopOptions, type RuntimeSafeEmit } from "./host-event-loop.js";
 import { getRuntimeToolAccessMode } from "./host-services.js";
 import {
   createPendingRuntimeHandle,
@@ -89,14 +89,7 @@ export interface StartRuntimeSessionOptions {
   restartNotices?: RuntimeRestartNotices;
   safeEmit: RuntimeSafeEmit;
   drainPendingStarts(): void;
-  restartStashedSession?(input: {
-    sessionName: string;
-    reason: string;
-    /** The surface of the turn the runtime cut, so the restart notice reaches only that surface. */
-    cutSource?: RuntimeLaunchPrompt["source"];
-    /** The tool that was running when the runtime cut the turn. */
-    cutToolName?: string;
-  }): void | Promise<void>;
+  restartStashedSession?: RunRuntimeEventLoopOptions["restartStashedSession"];
   onToolBarrierReleased?(sessionName: string): void | Promise<void>;
   /**
    * Hold the session until its credential pool has a usable credential again.
@@ -184,9 +177,9 @@ function isThreadOriginReturn(prompt: RuntimeLaunchPrompt): boolean {
 }
 
 function intakeNoticeTargetKey(prompt: RuntimeLaunchPrompt): string | undefined {
-  const source = prompt.source;
+  const source = failureNoticeSource(prompt);
   if (!source) return undefined;
-  return [source.channel, source.accountId, source.chatId, source.threadId ?? ""].join(":");
+  return JSON.stringify([source.channel, source.accountId, source.instanceId, source.chatId, source.threadId]);
 }
 
 /**
@@ -607,7 +600,9 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     runtimeTree?.release("runtime_start_failed");
     const errorMessage = err instanceof Error ? err.message : String(err);
     await abandonRuntimeStartAttempt(runtimeCredentialAttempt, errorMessage);
+    // Snapshot both queues before hold mutates the stash and drain can start another owner.
     const queuedAtFailure = streamingSession.pendingMessages.slice();
+    const alreadyStashed = [...(stashedMessages.get(sessionName) ?? [])];
     const credentialHold = isRuntimeCredentialUnavailableError(err)
       ? holdStartForRuntimeCredential(options, streamingSession.pendingMessages.splice(0), err.selection)
       : undefined;
@@ -676,6 +671,10 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     // A start can carry several people and internal work. The session fallback is never a recipient.
     const candidates = queuedAtFailure.flatMap((message) => (message.launchPrompt ? [message.launchPrompt] : []));
     if (!candidates.length && !resumeStashedMessages) candidates.push(prompt);
+    // Only the originals which this start actually holds can claim a queue notice.
+    if (credentialHold?.held || resumeStashedMessages) {
+      for (const message of alreadyStashed) if (message.launchPrompt) candidates.push(message.launchPrompt);
+    }
     for (const candidate of candidates) {
       const source = failureNoticeSource(candidate);
       if (!source) continue;

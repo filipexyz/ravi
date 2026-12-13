@@ -1,3 +1,4 @@
+import { observeFailureNoticeDelivery, trackFailureRecovery } from "./failure-notice.js";
 import { capabilitySetHash } from "../permissions/source/canonical.js";
 import { resolveRuntimeContext } from "./context-registry.js";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
@@ -3572,6 +3573,60 @@ describe("runtime session trace instrumentation", () => {
     }
   });
 
+  it("clears a failed job's generated image before the next human turn in the same stream", async () => {
+    const human = attachSpeakingOutputChat();
+    const streaming = makeStreamingSession({
+      agentMode: "active",
+      currentSource: source,
+      failureNoticeSource: null,
+      currentTurnProvenance: classifyTurnProvenance({ prompt: { _cron: true } }),
+    });
+    seedAdapterTrace(streaming, "job-image");
+    const responses: Record<string, unknown>[] = [];
+    const emit = spyOn(nats, "emit").mockImplementation(async (topic: string, data: Record<string, unknown>) => {
+      if (topic.endsWith(".response")) responses.push(data);
+    });
+    const events = async function* (): AsyncGenerator<RuntimeEvent> {
+      yield { type: "tool.started", toolUse: { id: "gen", name: "image_gen.imagegen", input: { prompt: "tiny" } } };
+      yield {
+        type: "tool.completed",
+        toolUseId: "gen",
+        toolName: "image_gen.imagegen",
+        content: {
+          id: "job-image",
+          result: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=",
+        },
+        metadata: {
+          provider: "codex",
+          nativeEvent: "item.completed",
+          item: { id: "job-image", type: "imageGeneration", status: "completed" },
+        },
+      };
+      yield { type: "turn.failed", error: "HTTP 503 Service unavailable", recoverable: false };
+      streaming.currentSource = human;
+      streaming.currentReplyTarget = human;
+      streaming.failureNoticeSource = human;
+      streaming.currentTurnProvenance = classifyTurnProvenance({ source: human });
+      streaming.turnActive = true;
+      seedAdapterTrace(streaming, "human-after-job");
+      yield { type: "assistant.message", text: "Hello" };
+      yield makeClaudeTurnComplete("human-answer");
+    };
+    try {
+      await runTraceLoop(streaming, { ...makeRuntimeSession([]), provider: "codex", events: events() });
+      const trace = listSessionEventsForTest(SESSION_KEY);
+      expect(trace.find((e) => e.eventType === "tool.end")?.payloadJson).toMatchObject({
+        output: { type: "generated_image", materialized: true },
+      });
+      expect(trace.some((e) => e.eventType === "turn.failed")).toBe(true);
+      expect(responses.map((r) => r.response)).toEqual(["Hello"]);
+      expect(JSON.stringify(responses)).not.toContain("runtime.generated_media");
+      expect(JSON.stringify(responses)).not.toContain("job-image");
+    } finally {
+      emit.mockRestore();
+    }
+  });
+
   it("does not emit external compaction announcements by default for a human/channel turn", async () => {
     const attachedSource = attachSpeakingOutputChat();
     const streaming = makeStreamingSession({
@@ -6587,6 +6642,7 @@ describe("runtime session trace instrumentation", () => {
     await runTraceLoop(streaming, makeRuntimeSession([]), {
       stashedMessages,
       restartStashedSession: async (input) => {
+        expect(input.cutProvider).toBe(PROVIDER);
         restartRequests.push({ sessionName: input.sessionName, reason: input.reason });
       },
     });
@@ -6738,6 +6794,72 @@ describe("runtime session trace instrumentation", () => {
       });
     },
   );
+
+  it.each([true, false])("renews exhausted recovery only after a visible answer (bound provider=%s)", async (bound) => {
+    const target = attachSpeakingOutputChat();
+    const responses: Record<string, unknown>[] = [];
+    const emit = spyOn(nats, "emit").mockImplementation(async (topic: string, data: Record<string, unknown>) => {
+      if (topic.endsWith(".response")) responses.push(data);
+    });
+    const exhaust = async (prompt: string) => {
+      const dispatcher = new RuntimeSessionDispatcher({
+        instanceId: "trace-test",
+        maxConcurrentSessions: 10,
+        interactiveReservedSessions: 0,
+        safeEmit: async () => {},
+        notifyRuntimeRecoveryExhausted: async () => {},
+        getConfigModel: () => MODEL,
+        crashRecovery,
+      });
+      const input = createQueuedRuntimeUserMessage({ prompt, source: target, _agentId: AGENT_ID });
+      expect(input.launchPrompt?._runtimeProviderId).toBeUndefined();
+      dispatcher.stashedMessages.set(SESSION_KEY, [input]);
+      dispatcher.startStreamingSession = async () => {};
+      const recovery = dispatcher as unknown as {
+        restartStashedSession(sessionName: string, reason: string, options: { cutProvider?: string }): Promise<void>;
+      };
+      for (let i = 0; i < 3; i++) {
+        await recovery.restartStashedSession(
+          SESSION_KEY,
+          "runtime_event_loop_closed",
+          bound ? { cutProvider: PROVIDER } : {},
+        );
+      }
+      expect(dispatcher.stashedMessages.get(SESSION_KEY)).toContain(input);
+    };
+    const warning = PERSON_FAILURE_PREFIX + PERSON_FAILURE_SENTENCES.recoveryExhausted;
+    try {
+      await exhaust("first");
+      expect(responses.map((r) => r.response)).toEqual([warning]);
+      expect(responses[0]?._emitId).toBeString();
+      observeFailureNoticeDelivery({ emitId: responses[0]?._emitId, status: "delivered" });
+      expect(trackFailureRecovery(PROVIDER, { ...target, accountId: "another" }, "other-account", true)).toBe(false);
+      expect(trackFailureRecovery(PROVIDER, { ...target, threadId: "another" }, "other-thread", true)).toBe(false);
+      if (bound) expect(trackFailureRecovery("different-provider", target, "other-provider", true)).toBe(false);
+      await exhaust("same outage");
+      expect(responses).toHaveLength(1);
+
+      const streaming = makeStreamingSession({
+        agentMode: "active",
+        currentSource: target,
+        failureNoticeSource: target,
+      });
+      seedAdapterTrace(streaming, "answer-between-outages");
+      await runTraceLoop(
+        streaming,
+        makeRuntimeSession([{ type: "assistant.message", text: "Resolved" }, makeClaudeTurnComplete("answered")]),
+      );
+      expect(responses.map((r) => r.response)).toEqual([warning, "Resolved"]);
+      await exhaust("before delivery");
+      expect(responses).toHaveLength(2);
+      observeFailureNoticeDelivery({ emitId: responses[1]?._emitId, status: "delivered", target });
+      await exhaust("new outage");
+      expect(responses.map((r) => r.response)).toEqual([warning, "Resolved", warning]);
+      expect(responses[2]?._emitId).not.toBe(responses[0]?._emitId);
+    } finally {
+      emit.mockRestore();
+    }
+  });
 
   it("closes the provider handle and event iterator when the host session is aborted", async () => {
     let handleCloseCalls = 0;
@@ -7121,11 +7243,47 @@ describe("runtime session trace instrumentation", () => {
     expect(responses).toEqual([operator ? `${sentence}\nCausa: ${rawError}\nTurno: turn-operator-failure` : sentence]);
   });
 
+  it("keeps an outage active after a silent turn and a failed answer delivery", async () => {
+    const target = attachSpeakingOutputChat();
+    const responses: Record<string, unknown>[] = [];
+    const emit = spyOn(nats, "emit").mockImplementation(async (topic: string, data: Record<string, unknown>) => {
+      if (topic.endsWith(".response")) responses.push(data);
+    });
+    const run = async (id: string, events: RuntimeEvent[]) => {
+      const streaming = makeStreamingSession({
+        agentMode: "active",
+        currentSource: target,
+        failureNoticeSource: target,
+      });
+      seedAdapterTrace(streaming, id);
+      await runTraceLoop(streaming, makeRuntimeSession(events));
+    };
+    const fail = (id: string) =>
+      run(id, [{ type: "turn.failed", error: "HTTP 503 Service unavailable", recoverable: false }]);
+    try {
+      await fail("start");
+      observeFailureNoticeDelivery({ emitId: responses[0]?._emitId, status: "delivered", target });
+      await run("silent", [{ type: "assistant.message", text: "@@SILENT@@" }, makeClaudeTurnComplete("silent")]);
+      await fail("still-down");
+      expect(responses).toHaveLength(1);
+      await run("lost", [{ type: "assistant.message", text: "lost" }, makeClaudeTurnComplete("lost")]);
+      expect(responses[1]?.response).toBe("lost");
+      observeFailureNoticeDelivery({ emitId: responses[1]?._emitId, status: "failed", target });
+      await fail("again");
+      expect(responses).toHaveLength(2);
+    } finally {
+      emit.mockRestore();
+    }
+  });
+
   it("never leaks internal failures through the bound chat and never filters genuine assistant text", async () => {
     const currentSource = attachSpeakingOutputChat();
     const responses: unknown[] = [];
     const emit = spyOn(nats, "emit").mockImplementation(async (topic: string, data: Record<string, unknown>) => {
-      if (topic.endsWith(".response")) responses.push(data.response);
+      if (topic.endsWith(".response")) {
+        responses.push(data.response);
+        observeFailureNoticeDelivery({ emitId: data._emitId, status: "delivered", target: currentSource });
+      }
     });
     const error = "HTTP 503 Service unavailable";
     try {

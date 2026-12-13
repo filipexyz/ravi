@@ -25,8 +25,13 @@ export function failureNoticeSource(prompt: RuntimeLaunchPrompt): RuntimeMessage
   if (
     !source?.channel ||
     !source.chatId ||
+    source.identityProvenance?.senderKind === "bot" ||
+    prompt.context?.identityProvenance?.senderKind === "bot" ||
+    prompt._taskRuntime ||
     source.channel === "tui" ||
     source.actorType === "automation" ||
+    source.actorType === "agent" ||
+    source.actorType === "system" ||
     prompt._cliDestination ||
     prompt._turnOrigin ||
     isThreadControlPrompt(prompt) ||
@@ -35,7 +40,12 @@ export function failureNoticeSource(prompt: RuntimeLaunchPrompt): RuntimeMessage
     prompt._taskAssignmentId ||
     prompt._decisionDeliveryId ||
     prompt._resumeStashedMessages ||
-    classifyTurnProvenance({ prompt }).background
+    classifyTurnProvenance({
+      prompt:
+        prompt.taskBarrierTaskId && prompt.taskBarrierTaskId === prompt._inheritedTaskBarrierTaskId
+          ? { ...prompt, taskBarrierTaskId: undefined }
+          : prompt,
+    }).background
   )
     return;
   return source;
@@ -45,7 +55,7 @@ function digest(value: string): string {
   return createHash("sha256").update(value).digest("hex");
 }
 
-function scopeOf(provider: string, target: RuntimeMessageTarget): string {
+function scopeOf(provider: string | null, target: RuntimeMessageTarget): string {
   return digest(
     JSON.stringify([
       provider,
@@ -107,7 +117,7 @@ export interface FailureNotice {
 /** Only opaque scope and action go to the projection. Diagnostics stay in the runtime. */
 export function createFailureNotice(
   source: RuntimeMessageTarget | undefined,
-  provider: string,
+  provider: string | null,
   cause: unknown,
   held = false,
 ): FailureNotice {
@@ -123,7 +133,10 @@ export async function publishFailureNotice(
   emitId: string = randomUUID(),
 ): Promise<boolean> {
   const { scope, state } = input;
-  if (!scope) return false;
+  if (!scope) {
+    log.debug("Skipped failure notice without an eligible inbound conversation");
+    return false;
+  }
   if (!state) {
     await publish(emitId);
     return true;
@@ -136,16 +149,20 @@ export async function publishFailureNotice(
         db.run("DELETE FROM runtime_failure_notices WHERE expires_at <= ?", [now]);
         const inserted = db.run(
           `INSERT INTO runtime_failure_notices(scope,state,emit_id,expires_at)
-        VALUES(?,?,?,?) ON CONFLICT(scope,state) DO NOTHING`,
+        VALUES(?,?,?,?) ON CONFLICT DO NOTHING`,
           [scope, state, emitId, now + PENDING_MS],
         );
-        if (inserted.changes) return true;
-        db.run("UPDATE runtime_failure_notices SET expires_at=? WHERE scope=? AND state=? AND delivered=1", [
-          now + QUIET_MS,
-          scope,
-          state,
-        ]);
-        return false;
+        // An ID replay cannot own another state or extend an unrelated incident.
+        if (!inserted.changes && db.query("SELECT 1 FROM runtime_failure_notices WHERE emit_id=?").get(emitId))
+          return false;
+        // A recurring outage keeps *all* previously announced actions active.
+        // Unrelated local faults retain their own quiet window. Never extend a missing receipt.
+        db.run(
+          `UPDATE runtime_failure_notices SET expires_at=? WHERE scope=? AND delivered=1
+          AND (state=? OR (state NOT LIKE '%:internal:%' AND ? NOT LIKE '%:internal:%'))`,
+          [now + QUIET_MS, scope, state, state],
+        );
+        return inserted.changes > 0;
       })
       .immediate();
     if (!claimed) return false;
@@ -153,12 +170,81 @@ export async function publishFailureNotice(
     log.warn("Could not reserve runtime failure notice", { error });
     // A storage failure must not silence a person's only notification.
   }
+  // A throw may follow a durable save. Only a definitive negative receipt
+  // (including a proven pre-save refusal) releases the reservation early.
+  await publish(emitId);
+  return true;
+}
+
+/** Freeze the exact active notices before text handoff. Deletion cascades to these
+ * links, so an old reply can never settle a later reservation in the same chat. */
+export function trackFailureRecovery(
+  provider: string,
+  source: RuntimeMessageTarget | undefined,
+  replyId: string,
+  completed: boolean,
+): boolean {
+  if (!source) return false;
   try {
-    await publish(emitId);
-    return true;
+    const db = getDb();
+    const scope = scopeOf(provider, source);
+    const destination = scopeOf(null, source);
+    // A restart with no bound provider only has a conversation-level manual retry.
+    const match = "(scope=? OR (scope=? AND state='failed:manual-retry')) AND expires_at>?";
+    const now = Date.now();
+    if (!db.query(`SELECT 1 FROM runtime_failure_notices WHERE ${match}`).get(scope, destination, now)) return false;
+    return db
+      .transaction(() => {
+        db.run("DELETE FROM runtime_failure_replies WHERE expires_at<=?", [now]);
+        if (db.query("SELECT 1 FROM runtime_failure_replies WHERE reply_id=?").get(replyId)) return false;
+        return (
+          db.run(
+            `INSERT INTO runtime_failure_replies(reply_id,notice_id,destination,completed,expires_at)
+        SELECT ?,emit_id,?,?,? FROM runtime_failure_notices WHERE ${match}`,
+            [replyId, destination, Number(completed), now + QUIET_MS, scope, destination, now],
+          ).changes > 0
+        );
+      })
+      .immediate();
   } catch (error) {
-    observeFailureNoticeDelivery({ emitId, status: "failed" });
-    throw error;
+    log.warn("Could not correlate a reply with a runtime failure", { error });
+    return false;
+  }
+}
+
+/** Direct text may be delivered before turn.complete. Native terminal text is
+ * already committed before handoff. Both paths need a matching delivery. */
+export function settleFailureRecovery(
+  replyId: string,
+  event: "completed" | "failed" | "delivered",
+  target?: RuntimeMessageTarget,
+): void {
+  try {
+    const db = getDb();
+    if (!db.query("SELECT 1 FROM runtime_failure_replies WHERE reply_id=?").get(replyId)) return;
+    db.transaction(() => {
+      if (event === "failed") {
+        db.run("DELETE FROM runtime_failure_replies WHERE reply_id=?", [replyId]);
+        return;
+      }
+      if (event === "completed") {
+        db.run("UPDATE runtime_failure_replies SET completed=1 WHERE reply_id=?", [replyId]);
+      } else {
+        if (!target) return;
+        db.run("UPDATE runtime_failure_replies SET delivered=1 WHERE reply_id=? AND destination=?", [
+          replyId,
+          scopeOf(null, target),
+        ]);
+      }
+      db.run(
+        `DELETE FROM runtime_failure_notices WHERE emit_id IN (
+        SELECT notice_id FROM runtime_failure_replies WHERE reply_id=? AND completed=1 AND delivered=1 AND expires_at>?
+      )`,
+        [replyId, Date.now()],
+      );
+    }).immediate();
+  } catch (error) {
+    log.warn("Could not settle runtime failure recovery", { error });
   }
 }
 
@@ -168,6 +254,13 @@ export function observeFailureNoticeDelivery(data: Record<string, unknown>): voi
   if (typeof emitId !== "string" || !emitId) return;
   try {
     if (status !== "delivered" && status !== "failed" && status !== "dropped") return;
+    if (data.contentType !== undefined && data.contentType !== "text") return;
+    const replyId = emitId.replace(/:text:\d+$/, "");
+    if (status === "delivered" && data.target && typeof data.target === "object") {
+      settleFailureRecovery(replyId, "delivered", data.target as RuntimeMessageTarget);
+    } else if (status !== "delivered" && data.retryable !== true && replyId === emitId) {
+      settleFailureRecovery(replyId, "failed");
+    }
     if (!getDb().query("SELECT 1 FROM runtime_failure_notices WHERE emit_id=? AND delivered=0").get(emitId)) return;
     if (status === "delivered") {
       getDb().run("UPDATE runtime_failure_notices SET delivered=1, expires_at=? WHERE emit_id=? AND delivered=0", [
@@ -179,17 +272,5 @@ export function observeFailureNoticeDelivery(data: Record<string, unknown>): voi
     }
   } catch (error) {
     log.warn("Could not settle runtime failure notice", { error });
-  }
-}
-
-export function recoverFailureNotices(provider: string, source: RuntimeMessageTarget | undefined): void {
-  if (!source) return;
-  try {
-    const scope = scopeOf(provider, source);
-    if (getDb().query("SELECT 1 FROM runtime_failure_notices WHERE scope=?").get(scope)) {
-      getDb().run("DELETE FROM runtime_failure_notices WHERE scope=?", [scope]);
-    }
-  } catch (error) {
-    log.warn("Could not close runtime failure incident", { error });
   }
 }

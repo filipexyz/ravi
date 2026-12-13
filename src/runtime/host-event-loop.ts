@@ -1,6 +1,6 @@
 import { fireAppToolAfterHooks } from "../apps/hooks/tool-after.js";
 import { syncRuntimeSessionGoal } from "./session-goals.js";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
   GeneratedMediaAllocationError,
@@ -150,7 +150,8 @@ import {
   createFailureNotice,
   failureNoticeSource,
   publishFailureNotice,
-  recoverFailureNotices,
+  trackFailureRecovery,
+  settleFailureRecovery,
 } from "./failure-notice.js";
 import {
   createTurnToolContinuationLedger,
@@ -887,6 +888,7 @@ export interface RunRuntimeEventLoopOptions {
   restartStashedSession?(input: {
     sessionName: string;
     reason: string;
+    cutProvider: RuntimeProviderId;
     /** The surface of the turn the runtime cut, so the restart notice reaches only that surface. */
     cutSource?: RuntimeLaunchPrompt["source"];
     /** The tool that was running when the runtime cut the turn. */
@@ -2108,7 +2110,10 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
     clearTraceTurnState();
     void closeRuntimeSession();
   };
+  const recoveryReplies = new Set<string>();
   const signalTurnComplete = () => {
+    for (const reply of recoveryReplies) settleFailureRecovery(reply, "failed");
+    recoveryReplies.clear();
     clearProviderInactivityWatch();
     if (streaming.onTurnComplete) {
       streaming.onTurnComplete();
@@ -2334,9 +2339,10 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
   type CapturedChannelTerminalProjection = NonNullable<ReturnType<typeof captureChannelTerminalProjection>>;
 
   const noticeSource = () => {
-    if (streaming.suppressChatEmit || streaming.agentMode === "sentinel" || streaming.currentTurnProvenance?.background)
-      return;
+    if (streaming.suppressChatEmit || streaming.agentMode === "sentinel") return;
+    // The queue lane can be a task inherited after the person wrote.
     if (streaming.failureNoticeSource !== undefined) return streaming.failureNoticeSource ?? undefined;
+    if (streaming.currentTurnProvenance?.background) return;
     return failureNoticeSource({ prompt: "", ...streaming.currentTurnAuthority, source: streaming.currentSource });
   };
 
@@ -2393,6 +2399,13 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
         // Initial running-state sinks can yield to another owner. The pure
         // guard is checked again inside each synchronous DB transaction attempt.
         beforeRecordEvent: mayProject,
+        ...(event.type === "turn.complete" && !streaming.interrupted
+          ? {
+              onAssistantHandoff: (replyId: string) => {
+                trackFailureRecovery(runtimeSession.provider, noticeSource(), replyId, true);
+              },
+            }
+          : {}),
         ...(event.type === "turn.failed"
           ? {
               failureNotice: createFailureNotice(noticeSource(), runtimeSession.provider, event.error),
@@ -3076,6 +3089,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
     metadata?: RuntimeEventMetadata,
     traceTurnId = streaming.currentTraceTurnId,
     noticeEmitId?: string,
+    assistantReply = false,
   ) => {
     const mediaParts = isCommentaryResponse(metadata) ? [] : pendingGeneratedMedia.splice(0);
     const channelBackendOwnsText = streaming.currentChannelBackend !== undefined;
@@ -3094,7 +3108,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
             .update(mediaParts.map((media) => media.idempotencyKey ?? media.filePath).join("\n"))
             .digest("hex")
             .slice(0, 16)}`
-        : Math.random().toString(36).slice(2, 8));
+        : randomUUID());
     // Resolve the target chat per `.ravi/specs/sessions/attach/SPEC.md`.
     // Attach selects the chat that receives this session's external output.
     // Sentinel agents observe silently → no target.
@@ -3120,6 +3134,14 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
             ...(responseText.trim() ? [{ type: "text" as const, text: responseText }] : []),
           ] satisfies ResponseContentPart[])
         : undefined;
+    if (
+      assistantReply &&
+      resolvedTarget &&
+      responseText.trim() &&
+      trackFailureRecovery(runtimeSession.provider, noticeSource(), emitId, false)
+    ) {
+      recoveryReplies.add(emitId);
+    }
     log.info("Emitting response", {
       sessionName,
       emitId,
@@ -4106,7 +4128,13 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
                   model,
                   source: streaming.currentSource,
                 });
-                await emitResponse(utterance, event.metadata);
+                await emitResponse(
+                  utterance,
+                  event.metadata,
+                  streaming.currentTraceTurnId,
+                  undefined,
+                  !commentaryResponse,
+                );
               }
               if (
                 !commentaryResponse &&
@@ -4383,7 +4411,10 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
         // consecutive inactivity budget so repeated silence reaches the cap.
         if (ownsRuntimeSlot() && inactivityRecoveryCompletionHasProgress(responseText)) {
           resetInactivityRecoveryBudget(sessionName);
-          recoverFailureNotices(runtimeSession.provider, noticeSource());
+          if (!streaming.interrupted) {
+            for (const reply of recoveryReplies) settleFailureRecovery(reply, "completed");
+            recoveryReplies.clear();
+          }
         }
         await recordRuntimeCredentialTurnSuccess(
           streaming,
@@ -5511,8 +5542,6 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
               : undefined;
             const source = noticeSource();
             const failure = event.error;
-            // Generated artifacts have their own idempotency keys and are independent of failure text.
-            if (pendingGeneratedMedia.length && source) await emitResponse("", undefined, failedTraceTurnId);
             await publishFailureNotice(createFailureNotice(source, runtimeSession.provider, failure), async (emitId) =>
               emitResponse(
                 formatUserFacingTurnFailure(failure, Date.now(), operatorNote),
@@ -5646,6 +5675,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
             await restartStashedSession({
               sessionName,
               reason: restartStashedReason,
+              cutProvider: runtimeSession.provider,
               cutSource: streaming.currentSource,
               cutToolName: streaming.currentToolName,
             });

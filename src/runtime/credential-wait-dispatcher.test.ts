@@ -9,7 +9,8 @@ import {
   failureNoticeSource,
   observeFailureNoticeDelivery,
   publishFailureNotice as publish,
-  recoverFailureNotices,
+  trackFailureRecovery,
+  settleFailureRecovery,
 } from "./failure-notice.js";
 import { getOrCreateSession } from "../router/sessions.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
@@ -84,9 +85,10 @@ describe("failure notices across runtime owners", () => {
     expect(
       await publishFailureNotice({ ...failure, error: "You've hit your session limit - resets 5:20pm" }, sent),
     ).toBe(false);
-    recoverFailureNotices("other", SOURCE);
+    expect(trackFailureRecovery("other", SOURCE, "unrelated", true)).toBe(false);
     expect(await publishFailureNotice(failure, sent)).toBe(false);
-    recoverFailureNotices(failure.provider, SOURCE);
+    expect(trackFailureRecovery(failure.provider, SOURCE, "visible", true)).toBe(true);
+    observeFailureNoticeDelivery({ emitId: "visible", target: SOURCE, status: "delivered" });
     expect(await publishFailureNotice(failure, sent)).toBe(true);
     expect(responses).toHaveLength(2);
   });
@@ -123,12 +125,79 @@ describe("failure notices across runtime owners", () => {
     expect(JSON.stringify(getDb().query("SELECT * FROM runtime_failure_notices").all())).not.toContain("invariant");
   });
 
-  it("releases a failed send, ignores retryable, stale and contradictory receipts and bounds a missing receipt", async () => {
+  it("does not reassign an active terminal ID across states or accounts, even after reopening", async () => {
+    const initial = createFailureNotice(SOURCE, "first", failure.error);
+    const changed = createFailureNotice(SOURCE, "first", failure.error, true);
+    const other = createFailureNotice({ ...SOURCE, accountId: "other" }, "first", failure.error);
+    expect(await publish(initial, sent, "terminal")).toBe(true);
+    closeRouterDb();
+    for (const notice of [initial, changed, other]) expect(await publish(notice, sent, "terminal")).toBe(false);
+    observeFailureNoticeDelivery({ emitId: "terminal", status: "delivered" });
+    expect(await publish(initial, sent, "again")).toBe(false);
+    expect(await publish(changed, sent, "held")).toBe(true);
+    expect(await publish(other, sent, "other")).toBe(true);
+    observeFailureNoticeDelivery({ emitId: "terminal", status: "failed" });
+    expect(await publish(other, sent, "retry")).toBe(false);
+    expect(responses).toEqual([{ emitId: "terminal" }, { emitId: "held" }, { emitId: "other" }]);
+  });
+
+  it("accepts a human chat on a new adapter and excludes local surfaces even with a chat id", () => {
+    const custom = { ...SOURCE, channel: "custom", actorType: "contact" as const };
+    expect(failureNoticeSource({ source: custom, prompt: "hello" })).toEqual(custom);
+    expect(failureNoticeSource({ source: { ...custom, channel: "tui" }, prompt: "hello" })).toBeUndefined();
+    expect(failureNoticeSource({ source: custom, prompt: "hello", _cliDestination: true })).toBeUndefined();
+  });
+
+  it("keeps all announced actions until four quiet hours without extending pending sends", async () => {
+    const now = spyOn(Date, "now").mockReturnValue(Date.now());
+    const start = Date.now();
+    const access = { ...failure, error: "401 Unauthorized" };
+    try {
+      for (const item of [access, failure]) {
+        expect(await publishFailureNotice(item, sent)).toBe(true);
+        observeFailureNoticeDelivery({ ...responses.at(-1), status: "delivered" });
+      }
+      now.mockReturnValue(start + 3 * 3600000);
+      expect(await publishFailureNotice(failure, sent)).toBe(false);
+      now.mockReturnValue(start + 5 * 3600000);
+      expect(await publishFailureNotice(access, sent)).toBe(false);
+      now.mockReturnValue(start + 10 * 3600000);
+      expect(await publishFailureNotice(access, sent)).toBe(true);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it("requires completion and a delivered text receipt for exactly the captured destination and generation", async () => {
+    expect(await publishFailureNotice(failure, sent)).toBe(true);
+    observeFailureNoticeDelivery({ ...responses[0], status: "delivered" });
+    const receipt = { target: SOURCE, status: "delivered" };
+    const stage = (id: string) => trackFailureRecovery(failure.provider, SOURCE, id, false);
+    for (const id of ["failed", "early", "late"]) expect(stage(id)).toBe(true);
+    settleFailureRecovery("failed", "completed");
+    observeFailureNoticeDelivery({ ...receipt, emitId: "failed", status: "failed" });
+    observeFailureNoticeDelivery({ ...receipt, emitId: "failed" });
+    settleFailureRecovery("late", "completed");
+    observeFailureNoticeDelivery({ ...receipt, emitId: "late", target: { ...SOURCE, threadId: "other" } });
+    observeFailureNoticeDelivery({ ...receipt, emitId: "early", contentType: "media" });
+    observeFailureNoticeDelivery({ ...receipt, emitId: "early:text:0", contentType: "text" });
+    expect(await publishFailureNotice(failure, sent)).toBe(false);
+    closeRouterDb();
+    settleFailureRecovery("early", "completed");
+    expect(await publishFailureNotice(failure, sent)).toBe(true);
+    observeFailureNoticeDelivery({ ...receipt, emitId: "late" });
+    expect(await publishFailureNotice(failure, sent)).toBe(false);
+  });
+
+  it("bounds uncertain sends and releases only definitive failed deliveries", async () => {
     await expect(
       publishFailureNotice(failure, async () => {
         throw new Error("send failed");
       }),
     ).rejects.toThrow("send failed");
+    closeRouterDb();
+    expect(await publishFailureNotice(failure, sent)).toBe(false);
+    getDb().run("UPDATE runtime_failure_notices SET expires_at=0");
     expect(await publishFailureNotice(failure, sent)).toBe(true);
     const first = responses[0]!;
     observeFailureNoticeDelivery({ ...first, status: "failed", retryable: true });
@@ -363,6 +432,59 @@ describe("a session whose start finds the credential pool empty", () => {
       runtimeCredentialRecheckMs: 3_600_000,
     });
   }
+
+  it("notifies each simultaneous conversation once from pending and stashed originals, including a rebuilt start", async () => {
+    exhaustedClaudeCredential();
+    const dispatcher = heldDispatcher();
+    const second = { ...SOURCE, threadId: "second" };
+    try {
+      await Promise.all(
+        [SOURCE, second, second].map((source, i) =>
+          dispatcher.handlePromptImmediate("main", { prompt: "ask " + i, source }),
+        ),
+      );
+      expect(dispatcher.stashedMessages.get("main")).toHaveLength(3);
+      expect(responses).toHaveLength(2);
+      expect(responses.map((r) => r.target)).toEqual(
+        expect.arrayContaining([expect.objectContaining(SOURCE), expect.objectContaining(second)]),
+      );
+      expect(responses.every((r) => String(r.response).includes("na fila"))).toBe(true);
+      const held = dispatcher.stashedMessages.get("main")!;
+      const ids = held.map((m) => m.pendingId);
+      await dispatcher.startStreamingSession("main", {
+        prompt: "recheck",
+        _resumeStashedMessages: true,
+        _agentId: "main",
+      });
+      expect(responses).toHaveLength(2);
+      expect(dispatcher.stashedMessages.get("main")?.map((m) => m.pendingId)).toEqual(ids);
+    } finally {
+      dispatcher.stopPoolReclaimer();
+    }
+  });
+
+  it("keeps internal cloud results and unknown bots out of the new attachment's human reservation", async () => {
+    exhaustedClaudeCredential();
+    const dispatcher = heldDispatcher();
+    const moved = { ...SOURCE, chatId: "new-attachment" };
+    try {
+      for (const source of [
+        { ...SOURCE, actorType: "system" },
+        { ...moved, actorType: "system" },
+        { ...moved, actorType: "unknown", identityProvenance: { senderKind: "bot" } },
+      ])
+        await dispatcher.handlePromptImmediate("main", { prompt: "result", source, deliveryBarrier: "after_response" });
+      expect(responses).toHaveLength(0);
+      await dispatcher.handlePromptImmediate("main", {
+        prompt: "anonymous",
+        source: { ...moved, actorType: "unknown", identityProvenance: { senderKind: "user" } },
+      });
+      expect(responses).toHaveLength(1);
+      expect(responses[0]?.target).toMatchObject(moved);
+    } finally {
+      dispatcher.stopPoolReclaimer();
+    }
+  });
 
   it("keeps every message sent while the failing start was running (none is lost)", async () => {
     exhaustedClaudeCredential();

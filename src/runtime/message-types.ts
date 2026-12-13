@@ -234,6 +234,8 @@ export interface PromptMessage {
   deliveryBarrierSource?: DeliveryBarrierSource;
   /** Task ID exempted from after_task blocking (used by task dispatch to avoid self-deadlock) */
   taskBarrierTaskId?: string;
+  /** A session binding inherited after intake is not the producer of this message. */
+  _inheritedTaskBarrierTaskId?: string;
   source?: MessageTarget;
   context?: MessageContext;
   /** Approval routing: channel to send approval requests when agent has no direct channel */

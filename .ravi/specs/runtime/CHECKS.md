@@ -19,7 +19,11 @@
 - `bun test src/bot.runtime-guards.test.ts` verifies that a native Slack backend turn emits exactly one media response envelope targeted at its source thread without duplicating backend-owned text; this fixture does not prove Slack transport delivery. The fixture MUST persist a matching canonical human input and accepted ingress receipt rather than inventing an unbacked `_channelBackend` binding; the runtime's durable-origin validation remains enabled.
 - `turn.complete` persists provider state, tokens, trace terminal state, and assistant message.
 - `turn.interrupted` clears response text and keeps pending prompt queue.
-- `turn.failed` emits user-facing error unless suppressed by internal interrupt recovery.
+- `turn.failed` preserves the terminal and manifest even without an eligible inbound conversation. A failed job's generated image cannot reach a subsequent human turn in the same stream.
+- Exercise direct and native replies with early, failed, silent, delayed and delivered outcomes. A lost acknowledgement after a simulated save keeps the reservation across reopening. Exhausted proven pre-save failures release it.
+- Verify a human thread reply during a task, a genuine task wake, unknown bot and human senders, internal cloud returns, and simultaneous retained conversations. An internal return cannot claim the next person's notice.
+- A human prompt without provider metadata exhausts recovery, receives one confirmed warning, stays quiet during recurrence, then receives a fresh warning after a visible reply within four hours. Check bound and unbound recovery, another provider, account and thread.
+- Replaying a reserved terminal ID against another state or account cannot emit again or change receipt ownership. A new ID can still claim that distinct notice.
 - Internal `turn.failed` diagnostics retain the raw error while channel responses omit local paths, runtime exception details, and credential-shaped values (`src/runtime/session-trace.test.ts`, `src/runtime/public-failure.test.ts`).
 - Live-state summaries, waited `sessions send` errors and the observer digest carry the failure's cause, with credential-shaped values redacted and never the chat sentence (`src/runtime/session-trace.test.ts`, `src/runtime/credential-wait-dispatcher.test.ts`, `src/cli/commands/sessions.test.ts`, `src/runtime/public-failure.test.ts`).
 - Provider inactivity requests interruption before the runtime transport closes.

@@ -361,6 +361,22 @@ describe("runtime prompt intake failure", () => {
     ]);
   });
 
+  it("keeps bot and internal returns silent on intake failure without consuming the human notice", async () => {
+    withoutAgents();
+    const dispatcher = createDispatcher();
+    const source = { channel: "custom", accountId: "a", chatId: "chat" };
+    for (const sender of [
+      { actorType: "system" },
+      { actorType: "unknown", identityProvenance: { senderKind: "bot" } },
+      { actorType: "contact" },
+    ]) {
+      await dispatcher.handlePromptImmediate("main", { prompt: "message", source: { ...source, ...sender } });
+    }
+    expect(intakeFailures()).toHaveLength(3);
+    expect(responses).toHaveLength(1);
+    expect(responses[0]?.data.target).toMatchObject({ ...source, actorType: "contact" });
+  });
+
   it("records the immediate-path drop without a channel notice for non-chat sources", async () => {
     withoutAgents();
     const dispatcher = createDispatcher();

@@ -1541,6 +1541,17 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
       PRIMARY KEY (scope, state)
     );
     CREATE INDEX IF NOT EXISTS idx_runtime_failure_notices_expiry ON runtime_failure_notices(expires_at);
+    CREATE TABLE IF NOT EXISTS runtime_failure_replies (
+      reply_id TEXT NOT NULL,
+      notice_id TEXT NOT NULL REFERENCES runtime_failure_notices(emit_id) ON DELETE CASCADE,
+      destination TEXT NOT NULL,
+      completed INTEGER NOT NULL,
+      delivered INTEGER NOT NULL DEFAULT 0,
+      expires_at INTEGER NOT NULL,
+      PRIMARY KEY (reply_id, notice_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_runtime_failure_replies_notice ON runtime_failure_replies(notice_id);
+    CREATE INDEX IF NOT EXISTS idx_runtime_failure_replies_expiry ON runtime_failure_replies(expires_at);
 
     CREATE TABLE IF NOT EXISTS runtime_model_presets (
       id TEXT PRIMARY KEY,

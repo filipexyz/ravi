@@ -105,6 +105,12 @@ describe("formatRuntimeCredentialOutageMessage", () => {
     expect(formatRuntimeCredentialOutageMessage({ kind }, NOW)).toBe(sentence);
   });
 
+  it("estimates a known cooldown without asking for a duplicate or promising a retry", () => {
+    expect(
+      formatRuntimeCredentialWaitNotice(4 * 60 * MIN, { kind: "cooldown", nextRecheckAt: NOW + 7 * MIN }, NOW),
+    ).toBe("⚠️ Sua mensagem está na fila por até 4 horas. O limite deve ser liberado em cerca de 7 minutos.");
+  });
+
   it("tells the person how long the held message waits", () => {
     expect(formatRuntimeCredentialWaitNotice(4 * 60 * MIN, { kind: "usage_limit" })).toBe(
       "⚠️ Sua mensagem está na fila por até 4 horas. Atingi o limite de uso do serviço de IA.",

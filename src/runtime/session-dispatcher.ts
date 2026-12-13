@@ -1294,7 +1294,11 @@ export class RuntimeSessionDispatcher {
         sessionName,
         taskBarrierTaskId: inheritedTaskBarrierTaskId,
       });
-      prompt = { ...prompt, taskBarrierTaskId: inheritedTaskBarrierTaskId };
+      prompt = {
+        ...prompt,
+        taskBarrierTaskId: inheritedTaskBarrierTaskId,
+        _inheritedTaskBarrierTaskId: inheritedTaskBarrierTaskId,
+      };
     }
     if (classifyRuntimeSessionStartLane(sessionName, prompt) === "interactive") {
       this.dropQueuedObserverPendingStarts();
@@ -2118,8 +2122,8 @@ export class RuntimeSessionDispatcher {
         restartNotices: this.restartNotices,
         safeEmit: this.options.safeEmit,
         drainPendingStarts: () => this.drainPendingStarts(),
-        restartStashedSession: ({ sessionName: stashedSessionName, reason, cutSource, cutToolName }) =>
-          this.restartStashedSession(stashedSessionName, reason, { cutSource, cutToolName }),
+        restartStashedSession: ({ sessionName: stashedSessionName, reason, ...cut }) =>
+          this.restartStashedSession(stashedSessionName, reason, cut),
         onToolBarrierReleased: (releasedSessionName) => this.releaseQueuedPromptsAfterTool(releasedSessionName),
         holdForRuntimeCredential: ({ sessionName: heldSessionName, selection }) =>
           this.credentialWaiter.arm(heldSessionName, selection),
@@ -2473,7 +2477,12 @@ export class RuntimeSessionDispatcher {
   private async restartStashedSession(
     sessionName: string,
     reason: string,
-    options: { retainReleasedSlot?: boolean; cutSource?: RuntimeLaunchPrompt["source"]; cutToolName?: string } = {},
+    options: {
+      retainReleasedSlot?: boolean;
+      cutProvider?: RuntimeProviderId;
+      cutSource?: RuntimeLaunchPrompt["source"];
+      cutToolName?: string;
+    } = {},
   ): Promise<void> {
     const stashed = this.stashedMessages.get(sessionName);
     if (!stashed || stashed.length === 0) {
@@ -2540,7 +2549,7 @@ export class RuntimeSessionDispatcher {
         if (!target) continue;
         const notice = createFailureNotice(
           target,
-          launchPrompt._runtimeProviderId ?? "runtime",
+          options.cutProvider ?? launchPrompt._runtimeProviderId ?? null,
           RUNTIME_RECOVERY_EXHAUSTED_USER_MESSAGE,
         );
         await publishFailureNotice(notice, async (emitId) =>
@@ -2835,6 +2844,7 @@ export class RuntimeSessionDispatcher {
           // A suppressed restart (limit reached) or a failed one must still
           // hand the slot to other waiting starts; draining is idempotent.
           void this.restartStashedSession(sessionName, STUCK_SESSION_RECLAIM_REASON, {
+            cutProvider: session.queryHandle.provider,
             cutSource: session.currentSource,
             cutToolName: session.currentToolName,
           })

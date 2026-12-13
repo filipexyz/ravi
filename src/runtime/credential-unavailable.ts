@@ -12,6 +12,7 @@
 import type { RuntimeCredentialSelectionRequest } from "./credential-types.js";
 import {
   type PersonFailureReason,
+  formatApproxDurationPt,
   PERSON_FAILURE_PREFIX,
   personCredentialWaitNotice,
   personFailureSentence,
@@ -145,15 +146,21 @@ export function formatRuntimeCredentialOutageMessage(outage: RuntimeCredentialOu
 }
 
 /** Confirm only the queue disposition, even if the estimated reset falls beyond the deadline. */
-export function formatRuntimeCredentialWaitNotice(ttlMs: number, outage: RuntimeCredentialOutage): string {
+export function formatRuntimeCredentialWaitNotice(
+  ttlMs: number,
+  outage: RuntimeCredentialOutage,
+  now = Date.now(),
+): string {
   const wait = personCredentialWaitNotice(ttlMs);
   const reason = OUTAGE_REASON[outage.kind];
   const detail =
     reason === "usage_limit" && !outage.nextRecheckAt
       ? "Atingi o limite de uso do serviço de IA."
       : reason === "rate_limited"
-        ? "O serviço de IA está limitando os pedidos agora."
-        : formatRuntimeCredentialOutageMessage(outage, Date.now());
+        ? outage.nextRecheckAt && outage.nextRecheckAt > now
+          ? `O limite deve ser liberado em cerca de ${formatApproxDurationPt(outage.nextRecheckAt - now)}.`
+          : "O serviço de IA está limitando os pedidos agora."
+        : formatRuntimeCredentialOutageMessage(outage, now);
   return PERSON_FAILURE_PREFIX + wait + " " + detail;
 }
 

@@ -319,11 +319,14 @@ export class CloudDeliveryRunner {
   }
 
   private inform(sessionName: string, prompt: string, item: CloudDeliveryItem): Promise<void> {
+    // This is the destination of a system result, never evidence of a person writing.
+    const chat = this.chat(item, sessionName);
+    const source = chat ? { ...chat, actorType: "system" as const } : null;
     return (this.deps.informSession ?? defaultInformSession)(
       sessionName,
       prompt,
       `cloud-delivery:${item.itemId}`,
-      this.chat(item, sessionName),
+      source,
     );
   }
 

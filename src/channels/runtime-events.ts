@@ -1,4 +1,4 @@
-import { publishFailureNotice, type FailureNotice } from "../runtime/failure-notice.js";
+import { observeFailureNoticeDelivery, publishFailureNotice, type FailureNotice } from "../runtime/failure-notice.js";
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
@@ -9,7 +9,11 @@ import {
   recordTerminalProjectionWithRecovery,
   type TerminalProjectionRecoveryOptions,
 } from "./terminal-projection-recovery.js";
-import { handoffTerminalOutputWithRecovery, type TerminalOutputHandoffState } from "./terminal-output-handoff.js";
+import {
+  handoffTerminalOutputWithRecovery,
+  TerminalOutputHandoffError,
+  type TerminalOutputHandoffState,
+} from "./terminal-output-handoff.js";
 import type { ChannelOutputEmissionContext } from "./output-handoff.js";
 
 import {
@@ -463,6 +467,7 @@ export async function projectChannelRuntimeEvent(input: {
   /** Internal, owned inline recovery. Never accepted from a serialized channel request. */
   terminalRecovery?: ChannelTerminalRecoveryOptions;
   failureNotice?: FailureNotice;
+  onAssistantHandoff?: (replyId: string) => void;
 }): Promise<KnownChannelRuntimeEvent[]> {
   const metadata = parseChannelBackendMetadata(input.metadata);
   const occurredAt = input.occurredAt ?? Date.now();
@@ -483,6 +488,7 @@ export async function projectChannelRuntimeEvent(input: {
       prepareTerminalManifest: input.prepareTerminalManifest,
       terminalRecovery: input.terminalRecovery,
       failureNotice: input.failureNotice,
+      onAssistantHandoff: input.onAssistantHandoff,
     });
     if (!recorded) return;
     projected.push(recorded.event);
@@ -782,6 +788,7 @@ interface RecordAndEmitInput {
   afterRecordEvent?: (state: ChannelBackendRuntimeState | undefined, manifest?: SlackAutomaticTerminalManifest) => void;
   terminalRecovery?: ChannelTerminalRecoveryOptions;
   failureNotice?: FailureNotice;
+  onAssistantHandoff?: (replyId: string) => void;
 }
 
 /** Preserve the recorded sequence and payload instead of rereading the later terminal row. */
@@ -1010,8 +1017,23 @@ async function recordAndEmit(
       try {
         // The terminal event, manifest and disposal remain per turn. Only the chat text coalesces.
         if (output.kind === "safe_error" && input.failureNotice) {
-          await publishFailureNotice(input.failureNotice, handoff, output.outputId);
+          await publishFailureNotice(
+            input.failureNotice,
+            async (emitId) => {
+              try {
+                await handoff();
+              } catch (error) {
+                // Only typed exhaustion proves all attempts finished before persistence.
+                if (error instanceof TerminalOutputHandoffError && error.outcome.status === "retry_exhausted") {
+                  observeFailureNoticeDelivery({ emitId, status: "failed" });
+                }
+                throw error;
+              }
+            },
+            output.outputId,
+          );
         } else {
+          if (output.kind === "assistant_message") input.onAssistantHandoff?.(output.outputId);
           await handoff();
         }
       } catch (error) {
