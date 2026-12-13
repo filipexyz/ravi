@@ -88,6 +88,9 @@ export async function recoverLostBackgroundTasks(
     bootStartedAt: number;
     windowMs?: number;
     excludeSessionKeys?: ReadonlySet<string>;
+    deferredSessionKeys?: ReadonlySet<string>;
+    onlySessionKeys?: ReadonlySet<string>;
+    holdForApproval?: (sessionKey: string) => boolean;
   },
   deps: LostBackgroundTaskDeps,
 ): Promise<LostBackgroundTaskOutcome> {
@@ -101,6 +104,10 @@ export async function recoverLostBackgroundTasks(
     bySession.set(task.sessionKey, list);
   }
   for (const [sessionKey, sessionTasks] of bySession) {
+    // A deferred lease is not a delivery. Leave the durable start open
+    // until the final outcome determines who reports it.
+    if (input.deferredSessionKeys?.has(sessionKey) || (input.onlySessionKeys && !input.onlySessionKeys.has(sessionKey)))
+      continue;
     const sessionName = deps.resolveSessionName(sessionTasks[0]);
     if (input.excludeSessionKeys?.has(sessionKey)) {
       // The restart's own turn reports these tasks. Record them as lost anyway,
@@ -113,6 +120,10 @@ export async function recoverLostBackgroundTasks(
         reason: "reported_by_restart_turn",
       });
       outcome.skipped.push({ sessionKey, reason: "woken_by_restart" });
+      continue;
+    }
+    if (input.holdForApproval?.(sessionKey)) {
+      outcome.skipped.push({ sessionKey, reason: "approval_pending" });
       continue;
     }
     if (!sessionName) {

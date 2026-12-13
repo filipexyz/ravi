@@ -426,27 +426,24 @@ export async function recoverOrphanedRestartTurns(
 
   const { recoveryRunId } = deps.startRecoveryRun();
   outcome.recoveryRunId = recoveryRunId;
-  const plans: Array<{ attempt: RuntimeTurnAttemptRecord; plan: RecoveryPlan; sessionName: string | null }> = [];
-  for (const attempt of superseded) {
-    plans.push({
-      attempt,
-      sessionName: null,
-      plan: { decision: "ignore_stale", reasonCode: "superseded", action: "none" },
-    });
-  }
-  for (const attempt of newestBySession.values()) {
-    const sessionName = deps.resolveSessionName(attempt);
-    plans.push({ attempt, sessionName, plan: planRecovery(input.restartEpoch, attempt, sessionName, deps) });
-  }
-
-  for (const { attempt, plan: initial, sessionName } of plans) {
+  const resolve = (attempt: RuntimeTurnAttemptRecord) => {
+    const stale = newestBySession.get(attempt.sessionKey) !== attempt;
+    const sessionName = stale ? null : deps.resolveSessionName(attempt);
+    const plan: RecoveryPlan = stale
+      ? { decision: "ignore_stale", reasonCode: "superseded", action: "none" }
+      : planRecovery(input.restartEpoch, attempt, sessionName, deps);
+    return { sessionName, plan };
+  };
+  // Ordinary restarts retain their batch plan. For a paired update, the
+  // previous delivery may have renamed another session, started a newer
+  // attempt or opened a wait. Resolve at the claim boundary instead.
+  const candidates = [...superseded, ...newestBySession.values()].map((attempt) => ({
+    attempt,
+    initial: deps.updatePredecessorPid ? undefined : resolve(attempt),
+  }));
+  for (const { attempt, initial } of candidates) {
     try {
-      // Publishing a previous candidate yielded to other writers. A newly
-      // recorded wait still belongs to its owner, even after planning.
-      const plan: RecoveryPlan =
-        initial.verdict && deps.updateState?.(attempt) === "held"
-          ? { decision: "ignore_stale", reasonCode: "update_held", action: "none" }
-          : initial;
+      const { sessionName, plan } = initial ?? resolve(attempt);
       deps.recordCandidate({
         recoveryRunId,
         attempt,

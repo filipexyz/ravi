@@ -7747,6 +7747,34 @@ export function dbGetDaemonRestartSessionSnapshot(
   return row ? rowToDaemonRestartSessionSnapshot(row) : null;
 }
 
+/** Keep ownership with the original snapshot across additional process
+ * changes. Only an already selected pending-only queue can be delayed. */
+export function dbDeferUpdateQueue(restartEpoch: string, sessionKey: string, excluded: string[]): void {
+  executeWrite(getDb(), (db) => {
+    db.prepare(`UPDATE daemon_restart_session_snapshots
+      SET metadata_json=json_set(COALESCE(metadata_json,'{}'), '$.approvalDeferredExcludeIds',json(?))
+      WHERE restart_epoch=? AND session_key=? AND pending_message_count>0`).run(
+      JSON.stringify(excluded),
+      restartEpoch,
+      sessionKey,
+    );
+  });
+}
+
+export function dbListDeferredUpdateQueues(): DaemonRestartSessionSnapshotRecord[] {
+  const rows = getDb()
+    .query(`SELECT s.* FROM daemon_restart_session_snapshots s
+    JOIN sessions live ON live.session_key=s.session_key AND live.name=s.session_name AND live.agent_id=s.agent_id
+    WHERE s.pending_message_count>0 AND s.non_idle=1
+      AND (live.ephemeral=0 OR live.expires_at IS NULL OR live.expires_at>?)
+      AND json_type(s.metadata_json,'$.approvalDeferredExcludeIds')='array'
+      AND NOT EXISTS (SELECT 1 FROM daemon_restart_resume_deliveries d
+        WHERE d.restart_epoch=s.restart_epoch AND d.session_key=s.session_key)
+    ORDER BY s.stopped_at`)
+    .all(Date.now()) as DaemonRestartSessionSnapshotRow[];
+  return rows.map(rowToDaemonRestartSessionSnapshot);
+}
+
 export function dbGetDaemonRestartPendingMessages(restartEpoch: string, sessionKey: string): unknown[] {
   const row = getDb()
     .prepare(

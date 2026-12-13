@@ -1,6 +1,12 @@
 import { hasOpenTurnApprovalForSession } from "../approval/store.js";
 import { listHandoffs } from "../handoffs/store.js";
-import { getDb, type DaemonRestartSessionSnapshotRecord } from "../router/router-db.js";
+import {
+  dbListDeferredUpdateQueues,
+  dbListEligibleDaemonRestartSessionSnapshots,
+  dbGetDaemonRestartSessionSnapshot,
+  getDb,
+  type DaemonRestartSessionSnapshotRecord,
+} from "../router/router-db.js";
 import { getSession } from "../router/sessions.js";
 import {
   getRuntimeBootEpoch,
@@ -9,6 +15,7 @@ import {
   hasLaterRuntimeTurnAttempt,
   type RuntimeTurnAttemptRecord,
 } from "./crash-recovery-store.js";
+import { readRestartPendingMessages } from "./daemon-restart-resume.js";
 import { judgeRestartInterruptedAttempt, type RestartAttemptVerdict } from "./restart-turn-recovery.js";
 
 /** The wake source that owns a wait keeps it. Never acknowledge it here. */
@@ -25,8 +32,36 @@ export function hasUpdateWait(sessionKey: string, taskId?: string | null): boole
   );
 }
 
-export function updateAttemptState(attempt: RuntimeTurnAttemptRecord, predecessorPid: number | undefined) {
+export function updateAttemptState(
+  attempt: RuntimeTurnAttemptRecord,
+  predecessorPid: number | undefined,
+  restartEpoch?: string,
+): "held" | "planned" | undefined {
   if (!predecessorPid || getRuntimeBootEpoch(attempt.bootEpoch)?.pid !== predecessorPid) return undefined;
+  if (restartEpoch) {
+    const snapshot = dbGetDaemonRestartSessionSnapshot(restartEpoch, attempt.sessionKey);
+    const meta = snapshot?.metadata;
+    // The predecessor can die between persisting the stop and terminalizing
+    // the attempt. Older dispatchers recorded only the two explicit flags.
+    if (
+      snapshot &&
+      meta?.turnActive &&
+      snapshot.agentId === attempt.agentId &&
+      snapshot.stoppedAt >= attempt.startedAt &&
+      (meta.updateHold || meta.pendingAbort || meta.currentTurnSuperseded)
+    ) {
+      const id = meta.updateAttemptId ?? meta.crashRecoveryAttemptId;
+      if (
+        id === attempt.attemptId ||
+        (!id &&
+          (meta.currentTaskBarrierTaskId ?? null) === attempt.taskBarrierTaskId &&
+          (!Array.isArray(meta.currentTurnPendingIds) ||
+            !meta.currentTurnPendingIds.length ||
+            meta.currentTurnPendingIds.some((pending) => attempt.pendingIds.includes(pending))))
+      )
+        return "held";
+    }
+  }
   return hasUpdateWait(attempt.sessionKey, attempt.taskBarrierTaskId) ? ("held" as const) : ("planned" as const);
 }
 
@@ -74,4 +109,50 @@ export function bindUpdateCohort(snapshot: DaemonRestartSessionSnapshotRecord): 
 export function updateSessionMatches(snapshot: DaemonRestartSessionSnapshotRecord): boolean {
   const session = getSession(snapshot.sessionKey);
   return !!session && session.name === snapshot.sessionName && session.agentId === snapshot.agentId;
+}
+
+/** A notice owns its claim only. The independent queue still needs the
+ * session's single delivery receipt, including after the lease expires. */
+export function hasUpdateNoticeSuccessor(epoch: string, attempt: RuntimeTurnAttemptRecord): boolean {
+  return readRestartPendingMessages(epoch, attempt.sessionKey, attempt.pendingIds).length > 0;
+}
+
+type PublishQueue = (snapshot: DaemonRestartSessionSnapshotRecord) => Promise<boolean>;
+
+/** Re-read the ledger after the deferred claim, for all waiting sessions. */
+export async function revisitUpdateSnapshots(input: {
+  restartEpoch: string;
+  windowMs: number;
+  deferred: ReadonlySet<string>;
+  stillPending: ReadonlySet<string>;
+  publish: PublishQueue;
+}): Promise<string[]> {
+  const notified: string[] = [];
+  for (const snapshot of dbListEligibleDaemonRestartSessionSnapshots({
+    restartEpoch: input.restartEpoch,
+    now: Date.now(),
+    windowMs: input.windowMs,
+  })) {
+    if (
+      input.deferred.has(snapshot.sessionKey) &&
+      !input.stillPending.has(snapshot.sessionKey) &&
+      (await input.publish(snapshot))
+    )
+      notified.push(snapshot.sessionKey);
+  }
+  return notified;
+}
+
+/** Only queues explicitly deferred by a paired update are eligible. */
+export async function revisitApprovalQueues(publish: PublishQueue): Promise<boolean> {
+  let retry = false;
+  for (const snapshot of dbListDeferredUpdateQueues()) {
+    if (hasOpenTurnApprovalForSession(snapshot.sessionKey, Date.now())) {
+      retry = true;
+      continue;
+    }
+    const delivered = await publish(snapshot);
+    if (!delivered && hasOpenTurnApprovalForSession(snapshot.sessionKey, Date.now())) retry = true;
+  }
+  return retry;
 }

@@ -1,5 +1,7 @@
+import { hasOpenTurnApprovalForSession } from "../approval/store.js";
 import type { RuntimeUserMessage } from "./host-session.js";
 import {
+  dbDeferUpdateQueue,
   dbGetDaemonRestartPendingMessages,
   type DaemonRestartDeliveryKind,
   type DaemonRestartSessionSnapshotRecord,
@@ -488,6 +490,14 @@ function planUpdateSnapshot(
   const pending =
     snapshot.pendingMessageCount > 0 ? readRestartPendingMessages(snapshot.restartEpoch, snapshot.sessionKey) : [];
   const pendingOnly = { mode: "pending_only", publish: true, reason: "pending_only" } as const;
+  // A deferred successor never becomes permission to revisit the held turn.
+  const excluded = meta?.approvalDeferredExcludeIds;
+  if (Array.isArray(excluded)) {
+    if (!excluded.every((id) => typeof id === "string")) return null;
+    return pending.some((m) => !m.pendingId || !excluded.includes(m.pendingId))
+      ? { decision: pendingOnly, excludePendingIds: excluded }
+      : null;
+  }
   // Terminal, capacity-retry and not-yet-started snapshots already contain
   // only independent envelopes. The dispatcher must not append 'continue'.
   if (
@@ -595,6 +605,13 @@ export async function deliverDaemonRestartSessionEvent(
   if (input.plannedUpdate) {
     const plan = planUpdateSnapshot(input, deps);
     if (!plan) return { status: "skipped_update" };
+    // Even a successor with its own authority reclaims the same runtime
+    // context slot. Keep it in SQLite until the original caller is settled.
+    if (hasOpenTurnApprovalForSession(sessionKey, Date.now())) {
+      if (plan.decision.mode === "pending_only")
+        dbDeferUpdateQueue(restartEpoch, sessionKey, plan.excludePendingIds ?? []);
+      return { status: "skipped_update" };
+    }
     decision = plan.decision;
     authority = plan.authority;
     excludePendingIds = plan.excludePendingIds;

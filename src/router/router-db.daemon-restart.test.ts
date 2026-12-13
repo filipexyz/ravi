@@ -2,8 +2,13 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { join } from "node:path";
 import { openStateDatabase } from "../db/state-boundary.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
+import { getOrCreateSession, renameSessionName } from "./sessions.js";
 import { prepareThreadFence } from "../threads/schema-fence.js";
 import {
+  dbDeferUpdateQueue,
+  dbListDeferredUpdateQueues,
+  dbRecordDaemonRestartSessionSnapshot,
+  dbGetDaemonRestartPendingMessages,
   dbGetDaemonRestartResumeDelivery,
   dbHasDaemonRestartResumeDelivery,
   dbMarkDaemonRestartResumeDelivered,
@@ -20,6 +25,41 @@ describe("daemon restart delivery ledger", () => {
   afterEach(async () => {
     await cleanupIsolatedRaviState(stateDir);
     stateDir = null;
+  });
+
+  it("reopens only the original undelivered approval queue with its exclusions and owner", () => {
+    const sessionKey = "agent:main:test:held";
+    const sessionName = "approval-owner";
+    getOrCreateSession(sessionKey, "main", stateDir!, { name: sessionName });
+    for (const restartEpoch of ["paired", "following"]) {
+      dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "supervised_restart" });
+      dbRecordDaemonRestartSessionSnapshot({
+        restartEpoch,
+        sessionKey,
+        sessionName,
+        agentId: "main",
+        activity: "active",
+        nonIdle: true,
+        stoppedAt: Date.now(),
+        lastActivityAt: Date.now(),
+        pendingMessages: [{ pendingId: "held" }, { pendingId: "later" }],
+        metadata: { updateHold: true },
+      });
+      if (restartEpoch === "paired") dbDeferUpdateQueue(restartEpoch, sessionKey, ["held"]);
+    }
+    const queues = dbListDeferredUpdateQueues();
+    expect(queues.map((s) => s.restartEpoch)).toEqual(["paired"]);
+    expect(queues[0]?.metadata).toMatchObject({ updateHold: true, approvalDeferredExcludeIds: ["held"] });
+    expect(dbGetDaemonRestartPendingMessages("paired", sessionKey)).toEqual([
+      { pendingId: "held" },
+      { pendingId: "later" },
+    ]);
+    renameSessionName(sessionKey, "changed");
+    expect(dbListDeferredUpdateQueues()).toEqual([]);
+    renameSessionName(sessionKey, sessionName);
+    expect(dbListDeferredUpdateQueues()).toHaveLength(1);
+    dbMarkDaemonRestartResumeDelivered({ restartEpoch: "paired", sessionKey, sessionName, deliveryKind: "resume" });
+    expect(dbListDeferredUpdateQueues()).toEqual([]);
   });
 
   it("records whether a restart delivered a resume or only a notice", () => {

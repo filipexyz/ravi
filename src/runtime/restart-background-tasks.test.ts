@@ -44,6 +44,37 @@ async function recover(excludeSessionKeys?: Set<string>) {
 }
 
 describe("background tasks lost in a daemon restart", () => {
+  it.each(["skipped", "delivered", "approval"] as const)(
+    "waits for a real deferred outcome before reporting a lost task (%s)",
+    async (mode) => {
+      task("background_task.started", "before-lease", bootStartedAt - 60_000);
+      const input = { restartEpoch: "update", reason: "supervised_restart", bootStartedAt };
+      const deps = createStoreLostBackgroundTaskDeps(publish);
+      const keys = new Set([sessionKey]);
+      await recoverLostBackgroundTasks({ ...input, excludeSessionKeys: keys, deferredSessionKeys: keys }, deps);
+      expect(publish).not.toHaveBeenCalled();
+      const result = await recoverLostBackgroundTasks(
+        {
+          ...input,
+          onlySessionKeys: keys,
+          excludeSessionKeys: mode === "delivered" ? keys : undefined,
+          holdForApproval: () => mode === "approval",
+        },
+        deps,
+      );
+      if (mode === "approval") {
+        expect(result.skipped).toEqual([{ sessionKey, reason: "approval_pending" }]);
+        expect(publish).not.toHaveBeenCalled();
+        expect((await recoverLostBackgroundTasks({ ...input, onlySessionKeys: keys }, deps)).woken).toEqual([
+          sessionName,
+        ]);
+      } else if (mode === "delivered") expect(result.skipped).toEqual([{ sessionKey, reason: "woken_by_restart" }]);
+      else expect(result.woken).toEqual([sessionName]);
+      expect(publish).toHaveBeenCalledTimes(mode === "delivered" ? 0 : 1);
+      expect((await recover()).woken).toEqual([]);
+    },
+  );
+
   it("wakes the session once for a task the previous process left open", async () => {
     task("background_task.started", "bjl2volve", bootStartedAt - 6 * 60_000);
     const outcome = await recover();

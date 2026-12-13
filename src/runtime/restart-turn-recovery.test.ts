@@ -4,7 +4,7 @@ import { createApprovalRequest, getApprovalRequest } from "../approval/store.js"
 import { dbCreateContext, dbGetContext } from "../router/router-db.js";
 import { askDecisionRecord, getDecision } from "../decisions/store.js";
 import { updateAttemptState } from "./update-recovery.js";
-import { deleteSession, getOrCreateSession } from "../router/sessions.js";
+import { deleteSession, getOrCreateSession, renameSessionName } from "../router/sessions.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import {
   createRuntimeBootEpoch,
@@ -254,6 +254,44 @@ describe("orphaned turn recovery after an unclean restart", () => {
     expect(getDecision(decision.id)?.status).toBe("open");
   });
 
+  it.each(["rename", "newer", "control"] as const)("resolves each orphan at delivery after %s", async (mode) => {
+    createLiveBoot();
+    createBoot("dead");
+    for (const name of ["one", "two"]) {
+      const key = "agent:main:test:" + name;
+      getOrCreateSession(key, "main", stateDir!, { name });
+      createAttempt({ bootEpoch: "dead", attemptId: name, sessionKey: key, sessionName: name });
+    }
+    const { deps } = harness();
+    deps.updatePredecessorPid = 4242;
+    deps.updateState = (a) => updateAttemptState(a, 4242);
+    deps.resolveSessionName = resolveOrphanedTurnSessionNameFromStore;
+    const deliveries: string[] = [];
+    deps.deliver = async ({ sessionName, verdict }) => {
+      expect(resolveOrphanedTurnSessionNameFromStore(verdict.attempt)).toBe(sessionName);
+      expect(hasLaterRuntimeTurnAttempt(verdict.attempt)).toBe(false);
+      deliveries.push(sessionName);
+      if (deliveries.length === 1) {
+        const other = sessionName === "one" ? "two" : "one",
+          key = "agent:main:test:" + other;
+        if (mode === "rename") renameSessionName(key, other + "moved");
+        if (mode === "newer")
+          createAttempt({
+            bootEpoch: "boot-live",
+            attemptId: "fresh",
+            sessionKey: key,
+            sessionName: other,
+            startedAt: NOW - 10,
+          });
+      }
+      return true;
+    };
+    const result = await recover(deps);
+    expect(result.resumed).toHaveLength(mode === "newer" ? 1 : 2);
+    expect(result.resumed).toEqual(deliveries);
+    if (mode === "rename") expect(deliveries[1]).toEndWith("moved");
+    if (mode === "newer") expect(result.skipped[0]?.reason).toBe("superseded");
+  });
   it("honors a wait opened while another orphan was being delivered", async () => {
     createLiveBoot();
     createBoot("dead");

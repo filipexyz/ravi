@@ -7,12 +7,18 @@ import {
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { createApprovalRequest, getApprovalRequest } from "../approval/store.js";
+import { buildRuntimeRequestContext } from "./runtime-request-context.js";
+import { createRuntimeContext } from "./context-registry.js";
+import { claimApprovalDecision, createApprovalRequest, getApprovalRequest } from "../approval/store.js";
 import { answerDecisionRecord, askDecisionRecord, getDecision, getDecisionWaitSummary } from "../decisions/store.js";
 import { recoverLostBackgroundTasks } from "./restart-background-tasks.js";
 import { listHandoffs, openHandoff } from "../handoffs/store.js";
 import {
   dbCreateContext,
+  dbCreateAgent,
+  dbGetContext,
+  dbListDeferredUpdateQueues,
+  getDb,
   dbGetDaemonRestartSessionSnapshot,
   dbHasDaemonRestartResumeDelivery,
   dbMarkDaemonRestartResumeDelivered,
@@ -34,6 +40,9 @@ import type { RuntimeLaunchPrompt } from "./message-types.js";
 import { planUpdateRestart, plannedUpdatePredecessor } from "./planned-update.js";
 import { RuntimeSessionDispatcher } from "./session-dispatcher.js";
 import {
+  hasUpdateNoticeSuccessor,
+  revisitUpdateSnapshots,
+  revisitApprovalQueues,
   bindUpdateCohort,
   hasUpdateWait,
   judgeUpdateSnapshotAttempt,
@@ -84,6 +93,8 @@ describe("forward update checkpoint", () => {
   it("needs the same one-shot epoch on both sides and keeps another caller's intent", () => {
     const record = checkpoint();
     const second = checkpoint();
+    const invalid = { ...record, restartEpoch: "update_invalid" };
+    expect(plannedUpdatePredecessor(invalid, invalid.restartEpoch, Date.now())).toBeUndefined();
     for (const epoch of [undefined, second.restartEpoch, "supervised_restart"]) {
       expect(plannedUpdatePredecessor(record, epoch, Date.now())).toBeUndefined();
     }
@@ -123,6 +134,8 @@ function fixture(
     terminal?: boolean;
     superseded?: boolean;
     approval?: boolean;
+    scheduled?: boolean;
+    caller?: string;
     channel?: string;
     terminalReason?: string;
     ordinaryResume?: boolean;
@@ -168,7 +181,7 @@ function fixture(
     lastHeartbeatAt: now,
     leaseExpiresAt: now + 120000,
     requestBlobSha256: attemptId,
-    originKind: options.repeat || options.ordinaryResume ? "daemon-restart" : "human",
+    originKind: options.scheduled ? "cron" : options.repeat || options.ordinaryResume ? "daemon-restart" : "human",
     deliveryBarrier: "after_response",
     pendingIds: [current.pendingId!],
     metadata: {
@@ -217,7 +230,7 @@ function fixture(
     lastActivity: now + 1,
     turnActive: !options.terminal,
     pendingAbort: options.aborted ?? false,
-    currentRuntimeContextKey: options.approval ? "unavailable-in-isolated-store" : undefined,
+    currentRuntimeContextKey: options.approval ? "unavailable-in-isolated-store" : options.caller,
     currentTurnSuperseded: options.superseded,
     currentTraceTurnId: attemptId,
     currentCrashRecoveryAttemptId: options.terminal ? undefined : attemptId,
@@ -255,7 +268,7 @@ function fixture(
     ).prepareDaemonRestartResumePrompt(name, payload, null);
     messages.push(...(prepared?.messages ?? []));
   };
-  const deliver = (plannedUpdate = true) =>
+  const deliver = (plannedUpdate = true, saved = snapshot) =>
     deliverDaemonRestartSessionEvent(
       {
         sessionName,
@@ -265,7 +278,7 @@ function fixture(
         kind: "active",
         plannedUpdate,
         updateHeld: hasUpdateWait(sessionKey),
-        snapshot,
+        snapshot: saved,
       },
       {
         updateSessionMatches,
@@ -274,11 +287,11 @@ function fixture(
         markDelivered: dbMarkDaemonRestartResumeDelivered,
         resolveSource: () => source,
         isTerminalTaskSession: () => false,
-        judgeInterruptedAttempt: ({ attemptId }) => judgeUpdateSnapshotAttempt(snapshot, attemptId, pid),
+        judgeInterruptedAttempt: ({ attemptId }) => judgeUpdateSnapshotAttempt(saved, attemptId, pid),
         publish,
       },
     );
-  return { deliver, publish, published, messages, snapshot, attemptId };
+  return { deliver, publish, published, messages, snapshot, attemptId, successor };
 }
 
 describe("planned update through SQLite snapshot, ledger, delivery and dispatcher", () => {
@@ -321,6 +334,12 @@ describe("planned update through SQLite snapshot, ledger, delivery and dispatche
       if (flag === "wait") expect(listHandoffs({ childSessionKey: sessionKey })).toHaveLength(1);
     });
   }
+  it("requires current ownership even when the snapshot and event agree", async () => {
+    const f = fixture({ safe: true });
+    getDb().query("UPDATE sessions SET name=? WHERE session_key=?").run("renamed", sessionKey);
+    expect((await f.deliver()).status).toBe("skipped_update");
+    expect(f.published).toEqual([]);
+  });
   it("does not borrow an absent authority or an unrelated predecessor", async () => {
     const f = fixture({ missingAuthority: true });
     expect(judgeUpdateSnapshotAttempt(f.snapshot, f.attemptId, 999).kind).toBe("skip");
@@ -373,6 +392,186 @@ describe("planned update through SQLite snapshot, ledger, delivery and dispatche
     expect((await run()).resumed).toEqual([]);
     expect(f.messages.map((m) => m.message.content)).toEqual(["later", expect.stringContaining("Verifique na origem")]);
   });
+  for (const deferred of [false, true]) {
+    it.each([
+      "aborted",
+      "superseded",
+      "legacyStop",
+      "legacySuperseded",
+      "ordinaryResume",
+      "missingAuthority",
+      "scheduled",
+      "lateWait",
+    ] as const)(`keeps the successor after a partial stop for %s (deferred ${deferred})`, async (mode) => {
+      const f = fixture({
+        partialStop: true,
+        safe: true,
+        successor: true,
+        [mode]: true,
+        aborted: mode === "aborted" || mode === "legacyStop",
+        superseded: mode === "superseded" || mode === "legacySuperseded",
+      });
+      const restartEpoch = f.snapshot.restartEpoch;
+      if (mode.startsWith("legacy")) {
+        getDb()
+          .query(
+            "UPDATE daemon_restart_session_snapshots SET metadata_json=json_remove(metadata_json, '$.updateHold', '$.updateAttemptId') WHERE restart_epoch=?",
+          )
+          .run(restartEpoch);
+      }
+      const now = Date.now();
+      createRuntimeBootEpoch({
+        bootEpoch: "new",
+        instanceId: "new",
+        pid: 9999,
+        startedAt: now,
+        leaseExpiresAt: now + 600000,
+      });
+      let clock = deferred ? now : now + 180000;
+      const run = () =>
+        recoverOrphanedRestartTurns(
+          { currentBootEpoch: "new", restartEpoch, windowMs: 3600000 },
+          {
+            ...createLedgerOrphanedRestartTurnDeps("new", { now: () => clock }),
+            resolveSessionName: () => sessionName,
+            hasDelivery: dbHasDaemonRestartResumeDelivery,
+            isTerminalTaskSession: () => false,
+            updatePredecessorPid: pid,
+            updateState: (a) => updateAttemptState(a, pid, restartEpoch),
+            deliver: async ({ verdict }) => {
+              if (verdict.kind !== "notice" || !hasUpdateNoticeSuccessor(restartEpoch, verdict.attempt))
+                dbMarkDaemonRestartResumeDelivered({
+                  restartEpoch,
+                  sessionKey,
+                  sessionName,
+                  deliveryKind: verdict.kind,
+                });
+              await f.publish(
+                sessionName,
+                buildOrphanedRestartTurnInput({ restartEpoch, reason, plannedUpdate: true, verdict }),
+              );
+              return true;
+            },
+          },
+        );
+      const pending = new Set([sessionKey]);
+      const revisit = (stillPending: string[]) =>
+        revisitUpdateSnapshots({
+          restartEpoch,
+          windowMs: 3600000,
+          deferred: pending,
+          stillPending: new Set(stillPending),
+          publish: async (snapshot) => (await f.deliver(true, snapshot)).status === "delivered",
+        });
+      if (deferred) {
+        const early = await run();
+        await revisit(early.pendingSessionKeys);
+        clock = now + 180000;
+      }
+      if (mode === "lateWait")
+        openHandoff({ childSessionKey: sessionKey, parentSessionKey: "parent", kind: "decision", now });
+      const result = await run();
+      expect(result.resumed).toEqual([]);
+      const notice = mode === "ordinaryResume" || mode === "missingAuthority";
+      expect(result.noticed).toHaveLength(notice ? 1 : 0);
+      await revisit(result.pendingSessionKeys);
+      expect(await revisit([])).toEqual([]);
+      expect((await run()).resumed).toEqual([]);
+      expect(f.messages.filter((m) => m.launchPrompt?._daemonRestartResume?.noticeOnly)).toHaveLength(notice ? 1 : 0);
+      expect(
+        f.messages.filter((m) => !m.launchPrompt?._daemonRestartResume?.noticeOnly).map((m) => m.pendingId),
+      ).toEqual([f.successor.pendingId]);
+      expect(dbHasDaemonRestartResumeDelivery(restartEpoch, sessionKey)).toBe(true);
+    });
+  }
+  it.each(["direct", "legacy", "derived"] as const)(
+    "defers successors through a %s approval and opens a fresh context only after settlement",
+    async (mode) => {
+      dbCreateAgent({ id: "dev", cwd: state });
+      getOrCreateSession(sessionKey, "dev", state, { name: sessionName });
+      const original = createRuntimeContext({
+        kind: "turn-runtime",
+        agentId: "dev",
+        sessionKey,
+        sessionName,
+        capabilities: [],
+        ttlMs: 600000,
+      });
+      const owner =
+        mode === "derived"
+          ? dbCreateContext({
+              contextId: "ctx_child",
+              contextKey: "child-fixture",
+              kind: "child",
+              sessionKey,
+              metadata: { parentContextId: original.contextId },
+              capabilities: [],
+            })
+          : original;
+      const now = Date.now();
+      const channel = mode === "legacy" ? "whatsapp" : "slack";
+      createApprovalRequest({
+        id: "approval",
+        type: "permission",
+        channel,
+        accountId: "local",
+        chatId: "chat",
+        callerContextId: owner.contextId,
+        createdAt: now,
+        expiresAt: now + 300000,
+      });
+      const f = fixture({ safe: mode === "legacy", successor: true, caller: original.contextKey, channel });
+      if (mode === "legacy") {
+        getDb()
+          .query(
+            "UPDATE daemon_restart_session_snapshots SET metadata_json=json_remove(metadata_json, '$.updateHold', '$.updateAttemptId') WHERE restart_epoch=?",
+          )
+          .run(f.snapshot.restartEpoch);
+      }
+      const saved = dbGetDaemonRestartSessionSnapshot(f.snapshot.restartEpoch, sessionKey)!;
+      expect((await f.deliver(true, saved)).status).toBe("skipped_update");
+      expect(dbListDeferredUpdateQueues()).toHaveLength(1);
+      const retry = () =>
+        revisitApprovalQueues(async (snapshot) => (await f.deliver(true, snapshot)).status === "delivered");
+      expect(await retry()).toBe(true);
+      expect(await retry()).toBe(true);
+      expect(f.published).toEqual([]);
+      expect(dbGetContext(original.contextId)?.revokedAt).toBeFalsy();
+      expect(getApprovalRequest("approval")).toMatchObject({
+        callerContextId: owner.contextId,
+        status: "pending",
+        expiresAt: now + 300000,
+      });
+      expect(
+        claimApprovalDecision({ id: "approval", decision: "rejected", decidedBy: "fixture", now: Date.now() })?.status,
+      ).toBe("decided");
+      expect(await retry()).toBe(false);
+      expect(await retry()).toBe(false);
+      expect(f.messages.map((m) => m.pendingId)).toEqual([f.successor.pendingId]);
+      expect(f.published).toHaveLength(1);
+      const prompt = f.messages[0]!.launchPrompt!;
+      buildRuntimeRequestContext({
+        dbSessionKey: sessionKey,
+        sessionName,
+        sessionCwd: state,
+        agent: { id: "dev", cwd: state },
+        prompt,
+        runtimeProviderId: "codex",
+        model: "test",
+        runtimeResolution: {
+          options: {},
+          sources: { model: null, effort: null, thinking: null },
+          hasTaskRuntimeContext: false,
+        },
+      } as never);
+      expect(getApprovalRequest("approval")).toMatchObject({
+        decision: "rejected",
+        status: "decided",
+        callerContextId: owner.contextId,
+      });
+      expect(dbListDeferredUpdateQueues()).toEqual([]);
+    },
+  );
   it("preserves the independent lost task wake when every pending id was cancelled", async () => {
     const f = fixture({ safe: true, aborted: true });
     const result = await f.deliver();

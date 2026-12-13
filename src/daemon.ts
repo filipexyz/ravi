@@ -109,6 +109,7 @@ import { ensureRaviEventsStream } from "./events/audit-stream.js";
 import { startWebhookHttpServerFromEnv, type WebhookHttpServerHandle } from "./webhooks/http-server.js";
 import { startHostCliGateway, type HostCliGatewayHandle } from "./cli/host-cli-gateway.js";
 import type { MessageTarget } from "./runtime/message-types.js";
+import { hasOpenTurnApprovalForSession } from "./approval/store.js";
 import { deliverDaemonRestartSessionEvent, normalizeRestartResumeSource } from "./runtime/daemon-restart-resume.js";
 import {
   getRuntimeBootEpoch,
@@ -149,6 +150,9 @@ import {
 import { tightenStateDirPermissions } from "./security/state-dir-permissions.js";
 import {
   bindUpdateCohort,
+  hasUpdateNoticeSuccessor,
+  revisitApprovalQueues,
+  revisitUpdateSnapshots,
   judgeUpdateSnapshotAttempt,
   updateAttemptState,
   updateSessionMatches,
@@ -921,6 +925,7 @@ export async function startDaemon() {
     .then(async () => {
       await new Promise((r) => setTimeout(r, 3000));
       await notifyRestartReason();
+      scheduleApprovalQueueRecovery();
     })
     .catch((err) => {
       log.error("Failed to notify restart reason", err);
@@ -1073,7 +1078,11 @@ async function notifyRestartReason() {
       ? [resolveRestartSessionKey(callerEvent.sessionName)]
       : []),
   ]);
-  await recoverLostBackgroundTasksNow(restartInfo, wokenByRestart);
+  await recoverLostBackgroundTasksNow(
+    restartInfo,
+    wokenByRestart,
+    restartInfo.updatePredecessorPid ? new Set(orphaned.pendingSessionKeys) : undefined,
+  );
 
   scheduleDeferredOrphanedTurnRecovery(restartInfo, orphaned, callerAwaitsRecovery ? callerEvent : undefined);
 }
@@ -1082,6 +1091,8 @@ async function notifyRestartReason() {
 async function recoverLostBackgroundTasksNow(
   restartInfo: RestartReasonInfo,
   excludeSessionKeys: ReadonlySet<string>,
+  deferredSessionKeys?: ReadonlySet<string>,
+  onlySessionKeys?: ReadonlySet<string>,
 ): Promise<void> {
   try {
     const bootEpoch = bot?.crashRecoveryBootEpoch;
@@ -1099,9 +1110,23 @@ async function recoverLostBackgroundTasksNow(
         reason: restartInfo.reason,
         bootStartedAt: boot.startedAt,
         excludeSessionKeys,
+        deferredSessionKeys,
+        onlySessionKeys,
+        holdForApproval: restartInfo.updatePredecessorPid
+          ? (key) => hasOpenTurnApprovalForSession(key, Date.now())
+          : undefined,
       },
       createStoreLostBackgroundTaskDeps(publishSessionPrompt),
     );
+    // A native-task wake would reclaim the same context as a successor.
+    // Recheck only these still-open tasks after the approval settles.
+    const waiting = outcome.skipped.filter((s) => s.reason === "approval_pending").map((s) => s.sessionKey);
+    if (waiting.length) {
+      setTimeout(
+        () => void recoverLostBackgroundTasksNow(restartInfo, excludeSessionKeys, undefined, new Set(waiting)),
+        5000,
+      ).unref?.();
+    }
     log.info("Lost background task recovery finished", {
       restartEpoch: restartInfo.restartEpoch,
       woken: outcome.woken,
@@ -1137,7 +1162,22 @@ function scheduleDeferredOrphanedTurnRecovery(
   setTimeout(() => {
     void (async () => {
       const later = await recoverOrphanedRestartTurnsNow(restartInfo);
-      if (deferredCaller) {
+      if (restartInfo.updatePredecessorPid) {
+        const keys = new Set(orphaned.pendingSessionKeys);
+        const woken = new Set([...later.resumed, ...later.noticed].map(resolveRestartSessionKey));
+        const stillPending = new Set(later.pendingSessionKeys);
+        const notified = await revisitUpdateSnapshots({
+          restartEpoch: restartInfo.restartEpoch,
+          windowMs: RESTART_RESUME_WINDOW_MS,
+          deferred: keys,
+          stillPending,
+          publish: (snapshot) =>
+            publishRestartResumeEvent(snapshot.sessionName, restartInfo, { kind: "active", snapshot }),
+        });
+        for (const key of notified) woken.add(key);
+        await recoverLostBackgroundTasksNow(restartInfo, woken, stillPending, keys);
+        scheduleApprovalQueueRecovery();
+      } else if (deferredCaller) {
         await publishRestartResumeEvent(deferredCaller.sessionName, restartInfo, {
           kind: "caller",
           snapshot: deferredCaller.snapshot,
@@ -1159,7 +1199,7 @@ function orphanedTurnDeps(restartInfo: RestartReasonInfo | undefined): OrphanedR
       runMetadata: { restartEpoch: restartInfo?.restartEpoch ?? null },
     }),
     updatePredecessorPid: restartInfo?.updatePredecessorPid,
-    updateState: (attempt) => updateAttemptState(attempt, restartInfo?.updatePredecessorPid),
+    updateState: (attempt) => updateAttemptState(attempt, restartInfo?.updatePredecessorPid, restartInfo?.restartEpoch),
     hasDelivery: dbHasDaemonRestartResumeDelivery,
     resolveSessionName: resolveOrphanedTurnSessionNameFromStore,
     isTerminalTaskSession: (sessionName, taskId) =>
@@ -1225,18 +1265,25 @@ async function deliverOrphanedRestartTurn(
     deliveryKind,
     decisionReason,
   };
+  // A notice never hydrates work. Its attempt claim is its own receipt
+  // when the session ledger still belongs to an independent queue.
+  const separateNotice =
+    restartInfo.updatePredecessorPid &&
+    verdict.kind === "notice" &&
+    hasUpdateNoticeSuccessor(restartInfo.restartEpoch, attempt);
   // Record the delivery before publishing: the attempt is already claimed, so
   // this event is at most once; marking first also keeps the snapshot path from
   // publishing a second event for the session when the record could not be
   // written after a publish.
   try {
-    dbMarkDaemonRestartResumeDelivered({
-      restartEpoch: restartInfo.restartEpoch,
-      sessionKey: attempt.sessionKey,
-      sessionName,
-      deliveryKind,
-      decisionReason,
-    });
+    if (!separateNotice)
+      dbMarkDaemonRestartResumeDelivered({
+        restartEpoch: restartInfo.restartEpoch,
+        sessionKey: attempt.sessionKey,
+        sessionName,
+        deliveryKind,
+        decisionReason,
+      });
   } catch (error) {
     log.error("Could not record the orphaned turn restart event; not publishing it", { ...context, error });
     return false;
@@ -1270,17 +1317,55 @@ function findRestartSnapshotForSession(
   return snapshots.find((snapshot) => snapshot.sessionName === sessionName || snapshot.sessionKey === sessionKey);
 }
 
+// Only explicit pending-only deferrals survive another boot. Do not scan
+// arbitrary sessions or turn an old attempt into a fresh continuation.
+let approvalQueueTimer: ReturnType<typeof setTimeout> | undefined;
+let approvalQueueRequested = false;
+function scheduleApprovalQueueRecovery(): void {
+  // A lease may expire while an earlier pass awaits transport.
+  if (approvalQueueTimer) {
+    approvalQueueRequested = true;
+    return;
+  }
+  approvalQueueTimer = setTimeout(async () => {
+    approvalQueueRequested = false;
+    let retry = false;
+    try {
+      retry = await revisitApprovalQueues((snapshot) =>
+        publishRestartResumeEvent(
+          snapshot.sessionName,
+          {
+            restartEpoch: snapshot.restartEpoch,
+            createdAt: snapshot.stoppedAt,
+            reason: "supervised_restart",
+          },
+          { kind: "active", snapshot, deferredQueue: true },
+        ),
+      );
+    } catch (error) {
+      log.error("Failed to revisit deferred update queues", { error });
+      retry = true;
+    } finally {
+      approvalQueueTimer = undefined;
+      if (retry || approvalQueueRequested) scheduleApprovalQueueRecovery();
+    }
+  }, 5000);
+  approvalQueueTimer.unref?.();
+}
+
 async function publishRestartResumeEvent(
   sessionName: string,
   restartInfo: RestartReasonInfo,
   options: {
     kind: "caller" | "active";
+    deferredQueue?: boolean;
     snapshot?: DaemonRestartSessionSnapshotRecord;
     snapshotEligible?: boolean;
     resumedSessionNames?: string[];
   } = { kind: "active" },
 ): Promise<boolean> {
   const updatePid = restartInfo.updatePredecessorPid;
+  const plannedUpdate = Boolean(updatePid || options.deferredQueue);
   const taskId = options.snapshot?.metadata?.currentTaskBarrierTaskId;
   const snapshot = options.snapshot;
   const outcome = await deliverDaemonRestartSessionEvent(
@@ -1288,7 +1373,7 @@ async function publishRestartResumeEvent(
       restartEpoch: restartInfo.restartEpoch,
       reason: restartInfo.reason,
       sessionName,
-      plannedUpdate: Boolean(updatePid),
+      plannedUpdate,
       updateHeld: Boolean(
         updatePid && snapshot && hasUpdateWait(snapshot.sessionKey, typeof taskId === "string" ? taskId : null),
       ),
@@ -1301,7 +1386,7 @@ async function publishRestartResumeEvent(
     {
       hasDelivery: dbHasDaemonRestartResumeDelivery,
       markDelivered: dbMarkDaemonRestartResumeDelivered,
-      publish: updatePid
+      publish: plannedUpdate
         ? (name, payload) =>
             publishSessionPrompt(name, payload, {
               messageId: `update:${restartInfo.restartEpoch}:${snapshot!.sessionKey}`,
@@ -1319,6 +1404,7 @@ async function publishRestartResumeEvent(
             }),
     },
   );
+  if (options.deferredQueue && outcome.status === "failed") throw new Error("Deferred update queue publish failed");
   return outcome.status === "delivered";
 }
 
