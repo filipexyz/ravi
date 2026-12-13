@@ -27,6 +27,7 @@ import {
 } from "../delivery-barriers.js";
 import { randomUUID } from "node:crypto";
 import { nats } from "../nats.js";
+import { getUnexpiredSession } from "../router/sessions.js";
 import { getSession, getSessionByName, type SessionEntry } from "../router/index.js";
 import { withOperatorPrivateReader } from "../knowledge/turn/audience.js";
 import { withKnowledgePreamble } from "../knowledge/turn/preamble.js";
@@ -36,7 +37,7 @@ import {
   newAppTurnNonce,
   withAppPromptHooks,
 } from "../apps/hooks/prompt-preamble.js";
-import { dbGetSetting, dbRecordDaemonRestartSessionSnapshot } from "../router/router-db.js";
+import { dbConfirmRestartNotice, dbGetSetting, dbRecordDaemonRestartSessionSnapshot } from "../router/router-db.js";
 import {
   createSessionTraceTurnId,
   recordRuntimeTraceEvent,
@@ -1157,6 +1158,7 @@ export class RuntimeSessionDispatcher {
       !prompt._decisionDeliveryId &&
       !prompt._taskAssignmentId &&
       !isThreadAttentionPrompt(prompt) &&
+      prompt._daemonRestartResume?.noticeOwner === undefined &&
       debounceMs &&
       debounceMs > 0 &&
       this.streamingSessions.has(sessionName)
@@ -1281,7 +1283,7 @@ export class RuntimeSessionDispatcher {
         !this.startingSessions.has(sessionName);
       const preparedRestart = this.prepareDaemonRestartResumePrompt(sessionName, prompt, sessionEntry);
       if (!preparedRestart) {
-        log.warn("Skipping pending-only daemon restart resume because no durable pending messages remain", {
+        log.warn("Skipping restart event without eligible work or a live notice reservation", {
           sessionName,
           restartEpoch: prompt._daemonRestartResume.restartEpoch,
         });
@@ -2074,6 +2076,17 @@ export class RuntimeSessionDispatcher {
     }
 
     const sessionKey = restartResume.sessionKey ?? sessionEntry?.sessionKey ?? sessionName;
+    if (restartResume.noticeOwner !== undefined) {
+      // A late consumer is proof of acceptance only for the original live destination.
+      if (
+        !restartResume.noticeOnly ||
+        sessionEntry?.sessionKey !== sessionKey ||
+        sessionEntry.name !== sessionName ||
+        getUnexpiredSession(sessionKey)?.agentId !== restartResume.noticeOwner ||
+        !dbConfirmRestartNotice(restartResume.restartEpoch, sessionKey)
+      )
+        return null;
+    }
     const pendingMessages = restartResume.noticeOnly
       ? []
       : readRestartPendingMessages(restartResume.restartEpoch, sessionKey, restartResume.excludePendingIds).map(

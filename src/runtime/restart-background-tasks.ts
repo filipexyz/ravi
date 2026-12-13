@@ -87,6 +87,7 @@ export async function recoverLostBackgroundTasks(
     /** When the current boot started: tasks started after it belong to this boot. */
     bootStartedAt: number;
     windowMs?: number;
+    retainedTasks?: OpenBackgroundTask[];
     excludeSessionKeys?: ReadonlySet<string>;
     deferredSessionKeys?: ReadonlySet<string>;
     onlySessionKeys?: ReadonlySet<string>;
@@ -98,6 +99,15 @@ export async function recoverLostBackgroundTasks(
   const outcome: LostBackgroundTaskOutcome = { woken: [], skipped: [] };
   const windowMs = input.windowMs ?? DEFAULT_RUNTIME_BACKGROUND_TASK_TTL_MS;
   const tasks = deps.listOpenTasks({ since: input.bootStartedAt - windowMs, before: input.bootStartedAt });
+  // A task may have aged out of this boot's query while waiting for an earlier
+  // notice. Only include starts eligible at the original cutoff, once per ID.
+  for (const held of input.retainedTasks ?? []) {
+    if (
+      held.startedAt < input.bootStartedAt &&
+      !tasks.some((t) => t.sessionKey === held.sessionKey && t.taskId === held.taskId)
+    )
+      tasks.push(held);
+  }
   const bySession = new Map<string, OpenBackgroundTask[]>();
   for (const task of tasks) {
     const list = bySession.get(task.sessionKey) ?? [];

@@ -390,7 +390,11 @@ export interface DaemonRestartSessionEventDeps {
     deliveryKind: DaemonRestartDeliveryKind;
     decisionReason: CrashRecoveryRestartResumeDecision["reason"];
   }): unknown;
-  publish(sessionName: string, payload: DaemonRestartPrompt): Promise<void>;
+  publish(
+    sessionName: string,
+    payload: DaemonRestartPrompt,
+    decisionReason: CrashRecoveryRestartResumeDecision["reason"],
+  ): Promise<void>;
   isTerminalTaskSession(sessionName: string, snapshot?: DaemonRestartSessionSnapshotRecord): boolean;
   resolveSource(snapshot?: DaemonRestartSessionSnapshotRecord): MessageTarget | undefined;
   /**
@@ -737,7 +741,7 @@ export async function deliverDaemonRestartSessionEvent(
       sourceActorType: source?.actorType ?? null,
       sourceContactId: source?.contactId ?? null,
     });
-    await deps.publish(sessionName, payload);
+    await deps.publish(sessionName, payload, decision.reason);
   } catch (error) {
     log.error("Failed to publish restart event; leaving it unrecorded", { ...eventContext, error });
     const mayHaveRun = (error as { mayHaveRun?: boolean } | null)?.mayHaveRun !== false;

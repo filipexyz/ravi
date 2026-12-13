@@ -1,3 +1,4 @@
+import { dbCreateTask, dbDispatchTask, dbCompleteTask, dbGetTask } from "../tasks/task-db.js";
 import { spawn, sleep, sleepSync } from "bun";
 import { recoverDaemonRestart } from "./restart-boot.js";
 import { recordSessionEvent } from "../session-trace/session-trace-db.js";
@@ -34,7 +35,7 @@ import {
   dbUpsertDaemonRestartEpoch,
 } from "../router/router-db.js";
 import { publishSessionPromptWithRetry, SessionPromptPublishTimeoutError } from "../omni/session-stream.js";
-import { renameSessionName, getOrCreateSession } from "../router/sessions.js";
+import { getSessionByName, renameSessionName, getOrCreateSession } from "../router/sessions.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import {
   createRuntimeBootEpoch,
@@ -271,10 +272,10 @@ function fixture(
         prepareDaemonRestartResumePrompt(
           name: string,
           prompt: RuntimeLaunchPrompt,
-          entry: null,
+          entry: ReturnType<typeof getSessionByName>,
         ): { messages: RuntimeUserMessage[] } | null;
       }
-    ).prepareDaemonRestartResumePrompt(name, payload, null);
+    ).prepareDaemonRestartResumePrompt(name, payload, getSessionByName(name));
     messages.push(...(prepared?.messages ?? []));
   };
   const deliver = (plannedUpdate = true, saved = snapshot, beforePublish?: () => void, snapshotEligible = true) =>
@@ -643,7 +644,8 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
       missingAuthority?: boolean;
       expired?: boolean;
       failures?: number;
-      onPublish?: (name: string, id?: string) => Promise<void>;
+      ackOnly?: boolean;
+      onPublish?: (name: string, id?: string, payload?: RuntimeLaunchPrompt, confirm?: () => void) => Promise<void>;
       legacy?: boolean;
       ordinaryAge?: number;
     } = {},
@@ -696,6 +698,7 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
     let clock = opts.expired ? now + 180000 : now;
     const attempts: string[] = [];
     let boots = 0;
+    let bootOffset = 0;
     const boot = async (mode: "paired" | "caller" | "other" | "renamed" = "paired", pairedEpoch = restartEpoch) => {
       timers.length = 0;
       const bootEpoch = "new-" + ++boots;
@@ -703,8 +706,8 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
         bootEpoch,
         instanceId: bootEpoch,
         pid: 9000 + boots,
-        startedAt: now + boots,
-        leaseExpiresAt: now + 600000,
+        startedAt: now + boots + bootOffset,
+        leaseExpiresAt: now + bootOffset + 600000,
       });
       await recoverDaemonRestart({
         reason:
@@ -720,7 +723,10 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
         now: () => clock,
         schedule: (run, ms) => timers.push({ run, ms }),
         publish: async (name, payload, options) => {
-          if (opts.onPublish) await opts.onPublish(name, options?.messageId);
+          if (opts.onPublish)
+            await opts.onPublish(name, options?.messageId, payload as unknown as RuntimeLaunchPrompt, () =>
+              options?.onAck?.({ duplicate: false }),
+            );
           if (name !== sessionName && name !== "renamed") return;
           names.push(name);
           if (options?.messageId) {
@@ -738,7 +744,7 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
                   ? "verify"
                   : "queue",
           );
-          if (!payload._backgroundTask) await f.publish(name, prompt);
+          if (!payload._backgroundTask && !opts.ackOnly) await f.publish(name, prompt);
           if (opts.approval) {
             const cold = new RuntimeSessionDispatcher({
               instanceId: "cold",
@@ -796,7 +802,24 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
       expect(
         claimApprovalDecision({ id: "hold", decision: "rejected", decidedBy: "fixture", now: Date.now() })?.status,
       ).toBe("decided");
-    return { f, boot, names, now, events, tick, pending, settle, timers, owner, open, attempts };
+    return {
+      f,
+      boot,
+      names,
+      now,
+      advance: (ms: number) => {
+        bootOffset += ms;
+        clock += ms;
+      },
+      events,
+      tick,
+      pending,
+      settle,
+      timers,
+      owner,
+      open,
+      attempts,
+    };
   }
   describe("round five recovery boundaries", () => {
     it.each(["rename", "agent", "expiry", "window"] as const)("revalidates a delayed notice after %s", async (mode) => {
@@ -1146,7 +1169,7 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
         expect(reports()).toEqual(expectedTasks);
       });
 
-      it.each(["caller", "active", "refused", "unknown", "raw"] as const)(
+      it.each(["caller", "active", "refused"] as const)(
         "handles ordinary notice acknowledgement (%s)",
         async (mode) => {
           const accepted = mode === "caller" || mode === "active";
@@ -1160,7 +1183,7 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
                 return;
               }
               if (mode !== "refused") inbox.push("notice");
-              if (mode === "raw") throw new Error("transport closed");
+
               if (!accepted)
                 throw new SessionPromptPublishTimeoutError({
                   phase: mode === "refused" ? "connect" : "publish",
@@ -1192,26 +1215,327 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
           }
           await s.tick();
           expect(dbHasDaemonRestartResumeDelivery("new-1", sessionKey)).toBe(accepted);
-          const unknown = !accepted && mode !== "refused";
-          if (unknown) expect(reports()).toEqual([]);
           await s.boot("other");
           await s.tick();
           expect(inbox).toEqual(
-            unknown
-              ? ["notice", "native-task:" + sessionName + ":native_task_lost:lost:new-2"]
-              : accepted
-                ? ["notice"]
-                : ["native-task:" + sessionName + ":native_task_lost:lost:new-1"],
+            accepted ? ["notice"] : ["native-task:" + sessionName + ":native_task_lost:lost:new-1"],
           );
           expect(reports()).toEqual([
             {
               owner: sessionKey,
               id: "lost",
-              epoch: unknown ? "new-2" : "new-1",
+              epoch: "new-1",
               reason: accepted ? "reported_by_restart_turn" : "daemon_restart",
             },
           ]);
           expect(dbListPendingRestartAcks()).toEqual([]);
+        },
+      );
+
+      it.each([
+        "ack",
+        "dispatch",
+        "early",
+        "retire",
+        "rollback",
+        "wrongOwner",
+        "transfer",
+        "expiry",
+        "deadline",
+      ] as const)("reconciles an uncertain ordinary notice across boots (%s)", async (mode) => {
+        const inbox: string[] = [];
+        let notice!: RuntimeLaunchPrompt;
+        let confirm!: () => void;
+        const s = scenario({
+          task: true,
+          onPublish: async (name, id, payload, ack) => {
+            if (name !== sessionName) return;
+            if (id) {
+              inbox.push(id);
+              return;
+            }
+            expect(payload?._daemonRestartResume?.noticeOnly).toBe(true);
+            notice = payload!;
+            confirm = ack!;
+            inbox.push("notice");
+            if (mode === "early") await s.f.publish(name, notice);
+            if (mode === "ack")
+              throw new SessionPromptPublishTimeoutError({
+                phase: "publish",
+                attempts: 1,
+                waitedMs: 1000,
+                cause: new Error("ACK lost after enqueue"),
+                messageId: undefined,
+              });
+            throw new Error("closed after send");
+          },
+        });
+        ordinarySnapshot(s.now);
+        await s.boot(mode === "ack" ? "caller" : "other");
+        if (mode !== "early") {
+          expect(dbListPendingRestartAcks()).toMatchObject([
+            {
+              restartEpoch: "new-1",
+              sessionKey,
+              agentId: "dev",
+              deliveredAt: 0,
+              awaitingNoticeSince: s.now,
+              bootStartedAt: s.now + 1,
+            },
+          ]);
+          expect(dbHasDaemonRestartResumeDelivery("new-1", sessionKey)).toBe(false);
+          expect(reports()).toEqual([]);
+          await s.tick();
+          for (let n = 0; n < 2; n++) {
+            await s.boot("other");
+            await s.tick();
+            expect(inbox).toEqual(["notice"]);
+            expect(reports()).toEqual([]);
+            expect(dbHasDaemonRestartResumeDelivery("new-1", sessionKey)).toBe(false);
+          }
+        }
+        if (mode === "retire") {
+          s.advance(3600001);
+          await s.tick();
+          expect(inbox).toEqual(["notice", "native-task:" + sessionName + ":native_task_lost:lost:new-3"]);
+          await s.f.publish(sessionName, notice);
+          confirm();
+          expect(s.f.messages).toHaveLength(0);
+        } else if (mode === "transfer" || mode === "expiry") {
+          getDb()
+            .query(
+              mode === "transfer"
+                ? "UPDATE sessions SET agent_id='main' WHERE session_key=?"
+                : "UPDATE sessions SET ephemeral=1, expires_at=1 WHERE session_key=?",
+            )
+            .run(sessionKey);
+          await s.f.publish(sessionName, notice);
+          await s.tick();
+          expect(s.f.messages).toHaveLength(0);
+          expect(reports()).toEqual([]);
+          expect(dbHasDaemonRestartResumeDelivery("new-1", sessionKey)).toBe(false);
+          getDb()
+            .query("UPDATE sessions SET agent_id='dev',ephemeral=0,expires_at=NULL WHERE session_key=?")
+            .run(sessionKey);
+          await s.f.publish(sessionName, notice);
+          await s.tick();
+        } else if (mode === "ack") {
+          confirm();
+          confirm();
+          await s.tick();
+        } else if (mode === "wrongOwner") {
+          renameSessionName(sessionKey, "renamed");
+          getOrCreateSession(peerKey, "dev", state, { name: sessionName });
+          await s.f.publish(sessionName, notice);
+          await s.tick();
+          expect(s.f.messages).toHaveLength(0);
+          expect(reports()).toEqual([]);
+          renameSessionName(peerKey, "peer");
+          renameSessionName(sessionKey, sessionName);
+          await s.f.publish(sessionName, notice);
+          await s.tick();
+        } else {
+          if (mode === "deadline") s.advance(3600001);
+          if (mode !== "early") await s.f.publish(sessionName, notice);
+          expect(s.f.messages).toHaveLength(1);
+          if (mode === "rollback") {
+            getDb().exec(
+              "CREATE TEMP TRIGGER reject_late BEFORE INSERT ON daemon_restart_resume_deliveries WHEN NEW.restart_epoch='new-1' BEGIN SELECT RAISE(ABORT,'late'); END",
+            );
+            try {
+              await s.tick();
+              expect(reports()).toEqual([]);
+            } finally {
+              getDb().exec("DROP TRIGGER reject_late");
+            }
+            await s.boot("other");
+          }
+          await s.tick();
+        }
+        const retired = mode === "retire";
+        const check = () => {
+          expect(dbHasDaemonRestartResumeDelivery("new-1", sessionKey)).toBe(!retired);
+          expect(reports()).toEqual([
+            {
+              owner: sessionKey,
+              id: "lost",
+              epoch: retired ? "new-3" : "new-1",
+              reason: retired ? "daemon_restart" : "reported_by_restart_turn",
+            },
+          ]);
+          expect(inbox).toEqual(
+            retired ? ["notice", "native-task:" + sessionName + ":native_task_lost:lost:new-3"] : ["notice"],
+          );
+          expect(dbListPendingRestartAcks()).toEqual([]);
+        };
+        check();
+        await s.boot("other");
+        await s.tick();
+        check();
+      });
+
+      it("holds a deferred ordinary notice after enqueue through the next boot", async () => {
+        const ids: string[] = [];
+        let queued!: RuntimeLaunchPrompt;
+        const s = scenario({
+          approval: true,
+          successor: true,
+          onPublish: async (name, id, payload) => {
+            if (name !== sessionName) return;
+            ids.push(id ?? "unexpected");
+            if (id?.startsWith("restart-notice:")) {
+              queued = payload!;
+              throw new Error("closed after enqueue");
+            }
+          },
+        });
+        await s.boot();
+        await s.boot("caller");
+        s.pending();
+        s.settle();
+        await s.tick();
+        await s.tick();
+        await s.boot("other");
+        await s.tick();
+        expect(dbHasDaemonRestartResumeDelivery("new-2", sessionKey)).toBe(false);
+        expect(ids).toEqual([
+          "update:" + s.f.snapshot.restartEpoch + ":" + sessionKey,
+          "restart-notice:new-2:" + sessionKey,
+        ]);
+        await s.f.publish(sessionName, queued);
+        await s.tick();
+        expect(dbHasDaemonRestartResumeDelivery("new-2", sessionKey)).toBe(true);
+        expect(ids).toHaveLength(2);
+        expect(dbListPendingRestartAcks()).toEqual([]);
+      });
+
+      it("retains only the original task window after withdrawal and a refused native wake", async () => {
+        const accepted: string[] = [];
+        const attempts: string[] = [];
+        const s = scenario({
+          task: true,
+          onPublish: async (name, id) => {
+            if (name !== sessionName) return;
+            if (!id) throw new Error("notice unconfirmed");
+            attempts.push(id);
+            if (attempts.length === 1) throw Object.assign(new Error("connect refused"), { mayHaveRun: false });
+            accepted.push(id);
+          },
+        });
+        newTask("too-old", s.now - 3600001);
+        ordinarySnapshot(s.now);
+        await s.boot("caller");
+        s.advance(3599000);
+        await s.boot("other");
+        await s.tick();
+        expect(attempts).toEqual([]);
+        s.advance(1001);
+        await s.tick();
+        expect(attempts).toEqual(["native-task:" + sessionName + ":native_task_lost:lost:new-2"]);
+        expect(reports()).toEqual([]);
+        await s.boot("other");
+        await s.tick();
+        await s.boot("other");
+        expect(accepted).toEqual(["native-task:" + sessionName + ":native_task_lost:lost:new-3"]);
+        expect(reports()).toEqual([{ owner: sessionKey, id: "lost", epoch: "new-3", reason: "daemon_restart" }]);
+        expect(dbHasDaemonRestartResumeDelivery("new-1", sessionKey)).toBe(false);
+        expect(dbListPendingRestartAcks()).toEqual([]);
+      });
+
+      it("remembers a transport ACK while the notice confirmation write fails", async () => {
+        const s = scenario({ task: true, ackOnly: true });
+        ordinarySnapshot(s.now);
+        getDb().exec(
+          "CREATE TEMP TRIGGER fail_confirm BEFORE UPDATE ON daemon_restart_pending_acks WHEN OLD.session_key='agent:dev:test:update' BEGIN SELECT RAISE(ABORT,'fail confirm'); END",
+        );
+        try {
+          await s.boot("caller");
+          await s.tick();
+          expect(s.events).toEqual(["notice"]);
+          expect(reports()).toEqual([]);
+          expect(dbHasDaemonRestartResumeDelivery("new-1", sessionKey)).toBe(false);
+        } finally {
+          getDb().exec("DROP TRIGGER fail_confirm");
+        }
+        s.advance(3600001);
+        await s.tick();
+        await s.boot("other");
+        expect(s.events).toEqual(["notice"]);
+        expect(dbHasDaemonRestartResumeDelivery("new-1", sessionKey)).toBe(true);
+        expect(reports()).toEqual([
+          { owner: sessionKey, id: "lost", epoch: "new-1", reason: "reported_by_restart_turn" },
+        ]);
+      });
+
+      it.each(["terminal", "assigned", "reuse", "prior", "race"] as const)(
+        "keeps ordinary snapshot eligibility distinct from native reporting (%s)",
+        async (mode) => {
+          const calls: string[][] = [];
+          const prior = () =>
+            dbMarkDaemonRestartResumeDelivered({
+              restartEpoch: "new-1",
+              sessionKey,
+              sessionName,
+              deliveryKind: "notice",
+              decisionReason: "fixture",
+            });
+          const s = scenario({
+            task: true,
+            onPublish: async (name, id) => {
+              if (name === "other") {
+                if (mode === "race" && !calls.length) prior();
+                return;
+              }
+              calls.push([name, id ?? "notice"]);
+            },
+          });
+          let name: string = sessionName;
+          let taskId: string | undefined;
+          if (mode === "terminal" || mode === "assigned") {
+            const { task } = dbCreateTask({ title: "fixture", instructions: "isolated", createdBy: "test" });
+            taskId = task.id;
+            name = task.id + "-work";
+            renameSessionName(sessionKey, name);
+            dbDispatchTask(task.id, { agentId: "dev", sessionName: name, assignedBy: "test" });
+            if (mode === "terminal")
+              dbCompleteTask(task.id, { actor: "test", agentId: "dev", sessionName: name, message: "done" });
+          }
+          dbUpsertDaemonRestartEpoch({ restartEpoch: "new-1", reason: "manual" });
+          dbRecordDaemonRestartSessionSnapshot({
+            restartEpoch: "new-1",
+            sessionKey,
+            sessionName: name,
+            agentId: "dev",
+            activity: "active",
+            nonIdle: true,
+            stoppedAt: s.now,
+            lastActivityAt: s.now,
+            pendingMessages: [],
+            metadata: taskId ? { currentTaskBarrierTaskId: taskId } : {},
+          });
+          if (mode === "reuse") {
+            renameSessionName(sessionKey, "renamed");
+            getOrCreateSession(peerKey, "dev", state, { name: sessionName });
+            name = "renamed";
+          }
+          if (mode === "prior") prior();
+          await s.boot("other");
+          await s.tick();
+          await s.boot("other");
+          await s.tick();
+          expect(calls).toEqual([
+            [name, mode === "assigned" ? "notice" : "native-task:" + name + ":native_task_lost:lost:new-1"],
+          ]);
+          expect(reports()).toEqual([
+            {
+              owner: sessionKey,
+              id: "lost",
+              epoch: "new-1",
+              reason: mode === "assigned" ? "reported_by_restart_turn" : "daemon_restart",
+            },
+          ]);
+          expect(dbHasDaemonRestartResumeDelivery("new-1", peerKey)).toBe(false);
+          if (taskId) expect(dbGetTask(taskId)?.status).toBe(mode === "terminal" ? "done" : "dispatched");
         },
       );
 
@@ -1589,7 +1913,7 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
         onPublish: async (name, id) => {
           if (name !== sessionName || id?.startsWith("update:")) return;
           ids.push(id);
-          if (ids.length === 1) throw new Error("unavailable before send");
+          if (ids.length === 1) throw Object.assign(new Error("unavailable before send"), { mayHaveRun: false });
         },
       });
       await s.boot();

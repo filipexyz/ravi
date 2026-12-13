@@ -3874,6 +3874,8 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
     log.info("Added on_error column to triggers table");
   }
   migrateDecisions(db);
+  ensureColumn(db, "daemon_restart_pending_acks", "awaiting_notice_since", "INTEGER");
+  ensureColumn(db, "daemon_restart_pending_acks", "notice_withdrawn", "INTEGER NOT NULL DEFAULT 0");
   // Additive and nullable: the PR fingerprint a wait notice told the parent, and when that PR was last read,
   // so a wait already told is told again when its PR changes (conflict, new head) instead of never.
   ensureColumn(db, "slack_thread_wait_watch", "informed_state", "TEXT");
@@ -7861,25 +7863,32 @@ export interface PendingRestartAck {
   decisionReason: string;
   deliveredAt: number;
   orphan: boolean;
+  /** Non-null between reservation and proof of acceptance. deliveredAt is zero until then. */
+  awaitingNoticeSince?: number | null;
+  noticeWithdrawn?: number;
 }
 
 export function dbSavePendingRestartAck(ack: PendingRestartAck): void {
   executeWrite(
     getDb(),
     (db) => {
-      db.prepare(`INSERT INTO daemon_restart_pending_acks
-      (restart_epoch,session_key,session_name,agent_id,boot_started_at,delivery_kind,decision_reason,acknowledged_at,orphan)
-      VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(restart_epoch, session_key) DO NOTHING`).run(
-        ack.restartEpoch,
-        ack.sessionKey,
-        ack.sessionName,
-        ack.agentId,
-        ack.bootStartedAt,
-        ack.deliveryKind,
-        ack.decisionReason,
-        ack.deliveredAt,
-        Number(ack.orphan),
-      );
+      const inserted = db
+        .prepare(`INSERT INTO daemon_restart_pending_acks
+      (restart_epoch,session_key,session_name,agent_id,boot_started_at,delivery_kind,decision_reason,acknowledged_at,orphan,awaiting_notice_since)
+      VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(restart_epoch, session_key) DO NOTHING`)
+        .run(
+          ack.restartEpoch,
+          ack.sessionKey,
+          ack.sessionName,
+          ack.agentId,
+          ack.bootStartedAt,
+          ack.deliveryKind,
+          ack.decisionReason,
+          ack.deliveredAt,
+          Number(ack.orphan),
+          ack.awaitingNoticeSince ?? null,
+        );
+      if (!inserted.changes && ack.awaitingNoticeSince != null) throw new Error("Restart notice already reserved");
     },
     { label: "restart_pending_ack" },
   );
@@ -7889,9 +7898,72 @@ export function dbListPendingRestartAcks(): PendingRestartAck[] {
   const rows = getDb()
     .query(`SELECT restart_epoch AS restartEpoch,session_key AS sessionKey,session_name AS sessionName,
     agent_id AS agentId,boot_started_at AS bootStartedAt,delivery_kind AS deliveryKind,decision_reason AS decisionReason,
-    acknowledged_at AS deliveredAt,orphan FROM daemon_restart_pending_acks ORDER BY rowid`)
+    acknowledged_at AS deliveredAt,orphan,awaiting_notice_since AS awaitingNoticeSince,notice_withdrawn AS noticeWithdrawn FROM daemon_restart_pending_acks ORDER BY rowid`)
     .all() as (Omit<PendingRestartAck, "orphan"> & { orphan: number })[];
   return rows.map((row) => ({ ...row, orphan: row.orphan === 1 }));
+}
+
+/** The dispatcher can see the envelope before the publisher sees an ACK, or in another boot.
+ * Both witnesses compete with withdrawal of the same reservation. Never recreate a retired one. */
+export function dbConfirmRestartNotice(epoch: string, key: string): boolean {
+  return executeWrite(
+    getDb(),
+    (db) => {
+      if (
+        db
+          .prepare(`UPDATE daemon_restart_pending_acks SET awaiting_notice_since=NULL,acknowledged_at=?
+      WHERE restart_epoch=? AND session_key=? AND awaiting_notice_since IS NOT NULL AND notice_withdrawn=0`)
+          .run(Date.now(), epoch, key).changes
+      )
+        return true;
+      return (
+        !!db
+          .prepare(
+            `SELECT 1 FROM daemon_restart_pending_acks WHERE restart_epoch=? AND session_key=? AND delivery_kind='notice' AND orphan=0 AND notice_withdrawn=0`,
+          )
+          .get(epoch, key) || dbGetDaemonRestartResumeDelivery(epoch, key)?.deliveryKind === "notice"
+      );
+    },
+    { label: "restart_notice_confirm" },
+  );
+}
+
+/** Withdrawal and dispatcher admission are mutually exclusive. A timer alone proves nothing. */
+export function dbReconcileRestartNotice(ack: PendingRestartAck, withdraw: boolean): number | "waiting" | "withdrawn" {
+  return executeWrite(
+    getDb(),
+    (db) => {
+      if (
+        withdraw &&
+        db
+          .prepare(
+            `UPDATE daemon_restart_pending_acks SET notice_withdrawn=1 WHERE restart_epoch=? AND session_key=? AND awaiting_notice_since IS NOT NULL`,
+          )
+          .run(ack.restartEpoch, ack.sessionKey).changes
+      )
+        return "withdrawn";
+      const row = db
+        .prepare(
+          `SELECT acknowledged_at AS at, awaiting_notice_since AS waiting FROM daemon_restart_pending_acks WHERE restart_epoch=? AND session_key=?`,
+        )
+        .get(ack.restartEpoch, ack.sessionKey) as { at: number; waiting: number | null } | null;
+      if (!row) throw new Error("Restart notice reservation missing");
+      return row.waiting == null ? row.at : "waiting";
+    },
+    { label: "restart_notice_reconcile" },
+  );
+}
+
+export function dbFinishWithdrawnNotice(ack: PendingRestartAck): void {
+  executeWrite(
+    getDb(),
+    (db) => {
+      db.prepare(
+        "DELETE FROM daemon_restart_pending_acks WHERE restart_epoch=? AND session_key=? AND notice_withdrawn=1",
+      ).run(ack.restartEpoch, ack.sessionKey);
+    },
+    { label: "restart_notice_withdrawn" },
+  );
 }
 
 function finishOrphan(db: Database, epoch: string, key: string, reason: string, at: number) {
@@ -7948,6 +8020,7 @@ export function dbMarkDaemonRestartResumeDelivered(input: RestartReceipt, onConf
 }
 
 export function dbCommitRestartAck(ack: PendingRestartAck, reportTasks: () => void): void {
+  if (ack.awaitingNoticeSince != null) throw new Error("Unconfirmed restart notice");
   executeWrite(
     getDb(),
     (db) => {
