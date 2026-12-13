@@ -81,6 +81,15 @@ function statusOf(id: string) {
 }
 
 describe("resumeRetainedStarts", () => {
+  it("settles a request invalidated after claim without recording a successful start", async () => {
+    const item = save("old", { prompt: "old request" });
+    const { deps } = harness();
+    const pass = () => resumeRetainedStarts({ ...deps, runOnce: async () => "superseded" as const });
+    expect((await pass()).map((row) => row.outcome)).toEqual(["superseded"]);
+    expect(statusOf(item.id)).toBe("done");
+    expect(await pass()).toEqual([]);
+  });
+
   it("runs a saved request once when capacity frees up and closes its alert", async () => {
     const item = save("child", { prompt: "pedido" });
     const h = harness();

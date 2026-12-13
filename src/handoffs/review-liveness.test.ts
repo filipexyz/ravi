@@ -469,6 +469,7 @@ describe("review liveness reconciliation (full cycle with a fake provider)", () 
     const result = await reconcileReviewLiveness(w.ports);
     expect(result).toMatchObject({ fallbacks: 0, failures: 1 });
     expect(w.log.notices[0]).toContain("não consegui");
+    expect(w.log.order).toEqual([`stop:${dead.requestId}`]);
   });
 
   it("a review that concluded marks its provider healthy; a Claude review writes no health", async () => {

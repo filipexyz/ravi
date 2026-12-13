@@ -119,6 +119,7 @@ import {
   requestSessionQueueLiveSnapshot,
   type SessionQueueLiveResult,
 } from "../../runtime/session-queue-read.js";
+import { RETAINED_START_TTL_MS } from "../../runtime/start-admission-resume.js";
 import { deriveSessionQueueState, indexSessionQueueSources } from "../../runtime/session-queue-state.js";
 import { classifyAbortRecovery } from "../../runtime/recovery-classification.js";
 import { getThreadRecoveryExhausted, THREAD_NOTICE_CAUSE_DEDUPE_MS } from "./thread-turn-health.js";
@@ -470,7 +471,11 @@ export async function buildReviewLivenessPorts(
   const queue = needsQueue
     ? indexSessionQueueSources({
         ...((await dependencies.readReviewQueueLive?.()) ?? { live: null, liveError: "no host" }),
-        retained: readRetainedStartsForQueue(checkedAt).items,
+        // A claimed start can outlive its recovery window after a crash. Keep its replay fence, but
+        // stop treating it as a capacity wait once it can no longer run.
+        retained: readRetainedStartsForQueue(checkedAt).items.filter(
+          (item) => item.eligibility !== "claimed" || checkedAt - item.refusedAt <= RETAINED_START_TTL_MS,
+        ),
         threadWaits: [],
       })
     : null;

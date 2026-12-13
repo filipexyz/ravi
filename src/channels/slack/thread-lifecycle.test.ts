@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
+import { claimRetainedStart, isRetainedStartClaimed } from "../../runtime/start-admission-resume.js";
 import { preserveRejectedRuntimeStart } from "../../runtime/start-admission-inbox.js";
 import type { SessionQueueLiveResult } from "../../runtime/session-queue-read.js";
 import { createRuntimeContext } from "../../runtime/context-registry.js";
@@ -306,7 +307,7 @@ describe("Slack thread lifecycle", () => {
     expect(getSlackThreadLifecycle(fixture.requestId)?.status).toBe("closed");
   });
 
-  it.each(["pending", "retained"])(
+  it.each(["pending", "retained", "claimed"])(
     "keeps a %s review waiting for capacity through two 8-minute windows",
     async (source) => {
       dbCreateAgent({ id: "ravi", cwd: "/tmp/ravi" });
@@ -323,8 +324,9 @@ describe("Slack thread lifecycle", () => {
       const created = getSlackThreadLifecycle(fixture.requestId)!;
       const sessionName = created.childSessionName!;
       const since = created.createdAt;
-      if (source === "retained") {
-        preserveRejectedRuntimeStart({
+      let claim: string | undefined;
+      if (source !== "pending") {
+        const { item } = preserveRejectedRuntimeStart({
           key: fixture.requestId,
           sessionName,
           prompt: { prompt: created.initialPrompt! },
@@ -340,9 +342,13 @@ describe("Slack thread lifecycle", () => {
             largestConsumer: null,
           },
         });
+        if (source === "claimed") {
+          expect(claimRetainedStart(item.id, ["open"], "resume_claimed")).toBe(true);
+          claim = item.id;
+        }
       }
       const readReviewQueueLive = async (): Promise<SessionQueueLiveResult> =>
-        source === "retained"
+        source !== "pending"
           ? { live: null, liveError: "host unavailable" }
           : {
               liveError: null,
@@ -376,6 +382,7 @@ describe("Slack thread lifecycle", () => {
       await reconcileSlackThreadLifecycle({ ...deps, publishPrompt, now: () => since + 241 * 60_000 });
       expect(getSlackThreadLifecycle(fixture.requestId)?.status).toBe("closed");
       expect(sent.filter((prompt) => prompt.includes("revisão substituída"))).toHaveLength(1);
+      if (claim) expect(isRetainedStartClaimed(claim)).toBe(true);
     },
   );
 

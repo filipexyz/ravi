@@ -9,6 +9,7 @@ import {
   markSlackThreadRootDelivered,
   getSlackThreadLifecycle,
 } from "../channels/slack/thread-lifecycle-store.js";
+import { admitReviewBootstrap } from "../channels/slack/thread-review-admission.js";
 import { slackThreadRequestIdForKey } from "../channels/slack/thread-request-identity.js";
 import { RuntimePromptSubscription } from "./prompt-subscription.js";
 import { listRetainedStarts } from "./start-admission-resume.js";
@@ -243,9 +244,10 @@ describe("immediate runtime admission", () => {
 });
 
 describe("review replacement during capacity recovery", () => {
-  it.each([false, true])(
-    "only the current attempt starts when a slot opens before retire, retire fails=%s",
-    async (failRetire) => {
+  it.each(["normal", "retire fails", "open fails"])(
+    "only the current attempt starts when a slot opens before retire, %s",
+    async (scenario) => {
+      const failRetire = scenario === "retire fails";
       const parent = "agent:main:main";
       getOrCreateSession(parent, "main", stateDir, { name: "main", chatType: "dm" });
       configStore.refresh();
@@ -324,21 +326,46 @@ describe("review replacement during capacity recovery", () => {
         // Only replace the external root delivery. The coordinator, stop, database, resume pass, admission
         // lane, pool reservation and retire are real. Measure launches while the old row is still OPEN.
         let during: string[] | undefined;
+        let recovery: ReturnType<typeof subscription.resumeRetainedStarts> | undefined;
+        let early: ReturnType<typeof admitReviewBootstrap> | undefined;
         ports.openFallback = async ({ message, idempotencyKey }) => {
           const id = slackThreadRequestIdForKey(parent, idempotencyKey);
-          await open(id, message, "1713000001.000200");
           d.streamingSessions.delete("busy");
-          await subscription.resumeRetainedStarts();
+          if (scenario === "open fails") {
+            recovery = subscription.resumeRetainedStarts();
+            return null;
+          }
+          // Enter the actual admission owner synchronously before the successor row exists. This
+          // separate delivery can only learn the outcome of open by waiting for the coordinator.
+          const old = roots.get(original)!;
+          early = admitReviewBootstrap(old.name, structuredClone(old.prompt), (prompt) =>
+            d.handlePrompt(old.name, prompt),
+          );
+          await open(id, message, "1713000001.000200");
+          recovery = subscription.resumeRetainedStarts();
+          await recovery;
           await deliver(id, 2);
           if (getSlackThreadLifecycle(original)?.status === "open") during = [...starts];
           return { requestId: id };
         };
         const result = await reconcileReviewLiveness(ports);
+        expect(recovery).toBeDefined();
+        if (scenario === "open fails") {
+          expect(result.failures).toBe(1);
+          expect((await recovery!)?.[0]?.outcome).toBe("resumed");
+          expect(getSlackThreadLifecycle(original)?.status).toBe("open");
+          expect(getSlackThreadLifecycle(fallback)).toBeNull();
+          await deliver(original, 3);
+          expect(starts).toEqual([roots.get(original)!.name]);
+          return;
+        }
         const current = roots.get(fallback)!.name;
         expect(result.fallbacks).toBe(1);
         expect(result.failures).toBe(failRetire ? 1 : 0);
         expect(getSlackThreadLifecycle(original)?.status).toBe(failRetire ? "open" : "closed");
         expect(during).toEqual([current]);
+        expect(await early).toBe("superseded");
+        expect((await recovery!)?.[0]?.outcome).toBe("superseded");
         // A replay with a different transport identity must still belong to the same attempt.
         await deliver(original, 3);
         await deliver(fallback, 4);

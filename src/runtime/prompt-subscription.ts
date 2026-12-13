@@ -11,6 +11,7 @@ import {
 } from "./start-admission-resume.js";
 import { admitTaskDispatch } from "../tasks/dispatch-admission.js";
 import { admitDecisionAnswer } from "../decisions/delivery.js";
+import { admitReviewBootstrap } from "../channels/slack/thread-review-admission.js";
 import { admitThreadAttention } from "../channels/slack/thread-attention-admission.js";
 import { StringCodec, type JsMsg } from "nats";
 import { getNats, nats } from "../nats.js";
@@ -289,14 +290,17 @@ export class RuntimePromptSubscription {
     sessionName: string,
     prompt: RuntimeLaunchPrompt,
     run: (accepted: RuntimeLaunchPrompt) => Promise<void>,
-  ): Promise<void> {
+  ): Promise<"accepted" | "superseded"> {
     if (
       !(await admitThreadAttention(sessionName, prompt, run)) &&
       !(await admitTaskDispatch(sessionName, prompt, run)) &&
       !(await admitDecisionAnswer(sessionName, prompt, (accepted) => this.options.handlePrompt(sessionName, accepted)))
     ) {
-      await run(prompt);
+      const admission = await admitReviewBootstrap(sessionName, prompt, run);
+      if (admission === "superseded") return admission;
+      if (!admission) await run(prompt);
     }
+    return "accepted";
   }
 
   private startRetainedStartResume(): void {

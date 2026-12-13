@@ -50,7 +50,7 @@ export interface RetainedStartResumeDeps {
    * Runs the saved prompt once inside the session's dispatch lane. A RuntimeStartCapacityError means no
    * provider handoff happened; any other error means the turn may have started and must not run again.
    */
-  runOnce(sessionName: string, prompt: RuntimeLaunchPrompt): Promise<void>;
+  runOnce(sessionName: string, prompt: RuntimeLaunchPrompt): Promise<void> | Promise<"accepted" | "superseded">;
   /**
    * Runs `work` inside the session's dispatch lane, after the work already queued for it. The pass re-checks the
    * request and claims it there, so a live turn that started while it waited supersedes it. Default: no lane.
@@ -304,7 +304,10 @@ export async function resumeRetainedStarts(deps: RetainedStartResumeDeps): Promi
         )
           return;
         claimed = true;
-        await deps.runOnce(target.sessionName, envelope.prompt);
+        if ((await deps.runOnce(target.sessionName, envelope.prompt)) === "superseded") {
+          closeRetainedStart(item, "done", "superseded");
+          laneDecision = { ...report, outcome: "superseded" };
+        }
       });
     } catch (error) {
       if (!claimed) {

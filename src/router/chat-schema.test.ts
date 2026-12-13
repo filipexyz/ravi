@@ -1526,7 +1526,7 @@ describe("slack thread lifecycle schema", () => {
   });
 
   it("adds the thread runtime columns to a ravi.db created before threads could pin them", () => {
-    const columns = ["provider_override", "effort_override", "thinking_level"];
+    const columns = ["provider_override", "effort_override", "thinking_level", "review_start_claim"];
     for (const column of columns) {
       expect(lifecycleColumns(getDb())).toContain(column);
     }
