@@ -521,7 +521,7 @@ for (const lost of [false, true]) {
         finishTask: async () => {},
       }).tickOnce();
     await tick();
-    expect(dbGetCloudTaskRun(run.id)?.relayedApprovals).toEqual([]);
+    expect(dbGetCloudTaskRun("run_1")?.relayedApprovals).toEqual([]);
     expect(dbGetCloudTaskDispatch(task.id)?.state).toBe("started");
     run.status = "completed";
     expect(await tick()).toMatchObject({ acknowledged: 0 });
