@@ -1574,6 +1574,72 @@ describe("one private decision in the thread, conversation and Home", () => {
       expect(getDecision(decision.id)).toEqual(saved);
     });
 
+  for (const outcome of ["ratelimited", "message_not_found", "cant_update_message"] as const)
+    it("preserves late close result across a newer claim, " + outcome, async () => {
+      const { event, client, edits, dm, decision, posts } = await interruptedUpgrade();
+      const start = Date.now();
+      const clock = spyOn(Date, "now").mockReturnValue(start);
+      const saved = getDecision(decision.id);
+      const previous = decisionDeliveries(decision.id);
+      const attempts: Edit[] = [];
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const first = reconcilePrivateDecisions(scope, {
+        ...client,
+        updateMessage: async (input) => {
+          attempts.push(input);
+          await held;
+          throw new SlackApiError("chat.update", outcome, "late close", outcome === "ratelimited" ? 180000 : undefined);
+        },
+      });
+      try {
+        expect(attempts).toHaveLength(1);
+        const deliver = editObserver();
+        await deliver("cross", event);
+        const ledger = () =>
+          getDb()
+            .query("SELECT state,refresh_pending,edit_attempts FROM decision_presentations WHERE editable=1")
+            .get();
+        expect(ledger()).toMatchObject({ state: "sent", refresh_pending: 0, edit_attempts: 0 });
+        if (outcome !== "message_not_found") {
+          await reconcilePrivateDecisions(scope, {
+            ...client,
+            updateMessage: async (input) => {
+              attempts.push(input);
+              throw new Error("temporary");
+            },
+          });
+          expect(ledger()).toMatchObject({ state: "sent", edit_attempts: 1 });
+        }
+        release();
+        await first;
+        await deliver("repeat", event);
+        clock.mockReturnValue(start + 179999);
+        await reconcilePrivateDecisions(scope, client);
+        expect(edits).toHaveLength(0);
+        if (outcome === "ratelimited") expect(ledger()).toMatchObject({ state: "sent", edit_attempts: 1 });
+        clock.mockReturnValue(start + 180000);
+        await reconcilePrivateDecisions(scope, client);
+        clock.mockReturnValue(start + 3600000);
+        await reconcilePrivateDecisions(scope, client);
+        expect(edits).toHaveLength(outcome === "ratelimited" ? 1 : 0);
+        expect(ledger()).toMatchObject({
+          state: outcome === "cant_update_message" ? "failed" : "closed",
+          refresh_pending: 0,
+        });
+        for (const edit of [...edits, ...attempts]) expect(edit).toMatchObject({ channel: dm.channel, ts: dm.ts });
+        expect(posts).toHaveLength(2);
+        expect(getDecision(decision.id)).toEqual(saved);
+        expect(decisionDeliveries(decision.id)).toEqual(previous);
+      } finally {
+        release();
+        await first;
+        clock.mockRestore();
+      }
+    });
+
   it("B5 acknowledges once and processes another envelope while a second writer holds the router", async () => {
     const { client, dm, event, edits } = await interruptedUpgrade();
     await reconcilePrivateDecisions(scope, client);
