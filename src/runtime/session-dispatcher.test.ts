@@ -2464,6 +2464,71 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
     };
   }
 
+  it("schedules an exempt successor before aborting its old turn on stop redelivery", async () => {
+    const dir = await createIsolatedRaviState("ravi-successor-");
+    const dispatcher = createDispatcher();
+    try {
+      const { getDb } = await import("../router/router-db.js");
+      const { applyWorkControl, drainReleasedWork } = await import("./work-pause.js");
+      const { createQueuedRuntimeUserMessage } = await import("./delivery-queue.js");
+      const root = "agent:main:desk";
+      getOrCreateSession(root, "main", dir, { name: "desk" });
+      const stop = () => applyWorkControl(root, "owner", "stop", "!pause all", 100);
+      const old = createQueuedRuntimeUserMessage({ prompt: "old" });
+      const live = createActiveSession({
+        sessionKey: root,
+        agentId: "main",
+        turnActive: true,
+        currentTurnHandedOff: true,
+        pendingMessages: [old],
+        currentTurnPendingIds: [old.pendingId!],
+      });
+      dispatcher.streamingSessions.set("desk", live);
+      getDb().exec(
+        "CREATE TRIGGER fail_hold BEFORE INSERT ON work_pause_inputs BEGIN SELECT RAISE(ABORT,'hold failed'); END",
+      );
+      expect(() => dispatcher.stopPausedWork(stop().stopped!)).toThrow("hold failed");
+      getDb().exec("DROP TRIGGER fail_hold");
+      const actor = {
+        actorType: "contact" as const,
+        contactId: "owner",
+        accountId: "main",
+        instanceId: "main",
+        chatId: "D123",
+      };
+      const fresh: RuntimeLaunchPrompt = {
+        prompt: "fresh",
+        source: { ...actor, channel: "slack", sourceMessageId: "new" },
+        context: {
+          ...actor,
+          senderId: "U1",
+          messageId: "new",
+          channelId: "slack",
+          channelName: "Slack",
+          isGroup: false,
+          timestamp: 200,
+        },
+      };
+
+      live.pendingMessages.push(createQueuedRuntimeUserMessage(fresh));
+      dispatcher.stopPausedWork(stop().stopped!);
+      expect(live.abortController.signal.aborted).toBeTrue();
+      expect(dispatcher.stashedMessages.get("desk") ?? []).toHaveLength(0);
+      const runs: string[] = [];
+      const drain = () =>
+        drainReleasedWork(async (name, prompt) => {
+          runs.push(name + "/" + prompt.prompt);
+        });
+      await Promise.all([drain(), drain()]);
+      expect(runs).toEqual(["desk/fresh"]);
+      applyWorkControl(root, "owner", "resume", `!resume ${stop().id}`);
+      await drain();
+      expect(runs).toEqual(["desk/fresh"]);
+    } finally {
+      await cleanupIsolatedRaviState(dir);
+    }
+  });
+
   it("retries a partial stop without discarding or interrupting fresh root work", async () => {
     const dir = await createIsolatedRaviState("ravi-pause-retry-");
     const dispatcher = createDispatcher();

@@ -74,6 +74,7 @@ let agentMessageByRef: Record<string, unknown> | null = null;
 const agentChatActionCounts = new Map<string, { ownMessageCount: number; ownTextMessageCount: number }>();
 let stickerCatalog: Array<Record<string, unknown>> = [];
 const publishedOutboundJobs: Array<Record<string, unknown>> = [];
+let rejectReviewPublication: string | undefined;
 const savedOutboundJobs = new Map<
   string,
   { status: "pending" | "published" | "suppressed"; job: Record<string, unknown> }
@@ -265,6 +266,7 @@ mock.module("../../channels/outbound-publish-outbox.js", () => ({
   publishChannelOutboundJobDurably: mock(async (job: Record<string, unknown>) => {
     publishedOutboundJobs.push(job);
     const key = (job as any).request.idempotencyKey as string;
+    if (rejectReviewPublication && key === rejectReviewPublication) throw new Error("outbox unavailable");
     if (!savedOutboundJobs.has(key)) savedOutboundJobs.set(key, { status: "pending", job });
     return {
       ok: true,
@@ -4807,6 +4809,52 @@ describe("SessionCommands attach hints", () => {
       expect(highAgain.reviewDispatch.lenses.every((entry: any) => entry.replayed)).toBe(true);
       expect(createdSlackThreadLifecycles.length).toBe(lifecyclesBeforeHigh + 2);
       setReviewGithubReadForTest(readGithub);
+
+      // Simulate a crash after the second lifecycle insert but before its outbox save.
+      {
+        const [firstId, secondId] = high.reviewDispatch.lenses.map((l: { requestId: string }) => l.requestId);
+        const missing = [...savedOutboundJobs.keys()].find((key) => key.startsWith(secondId + ":"))!;
+        expect(missing).toBeTruthy();
+        const repeat = () =>
+          new SessionCommands().report("Retry", undefined, true, "review", highSha, "filipexyz/ravi#938") as Promise<
+            Record<string, any>
+          >;
+        savedOutboundJobs.delete(missing);
+        const before = storedSlackThreadRequests.size;
+        rejectReviewPublication = missing;
+        try {
+          const pending = await repeat();
+          expect(pending.handoff.status).toBe("open");
+          expect(pending.reviewDispatch).toMatchObject({
+            status: "partial",
+            lenses: [{ lens: "security", requestId: firstId }],
+            uncertain: ["correctness"],
+          });
+        } finally {
+          rejectReviewPublication = undefined;
+        }
+        const repaired = await repeat();
+        expect(repaired.reviewDispatch.status).toBe("dispatched");
+        expect(savedOutboundJobs.has(missing)).toBeTrue();
+        expect(repaired.handoff.status).toBe("acknowledged");
+        const calls = publishedOutboundJobs.length;
+        await repeat();
+        expect(storedSlackThreadRequests.size).toBe(before);
+        expect(publishedOutboundJobs.length).toBe(calls);
+        const firstRow = storedSlackThreadRequests.get(firstId)!;
+        for (const status of ["closed", "failed"]) {
+          firstRow.status = status;
+          const partial = await repeat();
+          expect(partial.reviewDispatch).toMatchObject({
+            status: "partial",
+            lenses: [{ lens: "correctness", requestId: secondId }],
+            pending: ["security"],
+          });
+          expect(partial.handoff.status).toBe("open");
+        }
+        firstRow.status = "queued";
+        await repeat();
+      }
 
       // A file list that cannot be read counts as high risk (one more review beats the riskiest change reviewed once).
       const blindSha = "d".repeat(40);

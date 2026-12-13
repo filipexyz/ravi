@@ -1742,6 +1742,7 @@ export async function reportTaskEvent(task: TaskRecord, event: TaskEvent): Promi
     })}`,
     deliveryBarrier: "after_response",
     _taskReportSourceSessionKey: taskReportSourceSessionKey(latestAssignment, sourceSessionName),
+    _taskReportAssignmentId: latestAssignment?.id,
     _taskRuntime: { taskId: task.id, kind: "report", event: event.type },
   });
 
@@ -1780,6 +1781,7 @@ export async function reportTaskStall(task: TaskRecord, event: TaskEvent): Promi
     prompt: `[System] Answer: [from: ${sourceSessionName}] ${lines.join("\n")}`,
     deliveryBarrier: "after_response",
     _taskReportSourceSessionKey: taskReportSourceSessionKey(latestAssignment, sourceSessionName),
+    _taskReportAssignmentId: latestAssignment?.id,
     _taskRuntime: { taskId: task.id, kind: "stalled", event: event.type },
   });
   return resolvedReportToSessionName;

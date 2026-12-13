@@ -157,6 +157,7 @@ export class RuntimePromptSubscription {
               const raw = sc.decode(msg.data);
               prompt = JSON.parse(raw) as RuntimeLaunchPrompt;
               delete prompt._workReceipt;
+              delete prompt._workRetry;
             } catch (err) {
               log.error("Failed to parse session prompt", {
                 error: err,
@@ -270,7 +271,11 @@ export class RuntimePromptSubscription {
         if (sessionKeyForWork(name) !== key) throw new Error("Held work target changed in dispatch lane");
         if (holdPausedInput(key, prompt, { admitted })) return;
         // This queue already owns the next retry. A refusal must not wait out the live intake backoff.
-        const run = (accepted: RuntimeLaunchPrompt) => this.options.handlePrompt(name, accepted);
+        const run = (accepted: RuntimeLaunchPrompt) =>
+          this.options.handlePrompt(
+            name,
+            prompt._workRetry ? { ...accepted, _workRetry: prompt._workRetry } : accepted,
+          );
         if (admitted && prompt._taskAssignmentId) await admitTaskDispatch(name, prompt, run, "resume_admitted");
         else if (admitted) await run(prompt);
         else await this.admitAndRun(name, prompt, run);

@@ -145,3 +145,9 @@ A human work pause (runtime/delivery-queue) on either end suspends reminder and 
 
 The initiating session and the conversation hosting a thread can differ. Include the persisted initiator in work ancestry and apply the creation boundary even before a child key exists. Sharing a host does not make two initiators descendants of one another. Creation, return, turn health and review replacement MUST exclude paused work before applying their page limits. Recheck the same relationships before acting.
 A partial review dispatch preserves accepted lens request IDs on failure or pause. Report a confirmed missing lens separately from a publication of uncertain outcome. Keep the handoff open until reconciliation confirms all required lenses or the PR closes.
+
+## Acceptance across a pause
+
+Persist the child binding under the current creation claim before publishing the first prompt. Recheck eligibility at the return claim, including direct external returns. Keep the receipt pending while paused.
+
+A queued review identity alone does not confirm publication. Check durable outbox acceptance or subsequent delivery for each required lens. Reconcile a missing publication under the same key and current authorization. A suppressed, failed, closed or uncertain lens keeps the wait open. Preserve all confirmed request ids in partial responses.

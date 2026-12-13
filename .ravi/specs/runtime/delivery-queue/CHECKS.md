@@ -112,3 +112,9 @@ Run the focused work-pause, delivery-queue and start-admission-resume tests in C
 - In the dispatcher tests, fail a child write after stopping the parent, enqueue new parent work and retry the control. Check debounce, deferred, stashed and active inputs.
 - In the work pause tests, boot twice with mixed pending and attempted inputs, release and boot again. Count deliveries and local records. Repeat the verified owner's release in another DM on the same session and require refusal.
 - In the adapter tests, check standalone text, an unprocessed attachment and a media caption.
+
+- Pause both sides of a directed instruction, release only the receiver and race drains. Require zero delivery until the sender is released.
+- Inject a failed stop before abort, then enqueue an exempt successor. Drain without new input and require one delivery even after release.
+- Recover a scheduled retry and a consumed attempt twice. Advance a controlled clock to the retry time and beyond expiry in separate cases. Expect one new attempt and zero expired attempts.
+- Complete an admitted task while its prompt transform awaits. Require zero handoffs. Exercise channel-free dedicated, shared, independent and later assignments.
+- Exercise a native quote with no normalized reply id and require no control marker.

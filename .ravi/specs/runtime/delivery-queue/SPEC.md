@@ -421,3 +421,10 @@ A pause is a durable admission decision. A prompt asking a worker to stop, a goa
 - A parent instruction to execute work in a child remains pending until started. Relayed results and attention events remain records. The original transport receipt identifies an instruction across redelivery and concurrent drains.
 - Reconcile a paused restart snapshot transactionally once per epoch and session. Classify each original message separately. A fresh eligible request can run immediately, a held request waits and an attempted turn stays recorded. A client id assigned during preparation does not prove handoff when the current cohort explicitly records that it has not happened. Never publish a blanket continuation for the same snapshot.
 - Repeating a partially completed stop must retain exempt messages in each volatile queue. Interrupt only the active cohort covered by the pause and respect pending approval and tool-result barriers.
+
+### Independent stops and recovery
+
+- A directed instruction requires both the sender and the target to be eligible. A lifecycle field naming the target cannot stand in for the sender. Recheck both when claiming a held instruction.
+- Before releasing an interrupted slot, transfer exempt unstarted successors to the durable dispatcher. They MUST progress without another inbound. Already handed-off inputs retain only a receipt.
+- A scheduled provider capacity retry is the next logical attempt. Preserve its pending identity, cohort, original delay, spent budget and expiry across recovery. A previous physical client id cannot authorize replay. Consume the schedule once, with a fresh physical id. An elapsed deadline permits no handoff.
+- Classify quotes using normalized reply context, including a native quote without a separate reply id.

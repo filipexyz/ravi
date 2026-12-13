@@ -16,7 +16,13 @@ import { configStore } from "../config-store.js";
 import { interceptOwnerClaimPrompt } from "./owner-claim-intake.js";
 import { DecisionDispatchRejectedError } from "../decisions/model.js";
 import { turnHasOpenApprovalRequest } from "./delivery-queue.js";
-import { holdPausedInput, sessionKeyForWork, isWorkPaused } from "./work-pause.js";
+import {
+  scheduleWorkSuccessors,
+  hasPausedWork,
+  holdPausedInput,
+  sessionKeyForWork,
+  isWorkPaused,
+} from "./work-pause.js";
 import { isThreadAttentionPrompt, assertThreadAttentionSession } from "./message-types.js";
 import { projectChannelRuntimeEvent } from "../channels/runtime-events.js";
 import { saveMessage } from "../db.js";
@@ -1158,7 +1164,7 @@ export class RuntimeSessionDispatcher {
 
   stopPausedWork(keys: string[]): void {
     for (const key of keys) {
-      if (!isWorkPaused(key)) continue;
+      if (!hasPausedWork(key)) continue;
       const name = getSession(key)?.name ?? key;
       const debounce = this.debounceStates.get(name);
       if (debounce) {
@@ -1192,7 +1198,7 @@ export class RuntimeSessionDispatcher {
       const awaitingApproval = turnHasOpenApprovalRequest(name, live);
       const current = new Set(live.currentTurnPendingIds);
       let stopsCurrent = false;
-      live.pendingMessages = live.pendingMessages.filter((message) => {
+      const remaining = live.pendingMessages.filter((message) => {
         const attempted = !!message.pendingId && current.has(message.pendingId);
         if (attempted && awaitingApproval) return true;
         const held = holdPausedInput(key, message.launchPrompt ?? { prompt: message.message.content }, {
@@ -1203,8 +1209,11 @@ export class RuntimeSessionDispatcher {
         if (attempted && held) stopsCurrent = true;
         return !held;
       });
-      if (live.turnActive && !awaitingApproval && stopsCurrent)
+      if (live.turnActive && !awaitingApproval && stopsCurrent) {
+        scheduleWorkSuccessors(key, remaining, live.currentTurnHandedOff !== false ? current : undefined);
+        live.pendingMessages = [];
         this.abortSession({ sessionKey: key, sessionName: name }, { reason: "user_interrupt", source: "work_pause" });
+      } else live.pendingMessages = remaining;
     }
   }
 

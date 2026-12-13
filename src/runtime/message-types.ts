@@ -221,6 +221,12 @@ export interface PromptMessage {
   _workControl?: string;
   /** Assigned by the local consumer after admission. Never read from a transport body. */
   _workReceipt?: string;
+  /** Only the local restart/stop ledger can restore a scheduled capacity retry. */
+  _workRetry?: {
+    pendingId: string;
+    clientMessageId?: string;
+    state: import("./provider-capacity-retry.js").ProviderCapacityRetryState;
+  };
   /** Trusted bridge producer reference; all authority is reloaded from its durable receipt. */
   _bridgeTurnId?: string;
   prompt: string;
@@ -262,6 +268,7 @@ export interface PromptMessage {
   _taskRuntime?: TaskRuntimePromptMetadata;
   /** Assignment session resolved by the task publisher, independent of the report destination. */
   _taskReportSourceSessionKey?: string;
+  _taskReportAssignmentId?: string;
   /**
    * A wake the runtime itself sends when a native background task of the session finished or was lost
    * (`publishBackgroundWake`). No person wrote it: its turn is `background`, never `unknown`.

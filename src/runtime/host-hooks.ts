@@ -16,7 +16,7 @@ import { createPagesLinkGuardHook } from "../hooks/pages-link-guard.js";
 import { createAppToolBeforePreToolUseHook } from "./app-tool-before-hook.js";
 import { nats } from "../nats.js";
 import type { AgentConfig } from "../router/index.js";
-import { isWorkPaused, blockingPause } from "./work-pause.js";
+import { hasPausedWork, blockingPause } from "./work-pause.js";
 import { ownerContactOfTurn, personContactOfTurn } from "../permissions/source/issued-marks.js";
 import type { ContextRecord } from "../router/router-db.js";
 import { getSpecState, isSpecModeActive } from "../spec/server.js";
@@ -251,7 +251,7 @@ function createRuntimeHostHookAttemptFence(
   const ownsAttempt = () => {
     const session = safety.streamingSession;
     if (session.currentCrashRecoveryAttemptId !== attemptId) return false;
-    if (!session.sessionKey || !isWorkPaused(session.sessionKey)) return true;
+    if (!session.sessionKey || !hasPausedWork(session.sessionKey)) return true;
     const key = session.sessionKey;
     const current = session.pendingMessages?.filter(
       (m) => m.pendingId && session.currentTurnPendingIds?.includes(m.pendingId),

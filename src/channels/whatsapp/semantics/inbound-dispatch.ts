@@ -508,7 +508,7 @@ async function buildInboundPublication<TGroupMetadata extends { name?: string | 
       payload.content.type === "text" &&
       !payload.content.mediaUrl &&
       !payload.content.localPath &&
-      !payload.replyToId &&
+      !replyContext &&
       effectiveActorMetadata.actorType === "contact"
         ? workControl(rawText)
         : {}),

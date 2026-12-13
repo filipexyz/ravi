@@ -96,3 +96,7 @@ Phase 1 does not import Slack lifecycle records or pending channel deliveries in
 Thread bindings. They retain their existing writer until the explicit phase 2 cutover;
 new task Threads do not invoke or write that lifecycle. No automatic production rollout is
 part of this change.
+
+## Assignment scope during work pause
+
+Bind the assigning session and executor by stored keys at dispatch. Snapshot active dedicated task sessions as descendants, including tasks without a chat. For a shared executor hold only the affected assignment. Independent and later assignments stay eligible. After asynchronous preparation recheck task, active assignment, handoff target and agent immediately before provider start and delivery. Never reacquire execution to resume an admitted input.

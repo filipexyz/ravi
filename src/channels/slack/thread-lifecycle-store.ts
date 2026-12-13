@@ -490,6 +490,35 @@ export function releaseSlackThreadCreationClaim(input: {
   );
 }
 
+// Publish only after the child is visible to the same snapshot that stops its initiator.
+// Keep the claim and publication receipt separate. A retry reuses the materialized child.
+export function bindSlackThreadCreation(input: {
+  requestId: string;
+  claimId: string;
+  childSessionKey: string;
+  childSessionName: string;
+  threadCanonicalChatId: string;
+}): boolean {
+  return executeWrite(
+    getDb(),
+    (db) =>
+      runThreadMutation(
+        db,
+        `
+   UPDATE slack_thread_lifecycle AS t SET child_session_key=?, child_session_name=?, thread_canonical_chat_id=?
+   WHERE request_id=? AND creation_claim_id=? AND status='starting' AND prompt_published_at IS NULL
+     AND (child_session_key IS NULL OR child_session_key=?) AND ${THREAD_WORK_ELIGIBLE_SQL}`,
+        input.childSessionKey,
+        input.childSessionName,
+        input.threadCanonicalChatId,
+        input.requestId,
+        input.claimId,
+        input.childSessionKey,
+      ).changes === 1,
+    { label: "slack_thread_lifecycle_bind_creation" },
+  );
+}
+
 export function completeSlackThreadCreation(input: {
   requestId: string;
   claimId: string;
@@ -808,11 +837,12 @@ export function claimSlackThreadParentReturn(input: {
       const updated = runThreadMutation(
         database,
         `
-          UPDATE slack_thread_lifecycle
+          UPDATE slack_thread_lifecycle AS t
           SET parent_notification_claim_id = ?,
               parent_notification_claim_expires_at = ?,
               updated_at = ?
           WHERE request_id = ?
+            AND ${THREAD_WORK_ELIGIBLE_SQL}
             AND parent_return_requested = 1
             AND parent_notified_at IS NULL
             AND (

@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { isScheduledProviderCapacityRetry } from "./provider-capacity-retry.js";
 import { RuntimeStartCapacityError } from "./start-admission.js";
 import { getDb, dbListWorkSessionTree } from "../router/router-db.js";
 import { classifyTurnProvenance } from "./turn-provenance.js";
@@ -29,6 +30,16 @@ export function isPendingWorkPaused(parent: string, createdAt: number): boolean 
 
 export function isWorkPaused(key?: string | null): boolean {
   return !!key && !!activePause(key);
+}
+
+export function hasPausedWork(key: string): boolean {
+  return (
+    isWorkPaused(key) ||
+    !!getDb()
+      .query(`SELECT 1 FROM work_pause_assignments a
+    JOIN work_pauses p ON p.id=a.pause_id WHERE a.executor_key=? AND p.ended IS NULL`)
+      .get(key)
+  );
 }
 
 // Only a raw control on a trusted inbound can become a command. Never parse a model-facing envelope.
@@ -129,16 +140,34 @@ export function applyWorkControl(
       const keys = scope === "here" ? [root] : dbListWorkSessionTree(root);
       const insert = db.query("INSERT OR IGNORE INTO work_pause_members(pause_id,session_key) VALUES(?,?)");
       for (const key of keys) insert.run(id, key);
-      return save({ ...describe({ id, root, owner, since: now, scope }), stopped: keys });
+      const stopped = new Set(keys);
+      if (scope === "all") {
+        db.query(`INSERT OR IGNORE INTO work_pause_assignments(assignment_id,pause_id,executor_key)
+          SELECT e.assignment_id,m.pause_id,e.executor_key FROM work_task_edges e
+          JOIN work_pause_members m ON m.session_key=e.parent_key WHERE m.pause_id=?`).run(id);
+        const scoped = db.query("SELECT executor_key FROM work_pause_assignments WHERE pause_id=?").all(id) as {
+          executor_key: string;
+        }[];
+        for (const row of scoped) stopped.add(row.executor_key);
+      }
+      return save({ ...describe({ id, root, owner, since: now, scope }), stopped: [...stopped] });
     })
     .immediate();
 }
 
 export function blockingPause(key: string, prompt: RuntimeLaunchPrompt): Pause | null {
+  const assignment = prompt._taskAssignmentId ?? (prompt._taskRuntime ? prompt._taskReportAssignmentId : undefined);
+  if (assignment) {
+    const scope = getDb()
+      .query(`SELECT p.* FROM work_pause_assignments a JOIN work_pauses p ON p.id=a.pause_id
+      WHERE a.assignment_id=? AND p.ended IS NULL LIMIT 1`)
+      .get(assignment) as Pause | null;
+    if (scope) return scope;
+  }
   const origin = prompt._turnOrigin;
   const source =
-    prompt._slackThreadLifecycle?.childSessionKey ??
     (origin?.producer === "session-relay" ? origin.session?.key : undefined) ??
+    prompt._slackThreadLifecycle?.childSessionKey ??
     (prompt._taskRuntime ? prompt._taskReportSourceSessionKey : undefined) ??
     prompt._observationNotice?.sourceSessionKey ??
     prompt._observation?.sourceSessionKey;
@@ -245,6 +274,40 @@ function storeInput(
     .run(receipt, pauseId, key, payload, notice ? "recorded" : "waiting", opts.admitted ? 1 : 0, key);
 }
 
+// A retry schedule represents the next logical attempt. The previous client id
+// only groups its inputs and is replaced by the generator at provider handoff.
+function transferAtom(key: string, atom: RuntimeUserMessage, attempted: boolean, fallback?: string): void {
+  const prompt = atom.launchPrompt ?? { prompt: atom.message.content };
+  const pause = blockingPause(key, prompt);
+  const retry =
+    atom.pendingId &&
+    !atom.replay &&
+    !atom.yieldedRequest &&
+    isScheduledProviderCapacityRetry(atom.providerCapacityRetry)
+      ? { pendingId: atom.pendingId, clientMessageId: atom.clientMessageId, state: atom.providerCapacityRetry }
+      : undefined;
+  storeInput(key, retry ? { ...prompt, _workRetry: retry } : prompt, pause?.id ?? null, {
+    admitted: true,
+    attempted: !retry && (attempted || !!atom.replay || !!atom.yieldedRequest),
+    receipt: atom.pendingId ?? fallback,
+  });
+}
+
+// Transfer before releasing the slot. No later user prompt is needed to pick up
+// exempt successors, and a failed write leaves the in-memory queue intact.
+export function scheduleWorkSuccessors(
+  key: string,
+  messages: RuntimeUserMessage[],
+  handedOff = new Set<string>(),
+): void {
+  if (!messages.length) return;
+  getDb()
+    .transaction(() => {
+      for (const atom of messages) transferAtom(key, atom, !!atom.pendingId && handedOff.has(atom.pendingId));
+    })
+    .immediate();
+}
+
 export function reconcilePausedSnapshot(
   epoch: string,
   key: string,
@@ -255,7 +318,7 @@ export function reconcilePausedSnapshot(
   const db = getDb();
   if (db.query("SELECT 1 FROM work_pause_snapshots WHERE restart_epoch=? AND session_key=?").get(epoch, key))
     return true;
-  if (!isWorkPaused(key)) return false;
+  if (!hasPausedWork(key)) return false;
   const active = new Set(Array.isArray(current) ? current : []);
   return db
     .transaction(() => {
@@ -268,18 +331,15 @@ export function reconcilePausedSnapshot(
         const atom = raw as RuntimeUserMessage;
         if (atom?.type !== "user" || atom.message?.role !== "user" || typeof atom.message.content !== "string")
           throw new Error("Invalid pending restart message");
-        const prompt = atom.launchPrompt ?? { prompt: atom.message.content };
-        const pause = blockingPause(key, prompt);
         // Preparation assigns a client id before handoff. Only an explicit pre-handoff marker
         // on this cohort can disprove an attempt when that id is present.
         const inCurrent = active.has(atom.pendingId);
-        const attempted =
-          !!atom.replay || !!atom.yieldedRequest || (inCurrent ? handedOff !== false : !!atom.clientMessageId);
-        storeInput(key, prompt, pause?.id ?? null, {
-          admitted: true,
-          attempted,
-          receipt: atom.pendingId ?? JSON.stringify([epoch, index]),
-        });
+        transferAtom(
+          key,
+          atom,
+          inCurrent ? handedOff !== false : !!atom.clientMessageId,
+          JSON.stringify([epoch, index]),
+        );
       }
       return true;
     })

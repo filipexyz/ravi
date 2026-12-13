@@ -114,6 +114,48 @@ describe("channel-independent task threads", () => {
     );
   });
 
+  it("freezes a channel-free assignment tree without pausing a shared executor, sibling or future assignment", async () => {
+    const { applyWorkControl, isWorkPaused, holdPausedInput, drainReleasedWork } = await import(
+      "../runtime/work-pause.js"
+    );
+    const root = "agent:main:requester";
+    getOrCreateSession(root, "main", stateDir, { name: "requester" });
+    getOrCreateSession("independent", "main", stateDir, { name: "other" });
+    const assign = (sessionName: string, parent = "requester", shared = false) => {
+      const { task } = dbCreateTask({ title: sessionName, instructions: "work" });
+      const key = shared ? "shared-executor" : `agent:worker:thread:${task.threadId}`;
+      getOrCreateSession(key, "worker", stateDir, { name: sessionName });
+      const { assignment } = dbDispatchTask(task.id, { agentId: "worker", sessionName, assignedBySessionName: parent });
+      return { key, task, prompt: prepareTaskDispatch(task, assignment, sessionName) };
+    };
+    const dedicated = assign("dedicated");
+    const shared = assign("shared", "requester", true);
+    const sibling = assign("sibling", "other");
+    const pause = applyWorkControl(root, "owner", "stop", "!pause all");
+    const future = assign("future");
+    expect(pause.stopped).toContain(shared.key);
+    expect(isWorkPaused(dedicated.key)).toBeTrue();
+    expect(holdPausedInput(dedicated.key, dedicated.prompt)).toBeTrue();
+    expect(holdPausedInput(shared.key, shared.prompt)).toBeTrue();
+    expect(holdPausedInput(shared.key, { prompt: "independent" })).toBeFalse();
+    for (const independent of [sibling, future]) {
+      expect(isWorkPaused(independent.key)).toBeFalse();
+      expect(holdPausedInput(independent.key, independent.prompt)).toBeFalse();
+    }
+    expect(isWorkPaused(shared.key)).toBeFalse();
+    expect(count("slack_thread_lifecycle")).toBe(0);
+    const calls: string[] = [];
+    const drain = () =>
+      drainReleasedWork(async (name) => {
+        calls.push(name);
+      });
+    await drain();
+    expect(calls).toEqual([]);
+    applyWorkControl(root, "owner", "resume", `!resume ${pause.id}`);
+    await Promise.all([drain(), drain()]);
+    expect(calls.sort()).toEqual(["dedicated", "shared"]);
+  });
+
   it("preserves an existing executor key across expiry and publication retry", async () => {
     getOrCreateSession("legacy-executor-key", "worker", stateDir, { name: "legacy-worker" });
     const { task } = createTask({ title: "Keep identity", instructions: "Work", profileId: "default" });

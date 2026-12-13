@@ -1724,6 +1724,15 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
       pause_id TEXT NOT NULL REFERENCES work_pauses(id), session_key TEXT NOT NULL,
       PRIMARY KEY(session_key, pause_id)
     );
+    CREATE TABLE IF NOT EXISTS work_task_edges (
+      assignment_id TEXT PRIMARY KEY, parent_key TEXT NOT NULL, executor_key TEXT NOT NULL, dedicated INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS work_task_executor ON work_task_edges(executor_key);
+    CREATE TABLE IF NOT EXISTS work_pause_assignments (
+      assignment_id TEXT NOT NULL, pause_id TEXT NOT NULL REFERENCES work_pauses(id), executor_key TEXT NOT NULL,
+      PRIMARY KEY(assignment_id,pause_id)
+    );
+    CREATE INDEX IF NOT EXISTS work_pause_executor ON work_pause_assignments(executor_key);
     CREATE TABLE IF NOT EXISTS work_control_receipts (receipt TEXT PRIMARY KEY, result TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS work_pause_inputs (
       receipt TEXT PRIMARY KEY, pause_id TEXT REFERENCES work_pauses(id), session_key TEXT NOT NULL,
@@ -12175,6 +12184,9 @@ export function dbListWorkSessionTree(root: string): string[] {
         WHERE status IN ('open','starting','root_delivered','queued') AND initiator_session_key IS NOT NULL
       UNION ALL SELECT parent_session_key,child_session_key FROM automation_child_runs WHERE status='open'
       UNION ALL SELECT parent_session_key,child_session_key FROM session_handoffs WHERE status='open'
+      UNION ALL SELECT parent_key,executor_key FROM work_task_edges e WHERE dedicated=1
+        AND NOT EXISTS (SELECT 1 FROM work_task_edges x WHERE x.executor_key=e.executor_key
+          AND x.assignment_id<>e.assignment_id)
     ), tree(k) AS (
       SELECT ? UNION SELECT child FROM edges JOIN tree ON parent=k WHERE child IS NOT NULL
     ) SELECT k FROM tree`)

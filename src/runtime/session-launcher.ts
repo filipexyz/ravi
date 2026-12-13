@@ -1,4 +1,5 @@
-import { holdPausedInput } from "./work-pause.js";
+import { isCurrentTaskDispatch } from "../tasks/dispatch-validity.js";
+import { holdPausedInput, scheduleWorkSuccessors } from "./work-pause.js";
 import { runWithContext } from "../cli/context.js";
 import { saveMessage } from "../db.js";
 import { nats } from "../nats.js";
@@ -552,7 +553,8 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     runtimeCredentialAttempt = builtRuntimeRequest.runtimeCredentialAttempt;
     const { runtimeRequest, toolContext } = builtRuntimeRequest;
 
-    if (holdPausedInput(dbSessionKey, prompt, { admitted: true, receipt: launchAtom?.pendingId })) {
+    const staleTask = !isCurrentTaskDispatch(dbSessionKey, prompt);
+    if (staleTask || holdPausedInput(dbSessionKey, prompt, { admitted: true, receipt: launchAtom?.pendingId })) {
       const pending = streamingSession.pendingMessages.filter(
         (message) =>
           message !== launchAtom &&
@@ -562,12 +564,15 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
             attempted: !!message.replay || !!message.yieldedRequest,
           }),
       );
-      if (pending.length) stashedMessages.set(sessionName, [...(stashedMessages.get(sessionName) ?? []), ...pending]);
+      scheduleWorkSuccessors(dbSessionKey, pending);
       streamingSession.pendingMessages = [];
       streamingSession.done = true;
       if (streamingSessions.get(sessionName) === streamingSession) streamingSessions.delete(sessionName);
       runtimeTree?.release("runtime_start_failed");
-      await abandonRuntimeStartAttempt(runtimeCredentialAttempt, "work paused before start");
+      await abandonRuntimeStartAttempt(
+        runtimeCredentialAttempt,
+        staleTask ? "task assignment expired before start" : "work paused before start",
+      );
       return;
     }
     const runtimeSession = runtimeProvider.startSession(runtimeRequest);

@@ -10022,11 +10022,76 @@ export class SessionCommands {
               ),
             ) ?? row)
           : row;
+      type ReviewRow = NonNullable<ReturnType<typeof getSlackThreadLifecycle>>;
+      // A queued lifecycle reserves an identity before the outbox accepts the root card.
+      const rootReceipt = (row: ReviewRow) => {
+        if (row.status !== "queued" || row.providerThreadId) return "delivered";
+        const job = buildChannelChatActionJob({
+          requestId: row.requestId,
+          sessionName: row.parentSessionName,
+          target: {
+            channel: "slack",
+            accountId: row.accountId,
+            instanceId: row.instanceId,
+            chatId: row.platformChatId,
+            canonicalChatId: row.rootCanonicalChatId,
+          },
+          content: { type: "chat_action", actionId: "thread.create", text: row.initialPrompt ?? "" },
+        });
+        return getChannelOutboundPublishJob(job.request.idempotencyKey)?.status;
+      };
+      const reconcileRoot = async (row: ReviewRow, originalKey: string) => {
+        const replay = replayedReviewDecision(row.status);
+        if (!replay.usable) return replay;
+        const receipt = rootReceipt(row);
+        if (receipt === "suppressed") return { usable: false as const, reason: "review publication was suppressed" };
+        if (receipt) return replay;
+        // Recover through the authorized creation path and original stable key.
+        const parent = slackThreadParentSessionKey(session.sessionKey);
+        const originalId = slackThreadRequestIdForKey(parent, originalKey);
+        const stableKey = row.requestId === originalId ? originalKey : reviewFallbackKey(originalId);
+        if (
+          !row.initialPrompt ||
+          row.requestId !== slackThreadRequestIdForKey(parent, stableKey) ||
+          row.initiatorSessionKey !== session.sessionKey
+        )
+          return { usable: false as const, reason: "missing review root receipt" };
+        const evidence = await readReviewEvidence(target, reviewGithubRead());
+        const gate = decideReviewDispatch(target, evidence);
+        if (!gate.dispatch) return { usable: false as const, reason: gate.reason };
+        const current = getSlackThreadLifecycle(row.requestId);
+        if (
+          !current ||
+          current.status !== "queued" ||
+          isWorkPaused(session.sessionKey) ||
+          isWorkPaused(current.parentSessionKey)
+        )
+          return { usable: false as const, reason: "review changed or paused during reconciliation" };
+        if (!rootReceipt(current)) {
+          await this.queueThread({
+            message: row.initialPrompt,
+            model: row.modelOverride,
+            provider: row.providerOverride,
+            effort: row.effortOverride,
+            thinking: row.thinkingLevel,
+            sessionOverride: session.sessionKey,
+            idempotencyKey: stableKey,
+            childAgent: row.childAgentId,
+            cleanContext: row.workspaceInstructions === "skip",
+            childAgentCeiling: row.childAgentCeiling,
+          });
+        }
+        const saved = getSlackThreadLifecycle(row.requestId);
+        const accepted = saved && rootReceipt(saved);
+        return saved && accepted && accepted !== "suppressed"
+          ? replayedReviewDecision(saved.status)
+          : { usable: false as const, reason: "review root not accepted by outbox" };
+      };
       const existing = effectiveRow(
         getSlackThreadLifecycle(slackThreadRequestIdForKey(slackThreadParentSessionKey(session.sessionKey), key)),
       );
       if (existing) {
-        const replay = replayedReviewDecision(existing.status);
+        const replay = await reconcileRoot(existing, key);
         if (!replay.usable) return { status: "skipped", reason: replay.reason };
         return {
           status: "dispatched",
@@ -10049,11 +10114,48 @@ export class SessionCommands {
           getSlackThreadLifecycle(slackThreadRequestIdForKey(parentKey, reviewThreadKey(target, lens))),
         ),
       }));
-      if (lensRows.every((entry) => entry.row)) {
-        for (const entry of lensRows) {
-          const replay = replayedReviewDecision(entry.row!.status);
-          if (!replay.usable) return { status: "skipped", reason: replay.reason };
+      const confirmed = new Set<ReviewLens>();
+      const lenses: Array<{
+        lens: ReviewLens;
+        requestId: string;
+        replayed: boolean;
+        provider: string;
+        model: string;
+        publishPending: boolean;
+      }> = [];
+      const incomplete = (reason: string, uncertain: ReviewLens[] = []) => {
+        const receipts = lenses.map(({ lens, requestId }) => ({ lens, requestId }));
+        for (const { lens, row } of lensRows) {
+          if (row && confirmed.has(lens) && !receipts.some((sent) => sent.lens === lens))
+            receipts.push({ lens, requestId: row.requestId });
         }
+        if (!receipts.length && !uncertain.length) return { status: "skipped" as const, reason };
+        return {
+          status: "partial" as const,
+          reason,
+          lenses: receipts,
+          uncertain,
+          pending: lensRows
+            .map((row) => row.lens)
+            .filter((lens) => !receipts.some((sent) => sent.lens === lens) && !uncertain.includes(lens)),
+        };
+      };
+      const uncertain: ReviewLens[] = [];
+      let replayFailure: string | undefined;
+      for (const { lens, row } of lensRows) {
+        if (!row) continue;
+        try {
+          const result = await reconcileRoot(row, reviewThreadKey(target, lens));
+          if (result.usable) confirmed.add(lens);
+          else replayFailure = result.reason;
+        } catch (error) {
+          logger.child("cli:sessions").warn("Cannot establish review publication", { lens, error });
+          uncertain.push(lens);
+          replayFailure = "publication uncertain";
+        }
+      }
+      if (replayFailure) return incomplete(replayFailure, uncertain);
+      if (confirmed.size === lensRows.length) {
         const first = lensRows[0]!.row!;
         return {
           status: "dispatched",
@@ -10075,7 +10177,7 @@ export class SessionCommands {
       }
       const evidence = await readReviewEvidence(target, reviewGithubRead());
       const decision = decideReviewDispatch(target, evidence);
-      if (!decision.dispatch) return { status: "skipped", reason: decision.reason };
+      if (!decision.dispatch) return incomplete(decision.reason);
       const gate = evidence.gate!;
       const author = resolveSessionRuntimeOptions(session);
       // A runtime default is not the author's model: nothing says which model actually wrote the change.
@@ -10091,34 +10193,8 @@ export class SessionCommands {
         level: "high" as const,
         reasons: [`file list not read (${error instanceof Error ? error.message : String(error)}); both lenses open`],
       }));
-      if (risk.level === "high") {
-        if (!authorModel)
-          return { status: "skipped", reason: "the author's model is unknown, so another model cannot be chosen" };
-        const lenses: Array<{
-          lens: ReviewLens;
-          requestId: string;
-          replayed: boolean;
-          provider: string;
-          model: string;
-          publishPending: boolean;
-        }> = [];
-        const incomplete = (reason: string, uncertain: ReviewLens[] = []) => {
-          const receipts = lenses.map(({ lens, requestId }) => ({ lens, requestId }));
-          for (const { lens, row } of lensRows) {
-            if (row && replayedReviewDecision(row.status).usable && !receipts.some((sent) => sent.lens === lens))
-              receipts.push({ lens, requestId: row.requestId });
-          }
-          if (!receipts.length && !uncertain.length) return { status: "skipped" as const, reason };
-          return {
-            status: "partial" as const,
-            reason,
-            lenses: receipts,
-            uncertain,
-            pending: lensRows
-              .map((row) => row.lens)
-              .filter((lens) => !receipts.some((sent) => sent.lens === lens) && !uncertain.includes(lens)),
-          };
-        };
+      if (risk.level === "high" || confirmed.size) {
+        if (!authorModel) return incomplete("the author's model is unknown, so another model cannot be chosen");
         for (const entry of lensRows) {
           if (entry.row) {
             const replay = replayedReviewDecision(entry.row.status);

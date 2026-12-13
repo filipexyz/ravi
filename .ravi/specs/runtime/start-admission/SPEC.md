@@ -52,3 +52,5 @@ A human work pause (runtime/delivery-queue) takes precedence over the automatic 
 
 A recovery pass MUST advance past held and already claimed entries before counting its eligible budget, even when the first 5,000 entries are paused. Scanning does not renew a timestamp, claim an entry or consume a delivery receipt. Recheck the pause in the session lane.
 An assignment admitted just before a late pause MUST revalidate its frozen envelope, active assignment, task state, session identity, agent and thread on release. Reuse the admitted grant once under the held input claim. Terminal and superseded assignments cannot launch.
+
+An admitted task keeps its original claim through a pause. Its assignment must remain current through provider start and prompt delivery. A stop during preparation transfers eligible successors to the durable dispatcher before releasing the slot.

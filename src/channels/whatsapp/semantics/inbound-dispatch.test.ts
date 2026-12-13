@@ -187,6 +187,27 @@ describe("dispatchInbound: outcomes", () => {
 });
 
 describe("dispatchInbound: publish", () => {
+  it("excludes a native quote even when the normalized reply id is absent", async () => {
+    const result = published(
+      await dispatchInbound(
+        input({
+          message: message({
+            content: { type: "text", text: "!pause" },
+            rawPayload: {
+              message: {
+                extendedTextMessage: {
+                  contextInfo: { stanzaId: "quoted", quotedMessage: { conversation: "previous" } },
+                },
+              },
+            },
+          }),
+        }),
+        ports().value,
+      ),
+    );
+    expect(result.payload._workControl).toBeUndefined();
+  });
+
   it("a single media caption cannot become a pause command", async () => {
     const result = published(
       await dispatchInbound(input({ message: message({ content: { type: "image", text: "!pause" } }) }), ports().value),

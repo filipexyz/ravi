@@ -88,6 +88,7 @@ import {
 import { type HandoffPullTarget, isPlainShaWait, prKey } from "../../handoffs/pr-lifecycle.js";
 import { acknowledgeChildHandoffs, sessionDisplayName } from "../../handoffs/service.js";
 import {
+  bindSlackThreadCreation,
   claimSlackThreadCreation,
   claimSlackThreadParentReturn,
   closeSlackThreadLifecycle,
@@ -315,6 +316,17 @@ export async function finalizeSlackThreadCreation(
 
   try {
     const materialized = materializeSlackThreadChild(record);
+    const binding = {
+      requestId: record.requestId,
+      claimId,
+      childSessionKey: materialized.childSessionKey,
+      childSessionName: materialized.childSessionName,
+      threadCanonicalChatId: materialized.threadCanonicalChatId,
+    };
+    if (!bindSlackThreadCreation(binding)) {
+      releaseSlackThreadCreationClaim({ requestId, claimId, failureReason: "Creation deferred before bootstrap" });
+      return { status: "ignored", requestId };
+    }
     // An automation run's thread starts with the run's own launch (its job's or trigger's
     // authority envelope), never the agent's bootstrap turn. Handed back until its publish is
     // confirmed (a retried creation still starts the run; the stable message id keeps it to one).
@@ -358,13 +370,7 @@ export async function finalizeSlackThreadCreation(
         },
         dependencies.publishPrompt,
       );
-    const completed = completeSlackThreadCreation({
-      requestId: record.requestId,
-      claimId,
-      childSessionKey: materialized.childSessionKey,
-      childSessionName: materialized.childSessionName,
-      threadCanonicalChatId: materialized.threadCanonicalChatId,
-    });
+    const completed = completeSlackThreadCreation(binding);
     await dependencies
       .publishEvent(SLACK_THREAD_CREATED_TOPIC, buildSlackThreadCreatedEvent(completed, materialized.agentId))
       .catch((error) => {

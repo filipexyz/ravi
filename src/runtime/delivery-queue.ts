@@ -1,3 +1,4 @@
+import { isCurrentTaskDispatch } from "../tasks/dispatch-validity.js";
 import { holdPausedInput } from "./work-pause.js";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -82,7 +83,14 @@ export function createQueuedRuntimeUserMessage(prompt: RuntimePromptDeliveryMess
     taskBarrierTaskId: prompt.taskBarrierTaskId,
     commands: prompt.commands,
     launchPrompt: cloneRuntimeLaunchPrompt(prompt),
-    pendingId: Math.random().toString(36).slice(2, 10),
+    pendingId: prompt._workRetry?.pendingId ?? Math.random().toString(36).slice(2, 10),
+    ...(prompt._workRetry
+      ? {
+          providerCapacityRetry: { ...prompt._workRetry.state },
+          clientMessageId: prompt._workRetry.clientMessageId,
+          replay: false,
+        }
+      : {}),
     queuedAt: Date.now(),
   };
 }
@@ -295,6 +303,7 @@ export function prepareRuntimeInterruptSuccessor(
 function cloneRuntimeLaunchPrompt(prompt: RuntimePromptDeliveryMessage): RuntimeLaunchPrompt {
   return {
     ...prompt,
+    _workRetry: undefined,
     source: prompt.source ? { ...prompt.source } : undefined,
     context: prompt.context ? { ...prompt.context } : undefined,
     _approvalSource: prompt._approvalSource ? { ...prompt._approvalSource } : undefined,
@@ -1040,6 +1049,7 @@ export async function* createRuntimeMessageGenerator({
   while (!session.done) {
     session.pendingMessages = session.pendingMessages.filter(
       (message) =>
+        isCurrentTaskDispatch(session.sessionKey, message.launchPrompt) &&
         !holdPausedInput(session.sessionKey, message.launchPrompt ?? { prompt: message.message.content }, {
           receipt: message.pendingId,
           admitted: true,
@@ -1314,12 +1324,14 @@ export async function* createRuntimeMessageGenerator({
       session.capacityRetrySnapshotSaved = false;
       // The transform, durable trace and restored capacity wait all yield. Recheck every atom at handoff.
       const held = new Set(
-        deliverable.filter((message) =>
-          holdPausedInput(session.sessionKey, message.launchPrompt ?? { prompt: message.message.content }, {
-            receipt: message.pendingId,
-            admitted: true,
-            attempted: !!message.replay,
-          }),
+        deliverable.filter(
+          (message) =>
+            !isCurrentTaskDispatch(session.sessionKey, message.launchPrompt) ||
+            holdPausedInput(session.sessionKey, message.launchPrompt ?? { prompt: message.message.content }, {
+              receipt: message.pendingId,
+              admitted: true,
+              attempted: !!message.replay,
+            }),
         ),
       );
       if (session.done || held.size) {
