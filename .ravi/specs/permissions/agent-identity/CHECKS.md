@@ -164,3 +164,57 @@
   (`caller-cwd.test.ts`). A leading `~` in a CLI path MUST be read as
   the home directory before the check, so the path handed to a worker is the
   one checked.
+- With a break-glass wildcard on the agent that reaches the capability (the
+  agent's own `deny_*` aside, see `permissions/break-glass`),
+  `ensureAgentCeilingCapability` MUST write an ordinary capability explicitly, keeping the break-glass entry,
+  and MUST leave a named entry under the wildcard (`execute:executable:<x>`,
+  `admin:system:<x>`) unwritten with the message. Each caller is checked on what
+  it reaches: `allow --to agent` (preview and apply carry the message),
+  `allow --to contact --agent` and `resolve` of a held denial relayed from a
+  person's turn leave a named executable unwritten, and a person with no grant
+  in another chat stays held from it; `applyPermissionGrant` with intent
+  `exact` (the helper contract, not a card the product sends today) does the
+  same and carries the message in its `agent-ceiling` operation. A named admin
+  entry is refused by `allow`/`resolve` before the ceiling
+  (`FULL_ACCESS_APPROVAL_REQUIRED`); only its preview and the direct call show
+  the message (`agent-ceiling-explicit.test.ts`).
+- The `allow` preview of an applicable batch MUST report, per ceiling item, the
+  status the apply gives (`planned` where it writes, `unchanged` where it does
+  not) and write nothing; with overlapping capabilities in either order, and in
+  one command over several targets and executors (an agent both a target and an
+  executor included), what it marks `planned` MUST be exactly what the apply
+  stores, per agent. A batch that carries break-glass MUST have no `planned`
+  item: what the apply would otherwise write is `blocked`, its message starts
+  with "Not written", says this batch does not write it and states what the
+  separate owner-approved full-access request does to that item by the key it
+  stores (the same grant only for `admin` in a chat, an equivalent separate
+  entry for other admin spellings, never a chat-tag grant, a conditional raise
+  for a target's or executor's `admin:system:*`, never anything else), the confirmation says nothing would
+  be written, every scope hint (chat, governed chat, thread, chat tag,
+  `--force`) says the batch stores nothing, there is no apply command, and `--apply`
+  fails with `FULL_ACCESS_APPROVAL_REQUIRED` writing nothing, in either order.
+  `allow admin`, `Admin.`, `admin_` and `OWNER` for a contact in a
+  chat MUST preview the built-in profile as `unchanged` with the upsert's
+  message (as the upsert answers for the same slug), define nothing, and
+  preview the contact grant as `blocked`. A missing agent MUST fail the preview and the
+  apply with `AGENT_NOT_FOUND` before any write, whether it is a target, an
+  `--agent` executor (with an agent or a contact target) or the agent a
+  `resolve` infers. Each ensure reports its `effect` (`write`, `covered`,
+  `kept-behind-break-glass`). A spelling variant MUST get the canonical
+  entry's decision: covered by an ordinary exact or prefix entry with no
+  break-glass (never "kept"), kept behind a real break-glass wildcard, and
+  written like the canonical entry when the agent's own `deny_*` withholds it.
+  Applying the same request twice MUST give `unchanged` the second time, in
+  the preview and the apply, for every operation (the profile definition named
+  with the same explicit capabilities included: `changedCount` 0 and its
+  `updatedAt` kept), with one stored entry, also when the agent's own
+  `deny_*` withholds it (`deny_read:*:*` with `read:Docs:*` or `read:docs:*`),
+  where the message names the deny and the deny keeps withholding it; and a variant pattern
+  before a variant name in one batch MUST leave the name `unchanged`, while a
+  canonical request over a stored variant MUST still be written; a variant of a break-glass
+  wildcard asked over the canonical wildcard MUST be `covered`
+  (`agent-ceiling-explicit.test.ts`).
+- On an agent `full-access` only through its profile, `allow --to agent
+  --capabilities use:skill:<x> --apply` MUST write `use:skill:<x>`, and it MUST
+  still be on the ceiling after `agents permissions <agent> bootstrap`; no
+  break-glass entry is written (`agent-ceiling-explicit.test.ts`).
