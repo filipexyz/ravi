@@ -6,7 +6,7 @@ import { isDeepStrictEqual } from "node:util";
 import { type ApprovalRequestType, openApprovalRequestTypesForCaller } from "../approval/store.js";
 import { DEFAULT_DELIVERY_BARRIER, type DeliveryBarrier } from "../delivery-barriers.js";
 import { dbGetContext, dbGetContextByKey } from "../router/router-db.js";
-import type { RuntimeTraceTurnStartResult } from "../session-trace/runtime-trace.js";
+import { recordRuntimeTraceEvent, type RuntimeTraceTurnStartResult } from "../session-trace/runtime-trace.js";
 import { dbHasActiveTaskForSession } from "../tasks/task-db.js";
 import { triggerAuthorityLendsOwner } from "../triggers/authority.js";
 import { SESSION_CLONE_SEED_CONTEXT_KIND } from "../sessions/clone-seed-turn.js";
@@ -19,6 +19,7 @@ import {
 } from "./host-session.js";
 import {
   bootstrapBinding,
+  boundNotes,
   CancelledBootstrapInput,
   retainedSupplement,
   type MessageActorMetadata,
@@ -96,6 +97,16 @@ export function createQueuedRuntimeUserMessage(prompt: RuntimePromptDeliveryMess
     taskBarrierTaskId: prompt.taskBarrierTaskId,
     commands: prompt.commands,
     launchPrompt: cloneRuntimeLaunchPrompt(prompt),
+    ...(prompt[boundNotes]
+      ? {
+          boundNotes: prompt[boundNotes].map(({ prompt, source, context, commands }) => ({
+            prompt,
+            source,
+            context,
+            commands,
+          })),
+        }
+      : {}),
     ...(prompt[retainedSupplement] ? { retainedSupplement: true as const } : {}),
     pendingId: prompt[bootstrapBinding]?.receipt ?? Math.random().toString(36).slice(2, 10),
     queuedAt: Date.now(),
@@ -257,11 +268,19 @@ export function prepareRuntimeInterruptSuccessor(
   const prioritized = prioritizeHumanRuntimeMessages(eligible);
   const firstEligible = prioritized[0];
   if (!firstEligible) return null;
-  const compatibilityKey = firstEligible.retainedSupplement ? null : channelSteeringCompatibilityKey(firstEligible);
+  const compatibilityKey =
+    firstEligible.retainedSupplement || firstEligible.boundNotes
+      ? null
+      : channelSteeringCompatibilityKey(firstEligible);
   const cohort = [firstEligible];
   if (compatibilityKey) {
     for (const candidate of prioritized.slice(1)) {
-      if (candidate.retainedSupplement || channelSteeringCompatibilityKey(candidate) !== compatibilityKey) break;
+      if (
+        candidate.retainedSupplement ||
+        candidate.boundNotes ||
+        channelSteeringCompatibilityKey(candidate) !== compatibilityKey
+      )
+        break;
       cohort.push(candidate);
     }
   }
@@ -281,6 +300,7 @@ export function prepareRuntimeInterruptSuccessor(
             message.pendingId !== undefined &&
             activePendingIds.has(message.pendingId) &&
             !message.retainedSupplement &&
+            !message.boundNotes &&
             // Handing a message to the provider stamps its delivery id; that does not make it a different stream.
             channelSteeringCompatibilityKey({ ...message, clientMessageId: undefined }) === compatibilityKey,
         );
@@ -1086,10 +1106,30 @@ export async function* createRuntimeMessageGenerator({
     stashedMessages.delete(sessionName);
   }
 
+  const keepCurrentInput = (message: RuntimeUserMessage): boolean => {
+    if (isCurrentBootstrapInput(message)) return true;
+    const binding = message.launchPrompt?.[bootstrapBinding];
+    recordRuntimeTraceEvent({
+      sessionKey: session.sessionKey ?? sessionName,
+      sessionName,
+      agentId: session.agentId,
+      runId: session.traceRunId,
+      eventType: "dispatch.bound_input_dropped",
+      eventGroup: "dispatch",
+      status: "cancelled",
+      payloadJson: {
+        pendingId: message.pendingId,
+        receipt: binding?.receipt,
+        dependency: binding?.dependency,
+        reason: "bootstrap_cancelled_before_yield",
+      },
+    });
+    return false;
+  };
   while (!session.done) {
     // Prune before priority, task barriers and opening a thread in beforeTurnStart.
     if (session.pendingMessages.some((message) => message.launchPrompt?.[bootstrapBinding])) {
-      session.pendingMessages = session.pendingMessages.filter(isCurrentBootstrapInput);
+      session.pendingMessages = session.pendingMessages.filter(keepCurrentInput);
     }
     const deliverable = getDeliverableRuntimeMessages(sessionName, session);
 
@@ -1189,7 +1229,7 @@ export async function* createRuntimeMessageGenerator({
       session.interrupted = false;
       continue;
     }
-    if (!deliverable.every(isCurrentBootstrapInput)) {
+    if (!deliverable.every(keepCurrentInput)) {
       discardRetryCohort();
       session.turnActive = false;
       session.currentTurnPendingIds = undefined;
@@ -1402,8 +1442,8 @@ export async function* createRuntimeMessageGenerator({
       // Nothing asynchronous may separate this receipt from the first adapter pull.
       for (const message of deliverable) {
         const binding = message.launchPrompt?.[bootstrapBinding];
-        if (!binding) continue;
-        if (binding.receipt && session.currentCrashRecoveryAttemptId && session.traceRunId && message.pendingId) {
+        if (!binding && !message.boundNotes) continue;
+        if (binding?.receipt && session.currentCrashRecoveryAttemptId && session.traceRunId && message.pendingId) {
           recordLocalInboxSystemEvent(binding.receipt, "bootstrap_yielded", {
             sessionKey: session.sessionKey,
             runId: session.traceRunId,
@@ -1413,28 +1453,33 @@ export async function* createRuntimeMessageGenerator({
         }
         // History can be reconstructed on a later cold start. A bound input
         // belongs there only after its final veto and the required receipt.
-        const prompt = message.launchPrompt!;
-        try {
-          const entry = getSessionByName(sessionName);
-          saveMessage(
-            sessionName,
-            "user",
-            resolvePersistedUserText(prompt),
-            entry?.providerSessionId ?? entry?.sdkSessionId,
-            {
-              agentId: session.agentId,
-              turnId: message.pendingId,
-              channel: prompt.source?.channel ?? prompt.context?.channelId,
-              accountId: prompt.source?.accountId ?? prompt.context?.accountId,
-              chatId: prompt.source?.chatId ?? prompt.context?.chatId,
-              sourceMessageId: prompt.source?.sourceMessageId ?? prompt.context?.messageId,
-              commands: prompt.commands,
-            },
-          );
-        } catch (error) {
-          // The handoff receipt was committed. A history write cannot undo delivery.
-          log.error("Could not record bound input history", { sessionName, error });
+        const saveInput = (prompt: RuntimeLaunchPrompt, turnId?: string) => {
+          try {
+            const entry = getSessionByName(sessionName);
+            saveMessage(
+              sessionName,
+              "user",
+              resolvePersistedUserText(prompt),
+              entry?.providerSessionId ?? entry?.sdkSessionId,
+              {
+                agentId: session.agentId,
+                turnId,
+                channel: prompt.source?.channel ?? prompt.context?.channelId,
+                accountId: prompt.source?.accountId ?? prompt.context?.accountId,
+                chatId: prompt.source?.chatId ?? prompt.context?.chatId,
+                sourceMessageId: prompt.source?.sourceMessageId ?? prompt.context?.messageId,
+                commands: prompt.commands,
+              },
+            );
+          } catch (error) {
+            // The handoff receipt was committed. A history write cannot undo delivery.
+            log.error("Could not record bound input history", { sessionName, error });
+          }
+        };
+        for (const [index, note] of message.boundNotes?.entries() ?? []) {
+          saveInput(note, message.pendingId ? `${message.pendingId}:note:${index}` : undefined);
         }
+        if (binding) saveInput(message.launchPrompt!, message.pendingId);
       }
       yield output;
       await turnCompleted;

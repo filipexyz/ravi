@@ -5,6 +5,7 @@ import { buildDaemonRestartResumePrompt } from "./daemon-restart-resume.js";
 import { dbCompleteTask, dbCreateTask, dbDispatchTask } from "../tasks/task-db.js";
 import { dbRecordDaemonRestartSessionSnapshot, dbUpsertDaemonRestartEpoch } from "../router/router-db.js";
 import { preserveRejectedRuntimeStart, retainedBootstrap } from "./start-admission-inbox.js";
+import { listSessionEventsForTest } from "../test/session-trace-events.js";
 import { getRecentHistory } from "../db.js";
 import { listLocalInboxItems, markLocalInboxItem, recordLocalInboxSystemEvent } from "../inbox/local-db.js";
 import { bootstrapBinding, type RuntimeLaunchPrompt } from "./message-types.js";
@@ -378,6 +379,7 @@ describe("a session whose start finds the credential pool empty", () => {
           session.turnActive = false;
           session.onTurnComplete?.();
         }
+        const queuedId = session.pendingMessages.at(-1)?.pendingId;
         const cancel = mode.startsWith("cancel");
         cancelled = cancel && mode !== "cancel during prepare";
         if (cancelled)
@@ -389,6 +391,15 @@ describe("a session whose start finds the credential pool empty", () => {
         const input = await generator.next();
         expect(input.value?.message.content).toContain(cancel ? "fresh" : root.prompt);
         expect(prepared.some((text) => text.includes("old relay"))).toBe(false);
+        const dropped = listSessionEventsForTest(SESSION_KEY).filter(
+          (event) => event.eventType === "dispatch.bound_input_dropped",
+        );
+        expect(dropped).toHaveLength(cancel && mode !== "cancel during prepare" ? 1 : 0);
+        if (dropped.length)
+          expect(dropped[0]?.payloadJson).toMatchObject({
+            pendingId: queuedId,
+            reason: "bootstrap_cancelled_before_yield",
+          });
         const history = getRecentHistory("main");
         expect(history.some((row) => row.content.includes("old relay"))).toBe(false);
         expect(history.some((row) => row.content.includes("original"))).toBe(!cancel || mode === "cancel relay");
@@ -594,6 +605,83 @@ describe("a session whose start finds the credential pool empty", () => {
         expect(dispatcher.heldSkipTurnMessages.has("main")).toBe(false);
       } finally {
         dispatcher.stopPoolReclaimer();
+      }
+    },
+  );
+
+  it.each(["ordinary", "supplement", "cancelled", "retired"])(
+    "records a held note only at handoff with its own source after restart, %s",
+    async (mode) => {
+      const receipt = admittedRoot();
+      let closed = false;
+      const state = () => (closed ? ("cancelled" as const) : ("active" as const));
+      const first = heldDispatcher(state);
+      const dispatcher = heldDispatcher(state);
+      const after = heldDispatcher(state);
+      const start = spyOn(dispatcher, "startStreamingSession").mockResolvedValue();
+      const session = {
+        sessionKey: SESSION_KEY,
+        agentId: "main",
+        queryHandle: { provider: "codex" },
+        pendingMessages: [],
+        starting: false,
+        turnActive: false,
+        done: false,
+        abortController: new AbortController(),
+      } as unknown as RuntimeHostStreamingSession;
+      const generator = createRuntimeMessageGenerator({ sessionName: "main", session, stashedMessages: new Map() });
+      const history = () => getRecentHistory("main").filter((row) => row.content.includes("held detail"));
+      try {
+        for (const id of ["one", "two"]) {
+          preserveRejectedRuntimeStart({
+            key: id,
+            sessionName: "main",
+            waitingForBootstrap: receipt,
+            prompt: {
+              prompt: "held detail",
+              _skipTurn: true,
+              source: { ...SOURCE, sourceMessageId: id },
+            },
+          });
+          expect(
+            (await retainedSubscription(first, state).resumeRetainedStarts()).some(
+              (decision) => decision.outcome === "resumed",
+            ),
+          ).toBe(true);
+        }
+        expect(history()).toHaveLength(0);
+        first.stopPoolReclaimer();
+        closed = mode === "retired";
+        await dispatcher.handlePrompt(
+          "main",
+          { prompt: "carrier", source: { ...SOURCE, sourceMessageId: "carrier" } },
+          mode === "ordinary" || closed ? undefined : receipt,
+        );
+        const input = createQueuedRuntimeUserMessage(start.mock.calls[0]![1]);
+        expect(input.message.content.includes("held detail")).toBe(!closed);
+        expect(history()).toHaveLength(0);
+        session.pendingMessages.push(input);
+        if (mode === "cancelled") {
+          closed = true;
+          session.pendingMessages.push(createQueuedRuntimeUserMessage({ prompt: "independent" }));
+        }
+        const output = (await generator.next()).value!.message.content;
+        expect(output.includes("held detail")).toBe(!closed);
+        expect(history().map((row) => row.source_message_id)).toEqual(closed ? [] : ["one", "two"]);
+        expect(history().every((row) => row.chat_id === SOURCE.chatId && row.account_id === SOURCE.accountId)).toBe(
+          true,
+        );
+        const next = spyOn(after, "startStreamingSession").mockResolvedValue();
+        await after.handlePrompt("main", { prompt: "later" });
+        expect(next.mock.calls[0]![1]._runtimePrompt ?? "").not.toContain("held detail");
+      } finally {
+        session.done = true;
+        session.turnActive = false;
+        session.onTurnComplete?.();
+        await generator.return(undefined);
+        first.stopPoolReclaimer();
+        dispatcher.stopPoolReclaimer();
+        after.stopPoolReclaimer();
       }
     },
   );

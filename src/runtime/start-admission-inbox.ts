@@ -168,6 +168,33 @@ export function retainedBootstrap(sessionKey: string) {
   };
 }
 
+/** Restore only notes the host held but never attached to a queued input.
+ * The event stores references, never another copy of the user's text. */
+export function waitingBootstrapNotes(sessionKey: string, receipt: string) {
+  const row = getDb()
+    .prepare(`
+    SELECT payload_json FROM inbox_item_events
+    WHERE item_id = ? AND event_type = 'bootstrap_notes_waiting'
+    ORDER BY rowid DESC LIMIT 1`)
+    .get(receipt) as { payload_json: string } | null;
+  if (!row) return [];
+  const ids: string[] = JSON.parse(row.payload_json).ids;
+  return ids.flatMap((id) => {
+    const item = peekLocalInboxItem(id);
+    const prompt = item?.metadata.prompt as RuntimeLaunchPrompt | undefined;
+    if (
+      !prompt?._skipTurn ||
+      item?.sourceDomain !== "system" ||
+      item.sourceType !== "runtime_start_rejected" ||
+      item.metadata.sessionKey !== sessionKey ||
+      item.metadata.waitingForBootstrap !== receipt ||
+      latestLocalInboxEventOf(id, ["resume_resumed", "resume_failed"]) !== "resume_resumed"
+    )
+      return [];
+    return [{ id, prompt }];
+  });
+}
+
 /** FIFO across live intake, resume snapshots, and separate capacity lanes. */
 export function firstBootstrapDependent(receipt: string) {
   const now = Date.now();

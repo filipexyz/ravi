@@ -1,3 +1,4 @@
+import { bootstrapBinding, CancelledBootstrapInput } from "./message-types.js";
 import { capabilitySetHash } from "../permissions/source/canonical.js";
 import { resolveRuntimeContext } from "./context-registry.js";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
@@ -7464,15 +7465,33 @@ describe("runtime session trace instrumentation", () => {
     expect(terminal?.payloadJson).toMatchObject({ autoRecovered: false });
   });
 
-  it.each([{ capacity: true }, { capacity: false }])(
-    "retains cold-start recovery only for the same capacity request (capacity=$capacity)",
-    async ({ capacity }) => {
+  it.each([
+    { capacity: true, cancel: false },
+    { capacity: false, cancel: false },
+    { capacity: false, cancel: true },
+  ])(
+    "retains cold-start recovery until handoff and only retries the same capacity request (capacity=$capacity, cancel=$cancel)",
+    async ({ capacity, cancel }) => {
       const historyText = "Decided: status endpoint only, no deployment.";
       saveMessage(SESSION_NAME, "assistant", historyText);
       const prompt = { prompt: "implement status", source };
       const queued = createQueuedRuntimeUserMessage(prompt);
       const successor = createQueuedRuntimeUserMessage({ prompt: "next request", source });
       const streaming = makeStreamingSession({ pendingMessages: [queued] });
+      if (cancel) {
+        const discarded = createQueuedRuntimeUserMessage({
+          prompt: "cancel before yield",
+          source,
+          [bootstrapBinding]: {
+            original: prompt,
+            validate: () => {
+              if (streaming.currentCrashRecoveryAttemptId) throw new CancelledBootstrapInput("closed in preparation");
+            },
+          },
+        });
+        discarded.retainedSupplement = true;
+        streaming.pendingMessages.unshift(discarded);
+      }
       const { runtimeRequest } = await buildRuntimeStartRequest({
         runId: "run-capacity-recovery",
         sessionName: SESSION_NAME,
@@ -7505,6 +7524,12 @@ describe("runtime session trace instrumentation", () => {
         const first = await runtimeRequest.prompt.next();
         expect(first.value!.message.content).toContain(historyText);
         expect(first.value!.message.content).toContain("# Current Request\nimplement status");
+        if (cancel) {
+          expect(first.value!.message.content).not.toContain("cancel before yield");
+          expect(listSessionEventsForTest(SESSION_KEY).some((event) => event.eventType === "turn.interrupted")).toBe(
+            true,
+          );
+        }
         if (capacity) queued.providerCapacityRetry = { startedAt: Date.now(), retries: 1 };
         streaming.pendingMessages.push(successor);
         streaming.interrupted = true;

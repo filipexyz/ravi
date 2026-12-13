@@ -32,7 +32,7 @@ import {
 } from "../omni/session-stream.js";
 import { isSqliteCapacityError, SQLITE_CAPACITY_USER_MESSAGE } from "../db/write-retry.js";
 import { logger } from "../utils/logger.js";
-import { bootstrapBinding, isThreadAttentionPrompt, type RuntimeLaunchPrompt } from "./message-types.js";
+import { bootstrapBinding, heldNoteId, isThreadAttentionPrompt, type RuntimeLaunchPrompt } from "./message-types.js";
 import { classifyTurnProvenance } from "./turn-provenance.js";
 import type { RuntimeSessionPoolSnapshot } from "./session-pool.js";
 import { formatUserFacingTurnFailure } from "./public-failure.js";
@@ -359,7 +359,11 @@ export class RuntimePromptSubscription {
       runOnce: async (sessionName, prompt, item) => {
         await this.admitAndRun(sessionName, prompt, (accepted) => {
           if (typeof item.metadata.waitingForBootstrap === "string")
-            return this.options.handlePrompt(sessionName, accepted, item.metadata.waitingForBootstrap);
+            return this.options.handlePrompt(
+              sessionName,
+              accepted._skipTurn ? { ...accepted, [heldNoteId]: item.id } : accepted,
+              item.metadata.waitingForBootstrap,
+            );
           if (isBootstrap(accepted) && this.options.bootstrapState) {
             const state = this.options.bootstrapState(String(item.metadata.sessionKey), accepted);
             if (state === "unrelated") return this.options.handlePrompt(sessionName, accepted);

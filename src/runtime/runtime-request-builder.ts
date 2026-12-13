@@ -1572,7 +1572,17 @@ async function buildRuntimeStartRequestInternal(
         }
       }
       const { prompt, inbox } = inboxWiring.beginTurn(combinedPrompt, deliverableMessages);
-      return composeInboxWithTurnPrompt(inbox, applySignalsToTurnPrompt(prompt, deliverableMessages));
+      const transformed = applySignalsToTurnPrompt(prompt, deliverableMessages);
+      if (!recoveryPending) return composeInboxWithTurnPrompt(inbox, transformed);
+      // Until handoff, cancellation must leave cold history for the first actual turn.
+      const result = typeof transformed === "string" ? { prompt: transformed } : transformed;
+      return composeInboxWithTurnPrompt(inbox, {
+        ...result,
+        commit: () => {
+          recoveryPending = false;
+          result.commit?.();
+        },
+      });
     },
     traceTurnStart,
   });
@@ -1598,7 +1608,6 @@ async function buildRuntimeStartRequestInternal(
         );
       }
       combinedPrompt = `${recovery.prompt}\n\n# Current Request\n${combinedPrompt}`;
-      recoveryPending = false;
     }
     turnSignals = null;
     try {

@@ -83,6 +83,8 @@ export interface RuntimeUserMessage extends RuntimePromptMessage {
   retainedSupplement?: true;
   /** Trusted restart snapshot only. The transport never supplies queue atoms. */
   bootstrapInput?: BootstrapInput;
+  /** The note texts are already in this atom. Keep their own history attribution through restart. */
+  boundNotes?: RuntimeLaunchPrompt[];
   /** Original work for a fresh continuation after yielding to another reply surface. */
   yieldedRequest?: string;
   /** Bounded capacity retry budget travels with this logical input across physical attempts. */

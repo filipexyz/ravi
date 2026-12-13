@@ -12,12 +12,15 @@ import {
   resolveRuntimeBackgroundTaskTtlMs,
   type BackgroundWakePublisher,
 } from "./background-work.js";
-import { isBootstrap, retainedBootstrap, type BootstrapState } from "./start-admission-inbox.js";
+import { recordLocalInboxSystemEvent } from "../inbox/local-db.js";
+import { isBootstrap, retainedBootstrap, waitingBootstrapNotes, type BootstrapState } from "./start-admission-inbox.js";
 import { configStore } from "../config-store.js";
 import { interceptOwnerClaimPrompt } from "./owner-claim-intake.js";
 import { DecisionDispatchRejectedError } from "../decisions/model.js";
 import {
   bootstrapBinding,
+  boundNotes,
+  heldNoteId,
   type BootstrapInput,
   CancelledBootstrapInput,
   retainedSupplement,
@@ -291,6 +294,7 @@ export class RuntimeSessionDispatcher {
   readonly pendingStartSessions = new Set<string>();
   readonly startingSessions = new Set<string>();
   readonly deferredBootstraps = new Map<string, RuntimeLaunchPrompt>();
+  private readonly restoredNoteSessions = new Set<string>();
   readonly heldSkipTurnMessages = new Map<string, (string | RuntimeLaunchPrompt)[]>();
   /** Stateless observer deliveries waiting for the observer's live turn to end, per session. */
   readonly statelessObservationWaits = new Map<string, { prompts: RuntimeLaunchPrompt[]; since: number }>();
@@ -2108,6 +2112,8 @@ export class RuntimeSessionDispatcher {
           );
           if (current.length) this.heldSkipTurnMessages.set(sessionName, current);
           else this.heldSkipTurnMessages.delete(sessionName);
+          const owner = current.find((note) => typeof note !== "string" && note[heldNoteId]);
+          if (owner && typeof owner !== "string") this.checkpointWaitingNotes(sessionName, owner);
         }
         if (bootstrapBeforeAdmission) this.deferredBootstraps.set(sessionName, bootstrapBeforeAdmission);
       }
@@ -3178,6 +3184,31 @@ export class RuntimeSessionDispatcher {
     };
   }
 
+  private restoreWaitingNotes(name: string): void {
+    if (!this.options.bootstrapState) return;
+    const key = getSessionByName(name)?.sessionKey ?? name;
+    if (this.restoredNoteSessions.has(key)) return;
+    const root = retainedBootstrap(key);
+    if (root?.admitted && root.item.metadata.sessionName === name) {
+      const notes = waitingBootstrapNotes(key, root.receipt).map(({ id, prompt }) =>
+        this.bindBootstrapInput(name, { ...prompt, [heldNoteId]: id }, { original: prompt, dependency: root.receipt }),
+      );
+      if (notes.length) this.heldSkipTurnMessages.set(name, [...notes, ...(this.heldSkipTurnMessages.get(name) ?? [])]);
+    }
+    this.restoredNoteSessions.add(key);
+  }
+
+  private checkpointWaitingNotes(name: string, owner: RuntimeLaunchPrompt): void {
+    const receipt = owner[bootstrapBinding]?.dependency;
+    if (!receipt || !owner[heldNoteId]) return;
+    const ids = (this.heldSkipTurnMessages.get(name) ?? []).flatMap((note) =>
+      typeof note !== "string" && note[bootstrapBinding]?.dependency === receipt && note[heldNoteId]
+        ? [note[heldNoteId]]
+        : [],
+    );
+    recordLocalInboxSystemEvent(receipt, "bootstrap_notes_waiting", { ids });
+  }
+
   private holdSkipTurnMessage(
     sessionName: string,
     prompt: RuntimeLaunchPrompt,
@@ -3211,11 +3242,13 @@ export class RuntimeSessionDispatcher {
           commands: prompt.commands,
         },
       );
+    this.restoreWaitingNotes(sessionName);
     const held = [
       ...(this.heldSkipTurnMessages.get(sessionName) ?? []),
       prompt[bootstrapBinding] ? prompt : prompt.prompt,
     ];
     this.heldSkipTurnMessages.set(sessionName, held);
+    this.checkpointWaitingNotes(sessionName, prompt);
     recordRuntimeTraceEvent({
       sessionKey: sessionEntry?.sessionKey ?? sessionName,
       sessionName,
@@ -3247,6 +3280,7 @@ export class RuntimeSessionDispatcher {
     if (promptRunsOnlyItsOwnText(prompt) || (prompt[bootstrapBinding] && !prompt[retainedSupplement])) {
       return prompt;
     }
+    this.restoreWaitingNotes(sessionName);
     const held = this.heldSkipTurnMessages.get(sessionName);
     if (!held) {
       return prompt;
@@ -3266,8 +3300,12 @@ export class RuntimeSessionDispatcher {
     if (independent.length) this.heldSkipTurnMessages.set(sessionName, independent);
     else this.heldSkipTurnMessages.delete(sessionName);
     if (!text.length) return prompt;
+    const notes = consumed.flatMap(({ note }) => (typeof note === "string" ? [] : [note]));
+    const owner = notes.find((note) => note[heldNoteId]);
+    if (owner) this.checkpointWaitingNotes(sessionName, owner);
     return {
       ...prompt,
+      ...(notes.length ? { [boundNotes]: notes } : {}),
       _runtimePrompt: combineSessionSurfacePromptContents([...text, resolveRuntimePromptText(prompt)]),
     };
   }
@@ -3997,6 +4035,7 @@ export function canUseNativeRuntimeSteer(
   return (
     barrier === "after_tool" &&
     !prompt?.[retainedSupplement] &&
+    !prompt?.[boundNotes] &&
     !hasIsolatedRuntimeTurnEnvelope(prompt) &&
     // Nothing is injected into a running trigger turn that lends its owner's authority.
     !triggerAuthorityLendsOwner(session.currentTurnAuthority?._triggerAuthority) &&
