@@ -1,3 +1,4 @@
+import { getHistory } from "../db.js";
 import { dbCreateTask, dbDispatchTask, dbCompleteTask, dbGetTask } from "../tasks/task-db.js";
 import { spawn, sleep, sleepSync } from "bun";
 import { recoverDaemonRestart } from "./restart-boot.js";
@@ -1349,6 +1350,121 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
         expect(getDb().query("SELECT outcome FROM daemon_restart_orphan_publications").all()).toEqual([]);
         expect(dbHasDaemonRestartResumeDelivery("new-1", sessionKey)).toBe(false);
       });
+      function oneSlot() {
+        return new RuntimeSessionDispatcher({
+          instanceId: "admission",
+          maxConcurrentSessions: 1,
+          interactiveReservedSessions: 0,
+          crashRecovery: { acceptingDeliveries: true } as never,
+          safeEmit: async () => {},
+          notifyRuntimeRecoveryExhausted: async () => {},
+          getConfigModel: () => "test",
+        });
+      }
+      async function uncertainQueue() {
+        let queued!: RuntimeLaunchPrompt;
+        let ack!: () => void;
+        const s = scenario({
+          approval: true,
+          successor: true,
+          task: true,
+          onPublish: async (name, _id, payload, confirm) => {
+            if (name !== sessionName) return;
+            queued = payload!;
+            ack = confirm!;
+            throw new Error("unknown transport outcome");
+          },
+        });
+        await s.boot();
+        s.settle();
+        await s.tick();
+        expect(queued).toBeDefined();
+        return { s, queued, ack };
+      }
+      it("B23 leaves the losing restart pending when a peer takes the last slot during preflight", async () => {
+        const { s, queued, ack } = await uncertainQueue();
+        peer(s.now);
+        const cold = oneSlot();
+        // The second session acquires the actual slot synchronously while the first awaits routing.
+        const incoming = cold.handlePromptImmediate(sessionName, queued);
+        const winner = cold as unknown as {
+          reserveRuntimeSessionStart(name: string, prompt: RuntimeLaunchPrompt): Promise<boolean>;
+        };
+        const acquired = winner.reserveRuntimeSessionStart("peer", { prompt: "peer" });
+        const [result] = await Promise.allSettled([incoming, acquired]);
+        expect(await acquired).toBe(true);
+        expect(result.status === "rejected" && result.reason.constructor.name).toBe("RuntimeStartCapacityError");
+        expect(dbListPendingRestartAcks()[0]?.awaitingConfirmationSince).toBeGreaterThan(0);
+        expect(cold.stashedMessages.has(sessionName)).toBe(false);
+        await s.tick();
+        expect(reports()).toEqual([]);
+        ack();
+        await s.tick();
+        expect(reports()).toMatchObject([{ id: "lost", reason: "reported_by_restart_turn" }]);
+      });
+      it.each(["paired", "reserved", "starting", "pending", "live-key", "live-agent"] as const)(
+        "B24 fences a restart from a reused name or unknown start (%s)",
+        async (mode) => {
+          const cold = oneSlot();
+          let queued!: RuntimeLaunchPrompt;
+          if (mode === "reserved" || mode === "starting" || mode === "pending") {
+            queued = (await uncertainQueue()).queued;
+          } else {
+            const s = scenario({
+              ackOnly: true,
+              onPublish: async (name, _id, payload) => {
+                if (name === sessionName) queued = payload!;
+              },
+            });
+            await s.boot();
+            expect(queued._daemonRestartResume?.reservationOwner).toBeUndefined();
+            if (mode.startsWith("live")) {
+              const live = s.f.dispatcher.streamingSessions.get(sessionName)!;
+              Object.assign(
+                live,
+                { pendingMessages: [] },
+                mode === "live-key" ? { sessionKey: peerKey } : { agentId: "another" },
+              );
+              cold.streamingSessions.set(sessionName, live);
+            }
+          }
+          if (mode === "starting") cold.startingSessions.add(sessionName);
+          if (mode === "pending") cold.pendingStartSessions.add(sessionName);
+          const starts: string[] = [];
+          Object.assign(cold, { startStreamingSession: async (name: string) => starts.push(name) });
+          const before = getHistory(sessionName);
+          const incoming = cold.handlePromptImmediate(sessionName, queued);
+          if (mode === "paired" || mode === "reserved") {
+            renameSessionName(sessionKey, "retired");
+            getOrCreateSession(peerKey, "dev", state, { name: sessionName });
+          }
+          const [outcome] = await Promise.allSettled([incoming]);
+          expect(starts).toEqual([]);
+          expect(cold.stashedMessages.size).toBe(0);
+          expect(cold.streamingSessions.get(sessionName)?.pendingMessages ?? []).toEqual([]);
+          expect(getHistory(sessionName)).toEqual(before);
+          if (mode !== "paired" && !mode.startsWith("live"))
+            expect(dbListPendingRestartAcks()[0]?.awaitingConfirmationSince).toBeGreaterThan(0);
+          if (mode === "starting" || mode === "pending" || mode.startsWith("live"))
+            expect(outcome.status).toBe("rejected");
+        },
+      );
+      it("N10 closes an ordinary orphan claim after journal refusal before send", async () => {
+        const s = scenario({ partialStop: true, expired: true, ordinaryResume: true });
+        getDb().exec(
+          "CREATE TEMP TRIGGER refuse_orphan BEFORE INSERT ON daemon_restart_pending_acks BEGIN SELECT RAISE(ABORT,'no journal'); END",
+        );
+        try {
+          await s.boot("other");
+          expect(s.events).toEqual([]);
+          expect(getRuntimeRecoveryClaimByCandidate("attempt:" + s.f.attemptId)).toMatchObject({
+            status: "failed",
+            result: { delivered: false },
+          });
+        } finally {
+          getDb().exec("DROP TRIGGER refuse_orphan");
+        }
+      });
       it.each(["expired", "committed", "agent", "key", "capacity"] as const)(
         "checks admission before hydrating deferred work (%s)",
         async (mode) => {
@@ -1401,7 +1517,9 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
             await expect(s.f.publish(sessionName, queued)).rejects.toThrow("occupied by another runtime");
           }
           expect(s.f.messages).toEqual([]);
-          if (mode !== "committed") {
+          if (mode === "committed") {
+            expect(reports()).toMatchObject([{ id: "lost", reason: "reported_by_restart_turn" }]);
+          } else {
             expect(dbListPendingRestartAcks()[0]?.awaitingConfirmationSince).toBeGreaterThan(0);
             expect(reports()).toEqual([]);
           }
