@@ -23,6 +23,7 @@
  * - a turn that was itself a restart resume gets a notice instead, so a turn
  *   that brings the daemon down cannot loop.
  */
+import { isSessionPromptPublishTimeoutError } from "../omni/session-stream.js";
 import { getSession } from "../router/sessions.js";
 import { logger } from "../utils/logger.js";
 import {
@@ -231,6 +232,11 @@ export function buildOrphanedRestartTurnInput(input: {
     verdict.authority,
     sourceRecord ? normalizeRestartResumeSource(sourceRecord) : undefined,
   );
+}
+
+/** Only a lost publish acknowledgement can leave a wake in the stream. */
+export function classifyOrphanedRestartPublishFailure(error: unknown): "uncertain" | false {
+  return isSessionPromptPublishTimeoutError(error) && error.mayHaveRun ? "uncertain" : false;
 }
 
 interface RecoveryPlan {

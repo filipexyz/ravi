@@ -1,9 +1,11 @@
+import { SessionPromptPublishTimeoutError } from "../omni/session-stream.js";
 import * as modelBrokerPlanning from "./model-broker-planning.js";
 import { RuntimePromptSubscription } from "./prompt-subscription.js";
 import { buildChannelTurnOrigin, buildSessionRelayTurnOrigin } from "./turn-origin.js";
 import { createRuntimeBootEpoch, createRuntimeTurnAttempt, getRuntimeTurnAttempt } from "./crash-recovery-store.js";
 import {
   buildOrphanedRestartTurnInput,
+  classifyOrphanedRestartPublishFailure,
   createLedgerOrphanedRestartTurnDeps,
   recoverOrphanedRestartTurns,
 } from "./restart-turn-recovery.js";
@@ -615,12 +617,16 @@ describe("a session whose start finds the credential pool empty", () => {
     "claimed",
     "applied",
     "uncertain",
+    "connect",
+    "infrastructure",
+    "budget",
     "failed",
     "closed",
     "close before yield",
     "other id",
     "other epoch",
   ] as const)("verifies an orphaned first turn without a shutdown snapshot, %s", async (mode) => {
+    const noSend = mode === "failed" || mode === "connect" || mode === "budget" || mode === "infrastructure";
     const receipt = admittedRoot();
     const now = Date.now();
     const startedAt = now - 135_000;
@@ -681,11 +687,23 @@ describe("a session whose start finds the credential pool empty", () => {
               verdict,
             });
             if (mode === "claimed") await send();
-            return mode === "uncertain" ? "uncertain" : mode !== "failed";
+            if (mode === "failed") return classifyOrphanedRestartPublishFailure(new Error("refused"));
+            if (mode === "uncertain" || mode === "connect" || mode === "budget" || mode === "infrastructure") {
+              return classifyOrphanedRestartPublishFailure(
+                new SessionPromptPublishTimeoutError({
+                  phase: mode === "uncertain" ? "publish" : mode,
+                  attempts: mode === "uncertain" ? 1 : 0,
+                  messageId: undefined,
+                  waitedMs: 1000,
+                  cause: new Error("timeout"),
+                }),
+              );
+            }
+            return true;
           },
         },
       );
-      if (mode === "uncertain" || mode === "failed") {
+      if (mode === "uncertain" || noSend) {
         expect(outcome.resumed).toEqual([]);
         expect(outcome.skipped).toMatchObject([
           { reason: mode === "uncertain" ? "publish_uncertain" : "publish_failed" },
@@ -693,7 +711,7 @@ describe("a session whose start finds the credential pool empty", () => {
       } else expect(outcome.resumed).toEqual(["main"]);
       if (mode !== "claimed") await send();
       expect(ack).toHaveBeenCalledTimes(1);
-      if (closed || mode === "failed" || mode === "other id" || mode === "other epoch") {
+      if (closed || noSend || mode === "other id" || mode === "other epoch") {
         expect(start).not.toHaveBeenCalled();
         expect(dispatcher.stashedMessages.has("main")).toBe(false);
         return;
@@ -1031,7 +1049,47 @@ describe("a session whose start finds the credential pool empty", () => {
     }
   });
 
-  it.each(["ordinary", "bound", "archived tail"])(
+  it("keeps only the unaccepted suffix when task release fails after the first start", async () => {
+    const dispatcher = heldDispatcher();
+    const queued = ["first", "second"].map((text) => {
+      const wake = buildDaemonRestartResumePrompt({
+        restartEpoch: text,
+        sessionKey: SESSION_KEY,
+        reason: "test",
+        mode: "pending_only",
+      });
+      const follow = { prompt: text, deliveryBarrier: "after_task" as const };
+      return {
+        prompt: { ...wake, ...follow, _resumeStashedMessages: true },
+        restartMessages: [{ ...createQueuedRuntimeUserMessage(follow), pendingId: text }],
+      };
+    });
+    dispatcher.deferredAfterTaskStarts.set("main", [...queued]);
+    const accepted: string[] = [];
+    let fail = true;
+    spyOn(dispatcher, "startStreamingSession").mockImplementation(async () => {
+      const pending = dispatcher.stashedMessages.get("main")!;
+      if (fail && accepted.length) {
+        fail = false;
+        throw new Error("second start refused");
+      }
+      accepted.push(...pending.map((entry) => entry.pendingId!));
+      dispatcher.stashedMessages.delete("main");
+    });
+    const release = () => dispatcher.startDeferredAfterTaskSessionIfDeliverable("main");
+    try {
+      await expect(release()).rejects.toThrow("second start refused");
+      expect(dispatcher.deferredAfterTaskStarts.get("main")).toEqual([queued[1]!]);
+      expect(dispatcher.stashedMessages.has("main")).toBe(false);
+      await Promise.all([release(), release()]);
+      expect(accepted).toEqual(["first", "second"]);
+      expect(dispatcher.deferredAfterTaskStarts.has("main")).toBe(false);
+    } finally {
+      dispatcher.stopPoolReclaimer();
+    }
+  });
+
+  it.each(["ordinary", "bound", "archived tail", "launch refused", "validation failed"])(
     "releases a pending-only successor once after a task, %s",
     async (kind) => {
       const state = () => "active" as const;
@@ -1109,10 +1167,25 @@ describe("a session whose start finds the credential pool empty", () => {
         ).toBe("pending_only");
         if (tailRoot) markLocalInboxItem(tailRoot, "archived");
         dbCompleteTask(blocker.id, { ...assignment, message: "done" });
-        await dispatcher.startDeferredAfterTaskSessionIfDeliverable("main");
-        await dispatcher.startDeferredAfterTaskSessionIfDeliverable("main");
-        expect(launch).toHaveBeenCalledTimes(1);
-        expect(launch.mock.calls[0]?.[1][bootstrapBinding]?.dependency).toBe(dependency);
+        const release = () => dispatcher.startDeferredAfterTaskSessionIfDeliverable("main");
+        if (kind === "launch refused" || kind === "validation failed") {
+          const saved = dispatcher.deferredAfterTaskStarts.get("main")![0]!.restartMessages![0]!;
+          if (kind === "launch refused") launch.mockRejectedValueOnce(new Error("launch refused"));
+          else
+            saved.refreshBoundNotes = () => {
+              throw new Error("validation failed");
+            };
+          await expect(release()).rejects.toThrow(kind);
+          expect(dispatcher.deferredAfterTaskStarts.get("main")?.[0]?.restartMessages?.[0]).toBe(saved);
+          expect(dispatcher.stashedMessages.has("main")).toBe(false);
+          delete saved.refreshBoundNotes;
+          await send();
+          expect(dispatcher.deferredAfterTaskStarts.get("main")).toHaveLength(1);
+        }
+        await Promise.all([release(), release()]);
+        expect(dispatcher.deferredAfterTaskStarts.has("main")).toBe(false);
+        expect(launch).toHaveBeenCalledTimes(kind === "launch refused" ? 2 : 1);
+        expect(launch.mock.calls.at(-1)?.[1][bootstrapBinding]?.dependency).toBe(dependency);
         const queue = dispatcher.stashedMessages.get("main");
         expect(queue).toHaveLength(1);
         expect(queue?.[0]?.pendingId).toBe(successor.pendingId);

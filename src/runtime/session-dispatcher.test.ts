@@ -2260,6 +2260,33 @@ describe("RuntimeSessionDispatcher native runtime steer", () => {
     ).toBe(false);
   });
 
+  it("keeps a pending-only restart out of native steer even for the active sender", () => {
+    const source = {
+      channel: "whatsapp",
+      accountId: "wa-a",
+      chatId: "g1",
+      actorType: "contact" as const,
+      contactId: "owner",
+    };
+    const session = createStreamingSession({ currentSource: source, pendingMessages: [] });
+    const follow = { prompt: "saved successor", source, deliveryBarrier: "after_tool" as const };
+    const restored = buildStashedRestartPrompt([createQueuedRuntimeUserMessage(follow)])!;
+    const wake = buildDaemonRestartResumePrompt({
+      restartEpoch: "same-sender",
+      sessionKey: "main",
+      reason: "test",
+      mode: "pending_only",
+    });
+    expect(canUseNativeRuntimeSteer(session, "after_tool", follow)).toBe(true);
+    expect(restored.deliveryBarrier).toBe("after_tool");
+    expect(
+      canUseNativeRuntimeSteer(session, "after_tool", {
+        ...restored,
+        _daemonRestartResume: wake._daemonRestartResume,
+      }),
+    ).toBe(false);
+  });
+
   it("never native-steers a durable channel turn envelope", () => {
     const source = {
       channel: "slack",

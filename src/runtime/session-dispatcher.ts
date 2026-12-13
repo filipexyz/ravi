@@ -304,6 +304,7 @@ export class RuntimeSessionDispatcher {
   readonly streamingSessions = new Map<string, RuntimeHostStreamingSession>();
   readonly debounceStates = new Map<string, DebounceState>();
   readonly deferredAfterTaskStarts = new Map<string, DeferredAfterTaskStart[]>();
+  private readonly releasingTaskStarts = new Set<string>();
   readonly pendingStarts: PendingRuntimeSessionStart[] = [];
   readonly startReservations = new Set<string>();
   readonly stashedMessages = new Map<string, RuntimeUserMessage[]>();
@@ -433,6 +434,13 @@ export class RuntimeSessionDispatcher {
     this.reclaimTimer = setInterval(() => {
       if (!this.reclaiming) return;
       this.reclaimNonServingRuntimeSessions();
+      // The task's terminal event need not repeat when capacity comes back.
+      for (const [name, starts] of this.deferredAfterTaskStarts) {
+        if (!starts.some((start) => start.restartMessages?.length)) continue;
+        void this.startDeferredAfterTaskSessionIfDeliverable(name).catch((error) => {
+          log.warn("Could not release deferred restart inputs", { sessionName: name, error });
+        });
+      }
     }, this.reclaimIntervalMs());
     this.reclaimTimer.unref?.();
   }
@@ -1150,31 +1158,50 @@ export class RuntimeSessionDispatcher {
       return;
     }
 
-    this.deferredAfterTaskStarts.delete(sessionName);
-
-    let launch = !this.streamingSessions.has(sessionName);
-    for (const start of queued) {
-      let { prompt, restartMessages } = start;
-      if (restartMessages) {
-        // A held envelope can inherit the binding of the last input. Rebuild
-        // from the surviving atoms so an archived tail cannot veto the head.
-        restartMessages = restartMessages.filter(isCurrentBootstrapInput);
-        for (const message of restartMessages) message.refreshBoundNotes?.(message);
-        const refreshed = buildStashedRestartPrompt(restartMessages);
-        if (!refreshed) continue;
-        prompt = {
-          ...refreshed,
-          _daemonRestartResume: prompt._daemonRestartResume,
-          _modelBrokerTurnId: prompt._modelBrokerTurnId,
-        };
-      }
-      if (launch) {
-        if (restartMessages) appendUniqueRuntimeMessagesToStash(sessionName, restartMessages, this.stashedMessages);
-        await this.startStreamingSession(sessionName, prompt);
+    if (this.releasingTaskStarts.has(sessionName)) return;
+    this.releasingTaskStarts.add(sessionName);
+    try {
+      // Keep the unaccepted suffix visible to snapshots and redelivery. New
+      // arrivals, including work blocked by a new task, wait for their release.
+      let launch = !this.streamingSessions.has(sessionName);
+      for (const start of [...queued]) {
+        if (this.deferredAfterTaskStarts.get(sessionName) !== queued) return;
+        if (start !== first && dbHasActiveTaskForSession(sessionName, start.prompt.taskBarrierTaskId)) return;
+        let { prompt, restartMessages } = start;
+        if (restartMessages) {
+          restartMessages = restartMessages.filter(isCurrentBootstrapInput);
+          for (const message of restartMessages) message.refreshBoundNotes?.(message);
+          // An archived tail must not veto the remaining inputs.
+          const refreshed = buildStashedRestartPrompt(restartMessages);
+          if (!refreshed) {
+            queued.shift();
+            continue;
+          }
+          prompt = {
+            ...refreshed,
+            _daemonRestartResume: prompt._daemonRestartResume,
+            _modelBrokerTurnId: prompt._modelBrokerTurnId,
+          };
+        }
+        if (
+          launch &&
+          !restartMessages &&
+          !this.pendingStartSessions.has(sessionName) &&
+          !this.startingSessions.has(sessionName)
+        ) {
+          await this.startStreamingSession(sessionName, prompt);
+        } else {
+          // Share live routing and the cold start's pre-admission rollback.
+          await this.handlePromptImmediate(sessionName, prompt, undefined, restartMessages);
+        }
+        queued.shift();
         launch = false;
-      } else {
-        await this.handlePromptImmediate(sessionName, prompt, undefined, restartMessages);
       }
+    } finally {
+      if (!queued.length && this.deferredAfterTaskStarts.get(sessionName) === queued) {
+        this.deferredAfterTaskStarts.delete(sessionName);
+      }
+      this.releasingTaskStarts.delete(sessionName);
     }
   }
 
@@ -1739,7 +1766,7 @@ export class RuntimeSessionDispatcher {
           if (afterModelChange !== existing || afterModelChange?.done) {
             // No history has been recorded yet. Re-admit on the replacement
             // instead of retiring or pushing onto the completed handle.
-            await this.handlePromptImmediate(sessionName, prompt, canonicalSessionKey);
+            await this.handlePromptImmediate(sessionName, prompt, canonicalSessionKey, deferredRestartMessages);
             return;
           }
           if (shouldDeferSavedProviderChange(existing)) {
@@ -4321,6 +4348,8 @@ export function canUseNativeRuntimeSteer(
 
   return (
     barrier === "after_tool" &&
+    // A restart envelope represents queued inputs with individual barriers and IDs.
+    !prompt?._daemonRestartResume &&
     !prompt?.[retainedSupplement] &&
     !prompt?.[boundNotes] &&
     !hasIsolatedRuntimeTurnEnvelope(prompt) &&
