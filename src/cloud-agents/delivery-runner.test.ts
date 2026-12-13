@@ -10,7 +10,12 @@ import {
   dbPendingCloudChatQuestion,
 } from "./chat-db.js";
 import type { CloudChatTarget } from "./chat-target.js";
-import { acceptCloudInboxItem, CLOUD_DELIVERY_MAX_ATTEMPTS, CloudDeliveryRunner } from "./delivery-runner.js";
+import {
+  acceptCloudInboxItem,
+  CLOUD_DELIVERY_MAX_ATTEMPTS,
+  CloudDeliveryRunner,
+  type CloudInformSource,
+} from "./delivery-runner.js";
 import {
   createFakeCloudConsole,
   type FakeCloudConsole,
@@ -91,7 +96,7 @@ interface SetupOptions {
 
 function setup(fake: FakeCloudConsole, options: SetupOptions = {}) {
   let offset = 0;
-  const informs: Array<{ session: string; prompt: string; messageId: string; source: CloudChatTarget | null }> = [];
+  const informs: Array<{ session: string; prompt: string; messageId: string; source: CloudInformSource | null }> = [];
   const sent: Array<{ target: CloudChatTarget; message: Record<string, unknown> }> = [];
   const cards: Array<{ threadKey: string; status: string; summary: string | null }> = [];
   const runner = new CloudDeliveryRunner({

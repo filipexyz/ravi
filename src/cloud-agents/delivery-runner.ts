@@ -101,6 +101,9 @@ const RETRY_MAX_MS = 30 * 60_000;
 const BATCH = 25;
 const MESSAGE_MAX_CHARS = 4_000;
 
+/** Conversation address for an internal result, never a human sender. */
+export type CloudInformSource = CloudChatTarget & { actorType: "system" };
+
 export interface CloudDeliveryRunnerDeps {
   intervalMs?: number;
   now?: () => number;
@@ -115,7 +118,7 @@ export interface CloudDeliveryRunnerDeps {
     sessionName: string,
     prompt: string,
     messageId: string,
-    source: CloudChatTarget | null,
+    source: CloudInformSource | null,
   ) => Promise<void>;
   resolveSessionChat?: (sessionName: string) => CloudChatTarget | null;
   deliverToChat?: (
@@ -547,7 +550,7 @@ async function defaultInformSession(
   sessionName: string,
   prompt: string,
   messageId: string,
-  source: CloudChatTarget | null,
+  source: CloudInformSource | null,
 ): Promise<void> {
   await publishSessionPrompt(
     sessionName,
