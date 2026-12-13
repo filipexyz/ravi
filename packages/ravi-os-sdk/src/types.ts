@@ -14236,6 +14236,18 @@ export type DecisionsShowReturn = {
     snapshot: string;
     type: string;
   }>;
+  presentationSummary: ({
+    counts: {
+      closed: number;
+      failed: number;
+      pending: number;
+      sending: number;
+      sent: number;
+      unknown: number;
+    };
+    guidance: string | null;
+    revision: number;
+  }) | null;
 };
 
 /** Input shape for `decisions.supersede`. */

@@ -1,3 +1,4 @@
+import { enqueueDecisionPresentations } from "./schema.js";
 import { runThreadMutation } from "../threads/schema-fence.js";
 import { RuntimeStartCapacityError } from "../runtime/start-admission.js";
 import { randomUUID } from "node:crypto";
@@ -44,6 +45,25 @@ export function decisionDeliveries(decisionId: string): DecisionDelivery[] {
     ({ payload: _payload, transportMessageId: _transport, claimId: _claim, claimUntil: _until, ...publicRow }) =>
       publicRow,
   );
+}
+
+/** Authorized show only. Counts deliberately exclude all recipient and provider identifiers. */
+export function decisionPresentationSummary(decision: Decision) {
+  if (decision.origin.type !== "thread" || decision.ownerType !== "human") return null;
+  // Only answering advances past the question. Retiring an open wait keeps its revision.
+  const revision = decision.answeredAt == null ? decision.revision : decision.revision - 1;
+  const rows = getDb()
+    .query("SELECT state FROM decision_presentations WHERE decision_id=? AND revision=?")
+    .all(decision.id, revision) as { state: string }[];
+  if (!rows.length) return null;
+  const counts = { pending: 0, sending: 0, sent: 0, closed: 0, unknown: 0, failed: 0 };
+  for (const { state } of rows) counts[state as keyof typeof counts]++;
+  const guidance = counts.unknown
+    ? "Verify the existing receipt before taking action. Do not repost."
+    : counts.failed
+      ? "Check the recipient, origin binding and delivery logs. Do not repost."
+      : null;
+  return { revision, counts, guidance };
 }
 
 export interface DecisionDeliveryDeps {
@@ -108,7 +128,17 @@ async function deliver(candidate: DeliveryRow, deps: DecisionDeliveryDeps): Prom
       threadId: record.providerThreadId,
     };
     if (row.kind === "question") {
-      const text = decisionQuestionNotice(decision, { rootIsRaviCard: threadRootIsRaviCard(record) });
+      if (decision.ownerType === "human") {
+        // Hand the adapter two references, never a public text job (even on retry of a frozen notice).
+        // A crash before finish is harmless: the unique key preserves both claims and receipts.
+        decisionWrite((db) => {
+          enqueueDecisionPresentations(db, decision.id, row.revision);
+          finish(row.id, claim, "delivered");
+        });
+        await refreshDecisionCard(row.decisionId, deps);
+        return;
+      }
+      const text = decisionQuestionNotice(decision);
       const job = row.payload
         ? (JSON.parse(row.payload) as ReturnType<typeof buildChannelTextOutboundJob>)
         : buildChannelTextOutboundJob({
@@ -322,21 +352,11 @@ export function resolveUncertainDecisionDelivery(decisionId: string, outcome: st
 }
 
 /**
- * Whether the thread's root is a card the Ravi posted (the only root that can carry decision buttons): its source is
- * `action`. That is fixed for the thread's life, unlike which decisions the card shows at a given moment: the notice is
- * written once and frozen, so it never depends on the card's current state. An `action` thread always has its initial
- * prompt (required at creation), and a delivered question's thread always has its root id (`requireDecisionThread`).
- */
-function threadRootIsRaviCard(record: { source?: string | null }): boolean {
-  return record.source === "action";
-}
-
-/**
  * The thread notice for an open question. A question asked by a wait is the wait's whole report, which reaches
  * the parent session but is not necessarily posted in the thread: the notice keeps its first line (bounded)
  * instead of repeating the full report. The owner is named by role, never by an internal contact id.
  */
-export function decisionQuestionNotice(decision: Decision, options: { rootIsRaviCard?: boolean } = {}): string {
+export function decisionQuestionNotice(decision: Decision): string {
   const askedByWait = Boolean(
     getDb().query("SELECT 1 FROM session_handoffs WHERE decision_id = ? LIMIT 1").get(decision.id),
   );
@@ -348,13 +368,7 @@ export function decisionQuestionNotice(decision: Decision, options: { rootIsRavi
         : "ainda sem responsável";
   const structured = parseDecisionQuestion(decision.ask);
   const title = decision.key === "default" ? "**Decisão pendente**" : `**Decisão pendente: ${decision.key}**`;
-  // A person's question on a thread whose root is a Ravi card may have buttons there, depending on what the card
-  // shows when the person looks (it shows at most five). The notice is frozen when first written, so it says what holds
-  // in every state: the buttons if they are there, else the session that opened the thread.
-  const how =
-    options.rootIsRaviCard && decision.ownerType === "human"
-      ? "Para responder, use os botões desta pergunta no cartão do topo desta thread, se estiverem lá; se não estiverem, fale com a sessão que abriu esta thread."
-      : "Para responder, fale com a sessão que abriu esta thread.";
+  const how = "Para responder, fale com a sessão que abriu esta thread.";
   if (structured) {
     const lines = [title, "", `> ${structured.question}`];
     if (structured.options.length) lines.push("", ...structured.options.map((option) => `- ${option}`));

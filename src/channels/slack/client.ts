@@ -951,6 +951,7 @@ export class SlackWebApiClient {
       ...(options.signal ? { signal: options.signal } : {}),
     });
 
+    if (res.status === 429) throw rateLimitError(method, res.headers);
     const payload = (await res.json()) as T;
     if (!res.ok || payload.ok !== true) {
       const error = payload.error ?? `${res.status} ${res.statusText}`;
@@ -979,7 +980,15 @@ export class SlackWebApiClient {
       signal: options.signal,
     });
 
+    if (res.status === 429) throw rateLimitError(method, res.headers);
     const payload = (await res.json()) as T;
+    // A malformed post or edit acknowledgement does not prove refusal, even if it carries an error name.
+    if (
+      (method === "chat.postMessage" || method === "chat.postEphemeral" || method === "chat.update") &&
+      payload?.ok !== false &&
+      !(res.ok && payload?.ok === true)
+    )
+      throw new Error(`Slack ${method} returned an inconclusive acknowledgement`);
     if (!res.ok || payload.ok !== true) {
       const error = payload.error ?? `${res.status} ${res.statusText}`;
       if (payload.ok === false && options.okErrors?.includes(error)) {
@@ -1081,11 +1090,23 @@ export function slackTransportError(method: string, url: string, error: unknown)
   return new SlackTransportError(method, host, code, error);
 }
 
+/** A rate limit is definitive even when the body is empty, HTML or unrelated JSON. */
+function rateLimitError(method: string, headers: Headers) {
+  const value = headers.get("retry-after")?.trim() ?? "";
+  const delay = /^\d+$/.test(value) ? Number(value) * 1000 : NaN;
+  return new SlackApiError(method, "ratelimited", "HTTP 429", Number.isSafeInteger(delay) ? delay : undefined);
+}
+
 export class SlackApiError extends CliExpectedError {
   readonly method: string;
   readonly slackError: string;
 
-  constructor(method: string, slackError: string, detail: string = slackError) {
+  constructor(
+    method: string,
+    slackError: string,
+    detail: string = slackError,
+    readonly retryAfterMs?: number,
+  ) {
     super(
       `Slack ${method} failed: ${detail}`,
       slackApiErrorCode(slackError),

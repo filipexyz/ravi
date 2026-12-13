@@ -4,6 +4,24 @@ import { mapExecutionErrorToContractError } from "../../cli/agent-contract.js";
 import { SlackApiError, SlackTransportError, SlackWebApiClient, slackApiErrorCode } from "./client.js";
 
 describe("Slack Web API client", () => {
+  for (const body of ["", "busy", JSON.stringify({ ok: false, error: "other" })])
+    it("preserves 429 and Retry-After before parsing " + JSON.stringify(body), async () => {
+      const client = new SlackWebApiClient({
+        appToken: "app",
+        botToken: "bot",
+        fetchImpl: (async () =>
+          new Response(body, { status: 429, headers: { "Retry-After": "127" } })) as unknown as typeof fetch,
+      });
+      await expect(client.viewsOpen({ triggerId: "T123", view: { type: "modal" } })).rejects.toMatchObject({
+        slackError: "ratelimited",
+        retryAfterMs: 127000,
+      });
+      await expect(client.postEphemeral({ channel: "C123", user: "U123", text: "fixture" })).rejects.toMatchObject({
+        slackError: "ratelimited",
+        retryAfterMs: 127000,
+      });
+    });
+
   // E6 (02/12): 635 Socket Mode reconnects and native outbound failures logged only Bun's sentence.
   describe("a call that never reached its host", () => {
     const refused = () =>

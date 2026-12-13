@@ -65,6 +65,7 @@ describe("decisions CLI contract", () => {
       });
       const shown = await command.show(result.decision.id, true);
       expect(shown.history).toHaveLength(2);
+      expect(shown.presentationSummary).toBeNull();
     });
   });
   it("rejects invalid selectors, keys, owners and empty answers before writing", async () => {
@@ -139,6 +140,80 @@ describe("decisions CLI contract", () => {
       expect((error as ContractError).exitCode).toBe(3);
       for (const table of ["decisions", "decision_history", "decision_deliveries"]) {
         expect(getDb().query(`SELECT * FROM ${table}`).all()).toEqual([]);
+      }
+      const asked = await command.ask(
+        undefined,
+        child.childSessionName,
+        "private",
+        "Question",
+        "human:contact-fixture",
+        false,
+        undefined,
+        true,
+        undefined,
+        true,
+      );
+      const { runThreadMutation } = await import("../../threads/schema-fence.js");
+      for (const failure of ["failed", "unknown"]) {
+        runThreadMutation(
+          getDb(),
+          "UPDATE decision_presentations SET state=?,recipient='hidden-recipient',message_id='hidden-receipt' WHERE decision_id=?",
+          failure,
+          asked.decision.id,
+        );
+        const shown = await command.show(asked.decision.id, true);
+        expect(shown.presentationSummary?.counts[failure as "failed" | "unknown"]).toBe(2);
+        expect(shown.presentationSummary?.guidance).toContain("Do not repost");
+        expect(JSON.stringify(shown)).not.toContain("hidden-");
+      }
+      const { retireDecisionForWait, answerDecisionRecord, supersedeDecisionRecord } = await import(
+        "../../decisions/store.js"
+      );
+      const askPrivate = (key: string, question: string) =>
+        command.ask(
+          undefined,
+          child.childSessionName,
+          key,
+          question,
+          "human:contact-fixture",
+          false,
+          undefined,
+          true,
+          undefined,
+          true,
+        );
+      const id = asked.decision.id;
+      expect(retireDecisionForWait(id, "withdrawn")).toBe(true);
+      const retired = await command.show(id, true);
+      expect(retired.presentationSummary).toMatchObject({ revision: 1, counts: { unknown: 2 } });
+      expect(retired.presentationSummary?.guidance).toContain("Do not repost");
+      for (const key of ["withdrawn", "answered"]) {
+        const first = await askPrivate(key, "First?");
+        const second = await askPrivate(key, "Second?");
+        const current = second.decision.id;
+        expect(current).toBe(first.decision.id);
+        expect(second.decision.revision).toBe(2);
+        runThreadMutation(
+          getDb(),
+          "UPDATE decision_presentations SET state='failed' WHERE decision_id=? AND revision=2",
+          current,
+        );
+        if (key === "withdrawn") {
+          expect(retireDecisionForWait(current, "withdrawn")).toBe(true);
+        } else {
+          answerDecisionRecord(current, "Yes");
+          expect((await command.show(current, true)).presentationSummary).toMatchObject({
+            revision: 2,
+            counts: { failed: 2 },
+          });
+          const replacement = await askPrivate("replacement", "Instead?");
+          answerDecisionRecord(replacement.decision.id, "No");
+          supersedeDecisionRecord(current, replacement.decision.id, "fixture");
+        }
+        expect((await command.show(current, true)).presentationSummary).toMatchObject({
+          revision: 2,
+          counts: { failed: 2 },
+        });
       }
     });
   });
