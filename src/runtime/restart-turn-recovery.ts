@@ -437,16 +437,11 @@ export async function recoverOrphanedRestartTurns(
       : planRecovery(input.restartEpoch, attempt, sessionName, deps);
     return { sessionName, plan };
   };
-  // Ordinary restarts retain their batch plan. For a paired update, the
-  // previous delivery may have renamed another session, started a newer
-  // attempt or opened a wait. Resolve at the claim boundary instead.
-  const candidates = [...superseded, ...newestBySession.values()].map((attempt) => ({
-    attempt,
-    initial: deps.updatePredecessorPid ? undefined : resolve(attempt),
-  }));
-  for (const { attempt, initial } of candidates) {
+  // Each previous publish yielded to other sessions. Resolve the live
+  // owner and eligibility at this claim, including on ordinary restarts.
+  for (const attempt of [...superseded, ...newestBySession.values()]) {
     try {
-      const { sessionName, plan } = initial ?? resolve(attempt);
+      const { sessionName, plan } = resolve(attempt);
       deps.recordCandidate({
         recoveryRunId,
         attempt,

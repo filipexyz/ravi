@@ -576,7 +576,13 @@ export type DaemonRestartSessionEventOutcome =
   | { status: "already_delivered" }
   | { status: "skipped_terminal_task" }
   | {
-      status: "delivered" | "failed" | "receipt_pending";
+      status: "delivered" | "receipt_pending";
+      deliveryKind: DaemonRestartDeliveryKind;
+      decision: CrashRecoveryRestartResumeDecision;
+    }
+  | {
+      status: "failed";
+      mayHaveRun: boolean;
       deliveryKind: DaemonRestartDeliveryKind;
       decision: CrashRecoveryRestartResumeDecision;
     };
@@ -734,7 +740,8 @@ export async function deliverDaemonRestartSessionEvent(
     await deps.publish(sessionName, payload);
   } catch (error) {
     log.error("Failed to publish restart event; leaving it unrecorded", { ...eventContext, error });
-    return { status: "failed", deliveryKind, decision };
+    const mayHaveRun = (error as { mayHaveRun?: boolean } | null)?.mayHaveRun !== false;
+    return { status: "failed", deliveryKind, decision, mayHaveRun };
   }
 
   try {

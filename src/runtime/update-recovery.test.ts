@@ -944,8 +944,15 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
           expect(reports()).toEqual([]);
           await s.tick();
           expect(dbListPendingRestartAcks().map((a) => a.restartEpoch)).toEqual([first, second]);
+          // A clock correction reverses timestamps across the two acceptances.
+          getDb()
+            .query(
+              "UPDATE daemon_restart_pending_acks SET acknowledged_at=CASE WHEN restart_epoch=? THEN ? ELSE ? END WHERE session_key=?",
+            )
+            .run(first, s.now + 9000, s.now + 1000, sessionKey);
           await s.boot("other");
           expect(reports()).toEqual([]);
+          expect(dbListPendingRestartAcks().map((a) => a.deliveredAt)).toEqual([s.now + 9000, s.now + 1000]);
         } finally {
           getDb().exec("DROP TRIGGER reject_first");
         }
@@ -957,45 +964,256 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
         expect(dbListPendingRestartAcks()).toEqual([]);
         expect(s.attempts).toEqual([first, second].map((e) => "update:" + e + ":" + sessionKey));
       });
-      it("keeps the prior ACK ahead of a renamed ordinary caller across boots", async () => {
-        const s = scenario({ approval: true, successor: true, task: true });
-        const epoch = s.f.snapshot.restartEpoch;
-        await s.boot();
-        s.settle();
-        getDb().exec(`CREATE TEMP TRIGGER reject_old BEFORE INSERT ON daemon_restart_resume_deliveries
+      it.each(["timer", "next", "during", "repeated"] as const)(
+        "keeps the prior ACK ahead of a renamed ordinary caller across boots (%s)",
+        async (repair) => {
+          const s = scenario({ approval: true, successor: true, task: true });
+          const epoch = s.f.snapshot.restartEpoch;
+          await s.boot();
+          s.settle();
+          getDb().exec(`CREATE TEMP TRIGGER reject_old BEFORE INSERT ON daemon_restart_resume_deliveries
           WHEN NEW.restart_epoch <> 'new-2' BEGIN SELECT RAISE(ABORT,'old receipt'); END`);
-        try {
+          try {
+            await s.tick();
+            expect(s.events).toEqual(["queue"]);
+            expect(dbListPendingRestartAcks()).toMatchObject([
+              { restartEpoch: epoch, sessionKey, bootStartedAt: s.now + 1 },
+            ]);
+            newTask("new", s.now + 1);
+            renameSessionName(sessionKey, "renamed");
+            await s.boot("renamed");
+            expect(s.events).toEqual(["queue", "notice"]);
+            if (repair === "timer") {
+              expect(dbListPendingRestartAcks()).toMatchObject([
+                { restartEpoch: epoch, sessionKey, bootStartedAt: s.now + 1 },
+                { restartEpoch: "new-2", sessionKey, sessionName: "renamed", agentId: "dev", bootStartedAt: s.now + 2 },
+              ]);
+            }
+            if (repair === "during" || repair === "repeated") {
+              await s.boot("other");
+              if (repair === "repeated") await s.boot("other");
+            }
+            expect(reports()).toEqual([]);
+            await s.tick();
+            expect(dbHasDaemonRestartResumeDelivery(epoch, sessionKey)).toBe(false);
+            expect(reports()).toEqual([]);
+          } finally {
+            getDb().exec("DROP TRIGGER reject_old");
+          }
+          if (repair === "next") await s.boot("other");
           await s.tick();
-          expect(s.events).toEqual(["queue"]);
-          expect(dbListPendingRestartAcks()).toMatchObject([
-            { restartEpoch: epoch, sessionKey, bootStartedAt: s.now + 1 },
-          ]);
-          newTask("new", s.now + 1);
-          renameSessionName(sessionKey, "renamed");
-          await s.boot("renamed");
+          expect(dbHasDaemonRestartResumeDelivery(epoch, sessionKey)).toBe(true);
+          expect(dbGetDaemonRestartResumeDelivery("new-2", sessionKey)).toMatchObject({
+            sessionName: "renamed",
+            deliveryKind: "notice",
+          });
+          expect(dbListPendingRestartAcks()).toEqual([]);
+          const expected = [
+            { owner: sessionKey, id: "lost", epoch, reason: "reported_by_restart_turn" },
+            { owner: sessionKey, id: "new", epoch: "new-2", reason: "reported_by_restart_turn" },
+          ];
+          expect(reports()).toEqual(expected);
+          await s.boot("other");
+          await s.tick();
+          expect(reports()).toEqual(expected);
+          expect(s.attempts).toEqual(["update:" + epoch + ":" + sessionKey]);
           expect(s.events).toEqual(["queue", "notice"]);
-          expect(dbHasDaemonRestartResumeDelivery("new-2", sessionKey)).toBe(true);
-          expect(reports()).toEqual([]);
-          await s.tick();
-          expect(dbHasDaemonRestartResumeDelivery(epoch, sessionKey)).toBe(false);
-          expect(reports()).toEqual([]);
-        } finally {
-          getDb().exec("DROP TRIGGER reject_old");
+        },
+      );
+
+      function ordinarySnapshot(now: number) {
+        dbUpsertDaemonRestartEpoch({ restartEpoch: "new-1", reason: "manual" });
+        dbRecordDaemonRestartSessionSnapshot({
+          restartEpoch: "new-1",
+          sessionKey,
+          sessionName,
+          agentId: "dev",
+          activity: "active",
+          nonIdle: true,
+          stoppedAt: now,
+          lastActivityAt: now,
+          pendingMessages: [],
+          metadata: {},
+        });
+      }
+
+      it.each([
+        "batch",
+        "lease",
+        "caller",
+        "snapshot",
+        "deferredCaller",
+        "transfer",
+        "expiry",
+        "callerTransfer",
+        "callerExpiry",
+      ] as const)("targets the live ordinary owner during another orphan ACK (%s)", async (mode) => {
+        const caller = ["caller", "snapshot", "deferredCaller", "callerTransfer", "callerExpiry"].includes(mode);
+        const deferred = mode === "lease" || mode === "deferredCaller";
+        const transfer = mode === "transfer" || mode === "callerTransfer";
+        const expiry = mode === "expiry" || mode === "callerExpiry";
+        const replacement = "agent:dev:test:replacement";
+        const calls: string[][] = [];
+        const s = scenario({
+          partialStop: !caller || deferred,
+          expired: !deferred,
+          task: mode !== "caller",
+          onPublish: async (name, id) => {
+            if (name === "other") return;
+            calls.push([name, id ?? "notice"]);
+            if (id !== "orphan:peer-attempt") return;
+            if (transfer) getDb().query("UPDATE sessions SET agent_id='main' WHERE session_key=?").run(sessionKey);
+            else if (expiry)
+              getDb()
+                .query("UPDATE sessions SET ephemeral=1,expires_at=? WHERE session_key=?")
+                .run(Date.now() - 1, sessionKey);
+            else {
+              renameSessionName(sessionKey, "renamed");
+              getOrCreateSession(replacement, "dev", state, { name: sessionName });
+            }
+          },
+        });
+        const first = s.f.snapshot.restartEpoch;
+        getOrCreateSession(peerKey, "dev", state, { name: "peer" });
+        const start = getRuntimeTurnAttempt("attempt-" + first)!.startedAt + 1;
+        createRuntimeTurnAttempt({
+          attemptId: "peer-attempt",
+          turnId: "peer-turn",
+          runId: "peer-run",
+          bootEpoch: "boot-" + first,
+          sessionKey: peerKey,
+          sessionName: "peer",
+          agentId: "dev",
+          provider: "codex",
+          model: "test",
+          startedAt: start,
+          lastHeartbeatAt: start,
+          leaseExpiresAt: start + 60000,
+          requestBlobSha256: "peer",
+          originKind: "human",
+          deliveryBarrier: "after_response",
+          pendingIds: [],
+          metadata: { [RESTART_TURN_AUTHORITY_METADATA_KEY]: { v: 1 } },
+        });
+        recordSessionEvent({
+          sessionKey: peerKey,
+          sessionName: "peer",
+          agentId: "dev",
+          eventType: "background_task.started",
+          eventGroup: "session",
+          timestamp: s.now - 2000,
+          payloadJson: { taskId: "peer-task" },
+        });
+        if (mode === "snapshot" || mode === "callerTransfer" || mode === "callerExpiry") ordinarySnapshot(s.now);
+        await s.boot(caller ? "caller" : "other");
+        if (deferred) {
+          expect(calls).toEqual([]);
+          if (caller)
+            terminalizeRuntimeTurnAttempt({
+              attemptId: "attempt-" + first,
+              status: "complete",
+              completedAt: start + 1,
+            });
+          await s.tick(true);
         }
-        await s.tick();
-        expect(dbHasDaemonRestartResumeDelivery(epoch, sessionKey)).toBe(true);
-        expect(dbListPendingRestartAcks()).toEqual([]);
+        const eligible = !expiry && !transfer;
         const expected = [
-          { owner: sessionKey, id: "lost", epoch, reason: "reported_by_restart_turn" },
-          { owner: sessionKey, id: "new", epoch: "new-2", reason: "reported_by_restart_turn" },
+          ["peer", "orphan:peer-attempt"],
+          ...(eligible ? [["renamed", caller ? "notice" : "orphan:attempt-" + first]] : []),
         ];
-        expect(reports()).toEqual(expected);
+        expect(calls).toEqual(expected);
+        expect(dbGetDaemonRestartResumeDelivery("new-1", peerKey)).toMatchObject({
+          sessionName: "peer",
+          deliveryKind: "resume",
+        });
+        expect(dbHasDaemonRestartResumeDelivery("new-1", replacement)).toBe(false);
+        if (eligible)
+          expect(dbGetDaemonRestartResumeDelivery("new-1", sessionKey)).toMatchObject({
+            sessionName: "renamed",
+            deliveryKind: caller ? "notice" : "resume",
+          });
+        else expect(dbHasDaemonRestartResumeDelivery("new-1", sessionKey)).toBe(false);
+        const expectedTasks = [
+          ...(eligible && mode !== "caller"
+            ? [{ owner: sessionKey, id: "lost", epoch: "new-1", reason: "reported_by_restart_turn" }]
+            : []),
+          { owner: peerKey, id: "peer-task", epoch: "new-1", reason: "reported_by_restart_turn" },
+        ];
+        expect(reports()).toEqual(expectedTasks);
         await s.boot("other");
         await s.tick();
-        expect(reports()).toEqual(expected);
-        expect(s.attempts).toEqual(["update:" + epoch + ":" + sessionKey]);
-        expect(s.events).toEqual(["queue", "notice"]);
+        expect(calls).toEqual(expected);
+        expect(reports()).toEqual(expectedTasks);
       });
+
+      it.each(["caller", "active", "refused", "unknown", "raw"] as const)(
+        "handles ordinary notice acknowledgement (%s)",
+        async (mode) => {
+          const accepted = mode === "caller" || mode === "active";
+          const inbox: string[] = [];
+          const s = scenario({
+            task: true,
+            onPublish: async (name, id) => {
+              if (name !== sessionName) return;
+              if (id) {
+                inbox.push(id);
+                return;
+              }
+              if (mode !== "refused") inbox.push("notice");
+              if (mode === "raw") throw new Error("transport closed");
+              if (!accepted)
+                throw new SessionPromptPublishTimeoutError({
+                  phase: mode === "refused" ? "connect" : "publish",
+                  attempts: mode === "refused" ? 0 : 1,
+                  messageId: id,
+                  waitedMs: 1000,
+                  cause: new Error("timeout"),
+                });
+            },
+          });
+          ordinarySnapshot(s.now);
+          if (accepted)
+            getDb().exec(
+              "CREATE TEMP TRIGGER reject_own BEFORE INSERT ON daemon_restart_resume_deliveries WHEN NEW.session_key='agent:dev:test:update' AND NEW.restart_epoch='new-1' BEGIN SELECT RAISE(ABORT,'reject own'); END",
+            );
+          try {
+            await s.boot(mode === "caller" ? "caller" : "other");
+            expect(dbHasDaemonRestartResumeDelivery("new-1", sessionKey)).toBe(false);
+            expect(inbox).toEqual(
+              mode === "refused" ? ["native-task:" + sessionName + ":native_task_lost:lost:new-1"] : ["notice"],
+            );
+            if (mode !== "refused") expect(reports()).toEqual([]);
+            if (accepted)
+              expect(dbListPendingRestartAcks()).toMatchObject([
+                { sessionKey, restartEpoch: "new-1", bootStartedAt: s.now + 1, agentId: "dev" },
+              ]);
+          } finally {
+            if (accepted) getDb().exec("DROP TRIGGER reject_own");
+          }
+          await s.tick();
+          expect(dbHasDaemonRestartResumeDelivery("new-1", sessionKey)).toBe(accepted);
+          const unknown = !accepted && mode !== "refused";
+          if (unknown) expect(reports()).toEqual([]);
+          await s.boot("other");
+          await s.tick();
+          expect(inbox).toEqual(
+            unknown
+              ? ["notice", "native-task:" + sessionName + ":native_task_lost:lost:new-2"]
+              : accepted
+                ? ["notice"]
+                : ["native-task:" + sessionName + ":native_task_lost:lost:new-1"],
+          );
+          expect(reports()).toEqual([
+            {
+              owner: sessionKey,
+              id: "lost",
+              epoch: unknown ? "new-2" : "new-1",
+              reason: accepted ? "reported_by_restart_turn" : "daemon_restart",
+            },
+          ]);
+          expect(dbListPendingRestartAcks()).toEqual([]);
+        },
+      );
 
       it.each(["caller", "other"] as const)("restarts idle repair after an ordinary lease for %s", async (caller) => {
         const s = scenario({ partialStop: true, task: true });
