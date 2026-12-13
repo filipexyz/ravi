@@ -74,7 +74,9 @@ No package installation, environment mutation, daemon restart or live-state repa
 
 ## Publication
 
-Run focused tests and the spec/coverage gate with isolated state, then commit on
+Use an independent isolated runner for focused tests and the spec/coverage gate.
+If unavailable, document the gap and verify them in PR CI. Do not clear inherited
+markers to retry a refusal. Commit on
 a work branch with pre-commit enabled. Preview and execute the canonical
 publisher from the publishing Ravi session, or from the operator's terminal with
 the installed CLI, naming the session whose chat receives the CI follow:
