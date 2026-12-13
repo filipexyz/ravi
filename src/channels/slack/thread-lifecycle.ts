@@ -449,7 +449,7 @@ export async function reconcileSlackThreadLifecycle(
 /** Health is rewritten when it changes or once an hour, not on every 30 s tick of a thread that already concluded. */
 const REVIEW_HEALTH_REWRITE_MS = 60 * 60_000;
 
-async function buildReviewLivenessPorts(
+export async function buildReviewLivenessPorts(
   dependencies: SlackThreadLifecycleDependencies,
 ): Promise<ReviewLivenessPorts<SlackThreadLifecycleRecord>> {
   const now = () => dependencies.now?.() ?? Date.now();
