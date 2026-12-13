@@ -1971,6 +1971,12 @@ describe("identical creation attempts from different reply sources", () => {
     expect((await sweep()).pendingResolved).toBe(0);
     expect(dbListTriggers()).toEqual([]);
   });
+  it("normalizes a whitespace-only invocation ID at observation", async () => {
+    await authorize("  \t ", "first");
+    const queue = readPendingGhFollows();
+    expect(queue).toHaveLength(1);
+    expect(queue[0]?.target).not.toHaveProperty("toolUseId");
+  });
   it("keeps an observation without a call ID unconfirmed", async () => {
     await authorize(undefined, "first");
     const first = readPendingGhFollows();

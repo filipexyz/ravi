@@ -12,9 +12,12 @@ import { dbListTriggers } from "../triggers/triggers-db.js";
 import { createCodexRuntimeStartRequest } from "./codex-provider.js";
 import { createGhCreationObserver } from "./gh-creation-result.js";
 import { authorizeGrokAcpPermission, createGrokRuntimeStartRequest } from "./grok-provider.js";
+import { createPiRuntimeProvider, type PiRpcEvent, type PiRpcTransport } from "./pi-provider.js";
 import { createRuntimeHostServices } from "./host-services.js";
 import {
   createPiApprovalHandler,
+  createPiPermissionHooksReadyEvent,
+  parsePiPermissionUiDecisionValue,
   PI_PERMISSION_UI_TITLE,
   resolvePiExtensionUiResponse,
 } from "./pi-tool-permissions.js";
@@ -190,8 +193,9 @@ it("keeps one revision across CLI hook and app-server approval around start", as
   await verifyFollow();
 });
 
-it("keeps the invocation on a rewritten Bash input and the second command authorization", async () => {
+it("tracks the approved Pi rewrite after the original tool start", async () => {
   const { host } = fixture("second");
+  const original = "gh pr create --fill";
   const enabled = spyOn(appHooks, "appToolBeforeHooksOn").mockReturnValue(true);
   const rewrite = spyOn(appHooks, "runAppToolBeforeChain").mockResolvedValue({
     kind: "continue",
@@ -200,27 +204,84 @@ it("keeps the invocation on a rewritten Bash input and the second command author
   });
   try {
     const observe = createGhCreationObserver(sessionKey);
-    const response = await resolvePiExtensionUiResponse(
-      {
-        id: "dialog",
-        method: "confirm",
-        title: PI_PERMISSION_UI_TITLE,
-        message: JSON.stringify({ toolName: "bash", toolCallId: "b", input: { command: "gh pr create --fill" } }),
+    let started = false;
+    let revision: string | undefined;
+    let approved = false;
+    const transport: PiRpcTransport = {
+      start() {},
+      async close() {},
+      async send(request) {
+        return { type: "response", command: request.type, success: true, data: {} };
       },
-      {
-        canUseTool: async (toolName, input, options) => {
-          const result = await host.authorizeToolUse({ toolName, input, ...options });
-          expect(result.approved).toBe(true);
-          const before = readPendingGhFollows();
-          expect(before).toMatchObject([{ target: { toolUseId: "b" } }]);
-          observe(start("b"));
-          return { behavior: "allow", updatedInput: result.updatedInput };
-        },
-        approveRuntimeRequest: createPiApprovalHandler(host),
+      async writeMessage(response) {
+        expect(response.id).toBe("dialog");
+        const decision = parsePiPermissionUiDecisionValue(response.value);
+        expect(decision.allowed).toBe(true);
+        expect(decision.command).toContain(command);
+        expect(readPendingGhFollows()[0]?.revision).toBe(revision);
+        approved = true;
       },
-    );
-    expect(response?.confirmed).toBe(true);
-    observe(end("b"));
+      events: (async function* () {
+        yield createPiPermissionHooksReadyEvent("ready") as PiRpcEvent;
+        const call = { toolName: "bash", toolCallId: "b" };
+        yield { type: "tool_execution_start", ...call, args: { command: original } };
+        yield {
+          type: "extension_ui_request",
+          id: "dialog",
+          method: "input",
+          title: PI_PERMISSION_UI_TITLE,
+          placeholder: JSON.stringify({ version: 1, ...call, input: { command: original } }),
+        };
+        yield {
+          type: "tool_execution_end",
+          ...call,
+          isError: false,
+          result: { content: [{ type: "text", text: url }] },
+        };
+        yield {
+          type: "agent_end",
+          messages: [{ role: "assistant", content: [{ type: "text", text: "ok" }], stopReason: "stop" }],
+        };
+      })(),
+    };
+    const session = createPiRuntimeProvider({ transport }).startSession({
+      prompt: (async function* () {
+        yield {
+          type: "user" as const,
+          message: { role: "user" as const, content: "create" },
+          session_id: "fixture",
+          parent_tool_use_id: null,
+        };
+      })(),
+      model: "openai/gpt-5.5",
+      cwd: root!,
+      abortController: new AbortController(),
+      systemPromptAppend: "",
+      canUseTool: async (toolName, input, options) => {
+        expect(started).toBe(true);
+        const result = await host.authorizeToolUse({ toolName, input, ...options });
+        expect(result.approved).toBe(true);
+        const before = readPendingGhFollows();
+        expect(before).toMatchObject([{ target: { toolUseId: "b" } }]);
+        revision = before[0]?.revision;
+        expect(revision).toBeTruthy();
+        return { behavior: "allow", updatedInput: result.updatedInput };
+      },
+      approveRuntimeRequest: createPiApprovalHandler(host),
+    });
+    for await (const event of session.events) {
+      if (event.type === "tool.started") {
+        expect(event.toolUse).toMatchObject({ id: "b", input: { command: original } });
+        started = true;
+      }
+      if (event.type === "tool.completed") {
+        expect(approved).toBe(true);
+        expect(event.toolUseId).toBe("b");
+      }
+      observe(event);
+    }
+    expect(approved).toBe(true);
+    expect(readPendingGhFollows()).toMatchObject([{ target: { toolUseId: "b", number: 73 } }]);
     await verifyFollow();
   } finally {
     rewrite.mockRestore();
