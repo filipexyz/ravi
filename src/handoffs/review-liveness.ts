@@ -1,5 +1,6 @@
 import {
   briefLens,
+  REVIEW_EXECUTION_POLICY,
   reviewBriefTarget,
   reviewInstructions,
   reviewThreadKey,
@@ -227,6 +228,12 @@ export function buildFallbackBrief(
     start >= 0 && target ? prompt.slice(0, start + 1) + reviewInstructions(target, briefLens(prompt)) : prompt;
   return [
     brief.trimEnd(),
+    ...(brief.includes(REVIEW_EXECUTION_POLICY)
+      ? []
+      : [
+          REVIEW_EXECUTION_POLICY,
+          "Este brief é anterior à regra. Ignore comandos de execução acima e faça apenas leitura estática.",
+        ]),
     "",
     `${REVIEW_FALLBACK_MARKER} (origem ${input.origin}): o primeiro revisor (${input.from}) não concluiu (${input.cause}). Esta é a mesma revisão, no mesmo SHA, em ${input.to}; revise você mesma e termine com o REGISTRO como indicado acima.`,
   ].join("\n");
