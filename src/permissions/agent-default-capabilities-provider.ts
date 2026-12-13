@@ -189,6 +189,11 @@ export function ensureAgentRuntimeCapability(
     explicitOverBreakGlass?: boolean;
     /** Answer what an ensure would do without writing (the `allow` preview). */
     dryRun?: boolean;
+    /**
+     * Preview only: entries the same plan would have written before this one. The preview answers against the ceiling
+     * as the apply will see it, so a capability an earlier item of the plan covers is not promised as a write.
+     */
+    plannedCapabilities?: ReadonlyArray<Pick<ContextCapability, "permission" | "objectType" | "objectId">>;
   } = {},
 ): {
   changed: boolean;
@@ -196,6 +201,10 @@ export function ensureAgentRuntimeCapability(
   runtimePermissions: AgentRuntimePermissionsConfig | null;
   /** Written although a break-glass wildcard the agent holds already reached it. */
   coveredByBreakGlass?: boolean;
+  /** Of `coveredByBreakGlass`: only the agent's `full-access` profile reached it, no explicit entry did. */
+  coveredByProfile?: boolean;
+  /** Preview only: covered because an earlier item of the same plan would write a covering entry. */
+  coveredByPlan?: boolean;
   /** Not written: a named entry under a break-glass wildcard the agent holds (see `namesUnderBreakGlass`). */
   keptBehindBreakGlass?: boolean;
 } {
@@ -214,7 +223,17 @@ export function ensureAgentRuntimeCapability(
   }
 
   const current = getAgentRuntimePermissionsConfigFromDefaults(agent.defaults);
-  const existingCapabilities = explicitCapabilities(current?.capabilities, "existing").map(stripCapabilitySource);
+  const storedCapabilities = explicitCapabilities(current?.capabilities, "existing").map(stripCapabilitySource);
+  // A preview counts what earlier items of the same plan would have written, as the apply will.
+  const existingCapabilities = options.dryRun
+    ? [
+        ...storedCapabilities,
+        ...(options.plannedCapabilities ?? []).flatMap((planned) => {
+          const normalized = normalizeCapabilityInput(planned);
+          return normalized ? [stripCapabilitySource(normalized)] : [];
+        }),
+      ]
+    : storedCapabilities;
   // What the agent holds also through its profile (`full-access` expands to the break-glass wildcards and to
   // use:skill:*, use:tool:*, use:toolgroup:*). It only tells whether break-glass reached the capability, never that the
   // capability is already there: the profile can be taken away, and an explicit grant must outlive it.
@@ -240,7 +259,18 @@ export function ensureAgentRuntimeCapability(
       normalizedCapability.objectId,
     );
   const alreadyCovered = covers(coveringCapabilities);
+  const coveredByPlan =
+    alreadyCovered &&
+    options.dryRun === true &&
+    !covers(
+      options.explicitOverBreakGlass
+        ? storedCapabilities.filter(
+            (existing) => !isBreakGlassCapability(existing) || sameCapability(existing, normalizedCapability),
+          )
+        : storedCapabilities,
+    );
   const coveredByBreakGlass = !alreadyCovered && options.explicitOverBreakGlass === true && covers(heldCapabilities);
+  const coveredByProfile = coveredByBreakGlass && !covers(existingCapabilities);
   // A named entry under a break-glass wildcard (`execute:executable:ssh`) is never written over that wildcard: a
   // person's turn holds the wildcard back but would let the explicit entry through, so writing it would open the
   // command to every person with no chat grant, whoever asked for it. It stays reachable only through the wildcard.
@@ -248,16 +278,24 @@ export function ensureAgentRuntimeCapability(
   // Covered, or kept behind break-glass: nothing to write. A preview answers what the write would be and stops here.
   if (alreadyCovered || keptBehindBreakGlass || options.dryRun) {
     const changed = !alreadyCovered && !keptBehindBreakGlass;
-    return { changed, agent, runtimePermissions: current, coveredByBreakGlass, keptBehindBreakGlass };
+    return {
+      changed,
+      agent,
+      runtimePermissions: current,
+      coveredByBreakGlass,
+      coveredByProfile,
+      coveredByPlan,
+      keptBehindBreakGlass,
+    };
   }
 
   const nextConfig: AgentRuntimePermissionsConfig = {
     ...(current ?? {}),
-    capabilities: [...existingCapabilities, normalizedCapability],
+    capabilities: [...storedCapabilities, normalizedCapability],
   };
   const nextDefaults = buildAgentRuntimePermissionsDefaults(agent.defaults, nextConfig);
   const updated = routerDb.dbRebaseAgentDefaults(agentId, agent.defaults, nextDefaults);
-  return { changed: true, agent: updated, runtimePermissions: nextConfig, coveredByBreakGlass };
+  return { changed: true, agent: updated, runtimePermissions: nextConfig, coveredByBreakGlass, coveredByProfile };
 }
 
 export function ensureAgentCanViewAgent(agentId: string | null | undefined, targetAgentId: string): boolean {

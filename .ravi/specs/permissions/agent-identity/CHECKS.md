@@ -100,13 +100,23 @@
   writable (`caller-cwd.test.ts`). A leading `~` in a CLI path MUST be read as
   the home directory before the check, so the path handed to a worker is the
   one checked.
-- With a break-glass wildcard on the agent, every ceiling path (`allow --to
-  agent`, `allow --to contact --agent`, `resolve` including a held denial relayed
-  from a person's turn, an approved card) MUST write an ordinary capability
-  explicitly, keeping the break-glass entry, and MUST leave a named entry under
-  the wildcard (`execute:executable:<x>`, `admin:system:<x>`) unwritten with the
-  message, the preview included; a person with no grant in another chat MUST
-  stay held from it (`agent-ceiling-explicit.test.ts`).
+- With a break-glass wildcard on the agent, `ensureAgentCeilingCapability`
+  MUST write an ordinary capability explicitly, keeping the break-glass entry,
+  and MUST leave a named entry under the wildcard (`execute:executable:<x>`,
+  `admin:system:<x>`) unwritten with the message. Each caller is checked on what
+  it reaches: `allow --to agent` (preview and apply carry the message),
+  `allow --to contact --agent` and `resolve` of a held denial relayed from a
+  person's turn leave a named executable unwritten, and a person with no grant
+  in another chat stays held from it; `applyPermissionGrant` with intent
+  `exact` (the helper contract, not a card the product sends today) does the
+  same and carries the message in its `agent-ceiling` operation. A named admin
+  entry is refused by `allow`/`resolve` before the ceiling
+  (`FULL_ACCESS_APPROVAL_REQUIRED`); only its preview and the direct call show
+  the message (`agent-ceiling-explicit.test.ts`).
+- The `allow` preview MUST report, per ceiling item, the status the apply
+  gives (`planned` where it writes, `unchanged` where it does not) and write
+  nothing; with overlapping capabilities in either order, what it marks
+  `planned` MUST be exactly what the apply stores (`agent-ceiling-explicit.test.ts`).
 - On an agent `full-access` only through its profile, `allow --to agent
   --capabilities use:skill:<x> --apply` MUST write `use:skill:<x>`, and it MUST
   still be on the ceiling after `agents permissions <agent> bootstrap`; no

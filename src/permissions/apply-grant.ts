@@ -284,11 +284,21 @@ export interface EnsureAgentCeilingInput {
   readonly capability: PermissionCapability;
   /** Preview only: report what the ensure would do and the same message, writing nothing. */
   readonly dryRun?: boolean;
+  /**
+   * Preview only: capabilities earlier items of the same plan would write on this agent. The preview then answers as
+   * the apply will, which sees those writes before this item.
+   */
+  readonly plannedCapabilities?: readonly PermissionCapability[];
 }
 
+/** What the ensure does to the ceiling: writes the entry, finds it covered, or keeps it behind break-glass. */
+export type AgentCeilingEffect = "write" | "covered" | "kept-behind-break-glass";
+
 export interface EnsureAgentCeilingResult {
-  readonly status: "applied" | "unchanged";
+  /** `planned` only for a preview that would write; a preview that would not reports `unchanged`. */
+  readonly status: "applied" | "unchanged" | "planned";
   readonly changed: boolean;
+  readonly effect: AgentCeilingEffect;
   readonly target: string;
   readonly capability: string;
   readonly message: string;
@@ -302,16 +312,19 @@ export function ensureAgentCeilingCapability(input: EnsureAgentCeilingInput): En
   const capability = normalizeGrantCapability(input.capability);
   // Every caller gets the same rule (allow --to agent, the executor ceiling of a contact grant, resolve, an approved
   // card): an ordinary capability that only break-glass covered is written, a named entry under it never is.
+  const dryRun = input.dryRun === true;
   const result = ensureAgentRuntimeCapability(input.agentId, capability, {
     explicitOverBreakGlass: true,
-    dryRun: input.dryRun === true,
+    dryRun,
+    plannedCapabilities: dryRun ? (input.plannedCapabilities ?? []).map(normalizeGrantCapability) : undefined,
   });
   if (!result.agent) {
     throw new Error(`Agent not found: ${input.agentId}`);
   }
   return {
-    status: result.changed ? "applied" : "unchanged",
+    status: result.changed ? (dryRun ? "planned" : "applied") : "unchanged",
     changed: result.changed,
+    effect: result.keptBehindBreakGlass ? "kept-behind-break-glass" : result.changed ? "write" : "covered",
     target: `agent:${input.agentId}`,
     capability: formatCanonicalCapability(capability),
     message: result.keptBehindBreakGlass
@@ -321,12 +334,16 @@ export function ensureAgentCeilingCapability(input: EnsureAgentCeilingInput): En
             : `Para liberar a uma pessoa, conceda no chat dela: ravi permissions allow <perfil> --to contact:<id> --chat <chat> --agent ${input.agentId} --capabilities ${formatCanonicalCapability(capability)} --apply.`
         }`
       : !result.changed
-        ? "Agent runtime ceiling already includes this capability."
+        ? result.coveredByPlan
+          ? "Will not add it: an earlier capability of this plan already covers it."
+          : "Agent runtime ceiling already includes this capability."
         : result.coveredByBreakGlass
-          ? input.dryRun
-            ? "Will add the capability to the agent runtime ceiling explicitly; today only a break-glass wildcard covers it."
-            : "Added capability to agent runtime ceiling explicitly; before, only a break-glass wildcard covered it."
-          : "Added capability to agent runtime ceiling.",
+          ? dryRun
+            ? `Will add the capability to the agent runtime ceiling explicitly; today only ${result.coveredByProfile ? "the agent's full-access profile" : "a break-glass wildcard"} covers it.`
+            : `Added capability to agent runtime ceiling explicitly; before, only ${result.coveredByProfile ? "the agent's full-access profile" : "a break-glass wildcard"} covered it.`
+          : dryRun
+            ? "Will add the capability to the agent runtime ceiling."
+            : "Added capability to agent runtime ceiling.",
   };
 }
 
@@ -445,7 +462,7 @@ function applyPermissionGrantApproved(input: ApplyPermissionGrantInput): ApplyPe
     });
     operations.push({
       kind: "agent-ceiling",
-      status: ceilingResult.status,
+      status: ceilingResult.changed ? "applied" : "unchanged",
       target: ceilingResult.target,
       capability: ceilingResult.capability,
       message: ceilingResult.message,

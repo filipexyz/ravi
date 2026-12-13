@@ -239,9 +239,16 @@ for `contact:<actorId>` in the denied chat plus the executor agent ceiling.
 When the agent already reaches the asked capability only through a
 break-glass wildcard it holds (`admin:system:*`, `execute:executable:*`,
 explicitly or through its `full-access` profile), every
-path that ensures the agent ceiling (`allow --to agent:<id>`, the executor
-ceiling of `allow --to contact:<id> --agent`, `resolve`, an approved grant card)
-follows one rule:
+path that ensures the agent ceiling follows one rule. Those paths all go
+through `ensureAgentCeilingCapability`: `allow --to agent:<id>`, the executor
+ceiling of `allow --to contact:<id> --agent`, `resolve`, and
+`applyPermissionGrant`. In the product today `applyPermissionGrant` is reached by
+the owner-approved `permissions request full-access` card, which grants
+`admin:system:*` (and raises the executor ceiling only when the approved plan
+says so); its `exact` intent is the helper's contract, exercised by tests.
+`allow` and `resolve` refuse any break-glass capability, a named admin entry
+included, with `FULL_ACCESS_APPROVAL_REQUIRED` before the ceiling is touched;
+their preview shows the message below.
 
 - An ordinary capability (`mutate:apps:run`, `use:app:<id>`) MUST be written as
   an explicit entry: it outlives the break-glass and the inventory names its
@@ -260,12 +267,17 @@ follows one rule:
   the preview says the same.
 - A break-glass entry covers only itself when deciding "already includes"; the
   identical explicit entry still counts, so it is never written twice.
+- The preview reports what the apply will do, item by item: it answers each
+  capability against the ceiling the apply will see at that item, counting what
+  earlier items of the same plan write. A capability an earlier item covers is
+  `unchanged` in the preview, as in the apply, never promised as a write.
 - Only explicit entries decide "already includes". The `full-access` profile
   (which expands to the break-glass wildcards and to `use:skill:*`,
   `use:tool:*`, `use:toolgroup:*`) only tells that break-glass reaches the
   capability: an ordinary capability asked on a `full-access` agent is written
   explicitly, so it survives the operator taking the profile away
-  (`ravi agents permissions <agent> bootstrap`).
+  (`ravi agents permissions <agent> bootstrap`). The message says the
+  capability came from the profile, not from a break-glass entry of its own.
 
 `ravi agents permissions <agent>` still sets a ceiling directly, including named
 executables; that path is outside this rule.

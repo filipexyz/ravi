@@ -1313,16 +1313,32 @@ function buildPermissionAllowPlan(input: PermissionAllowInput): PermissionAllowP
       }
     }
   }
+  // The preview walks the plan in the order the apply does and remembers what each item would write per agent, so a
+  // later item that an earlier one covers is reported as the apply will find it.
+  const plannedCeilings = new Map<string, AuthorizationCapability[]>();
   for (const target of targets) {
     if (target.type !== "agent") continue;
     for (const capability of capabilities) {
-      planAgentCapabilityOperation({ agentId: target.id, capability, operations, apply: input.apply });
+      planAgentCapabilityOperation({
+        agentId: target.id,
+        capability,
+        operations,
+        apply: input.apply,
+        plannedCeilings,
+      });
     }
   }
 
   for (const agentId of agentCeilings) {
     for (const capability of capabilities) {
-      planAgentCapabilityOperation({ agentId, capability, operations, apply: input.apply, kind: "agent-ceiling" });
+      planAgentCapabilityOperation({
+        agentId,
+        capability,
+        operations,
+        apply: input.apply,
+        kind: "agent-ceiling",
+        plannedCeilings,
+      });
     }
   }
 
@@ -2937,6 +2953,8 @@ function planAgentCapabilityOperation(input: {
   operations: PermissionAllowOperation[];
   apply: boolean;
   kind?: string;
+  /** Preview only: what earlier items of this plan would write, per agent. */
+  plannedCeilings: Map<string, AuthorizationCapability[]>;
 }): void {
   const capability = formatCanonicalCapability(input.capability);
   if (input.apply) {
@@ -2946,36 +2964,37 @@ function planAgentCapabilityOperation(input: {
     });
     input.operations.push({
       kind: input.kind ?? "agent-profile",
-      status: result.status,
+      status: result.changed ? "applied" : "unchanged",
       target: result.target,
       capability: result.capability,
       message: result.message,
     });
     return;
   }
-  // The preview asks the same ensure without writing, so it warns exactly as the apply will.
-  let preview: { status: string; message: string } | null = null;
+  // The preview asks the same ensure without writing, against the ceiling the apply will see at this item, so it
+  // reports the same status and message as the apply will.
+  const planned = input.plannedCeilings.get(input.agentId) ?? [];
+  let preview: ReturnType<typeof ensureAgentCeilingCapability> | null = null;
   try {
     preview = ensureAgentCeilingCapability({
       agentId: input.agentId,
       capability: input.capability,
       dryRun: true,
+      plannedCapabilities: planned,
     });
   } catch {
-    // no-cause: a preview for an agent that does not exist keeps the generic line; the apply reports the missing agent.
+    // no-cause: the only throw is a missing agent; its preview keeps the generic line and the apply reports it.
     preview = null;
+  }
+  if (preview?.effect === "write") {
+    input.plannedCeilings.set(input.agentId, [...planned, input.capability]);
   }
   input.operations.push({
     kind: input.kind ?? "agent-profile",
-    status: "planned",
+    status: preview && preview.effect !== "write" ? "unchanged" : "planned",
     target: `agent:${input.agentId}`,
     capability,
-    message:
-      preview &&
-      preview.message !== "Added capability to agent runtime ceiling." &&
-      preview.message !== "Agent runtime ceiling already includes this capability."
-        ? `Would ensure agent runtime ceiling includes this capability. ${preview?.message}`
-        : "Would ensure agent runtime ceiling includes this capability.",
+    message: preview?.message ?? "Would ensure agent runtime ceiling includes this capability.",
   });
 }
 

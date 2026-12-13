@@ -15,6 +15,7 @@ import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-
 import {
   ensureAgentRuntimeCapability,
   getAgentRuntimePermissionsConfigFromDefaults,
+  materializeAgentDefaultCapabilities,
   namesUnderBreakGlass,
 } from "./agent-default-capabilities-provider.js";
 import { applyPermissionGrant, ensureAgentCeilingCapability } from "./apply-grant.js";
@@ -51,7 +52,8 @@ const strangerCan = (permission: string, objectType: string, objectId: string) =
   const where = chat();
   const turn = deriveTurnPower({
     agentId: AGENT,
-    capabilities: ceiling(),
+    // The ceiling as a turn sees it: explicit entries and what the profile expands to.
+    capabilities: materializeAgentDefaultCapabilities(AGENT),
     observationCapabilities: [],
     compartment: { type: "chat", id: where.id },
     actorPrincipal: { subjectType: "contact", subjectId: stranger.id },
@@ -65,6 +67,15 @@ const withBreakGlass = (...entries: ContextCapability[]) =>
   runApprovedBreakGlassGrant("test fixture", () => {
     for (const entry of entries) ensureAgentRuntimeCapability(AGENT, entry);
   });
+
+const fullAccessProfile = () =>
+  runApprovedBreakGlassGrant("test fixture", () =>
+    dbUpdateAgent(AGENT, { defaults: { runtimePermissions: { profile: "full-access" } } }),
+  );
+const ceilingOps = (payload: { operations: Array<{ kind: string; status: string; capability?: string }> }) =>
+  payload.operations
+    .filter((op) => op.kind === "agent-profile" || op.kind === "agent-ceiling")
+    .map((op) => ({ capability: op.capability, status: op.status }));
 
 beforeEach(async () => {
   stateDir = await createIsolatedRaviState("ravi-ceiling-explicit-");
@@ -111,7 +122,7 @@ describe("an ordinary capability only break-glass covered is written explicitly"
       capability: cap("mutate", "apps", "run"),
       dryRun: true,
     });
-    expect(direct.status).toBe("applied");
+    expect(direct.status).toBe("planned");
     expect(direct.message).toContain("Will add");
     expect(ceilingKeys()).toEqual(before);
     const payload = new PermissionsCommands().allow(
@@ -124,8 +135,68 @@ describe("an ordinary capability only break-glass covered is written explicitly"
       false,
       true,
     );
-    expect(payload.operations.find((op) => op.kind === "agent-profile")?.status).toBe("planned");
+    const planned = payload.operations.find((op) => op.kind === "agent-profile");
+    expect(planned?.status).toBe("planned");
+    // The public preview carries the same warning the apply will give.
+    expect(planned?.message).toContain("Will add the capability to the agent runtime ceiling explicitly");
     expect(ceilingKeys()).toEqual(before);
+  });
+
+  it("a preview of overlapping capabilities promises only what the apply writes, in either order", () => {
+    const cases = [
+      // Pattern first: it covers the named skill, so only the pattern is written.
+      {
+        agentId: "overlap-pattern-first",
+        caps: "use:skill:review*,use:skill:review-one",
+        written: ["use:skill:review*"],
+      },
+      // Named first: the named skill does not cover the pattern, so both are written.
+      {
+        agentId: "overlap-named-first",
+        caps: "use:skill:review-one,use:skill:review*",
+        written: ["use:skill:review-one", "use:skill:review*"],
+      },
+    ];
+    for (const { agentId, caps, written } of cases) {
+      dbCreateAgent({ id: agentId, cwd: `/tmp/${agentId}` });
+      runApprovedBreakGlassGrant("test fixture", () =>
+        dbUpdateAgent(agentId, { defaults: { runtimePermissions: { profile: "full-access" } } }),
+      );
+      const stored = () =>
+        (getAgentRuntimePermissionsConfigFromDefaults(dbGetAgent(agentId)?.defaults)?.capabilities ?? []).map((c) =>
+          typeof c === "string" ? c : `${c.permission}:${c.objectType}:${c.objectId}`,
+        );
+      const allow = (apply: boolean) =>
+        new PermissionsCommands().allow(
+          `skills-${agentId}`,
+          `agent:${agentId}`,
+          undefined,
+          caps,
+          undefined,
+          undefined,
+          apply,
+          true,
+        );
+      const preview = allow(false);
+      // The preview writes nothing.
+      expect(stored()).toEqual([]);
+      const applied = allow(true);
+      // Item by item, the preview says what the apply did: planned where it wrote, unchanged where it did not.
+      expect(
+        ceilingOps(preview).map((op) => ({ ...op, status: op.status === "planned" ? "applied" : op.status })),
+      ).toEqual(ceilingOps(applied));
+      // What it promised to write is exactly what is now stored.
+      const promised = ceilingOps(preview)
+        .filter((op) => op.status === "planned")
+        .map((op) => op.capability);
+      expect(stored()).toEqual(promised as string[]);
+      expect(stored()).toEqual(written);
+      if (written.length === 1) {
+        expect(preview.operations.find((op) => op.capability === "use:skill:review-one")?.message).toContain(
+          "an earlier capability of this plan already covers it",
+        );
+      }
+    }
   });
 
   it("a full-access profile never counts as already covering: an explicit skill outlives leaving full-access", () => {
@@ -133,6 +204,19 @@ describe("an ordinary capability only break-glass covered is written explicitly"
       dbUpdateAgent(AGENT, { defaults: { runtimePermissions: { profile: "full-access" } } }),
     );
     // The profile expands to use:skill:*; the grant is still written, so it is the agent's own and not the profile's.
+    const previewed = new PermissionsCommands().allow(
+      "tom-de-voz",
+      `agent:${AGENT}`,
+      undefined,
+      "use:skill:tom-de-voz",
+      undefined,
+      undefined,
+      false,
+      true,
+    );
+    expect(previewed.operations.find((op) => op.kind === "agent-profile")?.message).toContain(
+      "today only the agent's full-access profile covers it",
+    );
     const payload = new PermissionsCommands().allow(
       "tom-de-voz",
       `agent:${AGENT}`,
@@ -143,7 +227,10 @@ describe("an ordinary capability only break-glass covered is written explicitly"
       true,
       true,
     );
-    expect(payload.operations.find((op) => op.kind === "agent-profile")?.status).toBe("applied");
+    const written = payload.operations.find((op) => op.kind === "agent-profile");
+    expect(written?.status).toBe("applied");
+    // It came from the profile, not from a break-glass wildcard of its own, and the message says so.
+    expect(written?.message).toContain("only the agent's full-access profile covered it");
     expect(ceilingKeys()).toEqual(["use:skill:tom-de-voz"]);
     // The operator takes full-access away; the skill granted explicitly stays, and nothing break-glass was written.
     new AgentsCommands().permissions(AGENT, "bootstrap", undefined, true, undefined, undefined, true);
@@ -188,7 +275,18 @@ describe("a named entry under break-glass is never written, by any caller", () =
       true,
     );
     expect(preview.operations.find((op) => op.kind === "agent-profile")?.message).toContain("Não gravei");
-    commands.allow("ssh", `agent:${AGENT}`, undefined, "execute:executable:ssh", undefined, undefined, true, true);
+    expect(preview.operations.find((op) => op.kind === "agent-profile")?.status).toBe("unchanged");
+    const applied = commands.allow(
+      "ssh",
+      `agent:${AGENT}`,
+      undefined,
+      "execute:executable:ssh",
+      undefined,
+      undefined,
+      true,
+      true,
+    );
+    expect(applied.operations.find((op) => op.kind === "agent-profile")?.message).toContain("Não gravei");
     expect(ceilingKeys()).not.toContain("execute:executable:ssh");
     expect(strangerCan("execute", "executable", "ssh")).toBe(false);
   });
@@ -212,7 +310,7 @@ describe("a named entry under break-glass is never written, by any caller", () =
     expect(strangerCan("execute", "executable", "bash")).toBe(false);
   });
 
-  it("an approved card for one person: the executor ceiling stays unchanged", () => {
+  it("applyPermissionGrant exact for one person (the grant helper): the executor ceiling stays unchanged", () => {
     withBreakGlass(cap("execute", "executable", "*"));
     const personA = person("Person A");
     const chatA = chat();
@@ -224,7 +322,9 @@ describe("a named entry under break-glass is never written, by any caller", () =
       agentId: AGENT,
       requestId: "test-card",
     });
-    expect(result.operations.find((op) => op.kind === "agent-ceiling")?.status).toBe("unchanged");
+    const ceilingOp = result.operations.find((op) => op.kind === "agent-ceiling");
+    expect(ceilingOp?.status).toBe("unchanged");
+    expect(ceilingOp?.message).toContain("Não gravei");
     expect(ceilingKeys()).not.toContain("execute:executable:bash");
     expect(strangerCan("execute", "executable", "bash")).toBe(false);
   });
@@ -258,10 +358,8 @@ describe("a named entry under break-glass is never written, by any caller", () =
     expect(strangerCan("execute", "executable", "bash")).toBe(false);
   });
 
-  it("an agent full-access through its profile: a card for one person does not write ssh, a stranger stays held", () => {
-    runApprovedBreakGlassGrant("test fixture", () =>
-      dbUpdateAgent(AGENT, { defaults: { runtimePermissions: { profile: "full-access" } } }),
-    );
+  it("an agent full-access through its profile: the exact grant helper does not write ssh, a stranger stays held", () => {
+    fullAccessProfile();
     const personA = person("Person A");
     const chatA = chat();
     const result = applyPermissionGrant({
@@ -274,9 +372,11 @@ describe("a named entry under break-glass is never written, by any caller", () =
     });
     expect(result.operations.find((op) => op.kind === "agent-ceiling")?.status).toBe("unchanged");
     expect(ceilingKeys()).not.toContain("execute:executable:ssh");
+    // The turn of a person with no grant sees the profile's ceiling and still holds ssh back.
+    expect(strangerCan("execute", "executable", "ssh")).toBe(false);
   });
 
-  it("an approved card writes a different break-glass entry that only another one covered", () => {
+  it("applyPermissionGrant exact writes a different break-glass entry that only another one covered", () => {
     withBreakGlass(cap("admin", "system", "*"));
     const personA = person("Person A");
     const chatA = chat();
@@ -315,5 +415,9 @@ describe("which entries are named under a break-glass wildcard", () => {
     expect(namesUnderBreakGlass(cap("execute", "executable", "*"))).toBe(false);
     expect(namesUnderBreakGlass(cap("admin", "system", "*"))).toBe(false);
     expect(namesUnderBreakGlass(cap("mutate", "apps", "run"))).toBe(false);
+    // Same object type or same permission alone is not enough: both must match the wildcard.
+    expect(namesUnderBreakGlass(cap("mutate", "system", "x"))).toBe(false);
+    expect(namesUnderBreakGlass(cap("execute", "system", "x"))).toBe(false);
+    expect(namesUnderBreakGlass(cap("admin", "executable", "x"))).toBe(false);
   });
 });
