@@ -9,6 +9,8 @@
 
 import { connect, type Msg, type NatsConnection, type Subscription, StringCodec } from "nats";
 import { natsConnectAuth, type NatsRole } from "./nats-auth.js";
+import { isInstalledRaviPackage } from "./db/state-boundary.js";
+import { natsTargetOptions } from "./nats-target.js";
 import { redactNatsUrl } from "./security/nats-exposure.js";
 import { logger } from "./utils/logger.js";
 
@@ -18,6 +20,7 @@ const sc = StringCodec();
 const DEFAULT_URL = process.env.NATS_URL || "nats://127.0.0.1:4222";
 
 let nc: NatsConnection | null = null;
+let fixtureUrl: string | undefined;
 let connecting: { promise: Promise<void>; failureLogged: boolean } | null = null;
 let explicitConnect = false;
 
@@ -31,7 +34,8 @@ export async function connectNats(
   url = DEFAULT_URL,
   opts?: { explicit?: boolean; retry?: boolean; quiet?: boolean; role?: NatsRole },
 ): Promise<void> {
-  const maxRetries = opts?.retry !== false && opts?.explicit ? 30 : 1;
+  const target = natsTargetOptions(url, isInstalledRaviPackage());
+  const maxRetries = !target.ignoreClusterUpdates && opts?.retry !== false && opts?.explicit ? 30 : 1;
   const retryInterval = 2000;
 
   // This process's role credential, when the host has one. A credential file
@@ -41,12 +45,13 @@ export async function connectNats(
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
     try {
       nc = await connect({
-        servers: url,
         reconnect: true,
+        ...target,
         maxReconnectAttempts: -1,
         ...(auth.user ? { user: auth.user, pass: auth.pass } : {}),
       });
 
+      fixtureUrl = target.ignoreClusterUpdates ? url : undefined;
       if (opts?.explicit) explicitConnect = true;
 
       log.info("Connected to NATS", {
@@ -96,7 +101,7 @@ export function isExplicitConnect(): boolean {
  * per attempt, even when they join an attempt a quiet caller started.
  */
 export async function ensureConnected(opts?: { quiet?: boolean }): Promise<NatsConnection> {
-  if (nc) return nc;
+  if (nc) return getNats();
   if (!connecting) {
     const quiet = opts?.quiet === true;
     // A loud attempt logs its own failure inside connectNats.
@@ -116,7 +121,7 @@ export async function ensureConnected(opts?: { quiet?: boolean }): Promise<NatsC
     }
     throw err;
   }
-  return nc!;
+  return getNats();
 }
 
 export function isSessionResponseTopic(topic: string): boolean {
@@ -125,6 +130,8 @@ export function isSessionResponseTopic(topic: string): boolean {
 
 export function getNats(): NatsConnection {
   if (!nc) throw new Error("NATS not connected — call connectNats() first");
+  // A nested fixture must never reuse its parent's lazy connection.
+  if (fixtureUrl) natsTargetOptions(fixtureUrl, false);
   return nc;
 }
 
@@ -402,6 +409,7 @@ export async function closeNats(options: { drainTimeoutMs?: number } = {}): Prom
       await current.drain();
     }
     nc = null;
+    fixtureUrl = undefined;
     explicitConnect = false;
     log.info("NATS connection closed");
   }

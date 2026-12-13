@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sendMediaWithOmniCli, sendStickerThroughNativeChannel } from "../cli/media-send.js";
 import { getContactById, upsertAgentPlatformIdentity, upsertContactFromPlatformIdentity } from "../contacts.js";
+import { isFixtureBroker } from "../nats-target.js";
 import { currentOwnerContactIds, issueOwnerClaimCode } from "../permissions/owner-claim/service.js";
 import {
   dbCreateRoute,
@@ -186,6 +187,12 @@ describe("owner DM on an active native line (DMs closed, one open route for the 
   afterAll(async () => {
     await current?.stop();
   }, 60_000);
+
+  it("binds only the loop's own NATS listener to its private state", () => {
+    expect(process.env.NATS_URL).toBe(nats.url);
+    expect(isFixtureBroker(nats.url, loop().stateDir)).toBe(true);
+    expect(isFixtureBroker("nats://127.0.0.1:4222", loop().stateDir)).toBe(false);
+  });
 
   it("a text DM is accepted, marked read, and reaches the agent once, in the owner's session", async () => {
     const sent = await sendDm(loop(), "texto m-text-1");

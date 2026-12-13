@@ -11,6 +11,7 @@ normative: true
 # Regression checks
 
 ```bash
+bun --no-env-file scripts/review-test.ts test src/nats-target.test.ts src/test/state-isolation.test.ts
 bun test src/db/schema-owner.test.ts src/router/state-boundary.test.ts src/test/ravi-state.test.ts
 bun test src/channels/outbound-publish-outbox.test.ts src/channels/slack/automatic-output-circuit.test.ts
 bun test src/cloud-agents/chat-routing.test.ts

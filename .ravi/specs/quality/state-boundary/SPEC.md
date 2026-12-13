@@ -22,6 +22,11 @@ applies_to:
   - src/triggers/runner.ts
   - src/work-objects/nats.ts
   - src/nats.ts
+  - src/nats-target.ts
+  - src/threads/fence-adoption-live.ts
+  - src/test/state-isolation-preload.ts
+  - src/test/review-sandbox.ts
+  - scripts/review-test.ts
   - src/managed-runtime-rebind.ts
   - src/gateway.ts
   - src/db/schema-owner.ts
@@ -150,6 +155,8 @@ applies_to:
 - No new confirmation flag, launcher variable, environment classification or configuration-before-release step is required. A legitimate installed daemon MUST retain access based on its process identity.
 - Fixture cleanup MUST restore the enclosing `RAVI_STATE_DIR`, including absence. This repair is independent of the opening guard.
 - Every test that can reach state, including capability materialization and injected maintenance with remaining default dependencies, MUST create its own isolated fixture. It MUST pass without an enclosing `RAVI_STATE_DIR`; CI isolation MUST NOT conceal missing fixture ownership.
+- Source, worktree bundles and test processes MUST refuse implicit and explicit NATS connections before auth or network access unless the selected state binds the exact single fixture listener. Missing, default, inherited-only, mismatched, multi-server and non-loopback targets MUST fail closed. Fixtures MUST NOT discover other servers or reconnect. The installed runtime outside tests retains its existing defaults, credentials and retry policy.
+- The default test preload MUST discard unbound broker settings before imports. Review tests, CLI commands and helpers MUST start only after a fresh state, home, temporary directory and dedicated loopback JetStream are ready in a clean environment. A child losing the selection MUST remain offline. Suppressing audit alone cannot isolate configuration or contact events.
 - CI and release jobs that run source checks directly or through Git hooks MUST supply temporary job-scoped `RAVI_STATE_DIR`. The real-state guard MUST remain enforced in CI; missing isolation is a caller defect, not a reason to admit the runner's default state.
 - Symlink aliases, dangling links and legacy default DB paths MUST be protected. Hardlinked databases MUST be refused because SQLite WAL identity is path-based.
 - This is an accident boundary, not an OS sandbox against code with full filesystem access. New unguarded constructors MUST be rejected in review.

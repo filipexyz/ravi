@@ -362,6 +362,9 @@ describe("review by lenses", () => {
         "L3. PORTÃO DE CONFIANÇA",
         "L5. DEIXEI DE JULGAR",
         "git worktree add /tmp/review-",
+        "bun --no-env-file scripts/review-test.ts",
+        "helper <arquivo.ts>",
+        "limite-se à leitura",
       ])
         expect(brief(lens)).toContain(common);
     }

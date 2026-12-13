@@ -524,6 +524,11 @@ export function buildReviewerBrief(input: {
     "1. Confira que o head da PR ainda é este SHA; se mudou, diga e pare.",
     "2. Leia o diff contra a base e os comentários dos bots neste SHA (Devin, CodeRabbit) e as respostas do autor. Foque autoridade, desenho e regressões; não repita o que os bots já cobriram.",
     "3. Não edite a PR nem comente nela. Não rode a suíte inteira nesta máquina; só testes focados, se precisar. Não mexa no checkout do autor: para ler outro SHA use `git worktree add /tmp/review-<sha> <sha>` e apague depois.",
+    ...(target.repo.toLowerCase() === "filipexyz/ravi"
+      ? [
+          "3a. Para testes, CLI e auxiliares do Ravi use somente `bun --no-env-file scripts/review-test.ts` com `test <arquivo>`, `cli <args>` ou `helper <arquivo.ts>`. Cada execução cria estado e NATS descartáveis. Sem o lançador ou servidor isolado, limite-se à leitura e declare a lacuna. Nunca use o Ravi instalado como alvo de teste.",
+        ]
+      : []),
     `4. Escreva os achados num arquivo (IDs estáveis: B1… bloqueante, N1… não bloqueante; arquivo:linha, prova, correção pedida) e dê o veredito por SHA: MERGEÁVEL ou NÃO MERGEÁVEL em ${sha7}.`,
     `5. Entregue com \`ravi sessions report\`: o veredito numa linha e o caminho do arquivo. Se for MERGEÁVEL, termine o report com \`--awaiting merge --ref ${target.sha} --pr ${target.repo}#${target.pr}\` (a espera fecha sozinha quando a PR for mergeada ou fechada); se não for, com \`--awaiting instruction --ref ${target.sha}\`.`,
     // The parent copies this line into the PR body, and the runtime refuses a merge wait without it.

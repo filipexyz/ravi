@@ -14,5 +14,8 @@ it("runs with a state directory that is not the real one", () => {
   expect(isWithin(canonicalPath(dir!), canonicalPath(join(homedir(), ".ravi")))).toBe(false);
   const marker = process.env.RAVI_STATE_ISOLATION_MARKER;
   // CI picks a directory that tests create lazily, so existence is reported to the parent, never asserted here.
-  if (marker) writeFileSync(marker, JSON.stringify({ dir, existed: existsSync(dir!) }));
+  if (marker) {
+    expect(process.env.NATS_URL).toBe("disabled");
+    writeFileSync(marker, JSON.stringify({ dir, existed: existsSync(dir!) }));
+  }
 });
