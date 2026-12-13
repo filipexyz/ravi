@@ -22,6 +22,12 @@ export interface DecisionScope {
   id: string | null;
 }
 
+/** Frozen by the authorized answer transaction. Never reconstructed from actor labels. */
+export interface DecisionAttribution {
+  kind: "owner_card" | "ravi" | "ravi_recorded" | "operator";
+  model: string | null;
+}
+
 export interface Decision {
   id: string;
   origin: DecisionOrigin;

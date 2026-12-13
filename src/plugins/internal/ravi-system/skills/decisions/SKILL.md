@@ -12,6 +12,12 @@ A decisão guarda pergunta, dono, resposta e histórico. Task e thread são orig
 
 > Compõe com: sessions (threads), tasks (pergunta que bloqueia e deixa a task `parked`).
 
+## Antes de perguntar
+
+Resolva a escolha técnica reversível já delegada e conte o resultado ao pai. Pergunte quando faltar autorização, houver mudança de escopo ou uma consequência que só a pessoa pode escolher. Nunca dispense aprovação obrigatória. Diga o que aconteceu, o que muda e faça uma pergunta. Use ações distintas de até 30 caracteres. No report, copie uma opção inteira em `--recommend` ou indique `recommendation.optionId` no JSON. Ponha o motivo na pergunta.
+
+Uma resposta pode pedir contexto. Explique e volte a perguntar se a escolha ainda for necessária. Não a trate como aprovação. A filha nunca encerra a própria espera. Leve pendências, identificadores e erros ao pai e conte à pessoa o efeito e o próximo passo. Diga quem respondeu com base no histórico estruturado. Sem evidência, não atribua a resposta nem o modelo.
+
 ## Contrato
 
 O namespace precisa estar autorizado (`execute:group:decisions` ou grants específicos). Isso não dá acesso à origem: a task ou sessão continua decidindo quem lê e quem altera. Nenhuma permissão é ampliada automaticamente. Uma negação pede o operador correto, não uma tentativa de contorno.

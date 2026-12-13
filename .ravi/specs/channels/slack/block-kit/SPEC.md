@@ -236,7 +236,7 @@ aba Home do app e ve o estado do Ravi em vez da Home padrao:
   recomendada com `primary`) e *Outra resposta…*; sem opcoes, so
   *Responder…*. Uma decisao de tarefa (sem cartao) MUST aparecer sem botao,
   dizendo que e de uma tarefa e como responder por ela. Depois, as ultimas 15
-  que o dono respondeu PESSOALMENTE (a fonte registrada e a mensagem dele ou o
+  que o dono respondeu PESSOALMENTE, sob “Suas respostas” (pedir contexto não significa aprovar) (a fonte registrada e a mensagem dele ou o
   clique dele no cartao; resposta registrada por uma sessao sem a palavra
   dele nao entra) e as ultimas 5 substituidas. Uma decisao cuja thread e de
   outra conta ou instancia do Slack (outro workspace) MUST NOT aparecer: as

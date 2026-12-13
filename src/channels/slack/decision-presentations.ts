@@ -3,7 +3,7 @@ import { isSlackHumanUserId, listOwnedPlatformIdentities } from "../../contacts.
 import { decisionCardDecisions } from "../../decisions/card-view.js";
 import { isInstallationOwner } from "../../decisions/org-tag.js";
 import { resolveDecisionThread } from "../../decisions/service.js";
-import { getDecision } from "../../decisions/store.js";
+import { decisionAttribution, getDecision } from "../../decisions/store.js";
 import type { Decision } from "../../decisions/types.js";
 import { type EgressGuardContext, guardEgressText, readChatEgressPolicy } from "../../knowledge/egress/guard.js";
 import type { OwnerHomeDecisions } from "../../ops/owner-home.js";
@@ -184,11 +184,36 @@ function answeredRevision(decision: Decision, row: Presentation) {
   return decision.status === "answered" && decision.revision === row.revision + 1;
 }
 
+function retiredRevision(decision: Decision, row: Presentation) {
+  return decision.status === "superseded" && decision.answeredAt === null && decision.revision === row.revision;
+}
+
+/** Only for the verified recipient of the matching private receipt. No free answer or actor labels. */
+function privateStatus(decision: Decision): string {
+  const when =
+    new Date(decision.answeredAt ?? decision.updatedAt).toISOString().slice(0, 16).replace("T", " ") + " UTC";
+  if (decision.status === "superseded") return "Substituída sem resposta\n" + when;
+  const attribution = decisionAttribution(decision);
+  const model = attribution?.model ? " (" + attribution.model + ")" : "";
+  const who = {
+    owner_card: "Você respondeu pelo cartão",
+    ravi: "Ravi" + model + " respondeu por conta própria",
+    ravi_recorded: "Ravi" + model + " registrou sua resposta por mensagem",
+    operator: "Resposta do operador local",
+  };
+  return (attribution ? who[attribution.kind] : "Autoria não registrada") + "\n" + when;
+}
+
 /** Only restate content this very DM already showed and may still show. Never copy answer text. */
 function receiptBlocks(decision: Decision, row: Presentation, scope: Scope, status: string) {
   const plain = (text: string) => ({ type: "plain_text" as const, text, emoji: false });
   const neutral = [{ type: "section" as const, text: plain(status) }];
-  if (!answeredRevision(decision, row) || row.surface !== "origin" || !row.visible_option_ids || !row.conversation)
+  if (
+    !(answeredRevision(decision, row) || retiredRevision(decision, row)) ||
+    row.surface !== "origin" ||
+    !row.visible_option_ids ||
+    !row.conversation
+  )
     return neutral;
   // A definite loss of subscription removes permission to restate content. Read errors still propagate.
   const binding = resolveDecisionThread(decision.origin);
@@ -205,6 +230,8 @@ function receiptBlocks(decision: Decision, row: Presentation, scope: Scope, stat
   if (!target?.dm || target.user !== row.recipient) return neutral;
   const view = guardedDecision(decision, visibleDecisionContent(decision, row.conversation));
   if (view.questionWithheld) return neutral;
+  const summary = privateStatus(decision);
+  if (retiredRevision(decision, row)) return [{ type: "section" as const, text: plain(summary) }];
   const shown: unknown = JSON.parse(row.visible_option_ids);
   const selected = view.options?.find((o) => o.id === decision.answerChoiceId);
   const choice =
@@ -213,7 +240,7 @@ function receiptBlocks(decision: Decision, row: Presentation, scope: Scope, stat
       : null;
   return [
     { type: "section" as const, text: plain(view.question) },
-    { type: "context" as const, elements: [plain(choice ? status + " · " + choice : status)] },
+    { type: "context" as const, elements: [plain(choice ? status + " · " + choice : status), plain(summary)] },
   ];
 }
 
@@ -491,9 +518,11 @@ export function privateDecisionClick(envelope: SlackSocketEnvelope, scope: Scope
   const target = recipient(d, record, scope);
   const verified = matchesAction && target?.user === row.recipient && (!row.editable || target.dm);
   if (current && (row.state !== "sent" || !verified)) return null;
-  const showReceipt = answered && verified && (row.state === "sent" || row.state === "closed");
+  const showReceipt =
+    (answered || retiredRevision(d, row)) && verified && (row.state === "sent" || row.state === "closed");
   return {
-    answered: showReceipt,
+    answered: answered && showReceipt,
+    receiptStatus: showReceipt ? privateStatus(d) : null,
     userId: row.recipient,
     triggerId: payload.trigger_id,
     decisionId: d.id,

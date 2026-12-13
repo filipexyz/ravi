@@ -389,10 +389,16 @@ export function decisionWaitQuestion(input: DecisionQuestionInput & { choiceJson
 } {
   if (input.choiceJson !== undefined) {
     const choice = parseDecisionChoice(input.choiceJson);
+    if (choice.recommendation && !choice.recommendation.optionId)
+      throw usage("Link recommendation.optionId to one option in --choice-json, or omit the recommendation.");
     return { text: formatDecisionChoice(choice), choice };
   }
   const question = resolveDecisionQuestion(input);
   const choice = decisionChoiceFromFlags(question, input);
+  if (question.options.length >= 2 && question.recommendation && !choice?.recommendation?.optionId)
+    throw usage(
+      "Copy exactly one unique option into --recommend. Put the reason in --ask, use --choice-json with recommendation.optionId, or omit --recommend.",
+    );
   return { text: choice ? formatDecisionChoice(choice) : formatDecisionQuestion(question), choice };
 }
 

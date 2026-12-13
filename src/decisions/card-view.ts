@@ -3,8 +3,7 @@
  *
  * A channel adapter (Slack today) only renders this: which open decisions of a thread the card offers and in what
  * order (so a click can be checked against the controls the card actually showed), and the question with each option,
- * its full text, its risk, whether it asks for confirmation and whether it is the recommended one. What the card says
- * after an answer (who answered, when, which option) is not decided here yet.
+ * its full text, its risk, whether it asks for confirmation and whether it is the recommended one.
  *
  * Spec: decisions (option buttons on the card).
  */

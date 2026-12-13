@@ -11,6 +11,7 @@ import {
   formatDecisionQuestion,
   parseDecisionChoice,
   decisionWaitQuestion,
+  decisionChoiceFromFlags,
   decisionChoiceProblem,
   parseDecisionQuestion,
   readStoredDecisionChoice,
@@ -457,6 +458,28 @@ describe("a decision wait's question", () => {
     for (const ask of REAL_DECISION_ASKS_ANONYMIZED) {
       const question = parseDecisionQuestion(ask);
       if (!question) continue;
+      if (
+        question.options.length >= 2 &&
+        question.recommendation &&
+        question.options.filter((o) => o === question.recommendation).length !== 1
+      ) {
+        expect(() =>
+          decisionWaitQuestion({
+            report: "context",
+            ask: question.question,
+            options: question.options,
+            recommend: question.recommendation,
+          }),
+        ).toThrow("--recommend");
+        // Historic choices still round-trip and never acquire a guessed highlight.
+        const historic = decisionChoiceFromFlags(question);
+        if (historic) {
+          expect(historic.recommendation?.optionId).toBeNull();
+          expect(formatDecisionChoice(historic)).toBe(ask);
+        } else expect(formatDecisionQuestion(question)).toBe(ask);
+        withChoices++;
+        continue;
+      }
       const settled = decisionWaitQuestion({
         ask: question.question,
         options: question.options,
@@ -504,15 +527,19 @@ describe("a decision wait's question", () => {
         recommendation: { text: "roxo", optionId: "o1" },
       },
     });
-    const loose = decisionWaitQuestion({
-      report: "x",
-      ask: "Cor?",
-      options: ["roxo", "azul"],
-      recommend: "roxo escuro",
-    });
-    expect(loose.choice?.recommendation).toEqual({ text: "roxo escuro", optionId: null });
-    const twice = decisionWaitQuestion({ report: "x", ask: "Cor?", options: ["roxo", "roxo"], recommend: "roxo" });
-    expect(twice.choice?.recommendation).toEqual({ text: "roxo", optionId: null });
+    for (const options of [
+      ["roxo", "azul"],
+      ["roxo escuro", "roxo escuro"],
+    ]) {
+      expect(() => decisionWaitQuestion({ report: "x", ask: "Cor?", options, recommend: "roxo escuro" })).toThrow(
+        "--recommend",
+      );
+    }
+    const unlinked = { ...CHOICE, recommendation: { text: "Esperar", optionId: null } };
+    expect(() => decisionWaitQuestion({ report: "x", choiceJson: JSON.stringify(unlinked) })).toThrow(
+      "recommendation.optionId",
+    );
+    expect(parseDecisionChoice(JSON.stringify(unlinked))).toEqual(unlinked);
     // No flag gives a one-click choice: whatever the asker types, every option asks the owner to confirm.
     for (const options of [
       ["sim", "não"],

@@ -112,7 +112,7 @@
   button without a live binding in this app, a task's decision
   pointed to the task, and say so when nothing waits or the read failed (the
   "Decisões …" tests in `src/channels/slack/ops-home.test.ts`; "points a task's
-  decision to the task…"). "Decididas por você" MUST list only what the owner
+  decision to the task…"). "Suas respostas" MUST list only what the owner
   answered personally ("shows only what the owner answered personally…").
   A decision whose thread is of another Slack account or instance MUST NOT
   appear (open ones only counted), and a decision on a live thread in this app MUST get

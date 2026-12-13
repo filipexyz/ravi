@@ -707,7 +707,7 @@ describe("the form of a question with options", () => {
     }
     const radio = blocks.find((b) => b.block_id === SLACK_DECISION_ANSWER_CHOICE_BLOCK)!.element;
     expect(radio.options[5].description.text).toContain("Irreversível");
-    expect(radio.options[5].text.text).toBe("Opção 6");
+    expect(radio.options[5].text.text).toBe("6. " + big.options[5]!.label);
     expect(texts.some((text) => text.includes(`Recomendação: ${"R".repeat(280)}`))).toBe(true);
   });
 
@@ -755,7 +755,7 @@ describe("the form of a question with options", () => {
     const radios = blocks.find((block) => block.block_id === SLACK_DECISION_ANSWER_CHOICE_BLOCK)!;
     const texts = radios.element.options.map((option: any) => String(option.text.text));
     for (const text of texts) expect(text.length).toBeLessThanOrEqual(75);
-    expect(texts[5]).toBe("Opção 6");
+    expect(texts[5]).toBe("6. " + choice.options[5]!.label);
     expect(JSON.stringify(blocks).split(choice.options[5]!.fullText)).toHaveLength(2);
   });
 

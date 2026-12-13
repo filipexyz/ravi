@@ -1017,6 +1017,8 @@ describe("one private decision in the thread, conversation and Home", () => {
       expect(JSON.stringify(edits)).toContain(CHOICE.question);
       expect(JSON.stringify(edits)).toContain("Decisão respondida · Sonnet");
       expect(JSON.stringify(edits)).not.toContain("Opus");
+      expect(JSON.stringify(edits)).toContain("Você respondeu pelo cartão");
+      expect(JSON.stringify(edits)).toContain(" UTC");
       expect(JSON.stringify(await open("thread"))).toContain("Esta decisão já foi respondida.");
       expect(await open("thread", "UOTHER01")).toBeUndefined();
       expect(await open("thread", "UOWNERA1", ROOT_TS)).toBeUndefined();
@@ -1156,7 +1158,9 @@ describe("one private decision in the thread, conversation and Home", () => {
     expect(JSON.stringify(similar)).toContain("Escolher…");
     expect(JSON.stringify(similar)).not.toContain("Outra resposta…");
     const distinct = blocks("Demonstração em outro horário");
-    expect(JSON.stringify(distinct)).toContain("Opção 1");
+    expect(JSON.stringify(distinct)).not.toContain("Opção 1");
+    expect(JSON.stringify(distinct)).toContain("1. Reunião de acompanhamento…");
+    expect(JSON.stringify(distinct)).toContain("2. Demonstração em outro…");
     expect(JSON.stringify(distinct)).toContain("1. " + first + " com convidados");
     expect(JSON.stringify(distinct).split(first)).toHaveLength(2);
   });
@@ -1168,6 +1172,20 @@ describe("one private decision in the thread, conversation and Home", () => {
     expect(edits).toHaveLength(1);
     expect(JSON.stringify(edits)).toContain(CHOICE.question);
     expect(JSON.stringify(edits)).not.toContain("Sonnet");
+  });
+  it("replaces a retired private question with a dated notice, never an answer", async () => {
+    const sample = await fixture("D123");
+    await reconcilePrivateDecisions(scope, sample.client);
+    const open = openPresentation(sample);
+    runThreadMutation(getDb(), "UPDATE decisions SET status='superseded' WHERE id=?", sample.decision.id);
+    await reconcilePrivateDecisions(scope, sample.client);
+    for (const result of [sample.edits, await open("thread")]) {
+      const shown = JSON.stringify(result);
+      expect(shown).toContain("Substituída sem resposta");
+      expect(shown).toContain(" UTC");
+      expect(shown).not.toContain("actions");
+      expect(shown).not.toContain("respondeu");
+    }
   });
   it("keeps previously withheld options out of a receipt even after a guard expires", async () => {
     const { decision, client, edits } = await fixture("D123");
@@ -1556,7 +1574,8 @@ describe("one private decision in the thread, conversation and Home", () => {
       expect(rendered).not.toContain("Efeito com rótulo restrito");
       expect(rendered).not.toContain("Recomendação da opção retida");
       expect(rendered).toContain("2. " + fullText);
-      expect(rendered).toContain("Opção 2");
+      expect(rendered).toContain("2. Publicar na primeira");
+      expect(rendered).not.toContain("Opção 2");
       expect(rendered).not.toContain("Opção 1");
     }
     expect(JSON.stringify(modal)).toContain('"initial_option"');

@@ -9,7 +9,7 @@ import {
   readStoredDecisionChoice,
   serializeDecisionChoice,
 } from "./question.js";
-import type { Decision, DecisionAsk, DecisionOrigin, DecisionScope } from "./types.js";
+import type { Decision, DecisionAttribution, DecisionAsk, DecisionOrigin, DecisionScope } from "./types.js";
 
 export interface DecisionRow {
   id: string;
@@ -241,6 +241,7 @@ export function answerDecisionRecord(
   actor?: string,
   scope: DecisionScope = ORIGIN_SCOPE,
   choiceId: string | null = null,
+  attribution?: DecisionAttribution,
 ): Decision {
   const answer = validateDecisionAnswer(raw);
   return decisionWrite((db) => {
@@ -261,10 +262,40 @@ export function answerDecisionRecord(
       id,
     );
     const decision = getDecision(id)!;
-    appendHistory(decision, "answered", actor);
+    appendHistory(decision, "answered", actor, { ...decision, attribution });
     if (old.origin.type === "thread") enqueueDelivery(decision, "answer");
     return decision;
   });
+}
+
+/** Internal read for an already authorized decision. Legacy and malformed history stay unattributed. */
+export function decisionAttribution(decision: Decision): DecisionAttribution | null {
+  if (decision.origin.type !== "thread" || decision.answeredAt === null) return null;
+  const row = getDb()
+    .query("SELECT snapshot_json FROM decision_history WHERE decision_id=? AND type='answered' ORDER BY id LIMIT 1")
+    .get(decision.id) as { snapshot_json: string } | null;
+  if (!row) return null;
+  try {
+    const recorded = JSON.parse(row.snapshot_json);
+    if (
+      recorded.id !== decision.id ||
+      recorded.answeredAt !== decision.answeredAt ||
+      recorded.revision !== decision.revision
+    )
+      return null;
+    const { kind, model } = recorded.attribution;
+    if (kind === "operator") return { kind, model: null };
+    if (kind === "owner_card") return decision.sourceMessageId ? { kind, model: null } : null;
+    if (kind !== "ravi" && kind !== "ravi_recorded") return null;
+    if ((kind === "ravi_recorded") !== Boolean(decision.sourceMessageId)) return null;
+    return { kind, model: decisionModelName(model) };
+  } catch {
+    return null;
+  }
+}
+
+export function decisionModelName(value: unknown): string | null {
+  return typeof value === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/.test(value) ? value : null;
 }
 
 function appendHistory(

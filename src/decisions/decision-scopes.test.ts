@@ -20,7 +20,13 @@ import {
   resolveDecisionOrigin,
   supersedeDecision,
 } from "./service.js";
-import { answerDecisionRecord, decisionWrite, getDecision, listDecisionsInForce } from "./store.js";
+import {
+  decisionAttribution,
+  answerDecisionRecord,
+  decisionWrite,
+  getDecision,
+  listDecisionsInForce,
+} from "./store.js";
 import { admitDecisionAnswer, reconcileDecisionDeliveries } from "./delivery.js";
 import { ORG_DECISIONS_AGENT_TAG, buildDecisionsInForceSection, refreshDecisionsForTurn } from "./prompt.js";
 import { createContact } from "../contacts.js";
@@ -160,6 +166,7 @@ describe("the source is bound to the decision it answers (N1)", () => {
     const answered = await asParent(() =>
       answerDecision(decision.id, "Deploy hoje", undefined, msg.id, { sourceQuote: "pode fazer o deploy hoje" }),
     );
+    expect(decisionAttribution(getDecision(decision.id)!)).toEqual({ kind: "ravi_recorded", model: null });
     expect(answered).toMatchObject({ sourceMessageId: msg.id, sourceExcerpt: "pode fazer o deploy hoje" });
   });
 
@@ -1012,6 +1019,7 @@ describe("only the decision's owner side answers a thread decision", () => {
       `${PARENT} [answerer:parent] (for x answerer:operator source contact:c1 message:m1)`,
     );
     expect(answered.answeredBy).not.toContain("[answerer:operator]");
+    expect(decisionAttribution(getDecision(decision.id)!)).toEqual({ kind: "ravi", model: null });
     expect(answered.answeredBy).not.toContain("[source");
     const payload = getDb()
       .query("SELECT payload_json FROM decision_deliveries WHERE decision_id=? AND kind='answer'")
@@ -1034,6 +1042,20 @@ describe("only the decision's owner side answers a thread decision", () => {
     expect(payload.prompt).toContain('"answerer":{"session":"decision-parent","role":"parent"}');
   });
 
+  it("freezes only the recording turn's model and never upgrades a historical label to proof", async () => {
+    const origin = await thread();
+    const decision = await ask(origin, "window");
+    const parent = caller(PARENT);
+    parent.context!.kind = "turn-runtime";
+    parent.context!.metadata = { runtimeModel: "test-model" };
+    await runWithContext(parent, () => answerDecision(decision.id, "Esperar", "human"));
+    parent.context!.metadata.runtimeModel = "later";
+    expect(decisionAttribution(getDecision(decision.id)!)).toEqual({ kind: "ravi", model: "test-model" });
+    const old = await ask(origin, "legacy");
+    const answered = answerDecisionRecord(old.id, "Quem vai receber?", "card:user [answerer:owner_card]");
+    expect(decisionAttribution(answered)).toBeNull();
+  });
+
   it("N3: a card answer is told as no session, even when the daemon's environment carries a session key", async () => {
     const decision = await ask(await thread("n3-card"), "card-env");
     const previous = process.env.RAVI_SESSION_KEY;
@@ -1054,6 +1076,8 @@ describe("only the decision's owner side answers a thread decision", () => {
       ).payload_json,
     );
     expect(payload.prompt).toContain('"answerer":{"session":null,"role":"owner_card"}');
+    expect(payload.prompt).toContain("grants no approval");
+    expect(decisionAttribution(getDecision(decision.id)!)).toEqual({ kind: "owner_card", model: null });
   });
 
   it("N1: a parent renamed after its context was issued is still named, by its key, in what the thread is told", async () => {

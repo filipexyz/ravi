@@ -12,7 +12,7 @@ import {
   parseDecisionScope,
   sameDecisionScope,
 } from "../../decisions/model.js";
-import { validateDecisionAsk, validateDecisionAnswer } from "../../decisions/store.js";
+import { decisionAttribution, validateDecisionAsk, validateDecisionAnswer } from "../../decisions/store.js";
 import { formatDecisionChoice, parseDecisionChoice } from "../../decisions/question.js";
 import {
   resolveDecisionOrigin,
@@ -330,6 +330,26 @@ export class DecisionsCommands {
   ) {
     return run(() => {
       const decision = requireVisibleDecision(id);
+      const actor = asJson ? null : decisionAttribution(decision);
+      const by = actor
+        ? {
+            owner_card: "Verified owner on card",
+            ravi: "Ravi",
+            ravi_recorded: "Owner message recorded by Ravi",
+            operator: "Local operator",
+          }[actor.kind]
+        : "Unverified author";
+      const receipt =
+        decision.answeredAt !== null
+          ? by +
+            (actor?.model ? " (" + actor.model + ")" : "") +
+            " · " +
+            new Date(decision.answeredAt).toISOString() +
+            "\n" +
+            decision.answer
+          : decision.status === "superseded"
+            ? "Superseded without an answer · " + new Date(decision.updatedAt).toISOString()
+            : "Waiting for an explicit answer.";
       return output(
         {
           decision,
@@ -338,9 +358,7 @@ export class DecisionsCommands {
           presentationSummary: decisionPresentationSummary(decision),
         },
         asJson,
-        `${id} [${decision.status}] ${decision.ask}\n${decision.answer ?? "Waiting for an explicit answer."}\n${decisionDeliveries(
-          id,
-        )
+        `${id} [${decision.status}] ${decision.ask}\n${receipt}\n${decisionDeliveries(id)
           .map((d) => `${d.kind}: ${d.status}`)
           .join("\n")}`,
       );
