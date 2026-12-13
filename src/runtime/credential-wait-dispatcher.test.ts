@@ -277,6 +277,59 @@ function exhaustedClaudeCredential(): string {
 }
 
 describe("a session whose start finds the credential pool empty", () => {
+  it("notifies each simultaneous conversation once from pending and stashed originals, including a rebuilt start", async () => {
+    exhaustedClaudeCredential();
+    const dispatcher = heldDispatcher();
+    const second = { ...SOURCE, threadId: "second" };
+    try {
+      await Promise.all(
+        [SOURCE, second, second].map((source, i) =>
+          dispatcher.handlePromptImmediate("main", { prompt: "ask " + i, source }),
+        ),
+      );
+      expect(dispatcher.stashedMessages.get("main")).toHaveLength(3);
+      expect(responses).toHaveLength(2);
+      expect(responses.map((r) => r.target)).toEqual(
+        expect.arrayContaining([expect.objectContaining(SOURCE), expect.objectContaining(second)]),
+      );
+      expect(responses.every((r) => String(r.response).includes("na fila"))).toBe(true);
+      const held = dispatcher.stashedMessages.get("main")!;
+      const ids = held.map((m) => m.pendingId);
+      await dispatcher.startStreamingSession("main", {
+        prompt: "recheck",
+        _resumeStashedMessages: true,
+        _agentId: "main",
+      });
+      expect(responses).toHaveLength(2);
+      expect(dispatcher.stashedMessages.get("main")?.map((m) => m.pendingId)).toEqual(ids);
+    } finally {
+      dispatcher.stopPoolReclaimer();
+    }
+  });
+
+  it("keeps internal cloud results and unknown bots out of the new attachment's human reservation", async () => {
+    exhaustedClaudeCredential();
+    const dispatcher = heldDispatcher();
+    const moved = { ...SOURCE, chatId: "new-attachment" };
+    try {
+      for (const source of [
+        { ...SOURCE, actorType: "system" },
+        { ...moved, actorType: "system" },
+        { ...moved, actorType: "unknown", identityProvenance: { senderKind: "bot" } },
+      ])
+        await dispatcher.handlePromptImmediate("main", { prompt: "result", source, deliveryBarrier: "after_response" });
+      expect(responses).toHaveLength(0);
+      await dispatcher.handlePromptImmediate("main", {
+        prompt: "anonymous",
+        source: { ...moved, actorType: "unknown", identityProvenance: { senderKind: "user" } },
+      });
+      expect(responses).toHaveLength(1);
+      expect(responses[0]?.target).toMatchObject(moved);
+    } finally {
+      dispatcher.stopPoolReclaimer();
+    }
+  });
+
   it("holds each request but only notifies the originating conversation once across starts", async () => {
     exhaustedClaudeCredential();
     const dispatcher = heldDispatcher();
@@ -432,59 +485,6 @@ describe("a session whose start finds the credential pool empty", () => {
       runtimeCredentialRecheckMs: 3_600_000,
     });
   }
-
-  it("notifies each simultaneous conversation once from pending and stashed originals, including a rebuilt start", async () => {
-    exhaustedClaudeCredential();
-    const dispatcher = heldDispatcher();
-    const second = { ...SOURCE, threadId: "second" };
-    try {
-      await Promise.all(
-        [SOURCE, second, second].map((source, i) =>
-          dispatcher.handlePromptImmediate("main", { prompt: "ask " + i, source }),
-        ),
-      );
-      expect(dispatcher.stashedMessages.get("main")).toHaveLength(3);
-      expect(responses).toHaveLength(2);
-      expect(responses.map((r) => r.target)).toEqual(
-        expect.arrayContaining([expect.objectContaining(SOURCE), expect.objectContaining(second)]),
-      );
-      expect(responses.every((r) => String(r.response).includes("na fila"))).toBe(true);
-      const held = dispatcher.stashedMessages.get("main")!;
-      const ids = held.map((m) => m.pendingId);
-      await dispatcher.startStreamingSession("main", {
-        prompt: "recheck",
-        _resumeStashedMessages: true,
-        _agentId: "main",
-      });
-      expect(responses).toHaveLength(2);
-      expect(dispatcher.stashedMessages.get("main")?.map((m) => m.pendingId)).toEqual(ids);
-    } finally {
-      dispatcher.stopPoolReclaimer();
-    }
-  });
-
-  it("keeps internal cloud results and unknown bots out of the new attachment's human reservation", async () => {
-    exhaustedClaudeCredential();
-    const dispatcher = heldDispatcher();
-    const moved = { ...SOURCE, chatId: "new-attachment" };
-    try {
-      for (const source of [
-        { ...SOURCE, actorType: "system" },
-        { ...moved, actorType: "system" },
-        { ...moved, actorType: "unknown", identityProvenance: { senderKind: "bot" } },
-      ])
-        await dispatcher.handlePromptImmediate("main", { prompt: "result", source, deliveryBarrier: "after_response" });
-      expect(responses).toHaveLength(0);
-      await dispatcher.handlePromptImmediate("main", {
-        prompt: "anonymous",
-        source: { ...moved, actorType: "unknown", identityProvenance: { senderKind: "user" } },
-      });
-      expect(responses).toHaveLength(1);
-      expect(responses[0]?.target).toMatchObject(moved);
-    } finally {
-      dispatcher.stopPoolReclaimer();
-    }
-  });
 
   it("keeps every message sent while the failing start was running (none is lost)", async () => {
     exhaustedClaudeCredential();

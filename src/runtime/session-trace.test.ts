@@ -1,4 +1,3 @@
-import { observeFailureNoticeDelivery, trackFailureRecovery } from "./failure-notice.js";
 import { capabilitySetHash } from "../permissions/source/canonical.js";
 import { resolveRuntimeContext } from "./context-registry.js";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
@@ -8,6 +7,7 @@ import { join } from "node:path";
 import { getRecentHistory, saveMessage, getChatDbPath } from "../db.js";
 import { Database } from "bun:sqlite";
 import { nats } from "../nats.js";
+import { observeFailureNoticeDelivery, trackFailureRecovery } from "./failure-notice.js";
 import { DEFAULT_PRICING_CATALOG_URL } from "../costs/pricing-catalog.js";
 import {
   attachChatToSession,

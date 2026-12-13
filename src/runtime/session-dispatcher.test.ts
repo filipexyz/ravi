@@ -7553,31 +7553,6 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
     }
   }
 
-  it("distinguishes a human thread reply inheriting a task from the task's own wake, including expiry", async () => {
-    await withTaskSession("ravi-notice-task-", async ({ sessionName }) => {
-      const taskId = createRunningTask(sessionName);
-      const dispatcher = createDispatcher();
-      const existing = createTaskBoundSession({ toolRunning: true, currentTaskBarrierTaskId: taskId });
-      dispatcher.streamingSessions.set(sessionName, existing);
-      const source = { channel: "slack", accountId: "a", chatId: "c", threadId: "t", actorType: "contact" as const };
-      await dispatcher.handlePromptImmediate(sessionName, { prompt: "reply", source, deliveryBarrier: "after_tool" });
-      const human = existing.pendingMessages[0]!.launchPrompt!;
-      expect(human.taskBarrierTaskId).toBe(taskId);
-      expect(failureNoticeSource(human)).toMatchObject(source);
-      const wake = { prompt: "task", source, taskBarrierTaskId: taskId };
-      expect(failureNoticeSource(wake)).toBeUndefined();
-      const targets: unknown[] = [];
-      for (const prompt of [wake, human])
-        await notifyRetainedRequestExpired(
-          async (topic, data) => {
-            if (topic.endsWith(".response")) targets.push(data.target);
-          },
-          { sessionName, prompt, receipt: "r", cause: "credential" },
-        );
-      expect(targets).toEqual([expect.objectContaining(source)]);
-    });
-  });
-
   it("queues an inform on the running task turn with the task binding instead of restarting", async () => {
     await withTaskSession("ravi-task-inform-", async ({ sessionName }) => {
       const taskId = createRunningTask(sessionName);
@@ -7625,6 +7600,31 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
       expect(startStreamingSession).not.toHaveBeenCalled();
       expect(interrupt).not.toHaveBeenCalled();
       expect(existing.pendingMessages.map((message) => message.taskBarrierTaskId)).toEqual([taskId]);
+    });
+  });
+
+  it("distinguishes a human thread reply inheriting a task from the task's own wake, including expiry", async () => {
+    await withTaskSession("ravi-notice-task-", async ({ sessionName }) => {
+      const taskId = createRunningTask(sessionName);
+      const dispatcher = createDispatcher();
+      const existing = createTaskBoundSession({ toolRunning: true, currentTaskBarrierTaskId: taskId });
+      dispatcher.streamingSessions.set(sessionName, existing);
+      const source = { channel: "slack", accountId: "a", chatId: "c", threadId: "t", actorType: "contact" as const };
+      await dispatcher.handlePromptImmediate(sessionName, { prompt: "reply", source, deliveryBarrier: "after_tool" });
+      const human = existing.pendingMessages[0]!.launchPrompt!;
+      expect(human.taskBarrierTaskId).toBe(taskId);
+      expect(failureNoticeSource(human)).toMatchObject(source);
+      const wake = { prompt: "task", source, taskBarrierTaskId: taskId };
+      expect(failureNoticeSource(wake)).toBeUndefined();
+      const targets: unknown[] = [];
+      for (const prompt of [wake, human])
+        await notifyRetainedRequestExpired(
+          async (topic, data) => {
+            if (topic.endsWith(".response")) targets.push(data.target);
+          },
+          { sessionName, prompt, receipt: "r", cause: "credential" },
+        );
+      expect(targets).toEqual([expect.objectContaining(source)]);
     });
   });
 
