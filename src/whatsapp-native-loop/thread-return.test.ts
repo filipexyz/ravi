@@ -10,6 +10,7 @@ import {
 } from "../channels/slack/thread-lifecycle.js";
 import { getSlackThreadLifecycle } from "../channels/slack/thread-lifecycle-store.js";
 import { THREAD_COMPLETION_HELD_AFTER_MS } from "../channels/slack/thread-completion-delivery.js";
+import { getChannelOutboundReceipt } from "../channels/outbound-receipts.js";
 import { listInboxItems } from "../session-inbox/store.js";
 import { createSlackThreadLifecycle, markSlackThreadRootDelivered } from "../channels/slack/thread-lifecycle-store.js";
 import { getOrCreateSession, getSession, listSessionSubscriptions } from "../router/index.js";
@@ -296,29 +297,39 @@ describe("a Slack thread asked for from the owner's WhatsApp DM", () => {
     async () => {
       const requestId = "slack-thread:tr-late";
       const { child, ownerChat } = await threadAskedFromWhatsApp(requestId);
-      const before = loop!.server.sentTo(ownerChat).length;
-      // Two refusals: the hold is decided while the channel still retries.
-      loop!.server.failNext("sendText", { code: "not_connected", message: "phone offline", retryable: true });
-      loop!.server.failNext("sendText", { code: "not_connected", message: "phone offline", retryable: true });
-      const pastHold = {
-        ...lifecycleDefaults(),
-        now: () => Date.now() + THREAD_COMPLETION_HELD_AFTER_MS + 60_000,
-      };
+      const server = loop!.server;
+      const before = server.sentTo(ownerChat).length;
+      const delivery = () => readSlackThreadCompletionDelivery(getSlackThreadLifecycle(requestId)!)!;
+      // The server has accepted the text, but the consumer cannot record a send until it gets the reply.
+      const release = server.holdNextTextReply();
+      try {
+        await closeSlackThread(child, "Trabalho que chega tarde");
+        await server.waitFor(
+          "the completion accepted before its reply",
+          () => server.sentTo(ownerChat).length > before,
+        );
+        const { handedOffAt, idempotencyKey } = delivery();
+        expect(handedOffAt).toBeNumber();
+        expect(getChannelOutboundReceipt(idempotencyKey)?.state).toBe("claimed");
+        await reconcileThreadCompletionDeliveries({
+          ...lifecycleDefaults(),
+          now: () => handedOffAt! + THREAD_COMPLETION_HELD_AFTER_MS,
+        });
+        expect(delivery().state).toBe("held");
+        expect(pendingCompletionTitles()).toContain("conclusão retida");
+      } finally {
+        release();
+      }
 
-      await closeSlackThread(child, "Trabalho que chega tarde");
-      await until("the refused first send", () =>
-        loop!.server.requestsOf("sendText").some((r) => r.args.to === ownerChat),
+      // sentAt survives the transition from sent to persisted to complete. One pass with that evidence must suffice.
+      const held = delivery();
+      await until(
+        "the completion's send receipt",
+        () => getChannelOutboundReceipt(held.idempotencyKey)?.sentAt != null,
       );
-      // The hold is decided while the channel still retries (clock past the hold time).
-      await reconcileThreadCompletionDeliveries(pastHold);
-      expect(readSlackThreadCompletionDelivery(getSlackThreadLifecycle(requestId)!)!.state).toBe("held");
-      expect(pendingCompletionTitles()).toContain("conclusão retida");
-      await until("the late completion on WhatsApp", () => loop!.server.sentTo(ownerChat).length > before, 120_000);
-      for (let pass = 0; pass < 3; pass++) await reconcileThreadCompletionDeliveries(pastHold);
-
-      const final = readSlackThreadCompletionDelivery(getSlackThreadLifecycle(requestId)!)!;
-      expect(final.state).toBe("delivered");
-      expect(loop!.server.sentTo(ownerChat).length).toBe(before + 1);
+      await reconcileThreadCompletionDeliveries({ ...lifecycleDefaults(), now: () => held.heldAt! });
+      expect(delivery().state).toBe("delivered");
+      expect(server.sentTo(ownerChat).length).toBe(before + 1);
       expect(pendingCompletionTitles()).not.toContain("conclusão retida");
       expect(pendingCompletionTitles()).toContain("conclusão entregue");
     },
