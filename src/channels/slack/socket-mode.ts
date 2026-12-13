@@ -435,6 +435,8 @@ export interface SlackSocketModeServiceOptions {
 }
 
 export interface SlackNativeRuntime {
+  /** Same configured identity as Socket Mode ingress, independent of the connection name. */
+  readonly canonicalInstanceId: string;
   readonly id: string;
   readonly accountId: string;
   readonly instanceId: string;
@@ -4473,6 +4475,7 @@ export async function createSlackNativeRuntimeFromEnv(
   return {
     id: credentials.accountId,
     accountId: credentials.accountId,
+    canonicalInstanceId: instanceAliases.canonical,
     instanceId: credentials.instanceId,
     connection: credentials.connection,
     delivery,

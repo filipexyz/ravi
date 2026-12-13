@@ -141,6 +141,7 @@ describe("createSlackNativeChannelDriver", () => {
           id: "slack-a",
           accountId: "slack-a",
           instanceId: "slack-a",
+          canonicalInstanceId: "slack-a",
           connection: "connection-a",
           delivery: {
             channelId: "slack",
@@ -380,6 +381,7 @@ async function createOutputSink(
           id: "slack-a",
           accountId: "slack-a",
           instanceId: "slack-a",
+          canonicalInstanceId: "slack-a",
           connection: "connection-a",
           delivery: {},
           actions: {},
