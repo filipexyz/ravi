@@ -391,7 +391,11 @@ export class RuntimePromptSubscription {
     return run;
   }
 
-  private async handlePromptWithCapacityRetry(sessionName: string, prompt: RuntimeLaunchPrompt): Promise<void> {
+  private async handlePromptWithCapacityRetry(
+    sessionName: string,
+    prompt: RuntimeLaunchPrompt,
+    receipt?: string,
+  ): Promise<void> {
     const delays = this.options.startCapacityRetryDelaysMs ?? START_CAPACITY_RETRY_DELAYS_MS;
     for (let attempt = 0; ; attempt++) {
       try {
@@ -407,6 +411,7 @@ export class RuntimePromptSubscription {
           !this.options.isRunning()
         )
           throw error;
+        if (holdPausedInput(sessionKeyForWork(sessionName), prompt, { admitted: true, receipt })) return;
         const retryDelayMs = delays[attempt]!;
         log.info("Retrying runtime admission before provider handoff", {
           sessionName,
@@ -425,6 +430,7 @@ export class RuntimePromptSubscription {
           })
           .catch((emitError) => log.warn("Failed to emit admission retry", { sessionName, error: emitError }));
         await delay(retryDelayMs);
+        if (holdPausedInput(sessionKeyForWork(sessionName), prompt, { admitted: true, receipt })) return;
         if (!this.options.isRunning()) throw error;
       }
     }
@@ -460,7 +466,7 @@ export class RuntimePromptSubscription {
       // it. Provider/bootstrap failures can happen before a turn exists, so
       // acknowledging earlier loses the only retryable copy.
       await this.admitAndRun(sessionName, prompt, (accepted) =>
-        this.handlePromptWithCapacityRetry(sessionName, accepted),
+        this.handlePromptWithCapacityRetry(sessionName, accepted, key),
       );
     } catch (error) {
       if (error instanceof RuntimeStartCapacityError) {

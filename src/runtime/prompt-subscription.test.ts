@@ -1,3 +1,4 @@
+import { applyWorkControl } from "./work-pause.js";
 import { closeRouterDb } from "../router/router-db.js";
 import { createIsolatedRaviState, cleanupIsolatedRaviState } from "../test/ravi-state.js";
 import { listLocalInboxItems } from "../inbox/local-db.js";
@@ -78,6 +79,11 @@ mock.module("../tasks/dispatch-admission.js", () => ({
     taskAdmission(session, prompt, handle),
 }));
 
+// The transport test replaces task and decision admissions. Keep the channel projection and
+// identity graph (which use the real task service) out of that partial module graph.
+mock.module("../channels/runtime-events.js", () => ({ projectChannelRuntimeEvent: mock(async () => {}) }));
+mock.module("./work-control.js", () => ({ consumeWorkControl: mock(() => null) }));
+
 const { RuntimePromptSubscription } = await import("./prompt-subscription.js");
 
 afterAll(() => {
@@ -147,6 +153,43 @@ describe("RuntimePromptSubscription", () => {
       await (subscription as any).dispatchPrompt("child", prompt, message);
       expect(handlePrompt).toHaveBeenCalledTimes(3);
     }
+  });
+
+  it("stops retrying a capacity refusal when the owner pauses before the next attempt", async () => {
+    const prompt = { prompt: "queued" };
+    const message = makePromptMessage("ravi.session.child.prompt", prompt);
+    const handlePrompt = mock(async () => {
+      applyWorkControl("child", "owner", "pause-during-retry", "!pause");
+      throw new RuntimeStartCapacityError({
+        lane: "interactive",
+        reason: "concurrency_limit",
+        active: 1,
+        reserved: 0,
+        max: 1,
+        backgroundLimit: 0,
+        queuePosition: null,
+        occupants: [],
+        largestConsumer: null,
+      });
+    });
+    const subscription = new RuntimePromptSubscription({
+      isRunning: () => true,
+      canAcceptPrompt: () => true,
+      getStreamingSessionCount: () => 1,
+      markConsumerReady: () => {},
+      handlePrompt,
+      startCapacityRetryDelaysMs: [1, 1],
+    });
+    await (subscription as any).dispatchPrompt("child", prompt, message);
+    expect(handlePrompt).toHaveBeenCalledTimes(1);
+    expect(message.ack).toHaveBeenCalledTimes(1);
+    expect(listLocalInboxItems()).toHaveLength(0);
+    expect(emitCalls.some((c) => c.payload.type === "dispatch.start_retry")).toBeFalse();
+    const pause = applyWorkControl("child", "owner", "status", "!paused");
+    applyWorkControl("child", "owner", "release", `!resume ${pause.id}`);
+    await (subscription as any).dispatchPrompt("child", prompt, message);
+    expect(handlePrompt).toHaveBeenCalledTimes(1);
+    expect(message.ack).toHaveBeenCalledTimes(2);
   });
 
   it("never locally retries an ambiguous provider failure after admission", async () => {
