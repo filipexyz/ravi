@@ -1827,7 +1827,14 @@ describe("Slack thread asked for from a WhatsApp DM", () => {
     const { child, jobs, dependencies } = await threadAskedByAnotherSession();
     const pause = applyWorkControl("luis-dm", "owner", "stop", "!pause");
     const id = "slack-thread:req-1";
-    for (let i = 0; i < 2; i++) await closeSlackThread(child, "done", dependencies);
+    await closeSlackThread(child, "done", dependencies);
+    const pending = getSlackThreadLifecycle(id)!;
+    expect(pending.parentReturnRequested).toBeTrue();
+    expect(pending.parentEventId).toBeTruthy();
+    await expect(closeSlackThread(child, "done", dependencies)).rejects.toMatchObject({
+      code: "THREAD_PARENT_RETURN_PENDING",
+    });
+    expect(getSlackThreadLifecycle(id)?.parentEventId).toBe(pending.parentEventId);
     expect(await deliverSlackThreadParentReturn(id, dependencies)).toBeFalse();
     const completions = () => jobs.filter((job) => textOf(job).includes("slack-thread-completion:"));
     expect(completions()).toHaveLength(0);
