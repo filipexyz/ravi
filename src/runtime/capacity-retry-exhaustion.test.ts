@@ -202,9 +202,9 @@ describe("capacity retry exhaustion delivery", () => {
     expect(responses(h)[0]?.data.target).toMatchObject({ chatId: source.chatId });
   });
 
-  it("uses the attached default for a relay without inheriting its leftover source", async () => {
+  it("keeps relay exhaustion off both the default and its leftover source", async () => {
     const h = harness();
-    const target = attach(h, "default-output");
+    attach(h, "default-output");
     h.session.lastChannel = "whatsapp";
     h.session.lastTo = "unrelated@s.whatsapp.net";
     await expire(h, {
@@ -212,8 +212,14 @@ describe("capacity retry exhaustion delivery", () => {
       source: { channel: "whatsapp", accountId: "expiry", chatId: "unrelated@s.whatsapp.net" },
       _turnOrigin: buildSessionRelayTurnOrigin("execute"),
     });
+    expect(responses(h)).toHaveLength(0);
+    expect(h.emitted).toHaveLength(1);
+    expect(h.emitted[0]?.data).toMatchObject({ type: "turn.failed", failureKind: "provider_capacity_exhausted" });
+    // A relay must not consume a real caller's subsequent notice.
+    const source = attach(h, "human-input", false);
+    await expire(h, { prompt: "human", source });
     expect(responses(h)).toHaveLength(1);
-    expect(responses(h)[0]?.data.target).toMatchObject({ chatId: target.chatId });
+    expect(responses(h)[0]?.data.target).toMatchObject({ chatId: source.chatId });
   });
 
   it("fails closed for an unattached inbound rather than leaking to the default", async () => {
@@ -419,6 +425,7 @@ describe("capacity retry exhaustion credential settlement", () => {
         expect(projected).toHaveBeenCalledTimes(1);
         expect(projected.mock.calls[0]?.[0]).toEqual({
           metadata,
+          failureNotice: { scope: expect.stringMatching(/^[0-9a-f]{64}$/), state: "failed:wait" },
           event: { type: "turn.failed", error: PROVIDER_CAPACITY_EXHAUSTED_MESSAGE, recoverable: false },
         });
         expect(responses(h)).toHaveLength(0);
