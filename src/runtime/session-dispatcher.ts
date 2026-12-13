@@ -37,7 +37,11 @@ import {
   newAppTurnNonce,
   withAppPromptHooks,
 } from "../apps/hooks/prompt-preamble.js";
-import { dbConfirmRestartNotice, dbGetSetting, dbRecordDaemonRestartSessionSnapshot } from "../router/router-db.js";
+import {
+  dbConfirmRestartPublication,
+  dbGetSetting,
+  dbRecordDaemonRestartSessionSnapshot,
+} from "../router/router-db.js";
 import {
   createSessionTraceTurnId,
   recordRuntimeTraceEvent,
@@ -1158,7 +1162,7 @@ export class RuntimeSessionDispatcher {
       !prompt._decisionDeliveryId &&
       !prompt._taskAssignmentId &&
       !isThreadAttentionPrompt(prompt) &&
-      prompt._daemonRestartResume?.noticeOwner === undefined &&
+      prompt._daemonRestartResume?.reservationOwner === undefined &&
       debounceMs &&
       debounceMs > 0 &&
       this.streamingSessions.has(sessionName)
@@ -2076,14 +2080,17 @@ export class RuntimeSessionDispatcher {
     }
 
     const sessionKey = restartResume.sessionKey ?? sessionEntry?.sessionKey ?? sessionName;
-    if (restartResume.noticeOwner !== undefined) {
+    if (restartResume.reservationOwner !== undefined) {
       // A late consumer is proof of acceptance only for the original live destination.
       if (
-        !restartResume.noticeOnly ||
         sessionEntry?.sessionKey !== sessionKey ||
         sessionEntry.name !== sessionName ||
-        getUnexpiredSession(sessionKey)?.agentId !== restartResume.noticeOwner ||
-        !dbConfirmRestartNotice(restartResume.restartEpoch, sessionKey)
+        getUnexpiredSession(sessionKey)?.agentId !== restartResume.reservationOwner ||
+        !dbConfirmRestartPublication(
+          restartResume.restartEpoch,
+          sessionKey,
+          restartResume.noticeOnly ? "notice" : "resume",
+        )
       )
         return null;
     }

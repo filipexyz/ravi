@@ -7810,6 +7810,7 @@ export function dbListDeferredUpdateQueues(now = Date.now()): DaemonRestartSessi
     WHERE s.pending_message_count>0 AND s.non_idle=1 AND s.stopped_at>=?
       AND (live.ephemeral=0 OR live.expires_at IS NULL OR live.expires_at>?)
       AND json_type(s.metadata_json,'$.approvalDeferredExcludeIds')='array'
+      AND json_extract(s.metadata_json,'$.approvalDeferredWithdrawn') IS NOT 1
       AND NOT EXISTS (SELECT 1 FROM daemon_restart_resume_deliveries d
         WHERE d.restart_epoch=s.restart_epoch AND d.session_key=s.session_key)
     ORDER BY s.stopped_at`)
@@ -7864,8 +7865,8 @@ export interface PendingRestartAck {
   deliveredAt: number;
   orphan: boolean;
   /** Non-null between reservation and proof of acceptance. deliveredAt is zero until then. */
-  awaitingNoticeSince?: number | null;
-  noticeWithdrawn?: number;
+  awaitingConfirmationSince?: number | null;
+  publicationWithdrawn?: number;
 }
 
 export function dbSavePendingRestartAck(ack: PendingRestartAck): void {
@@ -7886,9 +7887,10 @@ export function dbSavePendingRestartAck(ack: PendingRestartAck): void {
           ack.decisionReason,
           ack.deliveredAt,
           Number(ack.orphan),
-          ack.awaitingNoticeSince ?? null,
+          ack.awaitingConfirmationSince ?? null,
         );
-      if (!inserted.changes && ack.awaitingNoticeSince != null) throw new Error("Restart notice already reserved");
+      if (!inserted.changes && ack.awaitingConfirmationSince != null)
+        throw new Error("Restart publication already reserved");
     },
     { label: "restart_pending_ack" },
   );
@@ -7898,63 +7900,77 @@ export function dbListPendingRestartAcks(): PendingRestartAck[] {
   const rows = getDb()
     .query(`SELECT restart_epoch AS restartEpoch,session_key AS sessionKey,session_name AS sessionName,
     agent_id AS agentId,boot_started_at AS bootStartedAt,delivery_kind AS deliveryKind,decision_reason AS decisionReason,
-    acknowledged_at AS deliveredAt,orphan,awaiting_notice_since AS awaitingNoticeSince,notice_withdrawn AS noticeWithdrawn FROM daemon_restart_pending_acks ORDER BY rowid`)
+    acknowledged_at AS deliveredAt,orphan,awaiting_notice_since AS awaitingConfirmationSince,notice_withdrawn AS publicationWithdrawn FROM daemon_restart_pending_acks ORDER BY rowid`)
     .all() as (Omit<PendingRestartAck, "orphan"> & { orphan: number })[];
   return rows.map((row) => ({ ...row, orphan: row.orphan === 1 }));
 }
 
 /** The dispatcher can see the envelope before the publisher sees an ACK, or in another boot.
  * Both witnesses compete with withdrawal of the same reservation. Never recreate a retired one. */
-export function dbConfirmRestartNotice(epoch: string, key: string): boolean {
+export function dbConfirmRestartPublication(epoch: string, key: string, kind: DaemonRestartDeliveryKind): boolean {
   return executeWrite(
     getDb(),
     (db) => {
       if (
         db
           .prepare(`UPDATE daemon_restart_pending_acks SET awaiting_notice_since=NULL,acknowledged_at=?
-      WHERE restart_epoch=? AND session_key=? AND awaiting_notice_since IS NOT NULL AND notice_withdrawn=0`)
-          .run(Date.now(), epoch, key).changes
+      WHERE restart_epoch=? AND session_key=? AND delivery_kind=? AND orphan=0 AND awaiting_notice_since IS NOT NULL AND notice_withdrawn=0`)
+          .run(Date.now(), epoch, key, kind).changes
       )
         return true;
       return (
         !!db
           .prepare(
-            `SELECT 1 FROM daemon_restart_pending_acks WHERE restart_epoch=? AND session_key=? AND delivery_kind='notice' AND orphan=0 AND notice_withdrawn=0`,
+            `SELECT 1 FROM daemon_restart_pending_acks WHERE restart_epoch=? AND session_key=? AND delivery_kind=? AND orphan=0 AND notice_withdrawn=0`,
           )
-          .get(epoch, key) || dbGetDaemonRestartResumeDelivery(epoch, key)?.deliveryKind === "notice"
+          .get(epoch, key, kind) || dbGetDaemonRestartResumeDelivery(epoch, key)?.deliveryKind === kind
       );
     },
-    { label: "restart_notice_confirm" },
+    { label: "restart_publication_confirm" },
   );
 }
 
 /** Withdrawal and dispatcher admission are mutually exclusive. A timer alone proves nothing. */
-export function dbReconcileRestartNotice(ack: PendingRestartAck, withdraw: boolean): number | "waiting" | "withdrawn" {
+export function dbReconcileRestartPublication(
+  ack: PendingRestartAck,
+  action: "poll" | "refuse" | "expire",
+): number | "waiting" | "withdrawn" {
   return executeWrite(
     getDb(),
     (db) => {
       if (
-        withdraw &&
+        action !== "poll" &&
         db
           .prepare(
             `UPDATE daemon_restart_pending_acks SET notice_withdrawn=1 WHERE restart_epoch=? AND session_key=? AND awaiting_notice_since IS NOT NULL`,
           )
           .run(ack.restartEpoch, ack.sessionKey).changes
-      )
+      ) {
+        // Expiry permanently retires the automatic retry, including after a
+        // backwards clock adjustment. Keep the original messages and exclusions.
+        if (action === "expire" && ack.deliveryKind === "resume") {
+          db.prepare(`UPDATE daemon_restart_session_snapshots
+            SET metadata_json=json_set(metadata_json,'$.approvalDeferredWithdrawn',1)
+            WHERE restart_epoch=? AND session_key=? AND json_type(metadata_json,'$.approvalDeferredExcludeIds')='array'`).run(
+            ack.restartEpoch,
+            ack.sessionKey,
+          );
+        }
         return "withdrawn";
+      }
       const row = db
         .prepare(
           `SELECT acknowledged_at AS at, awaiting_notice_since AS waiting FROM daemon_restart_pending_acks WHERE restart_epoch=? AND session_key=?`,
         )
         .get(ack.restartEpoch, ack.sessionKey) as { at: number; waiting: number | null } | null;
-      if (!row) throw new Error("Restart notice reservation missing");
+      if (!row) throw new Error("Restart publication reservation missing");
       return row.waiting == null ? row.at : "waiting";
     },
-    { label: "restart_notice_reconcile" },
+    { label: "restart_publication_reconcile" },
   );
 }
 
-export function dbFinishWithdrawnNotice(ack: PendingRestartAck): void {
+export function dbFinishWithdrawnPublication(ack: PendingRestartAck): void {
   executeWrite(
     getDb(),
     (db) => {
@@ -8020,7 +8036,7 @@ export function dbMarkDaemonRestartResumeDelivered(input: RestartReceipt, onConf
 }
 
 export function dbCommitRestartAck(ack: PendingRestartAck, reportTasks: () => void): void {
-  if (ack.awaitingNoticeSince != null) throw new Error("Unconfirmed restart notice");
+  if (ack.awaitingConfirmationSince != null) throw new Error("Unconfirmed restart publication");
   executeWrite(
     getDb(),
     (db) => {

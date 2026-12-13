@@ -7,9 +7,9 @@ import {
   dbGetSetting,
   dbFinishOrphanReservation,
   dbCommitRestartAck,
-  dbConfirmRestartNotice,
-  dbFinishWithdrawnNotice,
-  dbReconcileRestartNotice,
+  dbConfirmRestartPublication,
+  dbFinishWithdrawnPublication,
+  dbReconcileRestartPublication,
   dbListPendingRestartAcks,
   dbSavePendingRestartAck,
   type PendingRestartAck,
@@ -92,8 +92,8 @@ export async function recoverDaemonRestart(input: {
   const pendingAcks = new Set(dbListPendingRestartAcks());
   const acknowledgedHere = new Set<string>();
   const withdrawn = new Set<PendingRestartAck>();
-  const witnessedNotices = new WeakSet<PendingRestartAck>();
-  const recoveringNotices = Array.from(pendingAcks).some((ack) => ack.awaitingNoticeSince != null);
+  const witnessedPublications = new WeakSet<PendingRestartAck>();
+  const recoveringPublications = Array.from(pendingAcks).some((ack) => ack.awaitingConfirmationSince != null);
   const pendingFor = (key: string) => Array.from(pendingAcks).some((ack) => ack.sessionKey === key);
 
   function hasDelivery(epoch: string, key: string) {
@@ -105,31 +105,34 @@ export async function recoverDaemonRestart(input: {
 
   const now = input.now ?? Date.now;
   function commitAck(ack: PendingRestartAck, refuse = false) {
-    if (ack.awaitingNoticeSince != null) {
-      if (witnessedNotices.has(ack)) {
-        if (!dbConfirmRestartNotice(ack.restartEpoch, ack.sessionKey))
-          throw new Error("Restart notice reservation missing");
-        witnessedNotices.delete(ack);
+    if (ack.awaitingConfirmationSince != null) {
+      if (witnessedPublications.has(ack)) {
+        if (!dbConfirmRestartPublication(ack.restartEpoch, ack.sessionKey, ack.deliveryKind))
+          throw new Error("Restart publication reservation missing");
+        witnessedPublications.delete(ack);
       }
-      const state = ack.noticeWithdrawn
+      const state = ack.publicationWithdrawn
         ? "withdrawn"
-        : dbReconcileRestartNotice(ack, refuse || now() - ack.awaitingNoticeSince >= RESTART_RESUME_WINDOW_MS);
+        : dbReconcileRestartPublication(
+            ack,
+            refuse ? "refuse" : now() - ack.awaitingConfirmationSince >= RESTART_RESUME_WINDOW_MS ? "expire" : "poll",
+          );
       if (state === "waiting") return false;
       if (state === "withdrawn") {
         pendingAcks.delete(ack);
-        if (refuse) dbFinishWithdrawnNotice(ack);
+        if (refuse) dbFinishWithdrawnPublication(ack);
         else {
           withdrawn.add(ack);
           if (taskRestart) waitingTasks.add(ack.sessionKey);
         }
-        log.info("Withdrew unconfirmed restart notice", {
+        log.info("Withdrew unconfirmed restart publication", {
           restartEpoch: ack.restartEpoch,
           sessionKey: ack.sessionKey,
           refuse,
         });
         return false;
       }
-      ack.awaitingNoticeSince = null;
+      ack.awaitingConfirmationSince = null;
       ack.deliveredAt = state;
     }
     // A later boot has a wider task cutoff. It may not consume the earlier
@@ -205,7 +208,7 @@ export async function recoverDaemonRestart(input: {
     // hard stop may still have left turns running in the crash-recovery ledger.
     const recoverOnly = !restartInfo;
     if (!restartInfo) {
-      if (!recoveringNotices && !hasOrphanedRestartTurns(orphanedTurnScope(), orphanedTurnDeps(undefined))) {
+      if (!recoveringPublications && !hasOrphanedRestartTurns(orphanedTurnScope(), orphanedTurnDeps(undefined))) {
         log.info(
           "First boot: no restart reason, no main session and no interrupted turns; skipping the restart notice",
         );
@@ -355,7 +358,7 @@ export async function recoverDaemonRestart(input: {
       );
       for (const notice of withdrawn) {
         if (withdrawnTasks(notice).length) continue;
-        dbFinishWithdrawnNotice(notice);
+        dbFinishWithdrawnPublication(notice);
         withdrawn.delete(notice);
       }
       for (const { sessionKey, reason } of outcome.skipped) {
@@ -674,26 +677,49 @@ export async function recoverDaemonRestart(input: {
         if (
           !owner ||
           !live ||
-          live.name !== sessionName ||
+          !live.name ||
+          (options.kind !== "caller" && live.name !== sessionName) ||
           live.agentId !== owner.agentId ||
           Date.now() - restartInfo.createdAt > RESTART_RESUME_WINDOW_MS
         )
           return false;
-        return publishRestartResumeEvent(sessionName, restartInfo, { ...options, delayedNotice: true });
+        return publishRestartResumeEvent(live.name, restartInfo, { ...options, delayedNotice: true });
       });
       return false;
     }
-    if (!plannedUpdate && snapshot && resolveRestartSessionKey(sessionName) !== key) return false;
+    if (!plannedUpdate && snapshot) {
+      // Both the caller and previous members of the fan-out may have yielded.
+      const live = getUnexpiredSession(key);
+      if (
+        !live ||
+        live.agentId !== snapshot.agentId ||
+        live.name !== sessionName ||
+        resolveRestartSessionKey(sessionName) !== key
+      ) {
+        const reason = !live
+          ? "missing_or_expired"
+          : live.agentId !== snapshot.agentId
+            ? "owner_changed"
+            : "session_key_mismatch";
+        log.info("Skipping stale ordinary restart snapshot", {
+          restartEpoch: restartInfo.restartEpoch,
+          sessionKey: key,
+          reason,
+        });
+        return false;
+      }
+    }
     const agentId = snapshot?.agentId ?? getSession(key)?.agentId ?? null;
     let reservation: PendingRestartAck | undefined;
     const epoch = restartInfo.restartEpoch;
-    const onNoticeAck = () => {
-      if (!reservation || reservation.awaitingNoticeSince == null) return;
-      witnessedNotices.add(reservation);
+    const onPublicationAck = () => {
+      if (!reservation || reservation.awaitingConfirmationSince == null) return;
+      witnessedPublications.add(reservation);
       try {
-        if (dbConfirmRestartNotice(epoch, key)) witnessedNotices.delete(reservation);
+        if (dbConfirmRestartPublication(epoch, key, reservation.deliveryKind))
+          witnessedPublications.delete(reservation);
       } catch (error) {
-        log.error("Failed to journal restart notice ACK", { sessionKey: key, error });
+        log.error("Failed to journal restart publication ACK", { sessionKey: key, error });
       }
     };
     const outcome = await deliverDaemonRestartSessionEvent(
@@ -707,51 +733,54 @@ export async function recoverDaemonRestart(input: {
         ),
         sessionKey: key,
         kind: options.kind,
-        snapshot: options.snapshot,
+        // Follow a renamed caller for its independent notice only. A queue
+        // or continuation captured at the old address is never transferred.
+        snapshot:
+          !plannedUpdate && options.kind === "caller" && snapshot?.sessionName !== sessionName ? undefined : snapshot,
         snapshotEligible: options.snapshotEligible,
         resumedSessionNames: options.resumedSessionNames,
       },
       {
         hasDelivery,
-        // An ordinary notice can be queued behind an earlier boot's
+        // A restart event can be queued behind an earlier boot's
         // receipt. Persist its own cutoff before this process can exit.
         markDelivered: (receipt) => {
           if (!reservation) return recordAcknowledgement({ ...receipt, agentId, orphan: false });
-          witnessedNotices.add(reservation);
-          if (!commitAck(reservation)) throw new Error("Restart notice awaiting receipt repair");
+          witnessedPublications.add(reservation);
+          if (!commitAck(reservation)) throw new Error("Restart publication awaiting receipt repair");
         },
         publish: async (name, payload, decisionReason) => {
           const meta = payload._daemonRestartResume;
-          if (!plannedUpdate && meta?.noticeOnly && agentId) {
+          if ((!plannedUpdate || options.deferredQueue) && meta && agentId) {
             const pending: PendingRestartAck = {
               restartEpoch: epoch,
               sessionKey: key,
               sessionName: name,
               agentId,
               bootStartedAt,
-              deliveryKind: "notice",
+              deliveryKind: meta.noticeOnly ? "notice" : "resume",
               decisionReason,
               deliveredAt: 0,
               orphan: false,
-              awaitingNoticeSince: now(),
+              awaitingConfirmationSince: now(),
             };
             // Commit the intent before the broker can deliver to a faster consumer.
             try {
               dbSavePendingRestartAck(pending);
             } catch (error) {
-              throw Object.assign(new Error("Cannot reserve ordinary restart notice", { cause: error }), {
+              throw Object.assign(new Error("Cannot reserve restart publication", { cause: error }), {
                 mayHaveRun: false,
               });
             }
             reservation = pending;
             pendingAcks.add(pending);
-            meta.noticeOwner = agentId;
+            meta.reservationOwner = agentId;
           }
           const delivery =
             plannedUpdate || options.delayedNotice
               ? { messageId: `${plannedUpdate ? "update" : "restart-notice"}:${epoch}:${key}`, repeatable: true }
               : undefined;
-          await publishSessionPrompt(name, payload, reservation ? { ...delivery, onAck: onNoticeAck } : delivery);
+          await publishSessionPrompt(name, payload, reservation ? { ...delivery, onAck: onPublicationAck } : delivery);
         },
         isTerminalTaskSession: shouldSkipRestartResumeForTerminalTaskSession,
         resolveSource: resolveRestartResumeSource,
@@ -768,13 +797,13 @@ export async function recoverDaemonRestart(input: {
     if (outcome.status === "failed") {
       if (reservation) {
         if (outcome.mayHaveRun) {
-          log.warn("Awaiting ordinary restart notice confirmation", { restartEpoch: epoch, sessionKey: key });
+          log.warn("Awaiting restart publication confirmation", { restartEpoch: epoch, sessionKey: key });
           return false;
         }
         try {
           commitAck(reservation, true);
         } catch (error) {
-          log.error("Failed to reconcile refused restart notice", { sessionKey: key, error });
+          log.error("Failed to reconcile refused restart publication", { sessionKey: key, error });
           return false;
         }
       }

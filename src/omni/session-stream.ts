@@ -87,8 +87,8 @@ export const SESSION_PROMPT_PUBLISH_RETRY_DELAY_MS = 250;
 export const SESSION_PROMPT_PUBLISH_MIN_ATTEMPT_MS = 1_000;
 
 /**
- * Where the publish stopped. `connect`, `infrastructure` and `budget` (no time left in the caller's budget) stop
- * before anything is sent, so the prompt is not queued; only `publish` may have reached the stream.
+ * Where the last attempt stopped. A budget can expire after an earlier send across a stream refresh.
+ * Consult mayHaveRun for the outcome of the whole publication.
  */
 export type SessionPromptPublishPhase = "connect" | "infrastructure" | "budget" | "publish";
 
@@ -120,7 +120,9 @@ export class SessionPromptPublishTimeoutError extends Error {
         : input.phase === "connect"
           ? "the connection to NATS did not answer in time, so nothing was sent"
           : input.phase === "budget"
-            ? "the earlier steps used up the time budget before the publish, so nothing was sent"
+            ? input.attempts > 0
+              ? "the prompt may already be queued. The retry deadline expired after an earlier send"
+              : "the earlier steps used up the time budget before the publish, so nothing was sent"
             : "the session prompt stream did not answer its setup check in time, so nothing was sent";
     super(`Could not queue the session prompt: ${where}.`, { cause: input.cause });
     this.name = "SessionPromptPublishTimeoutError";
@@ -128,7 +130,7 @@ export class SessionPromptPublishTimeoutError extends Error {
     this.attempts = input.attempts;
     this.messageId = input.messageId;
     this.waitedMs = input.waitedMs;
-    this.mayHaveRun = input.phase === "publish";
+    this.mayHaveRun = input.phase === "publish" || input.attempts > 0;
     this.idempotent = Boolean(input.messageId) && input.repeatable === true;
   }
 }
@@ -152,13 +154,7 @@ class SessionPromptTransportError extends Error {
     cause: unknown,
     readonly mayHaveRun: boolean,
   ) {
-    const message =
-      mayHaveRun && isSessionPromptPublishTimeoutError(cause) && !cause.mayHaveRun
-        ? "The session prompt may already be queued. The retry deadline expired after an earlier send."
-        : cause instanceof Error
-          ? cause.message
-          : String(cause);
-    super(message, { cause });
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
     this.name = "SessionPromptTransportError";
   }
 }
@@ -204,10 +200,12 @@ export async function publishSessionPromptWithRetry(
 ): Promise<void> {
   // One logical publication can cross a stream refresh. Once the first send
   // starts, neither setup errors nor a later exhausted budget prove refusal.
-  let started = false;
+  let sends = 0;
+  const now = hooks.now ?? Date.now;
+  const startedAt = now();
   let timedOut = false;
   const send: typeof publish = async (opts) => {
-    started = true;
+    sends++;
     try {
       return await publish(opts);
     } catch (error) {
@@ -219,7 +217,7 @@ export async function publishSessionPromptWithRetry(
     try {
       await publishSessionPromptAttempts(send, options, hooks);
     } catch (error) {
-      if (!started || !hooks.revalidate || !isPromptPublishInfrastructureError(error)) throw error;
+      if (!sends || !hooks.revalidate || !isPromptPublishInfrastructureError(error)) throw error;
       await hooks.revalidate(error);
       const afterRefresh = timedOut
         ? {
@@ -231,7 +229,18 @@ export async function publishSessionPromptWithRetry(
       await publishSessionPromptAttempts(send, afterRefresh, hooks);
     }
   } catch (error) {
-    if (!started || (isSessionPromptPublishTimeoutError(error) && error.mayHaveRun)) throw error;
+    if (!sends) throw error;
+    if (isSessionPromptPublishTimeoutError(error)) {
+      if (error.mayHaveRun) throw error;
+      throw new SessionPromptPublishTimeoutError({
+        phase: error.phase,
+        attempts: sends,
+        messageId: options.messageId,
+        repeatable: options.repeatable,
+        waitedMs: now() - startedAt,
+        cause: error,
+      });
+    }
     throw new SessionPromptTransportError(error, true);
   }
 }

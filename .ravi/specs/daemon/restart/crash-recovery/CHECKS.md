@@ -148,7 +148,7 @@ Run the focused Bun tests below only in a verified disposable sandbox without in
 
 ### Recovery boundaries
 
-Run the `round five recovery boundaries` cases in `src/runtime/update-recovery.test.ts` with the production coordinator and an isolated SQLite store.
+Run the `deferred queue and approval boundaries` cases in `src/runtime/update-recovery.test.ts` with the production coordinator and an isolated SQLite store.
 
 - Exercise immediate and deferred leases with connection refusal, missing ACK and confirmed acceptance. Inspect the claim fence, the transport ID and the exact lost-task events. Reject the fallback too and check that the task stays open.
 - Pause after the queue receipt at the next session’s publish. Start another boot on the same store. Only a later task may wake it. Check rollback of the receipt on assignment failure.
@@ -173,3 +173,12 @@ In the same isolated environment run `src/omni/session-stream.test.ts` and the `
 - Confirm a queued ordinary notice before its transport error, after two further boots, and at the withdrawal deadline. Exercise an ACK twice, a dispatcher observation, broken confirmation and receipt writes, a held then released notice, expired and transferred sessions and reuse of the old name. Assert no false receipt and no competing wake while waiting.
 - Let withdrawal win. Check that a late envelope and ACK cannot revive the notice. Age the task out of a subsequent boot’s query, refuse the first native wake and recover the original ID exactly once on the next boot. Leave tasks outside the original window alone.
 - Compare an active and completed dedicated assignment, a stale snapshot address and a receipt inserted before or during the ordinary batch. Assert the destination, task ID, epoch and reason again after reboot.
+
+
+### Waiting for an ordinary restart delivery
+
+- Rename an approval-held caller and reuse its old name. With and without a successor, require one notice at the live address, no restored queue, the original task ID and the notice epoch. Check later approval creation and transfer against the observation cutoff.
+- Expire, transfer or rename an active session while the caller publishes. Check the requested destination, receipt and native wake independently. Expire after submission and repair an aborted receipt without republishing.
+- Give a non-caller an ordinary queued snapshot and an interrupted attempt with a live lease. Compare acceptance, pre-send refusal, lost ACK and late ACK. Cross lease expiry, admit a late envelope and restart again. Count sends, task IDs and epochs.
+- Advance a deferred queue past 130 seconds of polling and another boot. Require one submission through confirmation. Let withdrawal win and move the clock back. Check rejection of the late envelope, retention of messages and one native fallback.
+- Compare budget expiry before and after a send across refresh in `src/omni/session-stream.test.ts`. Check the CLI and thread-send classifications.

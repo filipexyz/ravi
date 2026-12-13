@@ -14,11 +14,17 @@ import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "
 import { join } from "node:path";
 import { buildRuntimeRequestContext } from "./runtime-request-context.js";
 import { createRuntimeContext } from "./context-registry.js";
-import { claimApprovalDecision, createApprovalRequest, getApprovalRequest } from "../approval/store.js";
+import {
+  hasOpenTurnApprovalForSession,
+  claimApprovalDecision,
+  createApprovalRequest,
+  getApprovalRequest,
+} from "../approval/store.js";
 import { answerDecisionRecord, askDecisionRecord, getDecision, getDecisionWaitSummary } from "../decisions/store.js";
 import { recoverLostBackgroundTasks } from "./restart-background-tasks.js";
 import { listHandoffs, openHandoff } from "../handoffs/store.js";
 import {
+  dbUpdateApprovalObservations,
   dbCreateContext,
   dbDeferUpdateQueue,
   dbGetDaemonRestartResumeDelivery,
@@ -731,7 +737,8 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
           names.push(name);
           if (options?.messageId) {
             attempts.push(options.messageId);
-            if (attempts.length <= (opts.failures ?? 0)) throw new Error("fixture transport unavailable");
+            if (attempts.length <= (opts.failures ?? 0))
+              throw Object.assign(new Error("fixture transport unavailable"), { mayHaveRun: false });
           }
           const prompt = payload as unknown as RuntimeLaunchPrompt;
           const resume = prompt._daemonRestartResume;
@@ -745,7 +752,7 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
                   : "queue",
           );
           if (!payload._backgroundTask && !opts.ackOnly) await f.publish(name, prompt);
-          if (opts.approval) {
+          if (opts.approval && !opts.ackOnly) {
             const cold = new RuntimeSessionDispatcher({
               instanceId: "cold",
               crashRecovery: { acceptingDeliveries: true } as never,
@@ -821,13 +828,12 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
       attempts,
     };
   }
-  describe("round five recovery boundaries", () => {
-    it.each(["rename", "agent", "expiry", "window"] as const)("revalidates a delayed notice after %s", async (mode) => {
+  describe("deferred queue and approval boundaries", () => {
+    it.each(["agent", "expiry", "window"] as const)("revalidates a delayed notice after %s", async (mode) => {
       const s = scenario({ approval: true, successor: true, ordinaryAge: mode === "window" ? 3600001 : 0 });
       await s.boot();
       await s.boot("caller");
       s.pending();
-      if (mode === "rename") renameSessionName(sessionKey, "renamed");
       if (mode === "agent") getDb().query("UPDATE sessions SET agent_id='main' WHERE session_key=?").run(sessionKey);
       if (mode === "expiry")
         getDb().query("UPDATE sessions SET ephemeral=1,expires_at=? WHERE session_key=?").run(Date.now(), sessionKey);
@@ -1044,10 +1050,269 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
         },
       );
 
-      function ordinarySnapshot(now: number) {
-        dbUpsertDaemonRestartEpoch({ restartEpoch: "new-1", reason: "manual" });
+      it.each([true, false])("addresses a renamed caller after approval with successor=%s", async (successor) => {
+        const calls: string[] = [];
+        const s = scenario({
+          approval: true,
+          successor,
+          task: true,
+          onPublish: async (name, id) => {
+            calls.push(name + "/" + id);
+          },
+        });
+        await s.boot();
+        if (successor) ordinarySnapshot(s.now, true, "new-2");
+        await s.boot("caller");
+        s.pending();
+        renameSessionName(sessionKey, "renamed");
+        getOrCreateSession(peerKey, "dev", state, { name: sessionName });
+        s.settle();
+        await s.tick();
+        expect(calls).toEqual(["renamed/restart-notice:new-2:" + sessionKey]);
+        expect(s.events).toEqual(["notice"]);
+        expect(dbGetDaemonRestartResumeDelivery("new-2", sessionKey)).toMatchObject({
+          sessionName: "renamed",
+          deliveryKind: "notice",
+        });
+        expect(dbHasDaemonRestartResumeDelivery("new-2", peerKey)).toBe(false);
+        expect(dbHasDaemonRestartResumeDelivery(s.f.snapshot.restartEpoch, sessionKey)).toBe(false);
+        expect(reports()).toEqual([
+          { owner: sessionKey, id: "lost", epoch: "new-2", reason: "reported_by_restart_turn" },
+        ]);
+        await s.boot("other");
+        await s.tick();
+        expect(s.events).toEqual(["notice"]);
+      });
+      it("repairs an accepted snapshot after expiry without republishing", async () => {
+        const s = scenario({
+          task: true,
+          ackOnly: true,
+          onPublish: async (name) => {
+            if (name === sessionName)
+              getDb()
+                .query("UPDATE sessions SET ephemeral=1,expires_at=? WHERE session_key=?")
+                .run(Date.now(), sessionKey);
+          },
+        });
+        ordinarySnapshot(s.now, true);
+        getDb().exec(
+          "CREATE TEMP TRIGGER reject_first BEFORE INSERT ON daemon_restart_resume_deliveries WHEN NEW.session_key='agent:dev:test:update' BEGIN SELECT RAISE(ABORT,'reject first'); END",
+        );
+        try {
+          await s.boot("other");
+          expect(dbListPendingRestartAcks()).toMatchObject([
+            { sessionKey, restartEpoch: "new-1", deliveryKind: "resume" },
+          ]);
+          expect(reports()).toEqual([]);
+        } finally {
+          getDb().exec("DROP TRIGGER reject_first");
+        }
+        await s.tick();
+        expect(dbHasDaemonRestartResumeDelivery("new-1", sessionKey)).toBe(true);
+        expect(reports()).toEqual([
+          { owner: sessionKey, id: "lost", epoch: "new-1", reason: "reported_by_restart_turn" },
+        ]);
+        expect(s.events).toEqual(["queue"]);
+      });
+      it("retires an uncertain deferred queue without reissuing on clock reversal", async () => {
+        let queued!: RuntimeLaunchPrompt;
+        let late!: () => void;
+        const ids: string[] = [];
+        const s = scenario({
+          approval: true,
+          successor: true,
+          task: true,
+          onPublish: async (name, id, payload, ack) => {
+            if (name !== sessionName || !id?.startsWith("update:")) return;
+            ids.push(id);
+            queued = payload!;
+            late = ack!;
+            throw new Error("uncertain");
+          },
+        });
+        await s.boot();
+        s.settle();
+        await s.tick();
+        const epoch = s.f.snapshot.restartEpoch;
+        s.advance(3600001);
+        await s.tick();
+        expect(s.events).toEqual(["task"]);
+        expect(dbListDeferredUpdateQueues(s.now + 50)).toHaveLength(0);
+        await s.f.publish(sessionName, queued);
+        late();
+        await s.boot("other");
+        await s.tick();
+        expect(ids).toHaveLength(1);
+        expect(dbHasDaemonRestartResumeDelivery(epoch, sessionKey)).toBe(false);
+        expect(dbGetDaemonRestartSessionSnapshot(epoch, sessionKey)?.pendingMessageCount).toBe(1);
+        expect(s.f.messages).toEqual([]);
+        expect(reports()).toEqual([{ owner: sessionKey, id: "lost", epoch, reason: "daemon_restart" }]);
+      });
+      it("limits observed approval to its cutoff and owner", async () => {
+        const s = scenario({ approval: true, successor: true });
+        await s.boot();
+        const cutoff = dbUpdateApprovalObservations().get(sessionKey)!;
+        expect(cutoff).toBeGreaterThanOrEqual(s.now);
+        s.settle();
+        createApprovalRequest({
+          id: "later",
+          type: "permission",
+          channel: "slack",
+          accountId: "fixture",
+          chatId: "fixture",
+          callerContextId: s.owner.contextId,
+          createdAt: cutoff + 1,
+          expiresAt: cutoff + 600000,
+        });
+        expect(hasOpenTurnApprovalForSession(sessionKey, cutoff + 2, cutoff)).toBe(false);
+        expect(hasOpenTurnApprovalForSession(sessionKey, cutoff + 2, cutoff + 1)).toBe(true);
+        getDb().query("UPDATE sessions SET agent_id='main' WHERE session_key=?").run(sessionKey);
+        expect(dbUpdateApprovalObservations().has(sessionKey)).toBe(false);
+      });
+      it.each(["expire", "transfer", "rename", "valid"] as const)(
+        "checks ordinary snapshot owner after waiting for caller (%s)",
+        async (mode) => {
+          const calls: string[] = [];
+          const s = scenario({
+            task: true,
+            onPublish: async (name, id) => {
+              calls.push(name + "/" + (id ?? "snapshot"));
+              if (name !== "other") return;
+              await Promise.resolve();
+              if (mode === "expire")
+                getDb()
+                  .query("UPDATE sessions SET ephemeral=1,expires_at=? WHERE session_key=?")
+                  .run(Date.now(), sessionKey);
+              if (mode === "transfer")
+                getDb().query("UPDATE sessions SET agent_id='main' WHERE session_key=?").run(sessionKey);
+              if (mode === "rename") {
+                renameSessionName(sessionKey, "renamed");
+                getOrCreateSession(peerKey, "dev", state, { name: sessionName });
+              }
+            },
+          });
+          ordinarySnapshot(s.now, true);
+          await s.boot("other");
+          await s.tick();
+          expect(calls).toEqual([
+            "other/snapshot",
+            ...(mode === "valid"
+              ? [sessionName + "/snapshot"]
+              : mode === "rename"
+                ? ["renamed/native-task:renamed:native_task_lost:lost:new-1"]
+                : []),
+          ]);
+          expect(dbHasDaemonRestartResumeDelivery("new-1", sessionKey)).toBe(mode === "valid");
+          expect(dbHasDaemonRestartResumeDelivery("new-1", peerKey)).toBe(false);
+          expect(reports()).toEqual(
+            mode === "valid" || mode === "rename"
+              ? [
+                  {
+                    owner: sessionKey,
+                    id: "lost",
+                    epoch: "new-1",
+                    reason: mode === "valid" ? "reported_by_restart_turn" : "daemon_restart",
+                  },
+                ]
+              : [],
+          );
+        },
+      );
+
+      it.each(["accepted", "refused", "lost", "late"] as const)(
+        "coordinates ordinary snapshot and leased orphan (%s)",
+        async (mode) => {
+          const calls: string[] = [];
+          let queued!: RuntimeLaunchPrompt;
+          const s = scenario({
+            partialStop: true,
+            task: true,
+            onPublish: async (name, id, payload, ack) => {
+              if (name !== sessionName) return;
+              calls.push(id ?? "snapshot");
+              if (id) return;
+              expect(payload?._daemonRestartResume?.noticeOnly).not.toBe(true);
+              if (mode === "accepted") return;
+              if (mode === "refused") throw Object.assign(new Error("refused before send"), { mayHaveRun: false });
+              queued = payload!;
+              if (mode === "late") late = ack!;
+              throw new Error("closed after enqueue");
+            },
+          });
+          let late!: () => void;
+          ordinarySnapshot(s.now, true);
+          await s.boot("other");
+          await s.tick(true);
+          const expected = mode === "refused" ? ["snapshot", "orphan:" + s.f.attemptId] : ["snapshot"];
+          expect(calls).toEqual(expected);
+          if (mode === "lost" || mode === "late") {
+            expect(reports()).toEqual([]);
+            expect(dbHasDaemonRestartResumeDelivery("new-1", sessionKey)).toBe(false);
+            if (mode === "lost") await s.f.publish(sessionName, queued);
+            else late();
+            await s.tick();
+          }
+          expect(dbGetDaemonRestartResumeDelivery("new-1", sessionKey)).toMatchObject({
+            sessionName,
+            deliveryKind: "resume",
+            decisionReason: mode === "refused" ? "verify_continue" : "pending_only",
+          });
+          const expectedTasks = [{ owner: sessionKey, id: "lost", epoch: "new-1", reason: "reported_by_restart_turn" }];
+          expect(reports()).toEqual(expectedTasks);
+          await s.boot("other");
+          await s.tick();
+          expect(calls).toEqual(expected);
+          expect(reports()).toEqual(expectedTasks);
+          expect(dbListPendingRestartAcks()).toEqual([]);
+        },
+      );
+      it.each(["admission", "ack"] as const)(
+        "holds deferred queue beyond broker deduplication until %s",
+        async (mode) => {
+          let queued!: RuntimeLaunchPrompt;
+          let late!: () => void;
+          const ids: string[] = [];
+          const s = scenario({
+            approval: true,
+            successor: true,
+            task: true,
+            onPublish: async (name, id, payload, ack) => {
+              if (name !== sessionName) return;
+              ids.push(id ?? "unexpected");
+              queued = payload!;
+              late = ack!;
+              throw new Error("ACK lost after enqueue");
+            },
+          });
+          await s.boot();
+          s.settle();
+          await s.tick();
+          for (const delay of [10000, 20000, 40000, 60000]) {
+            s.advance(delay);
+            await s.tick();
+          }
+          const epoch = s.f.snapshot.restartEpoch;
+          expect(ids).toEqual(["update:" + epoch + ":" + sessionKey]);
+          expect(reports()).toEqual([]);
+          expect(dbHasDaemonRestartResumeDelivery(epoch, sessionKey)).toBe(false);
+          await s.boot("other");
+          await s.tick();
+          if (mode === "ack") late();
+          else await s.f.publish(sessionName, queued);
+          await s.tick();
+          expect(dbGetDaemonRestartResumeDelivery(epoch, sessionKey)).toMatchObject({
+            sessionName,
+            deliveryKind: "resume",
+          });
+          expect(reports()).toEqual([{ owner: sessionKey, id: "lost", epoch, reason: "reported_by_restart_turn" }]);
+          expect(ids).toHaveLength(1);
+          expect(dbListPendingRestartAcks()).toEqual([]);
+        },
+      );
+      function ordinarySnapshot(now: number, queued = false, restartEpoch = "new-1") {
+        dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "manual" });
         dbRecordDaemonRestartSessionSnapshot({
-          restartEpoch: "new-1",
+          restartEpoch,
           sessionKey,
           sessionName,
           agentId: "dev",
@@ -1055,7 +1320,7 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
           nonIdle: true,
           stoppedAt: now,
           lastActivityAt: now,
-          pendingMessages: [],
+          pendingMessages: queued ? [createQueuedRuntimeUserMessage({ prompt: "queued" })] : [],
           metadata: {},
         });
       }
@@ -1279,7 +1544,7 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
               sessionKey,
               agentId: "dev",
               deliveredAt: 0,
-              awaitingNoticeSince: s.now,
+              awaitingConfirmationSince: s.now,
               bootStartedAt: s.now + 1,
             },
           ]);
@@ -1648,8 +1913,11 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
           approval: true,
           successor: true,
           task: true,
-          onPublish: async (name, id) => {
+          ackOnly: true,
+          onPublish: async (name, id, payload) => {
             if (name === sessionName && id?.startsWith("update:")) {
+              // The consumer admitted the original address before the ACK.
+              await s.f.publish(name, payload!);
               if (mode === "rename") renameSessionName(sessionKey, "renamed");
               else getDb().query("UPDATE sessions SET agent_id='main' WHERE session_key=?").run(sessionKey);
               if (mode === "rename") newTask("other-owner", s.now - 1, "main");
@@ -1668,6 +1936,7 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
         s.settle();
         await s.tick();
         const old = { id: "lost", reason: "reported_by_restart_turn" };
+        expect(s.f.messages.map((m) => m.pendingId)).toEqual([s.f.successor.pendingId]);
         expect(cut).toEqual({ receipt: true, tasks: mode === "rename" ? [old] : [] });
         expect(lost()).toEqual(mode === "rename" ? [old, { id: "new", reason: "daemon_restart" }] : []);
         expect(s.events).toEqual(mode === "rename" ? ["queue", "task"] : ["queue"]);
@@ -1807,7 +2076,8 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
           partialStop: true,
           successor: true,
           onPublish: async (name) => {
-            if (name === "peer" && remaining-- > 0) throw new Error("peer unavailable");
+            if (name === "peer" && remaining-- > 0)
+              throw Object.assign(new Error("peer unavailable"), { mayHaveRun: false });
           },
         });
         await s.boot();

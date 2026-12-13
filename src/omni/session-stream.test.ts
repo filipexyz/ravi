@@ -1,3 +1,5 @@
+import { promptPublishTimeoutToContractError } from "../cli/agent-contract.js";
+import { isPromptPublishTimeout, threadSendPublishTimeoutError } from "../sessions/thread-send-timeout.js";
 import { beforeEach, describe, expect, it, mock } from "bun:test";
 import {
   ensureSessionConsumer,
@@ -486,7 +488,7 @@ describe("idempotent session prompt publish under a saturated daemon", () => {
           if (!refreshed) throw new Error("stream not found");
           return { duplicate: true };
         },
-        { messageId: "stable", deadlineAt: 5000, onAck },
+        { messageId: "stable", repeatable: true, deadlineAt: 5000, onAck },
         {
           delay: noDelay,
           now: () => (refreshed && mode === "budget" ? 5000 : 0),
@@ -504,6 +506,16 @@ describe("idempotent session prompt publish under a saturated daemon", () => {
       } else {
         expect(result).toMatchObject({ mayHaveRun: true });
         if (mode === "budget") {
+          expect(result).toMatchObject({
+            code: "PROMPT_PUBLISH_TIMEOUT",
+            phase: "budget",
+            attempts: 2,
+            messageId: "stable",
+            idempotent: true,
+          });
+          expect(promptPublishTimeoutToContractError("send", result)?.details.mayHaveRun).toBe(true);
+          expect(isPromptPublishTimeout(result)).toBe(true);
+          expect(threadSendPublishTimeoutError(result as Error).details?.mayHaveRun).toBe(true);
           expect((result as Error).message).toContain("may already be queued");
           expect((result as Error).message).not.toContain("nothing was sent");
         }
@@ -557,6 +569,8 @@ describe("idempotent session prompt publish under a saturated daemon", () => {
     expect(published).toBe(false);
     const timeout = failure as SessionPromptPublishTimeoutError;
     expect(timeout.phase).toBe("budget");
+    expect(promptPublishTimeoutToContractError("send", timeout)?.details.mayHaveRun).toBe(false);
+    expect(threadSendPublishTimeoutError(timeout).details?.mayHaveRun).toBe(false);
     expect(timeout.message).toContain("nothing was sent");
     expect(timeout.attempts).toBe(0);
     expect(timeout.mayHaveRun).toBe(false);
