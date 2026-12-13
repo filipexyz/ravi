@@ -1,3 +1,4 @@
+import { pinFixtureNats } from "../../test/nats-fixture.js";
 import { shellQuote } from "../../test/fake-pm2-env.js";
 import { seedPreparedThreadState, preparedThreadStateTables } from "../../test/prepared-thread-state.js";
 import { afterAll, afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
@@ -270,6 +271,7 @@ describe("channels runner lifecycle", () => {
     // suppressed the probe connection would keep the process alive.
     const { RAVI_SUPPRESS_AUDIT_EVENTS: _suppressAudit, ...env } = runtime.env;
     try {
+      pinFixtureNats(env.RAVI_STATE_DIR!, `nats://127.0.0.1:${server.port}`);
       const result = await runChannelsCli(["start", "--json"], {
         ...env,
         NATS_URL: `nats://127.0.0.1:${server.port}`,
@@ -301,6 +303,7 @@ describe("channels runner lifecycle", () => {
     const closed = listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
     const closedPort = closed.port;
     closed.stop(true);
+    pinFixtureNats(runtime.env.RAVI_STATE_DIR!, `nats://127.0.0.1:${closedPort}`);
 
     const result = await runChannelsCli(["start", "--json"], {
       ...runtime.env,

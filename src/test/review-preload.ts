@@ -5,3 +5,6 @@ const allowed = new Set(["HOME", "TMPDIR", "PATH", "LANG", "LC_ALL", "TZ", "NODE
 if (Object.keys(process.env).some((name) => !allowed.has(name))) {
   throw new Error("REVIEW_CONTEXT_REFUSED: use static review. The runner must provide a minimal environment.");
 }
+
+// Process-local proof of this entry sequence, never inherited by a child.
+Object.defineProperty(globalThis, Symbol.for("ravi.review.preload"), { value: import.meta.path });

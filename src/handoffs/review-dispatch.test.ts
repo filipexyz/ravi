@@ -368,9 +368,13 @@ describe("review by lenses", () => {
         lens,
       });
     for (const lens of [undefined, "security", "correctness"] as const) {
+      expect(brief(lens).match(/Revisão estritamente estática/g)).toHaveLength(1);
       const [title, roleLine] = brief(lens).split("\n");
       expect(title).toBe(`Revisão independente: filipexyz/ravi #938 @ ${SHA.slice(0, 7)}`);
       expect(roleLine).toBe(REVIEWER_ROLE_ANCHOR);
+      expect(brief(lens)).toContain(
+        "Com contexto do revisor presente, faça apenas leitura estática e registre a lacuna",
+      );
       for (const common of [
         "Revisão estritamente estática por padrão",
         "código de terceiros, origem incerta ou isolamento sem comprovação",
@@ -379,7 +383,8 @@ describe("review by lenses", () => {
         "Não execute código, testes, CLI",
         "Se a PR alterar o lançador, bunfig.toml ou qualquer preload, faça apenas leitura estática",
         "origin/dev fora da árvore da PR",
-        "bun --no-env-file --preload ./src/test/review-preload.ts scripts/review-test.ts",
+        `bun --no-env-file --preload ./src/test/review-preload.ts scripts/review-test.ts --target "$TARGET" --sha ${SHA}`,
+        "outro checkout limpo e imutável",
         "L1. TRIAGEM",
         "L3. PORTÃO DE CONFIANÇA",
         "L5. DEIXEI DE JULGAR",

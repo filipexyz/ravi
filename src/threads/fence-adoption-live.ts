@@ -1,11 +1,12 @@
 import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { connect } from "nats";
+import { natsTargetOptions } from "../nats-target.js";
 import { natsConnectAuth } from "../nats-auth.js";
 
 import { buildRunnerPm2Env } from "../channels/pm2-env.js";
 import { buildChannelsPm2Env, buildChannelsPm2StartArgs } from "../daemon-stdin.js";
-import { openStateDatabase } from "../db/state-boundary.js";
+import { isInstalledRaviPackage, openStateDatabase } from "../db/state-boundary.js";
 import { runtimeStateDatabasePaths } from "../db/state-paths.js";
 import { managedRuntimeBundlePath } from "../managed-runtime.js";
 import { getPm2Process, getPm2Processes, runPm2, type Pm2Process } from "../pm2.js";
@@ -118,7 +119,12 @@ export async function withLiveJetStreamReader<T>(
   use: (reader: JetStreamResidueReader) => Promise<T>,
   url = process.env.NATS_URL || "nats://127.0.0.1:4222",
 ): Promise<T> {
-  const connection = await connect({ servers: url, reconnect: false, timeout: 5_000, ...natsConnectAuthOptions() });
+  const connection = await connect({
+    ...natsTargetOptions(url, isInstalledRaviPackage()),
+    reconnect: false,
+    timeout: 5_000,
+    ...natsConnectAuthOptions(),
+  });
   try {
     const manager = await connection.jetstreamManager();
     const absentAsNull = async <V>(read: () => Promise<V>): Promise<V | null> => {
@@ -269,8 +275,10 @@ export async function waitForBroker(
 ): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
+    // Each attempt is a new connection. A withdrawn fixture is terminal, not a broker outage.
+    const target = natsTargetOptions(url, isInstalledRaviPackage());
     try {
-      const connection = await connect({ servers: url, reconnect: false, timeout: 2_000, ...natsConnectAuthOptions() });
+      const connection = await connect({ ...target, reconnect: false, timeout: 2_000, ...natsConnectAuthOptions() });
       await connection.close();
       return true;
     } catch {

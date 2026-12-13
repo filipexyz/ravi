@@ -82,7 +82,17 @@ describe("managed test context", () => {
       NODE_ENV: "test",
       NATS_SERVER_BIN: join(home, "unused"),
     };
-    for (const key of [null, "RAVI_CONTEXT_KEY", "SYNTHETIC_UNKNOWN", "RAVI_STATE_DIR", "NATS_URL"]) {
+    for (const key of [
+      null,
+      "RAVI_CONTEXT_KEY",
+      "SYNTHETIC_UNKNOWN",
+      "RAVI_STATE_DIR",
+      "NATS_URL",
+      "RAVI_IDENTITYD_CAPABILITY_FD",
+      "RAVI_IDENTITYD_RUNTIME_SOCKET",
+      "RAVI_INTELLIGENCE_REQUIRE_CAPABILITY_FD",
+      "RAVI_MODEL_BROKER_REQUIRED",
+    ]) {
       const result = spawnSync(
         process.execPath,
         ["--no-env-file", "--preload", join(repoRoot, "src/test/review-preload.ts"), entry],

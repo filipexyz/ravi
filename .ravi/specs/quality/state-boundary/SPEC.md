@@ -24,6 +24,12 @@ applies_to:
   - src/triggers/runner.ts
   - src/work-objects/nats.ts
   - src/nats.ts
+  - src/nats-target.ts
+  - src/threads/fence-adoption-live.ts
+  - src/test/state-isolation-preload.ts
+  - src/test/review-sandbox.ts
+  - scripts/review-test.ts
+  - scripts/review-bunfig.toml
   - src/managed-runtime-rebind.ts
   - src/gateway.ts
   - src/db/schema-owner.ts
@@ -151,10 +157,15 @@ applies_to:
 - Channel preflight MUST validate the canonical state and credential paths that the stores actually use. Divergent injected and process paths MUST refuse before NATS; equivalent path aliases MUST remain valid.
 - No new confirmation flag, launcher variable, environment classification or configuration-before-release step is required. A legitimate installed daemon MUST retain access based on its process identity.
 - Fixture cleanup MUST restore the enclosing `RAVI_STATE_DIR`, including absence. This repair is independent of the opening guard.
-- The managed Bun test preload MUST refuse inherited Ravi actor, turn, session or gateway markers by presence before loading test modules, even with isolated state. This includes each managed runtime name, thread and task context, trigger ID, automation principal, turn authority, session callback and gateway invocation marker in isolation. An empty value still counts.
-- Changes to the launcher, preloads or `bunfig.toml` MUST receive static review only. Run the launcher and preloads only from a trusted base checkout outside the PR tree. If absent, stay static. A review runner MUST also supply a minimal environment and load `src/test/review-preload.ts` before the trusted launcher for test, CLI and helper modes. Unexpected environment names MUST stop the launch without exposing names or values. No opt-out.
-- These checks prevent accidental inheritance only. Code and tooling MUST be trusted and the disposable runner MUST already be isolated from the reviewer's turn, files, processes, credentials and services. Without independent proof or any prerequisite, review statically and report the gap. Clearing variables is not proof of isolation.
+- The managed Bun test preload MUST refuse inherited Ravi actor, turn, session or gateway markers by presence before loading test modules, even with isolated state. This includes each managed runtime name, thread and task context, trigger ID, automation principal, turn authority, session callback and gateway invocation marker in isolation. An empty value still counts. This is a turn-marker inventory. It cannot certify the absence of credentials.
+- Changes to the launcher, preloads or `bunfig.toml` MUST receive static review only. Run the launcher and preloads only from a trusted base checkout outside the PR tree. If absent, stay static. A review runner MUST also supply a minimal environment and load `src/test/review-preload.ts` before the trusted launcher for test, CLI and helper modes. Unexpected enumerable environment names MUST stop the launch without exposing names or values. No opt-out.
+- The launcher MUST require the explicit trusted review preload and run from the trusted tools root. Before broker startup and again before child launch, it MUST check a separate immutable target checkout against the full SHA supplied independently from the PR. Refuse overlapping roots, a different HEAD, changes and extra files including ignored files. The child MUST use that target as cwd, tracked target entries, trusted Bun configuration and, for tests, the trusted absolute state preload. The latter checks inherited context before selecting state and checks the broker against that selected state afterward.
+- These checks prevent accidental inheritance only. Code and tooling MUST be trusted and the disposable runner MUST already be isolated from the reviewer's turn, files, processes, credentials and services. With reviewer context present or without independent proof or any prerequisite, review statically and report the gap, including on resume. Clearing variables is not proof of isolation.
 - Every test that can reach state, including capability materialization and injected maintenance with remaining default dependencies, MUST create its own isolated fixture. It MUST pass without an enclosing `RAVI_STATE_DIR`; CI isolation MUST NOT conceal missing fixture ownership.
+- Source, worktree bundles and test processes MUST refuse implicit and explicit NATS connections before auth or network access unless the selected state binds the exact single fixture listener. Missing, default, inherited-only, mismatched, multi-server and non-loopback targets MUST fail closed. Fixtures MUST NOT discover other servers or reconnect. The installed runtime outside tests retains its existing defaults, credentials and retry policy.
+- Every broker readiness attempt MUST validate the current fixture binding before reading credentials or opening a socket. Losing the binding MUST stop the wait. After closing a connection, implicit source connections MUST select the current fixture. An explicit target remains authoritative subject to the same binding check.
+- The launcher MUST own SIGINT and SIGTERM before spawning the server. Cancellation while awaiting readiness MUST skip the command, stop and reap the owned server and remove its directory before returning 130 or 143 respectively. During execution, cancellation MUST bound the direct child’s shutdown and await its exit before fixture cleanup.
+- The default test preload MUST discard unbound broker settings before imports. Review tests, CLI commands and helpers MUST start only after a fresh state, home, temporary directory and dedicated loopback JetStream are ready in a clean environment. A child losing the selection MUST remain offline. Suppressing audit alone cannot isolate configuration or contact events.
 - CI and release jobs that run source checks directly or through Git hooks MUST supply temporary job-scoped `RAVI_STATE_DIR`. The real-state guard MUST remain enforced in CI; missing isolation is a caller defect, not a reason to admit the runner's default state.
 - Symlink aliases, dangling links and legacy default DB paths MUST be protected. Hardlinked databases MUST be refused because SQLite WAL identity is path-based.
 - This is an accident boundary, not an OS sandbox against code with full filesystem access. New unguarded constructors MUST be rejected in review.
@@ -179,7 +190,7 @@ contract governs both.
 ## Publication on the live host
 
 - The live host MUST NOT run complete builds/suites or install dependencies in a new worktree as a prerequisite for publication.
-- `ravi pr publish`, governed by `cli/pr`, is the canonical Git Data API path. Preview is the default; `--execute` requires clean committed work. Focused tests and the spec/coverage gate MUST run separately in isolated state before publication.
+- `ravi pr publish`, governed by `cli/pr`, is the canonical Git Data API path. Preview is the default; `--execute` requires clean committed work. Run focused tests and the spec/coverage gate before publication in a separate isolated runner when available. Otherwise record the gap and verify them in PR CI. Never clear turn markers to retry.
 - Uploaded Git object hashes, tree and commit SHA MUST match the local objects. Published history MUST remain a fast-forward update with `force: false`; no snapshot substitute, release-branch write or hook bypass is permitted.
 - Complete build, typecheck, lint, tests and generated-contract checks MUST run in PR CI. Publication does not mean validated; merge still requires green CI and operator instruction.
 - Hooks MUST NOT be disabled to publish, including `git -c core.hooksPath=/dev/null push`. Unchanged persistent config does not make per-command bypass compliant.
