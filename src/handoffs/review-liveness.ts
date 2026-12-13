@@ -107,7 +107,9 @@ export interface ReviewEvidence {
    */
   lastActivityAt: number | null;
   /** The latest turn of the child session, when it ever had one. */
-  turn: { status: string; completedAt: number | null } | null;
+  turn: { startedAt: number; status: string; completedAt: number | null } | null;
+  /** Positive capacity evidence for this session, never inferred from a missing turn alone. */
+  waitingForSlot: boolean;
   /** The reviewer reported a verdict: a handoff of its own exists. */
   hasVerdict: boolean;
 }
@@ -153,9 +155,11 @@ export function decideReviewLiveness(input: {
         cause: `the reviewer's turn ended ${turn.status} without a verdict and nothing resumed it in ${REVIEW_INTERRUPTED_GRACE_MS / 60_000} min`,
       };
   }
+  // Only the first admission can protect this attempt. A queued successor cannot hide a dead or silent turn.
+  if (!turn && evidence.waitingForSlot) return { state: "ok" };
   const worked = evidence.lastActivityAt !== null;
   const quietMinutes = worked ? Math.max(input.minutes, REVIEW_ACTIVE_QUIET_MIN_MINUTES) : input.minutes;
-  const quietSince = Math.max(input.createdAt, evidence.lastActivityAt ?? 0);
+  const quietSince = Math.max(input.createdAt, turn?.startedAt ?? 0, evidence.lastActivityAt ?? 0);
   if (input.now - quietSince >= quietMinutes * 60_000)
     return {
       state: "stalled",

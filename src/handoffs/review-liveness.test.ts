@@ -133,6 +133,7 @@ describe("reviewer runtime configuration", () => {
 const evidence = (over: Partial<ReviewEvidence> = {}): ReviewEvidence => ({
   lastActivityAt: null,
   turn: null,
+  waitingForSlot: false,
   hasVerdict: false,
   ...over,
 });
@@ -148,13 +149,32 @@ describe("review liveness decision", () => {
     });
   });
 
+  it("counts silence from admission and never excuses a started turn with a queued successor", () => {
+    const decide = (age: number, status = "running") =>
+      decideReviewLiveness({
+        ...base,
+        createdAt: NOW - 30 * MIN,
+        evidence: evidence({
+          waitingForSlot: true,
+          turn: { startedAt: NOW - age, status, completedAt: status === "running" ? null : NOW },
+        }),
+      });
+    expect(decide(8 * MIN - 1).state).toBe("ok");
+    expect(decide(8 * MIN).state).toBe("stalled");
+    expect(decide(MIN, "failed").state).toBe("failed");
+    expect(decide(MIN, "timeout").state).toBe("failed");
+  });
+
   it("a failed or timed-out turn without a verdict is dead at once, even inside the limit", () => {
     for (const status of ["failed", "timeout"]) {
       expect(
         decideReviewLiveness({
           ...base,
           createdAt: NOW - MIN,
-          evidence: evidence({ lastActivityAt: NOW - 20, turn: { status, completedAt: NOW - 10 } }),
+          evidence: evidence({
+            lastActivityAt: NOW - 20,
+            turn: { startedAt: NOW - 7 * MIN, status, completedAt: NOW - 10 },
+          }),
         }),
       ).toMatchObject({ state: "failed", cause: expect.stringContaining(status) });
     }
@@ -162,7 +182,8 @@ describe("review liveness decision", () => {
 
   it("an interrupted or aborted turn waits for its resume (a restart, a new message) before it counts as dead", () => {
     for (const status of ["interrupted", "aborted"]) {
-      const turn = (completedAt: number) => evidence({ lastActivityAt: NOW - MIN, turn: { status, completedAt } });
+      const turn = (completedAt: number) =>
+        evidence({ lastActivityAt: NOW - MIN, turn: { startedAt: NOW - 7 * MIN, status, completedAt } });
       expect(decideReviewLiveness({ ...base, createdAt: NOW - 2 * MIN, evidence: turn(NOW - 4 * MIN) })).toEqual({
         state: "ok",
       });
@@ -178,7 +199,10 @@ describe("review liveness decision", () => {
       decideReviewLiveness({
         ...base,
         createdAt: NOW - 40 * MIN,
-        evidence: evidence({ lastActivityAt, turn: { status: "running", completedAt: null } }),
+        evidence: evidence({
+          lastActivityAt,
+          turn: { startedAt: NOW - 40 * MIN, status: "running", completedAt: null },
+        }),
       });
     expect(working(NOW - 30_000)).toEqual({ state: "ok" });
     // It paused longer than a mute reviewer is allowed, but not longer than the quiet a working one gets.
@@ -192,7 +216,10 @@ describe("review liveness decision", () => {
     expect(
       decideReviewLiveness({
         ...base,
-        evidence: evidence({ hasVerdict: true, turn: { status: "failed", completedAt: NOW } }),
+        evidence: evidence({
+          hasVerdict: true,
+          turn: { startedAt: NOW - 7 * MIN, status: "failed", completedAt: NOW },
+        }),
       }),
     ).toEqual({ state: "concluded" });
   });
@@ -202,7 +229,10 @@ describe("review liveness decision", () => {
       decideReviewLiveness({
         ...base,
         kind: "smoke",
-        evidence: evidence({ lastActivityAt: NOW, turn: { status: "complete", completedAt: NOW } }),
+        evidence: evidence({
+          lastActivityAt: NOW,
+          turn: { startedAt: NOW - 7 * MIN, status: "complete", completedAt: NOW },
+        }),
       }),
     ).toEqual({ state: "concluded" });
     expect(decideReviewLiveness({ ...base, kind: "smoke", evidence: evidence() })).toMatchObject({ state: "stalled" });
@@ -278,7 +308,7 @@ function world(records: ReviewThreadRecord[], evidenceOf: Record<string, ReviewE
         initialPrompt: message,
         providerOverride: runtime.provider,
         modelOverride: runtime.model,
-        createdAt: NOW,
+        createdAt: ports.now(),
       });
       records.push(next);
       return { requestId: next.requestId };
@@ -301,6 +331,37 @@ function world(records: ReviewThreadRecord[], evidenceOf: Record<string, ReviewE
 }
 
 describe("review liveness reconciliation (full cycle with a fake provider)", () => {
+  it("preserves both attempts across consecutive capacity windows, then exhausts them only on real failures", async () => {
+    const original = record({ createdAt: NOW });
+    const records = [original];
+    const signals: Record<string, ReviewEvidence> = {};
+    const { ports, log } = world(records, signals);
+    let now = NOW;
+    ports.now = () => now;
+    const tick = () => reconcileReviewLiveness(ports);
+    const quiet = { fallbacks: 0, notified: 0, failures: 0 };
+    for (const attempt of [0, 1]) {
+      const current = records[attempt]!;
+      signals[current.requestId] = evidence({ waitingForSlot: true });
+      const before = structuredClone(log);
+      for (const minute of [8, 16]) {
+        now = current.createdAt + minute * MIN;
+        expect(await tick()).toEqual(quiet);
+        expect(log).toEqual(before);
+        expect(ports.listLive()).toEqual([current]);
+      }
+      signals[current.requestId] = evidence({ turn: { status: "failed", startedAt: now, completedAt: now + 1 } });
+      now++;
+      expect(await tick()).toEqual({ fallbacks: 1 - attempt, notified: 1, failures: 0 });
+    }
+    expect(await tick()).toEqual(quiet);
+    expect(log.opened).toHaveLength(1);
+    expect(log.retired).toHaveLength(2);
+    expect(log.notices).toHaveLength(2);
+    expect(log.notices[1]).toContain("não abro uma terceira");
+    expect(ports.listLive()).toEqual([]);
+  });
+
   it("a provider that never answers: the same review reopens once on Sonnet, the parent hears why, codex is marked unhealthy", async () => {
     const dead = record();
     const w = world([dead], { [dead.requestId]: evidence() });
@@ -333,7 +394,7 @@ describe("review liveness reconciliation (full cycle with a fake provider)", () 
     const w = world([r], {
       [r.requestId]: evidence({
         lastActivityAt: NOW - 6 * MIN,
-        turn: { status: "interrupted", completedAt: NOW - 6 * MIN },
+        turn: { startedAt: NOW - 7 * MIN, status: "interrupted", completedAt: NOW - 6 * MIN },
       }),
     });
     const result = await reconcileReviewLiveness(w.ports);
@@ -426,7 +487,10 @@ describe("review liveness reconciliation (full cycle with a fake provider)", () 
     const ok = record({ initialPrompt: "Smoke de revisão: codex/gpt-6-astra\nResponda OK." });
     const dead = record({ initialPrompt: "Smoke de revisão: codex/gpt-6-astra\nResponda OK." });
     const w = world([ok, dead], {
-      [ok.requestId]: evidence({ lastActivityAt: NOW, turn: { status: "complete", completedAt: NOW } }),
+      [ok.requestId]: evidence({
+        lastActivityAt: NOW,
+        turn: { startedAt: NOW - 7 * MIN, status: "complete", completedAt: NOW },
+      }),
       [dead.requestId]: evidence(),
     });
     const result = await reconcileReviewLiveness(w.ports);
@@ -461,7 +525,10 @@ describe("review liveness reconciliation (full cycle with a fake provider)", () 
   it("a reviewer that only makes tool calls for 40 minutes is never replaced", async () => {
     const r = record({ createdAt: NOW - 40 * MIN });
     const w = world([r], {
-      [r.requestId]: evidence({ lastActivityAt: NOW - 20_000, turn: { status: "running", completedAt: null } }),
+      [r.requestId]: evidence({
+        lastActivityAt: NOW - 20_000,
+        turn: { startedAt: NOW - 40 * MIN, status: "running", completedAt: null },
+      }),
     });
     const result = await reconcileReviewLiveness(w.ports);
     expect(result).toMatchObject({ fallbacks: 0, notified: 0 });
