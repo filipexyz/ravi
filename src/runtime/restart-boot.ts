@@ -13,7 +13,7 @@ import {
   dbListPendingRestartAcks,
   dbSavePendingRestartAck,
   dbHasRestartOrphanPublication,
-  dbSettledRestartOrphanPublications,
+  dbSettleRestartOrphanPublications,
   type PendingRestartAck,
   dbUpdateApprovalObservations,
   dbListDeferredUpdateQueues,
@@ -134,11 +134,11 @@ export async function recoverDaemonRestart(input: {
           withdrawn.add(ack);
           if (taskRestart) waitingTasks.add(ack.sessionKey);
         }
-        log.info("Withdrew unconfirmed restart publication", {
-          restartEpoch: ack.restartEpoch,
-          sessionKey: ack.sessionKey,
-          refuse,
-        });
+        if (!refuse)
+          log.warn("Withdrew unconfirmed restart publication", {
+            restartEpoch: ack.restartEpoch,
+            sessionKey: ack.sessionKey,
+          });
         return false;
       }
       ack.awaitingConfirmationSince = null;
@@ -473,33 +473,35 @@ export async function recoverDaemonRestart(input: {
   // A receipt can precede the lease fence, or arrive after it in a later
   // process. This pass only accounts for settled attempts. It cannot publish.
   function settleOrphanPublications() {
-    if (!input.bootEpoch) return;
-    for (const { attemptId, restartEpoch, outcome } of dbSettledRestartOrphanPublications(
+    const owner = input.bootEpoch;
+    if (!owner) return;
+    dbSettleRestartOrphanPublications(
       now(),
       input.reason?.updatePredecessorPid,
-    )) {
-      const attempt = getRuntimeTurnAttempt(attemptId);
-      if (!attempt || attempt.bootEpoch === input.bootEpoch) continue;
-      const ledger = createLedgerOrphanedRestartTurnDeps(input.bootEpoch, { now, runMetadata: { restartEpoch } });
-      const { recoveryRunId } = ledger.startRecoveryRun();
-      const delivered = outcome === "confirmed";
-      const reasonCode = delivered ? "restart_event_delivered" : "restart_publication_withdrawn";
-      ledger.recordCandidate({
-        recoveryRunId,
-        attempt,
-        decision: delivered ? "ignore_stale" : "reconcile_interrupted",
-        reasonCode,
-        action: "none",
-      });
-      const claim = ledger.claimCandidate({ recoveryRunId, attempt });
-      if (claim)
-        ledger.completeClaim({
-          claimId: claim.claimId,
-          status: delivered ? "applied" : "failed",
-          result: { action: "none", reasonCode, delivered, restartEpoch },
+      ({ attemptId, restartEpoch, outcome }) => {
+        const attempt = getRuntimeTurnAttempt(attemptId);
+        if (!attempt || attempt.bootEpoch === owner) return;
+        const ledger = createLedgerOrphanedRestartTurnDeps(owner, { now, runMetadata: { restartEpoch } });
+        const { recoveryRunId } = ledger.startRecoveryRun();
+        const delivered = outcome === "confirmed";
+        const reasonCode = delivered ? "restart_event_delivered" : "restart_publication_withdrawn";
+        ledger.recordCandidate({
+          recoveryRunId,
+          attempt,
+          decision: delivered ? "ignore_stale" : "reconcile_interrupted",
+          reasonCode,
+          action: "none",
         });
-      ledger.completeRecoveryRun({ recoveryRunId, summary: { restartEpoch, attemptId, outcome } });
-    }
+        const claim = ledger.claimCandidate({ recoveryRunId, attempt });
+        if (claim)
+          ledger.completeClaim({
+            claimId: claim.claimId,
+            status: delivered ? "applied" : "failed",
+            result: { action: "none", reasonCode, delivered, restartEpoch },
+          });
+        ledger.completeRecoveryRun({ recoveryRunId, summary: { restartEpoch, attemptId, outcome } });
+      },
+    );
   }
 
   async function recoverOrphanedRestartTurnsNow(restartInfo: RestartReasonInfo): Promise<OrphanedRestartTurnOutcome> {
@@ -822,7 +824,7 @@ export async function recoverDaemonRestart(input: {
             };
             // Commit the intent before the broker can deliver to a faster consumer.
             try {
-              const attempt = !plannedUpdate && snapshot && options.kind === "active" ? leased.get(key) : undefined;
+              const attempt = plannedUpdate ? undefined : leased.get(key);
               dbSavePendingRestartAck(pending, attempt && attempt.agentId === agentId ? attempt.attemptId : undefined);
             } catch (error) {
               throw Object.assign(new Error("Cannot reserve restart publication", { cause: error }), {

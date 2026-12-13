@@ -7883,20 +7883,42 @@ export function dbHasRestartOrphanPublication(attemptId: string): boolean {
   return !!getDb().query("SELECT 1 FROM daemon_restart_orphan_publications WHERE attempt_id=?").get(attemptId);
 }
 
-/** No new transport action is permitted here, even after the recovery window. */
-export function dbSettledRestartOrphanPublications(now: number, predecessorPid?: number) {
-  return getDb()
-    .query(`SELECT p.attempt_id AS attemptId, p.restart_epoch AS restartEpoch, p.outcome
+interface SettledRestartPublication {
+  attemptId: string;
+  restartEpoch: string;
+  outcome: "confirmed" | "withdrawn";
+}
+
+/** Recheck ownership under the write lock. The callback writes only local ledger projections. */
+export function dbSettleRestartOrphanPublications(
+  now: number,
+  predecessorPid: number | undefined,
+  settle: (publication: SettledRestartPublication) => void,
+): void {
+  const db = getDb();
+  const eligible = `SELECT p.attempt_id AS attemptId, p.restart_epoch AS restartEpoch, p.outcome
     FROM daemon_restart_orphan_publications p
     JOIN runtime_turn_attempts a ON a.attempt_id=p.attempt_id AND a.session_key=p.session_key
     JOIN runtime_boot_epochs b ON b.boot_epoch=a.boot_epoch
     WHERE p.outcome IN ('confirmed','withdrawn') AND b.status='abandoned'
-    AND a.status='running' AND a.recovery_claim_id IS NULL AND a.lease_expires_at<=? AND (? IS NULL OR b.pid=?)`)
-    .all(now, predecessorPid ?? null, predecessorPid ?? null) as {
-    attemptId: string;
-    restartEpoch: string;
-    outcome: "confirmed" | "withdrawn";
-  }[];
+    AND a.status='running' AND a.recovery_claim_id IS NULL AND a.lease_expires_at<=? AND (? IS NULL OR b.pid=?)`;
+  const pid = predecessorPid ?? null;
+  const rows = db.query(eligible).all(now, pid, pid) as SettledRestartPublication[];
+  for (const { attemptId, restartEpoch, outcome } of rows) {
+    executeWrite(
+      db,
+      () => {
+        if (
+          db
+            .query(eligible + " AND p.attempt_id=? AND p.restart_epoch=? AND p.outcome=?")
+            .get(now, pid, pid, attemptId, restartEpoch, outcome)
+        ) {
+          settle({ attemptId, restartEpoch, outcome });
+        }
+      },
+      { label: "restart_orphan_settlement" },
+    );
+  }
 }
 
 export function dbSavePendingRestartAck(ack: PendingRestartAck, leasedAttemptId?: string): void {
@@ -7928,7 +7950,21 @@ export function dbSavePendingRestartAck(ack: PendingRestartAck, leasedAttemptId?
           WHERE attempt_id=? AND session_key=? AND agent_id=? AND status='running' AND recovery_claim_id IS NULL
           AND EXISTS (SELECT 1 FROM runtime_boot_epochs b WHERE b.boot_epoch=runtime_turn_attempts.boot_epoch AND b.status='active')`)
           .run(ack.restartEpoch, leasedAttemptId, ack.sessionKey, ack.agentId);
-        if (!bound.changes) throw new Error("Leased restart attempt changed before publication");
+        if (!bound.changes) {
+          // A hold settled without sending, or the caller completed its own
+          // turn while we waited. Neither can publish a competing orphan.
+          const resolved = db
+            .prepare(`SELECT 1 FROM runtime_turn_attempts a
+            LEFT JOIN runtime_recovery_candidates c ON c.claim_id=a.recovery_claim_id
+              AND c.recovery_run_id=a.recovery_run_id AND c.attempt_id=a.attempt_id
+            WHERE a.attempt_id=? AND a.session_key=? AND a.agent_id=?
+              AND ((a.recovery_status='ignore_stale' AND a.recovery_reason='update_held'
+                AND c.action_status='applied' AND c.action='none' AND c.reason_code='update_held')
+                OR (a.status='complete' AND a.recovery_claim_id IS NULL AND ?='notice'))
+              AND NOT EXISTS (SELECT 1 FROM daemon_restart_orphan_publications p WHERE p.attempt_id=a.attempt_id)`)
+            .get(leasedAttemptId, ack.sessionKey, ack.agentId, ack.deliveryKind);
+          if (!resolved) throw new Error("Leased restart attempt changed before publication");
+        }
       }
     },
     { label: "restart_pending_ack" },

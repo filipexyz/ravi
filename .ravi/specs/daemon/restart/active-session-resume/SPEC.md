@@ -75,7 +75,7 @@ A session MUST NOT be eligible when all of the following are true:
 - Ravi MUST record restart resume delivery per `(restart_epoch, session_key)`.
 - The delivery record MUST reflect what was actually published: `resume` for a continue/pending-only resume, `notice` for a restart notice whose resume was fenced by `daemon/restart/crash-recovery`. A skipped session or a failed publication MUST NOT be recorded as delivered.
 - Re-running boot hooks for the same restart epoch MUST NOT duplicate resume events.
-- Check the live name, agent and session expiry immediately before each snapshot submission. Only a proven pre-send refusal permits a new submission within the original restart window. The snapshot reservation binds the matching leased orphan by attempt ID across restart epochs. Pending acceptance blocks a competing submission and cannot establish delivery. Reconcile its ACK or dispatcher admission without resubmitting.
+- Check the live name, agent and session expiry immediately before each snapshot submission. Only a proven pre-send refusal permits a new submission within the original restart window. The reservation for an ordinary snapshot or caller notice binds the matching leased orphan by attempt ID across restart epochs, including a caller without a snapshot. A completed approval hold with no publication leaves the independent queue eligible after release. Pending acceptance blocks a competing submission and cannot establish delivery. Reconcile its ACK or dispatcher admission without resubmitting.
 - If the daemon restarts again, the new restart epoch MAY emit a new event only for sessions still eligible under the new 1h window.
 
 ## Stop Snapshot Requirements

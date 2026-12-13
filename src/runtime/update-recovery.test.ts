@@ -1226,6 +1226,52 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
         },
       );
 
+      it.each([false, true])("binds the newest attempt regardless of boot order (older boot %s)", async (olderBoot) => {
+        const s = scenario({ partialStop: true });
+        const first = getRuntimeTurnAttempt(s.f.attemptId)!;
+        const startedAt = first.startedAt + 1;
+        const leaseExpiresAt = startedAt + 120000;
+        const bootEpoch = "second-owner";
+        createRuntimeBootEpoch({
+          bootEpoch,
+          instanceId: bootEpoch,
+          pid: 4243,
+          startedAt: first.startedAt - (olderBoot ? 2000 : 500),
+          lastHeartbeatAt: startedAt,
+          leaseExpiresAt,
+        });
+        createRuntimeTurnAttempt({
+          attemptId: "newest",
+          turnId: "second-turn",
+          runId: "second-run",
+          bootEpoch,
+          sessionKey,
+          sessionName,
+          agentId: "dev",
+          provider: "codex",
+          model: "test",
+          startedAt,
+          leaseExpiresAt,
+          requestBlobSha256: "newest",
+          originKind: "human",
+          deliveryBarrier: "after_response",
+          pendingIds: [],
+        });
+        ordinarySnapshot(s.now, true);
+        await s.boot("other");
+        expect(
+          getDb()
+            .query("SELECT attempt_id FROM daemon_restart_orphan_publications WHERE session_key=?")
+            .all(sessionKey),
+        ).toEqual([{ attempt_id: "newest" }]);
+        await s.tick(true);
+        expect(getRuntimeRecoveryClaimByCandidate("attempt:" + first.attemptId)?.result?.reasonCode).toBe("superseded");
+        expect(getRuntimeRecoveryClaimByCandidate("attempt:newest")?.result?.reasonCode).toBe(
+          "restart_event_delivered",
+        );
+        expect(s.events).toEqual(["queue"]);
+      });
+
       it.each([false, true])("releases the ordinary queue after a held claim (prior queue %s)", async (prior) => {
         const s = scenario({ partialStop: true, approval: true, successor: prior });
         if (prior) await s.boot();
@@ -1365,29 +1411,25 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
             if (mode !== "early") throw new Error("submitted without ACK");
           },
         });
-        const record = (step: string) => {
-          console.log(
-            "N4",
-            JSON.stringify({
-              mode,
-              step,
-              calls,
-              acks: dbListPendingRestartAcks(),
-              a: dbGetDaemonRestartResumeDelivery("new-1", sessionKey),
-              b: dbGetDaemonRestartResumeDelivery("new-2", sessionKey),
-              claim: getRuntimeRecoveryClaimByCandidate("attempt:" + s.f.attemptId)?.result,
-              admitted: s.f.messages.length,
-            }),
-          );
+        const claim = () => getRuntimeRecoveryClaimByCandidate("attempt:" + s.f.attemptId);
+        const prefix = sessionName + "/" + sessionKey + "/new-1/";
+        const uncertain = mode !== "early" && mode !== "refused";
+        const checkPending = () => {
+          expect(calls).toEqual([prefix + "caller"]);
+          expect(claim()).toBeNull();
+          expect(dbListPendingRestartAcks()).toMatchObject([
+            { sessionKey, restartEpoch: "new-1", orphan: false, deliveredAt: 0 },
+          ]);
+          expect(dbHasDaemonRestartResumeDelivery("new-1", sessionKey)).toBe(false);
         };
         const cross = mode.startsWith("cross");
         const restart = mode.startsWith("restart");
         const expire = mode.endsWith("expire");
         await s.boot("caller");
-        record("caller");
+        if (uncertain) checkPending();
         if (cross) await s.boot("other");
         await s.tick(true);
-        record("lease");
+        if (uncertain) checkPending();
         if (restart) await s.boot("other");
         if (expire) {
           heartbeatRuntimeBootEpoch({
@@ -1397,18 +1439,29 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
           });
           s.advance(3600001);
           await s.tick();
-          record("withdrawal");
+          expect(claim()?.status).toBe("failed");
           await s.f.publish(sessionName, queued);
           confirm();
         } else if (mode.endsWith("ack")) {
           confirm();
           await s.tick();
         }
-        record("after witness");
+        const terminal = claim();
+        expect(terminal).toMatchObject({
+          status: expire ? "failed" : "applied",
+          result: {
+            restartEpoch: "new-1",
+            delivered: !expire,
+            reasonCode: expire
+              ? "restart_publication_withdrawn"
+              : mode === "refused"
+                ? "resume_loop"
+                : "restart_event_delivered",
+          },
+        });
         await s.boot("other");
         await s.tick();
-        record("after reboot");
-        const prefix = sessionName + "/" + sessionKey + "/new-1/";
+        expect(claim()).toEqual(terminal);
         expect(calls).toEqual(
           mode === "refused" ? [prefix + "caller", prefix + "orphan:" + s.f.attemptId] : [prefix + "caller"],
         );
