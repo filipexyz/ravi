@@ -449,7 +449,9 @@ export function parsePiPermissionUiRequest(event: Record<string, unknown>): PiEx
       message,
       toolName: firstString(payload.toolName, payload.tool_name, payload.name) ?? "tool",
       toolInput: asRecord(payload.input) ?? asRecord(payload.args) ?? asRecord(payload.rawInput) ?? {},
-      rawRequest: event,
+      // The extension puts the tool ID inside the payload. The outer id
+      // belongs to the UI dialog and cannot identify a shell execution.
+      rawRequest: { ...event, toolCallId: firstString(payload.toolCallId, payload.tool_call_id, event.toolCallId) },
     };
   }
 
@@ -622,7 +624,12 @@ export async function resolvePiExtensionUiResponse(
     return { type: "extension_ui_response", id: request.id, cancelled: true };
   }
 
-  const decision = await authorizePiToolCall(request.toolName ?? "tool", request.toolInput ?? {}, handlers, event);
+  const decision = await authorizePiToolCall(
+    request.toolName ?? "tool",
+    request.toolInput ?? {},
+    handlers,
+    request.rawRequest,
+  );
   return buildPiPermissionUiResponse(request.id, request.method, decision);
 }
 
@@ -731,6 +738,7 @@ async function authorizePiHostApproval(
       return hostServices.authorizeCommandExecution({
         command,
         input: request.input,
+        callId: firstString(request.rawRequest?.toolCallId, request.rawRequest?.tool_call_id),
         eventData: buildPiApprovalEventData(request),
       });
     }

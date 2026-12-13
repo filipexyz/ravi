@@ -138,7 +138,10 @@ Distinguish the publication paths before checking completion:
   needs the same tool ID in the authorization and successful shell result.
   A push suggestion ending in `/pull/new/<branch>` can precede the single
   numbered PR URL. The sweep verifies that number. A retry with identical
-  text needs its own observation and result.
+  text needs its own observation and result. Two authorization passes on the
+  same execution share one receipt. When diagnosing a missing follow, compare
+  the execution item or tool call ID with the stored ID. The approval dialog
+  ID identifies a separate message. Never fill in a missing ID by hand.
   Wrappers, pipes, redirected or ambiguous output, a missing session key or tool ID
   or lost completion can leave the intent unconfirmed until its 15-minute
   expiry. Older entries without an operation also expire without guessing.

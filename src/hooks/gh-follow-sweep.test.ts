@@ -1815,6 +1815,8 @@ describe("creation result correlation", () => {
     await enqueue();
     const observe = createGhCreationObserver("publisher-key");
     observe(start);
+    // A consumed and recreated row is distinct, even for the same invocation.
+    consumePendingGhFollows(readPendingGhFollows());
     await enqueue();
     const replacement = readPendingGhFollows();
     observe(finish);
@@ -1849,6 +1851,19 @@ describe("creation result correlation", () => {
     expect(await resolvePendingPrNumber(entry, async () => JSON.stringify(ok))).toBe(73);
     expect(await resolvePendingPrNumber({ ...entry, target: undefined }, async () => JSON.stringify([ok]))).toBeNull();
   });
+});
+
+it("a later Git command does not invalidate the checkout of an earlier ready", async () => {
+  const cwd = stateDir!;
+  checkout(cwd, "topic", "o/r");
+  await observeGhBashCommand(
+    "gh pr ready -R o/r && git status",
+    { cwd, sessionName: "publisher", sessionKey: "publisher-key" },
+    { localOnly: true },
+  );
+  expect(readPendingGhFollows()).toMatchObject([
+    { target: { kind: "existing" }, head: { owner: "o", branch: "topic" } },
+  ]);
 });
 
 for (const mutation of ["ready", "edit --title Updated"]) {

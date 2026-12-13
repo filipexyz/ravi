@@ -121,10 +121,19 @@ function updateQueue(
 }
 
 export function addPendingGhFollow(entry: PendingGhFollow): PendingGhFollow[] {
-  return updateQueue((current) => [
-    ...current.filter((item) => item.repo !== entry.repo || (item.cwd ?? "") !== (entry.cwd ?? "")),
-    { ...entry, revision: randomUUID() },
-  ]);
+  return updateQueue((current) => {
+    // Two authorization layers can observe the same execution on opposite
+    // sides of tool.started. Keep its pinned revision and original owner.
+    const target = entry.target;
+    if (entry.sessionKey && target?.kind === "create" && target.toolUseId) {
+      const matches = matchingCreations(current, entry.sessionKey, target.toolUseId, target.commandHash);
+      if (matches.some((item) => item.repo === entry.repo && item.cwd === entry.cwd)) return current;
+    }
+    return [
+      ...current.filter((item) => item.repo !== entry.repo || (item.cwd ?? "") !== (entry.cwd ?? "")),
+      { ...entry, revision: randomUUID() },
+    ];
+  });
 }
 
 export function creationCommandHash(command: string) {
