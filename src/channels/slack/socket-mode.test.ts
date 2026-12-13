@@ -1,3 +1,4 @@
+import * as presentations from "./decision-presentations.js";
 import { SLACK_LINK_OPEN_ACTION_ID } from "./link-open.js";
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { spawn } from "node:child_process";
@@ -5015,6 +5016,42 @@ describe("Slack Socket Mode foreign bot intake", () => {
         ),
       ).toBe("ignored");
       expect(published).toHaveLength(0);
+    }
+  });
+
+  it("observes a private decision edit before ACK without forwarding the message", async () => {
+    const published: Array<{ sessionName: string; payload: Record<string, unknown> }> = [];
+    const authTest = mock(async () => ({ ok: true }));
+    const service = makeBotService({ published, authTest });
+    const order: string[] = [];
+    const observe = spyOn(presentations, "observeDecisionRefresh").mockImplementation(() => {
+      order.push("edit");
+    });
+    try {
+      for (const channel of ["C123", "D123"]) {
+        const event = {
+          type: "message",
+          subtype: "message_changed",
+          channel,
+          message: { ts: "1713000105.000100", blocks: [] },
+        };
+        const status = await service.handleEnvelope(
+          { envelope_id: "edit-" + channel, type: "events_api", payload: { event } },
+          async (id) => {
+            order.push(id);
+          },
+        );
+        expect(status).toBe("ignored");
+      }
+      expect(order).toEqual(["edit-C123", "edit", "edit-D123"]);
+      expect(observe).toHaveBeenCalledWith(
+        expect.objectContaining({ channel: "D123" }),
+        expect.objectContaining({ accountId: SLUG, instanceAliases: expect.arrayContaining([SLUG]) }),
+      );
+      expect(authTest).not.toHaveBeenCalled();
+      expect(published).toHaveLength(0);
+    } finally {
+      observe.mockRestore();
     }
   });
 

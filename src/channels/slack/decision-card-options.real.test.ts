@@ -8,7 +8,7 @@ import { sleep } from "bun";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
 import { runWithContext, type ToolContext } from "../../cli/context.js";
-import { dbUpsertChat, dbUpsertChatParticipant, getDb } from "../../router/router-db.js";
+import { dbSetSetting, dbUpsertChat, dbUpsertChatParticipant, getDb } from "../../router/router-db.js";
 import { getOrCreateSession, getSession } from "../../router/index.js";
 import { createSlackThreadLifecycle, markSlackThreadRootDelivered } from "./thread-lifecycle-store.js";
 import { finalizeSlackThreadCreation } from "./thread-lifecycle.js";
@@ -32,7 +32,7 @@ import { SlackApiError, SlackTransportError, SlackWebApiClient } from "./client.
 import { SlackSocketModeService } from "./socket-mode.js";
 import { SlackGatewayModeService } from "./gateway-mode.js";
 import { privateDecisionClick, privateDecisionBlocks, reconcilePrivateDecisions } from "./decision-presentations.js";
-import { answerDecisionRecord, findDecisionCardForm } from "../../decisions/store.js";
+import { answerDecisionRecord, askDecisionRecord, findDecisionCardForm } from "../../decisions/store.js";
 import { handleSlackDecisionAnswerSubmission, openSlackDecisionAnswerFormFromHome } from "./decision-answer.js";
 import { decisionDeliveries, reconcileDecisionDeliveries } from "../../decisions/delivery.js";
 import { guardChannelOutboundJob } from "../outbound-consumer.js";
@@ -1012,6 +1012,210 @@ describe("one private decision in the thread, conversation and Home", () => {
     expect(getDecision(decision.id)?.status).toBe("open");
   });
 
+  function markForUpgrade() {
+    runThreadMutation(getDb(), "UPDATE decision_presentations SET refresh_pending=1 WHERE editable=1");
+  }
+
+  for (const restricted of [true, false])
+    it(
+      "keeps the visible question and actions with a guarded " + (restricted ? "filtered" : "allowed") + " link",
+      async () => {
+        const { client, posts, edits } = await fixture("D123");
+        team();
+        guardOrigin();
+        if (restricted) dbSetSetting("knowledge.egress.allow", JSON.stringify({ [INSTANCE]: [] }));
+        await reconcilePrivateDecisions(scope, client);
+        expect(posts).toHaveLength(2);
+        for (const post of posts) {
+          const text = JSON.stringify(post.blocks);
+          expect(text).toContain(CHOICE.question);
+          expect(text).toContain("actions");
+          expect(text.includes(originText)).toBe(!restricted);
+        }
+        markForUpgrade();
+        await reconcilePrivateDecisions(scope, client);
+        expect(edits).toHaveLength(restricted ? 0 : 1);
+        expect(posts).toHaveLength(2);
+      },
+    );
+
+  type Edit = Parameters<SlackWebApiClient["updateMessage"]>[0];
+
+  it("forwards an edit deadline to fetch without serializing it into Slack fields", async () => {
+    let seen: AbortSignal | null | undefined;
+    let body = "";
+    const client = new SlackWebApiClient({
+      appToken: "app",
+      botToken: "bot",
+      fetchImpl: (async (_: unknown, init: RequestInit) => {
+        seen = init.signal;
+        body = String(init.body);
+        return Response.json({ ok: true, channel: "D123", ts: ROOT_TS });
+      }) as unknown as typeof fetch,
+    });
+    const signal = AbortSignal.timeout(30000);
+    await client.updateMessage({ channel: "D123", ts: ROOT_TS, text: "test", signal });
+    expect(seen).toBe(signal);
+    expect(body).not.toContain("signal");
+  });
+
+  for (const outcome of ["answered", "replaced"] as const)
+    for (const result of ["ack", "lost", "late close ack", "after timeout", "no event"] as const)
+      it("converges after a late refresh applied over a " + outcome + " receipt, " + result, async () => {
+        const { client, posts, edits, decision } = await fixture("D123");
+        await reconcilePrivateDecisions(scope, client);
+        const dm = posts.find((p) => !p.threadTs)!;
+        team();
+        markForUpgrade();
+        let release!: () => void;
+        const hold = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        let pending!: Edit;
+        const timeout = result === "after timeout" || result === "no event";
+        const slow = reconcilePrivateDecisions(scope, {
+          ...client,
+          updateMessage: async (input) => {
+            pending = input;
+            if (timeout) throw new Error("transfer outcome unknown");
+            await hold;
+            const ack = await client.updateMessage(input);
+            if (result === "lost") throw new Error("lost acknowledgement");
+            return ack;
+          },
+        });
+        expect(pending.ts).toBe(dm.ts);
+        if (timeout) await slow;
+        if (outcome === "answered") answerDecisionRecord(decision.id, "private answer");
+        else askDecisionRecord(decision.origin, { key: decision.key, ask: "New?", ownerType: "human", ownerId: OWNER });
+        const saved = getDecision(decision.id);
+        expect(saved?.status).toBe(outcome === "answered" ? "answered" : "open");
+        // Advance the lease deterministically, without using a sleep or a real network.
+        due();
+        let confirm!: () => void;
+        const holdClose = new Promise<void>((resolve) => {
+          confirm = resolve;
+        });
+        let applied!: () => void;
+        const closeApplied = new Promise<void>((resolve) => {
+          applied = resolve;
+        });
+        const firstClose = reconcilePrivateDecisions(scope, {
+          ...client,
+          updateMessage: async (input) => {
+            const ack = await client.updateMessage(input);
+            applied();
+            if (result === "late close ack") await holdClose;
+            return ack;
+          },
+        });
+        if (result !== "late close ack") await firstClose;
+        else await closeApplied;
+        expect(edits).toHaveLength(1);
+        expect(JSON.stringify(edits[0])).not.toContain("actions");
+        if (result !== "late close ack") expect(states()[0]!.state).toBe("closed");
+        release();
+        await slow;
+        if (timeout) await client.updateMessage(pending);
+        if (result === "no event") due();
+        if (result === "after timeout") {
+          const processor = new SlackSocketModeService({
+            accountId: INSTANCE,
+            instanceId: INSTANCE,
+            appToken: "app",
+            botToken: "bot",
+            getRouterConfig: () => ({}) as never,
+            opsHomeRefreshIntervalMs: 0,
+            webClient: client as never,
+          });
+          const event = {
+            type: "message",
+            subtype: "message_changed",
+            channel: dm.channel,
+            message: { ts: dm.ts, blocks: pending.blocks },
+          };
+          const deliver = (id: string, change: object) =>
+            processor.handleEnvelope({ type: "events_api", envelope_id: id, payload: { event: change } });
+          await deliver("wrong-address", { ...event, channel: "D999" });
+          await deliver("wrong-time", { ...event, message: { ...event.message, ts: ROOT_TS } });
+          expect(states()[0]!.state).toBe("closed");
+          await deliver("refresh", event);
+          await deliver("duplicate", event);
+        }
+        expect(edits).toHaveLength(2);
+        expect(JSON.stringify(edits.at(-1))).toContain("actions");
+        confirm();
+        await firstClose;
+        await reconcilePrivateDecisions(scope, client);
+        expect(states()[0]!.state).toBe("closed");
+        expect(edits).toHaveLength(3);
+        const final = edits.at(-1);
+        expect(final).toMatchObject({
+          channel: dm.channel,
+          ts: dm.ts,
+          text: outcome === "answered" ? "Decisão respondida" : "Pergunta encerrada",
+        });
+        const text = JSON.stringify(final);
+        expect(text).not.toContain("actions");
+        expect(text).not.toContain("private answer");
+        expect(text.includes(originText)).toBe(outcome === "answered");
+        expect(text.includes(CHOICE.question)).toBe(outcome === "answered");
+        expect(getDecision(decision.id)).toEqual(saved);
+        due();
+        await reconcilePrivateDecisions(scope, client);
+        const expectedEdits = result === "lost" ? 4 : 3;
+        expect(edits).toHaveLength(expectedEdits);
+        expect(edits.at(-1)).toEqual(final);
+        expect(pending.signal).toBeInstanceOf(AbortSignal);
+        due();
+        await reconcilePrivateDecisions(scope, client);
+        expect(edits).toHaveLength(expectedEdits);
+        expect(posts).toHaveLength(2);
+      });
+
+  for (const reason of ["account_id", "instance_id", "missing team", "mismatching receipt"] as const)
+    it("bounds the upgrade to the saved DM under " + reason, async () => {
+      const { client, edits, posts } = await fixture("D123");
+      await reconcilePrivateDecisions(scope, client);
+      markForUpgrade();
+      if (reason !== "missing team") team();
+      if (reason === "account_id" || reason === "instance_id")
+        runThreadMutation(getDb(), "UPDATE decision_presentations SET " + reason + "='other' WHERE editable=1");
+      const failures: string[] = [];
+      await reconcilePrivateDecisions(
+        scope,
+        { ...client, updateMessage: async (input) => ({ ...(await client.updateMessage(input)), channel: "D999" }) },
+        () => true,
+        (kind) => failures.push(kind),
+      );
+      expect(edits).toHaveLength(reason === "mismatching receipt" ? 1 : 0);
+      expect(failures).toEqual(reason === "mismatching receipt" ? ["decision-reconciliation"] : []);
+      expect(posts).toHaveLength(2);
+    });
+
+  it("does not send the open upgrade after the question changes during recipient lookup", async () => {
+    const { client, decision, edits } = await fixture("D123");
+    await reconcilePrivateDecisions(scope, client);
+    team();
+    markForUpgrade();
+    const original = grantors.resolveVerifiedSenderOwner;
+    const resolver = spyOn(grantors, "resolveVerifiedSenderOwner").mockImplementationOnce((input) => {
+      const actor = original(input);
+      askDecisionRecord(decision.origin, { key: decision.key, ask: "New?", ownerType: "human", ownerId: OWNER });
+      return actor;
+    });
+    try {
+      await reconcilePrivateDecisions(scope, client);
+      expect(getDecision(decision.id)?.revision).toBe(2);
+      expect(edits).toHaveLength(0);
+      await reconcilePrivateDecisions(scope, client);
+      expect(edits).toHaveLength(1);
+      expect(JSON.stringify(edits)).not.toContain("actions");
+    } finally {
+      resolver.mockRestore();
+    }
+  });
+
   it("keeps the closure edit available after a failed navigation refresh without reposting", async () => {
     const { client, posts, edits, decision } = await fixture("D123");
     await reconcilePrivateDecisions(scope, client);
@@ -1839,7 +2043,6 @@ describe("one private decision in the thread, conversation and Home", () => {
   });
   it("never posts a re-asked revision selected before the claim", async () => {
     const { decision, client, posts } = await fixture("D123");
-    const { askDecisionRecord } = await import("../../decisions/store.js");
     const original = grantors.resolveVerifiedSenderOwner;
     const resolver = spyOn(grantors, "resolveVerifiedSenderOwner").mockImplementationOnce((input) => {
       const actor = original(input);

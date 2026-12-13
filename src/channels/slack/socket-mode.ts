@@ -107,7 +107,12 @@ import {
   DEFAULT_OWNER_HOME_LAYOUT,
   type OwnerHomeDecisions,
 } from "../../ops/owner-home.js";
-import { guardDecisionHome, isPrivateDecisionAction, reconcilePrivateDecisions } from "./decision-presentations.js";
+import {
+  guardDecisionHome,
+  isPrivateDecisionAction,
+  observeDecisionRefresh,
+  reconcilePrivateDecisions,
+} from "./decision-presentations.js";
 import { listSlackOwnerHomeDecisions } from "./owner-home-decisions.js";
 import { readOpsHealthSnapshot, type OpsHealthSnapshot } from "../../ops/health-snapshot.js";
 import { installationOwnerContactIds, isInstallationOwnerContact } from "../../permissions/source/owner-contacts.js";
@@ -1221,6 +1226,22 @@ export class SlackSocketModeService {
     }
     const envelopeId = cleanSlackId(envelope.envelope_id);
     const messageEvent = envelopeEvent(envelope);
+    // Persist evidence of a late private edit before acknowledging its envelope.
+    if (
+      envelopeId &&
+      envelope.type === "events_api" &&
+      messageEvent?.subtype === "message_changed" &&
+      typeof messageEvent.channel === "string" &&
+      messageEvent.channel.startsWith("D")
+    ) {
+      observeDecisionRefresh(messageEvent, {
+        accountId: this.options.accountId,
+        instanceAliases: resolveSlackInstanceAliases(
+          this.getRouterConfig(),
+          this.options.instanceId ?? this.options.accountId,
+        ).scopedAliases,
+      });
+    }
     if (envelopeId && messageEvent && isSlackMessageEventStructurallyEligible(messageEvent)) {
       const accepted = acceptSlackInboundEnvelope({
         scopeId: this.inboundScopeId(),
