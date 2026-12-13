@@ -73,7 +73,6 @@ import {
 import { getPermissionDenial, type PermissionDenial } from "../../permissions/denials.js";
 import {
   assertProviderOwnedPermissionTag as assertProviderOwnedPermissionProfile,
-  capabilityListsEqual as grantCapabilityListsEqual,
   derivePermissionProfileSlugForCapability,
   ensureAgentCeilingCapability,
   grantContactProfile,
@@ -82,6 +81,7 @@ import {
   isAdminPermissionProfile,
   labelFromProfile,
   normalizePermissionProfileSlug,
+  permissionProfileDefinitionDiffers,
   upsertPermissionProfileDefinition,
 } from "../../permissions/apply-grant.js";
 import { dbGetTagDefinition, dbListTagDefinitions } from "../../tags/index.js";
@@ -2487,11 +2487,21 @@ function confirmationMessage(input: {
 function cardEffectOn(operation: PermissionAllowOperation, tagSlug: string): string {
   const request =
     "Full access in a chat is a separate request the owner approves (`ravi permissions request full-access`)";
-  if (operation.kind === "contact-chat-grant" && isAdminPermissionProfile(normalizePermissionProfileSlug(tagSlug))) {
-    return `${request}, which stores this same full-access grant for that contact in that chat.`;
+  const profile = normalizePermissionProfileSlug(tagSlug);
+  if (operation.kind === "contact-chat-grant" && isAdminPermissionProfile(profile)) {
+    // The card stores one key: the contact, the full-access profile, and a chat (never a chat tag).
+    if (operation.target?.includes("@chat:") !== true) {
+      return `${request}, which stores a full-access grant for one chat under ${FULL_ACCESS_PROFILE}, never this chat-tag grant.`;
+    }
+    return profile === FULL_ACCESS_PROFILE
+      ? `${request}, which stores this same full-access grant for that contact in that chat.`
+      : `${request}, which stores an equivalent full-access grant for that contact in that chat under ${FULL_ACCESS_PROFILE}, a separate entry from this ${profile} one.`;
   }
-  if (operation.kind === "agent-ceiling" && operation.capability === "admin:system:*") {
-    return `${request}, which raises this executor ceiling with admin:system:* only when its plan says so.`;
+  if (
+    (operation.kind === "agent-ceiling" || operation.kind === "agent-profile") &&
+    operation.capability === "admin:system:*"
+  ) {
+    return `${request}, which raises an agent ceiling with admin:system:* only when its approved plan names that agent as the executor and says so.`;
   }
   return `${request}: it grants admin:system:* to a person in a chat and never writes this item.`;
 }
@@ -2827,12 +2837,12 @@ function planPermissionTagOperation(input: {
 
   if (input.existingTag) {
     assertProviderOwnedPermissionProfile(input.tagSlug, input.existingTag.kind, input.existingTag.source);
-    const current = readPermissionTagCapabilities(input.existingTag);
-    const shouldUpdate =
-      input.explicitCapabilitiesProvided ||
-      input.label !== input.existingTag.label ||
-      (input.description ?? undefined) !== (input.existingTag.description ?? undefined) ||
-      !capabilityListsEqual(current, input.capabilities);
+    // Same question as the upsert: a repeat with the same explicit capabilities, label and description is unchanged.
+    const shouldUpdate = permissionProfileDefinitionDiffers(input.existingTag, {
+      label: input.label,
+      description: input.description,
+      capabilities: input.capabilities,
+    });
     if (!shouldUpdate) {
       input.operations.push({
         kind: "profile",
@@ -3237,10 +3247,6 @@ function dedupeSubjects(subjects: AuthorizationSubject[]): AuthorizationSubject[
 
 function dedupeStrings(values: string[]): string[] {
   return [...new Set(values)];
-}
-
-function capabilityListsEqual(a: AuthorizationCapability[], b: AuthorizationCapability[]): boolean {
-  return grantCapabilityListsEqual(a, b);
 }
 
 function deriveProfileName(capability: AuthorizationCapability): string {

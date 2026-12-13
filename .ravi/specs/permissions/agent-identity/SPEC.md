@@ -280,10 +280,12 @@ their preview shows the message below.
   not the approval of this batch: it grants full access (`admin:system:*`) to a
   person in a chat, and raises the executor ceiling only when its plan says so,
   with the same `admin:system:*`. A `blocked` message says this batch does not
-  write the item and states what that separate request does to it: it stores
-  the same grant for an `allow admin` contact grant in that chat, it raises an
-  executor's `admin:system:*` ceiling only when its plan says so, and it never
-  writes any other item. Every scope hint of such a preview (chat, thread,
+  write the item and states what that separate request does to it, by the key
+  it would store: the same grant only for an `admin` contact grant in a chat;
+  an equivalent but separate entry for another admin spelling (`OWNER`,
+  `Admin.`) in a chat; never a chat-tag grant; an agent's `admin:system:*`
+  ceiling (target or executor) only when its approved plan names that agent as
+  the executor and says so; and never any other item. Every scope hint of such a preview (chat, thread,
   chat tag, `--force`) says the batch stores nothing. A built-in admin profile (`allow admin`, and every spelling the CLI
   reads as one: `Admin.`, `admin_`, `OWNER`) has no definition:
   its profile operation is `unchanged` in the preview, as the upsert answers on
@@ -301,7 +303,9 @@ their preview shows the message below.
   deny still withholds it, writes nothing and keeps the deny. The request is
   also read as asked: an entry stored in the same spelling (a variant pattern
   before a variant name) covers it. Repeating a request is therefore
-  `unchanged` in the preview and the apply, with no new entry. A stored variant is never read in another spelling, so it never hides
+  `unchanged` in the preview and the apply, with no new entry; the profile
+  definition named again with the same explicit capabilities, label and
+  description is not rewritten either, so the repeat writes nothing at all. A stored variant is never read in another spelling, so it never hides
   a canonical request, which is still written.
 - Only explicit entries decide "already includes". The `full-access` profile
   (which expands to the break-glass wildcards and to `use:skill:*`,

@@ -281,9 +281,14 @@ export function ensureAgentRuntimeCapability(
     covers(ordinaryOf(capabilities)) ||
     covers(ordinaryOf(capabilities), normalizedCapability);
   const alreadyCovered = coveredIn(existingCapabilities);
-  // Present, yet withheld by the agent's own deny: reported as such, never written again.
+  // Present, yet withheld by the agent's own deny: reported as such, never written again. Withheld is read as asked
+  // (the stored entry is denied) or in the decision spelling (a deny still holds the canonical capability back even
+  // with that entry in place), so the explanation does not depend on the case of the request.
   const presentButWithheld =
-    alreadyCovered && presentAsAsked(existingCapabilities) && !covers(existingCapabilities, normalizedCapability);
+    alreadyCovered &&
+    presentAsAsked(existingCapabilities) &&
+    (!covers(existingCapabilities, normalizedCapability) ||
+      !covers([...existingCapabilities, { ...decision, source: "decision" }], decision));
   const coveredByPlan = alreadyCovered && options.dryRun === true && !coveredIn(storedCapabilities);
   const coveredByBreakGlass = !alreadyCovered && options.explicitOverBreakGlass === true && covers(heldCapabilities);
   const coveredByProfile = coveredByBreakGlass && !covers(existingCapabilities);

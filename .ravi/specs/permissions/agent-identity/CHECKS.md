@@ -122,9 +122,10 @@
   stores, per agent. A batch that carries break-glass MUST have no `planned`
   item: what the apply would otherwise write is `blocked`, its message starts
   with "Not written", says this batch does not write it and states what the
-  separate owner-approved full-access request does to that item (the same
-  grant for an admin contact grant, a conditional raise for an executor's
-  `admin:system:*`, never anything else), the confirmation says nothing would
+  separate owner-approved full-access request does to that item by the key it
+  stores (the same grant only for `admin` in a chat, an equivalent separate
+  entry for other admin spellings, never a chat-tag grant, a conditional raise
+  for a target's or executor's `admin:system:*`, never anything else), the confirmation says nothing would
   be written, every scope hint (chat, governed chat, thread, chat tag,
   `--force`) says the batch stores nothing, there is no apply command, and `--apply`
   fails with `FULL_ACCESS_APPROVAL_REQUIRED` writing nothing, in either order.
@@ -140,7 +141,9 @@
   break-glass (never "kept"), kept behind a real break-glass wildcard, and
   written like the canonical entry when the agent's own `deny_*` withholds it.
   Applying the same request twice MUST give `unchanged` the second time, in
-  the preview and the apply, with one stored entry, also when the agent's own
+  the preview and the apply, for every operation (the profile definition named
+  with the same explicit capabilities included: `changedCount` 0 and its
+  `updatedAt` kept), with one stored entry, also when the agent's own
   `deny_*` withholds it (`deny_read:*:*` with `read:Docs:*` or `read:docs:*`),
   where the message names the deny and the deny keeps withholding it; and a variant pattern
   before a variant name in one batch MUST leave the name `unchanged`, while a

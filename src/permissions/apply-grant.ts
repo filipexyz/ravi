@@ -18,6 +18,7 @@ import { addContactTag, getContactById, type ContactPolicyActor } from "../conta
 import { getDb } from "../router/router-db.js";
 import { revokeLiveRuntimeContextsForPermissionProfile } from "../runtime/context-registry.js";
 import { dbCreateTagDefinition, dbGetTagDefinition, dbUpdateTagDefinition, normalizeTagSlug } from "../tags/index.js";
+import type { TagDefinition } from "../tags/types.js";
 import { ensureAgentRuntimeCapability } from "./agent-default-capabilities-provider.js";
 import { isAdminProfileSlug, isBreakGlassCapability, runApprovedBreakGlassGrant } from "./break-glass.js";
 import {
@@ -122,9 +123,27 @@ export interface UpsertPermissionProfileInput {
   readonly capabilities: readonly PermissionCapability[];
   readonly label?: string;
   readonly description?: string;
-  /** The caller named the capabilities explicitly, so they replace the definition. */
+  /**
+   * The caller named the capabilities explicitly, so they replace the definition. A definition that already holds
+   * exactly that list, label and description is left as it is: naming them again writes nothing.
+   */
   readonly explicitCapabilities?: boolean;
   readonly updatedBy?: string;
+}
+
+/**
+ * Whether writing this label, description and capability list would change a stored definition. The upsert and the
+ * `allow` preview ask the same question, so a repeat with the same explicit capabilities is `unchanged` in both.
+ */
+export function permissionProfileDefinitionDiffers(
+  existing: TagDefinition,
+  next: { label: string; description?: string; capabilities: readonly PermissionCapability[] },
+): boolean {
+  return (
+    next.label !== existing.label ||
+    (next.description ?? undefined) !== (existing.description ?? undefined) ||
+    !capabilityListsEqual(readPermissionTagCapabilities(existing), next.capabilities.map(normalizeGrantCapability))
+  );
 }
 
 export interface UpsertPermissionProfileResult {
@@ -166,11 +185,7 @@ function upsertPermissionProfileInTransaction(input: UpsertPermissionProfileInpu
   if (existing) {
     assertProviderOwnedPermissionTag(tagSlug, existing.kind, existing.source);
     const current = readPermissionTagCapabilities(existing);
-    const shouldUpdate =
-      input.explicitCapabilities === true ||
-      label !== existing.label ||
-      (description ?? undefined) !== (existing.description ?? undefined) ||
-      !capabilityListsEqual(current, capabilities);
+    const shouldUpdate = permissionProfileDefinitionDiffers(existing, { label, description, capabilities });
     if (!shouldUpdate) {
       return {
         status: "unchanged",

@@ -6,6 +6,7 @@
 // - a named entry under a break-glass wildcard (execute:executable:ssh, admin:system:users) is never written: a
 //   person's turn holds the wildcard back but would let the explicit entry through, so writing it would open that power
 //   to every person with no chat grant. The ceiling stays unchanged and the operator is told why and what to do.
+import { sleepSync } from "bun";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { ContractError } from "../cli/agent-contract.js";
 import { AgentsCommands } from "../cli/commands/agents.js";
@@ -439,7 +440,13 @@ describe("an ordinary capability only break-glass covered is written explicitly"
       // that separate request instead of claiming no approval writes it.
       expect(grant?.message).toContain("so this batch does not write this item");
       expect(grant?.message).toContain("separate request the owner approves");
-      expect(grant?.message).toContain("stores this same full-access grant for that contact in that chat");
+      // The card stores `permission-admin` in a chat: the same key only for `admin`; another spelling is an equivalent
+      // but separate entry.
+      expect(grant?.message).toContain(
+        profileOp?.target === "permission-admin"
+          ? "stores this same full-access grant for that contact in that chat"
+          : `a separate entry from this ${profileOp?.target} one`,
+      );
       expect(preview.hints.some((hint) => hint.includes("is not changed by this batch, which writes nothing"))).toBe(
         true,
       );
@@ -560,8 +567,15 @@ describe("an ordinary capability only break-glass covered is written explicitly"
         status: "unchanged",
         message: "Agent runtime ceiling already includes this capability.",
       });
+      // The whole request is idempotent: the profile definition named with the same explicit capabilities is not
+      // rewritten either (preview and apply), so nothing at all is written.
+      expect(again.operations.find((op) => op.kind === "profile")?.status).toBe("unchanged");
+      const definitionBefore = dbGetTagDefinition(`permission-r-${agentId}`)?.updatedAt;
       const applied = allow(true);
       expect(applied.operations.find((op) => op.kind === "agent-profile")?.status).toBe("unchanged");
+      expect(applied.operations.every((op) => op.status === "unchanged")).toBe(true);
+      expect(applied.changedCount).toBe(0);
+      expect(dbGetTagDefinition(`permission-r-${agentId}`)?.updatedAt).toBe(definitionBefore);
       expect(storedOf(agentId)).toEqual([asked]);
     }
   });
@@ -661,7 +675,9 @@ describe("an ordinary capability only break-glass covered is written explicitly"
       (op) => op.kind === "agent-ceiling" && op.capability === "admin:system:*",
     );
     expect(raise?.status).toBe("blocked");
-    expect(raise?.message).toContain("raises this executor ceiling with admin:system:* only when its plan says so");
+    expect(raise?.message).toContain(
+      "raises an agent ceiling with admin:system:* only when its approved plan names that agent as the executor",
+    );
     expect(viaChat(governed.id).hints).toContain(
       `chat:${governed.id} is not changed by this batch, which writes nothing.`,
     );
@@ -681,6 +697,51 @@ describe("an ordinary capability only break-glass covered is written explicitly"
       "vip",
     );
     expect(viaTag.hints.some((hint) => hint.includes("this batch writes nothing, so none of them changes"))).toBe(true);
+    // The card never stores a chat-tag grant: the item says so.
+    expect(viaTag.operations.find((op) => op.kind === "contact-chat-grant")?.message).toContain(
+      "never this chat-tag grant",
+    );
+    // A target agent's admin:system:* item names the same condition as an executor's.
+    const asTarget = new PermissionsCommands().allow(
+      "admin-on-target",
+      "agent:refused-executor",
+      undefined,
+      "admin:system:*",
+      undefined,
+      undefined,
+      false,
+      true,
+    );
+    expect(asTarget.operations.find((op) => op.kind === "agent-profile")?.message).toContain(
+      "only when its approved plan names that agent as the executor",
+    );
+    // A thread: the grant would be stored on its parent chat, and this batch stores none.
+    const parent = dbUpsertChat({
+      channel: "slack",
+      instanceId: "ravi-slack",
+      platformChatId: "C0REFUSED1",
+      chatType: "group",
+    });
+    const thread = dbUpsertChat({
+      channel: "slack",
+      instanceId: "ravi-slack",
+      platformChatId: "C0REFUSED1#1781574894.010449",
+      chatType: "thread",
+    });
+    const viaThread = new PermissionsCommands().allow(
+      "admin",
+      `contact:${personA.id}`,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      false,
+      true,
+      thread.id,
+    );
+    expect(viaThread.hints).toContain(
+      `chat:${thread.id} is a thread; a grant for it would be stored on its chat chat:${parent.id} and inherited, and this batch stores none.`,
+    );
     const viaForce = new PermissionsCommands().allow(
       "admin",
       `contact:${personA.id}`,
@@ -709,6 +770,64 @@ describe("an ordinary capability only break-glass covered is written explicitly"
       expect(again.effect).toBe("covered");
     });
     expect(ceilingKeys()).toEqual(["Execute:executable:*"]);
+  });
+
+  it("a repeat explains the deny in the decision spelling too: a variant entry under a canonical, typed deny", () => {
+    dbCreateAgent({ id: "deny-typed", cwd: "/tmp/deny-typed" });
+    dbUpdateAgent("deny-typed", {
+      defaults: { runtimePermissions: { profile: "explicit-only", capabilities: ["deny_read:docs:*", "read:Docs:*"] } },
+    });
+    for (const dryRun of [true, false]) {
+      const result = ensureAgentCeilingCapability({
+        agentId: "deny-typed",
+        capability: cap("read", "Docs", "*"),
+        dryRun,
+      });
+      expect(result.status).toBe("unchanged");
+      expect(result.message).toContain("the agent's own deny_* still withholds it");
+    }
+    expect(storedOf("deny-typed")).toEqual(["deny_read:docs:*", "read:Docs:*"]);
+    expect(canWithCapabilities(materializeAgentDefaultCapabilities("deny-typed"), "read", "docs", "*")).toBe(false);
+    // No deny at all: a stored entry repeated is plainly included, never blamed on a deny.
+    dbCreateAgent({ id: "no-deny", cwd: "/tmp/no-deny" });
+    dbUpdateAgent("no-deny", {
+      defaults: { runtimePermissions: { profile: "explicit-only", capabilities: ["read:Docs:*"] } },
+    });
+    expect(ensureAgentCeilingCapability({ agentId: "no-deny", capability: cap("read", "Docs", "*") }).message).toBe(
+      "Agent runtime ceiling already includes this capability.",
+    );
+  });
+
+  it("the profile definition is rewritten only on a real change: capabilities, label or description", () => {
+    dbCreateAgent({ id: "definition-controls", cwd: "/tmp/definition-controls" });
+    const allow = (caps: string, label?: string, description?: string) =>
+      new PermissionsCommands().allow(
+        "defn",
+        "agent:definition-controls",
+        undefined,
+        caps,
+        label,
+        description,
+        true,
+        true,
+      );
+    allow("use:skill:one");
+    const at = () => dbGetTagDefinition("permission-defn")?.updatedAt;
+    const profileStatus = (payload: ReturnType<typeof allow>) =>
+      payload.operations.find((op) => op.kind === "profile")?.status;
+    let before = at();
+    expect(profileStatus(allow("use:skill:one"))).toBe("unchanged");
+    expect(at()).toBe(before);
+    for (const [caps, label, description] of [
+      ["use:skill:one,use:skill:two", undefined, undefined],
+      ["use:skill:one,use:skill:two", "Defn Renamed", undefined],
+      ["use:skill:one,use:skill:two", "Defn Renamed", "described"],
+    ] as const) {
+      before = at();
+      sleepSync(2);
+      expect(profileStatus(allow(caps, label, description))).toBe("applied");
+      expect(at()).not.toBe(before);
+    }
   });
 
   it("a spelling variant of a break-glass wildcard asked over the canonical wildcard is covered", () => {
