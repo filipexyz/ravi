@@ -35,7 +35,7 @@ registration metadata (`PM2_USAGE`, `PWD`, `unique_id`, the process name). Both 
 state-directory `.env` at boot (`src/cli/env.ts`, with override); the real-PM2 test observes its probe recover one file
 value using `RAVI_STATE_DIR`.
 
-The guarantee does not inspect values: a name on the list is copied whole. A URL on the list (`NATS_URL`,
+The caller list filters by name only. A URL on the list (`NATS_URL`,
 `OMNI_API_URL`) with credentials embedded in it would reach PM2. Do not put credentials in those URLs; the broker's
 role credentials live in files under the state directory (`src/nats-auth.ts`).
 
@@ -105,6 +105,37 @@ role credentials live in files under the state directory (`src/nats-auth.ts`).
 
 Prefix: `LC_` followed by upper-case letters only (`LC_ALL`, `LC_CTYPE`) — locale categories.
 
+## Installation-only daemon names
+
+- `NODE_EXTRA_CA_CERTS` — absolute path to the installation's additional trust roots, visible in PM2 and its dumps.
+
+Bun initializes trust before the service loads its environment file. When creating a daemon registration (including
+restart, upgrade replacement and update), Ravi MUST read this path from the current `<state dir>/.env` with the
+daemon's parsing and override rules. The file read and the registration MUST use the same state directory.
+
+- For a direct daemon launch, resolve a relative `RAVI_STATE_DIR` against the successor's PM2 `--cwd` derived
+  from the bundle and pass the absolute directory to PM2.
+- For `ravi update` outside the daemon's process tree, the CLI MUST resolve a relative `RAVI_STATE_DIR`
+  against its own working directory before launching the supervisor.
+- For an update handed off from inside the daemon's process tree, the CLI MUST resolve an inherited relative
+  `RAVI_STATE_DIR` against the running daemon's working directory and pass the absolute path to the detached worker.
+  If the daemon's working directory is unknown and the value is relative, the CLI MUST refuse the handoff with
+  `UPDATE_DETACH_FAILED` before spawning the worker.
+
+In both update paths, the supervisor MUST preserve the selected absolute path when it changes working directory.
+Ravi MUST read the daemon's CA path from the `.env` file in the same state directory as the update lock, log,
+snapshot and result (see [CLI update](../../cli/update/SPEC.md)). If an older CLI passes a relative path to the
+supervisor, the supervisor MUST resolve it against its own starting directory before leaving it.
+
+Ravi MUST omit missing, empty, relative or NUL/CR/LF-containing paths. Only the
+path is passed. Ravi does not read or copy the certificate contents into PM2. The operator controls that file and
+MUST keep it and the trust bundle protected. The path is public to readers of the registration.
+
+Shell values, overrides and previous registrations MUST NOT supply the path. Runner registrations and PM2
+administrative calls MUST NOT receive this addition. `SSL_CERT_FILE`, `NODE_OPTIONS` and `NODE_TLS_REJECT_UNAUTHORIZED`
+remain outside both lists. TLS verification stays enabled. A saved registration carries its path through resurrection.
+Changing or removing the path requires recreating the daemon registration and saving again.
+
 ## Not part of this contract
 
 - A registration stored before this release. `pm2 start <name>` on an existing registration (the upgrade restart that
@@ -116,7 +147,8 @@ Prefix: `LC_` followed by upper-case letters only (`LC_ALL`, `LC_CTYPE`) — loc
 - Values: a credential embedded in a URL on the list (see Intent).
 - A `pm2` started by something other than Ravi's own calls: `pm2` run by hand, by an agent's shell command, or as the
   executable of a Ravi App operation (the app's environment, not this list). Those get whatever environment they have.
-- A rollback to an earlier release starts that release's CLI, which hands PM2 its whole environment again.
+- A rollback starts the restored release's CLI. Releases before the PM2 allowlist can forward the entire environment.
+  Releases with the allowlist but without the daemon CA exception omit the CA path even when present in `.env`.
 - A PM2 addressed by its own sockets or ports (`PM2_DAEMON_RPC_PORT`, `PM2_DAEMON_PUB_PORT`) instead of `PM2_HOME`:
   those names are not on the list, so Ravi's calls reach the PM2 of `PM2_HOME` (the default one when unset).
 - A value exported only in the operator's shell and not listed above no longer reaches the daemon or the runner; it

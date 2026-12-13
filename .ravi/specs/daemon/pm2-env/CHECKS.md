@@ -22,8 +22,16 @@
     case checks the new registration and both rotated dumps, preserves `RAVI_STATE_DIR`, and observes the probe load
     its file value. It does not run `pm2
     resurrect`, an upgrade restart that adopts a registration, or a full daemon boot.
+  - The separate daemon CA test uses OpenSSL, a loopback HTTPS server and a real isolated PM2. It checks the
+    environment before and after the file reload, TLS, `jlist` and `dump.pm2` on creation, recreation and resurrection.
+    The `recreate` phase deletes the old registration before starting the new one. This test does not exercise
+    a supervised standby started with `--force` while the old daemon is still registered.
+    After removing the path and recreating the registration, the server certificate must be rejected.
+    The managed runtime launcher job requires PM2 and OpenSSL and runs this file on Linux and on pull request macOS runners.
+  - The parity test checks the installation-only name separately from the generic caller list.
 - `bun test src/update-preflight.test.ts` MUST pass, including "the update supervisor keeps the caller's environment;
-  only its own pm2 calls get the PM2 list".
+  only its own pm2 calls get the PM2 list". With different CA paths under the caller and target directories,
+  the supervisor must preserve the caller's resolved state and register its CA only for the daemon.
 - `bun test src/pm2.test.ts src/daemon-stdin.test.ts src/channels/pm2-env.test.ts` MUST pass.
 - The RUNBOOK's read commands print the names the registrations and the dump files hold and give no verdict; none
   reads `.env`, which the operator opens in an editor; the comparison is manual (see the pull request for
