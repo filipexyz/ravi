@@ -2175,9 +2175,11 @@ export function slackThreadTitle(record: Pick<SlackThreadLifecycleRecord, "initi
     .map((part) => part.trim())
     .find(Boolean);
   if (!line) return undefined;
-  return line.length > SLACK_THREAD_TITLE_MAX_LENGTH
-    ? `${line.slice(0, SLACK_THREAD_TITLE_MAX_LENGTH - 1).trimEnd()}…`
-    : line;
+  if (line.length <= SLACK_THREAD_TITLE_MAX_LENGTH) return line;
+  // Keep the existing UTF-16 limit, leaving room for the ellipsis and never keeping half a pair.
+  const end = SLACK_THREAD_TITLE_MAX_LENGTH - 1;
+  const splitsPair = (line.codePointAt(end - 1) ?? 0) > 0xffff;
+  return `${line.slice(0, splitsPair ? end - 1 : end).trimEnd()}…`;
 }
 
 /**

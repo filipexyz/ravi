@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { Socket } from "node:net";
 import { upsertContactFromPlatformIdentity } from "../contacts.js";
 import {
   closeSlackThread,
@@ -16,6 +17,7 @@ import { createSlackThreadLifecycle, markSlackThreadRootDelivered } from "../cha
 import { getOrCreateSession, getSession, listSessionSubscriptions } from "../router/index.js";
 import { dbCreateRoute, dbGetChat, dbUpsertChat } from "../router/router-db.js";
 import { listSessions } from "../router/sessions.js";
+import { FakeWhatsAppServer } from "./fake-whatsapp-server.js";
 import { FullLoop, startTestNats, type LineConfig, type TestNats } from "./harness.js";
 
 /**
@@ -138,7 +140,7 @@ async function threadAskedFromWhatsApp(requestId: string, options: { teamId?: st
   // The child's first prompt is not what this test measures: it is recorded, not sent to the runtime.
   await finalizeSlackThreadCreation(requestId, { publishPrompt: async () => {}, publishEvent: async () => {} });
   const child = getSession(`${main.sessionKey}:thread:${threadTs}`)!;
-  return { child, ownerChat: chat.platformChatId };
+  return { child, ownerChat: chat.platformChatId, slackChat: slackDm.platformChatId, threadTs };
 }
 
 const pendingCompletionTitles = () =>
@@ -256,41 +258,63 @@ describe("a Slack thread asked for from the owner's WhatsApp DM", () => {
     LOOP_TEST_TIMEOUT_MS,
   );
 
-  it(
-    "cuts a result too large for WhatsApp so the completion still arrives as one message with the link",
-    async () => {
-      const requestId = "slack-thread:tr-large";
-      const { child, ownerChat } = await threadAskedFromWhatsApp(requestId, { teamId: "T0WORKSPACE" });
-      const before = loop!.server.sentTo(ownerChat).length;
-      // 65,480 bytes of two-byte characters: under the sidecar's limit alone, over it with the title and the link.
-      const result = "çã".repeat(16_370);
-      expect(new TextEncoder().encode(result).length).toBe(65_480);
-
-      await closeSlackThread(child, result);
-      expect((await completionOutcome(requestId)).state).toBe("delivered");
-      expect(loop!.server.sentTo(ownerChat).length).toBe(before + 1);
-      const text = String(loop!.server.sentTo(ownerChat).at(-1)!.args.text);
-      const bytes = new TextEncoder().encode(text).length;
-      if (bytes > 64_000) {
-        // Say what arrived: a size failure alone does not tell which part grew.
-        throw new Error(
-          `completion of ${bytes} bytes: ${JSON.stringify({
-            head: text.slice(0, 120),
-            tail: text.slice(-240),
-            chars: text.length,
-            sends: loop!.server
-              .sentTo(ownerChat)
-              .slice(before)
-              .map((message) => message.messageId),
-          })}`,
-        );
+  it("receives the same JSON line at every UTF-8 split in the fake server", () => {
+    const server = new FakeWhatsAppServer();
+    const socket = new Socket();
+    socket.write = () => true; // Ignore replies. Emit data directly so TCP cannot merge the chunks.
+    try {
+      server.accept(socket);
+      socket.emit("data", Buffer.from('{"deviceDb":"/fake/line/db","pid":1}\n'));
+      const text = "ç漢🐝";
+      const frame = Buffer.from(
+        JSON.stringify({ v: 1, t: "req", op: "sendText", id: "1", args: { to: OWNER, text } }) + "\n",
+      );
+      const start = frame.indexOf(text);
+      for (let offset = 0; offset <= Buffer.byteLength(text); offset++) {
+        socket.emit("data", frame.subarray(0, start + offset));
+        socket.emit("data", frame.subarray(start + offset));
+        expect(server.sent).toHaveLength(offset + 1);
+        expect(server.sent[offset].args.text).toBe(text);
       }
-      expect(text).toContain("resultado cortado aqui");
-      expect(text).toContain("slack://channel?team=T0WORKSPACE");
-      expect(text).not.toContain("\uFFFD");
-    },
-    LOOP_TEST_TIMEOUT_MS,
-  );
+    } finally {
+      socket.destroy();
+    }
+  });
+
+  for (const aligned of [false, true]) {
+    it(
+      `cuts a result too large for WhatsApp so the completion still arrives as one message with the link (aligned=${aligned})`,
+      async () => {
+        const requestId = aligned ? "slack-thread:tr-large-aligned" : "slack-thread:tr-large";
+        const { child, ownerChat, slackChat, threadTs } = await threadAskedFromWhatsApp(requestId, {
+          teamId: "T0WORKSPACE",
+        });
+        const before = loop!.server.sentTo(ownerChat).length;
+        // Shift the two-byte characters by one byte without changing the input size.
+        const result = aligned ? "x" + "çã".repeat(16_369) + "çx" : "çã".repeat(16_370);
+        expect(new TextEncoder().encode(result).length).toBe(65_480);
+
+        await closeSlackThread(child, result);
+        expect((await completionOutcome(requestId)).state).toBe("delivered");
+        expect(loop!.server.sentTo(ownerChat).length).toBe(before + 1);
+        const text = String(loop!.server.sentTo(ownerChat).at(-1)!.args.text);
+        const bytes = new TextEncoder().encode(text).length;
+        if (bytes > 64_000) {
+          throw new Error(
+            `completion of ${bytes} bytes, ${text.length} chars, ${text.split("\uFFFD").length - 1} replacements`,
+          );
+        }
+        expect(bytes).toBe(aligned ? 64_000 : 63_999);
+        expect(text).not.toContain("\uFFFD");
+        const head = 'Thread "Pesquisa em background" concluída.\n';
+        const tail = `\n… (resultado cortado aqui; a íntegra está na thread do Slack)\nLink: slack://channel?team=T0WORKSPACE&id=${slackChat}&thread_ts=${threadTs}`;
+        // The 193-byte envelope leaves 63,807 bytes: 15,951 pairs, one ç and optionally the leading x.
+        const prefix = (aligned ? "x" : "") + "çã".repeat(15_951) + "ç";
+        expect(text).toBe(head + prefix + tail);
+      },
+      LOOP_TEST_TIMEOUT_MS,
+    );
+  }
 
   it(
     "reports a completion WhatsApp holds as held, then withdraws the hold when it arrives late",
