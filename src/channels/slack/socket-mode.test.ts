@@ -4382,6 +4382,7 @@ describe("Slack Socket Mode foreign bot intake", () => {
     }>;
     routingPolicy?: Partial<SlackRoutingPolicy>;
     config?: RouterConfig;
+    getRouterConfig?: () => RouterConfig;
     now?: () => number;
     authTestFailureRetryMs?: number;
     authTestTimeoutMs?: number;
@@ -4393,7 +4394,7 @@ describe("Slack Socket Mode foreign bot intake", () => {
       routeAccountId: SLUG,
       instanceId: SLUG,
       routingPolicy: input.routingPolicy,
-      getRouterConfig: () => input.config ?? botRouterConfig(),
+      getRouterConfig: input.getRouterConfig ?? (() => input.config ?? botRouterConfig()),
       publishPrompt: async (sessionName, payload) => {
         input.published.push({ sessionName, payload });
       },
@@ -5019,41 +5020,59 @@ describe("Slack Socket Mode foreign bot intake", () => {
     }
   });
 
-  it("observes a private decision edit before ACK without forwarding the message", async () => {
-    const published: Array<{ sessionName: string; payload: Record<string, unknown> }> = [];
-    const authTest = mock(async () => ({ ok: true }));
-    const service = makeBotService({ published, authTest });
-    const order: string[] = [];
-    const observe = spyOn(presentations, "observeDecisionRefresh").mockImplementation(() => {
-      order.push("edit");
-    });
-    try {
-      for (const channel of ["C123", "D123"]) {
-        const event = {
-          type: "message",
-          subtype: "message_changed",
-          channel,
-          message: { ts: "1713000105.000100", blocks: [] },
-        };
-        const status = await service.handleEnvelope(
-          { envelope_id: "edit-" + channel, type: "events_api", payload: { event } },
-          async (id) => {
-            order.push(id);
-          },
-        );
-        expect(status).toBe("ignored");
+  for (const failure of ["none", "config", "write"] as const)
+    it("acknowledges private edits after best-effort observation, failure: " + failure, async () => {
+      const published: Array<{ sessionName: string; payload: Record<string, unknown> }> = [];
+      const authTest = mock(async () => ({ ok: true }));
+      const order: string[] = [];
+      const service = makeBotService({
+        published,
+        authTest,
+        getRouterConfig: () => {
+          order.push("config");
+          if (failure === "config") throw new Error("configuration unavailable");
+          return botRouterConfig();
+        },
+      });
+      const observe = spyOn(presentations, "observeDecisionRefresh").mockImplementation(() => {
+        order.push("write");
+        if (failure === "write") throw new Error("storage unavailable");
+      });
+      const id = "11111111-2222-4333-8444-555555555555";
+      const ts = "1713000105.000100";
+      const marker = "ravi_decision_refresh_" + id;
+      try {
+        for (const [envelope_id, channel, block_id] of [
+          ["other", "C123", marker],
+          ["ordinary", "D123", "text"],
+          ["marked", "D123", marker],
+        ] as const) {
+          const event = {
+            type: "message",
+            subtype: "message_changed",
+            channel,
+            message: { ts, blocks: [{}, { block_id }] },
+          };
+          const status = await service.handleEnvelope(
+            { envelope_id, type: "events_api", payload: { event } },
+            (ack) => {
+              order.push(ack);
+            },
+          );
+          expect(status).toBe("ignored");
+        }
+        expect(order).toEqual(["other", "ordinary", "config", ...(failure === "config" ? [] : ["write"]), "marked"]);
+        if (failure !== "config")
+          expect(observe).toHaveBeenCalledWith(
+            { id, channel: "D123", ts },
+            expect.objectContaining({ accountId: SLUG, instanceAliases: expect.arrayContaining([SLUG]) }),
+          );
+        expect(authTest).not.toHaveBeenCalled();
+        expect(published).toHaveLength(0);
+      } finally {
+        observe.mockRestore();
       }
-      expect(order).toEqual(["edit-C123", "edit", "edit-D123"]);
-      expect(observe).toHaveBeenCalledWith(
-        expect.objectContaining({ channel: "D123" }),
-        expect.objectContaining({ accountId: SLUG, instanceAliases: expect.arrayContaining([SLUG]) }),
-      );
-      expect(authTest).not.toHaveBeenCalled();
-      expect(published).toHaveLength(0);
-    } finally {
-      observe.mockRestore();
-    }
-  });
+    });
 
   it("rejects structurally invalid bot candidates before auth.test", async () => {
     const published: Array<{ sessionName: string; payload: Record<string, unknown> }> = [];

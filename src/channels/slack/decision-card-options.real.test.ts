@@ -1059,6 +1059,20 @@ describe("one private decision in the thread, conversation and Home", () => {
     expect(body).not.toContain("signal");
   });
 
+  function editObserver(accountId = INSTANCE, instanceId = INSTANCE) {
+    const processor = new SlackSocketModeService({
+      accountId,
+      instanceId,
+      appToken: "app",
+      botToken: "bot",
+      getRouterConfig: () => ({}) as never,
+      opsHomeRefreshIntervalMs: 0,
+      webClient: {} as never,
+    });
+    return (envelope_id: string, event: object) =>
+      processor.handleEnvelope({ type: "events_api", envelope_id, payload: { event } });
+  }
+
   for (const outcome of ["answered", "replaced"] as const)
     for (const result of ["ack", "lost", "late close ack", "after timeout", "no event"] as const)
       it("converges after a late refresh applied over a " + outcome + " receipt, " + result, async () => {
@@ -1119,23 +1133,17 @@ describe("one private decision in the thread, conversation and Home", () => {
         if (timeout) await client.updateMessage(pending);
         if (result === "no event") due();
         if (result === "after timeout") {
-          const processor = new SlackSocketModeService({
-            accountId: INSTANCE,
-            instanceId: INSTANCE,
-            appToken: "app",
-            botToken: "bot",
-            getRouterConfig: () => ({}) as never,
-            opsHomeRefreshIntervalMs: 0,
-            webClient: client as never,
-          });
+          const deliver = editObserver();
           const event = {
             type: "message",
             subtype: "message_changed",
             channel: dm.channel,
             message: { ts: dm.ts, blocks: pending.blocks },
           };
-          const deliver = (id: string, change: object) =>
-            processor.handleEnvelope({ type: "events_api", envelope_id: id, payload: { event: change } });
+          await editObserver("other-account", INSTANCE)("wrong-account", event);
+          expect(states()[0]!.state).toBe("closed");
+          await editObserver(INSTANCE, "other-instance")("wrong-instance", event);
+          expect(states()[0]!.state).toBe("closed");
           await deliver("wrong-address", { ...event, channel: "D999" });
           await deliver("wrong-time", { ...event, message: { ...event.message, ts: ROOT_TS } });
           expect(states()[0]!.state).toBe("closed");
@@ -1171,6 +1179,115 @@ describe("one private decision in the thread, conversation and Home", () => {
         await reconcilePrivateDecisions(scope, client);
         expect(edits).toHaveLength(expectedEdits);
         expect(posts).toHaveLength(2);
+      });
+
+  // An already submitted update can be applied after every bounded repair.
+  // The fake transport records application separately from completion of the request.
+  for (const outcome of ["answered", "replaced"] as const)
+    for (const result of ["timeout", "interrupted"] as const)
+      it("keeps obsolete actions inert after the last repair, " + outcome + ", " + result, async () => {
+        const { client, decision, posts, edits } = await fixture("D123");
+        await reconcilePrivateDecisions(scope, client);
+        const dm = posts.find((post) => !post.threadTs)!;
+        team();
+        markForUpgrade();
+        let pending!: Edit;
+        let release!: () => void;
+        const hold = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        const request = reconcilePrivateDecisions(scope, {
+          ...client,
+          updateMessage: async (input) => {
+            pending = input;
+            if (result === "interrupted") await hold;
+            throw new Error("no application acknowledgement");
+          },
+        });
+        try {
+          if (result === "timeout") await request;
+          expect(pending).toMatchObject({ channel: dm.channel, ts: dm.ts });
+          expect(edits).toHaveLength(0);
+          if (outcome === "answered") answerDecisionRecord(decision.id, "private answer");
+          else {
+            const choice = { ...CHOICE, question: "Replacement question?" };
+            askDecisionRecord(decision.origin, {
+              key: decision.key,
+              ask: formatDecisionChoice(choice),
+              choice,
+              ownerType: "human",
+              ownerId: OWNER,
+            });
+          }
+          const saved = getDecision(decision.id);
+          expect(saved?.revision).toBe(decision.revision + 1);
+          expect(saved?.status).toBe(outcome === "answered" ? "answered" : "open");
+          const deliveries = decisionDeliveries(decision.id);
+          const tick = async () => {
+            due();
+            await reconcilePrivateDecisions(scope, client);
+          };
+          await tick();
+          await tick();
+          expect(edits).toHaveLength(2);
+          expect(JSON.stringify(edits)).not.toContain("actions");
+          expect(JSON.stringify(edits).includes(originText)).toBe(outcome === "answered");
+          const ledger = () =>
+            getDb().query("SELECT state,refresh_pending FROM decision_presentations WHERE message_id=?").get(dm.ts);
+          expect(ledger()).toMatchObject({ state: "closed", refresh_pending: 4 });
+
+          // Apply the original payload now, with neither ACK nor event.
+          await client.updateMessage(pending);
+          await tick();
+          expect(edits).toHaveLength(3);
+          const visible = edits.at(-1) as Edit;
+          expect(visible).toMatchObject({ channel: dm.channel, ts: dm.ts, text: "Decisão para você" });
+          const blocks = visible.blocks!;
+          expect(blocks[1]).toMatchObject({ type: "section", text: { text: originText } });
+          expect([blocks[0], ...blocks.slice(2)]).toEqual([...dm.blocks!]);
+          const buttons = blocks.find((block) => block.type === "actions")!.elements as unknown[];
+          expect(buttons.length).toBeGreaterThan(1);
+          const tap = openPresentation({ decision, posts: [{ ...dm, blocks }] });
+          for (const index of buttons.keys()) {
+            const notice = await tap("origin", "UOWNERA1", dm.ts, index);
+            expect(notice?.type).toBe("modal");
+            expect(notice?.submit).toBeUndefined();
+            expect(notice?.callback_id).toBeUndefined();
+            expect(JSON.stringify(notice)).toContain(
+              outcome === "answered" ? "Esta decisão já foi respondida" : "Este cartão não está disponível",
+            );
+            expect(JSON.stringify(notice)).not.toContain(CHOICE.question);
+            expect(JSON.stringify(notice)).not.toContain("slack://");
+          }
+          expect(findDecisionCardForm(decision.id, "V-origin")).toBeNull();
+          expect(decisionDeliveries(decision.id)).toEqual(deliveries);
+          expect(getDecision(decision.id)).toEqual(saved);
+          expect(ledger()).toMatchObject({ state: "closed", refresh_pending: 4 });
+
+          // Positive control after the silent interval. Reapply today's policy on a real match.
+          guardOrigin();
+          dbSetSetting("knowledge.egress.allow", JSON.stringify({ [INSTANCE]: [] }));
+          await editObserver()("very-late", {
+            type: "message",
+            subtype: "message_changed",
+            channel: dm.channel,
+            message: { ts: dm.ts, blocks },
+          });
+          await tick();
+          expect(edits).toHaveLength(4);
+          const final = JSON.stringify(edits.at(-1));
+          expect(final).not.toContain("actions");
+          expect(final).not.toContain("slack://");
+          expect(final.includes(CHOICE.question)).toBe(outcome === "answered");
+          expect(JSON.stringify([edits, posts])).not.toContain("private answer");
+          expect(JSON.stringify([edits, posts])).not.toContain("Replacement question?");
+          expect(ledger()).toMatchObject({ state: "closed", refresh_pending: 0 });
+          expect(getDecision(decision.id)).toEqual(saved);
+          expect(posts).toHaveLength(2);
+        } finally {
+          release();
+          await request;
+        }
       });
 
   for (const reason of ["account_id", "instance_id", "missing team", "mismatching receipt"] as const)
@@ -1264,12 +1381,14 @@ describe("one private decision in the thread, conversation and Home", () => {
     const channel = "D123";
     const reply = posts.find((p) => p.threadTs)!;
     const dm = posts.find((p) => !p.threadTs)!;
-    return async (where: string, who = "UOWNERA1", overrideTs?: string) => {
+    return async (where: string, who = "UOWNERA1", overrideTs?: string, buttonIndex = 0) => {
       const msg = where === "thread" ? reply : dm;
       const action =
         where === "home"
           ? null
-          : (msg.blocks!.find((b) => b.type === "actions")!.elements as { value: string; action_id: string }[])[0]!;
+          : (msg.blocks!.find((b) => b.type === "actions")!.elements as { value: string; action_id: string }[])[
+              buttonIndex
+            ]!;
       const ts = overrideTs ?? msg.ts;
       const views: Record<string, unknown>[] = [];
       await openSlackDecisionAnswerFormFromHome({

@@ -108,6 +108,7 @@ import {
   type OwnerHomeDecisions,
 } from "../../ops/owner-home.js";
 import {
+  decisionRefreshEvidence,
   guardDecisionHome,
   isPrivateDecisionAction,
   observeDecisionRefresh,
@@ -1226,21 +1227,23 @@ export class SlackSocketModeService {
     }
     const envelopeId = cleanSlackId(envelope.envelope_id);
     const messageEvent = envelopeEvent(envelope);
-    // Persist evidence of a late private edit before acknowledging its envelope.
-    if (
-      envelopeId &&
-      envelope.type === "events_api" &&
-      messageEvent?.subtype === "message_changed" &&
-      typeof messageEvent.channel === "string" &&
-      messageEvent.channel.startsWith("D")
-    ) {
-      observeDecisionRefresh(messageEvent, {
-        accountId: this.options.accountId,
-        instanceAliases: resolveSlackInstanceAliases(
-          this.getRouterConfig(),
-          this.options.instanceId ?? this.options.accountId,
-        ).scopedAliases,
-      });
+    // Only marked edits need the account lookup. Evidence is best effort, before the normal ACK.
+    const evidence =
+      envelopeId && envelope.type === "events_api" && messageEvent && decisionRefreshEvidence(messageEvent);
+    if (evidence) {
+      try {
+        observeDecisionRefresh(evidence, {
+          accountId: this.options.accountId,
+          instanceAliases: resolveSlackInstanceAliases(
+            this.getRouterConfig(),
+            this.options.instanceId ?? this.options.accountId,
+          ).scopedAliases,
+        });
+      } catch (error) {
+        log.warn("Could not record a private decision edit", {
+          cause: error instanceof Error ? error.name : "unknown",
+        });
+      }
     }
     if (envelopeId && messageEvent && isSlackMessageEventStructurallyEligible(messageEvent)) {
       const accepted = acceptSlackInboundEnvelope({

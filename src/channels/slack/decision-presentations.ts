@@ -231,7 +231,7 @@ function settleRefresh(row: Presentation, uncertain: boolean) {
 
 /** A timed-out request may still apply later. Treat its exact Slack edit as
  * evidence to reconcile, never as authority to answer or choose a destination. */
-export function observeDecisionRefresh(event: SlackEventPayload, scope: Scope) {
+export function decisionRefreshEvidence(event: SlackEventPayload) {
   if (
     event.type !== "message" ||
     event.subtype !== "message_changed" ||
@@ -240,21 +240,29 @@ export function observeDecisionRefresh(event: SlackEventPayload, scope: Scope) {
   )
     return;
   const message = event.message as { ts?: string; blocks?: unknown[] } | undefined;
-  if (typeof message?.ts !== "string" || !Array.isArray(message.blocks) || !scope.instanceAliases.length) return;
+  if (typeof message?.ts !== "string" || !Array.isArray(message.blocks)) return;
   const marker = (message.blocks[1] as { block_id?: unknown } | undefined)?.block_id;
   if (typeof marker !== "string" || !marker.startsWith(refreshBlockPrefix)) return;
   const id = marker.slice(refreshBlockPrefix.length);
   if (!/^[a-f0-9-]{36}$/.test(id)) return;
+  return { id, channel: event.channel, ts: message.ts };
+}
+
+export function observeDecisionRefresh(
+  evidence: NonNullable<ReturnType<typeof decisionRefreshEvidence>>,
+  scope: Scope,
+) {
+  if (!scope.instanceAliases.length) return;
   mutate(
     `UPDATE decision_presentations SET refresh_pending=0,state='sent',next_attempt_at=0
      WHERE id=? AND account_id=? AND instance_id IN (${scope.instanceAliases.map(() => "?").join(",")})
        AND conversation=? AND message_id=? AND editable=1 AND surface='origin'
        AND state IN ('sent','closed') AND refresh_pending IN (2,3,4)`,
-    id,
+    evidence.id,
     scope.accountId,
     ...scope.instanceAliases,
-    event.channel,
-    message.ts,
+    evidence.channel,
+    evidence.ts,
   );
 }
 
