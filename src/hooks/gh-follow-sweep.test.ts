@@ -2,6 +2,7 @@ import { sleepSync, spawn } from "bun";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { createGhCreationObserver } from "../runtime/gh-creation-result.js";
 import { getDb } from "../router/router-db.js";
 import { getOrCreateSession } from "../router/sessions.js";
 import { dbCreateTrigger, dbListTriggers } from "../triggers/triggers-db.js";
@@ -228,6 +229,8 @@ describe("pending queue availability", () => {
       { ...fresh, createdAt: -1 },
       { ...fresh, revision: 42 },
       { ...fresh, head: { owner: "o" } },
+      { ...fresh, target: { kind: "create", commandHash: "short" } },
+      { ...fresh, target: { kind: "create", commandHash: "f".repeat(64), number: -1 } },
       { ...fresh, source: { chatId: "C" } },
       versioned,
     ]) {
@@ -1191,7 +1194,7 @@ describe("pending PR creation during a local history pause", () => {
       };
       const sweep = () =>
         runMaintenanceRaw({
-          resolvePrNumber: (entry) => resolvePendingPrNumber(entry, async () => JSON.stringify([listing(42, "topic")])),
+          resolvePrNumber: (entry) => resolvePendingPrNumber(entry, async () => JSON.stringify(listing(42, "topic"))),
           ensureFollow: (input) => ensureGhWatchFollow(input, { localOnly: true, emitTriggersRefresh: refresh }),
           listPrStates: () => new Map([[42, "OPEN"]]),
           emitTriggersRefresh: refresh,
@@ -1199,7 +1202,9 @@ describe("pending PR creation during a local history pause", () => {
       await runner.start();
       try {
         if (resolveEarly) expect((await runner.tick()).errors).toBe(1);
-        await observeGhBashCommand("gh pr create --repo o/r --head topic --title test --body test", context);
+        const command = "gh pr create --repo o/r --head topic --title test --body test";
+        await observeGhBashCommand(command, context);
+        completeCreate(command, repo, 42);
         expect(readPendingGhFollows()).toMatchObject([{ repo, ...context }]);
         expect((await ensureFollowWatchProducer(repo)).ciWatchId).toBeNull();
         if (resolveEarly) expect((await sweep()).watchesEnsured).toBe(0);
@@ -1403,9 +1408,22 @@ function checkout(cwd: string, branch: string, remoteRepo: string, tracked = bra
   return git;
 }
 
+function completeCreate(command: string, repo: string, number: number) {
+  const observe = createGhCreationObserver("publisher-key");
+  observe({ type: "tool.started", toolUse: { id: "create", name: "shell", input: { command } } });
+  observe({
+    type: "tool.completed",
+    toolUseId: "create",
+    isError: false,
+    content: "https://github.com/" + repo + "/pull/" + number + "\n",
+  });
+}
+
 function listing(number: number, branch: string, owner = "o", repository = "r", base = "dev") {
   return {
     number,
+    url: "https://github.com/o/r/pull/" + number,
+    state: "OPEN",
     headRefName: branch,
     headRepositoryOwner: { login: owner },
     headRepository: { name: repository },
@@ -1429,11 +1447,9 @@ describe("pending destination after cd", () => {
           .slice("https://github.com/".length, -4);
       expect(resolveRepoFromCwd(ctx.cwd)).toBe("o/origin");
       expect(resolveRepoFromCwd(join(root, "target"))).toBe("o/target");
-      await observeGhBashCommand(
-        "cd ../target && gh pr create --title test --body test" + (explicit ? " --repo o/override" : ""),
-        ctx,
-        { resolveRepoFromCwd, localOnly: true },
-      );
+      const command = "cd ../target && gh pr create --title test --body test" + (explicit ? " --repo o/override" : "");
+      await observeGhBashCommand(command, ctx, { resolveRepoFromCwd, localOnly: true });
+      completeCreate(command, repo, number);
       expect(readPendingGhFollows()).toMatchObject([
         {
           repo,
@@ -1447,7 +1463,10 @@ describe("pending destination after cd", () => {
         resolvePrNumber: (entry) =>
           resolvePendingPrNumber(entry, async (args) => {
             lookups.push(args);
-            return JSON.stringify([listing(number, "topic", "o", "target")]);
+            return JSON.stringify({
+              ...listing(number, "topic", "o", "target"),
+              url: "https://github.com/" + repo + "/pull/" + number,
+            });
           }),
         ensureFollow: (input) => ensureGhWatchFollow(input, { localOnly: true, emitTriggersRefresh: async () => {} }),
         listPrStates: () => new Map([[number, "OPEN"]]),
@@ -1456,17 +1475,12 @@ describe("pending destination after cd", () => {
       expect(lookups).toEqual([
         [
           "pr",
-          "list",
+          "view",
+          String(number),
           "--repo",
           repo,
-          "--head",
-          "topic",
-          "--state",
-          "open",
-          "--limit",
-          "100",
           "--json",
-          "number,headRefName,headRepositoryOwner,headRepository,baseRefName",
+          "number,url,state,headRefName,headRepositoryOwner,headRepository,baseRefName",
         ],
       ]);
       expect(result.pendingResolved).toBe(1);
@@ -1495,21 +1509,27 @@ describe("creation head identity", () => {
       const owner = scenario.owner ?? "o";
       const git = checkout(root, "integracao", scenario.flags ? "o/r" : owner + "/r", scenario.tracking);
       await ensureFollowWatchProducer("o/r");
-      await observeGhBashCommand("gh pr create --repo o/r --title test --body test " + scenario.flags, ctx);
+      const command = "gh pr create --repo o/r --title test --body test " + scenario.flags;
+      await observeGhBashCommand(command, ctx);
+      completeCreate(command, "o/r", 73);
+      expect(readPendingGhFollows()[0]?.head).toMatchObject({
+        branch: scenario.branch,
+        owner: scenario.flags.startsWith("--head=Alice") ? "Alice" : owner,
+      });
       if (scenario.change) git("switch", "-q", "-c", "other");
       const seen: string[][] = [];
       const result = await runMaintenance({
         resolvePrNumber: (entry) =>
           resolvePendingPrNumber(entry, async (args) => {
             seen.push(args);
-            const branch = args[args.indexOf("--head") + 1];
+
             const rows = [
               listing(41, scenario.change ? "other" : "integracao"),
               listing(50, scenario.branch, "bob"),
               listing(73, scenario.branch, owner, "r", scenario.base),
             ];
             if (scenario.base) rows.push(listing(55, scenario.branch));
-            return JSON.stringify(rows.filter((row) => row.headRefName === branch));
+            return JSON.stringify(rows.find((row) => row.number === Number(args[2])));
           }),
         ensureFollow: (input) => ensureGhWatchFollow(input, { emitTriggersRefresh: async () => {} }),
         listPrStates: () =>
@@ -1521,17 +1541,8 @@ describe("creation head identity", () => {
         emitTriggersRefresh: async () => {},
       });
       expect(seen).toHaveLength(1);
-      expect(seen[0]!.slice(0, 8)).toEqual([
-        "pr",
-        "list",
-        "--repo",
-        "o/r",
-        "--head",
-        scenario.branch,
-        "--state",
-        "open",
-      ]);
-      if (scenario.base) expect(seen[0]!.slice(-2)).toEqual(["--base", scenario.base]);
+      expect(seen[0]!.slice(0, 5)).toEqual(["pr", "view", "73", "--repo", "o/r"]);
+
       expect(result).toMatchObject({ pendingResolved: 1, errors: 0 });
       expect(dbListTriggers()).toMatchObject([{ name: "gh-follow:o/r#73", replySession: "publisher", enabled: true }]);
       expect(readPendingGhFollows()).toEqual([]);
@@ -1599,7 +1610,11 @@ describe("creation head identity", () => {
   })) {
     it("retains the intent without a trigger for " + reason, async () => {
       const stored = addPendingGhFollow(
-        pending({ createdAt: Date.now(), head: { branch: "topic", owner: "o", repository: "r" } }),
+        pending({
+          createdAt: Date.now(),
+          target: { kind: "existing" },
+          head: { branch: "topic", owner: "o", repository: "r" },
+        }),
       );
       const result = await runMaintenance({
         resolvePrNumber: (entry) => resolvePendingPrNumber(entry, async () => JSON.stringify(rows)),
@@ -1609,4 +1624,153 @@ describe("creation head identity", () => {
       expect(readPendingGhFollows()).toEqual(stored);
     });
   }
+});
+
+describe("creation receipt", () => {
+  for (const [name, prefix, flags, branch, oldBranch] of [
+    ["body resembling a head", "", "--head release --title Teste --body '--head=stable'", "release", "stable"],
+    ["title resembling a repo", "", "--head release --title -Rc/d --body test", "release", "release"],
+    ["attached grouped flag", "", "-dHrelease --fill", "release", "topic"],
+    ["separated grouped flag", "", "-dH release --fill", "release", "topic"],
+    ["only another base visible", "", "--fill", "topic", "topic"],
+    ["switch before creation", "git switch release && ", "--title Teste --body x", "release", "topic"],
+    ["push before creation", "git push -u origin topic && ", "--fill", "topic", "topic"],
+  ] as const) {
+    it(name, async () => {
+      const cwd = stateDir!;
+      const ctx = { cwd, sessionName: "publisher", sessionKey: "publisher-key", agentId: "main" };
+      getOrCreateSession(ctx.sessionKey, ctx.agentId, cwd, { name: ctx.sessionName });
+      const git = checkout(cwd, "topic", "o/r");
+      git("branch", "release");
+      const command = prefix + "gh pr create --repo o/r " + flags;
+      await ensureFollowWatchProducer("o/r");
+      await observeGhBashCommand(command, ctx);
+      if (prefix.startsWith("git switch")) git("switch", "-q", "release");
+      const before = readPendingGhFollows();
+      expect(before).toMatchObject([{ repo: "o/r", sessionKey: ctx.sessionKey }]);
+      let created = false;
+      const sweep = () =>
+        runMaintenance({
+          resolvePrNumber: (entry) =>
+            resolvePendingPrNumber(entry, async (args) => {
+              const old = listing(41, oldBranch, "o", "r", "stable");
+              const fresh = listing(73, branch);
+              return JSON.stringify(args[1] === "list" ? [old] : created ? fresh : old);
+            }),
+          ensureFollow: (input) => ensureGhWatchFollow(input, { emitTriggersRefresh: async () => {} }),
+          listPrStates: () =>
+            new Map([
+              [41, "OPEN"],
+              [73, "OPEN"],
+            ]),
+          emitTriggersRefresh: async () => {},
+        });
+      expect((await sweep()).pendingResolved).toBe(0);
+      expect(dbListTriggers()).toEqual([]);
+      expect(readPendingGhFollows()).toEqual(before);
+      // Complete only this shell call, then retry while the API still reports the old PR.
+      completeCreate(command, "o/r", 73);
+      expect((await sweep()).pendingResolved).toBe(0);
+      expect(dbListTriggers()).toEqual([]);
+      created = true;
+      expect((await sweep()).pendingResolved).toBe(1);
+      expect(dbListTriggers()).toMatchObject([{ name: "gh-follow:o/r#73", replySession: "publisher", enabled: true }]);
+      expect(readPendingGhFollows()).toEqual([]);
+    });
+  }
+});
+
+describe("creation result correlation", () => {
+  const command = "gh pr create --repo o/r --head Alice:release -Bdev --fill";
+  const url = "https://github.com/o/r/pull/73";
+  const start = { type: "tool.started", toolUse: { name: "Bash", id: "call", input: { command } } } as const;
+  const finish = { type: "tool.completed", toolUseId: "call", isError: false, content: url } as const;
+  const enqueue = (cmd = command) =>
+    observeGhBashCommand(
+      cmd,
+      { sessionKey: "publisher-key", sessionName: "publisher", cwd: stateDir! },
+      { localOnly: true },
+    );
+
+  it("rejects failed, unrelated, incomplete, multiple or uncertain results", async () => {
+    await enqueue();
+    const original = readPendingGhFollows();
+    expect(original).toHaveLength(1);
+    for (const result of [
+      { ...finish, isError: true },
+      { ...finish, isError: undefined },
+      { ...finish, rawEvent: { item: { exit_code: 1 } } },
+      { ...finish, toolUseId: "other" },
+      { ...finish, content: url + "\n" + url },
+      { ...finish, content: "text " + url },
+      { ...finish, content: url.replace("o/r", "o/other") },
+      { ...finish, content: url + "\nmore" },
+      { ...finish, content: url.replace("73", "0") },
+      { ...finish, content: url.replace("73", "9007199254740992") },
+    ]) {
+      const observe = createGhCreationObserver("publisher-key");
+      observe(start);
+      observe(result);
+      expect(readPendingGhFollows()).toEqual(original);
+    }
+    const other = createGhCreationObserver("other");
+    other(start);
+    other(finish);
+    const observe = createGhCreationObserver("publisher-key");
+    observe(finish);
+    observe(start);
+    observe({ type: "turn.interrupted" });
+    observe(finish);
+    observe(start);
+    observe({ ...start, toolUse: { ...start.toolUse, id: "parallel" } });
+    observe(finish);
+    observe({ ...finish, toolUseId: "parallel" });
+    completeCreate(command + " -d", "o/r", 73);
+    expect(readPendingGhFollows()).toEqual(original);
+    for (const suffix of [" | tail -1", " && echo " + url, "\necho " + url]) {
+      await enqueue(command + suffix);
+      const queued = readPendingGhFollows();
+      completeCreate(command + suffix, "o/r", 73);
+      expect(readPendingGhFollows()).toEqual(queued);
+    }
+  });
+
+  it("protects the replacement revision and a confirmed number from late results and consumption", async () => {
+    await enqueue();
+    const observe = createGhCreationObserver("publisher-key");
+    observe(start);
+    await enqueue();
+    const replacement = readPendingGhFollows();
+    observe(finish);
+    expect(readPendingGhFollows()).toEqual(replacement);
+    observe(start);
+    observe({ ...finish, content: { content: [{ type: "text", text: url }] } });
+    const confirmed = readPendingGhFollows();
+    expect(confirmed).toMatchObject([{ target: { kind: "create", number: 73 } }]);
+    expect(confirmed[0]?.revision).not.toBe(replacement[0]?.revision);
+    consumePendingGhFollows(replacement);
+    completeCreate(command, "o/r", 41);
+    expect(readPendingGhFollows()).toEqual(confirmed);
+  });
+
+  it("requires the confirmed open PR, matching URL, owner, branch and explicit base", async () => {
+    const observe = createGhCreationObserver("publisher-key");
+    observe(start);
+    await enqueue();
+    observe({ ...finish, content: [{ type: "text", text: url }] });
+    const entry = readPendingGhFollows()[0]!;
+    const ok = listing(73, "release", "ALICE", "renamed");
+    for (const mismatch of [
+      { number: 41 },
+      { url: url.replace("o/r", "o/other") },
+      { state: "CLOSED" },
+      { baseRefName: "stable" },
+      { headRefName: "stable" },
+      { headRepositoryOwner: { login: "bob" } },
+    ]) {
+      expect(await resolvePendingPrNumber(entry, async () => JSON.stringify({ ...ok, ...mismatch }))).toBeNull();
+    }
+    expect(await resolvePendingPrNumber(entry, async () => JSON.stringify(ok))).toBe(73);
+    expect(await resolvePendingPrNumber({ ...entry, target: undefined }, async () => JSON.stringify([ok]))).toBeNull();
+  });
 });

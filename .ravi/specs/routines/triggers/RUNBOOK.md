@@ -131,7 +131,17 @@ Distinguish the publication paths before checking completion:
   Ensure/register the PR's follow with a durable parent reply session, then
   verify ready state and inspect `ravi triggers list --json` for its
   `gh-follow:<repo>#<number>`. `gh pr create`, `gh pr ready` and `gh pr edit`
-  express follow intent; a read-only `gh pr view` does not.
+  express follow intent. A read-only `gh pr view` does not.
+- **Creating from the shell.** Run `gh pr create` directly as the last
+  command on one line. It may follow `cd`, `git switch`, `git checkout` or
+  `git push` joined by `&&`. Leave the returned PR URL visible. The host
+  needs the paired successful shell result and the sweep verifies that number.
+  Wrappers, pipes, redirected or ambiguous output, a missing session key
+  or lost completion can leave the intent unconfirmed until its 15-minute
+  expiry. Older entries without an operation also expire without guessing.
+  Only one intent is kept per repo and checkout. Verify the trigger before
+  creating another PR there. If missing, use the confirmed repo and number
+  to register the follow explicitly.
 
 Before closing, verify `enabled`, `runtimeState` and `replySession` on the
 selected trigger and inspect `fireCount`; zero is legitimate before the first

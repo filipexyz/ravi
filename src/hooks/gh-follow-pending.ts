@@ -9,7 +9,7 @@
  * que é justamente a regra errada.
  */
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
@@ -32,6 +32,17 @@ const entrySchema = z.object({
   revision: nonBlank.optional(),
   // Existing observations may have neither a revision nor a verified head.
   head: headSchema.optional(),
+  target: z
+    .discriminatedUnion("kind", [
+      z.object({ kind: z.literal("existing") }),
+      z.object({
+        kind: z.literal("create"),
+        commandHash: z.string().regex(/^[a-f0-9]{64}$/),
+        base: nonBlank.optional(),
+        number: z.number().int().positive().optional(),
+      }),
+    ])
+    .optional(),
   cwd: nonBlank.nullable(),
   agentId: z.string().optional(),
   sessionName: z.string().optional(),
@@ -98,7 +109,9 @@ function updateQueue(
 ): PendingGhFollow[] {
   return getDb()
     .transaction(() => {
-      const next = change(read());
+      const current = read();
+      const next = change(current);
+      if (next === current) return current;
       validateQueue(next);
       write(next);
       return next;
@@ -111,6 +124,50 @@ export function addPendingGhFollow(entry: PendingGhFollow): PendingGhFollow[] {
     ...current.filter((item) => item.repo !== entry.repo || (item.cwd ?? "") !== (entry.cwd ?? "")),
     { ...entry, revision: randomUUID() },
   ]);
+}
+
+export function creationCommandHash(command: string) {
+  return createHash("sha256").update(command.trim()).digest("hex");
+}
+
+function matchingCreations(rows: PendingGhFollow[], sessionKey: string, commandHash: string) {
+  return dropExpiredPendingGhFollows(rows).filter(
+    (item) =>
+      item.sessionKey === sessionKey && item.target?.kind === "create" && item.target.commandHash === commandHash,
+  );
+}
+
+// Some runtimes authorize before tool.started, others just after. Pin any
+// already visible observation so a late result cannot claim its replacement.
+export function startGhCreation(sessionKey: string, command: string) {
+  const hash = creationCommandHash(command);
+  const entries = matchingCreations(readPendingGhFollows(), sessionKey, hash);
+  return { hash, revision: entries[0]?.revision, ambiguous: entries.length > 1 };
+}
+
+// A receipt can advance only a live observation. Never reconstruct an owner
+// from tool output or put a superseded queue snapshot back on disk.
+export function confirmPendingGhCreation(
+  sessionKey: string,
+  call: ReturnType<typeof startGhCreation>,
+  repo: string,
+  number: number,
+) {
+  updateQueue((current) => {
+    const matches = matchingCreations(current, sessionKey, call.hash);
+    const entry = matches[0];
+    if (
+      call.ambiguous ||
+      matches.length !== 1 ||
+      entry?.target?.kind !== "create" ||
+      entry.target.number !== undefined ||
+      (call.revision && entry.revision !== call.revision) ||
+      entry.repo.toLowerCase() !== repo.toLowerCase()
+    )
+      return current;
+    const confirmed = { ...entry, target: { ...entry.target, number }, revision: randomUUID() };
+    return current.map((item) => (item === entry ? confirmed : item));
+  });
 }
 
 export function consumePendingGhFollows(

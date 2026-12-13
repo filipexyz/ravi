@@ -943,3 +943,44 @@ const runtimeCapabilities: RuntimeCapabilities = {
   supportsMcpServers: false,
   supportsRemoteSpawn: false,
 };
+
+it("binds a successful shell creation to the authorized session across interleaved tool calls", async () => {
+  const { observeGhBashCommand } = await import("../hooks/gh-watch.js");
+  const { readPendingGhFollows } = await import("../hooks/gh-follow-pending.js");
+  const f = await fixture({ rejectReset: false });
+  const command = "gh pr create -R o/r -dHrelease --fill";
+  await observeGhBashCommand(
+    command,
+    { sessionKey: f.session.sessionKey, sessionName: f.session.name!, cwd: stateDir! },
+    { localOnly: true },
+  );
+  expect(readPendingGhFollows()[0]?.target).toMatchObject({ kind: "create" });
+  f.runtime.events = (async function* () {
+    yield {
+      type: "tool.started" as const,
+      toolUse: { id: "call1", name: "shell", input: { command: "/bin/zsh -lc '" + command + "'" } },
+    };
+    yield {
+      type: "tool.started" as const,
+      toolUse: { id: "call2", name: "shell", input: { command: "gh pr view 41" } },
+    };
+    yield {
+      type: "tool.completed" as const,
+      toolUseId: "call2",
+      isError: false,
+      content: "https://github.com/o/r/pull/41",
+    };
+    yield {
+      type: "tool.completed" as const,
+      toolUseId: "call1",
+      isError: false,
+      content: "https://github.com/o/r/pull/73\n",
+      rawEvent: { item: { status: "completed", exit_code: 0 } },
+    };
+    yield { type: "turn.complete" as const, usage: USAGE };
+  })();
+  await f.run();
+  expect(readPendingGhFollows()).toMatchObject([
+    { sessionKey: f.session.sessionKey, target: { kind: "create", number: 73 } },
+  ]);
+});

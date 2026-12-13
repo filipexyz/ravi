@@ -40,6 +40,7 @@ import { getWatch, retireLocalWatchIfCurrent } from "../watch/watch-db.js";
 import type { WatchRecord } from "../watch/types.js";
 import {
   addPendingGhFollow,
+  creationCommandHash,
   GH_REPO_SLUG,
   readPendingGhFollows,
   type PendingGhFollow,
@@ -108,6 +109,7 @@ export interface GhWatchIntent {
   scope: "pr" | "run" | "repo" | "api";
   repo: string | null;
   prNumber: number | null;
+  creating?: true;
   head?: string;
   base?: string;
   /**
@@ -169,6 +171,7 @@ export interface GhBashObservationContext {
 export function tokenizeShellCommand(command: string): string[] {
   const tokens: string[] = [];
   let current = "";
+  let quoted = false;
   let quote: '"' | "'" | null = null;
 
   for (let index = 0; index < command.length; index += 1) {
@@ -189,23 +192,21 @@ export function tokenizeShellCommand(command: string): string[] {
       continue;
     }
     if (char === '"' || char === "'") {
+      quoted = true;
       quote = char;
       continue;
     }
     if (/\s/.test(char)) {
-      if (current) tokens.push(current);
+      if (current || quoted) tokens.push(current);
       current = "";
-      continue;
-    }
-    if (char === "\n") {
-      if (current) tokens.push(current);
-      current = "";
-      tokens.push(";");
+      quoted = false;
+      if (char === "\n") tokens.push(";");
       continue;
     }
     if (char === "|" || char === "&" || char === ";" || char === "(" || char === ")") {
-      if (current) tokens.push(current);
+      if (current || quoted) tokens.push(current);
       current = "";
+      quoted = false;
       // `&&` e `||` são um separador só: manter juntos preserva a leitura de
       // "isto começa um comando novo".
       if ((char === "&" || char === "|") && command[index + 1] === char) {
@@ -218,7 +219,7 @@ export function tokenizeShellCommand(command: string): string[] {
     }
     current += char;
   }
-  if (current) tokens.push(current);
+  if (current || quoted) tokens.push(current);
   return tokens;
 }
 
@@ -492,6 +493,66 @@ function segmentArgs(tokens: string[], from: number): string[] {
   return args;
 }
 
+// pflag consumes the next argument of a value option even when it looks
+// like another flag. In a short cluster the first such option owns the rest.
+const CREATE_VALUES = new Set([
+  "--title",
+  "--body",
+  "--body-file",
+  "--assignee",
+  "--reviewer",
+  "--label",
+  "--milestone",
+  "--project",
+  "--template",
+  "--recover",
+  "--repo",
+  "--head",
+  "--base",
+]);
+const CREATE_SWITCHES = new Set([
+  "--draft",
+  "--fill",
+  "--fill-first",
+  "--fill-verbose",
+  "--editor",
+  "--no-maintainer-edit",
+]);
+
+function parseCreation(args: string[]): GhWatchIntent | null {
+  const intent: GhWatchIntent = { scope: "pr", repo: null, prNumber: null, follow: true, creating: true };
+  for (let i = 0; i < args.length; i++) {
+    const token = args[i]!;
+    if (token === "--" || /^\d*>/.test(token)) break;
+    let key: string;
+    let attached: string | undefined;
+    if (token.startsWith("--")) {
+      const equals = token.indexOf("=");
+      key = equals < 0 ? token : token.slice(0, equals);
+      if (CREATE_SWITCHES.has(key)) continue;
+      if (!CREATE_VALUES.has(key)) return null;
+      if (equals >= 0) attached = token.slice(equals + 1);
+    } else {
+      const match = /^-[def]*([tbFarlmpTRHB])=?(.*)$/s.exec(token);
+      if (!match) {
+        if (/^-[def]+(?:=(?:true|false))?$/.test(token)) continue;
+        return null;
+      }
+      key = "-" + match[1];
+      if (match[2] || token.endsWith("=")) attached = match[2];
+    }
+    const value = attached ?? args[++i];
+    if (value === undefined) return null;
+    if (key === "--repo" || key === "-R") {
+      intent.repo = normalizeRepo(value);
+      if (!intent.repo) return null;
+    }
+    if (key === "--head" || key === "-H") intent.head = value;
+    if (key === "--base" || key === "-B") intent.base = value;
+  }
+  return intent;
+}
+
 /**
  * Extrai uma intenção de observação de um comando Bash.
  *
@@ -519,20 +580,13 @@ export function parseGhWatchIntent(command: string): GhWatchIntent | null {
 
   let repo: string | null = null;
   let prNumber: number | null = null;
-  const creating = scopeToken === "pr" && subcommand === "create";
-  const creation: Pick<GhWatchIntent, "head" | "base"> = {};
+  if (scopeToken === "pr" && subcommand === "create") {
+    return parseCreation([...args.slice(0, args.indexOf(scopeToken)), ...args.slice(args.indexOf(scopeToken) + 2)]);
+  }
   const positionals: string[] = [];
 
   for (let index = 0; index < args.length; index += 1) {
     const token = args[index]!;
-    if (creating) {
-      const flag = /^(--head|--base)(?:=(.*))?$|^(-H|-B)(?:=?(.*))?$/.exec(token);
-      if (flag) {
-        const key = flag[1] === "--head" || flag[3] === "-H" ? "head" : "base";
-        creation[key] = token === (flag[1] ?? flag[3]) ? (args[++index] ?? "") : (flag[2] ?? flag[4] ?? "");
-        continue;
-      }
-    }
     if (token === "--repo" || token === "-R") {
       const value = args[index + 1];
       repo = normalizeRepo(value) ?? repo;
@@ -547,8 +601,7 @@ export function parseGhWatchIntent(command: string): GhWatchIntent | null {
       repo = normalizeRepo(token.slice(2).replace(/^=/, "")) ?? repo;
       continue;
     }
-    // A creation has no PR selector. Its title or body may link to another PR.
-    const url = creating ? null : PR_URL.exec(token);
+    const url = PR_URL.exec(token);
     if (url) {
       repo = repo ?? normalizeRepo(`${url[1]}/${url[2]}`);
       prNumber = prNumber ?? Number.parseInt(url[3]!, 10);
@@ -569,7 +622,7 @@ export function parseGhWatchIntent(command: string): GhWatchIntent | null {
   // Um token com barra em positional (`fix/busy-turn-honest`) casa com
   // REPO_SLUG e criaria watch fantasma. Sem repo, o observe cai no remote do cwd.
   const scopePositionals = positionals.slice(1);
-  if (scopeToken === "pr" && !creating) {
+  if (scopeToken === "pr") {
     for (const token of scopePositionals) {
       const value = Number.parseInt(token, 10);
       if (Number.isFinite(value) && String(value) === token) {
@@ -592,7 +645,6 @@ export function parseGhWatchIntent(command: string): GhWatchIntent | null {
     scope: scopeToken as GhWatchIntent["scope"],
     repo,
     prNumber,
-    ...creation,
     follow: scopeToken === "pr" && !!subcommand && GH_FOLLOW_SUBCOMMANDS.has(subcommand),
   };
 }
@@ -1288,13 +1340,18 @@ export async function observeGhBashCommand(
     };
 
     // Sem número: registra a intenção e garante o watch. O tick de manutenção
-    // resolve a PR pelo head salvo antes da criação.
+    // só resolve a criação após o resultado do comando confirmar a URL.
     //
     // Este caminho **não** memoriza. A chave seria `repo#*`, então a primeira PR
     // criada travaria o resto da vida do processo: a segunda PR do mesmo repo
     // nunca entraria na fila. Quem deduplica aqui é a própria fila.
     if (intent.prNumber === null) {
-      const head = await capturePrHead(repo, effectiveCwd, intent);
+      // Git in a preceding segment can change the checkout before gh runs.
+      const tokens = tokenizeShellCommand(command);
+      const priorGit = commandStartIndexes(tokens).some(
+        (start) => commandBasename(tokens[executableIndex(tokens, start)]) === "git",
+      );
+      const head = await capturePrHead(repo, intent.creating && priorGit ? null : effectiveCwd, intent);
       const watch = await ensureRepoWatch(repo, deps);
       // A local cursor pause blocks CI confirmation, not the intent to follow.
       // Keep the original owner even if the PR number resolves before recovery.
@@ -1303,10 +1360,13 @@ export async function observeGhBashCommand(
           repo,
           cwd: effectiveCwd,
           head,
+          target: intent.creating
+            ? { kind: "create", commandHash: creationCommandHash(command), base: intent.base }
+            : { kind: "existing" },
           ...context,
           createdAt: Date.now(),
         });
-        if (!head) log.warn("Pending PR has no verified head", { repo, cwd: effectiveCwd });
+        if (!head && !intent.creating) log.warn("Pending PR has no verified head", { repo, cwd: effectiveCwd });
         else log.info("gh follow pending queued", { repo, cwd: effectiveCwd });
       } else {
         // Sem watch não há pendente: logar "queued" aqui mentia e escondia o miss.

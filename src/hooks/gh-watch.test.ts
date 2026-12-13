@@ -187,6 +187,18 @@ describe("gh watch intent", () => {
     });
   });
 
+  it("consumes creation metadata with pflag arity before reading identity flags", () => {
+    for (const option of ["-b", "--body", "--title", "-t", "-F", "-a", "-l", "-m", "-p", "-r", "-T", "--recover"]) {
+      for (const value of ["-Hstable", "--head=stable", "--base=stable", "-Rc/d", "-H", ""]) {
+        expect(parseGhWatchIntent("gh pr create -Ro/r -dfHrelease -Bdev " + option + " '" + value + "'")).toMatchObject(
+          { creating: true, repo: "o/r", head: "release", base: "dev", prNumber: null },
+        );
+      }
+    }
+    expect(parseGhWatchIntent("gh pr create --dry-run --head release")).toBeNull();
+    expect(parseGhWatchIntent("gh pr create --unknown -Hstable")).toBeNull();
+  });
+
   it("keeps a create head separate from links to other PRs in metadata", () => {
     expect(
       parseGhWatchIntent("gh pr create -Ro/r -H=123 --base=dev --body=https://github.com/a/b/pull/41"),
@@ -1219,7 +1231,7 @@ describe("gh watch observation", () => {
       }),
     );
 
-    // O número nasce durante a execução: a PR é resolvida pelo cwd no tick seguinte.
+    // O número nasce durante a execução: a inscrição espera a URL confirmada antes de consultar a PR.
     expect(queued).toEqual([{ repo: "o/r", cwd: "/repo", sessionName: "main" }]);
   });
 

@@ -5,7 +5,7 @@
  * ("essa PR ainda existe e ainda vive?"):
  *
  * 1. Resolver pendências. `gh pr create` registra intenção sem número, porque o
- *    número nasce durante a execução. O tick seguinte procura a PR pelo head salvo.
+ *    número nasce durante a execução. O tick verifica a PR pelo número confirmado na saída.
  * 2. Remover acompanhamento de PR morta. Trigger não tem TTL, então sem isso cada
  *    PR já fechada deixa um trigger eterno avaliando filtro em todo evento.
  *
@@ -193,9 +193,49 @@ async function runGh(args: string[], options: { cwd?: string; timeout: number })
 }
 
 export async function resolvePendingPrNumber(entry: PendingGhFollow, lookup = runGh): Promise<number | null> {
-  const { head } = entry;
-  if (!head?.branch || !head.owner) return null;
+  const { head, target, repo } = entry;
+  // A legacy row could describe a creation. Never promote it from a listing.
+  if (!target) return null;
+  const matchesHead = (pr: {
+    headRefName?: string;
+    headRepositoryOwner?: { login?: string };
+    headRepository?: { name?: string };
+    baseRefName?: string;
+  }) =>
+    head &&
+    pr?.headRefName === head.branch &&
+    pr.headRepositoryOwner?.login?.toLowerCase() === head.owner.toLowerCase() &&
+    (!head.repository || pr.headRepository?.name?.toLowerCase() === head.repository.toLowerCase()) &&
+    (head.base === undefined || pr.baseRefName === head.base);
   try {
+    if (target.kind === "create") {
+      const { number, base } = target;
+      if (!number) return null;
+      const pr = JSON.parse(
+        await lookup(
+          [
+            "pr",
+            "view",
+            String(number),
+            "--repo",
+            repo,
+            "--json",
+            "number,url,state,headRefName,headRepositoryOwner,headRepository,baseRefName",
+          ],
+          { timeout: 8000 },
+        ),
+      );
+      if (
+        pr?.number !== number ||
+        pr.state !== "OPEN" ||
+        pr.url?.toLowerCase() !== ("https://github.com/" + repo + "/pull/" + number).toLowerCase() ||
+        (base !== undefined && pr.baseRefName !== base) ||
+        (head && !matchesHead(pr))
+      )
+        return null;
+      return number;
+    }
+    if (!head) return null;
     // A positional gh pr view selector interprets numeric branch names as
     // PR numbers. List open heads instead, then disambiguate forks locally.
     const limit = 100;
@@ -216,13 +256,7 @@ export async function resolvePendingPrNumber(entry: PendingGhFollow, lookup = ru
     if (head.base) args.push("--base", head.base);
     const rows = JSON.parse(await lookup(args, { timeout: 8000 }));
     if (!Array.isArray(rows) || rows.length >= limit) return null;
-    const matches = rows.filter(
-      (pr) =>
-        pr?.headRefName === head.branch &&
-        pr.headRepositoryOwner?.login?.toLowerCase() === head.owner.toLowerCase() &&
-        (!head.repository || pr.headRepository?.name?.toLowerCase() === head.repository.toLowerCase()) &&
-        (head.base === undefined || pr.baseRefName === head.base),
-    );
+    const matches = rows.filter(matchesHead);
     const number = matches.length === 1 ? matches[0].number : null;
     return Number.isSafeInteger(number) && number > 0 ? number : null;
   } catch (error) {
