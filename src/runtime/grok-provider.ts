@@ -1511,8 +1511,11 @@ async function authorizeGrokHostApproval(
       if (!command.trim()) {
         return { approved: false, reason: "Grok command approval request did not include a command." };
       }
+      const raw = request.rawRequest ?? {};
+      const call = isRecord(raw.toolCall) ? raw.toolCall : isRecord(raw.tool_call) ? raw.tool_call : raw;
       return hostServices.authorizeCommandExecution({
         command,
+        callId: firstString(call.toolCallId, call.toolCallID, call.tool_call_id),
         input: request.input,
         eventData: buildGrokApprovalEventData(request),
         ...(request.runAppHooks ? { runAppHooks: true } : {}),

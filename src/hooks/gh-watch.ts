@@ -16,7 +16,8 @@
  * que ele autoriza a rodar, independente de qual provider está no turno.
  */
 
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+import { promisify } from "node:util";
 import type { Database } from "bun:sqlite";
 import { isAbsolute, resolve as resolvePath } from "node:path";
 import { dbGetAgent } from "../router/router-db.js";
@@ -32,15 +33,19 @@ import {
 import type { TriggerReplySource } from "../triggers/types.js";
 import { logger } from "../utils/logger.js";
 import { parseBashCommand } from "../bash/parser.js";
-import {
-  createWatch,
-  listWatchConnectors,
-  listWatchRecords,
-  removeWatch as removeWatchOperation,
-} from "../watch/index.js";
+import { createWatch, listWatchConnectors, listWatchRecords } from "../watch/index.js";
 import { WORKFLOW_CONCLUSIONS_WITH_OUTCOME_EVENT } from "../watch/local-events.js";
+import { localWatchPauseCode } from "../watch/local-state.js";
+import { getWatch, retireLocalWatchIfCurrent } from "../watch/watch-db.js";
 import type { WatchRecord } from "../watch/types.js";
-import { addPendingGhFollow, type PendingGhFollow } from "./gh-follow-pending.js";
+import {
+  addPendingGhFollow,
+  creationCommandHash,
+  GH_REPO_SLUG,
+  readPendingGhFollows,
+  type PendingGhFollow,
+  type PendingPrHead,
+} from "./gh-follow-pending.js";
 
 const log = logger.child("gh-watch");
 
@@ -104,6 +109,9 @@ export interface GhWatchIntent {
   scope: "pr" | "run" | "repo" | "api";
   repo: string | null;
   prNumber: number | null;
+  creating?: true;
+  head?: string;
+  base?: string;
   /**
    * `true` quando o comando expressa intenção de acompanhar (criar/mutar a
    * própria PR). Visualizar não acompanha.
@@ -126,6 +134,7 @@ export interface GhWatchFollowResult {
   /** Watch local que cobre CI e comentários. Sem ele o follow só vê ciclo de vida. */
   ciWatchId?: string | null;
   ciWatchReused?: boolean;
+  ciWatchError?: string;
   triggerId?: string;
   triggerReused?: boolean;
   /** Acompanhamento antigo que recebeu instrução/filtro atualizados nesta passagem. */
@@ -134,6 +143,7 @@ export interface GhWatchFollowResult {
 }
 
 export interface GhWatchFollowDeps {
+  retireWatch?: typeof retireGhFollowWatch;
   /** Explicit publication only needs the local producer; do not introduce Console network work. */
   localOnly?: boolean;
   listWatches?: typeof listWatchRecords;
@@ -146,6 +156,7 @@ export interface GhWatchFollowDeps {
 }
 
 export interface GhBashObservationContext {
+  toolUseId?: string;
   agentId?: string;
   sessionName?: string;
   sessionKey?: string;
@@ -161,6 +172,7 @@ export interface GhBashObservationContext {
 export function tokenizeShellCommand(command: string): string[] {
   const tokens: string[] = [];
   let current = "";
+  let quoted = false;
   let quote: '"' | "'" | null = null;
 
   for (let index = 0; index < command.length; index += 1) {
@@ -181,23 +193,21 @@ export function tokenizeShellCommand(command: string): string[] {
       continue;
     }
     if (char === '"' || char === "'") {
+      quoted = true;
       quote = char;
       continue;
     }
     if (/\s/.test(char)) {
-      if (current) tokens.push(current);
+      if (current || quoted) tokens.push(current);
       current = "";
-      continue;
-    }
-    if (char === "\n") {
-      if (current) tokens.push(current);
-      current = "";
-      tokens.push(";");
+      quoted = false;
+      if (char === "\n") tokens.push(";");
       continue;
     }
     if (char === "|" || char === "&" || char === ";" || char === "(" || char === ")") {
-      if (current) tokens.push(current);
+      if (current || quoted) tokens.push(current);
       current = "";
+      quoted = false;
       // `&&` e `||` são um separador só: manter juntos preserva a leitura de
       // "isto começa um comando novo".
       if ((char === "&" || char === "|") && command[index + 1] === char) {
@@ -210,11 +220,10 @@ export function tokenizeShellCommand(command: string): string[] {
     }
     current += char;
   }
-  if (current) tokens.push(current);
+  if (current || quoted) tokens.push(current);
   return tokens;
 }
 
-const REPO_SLUG = /^[\w.-]+\/[\w.-]+$/;
 const PR_URL = /github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)/;
 /**
  * `&` solto também fecha o segmento. `2>&1` vira `2>`, `&`, `1`; sem o `&`
@@ -290,7 +299,7 @@ function commandStartIndexes(tokens: string[]): number[] {
 
 function normalizeRepo(value: string | undefined): string | null {
   const trimmed = value?.trim().replace(/^\/+|\/+$/g, "") ?? "";
-  if (!trimmed || !REPO_SLUG.test(trimmed)) return null;
+  if (!trimmed || !GH_REPO_SLUG.test(trimmed)) return null;
   return trimmed;
 }
 
@@ -485,6 +494,66 @@ function segmentArgs(tokens: string[], from: number): string[] {
   return args;
 }
 
+// pflag consumes the next argument of a value option even when it looks
+// like another flag. In a short cluster the first such option owns the rest.
+const CREATE_VALUES = new Set([
+  "--title",
+  "--body",
+  "--body-file",
+  "--assignee",
+  "--reviewer",
+  "--label",
+  "--milestone",
+  "--project",
+  "--template",
+  "--recover",
+  "--repo",
+  "--head",
+  "--base",
+]);
+const CREATE_SWITCHES = new Set([
+  "--draft",
+  "--fill",
+  "--fill-first",
+  "--fill-verbose",
+  "--editor",
+  "--no-maintainer-edit",
+]);
+
+function parseCreation(args: string[]): GhWatchIntent | null {
+  const intent: GhWatchIntent = { scope: "pr", repo: null, prNumber: null, follow: true, creating: true };
+  for (let i = 0; i < args.length; i++) {
+    const token = args[i]!;
+    if (token === "--" || /^\d*>/.test(token)) break;
+    let key: string;
+    let attached: string | undefined;
+    if (token.startsWith("--")) {
+      const equals = token.indexOf("=");
+      key = equals < 0 ? token : token.slice(0, equals);
+      if (CREATE_SWITCHES.has(key)) continue;
+      if (!CREATE_VALUES.has(key)) return null;
+      if (equals >= 0) attached = token.slice(equals + 1);
+    } else {
+      const match = /^-[def]*([tbFarlmpTRHB])=?(.*)$/s.exec(token);
+      if (!match) {
+        if (/^-[def]+(?:=(?:true|false))?$/.test(token)) continue;
+        return null;
+      }
+      key = "-" + match[1];
+      if (match[2] || token.endsWith("=")) attached = match[2];
+    }
+    const value = attached ?? args[++i];
+    if (value === undefined) return null;
+    if (key === "--repo" || key === "-R") {
+      intent.repo = normalizeRepo(value);
+      if (!intent.repo) return null;
+    }
+    if (key === "--head" || key === "-H") intent.head = value;
+    if (key === "--base" || key === "-B") intent.base = value;
+  }
+  return intent;
+}
+
 /**
  * Extrai uma intenção de observação de um comando Bash.
  *
@@ -512,6 +581,9 @@ export function parseGhWatchIntent(command: string): GhWatchIntent | null {
 
   let repo: string | null = null;
   let prNumber: number | null = null;
+  if (scopeToken === "pr" && subcommand === "create") {
+    return parseCreation([...args.slice(0, args.indexOf(scopeToken)), ...args.slice(args.indexOf(scopeToken) + 2)]);
+  }
   const positionals: string[] = [];
 
   for (let index = 0; index < args.length; index += 1) {
@@ -524,6 +596,10 @@ export function parseGhWatchIntent(command: string): GhWatchIntent | null {
     }
     if (token.startsWith("--repo=")) {
       repo = normalizeRepo(token.slice("--repo=".length)) ?? repo;
+      continue;
+    }
+    if (token.startsWith("-R")) {
+      repo = normalizeRepo(token.slice(2).replace(/^=/, "")) ?? repo;
       continue;
     }
     const url = PR_URL.exec(token);
@@ -767,6 +843,20 @@ export function isGhFollowManagedWatch(watch: { filters?: Record<string, unknown
   return watch.filters?.managedBy === GH_FOLLOW_MANAGED_FILTER.managedBy;
 }
 
+// Every automatic retirement, including catalog upgrades outside the sweep,
+// must read a valid queue under the same writer lock as the soft delete.
+export function retireGhFollowWatch(
+  selected: WatchRecord,
+  eligible: (current: WatchRecord, pending: PendingGhFollow[]) => boolean,
+  readPending: () => PendingGhFollow[] | null = readPendingGhFollows,
+): boolean {
+  return retireLocalWatchIfCurrent(selected, (current) => {
+    if (current.provider !== "github" || !isGhFollowManagedWatch(current)) return false;
+    const pending = readPending();
+    return pending !== null && eligible(current, pending);
+  });
+}
+
 /** Um watch local só serve se declara tudo que a derivação sabe produzir. */
 function coversLocalEventTypes(watch: WatchRecord, localEventTypes: string[]): boolean {
   return localEventTypes.every((eventType) => watch.eventTypes.includes(eventType));
@@ -799,25 +889,29 @@ export async function ensureRepoWatch(
   repo: string,
   deps: Pick<GhWatchFollowDeps, "listWatches" | "createWatch" | "localOnly"> & {
     localEventTypes?: () => string[];
-    removeWatch?: (id: string) => Promise<boolean>;
+    retireWatch?: typeof retireGhFollowWatch;
   } = {},
-): Promise<{ watchId: string | null; reused: boolean; ciWatchId: string | null; ciWatchReused: boolean }> {
+): Promise<LocalProducer & { watchId: string | null; reused: boolean }> {
   const create = deps.createWatch ?? createWatch;
-  const activeWatches = listActiveRepoWatches(repo, deps.listWatches ?? listWatchRecords);
-  const { ciWatchId, ciWatchReused } = await reconcileLocalWatch(repo, activeWatches, deps);
-  if (deps.localOnly) return { watchId: ciWatchId, reused: ciWatchReused, ciWatchId, ciWatchReused };
-  const anyWatch = activeWatches[0];
+  const watches = listRepoWatches(repo, deps.listWatches ?? listWatchRecords);
+  const producer = await reconcileLocalWatch(repo, watches, deps);
+  const { ciWatchId, ciWatchReused } = producer;
+  if (deps.localOnly) return { watchId: ciWatchId, reused: ciWatchReused, ...producer };
+  const anyWatch = watches.find(
+    (watch) => watch.status === "active" && (watch.placement !== "local" || !producer.ciWatchError),
+  );
+  if (!anyWatch && producer.ciWatchError) return { watchId: null, reused: false, ...producer };
 
-  if (anyWatch) return { watchId: anyWatch.id, reused: true, ciWatchId, ciWatchReused };
+  if (anyWatch) return { watchId: anyWatch.id, reused: true, ...producer };
 
   try {
     const created = await create({ provider: "github", resourceRef: repo });
-    return { watchId: created.watch.id, reused: false, ciWatchId, ciWatchReused };
+    return { watchId: created.watch.id, reused: false, ...producer };
   } catch (error) {
     // Sem login de Console, o único caminho restante é polling local: o watch
     // existe e passa a produzir assim que o runner local estiver ativo.
     log.warn("Could not create console watch, relying on local", { repo, error });
-    return { watchId: ciWatchId, reused: false, ciWatchId, ciWatchReused };
+    return { watchId: ciWatchId, reused: false, ...producer };
   }
 }
 
@@ -833,75 +927,53 @@ export async function ensureFollowWatchProducer(
   repo: string,
   deps: Pick<GhWatchFollowDeps, "listWatches" | "createWatch"> & {
     localEventTypes?: () => string[];
-    removeWatch?: (id: string) => Promise<boolean>;
+    retireWatch?: typeof retireGhFollowWatch;
   } = {},
-): Promise<{ ciWatchId: string | null; ciWatchReused: boolean }> {
-  const activeWatches = listActiveRepoWatches(repo, deps.listWatches ?? listWatchRecords);
-  return reconcileLocalWatch(repo, activeWatches, deps);
+): Promise<LocalProducer> {
+  const watches = listRepoWatches(repo, deps.listWatches ?? listWatchRecords);
+  return reconcileLocalWatch(repo, watches, deps);
 }
 
-function listActiveRepoWatches(repo: string, listWatches: typeof listWatchRecords): WatchRecord[] {
-  try {
-    return listWatches({ provider: "github", status: "active", limit: 200 }).items.filter(
-      (watch) => watch.resourceRef === repo,
-    );
-  } catch (error) {
-    log.warn("Could not list watches while ensuring repo watch", { repo, error });
-    return [];
-  }
+// Select all rows for this repo in one read. A failed lookup must never be
+// interpreted as permission to upsert a deterministic ID over an existing row.
+function listRepoWatches(repo: string, listWatches: typeof listWatchRecords): WatchRecord[] {
+  return listWatches({ provider: "github", status: "all", resourceRef: repo, limit: -1 }).items.filter(
+    (w) => w.resourceRef === repo,
+  );
 }
 
-/**
- * Watch local desativado do mesmo repo que cobre os mesmos eventos e não é do
- * follow.
- *
- * Criar o watch aqui o traria de volta como `active` e trocaria os filtros dele:
- * o id local é derivado de repo + eventos, então o upsert encontra essa linha.
- * Depois o sweep de órfãos poderia apagá-la. Desativado por outra pessoa não é
- * nosso para religar.
- */
-function findForeignInactiveLocalWatch(
-  repo: string,
-  localEventTypes: string[],
-  listWatches: typeof listWatchRecords,
-): WatchRecord | undefined {
-  try {
-    return listWatches({ provider: "github", status: "all", limit: 200 }).items.find(
-      (watch) =>
-        watch.resourceRef === repo &&
-        watch.placement === "local" &&
-        watch.status !== "active" &&
-        !isGhFollowManagedWatch(watch) &&
-        coversLocalEventTypes(watch, localEventTypes),
-    );
-  } catch (error) {
-    log.warn("Could not list watches while checking disabled local watches", { repo, error });
-    return undefined;
-  }
+interface LocalProducer {
+  ciWatchId: string | null;
+  ciWatchReused: boolean;
+  ciWatchError?: string;
 }
 
 async function reconcileLocalWatch(
   repo: string,
-  activeWatches: WatchRecord[],
-  deps: Pick<GhWatchFollowDeps, "createWatch" | "listWatches"> & {
+  watches: WatchRecord[],
+  deps: Pick<GhWatchFollowDeps, "createWatch"> & {
     localEventTypes?: () => string[];
-    removeWatch?: (id: string) => Promise<boolean>;
+    retireWatch?: typeof retireGhFollowWatch;
   },
-): Promise<{ ciWatchId: string | null; ciWatchReused: boolean }> {
+): Promise<LocalProducer> {
   const create = deps.createWatch ?? createWatch;
-  const removeWatch = deps.removeWatch ?? removeWatchOperation;
+  const retireWatch = deps.retireWatch ?? retireGhFollowWatch;
   const localEventTypes = (deps.localEventTypes ?? locallySupportedEventTypes)();
 
   // Só um watch que declara o conjunto inteiro serve. Reaproveitar um watch local
   // antigo (feito quando a derivação produzia menos eventos) deixaria o follow mudo
   // justamente no evento novo — foi o caso de CI e de comentário.
-  const reusableLocal = activeWatches.find(
-    (watch) => watch.placement === "local" && coversLocalEventTypes(watch, localEventTypes),
-  );
-  const staleManagedLocal = activeWatches.find(
-    (watch) =>
-      watch.placement === "local" && isGhFollowManagedWatch(watch) && !coversLocalEventTypes(watch, localEventTypes),
-  );
+  const locals = watches.filter((w) => w.placement === "local");
+  const active = locals.filter((w) => w.status === "active");
+  const covers = (w: WatchRecord) => coversLocalEventTypes(w, localEventTypes);
+  const reusableLocal = active.find(covers);
+  const staleManagedLocal = active.find((w) => isGhFollowManagedWatch(w) && !covers(w));
+
+  // A paused cursor belongs to its current generation, even if its event set
+  // predates the current catalog. A replacement would mask the pause.
+  const stalePause = staleManagedLocal && localWatchPauseCode(staleManagedLocal);
+  const pause = reusableLocal ? localWatchPauseCode(reusableLocal) : stalePause;
+  if (pause) return { ciWatchId: null, ciWatchReused: false, ciWatchError: pause };
 
   let ciWatchId: string | null = reusableLocal?.id ?? null;
   let ciWatchReused = Boolean(reusableLocal);
@@ -911,17 +983,16 @@ async function reconcileLocalWatch(
       // reativaria uma linha desativada de outra pessoa e trocaria os filtros
       // dela: o sweep de órfãos poderia apagar em seguida. Watch desativado que
       // não carrega a nossa marca não é nosso para religar.
-      const foreignInactive = findForeignInactiveLocalWatch(
-        repo,
-        localEventTypes,
-        deps.listWatches ?? listWatchRecords,
-      );
-      if (foreignInactive) {
-        log.warn("Local watch for this repo is disabled and belongs to the user; not taking it over", {
-          repo,
-          watchId: foreignInactive.id,
-        });
-        return { ciWatchId: null, ciWatchReused: false };
+      for (const inactive of locals.filter((w) => w.status !== "active" && covers(w))) {
+        if (!isGhFollowManagedWatch(inactive)) {
+          log.warn("Local watch for this repo is disabled and belongs to the user; not taking it over", {
+            repo,
+            watchId: inactive.id,
+          });
+          return { ciWatchId: null, ciWatchReused: false };
+        }
+        const issue = localWatchPauseCode(inactive);
+        if (issue) return { ciWatchId: null, ciWatchReused: false, ciWatchError: issue };
       }
       try {
         const created = await create({
@@ -931,6 +1002,8 @@ async function reconcileLocalWatch(
           eventTypes: localEventTypes,
           filters: { ...GH_FOLLOW_MANAGED_FILTER },
         });
+        const issue = localWatchPauseCode(created.watch);
+        if (issue) return { ciWatchId: null, ciWatchReused: false, ciWatchError: issue };
         ciWatchId = created.watch.id;
         ciWatchReused = false;
       } catch (error) {
@@ -942,10 +1015,39 @@ async function reconcileLocalWatch(
   // O watch antigo já foi substituído por um que cobre o conjunto atual. Só
   // removemos o que carrega a nossa marca e depois que o novo existe: apagar
   // antes de ter substituto deixaria o repo sem produtor local.
-  if (staleManagedLocal && ciWatchId && ciWatchId !== staleManagedLocal.id) {
+  if (staleManagedLocal && !stalePause && ciWatchId && ciWatchId !== staleManagedLocal.id) {
     try {
-      await removeWatch(staleManagedLocal.id);
-      log.info("Removed outdated local CI watch", { repo, watchId: staleManagedLocal.id, replacement: ciWatchId });
+      const replacementId = ciWatchId;
+      const readReplacement = () => {
+        const live = getWatch(replacementId);
+        if (
+          live?.provider !== "github" ||
+          live.resourceRef !== repo ||
+          live.placement !== "local" ||
+          live.status !== "active" ||
+          !covers(live)
+        )
+          return null;
+        return live;
+      };
+      const retired = retireWatch(staleManagedLocal, (current) => {
+        const replacement = readReplacement();
+        return !covers(current) && replacement !== null && !localWatchPauseCode(replacement);
+      });
+      if (retired) {
+        log.info("Removed outdated local CI watch", {
+          repo,
+          watchId: staleManagedLocal.id,
+          replacement: replacementId,
+        });
+      } else {
+        // The old generation can still be valid even if the new one disappeared
+        // or paused during creation. Do not report an unavailable replacement.
+        const replacement = readReplacement();
+        if (!replacement) return { ciWatchId: null, ciWatchReused: false };
+        const issue = localWatchPauseCode(replacement);
+        if (issue) return { ciWatchId: null, ciWatchReused: false, ciWatchError: issue };
+      }
     } catch (error) {
       log.warn("Could not remove outdated local CI watch", { repo, watchId: staleManagedLocal.id, error });
     }
@@ -966,6 +1068,7 @@ export async function ensureGhWatchFollow(
     watchReused: watch.reused,
     ciWatchId: watch.ciWatchId,
     ciWatchReused: watch.ciWatchReused,
+    ...(watch.ciWatchError ? { ciWatchError: watch.ciWatchError } : {}),
   };
 
   if (input.prNumber === null) {
@@ -1097,9 +1200,7 @@ function resolveCwd(ctx: GhBashObservationContext): string | null {
  * em ordem sobre o cwd da sessão. `cd /srv && cd checkout/repo` termina em
  * `/srv/checkout/repo`, não em `<cwd>/checkout/repo`.
  *
- * O cwd da sessão pode não ser um repo (ex.: o workspace do agent), então este
- * é o último recurso antes de desistir — e é o diretório que o autor do comando
- * realmente quis.
+ * Se houve cd, o repo da sessão não identifica o destino do comando.
  */
 function shellCdTarget(command: string, base: string | null): string | null {
   const tokens = tokenizeShellCommand(command);
@@ -1121,6 +1222,65 @@ function shellCdTarget(command: string, base: string | null): string | null {
     changed = true;
   }
   return changed ? dir : null;
+}
+
+const gitAsync = promisify(execFile);
+
+/** Match gh pr create's tracking preference at observation time. Never guess
+ * between remotes or reuse an upstream whose commit differs from HEAD. */
+async function trackedPrHead(cwd: string): Promise<PendingPrHead | undefined> {
+  const git = async (args: string[]) => (await gitAsync("git", args, { cwd, encoding: "utf8", timeout: 4000 })).stdout;
+  try {
+    const raw = await git([
+      "for-each-ref",
+      "--points-at=HEAD",
+      "--format=%(HEAD)%09%(refname)%09%(upstream)%09%(symref)",
+      "refs/heads",
+      "refs/remotes",
+    ]);
+    const refs = raw.split("\n").map((row) => row.split("\t"));
+    const current = refs.find(([marker]) => marker === "*");
+    if (!current?.[1]?.startsWith("refs/heads/")) return undefined;
+    const local = current[1].slice("refs/heads/".length);
+    const remotes = refs.flatMap(([, ref, , symbolic]) => (ref?.startsWith("refs/remotes/") && !symbolic ? [ref] : []));
+    const upstream = current[2];
+    const candidates =
+      upstream && remotes.includes(upstream)
+        ? [upstream]
+        : remotes.filter((ref) => ref.slice("refs/remotes/".length).split("/").slice(1).join("/") === local);
+    if (candidates.length !== 1) return undefined;
+    const tracking = candidates[0]!.slice("refs/remotes/".length);
+    const slash = tracking.indexOf("/");
+    if (slash <= 0) return undefined;
+    const url = (await git(["remote", "get-url", "--", tracking.slice(0, slash)])).trim();
+    const match =
+      /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/i.exec(
+        url,
+      );
+    if (!match) return undefined;
+    return { owner: match[1]!, repository: match[2]!, branch: tracking.slice(slash + 1) };
+  } catch {
+    // no-cause: Unborn or unavailable checkout. Keep the intent unbound until expiry.
+    return undefined;
+  }
+}
+
+async function capturePrHead(
+  repo: string,
+  cwd: string | null,
+  intent: GhWatchIntent,
+): Promise<PendingPrHead | undefined> {
+  const [baseOwner, repository] = repo.split("/");
+  let head: PendingPrHead | undefined;
+  if (intent.head !== undefined) {
+    const parts = intent.head.split(":");
+    if (parts.length === 1) head = { owner: baseOwner!, repository, branch: parts[0]! };
+    if (parts.length === 2) head = { owner: parts[0]!, branch: parts[1]! };
+  } else if (cwd) {
+    head = await trackedPrHead(cwd);
+  }
+  if (!head || !/^[\w.-]+$/.test(head.owner) || !head.branch) return undefined;
+  return intent.base === undefined ? head : { ...head, base: intent.base };
 }
 
 export interface GhWatchObservationDeps extends GhWatchFollowDeps {
@@ -1163,9 +1323,7 @@ export async function observeGhBashCommand(
     const cdTarget = shellCdTarget(command, cwd);
     const effectiveCwd = cdTarget ?? cwd;
     const resolveRepo = deps.resolveRepoFromCwd ?? defaultResolveRepoFromCwd;
-    let repo: string | null = intent.repo;
-    if (!repo && cwd) repo = resolveRepo(cwd);
-    if (!repo && cdTarget) repo = resolveRepo(cdTarget);
+    const repo = intent.repo ?? (effectiveCwd ? resolveRepo(effectiveCwd) : null);
     if (!repo) {
       // Silêncio aqui foi o que escondeu a PR que nunca ganhou follow: o cwd do
       // agent não era repo e nada foi registrado. Um miss precisa de rastro.
@@ -1183,21 +1341,41 @@ export async function observeGhBashCommand(
     };
 
     // Sem número: registra a intenção e garante o watch. O tick de manutenção
-    // resolve a PR recém-criada pelo cwd.
+    // só resolve a criação após o resultado do comando confirmar a URL.
     //
     // Este caminho **não** memoriza. A chave seria `repo#*`, então a primeira PR
     // criada travaria o resto da vida do processo: a segunda PR do mesmo repo
     // nunca entraria na fila. Quem deduplica aqui é a própria fila.
     if (intent.prNumber === null) {
+      // Git in a preceding segment can change the checkout before gh runs.
+      const tokens = tokenizeShellCommand(command);
+      const executables = commandStartIndexes(tokens).map((start) =>
+        commandBasename(tokens[executableIndex(tokens, start)]),
+      );
+      const gitIndex = executables.indexOf("git");
+      const priorGit = gitIndex !== -1 && gitIndex < executables.indexOf("gh");
+      const head = await capturePrHead(repo, priorGit ? null : effectiveCwd, intent);
       const watch = await ensureRepoWatch(repo, deps);
-      if (watch.watchId) {
+      // A local cursor pause blocks CI confirmation, not the intent to follow.
+      // Keep the original owner even if the PR number resolves before recovery.
+      if (watch.watchId || watch.ciWatchError) {
         (deps.addPending ?? ((entry: PendingGhFollow) => addPendingGhFollow(entry)))({
           repo,
           cwd: effectiveCwd,
+          head,
+          target: intent.creating
+            ? {
+                kind: "create",
+                toolUseId: ctx.toolUseId?.trim() ? ctx.toolUseId : undefined,
+                commandHash: creationCommandHash(command),
+                base: intent.base,
+              }
+            : { kind: "existing" },
           ...context,
           createdAt: Date.now(),
         });
-        log.info("gh follow pending queued", { repo, cwd: effectiveCwd });
+        if (!head && !intent.creating) log.warn("Pending PR has no verified head", { repo, cwd: effectiveCwd });
+        else log.info("gh follow pending queued", { repo, cwd: effectiveCwd });
       } else {
         // Sem watch não há pendente: logar "queued" aqui mentia e escondia o miss.
         log.warn("gh follow pending not queued", { repo, reason: "no_watch" });

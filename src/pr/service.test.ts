@@ -535,6 +535,38 @@ describe("verified Git Data API publication", () => {
     expect(f.triggers).toHaveLength(1);
   });
 
+  for (const phase of ["follow", "verify"]) {
+    it("never journals completion when polling pauses during " + phase, async () => {
+      f = publicationFixture();
+      const pause = () => {
+        f.watches[0]!.lastErrorCode = "WATCH_STATE_IO";
+      };
+      if (phase === "follow")
+        f.options.publication.verifyFollow = async () => {
+          pause();
+        };
+      const request: GithubRequest = async (endpoint, method, body) => {
+        const result = await f.request(endpoint, method, body);
+        if (phase === "verify" && endpoint.includes("/check-runs?")) pause();
+        return result;
+      };
+      const failure = await publish(request).catch((error) => error);
+      expect(failure).toMatchObject({
+        code: "PR_PUBLICATION_INCOMPLETE",
+        details: { partial: { phase, localPollingPaused: true, prNumber: 7 } },
+      });
+      expect(publicationRecoveryAction(failure.code, projectPublicationDetails(failure.details))).toContain(
+        "dist/bundle/watch-local-state.md",
+      );
+      expect(f.db.query("SELECT phase FROM pr_publication_events WHERE phase='complete'").all()).toEqual([]);
+      f.watches[0]!.lastErrorCode = null;
+      f.options.publication.verifyFollow = async () => {};
+      expect((await publish()).pr).toMatchObject({ ready: true, reused: true });
+      expect(f.watches).toHaveLength(1);
+      expect(f.triggers).toHaveLength(1);
+    });
+  }
+
   it("repairs a partial follow while preserving the existing PR's title and body", async () => {
     f = publicationFixture();
     f.options.publication.verifyFollow = async () => {
