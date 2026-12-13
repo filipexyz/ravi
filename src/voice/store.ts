@@ -93,6 +93,7 @@ function migrateVoiceSchema(): void {
       ended_at INTEGER
     );
     CREATE INDEX IF NOT EXISTS idx_voice_calls_session ON voice_calls(session_key, state);
+    CREATE INDEX IF NOT EXISTS idx_voice_calls_session_name ON voice_calls(session_name, state);
     CREATE TABLE IF NOT EXISTS voice_events (
       call_id TEXT NOT NULL REFERENCES voice_calls(id) ON DELETE CASCADE,
       seq INTEGER NOT NULL,
@@ -412,6 +413,18 @@ export function endOpenVoiceCall(id: string, endedReason: string, now = Date.now
 }
 
 /** Active call for one (session, speaker): the spec allows one. */
+/**
+ * A call on this session that has not ended: someone may be on the line with it right now. The
+ * runtime keeps such a session's process up while it is idle between turns (see
+ * `RuntimeSessionDispatcherOptions.isRuntimeSessionHeld`).
+ */
+export function sessionHasOpenVoiceCall(sessionName: string): boolean {
+  const row = store()
+    .prepare("SELECT 1 AS open FROM voice_calls WHERE session_name = ? AND state != 'ended' LIMIT 1")
+    .get(sessionName);
+  return Boolean(row);
+}
+
 export function findActiveVoiceCall(sessionKey: string, speakerId: string): VoiceCall | null {
   return listVoiceCalls({ activeOnly: true, sessionKey, speakerId, limit: 1 })[0] ?? null;
 }

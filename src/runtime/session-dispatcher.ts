@@ -227,6 +227,12 @@ export interface RuntimeSessionDispatcherOptions {
   now?: () => number;
   pendingStartTimeoutMs?: number;
   idleSessionTtlMs?: number;
+  /**
+   * A session whose runtime stays up while it is idle between turns: someone is on a live voice call
+   * with it, and the next thing they say must not wait for a cold start or for room in the pool.
+   * Idle reclaim, for pool pressure or for the idle TTL, leaves it alone.
+   */
+  isRuntimeSessionHeld?: (sessionName: string) => boolean;
   /** How long a session with pending background work may sit without a turn. */
   backgroundTaskTtlMs?: number;
   turnInactivityMs?: number;
@@ -2243,9 +2249,21 @@ export class RuntimeSessionDispatcher {
     return true;
   }
 
+  /** See `RuntimeSessionDispatcherOptions.isRuntimeSessionHeld`. A check that fails holds nothing. */
+  private isRuntimeSessionHeld(sessionName: string): boolean {
+    try {
+      return this.options.isRuntimeSessionHeld?.(sessionName) === true;
+    } catch (error) {
+      log.warn("Runtime session hold check failed", { sessionName, error });
+      return false;
+    }
+  }
+
   private isReclaimableForStart(sessionName: string, session: RuntimeHostStreamingSession): boolean {
     return (
       !isRuntimeSessionServing(session) &&
+      // Someone is on a live call with it: idle between turns is not idle.
+      !this.isRuntimeSessionHeld(sessionName) &&
       // A provider-owned background task dies with the process; pool pressure
       // must not be the thing that loses its completion.
       !hasProcessBoundBackgroundWork(session) &&
@@ -2779,7 +2797,7 @@ export class RuntimeSessionDispatcher {
         session.toolRunning ||
         session.pendingMessages.length > 0 ||
         Boolean(session.pendingWake);
-      if (!servingWork && idleTtlMs > 0 && idleMs >= idleTtlMs) {
+      if (!servingWork && idleTtlMs > 0 && idleMs >= idleTtlMs && !this.isRuntimeSessionHeld(sessionName)) {
         // Pending background work is not idleness: the completion would die
         // with the provider process (bug 081dac32).
         const decision = decideIdleEviction({

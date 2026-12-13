@@ -26,6 +26,7 @@ import {
   listVoiceCalls,
   insertVoiceDevice,
   markVoiceDeviceRevoked,
+  sessionHasOpenVoiceCall,
 } from "./store.js";
 import { emptyVoiceUsage, type VoiceCall, type VoiceMode, voiceSubjects } from "./types.js";
 
@@ -859,6 +860,84 @@ describe("voice door", () => {
     expect(getVoiceCall(live.id)?.endedReason).toBe("daemon_restart");
     expect(getVoiceCall(push.id)?.state).toBe("active");
     expect(listVoiceTurns(push.id)[0]?.state).toBe("failed");
+  });
+
+  it("asks admission for the interactive lane: a person is waiting on the line", async () => {
+    const { door, prompts } = harness();
+    const call = makeCall("push");
+    await door.handleControl({
+      op: "utterance",
+      callId: call.id,
+      turnId: "vt_lane",
+      text: "manda o resumo",
+      speaker: { kind: "operator", id: "operator" },
+    });
+    await until(() => prompts.length === 1, "prompt");
+    expect(prompts[0]?.payload._voiceTurn).toEqual({ callId: call.id, turnId: "vt_lane" });
+  });
+
+  it("knows which sessions have a call open, so the runtime keeps them up between turns", () => {
+    const call = makeCall("live");
+    expect(sessionHasOpenVoiceCall("main")).toBe(true);
+    expect(sessionHasOpenVoiceCall("other")).toBe(false);
+    updateVoiceCall(call.id, { state: "ended", endedReason: "ended", endedAt: Date.now() });
+    expect(sessionHasOpenVoiceCall("main")).toBe(false);
+  });
+
+  it("live: a turn the session has no room to start yet is said once, then answered when it starts", async () => {
+    const frames: Array<{ kind: string; text: string; id: string | null }> = [];
+    let handlers: any = null;
+    const hub = new Hub();
+    const history = [{ id: 1, role: "user", content: "old" }];
+    const door = new VoiceDoorService({
+      subscribe: hub.subscribe as VoiceDoorDeps["subscribe"],
+      emit: hub.emit,
+      publishPrompt: async (sessionName, payload) => {
+        setTimeout(async () => {
+          const topic = `ravi.session.${sessionName}.runtime`;
+          const mine = { _correlationId: payload._correlationId };
+          // No room in the pool: admission refuses, retries, keeps the prompt and starts it later.
+          await hub.emit(topic, { type: "dispatch.start_retry", reason: "interactive_reserved_capacity", ...mine });
+          await hub.emit(topic, { type: "dispatch.start_retry", reason: "interactive_reserved_capacity", ...mine });
+          await hub.emit(topic, { type: "dispatch.start_rejected", reason: "interactive_reserved_capacity", ...mine });
+          // Another turn's refusal is not this one's.
+          await hub.emit(topic, { type: "dispatch.start_retry", reason: "other", _correlationId: "vt_someone_else" });
+          await tick();
+          const own = { _correlationIds: [payload._correlationId] };
+          await hub.emit(topic, { type: "turn.started", ...own });
+          history.push({ id: 2, role: "assistant", content: "🔊 A reunião é às três." });
+          await hub.emit(topic, { type: "turn.complete", ...own });
+        }, 5);
+      },
+      readHistory: () => history,
+      env: { RAVI_VOICE_OPENAI_API_KEY: "k" },
+      createSideband: (input) => {
+        handlers = input.handlers;
+        return {
+          connect: () => {},
+          commentary: (text, id) => frames.push({ kind: "commentary", text, id }),
+          thinking: (text, id) => frames.push({ kind: "thinking", text, id }),
+          close: () => {},
+        };
+      },
+      closeLiveProviderSession: async () => {},
+      transcriptWaitMs: 100,
+    });
+    const call = makeCall("live", { state: "starting" });
+    await door.handleControl({ op: "live-attach", callId: call.id, providerSessionId: "ls_1" });
+    handlers.onDelegation({ delegationId: "d1", text: "que horas é a reunião?" });
+    await until(() => frames.filter((frame) => frame.kind === "commentary").length === 2, "delay and answer");
+
+    const said = frames.filter((frame) => frame.kind === "commentary");
+    expect(said[0]?.id).toBe("d1");
+    expect(said[0]?.text).toContain("sem vaga");
+    expect(said[1]).toEqual({ kind: "commentary", text: "A reunião é às três.", id: "d1" });
+    const delays = listVoiceEvents(call.id).filter(
+      (event) => event.type === "error" && event.data.code === "VOICE_TURN_DELAYED",
+    );
+    expect(delays).toHaveLength(1);
+    expect(delays[0]?.data.reason).toBe("interactive_reserved_capacity");
+    expect(listVoiceTurns(call.id)[0]?.state).toBe("done");
   });
 
   it("live delegations become turns and results go back as commentary", async () => {
