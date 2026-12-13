@@ -7,6 +7,7 @@ ravi decisions list --thread <child-session> --json
 ravi decisions show <decision-id> --json
 # From the authorized parent or operator, never the waiting worker:
 ravi decisions answer <decision-id> --text "After 18h" --execute --json
+# Retry a thread delivery. Private Slack cards have their own retry limit.
 ravi decisions retry <decision-id> --execute --json
 ```
 
@@ -36,7 +37,13 @@ If delivery is missing, check the runner warnings and the account, instance, uni
 
 Recipient resolution (including a missing live binding), rate limits and confirmed pre-send transport failures stop after five attempts. Honor Retry-After on a rate limit. Other API refusals stop the post immediately. An unknown post outcome must never be reset for blind replay. Use Home or the authorized answer command for the same open revision. An ephemeral can remain visible after another surface answers.
 
-When the output policy is unavailable, verify read access to the knowledge store, guard rows, mirror and outbound settings. Restore the original policy before retrying. Both private posts wait for a successful read up to the same five-attempt limit. Home shows a read error and a tap opens only a notice. A receipt can still clear controls without repeating content. Never clear the guard or delete the store to restore delivery.
+When the output policy is unavailable, restore read access to the knowledge store, guard rows, mirror and outbound settings. Never clear the guard or delete the store to restore delivery. Home shows a read error and a tap opens only a notice. A receipt can still clear controls without repeating content.
+
+Check `presentationSummary.counts` in `ravi decisions show <id> --json` for the affected revision.
+
+- While a private post is `pending`, the adapter retries automatically. If every policy read fails, each surface makes five attempts at roughly 0, 1, 3, 7 and 15 minutes from its first attempt. Scheduling can add delay.
+- A `failed` presentation is terminal for that revision and surface. Restoring access does not restart it. `ravi decisions retry` acts on thread deliveries and cannot reopen a failed private card.
+- Once access returns, if the decision is still open, answer the same revision from Home when available or use `ravi decisions answer <id> --text "<answer>" --execute` with an authorized identity. Do not repost the question.
 
 For all Slack callers of `chat.postMessage`, `chat.postEphemeral` and `chat.update`, a malformed acknowledgement without an explicit refusal is inconclusive even if it names an error. Do not repeat an uncertain post. The decision adapter retries an uncertain edit only at its saved address, up to five attempts.
 
