@@ -1,3 +1,5 @@
+import { getUnexpiredSession } from "../router/sessions.js";
+import { getSessionByName } from "../router/index.js";
 import { runWithContext } from "../cli/context.js";
 import { saveMessage } from "../db.js";
 import { nats } from "../nats.js";
@@ -450,6 +452,16 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     traceRunId: runId,
     toolEffectFence: resolveRuntimeToolEffectFence(runtimeProviderId, runtimeCapabilities.tools.permissionMode),
   };
+  const ownsDestination = () => {
+    if (streamingSessions.get(sessionName) !== streamingSession) return false;
+    const owner = getUnexpiredSession(dbSessionKey);
+    if (!owner || owner.agentId !== agent.id || (owner.name ?? owner.sessionKey) !== sessionName) return false;
+    const named = getSessionByName(sessionName);
+    return (
+      (!named || named.sessionKey === dbSessionKey) &&
+      (!prompt._daemonRestartResume || restartDestinationMatches(sessionName, prompt))
+    );
+  };
   streamingSessions.set(sessionName, streamingSession);
   updateRuntimeLiveState(sessionName, {
     activity: "thinking",
@@ -560,10 +572,7 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     runtimeCredentialAttempt = builtRuntimeRequest.runtimeCredentialAttempt;
     const { runtimeRequest, toolContext } = builtRuntimeRequest;
 
-    if (
-      prompt._daemonRestartResume &&
-      (streamingSessions.get(sessionName) !== streamingSession || !restartDestinationMatches(sessionName, prompt))
-    )
+    if ((prompt._daemonRestartResume || resumeStashedMessages) && !ownsDestination())
       throw new Error("Restart destination changed during runtime preparation");
     const runtimeSession = runtimeProvider.startSession(runtimeRequest);
     markRuntimeCredentialAttemptStarted(runtimeCredentialAttempt?.attemptId);
@@ -629,9 +638,13 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     runtimeTree?.release("runtime_start_failed");
     const errorMessage = err instanceof Error ? err.message : String(err);
     await abandonRuntimeStartAttempt(runtimeCredentialAttempt, errorMessage);
-    const credentialHold = isRuntimeCredentialUnavailableError(err)
-      ? holdStartForRuntimeCredential(options, streamingSession.pendingMessages.splice(0), err.selection)
-      : undefined;
+    // Abandonment may have yielded the name or handle to another start.
+    // The stale builder owns only its own resources, never the new wait.
+    const current = ownsDestination();
+    const credentialHold =
+      current && isRuntimeCredentialUnavailableError(err)
+        ? holdStartForRuntimeCredential(options, streamingSession.pendingMessages.splice(0), err.selection)
+        : undefined;
 
     log.error("Failed to start streaming session", {
       sessionName,
@@ -647,7 +660,7 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     const stillOwnsHandle = streamingSessions.get(sessionName) === streamingSession;
     if (stillOwnsHandle) streamingSessions.delete(sessionName);
     drainPendingStarts();
-    if (prompt._daemonRestartResume && (!stillOwnsHandle || !restartDestinationMatches(sessionName, prompt))) return;
+    if (!current || !stillOwnsHandle) return;
     updateRuntimeLiveState(sessionName, {
       activity: "blocked",
       // The live state is read by agents and the operator (`ravi sessions`): the cause, not the chat sentence.
