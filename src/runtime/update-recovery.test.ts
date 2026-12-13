@@ -45,6 +45,7 @@ import { getSessionByName, renameSessionName, getOrCreateSession } from "../rout
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import {
   createRuntimeBootEpoch,
+  heartbeatRuntimeBootEpoch,
   createRuntimeTurnAttempt,
   getRuntimeTurnAttempt,
   getRuntimeRecoveryClaimByCandidate,
@@ -1251,7 +1252,7 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
       });
 
       for (const task of [true, false]) {
-        it.each(["withdraw", "reboot", "early", "withdraw-reboot"] as const)(
+        it.each(["withdraw", "reboot", "early", "withdraw-reboot", "withdraw-cold"] as const)(
           "binds the leased orphan to its ordinary publication (%s, native task " + task + ")",
           async (mode) => {
             const calls: string[] = [];
@@ -1296,15 +1297,26 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
               expect(dbHasDaemonRestartResumeDelivery("new-1", sessionKey)).toBe(false);
               expect(reports()).toEqual([]);
               expect(claim()).toBeNull();
-              if (withdrawn) s.advance(3600001);
-              else await s.f.publish(sessionName, queued);
+              if (withdrawn) {
+                // Expire the publication, not the worker accounting for it.
+                // The cold case instead leaves the entire deadline to another boot.
+                if (mode !== "withdraw-cold") {
+                  heartbeatRuntimeBootEpoch({
+                    bootEpoch: mode === "withdraw" ? "new-1" : "new-2",
+                    heartbeatAt: s.now + 180000,
+                    leaseExpiresAt: s.now + 4200000,
+                  });
+                }
+                s.advance(3600001);
+                if (mode === "withdraw-cold") await s.boot("other");
+              } else await s.f.publish(sessionName, queued);
               await s.tick();
             }
             if (withdrawn) {
               await s.f.publish(sessionName, queued);
               confirm();
             }
-            const epoch = mode === "withdraw-reboot" ? "new-2" : "new-1";
+            const epoch = mode === "withdraw-cold" ? "new-3" : mode === "withdraw-reboot" ? "new-2" : "new-1";
             if (task && withdrawn)
               sent.push(sessionName + "/native-task:" + sessionName + ":native_task_lost:lost:" + epoch);
             const expectedTasks = task
