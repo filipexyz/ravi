@@ -1,99 +1,180 @@
-import { createHash } from "node:crypto";
-import { mkdirSync, opendirSync, rmdirSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { mkdirSync, readdirSync, rmdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { isBusyError } from "../../db/planner-stats.js";
 import { logger } from "../../utils/logger.js";
 import { getRaviStateDir } from "../../utils/paths.js";
 
-type Evidence = { id: string; channel: string; ts: string };
+export type DecisionEditEvidence = { id: string; channel: string; ts: string };
 type Scope = { accountId: string; instanceAliases: readonly string[] };
+type Reservation = { dir: string; slot: string; name: string; evidence: DecisionEditEvidence };
+const capacity = 200;
+const receipt = /^([a-f0-9-]{36})_(D[A-Z0-9]{1,31})_(\d{6,12}\.\d{1,9})$/;
+const stored = /^([a-f0-9-]{36})_(D[A-Z0-9]{1,31})_(\d{6,12}\.\d{1,9})_[a-f0-9]{64}$/;
+const block = /^ravi_decision_refresh_([a-f0-9-]{36})_(\d{1,3})_([a-f0-9]{32})$/;
+const digest = (value: string) => createHash("sha256").update(value).digest("hex");
+const directory = (account: string, instance: string) =>
+  join(getRaviStateDir(), "slack-decision-edits", digest(JSON.stringify([account, instance.trim()])));
+const address = (e: DecisionEditEvidence) => [e.id, e.channel, e.ts].join("_");
+const path = (r: Reservation) => join(r.dir, r.slot, r.name);
+const code = (error: unknown) => (error as NodeJS.ErrnoException)?.code;
 
-// Each empty directory is one atomic, idempotent marker. This must work even while the
-// router database is locked. Never save an envelope, rendered blocks or credentials.
-const marker = /^([a-f0-9-]{36})_(D[A-Z0-9]{1,31})_(\d{6,12}\.\d{1,9})$/;
-const volatile = new Map<string, Set<string>>();
-
-function directory(account: string, instance: string) {
-  const key = createHash("sha256")
-    .update(JSON.stringify([account, instance.trim()]))
-    .digest("hex");
-  return join(getRaviStateDir(), "slack-decision-edits", key);
+// A slot is allocated only on outbound work. Its random identifier is bound to the exact
+// receipt by the directory name. A full scope skips optional upgrades, never confirmations.
+const cache = new Map<string, Map<string, { name: string; pending: boolean }>>();
+function remember(r: Reservation, pending: boolean) {
+  let slots = cache.get(r.dir);
+  if (!slots) {
+    slots = new Map();
+    cache.set(r.dir, slots);
+  }
+  slots.set(r.slot, { name: r.name, pending });
 }
 
-export function deferDecisionEdit(account: string, instance: string, evidence: Evidence) {
-  const name = [evidence.id, evidence.channel, evidence.ts].join("_");
-  if (!marker.test(name)) return;
+export function reserveDecisionEdit(account: string, instance: string, evidence: DecisionEditEvidence) {
+  if (!receipt.test(address(evidence))) return;
   const dir = directory(account, instance);
   try {
-    mkdirSync(join(dir, name), { recursive: true, mode: 0o700 });
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const used = new Set(readdirSync(dir));
+    for (let i = 0; i < capacity; i++) {
+      const slot = String(i);
+      if (used.has(slot) || cache.get(dir)?.get(slot)?.pending) continue;
+      const nonce = randomBytes(16).toString("hex");
+      const r = { dir, slot, evidence, name: address(evidence) + "_" + digest(nonce) };
+      try {
+        mkdirSync(join(dir, slot), { mode: 0o700 });
+      } catch (error) {
+        if (code(error) === "EEXIST") continue;
+        throw error;
+      }
+      try {
+        mkdirSync(path(r), { mode: 0o700 });
+      } catch (error) {
+        rmdirSync(join(dir, slot));
+        throw error;
+      }
+      remember(r, false);
+      return { reservation: r, blockId: `ravi_decision_refresh_${evidence.id}_${slot}_${nonce}` };
+    }
+    logger.warn("Private decision upgrade skipped at reservation capacity");
   } catch (error) {
-    // Preserve normal ACK and retry in this process even if both stores are unavailable.
-    const pending = volatile.get(dir) ?? new Set<string>();
-    pending.add(name);
-    volatile.set(dir, pending);
-    logger.warn("Private decision edit retry is memory-only", {
+    logger.warn("Cannot reserve a private decision upgrade", {
       cause: error instanceof Error ? error.name : "unknown",
     });
   }
 }
 
+// Read-only before admission, even with no cached bot identity or no router configuration.
+export function issuedDecisionEdit(account: string, instance: string, marker: unknown, channel: string, ts: string) {
+  if (typeof marker !== "string") return;
+  const match = block.exec(marker);
+  if (!match) return;
+  const [, id, slot, nonce] = match;
+  const evidence = { id, channel, ts };
+  if (Number(slot) >= capacity || String(Number(slot)) !== slot || !receipt.test(address(evidence))) return;
+  const dir = directory(account, instance);
+  const r = { dir, slot, evidence, name: address(evidence) + "_" + digest(nonce) };
+  try {
+    if (!statSync(path(r)).isDirectory()) return;
+  } catch (error) {
+    // A readable scope without this grant proves retirement. Otherwise a disk failure
+    // can use only the exact grant already known in this process.
+    if (cache.get(dir)?.get(slot)?.name !== r.name) return;
+    if (code(error) === "ENOENT") {
+      try {
+        if (statSync(dir).isDirectory()) return;
+      } catch (cause) {
+        logger.warn("Using cached private decision reservation", {
+          cause: cause instanceof Error ? cause.name : "unknown",
+        });
+      }
+    }
+  }
+  return r;
+}
+
+export function deferDecisionEdit(r: Reservation) {
+  try {
+    // Never create the parent on intake. A concurrent settlement may have released it.
+    mkdirSync(join(path(r), "pending"), { mode: 0o700 });
+  } catch (error) {
+    if (code(error) === "EEXIST") return;
+    const current = cache.get(r.dir)?.get(r.slot);
+    if (current?.pending && current.name === r.name) return;
+    const warned = Array.from(cache.get(r.dir)?.values() ?? []).some((entry) => entry.pending);
+    remember(r, true);
+    if (!warned)
+      logger.warn("Private decision edit retry is memory-only", {
+        cause: error instanceof Error ? error.name : "unknown",
+      });
+  }
+}
+
+export function releaseDecisionEdit(r: Reservation) {
+  const slots = cache.get(r.dir);
+  if (slots?.get(r.slot)?.name === r.name) slots.delete(r.slot);
+  if (slots?.size === 0) cache.delete(r.dir);
+  try {
+    try {
+      rmdirSync(join(path(r), "pending"));
+    } catch (error) {
+      if (code(error) !== "ENOENT") throw error;
+    }
+    // Removing the exact nonce first prevents a late acknowledgement from freeing a reused slot.
+    rmdirSync(path(r));
+    rmdirSync(join(r.dir, r.slot));
+  } catch (error) {
+    if (code(error) !== "ENOENT")
+      logger.warn("Cannot release a private decision upgrade", {
+        cause: error instanceof Error ? error.name : "unknown",
+      });
+  }
+}
+
+function pendingEdits(dir: string) {
+  const pending = new Map<string, string>();
+  for (const [slot, entry] of cache.get(dir) ?? []) if (entry.pending) pending.set(slot, entry.name);
+  try {
+    for (const slot of readdirSync(dir)) {
+      if (!/^(0|[1-9]\d{0,2})$/.test(slot) || Number(slot) >= capacity) continue;
+      try {
+        const [name] = readdirSync(join(dir, slot));
+        if (name && statSync(join(dir, slot, name, "pending")).isDirectory()) pending.set(slot, name);
+      } catch (error) {
+        if (code(error) !== "ENOENT") throw error;
+      }
+    }
+  } catch (error) {
+    if (code(error) !== "ENOENT")
+      logger.warn("Cannot list private decision edits", { cause: error instanceof Error ? error.name : "unknown" });
+  }
+  return pending;
+}
+
 export function retryDecisionEdits(
   scope: Scope,
   accepting: () => boolean,
-  observe: (e: Evidence, scope: Scope) => void,
+  observe: (e: DecisionEditEvidence, scope: Scope) => void,
 ) {
   let remaining = 20;
   for (const instance of scope.instanceAliases) {
     const dir = directory(scope.accountId, instance);
-    const pending = volatile.get(dir);
-    const entries = new Set<string>();
-    // Bound enumeration too. A large backlog must not be copied into the socket loop.
-    if (pending)
-      for (const name of pending) {
-        entries.add(name);
-        if (entries.size === remaining) break;
-      }
-    try {
-      if (entries.size < remaining) {
-        const handle = opendirSync(dir);
-        try {
-          while (entries.size < remaining) {
-            const entry = handle.readSync();
-            if (!entry) break;
-            if (marker.test(entry.name)) entries.add(entry.name);
-          }
-        } finally {
-          handle.closeSync();
-        }
-      }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT")
-        logger.warn("Cannot list private decision edits", { cause: error instanceof Error ? error.name : "unknown" });
-    }
-
-    for (const name of entries) {
-      const match = marker.exec(name);
+    for (const [slot, name] of pendingEdits(dir)) {
+      const match = stored.exec(name);
       if (!match) continue;
       if (!accepting()) return false;
-      remaining--;
       const [, id, channel, ts] = match;
+      const evidence = { id, channel, ts };
       try {
-        // Use the live aliases and the original exact-match SQL. A duplicate after a crash
-        // cannot rearm a settled receipt. A thrown write leaves the marker for the next tick.
-        observe({ id, channel, ts }, scope);
-        pending?.delete(name);
-        rmdirSync(join(dir, name));
+        observe(evidence, scope);
+        releaseDecisionEdit({ dir, slot, name, evidence });
       } catch (error) {
-        // A busy router would also block the ordinary claim that follows this batch.
         if (isBusyError(error)) return false;
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT")
-          logger.warn("Private decision edit retry deferred", {
-            cause: error instanceof Error ? error.name : "unknown",
-          });
+        logger.warn("Private decision edit retry deferred", { cause: error instanceof Error ? error.name : "unknown" });
       }
+      if (--remaining === 0) return true;
     }
-    if (pending?.size === 0) volatile.delete(dir);
-    if (!remaining) break;
   }
   return true;
 }

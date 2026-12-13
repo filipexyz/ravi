@@ -12,7 +12,13 @@ import { runThreadMutation } from "../../threads/schema-fence.js";
 import { logger } from "../../utils/logger.js";
 import { SlackApiError, SlackTransportError, type SlackWebApiClient } from "./client.js";
 import "./grantors.js";
-import { retryDecisionEdits } from "./decision-edit-retry.js";
+import {
+  type DecisionEditEvidence,
+  issuedDecisionEdit,
+  releaseDecisionEdit,
+  reserveDecisionEdit,
+  retryDecisionEdits,
+} from "./decision-edit-retry.js";
 import { decisionOriginLink, originBlock, privateCardLayout } from "./decision-origin.js";
 import type { SlackThreadLifecycleRecord } from "./thread-lifecycle-store.js";
 import type { SlackEventPayload, SlackSocketEnvelope } from "./types.js";
@@ -20,7 +26,7 @@ import type { SlackEventPayload, SlackSocketEnvelope } from "./types.js";
 const MAX_ATTEMPTS = 5;
 const backoff = (attempts: number) => 60_000 * 2 ** Math.min(attempts, 4);
 
-type Scope = { accountId: string; instanceAliases: readonly string[] };
+type Scope = { accountId: string; connectionInstanceId?: string; instanceAliases: readonly string[] };
 type Client = Pick<SlackWebApiClient, "postMessage" | "postEphemeral" | "updateMessage">;
 interface Presentation {
   id: string;
@@ -209,8 +215,6 @@ function verifiedReceipt(decision: Decision, row: Presentation, scope: Scope) {
   return binding;
 }
 
-const refreshBlockPrefix = "ravi_decision_refresh_";
-
 /**
  * A closing edit may have overtaken this upgrade, even if Slack lost the reply.
  * Invalidate *its* claim as well as any closed receipt. Only the presentation is
@@ -254,7 +258,12 @@ function settleRefresh(row: Presentation, uncertain: boolean, limitedUntil: numb
 
 /** A timed-out request may still apply later. Treat its exact Slack edit as
  * evidence to reconcile, never as authority to answer or choose a destination. */
-export function decisionRefreshEvidence(event: SlackEventPayload, local?: { botId: string; userId: string } | null) {
+export function decisionRefreshEvidence(
+  event: SlackEventPayload,
+  account: string,
+  instance: string,
+  local?: { botId: string; userId: string } | null,
+) {
   if (
     event.type !== "message" ||
     event.subtype !== "message_changed" ||
@@ -273,16 +282,10 @@ export function decisionRefreshEvidence(event: SlackEventPayload, local?: { botI
   )
     return;
   const marker = (message.blocks[1] as { block_id?: unknown } | undefined)?.block_id;
-  if (typeof marker !== "string" || !marker.startsWith(refreshBlockPrefix)) return;
-  const id = marker.slice(refreshBlockPrefix.length);
-  if (!/^[a-f0-9-]{36}$/.test(id)) return;
-  return { id, channel: event.channel, ts: message.ts };
+  return issuedDecisionEdit(account, instance, marker, event.channel, message.ts);
 }
 
-export function observeDecisionRefresh(
-  evidence: NonNullable<ReturnType<typeof decisionRefreshEvidence>>,
-  scope: Scope,
-) {
+export function observeDecisionRefresh(evidence: DecisionEditEvidence, scope: Scope) {
   if (!scope.instanceAliases.length) return;
   // No await or callback while this connection has a different timeout. Both the ACK
   // path and the retry batch must yield to a second writer instead of blocking the socket.
@@ -331,8 +334,9 @@ async function refreshOpenReceipt(decision: Decision, row: Presentation, scope: 
     return;
   let uncertain = false;
   let limitedUntil = 0;
+  let issued: ReturnType<typeof reserveDecisionEdit>;
   try {
-    if (!row.message_id || !row.conversation || !row.visible_option_ids) return;
+    if (!row.message_id || !row.conversation || !row.visible_option_ids || !row.instance_id) return;
     const binding = verifiedReceipt(decision, row, scope);
     if (!binding) return;
     const link = originLink(binding);
@@ -346,15 +350,20 @@ async function refreshOpenReceipt(decision: Decision, row: Presentation, scope: 
         .get(row.decision_id, row.revision, decision.ownerId)
     )
       return;
+    issued = reserveDecisionEdit(scope.accountId, scope.connectionInstanceId ?? row.instance_id, {
+      id: row.id,
+      channel: row.conversation,
+      ts: row.message_id,
+    });
+    if (!issued) return;
+    const { blockId } = issued;
     uncertain = true;
     const receipt = await client.updateMessage({
       signal: AbortSignal.timeout(30_000),
       channel: row.conversation,
       ts: row.message_id,
       text: "Decisão para você",
-      blocks: card.blocks.map((block, index) =>
-        index === 1 ? { ...block, block_id: refreshBlockPrefix + row.id } : block,
-      ),
+      blocks: card.blocks.map((block, index) => (index === 1 ? { ...block, block_id: blockId } : block)),
     });
     if (receipt.channel !== row.conversation || receipt.ts !== row.message_id || receipt.messageId !== row.message_id)
       throw new Error("Slack returned a different decision receipt during refresh");
@@ -365,6 +374,7 @@ async function refreshOpenReceipt(decision: Decision, row: Presentation, scope: 
     throw error;
   } finally {
     settleRefresh(row, uncertain, limitedUntil);
+    if (issued && (!uncertain || limitedUntil)) releaseDecisionEdit(issued.reservation);
   }
 }
 

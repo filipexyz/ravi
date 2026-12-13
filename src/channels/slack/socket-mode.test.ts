@@ -1,3 +1,4 @@
+import { reserveDecisionEdit } from "./decision-edit-retry.js";
 import * as presentations from "./decision-presentations.js";
 import { SLACK_LINK_OPEN_ACTION_ID } from "./link-open.js";
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
@@ -5040,7 +5041,7 @@ describe("Slack Socket Mode foreign bot intake", () => {
       });
       const id = "11111111-2222-4333-8444-555555555555";
       const ts = "1713000105.000100";
-      const marker = "ravi_decision_refresh_" + id;
+      const marker = reserveDecisionEdit(SLUG, SLUG, { id, channel: "D123", ts })!.blockId;
       try {
         for (const [envelope_id, channel, block_id] of [
           ["other", "C123", marker],
@@ -5081,6 +5082,11 @@ describe("Slack Socket Mode foreign bot intake", () => {
     service.warmLocalBotIdentity();
     await flushBackgroundWork();
     const observe = spyOn(presentations, "observeDecisionRefresh").mockImplementation(() => {});
+    const marker = reserveDecisionEdit(SLUG, SLUG, {
+      id: "11111111-2222-4333-8444-555555555555",
+      channel: "D123",
+      ts: "1713000105.000100",
+    })!.blockId;
     const acks: string[] = [];
     try {
       for (const [user, bot_id] of [
@@ -5096,7 +5102,7 @@ describe("Slack Socket Mode foreign bot intake", () => {
             ts: "1713000105.000100",
             user,
             bot_id,
-            blocks: [{}, { block_id: "ravi_decision_refresh_11111111-2222-4333-8444-555555555555" }],
+            blocks: [{}, { block_id: marker }],
           },
         };
         await service.handleEnvelope({ envelope_id: user + bot_id, type: "events_api", payload: { event } }, (id) => {

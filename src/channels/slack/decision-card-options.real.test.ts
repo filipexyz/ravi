@@ -3,9 +3,14 @@
  * check of who may click (owner, stranger, homonym, agent identity, unknown sender, conversation, card origin, button
  * position) and the daemon's recorded-click match, each one with its own case.
  */
-import { existsSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { deferDecisionEdit, retryDecisionEdits } from "./decision-edit-retry.js";
+import {
+  deferDecisionEdit,
+  issuedDecisionEdit,
+  reserveDecisionEdit,
+  retryDecisionEdits,
+} from "./decision-edit-retry.js";
 import { migrateDecisions } from "../../decisions/schema.js";
 import { Database } from "bun:sqlite";
 import { sleep } from "bun";
@@ -1192,12 +1197,15 @@ describe("one private decision in the thread, conversation and Home", () => {
   it("retains one scoped retry in memory if the state directory cannot accept a marker", () => {
     const path = join(state!, "slack-decision-edits");
     const evidence = { id: "11111111-2222-4333-8444-555555555555", channel: "D123", ts: ROOT_TS };
+    const { reservation } = reserveDecisionEdit(INSTANCE, INSTANCE, evidence)!;
+    renameSync(path, path + ".offline");
     writeFileSync(path, "");
     try {
-      deferDecisionEdit(INSTANCE, INSTANCE, evidence);
-      deferDecisionEdit(INSTANCE, INSTANCE, evidence);
+      deferDecisionEdit(reservation);
+      deferDecisionEdit(reservation);
     } finally {
       unlinkSync(path);
+      renameSync(path + ".offline", path);
     }
     const seen: unknown[] = [];
     const observe = (item: unknown) => {
@@ -1213,17 +1221,21 @@ describe("one private decision in the thread, conversation and Home", () => {
 
   function pendingEdits() {
     const root = join(state!, "slack-decision-edits");
-    return existsSync(root) ? readdirSync(root).flatMap((key) => readdirSync(join(root, key))) : [];
+    return existsSync(root)
+      ? readdirSync(root, { recursive: true }).filter((name) => String(name).endsWith("/pending"))
+      : [];
   }
 
   it("drains a bounded batch of edit markers across aliases without dropping the rest", () => {
     const aliases = [INSTANCE, "another"];
     for (let i = 0; i < 25; i++)
-      deferDecisionEdit(INSTANCE, aliases[i % 2]!, {
-        id: "11111111-2222-4333-8444-555555555555",
-        channel: "D123",
-        ts: "1713000105." + String(100 + i),
-      });
+      deferDecisionEdit(
+        reserveDecisionEdit(INSTANCE, aliases[i % 2]!, {
+          id: "11111111-2222-4333-8444-555555555555",
+          channel: "D123",
+          ts: "1713000105." + String(100 + i),
+        })!.reservation,
+      );
     const seen = new Set<string>();
     const tick = () =>
       retryDecisionEdits(
@@ -1265,6 +1277,154 @@ describe("one private decision in the thread, conversation and Home", () => {
     };
     return { ...f, dm, event };
   }
+
+  it("N8 authenticates issuance before storage on a cold connection even when lookup fails", async () => {
+    const { event, client, edits, dm } = await interruptedUpgrade();
+    await reconcilePrivateDecisions(scope, client);
+    due();
+    await reconcilePrivateDecisions(scope, client);
+    const deliver = editObserver(INSTANCE, INSTANCE, true);
+    const acks: string[] = [];
+    const ack = (id: string) => {
+      acks.push(id);
+    };
+    const marker = String((event.message.blocks![1] as { block_id: string }).block_id);
+    const id = marker.slice("ravi_decision_refresh_".length).split("_")[0]!;
+    const root = join(state!, "slack-decision-edits");
+    const before = readdirSync(root, { recursive: true }).sort();
+    for (const [key, block_id] of [
+      ["unsigned", "ravi_decision_refresh_" + id],
+      ["unknown", marker.slice(0, -1) + (marker.endsWith("0") ? "1" : "0")],
+    ] as const)
+      await deliver(key, { ...event, message: { ts: dm.ts, blocks: [{}, { block_id }] } }, ack);
+    await deliver("time", { ...event, message: { ...event.message, ts: ROOT_TS } }, ack);
+    await deliver("channel", { ...event, channel: "D999" }, ack);
+    await editObserver("different", INSTANCE, true)("account", event, ack);
+    await editObserver(INSTANCE, "different", true)("instance", event, ack);
+    expect(acks).toEqual(["unsigned", "unknown", "time", "channel", "account", "instance"]);
+    expect(readdirSync(root, { recursive: true }).sort()).toEqual(before);
+    expect(pendingEdits()).toHaveLength(0);
+    await deliver("genuine", event, ack);
+    await deliver("duplicate", event, ack);
+    expect(acks.slice(6)).toEqual(["genuine", "duplicate"]);
+    expect(pendingEdits()).toHaveLength(1);
+    await reconcilePrivateDecisions(scope, client);
+    await deliver("replay", event, ack);
+    await reconcilePrivateDecisions(scope, client);
+    expect(pendingEdits()).toHaveLength(0);
+    expect(edits).toHaveLength(3);
+    expect(edits.at(-1)).toMatchObject({ channel: dm.channel, ts: dm.ts });
+  });
+
+  it("N8 keeps the single issued edit in memory across simultaneous configuration and disk failure", async () => {
+    const { event, client, edits, dm } = await interruptedUpgrade();
+    await reconcilePrivateDecisions(scope, client);
+    due();
+    await reconcilePrivateDecisions(scope, client);
+    const path = join(state!, "slack-decision-edits");
+    const deliver = editObserver(INSTANCE, INSTANCE, true);
+    const acks: string[] = [];
+    const ack = (id: string) => {
+      acks.push(id);
+    };
+    renameSync(path, path + ".offline");
+    writeFileSync(path, "");
+    try {
+      await deliver("wrong", { ...event, message: { ...event.message, ts: ROOT_TS } }, ack);
+      await deliver("issued", event, ack);
+      expect(acks).toEqual(["wrong", "issued"]);
+    } finally {
+      unlinkSync(path);
+      renameSync(path + ".offline", path);
+    }
+    expect(pendingEdits()).toHaveLength(0);
+    await reconcilePrivateDecisions(scope, client);
+    await reconcilePrivateDecisions(scope, client);
+    expect(edits).toHaveLength(3);
+    expect(edits.at(-1)).toMatchObject({ channel: dm.channel, ts: dm.ts });
+    expect(JSON.stringify(edits)).not.toContain("actions");
+  });
+
+  it("N8 reserves capacity before updating and preserves the last genuine confirmation at saturation", async () => {
+    const { event, client, edits, dm, posts, decision } = await interruptedUpgrade();
+    await reconcilePrivateDecisions(scope, client);
+    due();
+    await reconcilePrivateDecisions(scope, client);
+    const saved = getDecision(decision.id);
+    const other = { id: "11111111-2222-4333-8444-555555555555", channel: "D123", ts: ROOT_TS };
+    for (let i = 1; i < 200; i++) {
+      const reserved = reserveDecisionEdit(INSTANCE, INSTANCE, { ...other, ts: "1713000105." + String(100 + i) })!;
+      deferDecisionEdit(reserved.reservation);
+    }
+    expect(pendingEdits()).toHaveLength(199);
+    expect(reserveDecisionEdit(INSTANCE, INSTANCE, other)).toBeUndefined();
+    expect(reserveDecisionEdit("other", INSTANCE, other)).toBeDefined();
+    const acks: string[] = [];
+    await editObserver(INSTANCE, INSTANCE, true)("last", event, (id) => {
+      acks.push(id);
+    });
+    expect(acks).toEqual(["last"]);
+    expect(pendingEdits()).toHaveLength(200);
+    expect(reserveDecisionEdit(INSTANCE, INSTANCE, other)).toBeUndefined();
+    for (let i = 0; i < 11; i++) await reconcilePrivateDecisions(scope, client);
+    expect(edits).toHaveLength(3);
+    expect(edits.at(-1)).toMatchObject({ channel: dm.channel, ts: dm.ts });
+    expect(getDecision(decision.id)).toEqual(saved);
+    expect(posts).toHaveLength(2);
+    expect(pendingEdits()).toHaveLength(0);
+    const reused = reserveDecisionEdit(INSTANCE, INSTANCE, other)!;
+    expect(reused).toBeDefined();
+    const old = String((event.message.blocks![1] as { block_id: string }).block_id);
+    expect(issuedDecisionEdit(INSTANCE, INSTANCE, old, dm.channel, dm.ts)).toBeUndefined();
+    expect(issuedDecisionEdit(INSTANCE, INSTANCE, reused.blockId, other.channel, other.ts)).toBeDefined();
+  }, 15000);
+
+  it("N8 limits memory retention and skips only the optional upgrade when full", async () => {
+    const { client, posts, edits, decision } = await fixture("D123");
+    await reconcilePrivateDecisions(scope, client);
+    team();
+    markForUpgrade();
+    const slots = Array.from(
+      { length: 200 },
+      (_, i) =>
+        reserveDecisionEdit(INSTANCE, INSTANCE, {
+          id: "11111111-2222-4333-8444-555555555555",
+          channel: "D123",
+          ts: "1713000105." + String(100 + i),
+        })!.reservation,
+    );
+    await reconcilePrivateDecisions(scope, client);
+    expect(edits).toHaveLength(0);
+    const path = join(state!, "slack-decision-edits");
+    renameSync(path, path + ".offline");
+    writeFileSync(path, "");
+    try {
+      for (const slot of slots) {
+        deferDecisionEdit(slot);
+        deferDecisionEdit(slot);
+      }
+    } finally {
+      unlinkSync(path);
+      renameSync(path + ".offline", path);
+    }
+    expect(pendingEdits()).toHaveLength(0);
+    const seen: string[] = [];
+    for (let i = 0; i < 11; i++)
+      retryDecisionEdits(
+        scope,
+        () => true,
+        ({ ts }) => {
+          seen.push(ts);
+        },
+      );
+    expect(seen).toHaveLength(200);
+    expect(new Set(seen).size).toBe(200);
+    answerDecisionRecord(decision.id, "private answer");
+    await reconcilePrivateDecisions(scope, client);
+    expect(edits).toHaveLength(1);
+    expect(JSON.stringify(edits)).not.toContain("actions");
+    expect(posts).toHaveLength(2);
+  }, 15000);
 
   for (const variant of ["matching", "source", "origin", "both"] as const)
     it("B2 validates inbound origin on the repaired receipt, " + variant, async () => {

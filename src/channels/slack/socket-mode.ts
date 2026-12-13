@@ -107,7 +107,7 @@ import {
   DEFAULT_OWNER_HOME_LAYOUT,
   type OwnerHomeDecisions,
 } from "../../ops/owner-home.js";
-import { deferDecisionEdit } from "./decision-edit-retry.js";
+import { deferDecisionEdit, releaseDecisionEdit } from "./decision-edit-retry.js";
 import {
   decisionRefreshEvidence,
   guardDecisionHome,
@@ -1229,21 +1229,22 @@ export class SlackSocketModeService {
     const envelopeId = cleanSlackId(envelope.envelope_id);
     const messageEvent = envelopeEvent(envelope);
     // Only marked edits need an account lookup. Retain failed observations before normal ACK.
-    const evidence =
+    const accountId = this.options.accountId;
+    const instanceId = this.options.instanceId ?? accountId;
+    const reservation =
       envelopeId &&
       envelope.type === "events_api" &&
       messageEvent &&
-      decisionRefreshEvidence(messageEvent, this.localBotIdentity);
-    if (evidence) {
-      const accountId = this.options.accountId;
-      const instanceId = this.options.instanceId ?? accountId;
+      decisionRefreshEvidence(messageEvent, accountId, instanceId, this.localBotIdentity);
+    if (reservation) {
       let stage = "config";
       try {
         const instanceAliases = resolveSlackInstanceAliases(this.getRouterConfig(), instanceId).scopedAliases;
         stage = "write";
-        observeDecisionRefresh(evidence, { accountId, instanceAliases });
+        observeDecisionRefresh(reservation.evidence, { accountId, instanceAliases });
+        releaseDecisionEdit(reservation);
       } catch (error) {
-        deferDecisionEdit(accountId, instanceId, evidence);
+        deferDecisionEdit(reservation);
         log.warn("Deferred a private decision edit", {
           stage,
           cause: error instanceof Error ? error.name : "unknown",
@@ -1934,6 +1935,7 @@ export class SlackSocketModeService {
           await reconcilePrivateDecisions(
             {
               accountId: this.options.accountId,
+              connectionInstanceId: this.options.instanceId ?? this.options.accountId,
               instanceAliases: resolveSlackInstanceAliases(
                 this.getRouterConfig(),
                 this.options.instanceId ?? this.options.accountId,
