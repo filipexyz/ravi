@@ -1226,6 +1226,147 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
         },
       );
 
+      it.each(["ack", "withdraw"] as const)("keeps one same-caller notice across expired leases (%s)", async (mode) => {
+        const calls: string[] = [];
+        let original!: RuntimeLaunchPrompt;
+        let confirm!: () => void;
+        const s = scenario({
+          ordinaryResume: true,
+          partialStop: true,
+          onPublish: async (name, id, payload, ack) => {
+            if (name !== sessionName) return;
+            const m = payload!._daemonRestartResume!;
+            calls.push([m.restartEpoch, m.sessionKey, m.noticeOnly ? "notice" : "work", id ?? "caller"].join("/"));
+            if (calls.length === 1) {
+              original = payload!;
+              confirm = ack!;
+              throw new Error("notice waiting for ACK");
+            }
+          },
+        });
+        await s.boot("caller");
+        await s.tick(true);
+        await s.boot("caller");
+        expect(s.events.filter((e) => e !== "notice")).toEqual([]);
+        expect(calls).toEqual(["new-1/" + sessionKey + "/notice/caller"]);
+        expect(dbListPendingRestartAcks()).toMatchObject([{ restartEpoch: "new-1", sessionKey }]);
+        if (mode === "ack") {
+          await s.f.publish(sessionName, original);
+          confirm();
+        } else {
+          heartbeatRuntimeBootEpoch({
+            bootEpoch: "new-2",
+            heartbeatAt: s.now + 180000,
+            leaseExpiresAt: s.now + 4200000,
+          });
+          s.advance(3600001);
+        }
+        await s.tick();
+        if (mode === "withdraw") {
+          await s.f.publish(sessionName, original);
+          confirm();
+        }
+        await s.boot("other");
+        await s.tick();
+        expect(s.f.messages.length).toBe(mode === "ack" ? 1 : 0);
+        expect(s.events).toEqual([]);
+        expect(calls).toHaveLength(1);
+        expect(dbListPendingRestartAcks()).toEqual([]);
+        expect(dbHasDaemonRestartResumeDelivery("new-1", sessionKey)).toBe(mode === "ack");
+        expect(dbHasDaemonRestartResumeDelivery("new-2", sessionKey)).toBe(false);
+      });
+
+      it.each(["ack", "withdraw", "refuse"] as const)(
+        "retains ordinary orphan task ownership across boots (%s)",
+        async (mode) => {
+          const calls: string[] = [];
+          let original!: RuntimeLaunchPrompt;
+          let confirm!: () => void;
+          const s = scenario({
+            partialStop: true,
+            expired: true,
+            task: true,
+            onPublish: async (name, id, payload, ack) => {
+              if (name !== sessionName) return;
+              calls.push(id?.split(":")[0] ?? "notice");
+              if (!id?.startsWith("orphan:")) return;
+              original = payload!;
+              confirm = ack!;
+              if (mode === "refuse") throw Object.assign(new Error("never sent"), { mayHaveRun: false });
+              throw new Error("orphan waiting for ACK");
+            },
+          });
+          await s.boot("other");
+          await s.boot("other");
+          if (mode !== "refuse") {
+            expect(calls).toEqual(["orphan"]);
+            expect(reports()).toEqual([]);
+            if (mode === "ack") confirm();
+            else {
+              heartbeatRuntimeBootEpoch({
+                bootEpoch: "new-2",
+                heartbeatAt: s.now + 180000,
+                leaseExpiresAt: s.now + 4200000,
+              });
+              s.advance(3600001);
+            }
+            await s.tick();
+            if (mode === "withdraw") {
+              await s.f.publish(sessionName, original);
+              confirm();
+              expect(s.f.messages).toEqual([]);
+            }
+          }
+          await s.boot("other");
+          await s.tick();
+          expect(calls).toEqual(mode === "ack" ? ["orphan"] : ["orphan", "native-task"]);
+          expect(reports()).toEqual([
+            {
+              id: "lost",
+              owner: sessionKey,
+              epoch: mode === "withdraw" ? "new-2" : "new-1",
+              reason: mode === "ack" ? "reported_by_restart_turn" : "daemon_restart",
+            },
+          ]);
+          expect(dbListPendingRestartAcks()).toEqual([]);
+        },
+      );
+
+      it.each([true, false])(
+        "keeps only independent queued work when a leased turn completes (approval %s)",
+        async (approval) => {
+          const s = scenario({
+            partialStop: true,
+            approval,
+            onPublish: async (name) => {
+              if (name === "other" && !approval)
+                terminalizeRuntimeTurnAttempt({
+                  attemptId: s.f.attemptId,
+                  status: "complete",
+                  completedAt: s.now + 1000,
+                });
+            },
+          });
+          if (approval) dbObserveUpdateApproval(s.f.snapshot.restartEpoch, sessionKey);
+          ordinarySnapshot(s.now, true);
+          await s.boot("other");
+          if (approval) {
+            s.pending();
+            terminalizeRuntimeTurnAttempt({ attemptId: s.f.attemptId, status: "complete", completedAt: s.now + 1000 });
+            await s.tick(true);
+            s.pending();
+            s.settle();
+            await s.tick();
+          } else await s.tick(true);
+          await s.boot("other");
+          await s.tick();
+          expect(s.events).toEqual(["queue"]);
+          expect(s.f.messages.map((m) => m.message.content)).toEqual(["queued"]);
+          expect(dbGetDaemonRestartResumeDelivery("new-1", sessionKey)?.decisionReason).toBe("pending_only");
+          expect(getRuntimeRecoveryClaimByCandidate("attempt:" + s.f.attemptId)).toBeNull();
+        },
+      );
+
       it.each([false, true])("binds the newest attempt regardless of boot order (older boot %s)", async (olderBoot) => {
         const s = scenario({ partialStop: true });
         const first = getRuntimeTurnAttempt(s.f.attemptId)!;
