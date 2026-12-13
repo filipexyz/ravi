@@ -8,6 +8,8 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import {
   copyFileSync,
   existsSync,
+  linkSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -371,11 +373,20 @@ elif sys.argv[1] == "ping":
         if (home / "pm2.pid").exists(): break
         time.sleep(.01)
     else: sys.exit(1)
+elif sys.argv[1] == "late-app":
+    for _ in range(1200):
+        if os.getppid() != int(sys.argv[2]): break
+        time.sleep(.01)
+    else: sys.exit(1)
+    time.sleep(.3)
+    pathlib.Path(os.environ["LATE_APP_REPORT"]).write_text("home present" if home.is_dir() else "home removed")
 else:
     server = socket.socket(socket.AF_UNIX)
     server.bind(str(home / "rpc.sock"))
     server.listen()
-    app = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(12)"])
+    late = "LATE_APP_REPORT" in os.environ
+    app = subprocess.Popen([sys.executable, __file__, "late-app", str(os.getpid())] if late else
+                           [sys.executable, "-c", "import time; time.sleep(12)"])
     (home / "pids").mkdir(exist_ok=True)
     (home / "pids" / "app.pid").write_text(str(app.pid))
     (home / "pm2.pid").write_text(str(os.getpid()))
@@ -383,8 +394,9 @@ else:
         if stop.exists(): break
         time.sleep(.01)
     time.sleep(.05)
-    app.terminate()
-    app.wait()
+    if not late:
+        app.terminate()
+        app.wait()
 `,
     { mode: 0o755 },
   );
@@ -426,6 +438,58 @@ describe("isolated PM2 teardown", () => {
     },
     15_000,
   );
+
+  it("keeps the home until an app that outlives its manager exits", () => {
+    const fixture = createIsolatedPm2(fakeManager());
+    const report = join(stateDir, "late-app.txt");
+    try {
+      expect(fixture.pm2Command(["ping"], { LATE_APP_REPORT: report }).status).toBe(0);
+      const app = Number(readFileSync(join(fixture.pm2Home, "pids", "app.pid")));
+      fixture.cleanup();
+      expect(processExitState(app)).toBe("exited");
+      expect(readFileSync(report, "utf8")).toBe("home present");
+      expect(existsSync(fixture.pm2Home)).toBe(false);
+    } finally {
+      fixture.cleanup();
+    }
+  }, 15_000);
+
+  it("refuses a replaced socket without pm2.pid and preserves the other manager", () => {
+    const cli = fakeManager();
+    const own = createIsolatedPm2(cli);
+    const other = createIsolatedPm2(cli);
+    const socket = join(own.pm2Home, "rpc.sock");
+    const replacement = join(other.pm2Home, "rpc.sock");
+    const held = join(own.pm2Home, "original.sock");
+    try {
+      expect(own.pm2Command(["ping"]).status).toBe(0);
+      expect(other.pm2Command(["ping"]).status).toBe(0);
+      const pid = Number(readFileSync(join(other.pm2Home, "pm2.pid")));
+      const inode = lstatSync(replacement).ino;
+      rmSync(join(own.pm2Home, "pm2.pid"));
+      renameSync(socket, held);
+      try {
+        // Same home and cached PID. Only the socket identity changes.
+        linkSync(replacement, socket);
+        expect(own.cleanup).toThrow("manager changed");
+        expect(lstatSync(socket).ino).toBe(inode);
+        expect(existsSync(join(own.pm2Home, "stop"))).toBe(false);
+        expect(existsSync(join(other.pm2Home, "stop"))).toBe(false);
+        expect(processExitState(pid)).toBe("present");
+      } finally {
+        if (existsSync(held)) renameSync(held, socket);
+      }
+      own.cleanup();
+      expect(lstatSync(replacement).ino).toBe(inode);
+      expect(processExitState(pid)).toBe("present");
+    } finally {
+      try {
+        own.cleanup();
+      } finally {
+        other.cleanup();
+      }
+    }
+  }, 15_000);
 
   it("pins the new manager after an explicit stop and restart", () => {
     const fixture = createIsolatedPm2(fakeManager());
