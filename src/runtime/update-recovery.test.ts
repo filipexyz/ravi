@@ -24,6 +24,8 @@ import {
   dbCreateAgent,
   dbGetContext,
   dbListDeferredUpdateQueues,
+  dbListPendingRestartAcks,
+  dbGetDaemonRestartPendingMessages,
   getDb,
   dbGetDaemonRestartSessionSnapshot,
   dbRecordDaemonRestartSessionSnapshot,
@@ -31,7 +33,7 @@ import {
   dbMarkDaemonRestartResumeDelivered,
   dbUpsertDaemonRestartEpoch,
 } from "../router/router-db.js";
-import { SessionPromptPublishTimeoutError } from "../omni/session-stream.js";
+import { publishSessionPromptWithRetry, SessionPromptPublishTimeoutError } from "../omni/session-stream.js";
 import { renameSessionName, getOrCreateSession } from "../router/sessions.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import {
@@ -882,10 +884,209 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
     function lost(key = sessionKey) {
       return getDb()
         .query(
-          "SELECT json_extract(payload_json,'$.taskId') AS id, json_extract(payload_json,'$.reason') AS reason FROM session_events WHERE event_type='background_task.lost' AND session_key=?",
+          "SELECT json_extract(payload_json,'$.taskId') AS id, json_extract(payload_json,'$.reason') AS reason FROM session_events WHERE event_type='background_task.lost' AND session_key=? ORDER BY id",
         )
         .all(key);
     }
+    describe("restart acknowledgement boundaries", () => {
+      function newTask(id: string, at: number, agentId = "dev") {
+        recordSessionEvent({
+          sessionKey,
+          sessionName,
+          agentId,
+          eventType: "background_task.started",
+          eventGroup: "session",
+          timestamp: at,
+          payloadJson: { taskId: id },
+        });
+      }
+      it.each(["rename", "transfer"] as const)("checks the accepted owner during %s before ACK", async (mode) => {
+        let cut: unknown;
+        const s = scenario({
+          approval: true,
+          successor: true,
+          task: true,
+          onPublish: async (name, id) => {
+            if (name === sessionName && id?.startsWith("update:")) {
+              if (mode === "rename") renameSessionName(sessionKey, "renamed");
+              else getDb().query("UPDATE sessions SET agent_id='main' WHERE session_key=?").run(sessionKey);
+              if (mode === "rename") newTask("other-owner", s.now - 1, "main");
+            }
+            if (name === "peer" && !cut) {
+              cut = { receipt: dbHasDaemonRestartResumeDelivery(s.f.snapshot.restartEpoch, sessionKey), tasks: lost() };
+              if (mode === "rename") {
+                newTask("new", s.now + 1);
+                await s.boot("other");
+              }
+            }
+          },
+        });
+        await s.boot();
+        peer(s.f.snapshot.stoppedAt + 1);
+        s.settle();
+        await s.tick();
+        const old = { id: "lost", reason: "reported_by_restart_turn" };
+        expect(cut).toEqual({ receipt: true, tasks: mode === "rename" ? [old] : [] });
+        expect(lost()).toEqual(mode === "rename" ? [old, { id: "new", reason: "daemon_restart" }] : []);
+        expect(s.events).toEqual(mode === "rename" ? ["queue", "task"] : ["queue"]);
+      });
+      for (const failure of ["receipt", "task"] as const) {
+        it.each(["same", "next", "during"] as const)(
+          "repairs only the SQLite " + failure + " after rollback on %s boot",
+          async (mode) => {
+            const s = scenario({ approval: true, successor: true, task: true });
+            await s.boot();
+            s.settle();
+            const target = failure === "receipt" ? "daemon_restart_resume_deliveries" : "session_events";
+            const when =
+              failure === "task"
+                ? "WHEN NEW.event_type='background_task.lost'"
+                : "WHEN NEW.session_key='agent:dev:test:update'";
+            getDb().exec(
+              `CREATE TEMP TRIGGER stop_ack BEFORE INSERT ON ${target} ${when} BEGIN SELECT RAISE(ABORT,'fixture interrupted ack'); END`,
+            );
+            try {
+              await s.tick();
+              expect(s.events).toEqual(["queue"]);
+              expect(dbHasDaemonRestartResumeDelivery(s.f.snapshot.restartEpoch, sessionKey)).toBe(false);
+              expect(lost()).toEqual([]);
+              expect(dbListPendingRestartAcks()).toMatchObject([
+                { sessionKey, agentId: "dev", bootStartedAt: s.now + 1 },
+              ]);
+              if (mode === "during") {
+                newTask("new", s.now + 1);
+                await s.boot("other");
+              }
+              await s.tick();
+              expect(s.events).toEqual(["queue"]);
+              expect(lost()).toEqual([]);
+            } finally {
+              getDb().exec("DROP TRIGGER stop_ack");
+            }
+            if (mode === "next") {
+              newTask("new", s.now + 1);
+              await s.boot("other");
+            }
+            await s.tick();
+            expect(dbHasDaemonRestartResumeDelivery(s.f.snapshot.restartEpoch, sessionKey)).toBe(true);
+            expect(dbListPendingRestartAcks()).toEqual([]);
+            expect(s.attempts.filter((id) => id.startsWith("update:"))).toHaveLength(1);
+            expect(s.events).toEqual(mode !== "same" ? ["queue", "task"] : ["queue"]);
+            expect(lost()).toContainEqual({ id: "lost", reason: "reported_by_restart_turn" });
+            expect(lost()).toHaveLength(mode !== "same" ? 2 : 1);
+            await s.boot("other");
+            await s.tick();
+            expect(s.events).toHaveLength(mode !== "same" ? 2 : 1);
+          },
+        );
+      }
+      for (const expired of [true, false]) {
+        it.each(["closed", "raw", "ack", "setup"] as const)(
+          "preserves the whole publish history through %s expired=" + expired,
+          async (mode) => {
+            const ids: (string | undefined)[] = [];
+            let fallback = 0;
+            const s = scenario({
+              partialStop: true,
+              expired,
+              task: true,
+              onPublish: async (name, id) => {
+                if (name !== sessionName) return;
+                if (!id?.startsWith("orphan:")) {
+                  fallback++;
+                  return;
+                }
+                if (mode === "raw") throw new Error("disconnected");
+                await publishSessionPromptWithRetry(
+                  async (opts) => {
+                    ids.push(opts?.msgID);
+                    if (ids.length === 1) throw new Error("TIMEOUT");
+                    if (mode === "ack") return { duplicate: true };
+                    if (mode === "setup") throw new Error("stream not found");
+                    throw new Error("connection closed");
+                  },
+                  { messageId: id },
+                  {
+                    delay: async () => {},
+                    revalidate: async () => {
+                      throw new Error("setup refused");
+                    },
+                  },
+                );
+              },
+            });
+            await s.boot();
+            if (!expired) await s.tick(true);
+            expect(fallback).toBe(0);
+            expect(s.events).toEqual(mode === "ack" ? ["verify"] : []);
+            expect(lost()).toHaveLength(mode === "ack" ? 1 : 0);
+            expect(dbGetDaemonRestartResumeDelivery(s.f.snapshot.restartEpoch, sessionKey)?.decisionReason).toBe(
+              mode === "ack" ? "verify_continue" : "orphan_unknown",
+            );
+            if (mode !== "raw") expect(ids).toEqual(Array(2).fill("orphan:" + s.f.attemptId));
+            await s.boot("other");
+            expect(fallback).toBe(mode === "ack" ? 0 : 1);
+            expect(ids.length).toBe(mode === "raw" ? 0 : 2);
+          },
+        );
+      }
+      it.each(["connect", "publish"] as const)(
+        "retains a separate successor after orphan failure at %s",
+        async (phase) => {
+          const s = scenario({
+            partialStop: true,
+            expired: true,
+            successor: true,
+            task: true,
+            onPublish: async (_name, id) => {
+              if (id?.startsWith("orphan:"))
+                throw new SessionPromptPublishTimeoutError({
+                  phase,
+                  attempts: phase === "publish" ? 1 : 0,
+                  messageId: id,
+                  waitedMs: 100,
+                  cause: new Error("TIMEOUT"),
+                });
+            },
+          });
+          await s.boot();
+          await s.tick();
+          expect(s.events).toEqual(phase === "connect" ? ["task"] : []);
+          expect(s.f.messages).toHaveLength(0);
+          expect(dbGetDaemonRestartPendingMessages(s.f.snapshot.restartEpoch, sessionKey)).toContainEqual(
+            expect.objectContaining({ pendingId: s.f.successor.pendingId }),
+          );
+          expect(s.attempts.filter((id) => id.startsWith("update:"))).toHaveLength(0);
+        },
+      );
+      it("resets the retry delay after an idle cycle ends before lease expiry", async () => {
+        let remaining = 4;
+        const s = scenario({
+          partialStop: true,
+          successor: true,
+          onPublish: async (name) => {
+            if (name === "peer" && remaining-- > 0) throw new Error("peer unavailable");
+          },
+        });
+        await s.boot();
+        peer(s.now);
+        for (const ms of [5000, 10000, 20000, 40000, 60000]) {
+          expect(s.timers.some((t) => t.ms === ms)).toBe(true);
+          await s.tick();
+        }
+        s.open();
+        await s.tick(true);
+        expect(s.timers.map((t) => t.ms)).toEqual([5000]);
+      });
+      it("skips expired ordinary orphans and native tasks", async () => {
+        const s = scenario({ partialStop: true, expired: true, task: true });
+        getDb().query("UPDATE sessions SET ephemeral=1,expires_at=? WHERE session_key=?").run(Date.now(), sessionKey);
+        await s.boot("other");
+        expect(s.events).toEqual([]);
+        expect(lost()).toEqual([]);
+        expect(dbHasDaemonRestartResumeDelivery("new-1", sessionKey)).toBe(false);
+      });
+    });
     for (const expired of [true, false]) {
       it.each(["connect", "publish", "ack"] as const)(
         "distinguishes orphan reservation from %s (expired=" + expired + ")",

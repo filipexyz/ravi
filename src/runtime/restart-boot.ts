@@ -5,6 +5,10 @@ import { resolveBootRestartReason } from "./restart-reason.js";
 import {
   dbGetSetting,
   dbFinishOrphanReservation,
+  dbCommitRestartAck,
+  dbListPendingRestartAcks,
+  dbSavePendingRestartAck,
+  type PendingRestartAck,
   dbUpdateApprovalObservations,
   dbListDeferredUpdateQueues,
   RESTART_RESUME_WINDOW_MS,
@@ -80,14 +84,49 @@ export async function recoverDaemonRestart(input: {
         .map((s) => s.sessionKey),
     );
   }
-  function recordAcknowledgement(key: string, name: string, epoch: string, record: (onConfirmed: () => void) => void) {
-    const boot = input.bootEpoch ? getRuntimeBootEpoch(input.bootEpoch) : null;
-    record(() => {
-      if (boot) reportRestartTasks(taskStore, boot.startedAt, key, name, epoch);
-    });
-    releasedSessions.add(key);
+  const bootStartedAt = input.bootEpoch ? (getRuntimeBootEpoch(input.bootEpoch)?.startedAt ?? null) : null;
+  const pendingAcks = new Set(dbListPendingRestartAcks());
+  const acknowledgedHere = new Set<string>();
+  const pendingFor = (key: string) => Array.from(pendingAcks).some((ack) => ack.sessionKey === key);
+
+  function hasDelivery(epoch: string, key: string) {
+    return (
+      Array.from(pendingAcks).some((a) => a.restartEpoch === epoch && a.sessionKey === key) ||
+      dbHasDaemonRestartResumeDelivery(epoch, key)
+    );
   }
-  const releasedSessions = new Set<string>();
+
+  function commitAck(ack: PendingRestartAck) {
+    dbCommitRestartAck(ack, () => {
+      if (ack.bootStartedAt !== null)
+        reportRestartTasks(taskStore, ack.bootStartedAt, ack.sessionKey, ack.agentId, ack.restartEpoch);
+    });
+    pendingAcks.delete(ack);
+  }
+
+  function recordAcknowledgement(receipt: Omit<PendingRestartAck, "bootStartedAt" | "deliveredAt">) {
+    const ack = { ...receipt, bootStartedAt, deliveredAt: Date.now() };
+    acknowledgedHere.add(ack.sessionKey);
+    pendingAcks.add(ack);
+    // Journal before the transaction so a process exit immediately after
+    // rollback still leaves the next boot a write-only repair.
+    try {
+      dbSavePendingRestartAck(ack);
+    } catch (error) {
+      log.error("Restart ACK retained in memory only", { sessionKey: ack.sessionKey, error });
+    }
+    commitAck(ack);
+  }
+
+  function repairAcknowledgements() {
+    for (const ack of pendingAcks) {
+      try {
+        commitAck(ack);
+      } catch (error) {
+        log.error("Restart ACK still pending", { restartEpoch: ack.restartEpoch, sessionKey: ack.sessionKey, error });
+      }
+    }
+  }
   const delayedNotices = new Map<string, () => Promise<boolean>>();
   const waitingTasks = new Set<string>();
   let taskRestart: RestartReasonInfo | undefined;
@@ -238,9 +277,7 @@ export async function recoverDaemonRestart(input: {
     skippedQueues?: ReadonlySet<string>,
   ): Promise<void> {
     try {
-      const bootEpoch = input.bootEpoch;
-      const boot = bootEpoch ? getRuntimeBootEpoch(bootEpoch) : null;
-      if (!boot) {
+      if (bootStartedAt === null) {
         // Without this boot's start we cannot tell the dead process's tasks from this one's.
         log.warn("Skipping lost background task recovery: current boot epoch unknown", {
           restartEpoch: restartInfo.restartEpoch,
@@ -252,13 +289,13 @@ export async function recoverDaemonRestart(input: {
         {
           restartEpoch: restartInfo.restartEpoch,
           reason: restartInfo.reason,
-          bootStartedAt: boot.startedAt,
+          bootStartedAt,
           excludeSessionKeys,
-          // The delivery ledger also contains pre-send orphan reservations.
-          hasRestartDelivery: (key) => releasedSessions.has(key),
-          deferredSessionKeys: new Set([...(deferredSessionKeys ?? []), ...unconfirmed]),
+          // The transaction owns task attribution, even while its retry is pending.
+          deferredSessionKeys: new Set([...(deferredSessionKeys ?? []), ...unconfirmed, ...acknowledgedHere]),
           onlySessionKeys,
           holdForApproval: (key) =>
+            pendingFor(key) ||
             delayedNotices.has(key) ||
             queued.has(key) ||
             protectedApproval(key) ||
@@ -352,7 +389,7 @@ export async function recoverDaemonRestart(input: {
         !restartInfo?.updatePredecessorPid && protectedApproval(attempt.sessionKey)
           ? "held"
           : updateAttemptState(attempt, restartInfo?.updatePredecessorPid, restartInfo?.restartEpoch),
-      hasDelivery: dbHasDaemonRestartResumeDelivery,
+      hasDelivery,
       resolveSessionName: resolveOrphanedTurnSessionNameFromStore,
       isTerminalTaskSession: (sessionName, taskId) =>
         shouldSkipRestartResumeForTerminalTaskSession(
@@ -443,25 +480,34 @@ export async function recoverDaemonRestart(input: {
       log.error("Could not record the orphaned turn restart event; not publishing it", { ...context, error });
       return false;
     }
-    const finishReservation = (reason: string, confirmed?: () => void) =>
-      dbFinishOrphanReservation(restartInfo.restartEpoch, attempt.sessionKey, reason, confirmed);
     try {
       log.info("Publishing orphaned turn restart event", context);
       await publishSessionPrompt(sessionName, payload, { messageId: "orphan:" + attempt.attemptId, repeatable: true });
     } catch (error) {
       // The transport retries lost ACKs under one ID. Never submit the
       // claimed turn again or turn its uncertain outcome into a receipt.
-      const uncertain = (error as { mayHaveRun?: boolean } | null)?.mayHaveRun === true;
+      const uncertain = (error as { mayHaveRun?: boolean } | null)?.mayHaveRun !== false;
       if (uncertain) unconfirmed.add(attempt.sessionKey);
-      if (!separateNotice) finishReservation(uncertain ? "orphan_unknown" : "orphan_unsent");
+      if (!separateNotice)
+        dbFinishOrphanReservation(
+          restartInfo.restartEpoch,
+          attempt.sessionKey,
+          uncertain ? "orphan_unknown" : "orphan_unsent",
+        );
       log.error("Failed to publish orphaned turn restart event", { ...context, error });
       return false;
     }
     if (!separateNotice) {
       try {
-        recordAcknowledgement(attempt.sessionKey, sessionName, restartInfo.restartEpoch, (confirmed) =>
-          finishReservation(decisionReason, confirmed),
-        );
+        recordAcknowledgement({
+          restartEpoch: restartInfo.restartEpoch,
+          sessionKey: attempt.sessionKey,
+          sessionName,
+          agentId: attempt.agentId ?? null,
+          deliveryKind,
+          decisionReason,
+          orphan: true,
+        });
       } catch (error) {
         log.error("Could not finalize acknowledged orphan reservation", { ...context, error });
       }
@@ -503,9 +549,11 @@ export async function recoverDaemonRestart(input: {
       requested = false;
       let retry = false;
       try {
+        repairAcknowledgements();
         const failed = new Set<string>();
         const skipped = new Set<string>();
         retry = await revisitApprovalQueues(async (snapshot) => {
+          if (pendingFor(snapshot.sessionKey)) return false;
           try {
             const delivered = await publishRestartResumeEvent(
               snapshot.sessionName,
@@ -516,8 +564,11 @@ export async function recoverDaemonRestart(input: {
               },
               { kind: "active", snapshot, deferredQueue: true },
             );
-            if (delivered) releasedSessions.add(snapshot.sessionKey);
-            else if (!hasOpenTurnApprovalForSession(snapshot.sessionKey, Date.now()))
+            if (
+              !delivered &&
+              !pendingFor(snapshot.sessionKey) &&
+              !hasOpenTurnApprovalForSession(snapshot.sessionKey, Date.now())
+            )
               skipped.add(snapshot.restartEpoch + ":" + snapshot.sessionKey);
             return delivered;
           } catch (error) {
@@ -531,9 +582,10 @@ export async function recoverDaemonRestart(input: {
         // different session publishes. Its queue still precedes the notice.
         const pending = pendingQueueKeys(skipped);
         for (const [key, send] of delayedNotices) {
-          if (pending.has(key) || failed.has(key) || hasOpenTurnApprovalForSession(key, Date.now())) continue;
+          if (pendingFor(key) || pending.has(key) || failed.has(key) || hasOpenTurnApprovalForSession(key, Date.now()))
+            continue;
           try {
-            if (await send()) releasedSessions.add(key);
+            await send();
             delayedNotices.delete(key);
           } catch (error) {
             log.warn("Deferred restart notice unavailable", { sessionKey: key, error });
@@ -549,10 +601,10 @@ export async function recoverDaemonRestart(input: {
         retry = true;
       } finally {
         scheduled = false;
-        if (retry || requested || waitingTasks.size || delayedNotices.size) {
+        if (retry || requested || waitingTasks.size || delayedNotices.size || pendingAcks.size) {
           delay = requested ? 5000 : Math.min(delay * 2, 60000);
           scheduleApprovalQueueRecovery();
-        }
+        } else delay = 5000;
       }
     }, delay);
   }
@@ -590,6 +642,7 @@ export async function recoverDaemonRestart(input: {
       });
       return false;
     }
+    const agentId = snapshot?.agentId ?? getSession(key)?.agentId ?? null;
     const outcome = await deliverDaemonRestartSessionEvent(
       {
         restartEpoch: restartInfo.restartEpoch,
@@ -606,13 +659,10 @@ export async function recoverDaemonRestart(input: {
         resumedSessionNames: options.resumedSessionNames,
       },
       {
-        hasDelivery: dbHasDaemonRestartResumeDelivery,
+        hasDelivery,
         markDelivered:
           plannedUpdate || options.delayedNotice
-            ? (receipt) =>
-                recordAcknowledgement(key, sessionName, restartInfo.restartEpoch, (confirmed) =>
-                  dbMarkDaemonRestartResumeDelivered(receipt, confirmed),
-                )
+            ? (receipt) => recordAcknowledgement({ ...receipt, agentId, orphan: false })
             : dbMarkDaemonRestartResumeDelivered,
         publish:
           plannedUpdate || options.delayedNotice
@@ -680,6 +730,7 @@ export async function recoverDaemonRestart(input: {
     return taskId.startsWith("task-") ? taskId : null;
   }
 
+  repairAcknowledgements();
   await notifyRestartReason();
   scheduleApprovalQueueRecovery();
 }

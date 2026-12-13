@@ -472,6 +472,39 @@ describe("idempotent session prompt publish under a saturated daemon", () => {
     expect(isSessionPromptPublishAckTimeout(timeout.cause)).toBe(true);
   });
 
+  it.each(["closed", "setup", "budget", "confirmed"] as const)(
+    "retains uncertainty through %s after a lost ACK",
+    async (mode) => {
+      const ids: (string | undefined)[] = [];
+      let refreshed = false;
+      const onAck = mock(() => {});
+      const result = await publishSessionPromptWithRetry(
+        async (opts) => {
+          ids.push(opts?.msgID);
+          if (ids.length === 1) throw natsTimeout();
+          if (mode === "closed") throw new Error("connection closed");
+          if (!refreshed) throw new Error("stream not found");
+          return { duplicate: true };
+        },
+        { messageId: "stable", deadlineAt: 5000, onAck },
+        {
+          delay: noDelay,
+          now: () => (refreshed && mode === "budget" ? 5000 : 0),
+          revalidate: async () => {
+            refreshed = true;
+            if (mode === "setup") throw new Error("setup refused");
+          },
+        },
+      ).catch((error: unknown) => error);
+      expect(refreshed).toBe(mode !== "closed");
+      expect(ids).toEqual(Array(mode === "confirmed" ? 3 : 2).fill("stable"));
+      if (mode === "confirmed") {
+        expect(result).toBeUndefined();
+        expect(onAck).toHaveBeenCalledWith({ duplicate: false, confirmedAfterTimeout: true });
+      } else expect(result).toMatchObject({ mayHaveRun: true });
+    },
+  );
+
   it("does not retry a failure that is not an ack timeout", async () => {
     let attempts = 0;
     const failure = await publishSessionPromptWithRetry(
@@ -530,11 +563,11 @@ describe("idempotent session prompt publish under a saturated daemon", () => {
     expect(timeout.phase).toBe("infrastructure");
     expect(timeout.mayHaveRun).toBe(false);
     expect(timeout.message).toContain("nothing was sent");
-    // Any other failure is left as it was.
+    // A refused connection is also known to precede any send.
     const other = await runSessionPromptPrePublishStep("connect", { messageId: "m" }, async () => {
       throw new Error("auth failed");
     }).catch((error: unknown) => error);
-    expect((other as Error).message).toBe("auth failed");
+    expect(other).toMatchObject({ message: "auth failed", mayHaveRun: false });
   });
 
   it("keeps the whole retry inside the CLI gateway's 30 s budget", () => {

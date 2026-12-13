@@ -154,3 +154,12 @@ Run the `round five recovery boundaries` cases in `src/runtime/update-recovery.t
 - Pause after the queue receipt at the next session’s publish. Start another boot on the same store. Only a later task may wake it. Check rollback of the receipt on assignment failure.
 - Expire an ephemeral session while the preceding queue awaits publication. Compare with the live control and check retained input. Rename a session between boots while an approval is open and verify the original caller and deadline. Repeat without a successor.
 - Decide the first session during the second publish and between boots. Require queue before notice, even with a lost task. Fail the notice once and check its retry ID. Exercise owner changes, the original window and the one-minute polling cap.
+
+### Transport acknowledgement and receipt repair
+
+In the same isolated environment run `src/omni/session-stream.test.ts` and the `restart acknowledgement boundaries` cases in `src/runtime/update-recovery.test.ts`.
+
+- Lose the first ACK and then close the connection, fail infrastructure refresh, exhaust the remaining budget or confirm the same ID. Check the pre-send and raw-error controls, both lease orders and a second boot.
+- Rename during publication and inspect the receipt and exact task IDs at the next publish. Repeat with a new owner. Retain the newer task for the next boot.
+- Abort the receipt insert or lost-event insert with a temporary SQLite trigger. Observe an empty receipt and no standalone attribution. Retry with the trigger active and reboot before or after it is removed. Require one send, one atomic repair, an empty ACK journal and the original boot cutoff.
+- Exercise an expired ephemeral owner on an ordinary restart, a successor retained after a failed orphan and a fresh polling cycle after a previous cycle reached the one-minute cap.

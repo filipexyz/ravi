@@ -17,7 +17,7 @@
  */
 
 import { getDb } from "../router/router-db.js";
-import { getUnexpiredSession } from "../router/sessions.js";
+import { getSession, getUnexpiredSession } from "../router/sessions.js";
 import { recordSessionEvent } from "../session-trace/session-trace-db.js";
 import { logger } from "../utils/logger.js";
 import {
@@ -104,11 +104,17 @@ export async function recoverLostBackgroundTasks(
     list.push(task);
     bySession.set(task.sessionKey, list);
   }
-  for (const [sessionKey, sessionTasks] of bySession) {
+  for (const [sessionKey, candidates] of bySession) {
     // A deferred lease is not a delivery. Leave the durable start open
     // until the final outcome determines who reports it.
     if (input.deferredSessionKeys?.has(sessionKey) || (input.onlySessionKeys && !input.onlySessionKeys.has(sessionKey)))
       continue;
+    // A previous owner may have left a task under the same key.
+    const sessionTasks = candidates.filter((task) => deps.resolveSessionName(task) !== null);
+    if (!sessionTasks.length) {
+      outcome.skipped.push({ sessionKey, reason: "session_missing" });
+      continue;
+    }
     const sessionName = deps.resolveSessionName(sessionTasks[0]);
     if (input.excludeSessionKeys?.has(sessionKey) || input.hasRestartDelivery?.(sessionKey)) {
       // The restart's own turn reports these tasks. Record them as lost anyway,
@@ -162,12 +168,16 @@ export function reportRestartTasks(
   deps: LostBackgroundTaskDeps,
   bootStartedAt: number,
   sessionKey: string,
-  sessionName: string,
+  agentId: string | null,
   restartEpoch: string,
 ) {
+  // The publication already happened. A rename cannot change its owner.
+  const owner = getSession(sessionKey);
+  if (!owner?.name || !agentId || owner.agentId !== agentId) return;
+  const sessionName = owner.name;
   const tasks = deps
     .listOpenTasks({ since: bootStartedAt - DEFAULT_RUNTIME_BACKGROUND_TASK_TTL_MS, before: bootStartedAt, sessionKey })
-    .filter((task) => deps.resolveSessionName(task) === sessionName);
+    .filter((task) => task.agentId === agentId);
   if (tasks.length)
     deps.markReported({ tasks, sessionName, restartEpoch, at: deps.now(), reason: "reported_by_restart_turn" });
 }

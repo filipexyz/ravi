@@ -456,7 +456,7 @@ describe("daemon restart session event delivery", () => {
     expect(marked).toHaveLength(0);
   });
 
-  it("reports a published event as delivered even when the ledger write fails", async () => {
+  it("distinguishes a confirmed publish with a pending receipt from a transport failure", async () => {
     const { deps, published } = restartEventHarness({ markError: new Error("database is locked") });
 
     const outcome = await deliverDaemonRestartSessionEvent(
@@ -464,7 +464,7 @@ describe("daemon restart session event delivery", () => {
       deps,
     );
 
-    expect(outcome).toMatchObject({ status: "delivered", deliveryKind: "notice" });
+    expect(outcome).toMatchObject({ status: "receipt_pending", deliveryKind: "notice" });
     expect(published).toHaveLength(1);
   });
 });

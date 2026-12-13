@@ -2882,6 +2882,20 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
     CREATE INDEX IF NOT EXISTS idx_daemon_restart_snapshots_epoch_active
       ON daemon_restart_session_snapshots(restart_epoch, non_idle, stopped_at, last_activity_at);
 
+    CREATE TABLE IF NOT EXISTS daemon_restart_pending_acks (
+      restart_epoch TEXT NOT NULL,
+      session_key TEXT NOT NULL,
+      session_name TEXT NOT NULL,
+      agent_id TEXT,
+      boot_started_at INTEGER,
+      delivery_kind TEXT NOT NULL,
+      decision_reason TEXT NOT NULL,
+      acknowledged_at INTEGER NOT NULL,
+      orphan INTEGER NOT NULL,
+      PRIMARY KEY (restart_epoch, session_key),
+      FOREIGN KEY(restart_epoch) REFERENCES daemon_restart_epochs(restart_epoch) ON DELETE CASCADE
+    );
+
     CREATE TABLE IF NOT EXISTS daemon_restart_resume_deliveries (
       restart_epoch TEXT NOT NULL,
       session_key TEXT NOT NULL,
@@ -7835,57 +7849,123 @@ export function dbGetDaemonRestartResumeDelivery(
   };
 }
 
-/** Record only what was actually published to the session for this restart epoch. */
-export function dbFinishOrphanReservation(epoch: string, key: string, reason: string, onConfirmed?: () => void) {
-  return executeWrite(
+/** A broker ACK grants no replay authority. Retain its original cutoff
+ * if the receipt and task events cannot commit before another boot. */
+export interface PendingRestartAck {
+  restartEpoch: string;
+  sessionKey: string;
+  sessionName: string;
+  agentId: string | null;
+  bootStartedAt: number | null;
+  deliveryKind: DaemonRestartDeliveryKind;
+  decisionReason: string;
+  deliveredAt: number;
+  orphan: boolean;
+}
+
+export function dbSavePendingRestartAck(ack: PendingRestartAck): void {
+  executeWrite(
     getDb(),
     (db) => {
-      const result = db
-        .prepare(`UPDATE daemon_restart_resume_deliveries SET decision_reason=?,delivered_at=?
-   WHERE restart_epoch=? AND session_key=? AND decision_reason='orphan_reserved'`)
-        .run(reason, Date.now(), epoch, key);
-      if (result.changes) onConfirmed?.();
+      db.prepare(`INSERT INTO daemon_restart_pending_acks
+      (restart_epoch,session_key,session_name,agent_id,boot_started_at,delivery_kind,decision_reason,acknowledged_at,orphan)
+      VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(restart_epoch, session_key) DO NOTHING`).run(
+        ack.restartEpoch,
+        ack.sessionKey,
+        ack.sessionName,
+        ack.agentId,
+        ack.bootStartedAt,
+        ack.deliveryKind,
+        ack.decisionReason,
+        ack.deliveredAt,
+        Number(ack.orphan),
+      );
     },
-    { label: "daemon_restart_orphan_result" },
+    { label: "restart_pending_ack" },
   );
 }
 
-export function dbMarkDaemonRestartResumeDelivered(
-  input: {
-    restartEpoch: string;
-    sessionKey: string;
-    sessionName?: string | null;
-    deliveryKind: DaemonRestartDeliveryKind;
-    decisionReason?: string | null;
-    deliveredAt?: number;
-  },
-  onConfirmed?: () => void,
-): boolean {
-  const deliveredAt = input.deliveredAt ?? Date.now();
+export function dbListPendingRestartAcks(): PendingRestartAck[] {
+  const rows = getDb()
+    .query(`SELECT restart_epoch AS restartEpoch,session_key AS sessionKey,session_name AS sessionName,
+    agent_id AS agentId,boot_started_at AS bootStartedAt,delivery_kind AS deliveryKind,decision_reason AS decisionReason,
+    acknowledged_at AS deliveredAt,orphan FROM daemon_restart_pending_acks ORDER BY acknowledged_at`)
+    .all() as (Omit<PendingRestartAck, "orphan"> & { orphan: number })[];
+  return rows.map((row) => ({ ...row, orphan: row.orphan === 1 }));
+}
+
+function finishOrphan(db: Database, epoch: string, key: string, reason: string, at: number) {
+  return (
+    db
+      .prepare(`UPDATE daemon_restart_resume_deliveries SET decision_reason=?,delivered_at=?
+    WHERE restart_epoch=? AND session_key=? AND decision_reason='orphan_reserved'`)
+      .run(reason, at, epoch, key).changes > 0
+  );
+}
+
+export function dbFinishOrphanReservation(epoch: string, key: string, reason: "orphan_unknown" | "orphan_unsent") {
+  return executeWrite(getDb(), (db) => finishOrphan(db, epoch, key, reason, Date.now()), {
+    label: "daemon_restart_orphan_result",
+  });
+}
+
+type RestartReceipt = {
+  restartEpoch: string;
+  sessionKey: string;
+  sessionName?: string | null;
+  deliveryKind: DaemonRestartDeliveryKind;
+  decisionReason?: string | null;
+  deliveredAt?: number;
+};
+
+function insertRestartReceipt(db: Database, input: RestartReceipt) {
+  return (
+    db
+      .prepare(`INSERT INTO daemon_restart_resume_deliveries
+    (restart_epoch,session_key,session_name,delivery_kind,decision_reason,delivered_at)
+    VALUES (?,?,?,?,?,?) ON CONFLICT(restart_epoch,session_key) DO NOTHING`)
+      .run(
+        input.restartEpoch,
+        input.sessionKey,
+        input.sessionName ?? null,
+        input.deliveryKind,
+        input.decisionReason ?? null,
+        input.deliveredAt ?? Date.now(),
+      ).changes > 0
+  );
+}
+
+export function dbMarkDaemonRestartResumeDelivered(input: RestartReceipt, onConfirmed?: () => void): boolean {
   return executeWrite(
     getDb(),
-    (database) => {
-      const result = database
-        .prepare(
-          `
-          INSERT OR IGNORE INTO daemon_restart_resume_deliveries (
-            restart_epoch, session_key, session_name, delivery_kind, decision_reason, delivered_at
-          )
-          VALUES (?, ?, ?, ?, ?, ?)
-        `,
-        )
-        .run(
-          input.restartEpoch,
-          input.sessionKey,
-          input.sessionName ?? null,
-          input.deliveryKind,
-          input.decisionReason ?? null,
-          deliveredAt,
-        );
-      if (result.changes) onConfirmed?.();
-      return result.changes > 0;
+    (db) => {
+      const inserted = insertRestartReceipt(db, input);
+      if (inserted) onConfirmed?.();
+      return inserted;
     },
     { label: "daemon_restart_resume_delivered" },
+  );
+}
+
+export function dbCommitRestartAck(ack: PendingRestartAck, reportTasks: () => void): void {
+  executeWrite(
+    getDb(),
+    (db) => {
+      const changed = ack.orphan
+        ? finishOrphan(db, ack.restartEpoch, ack.sessionKey, ack.decisionReason, ack.deliveredAt)
+        : insertRestartReceipt(db, ack);
+      if (changed) reportTasks();
+      else {
+        const prior = dbGetDaemonRestartResumeDelivery(ack.restartEpoch, ack.sessionKey);
+        if (!prior || prior.decisionReason !== ack.decisionReason || prior.deliveryKind !== ack.deliveryKind)
+          throw new Error("Restart ACK conflicts with its delivery reservation");
+      }
+      db.prepare("DELETE FROM daemon_restart_pending_acks WHERE restart_epoch=? AND session_key=?").run(
+        ack.restartEpoch,
+        ack.sessionKey,
+      );
+    },
+    { label: "restart_commit_ack" },
   );
 }
 

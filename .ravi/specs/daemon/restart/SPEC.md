@@ -27,6 +27,8 @@ Restart should also preserve work continuity for other sessions that were active
 
 ## Invariants
 
+- When the boot cannot acquire the checkpoint lock within 15 seconds, it MUST leave the intent intact, log the failure and skip the whole recovery pass, including orphan and native-task recovery for that boot.
+
 - `ravi daemon restart` MUST always restart when called.
 - `-m` / `--message` MUST remain required.
 - Restart context SHOULD be captured transparently from the current runtime context.

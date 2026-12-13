@@ -576,7 +576,7 @@ export type DaemonRestartSessionEventOutcome =
   | { status: "already_delivered" }
   | { status: "skipped_terminal_task" }
   | {
-      status: "delivered" | "failed";
+      status: "delivered" | "failed" | "receipt_pending";
       deliveryKind: DaemonRestartDeliveryKind;
       decision: CrashRecoveryRestartResumeDecision;
     };
@@ -628,9 +628,27 @@ export async function deliverDaemonRestartSessionEvent(
       const held = planUpdateSnapshot({ ...input, updateHeld: true }, deps);
       if (held?.decision.mode === "pending_only")
         dbDeferUpdateQueue(restartEpoch, sessionKey, held.excludePendingIds ?? []);
+      log.info("Skipping planned update delivery", {
+        ...logContext,
+        reason: "approval_pending",
+        queueDeferred: held?.decision.mode === "pending_only",
+      });
       return { status: "skipped_update" };
     }
-    if (!plan) return { status: "skipped_update" };
+    if (!plan) {
+      const meta = snapshot?.metadata;
+      const reason = !eligibleUpdateSnapshot(input, deps)
+        ? "ineligible_snapshot"
+        : input.updateHeld || meta?.updateHold || meta?.pendingAbort || meta?.currentTurnSuperseded
+          ? "held"
+          : meta?.crashRecoveryTerminalStatus
+            ? "terminal"
+            : meta?.turnActive !== true
+              ? "idle"
+              : "no_eligible_input";
+      log.info("Skipping planned update delivery", { ...logContext, reason });
+      return { status: "skipped_update" };
+    }
     decision = plan.decision;
     authority = plan.authority;
     excludePendingIds = plan.excludePendingIds;
@@ -723,6 +741,7 @@ export async function deliverDaemonRestartSessionEvent(
     deps.markDelivered({ restartEpoch, sessionKey, sessionName, deliveryKind, decisionReason: decision.reason });
   } catch (error) {
     log.error("Restart event published but its delivery record failed", { ...eventContext, error });
+    return { status: "receipt_pending", deliveryKind, decision };
   }
   log.info(deliveryKind === "resume" ? "Restart resume event published" : "Restart notice published", eventContext);
   return { status: "delivered", deliveryKind, decision };
