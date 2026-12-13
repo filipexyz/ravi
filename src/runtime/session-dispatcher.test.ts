@@ -3181,7 +3181,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
     }
   });
 
-  it("stashes a restart notice once while a cold start is already in flight", async () => {
+  it("refuses a restart notice while the starting owner is unknown", async () => {
     const stateDir = await createIsolatedRaviState("ravi-runtime-dispatcher-starting-notice-");
     try {
       const now = Date.now();
@@ -3192,21 +3192,18 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       const dispatcher = createDispatcher();
       dispatcher.startingSessions.add(sessionName);
 
-      await dispatcher.handlePromptImmediate(
-        sessionName,
-        buildDaemonRestartNoticePrompt({
-          restartEpoch: "epoch-notice-starting",
-          reason: "version update",
-          sessionKey,
-          fenceReason: "unsafe_snapshot",
+      await expect(
+        dispatcher.handlePromptImmediate(sessionName, {
+          ...buildDaemonRestartNoticePrompt({
+            restartEpoch: "epoch-notice-starting",
+            reason: "version update",
+            sessionKey,
+            fenceReason: "unsafe_snapshot",
+          }),
+          _agentId: "main",
         }),
-      );
-
-      const stashed = dispatcher.stashedMessages.get(sessionName);
-      expect(stashed).toHaveLength(1);
-      expect(stashed?.[0]?.message.content).toContain("Daemon reiniciou (version update)");
-      expect(stashed?.[0]?.message.content).not.toContain("Continue de onde parou");
-      expect(stashed?.[0]?.launchPrompt?._daemonRestartResume?.noticeOnly).toBe(true);
+      ).rejects.toThrow("runtime identity is unavailable");
+      expect(dispatcher.stashedMessages.has(sessionName)).toBe(false);
     } finally {
       await cleanupIsolatedRaviState(stateDir);
     }
@@ -4015,6 +4012,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       const dispatcher = createDispatcher();
       let woke = false;
       const existing = createActiveSession({
+        sessionKey,
         agentId: "main",
         turnActive: false,
         currentEffort: "xhigh",
@@ -4032,7 +4030,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       });
       if (!payload) throw new Error("pending-only payload unexpectedly missing");
 
-      await dispatcher.handlePromptImmediate(sessionName, payload);
+      await dispatcher.handlePromptImmediate(sessionName, { ...payload, _agentId: "main" });
 
       expect(existing.pendingMessages.map((message) => message.message.content)).toEqual([
         "first durable successor for existing runtime",
@@ -4059,7 +4057,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
     }
   });
 
-  it("hydrates pending-only restart successors once while a cold start is already in flight", async () => {
+  it("refuses pending-only restart successors when the starting owner is unknown", async () => {
     const stateDir = await createIsolatedRaviState("ravi-runtime-dispatcher-starting-pending-only-");
     try {
       const now = Date.now();
@@ -4092,14 +4090,10 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       });
       if (!payload) throw new Error("pending-only payload unexpectedly missing");
 
-      await dispatcher.handlePromptImmediate(sessionName, payload);
-
-      const stashed = dispatcher.stashedMessages.get(sessionName);
-      expect(stashed).toHaveLength(1);
-      expect(stashed?.[0]?.message.content).toBe("durable successor for starting runtime");
-      expect(stashed?.[0]?.pendingId).toBe(successor.pendingId);
-      expect(stashed?.[0]?.launchPrompt?._daemonRestartResume).toBeUndefined();
-      expect(stashed?.[0]?.message.content).not.toContain("Continue de onde parou");
+      await expect(dispatcher.handlePromptImmediate(sessionName, { ...payload, _agentId: "main" })).rejects.toThrow(
+        "runtime identity is unavailable",
+      );
+      expect(dispatcher.stashedMessages.has(sessionName)).toBe(false);
     } finally {
       await cleanupIsolatedRaviState(stateDir);
     }
@@ -7601,16 +7595,16 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
         expect(pending).toHaveLength(count);
         ids.push(pending.map((m) => m.pendingId!));
         dispatcher = createDispatcher();
-        await dispatcher.handlePromptImmediate(
-          sessionName,
-          buildDaemonRestartResumePrompt({
+        await dispatcher.handlePromptImmediate(sessionName, {
+          ...buildDaemonRestartResumePrompt({
             restartEpoch,
             reason: "test",
             sessionKey,
             plannedUpdate: true,
             mode: "pending_only",
           }),
-        );
+          _agentId: "main",
+        });
         expect(dispatcher.deferredAfterTaskStarts.get(sessionName)).toHaveLength(1);
       }
       expect(ids[0]).toEqual(ids[1]);
@@ -7618,8 +7612,12 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
       dbCompleteTask(taskId, { actor: "test", agentId: "main", sessionName, message: "done" });
       const streaming = createTaskBoundSession({
         turnActive: false,
-        pendingMessages: dispatcher.stashedMessages.get(sessionName) ?? [],
+        sessionKey,
+        currentEffort: "xhigh",
       });
+      dispatcher.streamingSessions.set(sessionName, streaming);
+      await dispatcher.startDeferredAfterTaskSessionIfDeliverable(sessionName);
+      expect(dispatcher.stashedMessages.has(sessionName)).toBe(false);
       const released = getDeliverableRuntimeMessages(sessionName, streaming);
       expect(released.map((message) => message.pendingId)).toEqual(ids[0]);
       expect(

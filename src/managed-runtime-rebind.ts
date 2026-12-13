@@ -28,6 +28,8 @@ import {
 import { getRaviStateDir } from "./utils/paths.js";
 import {
   managedRuntimeMatchesTarget,
+  buildManagedRuntimeIdentity,
+  resolveManagedRuntimeTargetFromBundle,
   managedRuntimeBundlePath,
   normalizeRuntimePath,
   resolveManagedRuntimeTargetFromPackageRoot,
@@ -720,9 +722,75 @@ export async function rebindManagedRuntimeProcesses(
       throw error;
     }
   };
+  // After a partial cut, never roll back the state or touch the replacement
+  // daemon. Only a single, verified owner can tell us which runner is compatible.
+  const restoreIntake = async () => {
+    if (channels?.status !== "online" || !removedPredecessors.includes(CHANNELS_PM2_PROCESS_NAME)) return;
+    let restored = false;
+    try {
+      const current = getProcesses();
+      const owners = current.filter((p) => p.name === PM2_PROCESS_NAME);
+      const owner = owners[0];
+      if (owners.length !== 1 || !owner || owner.status !== "online") return;
+      const bundle = managedRuntimeBundlePath(owner);
+      const serving = resolveManagedRuntimeTargetFromBundle(bundle);
+      if (!serving || ![managedRuntimeBundlePath(predecessor), target.bundlePath].includes(serving.bundlePath)) return;
+      const verified = (entries: Pm2Process[]) => {
+        const active = entries.filter((p) => p.name === PM2_PROCESS_NAME);
+        const live = active[0];
+        if (
+          active.length !== 1 ||
+          !live ||
+          live.pm_id !== owner.pm_id ||
+          live.pid !== owner.pid ||
+          live.startedAt !== owner.startedAt ||
+          live.createdAt !== owner.createdAt ||
+          live.status !== "online"
+        )
+          return false;
+        const identity = buildManagedRuntimeIdentity(entries, serving.bundlePath, -1, { stateDir }).daemon;
+        return identity.matchesCli === true && identity.runningVersion === serving.version;
+      };
+      if (!verified(current)) return;
+      if (!current.some((p) => p.name === CHANNELS_PM2_PROCESS_NAME)) {
+        const args = buildChannelsPm2StartArgs({ bundlePath: serving.bundlePath, bunPath, processes: current });
+        const env = buildPm2Env(
+          {
+            ...runtimeEnv,
+            ...runnerEnv,
+            [UPDATE_EPOCH_ENV]: "",
+            RAVI_BUNDLE: serving.bundlePath,
+            RAVI_DAEMON_CWD: serving.cwd,
+            RAVI_REPO: existsSync(join(serving.cwd, ".git")) ? serving.cwd : "",
+          },
+          { inheritPath: predecessorPath(CHANNELS_PM2_PROCESS_NAME) },
+        );
+        const latest = getProcesses();
+        if (!verified(latest) || latest.some((p) => p.name === CHANNELS_PM2_PROCESS_NAME)) return;
+        if ((await execute(args, env, serving.cwd)) !== 0) return;
+      }
+      if (!(await waitForManagedRuntimeTarget([channels], serving, getProcesses))) return;
+      const after = getProcesses();
+      if (!verified(after) || after.filter((p) => p.name === CHANNELS_PM2_PROCESS_NAME).length !== 1) return;
+      restored = (await save()) === 0;
+    } finally {
+      if (!restored) {
+        recordChannelsStoppedForUpgrade(stateDir, "update-refused");
+        console.error(
+          "ravi update: intake recovery unverified. Check daemon ownership and ravi-channels before retrying.",
+        );
+      }
+    }
+  };
   if (!coordinated) {
     if ((await stopIntake(removedPredecessors)) !== 0) return false;
-    if ((await remove(PM2_PROCESS_NAME, removedPredecessors)) !== 0) return false;
+    let stopped = false;
+    try {
+      stopped = (await remove(PM2_PROCESS_NAME, removedPredecessors)) === 0;
+      if (!stopped) return false;
+    } finally {
+      if (!stopped) await restoreIntake();
+    }
   }
 
   const warnings: string[] = [...(dependencies.carriedWarnings ?? [])];

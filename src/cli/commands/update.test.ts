@@ -924,8 +924,9 @@ describe("update command helpers", () => {
       try {
         const old = createRuntimePackage("3.260730.3");
         try {
+          const bootTime = Math.ceil(statSync(old.bundlePath).mtimeMs) + 1;
           let processes: Pm2Process[] = [
-            pm2Process("ravi", old.bundlePath, old.root, { pid: 10, createdAt: 1 }),
+            pm2Process("ravi", old.bundlePath, old.root, { pid: 10, createdAt: 1, startedAt: bootTime }),
             pm2Process("ravi-channels", old.bundlePath, old.root, { pid: 20, createdAt: 1 }),
           ];
           const calls: string[] = [];
@@ -962,12 +963,27 @@ describe("update command helpers", () => {
                   }
                   if (args[1] === "2" && (challenge === "startedAt" || challenge === "createdAt"))
                     processes = processes.map((entry) =>
-                      entry.name === "ravi" ? { ...entry, [challenge]: 44 } : entry,
+                      entry.name === "ravi" ? { ...entry, [challenge]: bootTime + 1 } : entry,
                     );
                   if (args[1] === "2" && challenge === "ambiguous")
                     processes.push(pm2Process("ravi", old.bundlePath, old.root, { pid: 44, pm_id: 4 }));
                   if (challenge === "replacement" && args[1] === "2")
                     processes = processes.map((entry) => (entry.name === "ravi" ? { ...entry, pid: 44 } : entry));
+                  if (challenge && args[1] === "2") {
+                    const active = processes.find((p) => p.name === "ravi")!;
+                    writeRuntimeBootReceipt({
+                      ...observeRuntimeBoot({
+                        bundlePath: old.bundlePath,
+                        runningVersion: old.target.version,
+                        envFile: join(stateDir, ".env"),
+                        now: active.startedAt!,
+                      }),
+                      schemaVersion: 1,
+                      name: "ravi",
+                      pid: active.pid,
+                      startedAt: active.startedAt!,
+                    });
+                  }
                   processes = processes.filter((process) => String(process.pm_id) !== args[1]);
                 } else if (args[0] === "start") {
                   const name = args[args.indexOf("--name") + 1] as "ravi" | "ravi-channels";

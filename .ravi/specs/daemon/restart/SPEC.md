@@ -29,6 +29,8 @@ Restart should also preserve work continuity for other sessions that were active
 
 - A daemon reading an outgoing update checkpoint for its own PID during delayed boot MUST leave it for the paired successor. If shutdown times out waiting for the sidecar, capture the readable epoch or an isolated fallback for the snapshot. This fallback MUST NOT modify the contested intent or grant planned recovery.
 - Before removing intake, the supervisor MUST verify the daemon registration and acquire its checkpoint. Recheck the registration, PID and start identity before deleting the daemon. Preserve caller intent. Replace a competing update only under the lock with the same predecessor and evidence that its supervisor exited. Refuse ambiguous ownership before cutover.
+- If the daemon stop fails after removal of an online runner, the supervisor MUST leave the current daemon intact and recover intake on its verified bundle. Require one online owner, a matching boot receipt and an unchanged registration. Verify the replacement runner before saving. If recovery cannot be verified, persist the existing upgrade intent and report incomplete recovery.
+- A shutdown snapshot taken without the checkpoint lock MAY use an isolated epoch if the intent cannot be read. It grants no paired snapshot replay on the successor. Only separately proven orphan recovery remains eligible.
 
 - When the boot cannot acquire the checkpoint lock within 15 seconds, it MUST leave the intent intact, log the failure and skip the whole recovery pass, including orphan and native-task recovery for that boot.
 

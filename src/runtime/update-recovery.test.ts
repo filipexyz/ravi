@@ -1,3 +1,4 @@
+import { resolveRuntimeSessionIdentity } from "./session-resolver.js";
 import { getHistory } from "../db.js";
 import { dbCreateTask, dbDispatchTask, dbCompleteTask, dbGetTask } from "../tasks/task-db.js";
 import { spawn, sleep, sleepSync } from "bun";
@@ -405,6 +406,46 @@ describe("planned update through SQLite snapshot, ledger, delivery and dispatche
     expect(getDeliverableRuntimeMessages(sessionName, session).map((m) => m.message.content)).toEqual(["current"]);
     session.pendingMessages.shift();
     expect(getDeliverableRuntimeMessages(sessionName, session).map((m) => m.message.content)).toEqual(["later"]);
+  });
+  it("refuses a snapshot bound to a different boot of the same PID", () => {
+    const f = fixture();
+    const attempt = getRuntimeTurnAttempt(f.attemptId)!;
+    expect(updateAttemptState(attempt, pid, undefined, attempt.bootEpoch)).toBe("planned");
+    for (const epoch of ["another", null]) {
+      expect(updateAttemptState(attempt, pid, undefined, epoch)).toBeUndefined();
+      expect(judgeUpdateSnapshotAttempt(f.snapshot, f.attemptId, pid, epoch)).toEqual({
+        kind: "skip",
+        reason: "update_held",
+      });
+    }
+  });
+  it("keeps accepted keys when finishing the claim fails", async () => {
+    const f = fixture({ partialStop: true });
+    const now = Date.now();
+    createRuntimeBootEpoch({
+      bootEpoch: "new",
+      instanceId: "new",
+      pid: 9999,
+      startedAt: now,
+      leaseExpiresAt: now + 600000,
+    });
+    const result = await recoverOrphanedRestartTurns(
+      { currentBootEpoch: "new", restartEpoch: f.snapshot.restartEpoch, windowMs: 3600000 },
+      {
+        ...createLedgerOrphanedRestartTurnDeps("new", { now: () => now + 180000 }),
+        resolveSessionName: () => sessionName,
+        hasDelivery: dbHasDaemonRestartResumeDelivery,
+        isTerminalTaskSession: () => false,
+        updatePredecessorPid: pid,
+        updateState: (attempt) => updateAttemptState(attempt, pid),
+        deliver: async () => true,
+        completeClaim: () => {
+          throw new Error("claim completion interrupted");
+        },
+      },
+    );
+    expect(result.deliveredSessionKeys).toEqual([sessionKey]);
+    expect(result.skipped).toMatchObject([{ reason: "error:claim completion interrupted" }]);
   });
   it.each([true, false])("excludes input snapshotted just before a crash (lease deferred %s)", async (deferred) => {
     const f = fixture({ safe: true, partialStop: true, successor: true });
@@ -1402,6 +1443,44 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
         await s.tick();
         expect(reports()).toMatchObject([{ id: "lost", reason: "reported_by_restart_turn" }]);
       });
+      it("B23 releases the acquired slot if withdrawal wins during preflight", async () => {
+        const { queued } = await uncertainQueue();
+        const cold = oneSlot();
+        const incoming = cold.handlePromptImmediate(sessionName, queued);
+        getDb().exec(
+          "UPDATE daemon_restart_pending_acks SET notice_withdrawn=1 WHERE awaiting_notice_since IS NOT NULL",
+        );
+        await incoming;
+        expect(cold.startReservations.size).toBe(0);
+        expect(cold.stashedMessages.size).toBe(0);
+        expect(cold.streamingSessions.size).toBe(0);
+        expect(dbListPendingRestartAcks()[0]?.publicationWithdrawn).toBe(1);
+      });
+      it("B24 binds restored atoms through a second queue handoff", async () => {
+        const { s, queued } = await uncertainQueue();
+        await s.f.publish(sessionName, queued);
+        expect(s.f.messages.length).toBeGreaterThan(0);
+        const handle = {
+          sessionKey,
+          agentId: "dev",
+          turnActive: false,
+          pendingMessages: s.f.messages,
+        } as RuntimeHostStreamingSession;
+        expect(getDeliverableRuntimeMessages(sessionName, handle).length).toBeGreaterThan(0);
+        expect(getDeliverableRuntimeMessages(sessionName, { ...handle, sessionKey: peerKey })).toEqual([]);
+        expect(getDeliverableRuntimeMessages(sessionName, { ...handle, agentId: "peer" })).toEqual([]);
+      });
+      it("B24 validates the launch identity before touching replacement metadata", async () => {
+        const { queued } = await uncertainQueue();
+        renameSessionName(sessionKey, "retired");
+        getOrCreateSession(peerKey, "dev", state, { name: sessionName });
+        const before = getSessionByName(sessionName);
+        expect(() => resolveRuntimeSessionIdentity({ sessionName, prompt: queued })).toThrow(
+          "Restart destination changed",
+        );
+        expect(getSessionByName(sessionName)).toEqual(before);
+        expect(getHistory(sessionName)).toEqual([]);
+      });
       it.each(["paired", "reserved", "starting", "pending", "live-key", "live-agent"] as const)(
         "B24 fences a restart from a reused name or unknown start (%s)",
         async (mode) => {
@@ -1418,6 +1497,7 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
             });
             await s.boot();
             expect(queued._daemonRestartResume?.reservationOwner).toBeUndefined();
+            expect(queued._daemonRestartResume?.destinationAgentId).toBe("dev");
             if (mode.startsWith("live")) {
               const live = s.f.dispatcher.streamingSessions.get(sessionName)!;
               Object.assign(
@@ -1624,13 +1704,16 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
           notifyRuntimeRecoveryExhausted: async () => {},
           getConfigModel: () => "test",
         });
-        Object.assign(cold, {
-          startStreamingSession: async (_name: string, prompt: RuntimeLaunchPrompt) => {
-            starts.push(prompt._daemonRestartResume?.noticeOnly === true);
-          },
-        });
+        if (mode === "ack")
+          Object.assign(cold, {
+            startStreamingSession: async (_name: string, prompt: RuntimeLaunchPrompt) => {
+              starts.push(prompt._daemonRestartResume?.noticeOnly === true);
+            },
+          });
         await cold.handlePromptImmediate(sessionName, original);
         expect(starts).toEqual(mode === "ack" ? [true] : []);
+        expect(cold.streamingSessions.size).toBe(0);
+        expect(cold.startReservations.size).toBe(0);
         expect(s.events).toEqual([]);
         expect(calls).toHaveLength(1);
         expect(dbListPendingRestartAcks()).toEqual([]);
@@ -3504,6 +3587,24 @@ it("revisits only selected keys inside the original window", async () => {
         return true;
       },
     });
+  const clock = Date.now;
+  let elapsed = 0;
+  try {
+    Date.now = () => clock() + elapsed;
+    const visited = await revisitUpdateSnapshots({
+      restartEpoch,
+      windowMs: 3600000,
+      deferred: new Set([sessionKey, another]),
+      stillPending: new Set(),
+      publish: async () => {
+        elapsed = 7200000;
+        return true;
+      },
+    });
+    expect(visited).toHaveLength(1);
+  } finally {
+    Date.now = clock;
+  }
   expect(await visit(3600000)).toEqual([sessionKey]);
   getDb()
     .query("UPDATE daemon_restart_session_snapshots SET stopped_at=? WHERE session_key=?")

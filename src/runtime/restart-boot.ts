@@ -591,6 +591,8 @@ export async function recoverDaemonRestart(input: {
       plannedUpdate: Boolean(restartInfo.updatePredecessorPid),
       verdict,
     });
+    if (!payload._daemonRestartResume || !attempt.agentId) return false;
+    payload._daemonRestartResume.destinationAgentId = attempt.agentId;
     const deliveryKind = verdict.kind === "resume" ? "resume" : "notice";
     const decisionReason = verdict.kind === "resume" ? "verify_continue" : verdict.fenceReason;
     const context = {
@@ -611,7 +613,7 @@ export async function recoverDaemonRestart(input: {
     // snapshot. The claim owns the send even if transport never responds.
     if (!restartInfo.updatePredecessorPid) {
       const meta = payload._daemonRestartResume;
-      if (!meta || !attempt.agentId) return false;
+
       const ack: PendingRestartAck = {
         ...context,
         agentId: attempt.agentId,
@@ -621,7 +623,12 @@ export async function recoverDaemonRestart(input: {
         deliveryKind,
         awaitingConfirmationSince: now(),
       };
-      dbSavePendingRestartAck(ack);
+      try {
+        dbSavePendingRestartAck(ack);
+      } catch (error) {
+        log.error("Cannot reserve ordinary orphan before publication", { ...context, error });
+        return false;
+      }
       pendingAcks.add(ack);
       meta.reservationOwner = attempt.agentId;
       try {
@@ -874,7 +881,9 @@ export async function recoverDaemonRestart(input: {
         },
         publish: async (name, payload, decisionReason) => {
           const meta = payload._daemonRestartResume;
-          if ((!plannedUpdate || options.deferredQueue) && meta && agentId) {
+          if (!meta || !agentId) throw Object.assign(new Error("Missing restart destination"), { mayHaveRun: false });
+          meta.destinationAgentId = agentId;
+          if (!plannedUpdate || options.deferredQueue) {
             const pending: PendingRestartAck = {
               restartEpoch: epoch,
               sessionKey: key,

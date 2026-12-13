@@ -8005,11 +8005,23 @@ export function dbConfirmRestartPublication(
   epoch: string,
   key: string,
   kind: DaemonRestartDeliveryKind,
-  admission = false,
+  admission?: { sessionName: string; agentId: string },
 ): boolean {
   return executeWrite(
     getDb(),
     (db) => {
+      if (
+        admission &&
+        !db
+          .prepare(`SELECT 1 FROM sessions s
+        WHERE s.session_key=? AND s.name=? AND s.agent_id=?
+        AND (s.ephemeral=0 OR s.expires_at IS NULL OR s.expires_at>?)
+        AND NOT EXISTS (SELECT 1 FROM daemon_restart_pending_acks a
+          WHERE a.restart_epoch=? AND a.session_key=s.session_key
+          AND (a.agent_id IS NOT s.agent_id OR a.session_name IS NOT s.name))`)
+          .get(key, admission.sessionName, admission.agentId, Date.now(), epoch)
+      )
+        return false;
       if (
         admission &&
         kind === "resume" &&

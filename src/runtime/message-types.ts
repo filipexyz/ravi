@@ -123,6 +123,8 @@ export interface DaemonRestartResumePromptMetadata {
   pendingOnly?: true;
   /** Restart notice for a fenced resume: deliver only this prompt; never hydrate persisted pending work. */
   noticeOnly?: true;
+  /** Original executor, including direct updates without a publication journal. */
+  destinationAgentId?: string;
   /** A withdrawn restart event must not race a native fallback. */
   reservationOwner?: string;
   /** A reconciliation of interrupted work, never a restart notice. */

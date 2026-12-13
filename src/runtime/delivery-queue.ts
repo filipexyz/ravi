@@ -10,6 +10,7 @@ import { SESSION_CLONE_SEED_CONTEXT_KIND } from "../sessions/clone-seed-turn.js"
 import { logger } from "../utils/logger.js";
 import {
   getReplayablePendingRuntimeMessages,
+  matchesRestoredOwner,
   type RuntimeHostStreamingSession,
   type RuntimeMessageTarget,
   type RuntimeUserMessage,
@@ -497,20 +498,22 @@ export function getDeliverableRuntimeMessages(
   }
 
   const activeTaskByExemption = new Map<string, boolean>();
-  const releasable = session.pendingMessages.filter((message) =>
-    canReleaseRuntimeDeliveryBarrier(
-      sessionName,
-      session,
-      message.deliveryBarrier ?? DEFAULT_DELIVERY_BARRIER,
-      message.taskBarrierTaskId,
-      (() => {
-        const key = message.taskBarrierTaskId ?? "__default__";
-        if (!activeTaskByExemption.has(key)) {
-          activeTaskByExemption.set(key, dbHasActiveTaskForSession(sessionName, message.taskBarrierTaskId));
-        }
-        return activeTaskByExemption.get(key) ?? false;
-      })(),
-    ),
+  const releasable = session.pendingMessages.filter(
+    (message) =>
+      matchesRestoredOwner(message, session) &&
+      canReleaseRuntimeDeliveryBarrier(
+        sessionName,
+        session,
+        message.deliveryBarrier ?? DEFAULT_DELIVERY_BARRIER,
+        message.taskBarrierTaskId,
+        (() => {
+          const key = message.taskBarrierTaskId ?? "__default__";
+          if (!activeTaskByExemption.has(key)) {
+            activeTaskByExemption.set(key, dbHasActiveTaskForSession(sessionName, message.taskBarrierTaskId));
+          }
+          return activeTaskByExemption.get(key) ?? false;
+        })(),
+      ),
   );
   const prioritized = prioritizeHumanRuntimeMessages(releasable);
   const boundary = prioritized.findIndex((message) => message.updateCohortEpoch !== prioritized[0]?.updateCohortEpoch);
@@ -1044,7 +1047,7 @@ export async function* createRuntimeMessageGenerator({
   if (stashed && stashed.length > 0) {
     log.info("Re-injecting stashed messages", { sessionName, count: stashed.length });
     for (const message of [...stashed].reverse()) {
-      session.pendingMessages.unshift({ ...message });
+      if (matchesRestoredOwner(message, session)) session.pendingMessages.unshift({ ...message });
     }
     stashedMessages.delete(sessionName);
   }

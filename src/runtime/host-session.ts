@@ -79,6 +79,8 @@ export interface RuntimeUserMessage extends RuntimePromptMessage {
   pendingId?: string;
   /** Keep the safe input of a previous physical turn separate from later arrivals. */
   updateCohortEpoch?: string;
+  /** Preserved when a provider change or credential wait moves the queue again. */
+  restoredFor?: { sessionKey: string; agentId: string };
   queuedAt?: number;
   /** Original work for a fresh continuation after yielding to another reply surface. */
   yieldedRequest?: string;
@@ -476,6 +478,14 @@ function cloneRuntimeMessageForStash(
     ...message,
     ...(reconcile ? { replay: true, terminalReplayAllowed } : {}),
   };
+}
+
+export function matchesRestoredOwner(
+  message: RuntimeUserMessage,
+  owner: { sessionKey: string; agentId: string } | null,
+): boolean {
+  const target = message.restoredFor;
+  return !target || (target.sessionKey === owner?.sessionKey && target.agentId === owner.agentId);
 }
 
 export function getReplayablePendingRuntimeMessages(session: RuntimeHostStreamingSession): RuntimeUserMessage[] {

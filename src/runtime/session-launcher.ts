@@ -34,6 +34,7 @@ import { normalizePromptTaskBarrierTaskId } from "./host-env.js";
 import { runRuntimeEventLoop, type RuntimeSafeEmit } from "./host-event-loop.js";
 import { getRuntimeToolAccessMode } from "./host-services.js";
 import {
+  matchesRestoredOwner,
   createPendingRuntimeHandle,
   resolveRuntimeToolEffectFence,
   type RuntimeHostStreamingSession,
@@ -43,7 +44,7 @@ import { isThreadAttentionPrompt, type RuntimeLaunchPrompt } from "./message-typ
 import type { RuntimeSessionStartLane } from "./session-pool.js";
 import { shouldUseTurnScopedAuthorityForPrompt } from "./runtime-request-context.js";
 import { buildRuntimeStartRequest, resolveRuntimePromptSource } from "./runtime-request-builder.js";
-import { resolveRuntimeSession, resolveRuntimeSessionIdentity } from "./session-resolver.js";
+import { restartDestinationMatches, resolveRuntimeSession, resolveRuntimeSessionIdentity } from "./session-resolver.js";
 import { markRuntimeTaskAcceptedForPrompt, resolveRuntimeForPrompt } from "./task-runtime-context.js";
 import { updateRuntimeLiveState } from "./live-state.js";
 import { applyProviderModelRule } from "./model-catalog.js";
@@ -84,6 +85,8 @@ export interface StartRuntimeSessionOptions {
   instanceId: string;
   streamingSessions: Map<string, RuntimeHostStreamingSession>;
   stashedMessages: Map<string, RuntimeUserMessage[]>;
+  /** These atoms belong to this launch alone, never to a reusable session name. */
+  restartMessages?: RuntimeUserMessage[];
   /** Notices of restarts that cut a turn; the new runtime's generator delivers and consumes them. */
   restartNotices?: RuntimeRestartNotices;
   safeEmit: RuntimeSafeEmit;
@@ -263,6 +266,12 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     reportLaunchIntakeFailure(options);
     return;
   }
+  if (
+    resumeStashedMessages &&
+    !options.restartMessages &&
+    stashedMessages.get(sessionName)?.some((message) => !matchesRestoredOwner(message, sessionIdentity.sessionEntry))
+  )
+    throw new Error("Stashed restart destination changed before runtime launch");
   let modelBrokerPlanClaim: ClaimedRuntimeModelBrokerPlan | undefined;
   if (prompt._modelBrokerTurnId) {
     const selection = resolveRequiredRuntimeModelBrokerSelection(
@@ -294,7 +303,8 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
   try {
     // A broker cache miss can yield after identity resolution. An attention
     // receipt still belongs to the exact parent and executor captured upstream.
-    if (isThreadAttentionPrompt(prompt)) resolveRuntimeSessionIdentity({ sessionName, prompt });
+    if (isThreadAttentionPrompt(prompt) || prompt._daemonRestartResume)
+      resolveRuntimeSessionIdentity({ sessionName, prompt });
     resolvedSession = resolveRuntimeSession({
       sessionName,
       prompt,
@@ -420,7 +430,7 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     abortController,
     pushMessage: null,
     pendingWake: false,
-    pendingMessages: resumeStashedMessages ? [] : [createQueuedRuntimeUserMessage(prompt)],
+    pendingMessages: options.restartMessages ?? (resumeStashedMessages ? [] : [createQueuedRuntimeUserMessage(prompt)]),
     currentSource: resolvedSource,
     currentModel: model,
     currentEffort: runtimeResolution.options.effort,
@@ -550,6 +560,11 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     runtimeCredentialAttempt = builtRuntimeRequest.runtimeCredentialAttempt;
     const { runtimeRequest, toolContext } = builtRuntimeRequest;
 
+    if (
+      prompt._daemonRestartResume &&
+      (streamingSessions.get(sessionName) !== streamingSession || !restartDestinationMatches(sessionName, prompt))
+    )
+      throw new Error("Restart destination changed during runtime preparation");
     const runtimeSession = runtimeProvider.startSession(runtimeRequest);
     markRuntimeCredentialAttemptStarted(runtimeCredentialAttempt?.attemptId);
     streamingSession.currentRuntimeCredential = runtimeCredentialAttempt;
@@ -629,8 +644,10 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     if (!streamingSession.abortController.signal.aborted) {
       streamingSession.abortController.abort();
     }
-    streamingSessions.delete(sessionName);
+    const stillOwnsHandle = streamingSessions.get(sessionName) === streamingSession;
+    if (stillOwnsHandle) streamingSessions.delete(sessionName);
     drainPendingStarts();
+    if (prompt._daemonRestartResume && (!stillOwnsHandle || !restartDestinationMatches(sessionName, prompt))) return;
     updateRuntimeLiveState(sessionName, {
       activity: "blocked",
       // The live state is read by agents and the operator (`ravi sessions`): the cause, not the chat sentence.
