@@ -8021,9 +8021,39 @@ describe("Slack App Home", () => {
       prompt: "SEGREDO de outra instância",
       ts: "1713000000.000304",
     });
+    const chatIds = new Map<string, string>();
+    for (const [row, ts] of [
+      [here, "1713000000.000301"],
+      [typed, "1713000000.000302"],
+    ] as const) {
+      const chat = dbUpsertChat({
+        channel: "slack",
+        instanceId: row.instanceId,
+        platformChatId: "D123#" + ts,
+        chatType: "thread",
+      });
+      const child = getOrCreateSession("agent:hana:slack:thread:" + row.requestId, "hana", "/tmp/hana", {
+        channel: "slack",
+        accountId: row.instanceId,
+      });
+      attachChatToSession({ sessionKey: child.sessionKey, chatId: chat.id, role: "primary", attachedByType: "system" });
+      chatIds.set(row.requestId, chat.id);
+      runThreadMutation(
+        getDb(),
+        "UPDATE slack_thread_lifecycle SET thread_canonical_chat_id=?, child_session_key=? WHERE request_id=?",
+        chat.id,
+        child.sessionKey,
+        row.requestId,
+      );
+    }
     const ask = (requestId: string, key: string, text: string, withChoice = false) =>
       askDecisionRecord(
-        { type: "thread", id: requestId, chatId: "slack:D123", sessionKey: `agent:hana:slack:thread:${requestId}` },
+        {
+          type: "thread",
+          id: requestId,
+          chatId: chatIds.get(requestId) ?? "slack:D123",
+          sessionKey: `agent:hana:slack:thread:${requestId}`,
+        },
         {
           key,
           ask: withChoice ? formatDecisionChoice(choice) : text,
@@ -8031,15 +8061,6 @@ describe("Slack App Home", () => {
           ...(withChoice ? { choice } : {}),
         } as never,
       ).decision;
-    for (const { requestId } of [here, typed]) {
-      runThreadMutation(
-        getDb(),
-        "UPDATE slack_thread_lifecycle SET thread_canonical_chat_id=?, child_session_key=? WHERE request_id=?",
-        "slack:D123",
-        "agent:hana:slack:thread:" + requestId,
-        requestId,
-      );
-    }
     const decision = ask(here.requestId, "k1", "Qual modelo?", true);
     const typedDecision = ask(typed.requestId, "k2", "Pergunta na thread de pessoa?");
     ask(otherAccount.requestId, "k3", "SEGREDO pergunta de outra conta?");
@@ -8100,6 +8121,14 @@ describe("Slack App Home", () => {
       c: "D123",
       t: "1713000000.000302",
     });
+    for (const { origin } of [typedDecision, decision]) {
+      expect(detachChatFromSession(origin.sessionKey!, origin.chatId!).detached).toBe(true);
+    }
+    await service.handleEnvelope(homeOpenedEnvelope({ envelopeId: "Ev-home-detached" }), async () => {});
+    const stale = JSON.stringify(published.at(-1)!.view.blocks);
+    expect(stale).toContain("Resposta indisponível nesta thread.");
+    expect(stale).not.toContain("ravi_home_decision_");
+    expect(stale).not.toContain("Responda no cartão");
   });
 
   it.each([

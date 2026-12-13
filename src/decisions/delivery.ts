@@ -47,6 +47,24 @@ export function decisionDeliveries(decisionId: string): DecisionDelivery[] {
   );
 }
 
+/** Authorized show only. Counts deliberately exclude all recipient and provider identifiers. */
+export function decisionPresentationSummary(decision: Decision) {
+  if (decision.origin.type !== "thread" || decision.ownerType !== "human") return null;
+  const revision = decision.status === "open" ? decision.revision : decision.revision - 1;
+  const rows = getDb()
+    .query("SELECT state FROM decision_presentations WHERE decision_id=? AND revision=?")
+    .all(decision.id, revision) as { state: string }[];
+  if (!rows.length) return null;
+  const counts = { pending: 0, sending: 0, sent: 0, closed: 0, unknown: 0, failed: 0 };
+  for (const { state } of rows) counts[state as keyof typeof counts]++;
+  const guidance = counts.unknown
+    ? "Verify the existing receipt before taking action. Do not repost."
+    : counts.failed
+      ? "Check the recipient, origin binding and delivery logs. Do not repost."
+      : null;
+  return { revision, counts, guidance };
+}
+
 export interface DecisionDeliveryDeps {
   publishPrompt: typeof publishSessionPrompt;
   publishOutbound: (job: ReturnType<typeof buildChannelTextOutboundJob>) => Promise<unknown>;

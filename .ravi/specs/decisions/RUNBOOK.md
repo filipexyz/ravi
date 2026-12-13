@@ -32,6 +32,12 @@ Drain the previous runners and publishers before activating the new consumers to
 
 Check open decisions with the authorized list and show commands above. The migration preserves current open revisions with a completed question handoff. Pending handoffs resume normally. Each revision has at most one thread presentation and one origin presentation. Delivery of a reference alone does not prove Slack display.
 
-If delivery is missing, check the runner warnings and the account, instance, unique identity and active participant binding. Unresolved recipients and confirmed refusals stop after five attempts. An unknown post outcome must never be reset for blind replay. Use Home or the authorized answer command for the same open revision. An ephemeral can remain visible after another surface answers.
+If delivery is missing, check the runner warnings and the account, instance, unique identity and active participant binding. Use `ravi decisions show <id> --json` with normal read access. The optional `presentationSummary` separates reference handoff from presentation progress. A null summary means there are no applicable rows. Counts of `sent` indicate API receipts, while `failed` may mean delivery or editing stopped. A closed ephemeral may still be visible.
+
+Recipient resolution, rate limits and confirmed pre-send transport failures stop after five attempts. Honor Retry-After on a rate limit. Other API refusals stop the post immediately. An unknown post outcome must never be reset for blind replay. Use Home or the authorized answer command for the same open revision. An ephemeral can remain visible after another surface answers.
+
+After detach, Home cannot open the answer form. Check the original session subscription and canonical chat before attempting recovery. If the answer was already recorded, expect a neutral edit on the original verified DM. A temporary read error defers editing. A missing message closes the receipt. An archived or missing channel, invalid blocks or a non-editable message ends editing in failure. Other edit errors allow up to five attempts on that same message. Never replace it with a new post.
+
+On replay, check delivery and asked history against the currently open revision. Even agent and unassigned notices must be suppressed if answered, superseded or missing provenance.
 
 For rollback keep dispatch paused until both the outbox and already published jobs are covered by the privacy checks. Preserve the presentation ledger and receipts. Do not resume an older public sender with outstanding human notices.

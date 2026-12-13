@@ -11,11 +11,13 @@ export function obsoleteDecisionPublication({ request }: ChannelOutboundJob): bo
     return Boolean(content.threadCard?.decisions?.length);
   if (content.type !== "text" || !/^decision:[^:]+:question:\d+$/.test(idempotencyKey)) return false;
   const row = getDb()
-    .query(
-      "SELECT json_extract(h.snapshot_json,'$.ownerType') AS owner FROM decision_deliveries d " +
-        "JOIN decision_history h ON h.decision_id=d.decision_id AND h.type='asked' " +
-        "AND json_extract(h.snapshot_json,'$.revision')=d.revision WHERE d.id=? AND d.kind='question'",
-    )
+    .query(`SELECT current.owner_type AS owner
+      FROM decision_deliveries d
+      JOIN decisions current ON current.id=d.decision_id AND current.revision=d.revision
+      JOIN decision_history h ON h.decision_id=d.decision_id AND h.type='asked'
+        AND json_extract(h.snapshot_json,'$.revision')=d.revision
+      WHERE d.id=? AND d.kind='question' AND current.status='open'
+        AND current.owner_type=json_extract(h.snapshot_json,'$.ownerType')`)
     .get(idempotencyKey) as { owner: string } | null;
   // Missing provenance cannot authorize an old public notice.
   return row?.owner !== "agent" && row?.owner !== "unassigned";

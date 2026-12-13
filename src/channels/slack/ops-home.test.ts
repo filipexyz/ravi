@@ -232,7 +232,7 @@ describe("owner operations Home", () => {
         decisions: decisions({ pending: [{ ...decisions().pending[0]!, thread }] }),
       });
       expect(allText(view)).not.toContain("ravi_home_decision_");
-      expect(allText(view)).toContain("Responda no cartão da thread onde ela foi feita");
+      expect(allText(view)).toContain("Resposta indisponível nesta thread.");
     }
   });
 

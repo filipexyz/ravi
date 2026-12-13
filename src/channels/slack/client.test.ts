@@ -12,6 +12,10 @@ describe("Slack Web API client", () => {
         fetchImpl: (async () =>
           new Response(body, { status: 429, headers: { "Retry-After": "127" } })) as unknown as typeof fetch,
       });
+      await expect(client.viewsOpen({ triggerId: "T123", view: { type: "modal" } })).rejects.toMatchObject({
+        slackError: "ratelimited",
+        retryAfterMs: 127000,
+      });
       await expect(client.postEphemeral({ channel: "C123", user: "U123", text: "fixture" })).rejects.toMatchObject({
         slackError: "ratelimited",
         retryAfterMs: 127000,

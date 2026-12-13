@@ -26,7 +26,7 @@ import {
   type OwnerCardAnswerOutcome,
   type OwnerCardRefusal,
 } from "../../decisions/owner-card.js";
-import { WIDE_DECISION_ANSWER_MAX } from "../../decisions/service.js";
+import { resolveDecisionThread, WIDE_DECISION_ANSWER_MAX } from "../../decisions/service.js";
 import { decisionCardDecisions, decisionCardShowsOption } from "../../decisions/card-view.js";
 import {
   findDecisionCardClick,
@@ -302,6 +302,7 @@ export function isSlackDecisionAnswerOpenEnvelope(envelope: SlackSocketEnvelope)
 export interface SlackDecisionAnswerFormDependencies {
   readonly getDecision: (id: string) => Decision | null;
   readonly getThread: typeof getSlackThreadLifecycle;
+  readonly hasLiveThread?: (origin: Decision["origin"]) => boolean;
   /** The thread's open decisions, in the order the card offers them. */
   readonly listOpenDecisions: (threadRequestId: string) => Decision[];
   readonly resolveSender: typeof resolveVerifiedSenderOwner;
@@ -328,7 +329,7 @@ export function resolveSlackDecisionCard(
   slack: { accountId: string; instanceId: string },
   deps: Pick<
     SlackDecisionAnswerFormDependencies,
-    "getDecision" | "getThread" | "resolveSender"
+    "getDecision" | "getThread" | "resolveSender" | "hasLiveThread"
   > = defaultFormDependencies,
   surface: "root" | "private" | "home" = "root",
 ): Decision | null {
@@ -346,7 +347,7 @@ export function resolveSlackDecisionCard(
   if (
     !thread ||
     (surface === "root" && !slackThreadHasDecisionCard(thread)) ||
-    (surface === "home" && !canAnswerSlackDecisionFromHome(decision, thread, slack.accountId)) ||
+    (surface === "home" && !canAnswerSlackDecisionFromHome(decision, thread, slack.accountId, deps.hasLiveThread)) ||
     thread.platformChatId !== open.form.channelId ||
     thread.providerThreadId !== open.form.threadTs ||
     thread.instanceId !== slack.instanceId
@@ -368,6 +369,7 @@ export function canAnswerSlackDecisionFromHome(
   decision: Decision,
   thread: NonNullable<ReturnType<typeof getSlackThreadLifecycle>>,
   accountId: string,
+  hasLiveThread: (origin: Decision["origin"]) => boolean = (origin) => Boolean(resolveDecisionThread(origin)),
 ): boolean {
   const origin = decision.origin;
   return (
@@ -379,7 +381,8 @@ export function canAnswerSlackDecisionFromHome(
     thread.childSessionKey === origin.sessionKey &&
     SLACK_ID.test(thread.platformChatId) &&
     SLACK_TS.test(thread.providerThreadId ?? "") &&
-    (thread.source === "action" || thread.source === "inbound")
+    (thread.source === "action" || thread.source === "inbound") &&
+    hasLiveThread(origin)
   );
 }
 

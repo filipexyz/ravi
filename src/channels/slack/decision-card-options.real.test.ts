@@ -23,6 +23,8 @@ import {
   handleSlackDecisionOptionClick,
   openSlackDecisionAnswerForm,
 } from "./decision-answer.js";
+import { detachChatFromSession } from "../../router/sessions.js";
+import { unlinkContactIdentity } from "../../contacts.js";
 import * as grantors from "../../approval/grantor.js";
 import { getKnowledgeDb } from "../../knowledge/store/db.js";
 import { SlackApiError, SlackTransportError, SlackWebApiClient } from "./client.js";
@@ -1017,6 +1019,111 @@ describe("one private decision in the thread, conversation and Home", () => {
       expect(unavailable).toContain("Este cartão não está disponível");
       expect(unavailable).not.toContain("respondida");
     });
+  for (const root of ["action", "inbound"]) {
+    it("refuses a stale Home tap after detach for " + root, async () => {
+      const { decision, client } = await fixture("D123");
+      runThreadMutation(getDb(), "UPDATE slack_thread_lifecycle SET source=? WHERE request_id=?", root, REQUEST);
+      await reconcilePrivateDecisions(scope, client);
+      expect(detachChatFromSession(decision.origin.sessionKey!, decision.origin.chatId!).detached).toBe(true);
+      const views: Record<string, unknown>[] = [];
+      const runner = new SlackSocketModeService({
+        accountId: INSTANCE,
+        instanceId: INSTANCE,
+        appToken: "app",
+        botToken: "bot",
+        getRouterConfig: () => ({}) as never,
+        opsHomeRefreshIntervalMs: 0,
+        webClient: {
+          ...client,
+          viewsOpen: async ({ view }: { view: Record<string, unknown> }) => {
+            views.push(view);
+            return { ok: true, view: { id: "V-home" } };
+          },
+        } as never,
+      });
+      await runner.handleEnvelope(
+        {
+          envelope_id: "Ev-detach",
+          type: "interactive",
+          payload: {
+            type: "block_actions",
+            user: { id: "UOWNERA1" },
+            trigger_id: "TRIG",
+            view: { id: "V123", type: "home" },
+            actions: [{ action_id: "ravi_home_decision_0", value: decision.id + ":1:sonnet" }],
+          },
+        } as never,
+        async () => {},
+      );
+      expect(views).toHaveLength(1);
+      expect(views[0]!.callback_id).toBeUndefined();
+      expect(JSON.stringify(views)).not.toContain(CHOICE.question);
+      expect(getDecision(decision.id)?.status).toBe("open");
+    });
+  }
+  for (const loss of ["detach", "identity change"]) {
+    it("removes actions once on the same DM after Home submission and " + loss, async () => {
+      const sample = await fixture("D123");
+      const { decision, client, edits, posts } = sample;
+      await reconcilePrivateDecisions(scope, client);
+      const { dm } = await submitChoice(sample, "home");
+      if (loss === "detach") {
+        expect(detachChatFromSession(decision.origin.sessionKey!, decision.origin.chatId!).detached).toBe(true);
+      } else {
+        unlinkContactIdentity("UOWNERA1", "fixture", { channel: "slack", instanceId: INSTANCE });
+        linkContactIdentity(OWNER, { channel: "slack", instanceId: INSTANCE, platformUserId: "UOWNERA2" });
+        const chat = dbUpsertChat({ channel: "slack", instanceId: INSTANCE, platformChatId: "D123", chatType: "dm" });
+        dbUpsertChatParticipant({
+          chatId: chat.id,
+          contactId: OWNER,
+          normalizedPlatformUserId: "UOWNERA2",
+          rawPlatformUserId: "UOWNERA2",
+          status: "active",
+        });
+        expect(
+          grantors.resolveVerifiedSenderOwner({
+            channel: "slack",
+            senderId: "UOWNERA2",
+            accountId: INSTANCE,
+            instanceId: INSTANCE,
+          })?.ownerId,
+        ).toBe(OWNER);
+      }
+      for (let i = 0; i < 3; i++) {
+        due();
+        await reconcilePrivateDecisions(scope, client);
+      }
+      expect(edits).toEqual([
+        {
+          channel: "D123",
+          ts: dm.ts,
+          text: "Decisão respondida",
+          blocks: [{ type: "section", text: { type: "plain_text", text: "Decisão respondida", emoji: false } }],
+        },
+      ]);
+      expect(posts).toHaveLength(2);
+      expect(states().map((row) => row.state)).toEqual(["closed", "closed"]);
+    });
+  }
+  it("bounds permanent DM edit refusals without another post", async () => {
+    const { client, decision, posts } = await fixture("D123");
+    await reconcilePrivateDecisions(scope, client);
+    answerDecisionRecord(decision.id, "fixture");
+    let attempts = 0;
+    for (let pass = 0; pass < 7; pass++) {
+      due();
+      await reconcilePrivateDecisions(scope, {
+        ...client,
+        updateMessage: async () => {
+          attempts++;
+          throw new SlackApiError("chat.update", "cant_update_message");
+        },
+      });
+    }
+    expect(attempts).toBe(1);
+    expect(states()[0]!.state).toBe("failed");
+    expect(posts).toHaveLength(2);
+  });
   it("shows full private effects once and opens a single chooser for similar labels", async () => {
     const { decision } = await fixture("D123");
     const first = "Reunião de acompanhamento da equipe pela manhã";
@@ -1036,7 +1143,7 @@ describe("one private decision in the thread, conversation and Home", () => {
         },
         "opaque",
         "D123",
-      );
+      ).blocks;
     const similar = blocks("Reunião de acompanhamento da equipe à tarde");
     expect(JSON.stringify(similar).split(first)).toHaveLength(2);
     expect(JSON.stringify(similar)).toContain("Escolher…");
@@ -1150,6 +1257,115 @@ describe("one private decision in the thread, conversation and Home", () => {
       resolver.mockRestore();
     }
   });
+  it("rechecks just the owner at claim time even with the same open revision", async () => {
+    const { decision, client, posts } = await fixture("D123");
+    const original = grantors.resolveVerifiedSenderOwner;
+    const resolver = spyOn(grantors, "resolveVerifiedSenderOwner").mockImplementationOnce((input) => {
+      const actor = original(input);
+      runThreadMutation(getDb(), "UPDATE decisions SET owner_id=? WHERE id=?", "changed", decision.id);
+      return actor;
+    });
+    try {
+      await reconcilePrivateDecisions(scope, client);
+      expect(getDecision(decision.id)).toMatchObject({
+        status: "open",
+        revision: decision.revision,
+        ownerId: "changed",
+      });
+      expect(posts).toHaveLength(0);
+    } finally {
+      resolver.mockRestore();
+    }
+  });
+  it("limits transient edits and never changes their destination", async () => {
+    const { decision, posts, client } = await fixture("D123");
+    await reconcilePrivateDecisions(scope, client);
+    answerDecisionRecord(decision.id, "fixture");
+    const dm = posts.find((p) => !p.threadTs)!;
+    const attempts: string[] = [];
+    for (let pass = 0; pass < 7; pass++) {
+      due();
+      await reconcilePrivateDecisions(scope, {
+        ...client,
+        updateMessage: async (input) => {
+          attempts.push(input.channel + "#" + input.ts);
+          throw new SlackApiError("chat.update", "ratelimited", "HTTP 429", 180000);
+        },
+      });
+      if (pass === 0) expect(states()[0]!.next_attempt_at).toBeGreaterThan(Date.now() + 170000);
+    }
+    expect(attempts).toEqual(Array(5).fill("D123#" + dm.ts));
+    expect(states()[0]!.state).toBe("failed");
+    expect(posts).toHaveLength(2);
+  });
+  for (const field of ["accountId", "instanceId"] as const) {
+    it("stops before recipient lookup when " + field + " changes after selecting the batch", async () => {
+      const { client, posts } = await fixture("D123");
+      const origins = await import("../../decisions/service.js");
+      const load = origins.requireDecisionThread;
+      const binding = spyOn(origins, "requireDecisionThread").mockImplementation((origin) => {
+        const actual = load(origin);
+        return { ...actual, record: { ...actual.record, [field]: "other" } };
+      });
+      const sender = spyOn(grantors, "resolveVerifiedSenderOwner");
+      try {
+        await reconcilePrivateDecisions(scope, client);
+        expect(binding).toHaveBeenCalledTimes(2);
+        expect(sender).not.toHaveBeenCalled();
+        expect(posts).toHaveLength(0);
+      } finally {
+        sender.mockRestore();
+        binding.mockRestore();
+      }
+    });
+  }
+  it("edits only the receipt owned by this account and instance", async () => {
+    const { decision, client, edits } = await fixture("D123");
+    await reconcilePrivateDecisions(scope, client);
+    answerDecisionRecord(decision.id, "fixture");
+    for (const [account, instance] of [
+      ["other", INSTANCE],
+      [INSTANCE, "other"],
+    ] as const) {
+      runThreadMutation(
+        getDb(),
+        "UPDATE decision_presentations SET account_id=?, instance_id=? WHERE surface='origin'",
+        account,
+        instance,
+      );
+      await reconcilePrivateDecisions(scope, client);
+      expect(edits).toHaveLength(0);
+    }
+    runThreadMutation(
+      getDb(),
+      "UPDATE decision_presentations SET account_id=?, instance_id=? WHERE surface='origin'",
+      INSTANCE,
+      INSTANCE,
+    );
+    await reconcilePrivateDecisions(scope, client);
+    expect(edits).toHaveLength(1);
+  });
+  it("defers an unreadable binding and retries only the original receipt", async () => {
+    const { decision, client, edits, posts } = await fixture("D123");
+    await reconcilePrivateDecisions(scope, client);
+    answerDecisionRecord(decision.id, "fixture");
+    const origins = await import("../../decisions/service.js");
+    const resolver = spyOn(origins, "resolveDecisionThread").mockImplementationOnce(() => {
+      throw new Error("temporary read error");
+    });
+    try {
+      await reconcilePrivateDecisions(scope, client);
+      expect(edits).toHaveLength(0);
+      expect(states()[0]!.state).toBe("sent");
+    } finally {
+      resolver.mockRestore();
+    }
+    due();
+    await reconcilePrivateDecisions(scope, client);
+    expect(edits).toHaveLength(1);
+    expect(edits[0]).toMatchObject({ channel: "D123", ts: posts.find((p) => !p.threadTs)!.ts });
+    expect(JSON.stringify(edits)).toContain(CHOICE.question);
+  });
   it("guards a private choice on both posts, even if the guard later expires", async () => {
     const origin = await thread("D123");
     const choice: DecisionChoice = {
@@ -1194,6 +1410,22 @@ describe("one private decision in the thread, conversation and Home", () => {
     const click = (change = {}, account = scope) =>
       privateDecisionClick({ type: "interactive", payload: { ...payload, ...change } } as never, account);
     expect(click({})?.optionId).toBe("sonnet");
+    const origins = await import("../../decisions/service.js");
+    const load = origins.requireDecisionThread;
+    const binding = spyOn(origins, "requireDecisionThread").mockImplementationOnce((origin) => {
+      const actual = load(origin);
+      return { ...actual, record: { ...actual.record, platformChatId: "D999" } };
+    });
+    const sender = spyOn(grantors, "resolveVerifiedSenderOwner");
+    try {
+      expect(click()).toBeNull();
+      expect(sender).not.toHaveBeenCalled();
+    } finally {
+      sender.mockRestore();
+      binding.mockRestore();
+    }
+    expect(click({ channel: { id: "D999" } })).toBeNull();
+    expect(click({ message: { ts: ROOT_TS } })).toBeNull();
     for (const change of [{ type: "view" }, { channel_id: "D999" }, { message_ts: ROOT_TS }])
       expect(click({ container: { ...payload.container, ...change } })).toBeNull();
     expect(click({ actions: [{ ...button, action_id: "ravi_private_decision_2" }] })).toBeNull();

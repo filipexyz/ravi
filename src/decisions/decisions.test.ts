@@ -2,6 +2,7 @@ import { buildChannelTextOutboundJob, buildChannelChatActionJob } from "../chann
 import {
   getChannelOutboundPublishJob,
   saveChannelOutboundPublishJob,
+  publishChannelOutboundJobDurably,
   reconcileDueChannelOutboundPublishes,
 } from "../channels/outbound-publish-outbox.js";
 import { processChannelOutboundJob } from "../channels/outbound-consumer.js";
@@ -889,16 +890,54 @@ describe("human questions have a private handoff and no public notice", () => {
     return sent.get(decisionId)!;
   }
 
-  const ask = (origin: DecisionOrigin, key: string, ownerType: "human" | "agent", text = `Pergunta ${key}?`) =>
+  const ask = (
+    origin: DecisionOrigin,
+    key: string,
+    ownerType: "human" | "agent" | "unassigned",
+    text = `Pergunta ${key}?`,
+  ) =>
     runWithContext(caller(origin.sessionKey!), () =>
       askDecision(origin, {
         key,
         ask: text,
         ownerType,
-        ownerId: ownerType === "human" ? "contact-fixture" : "agent-fixture",
+        ownerId: ownerType === "human" ? "contact-fixture" : ownerType === "agent" ? "agent-fixture" : undefined,
       }),
     );
 
+  it("suppresses a durable human notice and missing provenance before initial publication", async () => {
+    const origin = await thread();
+    const owner = (await ask(origin, "direct", "human")).decision;
+    const delivered = decisionDeliveries(owner.id)[0]!.id;
+    const published: string[] = [];
+    for (const key of [delivered, "decision:no-such-delivery:question:1"]) {
+      const job = buildChannelTextOutboundJob({
+        requestId: key,
+        emitId: key,
+        idempotencyKey: key,
+        sessionName: "decision-parent",
+        text: "fixture",
+        target: {
+          channel: "slack",
+          accountId: "fixture-slack",
+          instanceId: "fixture-slack",
+          chatId: "C123",
+          threadId: "1713000000.000001",
+        },
+      });
+      const saved = await publishChannelOutboundJobDurably(job, {
+        publisher: async () => {
+          published.push(key);
+        },
+      });
+      expect(saved.disposition).toBe("suppressed");
+      expect(await processChannelOutboundJob(job, { deliveries: [] })).toMatchObject({
+        disposition: "ack",
+        status: "dropped",
+      });
+    }
+    expect(published).toHaveLength(0);
+  });
   for (const order of ["outbox-first", "decisions-first"]) {
     it("suppresses old human notices and root edits on upgrade, " + order, async () => {
       const origin = await thread();
@@ -921,6 +960,19 @@ describe("human questions have a private handoff and no public notice", () => {
       }
       const old = notice(human.id);
       const other = notice(nonHuman.id);
+      const currentUnassigned = notice((await ask(origin, "no-owner", "unassigned")).decision.id);
+      const obsolete = [old];
+      for (const kind of ["agent", "unassigned"] as const) {
+        const done = (await ask(origin, kind + "-answered", kind)).decision;
+        obsolete.push(notice(done.id));
+        answerDecisionRecord(done.id, "done");
+        const replaced = (await ask(origin, kind + "-replaced", kind)).decision;
+        obsolete.push(notice(replaced.id));
+        await ask(origin, kind + "-replaced", kind, "Changed?");
+      }
+      const orphan = (await ask(origin, "missing-history", "agent")).decision;
+      obsolete.push(notice(orphan.id));
+      runThreadMutation(getDb(), "DELETE FROM decision_history WHERE decision_id=? AND type='asked'", orphan.id);
       const changed = notice(former.id);
       const root = buildChannelChatActionJob({
         sessionName: "decision-parent",
@@ -934,7 +986,7 @@ describe("human questions have a private handoff and no public notice", () => {
           threadCard: { status: "waiting", note: "hidden headline", decisions: [{ id: human.id, revision: 1 }] },
         },
       });
-      for (const job of [old, other, changed, root]) saveChannelOutboundPublishJob(job);
+      for (const job of [...obsolete, other, currentUnassigned, changed, root]) saveChannelOutboundPublishJob(job);
       const db = getDb();
       runThreadMutation(
         db,
@@ -964,8 +1016,8 @@ describe("human questions have a private handoff and no public notice", () => {
       await reconcileDecisionDeliveries(deps([]), human.id);
       await drain();
       await reconcileDecisionDeliveries(deps([]), human.id);
-      expect(visible).toEqual([other.request.idempotencyKey]);
-      for (const job of [old, changed, root]) {
+      expect(visible.sort()).toEqual([other.request.idempotencyKey, currentUnassigned.request.idempotencyKey].sort());
+      for (const job of [...obsolete, changed, root]) {
         expect(getChannelOutboundPublishJob(job.request.idempotencyKey)?.status).toBe("suppressed");
         // A copy already on the stream must stop before adapter dispatch as well.
         expect(await processChannelOutboundJob(job, { deliveries: [] })).toMatchObject({

@@ -277,9 +277,7 @@ function decisionsBlocks(
       return;
     }
     if (decision.thread?.answerHere !== true) {
-      blocks.push(
-        context(`ravi_ops_decision_${index}_elsewhere`, "_Responda no cartão da thread onde ela foi feita._"),
-      );
+      blocks.push(context(`ravi_ops_decision_${index}_elsewhere`, "Resposta indisponível nesta thread."));
       return;
     }
     const value = `${decision.id}:${decision.revision}`;
@@ -312,7 +310,7 @@ function decisionsBlocks(
     blocks.push(
       context(
         "ravi_ops_decisions_more",
-        `_e mais ${decisions.pendingTotal - decisions.pending.length}${decisions.pendingCapped ? "+" : ""}; responda as primeiras ou abra no cartão da thread._`,
+        `_e mais ${decisions.pendingTotal - decisions.pending.length}${decisions.pendingCapped ? "+" : ""}; responda as primeiras para ver as demais._`,
       ),
     );
   }

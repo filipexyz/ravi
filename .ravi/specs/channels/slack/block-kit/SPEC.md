@@ -257,7 +257,9 @@ aba Home do app e ve o estado do Ravi em vez da Home padrao:
   verificado, decisao aberta e revisao no clique e no envio. Pre-selecionar
   a opcao do botao e registrar o formulario, sem responder antes do envio.
   Falha nessa checagem MUST abrir apenas o aviso. Uma thread sem vinculo
-  valido neste app MUST aparecer sem botao quando visivel ao dono.
+  valido neste app MUST aparecer sem botao quando visivel ao dono. A lista e
+  o clique conferem a sessao em uso, o chat canonico e sua inscricao ativa.
+  Apos desvincular, informar a indisponibilidade sem apontar para outro cartao.
 - Threads MUST agrupar as threads (precisa de atencao, esperando decisao,
   esperando CI/revisao/merge com o numero da PR, rodando, esperando outra
   coisa, paradas), cada grupo da mais antiga para a mais nova (no maximo 8, o

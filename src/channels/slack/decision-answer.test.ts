@@ -95,6 +95,7 @@ function formDeps(
 ) {
   const recorded: DecisionCardForm[] = [];
   const deps: SlackDecisionAnswerFormDependencies = {
+    hasLiveThread: () => true,
     getDecision: () => ("decision" in overrides ? overrides.decision! : DECISION),
     getThread: (() =>
       "thread" in overrides
@@ -302,6 +303,26 @@ async function openFromHome(
 }
 
 describe("answering from the owner's Home", () => {
+  for (const [field, value] of Object.entries({
+    requestId: "other",
+    accountId: "other",
+    threadCanonicalChatId: "other",
+    childSessionKey: "other",
+    source: "unknown",
+    platformChatId: "bad id",
+    providerThreadId: "bad ts",
+  })) {
+    it("refuses an otherwise valid Home action with divergent " + field, async () => {
+      const { deps } = formDeps({ decision: CHOICE_DECISION });
+      const { deps: changed, recorded } = formDeps({
+        decision: CHOICE_DECISION,
+        thread: { ...deps.getThread("thread-req"), [field]: value },
+      });
+      const { opened } = await openFromHome(homeEnvelope(), changed);
+      expect(opened[0]!.view.callback_id).toBeUndefined();
+      expect(recorded).toHaveLength(0);
+    });
+  }
   it("opens the form when the thread was recorded under the instance's other name, and refuses any other instance", async () => {
     const thread = (instanceId: string) => ({
       source: "action",

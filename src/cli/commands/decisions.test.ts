@@ -65,6 +65,7 @@ describe("decisions CLI contract", () => {
       });
       const shown = await command.show(result.decision.id, true);
       expect(shown.history).toHaveLength(2);
+      expect(shown.presentationSummary).toBeNull();
     });
   });
   it("rejects invalid selectors, keys, owners and empty answers before writing", async () => {
@@ -139,6 +140,31 @@ describe("decisions CLI contract", () => {
       expect((error as ContractError).exitCode).toBe(3);
       for (const table of ["decisions", "decision_history", "decision_deliveries"]) {
         expect(getDb().query(`SELECT * FROM ${table}`).all()).toEqual([]);
+      }
+      const asked = await command.ask(
+        undefined,
+        child.childSessionName,
+        "private",
+        "Question",
+        "human:contact-fixture",
+        false,
+        undefined,
+        true,
+        undefined,
+        true,
+      );
+      const { runThreadMutation } = await import("../../threads/schema-fence.js");
+      for (const failure of ["failed", "unknown"]) {
+        runThreadMutation(
+          getDb(),
+          "UPDATE decision_presentations SET state=?,recipient='hidden-recipient',message_id='hidden-receipt' WHERE decision_id=?",
+          failure,
+          asked.decision.id,
+        );
+        const shown = await command.show(asked.decision.id, true);
+        expect(shown.presentationSummary?.counts[failure as "failed" | "unknown"]).toBe(2);
+        expect(shown.presentationSummary?.guidance).toContain("Do not repost");
+        expect(JSON.stringify(shown)).not.toContain("hidden-");
       }
     });
   });

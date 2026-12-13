@@ -2,7 +2,7 @@ import { resolveVerifiedSenderOwner } from "../../approval/grantor.js";
 import { isSlackHumanUserId, listOwnedPlatformIdentities } from "../../contacts.js";
 import { decisionCardDecisions } from "../../decisions/card-view.js";
 import { isInstallationOwner } from "../../decisions/org-tag.js";
-import { requireDecisionThread } from "../../decisions/service.js";
+import { requireDecisionThread, resolveDecisionThread } from "../../decisions/service.js";
 import { getDecision } from "../../decisions/store.js";
 import type { Decision } from "../../decisions/types.js";
 import { guardedSessionForChat, guardTextForGuardedSession } from "../../knowledge/egress/guard.js";
@@ -33,6 +33,9 @@ interface Presentation {
   /** Null when even the question was withheld. Never persist the rendered content. */
   visible_option_ids: string | null;
   attempts: number;
+  account_id: string | null;
+  instance_id: string | null;
+  edit_attempts: number;
 }
 
 function recipient(decision: Decision, thread: SlackThreadLifecycleRecord, scope: Scope) {
@@ -79,7 +82,8 @@ function guardedDecision(decision: Decision, channel: string) {
   return { ...view, question: safe.slice(0, 2900) || "Decisão", questionWithheld: safe !== question, options };
 }
 
-function presentationBlocks(view: ReturnType<typeof guardedDecision>, id: string) {
+export function privateDecisionBlocks(decision: Decision, id: string, channel: string) {
+  const view = guardedDecision(decision, channel);
   const blocks = decisionBlocks([view], id);
   const { options, question } = view;
   if (!options?.length)
@@ -87,11 +91,10 @@ function presentationBlocks(view: ReturnType<typeof guardedDecision>, id: string
       type: "section",
       text: { type: "plain_text", text: question, emoji: false },
     });
-  return blocks;
-}
-
-export function privateDecisionBlocks(decision: Decision, id: string, channel: string) {
-  return presentationBlocks(guardedDecision(decision, channel), id);
+  const visibleOptionIds = view.questionWithheld
+    ? null
+    : (options?.filter((o) => !o.contentWithheld).map((o) => o.id) ?? []);
+  return { blocks, visibleOptionIds };
 }
 
 function answeredRevision(decision: Decision, row: Presentation) {
@@ -104,8 +107,12 @@ function receiptBlocks(decision: Decision, row: Presentation, scope: Scope, stat
   const neutral = [{ type: "section" as const, text: plain(status) }];
   if (!answeredRevision(decision, row) || row.surface !== "origin" || !row.visible_option_ids || !row.conversation)
     return neutral;
-  const { record } = requireDecisionThread(decision.origin);
+  // A definite loss of subscription removes permission to restate content. Read errors still propagate.
+  const binding = resolveDecisionThread(decision.origin);
+  if (!binding) return neutral;
+  const { record } = binding;
   if (
+    record.instanceId !== row.instance_id ||
     record.accountId !== scope.accountId ||
     !scope.instanceAliases.includes(record.instanceId) ||
     record.platformChatId !== row.conversation
@@ -137,6 +144,9 @@ async function present(row: Presentation, scope: Scope, client: Client) {
   const current = decision.status === "open" && decision.revision === row.revision;
   if (!current) {
     if (row.state === "sent" && row.editable && row.message_id && row.conversation) {
+      // Use only the saved receipt in its original workspace, even if the waiting session was detached.
+      if (row.account_id !== scope.accountId || !row.instance_id || !scope.instanceAliases.includes(row.instance_id))
+        return;
       // Edits, unlike posts, can be replayed after a lost response. Address only the original receipt.
       if (
         !mutate(
@@ -148,15 +158,26 @@ async function present(row: Presentation, scope: Scope, client: Client) {
       )
         return;
       const text = answeredRevision(decision, row) ? "Decisão respondida" : "Pergunta encerrada";
+      const blocks = receiptBlocks(decision, row, scope, text);
       try {
-        await client.updateMessage({
-          channel: row.conversation,
-          ts: row.message_id,
-          text,
-          blocks: receiptBlocks(decision, row, scope, text),
-        });
+        await client.updateMessage({ channel: row.conversation, ts: row.message_id, text, blocks });
       } catch (error) {
-        if (!(error instanceof SlackApiError && error.slackError === "message_not_found")) throw error;
+        if (!(error instanceof SlackApiError && error.slackError === "message_not_found")) {
+          const permanent =
+            error instanceof SlackApiError &&
+            ["cant_update_message", "channel_not_found", "is_archived", "invalid_blocks"].includes(error.slackError);
+          const failed = permanent || row.edit_attempts + 1 >= MAX_ATTEMPTS;
+          const retryAfter = error instanceof SlackApiError ? (error.retryAfterMs ?? 0) : 0;
+          mutate(
+            "UPDATE decision_presentations SET state=?,edit_attempts=edit_attempts+1,next_attempt_at=? WHERE id=? AND state='sent' AND edit_attempts=?",
+            failed ? "failed" : "sent",
+            Date.now() + Math.max(backoff(row.edit_attempts), retryAfter),
+            row.id,
+            row.edit_attempts,
+          );
+          logger.warn("Private decision receipt edit failed", { presentation: row.id, exhausted: failed });
+          return;
+        }
       }
     }
     mutate("UPDATE decision_presentations SET state='closed' WHERE id=? AND state=?", row.id, row.state);
@@ -186,18 +207,16 @@ async function present(row: Presentation, scope: Scope, client: Client) {
   }
   const channel = record.platformChatId;
   const editable = row.surface === "origin" && target.dm;
-  const view = guardedDecision(decision, channel);
-  const blocks = presentationBlocks(view, row.id);
-  const visibleIds =
-    editable && !view.questionWithheld
-      ? JSON.stringify(view.options?.filter((o) => !o.contentWithheld).map((o) => o.id) ?? [])
-      : null;
+  const { blocks, visibleOptionIds } = privateDecisionBlocks(decision, row.id, channel);
+  const visibleIds = editable && visibleOptionIds ? JSON.stringify(visibleOptionIds) : null;
   // A process loss after this commit is ambiguous. Never reclaim a post by lease expiry.
   if (
     !mutate(
-      `UPDATE decision_presentations SET state='sending',recipient=?,conversation=?,editable=?,visible_option_ids=?,attempts=attempts+1,next_attempt_at=?
+      `UPDATE decision_presentations SET state='sending',account_id=?,instance_id=?,recipient=?,conversation=?,editable=?,visible_option_ids=?,attempts=attempts+1,next_attempt_at=?
     WHERE id=? AND state='pending' AND next_attempt_at<=? AND EXISTS
     (SELECT 1 FROM decisions d WHERE d.id=decision_id AND d.status='open' AND d.revision=decision_presentations.revision AND d.owner_id=?)`,
+      record.accountId,
+      record.instanceId,
       target.user,
       channel,
       Number(editable),
@@ -253,6 +272,7 @@ export async function reconcilePrivateDecisions(scope: Scope, client: Client, ac
     .query(`SELECT p.* FROM decision_presentations p JOIN decisions d ON d.id=p.decision_id
     JOIN slack_thread_lifecycle t ON t.request_id=d.origin_id
     WHERE t.account_id=? AND t.instance_id IN (${scope.instanceAliases.map(() => "?").join(",")}) AND p.next_attempt_at<=?
+    AND (p.account_id IS NULL OR (p.account_id=t.account_id AND p.instance_id=t.instance_id))
     AND (p.state IN ('pending','sending') OR (p.state='sent' AND (d.revision<>p.revision OR d.status<>'open')))
     ORDER BY p.next_attempt_at,p.rowid LIMIT 20`)
     .all(scope.accountId, ...scope.instanceAliases, Date.now()) as Presentation[];
@@ -313,6 +333,9 @@ export function privateDecisionClick(envelope: SlackSocketEnvelope, scope: Scope
   const row = getDb().query("SELECT * FROM decision_presentations WHERE id=?").get(match[1]!) as Presentation | null;
   if (
     !row ||
+    row.account_id !== scope.accountId ||
+    !row.instance_id ||
+    !scope.instanceAliases.includes(row.instance_id) ||
     !row.recipient ||
     !row.message_id ||
     !row.conversation ||
@@ -329,7 +352,8 @@ export function privateDecisionClick(envelope: SlackSocketEnvelope, scope: Scope
   if (
     record.accountId !== scope.accountId ||
     !scope.instanceAliases.includes(record.instanceId) ||
-    record.platformChatId !== row.conversation
+    record.platformChatId !== row.conversation ||
+    record.instanceId !== row.instance_id
   )
     return null;
   const optionId = match[2] ?? null;

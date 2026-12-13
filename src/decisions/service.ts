@@ -100,7 +100,7 @@ export function assertDecisionOriginAuthorized(
 }
 
 /** Rechecked before every delivery; never resolve a saved display name to new work. */
-export function requireDecisionThread(origin: DecisionOrigin) {
+export function resolveDecisionThread(origin: DecisionOrigin) {
   const record = getSlackThreadLifecycle(origin.id);
   const child = origin.sessionKey ? resolveSession(origin.sessionKey) : null;
   const chat = origin.chatId ? dbGetChat(origin.chatId) : null;
@@ -117,9 +117,16 @@ export function requireDecisionThread(origin: DecisionOrigin) {
     chat.platformChatId !== `${record.platformChatId}#${record.providerThreadId}` ||
     !dbListSessionChatSubscriptions(child.sessionKey).some((s) => s.chatId === chat.id)
   ) {
-    throw new DecisionError("DECISION_ORIGIN_MISMATCH", "The decision's waiting session or chat binding changed.");
+    return null;
   }
   return { record, child, chat };
+}
+
+export function requireDecisionThread(origin: DecisionOrigin) {
+  const binding = resolveDecisionThread(origin);
+  if (!binding)
+    throw new DecisionError("DECISION_ORIGIN_MISMATCH", "The decision's waiting session or chat binding changed.");
+  return binding;
 }
 
 export function requireVisibleDecision(id: string): Decision {

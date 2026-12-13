@@ -38,7 +38,7 @@ export function migrateDecisions(db: Database): void {
         revision INTEGER NOT NULL, surface TEXT NOT NULL CHECK(surface IN ('thread','origin')),
         state TEXT NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','sending','sent','unknown','failed','closed')),
         recipient TEXT, conversation TEXT, message_id TEXT, editable INTEGER NOT NULL DEFAULT 0,
-        visible_option_ids TEXT,
+        visible_option_ids TEXT, account_id TEXT, instance_id TEXT, edit_attempts INTEGER NOT NULL DEFAULT 0,
         next_attempt_at INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0,
         UNIQUE(decision_id, revision, surface)
       );
