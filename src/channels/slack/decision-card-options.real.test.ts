@@ -1051,6 +1051,14 @@ describe("one private decision in the thread, conversation and Home", () => {
 
   type Edit = Parameters<SlackWebApiClient["updateMessage"]>[0];
 
+  function refusedEdit(error: string) {
+    return new SlackWebApiClient({
+      appToken: "app",
+      botToken: "bot",
+      fetchImpl: (async () => Response.json({ ok: false, error })) as unknown as typeof fetch,
+    });
+  }
+
   it("forwards an edit deadline to fetch without serializing it into Slack fields", async () => {
     let seen: AbortSignal | null | undefined;
     let body = "";
@@ -1599,7 +1607,7 @@ describe("one private decision in the thread, conversation and Home", () => {
       }
     });
 
-  for (const result of ["recover", "exhaust again", "permanent"] as const)
+  for (const result of ["recover", "exhaust again", "permanent", "edit_window_closed"] as const)
     it("B4 limits a confirmed repair after the fifth error, " + result, async () => {
       const { client, dm, event, posts, edits, decision } = await interruptedUpgrade();
       const saved = getDecision(decision.id);
@@ -1609,6 +1617,8 @@ describe("one private decision in the thread, conversation and Home", () => {
         ...client,
         updateMessage: async (input: Edit) => {
           destinations.push(input.channel + "#" + input.ts);
+          if (result === "edit_window_closed" && destinations.length === 5)
+            return refusedEdit(result).updateMessage(input);
           if (result === "permanent" && destinations.length === 5)
             throw new SlackApiError("chat.update", "cant_update_message");
           throw new Error("temporary");
@@ -1716,7 +1726,7 @@ describe("one private decision in the thread, conversation and Home", () => {
       }
     });
 
-  for (const outcome of ["ratelimited", "cant_update_message"] as const)
+  for (const outcome of ["ratelimited", "cant_update_message", "edit_window_closed"] as const)
     it("N1 consumes evidence during the fifth safety edit, " + outcome, async () => {
       const { client, dm, event, posts, edits, decision } = await interruptedUpgrade();
       const saved = getDecision(decision.id);
@@ -1741,6 +1751,7 @@ describe("one private decision in the thread, conversation and Home", () => {
           await deliver("during-fifth", event, (id) => {
             acks.push(id);
           });
+          if (outcome === "edit_window_closed") return refusedEdit(outcome).updateMessage(input);
           throw new SlackApiError("chat.update", outcome, "fifth", outcome === "ratelimited" ? 180000 : undefined);
         },
       };
@@ -1870,7 +1881,14 @@ describe("one private decision in the thread, conversation and Home", () => {
   // An already submitted update can be applied after every bounded repair.
   // The fake transport records application separately from completion of the request.
   for (const outcome of ["answered", "replaced"] as const)
-    for (const result of ["timeout", "interrupted", "write failure", "config failure"] as const)
+    for (const result of [
+      "timeout",
+      "interrupted",
+      "write failure",
+      "config failure",
+      "internal_error",
+      "fatal_error",
+    ] as const)
       it("keeps obsolete actions inert after the last repair, " + outcome + ", " + result, async () => {
         const { client, decision, posts, edits } = await fixture("D123");
         await reconcilePrivateDecisions(scope, client);
@@ -1887,6 +1905,8 @@ describe("one private decision in the thread, conversation and Home", () => {
           updateMessage: async (input) => {
             pending = input;
             if (result === "interrupted") await hold;
+            if (result === "internal_error" || result === "fatal_error")
+              return refusedEdit(result).updateMessage(input);
             throw new Error("no application acknowledgement");
           },
         });
