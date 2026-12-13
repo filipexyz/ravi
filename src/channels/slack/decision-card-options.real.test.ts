@@ -919,13 +919,13 @@ describe("one private decision in the thread, conversation and Home", () => {
     return { decision, posts, edits, client };
   }
   const originText = `<slack://channel?team=T123&id=D123&thread_ts=${ROOT_TS}|Abrir thread de origem>`;
-  function team(channel = "D123", teamId = "T123") {
+  function team(channel = "D123", teamId = "T123", metadata: Record<string, unknown> = {}) {
     dbUpsertChat({
       channel: "slack",
       instanceId: INSTANCE,
       platformChatId: channel,
       chatType: channel.includes("#") ? "thread" : channel.startsWith("D") ? "dm" : "channel",
-      rawProvenance: { source: "slack.socket_mode", teamId },
+      rawProvenance: { source: "slack.socket_mode", teamId, ...metadata },
     });
   }
 
@@ -975,13 +975,15 @@ describe("one private decision in the thread, conversation and Home", () => {
     }
   });
 
-  for (const kind of ["missing", "malformed", "conflict", "withheld"] as const)
+  for (const kind of ["missing", "malformed", "conflict", "account fallback", "other workspace", "withheld"] as const)
     it("omits navigation for a " + kind + " origin or question", async () => {
       const choice =
         kind === "withheld" ? { ...CHOICE, question: "Consultar https://acme.ravi.page/restrito?" } : CHOICE;
       const { client, posts } = await fixture("D123", await ask(await thread("D123"), "link", choice));
       if (kind !== "missing") team("D123", kind === "malformed" ? "T123&id=C99" : "T123");
       if (kind === "conflict") team("D123#" + ROOT_TS, "T456");
+      if (kind === "account fallback") team("D123", "T123", { eventTeamId: null, payloadTeamId: null });
+      if (kind === "other workspace") team("D123", "T123", { eventTeamId: "T123", payloadTeamId: "T456" });
       if (kind === "withheld") guardOrigin();
       await reconcilePrivateDecisions(scope, client);
       expect(posts).toHaveLength(2);
@@ -1008,6 +1010,30 @@ describe("one private decision in the thread, conversation and Home", () => {
     expect(JSON.stringify(edits)).toContain("ravi_private_decision");
     expect(posts).toHaveLength(2);
     expect(getDecision(decision.id)?.status).toBe("open");
+  });
+
+  it("keeps the closure edit available after a failed navigation refresh without reposting", async () => {
+    const { client, posts, edits, decision } = await fixture("D123");
+    await reconcilePrivateDecisions(scope, client);
+    team();
+    runThreadMutation(getDb(), "UPDATE decision_presentations SET refresh_pending=1 WHERE editable=1");
+    let attempts = 0;
+    const failing = {
+      ...client,
+      updateMessage: async () => {
+        attempts++;
+        throw new Error("refresh outcome unknown");
+      },
+    };
+    await reconcilePrivateDecisions(scope, failing);
+    runThreadMutation(getDb(), "UPDATE decision_presentations SET next_attempt_at=0 WHERE editable=1");
+    await reconcilePrivateDecisions(scope, failing);
+    expect(attempts).toBe(1);
+    answerDecisionRecord(decision.id, "fixture");
+    await reconcilePrivateDecisions(scope, client);
+    expect(edits).toHaveLength(1);
+    expect(JSON.stringify(edits)).not.toContain("actions");
+    expect(posts).toHaveLength(2);
   });
 
   for (const reason of ["detached", "lost participant", "visibility changed", "policy unavailable"] as const)

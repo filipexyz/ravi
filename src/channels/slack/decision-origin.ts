@@ -19,7 +19,12 @@ export function decisionOriginLink(
   ] as const) {
     if (!chat) continue;
     if (chat.instanceId !== record.instanceId || chat.channel !== "slack" || chat.platformChatId !== address) return;
-    const team = chat.rawProvenance?.teamId;
+    const proof = chat.rawProvenance;
+    if (!proof) continue;
+    const { teamId: team, eventTeamId, payloadTeamId, localTeamId } = proof;
+    // Socket Mode can fall back to an account name when neither Slack team field is present.
+    if ("eventTeamId" in proof && "payloadTeamId" in proof && eventTeamId == null && payloadTeamId == null) continue;
+    if ([eventTeamId, payloadTeamId, localTeamId].some((id) => id != null && id !== team)) return;
     if (team == null) continue;
     if (typeof team !== "string" || !/^T[A-Z0-9]{1,31}$/.test(team)) return;
     teams.add(team);
