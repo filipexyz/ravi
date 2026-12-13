@@ -3,18 +3,14 @@ import { randomUUID } from "node:crypto";
 import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
+export { UPDATE_EPOCH_ENV, launchUpdateEpoch } from "./update-epoch.js";
+
 /**
  * Only the update supervisor knows both the stop and the launch. Pair its
  * exclusive, single-use checkpoint with a nonce supplied only to the new
  * daemon. Neither PM2's persisted environment nor a reason string suffices.
  * The old daemon already preserves a fully specified epoch on shutdown.
  */
-export const UPDATE_EPOCH_ENV = "RAVI_UPDATE_RESTART_EPOCH";
-// The CLI imports this before applying the state environment. Consume the
-// launch fact once, before the entry point can start any child process.
-export const launchUpdateEpoch = process.env[UPDATE_EPOCH_ENV];
-delete process.env[UPDATE_EPOCH_ENV];
-
 export function planUpdateRestart(stateDir: string, predecessorPid: number) {
   const restartEpoch = `update_${randomUUID()}`;
   const path = join(stateDir, "restart-reason.txt");

@@ -4,6 +4,8 @@ import type { publishSessionPrompt as publishPrompt } from "../omni/session-stre
 import { resolveBootRestartReason } from "./restart-reason.js";
 import {
   dbGetSetting,
+  dbFinishOrphanReservation,
+  dbUpdateApprovalObservations,
   dbListDeferredUpdateQueues,
   RESTART_RESUME_WINDOW_MS,
   dbGetDaemonRestartSessionSnapshot,
@@ -13,12 +15,16 @@ import {
   dbUpsertDaemonRestartEpoch,
   type DaemonRestartSessionSnapshotRecord,
 } from "../router/router-db.js";
-import { getMainSession, getSession, getSessionByName } from "../router/sessions.js";
+import { getMainSession, getUnexpiredSession, getSession, getSessionByName } from "../router/sessions.js";
 import type { MessageTarget } from "./message-types.js";
 import { hasOpenTurnApprovalForSession } from "../approval/store.js";
 import { deliverDaemonRestartSessionEvent, normalizeRestartResumeSource } from "./daemon-restart-resume.js";
 import { getRuntimeBootEpoch, getRuntimeTurnAttempt, hasLaterRuntimeTurnAttempt } from "./crash-recovery-store.js";
-import { createStoreLostBackgroundTaskDeps, recoverLostBackgroundTasks } from "./restart-background-tasks.js";
+import {
+  reportRestartTasks,
+  createStoreLostBackgroundTaskDeps,
+  recoverLostBackgroundTasks,
+} from "./restart-background-tasks.js";
 import {
   buildOrphanedRestartTurnInput,
   createLedgerOrphanedRestartTurnDeps,
@@ -60,7 +66,27 @@ export async function recoverDaemonRestart(input: {
   schedule?: (callback: () => Promise<void>, delayMs: number) => void;
 }) {
   const publishSessionPrompt = input.publish;
-  const reserved = new Set(dbListDeferredUpdateQueues().map((s) => s.sessionKey));
+  const observed = dbUpdateApprovalObservations();
+  const unconfirmed = new Set<string>();
+  const taskStore = createStoreLostBackgroundTaskDeps(publishSessionPrompt);
+  function protectedApproval(key: string) {
+    const at = observed.get(key);
+    return at !== undefined && hasOpenTurnApprovalForSession(key, Date.now(), at);
+  }
+  function pendingQueueKeys(skipped?: ReadonlySet<string>) {
+    return new Set(
+      dbListDeferredUpdateQueues()
+        .filter((s) => !skipped?.has(s.restartEpoch + ":" + s.sessionKey))
+        .map((s) => s.sessionKey),
+    );
+  }
+  function recordAcknowledgement(key: string, name: string, epoch: string, record: (onConfirmed: () => void) => void) {
+    const boot = input.bootEpoch ? getRuntimeBootEpoch(input.bootEpoch) : null;
+    record(() => {
+      if (boot) reportRestartTasks(taskStore, boot.startedAt, key, name, epoch);
+    });
+    releasedSessions.add(key);
+  }
   const releasedSessions = new Set<string>();
   const delayedNotices = new Map<string, () => Promise<boolean>>();
   const waitingTasks = new Set<string>();
@@ -221,29 +247,24 @@ export async function recoverDaemonRestart(input: {
         });
         return;
       }
-      const queued = new Set(
-        dbListDeferredUpdateQueues()
-          .filter((s) => !skippedQueues?.has(s.restartEpoch + ":" + s.sessionKey))
-          .map((s) => s.sessionKey),
-      );
+      const queued = pendingQueueKeys(skippedQueues);
       const outcome = await recoverLostBackgroundTasks(
         {
           restartEpoch: restartInfo.restartEpoch,
           reason: restartInfo.reason,
           bootStartedAt: boot.startedAt,
           excludeSessionKeys,
-          hasRestartDelivery: (key) =>
-            releasedSessions.has(key) ||
-            (!!restartInfo.updatePredecessorPid && dbHasDaemonRestartResumeDelivery(restartInfo.restartEpoch, key)),
-          deferredSessionKeys,
+          // The delivery ledger also contains pre-send orphan reservations.
+          hasRestartDelivery: (key) => releasedSessions.has(key),
+          deferredSessionKeys: new Set([...(deferredSessionKeys ?? []), ...unconfirmed]),
           onlySessionKeys,
           holdForApproval: (key) =>
             delayedNotices.has(key) ||
             queued.has(key) ||
-            ((!!restartInfo.updatePredecessorPid || reserved.has(key)) &&
-              hasOpenTurnApprovalForSession(key, Date.now())),
+            protectedApproval(key) ||
+            (!!restartInfo.updatePredecessorPid && hasOpenTurnApprovalForSession(key, Date.now())),
         },
-        createStoreLostBackgroundTaskDeps(publishSessionPrompt),
+        taskStore,
       );
       // A native-task wake would reclaim the same context as a successor.
       // Recheck only these still-open tasks after the approval settles.
@@ -328,9 +349,7 @@ export async function recoverDaemonRestart(input: {
       }),
       updatePredecessorPid: restartInfo?.updatePredecessorPid,
       updateState: (attempt) =>
-        !restartInfo?.updatePredecessorPid &&
-        reserved.has(attempt.sessionKey) &&
-        hasOpenTurnApprovalForSession(attempt.sessionKey, Date.now())
+        !restartInfo?.updatePredecessorPid && protectedApproval(attempt.sessionKey)
           ? "held"
           : updateAttemptState(attempt, restartInfo?.updatePredecessorPid, restartInfo?.restartEpoch),
       hasDelivery: dbHasDaemonRestartResumeDelivery,
@@ -409,24 +428,43 @@ export async function recoverDaemonRestart(input: {
     // publishing a second event for the session when the record could not be
     // written after a publish.
     try {
-      if (!separateNotice)
-        dbMarkDaemonRestartResumeDelivered({
+      if (
+        !separateNotice &&
+        !dbMarkDaemonRestartResumeDelivered({
           restartEpoch: restartInfo.restartEpoch,
           sessionKey: attempt.sessionKey,
           sessionName,
           deliveryKind,
-          decisionReason,
-        });
+          decisionReason: "orphan_reserved",
+        })
+      )
+        return false;
     } catch (error) {
       log.error("Could not record the orphaned turn restart event; not publishing it", { ...context, error });
       return false;
     }
+    const finishReservation = (reason: string, confirmed?: () => void) =>
+      dbFinishOrphanReservation(restartInfo.restartEpoch, attempt.sessionKey, reason, confirmed);
     try {
       log.info("Publishing orphaned turn restart event", context);
-      await publishSessionPrompt(sessionName, payload);
+      await publishSessionPrompt(sessionName, payload, { messageId: "orphan:" + attempt.attemptId, repeatable: true });
     } catch (error) {
+      // The transport retries lost ACKs under one ID. Never submit the
+      // claimed turn again or turn its uncertain outcome into a receipt.
+      const uncertain = (error as { mayHaveRun?: boolean } | null)?.mayHaveRun === true;
+      if (uncertain) unconfirmed.add(attempt.sessionKey);
+      if (!separateNotice) finishReservation(uncertain ? "orphan_unknown" : "orphan_unsent");
       log.error("Failed to publish orphaned turn restart event", { ...context, error });
       return false;
+    }
+    if (!separateNotice) {
+      try {
+        recordAcknowledgement(attempt.sessionKey, sessionName, restartInfo.restartEpoch, (confirmed) =>
+          finishReservation(decisionReason, confirmed),
+        );
+      } catch (error) {
+        log.error("Could not finalize acknowledged orphan reservation", { ...context, error });
+      }
     }
     return true;
   }
@@ -489,10 +527,17 @@ export async function recoverDaemonRestart(input: {
           }
         });
         retry ||= failed.size > 0;
+        // An approval skipped earlier in this pass can settle while a
+        // different session publishes. Its queue still precedes the notice.
+        const pending = pendingQueueKeys(skipped);
         for (const [key, send] of delayedNotices) {
-          if (failed.has(key) || hasOpenTurnApprovalForSession(key, Date.now())) continue;
-          if (await send()) releasedSessions.add(key);
-          delayedNotices.delete(key);
+          if (pending.has(key) || failed.has(key) || hasOpenTurnApprovalForSession(key, Date.now())) continue;
+          try {
+            if (await send()) releasedSessions.add(key);
+            delayedNotices.delete(key);
+          } catch (error) {
+            log.warn("Deferred restart notice unavailable", { sessionKey: key, error });
+          }
         }
         if (taskRestart && waitingTasks.size) {
           const keys = new Set(waitingTasks);
@@ -518,6 +563,7 @@ export async function recoverDaemonRestart(input: {
     options: {
       kind: "caller" | "active";
       deferredQueue?: boolean;
+      delayedNotice?: boolean;
       snapshot?: DaemonRestartSessionSnapshotRecord;
       snapshotEligible?: boolean;
       resumedSessionNames?: string[];
@@ -528,20 +574,19 @@ export async function recoverDaemonRestart(input: {
     const taskId = options.snapshot?.metadata?.currentTaskBarrierTaskId;
     const snapshot = options.snapshot;
     const key = snapshot?.sessionKey ?? resolveRestartSessionKey(sessionName);
-    if (!plannedUpdate && reserved.has(key) && hasOpenTurnApprovalForSession(key, Date.now())) {
+    if (!plannedUpdate && !options.delayedNotice && (protectedApproval(key) || pendingQueueKeys().has(key))) {
       const owner = getSession(key);
       delayedNotices.set(key, async () => {
-        const live = getSession(key);
+        const live = getUnexpiredSession(key);
         if (
           !owner ||
           !live ||
           live.name !== sessionName ||
           live.agentId !== owner.agentId ||
-          (live.ephemeral && live.expiresAt && live.expiresAt <= Date.now()) ||
           Date.now() - restartInfo.createdAt > RESTART_RESUME_WINDOW_MS
         )
           return false;
-        return publishRestartResumeEvent(sessionName, restartInfo, options);
+        return publishRestartResumeEvent(sessionName, restartInfo, { ...options, delayedNotice: true });
       });
       return false;
     }
@@ -562,13 +607,21 @@ export async function recoverDaemonRestart(input: {
       },
       {
         hasDelivery: dbHasDaemonRestartResumeDelivery,
-        markDelivered: dbMarkDaemonRestartResumeDelivered,
-        publish: plannedUpdate
-          ? (name, payload) =>
-              publishSessionPrompt(name, payload, {
-                messageId: `update:${restartInfo.restartEpoch}:${snapshot!.sessionKey}`,
-              })
-          : publishSessionPrompt,
+        markDelivered:
+          plannedUpdate || options.delayedNotice
+            ? (receipt) =>
+                recordAcknowledgement(key, sessionName, restartInfo.restartEpoch, (confirmed) =>
+                  dbMarkDaemonRestartResumeDelivered(receipt, confirmed),
+                )
+            : dbMarkDaemonRestartResumeDelivered,
+        publish:
+          plannedUpdate || options.delayedNotice
+            ? (name, payload) =>
+                publishSessionPrompt(name, payload, {
+                  messageId: `${plannedUpdate ? "update" : "restart-notice"}:${restartInfo.restartEpoch}:${key}`,
+                  repeatable: true,
+                })
+            : publishSessionPrompt,
         isTerminalTaskSession: shouldSkipRestartResumeForTerminalTaskSession,
         resolveSource: resolveRestartResumeSource,
         updateSessionMatches,
@@ -581,7 +634,8 @@ export async function recoverDaemonRestart(input: {
               }),
       },
     );
-    if (options.deferredQueue && outcome.status === "failed") throw new Error("Deferred update queue publish failed");
+    if ((options.deferredQueue || options.delayedNotice) && outcome.status === "failed")
+      throw new Error("Deferred restart publication failed");
     return outcome.status === "delivered";
   }
 

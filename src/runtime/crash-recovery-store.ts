@@ -1300,9 +1300,15 @@ export function holdUpdateAttemptForApproval(attempt: RuntimeTurnAttemptRecord, 
     getDb(),
     (db) => {
       db.prepare(`UPDATE runtime_turn_attempts
-    SET metadata_json=json_set(COALESCE(metadata_json,'{}'),'$.approvalHeldAtUpdate',?)
+    SET metadata_json=json_set(COALESCE(metadata_json,'{}'),'$.approvalHeldAtUpdate',?,'$.approvalObservedAt',?)
     WHERE attempt_id=? AND session_key=? AND boot_epoch=? AND status='running'
-      AND recovery_claim_id IS NULL`).run(restartEpoch, attempt.attemptId, attempt.sessionKey, attempt.bootEpoch);
+      AND recovery_claim_id IS NULL`).run(
+        restartEpoch,
+        Date.now(),
+        attempt.attemptId,
+        attempt.sessionKey,
+        attempt.bootEpoch,
+      );
     },
     { label: "runtime-update-hold-attempt" },
   );

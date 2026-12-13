@@ -7763,6 +7763,30 @@ export function dbDeferUpdateQueue(restartEpoch: string, sessionKey: string, exc
   });
 }
 
+/** Protection follows the turn slot across a rename. This never authorizes
+ * delivery, which still requires the original snapshot name and lifetime. */
+export function dbUpdateApprovalObservations(): Map<string, number> {
+  const rows = getDb()
+    .query(`SELECT holds.session_key, MAX(holds.observed) AS observed FROM (
+ SELECT session_key,agent_id,coalesce(json_extract(metadata_json,'$.approvalObservedAt'),stopped_at) AS observed
+ FROM daemon_restart_session_snapshots WHERE json_type(metadata_json,'$.approvalObservedAt')='integer'
+ OR json_type(metadata_json,'$.approvalDeferredExcludeIds')='array'
+ UNION ALL
+ SELECT session_key,agent_id,json_extract(metadata_json,'$.approvalObservedAt') AS observed
+ FROM runtime_turn_attempts WHERE status='running' AND json_type(metadata_json,'$.approvalObservedAt')='integer'
+ ) holds JOIN sessions live ON live.session_key=holds.session_key AND live.agent_id=holds.agent_id
+ GROUP BY holds.session_key`)
+    .all() as { session_key: string; observed: number }[];
+  return new Map(rows.map((r) => [r.session_key, r.observed]));
+}
+
+export function dbObserveUpdateApproval(restartEpoch: string, sessionKey: string): void {
+  executeWrite(getDb(), (db) => {
+    db.prepare(`UPDATE daemon_restart_session_snapshots SET metadata_json=json_set(COALESCE(metadata_json,'{}'),'$.approvalObservedAt',?)
+ WHERE restart_epoch=? AND session_key=? AND non_idle=1`).run(Date.now(), restartEpoch, sessionKey);
+  });
+}
+
 export function dbListDeferredUpdateQueues(now = Date.now()): DaemonRestartSessionSnapshotRecord[] {
   const rows = getDb()
     .query(`SELECT s.* FROM daemon_restart_session_snapshots s
@@ -7812,14 +7836,31 @@ export function dbGetDaemonRestartResumeDelivery(
 }
 
 /** Record only what was actually published to the session for this restart epoch. */
-export function dbMarkDaemonRestartResumeDelivered(input: {
-  restartEpoch: string;
-  sessionKey: string;
-  sessionName?: string | null;
-  deliveryKind: DaemonRestartDeliveryKind;
-  decisionReason?: string | null;
-  deliveredAt?: number;
-}): boolean {
+export function dbFinishOrphanReservation(epoch: string, key: string, reason: string, onConfirmed?: () => void) {
+  return executeWrite(
+    getDb(),
+    (db) => {
+      const result = db
+        .prepare(`UPDATE daemon_restart_resume_deliveries SET decision_reason=?,delivered_at=?
+   WHERE restart_epoch=? AND session_key=? AND decision_reason='orphan_reserved'`)
+        .run(reason, Date.now(), epoch, key);
+      if (result.changes) onConfirmed?.();
+    },
+    { label: "daemon_restart_orphan_result" },
+  );
+}
+
+export function dbMarkDaemonRestartResumeDelivered(
+  input: {
+    restartEpoch: string;
+    sessionKey: string;
+    sessionName?: string | null;
+    deliveryKind: DaemonRestartDeliveryKind;
+    decisionReason?: string | null;
+    deliveredAt?: number;
+  },
+  onConfirmed?: () => void,
+): boolean {
   const deliveredAt = input.deliveredAt ?? Date.now();
   return executeWrite(
     getDb(),
@@ -7841,6 +7882,7 @@ export function dbMarkDaemonRestartResumeDelivered(input: {
           input.decisionReason ?? null,
           deliveredAt,
         );
+      if (result.changes) onConfirmed?.();
       return result.changes > 0;
     },
     { label: "daemon_restart_resume_delivered" },

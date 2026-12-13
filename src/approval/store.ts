@@ -433,14 +433,18 @@ const APPROVAL_CALLER_ANCESTRY_LIMIT = 8;
  * back to the session's turn slot, including callers in derived sessions.
  * UNION makes a repeated context id terminate the walk. Detached questions
  * have no caller and retain their independent lifecycle. */
-export function hasOpenTurnApprovalForSession(sessionKey: string, now: number): boolean {
+export function hasOpenTurnApprovalForSession(
+  sessionKey: string,
+  now: number,
+  observedAt = Number.MAX_SAFE_INTEGER,
+): boolean {
   ensureApprovalRequestTable();
   return Boolean(
     getDb()
       .query(`
     WITH RECURSIVE callers(id) AS (
       SELECT caller_context_id FROM approval_requests
-        WHERE status='pending' AND expires_at > ? AND caller_context_id IS NOT NULL
+        WHERE status='pending' AND expires_at > ? AND created_at<=? AND caller_context_id IS NOT NULL
       UNION
       SELECT json_extract(c.metadata_json, '$.parentContextId')
         FROM contexts c JOIN callers ON c.context_id=callers.id
@@ -448,7 +452,7 @@ export function hasOpenTurnApprovalForSession(sessionKey: string, now: number): 
     SELECT 1 FROM callers JOIN contexts c ON c.context_id=callers.id
       WHERE c.session_key=? AND c.kind IN ('turn-runtime','agent-runtime') LIMIT 1
   `)
-      .get(now, sessionKey),
+      .get(now, observedAt, sessionKey),
   );
 }
 

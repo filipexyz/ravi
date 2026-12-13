@@ -23,7 +23,7 @@
  * - a turn that was itself a restart resume gets a notice instead, so a turn
  *   that brings the daemon down cannot loop.
  */
-import { getSession } from "../router/sessions.js";
+import { getUnexpiredSession } from "../router/sessions.js";
 import { logger } from "../utils/logger.js";
 import {
   buildDaemonRestartNoticePrompt,
@@ -175,7 +175,7 @@ export function resolveOrphanedTurnSessionName(
 export function resolveOrphanedTurnSessionNameFromStore(
   attempt: Pick<RuntimeTurnAttemptRecord, "sessionKey" | "agentId" | "sessionName">,
 ): string | null {
-  return resolveOrphanedTurnSessionName(attempt, { getSessionByKey: (sessionKey) => getSession(sessionKey) });
+  return resolveOrphanedTurnSessionName(attempt, { getSessionByKey: (sessionKey) => getUnexpiredSession(sessionKey) });
 }
 
 /** Whether the deferred pass would resume this waiting attempt (what the caller notice may list). */

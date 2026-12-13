@@ -36,7 +36,7 @@ import { logger } from "./utils/logger.js";
 import { dbUpsertDaemonRestartEpoch, getDb } from "./router/router-db.js";
 import { getSession } from "./router/sessions.js";
 import { recoverDaemonRestart, type RestartReasonInfo } from "./runtime/restart-boot.js";
-import { newRestartEpoch, withRestartReasonLock } from "./runtime/restart-checkpoint.js";
+import { consumeRestartIntent, newRestartEpoch, withRestartReasonLock } from "./runtime/restart-checkpoint.js";
 import { closeAllRaviDbs } from "./db/close-all.js";
 import { markDaemonProcess } from "./daemon-profile/process-role.js";
 import { startPlannerStatsRefresh } from "./db/planner-stats.js";
@@ -877,7 +877,7 @@ export async function startDaemon() {
     .then(async () => {
       await new Promise((r) => setTimeout(r, 3000));
       await recoverDaemonRestart({
-        reason: withRestartReasonLock(RESTART_REASON_FILE, () => readRestartReasonInfo({ consume: true })),
+        reason: await consumeRestartIntent(RESTART_REASON_FILE, () => readRestartReasonInfo({ consume: true })),
         bootEpoch: bot?.crashRecoveryBootEpoch ?? null,
         publish: publishSessionPrompt,
       });

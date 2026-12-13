@@ -1,7 +1,7 @@
-import { spawn, sleepSync } from "bun";
+import { spawn, sleep, sleepSync } from "bun";
 import { recoverDaemonRestart } from "./restart-boot.js";
 import { recordSessionEvent } from "../session-trace/session-trace-db.js";
-import { withRestartReasonLock, writeRestartIntent } from "./restart-checkpoint.js";
+import { consumeRestartIntent, withRestartReasonLock, writeRestartIntent } from "./restart-checkpoint.js";
 import { spawnSync } from "node:child_process";
 import {
   buildOrphanedRestartTurnInput,
@@ -9,7 +9,7 @@ import {
   recoverOrphanedRestartTurns,
 } from "./restart-turn-recovery.js";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildRuntimeRequestContext } from "./runtime-request-context.js";
 import { createRuntimeContext } from "./context-registry.js";
@@ -19,6 +19,8 @@ import { recoverLostBackgroundTasks } from "./restart-background-tasks.js";
 import { listHandoffs, openHandoff } from "../handoffs/store.js";
 import {
   dbCreateContext,
+  dbDeferUpdateQueue,
+  dbGetDaemonRestartResumeDelivery,
   dbCreateAgent,
   dbGetContext,
   dbListDeferredUpdateQueues,
@@ -29,7 +31,8 @@ import {
   dbMarkDaemonRestartResumeDelivered,
   dbUpsertDaemonRestartEpoch,
 } from "../router/router-db.js";
-import { getOrCreateSession } from "../router/sessions.js";
+import { SessionPromptPublishTimeoutError } from "../omni/session-stream.js";
+import { renameSessionName, getOrCreateSession } from "../router/sessions.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import {
   createRuntimeBootEpoch,
@@ -638,7 +641,9 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
       missingAuthority?: boolean;
       expired?: boolean;
       failures?: number;
+      onPublish?: (name: string, id?: string) => Promise<void>;
       legacy?: boolean;
+      ordinaryAge?: number;
     } = {},
   ) {
     dbCreateAgent({ id: "dev", cwd: state });
@@ -683,6 +688,7 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
         timestamp: now - 10000,
         payloadJson: { taskId: "lost", description: "fixture" },
       });
+    const names: string[] = [];
     const events: string[] = [];
     const timers: { ms: number; run: () => Promise<void> }[] = [];
     let clock = opts.expired ? now + 180000 : now;
@@ -705,14 +711,16 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
             : {
                 reason: "manual",
                 restartEpoch: bootEpoch,
-                createdAt: now,
+                createdAt: now - (opts.ordinaryAge ?? 0),
                 sessionName: mode === "caller" ? sessionName : "other",
               },
         bootEpoch,
         now: () => clock,
         schedule: (run, ms) => timers.push({ run, ms }),
         publish: async (name, payload, options) => {
-          if (name !== sessionName) return;
+          if (opts.onPublish) await opts.onPublish(name, options?.messageId);
+          if (name !== sessionName && name !== "renamed") return;
+          names.push(name);
           if (options?.messageId) {
             attempts.push(options.messageId);
             if (attempts.length <= (opts.failures ?? 0)) throw new Error("fixture transport unavailable");
@@ -745,7 +753,7 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
                 started.push(input.prompt);
                 buildRuntimeRequestContext({
                   dbSessionKey: sessionKey,
-                  sessionName,
+                  sessionName: name,
                   sessionCwd: state,
                   agent: { id: "dev", cwd: state },
                   prompt: input,
@@ -786,8 +794,269 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
       expect(
         claimApprovalDecision({ id: "hold", decision: "rejected", decidedBy: "fixture", now: Date.now() })?.status,
       ).toBe("decided");
-    return { f, boot, events, tick, pending, settle, timers, owner, open, attempts };
+    return { f, boot, names, now, events, tick, pending, settle, timers, owner, open, attempts };
   }
+  describe("round five recovery boundaries", () => {
+    it.each(["rename", "agent", "expiry", "window"] as const)("revalidates a delayed notice after %s", async (mode) => {
+      const s = scenario({ approval: true, successor: true, ordinaryAge: mode === "window" ? 3600001 : 0 });
+      await s.boot();
+      await s.boot("caller");
+      s.pending();
+      if (mode === "rename") renameSessionName(sessionKey, "renamed");
+      if (mode === "agent") getDb().query("UPDATE sessions SET agent_id='main' WHERE session_key=?").run(sessionKey);
+      if (mode === "expiry")
+        getDb().query("UPDATE sessions SET ephemeral=1,expires_at=? WHERE session_key=?").run(Date.now(), sessionKey);
+      s.settle();
+      await s.tick();
+      expect(s.events).toEqual(mode === "window" ? ["queue"] : []);
+      expect(dbHasDaemonRestartResumeDelivery("new-2", sessionKey)).toBe(false);
+      expect(s.timers).toHaveLength(0);
+    });
+    it("caps polling and keeps the original caller while the prior lease expires", async () => {
+      const s = scenario({ partialStop: true, approval: true, successor: true, task: true });
+      await s.boot();
+      await s.boot("other");
+      for (const ms of [5000, 10000, 20000, 40000, 60000, 60000]) {
+        expect(s.timers.some((t) => t.ms === ms)).toBe(true);
+        await s.tick();
+        s.pending();
+      }
+      await s.tick(true);
+      s.pending();
+      s.settle();
+      await s.tick();
+      expect(s.events).toEqual(["queue"]);
+    });
+    it("holds an unmarked orphan on an ordinary boot with an already reserved queue", async () => {
+      const s = scenario({ partialStop: true, approval: true, successor: true, expired: true });
+      dbDeferUpdateQueue(s.f.snapshot.restartEpoch, sessionKey, []);
+      await s.boot("other");
+      s.pending();
+      expect(dbHasDaemonRestartResumeDelivery("new-1", sessionKey)).toBe(false);
+      s.settle();
+      await s.tick();
+      expect(s.events).toEqual(["queue"]);
+    });
+
+    it("rolls the queue receipt back if task assignment fails", () => {
+      const s = scenario({ approval: true, task: true, successor: true });
+      const restartEpoch = s.f.snapshot.restartEpoch;
+      expect(() =>
+        dbMarkDaemonRestartResumeDelivered({ restartEpoch, sessionKey, sessionName, deliveryKind: "resume" }, () => {
+          throw new Error("task assignment interrupted");
+        }),
+      ).toThrow("task assignment interrupted");
+      expect(dbHasDaemonRestartResumeDelivery(restartEpoch, sessionKey)).toBe(false);
+      expect(lost()).toEqual([]);
+    });
+    it("leaves the task open if the pre-send refusal also affects the fallback", async () => {
+      const s = scenario({
+        partialStop: true,
+        expired: true,
+        task: true,
+        onPublish: async (name) => {
+          if (name === sessionName) throw new Error("connect refused");
+        },
+      });
+      await s.boot();
+      expect(s.events).toEqual([]);
+      expect(lost()).toEqual([]);
+    });
+    const peerKey = "agent:dev:test:peer";
+    function peer(stoppedAt: number) {
+      getOrCreateSession(peerKey, "dev", state, { name: "peer" });
+      dbUpsertDaemonRestartEpoch({ restartEpoch: "peer-update", reason });
+      dbRecordDaemonRestartSessionSnapshot({
+        restartEpoch: "peer-update",
+        sessionKey: peerKey,
+        sessionName: "peer",
+        agentId: "dev",
+        activity: "active",
+        nonIdle: true,
+        stoppedAt,
+        lastActivityAt: stoppedAt,
+        pendingMessages: [createQueuedRuntimeUserMessage({ prompt: "peer" })],
+        metadata: { approvalDeferredExcludeIds: [] },
+      });
+    }
+    function lost(key = sessionKey) {
+      return getDb()
+        .query(
+          "SELECT json_extract(payload_json,'$.taskId') AS id, json_extract(payload_json,'$.reason') AS reason FROM session_events WHERE event_type='background_task.lost' AND session_key=?",
+        )
+        .all(key);
+    }
+    for (const expired of [true, false]) {
+      it.each(["connect", "publish", "ack"] as const)(
+        "distinguishes orphan reservation from %s (expired=" + expired + ")",
+        async (phase) => {
+          const ids: (string | undefined)[] = [];
+          const s = scenario({
+            partialStop: true,
+            expired,
+            task: true,
+            onPublish: async (name, id) => {
+              if (name !== sessionName || ids.length) return;
+              ids.push(id);
+              if (phase !== "ack")
+                throw new SessionPromptPublishTimeoutError({
+                  phase,
+                  attempts: phase === "publish" ? 3 : 0,
+                  messageId: id,
+                  waitedMs: 100,
+                  cause: new Error("TIMEOUT"),
+                });
+            },
+          });
+          await s.boot();
+          if (!expired) await s.tick(true);
+          expect(s.events).toEqual(phase === "connect" ? ["task"] : phase === "ack" ? ["verify"] : []);
+          expect(lost()).toHaveLength(phase === "publish" ? 0 : 1);
+          expect(ids).toEqual([expect.stringContaining("orphan:")]);
+          expect(dbGetDaemonRestartResumeDelivery(s.f.snapshot.restartEpoch, sessionKey)?.decisionReason).toBe(
+            phase === "connect" ? "orphan_unsent" : phase === "publish" ? "orphan_unknown" : "verify_continue",
+          );
+          expect(dbHasDaemonRestartResumeDelivery(s.f.snapshot.restartEpoch, sessionKey)).toBe(true);
+          await s.tick();
+          expect(s.events.length).toBe(phase === "publish" ? 0 : 1);
+        },
+      );
+    }
+    it.each([true, false])("checks ephemeral TTL after awaiting the first queue (expired=%s)", async (expired) => {
+      const seen: string[] = [];
+      const s = scenario({
+        approval: true,
+        successor: true,
+        onPublish: async (name) => {
+          seen.push(name);
+          if (name === sessionName) {
+            await Promise.resolve();
+            getDb()
+              .query("UPDATE sessions SET expires_at=? WHERE session_key=?")
+              .run(Date.now() + (expired ? 0 : 60000), peerKey);
+          }
+        },
+      });
+      await s.boot();
+      peer(s.f.snapshot.stoppedAt + 1);
+      getDb()
+        .query("UPDATE sessions SET ephemeral=1,expires_at=? WHERE session_key=?")
+        .run(Date.now() + 60000, peerKey);
+      s.settle();
+      await s.tick();
+      expect(seen.includes("peer")).toBe(!expired);
+      expect(dbHasDaemonRestartResumeDelivery("peer-update", peerKey)).toBe(!expired);
+      expect(dbGetDaemonRestartSessionSnapshot("peer-update", peerKey)?.pendingMessageCount).toBe(1);
+      if (expired) {
+        recordSessionEvent({
+          sessionKey: peerKey,
+          sessionName: "peer",
+          agentId: "dev",
+          eventType: "background_task.started",
+          eventGroup: "session",
+          timestamp: s.now - 100,
+          payloadJson: { taskId: "expired" },
+        });
+        await s.boot("other");
+        expect(seen.includes("peer")).toBe(false);
+        expect(lost(peerKey)).toEqual([]);
+      }
+    });
+    it("retries an unsent delayed notice after queue ACK with the same notice id", async () => {
+      const ids: (string | undefined)[] = [];
+      const s = scenario({
+        approval: true,
+        successor: true,
+        onPublish: async (name, id) => {
+          if (name !== sessionName || id?.startsWith("update:")) return;
+          ids.push(id);
+          if (ids.length === 1) throw new Error("unavailable before send");
+        },
+      });
+      await s.boot();
+      await s.boot("caller");
+      s.settle();
+      await s.tick();
+      expect(s.events).toEqual(["queue"]);
+      expect(dbHasDaemonRestartResumeDelivery("new-2", sessionKey)).toBe(false);
+      await s.tick();
+      expect(ids).toEqual([expect.any(String), ids[0]]);
+      expect(s.events).toEqual(["queue", "notice"]);
+      expect(dbHasDaemonRestartResumeDelivery("new-2", sessionKey)).toBe(true);
+    });
+    it("commits exactly the open task IDs with the queue receipt before the next publication", async () => {
+      let cut: unknown;
+      const s = scenario({
+        approval: true,
+        successor: true,
+        task: true,
+        onPublish: async (name) => {
+          if (name !== "peer" || cut) return;
+          cut = { receipt: dbHasDaemonRestartResumeDelivery(s.f.snapshot.restartEpoch, sessionKey), tasks: lost() };
+          recordSessionEvent({
+            sessionKey,
+            sessionName,
+            agentId: "dev",
+            eventType: "background_task.started",
+            eventGroup: "session",
+            timestamp: s.now + 1,
+            payloadJson: { taskId: "new" },
+          });
+          await s.boot("other");
+        },
+      });
+      await s.boot();
+      peer(s.f.snapshot.stoppedAt + 1);
+      s.settle();
+      await s.tick();
+      expect(cut).toEqual({ receipt: true, tasks: [{ id: "lost", reason: "reported_by_restart_turn" }] });
+      expect(s.events).toEqual(["queue", "task"]);
+      expect(lost()).toHaveLength(2);
+      expect(lost()).toContainEqual({ id: "new", reason: "daemon_restart" });
+    });
+    it.each(["renamed", "noQueue", "noQueueCaller"] as const)(
+      "keeps the approval alive on the next boot (%s)",
+      async (mode) => {
+        const s = scenario({ approval: true, successor: mode === "renamed", task: mode !== "noQueueCaller" });
+        await s.boot();
+        s.pending();
+        if (mode === "renamed") renameSessionName(sessionKey, "renamed");
+        await s.boot(mode === "noQueueCaller" ? "caller" : "other");
+        await s.tick();
+        s.pending();
+        s.settle();
+        await s.tick();
+        expect(s.events).toEqual(mode === "noQueueCaller" ? ["notice"] : ["task"]);
+        expect(s.names).toEqual([mode === "renamed" ? "renamed" : sessionName]);
+        expect(dbHasDaemonRestartResumeDelivery(s.f.snapshot.restartEpoch, sessionKey)).toBe(false);
+      },
+    );
+    it.each(["during", "duringWithTask", "beforeBoot"] as const)(
+      "drains a queue before its notice when the decision arrives %s",
+      async (mode) => {
+        const s = scenario({
+          approval: true,
+          successor: true,
+          task: mode === "duringWithTask",
+          onPublish: async (name) => {
+            if (name === "peer") s.settle();
+          },
+        });
+        await s.boot();
+        if (mode === "beforeBoot") s.settle();
+        else peer(s.f.snapshot.stoppedAt + 1);
+        await s.boot("caller");
+        expect(s.events).toEqual([]);
+        if (mode !== "beforeBoot") {
+          await s.tick();
+          expect(s.events).toEqual([]);
+        }
+        await s.tick();
+        expect(s.events).toEqual(["queue", "notice"]);
+        expect(lost()).toHaveLength(mode === "duringWithTask" ? 1 : 0);
+      },
+    );
+  });
   for (const deferred of [false, true]) {
     it.each([
       "aborted",
@@ -975,6 +1244,59 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
   });
 });
 
+it("waits for a busy checkpoint without skipping boot recovery or consuming twice", async () => {
+  const file = join(state, "restart-reason.txt");
+  writeRestartIntent(file, "manual", "other");
+  const child = spawn(
+    [
+      process.execPath,
+      "--no-env-file",
+      "--config=/dev/null",
+      "-e",
+      `
+ import {withRestartReasonLock} from "./src/runtime/restart-checkpoint.ts";
+ import {existsSync,writeFileSync} from "node:fs";
+ const root=process.env.RAVI_STATE_DIR;
+ withRestartReasonLock(root+"/restart-reason.txt",()=>{
+   writeFileSync(root+"/locked","");
+   const until=Date.now()+10000;
+   while(!existsSync(root+"/release")&&Date.now()<until)Bun.sleepSync(5);
+ });`,
+    ],
+    {
+      cwd: process.cwd(),
+      env: { HOME: state, RAVI_STATE_DIR: state, TMPDIR: state, PATH: process.env.PATH },
+      stdout: "ignore",
+      stderr: "inherit",
+    },
+  );
+  let reads = 0;
+  try {
+    const deadline = Date.now() + 15000;
+    while (!existsSync(join(state, "locked")) && Date.now() < deadline) await sleep(10);
+    expect(existsSync(join(state, "locked"))).toBe(true);
+    const pending = consumeRestartIntent(file, () => {
+      reads++;
+      return JSON.parse(readFileSync(file, "utf8")).sessionName;
+    });
+    expect(reads).toBe(0);
+    writeFileSync(join(state, "release"), "");
+    expect(await pending).toBe("other");
+    expect(reads).toBe(1);
+  } finally {
+    writeFileSync(join(state, "release"), "");
+    await child.exited;
+  }
+  expect(child.exitCode).toBe(0);
+}, 30000);
+
+it("keeps an unreadable restart intent intact", () => {
+  const file = join(state, "restart-reason.txt");
+  mkdirSync(file);
+  expect(() => writeRestartIntent(file, "manual", "next", true)).toThrow();
+  expect(existsSync(file)).toBe(true);
+});
+
 it.each(["cleanup", "writer"] as const)(
   "serializes competing %s with checkpoint ownership across processes",
   async (childOp) => {
@@ -1003,7 +1325,7 @@ it.each(["cleanup", "writer"] as const)(
       stderr: "inherit",
     });
     function waitFor(signal: string) {
-      const until = Date.now() + 4500;
+      const until = Date.now() + (signal === "ready" ? 15000 : 4500);
       while (!existsSync(join(state, signal)) && Date.now() < until) sleepSync(5);
       expect(existsSync(join(state, signal))).toBe(true);
     }
@@ -1024,7 +1346,7 @@ it.each(["cleanup", "writer"] as const)(
     expect(child.exitCode).toBe(0);
     expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({ reason: "manual", sessionName: "other" });
   },
-  15000,
+  25000,
 );
 
 it("retains ambiguous held input without replaying it or writing a receipt", async () => {

@@ -2,6 +2,7 @@ import { hasOpenTurnApprovalForSession } from "../approval/store.js";
 import type { RuntimeUserMessage } from "./host-session.js";
 import {
   dbDeferUpdateQueue,
+  dbObserveUpdateApproval,
   RESTART_RESUME_WINDOW_MS,
   dbGetDaemonRestartPendingMessages,
   type DaemonRestartDeliveryKind,
@@ -468,15 +469,7 @@ export function readRestartPendingMessages(
 }
 
 /** Never synthesize work from recency, the fallback caller or a completed turn. */
-function planUpdateSnapshot(
-  input: DaemonRestartSessionEventInput,
-  deps: DaemonRestartSessionEventDeps,
-): {
-  decision: CrashRecoveryRestartResumeDecision;
-  authority?: RestartTurnAuthorityFields;
-  excludePendingIds?: string[];
-  updateCohortIds?: string[];
-} | null {
+function eligibleUpdateSnapshot(input: DaemonRestartSessionEventInput, deps: DaemonRestartSessionEventDeps) {
   const snapshot = input.snapshot;
   if (
     !snapshot?.nonIdle ||
@@ -486,7 +479,21 @@ function planUpdateSnapshot(
     snapshot.sessionName !== input.sessionName ||
     !deps.updateSessionMatches?.(snapshot)
   )
-    return null;
+    return;
+  return snapshot;
+}
+
+function planUpdateSnapshot(
+  input: DaemonRestartSessionEventInput,
+  deps: DaemonRestartSessionEventDeps,
+): {
+  decision: CrashRecoveryRestartResumeDecision;
+  authority?: RestartTurnAuthorityFields;
+  excludePendingIds?: string[];
+  updateCohortIds?: string[];
+} | null {
+  const snapshot = eligibleUpdateSnapshot(input, deps);
+  if (!snapshot) return null;
   const meta = snapshot.metadata;
   const pending =
     snapshot.pendingMessageCount > 0 ? readRestartPendingMessages(snapshot.restartEpoch, snapshot.sessionKey) : [];
@@ -612,10 +619,10 @@ export async function deliverDaemonRestartSessionEvent(
   let updateCohortIds: string[] | undefined;
   if (input.plannedUpdate) {
     const plan = planUpdateSnapshot(input, deps);
-    if (!plan) return { status: "skipped_update" };
     // Even a successor with its own authority reclaims the same runtime
     // context slot. Keep it in SQLite until the original caller is settled.
     if (hasOpenTurnApprovalForSession(sessionKey, Date.now())) {
+      if (eligibleUpdateSnapshot(input, deps)) dbObserveUpdateApproval(restartEpoch, sessionKey);
       // The approval can open after judgment. Recompute with the hold in
       // force so even a previously replayable cohort stays excluded.
       const held = planUpdateSnapshot({ ...input, updateHeld: true }, deps);
@@ -623,6 +630,7 @@ export async function deliverDaemonRestartSessionEvent(
         dbDeferUpdateQueue(restartEpoch, sessionKey, held.excludePendingIds ?? []);
       return { status: "skipped_update" };
     }
+    if (!plan) return { status: "skipped_update" };
     decision = plan.decision;
     authority = plan.authority;
     excludePendingIds = plan.excludePendingIds;

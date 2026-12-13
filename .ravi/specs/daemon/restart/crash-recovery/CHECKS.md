@@ -145,3 +145,12 @@ Run the focused Bun tests below only in a verified disposable sandbox without in
 - `src/runtime/update-recovery.test.ts` exercises the production boot coordinator with SQLite, local transport and controlled timers. Check rejection before and after the lease pass, with and without an independent successor, and another ordinary boot with the caller or a native task. Check the original approval caller, deadline, input IDs, receipt and total wake count. Fail publication twice and verify the stable message ID and increasing delay. Interleave the ordinary writer with checkpoint withdrawal in both orders.
 - `src/router/router-db.daemon-restart.test.ts` checks the inclusive restart window, expiry of ephemeral ownership and retained data after 40 days. Verify that an ineligible queue has no receipt.
 - `src/runtime/restart-background-tasks.test.ts` checks that only selected sessions participate in retries and that a recorded wake owns the task report.
+
+### Recovery boundaries
+
+Run the `round five recovery boundaries` cases in `src/runtime/update-recovery.test.ts` with the production coordinator and an isolated SQLite store.
+
+- Exercise immediate and deferred leases with connection refusal, missing ACK and confirmed acceptance. Inspect the claim fence, the transport ID and the exact lost-task events. Reject the fallback too and check that the task stays open.
+- Pause after the queue receipt at the next session’s publish. Start another boot on the same store. Only a later task may wake it. Check rollback of the receipt on assignment failure.
+- Expire an ephemeral session while the preceding queue awaits publication. Compare with the live control and check retained input. Rename a session between boots while an approval is open and verify the original caller and deadline. Repeat without a successor.
+- Decide the first session during the second publish and between boots. Require queue before notice, even with a lost task. Fail the notice once and check its retry ID. Exercise owner changes, the original window and the one-minute polling cap.

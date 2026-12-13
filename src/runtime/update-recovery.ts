@@ -7,7 +7,7 @@ import {
   dbGetDaemonRestartSessionSnapshot,
   type DaemonRestartSessionSnapshotRecord,
 } from "../router/router-db.js";
-import { getSession } from "../router/sessions.js";
+import { getUnexpiredSession } from "../router/sessions.js";
 import {
   getRuntimeBootEpoch,
   holdUpdateAttemptForApproval,
@@ -109,7 +109,7 @@ export function bindUpdateCohort(snapshot: DaemonRestartSessionSnapshotRecord): 
 }
 
 export function updateSessionMatches(snapshot: DaemonRestartSessionSnapshotRecord): boolean {
-  const session = getSession(snapshot.sessionKey);
+  const session = getUnexpiredSession(snapshot.sessionKey);
   return !!session && session.name === snapshot.sessionName && session.agentId === snapshot.agentId;
 }
 

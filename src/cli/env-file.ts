@@ -4,11 +4,11 @@
  * is recorded as file-sourced (`ravi-env-file-origin`).
  *
  * Shared by `src/cli/env.ts` (the full CLI, imported first) and the minimal Codex hook entry
- * (`src/cli/codex-hook-entry.ts`), so both read the installation's settings the same way. Dependency-free on purpose:
- * both import it before anything else.
+ * (`src/cli/codex-hook-entry.ts`), so both read the installation's settings the same way. Keep imports limited to Node built-ins and the launch epoch leaf module.
+ * Neither entry should load the supervisor or lock implementation.
  */
 import { existsSync, readFileSync } from "node:fs";
-import { UPDATE_EPOCH_ENV } from "../runtime/planned-update.js";
+import { UPDATE_EPOCH_ENV } from "../runtime/update-epoch.js";
 import { markRaviEnvFileSourced } from "../runtime/ravi-env-file-origin.js";
 
 export function applyRaviEnvFile(env: NodeJS.ProcessEnv, envFile: string, override: boolean): void {
