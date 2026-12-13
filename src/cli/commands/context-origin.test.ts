@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import {
   cleanupIsolatedRaviState,
   clearInheritedRuntimeContextEnv,
@@ -21,6 +21,8 @@ import { buildRuntimeRequestContext } from "../../runtime/runtime-request-contex
 import { recordAdapterRequestTrace } from "../../session-trace/runtime-trace.js";
 import { unlinkSync } from "node:fs";
 import { ContextCommands } from "./context.js";
+import { extractTools, generateManifest } from "../tools-export.js";
+import { createSdkTools } from "../tool-definitions.js";
 import { buildRegistry } from "../registry-snapshot.js";
 import { createGatewayHandlerContext, handleGatewayRequest } from "../../sdk/gateway/server.js";
 import { writeCredentialsFile, getCredentialsPath } from "../../runtime/credentials-store.js";
@@ -321,6 +323,48 @@ describe("local host origin projection", () => {
       }
     }
   });
+  it("exposes only ordinary context info in the tool manifest and dynamic input schema", () => {
+    const [manifest] = generateManifest(extractTools([ContextCommands]).filter((tool) => tool.name === "context_info"));
+    const [definition] = createSdkTools([ContextCommands], { filter: /^context_info$/ });
+    expect(manifest.parameters.map((p) => p.name)).toEqual(["contextId", "json"]);
+    expect(Object.keys(definition.inputSchema.properties)).toEqual(["contextId", "json"]);
+    expect(definition.inputSchema.required).toEqual(["contextId"]);
+  });
+
+  it("rejects explicit local fields before invoking the tool method and preserves the ordinary detail", async () => {
+    const f = fixture();
+    const tool = extractTools([ContextCommands]).find((t) => t.name === "context_info")!;
+    const info = spyOn(ContextCommands.prototype, "info");
+    try {
+      for (const capabilities of [
+        [{ permission: "read", objectType: "context", objectId: "info" }],
+        [{ permission: "admin", objectType: "system", objectId: "*" }],
+      ]) {
+        const caller = createRuntimeContext({ kind: "app-runtime", agentId, capabilities });
+        const invoke = (extra: Record<string, unknown>) =>
+          runWithContext({ agentId, context: caller }, () =>
+            tool.handler({ contextId: f.contextId, json: true, ...extra }),
+          );
+        info.mockClear();
+        for (const originMessage of [true, false, null, "false", undefined]) {
+          const denied = await invoke({ originMessage });
+          expect(denied).toMatchObject({ isError: true, exitCode: 2, outcome: "usage_error" });
+          expect(JSON.parse(denied.content[0].text)).toMatchObject({ error: { code: "CLI_ONLY_OPTION" } });
+          expect(denied.content[0].text).not.toContain(text);
+        }
+        expect(info).not.toHaveBeenCalled();
+        const ordinary = await invoke({});
+        expect(info).toHaveBeenCalledTimes(1);
+        expect(ordinary.isError).toBe(false);
+        const detail = JSON.parse(ordinary.content[0].text);
+        expect(detail).toMatchObject({ contextId: f.contextId, status: "active" });
+        expect(detail).not.toHaveProperty("originMessage");
+      }
+    } finally {
+      info.mockRestore();
+    }
+  });
+
   it("publishes only the ordinary context detail on the generated HTTP route", () => {
     const route = emit(buildRegistry([ContextCommands])).paths["/api/v1/context/info"].post;
     const input = route.requestBody?.content["application/json"].schema;

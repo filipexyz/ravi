@@ -580,7 +580,11 @@ bridge names and keys remain excluded.
 The selector and its response are local only. The gateway rejects the field,
 even when false. The HTTP contract and generated clients MUST retain the
 ordinary context detail, including its typed status. A remote CLI MUST refuse
-the selector before dispatch.
+the selector before dispatch. The tool manifest and dynamic input schema
+MUST omit the selector. The tool handler MUST reject an explicitly supplied
+`originMessage` field before invoking the command, even when false. Without
+the selector, tools retain the ordinary context detail.
+
 An app, turn, gateway, job, tool, delegated credential or unresolved default
 MUST NOT gain the projection, even with admin or a context read grant.
 

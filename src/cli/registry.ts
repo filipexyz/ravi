@@ -23,6 +23,7 @@ import { extractOptionName } from "./utils.js";
 import {
   ContractError,
   binaryResponseToContractError,
+  cliOnlyOptionError,
   contractFailureOutcome,
   mapExecutionErrorToContractError,
   permissionDeniedToContractError,
@@ -290,9 +291,7 @@ function registerCommand(
       optionsMeta.some((opt) => opt.localOnly && finalArgs[opt.index] !== undefined) &&
       (remoteConfig || requiresRemoteGateway(process.env))
     ) {
-      const op = commandOperation(groupName, cmdMeta.name);
-      const reason = "This option is available only on the local host.";
-      const error = new ContractError(op, "CLI_ONLY_OPTION", reason, 2, errorDiagnostic(reason, { operation: op }));
+      const error = cliOnlyOptionError(commandOperation(groupName, cmdMeta.name));
       renderContractError(error, input.json === true);
       process.exit(error.exitCode);
     }
