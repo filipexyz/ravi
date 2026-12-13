@@ -115,11 +115,11 @@ import {
   RUNTIME_RECOVERY_RESTART_LIMITS,
   STUCK_SESSION_RECLAIM_REASON,
 } from "./recovery-classification.js";
-import { failureNoticeSource } from "./failure-notice.js";
+import { createFailureNotice, failureNoticeSource, publishFailureNotice } from "./failure-notice.js";
 import { formatUserFacingTurnFailure } from "./public-failure.js";
 import { PERSON_FAILURE_SENTENCES } from "./person-failure-sentence.js";
 import { isScheduledProviderCapacityRetry } from "./provider-capacity-retry.js";
-import { isUserFacingPromptSource, reportRuntimePromptIntakeFailure } from "./intake-failure.js";
+import { reportRuntimePromptIntakeFailure } from "./intake-failure.js";
 import {
   startRuntimeSession,
   updateRuntimeSessionMetadata,
@@ -2532,23 +2532,29 @@ export class RuntimeSessionDispatcher {
           log.warn("Failed to emit suppressed runtime restart event", { sessionName, reason, error });
         });
 
-      // This is an infrastructure failure, not an agent response. Keep the
-      // stashed turn available for an explicit retry and never publish the
-      // technical failure onto the session's user-facing response subject;
-      // a chat user only gets a generic notice so the turn doesn't look hung.
-      if (failureNoticeSource(prompt) && isUserFacingPromptSource(prompt.source)) {
-        await nats
-          .emit(`ravi.session.${sessionName}.response`, {
+      // A failed automatic attempt is silent. Exhaustion changes what the person must do.
+      // Consult each original input, never the synthetic restart envelope or the last attachment.
+      for (const { launchPrompt } of stashed) {
+        if (!launchPrompt) continue;
+        const target = failureNoticeSource(launchPrompt);
+        if (!target) continue;
+        const notice = createFailureNotice(
+          target,
+          launchPrompt._runtimeProviderId ?? "runtime",
+          RUNTIME_RECOVERY_EXHAUSTED_USER_MESSAGE,
+        );
+        await publishFailureNotice(notice, async (emitId) =>
+          nats.emit(`ravi.session.${sessionName}.response`, {
             response: formatUserFacingTurnFailure(RUNTIME_RECOVERY_EXHAUSTED_USER_MESSAGE),
-            target: prompt.source,
-            _emitId: Math.random().toString(36).slice(2, 8),
+            target,
+            _emitId: emitId,
             _instanceId: this.options.instanceId,
             _pid: process.pid,
             _v: 2,
-          })
-          .catch((error) => {
-            log.warn("Failed to emit exhausted runtime recovery notice", { sessionName, reason, error });
-          });
+          }),
+        ).catch((error) => {
+          log.warn("Failed to emit exhausted runtime recovery notice", { sessionName, reason, error });
+        });
       }
       log.error("Runtime recovery exhausted; stopped automatic restarts", {
         sessionName,

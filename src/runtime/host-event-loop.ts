@@ -5509,17 +5509,17 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
             const operatorNote = streaming.currentTurnAuthority?._operatorPrivateReader
               ? { cause: operatorRuntimeFailureDetail(operatorCause), reference: failedTraceTurnId }
               : undefined;
+            const source = noticeSource();
+            const failure = event.error;
             // Generated artifacts have their own idempotency keys and are independent of failure text.
-            if (pendingGeneratedMedia.length && noticeSource()) await emitResponse("", undefined, failedTraceTurnId);
-            await publishFailureNotice(
-              createFailureNotice(noticeSource(), runtimeSession.provider, event.error),
-              async (emitId) =>
-                emitResponse(
-                  formatUserFacingTurnFailure(event.error, Date.now(), operatorNote),
-                  undefined,
-                  failedTraceTurnId,
-                  emitId,
-                ),
+            if (pendingGeneratedMedia.length && source) await emitResponse("", undefined, failedTraceTurnId);
+            await publishFailureNotice(createFailureNotice(source, runtimeSession.provider, failure), async (emitId) =>
+              emitResponse(
+                formatUserFacingTurnFailure(failure, Date.now(), operatorNote),
+                undefined,
+                failedTraceTurnId,
+                emitId,
+              ),
             ).catch((error) => log.warn("Failed to publish turn failure notice", { sessionName, error }));
           }
         }

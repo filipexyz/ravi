@@ -67,6 +67,7 @@ function actionFor(error: unknown): string | undefined {
     text === PERSON_FAILURE_SENTENCES.unknown
   )
     return "wait";
+  if (text === PERSON_FAILURE_SENTENCES.recoveryExhausted) return "manual-retry";
   if (isFixedPersonFailureSentence(text)) return;
   const reason =
     isRuntimeCredentialUnavailableError(error) && error.outage

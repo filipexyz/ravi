@@ -6666,71 +6666,78 @@ describe("runtime session trace instrumentation", () => {
     expect(restartRequests).toEqual([{ sessionName: SESSION_NAME, reason: "runtime_event_loop_closed" }]);
   });
 
-  it("records exhausted recovery and publishes only a generic user-facing notice", async () => {
-    const alerts: RuntimeRecoveryExhaustedAlertInput[] = [];
-    const runtimeEvents: Array<{ topic: string; data: Record<string, unknown> }> = [];
-    const responses: Array<{ topic: string; data: Record<string, unknown> }> = [];
-    const emitSpy = spyOn(nats, "emit").mockImplementation(async (topic: string, data: Record<string, unknown>) => {
-      if (topic.endsWith(".response")) responses.push({ topic, data });
-    });
-    const dispatcher = new RuntimeSessionDispatcher({
-      instanceId: "trace-test",
-      maxConcurrentSessions: 10,
-      interactiveReservedSessions: 0,
-      safeEmit: async (topic, data) => {
-        runtimeEvents.push({ topic, data });
-      },
-      notifyRuntimeRecoveryExhausted: async (input) => {
-        alerts.push(input);
-      },
-      getConfigModel: () => MODEL,
-      crashRecovery,
-    });
-    dispatcher.stashedMessages.set(SESSION_KEY, [
-      createQueuedRuntimeUserMessage({
-        prompt: "retry this turn",
-        source,
-        _agentId: AGENT_ID,
-        _runtimeProviderId: PROVIDER,
-      }),
-    ]);
+  it.each([true, false])(
+    "records exhausted recovery and notifies only original human requests (human=%s)",
+    async (human) => {
+      const alerts: RuntimeRecoveryExhaustedAlertInput[] = [];
+      const runtimeEvents: Array<{ topic: string; data: Record<string, unknown> }> = [];
+      const responses: Array<{ topic: string; data: Record<string, unknown> }> = [];
+      const emitSpy = spyOn(nats, "emit").mockImplementation(async (topic: string, data: Record<string, unknown>) => {
+        if (topic.endsWith(".response")) responses.push({ topic, data });
+      });
+      const dispatcher = new RuntimeSessionDispatcher({
+        instanceId: "trace-test",
+        maxConcurrentSessions: 10,
+        interactiveReservedSessions: 0,
+        safeEmit: async (topic, data) => {
+          runtimeEvents.push({ topic, data });
+        },
+        notifyRuntimeRecoveryExhausted: async (input) => {
+          alerts.push(input);
+        },
+        getConfigModel: () => MODEL,
+        crashRecovery,
+      });
+      dispatcher.stashedMessages.set(SESSION_KEY, [
+        createQueuedRuntimeUserMessage({
+          prompt: "retry this turn",
+          ...(!human ? { _jobOutcome: { jobId: "job", status: "done" } } : {}),
+          source,
+          _agentId: AGENT_ID,
+          _runtimeProviderId: PROVIDER,
+        }),
+      ]);
 
-    let starts = 0;
-    dispatcher.startStreamingSession = async () => {
-      starts++;
-    };
-    const recovery = dispatcher as unknown as {
-      restartStashedSession(sessionName: string, reason: string): Promise<void>;
-    };
+      let starts = 0;
+      dispatcher.startStreamingSession = async () => {
+        starts++;
+      };
+      const recovery = dispatcher as unknown as {
+        restartStashedSession(sessionName: string, reason: string): Promise<void>;
+      };
 
-    try {
-      await recovery.restartStashedSession(SESSION_KEY, "runtime_event_loop_closed");
-      await recovery.restartStashedSession(SESSION_KEY, "runtime_event_loop_closed");
-      await recovery.restartStashedSession(SESSION_KEY, "runtime_event_loop_closed");
-    } finally {
-      emitSpy.mockRestore();
-    }
+      try {
+        await recovery.restartStashedSession(SESSION_KEY, "runtime_event_loop_closed");
+        await recovery.restartStashedSession(SESSION_KEY, "runtime_event_loop_closed");
+        await recovery.restartStashedSession(SESSION_KEY, "runtime_event_loop_closed");
+      } finally {
+        emitSpy.mockRestore();
+      }
 
-    const suppression = listSessionEventsForTest(SESSION_KEY).find(
-      (event) => event.eventType === "dispatch.restart_suppressed",
-    );
-    expect(starts).toBe(2);
-    expect(responses).toHaveLength(1);
-    expect(responses[0]?.data.response).toBe(`${PERSON_FAILURE_PREFIX}${PERSON_FAILURE_SENTENCES.recoveryExhausted}`);
-    expect(dispatcher.stashedMessages.has(SESSION_KEY)).toBe(true);
-    expect(alerts).toHaveLength(1);
-    expect(runtimeEvents).toHaveLength(1);
-    expect(suppression).toMatchObject({
-      status: "blocked",
-      payloadJson: {
-        reason: "runtime_event_loop_closed",
-        restartAttempts: 2,
-        stashedQueueSize: 1,
-        resumeStashedMessages: true,
-        userResponseSuppressed: true,
-      },
-    });
-  });
+      const suppression = listSessionEventsForTest(SESSION_KEY).find(
+        (event) => event.eventType === "dispatch.restart_suppressed",
+      );
+      expect(starts).toBe(2);
+      expect(responses).toHaveLength(human ? 1 : 0);
+      if (human)
+        expect(responses[0]?.data.response).toBe(
+          `${PERSON_FAILURE_PREFIX}${PERSON_FAILURE_SENTENCES.recoveryExhausted}`,
+        );
+      expect(dispatcher.stashedMessages.has(SESSION_KEY)).toBe(true);
+      expect(alerts).toHaveLength(1);
+      expect(runtimeEvents).toHaveLength(1);
+      expect(suppression).toMatchObject({
+        status: "blocked",
+        payloadJson: {
+          reason: "runtime_event_loop_closed",
+          restartAttempts: 2,
+          stashedQueueSize: 1,
+          resumeStashedMessages: true,
+          userResponseSuppressed: true,
+        },
+      });
+    },
+  );
 
   it("closes the provider handle and event iterator when the host session is aborted", async () => {
     let handleCloseCalls = 0;
