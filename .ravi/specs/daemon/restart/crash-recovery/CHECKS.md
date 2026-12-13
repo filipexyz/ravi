@@ -163,3 +163,7 @@ In the same isolated environment run `src/omni/session-stream.test.ts` and the `
 - Rename during publication and inspect the receipt and exact task IDs at the next publish. Repeat with a new owner. Retain the newer task for the next boot.
 - Abort the receipt insert or lost-event insert with a temporary SQLite trigger. Observe an empty receipt and no standalone attribution. Retry with the trigger active and reboot before or after it is removed. Require one send, one atomic repair, an empty ACK journal and the original boot cutoff.
 - Exercise an expired ephemeral owner on an ordinary restart, a successor retained after a failed orphan and a fresh polling cycle after a previous cycle reached the one-minute cap.
+
+- Keep the old receipt insert failing while the same key returns as a renamed ordinary caller. Verify zero premature task events, then check the original and later IDs against their respective epochs. Repeat with two journaled ACKs and a peer that commits independently.
+- Allow the five-second poll to finish before an ordinary lease expires. Abort the orphan reservation update for both caller and non-caller cases. Require same-process repair without another publish.
+- Reassign an orphan’s name to a second key during acceptance. Check both lease orders and an ordinary caller, exact transport IDs, lost-event keys, reasons and epochs, and no extra wake on the next boot.

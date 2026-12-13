@@ -97,11 +97,18 @@ export async function recoverDaemonRestart(input: {
   }
 
   function commitAck(ack: PendingRestartAck) {
+    // A later boot has a wider task cutoff. It may not consume the earlier
+    // receipt's tasks, even when its own transaction would succeed.
+    for (const prior of pendingAcks) {
+      if (prior === ack) break;
+      if (prior.sessionKey === ack.sessionKey) return false;
+    }
     dbCommitRestartAck(ack, () => {
       if (ack.bootStartedAt !== null)
         reportRestartTasks(taskStore, ack.bootStartedAt, ack.sessionKey, ack.agentId, ack.restartEpoch);
     });
     pendingAcks.delete(ack);
+    return true;
   }
 
   function recordAcknowledgement(receipt: Omit<PendingRestartAck, "bootStartedAt" | "deliveredAt">) {
@@ -115,7 +122,7 @@ export async function recoverDaemonRestart(input: {
     } catch (error) {
       log.error("Restart ACK retained in memory only", { sessionKey: ack.sessionKey, error });
     }
-    commitAck(ack);
+    if (!commitAck(ack)) throw new Error("Restart receipt is waiting for an earlier ACK for this session");
   }
 
   function repairAcknowledgements() {
@@ -128,6 +135,8 @@ export async function recoverDaemonRestart(input: {
     }
   }
   const delayedNotices = new Map<string, () => Promise<boolean>>();
+  // Keep the current boot's notice decision until an older receipt can commit.
+  const wokenByRestart = new Set<string>();
   const waitingTasks = new Set<string>();
   let taskRestart: RestartReasonInfo | undefined;
 
@@ -181,15 +190,16 @@ export async function recoverDaemonRestart(input: {
     // Turns cut off without a graceful snapshot (SIGKILL, exit, crash) are only
     // in the crash-recovery ledger. Resume them first, so the caller notice below
     // can say which sessions resume on their own and skip a session it resumed.
+    // An orphan publish can release a name and a different session can take
+    // it before the ACK. Bind the caller before the first await.
+    const callerSessionName = recoverOnly
+      ? undefined
+      : (restartInfo.sessionName ?? resolveFallbackRestartSessionName());
+    const callerSessionKey = callerSessionName ? resolveRestartSessionKey(callerSessionName) : undefined;
     const orphaned = await recoverOrphanedRestartTurnsNow(restartInfo);
+    for (const key of orphaned.deliveredSessionKeys) wokenByRestart.add(key);
     if (recoverOnly) {
-      await recoverLostBackgroundTasksNow(
-        restartInfo,
-        new Set([
-          ...orphaned.pendingSessionKeys,
-          ...[...orphaned.resumed, ...orphaned.noticed].map(resolveRestartSessionKey),
-        ]),
-      );
+      await recoverLostBackgroundTasksNow(restartInfo, new Set(orphaned.pendingSessionKeys));
       scheduleDeferredOrphanedTurnRecovery(restartInfo, orphaned, undefined);
       return;
     }
@@ -200,33 +210,30 @@ export async function recoverDaemonRestart(input: {
       windowMs: RESTART_RESUME_WINDOW_MS,
     });
 
-    const callerSessionName = restartInfo.sessionName ?? resolveFallbackRestartSessionName();
     log.info("Delivering daemon restart events", {
       restartEpoch: restartInfo.restartEpoch,
       restartReason: restartInfo.reason,
       callerSessionName: callerSessionName ?? null,
       eligibleSnapshots: snapshots.length,
     });
-    const eligibleCallerSnapshot = callerSessionName
-      ? findRestartSnapshotForSession(snapshots, callerSessionName)
-      : undefined;
-    const callerSessionKey = callerSessionName ? resolveRestartSessionKey(callerSessionName) : undefined;
+    const eligibleCallerSnapshot = snapshots.find((snapshot) => snapshot.sessionKey === callerSessionKey);
     const callerSnapshot =
       eligibleCallerSnapshot ??
       (callerSessionKey ? dbGetDaemonRestartSessionSnapshot(restartInfo.restartEpoch, callerSessionKey) : null) ??
       undefined;
-    const callerEvent = callerSessionName
-      ? {
-          sessionName: callerSessionName,
-          snapshot: callerSnapshot,
-          snapshotEligible: !callerSnapshot || Boolean(eligibleCallerSnapshot),
-        }
-      : undefined;
+    const callerEvent =
+      callerSessionName && callerSessionKey && resolveRestartSessionKey(callerSessionName) === callerSessionKey
+        ? {
+            sessionKey: callerSessionKey,
+            sessionName: callerSessionName,
+            snapshot: callerSnapshot,
+            snapshotEligible: !callerSnapshot || Boolean(eligibleCallerSnapshot),
+          }
+        : undefined;
     // A caller whose own interrupted turn waits for the previous boot's lease is
     // resumed by the deferred pass; a notice now would record a delivery for it
     // and tell it to stop, so its notice waits for that pass instead.
     const callerAwaitsRecovery = Boolean(callerSessionKey && orphaned.pendingSessionKeys.includes(callerSessionKey));
-    const notified = new Set<string>();
     if (callerEvent && !callerAwaitsRecovery) {
       const published = await publishRestartResumeEvent(callerEvent.sessionName, restartInfo, {
         kind: "caller",
@@ -234,7 +241,7 @@ export async function recoverDaemonRestart(input: {
         snapshotEligible: callerEvent.snapshotEligible,
         resumedSessionNames: [...orphaned.resumed, ...orphaned.pending],
       });
-      if (published && callerSessionKey) notified.add(callerSessionKey);
+      if (published) wokenByRestart.add(callerEvent.sessionKey);
     }
 
     for (const snapshot of snapshots) {
@@ -245,25 +252,11 @@ export async function recoverDaemonRestart(input: {
         continue;
       }
       if (await publishRestartResumeEvent(snapshot.sessionName, restartInfo, { kind: "active", snapshot })) {
-        notified.add(snapshot.sessionKey);
+        wokenByRestart.add(snapshot.sessionKey);
       }
     }
 
-    // Sessions this restart already wakes report their own open tasks on that turn.
-    const wokenByRestart = new Set<string>([
-      ...(restartInfo.updatePredecessorPid ? notified : snapshots.map((snapshot) => snapshot.sessionKey)),
-      ...orphaned.pendingSessionKeys,
-      ...[...orphaned.resumed, ...orphaned.noticed].map(resolveRestartSessionKey),
-      ...(!restartInfo.updatePredecessorPid && callerEvent && !callerAwaitsRecovery
-        ? [resolveRestartSessionKey(callerEvent.sessionName)]
-        : []),
-    ]);
-    for (const key of delayedNotices.keys()) wokenByRestart.delete(key);
-    await recoverLostBackgroundTasksNow(
-      restartInfo,
-      wokenByRestart,
-      restartInfo.updatePredecessorPid ? new Set(orphaned.pendingSessionKeys) : undefined,
-    );
+    await recoverLostBackgroundTasksNow(restartInfo, new Set(orphaned.pendingSessionKeys));
 
     scheduleDeferredOrphanedTurnRecovery(restartInfo, orphaned, callerAwaitsRecovery ? callerEvent : undefined);
   }
@@ -271,7 +264,6 @@ export async function recoverDaemonRestart(input: {
   /** Wake sessions whose native background task died with the previous process (never throws). */
   async function recoverLostBackgroundTasksNow(
     restartInfo: RestartReasonInfo,
-    excludeSessionKeys: ReadonlySet<string>,
     deferredSessionKeys?: ReadonlySet<string>,
     onlySessionKeys?: ReadonlySet<string>,
     skippedQueues?: ReadonlySet<string>,
@@ -290,12 +282,12 @@ export async function recoverDaemonRestart(input: {
           restartEpoch: restartInfo.restartEpoch,
           reason: restartInfo.reason,
           bootStartedAt,
-          excludeSessionKeys,
+          excludeSessionKeys: wokenByRestart,
           // The transaction owns task attribution, even while its retry is pending.
           deferredSessionKeys: new Set([...(deferredSessionKeys ?? []), ...unconfirmed, ...acknowledgedHere]),
           onlySessionKeys,
+          hasPendingAck: pendingFor,
           holdForApproval: (key) =>
-            pendingFor(key) ||
             delayedNotices.has(key) ||
             queued.has(key) ||
             protectedApproval(key) ||
@@ -303,12 +295,10 @@ export async function recoverDaemonRestart(input: {
         },
         taskStore,
       );
-      // A native-task wake would reclaim the same context as a successor.
-      // Recheck only these still-open tasks after the approval settles.
-      const waiting = outcome.skipped.filter((s) => s.reason === "approval_pending").map((s) => s.sessionKey);
-      if (waiting.length) {
+      for (const { sessionKey, reason } of outcome.skipped) {
+        if (reason !== "approval_pending" && reason !== "ack_pending") continue;
         taskRestart = restartInfo;
-        for (const key of waiting) waitingTasks.add(key);
+        waitingTasks.add(sessionKey);
       }
       log.info("Lost background task recovery finished", {
         restartEpoch: restartInfo.restartEpoch,
@@ -332,7 +322,12 @@ export async function recoverDaemonRestart(input: {
     restartInfo: RestartReasonInfo,
     orphaned: OrphanedRestartTurnOutcome,
     deferredCaller:
-      | { sessionName: string; snapshot?: DaemonRestartSessionSnapshotRecord; snapshotEligible: boolean }
+      | {
+          sessionKey: string;
+          sessionName: string;
+          snapshot?: DaemonRestartSessionSnapshotRecord;
+          snapshotEligible: boolean;
+        }
       | undefined,
   ): void {
     if (orphaned.retryAt === null) return;
@@ -345,10 +340,10 @@ export async function recoverDaemonRestart(input: {
     schedule(async () => {
       try {
         const later = await recoverOrphanedRestartTurnsNow(restartInfo);
+        const keys = new Set(orphaned.pendingSessionKeys);
+        for (const key of later.deliveredSessionKeys) wokenByRestart.add(key);
+        const stillPending = new Set(later.pendingSessionKeys);
         if (restartInfo.updatePredecessorPid) {
-          const keys = new Set(orphaned.pendingSessionKeys);
-          const woken = new Set([...later.resumed, ...later.noticed].map(resolveRestartSessionKey));
-          const stillPending = new Set(later.pendingSessionKeys);
           const notified = await revisitUpdateSnapshots({
             restartEpoch: restartInfo.restartEpoch,
             windowMs: RESTART_RESUME_WINDOW_MS,
@@ -357,19 +352,27 @@ export async function recoverDaemonRestart(input: {
             publish: (snapshot) =>
               publishRestartResumeEvent(snapshot.sessionName, restartInfo, { kind: "active", snapshot }),
           });
-          for (const key of notified) woken.add(key);
-          await recoverLostBackgroundTasksNow(restartInfo, woken, stillPending, keys);
-          scheduleApprovalQueueRecovery();
-        } else if (deferredCaller) {
-          await publishRestartResumeEvent(deferredCaller.sessionName, restartInfo, {
+          for (const key of notified) wokenByRestart.add(key);
+        } else if (
+          deferredCaller &&
+          !wokenByRestart.has(deferredCaller.sessionKey) &&
+          resolveRestartSessionKey(deferredCaller.sessionName) === deferredCaller.sessionKey
+        ) {
+          const delivered = await publishRestartResumeEvent(deferredCaller.sessionName, restartInfo, {
             kind: "caller",
             snapshot: deferredCaller.snapshot,
             snapshotEligible: deferredCaller.snapshotEligible,
             resumedSessionNames: later.resumed,
           });
+          if (delivered) wokenByRestart.add(deferredCaller.sessionKey);
         }
+        await recoverLostBackgroundTasksNow(restartInfo, stillPending, keys);
       } catch (error) {
         log.error("Deferred orphaned turn recovery failed", { error });
+      } finally {
+        // The first poll may already have gone idle before this lease expired.
+        if (restartInfo.updatePredecessorPid || waitingTasks.size || delayedNotices.size || pendingAcks.size)
+          scheduleApprovalQueueRecovery();
       }
     }, delayMs);
   }
@@ -424,6 +427,7 @@ export async function recoverDaemonRestart(input: {
         recoveryRunId: null,
         resumed: [],
         noticed: [],
+        deliveredSessionKeys: [],
         skipped: [],
         retryAt: null,
         pending: [],
@@ -526,14 +530,6 @@ export async function recoverDaemonRestart(input: {
     return session?.sessionKey ?? sessionName;
   }
 
-  function findRestartSnapshotForSession(
-    snapshots: DaemonRestartSessionSnapshotRecord[],
-    sessionName: string,
-  ): DaemonRestartSessionSnapshotRecord | undefined {
-    const sessionKey = resolveRestartSessionKey(sessionName);
-    return snapshots.find((snapshot) => snapshot.sessionName === sessionName || snapshot.sessionKey === sessionKey);
-  }
-
   // One worker owns queue release, ordinary notices and native task retries.
   // In particular no task timer can race a publish awaiting its receipt.
   let scheduled = false;
@@ -594,7 +590,7 @@ export async function recoverDaemonRestart(input: {
         if (taskRestart && waitingTasks.size) {
           const keys = new Set(waitingTasks);
           waitingTasks.clear();
-          await recoverLostBackgroundTasksNow(taskRestart, new Set(), undefined, keys, skipped);
+          await recoverLostBackgroundTasksNow(taskRestart, undefined, keys, skipped);
         }
       } catch (error) {
         log.error("Failed to revisit deferred update queues", { error });
@@ -642,6 +638,7 @@ export async function recoverDaemonRestart(input: {
       });
       return false;
     }
+    if (!plannedUpdate && snapshot && resolveRestartSessionKey(sessionName) !== key) return false;
     const agentId = snapshot?.agentId ?? getSession(key)?.agentId ?? null;
     const outcome = await deliverDaemonRestartSessionEvent(
       {
@@ -686,7 +683,12 @@ export async function recoverDaemonRestart(input: {
     );
     if ((options.deferredQueue || options.delayedNotice) && outcome.status === "failed")
       throw new Error("Deferred restart publication failed");
-    return outcome.status === "delivered";
+    // Ordinary notices have no journal. Their accepted turn still reports
+    // tasks even when writing the standalone receipt failed.
+    return (
+      outcome.status === "delivered" ||
+      (!plannedUpdate && !options.delayedNotice && outcome.status === "receipt_pending")
+    );
   }
 
   function resolveRestartResumeSource(snapshot?: DaemonRestartSessionSnapshotRecord): MessageTarget | undefined {

@@ -501,7 +501,13 @@ describe("idempotent session prompt publish under a saturated daemon", () => {
       if (mode === "confirmed") {
         expect(result).toBeUndefined();
         expect(onAck).toHaveBeenCalledWith({ duplicate: false, confirmedAfterTimeout: true });
-      } else expect(result).toMatchObject({ mayHaveRun: true });
+      } else {
+        expect(result).toMatchObject({ mayHaveRun: true });
+        if (mode === "budget") {
+          expect((result as Error).message).toContain("may already be queued");
+          expect((result as Error).message).not.toContain("nothing was sent");
+        }
+      }
     },
   );
 
@@ -517,6 +523,7 @@ describe("idempotent session prompt publish under a saturated daemon", () => {
     ).catch((error: unknown) => error);
     expect(attempts).toBe(1);
     expect((failure as Error).message).toBe("stream not found");
+    expect(failure).toMatchObject({ mayHaveRun: true });
   });
 
   it("waits only what is left of the caller's deadline, and stops before an attempt it has no time for", async () => {
@@ -550,6 +557,7 @@ describe("idempotent session prompt publish under a saturated daemon", () => {
     expect(published).toBe(false);
     const timeout = failure as SessionPromptPublishTimeoutError;
     expect(timeout.phase).toBe("budget");
+    expect(timeout.message).toContain("nothing was sent");
     expect(timeout.attempts).toBe(0);
     expect(timeout.mayHaveRun).toBe(false);
   });

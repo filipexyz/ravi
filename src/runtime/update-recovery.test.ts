@@ -696,7 +696,7 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
     let clock = opts.expired ? now + 180000 : now;
     const attempts: string[] = [];
     let boots = 0;
-    const boot = async (mode: "paired" | "caller" | "other" = "paired") => {
+    const boot = async (mode: "paired" | "caller" | "other" | "renamed" = "paired", pairedEpoch = restartEpoch) => {
       timers.length = 0;
       const bootEpoch = "new-" + ++boots;
       createRuntimeBootEpoch({
@@ -709,12 +709,12 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
       await recoverDaemonRestart({
         reason:
           mode === "paired"
-            ? { reason, restartEpoch, createdAt: now, updatePredecessorPid: pid }
+            ? { reason, restartEpoch: pairedEpoch, createdAt: now, updatePredecessorPid: pid }
             : {
                 reason: "manual",
                 restartEpoch: bootEpoch,
                 createdAt: now - (opts.ordinaryAge ?? 0),
-                sessionName: mode === "caller" ? sessionName : "other",
+                sessionName: mode === "caller" ? sessionName : mode,
               },
         bootEpoch,
         now: () => clock,
@@ -900,6 +900,206 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
           payloadJson: { taskId: id },
         });
       }
+      function reports() {
+        return getDb()
+          .query(`SELECT session_key AS owner, json_extract(payload_json,'$.taskId') AS id,
+          json_extract(payload_json,'$.restartEpoch') AS epoch, json_extract(payload_json,'$.reason') AS reason
+          FROM session_events WHERE event_type='background_task.lost' ORDER BY id`)
+          .all();
+      }
+
+      it("commits successive ACKs in order for one key without delaying a peer", async () => {
+        const s = scenario({ approval: true, successor: true, task: true });
+        const first = s.f.snapshot.restartEpoch;
+        const second = "next-update";
+        await s.boot();
+        s.settle();
+        getDb().exec(`CREATE TEMP TRIGGER reject_first BEFORE INSERT ON daemon_restart_resume_deliveries
+          WHEN NEW.restart_epoch LIKE 'update_%' BEGIN SELECT RAISE(ABORT,'first receipt'); END`);
+        try {
+          await s.tick();
+          newTask("new", s.now + 1);
+          dbUpsertDaemonRestartEpoch({ restartEpoch: second, reason });
+          for (const [key, name] of [
+            [sessionKey, sessionName],
+            [peerKey, "peer"],
+          ] as const) {
+            getOrCreateSession(key, "dev", state, { name });
+            dbRecordDaemonRestartSessionSnapshot({
+              restartEpoch: second,
+              sessionKey: key,
+              sessionName: name,
+              agentId: "dev",
+              activity: "active",
+              nonIdle: true,
+              stoppedAt: s.now + 1,
+              lastActivityAt: s.now + 1,
+              pendingMessages: [createQueuedRuntimeUserMessage({ prompt: "independent-" + name })],
+              metadata: { turnActive: false },
+            });
+          }
+          await s.boot("paired", second);
+          expect(dbHasDaemonRestartResumeDelivery(second, peerKey)).toBe(true);
+          expect(s.events).toEqual(["queue", "queue"]);
+          expect(reports()).toEqual([]);
+          await s.tick();
+          expect(dbListPendingRestartAcks().map((a) => a.restartEpoch)).toEqual([first, second]);
+          await s.boot("other");
+          expect(reports()).toEqual([]);
+        } finally {
+          getDb().exec("DROP TRIGGER reject_first");
+        }
+        await s.tick();
+        expect(reports()).toEqual([
+          { owner: sessionKey, id: "lost", epoch: first, reason: "reported_by_restart_turn" },
+          { owner: sessionKey, id: "new", epoch: second, reason: "reported_by_restart_turn" },
+        ]);
+        expect(dbListPendingRestartAcks()).toEqual([]);
+        expect(s.attempts).toEqual([first, second].map((e) => "update:" + e + ":" + sessionKey));
+      });
+      it("keeps the prior ACK ahead of a renamed ordinary caller across boots", async () => {
+        const s = scenario({ approval: true, successor: true, task: true });
+        const epoch = s.f.snapshot.restartEpoch;
+        await s.boot();
+        s.settle();
+        getDb().exec(`CREATE TEMP TRIGGER reject_old BEFORE INSERT ON daemon_restart_resume_deliveries
+          WHEN NEW.restart_epoch <> 'new-2' BEGIN SELECT RAISE(ABORT,'old receipt'); END`);
+        try {
+          await s.tick();
+          expect(s.events).toEqual(["queue"]);
+          expect(dbListPendingRestartAcks()).toMatchObject([
+            { restartEpoch: epoch, sessionKey, bootStartedAt: s.now + 1 },
+          ]);
+          newTask("new", s.now + 1);
+          renameSessionName(sessionKey, "renamed");
+          await s.boot("renamed");
+          expect(s.events).toEqual(["queue", "notice"]);
+          expect(dbHasDaemonRestartResumeDelivery("new-2", sessionKey)).toBe(true);
+          expect(reports()).toEqual([]);
+          await s.tick();
+          expect(dbHasDaemonRestartResumeDelivery(epoch, sessionKey)).toBe(false);
+          expect(reports()).toEqual([]);
+        } finally {
+          getDb().exec("DROP TRIGGER reject_old");
+        }
+        await s.tick();
+        expect(dbHasDaemonRestartResumeDelivery(epoch, sessionKey)).toBe(true);
+        expect(dbListPendingRestartAcks()).toEqual([]);
+        const expected = [
+          { owner: sessionKey, id: "lost", epoch, reason: "reported_by_restart_turn" },
+          { owner: sessionKey, id: "new", epoch: "new-2", reason: "reported_by_restart_turn" },
+        ];
+        expect(reports()).toEqual(expected);
+        await s.boot("other");
+        await s.tick();
+        expect(reports()).toEqual(expected);
+        expect(s.attempts).toEqual(["update:" + epoch + ":" + sessionKey]);
+        expect(s.events).toEqual(["queue", "notice"]);
+      });
+
+      it.each(["caller", "other"] as const)("restarts idle repair after an ordinary lease for %s", async (caller) => {
+        const s = scenario({ partialStop: true, task: true });
+        await s.boot(caller);
+        await s.tick();
+        expect(s.timers).toHaveLength(1);
+        expect(s.timers[0]!.ms).toBeGreaterThan(60000);
+        getDb().exec(`CREATE TEMP TRIGGER reject_final BEFORE UPDATE ON daemon_restart_resume_deliveries
+          WHEN OLD.decision_reason='orphan_reserved' BEGIN SELECT RAISE(ABORT,'late receipt'); END`);
+        try {
+          await s.tick(true);
+          expect(dbListPendingRestartAcks()).toMatchObject([{ sessionKey, orphan: true, restartEpoch: "new-1" }]);
+          expect(dbGetDaemonRestartResumeDelivery("new-1", sessionKey)?.decisionReason).toBe("orphan_reserved");
+          expect(s.timers.map((t) => t.ms)).toEqual([5000]);
+          expect(reports()).toEqual([]);
+          await s.tick();
+          expect(reports()).toEqual([]);
+        } finally {
+          getDb().exec("DROP TRIGGER reject_final");
+        }
+        await s.tick();
+        expect(s.timers).toHaveLength(0);
+        expect(dbListPendingRestartAcks()).toEqual([]);
+        expect(dbGetDaemonRestartResumeDelivery("new-1", sessionKey)?.decisionReason).toBe("verify_continue");
+        await s.boot("other");
+        await s.tick();
+        expect(reports()).toEqual([
+          { owner: sessionKey, id: "lost", epoch: "new-1", reason: "reported_by_restart_turn" },
+        ]);
+        expect(s.attempts).toEqual(["orphan:" + s.f.attemptId]);
+        expect(s.events).toHaveLength(1);
+      });
+
+      it.each(["immediate", "deferred", "ordinary"] as const)(
+        "keeps orphan and native task separate on name reuse (%s)",
+        async (mode) => {
+          const expired = mode !== "deferred";
+          const s = scenario({
+            partialStop: true,
+            expired,
+            task: true,
+            onPublish: async (_name, id) => {
+              if (!id?.startsWith("orphan:")) return;
+              renameSessionName(sessionKey, "renamed");
+              renameSessionName(peerKey, sessionName);
+            },
+          });
+          const epoch = mode === "ordinary" ? "new-1" : s.f.snapshot.restartEpoch;
+          getOrCreateSession(peerKey, "dev", state, { name: "peer" });
+          recordSessionEvent({
+            sessionKey: peerKey,
+            sessionName: "peer",
+            agentId: "dev",
+            eventType: "background_task.started",
+            eventGroup: "session",
+            timestamp: s.now - 2000,
+            payloadJson: { taskId: "independent" },
+          });
+          if (!expired) {
+            // Keep B in the deferred cohort, then finish its attempt before the lease expires.
+            createRuntimeTurnAttempt({
+              attemptId: "peer-attempt",
+              turnId: "peer-turn",
+              runId: "peer-run",
+              bootEpoch: "boot-" + epoch,
+              sessionKey: peerKey,
+              sessionName: "peer",
+              agentId: "dev",
+              provider: "codex",
+              model: "test",
+              startedAt: s.now,
+              lastHeartbeatAt: s.now,
+              leaseExpiresAt: s.now + 120000,
+              requestBlobSha256: "peer",
+              originKind: "human",
+              deliveryBarrier: "after_response",
+              pendingIds: [],
+              metadata: {},
+            });
+          }
+          await s.boot(mode === "ordinary" ? "caller" : "paired");
+          if (!expired) {
+            expect(s.events).toEqual([]);
+            expect(reports()).toEqual([]);
+            terminalizeRuntimeTurnAttempt({ attemptId: "peer-attempt", status: "complete", completedAt: s.now + 10 });
+            await s.tick(true);
+          }
+          const expected = [
+            { owner: peerKey, id: "independent", epoch, reason: "daemon_restart" },
+            { owner: sessionKey, id: "lost", epoch, reason: "reported_by_restart_turn" },
+          ];
+          expect(reports()).toEqual(expected);
+          expect(dbHasDaemonRestartResumeDelivery(epoch, peerKey)).toBe(false);
+          expect(dbGetDaemonRestartResumeDelivery(epoch, sessionKey)?.decisionReason).toBe("verify_continue");
+          await s.boot("other");
+          await s.tick();
+          expect(reports()).toEqual(expected);
+          expect(s.events).toEqual([mode === "ordinary" ? "queue" : "verify", "task"]);
+          expect(s.attempts).toEqual([
+            "orphan:" + s.f.attemptId,
+            "native-task:" + sessionName + ":native_task_lost:independent:" + epoch,
+          ]);
+        },
+      );
       it.each(["rename", "transfer"] as const)("checks the accepted owner during %s before ACK", async (mode) => {
         let cut: unknown;
         const s = scenario({

@@ -152,7 +152,13 @@ class SessionPromptTransportError extends Error {
     cause: unknown,
     readonly mayHaveRun: boolean,
   ) {
-    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    const message =
+      mayHaveRun && isSessionPromptPublishTimeoutError(cause) && !cause.mayHaveRun
+        ? "The session prompt may already be queued. The retry deadline expired after an earlier send."
+        : cause instanceof Error
+          ? cause.message
+          : String(cause);
+    super(message, { cause });
     this.name = "SessionPromptTransportError";
   }
 }

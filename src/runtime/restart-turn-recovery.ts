@@ -289,6 +289,8 @@ export interface OrphanedRestartTurnOutcome {
   recoveryRunId: string | null;
   resumed: string[];
   noticed: string[];
+  /** Stable recipients for both kinds of accepted delivery. Names are display only. */
+  deliveredSessionKeys: string[];
   skipped: Array<{ sessionKey: string; attemptId: string; reason: string }>;
   /** When a candidate boot is still inside its lease, its lease expiry. */
   retryAt: number | null;
@@ -385,6 +387,7 @@ export async function recoverOrphanedRestartTurns(
     recoveryRunId: null,
     resumed: [],
     noticed: [],
+    deliveredSessionKeys: [],
     skipped: [],
     retryAt: null,
     pending: [],
@@ -477,10 +480,10 @@ export async function recoverOrphanedRestartTurns(
           attemptId: attempt.attemptId,
           reason: "publish_failed",
         });
-      } else if (plan.verdict.kind === "resume") {
-        outcome.resumed.push(sessionName as string);
-      } else {
-        outcome.noticed.push(sessionName as string);
+      } else if (sessionName) {
+        outcome.deliveredSessionKeys.push(attempt.sessionKey);
+        if (plan.verdict.kind === "resume") outcome.resumed.push(sessionName);
+        else outcome.noticed.push(sessionName);
       }
     } catch (error) {
       outcome.skipped.push({

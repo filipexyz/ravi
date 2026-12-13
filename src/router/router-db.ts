@@ -7889,7 +7889,7 @@ export function dbListPendingRestartAcks(): PendingRestartAck[] {
   const rows = getDb()
     .query(`SELECT restart_epoch AS restartEpoch,session_key AS sessionKey,session_name AS sessionName,
     agent_id AS agentId,boot_started_at AS bootStartedAt,delivery_kind AS deliveryKind,decision_reason AS decisionReason,
-    acknowledged_at AS deliveredAt,orphan FROM daemon_restart_pending_acks ORDER BY acknowledged_at`)
+    acknowledged_at AS deliveredAt,orphan FROM daemon_restart_pending_acks ORDER BY rowid`)
     .all() as (Omit<PendingRestartAck, "orphan"> & { orphan: number })[];
   return rows.map((row) => ({ ...row, orphan: row.orphan === 1 }));
 }

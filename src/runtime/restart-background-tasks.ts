@@ -90,7 +90,7 @@ export async function recoverLostBackgroundTasks(
     excludeSessionKeys?: ReadonlySet<string>;
     deferredSessionKeys?: ReadonlySet<string>;
     onlySessionKeys?: ReadonlySet<string>;
-    hasRestartDelivery?: (sessionKey: string) => boolean;
+    hasPendingAck?: (sessionKey: string) => boolean;
     holdForApproval?: (sessionKey: string) => boolean;
   },
   deps: LostBackgroundTaskDeps,
@@ -116,7 +116,13 @@ export async function recoverLostBackgroundTasks(
       continue;
     }
     const sessionName = deps.resolveSessionName(sessionTasks[0]);
-    if (input.excludeSessionKeys?.has(sessionKey) || input.hasRestartDelivery?.(sessionKey)) {
+    // An earlier boot owns the report through its original cutoff. Re-read
+    // the remaining starts after repair, even if this boot sent a notice.
+    if (input.hasPendingAck?.(sessionKey)) {
+      outcome.skipped.push({ sessionKey, reason: "ack_pending" });
+      continue;
+    }
+    if (input.excludeSessionKeys?.has(sessionKey)) {
       // The restart's own turn reports these tasks. Record them as lost anyway,
       // so a second restart within the window does not wake the session again.
       deps.markReported({

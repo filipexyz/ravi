@@ -150,6 +150,8 @@ The paired forward update checkpoint defined by `cli/update` is a distinct recov
 
 - A confirmed turn MUST attribute open tasks by stable session key and matching agent. A rename during acknowledgement MUST NOT discard an eligible task. New publications still check the current name and expiry. An agent change MUST NOT transfer an earlier task report.
 - After a transport ACK the daemon MUST journal the original owner, epoch and boot cutoff. The receipt, task events and removal of the pending ACK MUST commit together. A rollback MUST retry only that transaction, including on the next boot. If even the journal is unwritable the coordinator MUST retain the ACK in memory, log the loss of durability and suppress competing sends.
+- An earlier pending ACK MUST take precedence over later receipts and standalone task attribution for the same session key. After repair, the worker MUST reconsider remaining task IDs with the later boot’s cutoff and remember any notice already accepted in that boot. An unrelated key MUST remain independent. An ordinary lease callback that leaves a pending ACK MUST rearm an idle repair worker without requiring another boot.
+- Immediate and deferred passes MUST carry the original session key of each accepted orphan resume or notice. Display names MUST NOT determine task exclusions after publication. Reassigning a name during an ACK MUST NOT transfer the caller notice or suppress the new holder’s independent wake.
 - Ordinary as well as paired restarts MUST exclude expired ephemeral sessions from orphan and native-task wakes. Each new polling cycle starts at five seconds.
 
 ### Ordinary restart notices
