@@ -2505,7 +2505,7 @@ export class SlackSocketModeService {
             return null;
           }
           const record = getSlackThreadLifecycle(decision.origin.id);
-          if (!record) return null;
+          if (!record?.platformChatId) throw new Error("Missing decision conversation for Slack Home");
           // A thread of another Slack account or instance (another workspace) is never shown here: only counted.
           if (record.accountId !== this.options.accountId || !aliases.includes(record.instanceId))
             return OWNER_HOME_ELSEWHERE;

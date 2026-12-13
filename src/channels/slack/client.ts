@@ -982,9 +982,9 @@ export class SlackWebApiClient {
 
     if (res.status === 429) throw rateLimitError(method, res.headers);
     const payload = (await res.json()) as T;
-    // A malformed post acknowledgement does not prove refusal, even if it carries an error name.
+    // A malformed post or edit acknowledgement does not prove refusal, even if it carries an error name.
     if (
-      (method === "chat.postMessage" || method === "chat.postEphemeral") &&
+      (method === "chat.postMessage" || method === "chat.postEphemeral" || method === "chat.update") &&
       payload?.ok !== false &&
       !(res.ok && payload?.ok === true)
     )

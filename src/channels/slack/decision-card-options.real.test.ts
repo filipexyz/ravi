@@ -1150,7 +1150,7 @@ describe("one private decision in the thread, conversation and Home", () => {
         },
         "opaque",
         "D123",
-      ).blocks;
+      )!.blocks;
     const similar = blocks("Reunião de acompanhamento da equipe à tarde");
     expect(JSON.stringify(similar).split(first)).toHaveLength(2);
     expect(JSON.stringify(similar)).toContain("Escolher…");
@@ -1379,6 +1379,154 @@ describe("one private decision in the thread, conversation and Home", () => {
         "INSERT INTO knowledge_guarded_sessions(session_name,agent_id,instance_id,channel,chat_id,normalized_chat_id,contact_id,guarded_until) VALUES(?,?,?,?,?,?,?,?)",
       )
       .run(PARENT, "main", INSTANCE, "slack", "D123", "D123", OWNER, Date.now() + 60000);
+  }
+  function hidePolicyTable() {
+    const db = getKnowledgeDb();
+    db.exec("ALTER TABLE knowledge_guarded_sessions RENAME TO unavailable_guards");
+    return () => db.exec("ALTER TABLE unavailable_guards RENAME TO knowledge_guarded_sessions");
+  }
+
+  it("defers both private surfaces on policy read failure and recovers under the active policy", async () => {
+    const choice = {
+      ...CHOICE,
+      options: [
+        { ...CHOICE.options[0]!, label: "Consultar", fullText: "Consultar https://acme.ravi.page/restrito" },
+        CHOICE.options[1]!,
+      ],
+    };
+    const decision = await ask(await thread("D123"), "policy-post", choice);
+    const sample = await fixture("D123", decision);
+    guardOrigin();
+    const restore = hidePolicyTable();
+    try {
+      await reconcilePrivateDecisions(scope, sample.client);
+      expect(sample.posts).toHaveLength(0);
+      expect(states().map((r) => [r.state, r.attempts])).toEqual([
+        ["pending", 1],
+        ["pending", 1],
+      ]);
+    } finally {
+      restore();
+    }
+    due();
+    await reconcilePrivateDecisions(scope, sample.client);
+    await reconcilePrivateDecisions(scope, sample.client);
+    expect(sample.posts).toHaveLength(2);
+    for (const post of sample.posts) {
+      expect(JSON.stringify(post)).not.toContain("acme.ravi.page");
+      expect(JSON.stringify(post)).toContain("Opus");
+    }
+    const modal = await openPresentation(sample)("origin");
+    expect(modal?.callback_id).toBe("ravi_decision_answer_submit");
+    expect(JSON.stringify(modal)).not.toContain("acme.ravi.page");
+    expect(findDecisionCardForm(decision.id, "V-origin")?.visibleOptionIds).toEqual(["opus"]);
+  });
+
+  it("bounds persistent policy read failures without reserving a post", async () => {
+    const { client, posts } = await fixture("D123");
+    guardOrigin();
+    const restore = hidePolicyTable();
+    try {
+      for (let attempt = 0; attempt < 7; attempt++) {
+        due();
+        await reconcilePrivateDecisions(scope, client);
+      }
+    } finally {
+      restore();
+    }
+    expect(states().map((row) => [row.state, row.attempts])).toEqual([
+      ["failed", 5],
+      ["failed", 5],
+    ]);
+    due();
+    await reconcilePrivateDecisions(scope, client);
+    expect(posts).toHaveLength(0);
+  });
+
+  it("opens no form and stores no IDs on policy read failure after a healthy unguarded post", async () => {
+    const choice = { ...CHOICE, question: "Revisar https://acme.ravi.page/protegida?" };
+    const decision = await ask(await thread("D123"), "policy-open", choice);
+    const sample = await fixture("D123", decision);
+    getKnowledgeDb();
+    await reconcilePrivateDecisions(scope, sample.client);
+    expect(sample.posts).toHaveLength(2);
+    expect(JSON.stringify(sample.posts)).toContain(choice.question);
+    const open = openPresentation(sample);
+    guardOrigin();
+    const restore = hidePolicyTable();
+    try {
+      for (const source of ["thread", "origin", "home"]) {
+        const notice = await open(source);
+        expect(JSON.stringify(notice)).toContain("Pergunta indisponível");
+        expect(JSON.stringify(notice)).not.toContain("acme.ravi.page");
+        expect(JSON.stringify(notice)).not.toContain("Opus");
+        expect(notice?.submit).toBeUndefined();
+        expect(findDecisionCardForm(decision.id, "V-" + source)).toBeNull();
+      }
+    } finally {
+      restore();
+    }
+    expect((await open("home"))?.submit).toBeUndefined();
+    getKnowledgeDb().query("DELETE FROM knowledge_guarded_sessions WHERE session_name=?").run(PARENT);
+    const recovered = await open("origin");
+    expect(recovered?.callback_id).toBe("ravi_decision_answer_submit");
+    expect(JSON.stringify(recovered)).toContain(choice.question);
+    expect(findDecisionCardForm(decision.id, "V-origin")?.visibleOptionIds).toEqual(["sonnet", "opus"]);
+  });
+
+  it("removes DM controls without repeating the question or effect on policy read failure", async () => {
+    const { decision, client, edits, posts } = await fixture("D123");
+    await reconcilePrivateDecisions(scope, client);
+    answerDecisionRecord(decision.id, "Opus", undefined, undefined, "opus");
+    guardOrigin();
+    const restore = hidePolicyTable();
+    try {
+      await reconcilePrivateDecisions(scope, client);
+    } finally {
+      restore();
+    }
+    expect(edits).toHaveLength(1);
+    expect(edits[0]).toMatchObject({
+      channel: "D123",
+      ts: posts.find((p) => !p.threadTs)!.ts,
+      text: "Decisão respondida",
+    });
+    expect(JSON.stringify(edits)).not.toContain(CHOICE.question);
+    expect(JSON.stringify(edits)).not.toContain("Opus");
+    expect(JSON.stringify(edits)).not.toContain("actions");
+    expect(states().map((r) => r.state)).toEqual(["closed", "closed"]);
+  });
+
+  for (const confirmed of [false, true]) {
+    it("only closes a missing DM on explicit refusal, confirmed=" + confirmed, async () => {
+      const { decision, client, posts } = await fixture("D123");
+      await reconcilePrivateDecisions(scope, client);
+      answerDecisionRecord(decision.id, "fixture");
+      const dm = posts.find((p) => !p.threadTs)!;
+      const addresses: string[] = [];
+      const api = new SlackWebApiClient({
+        appToken: "test",
+        botToken: "test",
+        fetchImpl: (async () =>
+          Response.json(
+            confirmed ? { ok: false, error: "message_not_found" } : { error: "message_not_found" },
+          )) as unknown as typeof fetch,
+      });
+      for (let i = 0; i < 7; i++) {
+        due();
+        await reconcilePrivateDecisions(scope, {
+          ...client,
+          updateMessage: async (input) => {
+            addresses.push(input.channel + "#" + input.ts);
+            return api.updateMessage(input);
+          },
+        });
+        if (!i) expect(states()[0]!.state).toBe(confirmed ? "closed" : "sent");
+      }
+      expect(addresses).toEqual(Array(confirmed ? 1 : 5).fill("D123#" + dm.ts));
+      expect(states()[0]!.state).toBe(confirmed ? "closed" : "failed");
+      expect(posts).toHaveLength(2);
+    });
   }
   it("keeps filtered numbering when the label and its associated recommendation are withheld", async () => {
     const label = "Publicar na primeira janela de manutenção da próxima semana";

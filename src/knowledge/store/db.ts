@@ -5,7 +5,7 @@ import { assertDatabaseTargetAllowed, openStateDatabase } from "../../db/state-b
 // `reconcileColumns`, chat history lives in chat.db, and the file can be
 // dropped and rebuilt from chat.db and the meeting folders.
 
-import { existsSync, mkdirSync } from "node:fs";
+import { lstatSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
 import { reconcileColumns } from "../../db/reconcile-columns.js";
@@ -181,15 +181,25 @@ export function knowledgeFts5Available(): boolean {
  * opened: callers read that as "no guarded chats". The caller closes it.
  */
 export function openKnowledgeDbReadonly(env: NodeJS.ProcessEnv = process.env): Database | null {
-  const path = getKnowledgeDbPath(env);
-  if (!existsSync(path)) return null;
   try {
-    const db = new Database(path, { readonly: true });
-    db.exec("PRAGMA busy_timeout = 5000");
-    return db;
+    return openKnowledgeDbReadonlyChecked(env);
   } catch (error) {
     log.warn("knowledge.db read-only open failed", { error: error instanceof Error ? error.message : String(error) });
     return null;
+  }
+}
+
+/** Only a missing file means there is no store. An unreadable store must not imply an empty policy. */
+export function openKnowledgeDbReadonlyChecked(env: NodeJS.ProcessEnv = process.env): Database | null {
+  const path = getKnowledgeDbPath(env);
+  if (!lstatSync(path, { throwIfNoEntry: false })) return null;
+  const db = new Database(path, { readonly: true });
+  try {
+    db.exec("PRAGMA busy_timeout = 5000");
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
   }
 }
 

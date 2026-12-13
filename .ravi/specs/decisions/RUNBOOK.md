@@ -36,6 +36,10 @@ If delivery is missing, check the runner warnings and the account, instance, uni
 
 Recipient resolution (including a missing live binding), rate limits and confirmed pre-send transport failures stop after five attempts. Honor Retry-After on a rate limit. Other API refusals stop the post immediately. An unknown post outcome must never be reset for blind replay. Use Home or the authorized answer command for the same open revision. An ephemeral can remain visible after another surface answers.
 
+When the output policy is unavailable, verify read access to the knowledge store, guard rows, mirror and outbound settings. Restore the original policy before retrying. Both private posts wait for a successful read up to the same five-attempt limit. Home shows a read error and a tap opens only a notice. A receipt can still clear controls without repeating content. Never clear the guard or delete the store to restore delivery.
+
+For all Slack callers of `chat.postMessage`, `chat.postEphemeral` and `chat.update`, a malformed acknowledgement without an explicit refusal is inconclusive even if it names an error. Do not repeat an uncertain post. The decision adapter retries an uncertain edit only at its saved address, up to five attempts.
+
 A thread with no lifecycle record has no provable workspace or original policy. Home omits it from lists and counts. Its pending references cannot be routed until the original binding is verified and restored. Do not substitute a task, another channel or a public notice.
 
 After detach, Home cannot open the answer form. Check the original session subscription and canonical chat before attempting recovery. If the answer was already recorded, expect a neutral edit on the original verified DM. A temporary read error defers editing. A missing message closes the receipt. An archived or missing channel, invalid blocks or a non-editable message ends editing in failure. Other edit errors allow up to five attempts on that same message. A divergent edit receipt or missing durable closure invalidates drain proof. Check the saved conversation and timestamp against the returned receipt. Never replace it with a new post.

@@ -139,6 +139,7 @@
   `src/channels/slack/decision-answer.test.ts`; "answers a decision click on the
   Home with the card's form check, never a turn").
 - Inspect the entire Home view for open, personally answered and withdrawn decisions without lifecycle records. No orphan question, answer, action or count may remain. A task in the same read keeps its question and instructions.
+- Lose the ninth origin after selecting open decisions. Require the Home read error without a stale overflow count. Fail a guarded policy read and check for no question, answer or control in the published view. Restore the policy and verify the protected view.
 - Check both human and app roots. Test a protected question in the rendered Home and an authenticated tap after detach. Verify the overflow count with eight unavailable entries and no instruction to answer them. Exercise guarded effects and recommendations through the entire form payload in `decision-card-options.real.test.ts`.
 - A `ravi_home_refresh` tap on a Home view MUST republish the Home for the
   tapping user (owner check again) and MUST NOT start a turn.

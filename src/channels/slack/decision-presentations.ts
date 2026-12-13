@@ -5,7 +5,7 @@ import { isInstallationOwner } from "../../decisions/org-tag.js";
 import { resolveDecisionThread } from "../../decisions/service.js";
 import { getDecision } from "../../decisions/store.js";
 import type { Decision } from "../../decisions/types.js";
-import { guardedSessionForChat, guardTextForGuardedSession } from "../../knowledge/egress/guard.js";
+import { type EgressGuardContext, guardEgressText, readChatEgressPolicy } from "../../knowledge/egress/guard.js";
 import type { OwnerHomeDecisions } from "../../ops/owner-home.js";
 import { getDb } from "../../router/router-db.js";
 import { runThreadMutation } from "../../threads/schema-fence.js";
@@ -71,11 +71,17 @@ function recipient(decision: Decision, thread: SlackThreadLifecycleRecord, scope
 
 /** The form must never reconstruct omitted effects from the serialized ask. */
 export function visibleDecisionContent(decision: Decision, channel: string) {
-  return projectContent(decision, guardedSessionForChat("slack", channel));
+  // Null is a filtered question. Undefined defers delivery and prevents a form from being recorded.
+  try {
+    return projectContent(decision, readChatEgressPolicy("slack", channel));
+  } catch (error) {
+    logger.warn("Decision output policy unavailable", { cause: error instanceof Error ? error.name : "unknown" });
+    return undefined;
+  }
 }
 
-function projectContent(decision: Decision, guarded: ReturnType<typeof guardedSessionForChat>) {
-  const allowed = (value: string) => !guarded || guardTextForGuardedSession(value, guarded).text === value;
+function projectContent(decision: Decision, guarded: EgressGuardContext | null) {
+  const allowed = (value: string) => !guarded || guardEgressText(value, guarded).text === value;
   const choice = decision.choice;
   const question = choice?.question ?? decision.ask;
   if (!allowed(question)) return null;
@@ -99,7 +105,7 @@ export function guardDecisionHome(
     if (origin === "task") return item;
     // If a thread disappeared after the scoped query, fail the read before publishing any unfiltered text.
     if (!origin?.channel) throw new Error("Missing decision conversation for Slack Home");
-    const guard = guardedSessionForChat("slack", origin.channel);
+    const guard = readChatEgressPolicy("slack", origin.channel);
     if (!guard) return item;
     const content = projectContent(origin.decision, guard);
     const options = (content?.choice?.options ?? []).map((o) => ({
@@ -118,13 +124,13 @@ export function guardDecisionHome(
         ? {
             thread: {
               ...ref,
-              title: guardTextForGuardedSession(ref.title, guard).text,
+              title: guardEgressText(ref.title, guard).text,
               answerHere: !!content && ref.answerHere,
             },
           }
         : {}),
       ...("answer" in item
-        ? { answer: hideAnswer ? "Resposta indisponível" : guardTextForGuardedSession(item.answer, guard).text }
+        ? { answer: hideAnswer ? "Resposta indisponível" : guardEgressText(item.answer, guard).text }
         : {}),
     };
   }
@@ -136,8 +142,7 @@ export function guardDecisionHome(
   };
 }
 
-function guardedDecision(decision: Decision, channel: string) {
-  const content = visibleDecisionContent(decision, channel);
+function guardedDecision(decision: Decision, content: ReturnType<typeof visibleDecisionContent>) {
   const view = decisionCardDecisions([decision])[0]!;
   const question = content?.question.trim().split("\n")[0]?.slice(0, 2900) || "Decisão";
   const options = view.options?.map((o) => {
@@ -151,7 +156,9 @@ function guardedDecision(decision: Decision, channel: string) {
 }
 
 export function privateDecisionBlocks(decision: Decision, id: string, channel: string) {
-  const view = guardedDecision(decision, channel);
+  const content = visibleDecisionContent(decision, channel);
+  if (content === undefined) return null;
+  const view = guardedDecision(decision, content);
   if (view.questionWithheld)
     return {
       blocks: [
@@ -196,7 +203,7 @@ function receiptBlocks(decision: Decision, row: Presentation, scope: Scope, stat
     return neutral;
   const target = recipient(decision, record, scope);
   if (!target?.dm || target.user !== row.recipient) return neutral;
-  const view = guardedDecision(decision, row.conversation);
+  const view = guardedDecision(decision, visibleDecisionContent(decision, row.conversation));
   if (view.questionWithheld) return neutral;
   const shown: unknown = JSON.parse(row.visible_option_ids);
   const selected = view.options?.find((o) => o.id === decision.answerChoiceId);
@@ -293,7 +300,9 @@ async function present(row: Presentation, scope: Scope, client: Client, recordFa
   const record = resolveDecisionThread(decision.origin)?.record;
   if (record && (record.accountId !== scope.accountId || !scope.instanceAliases.includes(record.instanceId))) return;
   const target = record?.providerThreadId ? recipient(decision, record, scope) : null;
-  if (!record?.providerThreadId || !target) {
+  const card =
+    record?.providerThreadId && target ? privateDecisionBlocks(decision, row.id, record.platformChatId) : null;
+  if (!record?.providerThreadId || !target || !card) {
     const exhausted = row.attempts + 1 >= MAX_ATTEMPTS;
     mutate(
       "UPDATE decision_presentations SET state=?,next_attempt_at=?,attempts=attempts+1 WHERE id=? AND state='pending' AND attempts=?",
@@ -303,12 +312,15 @@ async function present(row: Presentation, scope: Scope, client: Client, recordFa
       row.attempts,
     );
     if (exhausted || !row.attempts)
-      logger.warn("No verified decision recipient in this conversation", { presentation: row.id });
+      logger.warn(
+        target ? "Decision policy unavailable before delivery" : "No verified decision recipient in this conversation",
+        { presentation: row.id },
+      );
     return;
   }
   const channel = record.platformChatId;
   const editable = row.surface === "origin" && target.dm;
-  const { blocks, visibleOptionIds } = privateDecisionBlocks(decision, row.id, channel);
+  const { blocks, visibleOptionIds } = card;
   const visibleIds = editable && visibleOptionIds ? JSON.stringify(visibleOptionIds) : null;
   // A process loss after this commit is ambiguous. Never reclaim a post by lease expiry.
   if (

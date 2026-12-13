@@ -263,6 +263,10 @@ aba Home do app e ve o estado do Ravi em vez da Home padrao:
   valido neste app MUST aparecer sem botao quando visivel ao dono. A lista e
   o clique conferem a sessao em uso, o chat canonico e sua inscricao ativa.
   Apos desvincular, informar a indisponibilidade sem apontar para outro cartao.
+  Se a origem sumir durante a leitura, mesmo alem do limite de exibicao,
+  interromper a leitura antes de contar as decisoes. Se a politica de saida
+  estiver indisponivel, mostrar erro no painel e apenas um aviso no clique,
+  sem registrar formulario.
   A lista e o formulario MUST respeitar a protecao de saida da conversa de origem.
   Preservar a numeracao original das opcoes no cartao e no formulario.
   Pergunta retida aparece indisponivel e sem acao. Omitir efeitos que nao

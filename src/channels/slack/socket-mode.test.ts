@@ -7969,6 +7969,122 @@ describe("Slack App Home", () => {
     return record;
   }
 
+  it("fails the whole decisions Home if policy reads fail and recovers without releasing guarded history", async () => {
+    const ownerId = seedHomeOwner({ tagOwner: true });
+    writeOwnerHomeTab("slack-main", "U123", "decisions");
+    const config = homeAliasRouterConfig();
+    const session = getOrCreateSession(
+      matchRoute(config, { phone: "U123", channel: "slack", accountId: "slack-main", isGroup: false, peerKind: "dm" })!
+        .sessionKey,
+      "hana",
+      "/tmp/hana",
+    );
+    const root = homeThread(session, {
+      accountId: "slack-main",
+      instanceId: "slack-main",
+      prompt: "Revisão",
+      ts: "1713000000.000372",
+    });
+    for (const status of ["open", "answered", "superseded"]) {
+      const row = askDecisionRecord(
+        {
+          type: "thread",
+          id: root.requestId,
+          chatId: "slack:D123",
+          sessionKey: "agent:hana:slack:thread:" + root.requestId,
+        },
+        { ownerType: "human", ownerId, key: status, ask: "PROTECTED-" + status + " https://acme.ravi.page/fixture" },
+      ).decision;
+      if (status === "answered")
+        runThreadMutation(
+          getDb(),
+          "UPDATE decisions SET status='answered',answer='PRIVATE RESPONSE',answered_at=1,source_message_id='m-owner' WHERE id=?",
+          row.id,
+        );
+      if (status === "superseded")
+        runThreadMutation(getDb(), "UPDATE decisions SET status='superseded' WHERE id=?", row.id);
+    }
+    const published: PublishedHome[] = [];
+    const service = homeService(config, async (input) => {
+      published.push(input);
+      return { ok: true };
+    });
+    const publish = async (id: string) => {
+      await service.handleEnvelope(homeOpenedEnvelope({ envelopeId: id }), async () => {});
+      return JSON.stringify(published.at(-1)!.view);
+    };
+    const db = (await import("../../knowledge/store/db.js")).getKnowledgeDb();
+    const healthy = await publish("Ev-policy-clear");
+    for (const status of ["open", "answered", "superseded"]) expect(healthy).toContain("PROTECTED-" + status);
+    expect(healthy).toContain("PRIVATE RESPONSE");
+    db.query(
+      "INSERT INTO knowledge_guarded_sessions(session_name,agent_id,instance_id,channel,chat_id,normalized_chat_id,contact_id,guarded_until) VALUES(?,?,?,?,?,?,?,?)",
+    ).run("fixture-policy", "hana", "slack-main", "slack", "D123", "D123", ownerId, Date.now() + 60000);
+    db.exec("ALTER TABLE knowledge_guarded_sessions RENAME TO unavailable_guards");
+    try {
+      const failed = await publish("Ev-policy-error");
+      expect(failed).toContain("Não li as decisões agora");
+      expect(failed).not.toContain("PROTECTED-");
+      expect(failed).not.toContain("PRIVATE RESPONSE");
+      expect(failed).not.toContain("acme.ravi.page");
+      expect(failed).not.toContain("ravi_home_decision_");
+    } finally {
+      db.exec("ALTER TABLE unavailable_guards RENAME TO knowledge_guarded_sessions");
+    }
+    const guarded = await publish("Ev-policy-recovered");
+    expect(guarded).toContain("Pergunta indisponível");
+    expect(guarded).not.toContain("PROTECTED-");
+    expect(guarded).not.toContain("PRIVATE RESPONSE");
+    expect(published).toHaveLength(3);
+  });
+
+  it("fails the decisions Home when the ninth origin disappears after the scoped query", async () => {
+    const ownerId = seedHomeOwner({ tagOwner: true });
+    writeOwnerHomeTab("slack-main", "U123", "decisions");
+    const config = homeAliasRouterConfig();
+    const session = getOrCreateSession(
+      matchRoute(config, { phone: "U123", channel: "slack", accountId: "slack-main", isGroup: false, peerKind: "dm" })!
+        .sessionKey,
+      "hana",
+      "/tmp/hana",
+    );
+    let last = "";
+    for (let i = 1; i <= 9; i++) {
+      const root = homeThread(session, {
+        accountId: "slack-main",
+        instanceId: "slack-main",
+        prompt: "Conversa " + i,
+        ts: "1713000000.00038" + i,
+      });
+      last = root.requestId;
+      const row = askDecisionRecord(
+        { type: "thread", id: last, chatId: "slack:D123", sessionKey: "agent:hana:slack:thread:" + last },
+        { ownerType: "human", ownerId, key: "waiting" + i, ask: "Waiting " + i },
+      ).decision;
+      runThreadMutation(getDb(), "UPDATE decisions SET asked_at=? WHERE id=?", i, row.id);
+    }
+    const published: PublishedHome[] = [];
+    const service = homeService(config, async (input) => {
+      published.push(input);
+      return { ok: true };
+    });
+    const store = await import("./thread-lifecycle-store.js");
+    const lookup = store.getSlackThreadLifecycle;
+    const missing = spyOn(store, "getSlackThreadLifecycle").mockImplementation((id) =>
+      id === last ? null : lookup(id),
+    );
+    try {
+      await service.handleEnvelope(homeOpenedEnvelope({ envelopeId: "Ev-lost-ninth" }), async () => {});
+      expect(missing).toHaveBeenCalledWith(last);
+      const view = JSON.stringify(published.at(-1)!.view);
+      expect(view).toContain("Não li as decisões agora");
+      expect(view).not.toContain("Waiting ");
+      expect(view).not.toContain("fora desta lista");
+    } finally {
+      missing.mockRestore();
+    }
+  });
+
   it("omits unscoped thread questions and history from the whole Home but keeps tasks", async () => {
     const ownerId = seedHomeOwner({ tagOwner: true });
     writeOwnerHomeTab("slack-main", "U123", "decisions");
