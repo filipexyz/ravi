@@ -287,7 +287,17 @@ describe("a session whose start finds the credential pool empty", () => {
   it("B5 keeps the launcher reservation across an uncertain gateway save and a late receipt", async () => {
     exhaustedClaudeCredential();
     const dispatcher = heldDispatcher();
-    const gateway = new Gateway({ omniSender: {} as never, omniConsumer: {} as never }) as unknown as {
+    const events: Record<string, unknown>[] = [];
+    const gateway = new Gateway({
+      omniSender: {} as never,
+      omniConsumer: {} as never,
+      emitEvent: async (topic, data) => {
+        if (!topic.endsWith(".delivery")) return;
+        const event = data as Record<string, unknown>;
+        events.push(event);
+        observeFailureNoticeDelivery(event);
+      },
+    }) as unknown as {
       deliverResponseTextPart(
         sessionName: string,
         response: ResponseMessage,
@@ -297,14 +307,7 @@ describe("a session whose start finds the credential pool empty", () => {
         totalParts: number,
         guard: null,
       ): Promise<void>;
-      emitEvent(topic: string, data: Record<string, unknown>): Promise<void>;
     };
-    const events: Record<string, unknown>[] = [];
-    spyOn(gateway, "emitEvent").mockImplementation(async (topic, data) => {
-      if (!topic.endsWith(".delivery")) return;
-      events.push(data);
-      observeFailureNoticeDelivery(data);
-    });
     const store = sqliteChannelOutboundPublishOutboxStore;
     const save = spyOn(store, "save").mockImplementation((job, at) => {
       saveChannelOutboundPublishJob(job, at);
