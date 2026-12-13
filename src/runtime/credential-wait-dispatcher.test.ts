@@ -596,6 +596,30 @@ describe("a session whose start finds the credential pool empty", () => {
   });
 });
 
+describe("start failure without a credential hold", () => {
+  it.each([false, true])("notifies only the originals owned by the failed start (resume=%p)", async (resume) => {
+    const prior = { ...SOURCE, threadId: "retained" };
+    const original = createQueuedRuntimeUserMessage({ prompt: "earlier", source: prior });
+    const stashedMessages = new Map([["main", [original]]]);
+    spyOn(runtimeRequestBuilder, "buildRuntimeStartRequest").mockImplementation(async () => {
+      throw new Error("HTTP 503 Service unavailable");
+    });
+    await startRuntimeSession({
+      sessionName: "main",
+      prompt: { prompt: "launch", source: SOURCE, _resumeStashedMessages: resume },
+      configModel: "sonnet",
+      instanceId: "test",
+      streamingSessions: new Map(),
+      stashedMessages,
+      safeEmit: async () => {},
+      drainPendingStarts: () => {},
+      crashRecovery: crashRecoveryStub,
+    });
+    expect(responses.map((item) => item.target)).toEqual([resume ? prior : SOURCE]);
+    expect(stashedMessages.get("main")).toEqual([original]);
+  });
+});
+
 describe("startRuntimeSession with an empty credential pool", () => {
   it("holds a message appended to the starting session's own queue (backoff hand-off, restart resume)", async () => {
     spyOn(runtimeRequestBuilder, "buildRuntimeStartRequest").mockImplementation(async (options) => {

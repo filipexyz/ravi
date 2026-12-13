@@ -1,3 +1,7 @@
+import { dbRecordCloudDeliveryItem } from "../cloud-agents/chat-db.js";
+import { CloudDeliveryRunner } from "../cloud-agents/delivery-runner.js";
+import { createFakeCloudConsole, fakeCloudRun, fakeCloudSessionOpener } from "../cloud-agents/test-fixtures.js";
+import * as sessionStream from "../omni/session-stream.js";
 import { failureNoticeSource } from "./failure-notice.js";
 import { notifyRetainedRequestExpired } from "./retained-request-expiry.js";
 import { classifyRuntimeSessionStartLane } from "./session-pool.js";
@@ -34,6 +38,7 @@ import {
   createQueuedRuntimeUserMessage,
   createRuntimeMessageGenerator,
   getDeliverableRuntimeMessages,
+  getRuntimeMessagesAfterTurn,
 } from "./delivery-queue.js";
 import { createRuntimeContext } from "./context-registry.js";
 import { runWithContext } from "../cli/context.js";
@@ -7553,6 +7558,65 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
     }
   }
 
+  it("delivers the human follow-up before a real cloud result queued during a human tool", async () => {
+    await withTaskSession("ravi-cloud-order-", async ({ sessionName }) => {
+      const dispatcher = createDispatcher();
+      const chat = { channel: "custom", accountId: "a", chatId: "c" };
+      const person = { ...chat, actorType: "contact" as const, contactId: "person" };
+      const interrupt = mock(async () => {});
+      const live = createTaskBoundSession({
+        currentSource: person,
+        toolRunning: true,
+        toolStartTime: Date.now() - 60_000,
+        queryHandle: { provider: "codex", events: (async function* () {})(), interrupt },
+      });
+      dispatcher.streamingSessions.set(sessionName, live);
+      const fake = createFakeCloudConsole({ runs: [fakeCloudRun({ status: "completed" })] });
+      const runner = new CloudDeliveryRunner({
+        openSession: fakeCloudSessionOpener(fake),
+        resolveSessionChat: () => chat,
+        resolveSessionName: (name) => name,
+      });
+      dbRecordCloudDeliveryItem({
+        itemId: "result",
+        eventType: "cloud_agents.run.result",
+        runId: "run_1",
+        sessionName,
+        payload: { status: "completed", result: "result from cloud" },
+      });
+      // Replace the broker only. The runner builds the real inform and the dispatcher admits both inputs.
+      const publish = spyOn(sessionStream, "publishSessionPrompt").mockImplementation(async (name, payload) => {
+        await dispatcher.handlePrompt(name, JSON.parse(JSON.stringify(payload)) as RuntimeLaunchPrompt);
+      });
+      try {
+        expect(await runner.tickOnce()).toMatchObject({ done: 1 });
+        expect(publish).toHaveBeenCalledTimes(1);
+        const cloud = live.pendingMessages[0]!;
+        expect(cloud.deliveryBarrier).toBe("after_response");
+        expect(cloud.launchPrompt?.source).toMatchObject({ ...chat, actorType: "system" });
+        expect(failureNoticeSource(cloud.launchPrompt!)).toBeUndefined();
+        await dispatcher.handlePrompt(sessionName, {
+          prompt: "follow-up",
+          source: person,
+          deliveryBarrier: "after_response",
+        });
+        const human = live.pendingMessages[1]!;
+        expect(failureNoticeSource(human.launchPrompt!)).toMatchObject(person);
+        expect(getDeliverableRuntimeMessages(sessionName, live)).toEqual([]);
+        expect(interrupt).not.toHaveBeenCalled();
+        live.toolRunning = false;
+        live.turnActive = false;
+        expect(getDeliverableRuntimeMessages(sessionName, live)).toEqual([human]);
+        expect(live.pendingMessages).toEqual([cloud, human]);
+        live.pendingMessages = getRuntimeMessagesAfterTurn(live, new Set([human.pendingId!]));
+        expect(getDeliverableRuntimeMessages(sessionName, live)).toEqual([cloud]);
+      } finally {
+        publish.mockRestore();
+        dispatcher.stopPoolReclaimer();
+      }
+    });
+  });
+
   it("queues an inform on the running task turn with the task binding instead of restarting", async () => {
     await withTaskSession("ravi-task-inform-", async ({ sessionName }) => {
       const taskId = createRunningTask(sessionName);
@@ -7614,6 +7678,17 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
       const human = existing.pendingMessages[0]!.launchPrompt!;
       expect(human.taskBarrierTaskId).toBe(taskId);
       expect(failureNoticeSource(human)).toMatchObject(source);
+      // Retry the admitted original. The restart envelope itself must never become a recipient.
+      const stash = new Map<string, RuntimeUserMessage[]>();
+      expect(stashPendingRuntimeMessages(sessionName, existing, stash, { reconcileCurrentTurn: true })).toBe(1);
+      const retained = stash.get(sessionName)!;
+      expect(failureNoticeSource(buildStashedRestartPrompt(retained)!)).toBeUndefined();
+      const replacement = createTaskBoundSession({ toolRunning: true, currentTaskBarrierTaskId: taskId });
+      dispatcher.streamingSessions.set(sessionName, replacement);
+      await dispatcher.handlePromptImmediate(sessionName, retained[0]!.launchPrompt!);
+      const retry = replacement.pendingMessages[0]!.launchPrompt!;
+      expect(retry._inheritedTaskBarrierTaskId).toBe(taskId);
+      expect(failureNoticeSource(retry)).toMatchObject(source);
       const wake = { prompt: "task", source, taskBarrierTaskId: taskId };
       expect(failureNoticeSource(wake)).toBeUndefined();
       const claimed = { ...wake, _inheritedTaskBarrierTaskId: taskId };
