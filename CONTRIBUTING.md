@@ -130,7 +130,9 @@ bun run lint:fix      # apply Biome fixes in src/
 
 Review third-party or uncertain changes statically. Use the diff and existing evidence, and report what remains unverified. Disposable state and NATS isolate services only. A clean conversation or an environment check cannot establish host isolation.
 
-Only review trusted code with trusted tools in a separately verified disposable runner without access to the operator's files, processes, credentials, services or session. The runner must provide a minimal environment (only `HOME`, `TMPDIR`, `PATH`, `LANG`, `LC_ALL`, `TZ`, `NODE_ENV` and `NATS_SERVER_BIN` may be present). Require `bun --no-env-file --preload ./src/test/review-preload.ts scripts/review-test.ts` for all three modes and an exclusive fixture server. If the launcher, preload, server or external isolation is missing, use static evidence only. Never clear markers to retry a refusal. The repository's default Bun test preload also refuses inherited Ravi turn markers before test modules load.
+Changes to the launcher, either preload or `bunfig.toml` always require static review. Use the launcher and preloads only from a trusted checkout of `origin/dev` outside the PR tree. If the base lacks any of them, stay static.
+
+Run focused checks only on trusted code with trusted tools in a separately verified disposable runner without access to the operator's files, processes, credentials, services or session. The runner must provide a minimal environment (only `HOME`, `TMPDIR`, `PATH`, `LANG`, `LC_ALL`, `TZ`, `NODE_ENV` and `NATS_SERVER_BIN` may be present). Require `bun --no-env-file --preload ./src/test/review-preload.ts scripts/review-test.ts` for all three modes and an exclusive fixture server. If the launcher, preload, server or external isolation is missing, use static evidence only. Never clear markers to retry a refusal. The default Bun test preload also applies to authors. It refuses even one inherited turn marker, including an empty one, before test modules load. Use CI when a separate runner is unavailable.
 
 ## Git hooks
 
