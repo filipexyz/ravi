@@ -175,6 +175,16 @@ export class SessionRetainedCommands {
         "ravi sessions retained list",
       );
     }
+    // Republishing strips the dependency and the original FIFO position. Only
+    // the ordered pass may run this receipt, even when --force was requested.
+    if (item.metadata.waitingForBootstrap) {
+      refuse(
+        "RETAINED_START_DEPENDENT",
+        "A saved supplement cannot run independently. Resume its first instruction or archive this supplement.",
+        itemId,
+        asJson,
+      );
+    }
     const now = Date.now();
     const plan = describe(item, now);
     const decision = classifyRetainedStart(item, now);

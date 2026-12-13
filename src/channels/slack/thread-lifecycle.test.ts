@@ -1,3 +1,7 @@
+import { RuntimePromptSubscription } from "../../runtime/prompt-subscription.js";
+import { preserveRejectedRuntimeStart } from "../../runtime/start-admission-inbox.js";
+import { nats as promptEvents } from "../../nats.js";
+import { spyOn } from "bun:test";
 import { threadBootstrapState } from "./thread-bootstrap-state.js";
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import { createRuntimeContext } from "../../runtime/context-registry.js";
@@ -80,6 +84,7 @@ import {
   claimSlackThreadCreation,
   completeSlackThreadCreation,
   closeSlackThreadLifecycle,
+  reopenSlackThreadLifecycle,
   createSlackThreadLifecycle,
   findSlackThreadLifecycleByChildSession,
   findSlackThreadLifecycleByChildRef,
@@ -521,8 +526,9 @@ describe("Slack thread lifecycle", () => {
       const [sessionName, payload] = publishPrompt.mock.calls[0] as unknown as [string, RuntimeLaunchPrompt];
       const childKey = getSlackThreadLifecycle(fixture.requestId)!.childSessionKey!;
       expect(threadBootstrapState(childKey, payload)).toBe("active");
-      expect(threadBootstrapState("different-child", payload)).toBe("cancelled");
-      expect(threadBootstrapState(childKey, { ...payload, _turnOrigin: undefined })).toBe("cancelled");
+      expect(threadBootstrapState(childKey, { ...payload, prompt: "changed" })).toBe("retired");
+      expect(threadBootstrapState("different-child", payload)).toBe("retired");
+      expect(threadBootstrapState(childKey, { ...payload, _turnOrigin: undefined })).toBe("retired");
       expect(threadBootstrapState(childKey, { prompt: "other" })).toBe("unrelated");
       expect(classifyRuntimeSessionStartLane(sessionName, payload)).toBe(
         origin === "human" ? "interactive" : "background",
@@ -533,6 +539,55 @@ describe("Slack thread lifecycle", () => {
       expect(threadBootstrapState(childKey, payload)).toBe("cancelled");
     },
   );
+
+  it("bootstrap admission after reopening accepts new work without reviving the cancelled dependency", async () => {
+    const fixture = seedPendingCreation();
+    const publishPrompt = mock(async () => {});
+    await finalizeSlackThreadCreation(fixture.requestId, { publishPrompt, publishEvent: mock(async () => {}) });
+    const [name, root] = publishPrompt.mock.calls[0] as unknown as [string, RuntimeLaunchPrompt];
+    const childSessionKey = getSlackThreadLifecycle(fixture.requestId)!.childSessionKey!;
+    const ran: RuntimeLaunchPrompt[] = [];
+    const subscription = new RuntimePromptSubscription({
+      isRunning: () => true,
+      canAcceptPrompt: () => true,
+      getStreamingSessionCount: () => 0,
+      markConsumerReady: () => {},
+      bootstrapState: threadBootstrapState,
+      handlePrompt: async (_, prompt) => {
+        ran.push(prompt);
+      },
+    });
+    const events = spyOn(promptEvents, "emit").mockResolvedValue();
+    try {
+      const reject = mock(() => {});
+      await (subscription as any).dispatchPrompt(
+        name,
+        { ...root, prompt: "changed" },
+        { ack: reject, info: { streamSequence: 0 } },
+      );
+      expect(reject).toHaveBeenCalledTimes(1);
+      expect(ran).toEqual([]);
+      const saved = preserveRejectedRuntimeStart({ key: "root", sessionName: name, prompt: root }).item;
+      preserveRejectedRuntimeStart({
+        key: "dependent",
+        sessionName: name,
+        prompt: { prompt: "old" },
+        waitingForBootstrap: saved.id,
+      });
+      closeSlackThreadLifecycle({ childSessionKey });
+      reopenSlackThreadLifecycle(fixture.requestId);
+      const fresh = { prompt: "new request", deliveryBarrier: "after_response" };
+      const ack = mock(() => {});
+      await (subscription as any).dispatchPrompt(name, fresh, { ack, info: { streamSequence: 1 } });
+      await subscription.resumeRetainedStarts();
+      await (subscription as any).dispatchPrompt(name, root, { ack, info: { streamSequence: 2 } });
+      await subscription.resumeRetainedStarts();
+      expect(ack).toHaveBeenCalledTimes(2);
+      expect(ran).toEqual([fresh]);
+    } finally {
+      events.mockRestore();
+    }
+  });
 
   it("closes the selected request when two records refer to the same child", async () => {
     const fixture = seedPendingCreation();

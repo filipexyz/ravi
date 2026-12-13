@@ -126,6 +126,12 @@ export function ensureLocalInboxSchema(): void {
       WHERE source_domain = 'system' AND source_type = 'runtime_start_rejected'
         AND json_extract(metadata_json, '$.prompt._turnOrigin.action') = 'session.bootstrap';
 
+    CREATE INDEX IF NOT EXISTS idx_inbox_bootstrap_dependents
+      ON inbox_items(json_extract(metadata_json, '$.waitingForBootstrap'), COALESCE(occurred_at,created_at))
+      WHERE source_domain = 'system' AND source_type = 'runtime_start_rejected'
+        AND json_extract(metadata_json, '$.waitingForBootstrap') IS NOT NULL
+        AND status IN ('open','seen','assigned','snoozed');
+
     CREATE TABLE IF NOT EXISTS inbox_item_events (
       id TEXT PRIMARY KEY,
       item_id TEXT NOT NULL REFERENCES inbox_items(id) ON DELETE CASCADE,

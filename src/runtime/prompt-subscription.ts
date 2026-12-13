@@ -4,6 +4,8 @@ import { getSessionByName } from "../router/sessions.js";
 import {
   findRejectedRuntimeStart,
   retainedBootstrap,
+  firstBootstrapDependent,
+  type BootstrapState,
   isBootstrap,
   preserveRejectedRuntimeStart,
   runtimeStartReceiptKey,
@@ -42,7 +44,8 @@ export interface RuntimePromptSubscriptionOptions {
   isRunning(): boolean;
   canAcceptPrompt(sessionName: string): boolean;
   /** The producer owns lifecycle and cancellation. The runtime orders only the original envelopes. */
-  bootstrapState?(sessionKey: string, prompt: RuntimeLaunchPrompt): "active" | "waiting" | "cancelled" | "unrelated";
+  bootstrapState?(sessionKey: string, prompt: RuntimeLaunchPrompt): BootstrapState;
+  bootstrapHeldInput?(sessionName: string, prompt: RuntimeLaunchPrompt): string | undefined;
   bootstrapRunId?(sessionName: string, sessionKey: string): string | undefined;
   getStreamingSessionCount(): number;
   getRuntimeSessionPoolSnapshot?(): RuntimeSessionPoolSnapshot;
@@ -328,21 +331,27 @@ export class RuntimePromptSubscription {
       inLane: (sessionName, work) => this.runInSessionLane(sessionName, work),
       beforeClaim: (item, { sessionKey, sessionName }) => {
         if (!this.options.isRunning() || !this.options.canAcceptPrompt(sessionName)) return "deferred";
+        const dependency = item.metadata.waitingForBootstrap;
+        if (!dependency) {
+          const saved = item.metadata.prompt as RuntimeLaunchPrompt;
+          if (!isBootstrap(saved) || this.options.bootstrapState?.(sessionKey, saved) === "unrelated") return;
+        }
         const root = retainedBootstrap(sessionKey);
-        if (!root) return item.metadata.waitingForBootstrap ? "invalid" : undefined;
+        if (!root) return "invalid";
         const state = this.options.bootstrapState?.(sessionKey, root.prompt);
-        if (state === "unrelated") return;
-        if (state === "waiting") return "deferred";
-        if (root.item.id !== item.id && !item.metadata.waitingForBootstrap && root.admitted) return;
         if (
+          state === "unrelated" ||
           state === "cancelled" ||
+          state === "retired" ||
+          root.ended ||
           root.item.metadata.sessionName !== sessionName ||
-          (getSessionByName(sessionName)?.sessionKey ?? sessionName) !== sessionKey
+          (getSessionByName(sessionName)?.sessionKey ?? sessionName) !== sessionKey ||
+          (dependency ? dependency !== root.receipt : root.item.id !== item.id)
         )
           return "invalid";
-        if (root.item.id === item.id || root.admitted) return;
-        if (isBootstrap(item.metadata.prompt as RuntimeLaunchPrompt)) return "invalid";
-        return "deferred";
+        if (state === "waiting") return "deferred";
+        if (!dependency) return;
+        if (!root.admitted || firstBootstrapDependent(root.receipt) !== item.id) return "deferred";
       },
       runOnce: async (sessionName, prompt) => {
         await this.admitAndRun(sessionName, prompt, (accepted) => this.options.handlePrompt(sessionName, accepted));
@@ -352,8 +361,10 @@ export class RuntimePromptSubscription {
           const key = getSessionByName(sessionName)?.sessionKey ?? sessionName;
           if (this.options.bootstrapState?.(key, prompt) === "unrelated") return;
           const bootstrapRunId = this.options.bootstrapRunId(sessionName, key);
-          if (!bootstrapRunId) throw new Error("Session bootstrap handoff not confirmed");
-          return { bootstrapRunId };
+          if (bootstrapRunId) return { bootstrapRunId };
+          const bootstrapPendingId = this.options.bootstrapHeldInput?.(sessionName, prompt);
+          if (bootstrapPendingId) return { bootstrapPendingId };
+          throw new Error("Session bootstrap handoff not confirmed");
         }
       },
       emit: (topic, payload) => nats.emit(topic, payload),
@@ -413,7 +424,14 @@ export class RuntimePromptSubscription {
           })
           .catch((emitError) => log.warn("Failed to emit admission retry", { sessionName, error: emitError }));
         await delay(retryDelayMs);
-        if (!this.options.isRunning()) throw error;
+        if (!this.options.isRunning() || !this.options.canAcceptPrompt(sessionName)) throw error;
+        if (isBootstrap(prompt)) {
+          const state = this.options.bootstrapState?.(getSessionByName(sessionName)?.sessionKey ?? sessionName, prompt);
+          if (state === "retired" || state === "cancelled") {
+            await this.emitAdmissionRejected(sessionName, prompt, "invalid_bootstrap");
+            return;
+          }
+        }
       }
     }
   }
@@ -439,9 +457,21 @@ export class RuntimePromptSubscription {
     // behind the original bootstrap instead of letting it supersede the very first turn.
     const sessionKey = getSessionByName(sessionName)?.sessionKey ?? sessionName;
     const root = retainedBootstrap(sessionKey);
-    if (root && this.options.bootstrapState?.(sessionKey, root.prompt) !== "unrelated") {
-      const bootstrap = isBootstrap(prompt);
-      if (bootstrap || !root.admitted) {
+    const state = root && this.options.bootstrapState?.(sessionKey, root.prompt);
+    const bootstrap = isBootstrap(prompt);
+    if (bootstrap) {
+      const incoming = this.options.bootstrapState?.(sessionKey, prompt);
+      if (incoming === "cancelled" || incoming === "retired") {
+        msg.ack();
+        await this.emitAdmissionRejected(sessionName, prompt, "invalid_bootstrap");
+        return;
+      }
+    }
+    if (root && state !== "unrelated" && state !== "retired") {
+      // A closed generation never owns a new instruction. Keep its receipt
+      // solely to fence duplicate roots and the previously bound dependents.
+      const waiting = !root.ended && (!root.admitted || firstBootstrapDependent(root.receipt) !== undefined);
+      if (bootstrap || waiting || (state === "cancelled" && !prompt._decisionDeliveryId)) {
         if (prompt._decisionDeliveryId) {
           // A decision owns its retry. Let its ledger validate the answer and record
           // a proven refusal before ACK, without creating a second recovery owner.
@@ -462,7 +492,10 @@ export class RuntimePromptSubscription {
         }
         // A manual resume publishes a new delivery. Transfer that exact envelope to
         // the same ordered pass. A duplicate publication never creates a second root.
-        if (bootstrap && (root.event !== "resume_requeue_claimed" || !isDeepStrictEqual(root.prompt, prompt))) {
+        if (
+          bootstrap &&
+          (root.ended || root.event !== "resume_requeue_claimed" || !isDeepStrictEqual(root.prompt, prompt))
+        ) {
           msg.ack();
           await this.emitAdmissionRejected(sessionName, prompt, "retained_in_inbox", { receipt: root.item.id });
           return;
@@ -471,7 +504,7 @@ export class RuntimePromptSubscription {
           key,
           sessionName,
           prompt,
-          waitingForBootstrap: bootstrap ? undefined : root.item.id,
+          ...(bootstrap ? { bootstrapReceipt: root.receipt } : { waitingForBootstrap: root.receipt }),
         });
         msg.ack();
         await this.emitAdmissionRejected(sessionName, prompt, "waiting_for_bootstrap", {

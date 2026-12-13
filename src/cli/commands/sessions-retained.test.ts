@@ -121,6 +121,22 @@ describe("ravi sessions retained", () => {
     expect(listLocalInboxItems({ sourceDomain: "system" })).toHaveLength(0);
   });
 
+  it("never detaches a dependent by manual requeue, including force", async () => {
+    const item = preserveRejectedRuntimeStart({
+      key: "dependent",
+      sessionName: "s",
+      prompt: { prompt: "follow" },
+      waitingForBootstrap: "first",
+    }).item;
+    const { cmd, published } = command();
+    for (const force of [false, true])
+      expect(codeOf(await contractError(() => cmd.resume(item.id, force, true, true)))).toBe(
+        "RETAINED_START_DEPENDENT",
+      );
+    expect(published).toEqual([]);
+    expect(peekLocalInboxItem(item.id)?.status).toBe("open");
+  });
+
   it("refuses an expired request without --force", async () => {
     const item = save("a", "velho");
     getDb()

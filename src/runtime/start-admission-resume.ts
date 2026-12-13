@@ -43,6 +43,8 @@ export interface RetainedStartDecision {
   reason?: string;
 }
 
+export type BootstrapConfirmation = { bootstrapRunId: string } | { bootstrapPendingId: string };
+
 export interface RetainedStartResumeDeps {
   now?(): number;
   /** Check dependencies inside the session lane, immediately before claiming the saved envelope. */
@@ -52,10 +54,7 @@ export interface RetainedStartResumeDeps {
    * Runs the saved prompt once inside the session's dispatch lane. A RuntimeStartCapacityError means no
    * provider handoff happened; any other error means the turn may have started and must not run again.
    */
-  runOnce(
-    sessionName: string,
-    prompt: RuntimeLaunchPrompt,
-  ): Promise<void> | Promise<{ bootstrapRunId: string } | undefined>;
+  runOnce(sessionName: string, prompt: RuntimeLaunchPrompt): Promise<void> | Promise<BootstrapConfirmation | undefined>;
   /**
    * Runs `work` inside the session's dispatch lane, after the work already queued for it. The pass re-checks the
    * request and claims it there, so a live turn that started while it waited supersedes it. Default: no lane.
@@ -152,7 +151,7 @@ export function retainedStartEnvelope(
 /**
  * When a resume (daemon or operator) first claimed another saved request of the same session after `refusedAt`,
  * or null. A dependent can be saved during its bootstrap's provider startup, even after the claim.
- * Include that claim and ties with a bootstrap in the same millisecond: its turn serves the root.
+ * Only a dependent gets that exception, including ties within a millisecond.
  */
 export function firstSiblingResumeClaimAfter(sessionKey: string, refusedAt: number, itemId: string): number | null {
   const claims = RETAINED_START_FENCE.claimEvents;
@@ -167,9 +166,9 @@ export function firstSiblingResumeClaimAfter(sessionKey: string, refusedAt: numb
           AND e.event_type IN (${claims.map(() => "?").join(",")})
           AND (e.created_at > ? OR i.id = (
             SELECT json_extract(metadata_json, '$.waitingForBootstrap') FROM inbox_items WHERE id = ?
-          ) OR (e.created_at = ? AND json_extract(i.metadata_json, '$.prompt._turnOrigin.action') = 'session.bootstrap'))`,
+          ))`,
     )
-    .get(RETAINED_START_SOURCE_TYPE, sessionKey, itemId, ...claims, refusedAt, itemId, refusedAt) as {
+    .get(RETAINED_START_SOURCE_TYPE, sessionKey, itemId, ...claims, refusedAt, itemId) as {
     at?: number | null;
   } | null;
   return typeof row?.at === "number" ? row.at : null;
@@ -293,7 +292,7 @@ export async function resumeRetainedStarts(deps: RetainedStartResumeDeps): Promi
       continue;
     }
     let claimed = false;
-    let confirmation: { bootstrapRunId: string } | undefined;
+    let confirmation: BootstrapConfirmation | undefined;
     let laneDecision: RetainedStartDecision | null = null;
     try {
       await inLane(target.sessionName, async () => {

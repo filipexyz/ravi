@@ -80,6 +80,7 @@ export class RaviBot {
     });
     this.sessionDispatcher = new RuntimeSessionDispatcher({
       instanceId: this.instanceId,
+      bootstrapState: threadBootstrapState,
       maxConcurrentSessions,
       interactiveReservedSessions,
       safeEmit,
@@ -98,6 +99,7 @@ export class RaviBot {
       isRunning: () => this.running,
       canAcceptPrompt: () => this.crashRecovery.acceptingDeliveries,
       bootstrapState: threadBootstrapState,
+      bootstrapHeldInput: (name, prompt) => this.sessionDispatcher.heldBootstrapInput(name, prompt),
       bootstrapRunId: (name, key) => {
         const live = this.streamingSessions.get(name);
         return live?.sessionKey === key && !live.starting && !live.done ? live.traceRunId : undefined;

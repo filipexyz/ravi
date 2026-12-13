@@ -1,3 +1,9 @@
+import { RuntimePromptSubscription } from "./prompt-subscription.js";
+import { buildChannelTurnOrigin, buildSessionRelayTurnOrigin } from "./turn-origin.js";
+import { createRuntimeBootEpoch, createRuntimeTurnAttempt } from "./crash-recovery-store.js";
+import { preserveRejectedRuntimeStart } from "./start-admission-inbox.js";
+import { listLocalInboxItems } from "../inbox/local-db.js";
+import type { RuntimeLaunchPrompt } from "./message-types.js";
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { writeCachedActorBinding } from "../cloud-auth/actor-bindings.js";
 import { configStore } from "../config-store.js";
@@ -206,8 +212,9 @@ describe("a session whose start finds the credential pool empty", () => {
     dispatcher.stopPoolReclaimer();
   });
 
-  function heldDispatcher() {
+  function heldDispatcher(bootstrapState?: () => "active" | "cancelled") {
     return new RuntimeSessionDispatcher({
+      bootstrapState,
       instanceId: "test",
       maxConcurrentSessions: 10,
       interactiveReservedSessions: 0,
@@ -220,6 +227,83 @@ describe("a session whose start finds the credential pool empty", () => {
       runtimeCredentialRecheckMs: 3_600_000,
     });
   }
+
+  it.each([false, true])("checks the exact first input after a credential hold, cancelled=%s", async (cancel) => {
+    const credential = exhaustedClaudeCredential();
+    let cancelled = false;
+    const bootstrapState = () => (cancelled ? ("cancelled" as const) : ("active" as const));
+    const dispatcher = heldDispatcher(bootstrapState);
+    const root: RuntimeLaunchPrompt = {
+      prompt: "Read only. Keep all processes intact.",
+      _turnOrigin: buildChannelTurnOrigin("session.bootstrap", { type: "agent", id: "main" }, "root-context"),
+      deliveryBarrier: "after_tool",
+    };
+    const follow: RuntimeLaunchPrompt = {
+      prompt: "include yesterday",
+      _turnOrigin: buildSessionRelayTurnOrigin("execute", { agentId: "helper" }),
+      deliveryBarrier: "after_response",
+    };
+    const saved = preserveRejectedRuntimeStart({ key: "root", sessionName: "main", prompt: root }).item;
+    preserveRejectedRuntimeStart({ key: "follow", sessionName: "main", prompt: follow, waitingForBootstrap: saved.id });
+    const ran: RuntimeLaunchPrompt[] = [];
+    const subscription = new RuntimePromptSubscription({
+      isRunning: () => true,
+      canAcceptPrompt: () => true,
+      getStreamingSessionCount: () => 0,
+      markConsumerReady: () => {},
+      bootstrapState,
+      bootstrapRunId: () => undefined,
+      bootstrapHeldInput: (name, prompt) => dispatcher.heldBootstrapInput(name, prompt),
+      handlePrompt: async (name, prompt) => {
+        ran.push(prompt);
+        if (prompt.prompt === root.prompt) await dispatcher.handlePrompt(name, prompt);
+      },
+    });
+    try {
+      await subscription.resumeRetainedStarts();
+      expect(ran).toEqual([root]);
+      expect(dispatcher.credentialWaiter.has("main")).toBe(true);
+      const held = dispatcher.stashedMessages.get("main")![0]!;
+      expect(held.launchPrompt?._turnOrigin).toEqual(root._turnOrigin);
+      expect(held.message.content).toContain(root.prompt);
+      cancelled = cancel;
+      resetRuntimeCredentialHealth(credential);
+      const start = spyOn(dispatcher, "startStreamingSession").mockResolvedValue();
+      expect(await dispatcher.credentialWaiter.check("main")).toBe("resumed");
+      if (cancel) {
+        expect(start).not.toHaveBeenCalled();
+        expect(dispatcher.stashedMessages.has("main")).toBe(false);
+        await subscription.resumeRetainedStarts();
+        expect(ran).toEqual([root]);
+        return;
+      }
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(start.mock.calls[0]![1]._turnOrigin).toEqual(root._turnOrigin);
+      const leaseExpiresAt = Date.now() + 60_000;
+      const { bootEpoch } = createRuntimeBootEpoch({ instanceId: "fixture", pid: 1234, leaseExpiresAt });
+      const attempt = {
+        requestBlobSha256: "fixture",
+        sessionKey: SESSION_KEY,
+        agentId: "main",
+        provider: "codex",
+        model: "test",
+        bootEpoch,
+        leaseExpiresAt,
+        originKind: "agent" as const,
+        deliveryBarrier: "after_tool" as const,
+      };
+      createRuntimeTurnAttempt({ ...attempt, turnId: "other", runId: "unrelated", pendingIds: ["other"] });
+      await subscription.resumeRetainedStarts();
+      expect(ran).toEqual([root]);
+      createRuntimeTurnAttempt({ ...attempt, turnId: "first", runId: "recovery", pendingIds: [held.pendingId!] });
+      await subscription.resumeRetainedStarts();
+      await subscription.resumeRetainedStarts();
+      expect(ran).toEqual([root, follow]);
+      expect(listLocalInboxItems().filter((item) => item.sourceType === "runtime_start_rejected")).toHaveLength(0);
+    } finally {
+      dispatcher.stopPoolReclaimer();
+    }
+  });
 
   it("keeps every message sent while the failing start was running (none is lost)", async () => {
     exhaustedClaudeCredential();

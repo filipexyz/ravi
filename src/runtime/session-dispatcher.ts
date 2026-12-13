@@ -12,6 +12,7 @@ import {
   resolveRuntimeBackgroundTaskTtlMs,
   type BackgroundWakePublisher,
 } from "./background-work.js";
+import { isBootstrap, retainedBootstrap, type BootstrapState } from "./start-admission-inbox.js";
 import { configStore } from "../config-store.js";
 import { interceptOwnerClaimPrompt } from "./owner-claim-intake.js";
 import { DecisionDispatchRejectedError } from "../decisions/model.js";
@@ -220,6 +221,7 @@ export interface RuntimeSessionDispatcherOptions {
   notifyRuntimeRecoveryExhausted(input: RuntimeRecoveryExhaustedAlertInput): Promise<void>;
   getConfigModel(): string;
   crashRecovery: RuntimeCrashRecoveryCoordinator;
+  bootstrapState?(sessionKey: string, prompt: RuntimeLaunchPrompt): BootstrapState;
   /** Test seam: ask the credential pool whether a held session can start again. */
   isRuntimeCredentialAvailable?: (selection: RuntimeCredentialWaitSelection) => Promise<boolean>;
   runtimeCredentialRecheckMs?: number;
@@ -321,6 +323,7 @@ export class RuntimeSessionDispatcher {
       // hold keeps waiting instead of starting above maxConcurrentSessions.
       resume: async (sessionName) => {
         try {
+          this.dropCancelledCredentialBootstrap(sessionName);
           await this.restartStashedSession(sessionName, "runtime_credential_available", {
             retainReleasedSlot: false,
           });
@@ -334,6 +337,36 @@ export class RuntimeSessionDispatcher {
       ...(options.runtimeCredentialRecheckMs !== undefined ? { recheckMs: options.runtimeCredentialRecheckMs } : {}),
       ...(options.now ? { now: options.now } : {}),
     });
+  }
+
+  // Host decoration and queueing shallow-copy the launch envelope. Match the
+  // origin object by identity, never another request from the same authority.
+  heldBootstrapInput(name: string, prompt: RuntimeLaunchPrompt): string | undefined {
+    if (!this.credentialWaiter.has(name)) return;
+    return this.stashedMessages
+      .get(name)
+      ?.find(
+        ({ launchPrompt }) =>
+          launchPrompt && isBootstrap(launchPrompt) && launchPrompt._turnOrigin === prompt._turnOrigin,
+      )?.pendingId;
+  }
+
+  // A held bootstrap also belongs to its original lifecycle. Neither a new
+  // message nor the credential timer may wake it after cancellation.
+  private dropCancelledCredentialBootstrap(name: string): void {
+    const held = this.stashedMessages.get(name);
+    if (!held?.some((m) => m.launchPrompt && isBootstrap(m.launchPrompt)) || !this.options.bootstrapState) return;
+    const key = getSessionByName(name)?.sessionKey ?? name;
+    const root = retainedBootstrap(key);
+    if (!root?.heldId) return;
+    if (!root.ended && !root.admitted && this.options.bootstrapState(key, root.prompt) === "active") return;
+    const keep = held.filter((message) => message.pendingId !== root.heldId);
+    if (keep.length === held.length) return;
+    if (keep.length) this.stashedMessages.set(name, keep);
+    else {
+      this.stashedMessages.delete(name);
+      this.credentialWaiter.cancel(name);
+    }
   }
 
   private pendingStartTimeoutMs(): number {
@@ -1078,6 +1111,7 @@ export class RuntimeSessionDispatcher {
   }
 
   async handlePrompt(sessionName: string, prompt: RuntimeLaunchPrompt): Promise<void> {
+    if (this.credentialWaiter.has(sessionName)) this.dropCancelledCredentialBootstrap(sessionName);
     // An owner claim code a person sends in a direct message is read here, before any agent
     // or debounce sees it (spec permissions/owner-claim). Everything else goes on untouched.
     if (this.takeOwnerClaim(sessionName, prompt)) return;

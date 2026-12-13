@@ -4,7 +4,7 @@ import { closeRouterDb, getDb } from "../router/router-db.js";
 import { createIsolatedRaviState, cleanupIsolatedRaviState } from "../test/ravi-state.js";
 import { buildChannelTurnOrigin, buildSessionRelayTurnOrigin } from "./turn-origin.js";
 import type { RuntimeLaunchPrompt } from "./message-types.js";
-import { listLocalInboxItems, markLocalInboxItem } from "../inbox/local-db.js";
+import { listLocalInboxItems, markLocalInboxItem, peekLocalInboxItem } from "../inbox/local-db.js";
 import * as admissionInbox from "./start-admission-inbox.js";
 import { RuntimeStartCapacityError } from "./start-admission.js";
 import { afterAll, afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
@@ -83,6 +83,7 @@ mock.module("../tasks/dispatch-admission.js", () => ({
 }));
 
 const { RuntimePromptSubscription } = await import("./prompt-subscription.js");
+const { InboxCommands } = await import("../cli/commands/inbox.js");
 
 afterAll(() => {
   mock.restore();
@@ -676,12 +677,23 @@ describe("RuntimePromptSubscription", () => {
     expect(listLocalInboxItems()).toHaveLength(0);
   });
 
+  it("rechecks cancellation between local capacity retries", async () => {
+    const h = bootstrapHarness();
+    const delivery = h.deliver(h.root, 1);
+    h.cancelled = true;
+    await delivery;
+    expect(h.attempts).toEqual(["root"]);
+    expect(h.executed).toEqual([]);
+    expect(listLocalInboxItems()).toHaveLength(0);
+  });
+
   it.each(["snoozed", "dismissed", "claimed", "cancelled", "uncertain", "unconfirmed", "expired", "fenced"])(
     "never admits a supplement behind a %s bootstrap",
     async (kind) => {
       const h = bootstrapHarness();
       await h.deliver(h.root, 1);
       const root = listLocalInboxItems()[0]!;
+      if (kind === "dismissed" || kind === "expired") await h.deliver(h.follow, 2);
       if (kind === "snoozed" || kind === "dismissed") markLocalInboxItem(root.id, kind);
       if (kind === "claimed") markLocalInboxItem(root.id, "assigned", { eventType: "resume_claimed" });
       if (kind === "expired") getDb().prepare("UPDATE inbox_items SET occurred_at = 1 WHERE id = ?").run(root.id);
@@ -690,6 +702,7 @@ describe("RuntimePromptSubscription", () => {
       h.confirmed = kind !== "unconfirmed";
       h.fenced = kind === "fenced";
       h.full = false;
+      // Redelivery after expiry or dismissal still belongs to the old receipt.
       await h.deliver(h.follow, 2);
       await h.subscription.resumeRetainedStarts();
       h.restart();
@@ -727,6 +740,93 @@ describe("RuntimePromptSubscription", () => {
     expect(h.executed).toEqual([h.root, human]);
   });
 
+  it.each(["failed", "interrupted", "aborted"])("does not revoke admission after a %s first turn", async (status) => {
+    const h = bootstrapHarness();
+    await h.deliver(h.root, 1);
+    h.full = false;
+    await h.subscription.resumeRetainedStarts();
+    getDb().prepare("UPDATE session_turns SET status=? WHERE run_id='root-run'").run(status);
+    h.restart();
+    await h.deliver(h.follow, 2);
+    await h.deliver(h.root, 3);
+    expect(h.executed).toEqual([h.root, h.follow]);
+  });
+
+  it.each(["expired", "uncertain", "unconfirmed", "archived", "superseded"])(
+    "ends a %s dependency without replay or inheriting it on a fresh start",
+    async (kind) => {
+      const h = bootstrapHarness();
+      await h.deliver(h.root, 1);
+      const root = listLocalInboxItems()[0]!;
+      h.full = false;
+      await h.deliver(h.follow, 2);
+      const dependent = listLocalInboxItems().find((item) => item.id !== root.id)!;
+      h.uncertain = kind === "uncertain";
+      h.confirmed = kind !== "unconfirmed";
+      if (kind === "expired") getDb().prepare("UPDATE inbox_items SET occurred_at = 1 WHERE id = ?").run(root.id);
+      if (kind === "archived") new InboxCommands().archive(root.id);
+      if (kind === "superseded") markLocalInboxItem(root.id, "done", { eventType: "resume_superseded" });
+      await h.subscription.resumeRetainedStarts();
+      expect(peekLocalInboxItem(dependent.id)?.status).toBe("archived");
+      h.uncertain = false;
+      h.restart();
+      await h.deliver(h.root, 3);
+      await h.deliver(h.follow, 2);
+      const fresh = { ...h.follow, prompt: "fresh instruction" };
+      await h.deliver(fresh, 4);
+      await h.subscription.resumeRetainedStarts();
+      expect(h.executed).toEqual(kind === "uncertain" || kind === "unconfirmed" ? [h.root, fresh] : [fresh]);
+    },
+  );
+
+  it("orders a live B behind retained A between the adapter pull and the next pass", async () => {
+    const h = bootstrapHarness();
+    await h.deliver(h.root, 1);
+    h.full = false;
+    h.delayTurn = true;
+    await h.deliver(h.follow, 2);
+    await h.subscription.resumeRetainedStarts();
+    const now = Date.now();
+    getDb()
+      .prepare(
+        "INSERT INTO session_turns (turn_id,session_key,status,started_at,updated_at,run_id) VALUES ('root','child','running',?,?,'root-run')",
+      )
+      .run(now, now);
+    const b = { prompt: "second", deliveryBarrier: "after_tool" as const };
+    await h.deliver(b, 3);
+    expect(h.executed).toEqual([h.root]);
+    await h.subscription.resumeRetainedStarts();
+    await h.deliver(b, 3);
+    expect(h.executed).toEqual([h.root, h.follow, b]);
+  });
+
+  it("bounds an orphan claim and a missing adapter pull without replaying either", async () => {
+    for (const claimed of [true, false]) {
+      const h = bootstrapHarness();
+      const name = claimed ? "claimed" : "missing";
+      await h.deliver(h.root, 1, name);
+      const root = listLocalInboxItems().find((item) => item.metadata.sessionName === name)!;
+      h.full = false;
+      h.delayTurn = true;
+      if (claimed) markLocalInboxItem(root.id, "assigned", { eventType: "resume_claimed" });
+      await h.subscription.resumeRetainedStarts();
+      await h.deliver(h.follow, 2, name);
+      getDb().prepare("UPDATE inbox_items SET occurred_at = 1 WHERE id = ?").run(root.id);
+      const fresh = { prompt: "fresh" };
+      await h.deliver(fresh, 3, name);
+      if (!claimed) {
+        const now = Date.now();
+        getDb()
+          .prepare(
+            "INSERT INTO session_turns (turn_id,session_key,status,started_at,updated_at,run_id) VALUES ('late',?,'running',?,?,'root-run')",
+          )
+          .run(name, now, now);
+      }
+      await h.subscription.resumeRetainedStarts();
+      expect(h.executed).toEqual(claimed ? [fresh] : [h.root, fresh]);
+    }
+  });
+
   it("keeps a decision with its own retry owner and lets an unrelated session through", async () => {
     const h = bootstrapHarness();
     await h.deliver(h.root, 1);
@@ -747,6 +847,41 @@ describe("RuntimePromptSubscription", () => {
     decisionAdmission = async () => false;
     await h.deliver(h.follow, 3, "other");
     expect(h.executed).toEqual([h.follow]);
+  });
+
+  it("lets the decision ledger retry once the original dependency ends", async () => {
+    const h = bootstrapHarness();
+    await h.deliver(h.root, 1);
+    const receipt = listLocalInboxItems()[0]!;
+    const answer = { ...h.follow, _decisionDeliveryId: "answer" };
+    decisionAdmission = async (_name, prompt, run) => {
+      await run(prompt);
+      return true;
+    };
+    await h.deliver(answer, 2);
+    expect(h.executed).toEqual([]);
+    expect(listLocalInboxItems()).toHaveLength(1);
+    h.full = false;
+    markLocalInboxItem(receipt.id, "archived");
+    await h.deliver(answer, 3);
+    expect(h.executed).toEqual([answer]);
+  });
+
+  it("keeps an earlier paused supplement ahead of an interactive one until the operator archives it", async () => {
+    const h = bootstrapHarness();
+    await h.deliver(h.root, 1);
+    await h.deliver(h.follow, 2);
+    const first = listLocalInboxItems().find((item) => item.metadata.waitingForBootstrap)!;
+    markLocalInboxItem(first.id, "snoozed");
+    h.full = false;
+    await h.subscription.resumeRetainedStarts();
+    const b = { prompt: "next" };
+    await h.deliver(b, 3);
+    await h.subscription.resumeRetainedStarts();
+    expect(h.executed).toEqual([h.root]);
+    markLocalInboxItem(first.id, "archived");
+    await h.subscription.resumeRetainedStarts();
+    expect(h.executed).toEqual([h.root, b]);
   });
 
   it("keeps a manually requeued bootstrap fenced until its own admission", async () => {
