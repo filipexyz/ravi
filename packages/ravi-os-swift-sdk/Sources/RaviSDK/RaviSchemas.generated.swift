@@ -121484,7 +121484,7 @@ public enum RaviSchemas {
         "type": "boolean"
       },
       "force": {
-        "description": "Resume even if the session was served later or the request expired (also after the daemon closed it)",
+        "description": "Override supersession or expiry for ordinary requests. Cannot renew an expired first instruction or detach a supplement.",
         "type": "boolean"
       },
       "item": {
