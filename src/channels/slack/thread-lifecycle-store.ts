@@ -1,3 +1,4 @@
+import { THREAD_WORK_ELIGIBLE_SQL } from "./thread-work-eligibility.js";
 import { runThreadMutation } from "../../threads/schema-fence.js";
 import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 import { CliExpectedError } from "../../cli/expected-error.js";
@@ -546,8 +547,9 @@ export function listLiveReviewThreadLifecycles(input: { limit?: number } = {}): 
     .prepare(
       `
       SELECT *
-      FROM slack_thread_lifecycle
+      FROM slack_thread_lifecycle AS t
       WHERE status IN ('queued', 'root_delivered', 'starting', 'open')
+        AND ${THREAD_WORK_ELIGIBLE_SQL}
         AND (initial_prompt LIKE ? OR initial_prompt LIKE ?)
       ORDER BY created_at ASC
       LIMIT ?
@@ -594,11 +596,7 @@ export function listPendingSlackThreadCreations(
       WHERE source = 'action'
         AND provider_thread_id IS NOT NULL
         AND prompt_published_at IS NULL
-        AND NOT EXISTS (
-          SELECT 1 FROM work_pause_members m JOIN work_pauses p ON p.id=m.pause_id
-          WHERE p.ended IS NULL AND (m.session_key=t.child_session_key OR
-            (m.session_key=t.parent_session_key AND (p.scope='here' OR p.root<>m.session_key OR t.created_at<=p.since)))
-        )
+        AND ${THREAD_WORK_ELIGIBLE_SQL}
         AND (
           status = 'root_delivered'
           OR (status = 'starting' AND COALESCE(creation_claim_expires_at, 0) <= ?)
@@ -909,8 +907,9 @@ export function listPendingSlackThreadParentReturns(
     .prepare(
       `
       SELECT *
-      FROM slack_thread_lifecycle
+      FROM slack_thread_lifecycle AS t
       WHERE parent_return_requested = 1
+        AND ${THREAD_WORK_ELIGIBLE_SQL}
         AND parent_notified_at IS NULL
         AND (
           parent_notification_claim_id IS NULL

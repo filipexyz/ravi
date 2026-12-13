@@ -260,6 +260,8 @@ export interface PromptMessage {
   _observationNotice?: { bindingId: string; sourceSessionKey: string };
   /** Task runtime metadata for reports, stall notices and observer nudges. */
   _taskRuntime?: TaskRuntimePromptMetadata;
+  /** Assignment session resolved by the task publisher, independent of the report destination. */
+  _taskReportSourceSessionKey?: string;
   /**
    * A wake the runtime itself sends when a native background task of the session finished or was lost
    * (`publishBackgroundWake`). No person wrote it: its turn is `background`, never `unknown`.

@@ -72,5 +72,9 @@ export function consumeWorkControl(
     !isInstallationOwnerContact(actor.ownerId)
   )
     return { receipt, reply: "Só o responsável verificado pode controlar a pausa." };
-  return { ...applyWorkControl(key, actor.ownerId, receipt, command), receipt };
+  if (!source.chatId) return null;
+  const surface = createHash("sha256")
+    .update(JSON.stringify([source.channel, source.accountId, source.instanceId, source.chatId, source.threadId]))
+    .digest("hex");
+  return { ...applyWorkControl(key, actor.ownerId, receipt, command, Date.now(), surface), receipt };
 }

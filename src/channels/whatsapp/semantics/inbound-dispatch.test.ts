@@ -187,6 +187,13 @@ describe("dispatchInbound: outcomes", () => {
 });
 
 describe("dispatchInbound: publish", () => {
+  it("a single media caption cannot become a pause command", async () => {
+    const result = published(
+      await dispatchInbound(input({ message: message({ content: { type: "image", text: "!pause" } }) }), ports().value),
+    );
+    expect(result.payload._workControl).toBeUndefined();
+  });
+
   it("marks only a standalone direct work control before rendering the inbound envelope", async () => {
     for (const [text, expected] of [
       ["!pause all", "!pause all"],

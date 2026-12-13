@@ -1089,6 +1089,15 @@ const slackThreadReportReturnSchema = z
             runtimeNote: z.string().optional(),
           })
           .strict(),
+        z
+          .object({
+            status: z.literal("partial"),
+            reason: z.string(),
+            lenses: z.array(z.object({ lens: z.enum(["security", "correctness"]), requestId: z.string() }).strict()),
+            pending: z.array(z.enum(["security", "correctness"])),
+            uncertain: z.array(z.enum(["security", "correctness"])),
+          })
+          .strict(),
         z.object({ status: z.literal("skipped"), reason: z.string() }).strict(),
       ])
       .optional(),
@@ -9859,7 +9868,8 @@ export class SessionCommands {
     } else if (reviewDispatch?.status === "dispatched") {
       reportText = `${reportText}\nRevisão despachada pelo runtime: ${reviewDispatch.requestId} (${reviewDispatch.provider}/${reviewDispatch.model}), ${reviewDispatch.gate.name} ${reviewDispatch.gate.checkRunId} success.`;
     } else if (reviewDispatch?.status === "partial") {
-      reportText += `\nRevisão parcial. Já enfileirada ${reviewDispatch.lenses.map((l) => l.lens + " " + l.requestId).join(", ")}. Após a retomada, repetir o pedido no mesmo SHA para completar ${reviewDispatch.pending.join(", ")}.`;
+      const queued = reviewDispatch.lenses.map((l) => l.lens + " " + l.requestId).join(", ");
+      reportText += `\nRevisão parcial. ${queued ? "Enfileirada " + queued + ". " : ""}${reviewDispatch.uncertain.length ? "Publicação incerta de " + reviewDispatch.uncertain.join(", ") + ". Confira a chave antes de repetir. " : ""}${reviewDispatch.pending.length ? "Pendente " + reviewDispatch.pending.join(", ") + ". " : ""}Use o mesmo SHA após a retomada.`;
     } else if (reviewDispatch) {
       reportText = `${reportText}\nRevisão não despachada pelo runtime: ${reviewDispatch.reason}.`;
     }
@@ -9974,6 +9984,7 @@ export class SessionCommands {
         reason: string;
         lenses: Array<{ lens: ReviewLens; requestId: string }>;
         pending: ReviewLens[];
+        uncertain: ReviewLens[];
       }
     | { status: "skipped"; reason: string }
   > {
@@ -10091,10 +10102,27 @@ export class SessionCommands {
           model: string;
           publishPending: boolean;
         }> = [];
+        const incomplete = (reason: string, uncertain: ReviewLens[] = []) => {
+          const receipts = lenses.map(({ lens, requestId }) => ({ lens, requestId }));
+          for (const { lens, row } of lensRows) {
+            if (row && replayedReviewDecision(row.status).usable && !receipts.some((sent) => sent.lens === lens))
+              receipts.push({ lens, requestId: row.requestId });
+          }
+          if (!receipts.length && !uncertain.length) return { status: "skipped" as const, reason };
+          return {
+            status: "partial" as const,
+            reason,
+            lenses: receipts,
+            uncertain,
+            pending: lensRows
+              .map((row) => row.lens)
+              .filter((lens) => !receipts.some((sent) => sent.lens === lens) && !uncertain.includes(lens)),
+          };
+        };
         for (const entry of lensRows) {
           if (entry.row) {
             const replay = replayedReviewDecision(entry.row.status);
-            if (!replay.usable) return { status: "skipped", reason: replay.reason };
+            if (!replay.usable) return incomplete(replay.reason);
             lenses.push({
               lens: entry.lens,
               requestId: entry.row.requestId,
@@ -10112,34 +10140,31 @@ export class SessionCommands {
             health: reviewHealth,
             now: Date.now(),
           });
-          if (!lensReviewer)
-            return { status: "skipped", reason: "the author's model is unknown, so another model cannot be chosen" };
-          if (isWorkPaused(session.sessionKey)) {
-            if (!lenses.length) return { status: "skipped", reason: "work paused" };
-            return {
-              status: "partial",
-              reason: "work paused",
-              lenses,
-              pending: lensRows.filter((row) => !lenses.some((sent) => sent.lens === row.lens)).map((row) => row.lens),
-            };
+          if (!lensReviewer) return incomplete("the author's model is unknown, so another model cannot be chosen");
+          if (isWorkPaused(session.sessionKey)) return incomplete("work paused");
+          let queuedLens;
+          try {
+            queuedLens = await this.queueThread({
+              message: buildReviewerBrief({
+                target,
+                gate,
+                authorSessionName: sessionDisplayName(session.sessionKey),
+                authorModel,
+                note: decodeLiteralLineBreaks(note).split("\n")[0]?.trim() || null,
+                lens: entry.lens,
+              }),
+              model: lensReviewer.model,
+              provider: lensReviewer.provider,
+              effort: lensReviewer.effort,
+              sessionOverride: session.sessionKey,
+              idempotencyKey: reviewThreadKey(target, entry.lens),
+              ...reviewerThreadOptions(),
+            });
+          } catch (error) {
+            logger.child("cli:sessions").warn("Review queue outcome unknown", { lens: entry.lens, error });
+            return incomplete("publication uncertain", [entry.lens]);
           }
-          const queuedLens = await this.queueThread({
-            message: buildReviewerBrief({
-              target,
-              gate,
-              authorSessionName: sessionDisplayName(session.sessionKey),
-              authorModel,
-              note: decodeLiteralLineBreaks(note).split("\n")[0]?.trim() || null,
-              lens: entry.lens,
-            }),
-            model: lensReviewer.model,
-            provider: lensReviewer.provider,
-            effort: lensReviewer.effort,
-            sessionOverride: session.sessionKey,
-            idempotencyKey: reviewThreadKey(target, entry.lens),
-            ...reviewerThreadOptions(),
-          });
-          if (!queuedLens) return { status: "skipped", reason: "the review thread could not be queued" };
+          if (!queuedLens) return incomplete("the review thread could not be queued");
           lenses.push({
             lens: entry.lens,
             requestId: queuedLens.payload.requestId,

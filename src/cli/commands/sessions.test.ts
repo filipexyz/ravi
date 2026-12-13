@@ -4666,6 +4666,39 @@ describe("SessionCommands attach hints", () => {
       headSha = highSha;
       pull = { state: "open", head: { sha: highSha } };
       changedFiles = [{ filename: "src/permissions/break-glass.ts", status: "modified", patch: "@@\n+x" }];
+      for (const uncertain of [true, false]) {
+        const partialSha = (uncertain ? "7" : "8").repeat(40);
+        headSha = partialSha;
+        pull = { state: "open", head: { sha: partialSha } };
+        const commands = new SessionCommands();
+        let sent = 0;
+        Object.assign(commands, {
+          queueThread: async () => {
+            if (++sent === 1)
+              return { payload: { requestId: "first-receipt", replayed: false, publishPending: false } };
+            if (uncertain) throw new Error("lost acknowledgement");
+            return null;
+          },
+        });
+        const partial = (await commands.report(
+          "Review",
+          undefined,
+          true,
+          "review",
+          partialSha,
+          "filipexyz/ravi#938",
+        )) as Record<string, any>;
+        expectReturnShape(sessionReportReturnSchema, partial);
+        expect(partial.reviewDispatch).toMatchObject({
+          status: "partial",
+          lenses: [{ lens: "security", requestId: "first-receipt" }],
+          pending: uncertain ? [] : ["correctness"],
+          uncertain: uncertain ? ["correctness"] : [],
+        });
+        expect(partial.handoff.status).toBe("open");
+      }
+      headSha = highSha;
+      pull = { state: "open", head: { sha: highSha } };
       const lifecyclesBeforeHigh = createdSlackThreadLifecycles.length;
       const high = (await new SessionCommands().report(
         "Atendi à lente de SEGURANÇA. Revisão reaberta pelo runtime (origem outra): o primeiro revisor",

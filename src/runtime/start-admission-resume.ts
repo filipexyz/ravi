@@ -89,6 +89,30 @@ export function listRetainedStarts(options: { resumableOnly?: boolean } = {}): L
   return options.resumableOnly ? items.filter((item) => !isRetainedStartClaimed(item.id)) : items;
 }
 
+// Unlike the bounded CLI listing, automatic recovery must look past an entire held page.
+function* runnableStarts(): Generator<LocalInboxItem> {
+  let afterId: string | undefined;
+  let eligible = 0;
+  while (eligible < RETAINED_START_LIST_LIMIT) {
+    const rows: LocalInboxItem[] = listLocalInboxItemsBySourceType({
+      sourceDomain: "system",
+      sourceType: RETAINED_START_SOURCE_TYPE,
+      statuses: RESUMABLE_STATUSES,
+      afterId,
+      limit: 100,
+    });
+    for (const item of rows) {
+      afterId = item.id;
+      const envelope = retainedStartEnvelope(item);
+      if (envelope && blockingPause(envelope.sessionKey, envelope.prompt)) continue;
+      if (isRetainedStartClaimed(item.id)) continue;
+      yield item;
+      if (++eligible >= RETAINED_START_LIST_LIMIT) return;
+    }
+    if (rows.length < 100) return;
+  }
+}
+
 /** Claims a saved request for one run. False when another runner owns it or it left the expected status. */
 export function claimRetainedStart(
   itemId: string,
@@ -266,7 +290,7 @@ export async function resumeRetainedStarts(deps: RetainedStartResumeDeps): Promi
   const inLane = deps.inLane ?? ((_sessionName: string, work: () => Promise<void>) => work());
   const decisions: RetainedStartDecision[] = [];
   const blocked = new Set<"background" | "interactive">();
-  for (const item of listRetainedStarts({ resumableOnly: true })) {
+  for (const item of runnableStarts()) {
     const now = clock();
     const decision = classifyRetainedStart(item, now, ttlMs);
     const { envelope, ...report } = decision;

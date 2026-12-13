@@ -1,4 +1,4 @@
-import { publishTaskDispatch, taskDispatchSessionKey } from "./dispatch-admission.js";
+import { publishTaskDispatch, taskDispatchSessionKey, taskReportSourceSessionKey } from "./dispatch-admission.js";
 import { getContext } from "../cli/context.js";
 import { resolveRequesterContextIdFor } from "../runtime/delegated-requester.js";
 import { resolveSubject, type SubjectRef } from "../identity/subject.js";
@@ -1741,6 +1741,7 @@ export async function reportTaskEvent(task: TaskRecord, event: TaskEvent): Promi
       message: neutralizeOptionalText(task.summary ?? task.blockerReason ?? event.message ?? null),
     })}`,
     deliveryBarrier: "after_response",
+    _taskReportSourceSessionKey: taskReportSourceSessionKey(latestAssignment, sourceSessionName),
     _taskRuntime: { taskId: task.id, kind: "report", event: event.type },
   });
 
@@ -1778,6 +1779,7 @@ export async function reportTaskStall(task: TaskRecord, event: TaskEvent): Promi
   await publishTaskSessionPrompt(resolvedReportToSessionName, {
     prompt: `[System] Answer: [from: ${sourceSessionName}] ${lines.join("\n")}`,
     deliveryBarrier: "after_response",
+    _taskReportSourceSessionKey: taskReportSourceSessionKey(latestAssignment, sourceSessionName),
     _taskRuntime: { taskId: task.id, kind: "stalled", event: event.type },
   });
   return resolvedReportToSessionName;

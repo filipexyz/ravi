@@ -2,9 +2,10 @@ import { createHash, randomBytes } from "node:crypto";
 import { RuntimeStartCapacityError } from "./start-admission.js";
 import { getDb, dbListWorkSessionTree } from "../router/router-db.js";
 import { classifyTurnProvenance } from "./turn-provenance.js";
+import type { RuntimeUserMessage } from "./host-session.js";
 import type { RuntimeLaunchPrompt } from "./message-types.js";
 
-type Pause = { id: string; root: string; owner: string; since: number; scope: "all" | "here" };
+type Pause = { surface?: string; id: string; root: string; owner: string; since: number; scope: "all" | "here" };
 type Result = { id?: string; reply: string; stopped?: string[]; resumed?: boolean };
 
 export function sessionKeyForWork(name: string): string {
@@ -57,6 +58,7 @@ export function applyWorkControl(
   receipt: string,
   command: string,
   now = Date.now(),
+  surface = "",
 ): Result {
   const db = getDb();
   return db
@@ -81,6 +83,8 @@ export function applyWorkControl(
         return result;
       };
       const here = db.query("SELECT * FROM work_pauses WHERE root=? AND ended IS NULL").get(root) as Pause | null;
+      if (here && (here.surface !== surface || here.owner !== owner))
+        return save({ reply: "Use a conversa e o responsável que iniciaram esta pausa." });
       if (command === "!paused")
         return save(
           here
@@ -110,17 +114,17 @@ export function applyWorkControl(
       }
       if (command !== "!pause" && command !== "!pause all") throw new Error("Invalid work control");
       const scope = command === "!pause all" ? "all" : "here";
-      if (here && here.owner !== owner) return save({ reply: "Já existe uma pausa de outro responsável." });
       if (here && (scope === "here" || here.scope === "all")) return save(describe(here));
       const id = here?.id ?? randomBytes(6).toString("hex");
       if (here) db.query("UPDATE work_pauses SET scope='all',since=? WHERE id=?").run(now, id);
       else
-        db.query("INSERT INTO work_pauses(id,root,owner,since,scope) VALUES(?,?,?,?,?)").run(
+        db.query("INSERT INTO work_pauses(id,root,owner,since,scope,surface) VALUES(?,?,?,?,?,?)").run(
           id,
           root,
           owner,
           now,
           scope,
+          surface,
         );
       const keys = scope === "here" ? [root] : dbListWorkSessionTree(root);
       const insert = db.query("INSERT OR IGNORE INTO work_pause_members(pause_id,session_key) VALUES(?,?)");
@@ -135,6 +139,7 @@ export function blockingPause(key: string, prompt: RuntimeLaunchPrompt): Pause |
   const source =
     prompt._slackThreadLifecycle?.childSessionKey ??
     (origin?.producer === "session-relay" ? origin.session?.key : undefined) ??
+    (prompt._taskRuntime ? prompt._taskReportSourceSessionKey : undefined) ??
     prompt._observationNotice?.sourceSessionKey ??
     prompt._observation?.sourceSessionKey;
   if (source && source !== key) {
@@ -190,6 +195,18 @@ export function holdPausedInput(
 ): boolean {
   const pause = blockingPause(key, prompt);
   if (!pause) return false;
+  storeInput(key, prompt, pause.id, opts);
+  return true;
+}
+
+// An unblocked successor recovered from an otherwise paused snapshot has no pause id.
+// Its original envelope must pass the ordinary dispatch and assignment checks.
+function storeInput(
+  key: string,
+  prompt: RuntimeLaunchPrompt,
+  pauseId: string | null,
+  opts: { receipt?: string; attempted?: boolean; admitted?: boolean },
+): void {
   const origin = prompt._turnOrigin;
   const notice =
     opts.attempted ||
@@ -205,7 +222,13 @@ export function holdPausedInput(
     prompt._mcpCall ||
     prompt._taskRuntime ||
     prompt._backgroundTask ||
-    (prompt._slackThreadLifecycle && origin?.action !== "session.bootstrap") ||
+    (prompt._slackThreadLifecycle &&
+      origin?.action !== "session.bootstrap" &&
+      !(
+        prompt._slackThreadLifecycle.eventType === "thread.message" &&
+        origin?.producer === "session-relay" &&
+        origin.action === "execute"
+      )) ||
     (origin?.producer === "session-relay" && ["answer", "inform"].includes(origin.action)) ||
     (origin?.producer === "channel" && origin.action === "session.return");
   // The original receipt remains durable for redelivery. A later fresh hold after release gets its own row.
@@ -214,13 +237,53 @@ export function holdPausedInput(
     prompt._workReceipt ??
     (opts.receipt && opts.receipt.startsWith("runtime-start:") ? opts.receipt : undefined) ??
     createHash("sha256")
-      .update(JSON.stringify([pause.id, key, opts.receipt, payload]))
+      .update(JSON.stringify([pauseId, key, opts.receipt, payload]))
       .digest("hex");
   getDb()
     .query(`INSERT OR IGNORE INTO work_pause_inputs(receipt,pause_id,session_key,payload,state,admitted,session_created_at)
     VALUES(?,?,?,?,?,?,(SELECT created_at FROM sessions WHERE session_key=?))`)
-    .run(receipt, pause.id, key, payload, notice ? "recorded" : "waiting", opts.admitted ? 1 : 0, key);
-  return true;
+    .run(receipt, pauseId, key, payload, notice ? "recorded" : "waiting", opts.admitted ? 1 : 0, key);
+}
+
+export function reconcilePausedSnapshot(
+  epoch: string,
+  key: string,
+  loadMessages: () => unknown[],
+  current: unknown,
+  handedOff: unknown,
+): boolean {
+  const db = getDb();
+  if (db.query("SELECT 1 FROM work_pause_snapshots WHERE restart_epoch=? AND session_key=?").get(epoch, key))
+    return true;
+  if (!isWorkPaused(key)) return false;
+  const active = new Set(Array.isArray(current) ? current : []);
+  return db
+    .transaction(() => {
+      if (
+        !db.query("INSERT OR IGNORE INTO work_pause_snapshots(restart_epoch,session_key) VALUES(?,?)").run(epoch, key)
+          .changes
+      )
+        return true;
+      for (const [index, raw] of loadMessages().entries()) {
+        const atom = raw as RuntimeUserMessage;
+        if (atom?.type !== "user" || atom.message?.role !== "user" || typeof atom.message.content !== "string")
+          throw new Error("Invalid pending restart message");
+        const prompt = atom.launchPrompt ?? { prompt: atom.message.content };
+        const pause = blockingPause(key, prompt);
+        // Preparation assigns a client id before handoff. Only an explicit pre-handoff marker
+        // on this cohort can disprove an attempt when that id is present.
+        const inCurrent = active.has(atom.pendingId);
+        const attempted =
+          !!atom.replay || !!atom.yieldedRequest || (inCurrent ? handedOff !== false : !!atom.clientMessageId);
+        storeInput(key, prompt, pause?.id ?? null, {
+          admitted: true,
+          attempted,
+          receipt: atom.pendingId ?? JSON.stringify([epoch, index]),
+        });
+      }
+      return true;
+    })
+    .immediate();
 }
 
 type HeldInput = {
@@ -236,10 +299,8 @@ export async function drainReleasedWork(
 ): Promise<void> {
   const db = getDb();
   const page =
-    db.query(`SELECT i.rowid AS cursor,i.*,s.name FROM work_pause_inputs i JOIN work_pauses p ON p.id=i.pause_id
-    JOIN sessions s ON s.session_key=i.session_key AND s.created_at=i.session_created_at WHERE p.ended IS NOT NULL AND i.state='waiting'
-    AND NOT EXISTS (SELECT 1 FROM work_pause_members m JOIN work_pauses a ON a.id=m.pause_id
-      WHERE m.session_key=i.session_key AND a.ended IS NULL)
+    db.query(`SELECT i.rowid AS cursor,i.*,s.name FROM work_pause_inputs i LEFT JOIN work_pauses p ON p.id=i.pause_id
+    JOIN sessions s ON s.session_key=i.session_key AND s.created_at=i.session_created_at WHERE (i.pause_id IS NULL OR p.ended IS NOT NULL) AND i.state='waiting'
     AND i.rowid > ? ORDER BY i.rowid LIMIT 100`);
   let cursor = 0;
   let sent = 0;

@@ -72,6 +72,11 @@ it("requires the current verified owner, the same scope and the live pause id, n
   ).not.toBe(true);
   expect(consumeWorkControl("desk", direct(release.prompt, owner.id, "wrong-chat"))?.resumed).not.toBe(true);
   expect(isWorkPaused(child)).toBe(true);
+  const otherDm = direct(release.prompt, owner.id, "another-dm");
+  otherDm.context!.chatId = "D987";
+  otherDm.source!.chatId = "D987";
+  expect(consumeWorkControl("work", otherDm)?.resumed).not.toBe(true);
+  expect(isWorkPaused(child)).toBeTrue();
   expect(consumeWorkControl("work", release)?.resumed).toBe(true);
   expect(consumeWorkControl("work", release)?.resumed).toBeUndefined();
   consumeWorkControl("work", message);
@@ -247,4 +252,73 @@ it("pages past 100 blocked senders and a capacity refusal to release an unrelate
       });
   });
   expect(attempts).toEqual(["busy", "human"]);
+});
+
+it("boot partitions a mixed snapshot once across repeated restarts and releases", async () => {
+  const { dbRecordDaemonRestartSessionSnapshot } = await import("../router/router-db.js");
+  const { createQueuedRuntimeUserMessage } = await import("./delivery-queue.js");
+  const pause = applyWorkControl(root, "owner", "pause", "!pause all", 100);
+  const prior = direct("old", "contact", "old");
+  prior.context!.timestamp = 90;
+  const pendingMessages = [prior, direct("fresh", "contact", "fresh"), direct("started", "contact", "started")].map(
+    (p) => createQueuedRuntimeUserMessage(p),
+  );
+  const snapshot = dbRecordDaemonRestartSessionSnapshot({
+    sessionKey: root,
+    sessionName: "desk",
+    restartEpoch: "mixed",
+    stoppedAt: 400,
+    nonIdle: true,
+    activity: "queued",
+    lastActivityAt: 300,
+    pendingMessages,
+    metadata: { currentTurnPendingIds: [pendingMessages[2]!.pendingId] },
+  });
+  const boot = () =>
+    deliverDaemonRestartSessionEvent(
+      { sessionName: "desk", sessionKey: root, reason: "update", kind: "active", restartEpoch: "mixed", snapshot },
+      {
+        hasDelivery: () => false,
+        isTerminalTaskSession: () => false,
+        resolveSource: () => undefined,
+        markDelivered: () => {},
+        publish: async () => {
+          throw new Error("must not publish a blanket wake");
+        },
+      },
+    );
+  const sent: string[] = [];
+  const drain = () =>
+    drainReleasedWork(async (_name, prompt) => {
+      sent.push(prompt.prompt);
+    });
+  expect((await boot()).status).toBe("paused");
+  closeSessionStore();
+  closeRouterDb();
+  await boot();
+  await Promise.all([drain(), drain()]);
+  expect(sent).toEqual(["fresh"]);
+  applyWorkControl(root, "owner", "release", `!resume ${pause.id}`);
+  expect((await boot()).status).toBe("paused");
+  await drain();
+  await drain();
+  expect(sent).toEqual(["fresh", "old"]);
+  expect(getDb().query("SELECT count(*) AS n FROM work_pause_inputs WHERE state='recorded'").get()).toEqual({ n: 1 });
+});
+
+it("distinguishes a prepared client id from a provider handoff on restart", async () => {
+  const { reconcilePausedSnapshot } = await import("./work-pause.js");
+  const { createQueuedRuntimeUserMessage } = await import("./delivery-queue.js");
+  const pause = applyWorkControl(child, "owner", "pause", "!pause");
+  for (const handedOff of [false, true]) {
+    const atom = createQueuedRuntimeUserMessage({ prompt: handedOff ? "attempted" : "prepared" });
+    atom.clientMessageId = "client-" + handedOff;
+    expect(reconcilePausedSnapshot("boot-" + handedOff, child, () => [atom], [atom.pendingId], handedOff)).toBeTrue();
+  }
+  applyWorkControl(child, "owner", "resume", `!resume ${pause.id}`);
+  const sent: string[] = [];
+  await drainReleasedWork(async (_name, prompt) => {
+    sent.push(prompt.prompt);
+  });
+  expect(sent).toEqual(["prepared"]);
 });

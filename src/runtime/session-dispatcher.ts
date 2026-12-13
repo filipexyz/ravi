@@ -567,6 +567,7 @@ export class RuntimeSessionDispatcher {
           currentToolName: session.currentToolName ?? null,
           currentTaskBarrierTaskId: session.currentTaskBarrierTaskId ?? null,
           currentTurnPendingIds: session.currentTurnPendingIds ?? [],
+          currentTurnHandedOff: session.currentTurnHandedOff,
           currentTurnSuperseded: Boolean(session.currentTurnSuperseded),
           [CRASH_RECOVERY_RESTART_RESUME_MODE_METADATA_KEY]: restartResumeMode,
           [DAEMON_RESTART_INTERRUPTED_ATTEMPT_METADATA_KEY]: interruptedAttemptId,
@@ -1161,14 +1162,17 @@ export class RuntimeSessionDispatcher {
       const name = getSession(key)?.name ?? key;
       const debounce = this.debounceStates.get(name);
       if (debounce) {
-        for (const prompt of debounce.messages) holdPausedInput(key, prompt, { admitted: true });
-        clearTimeout(debounce.timer);
-        this.debounceStates.delete(name);
+        debounce.messages = debounce.messages.filter((prompt) => !holdPausedInput(key, prompt, { admitted: true }));
+        if (!debounce.messages.length) {
+          clearTimeout(debounce.timer);
+          this.debounceStates.delete(name);
+        }
       }
       const deferred = this.deferredAfterTaskStarts.get(name);
       if (deferred) {
-        for (const prompt of deferred) holdPausedInput(key, prompt, { admitted: true });
-        this.deferredAfterTaskStarts.delete(name);
+        const remaining = deferred.filter((prompt) => !holdPausedInput(key, prompt, { admitted: true }));
+        if (remaining.length) this.deferredAfterTaskStarts.set(name, remaining);
+        else this.deferredAfterTaskStarts.delete(name);
       }
       const stash = this.stashedMessages.get(name);
       if (stash) {
@@ -1187,6 +1191,7 @@ export class RuntimeSessionDispatcher {
       if (!live || live.done || live.starting) continue;
       const awaitingApproval = turnHasOpenApprovalRequest(name, live);
       const current = new Set(live.currentTurnPendingIds);
+      let stopsCurrent = false;
       live.pendingMessages = live.pendingMessages.filter((message) => {
         const attempted = !!message.pendingId && current.has(message.pendingId);
         if (attempted && awaitingApproval) return true;
@@ -1195,9 +1200,10 @@ export class RuntimeSessionDispatcher {
           attempted: (attempted && live.currentTurnHandedOff !== false) || !!message.replay || !!message.yieldedRequest,
           receipt: message.pendingId,
         });
+        if (attempted && held) stopsCurrent = true;
         return !held;
       });
-      if (live.turnActive && !awaitingApproval)
+      if (live.turnActive && !awaitingApproval && stopsCurrent)
         this.abortSession({ sessionKey: key, sessionName: name }, { reason: "user_interrupt", source: "work_pause" });
     }
   }

@@ -9334,3 +9334,10 @@ describe("Responder on a decision card", () => {
     ]);
   });
 });
+
+it("never turns a caption into a work control when no file could be processed", async () => {
+  const { slackWorkControl } = await import("./socket-mode.js");
+  const message = { text: "!pause", senderKind: "user" as const, files: [{ id: "unavailable" }] };
+  expect(slackWorkControl(message, false, false)).toEqual({});
+  expect(slackWorkControl({ ...message, files: [] }, false, false)).toEqual({ _workControl: "!pause" });
+});

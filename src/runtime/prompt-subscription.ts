@@ -271,7 +271,8 @@ export class RuntimePromptSubscription {
         if (holdPausedInput(key, prompt, { admitted })) return;
         // This queue already owns the next retry. A refusal must not wait out the live intake backoff.
         const run = (accepted: RuntimeLaunchPrompt) => this.options.handlePrompt(name, accepted);
-        if (admitted) await run(prompt);
+        if (admitted && prompt._taskAssignmentId) await admitTaskDispatch(name, prompt, run, "resume_admitted");
+        else if (admitted) await run(prompt);
         else await this.admitAndRun(name, prompt, run);
       }),
     ).catch((error) => log.error("Held work dispatch failed", { error }));

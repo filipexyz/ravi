@@ -1716,7 +1716,7 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
     );
 
     CREATE TABLE IF NOT EXISTS work_pauses (
-      id TEXT PRIMARY KEY, root TEXT NOT NULL, owner TEXT NOT NULL, since INTEGER NOT NULL,
+      id TEXT PRIMARY KEY, root TEXT NOT NULL, owner TEXT NOT NULL, surface TEXT NOT NULL, since INTEGER NOT NULL,
       scope TEXT NOT NULL CHECK(scope IN ('here','all')), ended INTEGER
     );
     CREATE UNIQUE INDEX IF NOT EXISTS work_pause_root ON work_pauses(root) WHERE ended IS NULL;
@@ -1726,9 +1726,12 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
     );
     CREATE TABLE IF NOT EXISTS work_control_receipts (receipt TEXT PRIMARY KEY, result TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS work_pause_inputs (
-      receipt TEXT PRIMARY KEY, pause_id TEXT NOT NULL REFERENCES work_pauses(id), session_key TEXT NOT NULL,
+      receipt TEXT PRIMARY KEY, pause_id TEXT REFERENCES work_pauses(id), session_key TEXT NOT NULL,
       session_created_at INTEGER, payload TEXT NOT NULL, admitted INTEGER NOT NULL, state TEXT NOT NULL
         CHECK(state IN ('waiting','recorded','claimed','accepted'))
+    );
+    CREATE TABLE IF NOT EXISTS work_pause_snapshots (
+      restart_epoch TEXT NOT NULL, session_key TEXT NOT NULL, PRIMARY KEY(restart_epoch,session_key)
     );
     CREATE INDEX IF NOT EXISTS work_pause_waiting ON work_pause_inputs(state,pause_id);
     CREATE TABLE IF NOT EXISTS session_goals (
@@ -12168,6 +12171,8 @@ export function dbListWorkSessionTree(root: string): string[] {
     getDb()
       .query(`WITH RECURSIVE edges(parent,child) AS (
       SELECT parent_session_key,child_session_key FROM slack_thread_lifecycle WHERE status IN ('open','starting','root_delivered','queued')
+      UNION ALL SELECT initiator_session_key,child_session_key FROM slack_thread_lifecycle
+        WHERE status IN ('open','starting','root_delivered','queued') AND initiator_session_key IS NOT NULL
       UNION ALL SELECT parent_session_key,child_session_key FROM automation_child_runs WHERE status='open'
       UNION ALL SELECT parent_session_key,child_session_key FROM session_handoffs WHERE status='open'
     ), tree(k) AS (

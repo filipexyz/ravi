@@ -924,6 +924,17 @@ export class SlackPresenceStack implements NativePresenceDelivery {
   }
 }
 
+// File processing may fail or skip a file. Its caption still isn't a standalone command.
+export function slackWorkControl(
+  message: Pick<SlackNormalizedMessage, "text" | "senderKind" | "files">,
+  isGroup: boolean,
+  invocation: boolean,
+) {
+  return !invocation && !isGroup && message.senderKind === "user" && !message.files.length
+    ? workControl(message.text)
+    : {};
+}
+
 export class SlackSocketModeService {
   private readonly webClient: SlackWebApiClient;
   private readonly getRouterConfig: () => RouterConfig;
@@ -3723,9 +3734,7 @@ export class SlackSocketModeService {
           name: sessionName,
         },
         prompt: {
-          ...(!invocation && !isGroup && message.senderKind === "user" && !processedFiles.length
-            ? workControl(message.text)
-            : {}),
+          ...slackWorkControl(message, isGroup, Boolean(invocation)),
           prompt: formatSlackPrompt(
             { ...message, text: commandExpansion.content ?? promptText },
             processedFiles,

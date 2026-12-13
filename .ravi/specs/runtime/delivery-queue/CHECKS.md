@@ -107,3 +107,8 @@
 ## Work pauses
 
 Run the focused work-pause, delivery-queue and start-admission-resume tests in CI. Check a pause while a transform awaits, a retained request, database reopen, duplicate release, spoofed sender, stale generation, nested holds, unrelated human input and simultaneous resume passes. Count both provider handoffs and parent or owner notifications.
+
+- In the lifecycle tests, redeliver one child instruction twice and race two drains. Require one dispatch after release and zero before.
+- In the dispatcher tests, fail a child write after stopping the parent, enqueue new parent work and retry the control. Check debounce, deferred, stashed and active inputs.
+- In the work pause tests, boot twice with mixed pending and attempted inputs, release and boot again. Count deliveries and local records. Repeat the verified owner's release in another DM on the same session and require refusal.
+- In the adapter tests, check standalone text, an unprocessed attachment and a media caption.

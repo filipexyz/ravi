@@ -502,7 +502,14 @@ async function buildInboundPublication<TGroupMetadata extends { name?: string | 
     source,
     replyAnnouncement,
     payload: {
-      ...(!isGroup && !editInfo && !albumItem && effectiveActorMetadata.actorType === "contact"
+      ...(!isGroup &&
+      !editInfo &&
+      !albumItem &&
+      payload.content.type === "text" &&
+      !payload.content.mediaUrl &&
+      !payload.content.localPath &&
+      !payload.replyToId &&
+      effectiveActorMetadata.actorType === "contact"
         ? workControl(rawText)
         : {}),
       prompt: finalEnvelope,
