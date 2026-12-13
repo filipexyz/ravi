@@ -157,6 +157,21 @@ describe("runtime session resolver", () => {
     expect(getSession(SESSION_KEY)?.sdkSessionId).toBe("legacy-claude-session");
   });
 
+  it("refuses a restart snapshot with no captured agent even when the key still exists", () => {
+    getOrCreateSession(SESSION_KEY, "main", stateDir ?? "/tmp", { name: SESSION_NAME });
+    configStore.refresh();
+    expect(() =>
+      resolveRuntimeSession({
+        sessionName: SESSION_NAME,
+        prompt: {
+          prompt: "restart without an owner",
+          _daemonRestartResume: { restartEpoch: "epoch-1", sessionKey: SESSION_KEY, runtimeProvider: "codex" },
+        },
+        defaultRuntimeProviderId: "claude",
+      }),
+    ).toThrow("Restart destination changed before runtime launch");
+  });
+
   it("uses the restart-snapshot provider when last-used is missing", () => {
     getOrCreateSession(SESSION_KEY, "main", stateDir ?? "/tmp", { name: SESSION_NAME });
     dbSetSetting(RUNTIME_DEFAULT_PROVIDER_SETTING, "claude");
@@ -169,6 +184,7 @@ describe("runtime session resolver", () => {
         _daemonRestartResume: {
           restartEpoch: "epoch-1",
           sessionKey: SESSION_KEY,
+          destinationAgentId: "main",
           runtimeProvider: "codex",
         },
       },
