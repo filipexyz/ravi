@@ -207,6 +207,7 @@ it("tracks the approved Pi rewrite after the original tool start", async () => {
     let started = false;
     let revision: string | undefined;
     let approved = false;
+    let editSeen = false;
     const transport: PiRpcTransport = {
       start() {},
       async close() {},
@@ -214,6 +215,7 @@ it("tracks the approved Pi rewrite after the original tool start", async () => {
         return { type: "response", command: request.type, success: true, data: {} };
       },
       async writeMessage(response) {
+        expect(editSeen).toBe(true);
         expect(response.id).toBe("dialog");
         const decision = parsePiPermissionUiDecisionValue(response.value);
         expect(decision.allowed).toBe(true);
@@ -273,6 +275,11 @@ it("tracks the approved Pi rewrite after the original tool start", async () => {
       if (event.type === "tool.started") {
         expect(event.toolUse).toMatchObject({ id: "b", input: { command: original } });
         started = true;
+      }
+      if (event.type === "tool.command_rewritten") {
+        expect(event).toMatchObject({ toolUseId: "b", originalCommand: original, command });
+        expect(editSeen).toBe(false);
+        editSeen = true;
       }
       if (event.type === "tool.completed") {
         expect(approved).toBe(true);

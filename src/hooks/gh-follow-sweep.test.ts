@@ -1811,6 +1811,76 @@ describe("creation result correlation", () => {
     }
   });
 
+  it("pins only a matching approved edit and never recovers a missing or replaced revision", async () => {
+    const originalCommand = "gh pr create --fill";
+    const original = { ...start, toolUse: { ...start.toolUse, input: { command: originalCommand } } };
+    const edit = { type: "tool.command_rewritten", toolUseId: "call", originalCommand, command } as const;
+    const observe = createGhCreationObserver("publisher-key");
+    observe(original);
+    observe(edit); // Both permission observations failed to write. A later row is not proof.
+    await enqueue();
+    const queued = readPendingGhFollows();
+    observe(finish);
+    expect(readPendingGhFollows()).toEqual(queued);
+    for (const change of [
+      { toolUseId: "dialog" },
+      { originalCommand: "gh pr create --draft" },
+      { command: command + " --draft" },
+      { command: command + " | tail -1" },
+      { command: "gh pr view 73" },
+    ]) {
+      observe(original);
+      observe({ ...edit, ...change });
+      observe(finish);
+      expect(readPendingGhFollows()).toEqual(queued);
+    }
+    observe(original);
+    observe({ type: "turn.interrupted" });
+    observe(edit);
+    observe(finish);
+    expect(readPendingGhFollows()).toEqual(queued);
+    observe(original);
+    observe(edit);
+    consumePendingGhFollows(queued);
+    await enqueue();
+    const replacement = readPendingGhFollows();
+    expect(replacement[0]?.revision).not.toBe(queued[0]?.revision);
+    observe(finish);
+    expect(readPendingGhFollows()).toEqual(replacement);
+    observe(original);
+    observe(edit);
+    observe(finish);
+    expect(readPendingGhFollows()).toMatchObject([{ target: { number: 73 } }]);
+  });
+
+  it("cannot replace a revision already pinned at start with an edit", async () => {
+    await enqueue();
+    const observe = createGhCreationObserver("publisher-key");
+    observe(start);
+    const changed = command + " --draft";
+    await enqueue(changed);
+    const replacement = readPendingGhFollows();
+    observe({ type: "tool.command_rewritten", toolUseId: "call", originalCommand: command, command: changed });
+    observe(finish);
+    expect(readPendingGhFollows()).toEqual(replacement);
+  });
+
+  it("does not revive an ambiguous creation by editing it or colliding with another call", async () => {
+    await enqueue();
+    const queued = readPendingGhFollows();
+    for (const collision of ["before", "after"]) {
+      const observe = createGhCreationObserver("publisher-key");
+      const originalCommand = "gh pr create --fill";
+      const original = { ...start, toolUse: { ...start.toolUse, input: { command: originalCommand } } };
+      observe(original);
+      const parallel = collision === "before" ? original : start;
+      observe({ ...parallel, toolUse: { ...parallel.toolUse, id: "parallel" } });
+      observe({ type: "tool.command_rewritten", toolUseId: "call", originalCommand, command });
+      observe(finish);
+      expect(readPendingGhFollows()).toEqual(queued);
+    }
+  });
+
   it("protects the replacement revision and a confirmed number from late results and consumption", async () => {
     await enqueue();
     const observe = createGhCreationObserver("publisher-key");

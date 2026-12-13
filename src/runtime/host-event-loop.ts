@@ -3485,6 +3485,13 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
       if (streaming.done) {
         break;
       }
+      // An approved edit belongs to the existing call. Never project its arguments
+      // into the trace, emit a second start or disturb the pending provider envelope.
+      if (event.type === "tool.command_rewritten") {
+        observeGhCreation(event);
+        continue;
+      }
+
       if (event.type !== "turn.interrupted") streaming.currentTurnProviderAcknowledged = true;
       // The provider took the turn: only now is a restart notice written into it consumed.
       if (runtimeEventAcknowledgesTurn(event.type)) acknowledgeRuntimeRestartNotice(streaming);

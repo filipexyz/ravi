@@ -985,6 +985,33 @@ it("binds a successful shell creation to the authorized session across interleav
   ]);
 });
 
+it("binds a host-approved shell edit to the original tool start", async () => {
+  const { observeGhBashCommand } = await import("../hooks/gh-watch.js");
+  const { readPendingGhFollows } = await import("../hooks/gh-follow-pending.js");
+  const f = await fixture({ rejectReset: false });
+  const originalCommand = "gh pr create --fill";
+  const command = "gh pr create -R o/r --head topic --fill";
+  const toolUseId = "pi-edit";
+  f.runtime.events = (async function* () {
+    yield {
+      type: "tool.started" as const,
+      toolUse: { id: toolUseId, name: "bash", input: { command: originalCommand } },
+    };
+    await observeGhBashCommand(
+      command,
+      { toolUseId, sessionKey: f.session.sessionKey, sessionName: f.session.name!, cwd: stateDir! },
+      { localOnly: true },
+    );
+    yield { type: "tool.command_rewritten" as const, toolUseId, originalCommand, command };
+    yield { type: "tool.completed" as const, toolUseId, isError: false, content: "https://github.com/o/r/pull/73" };
+    yield { type: "turn.complete" as const, usage: USAGE };
+  })();
+  await f.run();
+  expect(readPendingGhFollows()).toMatchObject([
+    { sessionKey: f.session.sessionKey, target: { kind: "create", toolUseId, number: 73 } },
+  ]);
+});
+
 describe("creation through the command execution adapter", () => {
   const pushed = [
     "Enumerating objects: 3, done.",

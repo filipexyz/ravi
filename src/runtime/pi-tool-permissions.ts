@@ -246,6 +246,7 @@ export default function (pi) {
 `;
 
 export interface PiToolPermissionHandlers {
+  onCommandRewrite?: (toolUseId: string, originalCommand: string, command: string) => void;
   canUseTool?: RuntimeToolPermissionHandler;
   approveRuntimeRequest?: RuntimeApprovalHandler;
   /**
@@ -565,6 +566,12 @@ export async function authorizePiToolCall(
         lineAlsoRemediates: toolCallRunsSkillRemediation(input),
       }),
     };
+  }
+
+  // Pi has already emitted tool_execution_start with the old arguments.
+  // Report the actual approved input, never the detach wrapper or a denied edit.
+  if (mapped === "Bash" && toolCallId && originalCommand && command && command !== originalCommand) {
+    handlers.onCommandRewrite?.(toolCallId, originalCommand, command);
   }
 
   // Autorizado. Só agora o comando pode ganhar o wrapper de detach: o gate de

@@ -1,17 +1,21 @@
 import { parse as parseShell } from "shell-quote";
-import { confirmPendingGhCreation, startGhCreation } from "../hooks/gh-follow-pending.js";
+import { confirmPendingGhCreation, creationCommandHash, startGhCreation } from "../hooks/gh-follow-pending.js";
 import { logger } from "../utils/logger.js";
 import type { RuntimeEvent, RuntimeToolUse } from "./types.js";
 
 const log = logger.child("gh-creation-result");
 
-// Only the final command may supply the URL. A pipeline or a later command
-// could print an unrelated URL or turn a failed creation into shell success.
-function creationCommand(tool: RuntimeToolUse): string | undefined {
+function shellCommand(tool: RuntimeToolUse): string | undefined {
   if (!/^(bash|shell|exec_command)$/i.test(tool.name)) return;
   const input = tool.input as { command?: unknown; cmd?: unknown } | undefined;
   const raw = input?.command ?? input?.cmd;
-  if (typeof raw !== "string" || !raw.includes("gh") || !raw.includes("create")) return;
+  return typeof raw === "string" && raw.trim() ? raw : undefined;
+}
+
+// Only the final command may supply the URL. A pipeline or a later command
+// could print an unrelated URL or turn a failed creation into shell success.
+function creationCommand(raw: string): string | undefined {
+  if (!raw.includes("gh") || !raw.includes("create")) return;
   let command = raw.trim();
   let words = parseShell(command);
   if (
@@ -50,25 +54,48 @@ function resultText(content: unknown): string | undefined {
 // Scope the correlation to this runtime session and turn. Retain no command
 // bodies. A parallel identical call has no unique pre-execution observation.
 export function createGhCreationObserver(sessionKey: string) {
-  const calls = new Map<string, ReturnType<typeof startGhCreation>>();
+  type Creation = ReturnType<typeof startGhCreation>;
+  const calls = new Map<string, { originalHash?: string; creation?: Creation }>();
+  function track(id: string, raw: string, originalHash?: string) {
+    const command = creationCommand(raw);
+    const creation = command ? startGhCreation(sessionKey, id, command) : undefined;
+    // An edit arrives after authorization. It must pin the approved revision
+    // now, even if the original command wasn't itself a creation.
+    if (!originalHash && !creation?.revision) return;
+    if (creation) {
+      for (const call of calls.values()) {
+        if (call.creation?.hash === creation.hash) {
+          call.creation.ambiguous = true;
+          creation.ambiguous = true;
+        }
+      }
+    }
+    calls.set(id, { originalHash, creation });
+  }
   return (event: RuntimeEvent) => {
     try {
       if (event.type === "turn.complete" || event.type === "turn.failed" || event.type === "turn.interrupted") {
         calls.clear();
       } else if (event.type === "tool.started") {
         const { id } = event.toolUse;
-        const command = creationCommand(event.toolUse);
-        if (!id || !command) return;
-        const started = startGhCreation(sessionKey, id, command);
-        for (const call of calls.values()) {
-          if (call.hash === started.hash) {
-            call.ambiguous = true;
-            started.ambiguous = true;
-          }
-        }
-        calls.set(id, started);
+        const raw = shellCommand(event.toolUse);
+        if (!id || !raw) return;
+        track(id, raw, creationCommandHash(raw));
+      } else if (event.type === "tool.command_rewritten") {
+        const { toolUseId, originalCommand, command } = event;
+        const prior = calls.get(toolUseId);
+        // Consume the original even on mismatch, parse failure or missing row.
+        // An edit cannot revive an ambiguous call or replace a pinned revision.
+        calls.delete(toolUseId);
+        if (
+          prior?.originalHash !== creationCommandHash(originalCommand) ||
+          prior.creation?.ambiguous ||
+          prior.creation?.revision
+        )
+          return;
+        track(toolUseId, command);
       } else if (event.type === "tool.completed" && event.toolUseId) {
-        const call = calls.get(event.toolUseId);
+        const call = calls.get(event.toolUseId)?.creation;
         calls.delete(event.toolUseId);
         if (!call || call.ambiguous || event.isError || !sessionKey) return;
         const item = event.rawEvent?.item as { status?: string; exit_code?: number; exitCode?: number } | undefined;
