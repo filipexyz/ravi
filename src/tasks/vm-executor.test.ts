@@ -99,7 +99,11 @@ it("observes a lost receipt by key, including while local dispatch races", async
   // executor's promise settles first.
   const first = dispatchTask(task.id, vm);
   const local = dispatchTask(task.id, { agentId: "tester", sessionName: "local-copy" });
-  await Promise.all([expect(first).rejects.toThrow("lost reply"), expect(local).rejects.toThrow("delegated")]);
+  const outcomes = await Promise.allSettled([first, local]);
+  expect(outcomes.map((item) => item.status)).toEqual(["rejected", "rejected"]);
+  const errors = outcomes.map((item) => (item.status === "rejected" ? String(item.reason) : ""));
+  expect(errors[0]).toContain("lost reply");
+  expect(errors[1]).toContain("delegated");
   expect(getSessionByName("local-copy")).toBeFalsy();
   await expect(dispatchTask(task.id, { ...vm, input: { ...vm.input, line: 9 } })).rejects.toThrow("binding");
   expect(await dispatchTask(task.id, vm)).toMatchObject({ runId: "run-1" });
