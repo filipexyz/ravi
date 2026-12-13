@@ -1223,6 +1223,33 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
         },
       );
 
+      it("rolls back the reservation when the leased attempt cannot bind", async () => {
+        const calls: string[] = [];
+        const s = scenario({
+          partialStop: true,
+          onPublish: async (name, id) => {
+            if (name !== "other") calls.push(name + "/" + (id ?? "snapshot"));
+          },
+        });
+        ordinarySnapshot(s.now, true);
+        getDb().exec(`CREATE TEMP TRIGGER reject_binding BEFORE INSERT ON daemon_restart_orphan_publications
+          BEGIN SELECT RAISE(ABORT,'binding unavailable'); END`);
+        try {
+          await s.boot("other");
+          expect(calls).toEqual([]);
+          expect(dbListPendingRestartAcks()).toEqual([]);
+          expect(dbHasDaemonRestartResumeDelivery("new-1", sessionKey)).toBe(false);
+        } finally {
+          getDb().exec("DROP TRIGGER reject_binding");
+        }
+        await s.tick(true);
+        expect(calls).toEqual([sessionName + "/orphan:" + s.f.attemptId]);
+        expect(getRuntimeRecoveryClaimByCandidate("attempt:" + s.f.attemptId)).toMatchObject({
+          status: "applied",
+          result: { delivered: true, reasonCode: "verify_continue", restartEpoch: "new-1" },
+        });
+      });
+
       for (const task of [true, false]) {
         it.each(["withdraw", "reboot", "early", "withdraw-reboot"] as const)(
           "binds the leased orphan to its ordinary publication (%s, native task " + task + ")",
@@ -1354,6 +1381,14 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
             sessionName,
             deliveryKind: "resume",
             decisionReason: mode === "refused" ? "verify_continue" : "pending_only",
+          });
+          expect(getRuntimeRecoveryClaimByCandidate("attempt:" + s.f.attemptId)).toMatchObject({
+            status: "applied",
+            result: {
+              restartEpoch: "new-1",
+              delivered: true,
+              reasonCode: mode === "refused" ? "verify_continue" : "restart_event_delivered",
+            },
           });
           const expectedTasks = [{ owner: sessionKey, id: "lost", epoch: "new-1", reason: "reported_by_restart_turn" }];
           expect(reports()).toEqual(expectedTasks);

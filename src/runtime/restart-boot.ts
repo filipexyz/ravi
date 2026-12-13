@@ -12,6 +12,8 @@ import {
   dbReconcileRestartPublication,
   dbListPendingRestartAcks,
   dbSavePendingRestartAck,
+  dbHasRestartOrphanPublication,
+  dbSettledRestartOrphanPublications,
   type PendingRestartAck,
   dbUpdateApprovalObservations,
   dbListDeferredUpdateQueues,
@@ -27,7 +29,12 @@ import { getMainSession, getUnexpiredSession, getSession, getSessionByName } fro
 import type { MessageTarget } from "./message-types.js";
 import { hasOpenTurnApprovalForSession } from "../approval/store.js";
 import { deliverDaemonRestartSessionEvent, normalizeRestartResumeSource } from "./daemon-restart-resume.js";
-import { getRuntimeBootEpoch, getRuntimeTurnAttempt, hasLaterRuntimeTurnAttempt } from "./crash-recovery-store.js";
+import {
+  type RuntimeTurnAttemptRecord,
+  getRuntimeBootEpoch,
+  getRuntimeTurnAttempt,
+  hasLaterRuntimeTurnAttempt,
+} from "./crash-recovery-store.js";
 import {
   reportRestartTasks,
   createStoreLostBackgroundTaskDeps,
@@ -35,6 +42,7 @@ import {
 } from "./restart-background-tasks.js";
 import {
   buildOrphanedRestartTurnInput,
+  isLaterAttempt,
   createLedgerOrphanedRestartTurnDeps,
   hasOrphanedRestartTurns,
   resolveOrphanedTurnSessionNameFromStore,
@@ -76,6 +84,7 @@ export async function recoverDaemonRestart(input: {
   const publishSessionPrompt = input.publish;
   const observed = dbUpdateApprovalObservations();
   const unconfirmed = new Set<string>();
+  const leased = new Map<string, Pick<RuntimeTurnAttemptRecord, "attemptId" | "agentId" | "startedAt">>();
   const taskStore = createStoreLostBackgroundTaskDeps(publishSessionPrompt);
   function protectedApproval(key: string) {
     const at = observed.get(key);
@@ -436,11 +445,19 @@ export async function recoverDaemonRestart(input: {
         runMetadata: { restartEpoch: restartInfo?.restartEpoch ?? null },
       }),
       updatePredecessorPid: restartInfo?.updatePredecessorPid,
+      observeLease(attempt) {
+        const prior = leased.get(attempt.sessionKey);
+        if (!prior || isLaterAttempt(attempt, prior)) {
+          const { attemptId, agentId, startedAt } = attempt;
+          leased.set(attempt.sessionKey, { attemptId, agentId, startedAt });
+        }
+      },
+      hasBoundPublication: dbHasRestartOrphanPublication,
       updateState: (attempt) =>
         !restartInfo?.updatePredecessorPid && protectedApproval(attempt.sessionKey)
           ? "held"
           : updateAttemptState(attempt, restartInfo?.updatePredecessorPid, restartInfo?.restartEpoch),
-      hasDelivery,
+      hasDelivery: dbHasDaemonRestartResumeDelivery,
       resolveSessionName: resolveOrphanedTurnSessionNameFromStore,
       isTerminalTaskSession: (sessionName, taskId) =>
         shouldSkipRestartResumeForTerminalTaskSession(
@@ -453,12 +470,50 @@ export async function recoverDaemonRestart(input: {
     };
   }
 
+  // A receipt can precede the lease fence, or arrive after it in a later
+  // process. This pass only accounts for settled attempts. It cannot publish.
+  function settleOrphanPublications() {
+    if (!input.bootEpoch) return;
+    for (const { attemptId, restartEpoch, outcome } of dbSettledRestartOrphanPublications(
+      now(),
+      input.reason?.updatePredecessorPid,
+    )) {
+      const attempt = getRuntimeTurnAttempt(attemptId);
+      if (!attempt || attempt.bootEpoch === input.bootEpoch) continue;
+      const ledger = createLedgerOrphanedRestartTurnDeps(input.bootEpoch, { now, runMetadata: { restartEpoch } });
+      const { recoveryRunId } = ledger.startRecoveryRun();
+      const delivered = outcome === "confirmed";
+      const reasonCode = delivered ? "restart_event_delivered" : "restart_publication_withdrawn";
+      ledger.recordCandidate({
+        recoveryRunId,
+        attempt,
+        decision: delivered ? "ignore_stale" : "reconcile_interrupted",
+        reasonCode,
+        action: "none",
+      });
+      const claim = ledger.claimCandidate({ recoveryRunId, attempt });
+      if (claim)
+        ledger.completeClaim({
+          claimId: claim.claimId,
+          status: delivered ? "applied" : "failed",
+          result: { action: "none", reasonCode, delivered, restartEpoch },
+        });
+      ledger.completeRecoveryRun({ recoveryRunId, summary: { restartEpoch, attemptId, outcome } });
+    }
+  }
+
   async function recoverOrphanedRestartTurnsNow(restartInfo: RestartReasonInfo): Promise<OrphanedRestartTurnOutcome> {
     try {
       const outcome = await recoverOrphanedRestartTurns(
         { restartEpoch: restartInfo.restartEpoch, ...orphanedTurnScope() },
         orphanedTurnDeps(restartInfo),
       );
+      try {
+        settleOrphanPublications();
+      } catch (error) {
+        log.error("Could not settle restart publication claims", { error });
+        scheduleApprovalQueueRecovery();
+      }
       log.info("Orphaned turn recovery finished", {
         restartEpoch: restartInfo.restartEpoch,
         recoveryRunId: outcome.recoveryRunId,
@@ -594,6 +649,7 @@ export async function recoverDaemonRestart(input: {
       let retry = false;
       try {
         repairAcknowledgements();
+        settleOrphanPublications();
         const failed = new Set<string>();
         const skipped = new Set<string>();
         retry = await revisitApprovalQueues(async (snapshot) => {
@@ -766,7 +822,8 @@ export async function recoverDaemonRestart(input: {
             };
             // Commit the intent before the broker can deliver to a faster consumer.
             try {
-              dbSavePendingRestartAck(pending);
+              const attempt = !plannedUpdate && snapshot && options.kind === "active" ? leased.get(key) : undefined;
+              dbSavePendingRestartAck(pending, attempt && attempt.agentId === agentId ? attempt.attemptId : undefined);
             } catch (error) {
               throw Object.assign(new Error("Cannot reserve restart publication", { cause: error }), {
                 mayHaveRun: false,

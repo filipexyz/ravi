@@ -2882,6 +2882,16 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
     CREATE INDEX IF NOT EXISTS idx_daemon_restart_snapshots_epoch_active
       ON daemon_restart_session_snapshots(restart_epoch, non_idle, stopped_at, last_activity_at);
 
+    -- A snapshot can outlive the boot that observed a leased turn. Keep
+    -- its physical attempt binding even after the ACK journal is drained.
+    CREATE TABLE IF NOT EXISTS daemon_restart_orphan_publications (
+      attempt_id TEXT PRIMARY KEY REFERENCES runtime_turn_attempts(attempt_id) ON DELETE CASCADE,
+      restart_epoch TEXT NOT NULL REFERENCES daemon_restart_epochs(restart_epoch) ON DELETE CASCADE,
+      session_key TEXT NOT NULL,
+      outcome TEXT NOT NULL DEFAULT 'pending' CHECK(outcome IN ('pending','confirmed','withdrawn')),
+      UNIQUE(restart_epoch, session_key)
+    );
+
     CREATE TABLE IF NOT EXISTS daemon_restart_pending_acks (
       restart_epoch TEXT NOT NULL,
       session_key TEXT NOT NULL,
@@ -7869,7 +7879,27 @@ export interface PendingRestartAck {
   publicationWithdrawn?: number;
 }
 
-export function dbSavePendingRestartAck(ack: PendingRestartAck): void {
+export function dbHasRestartOrphanPublication(attemptId: string): boolean {
+  return !!getDb().query("SELECT 1 FROM daemon_restart_orphan_publications WHERE attempt_id=?").get(attemptId);
+}
+
+/** No new transport action is permitted here, even after the recovery window. */
+export function dbSettledRestartOrphanPublications(now: number, predecessorPid?: number) {
+  return getDb()
+    .query(`SELECT p.attempt_id AS attemptId, p.restart_epoch AS restartEpoch, p.outcome
+    FROM daemon_restart_orphan_publications p
+    JOIN runtime_turn_attempts a ON a.attempt_id=p.attempt_id AND a.session_key=p.session_key
+    JOIN runtime_boot_epochs b ON b.boot_epoch=a.boot_epoch
+    WHERE p.outcome IN ('confirmed','withdrawn') AND b.status='abandoned'
+    AND a.status='running' AND a.recovery_claim_id IS NULL AND a.lease_expires_at<=? AND (? IS NULL OR b.pid=?)`)
+    .all(now, predecessorPid ?? null, predecessorPid ?? null) as {
+    attemptId: string;
+    restartEpoch: string;
+    outcome: "confirmed" | "withdrawn";
+  }[];
+}
+
+export function dbSavePendingRestartAck(ack: PendingRestartAck, leasedAttemptId?: string): void {
   executeWrite(
     getDb(),
     (db) => {
@@ -7891,6 +7921,15 @@ export function dbSavePendingRestartAck(ack: PendingRestartAck): void {
         );
       if (!inserted.changes && ack.awaitingConfirmationSince != null)
         throw new Error("Restart publication already reserved");
+      if (leasedAttemptId) {
+        const bound = db
+          .prepare(`INSERT INTO daemon_restart_orphan_publications(attempt_id,restart_epoch,session_key)
+          SELECT attempt_id,?,session_key FROM runtime_turn_attempts
+          WHERE attempt_id=? AND session_key=? AND agent_id=? AND status='running' AND recovery_claim_id IS NULL
+          AND EXISTS (SELECT 1 FROM runtime_boot_epochs b WHERE b.boot_epoch=runtime_turn_attempts.boot_epoch AND b.status='active')`)
+          .run(ack.restartEpoch, leasedAttemptId, ack.sessionKey, ack.agentId);
+        if (!bound.changes) throw new Error("Leased restart attempt changed before publication");
+      }
     },
     { label: "restart_pending_ack" },
   );
@@ -7946,6 +7985,11 @@ export function dbReconcileRestartPublication(
           )
           .run(ack.restartEpoch, ack.sessionKey).changes
       ) {
+        db.prepare(
+          action === "refuse"
+            ? "DELETE FROM daemon_restart_orphan_publications WHERE restart_epoch=? AND session_key=? AND outcome='pending'"
+            : "UPDATE daemon_restart_orphan_publications SET outcome='withdrawn' WHERE restart_epoch=? AND session_key=? AND outcome='pending'",
+        ).run(ack.restartEpoch, ack.sessionKey);
         // Expiry permanently retires the automatic retry, including after a
         // backwards clock adjustment. Keep the original messages and exclusions.
         if (action === "expire" && ack.deliveryKind === "resume") {
@@ -8049,6 +8093,8 @@ export function dbCommitRestartAck(ack: PendingRestartAck, reportTasks: () => vo
         if (!prior || prior.decisionReason !== ack.decisionReason || prior.deliveryKind !== ack.deliveryKind)
           throw new Error("Restart ACK conflicts with its delivery reservation");
       }
+      db.prepare(`UPDATE daemon_restart_orphan_publications SET outcome='confirmed'
+        WHERE restart_epoch=? AND session_key=? AND outcome='pending'`).run(ack.restartEpoch, ack.sessionKey);
       db.prepare("DELETE FROM daemon_restart_pending_acks WHERE restart_epoch=? AND session_key=?").run(
         ack.restartEpoch,
         ack.sessionKey,

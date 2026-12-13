@@ -254,6 +254,8 @@ interface RecoveryPlan {
 export interface OrphanedRestartTurnDeps {
   updatePredecessorPid?: number;
   updateState?(attempt: RuntimeTurnAttemptRecord): "held" | "planned" | undefined;
+  observeLease?(attempt: RuntimeTurnAttemptRecord): void;
+  hasBoundPublication?(attemptId: string): boolean;
   now(): number;
   /** Boots that may own orphaned attempts: `active` and `abandoned`. */
   listBootEpochs(): RuntimeBootEpochRecord[];
@@ -404,6 +406,7 @@ export async function recoverOrphanedRestartTurns(
     outcome.retryAt = Math.max(outcome.retryAt ?? 0, boot.leaseExpiresAt);
   }
   for (const attempt of scan.waitingAttempts) {
+    deps.observeLease?.(attempt);
     const update = deps.updateState?.(attempt);
     if (update === "held" || (!wouldResumeWaitingAttempt(attempt) && update !== "planned")) continue;
     if (!outcome.pendingSessionKeys.includes(attempt.sessionKey)) {
@@ -441,6 +444,16 @@ export async function recoverOrphanedRestartTurns(
   // owner and eligibility at this claim, including on ordinary restarts.
   for (const attempt of [...superseded, ...newestBySession.values()]) {
     try {
+      // The reservation owns this attempt across restart epochs. Only its
+      // settled outcome can produce a claim, never a lease timer alone.
+      if (deps.hasBoundPublication?.(attempt.attemptId)) {
+        outcome.skipped.push({
+          sessionKey: attempt.sessionKey,
+          attemptId: attempt.attemptId,
+          reason: "restart_publication_bound",
+        });
+        continue;
+      }
       const { sessionName, plan } = resolve(attempt);
       deps.recordCandidate({
         recoveryRunId,
@@ -554,7 +567,8 @@ function planRecovery(
   }
 }
 
-function isLaterAttempt(candidate: RuntimeTurnAttemptRecord, current: RuntimeTurnAttemptRecord): boolean {
+type AttemptOrder = Pick<RuntimeTurnAttemptRecord, "startedAt" | "attemptId">;
+export function isLaterAttempt(candidate: AttemptOrder, current: AttemptOrder): boolean {
   return (
     candidate.startedAt > current.startedAt ||
     (candidate.startedAt === current.startedAt && candidate.attemptId > current.attemptId)
