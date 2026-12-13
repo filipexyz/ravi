@@ -1586,15 +1586,21 @@ describe("one private decision in the thread, conversation and Home", () => {
       const held = new Promise<void>((resolve) => {
         release = resolve;
       });
+      let signalStarted!: () => void;
+      const started = new Promise<void>((resolve) => {
+        signalStarted = resolve;
+      });
       const first = reconcilePrivateDecisions(scope, {
         ...client,
         updateMessage: async (input) => {
           attempts.push(input);
+          signalStarted();
           await held;
           throw new SlackApiError("chat.update", outcome, "late close", outcome === "ratelimited" ? 180000 : undefined);
         },
       });
       try {
+        await Promise.race([started, first]);
         expect(attempts).toHaveLength(1);
         const deliver = editObserver();
         await deliver("cross", event);
