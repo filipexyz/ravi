@@ -1,3 +1,4 @@
+import { isWorkPaused } from "../../runtime/work-pause.js";
 import { threadAgentWithinCaller } from "../../permissions/source/thread-agent.js";
 import { isOwnersDirectChat, resolveConnectorTurn } from "../../link/connector-turn.js";
 import { dmContactForChat } from "../../knowledge/contacts.js";
@@ -9968,6 +9969,7 @@ export class SessionCommands {
       }
     | { status: "skipped"; reason: string }
   > {
+    if (isWorkPaused(session.sessionKey)) return { status: "skipped", reason: "work paused" };
     if (!reviewAutoDispatchEnabled()) return { status: "skipped", reason: "auto-dispatch is off" };
     // Opening the reviewer is a thread creation: the caller needs that authority, not only the right to report.
     if (getContext()?.context) {
@@ -10104,6 +10106,7 @@ export class SessionCommands {
           });
           if (!lensReviewer)
             return { status: "skipped", reason: "the author's model is unknown, so another model cannot be chosen" };
+          if (isWorkPaused(session.sessionKey)) return { status: "skipped", reason: "work paused" };
           const queuedLens = await this.queueThread({
             message: buildReviewerBrief({
               target,
@@ -10153,6 +10156,7 @@ export class SessionCommands {
       });
       if (!reviewer)
         return { status: "skipped", reason: "the author's model is unknown, so another model cannot be chosen" };
+      if (isWorkPaused(session.sessionKey)) return { status: "skipped", reason: "work paused" };
       const queued = await this.queueThread({
         message: buildReviewerBrief({
           target,

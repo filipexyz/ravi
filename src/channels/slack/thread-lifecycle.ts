@@ -1,3 +1,4 @@
+import { isWorkPaused, isPendingWorkPaused } from "../../runtime/work-pause.js";
 import { threadAgentBeyondSnapshot } from "../../permissions/source/thread-agent.js";
 import { decisionHeadline } from "../../decisions/question.js";
 import { parsePullRequestRef, reviewGithubRead } from "../../handoffs/review-dispatch.js";
@@ -298,6 +299,12 @@ export async function finalizeSlackThreadCreation(
   requestId: string,
   dependencies: SlackThreadLifecycleDependencies = DEFAULT_DEPENDENCIES,
 ): Promise<FinalizeSlackThreadCreationResult> {
+  const pending = getSlackThreadLifecycle(requestId);
+  if (
+    pending &&
+    (isWorkPaused(pending.childSessionKey) || isPendingWorkPaused(pending.parentSessionKey, pending.createdAt))
+  )
+    return { status: "ignored", requestId };
   const claimId = randomUUID();
   const record = claimSlackThreadCreation({ requestId, claimId });
   if (!record) return { status: "ignored", requestId };
@@ -406,6 +413,7 @@ export async function reconcileSlackThreadLifecycle(
   }
 
   for (const record of listPendingSlackThreadParentReturns()) {
+    if (isWorkPaused(record.childSessionKey) || isWorkPaused(record.parentSessionKey)) continue;
     try {
       const delivered = await deliverSlackThreadParentReturn(record.requestId, dependencies);
       if (delivered) parentReturns++;
@@ -451,11 +459,13 @@ function buildReviewLivenessPorts(
     // Only what the runtime itself opened (its request id is the one derived from the brief) or a smoke: a thread a
     // person titled like a review is none of this rule's business.
     listLive: () =>
-      listLiveReviewThreadLifecycles().filter(
-        (record) =>
-          reviewThreadKind(record.initialPrompt) === "smoke" ||
-          isRuntimeReviewRecord(record, slackThreadRequestIdForKey),
-      ),
+      listLiveReviewThreadLifecycles()
+        .filter((record) => !isWorkPaused(record.childSessionKey) && !isWorkPaused(record.parentSessionKey))
+        .filter(
+          (record) =>
+            reviewThreadKind(record.initialPrompt) === "smoke" ||
+            isRuntimeReviewRecord(record, slackThreadRequestIdForKey),
+        ),
     readEvidence: (record) => {
       const child = record.childSessionKey;
       if (!child) return { lastActivityAt: null, turn: null, hasVerdict: false };
@@ -662,7 +672,7 @@ async function reconcileThreadTurnHealth(dependencies: SlackThreadLifecycleDepen
     const now = dependencies.now?.() ?? Date.now();
     try {
       const record = getSlackThreadLifecycle(requestId);
-      if (!record) continue;
+      if (!record || isWorkPaused(record.childSessionKey) || isWorkPaused(record.parentSessionKey)) continue;
       saveThreadTurnHealth(requestId, observeThreadTurn(record, now));
       // A thread that delivered and waits on nothing closes before the rules that chase open threads look at it.
       try {

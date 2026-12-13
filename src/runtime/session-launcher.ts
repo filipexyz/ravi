@@ -1,3 +1,4 @@
+import { holdPausedInput } from "./work-pause.js";
 import { runWithContext } from "../cli/context.js";
 import { saveMessage } from "../db.js";
 import { nats } from "../nats.js";
@@ -550,6 +551,13 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     runtimeCredentialAttempt = builtRuntimeRequest.runtimeCredentialAttempt;
     const { runtimeRequest, toolContext } = builtRuntimeRequest;
 
+    if (holdPausedInput(dbSessionKey, prompt, { admitted: true })) {
+      streamingSession.done = true;
+      if (streamingSessions.get(sessionName) === streamingSession) streamingSessions.delete(sessionName);
+      runtimeTree?.release("runtime_start_failed");
+      await abandonRuntimeStartAttempt(runtimeCredentialAttempt, "work paused before start");
+      return;
+    }
     const runtimeSession = runtimeProvider.startSession(runtimeRequest);
     markRuntimeCredentialAttemptStarted(runtimeCredentialAttempt?.attemptId);
     streamingSession.currentRuntimeCredential = runtimeCredentialAttempt;

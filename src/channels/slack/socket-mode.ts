@@ -18,6 +18,7 @@ import {
   type PlatformIdentity,
 } from "../../contacts.js";
 import { publish } from "../../nats.js";
+import { workControl } from "../../runtime/work-pause.js";
 import { publishSessionPrompt } from "../../omni/session-stream.js";
 import {
   attachChatToSession,
@@ -3722,6 +3723,9 @@ export class SlackSocketModeService {
           name: sessionName,
         },
         prompt: {
+          ...(!invocation && !isGroup && message.senderKind === "user" && !processedFiles.length
+            ? workControl(message.text)
+            : {}),
           prompt: formatSlackPrompt(
             { ...message, text: commandExpansion.content ?? promptText },
             processedFiles,

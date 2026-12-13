@@ -63,6 +63,7 @@ import {
 import type { RuntimeAbortProvenance } from "../../../runtime/session-dispatcher.js";
 import { recordRuntimeTraceEvent } from "../../../session-trace/runtime-trace.js";
 import { inspectAgentWorkspaceChanges, type WorkspaceChangeInspection } from "../../../omni/workspace-inspection.js";
+import { workControl } from "../../../runtime/work-pause.js";
 import { handleSlashCommand } from "../../../slash/index.js";
 import { logger } from "../../../utils/logger.js";
 import type { ResolvedChannelIngressRequest, ChannelIngressRequest } from "../../backend.js";
@@ -501,6 +502,9 @@ async function buildInboundPublication<TGroupMetadata extends { name?: string | 
     source,
     replyAnnouncement,
     payload: {
+      ...(!isGroup && !editInfo && !albumItem && effectiveActorMetadata.actorType === "contact"
+        ? workControl(rawText)
+        : {}),
       prompt: finalEnvelope,
       commands: commandExpansion.commands,
       source,

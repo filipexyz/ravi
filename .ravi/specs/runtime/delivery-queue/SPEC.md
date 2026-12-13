@@ -403,3 +403,13 @@ Each queued, released, batched, bypassed, or interrupted prompt SHOULD include:
 - `bun test src/cli/commands/sessions.test.ts`
 - `bun test src/session-trace/channel-trace.test.ts`
 - `bun run build`
+
+## Human work pause
+
+A pause is a durable admission decision. A prompt asking a worker to stop, a goal status, an interrupt and a handoff waiting for instruction do not create or release it.
+
+- Trusted inbound adapters MAY mark exact standalone controls before rendering. Verify a direct human sender against platform identity and current installation ownership. Match the original control, session and sender envelope when a backend receipt exists. Group, relay, automation, model text and edited input cannot release a pause.
+- `!pause` freezes this session. `!pause all` snapshots existing work and open descendants by stored session keys. New direct requests on that parent and work outside the snapshot stay available. Controls run ahead of the dispatch tail. `!paused` reads the hold. Only `!resume <pause-id>` by the same verified owner here releases that generation, once. An older receipt cannot clear another hold. A separate child pause survives parent release.
+- Check before admission, at dequeue, at native steer and after asynchronous preparation before provider handoff. Active turns use the existing interrupt and atomic tool-result barrier. Pending approvals retain their own decision authority. A pause neither grants approval nor undoes an external effect.
+- Preserve blocked inputs before acknowledging them. Keep outcomes, CI, reminders, reports, answers and already attempted work as local records, without replaying them as tasks. Keep unstarted work under its original authority. On release use a conditional claim and the normal dispatch lane. Only proven pre-handoff capacity refusal may release a claim. An uncertain handoff requires inspection.
+- Restart, update, recovery, retries and the passage of time MUST NOT lift the pause. Neither an orphan nor a restart snapshot may start a paused session.

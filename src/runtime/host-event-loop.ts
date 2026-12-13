@@ -1,3 +1,4 @@
+import { isWorkPaused } from "./work-pause.js";
 import { fireAppToolAfterHooks } from "../apps/hooks/tool-after.js";
 import { syncRuntimeSessionGoal } from "./session-goals.js";
 import { createHash } from "node:crypto";
@@ -5031,7 +5032,9 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
                 capacityDecision.delayMs,
                 streaming,
                 options.capacityRetryRuntime?.wait,
-              )) && ownsRuntimeSlot();
+              )) &&
+              ownsRuntimeSlot() &&
+              !isWorkPaused(streaming.sessionKey);
             const budgetExpired =
               (options.capacityRetryRuntime?.now?.() ?? Date.now()) - capacityDecision.state.startedAt >=
               PROVIDER_CAPACITY_MAX_ELAPSED_MS;

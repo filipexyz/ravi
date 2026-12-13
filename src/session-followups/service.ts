@@ -1,3 +1,4 @@
+import { isWorkPaused } from "../runtime/work-pause.js";
 import { publish } from "../nats.js";
 import { getLatestExternalUserMessageAt } from "../db.js";
 import { publishSessionPrompt } from "../omni/session-stream.js";
@@ -106,6 +107,7 @@ export async function runDueSessionFollowups(
 
   const runnable = listRunnableSessionFollowupRuns(now, input.runLimit ?? 50);
   for (const run of runnable) {
+    if (isWorkPaused(run.sessionKey ?? resolveRunTarget(run).sessionKey)) continue;
     const leased = leaseSessionFollowupRun(run.id, now);
     if (!leased) continue;
     result.runsProcessed += 1;
@@ -131,6 +133,7 @@ export async function runSessionFollowupNow(id: string, now = Date.now()): Promi
     failed: 0,
   };
   for (const run of runnable) {
+    if (isWorkPaused(run.sessionKey ?? resolveRunTarget(run).sessionKey)) continue;
     const leased = leaseSessionFollowupRun(run.id, now);
     if (!leased) continue;
     result.runsProcessed += 1;

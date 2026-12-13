@@ -397,3 +397,19 @@ describe("resumeRetainedStarts", () => {
 function statusItem(id: string) {
   return listLocalInboxItems({ includeArchived: true, sourceDomain: "system" }).find((item) => item.id === id)!;
 }
+
+it("does not take an old request from the inbox while its human pause is active", async () => {
+  const sessionKey = "agent:main:paused";
+  getOrCreateSession(sessionKey, "main", "/tmp", { name: "paused" });
+  const item = save("paused", { prompt: "old work" });
+  const h = harness();
+  const { applyWorkControl } = await import("./work-pause.js");
+  const pause = applyWorkControl(sessionKey, "owner", "inbound-1", "!pause");
+  await resumeRetainedStarts(h.deps);
+  expect(h.runs).toHaveLength(0);
+  expect(statusOf(item.id)).toBe("open");
+  applyWorkControl(sessionKey, "owner", "inbound-2", `!resume ${pause.id}`);
+  await resumeRetainedStarts(h.deps);
+  await resumeRetainedStarts(h.deps);
+  expect(h.runs).toHaveLength(1);
+});

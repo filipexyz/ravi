@@ -1,4 +1,5 @@
 import type { DaemonRestartDeliveryKind, DaemonRestartSessionSnapshotRecord } from "../router/router-db.js";
+import { isWorkPaused } from "./work-pause.js";
 import { logger } from "../utils/logger.js";
 import type { RuntimeTurnAuthorityEnvelope } from "./delivery-queue.js";
 import type { MessageTarget, RuntimeLaunchPrompt } from "./message-types.js";
@@ -416,6 +417,7 @@ function snapshotInterruptedAttemptId(snapshot?: DaemonRestartSessionSnapshotRec
 export type DaemonRestartSessionEventOutcome =
   | { status: "already_delivered" }
   | { status: "skipped_terminal_task" }
+  | { status: "paused" }
   | {
       status: "delivered" | "failed";
       deliveryKind: DaemonRestartDeliveryKind;
@@ -434,6 +436,7 @@ export async function deliverDaemonRestartSessionEvent(
   const { restartEpoch, sessionName, sessionKey, kind, snapshot } = input;
   const logContext = { restartEpoch, restartReason: input.reason, sessionName, sessionKey, kind };
 
+  if (isWorkPaused(sessionKey)) return { status: "paused" };
   if (deps.hasDelivery(restartEpoch, sessionKey)) {
     log.info("Restart resume event already delivered", logContext);
     return { status: "already_delivered" };

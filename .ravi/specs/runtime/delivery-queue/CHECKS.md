@@ -103,3 +103,7 @@
 - The idle-gap restart binds the notice to the chat of the session's last turn (`session-dispatcher.test.ts`, "binds the idle-gap restart notice to the chat of the session's last turn").
 - Neutralization is linear: ten hostile 64 KiB texts (prefix + spaces, tabs, zero-width or tag characters + `x`, repeated partial prefix, the phrase minus one letter repeated, each with and without a "d") take under 250 ms each (measured under 2 ms; the budget is for a loaded CI host), and a turn carrying one is delivered by the production generator in under 2 s; the backtracking pattern of `c843edf` fails it (`session-dispatcher.test.ts`, "neutralizes the runtime notice marker in linear time, whatever a contact sends").
 - Native steering neutralizes the marker in the text it sends the provider (`session-dispatcher.test.ts`, "neutralizes the runtime notice marker in the text it steers into the running turn").
+
+## Work pauses
+
+Run the focused work-pause, delivery-queue and start-admission-resume tests in CI. Check a pause while a transform awaits, a retained request, database reopen, duplicate release, spoofed sender, stale generation, nested holds, unrelated human input and simultaneous resume passes. Count both provider handoffs and parent or owner notifications.

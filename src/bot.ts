@@ -99,6 +99,7 @@ export class RaviBot {
       getStreamingSessionCount: () => this.streamingSessions.size,
       getRuntimeSessionPoolSnapshot: () => this.sessionDispatcher.getRuntimeSessionPoolSnapshot(),
       markConsumerReady: () => this.markConsumerReady(),
+      stopPausedWork: (keys) => this.sessionDispatcher.stopPausedWork(keys),
       handlePrompt: (sessionName, prompt) => this.handlePrompt(sessionName, prompt),
     });
   }

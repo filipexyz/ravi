@@ -1715,6 +1715,22 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
       updated_at INTEGER NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS work_pauses (
+      id TEXT PRIMARY KEY, root TEXT NOT NULL, owner TEXT NOT NULL, since INTEGER NOT NULL,
+      scope TEXT NOT NULL CHECK(scope IN ('here','all')), ended INTEGER
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS work_pause_root ON work_pauses(root) WHERE ended IS NULL;
+    CREATE TABLE IF NOT EXISTS work_pause_members (
+      pause_id TEXT NOT NULL REFERENCES work_pauses(id), session_key TEXT NOT NULL,
+      PRIMARY KEY(session_key, pause_id)
+    );
+    CREATE TABLE IF NOT EXISTS work_control_receipts (receipt TEXT PRIMARY KEY, result TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS work_pause_inputs (
+      receipt TEXT PRIMARY KEY, pause_id TEXT NOT NULL REFERENCES work_pauses(id), session_key TEXT NOT NULL,
+      session_created_at INTEGER, payload TEXT NOT NULL, admitted INTEGER NOT NULL, state TEXT NOT NULL
+        CHECK(state IN ('waiting','recorded','claimed','accepted'))
+    );
+    CREATE INDEX IF NOT EXISTS work_pause_waiting ON work_pause_inputs(state,pause_id);
     CREATE TABLE IF NOT EXISTS session_goals (
       session_key TEXT PRIMARY KEY REFERENCES sessions(session_key) ON DELETE CASCADE,
       goal_id TEXT NOT NULL,
@@ -12146,9 +12162,22 @@ export function getAnnounceCompaction(): boolean {
 // Database Management
 // ============================================================================
 
-/**
- * Close the database connection
- */
+/** Fixed membership from persisted ownership, never a session-name prefix. UNION also closes cycles. */
+export function dbListWorkSessionTree(root: string): string[] {
+  return (
+    getDb()
+      .query(`WITH RECURSIVE edges(parent,child) AS (
+      SELECT parent_session_key,child_session_key FROM slack_thread_lifecycle WHERE status IN ('open','starting','root_delivered','queued')
+      UNION ALL SELECT parent_session_key,child_session_key FROM automation_child_runs WHERE status='open'
+      UNION ALL SELECT parent_session_key,child_session_key FROM session_handoffs WHERE status='open'
+    ), tree(k) AS (
+      SELECT ? UNION SELECT child FROM edges JOIN tree ON parent=k WHERE child IS NOT NULL
+    ) SELECT k FROM tree`)
+      .all(root) as { k: string }[]
+  ).map((row) => row.k);
+}
+
+/** Close the database connection. */
 export function closeRouterDb(): void {
   if (routerDbState.db !== null) {
     routerDbState.db.close();

@@ -2149,3 +2149,28 @@ function surfacePrompt(prompt: string, channel: string, canonicalChatId: string,
     },
   };
 }
+
+it("a pause during asynchronous turn preparation stops the provider handoff", async () => {
+  const { applyWorkControl } = await import("./work-pause.js");
+  const session = makeStreamingSession({
+    sessionKey: "agent:test:pause-race",
+    pendingMessages: [createQueuedRuntimeUserMessage({ prompt: "queued" })],
+  });
+  let released = 0;
+  const generator = createRuntimeMessageGenerator({
+    sessionName: "pause-race",
+    session,
+    stashedMessages: new Map(),
+    afterTurnEnd: () => {
+      released++;
+    },
+    transformTurnPrompt: async ({ combinedPrompt }) => {
+      await Promise.resolve();
+      applyWorkControl(session.sessionKey, "owner", "race", "!pause");
+      return combinedPrompt;
+    },
+  });
+  expect((await generator.next()).done).toBeTrue();
+  expect(released).toBe(1);
+  expect(session.turnActive).toBeFalse();
+});

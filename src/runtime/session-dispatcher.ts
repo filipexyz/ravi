@@ -15,6 +15,8 @@ import {
 import { configStore } from "../config-store.js";
 import { interceptOwnerClaimPrompt } from "./owner-claim-intake.js";
 import { DecisionDispatchRejectedError } from "../decisions/model.js";
+import { turnHasOpenApprovalRequest } from "./delivery-queue.js";
+import { holdPausedInput, sessionKeyForWork, isWorkPaused } from "./work-pause.js";
 import { isThreadAttentionPrompt, assertThreadAttentionSession } from "./message-types.js";
 import { projectChannelRuntimeEvent } from "../channels/runtime-events.js";
 import { saveMessage } from "../db.js";
@@ -320,6 +322,7 @@ export class RuntimeSessionDispatcher {
       // normal admission (no retained slot): a full pool refuses it and the
       // hold keeps waiting instead of starting above maxConcurrentSessions.
       resume: async (sessionName) => {
+        if (isWorkPaused(sessionKeyForWork(sessionName))) return "capacity_full";
         try {
           await this.restartStashedSession(sessionName, "runtime_credential_available", {
             retainReleasedSlot: false,
@@ -376,6 +379,7 @@ export class RuntimeSessionDispatcher {
     sessionName: string,
     input: { cutoff: number; holdSince: number },
   ): Promise<void> {
+    if (isWorkPaused(sessionKeyForWork(sessionName))) return;
     const held = this.stashedMessages.get(sessionName);
     if (!held || held.length === 0) return;
     const expired = held.filter((message) => (message.queuedAt ?? input.holdSince) < input.cutoff);
@@ -1081,6 +1085,7 @@ export class RuntimeSessionDispatcher {
     // An owner claim code a person sends in a direct message is read here, before any agent
     // or debounce sees it (spec permissions/owner-claim). Everything else goes on untouched.
     if (this.takeOwnerClaim(sessionName, prompt)) return;
+    if (holdPausedInput(sessionKeyForWork(sessionName), prompt, { admitted: true })) return;
     const routerConfig = configStore.getConfig();
     const sessionEntry = getSessionByName(sessionName);
     assertThreadAttentionSession(prompt, sessionEntry);
@@ -1148,6 +1153,53 @@ export class RuntimeSessionDispatcher {
     }
 
     await this.handlePromptImmediate(sessionName, prompt);
+  }
+
+  stopPausedWork(keys: string[]): void {
+    for (const key of keys) {
+      if (!isWorkPaused(key)) continue;
+      const name = getSession(key)?.name ?? key;
+      const debounce = this.debounceStates.get(name);
+      if (debounce) {
+        for (const prompt of debounce.messages) holdPausedInput(key, prompt, { admitted: true });
+        clearTimeout(debounce.timer);
+        this.debounceStates.delete(name);
+      }
+      const deferred = this.deferredAfterTaskStarts.get(name);
+      if (deferred) {
+        for (const prompt of deferred) holdPausedInput(key, prompt, { admitted: true });
+        this.deferredAfterTaskStarts.delete(name);
+      }
+      const stash = this.stashedMessages.get(name);
+      if (stash) {
+        const remaining = stash.filter(
+          (message) =>
+            !holdPausedInput(key, message.launchPrompt ?? { prompt: message.message.content }, {
+              admitted: true,
+              receipt: message.pendingId,
+              attempted: !!message.clientMessageId || !!message.yieldedRequest || !!message.replay,
+            }),
+        );
+        if (remaining.length) this.stashedMessages.set(name, remaining);
+        else this.stashedMessages.delete(name);
+      }
+      const live = this.streamingSessions.get(name);
+      if (!live || live.done || live.starting) continue;
+      const awaitingApproval = turnHasOpenApprovalRequest(name, live);
+      const current = new Set(live.currentTurnPendingIds);
+      live.pendingMessages = live.pendingMessages.filter((message) => {
+        const attempted = !!message.pendingId && current.has(message.pendingId);
+        if (attempted && awaitingApproval) return true;
+        const held = holdPausedInput(key, message.launchPrompt ?? { prompt: message.message.content }, {
+          admitted: true,
+          attempted: (attempted && live.currentTurnHandedOff !== false) || !!message.replay || !!message.yieldedRequest,
+          receipt: message.pendingId,
+        });
+        return !held;
+      });
+      if (live.turnActive && !awaitingApproval)
+        this.abortSession({ sessionKey: key, sessionName: name }, { reason: "user_interrupt", source: "work_pause" });
+    }
   }
 
   private takeOwnerClaim(sessionName: string, prompt: RuntimeLaunchPrompt): boolean {
@@ -1242,6 +1294,7 @@ export class RuntimeSessionDispatcher {
     prompt: RuntimeLaunchPrompt,
     sessionKeyOverride?: string,
   ): Promise<void> {
+    if (holdPausedInput(sessionKeyOverride ?? sessionKeyForWork(sessionName), prompt, { admitted: true })) return;
     const heldBeforeAdmission = this.heldSkipTurnMessages.get(sessionName);
     const bootstrapBeforeAdmission = this.deferredBootstraps.get(sessionName);
     if (!prompt._resumeStashedMessages) {
@@ -1431,6 +1484,7 @@ export class RuntimeSessionDispatcher {
     if (modelBrokerPlan && prompt._modelBrokerTurnId !== modelBrokerTurnId) {
       prompt = { ...prompt, _modelBrokerTurnId: modelBrokerTurnId };
     }
+    if (holdPausedInput(canonicalSessionKey ?? sessionName, prompt, { admitted: true })) return;
     // Preflight can yield while explicit provider configuration changes.
     // The broker lease and observation override retain their higher priority.
     refreshProviderSelection();
@@ -2104,6 +2158,7 @@ export class RuntimeSessionDispatcher {
       if (!reserved) {
         return;
       }
+      if (holdPausedInput(sessionKeyForWork(sessionName), prompt, { admitted: true })) return;
       this.pendingStartSessions.delete(sessionName);
       this.startingSessions.add(sessionName);
       this.inFlightStartPrompts.set(sessionName, prompt);
@@ -3617,6 +3672,7 @@ export class RuntimeSessionDispatcher {
     sessionKey = sessionName,
   ): Promise<"accepted" | "fallback"> {
     this.assertThreadAttentionRuntime(sessionName, prompt, existing);
+    if (holdPausedInput(existing.sessionKey, prompt, { admitted: true })) return "accepted";
     if (!canUseNativeRuntimeSteer(existing, barrier, prompt)) {
       return "fallback";
     }

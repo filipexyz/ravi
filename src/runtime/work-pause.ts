@@ -1,0 +1,241 @@
+import { createHash, randomBytes } from "node:crypto";
+import { RuntimeStartCapacityError } from "./start-admission.js";
+import { getDb, dbListWorkSessionTree } from "../router/router-db.js";
+import { classifyTurnProvenance } from "./turn-provenance.js";
+import type { RuntimeLaunchPrompt } from "./message-types.js";
+
+type Pause = { id: string; root: string; owner: string; since: number; scope: "all" | "here" };
+type Result = { id?: string; reply: string; stopped?: string[]; resumed?: boolean };
+
+export function sessionKeyForWork(name: string): string {
+  return (
+    (getDb().query("SELECT session_key FROM sessions WHERE name=?").get(name) as { session_key: string } | null)
+      ?.session_key ?? name
+  );
+}
+
+function activePause(key: string): Pause | null {
+  return getDb()
+    .query(`SELECT p.* FROM work_pause_members m JOIN work_pauses p ON p.id=m.pause_id
+    WHERE m.session_key=? AND p.ended IS NULL ORDER BY (m.session_key=p.root AND p.scope='all'),p.since LIMIT 1`)
+    .get(key) as Pause | null;
+}
+
+export function isPendingWorkPaused(parent: string, createdAt: number): boolean {
+  const pause = activePause(parent);
+  return !!pause && (pause.scope === "here" || pause.root !== parent || createdAt <= pause.since);
+}
+
+export function isWorkPaused(key?: string | null): boolean {
+  return !!key && !!activePause(key);
+}
+
+// Only a raw control on a trusted inbound can become a command. Never parse a model-facing envelope.
+export function workControl(text: string): { _workControl?: string } {
+  const command = text.trim().toLowerCase();
+  return /^!(?:pause(?: all)?|paused|resume [a-f0-9]{12})$/.test(command) ? { _workControl: command } : {};
+}
+
+function describe(pause: Pause): Result {
+  const scope =
+    pause.scope === "all"
+      ? "Automação desta conversa e frentes abertas pausadas. Novos pedidos aqui continuam livres."
+      : "Trabalho desta sessão pausado.";
+  return { id: pause.id, reply: `${scope} Para retomar, envie !resume ${pause.id}.` };
+}
+
+// Called only after checking the platform sender. Both transitions and the inbound receipt commit together.
+// Overlapping pauses are independent. Releasing a parent never releases a child's earlier hold.
+export function applyWorkControl(
+  root: string,
+  owner: string,
+  receipt: string,
+  command: string,
+  now = Date.now(),
+): Result {
+  const db = getDb();
+  return db
+    .transaction((): Result => {
+      const old = db.query("SELECT result FROM work_control_receipts WHERE receipt=?").get(receipt) as {
+        result: string;
+      } | null;
+      if (old) return JSON.parse(old.result) as Result;
+      const save = (result: Result) => {
+        db.query("INSERT INTO work_control_receipts(receipt,result) VALUES(?,?)").run(
+          receipt,
+          JSON.stringify({ id: result.id, reply: result.reply }),
+        );
+        return result;
+      };
+      const here = db.query("SELECT * FROM work_pauses WHERE root=? AND ended IS NULL").get(root) as Pause | null;
+      if (command === "!paused")
+        return save(
+          here
+            ? describe(here)
+            : {
+                reply: isWorkPaused(root)
+                  ? "Pausa herdada. Consulte a conversa que iniciou a pausa."
+                  : "Nenhuma pausa ativa aqui.",
+              },
+        );
+      if (command.startsWith("!resume ")) {
+        const id = command.slice(8);
+        if (!here || here.id !== id || here.owner !== owner)
+          return save({ reply: "Essa pausa não está ativa para você aqui." });
+        const changed = db
+          .query("UPDATE work_pauses SET ended=? WHERE id=? AND root=? AND owner=? AND ended IS NULL")
+          .run(now, id, root, owner);
+        if (!changed.changes) return save({ reply: "Pausa já encerrada." });
+        const counts = db
+          .query("SELECT count(*) AS n FROM work_pause_inputs WHERE pause_id=? AND state='recorded'")
+          .get(id) as { n: number };
+        return save({
+          id,
+          resumed: true,
+          reply: `Pausa encerrada. ${counts.n} avisos ou execuções anteriores ficaram registrados, sem repetição. Pedidos pendentes seguem pela fila.`,
+        });
+      }
+      if (command !== "!pause" && command !== "!pause all") throw new Error("Invalid work control");
+      const scope = command === "!pause all" ? "all" : "here";
+      if (here && here.owner !== owner) return save({ reply: "Já existe uma pausa de outro responsável." });
+      if (here && (scope === "here" || here.scope === "all")) return save(describe(here));
+      const id = here?.id ?? randomBytes(6).toString("hex");
+      if (here) db.query("UPDATE work_pauses SET scope='all' WHERE id=?").run(id);
+      else
+        db.query("INSERT INTO work_pauses(id,root,owner,since,scope) VALUES(?,?,?,?,?)").run(
+          id,
+          root,
+          owner,
+          now,
+          scope,
+        );
+      const keys = scope === "here" ? [root] : dbListWorkSessionTree(root);
+      const insert = db.query("INSERT OR IGNORE INTO work_pause_members(pause_id,session_key) VALUES(?,?)");
+      for (const key of keys) insert.run(id, key);
+      return save({ ...describe({ id, root, owner, since: now, scope }), stopped: keys });
+    })
+    .immediate();
+}
+
+export function blockingPause(key: string, prompt: RuntimeLaunchPrompt): Pause | null {
+  const origin = prompt._turnOrigin;
+  const source =
+    prompt._slackThreadLifecycle?.childSessionKey ??
+    (origin?.producer === "session-relay" ? origin.session?.key : undefined) ??
+    prompt._observationNotice?.sourceSessionKey ??
+    prompt._observation?.sourceSessionKey;
+  if (source && source !== key) {
+    const from = activePause(source);
+    if (
+      from &&
+      !(
+        from.scope === "all" &&
+        source === from.root &&
+        origin?.producer === "session-relay" &&
+        (origin.action === "send" || origin.action === "execute" || origin.action === "ask")
+      )
+    )
+      return from;
+  }
+  const pause = activePause(key);
+  if (!pause) return null;
+  if (
+    pause.scope === "all" &&
+    pause.root === key &&
+    source &&
+    source !== key &&
+    !isWorkPaused(source) &&
+    getDb().query("SELECT 1 FROM sessions WHERE session_key=? AND created_at>?").get(source, pause.since)
+  )
+    return null;
+  // Only fresh direct human requests on the orchestrator are outside a snapshot of its previous work.
+  if (
+    pause.scope === "all" &&
+    pause.root === key &&
+    prompt.context &&
+    prompt.context.timestamp > pause.since &&
+    !prompt._decisionDeliveryId &&
+    !prompt._taskAssignmentId &&
+    !prompt._turnOrigin &&
+    !prompt._slackThreadLifecycle &&
+    classifyTurnProvenance({ prompt }).origin === "human"
+  )
+    return null;
+  return pause;
+}
+
+export function workInputRecorded(receipt: string): boolean {
+  return !!getDb().query("SELECT 1 FROM work_pause_inputs WHERE receipt=?").get(receipt);
+}
+
+// Keep the exact envelope locally, including its original authority. Never replay a notification as an instruction,
+// a restart prompt as new work, or an action already handed to a provider.
+export function holdPausedInput(
+  key: string,
+  prompt: RuntimeLaunchPrompt,
+  opts: { receipt?: string; attempted?: boolean; admitted?: boolean } = {},
+): boolean {
+  const pause = blockingPause(key, prompt);
+  if (!pause) return false;
+  const origin = prompt._turnOrigin;
+  const notice =
+    opts.attempted ||
+    prompt._daemonRestartResume ||
+    prompt._resumeStashedMessages ||
+    prompt._trigger ||
+    prompt._cron ||
+    prompt._heartbeat ||
+    prompt._sessionFollowup ||
+    prompt._observation ||
+    prompt._observationNotice ||
+    prompt._jobOutcome ||
+    prompt._taskRuntime ||
+    prompt._backgroundTask ||
+    (prompt._slackThreadLifecycle && origin?.action !== "session.bootstrap") ||
+    (origin?.producer === "session-relay" && ["answer", "inform"].includes(origin.action)) ||
+    (origin?.producer === "channel" && origin.action === "session.return");
+  const payload = JSON.stringify(prompt);
+  const receipt =
+    (opts.receipt && opts.receipt.startsWith("runtime-start:") ? opts.receipt : undefined) ??
+    createHash("sha256")
+      .update(JSON.stringify([pause.id, key, opts.receipt, payload]))
+      .digest("hex");
+  getDb()
+    .query(`INSERT OR IGNORE INTO work_pause_inputs(receipt,pause_id,session_key,payload,state,admitted,session_created_at)
+    VALUES(?,?,?,?,?,?,(SELECT created_at FROM sessions WHERE session_key=?))`)
+    .run(receipt, pause.id, key, payload, notice ? "recorded" : "waiting", opts.admitted ? 1 : 0, key);
+  return true;
+}
+
+type HeldInput = { receipt: string; session_key: string; name: string; payload: string; admitted: number };
+export async function drainReleasedWork(
+  run: (name: string, prompt: RuntimeLaunchPrompt, admitted: boolean, key: string) => Promise<void>,
+): Promise<void> {
+  const db = getDb();
+  const rows = db
+    .query(`SELECT i.*,s.name FROM work_pause_inputs i JOIN work_pauses p ON p.id=i.pause_id
+    JOIN sessions s ON s.session_key=i.session_key AND s.created_at=i.session_created_at WHERE p.ended IS NOT NULL AND i.state='waiting'
+    AND NOT EXISTS (SELECT 1 FROM work_pause_members m JOIN work_pauses a ON a.id=m.pause_id
+      WHERE m.session_key=i.session_key AND a.ended IS NULL)
+    ORDER BY i.rowid LIMIT 100`)
+    .all() as HeldInput[];
+  for (const row of rows) {
+    const prompt = JSON.parse(row.payload) as RuntimeLaunchPrompt;
+    if (blockingPause(row.session_key, prompt)) continue;
+    delete prompt._modelBrokerTurnId;
+    if (
+      !db.query("UPDATE work_pause_inputs SET state='claimed' WHERE receipt=? AND state='waiting'").run(row.receipt)
+        .changes
+    )
+      continue;
+    // A crash or uncertain handoff stays claimed for inspection, never a blind retry.
+    try {
+      await run(row.name ?? row.session_key, prompt, !!row.admitted, row.session_key);
+    } catch (error) {
+      if (!(error instanceof RuntimeStartCapacityError)) throw error;
+      db.query("UPDATE work_pause_inputs SET state='waiting' WHERE receipt=? AND state='claimed'").run(row.receipt);
+      break;
+    }
+    db.query("UPDATE work_pause_inputs SET state='accepted' WHERE receipt=?").run(row.receipt);
+  }
+}

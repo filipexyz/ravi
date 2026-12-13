@@ -12,6 +12,9 @@ import {
 import { admitTaskDispatch } from "../tasks/dispatch-admission.js";
 import { admitDecisionAnswer } from "../decisions/delivery.js";
 import { admitThreadAttention } from "../channels/slack/thread-attention-admission.js";
+import { drainReleasedWork, holdPausedInput, sessionKeyForWork, workInputRecorded } from "./work-pause.js";
+import { consumeWorkControl } from "./work-control.js";
+import { projectChannelRuntimeEvent } from "../channels/runtime-events.js";
 import { StringCodec, type JsMsg } from "nats";
 import { getNats, nats } from "../nats.js";
 import {
@@ -44,6 +47,7 @@ export interface RuntimePromptSubscriptionOptions {
   /** How often saved capacity refusals are retried; 0 disables the timer (tests drive it by hand). */
   retainedStartResumeIntervalMs?: number;
   markConsumerReady(): void;
+  stopPausedWork?(keys: string[]): void;
   handlePrompt(sessionName: string, prompt: RuntimeLaunchPrompt): Promise<void>;
 }
 
@@ -175,6 +179,11 @@ export class RuntimePromptSubscription {
               break;
             }
 
+            // A human control cannot wait behind the work it stops, including retries in a busy lane.
+            if (prompt._workControl) {
+              await this.acceptControl(sessionName, prompt, msg);
+              continue;
+            }
             // Receipt is independent of both pool capacity and the session dispatch tail.
             // Keep event publication ordered before a possible immediate rejection.
             const receipt = this.emitPromptReceipt(sessionName, prompt);
@@ -217,6 +226,44 @@ export class RuntimePromptSubscription {
         setTimeout(() => this.subscribe(), 1000);
       }
     }
+  }
+
+  private async acceptControl(sessionName: string, prompt: RuntimeLaunchPrompt, msg: JsMsg): Promise<void> {
+    try {
+      const result = consumeWorkControl(sessionName, prompt);
+      if (result?.stopped) this.options.stopPausedWork?.(result.stopped);
+      if (result?.resumed) this.drainReleased();
+      if (result && prompt.source) {
+        await nats.emit(`ravi.session.${sessionName}.response`, {
+          response: result.reply,
+          target: prompt.source,
+          _emitId: result.receipt,
+          _pid: process.pid,
+          _v: 2,
+        });
+        if (prompt._channelBackend)
+          await projectChannelRuntimeEvent({
+            metadata: prompt._channelBackend,
+            event: { type: "turn.complete", usage: { inputTokens: 0, outputTokens: 0 } },
+          });
+      }
+      msg.ack();
+    } catch (error) {
+      log.error("Could not commit or acknowledge work control", { sessionName, error });
+      msg.nak(PROMPT_DISPATCH_RETRY_DELAY_MS);
+    }
+  }
+
+  private drainReleased(): void {
+    void drainReleasedWork((name, prompt, admitted, key) =>
+      this.runInSessionLane(name, async () => {
+        if (sessionKeyForWork(name) !== key) throw new Error("Held work target changed in dispatch lane");
+        if (holdPausedInput(key, prompt, { admitted })) return;
+        const run = (accepted: RuntimeLaunchPrompt) => this.handlePromptWithCapacityRetry(name, accepted);
+        if (admitted) await run(prompt);
+        else await this.admitAndRun(name, prompt, run);
+      }),
+    ).catch((error) => log.error("Held work dispatch failed", { error }));
   }
 
   private emitRuntimeSessionPoolGauge(snapshot: RuntimeSessionPoolSnapshot | undefined): void {
@@ -304,6 +351,7 @@ export class RuntimePromptSubscription {
     if (intervalMs <= 0 || this.resumeTimer) return;
     this.resumeTimer = setInterval(() => {
       if (!this.options.isRunning() || !this.active) return;
+      this.drainReleased();
       void this.resumeRetainedStarts().catch((error) => log.warn("Retained start resume pass failed", { error }));
     }, intervalMs);
     this.resumeTimer.unref?.();
@@ -390,6 +438,10 @@ export class RuntimePromptSubscription {
       `${info?.stream ?? SESSION_STREAM}:${info?.streamSequence ?? "unknown"}:${info?.timestampNanos ?? "unknown"}`,
     );
     // A redelivery after the inbox commit (e.g. a lost ACK) must not execute it.
+    if (workInputRecorded(key)) {
+      msg.ack();
+      return;
+    }
     const retained = findRejectedRuntimeStart(key);
     if (retained) {
       msg.ack();
@@ -400,6 +452,10 @@ export class RuntimePromptSubscription {
       return;
     }
     try {
+      if (holdPausedInput(sessionKeyForWork(sessionName), prompt, { receipt: key })) {
+        msg.ack();
+        return;
+      }
       // Keep the transport work item unacknowledged until the dispatcher has accepted
       // it. Provider/bootstrap failures can happen before a turn exists, so
       // acknowledging earlier loses the only retryable copy.

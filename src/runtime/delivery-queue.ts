@@ -1,3 +1,4 @@
+import { holdPausedInput } from "./work-pause.js";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { type ApprovalRequestType, openApprovalRequestTypesForCaller } from "../approval/store.js";
@@ -792,7 +793,7 @@ export function shouldInterruptRuntimeForIncoming(
   return { interrupt: true, reason: "response" };
 }
 
-function turnHasOpenApprovalRequest(sessionName: string, session: RuntimeHostStreamingSession): boolean {
+export function turnHasOpenApprovalRequest(sessionName: string, session: RuntimeHostStreamingSession): boolean {
   return turnOpenApprovalRequestTypes(sessionName, session).length > 0;
 }
 
@@ -1037,6 +1038,14 @@ export async function* createRuntimeMessageGenerator({
   }
 
   while (!session.done) {
+    session.pendingMessages = session.pendingMessages.filter(
+      (message) =>
+        !holdPausedInput(session.sessionKey, message.launchPrompt ?? { prompt: message.message.content }, {
+          receipt: message.pendingId,
+          admitted: true,
+          attempted: !!message.replay || !!message.yieldedRequest,
+        }),
+    );
     const deliverable = getDeliverableRuntimeMessages(sessionName, session);
 
     if (deliverable.length === 0) {
@@ -1148,6 +1157,7 @@ export async function* createRuntimeMessageGenerator({
     for (const message of deliverable) {
       message.clientMessageId = clientMessageId;
     }
+    session.currentTurnHandedOff = false;
     session.currentTurnPendingIds = [...yieldedIds];
     session.currentTurnCorrelationIds = collectCorrelationIds(deliverable);
     session.currentTurnSuperseded = false;
@@ -1302,6 +1312,25 @@ export async function* createRuntimeMessageGenerator({
       }
       session.pendingCapacityRetry = undefined;
       session.capacityRetrySnapshotSaved = false;
+      // The transform, durable trace and restored capacity wait all yield. Recheck every atom at handoff.
+      if (
+        session.done ||
+        deliverable
+          .map((message) =>
+            holdPausedInput(session.sessionKey, message.launchPrompt ?? { prompt: message.message.content }, {
+              receipt: message.pendingId,
+              admitted: true,
+              attempted: !!message.replay,
+            }),
+          )
+          .some(Boolean)
+      ) {
+        settlePromptTransform(sessionName, promptTransform, "release", "work paused");
+        endTurn();
+        session.turnActive = false;
+        session.onTurnComplete = null;
+        return;
+      }
       settlePromptTransform(sessionName, promptTransform, "commit");
       // Not consumed here: the adapter can still fail before it sends the prompt. The host consumes it on the
       // provider's first event for this turn (`acknowledgeRuntimeRestartNotice`); a turn that fails to prepare,
@@ -1309,6 +1338,7 @@ export async function* createRuntimeMessageGenerator({
       session.restartNoticeInFlight = restartNotice
         ? { notices: restartNotices, sessionName, notice: restartNotice }
         : undefined;
+      session.currentTurnHandedOff = true;
       yield {
         type: "user" as const,
         message: { role: "user" as const, content: promptContent },

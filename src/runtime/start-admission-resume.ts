@@ -1,3 +1,4 @@
+import { blockingPause } from "./work-pause.js";
 import { getDb } from "../router/router-db.js";
 import { getSession } from "../router/sessions.js";
 import {
@@ -269,6 +270,7 @@ export async function resumeRetainedStarts(deps: RetainedStartResumeDeps): Promi
     const now = clock();
     const decision = classifyRetainedStart(item, now, ttlMs);
     const { envelope, ...report } = decision;
+    if (envelope && blockingPause(envelope.sessionKey, envelope.prompt)) continue;
     if (decision.outcome !== "resumed" || !envelope) {
       await closeUnrunnable(deps, item, decision, now, ttlMs);
       decisions.push(report);
@@ -287,6 +289,7 @@ export async function resumeRetainedStarts(deps: RetainedStartResumeDeps): Promi
     try {
       await inLane(target.sessionName, async () => {
         // Live work queued ahead of this request may have started a turn, or the TTL may have passed while waiting.
+        if (blockingPause(envelope.sessionKey, envelope.prompt)) return;
         const laneNow = clock();
         const fresh = classifyRetainedStart(item, laneNow, ttlMs);
         if (fresh.outcome !== "resumed") {

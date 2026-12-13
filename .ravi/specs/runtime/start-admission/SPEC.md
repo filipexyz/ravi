@@ -47,3 +47,5 @@ normative: true
 - Cold starts MUST NOT ACK a debounce buffer before admission. A refused attempt MUST restore any held skip-turn/bootstrap context it consumed while composing that attempt.
 - Defensive queued-start expiry MUST reject to the transport caller, never resolve as successful acceptance. Its watchdog uses `RAVI_RUNTIME_PENDING_START_TIMEOUT_MS`, default 30 seconds, independently of idle TTL. This bounds anomalous waiting to one liveness interval rather than a cache residency window; it does not enable waiting for pool capacity.
 - Receipt/presence MUST be emitted before waiting on a per-session dispatch tail, and MUST NOT require a pool slot. Refusal/failure MUST clear it. Background/skip-turn suppression remains enforced.
+
+A human work pause (runtime/delivery-queue) takes precedence over the automatic pass. Test the stored target before closing a retained request and again inside its dispatch lane before claiming. A paused item MUST NOT consume capacity or block other sessions. The ordinary age and supersession checks still apply after release.

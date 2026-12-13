@@ -140,3 +140,5 @@ Pattern: a backlog nobody could see. On 11/12 the `main` session had 134 open wa
   - The runtime-review identity (`isRuntimeReviewRecord`) can be forged with `create-thread --idempotency-key review:<repo>#<n>@<sha>`. The thread audit only reads, so it adds no authority to a forged identity.
   - `src/threads/wait-reconcile.ts` reads the PR a thread wait names without this follow check (security N4). This predates #1435 and is not covered here.
   - The audit reports existing mismatches as `target-conflict`. A new runtime review merge wait is refused before delivery if its target differs from the brief.
+
+A human work pause (runtime/delivery-queue) on either end suspends reminder and escalation eligibility. Exclude these waits from sibling lists too. Preserve the original wait and its receipts. The 15 and 45 minute clocks cannot authorize a wake. Review dispatch and automatic replacement MUST respect the pause, including after asynchronous evidence reads.
