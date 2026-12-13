@@ -1,3 +1,6 @@
+import { resolveRuntimePendingStartTimeoutMs } from "./session-pool.js";
+import { dbRecordDaemonRestartSessionSnapshot, dbUpsertDaemonRestartEpoch } from "../router/router-db.js";
+import { buildDaemonRestartResumePrompt } from "./daemon-restart-resume.js";
 import { DecisionDispatchRejectedError } from "../decisions/model.js";
 import { closeSessionStore } from "../router/sessions.js";
 import { closeRouterDb, getDb } from "../router/router-db.js";
@@ -725,6 +728,103 @@ describe("RuntimePromptSubscription", () => {
     },
   );
 
+  it("keeps a live first instruction durable until the producer opens", async () => {
+    const h = bootstrapHarness();
+    h.full = false;
+    h.waiting = true;
+    await h.deliver(h.root, 1);
+    await h.deliver(h.follow, 2);
+    await h.subscription.resumeRetainedStarts();
+    expect(h.attempts).toEqual([]);
+    h.waiting = false;
+    await h.subscription.resumeRetainedStarts();
+    await h.deliver(h.root, 1);
+    expect(h.executed).toEqual([h.root, h.follow]);
+  });
+
+  it("confirms a run already gone from the pool by the exact adapter yield", async () => {
+    const h = bootstrapHarness();
+    await h.deliver(h.root, 1);
+    await h.deliver(h.follow, 2);
+    h.confirmed = false;
+    h.full = false;
+    h.onAccepted = (prompt) => {
+      const id = prompt[bootstrapBinding]?.receipt;
+      if (id)
+        recordLocalInboxSystemEvent(id, "bootstrap_yielded", {
+          sessionKey: "child",
+          runId: "ended",
+          pendingId: id,
+          attemptId: "first",
+        });
+    };
+    await h.subscription.resumeRetainedStarts();
+    expect(h.executed).toEqual([h.root, h.follow]);
+  });
+
+  it("restores an older queued supplement ahead of the snoozed inbox head", async () => {
+    const h = bootstrapHarness();
+    await h.deliver(h.root, 1);
+    await h.deliver(h.follow, 2);
+    const root = admissionInbox.retainedBootstrap("child")!;
+    const later = listLocalInboxItems().find((i) => i.metadata.waitingForBootstrap)!;
+    markLocalInboxItem(later.id, "snoozed");
+    h.full = false;
+    await h.subscription.resumeRetainedStarts();
+    const now = Date.now();
+    const restartEpoch = "queued";
+    dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: now });
+    const original = { prompt: "older relay" };
+    dbRecordDaemonRestartSessionSnapshot({
+      restartEpoch,
+      sessionName: "child",
+      sessionKey: "child",
+      activity: "queued",
+      nonIdle: true,
+      stoppedAt: now,
+      lastActivityAt: now,
+      pendingMessages: [
+        {
+          ...createQueuedRuntimeUserMessage(original),
+          bootstrapInput: { original, dependency: root.receipt },
+          retainedSupplement: true,
+        },
+      ],
+    });
+    const wake = buildDaemonRestartResumePrompt({
+      restartEpoch,
+      reason: "test",
+      sessionKey: "child",
+      mode: "continue",
+    });
+    await h.deliver(wake, 3);
+    expect(h.executed.at(-1)?._daemonRestartResume?.pendingOnly).toBe(true);
+    expect(listLocalInboxItems()).toHaveLength(1);
+    expect(peekLocalInboxItem(later.id)?.status).toBe("snoozed");
+  });
+
+  it.each([false, true])("respects a forced transfer cutoff, later turn=%s", async (newer) => {
+    const h = bootstrapHarness();
+    await h.deliver(h.root, 1);
+    const original = listLocalInboxItems()[0]!;
+    const now = Date.now();
+    getDb()
+      .prepare("UPDATE inbox_items SET occurred_at=? WHERE id=?")
+      .run(now - 2000, original.id);
+    const turn = getDb().prepare(
+      "INSERT INTO session_turns (turn_id,session_key,status,started_at,updated_at,run_id) VALUES (?,'child','complete',?,?,'prior')",
+    );
+    turn.run("prior", now - 1000, now);
+    const cli = new SessionRetainedCommands({
+      publishSessionPrompt: async (name, envelope) => h.deliver(envelope as unknown as RuntimeLaunchPrompt, 2, name),
+    });
+    await cli.resume(original.id, true, true, true);
+    if (newer) turn.run("later", Date.now() + 1, Date.now() + 1);
+    h.full = false;
+    await h.subscription.resumeRetainedStarts();
+    expect(h.executed).toEqual(newer ? [] : [h.root]);
+  });
+
   it("waits for the actual bootstrap run even when a human could overtake a pending provider pull", async () => {
     const h = bootstrapHarness();
     await h.deliver(h.root, 1);
@@ -877,6 +977,7 @@ describe("RuntimePromptSubscription", () => {
             "INSERT INTO session_turns (turn_id,session_key,status,started_at,updated_at,run_id) VALUES ('late',?,'running',?,?,'root-run')",
           )
           .run(name, now, now);
+        h.confirmYield(name);
       }
       await h.subscription.resumeRetainedStarts();
       expect(h.executed).toEqual(claimed ? [fresh] : [h.root, fresh]);
@@ -948,7 +1049,7 @@ describe("RuntimePromptSubscription", () => {
     markLocalInboxItem(first.id, "assigned", { eventType: "resume_claimed" });
     if (status === "seen") markLocalInboxItem(first.id, "seen");
     expect(admissionInbox.firstBootstrapDependent(String(first.metadata.waitingForBootstrap))?.id).toBe(first.id);
-    const before = Date.now() - 120_000;
+    const before = Date.now() - resolveRuntimePendingStartTimeoutMs() - 1;
     getDb()
       .prepare("UPDATE inbox_item_events SET created_at=? WHERE item_id=? AND event_type='resume_claimed'")
       .run(before, first.id);
@@ -1406,7 +1507,7 @@ function bootstrapHarness() {
     return new RuntimePromptSubscription({
       isRunning: () => true,
       canAcceptPrompt: () => !h.fenced,
-      bootstrapState: () => (h.cancelled ? "cancelled" : "active"),
+      bootstrapState: () => (h.cancelled ? "cancelled" : h.waiting ? "waiting" : "active"),
       bootstrapRunId: () => (h.confirmed ? "root-run" : undefined),
       getStreamingSessionCount: () => 12,
       markConsumerReady: () => {},
@@ -1451,6 +1552,7 @@ function bootstrapHarness() {
     uncertain: false,
     cancelled: false,
     confirmed: true,
+    waiting: false,
     delayTurn: false,
     fenced: false,
     subscription: create(),

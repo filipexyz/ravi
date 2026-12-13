@@ -94,6 +94,31 @@ describe("ravi sessions retained", () => {
     expect(listLocalInboxEvents(item.id).some((e) => e.eventType === "resume_requeue_claimed")).toBe(false);
   });
 
+  it("shows deferred dependents and preserves their snooze when inspected", () => {
+    const root = preserveRejectedRuntimeStart({
+      key: "first",
+      sessionName: "child",
+      prompt: {
+        prompt: "first",
+        _turnOrigin: buildChannelTurnOrigin("session.bootstrap", { type: "agent", id: "owner" }, "ctx"),
+      },
+    }).item;
+    const saved = preserveRejectedRuntimeStart({
+      key: "second",
+      sessionName: "child",
+      waitingForBootstrap: root.id,
+      prompt: { prompt: "second" },
+    }).item;
+    expect(
+      command()
+        .cmd.list(true)
+        .items.find((i) => i.itemId === saved.id)?.plan,
+    ).toBe("deferred");
+    const snoozedUntil = Date.now() + 30000;
+    markLocalInboxItem(saved.id, "snoozed", { snoozedUntil });
+    expect(readLocalInboxItem(saved.id).item).toMatchObject({ status: "snoozed", snoozedUntil });
+  });
+
   it("lists saved refusals oldest first with what the daemon will do", () => {
     const old = save("a", "velho");
     getDb()

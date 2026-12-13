@@ -1,5 +1,6 @@
 import { DecisionDispatchRejectedError } from "../decisions/model.js";
 import { isDeepStrictEqual } from "node:util";
+import { listLocalInboxEvents } from "../inbox/local-db.js";
 import { dbGetDaemonRestartPendingMessages } from "../router/router-db.js";
 import type { RuntimeUserMessage } from "./host-session.js";
 import { getSessionByName } from "../router/sessions.js";
@@ -379,6 +380,16 @@ export class RuntimePromptSubscription {
           const bootstrapPendingId = this.options.bootstrapHeldInput?.(sessionName, prompt);
           if (bootstrapRunId) return { bootstrapRunId, bootstrapPendingId };
           if (bootstrapPendingId) return { bootstrapPendingId };
+          // A short-lived run may already have left the pool. The host assigned
+          // this receipt as the pending ID before starting the adapter.
+          const yielded = listLocalInboxEvents(item.id).find(
+            (event) =>
+              event.eventType === "bootstrap_yielded" &&
+              event.payload.sessionKey === key &&
+              event.payload.pendingId === item.id &&
+              typeof event.payload.attemptId === "string",
+          );
+          if (yielded) return { bootstrapPendingId: item.id };
           throw new Error("Session bootstrap handoff not confirmed");
         }
       },
@@ -476,6 +487,15 @@ export class RuntimePromptSubscription {
     const bootstrap = isBootstrap(prompt);
     if (bootstrap) {
       const incoming = this.options.bootstrapState?.(sessionKey, prompt);
+      if (incoming === "waiting" && !root) {
+        const { item } = preserveRejectedRuntimeStart({ key, sessionName, prompt });
+        msg.ack();
+        await this.emitAdmissionRejected(sessionName, prompt, "waiting_for_bootstrap", {
+          receipt: item.id,
+          retainedBy: "inbox",
+        });
+        return;
+      }
       if (incoming === "cancelled" || incoming === "retired") {
         msg.ack();
         await this.emitAdmissionRejected(sessionName, prompt, "invalid_bootstrap");
@@ -503,6 +523,8 @@ export class RuntimePromptSubscription {
         !isThreadAttentionPrompt(prompt) &&
         dbGetDaemonRestartPendingMessages(restart.restartEpoch, sessionKey).some((raw) => {
           const message = raw as RuntimeUserMessage | null;
+          // A transferred supplement was already ahead of the current inbox head.
+          if (root.admitted && message?.bootstrapInput?.dependency === root.receipt && message.pendingId) return true;
           return (
             message?.bootstrapInput?.receipt === root.item.id && message.pendingId && message.pendingId === root.heldId
           );
@@ -547,7 +569,13 @@ export class RuntimePromptSubscription {
           sessionName,
           prompt,
           ...(bootstrap
-            ? { bootstrapTransfer: { receipt: root.receipt, since: root.since } }
+            ? {
+                bootstrapTransfer: {
+                  receipt: root.receipt,
+                  since: root.since,
+                  forcedTransferAt: root.forcedTransferAt,
+                },
+              }
             : { waitingForBootstrap: root.receipt }),
         });
         msg.ack();

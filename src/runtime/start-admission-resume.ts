@@ -217,7 +217,8 @@ export function classifyRetainedStart(
   };
   if (!envelope) return { ...base, outcome: "invalid", reason: "saved envelope is missing session or prompt" };
   if (now - refusedAt(item) > ttlMs) return { ...base, outcome: "expired" };
-  if (sessionTurnStartedAfter(envelope.sessionKey, refusedAt(item), item.id)) return { ...base, outcome: "superseded" };
+  const cutoff = typeof item.metadata.forcedTransferAt === "number" ? item.metadata.forcedTransferAt : refusedAt(item);
+  if (sessionTurnStartedAfter(envelope.sessionKey, cutoff, item.id)) return { ...base, outcome: "superseded" };
   return { ...base, outcome: "resumed" };
 }
 

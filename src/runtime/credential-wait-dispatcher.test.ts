@@ -4,7 +4,8 @@ import { getRuntimeTurnAttempt } from "./crash-recovery-store.js";
 import { buildDaemonRestartResumePrompt } from "./daemon-restart-resume.js";
 import { dbUpsertDaemonRestartEpoch } from "../router/router-db.js";
 import { preserveRejectedRuntimeStart, retainedBootstrap } from "./start-admission-inbox.js";
-import { listLocalInboxItems, markLocalInboxItem } from "../inbox/local-db.js";
+import { getRecentHistory } from "../db.js";
+import { listLocalInboxItems, markLocalInboxItem, recordLocalInboxSystemEvent } from "../inbox/local-db.js";
 import { bootstrapBinding, type RuntimeLaunchPrompt } from "./message-types.js";
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { writeCachedActorBinding } from "../cloud-auth/actor-bindings.js";
@@ -251,9 +252,11 @@ describe("a session whose start finds the credential pool empty", () => {
         return prompt;
       });
       const start = spyOn(dispatcher, "startStreamingSession").mockResolvedValue();
+      dispatcher.heldSkipTurnMessages.set("main", ["independent"]);
       try {
         await expect(dispatcher.handlePrompt("main", liveRoot)).rejects.toThrow("Session bootstrap was cancelled");
         expect(start).not.toHaveBeenCalled();
+        expect(dispatcher.heldSkipTurnMessages.get("main")).toEqual(["independent"]);
       } finally {
         dispatcher.stopPoolReclaimer();
       }
@@ -381,6 +384,9 @@ describe("a session whose start finds the credential pool empty", () => {
         const input = await generator.next();
         expect(input.value?.message.content).toContain(cancel ? "fresh" : root.prompt);
         expect(prepared.some((text) => text.includes("old relay"))).toBe(false);
+        const history = getRecentHistory("main");
+        expect(history.some((row) => row.content.includes("old relay"))).toBe(false);
+        expect(history.some((row) => row.content.includes("original"))).toBe(!cancel || mode === "cancel relay");
         expect(aborted).toEqual(mode === "cancel during prepare" ? ["attempt"] : []);
         if (retained) expect(retainedBootstrap(SESSION_KEY)?.admitted).toBe(!cancel || mode === "cancel relay");
         expect(session.pendingMessages).toHaveLength(1);
@@ -393,6 +399,30 @@ describe("a session whose start finds the credential pool empty", () => {
       }
     },
   );
+
+  it.each([false, true])("revalidates a retained no-turn note before merging it, retired=%s", async (retired) => {
+    let closed = false;
+    const dispatcher = heldDispatcher(() => (closed ? "retired" : "active"));
+    const saved = preserveRejectedRuntimeStart({ key: "root", sessionName: "main", prompt: liveRoot }).item;
+    markLocalInboxItem(saved.id, "done", { eventType: "resume_resumed", payload: { bootstrapRunId: "first" } });
+    recordLocalInboxSystemEvent(saved.id, "bootstrap_yielded", {
+      sessionKey: SESSION_KEY,
+      runId: "first",
+      pendingId: "A",
+    });
+    try {
+      await dispatcher.handlePrompt("main", { prompt: "old note", _skipTurn: true }, saved.id);
+      closed = retired;
+      const start = spyOn(dispatcher, "startStreamingSession").mockResolvedValue();
+      await dispatcher.handlePrompt("main", { prompt: "fresh" });
+      expect(start).toHaveBeenCalledTimes(1);
+      const prompt = start.mock.calls[0]![1];
+      expect((prompt._runtimePrompt ?? prompt.prompt).includes("old note")).toBe(!retired);
+      expect(getRecentHistory("main").some((row) => row.content.includes("old note"))).toBe(false);
+    } finally {
+      dispatcher.stopPoolReclaimer();
+    }
+  });
 
   it.each(["resume", "cancel", "restart", "archive", "closed restart"])(
     "checks the exact first input after a credential hold, %s",
@@ -466,6 +496,13 @@ describe("a session whose start finds the credential pool empty", () => {
           deliveryBarrier: "after_tool" as const,
         };
         recovery.startTurnAttempt({ ...attempt, turnId: "other", runId: "unrelated", pendingIds: ["other"] });
+        recordLocalInboxSystemEvent(saved.id, "bootstrap_yielded", {
+          sessionKey: SESSION_KEY,
+          runId: "recovery",
+          pendingId: "other",
+          attemptId: "unrelated",
+        });
+        expect(retainedBootstrap(SESSION_KEY)?.admitted).toBe(false);
         await subscription.resumeRetainedStarts();
         expect(ran).toEqual([root]);
         // The fake provider consumes the actual waiter stash with the production generator.

@@ -4,6 +4,7 @@ import {
   upsertLocalInboxItem,
   peekLocalInboxItem,
   latestLocalInboxEventOf,
+  listLocalInboxEvents,
 } from "../inbox/local-db.js";
 import { getDb } from "../router/router-db.js";
 import { resolveRuntimePendingStartTimeoutMs } from "./session-pool.js";
@@ -36,7 +37,7 @@ export function preserveRejectedRuntimeStart(input: {
   prompt: RuntimeLaunchPrompt;
   capacity?: RuntimeStartCapacitySnapshot;
   waitingForBootstrap?: string;
-  bootstrapTransfer?: { receipt: string; since: number };
+  bootstrapTransfer?: { receipt: string; since: number; forcedTransferAt?: number };
 }) {
   const existing = findRejectedRuntimeStart(input.key);
   if (existing) return { item: existing, created: false };
@@ -62,6 +63,9 @@ export function preserveRejectedRuntimeStart(input: {
       ...(input.capacity ? { capacity: input.capacity } : {}),
       ...(input.waitingForBootstrap ? { waitingForBootstrap: input.waitingForBootstrap } : {}),
       ...(input.bootstrapTransfer ? { bootstrapReceipt: input.bootstrapTransfer.receipt } : {}),
+      ...(input.bootstrapTransfer?.forcedTransferAt
+        ? { forcedTransferAt: input.bootstrapTransfer.forcedTransferAt }
+        : {}),
       providerHandoff: false,
       recovery: "auto_resume_saved_envelope",
     },
@@ -139,7 +143,25 @@ export function retainedBootstrap(sessionKey: string) {
   const ended =
     !admitted &&
     (abandoned || expired || (event !== null && event !== "resume_resumed" && event !== "resume_requeue_claimed"));
-  return { item, prompt, event, receipt, since, admitted, abandoned, ended, heldId: confirmation?.heldId };
+  const claim =
+    event === "resume_requeue_claimed"
+      ? listLocalInboxEvents(item.id)
+          .reverse()
+          .find((e) => e.eventType === "resume_requeue_claimed")
+      : undefined;
+  const forcedTransferAt = claim?.payload.forced === true ? claim.createdAt : undefined;
+  return {
+    item,
+    prompt,
+    event,
+    receipt,
+    since,
+    admitted,
+    abandoned,
+    ended,
+    heldId: confirmation?.heldId,
+    forcedTransferAt,
+  };
 }
 
 /** FIFO across live intake, resume snapshots, and separate capacity lanes. */

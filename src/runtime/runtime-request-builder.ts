@@ -67,7 +67,7 @@ import {
   type RuntimeMessageTarget,
   type RuntimeUserMessage,
 } from "./host-session.js";
-import type { RuntimeLaunchPrompt } from "./message-types.js";
+import { bootstrapBinding, type RuntimeLaunchPrompt } from "./message-types.js";
 import { runtimeChannelsMatch, runtimeChatIdsOverlap, sourceMatchesChat } from "./session-chat-identity.js";
 import { resolveSessionOutputTargetPreserving } from "./session-output-target.js";
 import { isObserverRuntimeSessionName } from "./session-pool.js";
@@ -78,6 +78,7 @@ import {
 } from "./credential-resolver.js";
 import {
   bindRuntimeCredentialAttemptTurn,
+  completeRuntimeCredentialAttempt,
   getRuntimeCredentialHealth,
   markRuntimeCredentialAttemptStarted,
   reserveRuntimeCredentialAttempt,
@@ -833,8 +834,8 @@ async function buildRuntimeStartRequestInternal(
     credentialResolution.attemptBinding,
   );
   const canResumeCredentialSession = canResumeStoredSession && canResumeSkillSession && credentialCompatible;
-  // The launcher already persisted this input. Exclude that row from the
-  // recovery snapshot; the generator delivers the current input unchanged.
+  // Ordinary input is already in history. Bound input is saved only at yield,
+  // so a matching earlier row belongs to a different delivery.
   // A stateless observer delivery starts with no earlier deliveries: no recovered history either.
   const statelessObservation = prompt._observation?.memory === "none";
   const history =
@@ -842,7 +843,12 @@ async function buildRuntimeStartRequestInternal(
       ? []
       : getRecentHistory(sessionName, 48).filter((message) => message.id > (session.historyResetAfterId ?? 0));
   const lastMessage = history.at(-1);
-  if (lastMessage?.role === "user" && lastMessage.content === resolvePersistedUserText(prompt)) history.pop();
+  if (
+    !prompt[bootstrapBinding] &&
+    lastMessage?.role === "user" &&
+    lastMessage.content === resolvePersistedUserText(prompt)
+  )
+    history.pop();
   const { forkFromProviderSessionId, resumeProviderSessionId } = resolveRuntimeSessionContinuity({
     dbSessionKey,
     runtimeProviderId,
@@ -1322,7 +1328,7 @@ async function buildRuntimeStartRequestInternal(
     restartNotices: options.restartNotices,
     onCapacityRetryExhausted: options.onCapacityRetryExhausted,
     onCapacityRetryCancelled: options.onCapacityRetryCancelled,
-    onBootstrapCancelled: (attemptId) => {
+    onBootstrapCancelled: async (attemptId) => {
       const completedAt = Date.now();
       const reason = "bootstrap_cancelled_before_yield";
       const attempt = crashRecovery.terminalizeTurnAttempt({
@@ -1331,6 +1337,16 @@ async function buildRuntimeStartRequestInternal(
         completedAt,
         metadata: { terminalReason: reason, providerDelivered: false },
       });
+      const credential = credentialResolution.attemptBinding;
+      if (credential?.attemptId) {
+        if (credential.authMethod === "model-broker" && modelBroker) {
+          await reportAbandonedModelBrokerBinding(modelBroker, dbSessionKey);
+          credential.modelBrokerAttemptTerminal = true;
+        } else {
+          completeRuntimeCredentialAttempt(credential.attemptId, { status: "abandoned", metadata: { reason } });
+        }
+        credential.attemptId = undefined;
+      }
       streamingSession.currentCrashRecoveryTerminal = {
         status: "aborted",
         completedAt,

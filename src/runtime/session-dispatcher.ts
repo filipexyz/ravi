@@ -291,7 +291,7 @@ export class RuntimeSessionDispatcher {
   readonly pendingStartSessions = new Set<string>();
   readonly startingSessions = new Set<string>();
   readonly deferredBootstraps = new Map<string, RuntimeLaunchPrompt>();
-  readonly heldSkipTurnMessages = new Map<string, string[]>();
+  readonly heldSkipTurnMessages = new Map<string, (string | RuntimeLaunchPrompt)[]>();
   /** Stateless observer deliveries waiting for the observer's live turn to end, per session. */
   readonly statelessObservationWaits = new Map<string, { prompts: RuntimeLaunchPrompt[]; since: number }>();
   private readonly runtimeRecoveryRestartAttempts = new Map<string, Readonly<Partial<Record<string, number>>>>();
@@ -1184,6 +1184,11 @@ export class RuntimeSessionDispatcher {
     }
 
     if (prompt._skipTurn) {
+      const input = prompt[bootstrapBinding];
+      if (input) {
+        prompt = this.bindBootstrapInput(sessionName, prompt, input);
+        prompt[bootstrapBinding]?.validate?.();
+      }
       this.holdSkipTurnMessage(sessionName, prompt, sessionEntry, agent.id);
       return;
     }
@@ -1305,7 +1310,6 @@ export class RuntimeSessionDispatcher {
     prompt: RuntimeLaunchPrompt,
     sessionKeyOverride?: string,
   ): Promise<void> {
-    const heldBeforeAdmission = this.heldSkipTurnMessages.get(sessionName);
     const bootstrapBeforeAdmission = this.deferredBootstraps.get(sessionName);
     if (!prompt._resumeStashedMessages) {
       this.runtimeRecoveryRestartAttempts.delete(sessionName);
@@ -1381,7 +1385,10 @@ export class RuntimeSessionDispatcher {
       this.reportPromptIntakeFailure(sessionName, prompt, agentId);
       return;
     }
+    const heldBeforeAdmission = this.heldSkipTurnMessages.get(sessionName);
     prompt = this.consumeHeldSkipTurnMessages(sessionName, prompt);
+    const consumedNotes =
+      heldBeforeAdmission && !this.heldSkipTurnMessages.has(sessionName) ? heldBeforeAdmission : undefined;
     // After held `!!` text joins the turn, so the Knowledge line sits right
     // under the surface hint, above everything the model reads this turn.
     prompt = withKnowledgePreamble(prompt, { agentId: agent.id, sessionName });
@@ -1670,7 +1677,7 @@ export class RuntimeSessionDispatcher {
           updateRuntimeSessionMetadata(sessionEntry.sessionKey, prompt);
         }
         const messageSource = prompt.source ?? existing.currentSource;
-        if (!prompt._resumeStashedMessages) {
+        if (!prompt._resumeStashedMessages && !prompt[bootstrapBinding]) {
           saveMessage(
             sessionName,
             "user",
@@ -1918,7 +1925,7 @@ export class RuntimeSessionDispatcher {
       if (sessionEntry) {
         updateRuntimeSessionMetadata(sessionEntry.sessionKey, prompt);
       }
-      if (!prompt._resumeStashedMessages) {
+      if (!prompt._resumeStashedMessages && !prompt[bootstrapBinding]) {
         saveMessage(
           sessionName,
           "user",
@@ -1989,7 +1996,7 @@ export class RuntimeSessionDispatcher {
       if (sessionEntry) {
         updateRuntimeSessionMetadata(sessionEntry.sessionKey, prompt);
       }
-      if (!prompt._resumeStashedMessages) {
+      if (!prompt._resumeStashedMessages && !prompt[bootstrapBinding]) {
         saveMessage(
           sessionName,
           "user",
@@ -2095,7 +2102,11 @@ export class RuntimeSessionDispatcher {
       if (error instanceof RuntimeStartCapacityError) {
         // These atoms were consumed only to compose this attempt. Keep them for
         // the redelivered original, which has not entered the provider.
-        if (heldBeforeAdmission) this.heldSkipTurnMessages.set(sessionName, heldBeforeAdmission);
+        if (consumedNotes)
+          this.heldSkipTurnMessages.set(sessionName, [
+            ...consumedNotes,
+            ...(this.heldSkipTurnMessages.get(sessionName) ?? []),
+          ]);
         if (bootstrapBeforeAdmission) this.deferredBootstraps.set(sessionName, bootstrapBeforeAdmission);
       }
       throw error;
@@ -2122,7 +2133,7 @@ export class RuntimeSessionDispatcher {
       const key = getSessionByName(name)?.sessionKey ?? name;
       const root = receipt || dependency ? retainedBootstrap(key) : null;
       const state = this.options.bootstrapState?.(key, dependency && root ? root.prompt : original);
-      if (state === "retired" || state === "cancelled")
+      if (state === "waiting" || state === "retired" || state === "cancelled")
         throw new CancelledBootstrapInput("Session bootstrap was cancelled");
       if (receipt || dependency) {
         if (
@@ -3116,7 +3127,7 @@ export class RuntimeSessionDispatcher {
     agentId: string,
   ): void {
     this.deferredBootstraps.set(sessionName, { ...prompt, _deferRuntimeStart: undefined });
-    if (!prompt._resumeStashedMessages) {
+    if (!prompt._resumeStashedMessages && !prompt[bootstrapBinding]) {
       saveMessage(
         sessionName,
         "user",
@@ -3170,7 +3181,7 @@ export class RuntimeSessionDispatcher {
     const lastDebounced = debounce?.messages.at(-1);
     // Never onto a trigger fire that lends its owner's authority, nor onto an observation notice
     // (an observer turn emits no observation events): `!!` text is someone else's.
-    if (debounce && lastDebounced && !promptRunsOnlyItsOwnText(lastDebounced)) {
+    if (!prompt[bootstrapBinding] && debounce && lastDebounced && !promptRunsOnlyItsOwnText(lastDebounced)) {
       // Ride along with the batch that is already waiting so arrival order
       // holds, without extending its window.
       debounce.messages[debounce.messages.length - 1] = appendSkipTurnText(lastDebounced, prompt);
@@ -3178,21 +3189,25 @@ export class RuntimeSessionDispatcher {
       return;
     }
 
-    saveMessage(
-      sessionName,
-      "user",
-      resolvePersistedUserText(prompt),
-      sessionEntry?.providerSessionId ?? sessionEntry?.sdkSessionId,
-      {
-        agentId: sessionEntry?.agentId ?? agentId,
-        channel: prompt.source?.channel ?? prompt.context?.channelId,
-        accountId: prompt.source?.accountId ?? prompt.context?.accountId,
-        chatId: prompt.source?.chatId ?? prompt.context?.chatId,
-        sourceMessageId: prompt.source?.sourceMessageId ?? prompt.context?.messageId,
-        commands: prompt.commands,
-      },
-    );
-    const held = [...(this.heldSkipTurnMessages.get(sessionName) ?? []), prompt.prompt];
+    if (!prompt[bootstrapBinding])
+      saveMessage(
+        sessionName,
+        "user",
+        resolvePersistedUserText(prompt),
+        sessionEntry?.providerSessionId ?? sessionEntry?.sdkSessionId,
+        {
+          agentId: sessionEntry?.agentId ?? agentId,
+          channel: prompt.source?.channel ?? prompt.context?.channelId,
+          accountId: prompt.source?.accountId ?? prompt.context?.accountId,
+          chatId: prompt.source?.chatId ?? prompt.context?.chatId,
+          sourceMessageId: prompt.source?.sourceMessageId ?? prompt.context?.messageId,
+          commands: prompt.commands,
+        },
+      );
+    const held = [
+      ...(this.heldSkipTurnMessages.get(sessionName) ?? []),
+      prompt[bootstrapBinding] ? prompt : prompt.prompt,
+    ];
     this.heldSkipTurnMessages.set(sessionName, held);
     recordRuntimeTraceEvent({
       sessionKey: sessionEntry?.sessionKey ?? sessionName,
@@ -3216,17 +3231,26 @@ export class RuntimeSessionDispatcher {
     }
     // A trigger fire that lends its owner's authority, and an observation notice, run their own
     // text only; the held `!!` text waits for the next turn.
-    if (promptRunsOnlyItsOwnText(prompt)) {
+    // A first instruction executes under its own caller. Leave independent
+    // notes untouched, including when the producer closes during app hooks.
+    if (promptRunsOnlyItsOwnText(prompt) || (prompt[bootstrapBinding] && !prompt[retainedSupplement])) {
       return prompt;
     }
     const held = this.heldSkipTurnMessages.get(sessionName);
     if (!held) {
       return prompt;
     }
-    this.heldSkipTurnMessages.delete(sessionName);
+    const independent = prompt[retainedSupplement] ? held.filter((entry) => typeof entry === "string") : [];
+    const text = held.flatMap((entry) => {
+      if (typeof entry === "string") return prompt[retainedSupplement] ? [] : [entry];
+      return isCurrentBootstrapInput({ launchPrompt: entry }) ? [entry.prompt] : [];
+    });
+    if (independent.length) this.heldSkipTurnMessages.set(sessionName, independent);
+    else this.heldSkipTurnMessages.delete(sessionName);
+    if (!text.length) return prompt;
     return {
       ...prompt,
-      _runtimePrompt: combineSessionSurfacePromptContents([...held, resolveRuntimePromptText(prompt)]),
+      _runtimePrompt: combineSessionSurfacePromptContents([...text, resolveRuntimePromptText(prompt)]),
     };
   }
 
@@ -3547,7 +3571,7 @@ export class RuntimeSessionDispatcher {
       updateRuntimeSessionMetadata(sessionEntry.sessionKey, prompt);
     }
     const messageSource = prompt.source ?? existing.currentSource;
-    if (!prompt._resumeStashedMessages) {
+    if (!prompt._resumeStashedMessages && !prompt[bootstrapBinding]) {
       saveMessage(
         sessionName,
         "user",

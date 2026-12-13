@@ -312,8 +312,8 @@ export function readLocalInboxItem(id: string): { item: LocalInboxItem; events: 
   const row = getDb().prepare(`SELECT * FROM inbox_items WHERE id = ?`).get(id) as LocalInboxItemRow | undefined;
   if (!row) throw new Error(`Inbox item not found: ${id}`);
   // Reading history must not reopen it: a closed item stays closed, its events are still returned.
-  if (!TERMINAL_INBOX_STATUSES.has(row.status as LocalInboxStatus))
-    markLocalInboxItem(id, "seen", { eventType: "seen" });
+  if (!TERMINAL_INBOX_STATUSES.has(row.status as LocalInboxStatus) && row.status !== "snoozed")
+    markLocalInboxItem(id, "seen", { eventType: "seen", inspection: true });
   return {
     item: rowToItem((getDb().prepare(`SELECT * FROM inbox_items WHERE id = ?`).get(id) as LocalInboxItemRow) ?? row),
     events: listLocalInboxEvents(id),
@@ -328,6 +328,7 @@ export function markLocalInboxItem(
     snoozedUntil?: number | null;
     /** Record the asynchronous outcome even if an operator abandoned the item meanwhile. */
     preserveAbandonment?: boolean;
+    inspection?: boolean;
     actorType?: LocalInboxActorType;
     actorId?: string | null;
     payload?: Record<string, unknown>;
@@ -338,13 +339,24 @@ export function markLocalInboxItem(
   return executeWrite(
     getDb(),
     (db) => {
-      db.prepare(
-        `UPDATE inbox_items
+      const change = db
+        .prepare(
+          `UPDATE inbox_items
          SET status = ?, snoozed_until = ?, updated_at = ?
-         WHERE id = ? AND (? = 0 OR status NOT IN ('archived','dismissed'))`,
-      ).run(status, options.snoozedUntil ?? null, now, id, options.preserveAbandonment ? 1 : 0);
+         WHERE id = ? AND (? = 0 OR status NOT IN ('archived','dismissed'))
+           AND (? = 0 OR status IN ('open','seen','assigned'))`,
+        )
+        .run(
+          status,
+          options.snoozedUntil ?? null,
+          now,
+          id,
+          options.preserveAbandonment ? 1 : 0,
+          options.inspection ? 1 : 0,
+        );
       const row = db.prepare(`SELECT * FROM inbox_items WHERE id = ?`).get(id) as LocalInboxItemRow | undefined;
       if (!row) throw new Error(`Inbox item not found: ${id}`);
+      if (options.inspection && !change.changes) return rowToItem(row);
       appendInboxEvent(id, options.eventType ?? status, {
         actorType: options.actorType ?? "unknown",
         actorId: options.actorId ?? null,

@@ -6,7 +6,7 @@ import { buildCliOffsetPagination, parseCliListLimit, parseCliListOffset } from 
 import { strictOffsetPaginationReturnSchema } from "./operational-return-schemas.js";
 import { latestLocalInboxEventOf, markLocalInboxItem, peekLocalInboxItem } from "../../inbox/local-db.js";
 import { errorDiagnostic } from "../../utils/error-diagnostic.js";
-import { isBootstrap, retainedBootstrap } from "../../runtime/start-admission-inbox.js";
+import { firstBootstrapDependent, isBootstrap, retainedBootstrap } from "../../runtime/start-admission-inbox.js";
 import { publishSessionPrompt } from "../../omni/session-stream.js";
 import {
   RETAINED_START_SOURCE_TYPE,
@@ -80,6 +80,12 @@ const retainedResumeReturnSchema = z.object({
 function describe(item: ReturnType<typeof listRetainedStarts>[number], now: number) {
   const decision = classifyRetainedStart(item, now);
   const prompt = decision.envelope?.prompt.prompt ?? "";
+  const dependency = item.metadata.waitingForBootstrap;
+  if (dependency && decision.envelope && decision.outcome === "resumed") {
+    const root = retainedBootstrap(decision.envelope.sessionKey);
+    if (!root || root.ended || root.receipt !== dependency) decision.outcome = "invalid";
+    else if (!root.admitted || firstBootstrapDependent(root.receipt)?.id !== item.id) decision.outcome = "deferred";
+  }
   return {
     itemId: item.id,
     sessionName: decision.sessionName,

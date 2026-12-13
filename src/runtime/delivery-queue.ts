@@ -1,3 +1,5 @@
+import { getSessionByName } from "../router/sessions.js";
+import { saveMessage } from "../db.js";
 import { recordLocalInboxSystemEvent } from "../inbox/local-db.js";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -24,7 +26,11 @@ import {
   type RuntimeLaunchPrompt,
 } from "./message-types.js";
 
-import { combineSessionSurfacePromptContents, resolveRuntimePromptText } from "./session-surface-hint.js";
+import {
+  combineSessionSurfacePromptContents,
+  resolvePersistedUserText,
+  resolveRuntimePromptText,
+} from "./session-surface-hint.js";
 import type { RuntimePromptMessage } from "./types.js";
 import {
   findRuntimeRestartNotice,
@@ -91,7 +97,7 @@ export function createQueuedRuntimeUserMessage(prompt: RuntimePromptDeliveryMess
     commands: prompt.commands,
     launchPrompt: cloneRuntimeLaunchPrompt(prompt),
     ...(prompt[retainedSupplement] ? { retainedSupplement: true as const } : {}),
-    pendingId: Math.random().toString(36).slice(2, 10),
+    pendingId: prompt[bootstrapBinding]?.receipt ?? Math.random().toString(36).slice(2, 10),
     queuedAt: Date.now(),
   };
 }
@@ -931,7 +937,7 @@ export interface RuntimeMessageGeneratorOptions {
     error: string;
   }) => void | Promise<void>;
   onCapacityRetryCancelled?: (input: { deliverableMessages: RuntimeUserMessage[] }) => void | Promise<void>;
-  onBootstrapCancelled?: (attemptId: string) => void;
+  onBootstrapCancelled?: (attemptId: string) => void | Promise<void>;
   beforeTurnStart?: (input: { deliverableMessages: RuntimeUserMessage[]; combinedPrompt: string }) => void;
   /** Release the host-owned authority when the physical turn settles or cannot start. */
   afterTurnEnd?: () => void;
@@ -1047,7 +1053,7 @@ function findRuntimeTurnSource(deliverable: RuntimeUserMessage[]): RuntimeMessag
 }
 
 // Only a producer/receipt veto is terminal. A storage error must propagate.
-export function isCurrentBootstrapInput(message: RuntimeUserMessage): boolean {
+export function isCurrentBootstrapInput(message: Pick<RuntimeUserMessage, "launchPrompt">): boolean {
   try {
     message.launchPrompt?.[bootstrapBinding]?.validate?.();
     return true;
@@ -1361,7 +1367,7 @@ export async function* createRuntimeMessageGenerator({
         settlePromptTransform(sessionName, promptTransform, "release", "bootstrap cancelled");
         if (session.currentCrashRecoveryAttemptId) {
           if (!onBootstrapCancelled) return;
-          onBootstrapCancelled(session.currentCrashRecoveryAttemptId);
+          await onBootstrapCancelled(session.currentCrashRecoveryAttemptId);
           session.currentCrashRecoveryAttemptId = undefined;
         }
         session.currentTraceTurnId = undefined;
@@ -1404,6 +1410,30 @@ export async function* createRuntimeMessageGenerator({
             pendingId: message.pendingId,
             attemptId: session.currentCrashRecoveryAttemptId,
           });
+        }
+        // History can be reconstructed on a later cold start. A bound input
+        // belongs there only after its final veto and the required receipt.
+        const prompt = message.launchPrompt!;
+        try {
+          const entry = getSessionByName(sessionName);
+          saveMessage(
+            sessionName,
+            "user",
+            resolvePersistedUserText(prompt),
+            entry?.providerSessionId ?? entry?.sdkSessionId,
+            {
+              agentId: session.agentId,
+              turnId: message.pendingId,
+              channel: prompt.source?.channel ?? prompt.context?.channelId,
+              accountId: prompt.source?.accountId ?? prompt.context?.accountId,
+              chatId: prompt.source?.chatId ?? prompt.context?.chatId,
+              sourceMessageId: prompt.source?.sourceMessageId ?? prompt.context?.messageId,
+              commands: prompt.commands,
+            },
+          );
+        } catch (error) {
+          // The handoff receipt was committed. A history write cannot undo delivery.
+          log.error("Could not record bound input history", { sessionName, error });
         }
       }
       yield output;

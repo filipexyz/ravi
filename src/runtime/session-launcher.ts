@@ -340,7 +340,7 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
   const approvalSource = prompt._approvalSource;
 
   updateRuntimeSessionMetadata(dbSessionKey, prompt);
-  if (!resumeStashedMessages) {
+  if (!resumeStashedMessages && !prompt[bootstrapBinding]) {
     saveMessage(
       sessionName,
       "user",
