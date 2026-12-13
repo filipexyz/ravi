@@ -7,6 +7,7 @@ import { existsSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { deferDecisionEdit, retryDecisionEdits } from "./decision-edit-retry.js";
 import { migrateDecisions } from "../../decisions/schema.js";
+import { Database } from "bun:sqlite";
 import { sleep } from "bun";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
@@ -1213,6 +1214,217 @@ describe("one private decision in the thread, conversation and Home", () => {
     const root = join(state!, "slack-decision-edits");
     return existsSync(root) ? readdirSync(root).flatMap((key) => readdirSync(join(root, key))) : [];
   }
+
+  async function interruptedUpgrade() {
+    const f = await fixture("D123");
+    await reconcilePrivateDecisions(scope, f.client);
+    const dm = f.posts.find((post) => !post.threadTs)!;
+    team();
+    markForUpgrade();
+    let upgrade!: Edit;
+    await reconcilePrivateDecisions(scope, {
+      ...f.client,
+      updateMessage: async (input) => {
+        upgrade = input;
+        throw new Error("unknown outcome");
+      },
+    });
+    expect(upgrade).toMatchObject({ channel: dm.channel, ts: dm.ts });
+    answerDecisionRecord(f.decision.id, "private answer");
+    const event = {
+      type: "message",
+      subtype: "message_changed",
+      channel: dm.channel,
+      message: { ts: dm.ts, blocks: upgrade.blocks },
+    };
+    return { ...f, dm, event };
+  }
+
+  for (const variant of ["matching", "source", "origin", "both"] as const)
+    it("B2 validates inbound origin on the repaired receipt, " + variant, async () => {
+      const { client, edits, event, dm } = await interruptedUpgrade();
+      await reconcilePrivateDecisions(scope, client);
+      const socket = new SlackSocketModeService({
+        accountId: INSTANCE,
+        instanceId: INSTANCE,
+        appToken: "app",
+        botToken: "bot",
+        getRouterConfig: () => ({}) as never,
+        opsHomeRefreshIntervalMs: 0,
+        webClient: { authTest: async () => ({ ok: false }) } as never,
+      });
+      const message = await socket["normalizeEnvelope"]({
+        type: "events_api",
+        envelope_id: "source",
+        payload: {
+          team_id: "T123",
+          event: {
+            type: "message",
+            channel: "D123",
+            channel_type: "im",
+            user: "UOWNERA1",
+            user_team: "TUSER",
+            team: "T123",
+            source_team: variant === "matching" ? "T123" : "T456",
+            ts: ROOT_TS,
+            text: "source",
+          },
+        },
+      });
+      expect(message).toMatchObject({
+        teamId: "T123",
+        eventTeamId: "T123",
+        payloadTeamId: "T123",
+        userTeamId: "TUSER",
+        sourceTeamId: variant === "matching" ? "T123" : "T456",
+        originTeamId: variant === "matching" ? "T123" : "T456",
+      });
+      team("D123", "T123", {
+        eventTeamId: message!.eventTeamId,
+        payloadTeamId: message!.payloadTeamId,
+        userTeamId: message!.userTeamId,
+        sourceTeamId: variant === "origin" ? null : message!.sourceTeamId,
+        originTeamId: variant === "source" ? null : message!.originTeamId,
+      });
+      await editObserver()("evidence", event);
+      await reconcilePrivateDecisions(scope, client);
+      expect(edits).toHaveLength(2);
+      expect(edits[1]).toMatchObject({ channel: dm.channel, ts: dm.ts });
+      const text = JSON.stringify(edits[1]);
+      expect(text).toContain(CHOICE.question);
+      expect(text).not.toContain("actions");
+      expect(text).not.toContain("private answer");
+      expect(text.includes("slack://")).toBe(variant === "matching");
+      if (variant === "matching") expect(text).toContain(originText);
+    });
+
+  for (const path of ["direct", "deferred", "upgrade"] as const)
+    it("B3 holds the entire Retry-After across " + path, async () => {
+      const f = path === "upgrade" ? { ...(await fixture("D123")), event: null } : await interruptedUpgrade();
+      const { client, decision, posts, edits } = f;
+      if (path === "upgrade") {
+        await reconcilePrivateDecisions(scope, client);
+        team();
+        markForUpgrade();
+      }
+      const dm = posts.find((p) => !p.threadTs)!;
+      const start = Date.now();
+      const clock = spyOn(Date, "now").mockReturnValue(start);
+      let calls = 0;
+      try {
+        await reconcilePrivateDecisions(scope, {
+          ...client,
+          updateMessage: async (input) => {
+            calls++;
+            expect(input.ts).toBe(dm.ts);
+            if (path === "upgrade") answerDecisionRecord(decision.id, "private answer");
+            throw new SlackApiError("chat.update", "ratelimited", "HTTP 429", 180000);
+          },
+        });
+        expect(calls).toBe(1);
+        expect(getDecision(decision.id)?.status).toBe("answered");
+        if (f.event) {
+          await editObserver(INSTANCE, INSTANCE, path === "deferred")("one", f.event);
+          expect(pendingEdits()).toHaveLength(path === "deferred" ? 1 : 0);
+        }
+        clock.mockReturnValue(start + 179999);
+        await reconcilePrivateDecisions(scope, client);
+        expect(pendingEdits()).toHaveLength(0);
+        expect(edits).toHaveLength(0);
+        clock.mockReturnValue(start + 180000);
+        await reconcilePrivateDecisions(scope, client);
+        expect(edits).toHaveLength(1);
+        expect(edits[0]).toMatchObject({ channel: dm.channel, ts: dm.ts, text: "Decisão respondida" });
+        expect(JSON.stringify(edits)).not.toContain("actions");
+        expect(posts).toHaveLength(2);
+      } finally {
+        clock.mockRestore();
+      }
+    });
+
+  for (const result of ["recover", "exhaust again", "permanent"] as const)
+    it("B4 limits a confirmed repair after the fifth error, " + result, async () => {
+      const { client, dm, event, posts, edits, decision } = await interruptedUpgrade();
+      const saved = getDecision(decision.id);
+      let attempts = 0;
+      const failing = {
+        ...client,
+        updateMessage: async (input: Edit) => {
+          attempts++;
+          expect(input).toMatchObject({ channel: dm.channel, ts: dm.ts });
+          if (result === "permanent" && attempts === 5) throw new SlackApiError("chat.update", "cant_update_message");
+          throw new Error("temporary");
+        },
+      };
+      for (let i = 0; i < 4; i++) {
+        due();
+        await reconcilePrivateDecisions(scope, failing);
+      }
+      due();
+      await reconcilePrivateDecisions(scope, client);
+      expect(edits).toHaveLength(1);
+      due();
+      await reconcilePrivateDecisions(scope, failing);
+      expect(states()[0]!.state).toBe("failed");
+      expect(attempts).toBe(5);
+      const deliver = editObserver(INSTANCE, INSTANCE, true);
+      await deliver("late", event);
+      expect(pendingEdits()).toHaveLength(1);
+      for (let i = 0; i < 7; i++) {
+        due();
+        await reconcilePrivateDecisions(scope, result === "exhaust again" ? failing : client);
+        await editObserver()("repeat-" + i, event);
+      }
+      expect(pendingEdits()).toHaveLength(0);
+      expect(attempts).toBe(result === "exhaust again" ? 10 : 5);
+      expect(edits).toHaveLength(result === "recover" ? 2 : 1);
+      expect(states()[0]!.state).toBe(result === "recover" ? "closed" : "failed");
+      expect(edits.at(-1)).toMatchObject({ channel: dm.channel, ts: dm.ts });
+      expect(JSON.stringify(edits)).not.toContain("actions");
+      expect(posts).toHaveLength(2);
+      expect(getDecision(decision.id)).toEqual(saved);
+    });
+
+  it("B5 acknowledges once and processes another envelope while a second writer holds the router", async () => {
+    const { client, dm, event, edits } = await interruptedUpgrade();
+    await reconcilePrivateDecisions(scope, client);
+    due();
+    await reconcilePrivateDecisions(scope, client);
+    expect(edits).toHaveLength(2);
+    const deliver = editObserver();
+    const db = getDb();
+    const before = db.query("PRAGMA busy_timeout").get();
+    const writer = new Database(db.filename, { create: false, readwrite: true });
+    const acks: string[] = [];
+    const elapsed: number[] = [];
+    try {
+      writer.exec("BEGIN IMMEDIATE");
+      const start = performance.now();
+      const ack = (id: string) => {
+        elapsed.push(performance.now() - start);
+        acks.push(id);
+      };
+      await deliver("held", event, ack);
+      expect(acks).toEqual(["held"]);
+      expect(pendingEdits()).toHaveLength(1);
+      expect(elapsed[0]).toBeLessThan(3000);
+      const recovery = reconcilePrivateDecisions(scope, client);
+      await deliver("other", { ...event, message: { ts: dm.ts, blocks: [] } }, ack);
+      await recovery;
+      expect(elapsed[1]).toBeLessThan(3000);
+      expect(pendingEdits()).toHaveLength(1);
+      expect(db.query("PRAGMA busy_timeout").get()).toEqual(before);
+      expect(edits).toHaveLength(2);
+    } finally {
+      writer.close();
+    }
+    await reconcilePrivateDecisions(scope, client);
+    await reconcilePrivateDecisions(scope, client);
+    expect(acks).toEqual(["held", "other"]);
+    expect(edits).toHaveLength(3);
+    expect(edits.at(-1)).toMatchObject({ channel: dm.channel, ts: dm.ts });
+    expect(pendingEdits()).toHaveLength(0);
+  }, 15000);
 
   // An already submitted update can be applied after every bounded repair.
   // The fake transport records application separately from completion of the request.
