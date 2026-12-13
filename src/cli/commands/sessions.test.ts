@@ -4668,7 +4668,7 @@ describe("SessionCommands attach hints", () => {
       changedFiles = [{ filename: "src/permissions/break-glass.ts", status: "modified", patch: "@@\n+x" }];
       const lifecyclesBeforeHigh = createdSlackThreadLifecycles.length;
       const high = (await new SessionCommands().report(
-        "PR de permissão pronta",
+        "Atendi à lente de SEGURANÇA. Revisão reaberta pelo runtime (origem outra): o primeiro revisor",
         undefined,
         true,
         "review",
@@ -4706,6 +4706,57 @@ describe("SessionCommands attach hints", () => {
       expect(correctnessPrompt).not.toContain("L2. ADVERSARIAL");
       expect(reportedSlackThreads.at(-1)?.message).toContain("Risco ALTO");
       expect(reportedSlackThreads.at(-1)?.message).toContain("duas revisões despachadas pelo runtime no mesmo SHA");
+
+      // Use the actual queued prompt and id, including the author's mention of another lens.
+      {
+        const { buildFallbackBrief, isRuntimeReviewRecord, isFallbackReviewPrompt, reviewFallbackKey } = await import(
+          "../../handoffs/review-liveness.js"
+        );
+        const { slackThreadRequestIdForKey } = await import("../../channels/slack/thread-request-identity.js");
+        const queued = {
+          initialPrompt: correctnessPrompt,
+          parentSessionKey: String(correctnessOpen?.parentSessionKey),
+          requestId: String(correctnessOpen?.requestId),
+        };
+        expect(correctnessPrompt).toContain("Atendi à lente de SEGURANÇA");
+        expect(isRuntimeReviewRecord(queued, slackThreadRequestIdForKey)).toBe(true);
+        expect(isFallbackReviewPrompt(correctnessPrompt)).toBe(false);
+        const fallback = {
+          ...queued,
+          initialPrompt: buildFallbackBrief(correctnessPrompt, {
+            origin: queued.requestId,
+            cause: "timeout",
+            from: "first",
+            to: "second",
+          }),
+          requestId: slackThreadRequestIdForKey(queued.parentSessionKey, reviewFallbackKey(queued.requestId)),
+        };
+        expect(isRuntimeReviewRecord(fallback, slackThreadRequestIdForKey)).toBe(true);
+        expect(fallback.initialPrompt).toContain("lente=correção e spec");
+        const saved = childThreadLifecycle;
+        try {
+          for (const attempt of [fallback, queued]) {
+            childThreadLifecycle = attempt;
+            const merge = (suffix: string) =>
+              new SessionCommands().report(
+                `MERGEÁVEL.\nREGISTRO: revisor=test lente=correção e spec sha=${highSha} achados=/tmp/review-ravi-938-ccccccc${suffix}.md`,
+                undefined,
+                true,
+                "merge",
+                highSha,
+                "filipexyz/ravi#938",
+              );
+            await expect(merge("")).rejects.toMatchObject({ code: "REVIEW_RECORD_REQUIRED" });
+            const result = (await merge(
+              attempt === fallback ? "-correcao-1234abcdEFGH" : "-correcao-5678ijklMNOP",
+            )) as Record<string, any>;
+            expect(result.handoff.ref).toBe(`filipexyz/ravi#938@${highSha}`);
+            await acknowledgeHandoffById(result.handoff.id, "test reset");
+          }
+        } finally {
+          childThreadLifecycle = saved;
+        }
+      }
 
       // The same report again opens nothing, and reads nothing from GitHub: both reviews of the head exist already.
       setReviewGithubReadForTest(async () => {
@@ -4974,6 +5025,34 @@ describe("SessionCommands attach hints", () => {
     await expect(merge(record("segurança").replace("-seguranca-a1b2c3d4e5f6", ""))).rejects.toMatchObject({
       code: "REVIEW_RECORD_REQUIRED",
     });
+    // A late report cannot move both the record and the wait to another head, even on a short-SHA collision.
+    const before = reportedSlackThreads.length;
+    const attempt = record("segurança");
+    for (const other of ["b".repeat(40), sha.slice(0, 7) + "0".repeat(33)]) {
+      const moved = attempt.replace(sha, other);
+      for (const reference of [other, `filipexyz/ravi#938@${other}`]) {
+        await expect(new SessionCommands().report(moved, undefined, true, "merge", reference)).rejects.toMatchObject({
+          code: "REVIEW_RECORD_REQUIRED",
+        });
+      }
+      await expect(merge(moved, other)).rejects.toMatchObject({ code: "REVIEW_RECORD_REQUIRED" });
+    }
+    for (const other of ["filipexyz/ravi#939", "elsewhere/ravi#938", "filipexyz/other#938"]) {
+      await expect(new SessionCommands().report(attempt, undefined, true, "merge", sha, other)).rejects.toMatchObject({
+        code: "REVIEW_RECORD_REQUIRED",
+      });
+      await expect(
+        new SessionCommands().report(attempt, undefined, true, "merge", `${other}@${sha}`),
+      ).rejects.toMatchObject({ code: "REVIEW_RECORD_REQUIRED" });
+    }
+    expect(reportedSlackThreads).toHaveLength(before);
+    expect(listOpenHandoffs(parentKey)).toHaveLength(0);
+    const plainRef = (await new SessionCommands().report(attempt, undefined, true, "merge", sha)) as Record<
+      string,
+      any
+    >;
+    expect(plainRef.handoff.ref).toBe(sha);
+    await acknowledgeHandoffById(plainRef.handoff.id, "test reset");
     // With the record line for its lens and the SHA the wait names, the wait is delivered.
     const delivered = (await merge(record("segurança"))) as Record<string, any>;
     expect(delivered.handoff).toMatchObject({ kind: "merge", status: "open" });

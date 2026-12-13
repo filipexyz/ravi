@@ -1,6 +1,6 @@
 import {
   briefLens,
-  parsePullRequestRef,
+  reviewBriefTarget,
   reviewInstructions,
   reviewThreadKey,
   type ReviewLens,
@@ -38,9 +38,13 @@ export function reviewThreadKind(prompt: string | undefined): ReviewThreadKind |
   return null;
 }
 
+function fallbackRequest(prompt?: string): string | undefined {
+  return /^Revisão reaberta pelo runtime \(origem (\S+)\): o primeiro revisor /m.exec(prompt ?? "")?.[1];
+}
+
 /** The fallback brief says why it exists; it marks the review that must not fall back a second time. */
 export function isFallbackReviewPrompt(prompt: string | undefined): boolean {
-  return !!prompt && prompt.includes(REVIEW_FALLBACK_MARKER);
+  return fallbackRequest(prompt) !== undefined;
 }
 
 /** The idempotency key of the fallback for one original review: at most one, however many ticks see the failure. */
@@ -61,7 +65,7 @@ export function isRuntimeReviewRecord(
   const prompt = record.initialPrompt;
   if (reviewThreadKind(prompt) !== "review" || !prompt) return false;
   if (isFallbackReviewPrompt(prompt)) {
-    const origin = /\(origem (\S+)\)/.exec(prompt)?.[1];
+    const origin = fallbackRequest(prompt);
     return !!origin && record.requestId === requestIdForKey(record.parentSessionKey, reviewFallbackKey(origin));
   }
   const target = reviewBriefTarget(prompt);
@@ -74,17 +78,7 @@ export function isRuntimeReviewRecord(
   return record.requestId === requestIdForKey(record.parentSessionKey, key);
 }
 
-/**
- * The PR and SHA a review brief pins: the title line (`Revisão independente: <repo> #<n> @ …`) and the line
- * `- SHA a revisar: <sha>`. The one parser of the brief: the identity check above and the thread audit read the
- * same fields. A brief is text: only a record `isRuntimeReviewRecord` accepts may be trusted on it.
- */
-export function reviewBriefTarget(prompt: string): { repo: string; pr: number; sha: string } | null {
-  const title = /^Revisão independente: (\S+) #(\d+) @ /.exec(prompt);
-  const sha = /- SHA a revisar: ([0-9a-f]{40})/.exec(prompt)?.[1];
-  const pr = title ? Number(title[2]) : Number.NaN;
-  return title && sha && Number.isSafeInteger(pr) && pr > 0 ? { repo: title[1]!, pr, sha } : null;
-}
+export { reviewBriefTarget };
 
 /** What a reopened review inherits from the one it replaces: no turn is running to ask, and it never gains authority. */
 export function fallbackOrigin(record: Pick<ReviewThreadRecord, "initiatorContextId" | "requestedBy">): {
@@ -230,9 +224,7 @@ export function buildFallbackBrief(
   const target = reviewBriefTarget(prompt);
   const start = prompt.lastIndexOf("\nComo revisar:\n");
   const brief =
-    start >= 0 && target && parsePullRequestRef(`${target.repo}#${target.pr}`)
-      ? prompt.slice(0, start + 1) + reviewInstructions(target, briefLens(prompt))
-      : prompt;
+    start >= 0 && target ? prompt.slice(0, start + 1) + reviewInstructions(target, briefLens(prompt)) : prompt;
   return [
     brief.trimEnd(),
     "",
