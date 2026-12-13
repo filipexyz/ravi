@@ -223,3 +223,10 @@ counter MUST commit together. Unlinked claims, failed runs and interrupted
 worker dispatches without a final outcome require reconciliation and MUST
 block acknowledgement. Never infer a completed action from a unique claim.
 SQLite rollback does not undo filesystem preparation.
+
+The VM binding MUST cover the local task snapshot, including instruction
+edits that do not advance the millisecond timestamp. Only its public
+projection leaves the host. For watcher-driven worker prompts the source
+lease and suspension guard MUST run after setup on every broker attempt.
+A guard denial is outside broker timeout classification and time spent
+in admission counts against the publication deadline.

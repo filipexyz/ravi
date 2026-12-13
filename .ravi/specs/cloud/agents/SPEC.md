@@ -322,3 +322,17 @@ or admission MUST await reconciliation without another dispatch.
 Core NATS handoff proves neither subscriber receipt nor completion.
 A task trigger reserves each logical event durably before firing.
 A reservation with an unknown external outcome may require intervention.
+
+The binding for paid retries MUST use the verified contact identity across
+turns of the same dispatching agent and session. Each command still passes
+the live authorization gates. Adoption MUST search every installation page
+and fail closed on repeated cursors. If readiness changes during start,
+return the recorded run with a null event and local progress `not_ready`.
+Track ACK errors until acknowledgement and clear stale delivery errors.
+
+An approval MUST retain the registered origin key across attempts. Resolve
+recipient equality by key when a name and key denote the same session.
+Recheck pause and lease at each worker prompt handoff, including automated
+children and dependent launches. A manual dispatcher that consumes the
+same plan with matching executor settings and proven publication or
+admission satisfies the launch. A conflicting assignment does not.

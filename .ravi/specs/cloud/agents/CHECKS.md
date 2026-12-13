@@ -79,3 +79,8 @@ owners:
 - Interrupt a ready dependent after dispatch, with and without a stored
   publication receipt. Assert a single assignment and no blind resend.
 - Retain an unproven legacy delivery even when its task is missing.
+- Test a second-page adoption, a fresh turn for the same verified caller,
+  changed readiness during start, nullable event validation and ACK errors.
+- Exercise a recipient replacement during approval retry, key/name aliases,
+  archive during worker setup and backoff, and competing manual launches
+  with matching and conflicting settings. Count assignments directly.

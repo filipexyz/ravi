@@ -34,7 +34,7 @@ export interface CloudTaskDispatchResult {
   mode: "cloud";
   task: TaskRecord;
   event: TaskEvent | null;
-  localProgress: "applied" | "paused" | "already_in_progress" | "terminal";
+  localProgress: "applied" | "paused" | "already_in_progress" | "terminal" | "not_ready";
   localEmission: "published" | "failed" | "not_attempted";
   cloudRun: CloudRun;
 }
@@ -105,7 +105,9 @@ export async function runCloudTaskDispatch(
 }
 
 async function defaultMarkInProgress(input: { taskId: string; actor: string; message: string }) {
-  const { emitTaskEvent, reportTaskProgress, requireRemoteTask } = await import("../tasks/service.js");
+  const { emitTaskEvent, reportTaskProgress, requireRemoteTask, getTaskDependencySurface } = await import(
+    "../tasks/service.js"
+  );
   const result = getDb()
     .transaction(() => {
       // The task may have been paused while the Console was starting the run.
@@ -120,6 +122,9 @@ async function defaultMarkInProgress(input: { taskId: string; actor: string; mes
         if (task.status === "in_progress") return { task, event: null, localProgress: "already_in_progress" as const };
         if (task.status === "done" || task.status === "failed")
           return { task, event: null, localProgress: "terminal" as const };
+        const surface = getTaskDependencySurface(task);
+        if (!surface.readiness.canStart || surface.launchPlan || task.status !== "open")
+          return { task, event: null, localProgress: "not_ready" as const };
       }
       requireRemoteTask(input.taskId, "cloud");
       return {

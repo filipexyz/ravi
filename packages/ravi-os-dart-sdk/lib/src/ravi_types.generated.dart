@@ -34224,14 +34224,14 @@ class TasksDispatchOptions {
 class TasksDispatchReturn {
   const TasksDispatchReturn({required this.event, required this.mode, this.readiness, required this.task});
 
-  final Map<String, RaviJson> event;
+  final RaviJson event;
   final String mode;
   final Map<String, RaviJson>? readiness;
   final Map<String, RaviJson> task;
 
   factory TasksDispatchReturn.fromJson(Map<String, Object?> json) {
     return TasksDispatchReturn(
-      event: raviJsonAsRaviJsonMap(json["event"]),
+      event: RaviJson.from(json["event"]),
       mode: raviJsonAsString(json["mode"]),
       readiness: json["readiness"] == null ? null : raviJsonAsRaviJsonMap(json["readiness"]),
       task: raviJsonAsRaviJsonMap(json["task"]),

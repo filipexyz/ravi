@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 
 import { getOrCreateSession } from "../router/sessions.js";
 import { nats } from "../nats.js";
+import { taskDispatchReturnSchema } from "../cli/commands/operational-return-schemas.js";
 import { dbListTaskEvents } from "../tasks/task-db.js";
 import { runWithContext } from "../cli/context.js";
 import { createRuntimeContext } from "../runtime/context-registry.js";
@@ -304,7 +305,11 @@ describe("tasks dispatch --cloud: one paid run per dispatch", () => {
     const watcher = new CloudTaskWatcher({ openSession: fakeCloudSessionOpener(fake), informSession: async () => {} });
     // A matching task id (even at the same time) cannot establish attempt identity.
     expect(await watcher.tickOnce()).toMatchObject({ adopted: 0 });
-    fake.runs.get("run_1")!.idempotencyKey = "key-1";
+    const original = fake.runs.get("run_1")!;
+    fake.runs.clear();
+    for (let i = 0; i < 100; i++)
+      fake.runs.set("page_" + i, { ...original, id: "page_" + i, idempotencyKey: "different-" + i });
+    fake.runs.set("run_1", { ...original, idempotencyKey: "key-1" });
     expect(await watcher.tickOnce()).toMatchObject({ adopted: 1 });
     const list = fake.requests.find((request) => request.method === "GET" && request.path === "/runs");
     expect(list?.query.get("origin")).toBe("installation");
@@ -317,7 +322,8 @@ describe("tasks dispatch --cloud: one paid run per dispatch", () => {
     });
     expect(dbGetCloudTaskDispatch(task.id)).toMatchObject({ state: "started", runId: "run_1" });
     expect((await dispatch(fake, task, true)).error).toMatchObject({ code: CLOUD_TASK_RUN_ACTIVE });
-    expect(fake.runs.size).toBe(1);
+    expect(fake.runs.size).toBe(101);
+    expect(fake.requests.some((r) => r.query.get("cursor") === "c100")).toBe(true);
   });
 
   it("a missing or truncated list never releases an uncertain claim", async () => {
@@ -342,10 +348,17 @@ describe("tasks dispatch --cloud: one paid run per dispatch", () => {
   });
 });
 
-for (const mode of ["paused", "concurrent"] as const) {
+for (const mode of ["paused", "concurrent", "not_ready"] as const) {
   it(`keeps the registered run identity through the default progress path (${mode})`, async () => {
     const fake = createFakeCloudConsole();
     const task = newTask();
+    if (mode === "not_ready") {
+      const prerequisite = newTask();
+      dbGetCloudTaskDispatch(task.id);
+      getDb().exec(`CREATE TEMP TRIGGER wait_after_record AFTER INSERT ON cloud_agent_task_runs BEGIN
+        INSERT INTO task_dependencies(task_id,depends_on_task_id,created_at) VALUES(NEW.task_id,'${prerequisite.id}',123);
+      END`);
+    }
     if (mode === "paused") {
       dbGetCloudTaskDispatch(task.id);
       getDb().exec(`CREATE TEMP TRIGGER pause_after_record AFTER INSERT ON cloud_agent_task_runs BEGIN
@@ -360,16 +373,17 @@ for (const mode of ["paused", "concurrent"] as const) {
           { task, agentId: "triage", informSession: "dev-main", actor: "tester", execute: true, asJson: true },
           { openSession: d.openSession, findLibraryAgent: d.findLibraryAgent },
         );
-      const result = await capture(() => Promise.all(mode === "paused" ? [start()] : [start(), start()]));
+      const result = await capture(() => Promise.all(mode !== "concurrent" ? [start()] : [start(), start()]));
       expect(result.error).toBeUndefined();
       expect(result.result?.map((r) => r.localProgress).sort()).toEqual(
-        mode === "paused" ? ["paused"] : ["already_in_progress", "applied"],
+        mode !== "concurrent" ? [mode] : ["already_in_progress", "applied"],
       );
       expect(result.result?.every((r) => r.cloudRun.id === "run_1")).toBe(true);
+      expect(taskDispatchReturnSchema.safeParse(result.result?.[0]).success).toBe(true);
       if (mode === "paused") expect(result.result?.[0]).toMatchObject({ task: { status: "blocked" }, event: null });
       expect(fake.runs.size).toBe(1);
       expect(dbListTaskEvents(task.id).filter((e) => e.type === "task.progress")).toHaveLength(
-        mode === "paused" ? 0 : 1,
+        mode !== "concurrent" ? 0 : 1,
       );
     } finally {
       emit.mockRestore();
@@ -427,8 +441,8 @@ it("binds the paid start to the verified requester before retrying the fake Cons
   const task = createTask({ title: "Check", instructions: "Inspect", createdByAgentId: agentId }).task;
   const fake = createFakeCloudConsole();
   fake.lostResponses.push({ method: "POST", path: "/runs", times: 1 });
-  const turns = ["5511900077881", "5511900077882"].map((phone) => {
-    const contact = createContact({ phone, name: "Example" });
+  const contacts = ["5511900077881", "5511900077882"].map((phone) => createContact({ phone, name: "Example" }));
+  const turns = [contacts[0]!, contacts[1]!, contacts[0]!].map((contact) => {
     const context = createRuntimeContext({
       kind: "turn-runtime",
       agentId,
@@ -449,6 +463,6 @@ it("binds the paid start to the verified requester before retrying the fake Cons
   expect(dbGetCloudTaskDispatch(task.id)?.state).toBe("pending");
   await expect(start(1)).rejects.toThrow("binding");
   expect(fake.writes()).toHaveLength(1);
-  expect((await start(0)).id).toBe("run_1");
+  expect((await start(2)).id).toBe("run_1");
   expect(fake.runs.size).toBe(1);
 });

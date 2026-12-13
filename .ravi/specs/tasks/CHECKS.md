@@ -67,3 +67,6 @@
 - Abort the automation claim, child link, child publication, finalization
   and watcher receipt separately. Check the linked child, status, fire count
   and ACK. A legacy claim without a child must stay unresolved.
+- Reject a same-timestamp instruction change before accepting a VM receipt.
+  Check worker setup suspension for both automatic launch paths. Simulate a
+  denied guard named TIMEOUT and budget exhaustion with and without an ID.

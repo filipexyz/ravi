@@ -296,7 +296,11 @@ export function createFakeCloudConsole(
         const all = [...state.runs.values()].filter(
           (run) => !request.query.get("agent") || run.agentId === request.query.get("agent"),
         );
-        return json(200, { runs: all.slice(0, limit), cursor: all.length > limit ? `c${limit}` : null });
+        const offset = Number(request.query.get("cursor")?.slice(1) ?? 0);
+        return json(200, {
+          runs: all.slice(offset, offset + limit),
+          cursor: all.length > offset + limit ? `c${offset + limit}` : null,
+        });
       }
       const run = state.runs.get(parts[1] ?? "");
       if (!run) return notFound("run");

@@ -45,3 +45,30 @@ ravi daemon logs | grep cloud-agents:task-watcher
 - `state = delivered`: the result reached the session and the Console
   acknowledgement is pending.
 - No login (`ravi whoami`): the watcher skips until `ravi login` again.
+
+## Pending starts, including upgrades with a missing binding
+
+1. Keep the task and any competing executor paused. Capture the local task,
+   installation, organization, session, attempt number and idempotency key
+   in the private incident record. Do not reconstruct an absent request
+   binding from the current task or edit a pending row to permit a retry.
+2. Have the original installation reconcile the exact key with the provider.
+   A unique run with the same key and complete origin can be adopted by the
+   watcher. Check all pages. Multiple matches, a changed login, an absent
+   key or a partial history require provider investigation.
+3. For a refusal before creation, require authoritative, durable evidence
+   that the provider rejected this exact key, accepted no run and fenced
+   all delayed submissions for it. A status code, age, empty list, missing
+   receipt or local process exit is insufficient. The current Console
+   contract has no negative receipt with that guarantee.
+4. Without such evidence keep the reservation and escalate to the operator
+   and provider for reconciliation. A corrected budget is a new request.
+   Only after the provider has fenced the original key and the operator
+   has verified the evidence may the operator retire the original task
+   and authorize a replacement task. Preserve the old claim for audit.
+   There is no automatic release or local reset of an uncertain start.
+
+The same evidence requirement applies to a VM host that cannot observe a
+claim. Preserve the original key. An empty observation never permits a new
+submission. A host without a permanent negative receipt must keep the task
+pending. This pilot has no host cancellation or reset operation.

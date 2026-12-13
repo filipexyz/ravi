@@ -7,10 +7,17 @@ import { getDb, dbCreateAgent } from "../router/router-db.js";
 import { getOrCreateSession, deleteSessionByName } from "../router/sessions.js";
 import { dbClaimTaskAutomationRun } from "../tasks/automations-db.js";
 import { setTaskSessionPromptPublisherForTests } from "../tasks/session-publisher.js";
-import { createTask, queueTaskLaunch, getTaskDependencySurface, reportTaskProgress } from "../tasks/service.js";
+import {
+  createTask,
+  dispatchTask,
+  queueTaskLaunch,
+  getTaskDependencySurface,
+  reportTaskProgress,
+} from "../tasks/service.js";
 import { createTaskAutomation, listTaskAutomationRuns } from "../tasks/automations.js";
 import {
   dbCompleteTask,
+  dbListAssignments,
   dbGetTask,
   dbListTaskEvents,
   dbUnarchiveTask,
@@ -236,7 +243,9 @@ describe("cloud task watcher", () => {
     const { watcher, informs, finished } = setup(fake);
     expect(await watcher.tickOnce()).toMatchObject({ delivered: 1, acknowledged: 0, errors: 1 });
     expect(dbGetCloudTaskRun("run_1")?.state).toBe("delivered");
+    expect(dbGetCloudTaskRun("run_1")?.lastError).toBeTruthy();
     expect(await watcher.tickOnce()).toMatchObject({ delivered: 0, acknowledged: 1 });
+    expect(dbGetCloudTaskRun("run_1")?.lastError).toBeNull();
     expect(informs).toHaveLength(1);
     expect(finished).toHaveLength(1);
     expect(dbHasOpenCloudTaskRuns()).toBe(false);
@@ -641,6 +650,92 @@ describe("watcher through task service", () => {
     }
   }
 
+  for (const target of ["regular", "reports"]) {
+    it(`compares the report key with the registered name (${target})`, async () => {
+      const { task, sent, restart } = realDelivery("completed");
+      getDb()
+        .query("UPDATE tasks SET report_to_session_name=? WHERE id=?")
+        .run("agent:watcher-test:" + target, task.id);
+      expect(await restart().tickOnce()).toMatchObject({ acknowledged: 1 });
+      expect(sent.map((s) => s.target).sort()).toEqual(target === "regular" ? ["regular"] : ["regular", "reports"]);
+    });
+  }
+
+  it("rechecks a real archive between two session publish attempts", async () => {
+    const { task, restart, sent, hooks } = realDelivery("completed");
+    hooks.afterSend = () => {
+      dbArchiveTask(task.id, { actor: "tester", reason: "pause" });
+      throw Object.assign(new Error("TIMEOUT"), { name: "NatsError", code: "TIMEOUT" });
+    };
+    expect(await restart().tickOnce()).toMatchObject({ acknowledged: 0 });
+    expect(sent).toHaveLength(1);
+    delete hooks.afterSend;
+    dbUnarchiveTask(task.id, { actor: "tester" });
+    expect(await restart().tickOnce()).toMatchObject({ acknowledged: 1 });
+    expect(sent).toHaveLength(2);
+    expect(sent[0]!.id).toBe(sent[1]!.id);
+  });
+
+  for (const mode of ["child", "dependent"]) {
+    it(`checks the source suspension during ${mode} prompt setup`, async () => {
+      const { task, restart, fake } = realDelivery("completed");
+      if (mode === "child")
+        createTaskAutomation({
+          name: "rule",
+          eventTypes: ["task.done"],
+          titleTemplate: "Child",
+          instructionsTemplate: "Check",
+          agentId: "watcher-test",
+        });
+      else {
+        const next = createTask({ title: "Next", instructions: "Check", dependsOnTaskIds: [task.id] }).task;
+        await queueTaskLaunch(next.id, { agentId: "watcher-test", sessionName: "next-worker" });
+      }
+      let setup = 0;
+      let sends = 0;
+      setTaskSessionPromptPublisherForTests(async (_name, _payload, options) => {
+        setup++;
+        dbArchiveTask(task.id, { actor: "tester", reason: "pause" });
+        await publishSessionPromptWithRetry(async () => {
+          sends++;
+          return {};
+        }, options ?? {});
+      });
+      try {
+        expect(await restart().tickOnce()).toMatchObject({ acknowledged: 0 });
+        expect(setup).toBe(1);
+        expect(sends).toBe(0);
+        expect(fake.writes()).toHaveLength(0);
+      } finally {
+        setTaskSessionPromptPublisherForTests();
+      }
+    });
+  }
+
+  for (const matches of [true, false]) {
+    it(`accepts a manual dependent publication only for the saved launch settings (matches=${matches})`, async () => {
+      const { task, restart } = realDelivery("completed");
+      const next = createTask({ title: "Next", instructions: "Check", dependsOnTaskIds: [task.id] }).task;
+      const launch = { agentId: "watcher-test", sessionName: "next-worker" };
+      await queueTaskLaunch(next.id, launch);
+      interruptEvent = "task.ready";
+      expect(await restart().tickOnce()).toMatchObject({ acknowledged: 0 });
+      interruptEvent = undefined;
+      let sends = 0;
+      setTaskSessionPromptPublisherForTests(async () => {
+        sends++;
+      });
+      try {
+        await dispatchTask(next.id, { ...launch, sessionName: matches ? launch.sessionName : "different-worker" });
+        expect(await restart().tickOnce()).toMatchObject({ acknowledged: matches ? 1 : 0 });
+        expect(sends).toBe(1);
+        expect(dbListAssignments(next.id)).toHaveLength(1);
+      } finally {
+        setTaskSessionPromptPublisherForTests();
+      }
+    });
+  }
+
   for (const lost of [false, true]) {
     it(`requires a dispatch receipt for a ready dependent (lost=${lost})`, async () => {
       const { task, restart, fake } = realDelivery("completed");
@@ -665,6 +760,7 @@ describe("watcher through task service", () => {
         getDb().exec("DROP TRIGGER IF EXISTS hold_receipt");
         expect(await restart().tickOnce()).toMatchObject({ acknowledged: lost ? 0 : 1 });
         expect(workers).toHaveLength(1);
+        expect(dbListAssignments(dependent.id)).toHaveLength(1);
         expect(dbListTaskEvents(dependent.id).filter((e) => e.type === "task.dispatched")).toHaveLength(1);
         expect(fake.writes()).toHaveLength(lost ? 0 : 1);
       } finally {
@@ -863,4 +959,36 @@ it("keeps approval A's ID when B arrives after an uncertain acknowledgement", as
   expect(ids[0]).toBe(ids[1]);
   expect(ids[2]).not.toBe(ids[0]);
   expect(dbGetCloudTaskRun("run_1")?.relayedApprovals).toEqual(["ap_1", "ap_2"]);
+});
+
+it("does not redirect an approval on retry or restart", async () => {
+  const fake = createFakeCloudConsole({
+    runs: [fakeCloudRun({ status: "waiting_approval", approvals: [fakeCloudApproval()], origin: ORIGIN })],
+  });
+  record();
+  let sends = 0;
+  const restart = () =>
+    new CloudTaskWatcher({
+      openSession: fakeCloudSessionOpener(fake),
+      publish: async (_name, _payload, options) => {
+        await publishSessionPromptWithRetry(
+          async () => {
+            sends++;
+            throw Object.assign(new Error("TIMEOUT"), { name: "NatsError", code: "TIMEOUT" });
+          },
+          options ?? {},
+          {
+            delay: async () => {
+              deleteSessionByName("dev-main");
+              getOrCreateSession("agent:watcher-fixture:replacement", "watcher-fixture", stateDir!, {
+                name: "dev-main",
+              });
+            },
+          },
+        );
+      },
+    });
+  for (let i = 0; i < 2; i++) expect(await restart().tickOnce()).toMatchObject({ relayed: 0, errors: 1 });
+  expect(sends).toBe(1);
+  expect(dbGetCloudTaskRun("run_1")?.relayedApprovals).toEqual([]);
 });

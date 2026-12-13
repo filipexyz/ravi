@@ -80,11 +80,12 @@ export async function publishTaskDispatch(
   task: TaskRecord,
   assignment: TaskAssignment,
   prompt: string,
+  guard?: () => void,
 ): Promise<boolean> {
   const row = receipt(assignment.id);
   if (row.execution_status !== "pending") return false;
   const payload = prepareTaskDispatch(task, assignment, prompt);
-  await publishTaskSessionPrompt(assignment.sessionName, payload as unknown as Record<string, unknown>);
+  await publishTaskSessionPrompt(assignment.sessionName, payload as unknown as Record<string, unknown>, guard);
   getDb()
     .transaction(() => {
       getDb()

@@ -250,3 +250,15 @@ for (const missing of ["dispatch", "done", "fail"]) {
     checkNoWorker();
   });
 }
+
+it("rejects instruction edits even with the same millisecond timestamp", async () => {
+  const { task, vm, checkNoWorker } = fixture();
+  const send = vm.transport.submit;
+  vm.transport.submit = async (e) => {
+    const receipt = await send(e);
+    getDb().query("UPDATE tasks SET instructions=? WHERE id=?").run("Different instructions", task.id);
+    return receipt;
+  };
+  await expect(dispatchTask(task.id, vm)).rejects.toThrow("binding");
+  checkNoWorker();
+});

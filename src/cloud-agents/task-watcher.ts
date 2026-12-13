@@ -34,6 +34,7 @@ import { logger } from "../utils/logger.js";
 import { openCloudAgentsSession, type CloudAgentsSession, type CloudAgentsSessionOptions } from "./client.js";
 import {
   dbClaimCloudDelivery,
+  dbCloudOriginKey,
   dbGetTerminalDelivery,
   dbFreezeTerminalResult,
   dbSaveTerminalPlan,
@@ -365,6 +366,8 @@ export class CloudTaskWatcher {
             [run.id, "approval", approval.id],
             buildCloudApprovalInform(run, row.taskId, [approval]),
             guard,
+            {},
+            dbCloudOriginKey(row.runId, row.sessionName),
           );
         }
         dbRecordRelayedApproval(row.runId, approval.id, lease);
@@ -384,9 +387,18 @@ export class CloudTaskWatcher {
     const mine = claims.filter((claim) => sameLogin(claim, session));
     result.skipped += claims.length - mine.length;
     if (mine.length === 0) return;
-    const { runs } = await session.client.listRuns({ origin: "installation", limit: 100 });
+    const byKey = new Map(mine.map((c) => [c.idempotencyKey, new Map<string, CloudRun>()]));
+    const seen = new Set<string>();
+    let cursor: string | undefined;
+    do {
+      const page = await session.client.listRuns({ origin: "installation", limit: 100, cursor });
+      for (const item of page.runs) if (item.idempotencyKey) byKey.get(item.idempotencyKey)?.set(item.id, item);
+      cursor = page.cursor ?? undefined;
+      if (cursor && seen.has(cursor)) throw new Error("Cloud list cursor repeated");
+      if (cursor) seen.add(cursor);
+    } while (cursor);
     for (const claim of mine) {
-      const matches = runs.filter(
+      const matches = Array.from(byKey.get(claim.idempotencyKey)!.values()).filter(
         (run) =>
           run.idempotencyKey === claim.idempotencyKey &&
           run.origin?.kind === "task" &&
@@ -482,12 +494,17 @@ export class CloudTaskWatcher {
           continue;
         }
         const { dispatchJournaledLaunch } = await import("../tasks/service.js");
-        await dispatchJournaledLaunch(effect.plan, guard, (event, assignmentId) => {
+        const fulfilled = await dispatchJournaledLaunch(effect.plan, guard, (event, assignmentId) => {
           const fence: TerminalEffect = { kind: "dispatchReceipt", taskId: event.taskId, assignmentId };
           const next = [fence, ...eventEffects(event.taskId, event.id), ...remaining.filter((item) => item !== effect)];
           save(plan.eventId, remaining, next);
           remaining = next;
         });
+        if (fulfilled) {
+          const next = remaining.filter((item) => item !== effect);
+          save(plan.eventId, remaining, next);
+          remaining = next;
+        }
       }
       const recipients = remaining;
       const results = await Promise.allSettled(recipients.map(perform));
@@ -548,15 +565,12 @@ export class CloudTaskWatcher {
         // Read the configured name in the transition transaction. Resolution
         // and profile rendering can fail and belong to the individual send.
         const report = taskReportDestination(task, event);
-        if (report && report !== row.sessionName)
-          pending.push({ kind: "report", session: report, sessionKey: resolveSession(report)?.sessionKey });
+        const originKey = row.sessionName ? dbCloudOriginKey(row.runId, row.sessionName) : undefined;
+        const reportKey = report ? resolveSession(report)?.sessionKey : undefined;
+        const common = report === row.sessionName || (!!originKey && reportKey === originKey);
+        if (report && !common) pending.push({ kind: "report", session: report, sessionKey: reportKey });
         if (row.sessionName)
-          pending.push({
-            kind: "origin",
-            session: row.sessionName,
-            report: report === row.sessionName,
-            sessionKey: resolveSession(row.sessionName)?.sessionKey,
-          });
+          pending.push({ kind: "origin", session: row.sessionName, report: common, sessionKey: originKey });
         save(event.id, null, pending);
       },
     };
@@ -594,8 +608,10 @@ export class CloudTaskWatcher {
     } else if (effect.kind === "report") {
       const { reportTaskEvent } = await import("../tasks/service.js");
       const recipient = await reportTaskEvent(task, event, async (target, payload) => {
-        if (target !== effect.session) throw new Error("Cloud report destination changed");
-        await this.inform(target, identity, String(payload.prompt), guard, payload, effect.sessionKey);
+        const expected = effect.sessionKey ?? resolveSession(effect.session)?.sessionKey;
+        if (!expected || resolveSession(target)?.sessionKey !== expected)
+          throw new Error("Cloud report destination changed");
+        await this.inform(target, identity, String(payload.prompt), guard, payload, expected);
       });
       if (!recipient) throw new Error("Cloud report destination unavailable");
     } else if (effect.kind === "topic") {
@@ -628,13 +644,14 @@ export class CloudTaskWatcher {
     metadata: Record<string, unknown> = {},
     sessionKey?: string,
   ): Promise<void> {
+    const expectedKey = sessionKey ?? resolveSession(sessionName)?.sessionKey;
     const beforePublish = () => {
       guard();
       const session = resolveSession(sessionName);
       if (
         !session ||
         (session.name !== sessionName && session.sessionKey !== sessionName) ||
-        (sessionKey && session.sessionKey !== sessionKey)
+        session.sessionKey !== expectedKey
       )
         throw new Error("Cloud recipient missing or changed");
     };

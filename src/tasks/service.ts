@@ -2771,6 +2771,21 @@ export async function dispatchJournaledLaunch(
 ) {
   const taskId = launch.taskId;
   const input = launchInput(launch);
+  const fulfilled = getDb()
+    .transaction(() => {
+      guard();
+      if (dbGetTaskLaunchPlan(taskId)) return false;
+      if (!getDb().query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='task_consumed_launch_plans'").get())
+        return false;
+      return !!getDb()
+        .query(`SELECT 1 FROM task_consumed_launch_plans p JOIN task_assignments a ON a.id=p.assignment_id
+      WHERE p.task_id=? AND p.plan_json=? AND a.task_id=p.task_id AND a.status!='superseded'
+      AND (a.dispatch_published_at IS NOT NULL OR a.execution_status='admitted')`)
+        .get(taskId, JSON.stringify(launch));
+    })
+    .immediate();
+  // The successful manual dispatcher owns its dispatch event.
+  if (fulfilled) return true;
   const prepared = prepareLocalTask(taskId, input);
   const admitted = getDb()
     .transaction(() => {
@@ -2790,7 +2805,8 @@ export async function dispatchJournaledLaunch(
     })
     .immediate();
   guard();
-  await publishLocalTask(admitted);
+  await publishLocalTask(admitted, guard);
+  return false;
 }
 
 export async function queueTaskLaunch(
@@ -3156,11 +3172,18 @@ export async function dispatchTask(taskId: string, input: DispatchTaskInput | Vm
       },
     );
   }
+  return dispatchLocalTask(taskId, input);
+}
+
+export async function dispatchLocalTask(taskId: string, input: DispatchTaskInput, guard?: () => void) {
   const plan = prepareLocalTask(taskId, input);
   const admitted = getDb()
-    .transaction(() => admitLocalTask(taskId, input, plan))
+    .transaction(() => {
+      guard?.();
+      return admitLocalTask(taskId, input, plan);
+    })
     .immediate();
-  return publishLocalTask(admitted);
+  return publishLocalTask(admitted, guard);
 }
 
 function assertLocalReadiness(task: TaskRecord) {
@@ -3267,6 +3290,29 @@ function admitLocalTask(taskId: string, input: DispatchTaskInput, plan: ReturnTy
       eventMessage: plan.eventMessage,
     },
   );
+  if (plan.launch) {
+    const expected = launchInput(plan.launch);
+    const settings = (value: DispatchTaskInput) => [
+      value.agentId,
+      value.sessionName,
+      value.worktree,
+      value.runtimeOverride,
+      value.checkpointIntervalMs,
+      value.reportToSessionName,
+      resolveTaskReportEvents(value.reportEvents),
+    ];
+    if (isDeepStrictEqual(settings(expected), settings(resolvedInput))) {
+      const db = getDb();
+      db.exec(
+        "CREATE TABLE IF NOT EXISTS task_consumed_launch_plans(task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE, plan_json TEXT NOT NULL, assignment_id TEXT NOT NULL)",
+      );
+      db.query("INSERT OR REPLACE INTO task_consumed_launch_plans VALUES (?,?,?)").run(
+        taskId,
+        JSON.stringify(plan.launch),
+        assignment.id,
+      );
+    }
+  }
   return {
     task,
     assignment,
@@ -3280,17 +3326,20 @@ function admitLocalTask(taskId: string, input: DispatchTaskInput, plan: ReturnTy
   };
 }
 
-async function publishLocalTask({
-  task,
-  assignment,
-  event,
-  resumeResult,
-  agentId,
-  sessionName,
-  sessionCwd,
-  worktree,
-  primaryArtifact,
-}: ReturnType<typeof admitLocalTask>) {
+async function publishLocalTask(
+  {
+    task,
+    assignment,
+    event,
+    resumeResult,
+    agentId,
+    sessionName,
+    sessionCwd,
+    worktree,
+    primaryArtifact,
+  }: ReturnType<typeof admitLocalTask>,
+  guard?: () => void,
+) {
   const taskProfile = resolveTaskProfileForTask(task);
   const documentedTask = taskProfileRequiresTaskDocument(taskProfile)
     ? ensureRequiredTaskDocument(task, {
@@ -3330,7 +3379,7 @@ async function publishLocalTask({
     primaryArtifact,
   });
   syncWorkflowNodeRunForTask(documentedTask.id);
-  await publishTaskDispatch(documentedTask, assignment, prompt);
+  await publishTaskDispatch(documentedTask, assignment, prompt, guard);
   // Emit the resume only after the dispatch is recorded and published, so a
   // failed event publish cannot leave a resumed task with no dispatch.
   if (resumeResult.resumed) {

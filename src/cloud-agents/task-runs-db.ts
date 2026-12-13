@@ -17,6 +17,7 @@
 import type { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 
+import { resolveSession } from "../router/sessions.js";
 import { getDb } from "../router/router-db.js";
 
 export type CloudTaskRunState = "active" | "delivered" | "acknowledged";
@@ -118,6 +119,7 @@ function db(): Database {
       database.exec("ALTER TABLE cloud_agent_task_runs ADD COLUMN installation_id TEXT");
     if (!columns.has("organization_id"))
       database.exec("ALTER TABLE cloud_agent_task_runs ADD COLUMN organization_id TEXT");
+    if (!columns.has("origin_key")) database.exec("ALTER TABLE cloud_agent_task_runs ADD COLUMN origin_key TEXT");
     if (!columns.has("delivery_proof"))
       database.exec("ALTER TABLE cloud_agent_task_runs ADD COLUMN delivery_proof INTEGER");
     if (!columns.has("delivery_lease"))
@@ -179,8 +181,8 @@ export function dbRecordCloudTaskRun(
   db()
     .prepare(
       `INSERT INTO cloud_agent_task_runs
-         (run_id, task_id, agent_id, session_name, project, installation_id, organization_id, state, status, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)
+         (run_id, task_id, agent_id, session_name, project, installation_id, organization_id, state, status, created_at, updated_at, origin_key)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)
        ON CONFLICT(run_id) DO UPDATE SET status = excluded.status, updated_at = excluded.updated_at WHERE cloud_agent_task_runs.state='active'`,
     )
     .run(
@@ -194,8 +196,27 @@ export function dbRecordCloudTaskRun(
       input.status,
       now,
       now,
+      input.sessionName ? (resolveSession(input.sessionName)?.sessionKey ?? null) : null,
     );
   return dbGetCloudTaskRun(input.runId)!;
+}
+
+export function dbCloudOriginKey(runId: string, reference: string): string | undefined {
+  const database = db();
+  const key = resolveSession(reference)?.sessionKey;
+  if (key)
+    database
+      .query(
+        "UPDATE cloud_agent_task_runs SET origin_key=? WHERE run_id=? AND session_name=? AND origin_key IS NULL AND state='active'",
+      )
+      .run(key, runId, reference);
+  return (
+    (
+      database
+        .query("SELECT origin_key FROM cloud_agent_task_runs WHERE run_id=? AND session_name=?")
+        .get(runId, reference) as { origin_key: string | null } | null
+    )?.origin_key ?? undefined
+  );
 }
 
 export function dbGetCloudTaskRun(runId: string): CloudTaskRun | null {
@@ -251,7 +272,7 @@ export function dbSetCloudTaskRunStatus(
 ) {
   db()
     .prepare(
-      "UPDATE cloud_agent_task_runs SET status = COALESCE((SELECT status FROM cloud_agent_task_terminal t WHERE t.run_id=cloud_agent_task_runs.run_id),?), last_error = ?, updated_at = ? WHERE run_id = ? AND state='active'",
+      "UPDATE cloud_agent_task_runs SET status = CASE WHEN state='delivered' THEN status ELSE COALESCE((SELECT status FROM cloud_agent_task_terminal t WHERE t.run_id=cloud_agent_task_runs.run_id),?) END, last_error = ?, updated_at = ? WHERE run_id = ? AND (state='active' OR (state='delivered' AND delivery_proof=1))",
     )
     .run(status, lastError, now, runId);
 }
@@ -368,11 +389,12 @@ export function dbFinishCloudDelivery(runId: string, lease: string, status: stri
     db()
       .query(`UPDATE cloud_agent_task_runs SET delivery_lease=NULL,lease_until=NULL,
     state=CASE WHEN ? IS NULL THEN 'active' ELSE 'delivered' END,
-    status=COALESCE(?,status),delivered_at=?,updated_at=?,delivery_proof=CASE WHEN ? IS NOT NULL THEN 1 END
+    status=COALESCE(?,status),last_error=CASE WHEN ? IS NULL THEN last_error END,delivered_at=?,updated_at=?,delivery_proof=CASE WHEN ? IS NOT NULL THEN 1 END
     WHERE run_id=? AND state='active' AND delivery_lease=? AND lease_until>?
       AND (? IS NULL OR EXISTS (SELECT 1 FROM cloud_agent_task_terminal t
         WHERE t.run_id=cloud_agent_task_runs.run_id AND t.status=? AND t.pending_json='[]'))`)
-      .run(status, status, status === null ? null : now, now, status, runId, lease, now, status, status).changes > 0
+      .run(status, status, status, status === null ? null : now, now, status, runId, lease, now, status, status)
+      .changes > 0
   );
 }
 
@@ -384,7 +406,7 @@ export function dbClearTerminalDelivery(runId: string) {
 export function dbMarkCloudTaskRunAcknowledged(runId: string, now = Date.now()): void {
   db()
     .prepare(
-      "UPDATE cloud_agent_task_runs SET state = 'acknowledged', acknowledged_at = ?, updated_at = ? WHERE run_id = ? AND state='delivered' AND delivery_proof=1",
+      "UPDATE cloud_agent_task_runs SET state = 'acknowledged', last_error=NULL, acknowledged_at = ?, updated_at = ? WHERE run_id = ? AND state='delivered' AND delivery_proof=1",
     )
     .run(now, now, runId);
 }

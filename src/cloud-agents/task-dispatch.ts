@@ -14,7 +14,7 @@ import { createHash } from "node:crypto";
 import { getDb } from "../router/router-db.js";
 import { requireRemoteTask } from "../tasks/service.js";
 import { getContext } from "../cli/context.js";
-import { resolveRequesterContextIdFor } from "../runtime/delegated-requester.js";
+import { resolveRequesterContextIdFor, resolveRequesterContext } from "../runtime/delegated-requester.js";
 import { dbGetLibraryAgentState } from "../library/agents-db.js";
 import { isLibraryNotFoundError, openLibrarySession } from "../library/client.js";
 import { parseLibraryRef } from "../library/refs.js";
@@ -186,6 +186,9 @@ export async function executeCloudTaskDispatch(prepared: PreparedCloudTaskDispat
         if (buildCloudTaskPrompt(current) !== prepared.body.prompt)
           throw new Error("Cloud task changed after preparation");
         const ctx = getContext()?.context;
+        const requesterId = resolveRequesterContextIdFor(ctx);
+        const requester = requesterId ? resolveRequesterContext(requesterId) : null;
+        if (requesterId && !requester) throw new Error("Cloud requester unavailable");
         const binding = createHash("sha256")
           .update(
             JSON.stringify([
@@ -194,7 +197,7 @@ export async function executeCloudTaskDispatch(prepared: PreparedCloudTaskDispat
               current.updatedAt,
               ctx?.agentId,
               ctx?.sessionKey,
-              resolveRequesterContextIdFor(ctx),
+              requester?.contactId ?? null,
             ]),
           )
           .digest("hex");

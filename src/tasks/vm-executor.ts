@@ -108,18 +108,7 @@ export async function dispatchVmAttempt(
     if (!grant?.authority?.trim() || grant.requester !== requester.contactId || !grant.destination?.trim()) {
       throw new Error("VM delegation requires current authorization");
     }
-    return hash([
-      task.id,
-      task.threadId,
-      task.updatedAt,
-      task.subject,
-      task.profileVersion,
-      requester.originContextId,
-      grant.requester,
-      grant.authority,
-      grant.destination,
-      digest,
-    ]);
+    return hash([task, requester.originContextId, grant.requester, grant.authority, grant.destination, digest]);
   };
   const { taskId, key, binding, first } = db
     .transaction(() => {

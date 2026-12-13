@@ -593,7 +593,7 @@ export async function executeTaskAutomation(
         ...(taskInput.reportEvents ? { reportEvents: taskInput.reportEvents } : {}),
         ...(taskInput.worktree ? { worktree: taskInput.worktree } : {}),
       };
-      const dispatched = await taskService.dispatchTask(created.task.id, dispatchInput);
+      const dispatched = await taskService.dispatchLocalTask(created.task.id, dispatchInput, guard);
       if (guard) await taskService.publishTaskEvent(dispatched.task, dispatched.event, guard);
       else await taskService.emitTaskEvent(dispatched.task, dispatched.event);
       spawnedTask = dispatched.task;
