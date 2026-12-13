@@ -84,6 +84,7 @@ export class FakeWhatsAppServer {
   private readonly media = new Map<string, { bytes: Buffer; mimeType: string }>();
   private readonly failures: Array<{ op: string; error: ErrorReply }> = [];
   private readonly crashAfterAccept: string[] = [];
+  private deferTextReply?: (reply: () => void) => void;
   /** Ack-required events WhatsApp still holds for redelivery (no `accepted`/`rejected` ack yet), per instance. */
   private readonly unacked = new Map<
     string,
@@ -144,6 +145,22 @@ export class FakeWhatsAppServer {
    */
   acceptThenCrashNext(op: string): void {
     this.crashAfterAccept.push(op);
+  }
+
+  /** Accept the next text as usual, but let the test decide when its reply reaches the host. */
+  holdNextTextReply(): () => void {
+    if (this.deferTextReply) throw new Error("a text reply is already on hold");
+    let pending: (() => void) | undefined;
+    const defer = (reply: () => void) => {
+      pending = reply;
+      this.deferTextReply = undefined;
+    };
+    this.deferTextReply = defer;
+    return () => {
+      if (this.deferTextReply === defer) this.deferTextReply = undefined;
+      pending?.();
+      pending = undefined;
+    };
   }
 
   /** Registers the bytes a `downloadMedia` of `mediaRef` writes. */
@@ -269,13 +286,17 @@ export class FakeWhatsAppServer {
     }
   }
 
-  private accept(socket: Socket): void {
+  // The fragmentation regression feeds exact data events here, independent of TCP coalescing.
+  accept(socket: Socket): void {
     socket.setNoDelay(true);
+    // A TCP read can end inside a code point, including the read that carries the introduction.
+    const decoder = new TextDecoder();
     let intro = "";
     let connection: Connection | null = null;
     socket.on("data", (chunk) => {
+      const text = decoder.decode(chunk, { stream: true });
       if (!connection) {
-        intro += chunk.toString("utf8");
+        intro += text;
         const newline = intro.indexOf("\n");
         if (newline < 0) return;
         const first = JSON.parse(intro.slice(0, newline)) as { deviceDb: string; pid: number };
@@ -303,7 +324,7 @@ export class FakeWhatsAppServer {
         this.drain(connection);
         return;
       }
-      connection.buffer += chunk.toString("utf8");
+      connection.buffer += text;
       this.drain(connection);
     });
     socket.on("close", () => {
@@ -365,7 +386,10 @@ export class FakeWhatsAppServer {
       this.crash(connection.instance);
       return;
     }
-    this.reply(connection, request, this.answer(connection, request));
+    const outcome = this.answer(connection, request);
+    const reply = () => this.reply(connection, request, outcome);
+    if (request.op === "sendText" && this.deferTextReply) this.deferTextReply(reply);
+    else reply();
   }
 
   private answer(

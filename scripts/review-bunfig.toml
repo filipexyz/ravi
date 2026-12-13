@@ -1,0 +1,3 @@
+# The launcher supplies the trusted test preload by absolute path.
+[install]
+auto = "disable"

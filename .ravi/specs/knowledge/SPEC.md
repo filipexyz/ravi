@@ -123,6 +123,8 @@ Each exit-3 envelope carries one English line in `issues[]` telling the agent wh
 
 In guarded sessions, every outbound text path (gateway response parts, direct sends, media captions, edits, TTS, the channel outbound consumer and the Omni sender) rewrites links: Ravi-hosted URLs pass only when they match a page marked for that instance; other hosts pass unless `knowledge.egress.allow` lists hosts for the instance; images are removed. Channel-backend turns bypass the gateway and get no packet.
 
+Callers that must distinguish missing policy from unavailable policy use `readChatEgressPolicy`. A missing store before the first packet or a successful lookup with no active guard returns null. Failure to inspect or open an existing store, query the guard, or load an active guard's host rules or marked pages MUST propagate to the caller. Guard and mirror reads share a read-only snapshot. This lookup never creates the store.
+
 ## Write after read
 
 After a turn reads anything below `approved`, commands that can carry it out (confirmation-braked commands run with `--execute`, `sessions send|ask|inform|execute|answer`, `sessions runtime steer`, non-private `pages ship`, `cron add|set`, `triggers add|set|test`, `tasks create|dispatch`, `agents set`, `knowledge remember --about contact:`) exit 3 `KNOWLEDGE_WRITE_AFTER_READ` and ask the operator to approve.

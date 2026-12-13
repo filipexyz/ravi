@@ -10,6 +10,7 @@ import { closeKnowledgeDb } from "../knowledge/store/db.js";
 import { closeRouterDb } from "../router/router-db.js";
 import { closeSessionStore } from "../router/sessions.js";
 import { closeSessionGoalStore } from "../runtime/session-goals.js";
+import { RAVI_RUNTIME_CONTEXT_ENV_KEYS } from "./review-context.js";
 
 const RAVI_STATE_LOCK_DIR = join(tmpdir(), "ravi-test-state.lock");
 const RAVI_STATE_LOCK_RETRY_MS = 10;
@@ -20,30 +21,7 @@ let pendingStateCleanupRegistered = false;
 let previousAuditSuppression: string | undefined;
 let previousStateDir: string | undefined;
 
-export const RAVI_RUNTIME_CONTEXT_ENV_KEYS = [
-  "RAVI_ACCOUNT_ID",
-  "RAVI_ACTOR_AGENT_ID",
-  "RAVI_ACTOR_TYPE",
-  "RAVI_AGENT_ID",
-  "RAVI_AUTOMATION_PRINCIPAL",
-  "RAVI_CANONICAL_CHAT_ID",
-  "RAVI_CHANNEL",
-  "RAVI_CHAT_ID",
-  "RAVI_CONTACT_ID",
-  "RAVI_CONTEXT_KEY",
-  "RAVI_GROUP_ID",
-  "RAVI_GROUP_NAME",
-  "RAVI_INSTANCE_ID",
-  "RAVI_NORMALIZED_SENDER_ID",
-  "RAVI_PLATFORM_IDENTITY_ID",
-  "RAVI_RAW_SENDER_ID",
-  "RAVI_SENDER_ID",
-  "RAVI_SENDER_NAME",
-  "RAVI_SENDER_PHONE",
-  "RAVI_SESSION_KEY",
-  "RAVI_SESSION_NAME",
-  "RAVI_TURN_SCOPED_AUTHORITY",
-] as const;
+export { RAVI_RUNTIME_CONTEXT_ENV_KEYS };
 
 /**
  * Clears the variables a running turn exports to its children (the actor, the chat, the context key...) and returns the

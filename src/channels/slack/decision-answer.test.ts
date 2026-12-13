@@ -95,12 +95,17 @@ function formDeps(
 ) {
   const recorded: DecisionCardForm[] = [];
   const deps: SlackDecisionAnswerFormDependencies = {
+    hasLiveThread: () => true,
     getDecision: () => ("decision" in overrides ? overrides.decision! : DECISION),
     getThread: (() =>
       "thread" in overrides
         ? overrides.thread
         : {
             source: "action",
+            requestId: "thread-req",
+            accountId: "fixture-slack",
+            threadCanonicalChatId: "chat-1",
+            childSessionKey: "sk",
             initialPrompt: "Decide",
             platformChatId: "C123",
             providerThreadId: "1713000000.000100",
@@ -176,6 +181,10 @@ describe("opening the form", () => {
         formDeps({
           thread: {
             source: "action",
+            requestId: "thread-req",
+            accountId: "fixture-slack",
+            threadCanonicalChatId: "chat-1",
+            childSessionKey: "sk",
             initialPrompt: "Decide",
             platformChatId: "C123",
             providerThreadId: "1713000000.000100",
@@ -294,9 +303,33 @@ async function openFromHome(
 }
 
 describe("answering from the owner's Home", () => {
+  for (const [field, value] of Object.entries({
+    requestId: "other",
+    accountId: "other",
+    threadCanonicalChatId: "other",
+    childSessionKey: "other",
+    source: "unknown",
+    platformChatId: "bad id",
+    providerThreadId: "bad ts",
+  })) {
+    it("refuses an otherwise valid Home action with divergent " + field, async () => {
+      const { deps } = formDeps({ decision: CHOICE_DECISION });
+      const { deps: changed, recorded } = formDeps({
+        decision: CHOICE_DECISION,
+        thread: { ...deps.getThread("thread-req"), [field]: value },
+      });
+      const { opened } = await openFromHome(homeEnvelope(), changed);
+      expect(opened[0]!.view.callback_id).toBeUndefined();
+      expect(recorded).toHaveLength(0);
+    });
+  }
   it("opens the form when the thread was recorded under the instance's other name, and refuses any other instance", async () => {
     const thread = (instanceId: string) => ({
       source: "action",
+      requestId: "thread-req",
+      accountId: "fixture-slack",
+      threadCanonicalChatId: "chat-1",
+      childSessionKey: "sk",
       initialPrompt: "Decide",
       platformChatId: "C123",
       providerThreadId: "1713000000.000100",
@@ -339,6 +372,7 @@ describe("answering from the owner's Home", () => {
     expect(recorded).toEqual([
       {
         formId: "V-home",
+        visibleOptionIds: ["sonnet", "opus"],
         revision: 2,
         senderId: "UOWNER",
         channel: "slack",
@@ -618,12 +652,35 @@ describe("the form of a question with options", () => {
       "other",
     ]);
     const details = JSON.stringify(blocks);
-    expect(details).toContain("Apagar: Apagar as sessões antigas (irreversível)");
+    expect(details.split("Apagar as sessões antigas")).toHaveLength(2);
+    expect(radios.element.options[1].description.text).toContain("Irreversível");
+    expect(radios.element.options[2].description.text).toContain("Risco não informado");
     expect(details).toContain("Recomendação: Sonnet");
     expect(blocks.some((block) => block.block_id === SLACK_DECISION_ANSWER_CONFIRM_BLOCK)).toBe(true);
     const text = blocks.find((block) => block.block_id === SLACK_DECISION_ANSWER_TEXT_BLOCK)!;
     expect(text.optional).toBe(true);
     expect(text.label.text).toBe("Outra resposta");
+  });
+
+  it("shows a short effect once, with its risk and the exact preselected radio", () => {
+    const choice: DecisionChoice = {
+      ...CHOICE,
+      options: [
+        { id: "moon", label: "Lua 🌙", fullText: "Lua 🌙", risk: "unknown" },
+        { id: "sun", label: "Sol ☀️", fullText: "Sol ☀️", risk: "none" },
+      ],
+      recommendation: null,
+    };
+    const blocks = buildSlackDecisionAnswerModal(FORM, "?", { offerOrg: false, choice, preselect: "moon" })
+      .blocks as Record<string, any>[];
+    expect(blocks.filter((b) => b.type === "section")).toHaveLength(1);
+    const radio = blocks.find((b) => b.block_id === SLACK_DECISION_ANSWER_CHOICE_BLOCK)!.element;
+    expect(radio.initial_option).toEqual(radio.options[0]);
+    expect(radio.options[0].text.text).toBe("1. Lua 🌙");
+    expect(radio.options[0].description.text).toContain("Risco não informado");
+    expect(
+      blocks.find((b) => b.block_id === SLACK_DECISION_ANSWER_CONFIRM_BLOCK)!.element.initial_options,
+    ).toBeUndefined();
   });
 
   it("never cuts an option: six options of 500 characters, the last irreversible, each whole in its own block", () => {
@@ -648,7 +705,9 @@ describe("the form of a question with options", () => {
     for (const option of big.options) {
       expect(texts.filter((text) => text.includes(option.fullText))).toHaveLength(1);
     }
-    expect(texts.some((text) => text.includes(`${big.options[5]!.fullText} (irreversível)`))).toBe(true);
+    const radio = blocks.find((b) => b.block_id === SLACK_DECISION_ANSWER_CHOICE_BLOCK)!.element;
+    expect(radio.options[5].description.text).toContain("Irreversível");
+    expect(radio.options[5].text.text).toBe("Opção 6");
     expect(texts.some((text) => text.includes(`Recomendação: ${"R".repeat(280)}`))).toBe(true);
   });
 
@@ -667,14 +726,17 @@ describe("the form of a question with options", () => {
       any
     >[];
     const texts = blocks.filter((block) => block.type === "section").map((block) => String(block.text.text));
-    expect(texts).toContain("1. Sim: Sim, hoje");
-    expect(texts).toContain("2. Sim: Sim, amanhã · recomendada");
+    expect(texts).toEqual(["Qual?", "Recomendação: Amanhã é mais seguro"]);
     const radios = blocks.find((block) => block.block_id === SLACK_DECISION_ANSWER_CHOICE_BLOCK)!;
-    expect(radios.element.options.slice(0, 2).map((option: any) => option.text.text)).toEqual(["1. Sim", "2. Sim"]);
+    expect(radios.element.options.slice(0, 2).map((option: any) => option.text.text)).toEqual([
+      "1. Sim, hoje",
+      "2. Sim, amanhã",
+    ]);
+    expect(radios.element.options[1].description.text).toBe("Recomendada");
     expect(radios.element.initial_option).toBeUndefined();
   });
 
-  it("a label at the limit still fits the Slack radio whole, numbered: every radio text has at most 75 characters", () => {
+  it("long effects use numbered references and every radio text has at most 75 characters", () => {
     const choice = parseDecisionChoice(
       JSON.stringify({
         question: "Qual?",
@@ -693,8 +755,8 @@ describe("the form of a question with options", () => {
     const radios = blocks.find((block) => block.block_id === SLACK_DECISION_ANSWER_CHOICE_BLOCK)!;
     const texts = radios.element.options.map((option: any) => String(option.text.text));
     for (const text of texts) expect(text.length).toBeLessThanOrEqual(75);
-    // Whole: the label the owner clicks is never cut.
-    expect(texts[5]).toBe(`6. 6${"x".repeat(69)}`);
+    expect(texts[5]).toBe("Opção 6");
+    expect(JSON.stringify(blocks).split(choice.options[5]!.fullText)).toHaveLength(2);
   });
 
   it("without options the form is the one it always was", () => {

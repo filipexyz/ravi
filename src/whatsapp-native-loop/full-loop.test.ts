@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sendMediaWithOmniCli, sendStickerThroughNativeChannel } from "../cli/media-send.js";
 import { getContactById, upsertAgentPlatformIdentity, upsertContactFromPlatformIdentity } from "../contacts.js";
+import { isFixtureBroker } from "../nats-target.js";
 import { currentOwnerContactIds, issueOwnerClaimCode } from "../permissions/owner-claim/service.js";
 import {
   dbCreateRoute,
@@ -153,10 +154,8 @@ function promptsWith(loop: FullLoop, marker: string) {
 }
 
 async function waitForPrompt(loop: FullLoop, marker: string, timeoutMs = 15_000) {
-  await loop.server.waitFor(`the agent to see ${marker}`, () => promptsWith(loop, marker).length > 0, timeoutMs);
-  // The prompt is pushed to the agent after the server's last line; poll the agent directly too.
-  const deadline = Date.now() + timeoutMs;
-  while (promptsWith(loop, marker).length === 0 && Date.now() < deadline) await sleep(50);
+  // The agent can see the prompt after the last server frame. Only the agent knows when that happened.
+  await until(`the agent to see ${marker}`, () => promptsWith(loop, marker).length > 0, timeoutMs);
   return promptsWith(loop, marker);
 }
 
@@ -186,6 +185,12 @@ describe("owner DM on an active native line (DMs closed, one open route for the 
   afterAll(async () => {
     await current?.stop();
   }, 60_000);
+
+  it("binds only the loop's own NATS listener to its private state", () => {
+    expect(process.env.NATS_URL).toBe(nats.url);
+    expect(isFixtureBroker(nats.url, loop().stateDir)).toBe(true);
+    expect(isFixtureBroker("nats://127.0.0.1:4222", loop().stateDir)).toBe(false);
+  });
 
   it("a text DM is accepted, marked read, and reaches the agent once, in the owner's session", async () => {
     const sent = await sendDm(loop(), "texto m-text-1");
@@ -670,11 +675,9 @@ describe("media on an active native line", () => {
   }
 
   it("the media directory of the sidecar is left empty after the sends", async () => {
-    await quietFor(1_000);
-    const outbound = readdirSync(join(loop().stateDir, "channels", "whatsapp", LINE, "media")).filter((name) =>
-      name.startsWith("out-"),
-    );
-    expect(outbound).toEqual([]);
+    const dir = join(loop().stateDir, "channels", "whatsapp", LINE, "media");
+    // sendMedia is visible on the server before the driver receives its reply and removes the staged file.
+    await until("outbound media cleanup", () => !readdirSync(dir).some((name) => name.startsWith("out-")));
   });
 });
 

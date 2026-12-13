@@ -159,7 +159,7 @@ function collectCommandSites(manifest: RaviAppManifest, reasons: string[]): Comm
       } catch {
         // no-cause: a command that does not parse is reported by checkSite for the same site.
       }
-      const declared = [handoff.outputFlag, ...(handoff.flags ?? [])];
+      const declared = [handoff.outputFlag, ...(Array.isArray(handoff.flags) ? handoff.flags : [])];
       for (const flag of declared) {
         if (tokens.some((token) => token === flag || token.startsWith(`${flag}=`))) {
           reasons.push(`operations.${id}.handoff sets ${flag} in its command and lets the script set it too`);
@@ -178,6 +178,14 @@ function collectCommandSites(manifest: RaviAppManifest, reasons: string[]): Comm
     }
   }
   return sites;
+}
+
+/**
+ * Every command the manifest declares that Ravi can run: the CLI interface and its health command, health checks,
+ * CLI operations and script handoffs. Builtins run no command.
+ */
+export function collectAppCommandSites(manifest: RaviAppManifest): Array<{ path: string; command: string }> {
+  return collectCommandSites(manifest, []).map(({ path, command }) => ({ path, command }));
 }
 
 function checkSite(site: CommandSite, registry: RegistrySnapshot, reasons: string[]): void {

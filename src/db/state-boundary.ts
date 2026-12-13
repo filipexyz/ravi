@@ -255,6 +255,12 @@ export interface DatabaseBoundaryOptions {
 
 const modulePath = fileURLToPath(import.meta.url);
 const packageRoot = installedPackageRoot(modulePath);
+
+/** Code provenance only. This does not authorize a process to open real state. */
+export function isInstalledRaviPackage(): boolean {
+  return packageRoot !== null;
+}
+
 let verifiedRuntime: { pid: number; role: RuntimeRole } | undefined;
 type RuntimeRole = "daemon" | "channels";
 
