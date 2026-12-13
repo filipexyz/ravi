@@ -253,6 +253,7 @@ interface RecoveryPlan {
 
 export interface OrphanedRestartTurnDeps {
   updatePredecessorPid?: number;
+  updatePredecessorBootEpoch?: string | null;
   updateState?(attempt: RuntimeTurnAttemptRecord): "held" | "planned" | undefined;
   observeLease?(attempt: RuntimeTurnAttemptRecord): void;
   hasBoundPublication?(attemptId: string): boolean;
@@ -324,7 +325,12 @@ function scanOrphanedRestartTurns(
   input: { currentBootEpoch: string; windowMs: number },
   deps: Pick<
     OrphanedRestartTurnDeps,
-    "updatePredecessorPid" | "now" | "listBootEpochs" | "abandonBootEpoch" | "listRunningAttempts"
+    | "updatePredecessorPid"
+    | "updatePredecessorBootEpoch"
+    | "now"
+    | "listBootEpochs"
+    | "abandonBootEpoch"
+    | "listRunningAttempts"
   >,
   options: { fence: boolean },
 ): OrphanScan {
@@ -333,6 +339,7 @@ function scanOrphanedRestartTurns(
   for (const boot of deps.listBootEpochs()) {
     // Out-of-scope boots must not be fenced, awaited or claimed by this update.
     if (deps.updatePredecessorPid !== undefined && boot.pid !== deps.updatePredecessorPid) continue;
+    if (deps.updatePredecessorBootEpoch !== undefined && boot.bootEpoch !== deps.updatePredecessorBootEpoch) continue;
     if (!isWithinWindow(boot, input, now)) continue;
     if (boot.status === "active") {
       if (boot.leaseExpiresAt > now) {
@@ -474,6 +481,7 @@ export async function recoverOrphanedRestartTurns(
       let delivered = true;
       if (plan.verdict && sessionName) {
         delivered = await deps.deliver({ verdict: plan.verdict, sessionName });
+        if (delivered) outcome.deliveredSessionKeys.push(attempt.sessionKey);
       }
       deps.completeClaim({
         claimId: claim.claimId,
@@ -489,7 +497,6 @@ export async function recoverOrphanedRestartTurns(
           reason: "publish_failed",
         });
       } else if (sessionName) {
-        outcome.deliveredSessionKeys.push(attempt.sessionKey);
         if (plan.verdict.kind === "resume") outcome.resumed.push(sessionName);
         else outcome.noticed.push(sessionName);
       }

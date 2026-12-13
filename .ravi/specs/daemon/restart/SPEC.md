@@ -27,6 +27,9 @@ Restart should also preserve work continuity for other sessions that were active
 
 ## Invariants
 
+- A daemon reading an outgoing update checkpoint for its own PID during delayed boot MUST leave it for the paired successor. If shutdown times out waiting for the sidecar, capture the readable epoch or an isolated fallback for the snapshot. This fallback MUST NOT modify the contested intent or grant planned recovery.
+- Before removing intake, the supervisor MUST verify the daemon registration and acquire its checkpoint. Recheck the registration, PID and start identity before deleting the daemon. Preserve caller intent. Replace a competing update only under the lock with the same predecessor and evidence that its supervisor exited. Refuse ambiguous ownership before cutover.
+
 - When the boot cannot acquire the checkpoint lock within 15 seconds, it MUST leave the intent intact, log the failure and skip the whole recovery pass, including orphan and native-task recovery for that boot.
 
 - `ravi daemon restart` MUST always restart when called.

@@ -46,6 +46,7 @@ import { getSessionByName, renameSessionName, getOrCreateSession } from "../rout
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import {
   createRuntimeBootEpoch,
+  resolveUpdateBootEpoch,
   heartbeatRuntimeBootEpoch,
   createRuntimeTurnAttempt,
   getRuntimeTurnAttempt,
@@ -58,7 +59,7 @@ import { deliverDaemonRestartSessionEvent, RESTART_TURN_AUTHORITY_METADATA_KEY }
 import { createQueuedRuntimeUserMessage, getDeliverableRuntimeMessages } from "./delivery-queue.js";
 import type { RuntimeHostStreamingSession, RuntimeUserMessage } from "./host-session.js";
 import type { RuntimeLaunchPrompt } from "./message-types.js";
-import { planUpdateRestart, plannedUpdatePredecessor } from "./planned-update.js";
+import { isOutgoingUpdate, planUpdateRestart, plannedUpdatePredecessor } from "./planned-update.js";
 import { RuntimeSessionDispatcher } from "./session-dispatcher.js";
 import {
   revisitUpdateSnapshots,
@@ -109,6 +110,27 @@ describe("forward update checkpoint", () => {
     });
     expect(result.status).toBe(0);
     expect(result.stdout.trim()).toBe("launch||file");
+  });
+  it("leaves outgoing intent to the successor and replaces only a dead supervisor's intent", () => {
+    const file = join(state, "restart-reason.txt");
+    const first = planUpdateRestart(state, pid, 123);
+    first.beforeStop();
+    const record = JSON.parse(readFileSync(file, "utf8"));
+    expect(isOutgoingUpdate(record, pid, undefined)).toBe(true);
+    expect(isOutgoingUpdate(record, pid, first.restartEpoch)).toBe(false);
+    expect(isOutgoingUpdate(record, pid + 1, undefined)).toBe(false);
+    const next = planUpdateRestart(state, pid, 123);
+    expect(() => next.beforeStop()).toThrow("Unresolved update checkpoint owner");
+    const child = spawnSync(process.execPath, ["--version"]);
+    expect(child.status).toBe(0);
+    writeFileSync(file, JSON.stringify({ ...record, supervisorPid: child.pid }));
+    expect(() => planUpdateRestart(state, pid, 456).beforeStop()).toThrow("Unresolved update checkpoint owner");
+    next.beforeStop();
+    expect(JSON.parse(readFileSync(file, "utf8")).restartEpoch).toBe(next.restartEpoch);
+    first.cancelFailedStop();
+    expect(existsSync(file)).toBe(true);
+    next.cancelFailedStop();
+    expect(existsSync(file)).toBe(false);
   });
   it("needs the same one-shot epoch on both sides and keeps another caller's intent", () => {
     const record = checkpoint();
@@ -319,7 +341,7 @@ function fixture(
         publish,
       },
     );
-  return { deliver, publish, published, messages, snapshot, attemptId, successor, current };
+  return { dispatcher, deliver, publish, published, messages, snapshot, attemptId, successor, current };
 }
 
 describe("planned update through SQLite snapshot, ledger, delivery and dispatcher", () => {
@@ -661,6 +683,7 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
       onPublish?: (name: string, id?: string, payload?: RuntimeLaunchPrompt, confirm?: () => void) => Promise<void>;
       legacy?: boolean;
       ordinaryAge?: number;
+      predecessorStartedAt?: number;
     } = {},
   ) {
     dbCreateAgent({ id: "dev", cwd: state });
@@ -725,7 +748,13 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
       await recoverDaemonRestart({
         reason:
           mode === "paired"
-            ? { reason, restartEpoch: pairedEpoch, createdAt: now, updatePredecessorPid: pid }
+            ? {
+                reason,
+                restartEpoch: pairedEpoch,
+                createdAt: now,
+                updatePredecessorPid: pid,
+                predecessorStartedAt: opts.predecessorStartedAt,
+              }
             : {
                 reason: "manual",
                 restartEpoch: bootEpoch,
@@ -888,15 +917,19 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
       expect(lost()).toEqual([]);
     });
     it("leaves the task open if the pre-send refusal also affects the fallback", async () => {
+      const calls: string[] = [];
       const s = scenario({
         partialStop: true,
         expired: true,
         task: true,
-        onPublish: async (name) => {
-          if (name === sessionName) throw new Error("connect refused");
+        onPublish: async (name, id) => {
+          if (name !== sessionName) return;
+          calls.push(id?.split(":")[0] ?? "notice");
+          throw Object.assign(new Error("connect refused"), { mayHaveRun: false });
         },
       });
       await s.boot();
+      expect(calls).toEqual(["orphan", "native-task"]);
       expect(s.events).toEqual([]);
       expect(lost()).toEqual([]);
     });
@@ -1226,6 +1259,199 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
         },
       );
 
+      it("pins a reused predecessor PID to one boot before claiming another session", async () => {
+        const boundary = Date.now() - 10000;
+        const calls: string[] = [];
+        const s = scenario({
+          partialStop: true,
+          expired: true,
+          predecessorStartedAt: boundary,
+          onPublish: async (_name, id) => {
+            if (id?.startsWith("orphan:")) calls.push(id);
+          },
+        });
+        const startedAt = boundary - 20000;
+        getOrCreateSession(peerKey, "dev", state, { name: "peer" });
+        createRuntimeBootEpoch({
+          bootEpoch: "old",
+          instanceId: "old",
+          pid,
+          startedAt,
+          lastHeartbeatAt: startedAt,
+          leaseExpiresAt: startedAt + 10000,
+        });
+        createRuntimeTurnAttempt({
+          attemptId: "old-attempt",
+          turnId: "old-turn",
+          runId: "old-run",
+          bootEpoch: "old",
+          sessionKey: peerKey,
+          sessionName: "peer",
+          agentId: "dev",
+          provider: "codex",
+          model: "test",
+          startedAt,
+          lastHeartbeatAt: startedAt,
+          leaseExpiresAt: startedAt + 10000,
+          requestBlobSha256: "peer",
+          originKind: "human",
+          deliveryBarrier: "after_response",
+          pendingIds: [],
+          metadata: { [RESTART_TURN_AUTHORITY_METADATA_KEY]: { v: 1 } },
+        });
+        expect(resolveUpdateBootEpoch(pid, null)).toBeNull();
+        expect(resolveUpdateBootEpoch(pid, null, boundary)).toBe("boot-" + s.f.snapshot.restartEpoch);
+        await s.boot();
+        expect(calls).toEqual(["orphan:" + s.f.attemptId]);
+        expect(getRuntimeRecoveryClaimByCandidate("attempt:old-attempt")).toBeNull();
+      });
+      it("a revoked elicitation caller does not hold an independent queue", () => {
+        const s = scenario();
+        createApprovalRequest({
+          id: "question",
+          type: "elicitation",
+          channel: "slack",
+          accountId: "fixture",
+          chatId: "fixture",
+          callerContextId: s.owner.contextId,
+          createdAt: s.now,
+          expiresAt: s.now + 60000,
+          elicitation: { server: "fixture", tool: "ask", mode: "form", fields: ["question"] },
+        });
+        expect(hasOpenTurnApprovalForSession(sessionKey, Date.now())).toBe(true);
+        getDb()
+          .query("UPDATE contexts SET revoked_at=? WHERE context_id=?")
+          .run(s.now - 1, s.owner.contextId);
+        expect(hasOpenTurnApprovalForSession(sessionKey, Date.now())).toBe(false);
+      });
+      it("rolls back a refused binding and journal together before retry", async () => {
+        const s = scenario({
+          partialStop: true,
+          ordinaryResume: true,
+          onPublish: async (name) => {
+            if (name === sessionName) throw Object.assign(new Error("unsent"), { mayHaveRun: false });
+          },
+        });
+        getDb().exec(
+          "CREATE TEMP TRIGGER block_refuse BEFORE DELETE ON daemon_restart_pending_acks BEGIN SELECT RAISE(ABORT,'retry refusal'); END",
+        );
+        try {
+          await s.boot("caller");
+          expect(dbListPendingRestartAcks()).toMatchObject([{ sessionKey, publicationWithdrawn: 0 }]);
+          expect(getDb().query("SELECT outcome FROM daemon_restart_orphan_publications").all()).toEqual([
+            { outcome: "pending" },
+          ]);
+        } finally {
+          getDb().exec("DROP TRIGGER block_refuse");
+        }
+        await s.tick();
+        expect(dbListPendingRestartAcks()).toEqual([]);
+        expect(getDb().query("SELECT outcome FROM daemon_restart_orphan_publications").all()).toEqual([]);
+        expect(dbHasDaemonRestartResumeDelivery("new-1", sessionKey)).toBe(false);
+      });
+      it.each(["expired", "committed", "agent", "key", "capacity"] as const)(
+        "checks admission before hydrating deferred work (%s)",
+        async (mode) => {
+          let queued!: RuntimeLaunchPrompt;
+          let ack!: () => void;
+          const s = scenario({
+            approval: true,
+            successor: true,
+            task: true,
+            onPublish: async (name, _id, payload, confirm) => {
+              if (name !== sessionName) return;
+              queued = payload!;
+              ack = confirm!;
+              throw new Error("broker result missing");
+            },
+          });
+          await s.boot();
+          s.settle();
+          await s.tick();
+          expect(queued).toBeDefined();
+          if (mode === "committed") {
+            ack();
+            await s.tick();
+          }
+          if (mode === "expired" || mode === "committed") {
+            getDb()
+              .query("UPDATE daemon_restart_session_snapshots SET stopped_at=? WHERE restart_epoch=?")
+              .run(Date.now() - 3600001, s.f.snapshot.restartEpoch);
+            await s.f.publish(sessionName, queued);
+          } else if (mode === "capacity") {
+            const cold = new RuntimeSessionDispatcher({
+              instanceId: "capacity",
+              maxConcurrentSessions: 0,
+              interactiveReservedSessions: 0,
+              crashRecovery: { acceptingDeliveries: true } as never,
+              safeEmit: async () => {},
+              notifyRuntimeRecoveryExhausted: async () => {},
+              getConfigModel: () => "test",
+            });
+            let refused: unknown;
+            try {
+              await cold.handlePromptImmediate(sessionName, queued);
+            } catch (error) {
+              refused = error;
+            }
+            expect((refused as Error).constructor.name).toBe("RuntimeStartCapacityError");
+          } else {
+            const live = s.f.dispatcher.streamingSessions.get(sessionName)!;
+            Object.assign(live, mode === "agent" ? { agentId: "peer" } : { sessionKey: peerKey });
+            await expect(s.f.publish(sessionName, queued)).rejects.toThrow("occupied by another runtime");
+          }
+          expect(s.f.messages).toEqual([]);
+          if (mode !== "committed") {
+            expect(dbListPendingRestartAcks()[0]?.awaitingConfirmationSince).toBeGreaterThan(0);
+            expect(reports()).toEqual([]);
+          }
+        },
+      );
+      it("keeps withdrawn tasks out of the next acknowledged cutoff", async () => {
+        let count = 0;
+        const s = scenario({
+          task: true,
+          onPublish: async (name, id) => {
+            if (name === sessionName && !id && ++count === 1) throw new Error("unknown first ACK");
+          },
+        });
+        await s.boot("caller");
+        newTask("new", s.now + 1);
+        await s.boot("caller");
+        expect(dbListPendingRestartAcks().map((a) => a.restartEpoch)).toEqual(["new-1", "new-2"]);
+        expect(reports()).toEqual([]);
+        heartbeatRuntimeBootEpoch({ bootEpoch: "new-2", heartbeatAt: s.now + 180000, leaseExpiresAt: s.now + 4200000 });
+        s.advance(3600001);
+        await s.tick();
+        expect(reports()).toEqual([
+          { id: "lost", epoch: "new-2", owner: sessionKey, reason: "daemon_restart" },
+          { id: "new", epoch: "new-2", owner: sessionKey, reason: "reported_by_restart_turn" },
+        ]);
+        expect(dbListPendingRestartAcks()).toEqual([]);
+        await s.boot("other");
+        expect(s.events).toEqual(["notice", "task"]);
+        expect(reports()).toHaveLength(2);
+      });
+      it("attributes a confirmed notice after pruning without reviving the owner", async () => {
+        let confirm!: () => void;
+        const s = scenario({
+          task: true,
+          onPublish: async (name, _id, _payload, ack) => {
+            if (name !== sessionName) return;
+            confirm = ack!;
+            throw new Error("lost acknowledgement");
+          },
+        });
+        await s.boot("caller");
+        getDb().query("DELETE FROM sessions WHERE session_key=?").run(sessionKey);
+        confirm();
+        await s.tick();
+        expect(reports()).toEqual([
+          { id: "lost", owner: sessionKey, epoch: "new-1", reason: "reported_by_restart_turn" },
+        ]);
+        expect(getSessionByName(sessionName)).toBeNull();
+        expect(dbListPendingRestartAcks()).toEqual([]);
+      });
       it.each(["ack", "withdraw"] as const)("keeps one same-caller notice across expired leases (%s)", async (mode) => {
         const calls: string[] = [];
         let original!: RuntimeLaunchPrompt;
@@ -1269,6 +1495,24 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
         await s.boot("other");
         await s.tick();
         expect(s.f.messages.length).toBe(mode === "ack" ? 1 : 0);
+        expect(s.f.messages.some((m) => m.pendingId === s.f.current.pendingId)).toBe(false);
+        const starts: boolean[] = [];
+        const cold = new RuntimeSessionDispatcher({
+          instanceId: "caller",
+          maxConcurrentSessions: 2,
+          interactiveReservedSessions: 0,
+          crashRecovery: { acceptingDeliveries: true } as never,
+          safeEmit: async () => {},
+          notifyRuntimeRecoveryExhausted: async () => {},
+          getConfigModel: () => "test",
+        });
+        Object.assign(cold, {
+          startStreamingSession: async (_name: string, prompt: RuntimeLaunchPrompt) => {
+            starts.push(prompt._daemonRestartResume?.noticeOnly === true);
+          },
+        });
+        await cold.handlePromptImmediate(sessionName, original);
+        expect(starts).toEqual(mode === "ack" ? [true] : []);
         expect(s.events).toEqual([]);
         expect(calls).toHaveLength(1);
         expect(dbListPendingRestartAcks()).toEqual([]);

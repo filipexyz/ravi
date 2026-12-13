@@ -906,7 +906,16 @@ describe("update command helpers", () => {
   );
   it("does not checkpoint an ordinary rebind", () => exerciseRebind(false, undefined, false));
 
-  async function exerciseRebind(retry: boolean, changed?: "name" | "pm_id" | "pid" | "status", plannedUpdate = true) {
+  it.each(["checkpoint", "replacement"] as const)(
+    "refuses stop-first cutover on %s before deleting the daemon",
+    (mode) => exerciseRebind(false, undefined, true, mode),
+  );
+  async function exerciseRebind(
+    retry: boolean,
+    changed?: "name" | "pm_id" | "pid" | "status",
+    plannedUpdate = true,
+    challenge?: "checkpoint" | "replacement",
+  ) {
     const previousStateDir = process.env.RAVI_STATE_DIR;
     const stateDir = mkdtempSync(join(tmpdir(), "ravi-update-rebind-state-"));
     process.env.RAVI_STATE_DIR = stateDir;
@@ -951,6 +960,8 @@ describe("update command helpers", () => {
                     }
                     return { success: false, output: "predecessor still serving" };
                   }
+                  if (challenge === "replacement" && args[1] === "2")
+                    processes = processes.map((entry) => (entry.name === "ravi" ? { ...entry, pid: 44 } : entry));
                   processes = processes.filter((process) => String(process.pm_id) !== args[1]);
                 } else if (args[0] === "start") {
                   const name = args[args.indexOf("--name") + 1] as "ravi" | "ravi-channels";
@@ -993,6 +1004,13 @@ describe("update command helpers", () => {
               },
             });
 
+          if (challenge) {
+            if (challenge === "checkpoint") mkdirSync(join(stateDir, "restart-reason.txt"));
+            expect(await attempt()).toBe(false);
+            expect(calls).toEqual(challenge === "checkpoint" ? [] : ["delete 2"]);
+            expect(processes.some((entry) => entry.name === "ravi")).toBe(true);
+            return;
+          }
           if (retry) {
             expect(await attempt()).toBe(false);
             if (changed) {

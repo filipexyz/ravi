@@ -30,8 +30,10 @@ export function updateAttemptState(
   attempt: RuntimeTurnAttemptRecord,
   predecessorPid: number | undefined,
   restartEpoch?: string,
+  predecessorEpoch?: string | null,
 ): "held" | "planned" | undefined {
   if (attempt.metadata?.approvalHeldAtUpdate) return "held";
+  if (predecessorEpoch !== undefined && attempt.bootEpoch !== predecessorEpoch) return undefined;
   if (!predecessorPid || getRuntimeBootEpoch(attempt.bootEpoch)?.pid !== predecessorPid) return undefined;
   if (restartEpoch && attempt.status === "running" && hasOpenTurnApprovalForSession(attempt.sessionKey, Date.now())) {
     holdUpdateAttemptForApproval(attempt, restartEpoch);
@@ -72,6 +74,7 @@ export function judgeUpdateSnapshotAttempt(
   snapshot: DaemonRestartSessionSnapshotRecord,
   attemptId: string,
   predecessorPid: number,
+  predecessorEpoch?: string | null,
 ): RestartAttemptVerdict {
   const attempt = getRuntimeTurnAttempt(attemptId);
   if (
@@ -82,7 +85,7 @@ export function judgeUpdateSnapshotAttempt(
     attempt.recoveryClaimId ||
     attempt.status !== "aborted" ||
     attempt.metadata?.terminalReason !== "shutdown_all" ||
-    updateAttemptState(attempt, predecessorPid) !== "planned"
+    updateAttemptState(attempt, predecessorPid, undefined, predecessorEpoch) !== "planned"
   ) {
     return { kind: "skip", reason: "update_held" };
   }
@@ -138,6 +141,7 @@ export async function revisitUpdateSnapshots(input: {
     if (
       input.deferred.has(snapshot.sessionKey) &&
       !input.stillPending.has(snapshot.sessionKey) &&
+      snapshot.stoppedAt >= Date.now() - input.windowMs &&
       (await input.publish(snapshot))
     )
       notified.push(snapshot.sessionKey);

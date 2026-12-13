@@ -590,7 +590,11 @@ export async function rebindManagedRuntimeProcesses(
     initial.find((process) => process.name === name)?.pathEnv ?? null;
   const update =
     dependencies.plannedUpdate && daemon?.status === "online" && daemon.pid > 0
-      ? planUpdateRestart(stateDir, daemon.pid)
+      ? planUpdateRestart(
+          stateDir,
+          daemon.pid,
+          initial.find((p) => p.name === PM2_PROCESS_NAME)?.startedAt ?? undefined,
+        )
       : undefined;
   const runtimeEnv = buildPm2Env(
     {
@@ -610,29 +614,48 @@ export async function rebindManagedRuntimeProcesses(
     return result.success ? 0 : 1;
   };
   const save = () => execute(["save", "--force"]);
+  const predecessor = initial.find((process) => process.name === PM2_PROCESS_NAME);
+  const sameOwner = (pmId: number) =>
+    predecessor &&
+    pmId === predecessor.pm_id &&
+    getProcesses().some(
+      (entry) =>
+        entry.name === PM2_PROCESS_NAME &&
+        entry.pm_id === pmId &&
+        entry.pid === predecessor.pid &&
+        entry.startedAt === predecessor.startedAt &&
+        entry.createdAt === predecessor.createdAt &&
+        entry.status === "online",
+    );
+  const prepareStop = () => {
+    if (!update) return true;
+    if (!predecessor || !sameOwner(predecessor.pm_id)) return false;
+    try {
+      update.beforeStop();
+      return true;
+    } catch (error) {
+      console.error("ravi update: cannot prepare daemon checkpoint", error);
+      return false;
+    }
+  };
   const deleteRegistration = async (pmId: number, replacingDaemon: boolean): Promise<number> => {
     const checkpoint = replacingDaemon ? update : undefined;
-    checkpoint?.beforeStop();
-    const result = await execute(["delete", String(pmId)]);
-    if (
-      result !== 0 &&
-      checkpoint &&
-      daemon &&
-      getProcesses().some(
-        (entry) =>
-          entry.name === PM2_PROCESS_NAME &&
-          entry.pm_id === pmId &&
-          entry.pid === daemon.pid &&
-          entry.status === "online",
-      )
-    )
+    if (checkpoint && !sameOwner(pmId)) {
       checkpoint.cancelFailedStop();
+      return 1;
+    }
+    const result = await execute(["delete", String(pmId)]);
+    if (result !== 0 && checkpoint && sameOwner(pmId)) checkpoint.cancelFailedStop();
     return result;
   };
   const remove = async (name: string, removed?: string[]): Promise<number> => {
-    for (const process of getProcesses().filter((entry) => entry.name === name)) {
-      if ((await deleteRegistration(process.pm_id, name === PM2_PROCESS_NAME && process.pid === daemon?.pid)) !== 0)
-        return 1;
+    const registrations = getProcesses().filter((entry) => entry.name === name);
+    if (update && name === PM2_PROCESS_NAME && registrations.length !== 1) {
+      update.cancelFailedStop();
+      return 1;
+    }
+    for (const process of registrations) {
+      if ((await deleteRegistration(process.pm_id, name === PM2_PROCESS_NAME)) !== 0) return 1;
       if (removed && !removed.includes(name)) removed.push(name);
     }
     return 0;
@@ -646,7 +669,6 @@ export async function rebindManagedRuntimeProcesses(
     status: process.status,
     startedAt: process.startedAt ?? undefined,
   });
-  const predecessor = initial.find((process) => process.name === PM2_PROCESS_NAME);
   // A pre-fence database is adopted by the new daemon at its entry, which refuses while a
   // legacy writer runs: no overlap, the predecessors are removed before it starts.
   // An update that can roll back stops both first too: the snapshot needs a moment with no
@@ -686,9 +708,20 @@ export async function rebindManagedRuntimeProcesses(
   // On a pre-fence database the runner comes back through the ready daemon that adopted,
   // whichever start that is: the intent is written before its registration goes.
   const channelsViaDaemon = readiness === "adopt-on-start" && channels?.status === "online";
-  if (channelsViaDaemon) recordChannelsStoppedForUpgrade(stateDir, "update");
+  const stopIntake = async (removed?: string[]) => {
+    if (!prepareStop()) return 1;
+    try {
+      if (channelsViaDaemon) recordChannelsStoppedForUpgrade(stateDir, "update");
+      const result = await remove(CHANNELS_PM2_PROCESS_NAME, removed);
+      if (result !== 0) update?.cancelFailedStop();
+      return result;
+    } catch (error) {
+      update?.cancelFailedStop();
+      throw error;
+    }
+  };
   if (!coordinated) {
-    if ((await remove(CHANNELS_PM2_PROCESS_NAME, removedPredecessors)) !== 0) return false;
+    if ((await stopIntake(removedPredecessors)) !== 0) return false;
     if ((await remove(PM2_PROCESS_NAME, removedPredecessors)) !== 0) return false;
   }
 
@@ -728,7 +761,7 @@ export async function rebindManagedRuntimeProcesses(
         },
         deletePmId: (pmId) => deleteRegistration(pmId, pmId === predecessor?.pm_id),
         save,
-        beforePredecessorStop: () => remove(CHANNELS_PM2_PROCESS_NAME),
+        beforePredecessorStop: () => stopIntake(),
         pidAlive:
           dependencies.pidAlive ??
           ((pid) => {

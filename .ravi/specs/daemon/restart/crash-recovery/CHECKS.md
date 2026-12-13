@@ -114,6 +114,8 @@ normative: false
 
 ## Commands
 
+Run the focused Bun tests below only in a verified disposable sandbox without inherited turn context, access to live transports or process managers, or in CI.
+
 ```bash
 ravi specs sync --json
 ravi specs get daemon/restart/crash-recovery --mode full --json
@@ -140,7 +142,8 @@ Run `bun test src/runtime/update-recovery.test.ts src/runtime/restart-turn-recov
 
 ### Planned update across boots
 
-Run the focused Bun tests below only in a verified disposable sandbox without inherited turn context, access to live transports or process managers, or in CI.
+- Exercise a PID reused by two ledger owners, an outgoing checkpoint, a dead or live supervisor and replacement between intake stop and daemon deletion. Check the exact PM2 calls in the fixture.
+- Count notices, independent queue submissions and cold starts separately. Cross the lease and a second boot with the same caller. Check ordinary orphan confirmation, withdrawal and refusal, including a failed journal deletion and two task cutoffs. Delay dispatcher admission past the original queue deadline and exercise a changed live owner and a full pool.
 
 - `src/runtime/update-recovery.test.ts` exercises the production boot coordinator with SQLite, local transport and controlled timers. Check rejection before and after the lease pass, with and without an independent successor, and another ordinary boot with the caller or a native task. Check the original approval caller, deadline, input IDs, receipt and total wake count. Fail publication twice and verify the stable message ID and increasing delay. Interleave the ordinary writer with checkpoint withdrawal in both orders.
 - `src/router/router-db.daemon-restart.test.ts` checks the inclusive restart window, expiry of ephemeral ownership and retained data after 40 days. Verify that an ineligible queue has no receipt.

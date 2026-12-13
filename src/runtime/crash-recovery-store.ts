@@ -972,6 +972,17 @@ export function getRuntimeBootEpoch(bootEpoch: string): RuntimeBootEpochRecord |
   return row ? rowToBootEpoch(row) : null;
 }
 
+/** A PID may have several ledger owners. Pin the registration once, before
+ * any recovery await, and fail closed if the start boundary is ambiguous. */
+export function resolveUpdateBootEpoch(pid: number, current: string | null, startedAt = 0): string | null {
+  if (!Number.isSafeInteger(startedAt) || startedAt < 0) return null;
+  const rows = getDb()
+    .prepare(`SELECT boot_epoch FROM runtime_boot_epochs
+    WHERE pid=? AND boot_epoch<>? AND started_at>=? LIMIT 2`)
+    .all(pid, current ?? "", startedAt) as { boot_epoch: string }[];
+  return rows.length === 1 ? rows[0]!.boot_epoch : null;
+}
+
 export function listRuntimeBootEpochs(
   options: { instanceId?: string; status?: RuntimeBootEpochStatus; limit?: number } = {},
 ): RuntimeBootEpochRecord[] {

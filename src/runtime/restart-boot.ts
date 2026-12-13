@@ -32,6 +32,7 @@ import { deliverDaemonRestartSessionEvent, normalizeRestartResumeSource } from "
 import {
   type RuntimeTurnAttemptRecord,
   getRuntimeBootEpoch,
+  resolveUpdateBootEpoch,
   getRuntimeTurnAttempt,
   hasLaterRuntimeTurnAttempt,
 } from "./crash-recovery-store.js";
@@ -67,6 +68,7 @@ const log = logger.child("daemon");
 
 export type RestartReasonInfo = {
   updatePredecessorPid?: number;
+  predecessorStartedAt?: number;
   reason: string;
   sessionName?: string;
   restartEpoch: string;
@@ -82,6 +84,9 @@ export async function recoverDaemonRestart(input: {
   schedule?: (callback: () => Promise<void>, delayMs: number) => void;
 }) {
   const publishSessionPrompt = input.publish;
+  const predecessorEpoch = input.reason?.updatePredecessorPid
+    ? resolveUpdateBootEpoch(input.reason.updatePredecessorPid, input.bootEpoch, input.reason.predecessorStartedAt)
+    : undefined;
   const observed = dbUpdateApprovalObservations();
   const unconfirmed = new Set<string>();
   const leased = new Map<string, Pick<RuntimeTurnAttemptRecord, "attemptId" | "agentId" | "startedAt">>();
@@ -113,7 +118,19 @@ export async function recoverDaemonRestart(input: {
   }
 
   const now = input.now ?? Date.now;
-  function commitAck(ack: PendingRestartAck, refuse = false) {
+  const refusals = new WeakSet<PendingRestartAck>();
+  function observeAcceptance(ack: PendingRestartAck | undefined) {
+    if (!ack || ack.awaitingConfirmationSince == null) return;
+    witnessedPublications.add(ack);
+    try {
+      if (dbConfirmRestartPublication(ack.restartEpoch, ack.sessionKey, ack.deliveryKind))
+        witnessedPublications.delete(ack);
+    } catch (error) {
+      log.error("Failed to journal restart publication ACK", { sessionKey: ack.sessionKey, error });
+    }
+  }
+  function commitAck(ack: PendingRestartAck, refuse = refusals.has(ack)) {
+    if (refuse) refusals.add(ack);
     if (ack.awaitingConfirmationSince != null) {
       if (witnessedPublications.has(ack)) {
         if (!dbConfirmRestartPublication(ack.restartEpoch, ack.sessionKey, ack.deliveryKind))
@@ -129,8 +146,7 @@ export async function recoverDaemonRestart(input: {
       if (state === "waiting") return false;
       if (state === "withdrawn") {
         pendingAcks.delete(ack);
-        if (refuse) dbFinishWithdrawnPublication(ack);
-        else {
+        if (!refuse) {
           withdrawn.add(ack);
           if (taskRestart) waitingTasks.add(ack.sessionKey);
         }
@@ -152,7 +168,20 @@ export async function recoverDaemonRestart(input: {
     }
     dbCommitRestartAck(ack, () => {
       if (ack.bootStartedAt !== null)
-        reportRestartTasks(taskStore, ack.bootStartedAt, ack.sessionKey, ack.agentId, ack.restartEpoch);
+        reportRestartTasks(
+          taskStore,
+          ack.bootStartedAt,
+          ack.sessionKey,
+          ack.agentId,
+          ack.restartEpoch,
+          ack.sessionName,
+          new Set(
+            Array.from(withdrawn)
+              .filter((prior) => prior.sessionKey === ack.sessionKey && prior.agentId === ack.agentId)
+              .flatMap(withdrawnTasks)
+              .map((task) => task.taskId),
+          ),
+        );
     });
     pendingAcks.delete(ack);
     return true;
@@ -352,7 +381,11 @@ export async function recoverDaemonRestart(input: {
           reason: restartInfo.reason,
           bootStartedAt,
           retainedTasks: Array.from(withdrawn).flatMap(withdrawnTasks),
-          excludeSessionKeys: wokenByRestart,
+          excludeSessionKeys: new Set(
+            [...wokenByRestart].filter(
+              (key) => ![...withdrawn].some((ack) => ack.sessionKey === key && withdrawnTasks(ack).length),
+            ),
+          ),
           // The transaction owns task attribution, even while its retry is pending.
           deferredSessionKeys: new Set([...(deferredSessionKeys ?? []), ...unconfirmed, ...acknowledgedHere]),
           onlySessionKeys,
@@ -445,6 +478,7 @@ export async function recoverDaemonRestart(input: {
         runMetadata: { restartEpoch: restartInfo?.restartEpoch ?? null },
       }),
       updatePredecessorPid: restartInfo?.updatePredecessorPid,
+      updatePredecessorBootEpoch: predecessorEpoch,
       observeLease(attempt) {
         const prior = leased.get(attempt.sessionKey);
         if (!prior || isLaterAttempt(attempt, prior)) {
@@ -456,7 +490,7 @@ export async function recoverDaemonRestart(input: {
       updateState: (attempt) =>
         !restartInfo?.updatePredecessorPid && protectedApproval(attempt.sessionKey)
           ? "held"
-          : updateAttemptState(attempt, restartInfo?.updatePredecessorPid, restartInfo?.restartEpoch),
+          : updateAttemptState(attempt, restartInfo?.updatePredecessorPid, restartInfo?.restartEpoch, predecessorEpoch),
       hasDelivery: dbHasDaemonRestartResumeDelivery,
       resolveSessionName: resolveOrphanedTurnSessionNameFromStore,
       isTerminalTaskSession: (sessionName, taskId) =>
@@ -474,10 +508,10 @@ export async function recoverDaemonRestart(input: {
   // process. This pass only accounts for settled attempts. It cannot publish.
   function settleOrphanPublications() {
     const owner = input.bootEpoch;
-    if (!owner) return;
+    if (!owner || predecessorEpoch === null) return;
     dbSettleRestartOrphanPublications(
       now(),
-      input.reason?.updatePredecessorPid,
+      predecessorEpoch,
       ({ attemptId, restartEpoch, outcome }) => {
         const attempt = getRuntimeTurnAttempt(attemptId);
         if (!attempt || attempt.bootEpoch === owner) return;
@@ -500,6 +534,10 @@ export async function recoverDaemonRestart(input: {
             result: { action: "none", reasonCode, delivered, restartEpoch },
           });
         ledger.completeRecoveryRun({ recoveryRunId, summary: { restartEpoch, attemptId, outcome } });
+      },
+      (error, attemptId) => {
+        log.error("Failed to settle bound restart publication", { error, attemptId });
+        scheduleApprovalQueueRecovery();
       },
     );
   }
@@ -569,6 +607,42 @@ export async function recoverDaemonRestart(input: {
       restartInfo.updatePredecessorPid &&
       verdict.kind === "notice" &&
       hasUpdateNoticeSuccessor(restartInfo.restartEpoch, attempt);
+    // Ordinary orphan sends need the same durable wait as an ordinary
+    // snapshot. The claim owns the send even if transport never responds.
+    if (!restartInfo.updatePredecessorPid) {
+      const meta = payload._daemonRestartResume;
+      if (!meta || !attempt.agentId) return false;
+      const ack: PendingRestartAck = {
+        ...context,
+        agentId: attempt.agentId,
+        bootStartedAt,
+        deliveredAt: 0,
+        orphan: true,
+        deliveryKind,
+        awaitingConfirmationSince: now(),
+      };
+      dbSavePendingRestartAck(ack);
+      pendingAcks.add(ack);
+      meta.reservationOwner = attempt.agentId;
+      try {
+        await publishSessionPrompt(sessionName, payload, {
+          messageId: "orphan:" + attempt.attemptId,
+          repeatable: true,
+          onAck: () => observeAcceptance(ack),
+        });
+      } catch (error) {
+        const refused = (error as { mayHaveRun?: boolean } | null)?.mayHaveRun === false;
+        log.warn("Orphan transport did not return acceptance", { ...context, refused, error });
+        return commitAck(ack, refused);
+      }
+      observeAcceptance(ack);
+      try {
+        commitAck(ack);
+      } catch (error) {
+        log.error("Accepted orphan awaits receipt repair", { ...context, error });
+      }
+      return true;
+    }
     // Record the delivery before publishing: the attempt is already claimed, so
     // this event is at most once; marking first also keeps the snapshot path from
     // publishing a second event for the session when the record could not be
@@ -770,16 +844,7 @@ export async function recoverDaemonRestart(input: {
     const agentId = snapshot?.agentId ?? getSession(key)?.agentId ?? null;
     let reservation: PendingRestartAck | undefined;
     const epoch = restartInfo.restartEpoch;
-    const onPublicationAck = () => {
-      if (!reservation || reservation.awaitingConfirmationSince == null) return;
-      witnessedPublications.add(reservation);
-      try {
-        if (dbConfirmRestartPublication(epoch, key, reservation.deliveryKind))
-          witnessedPublications.delete(reservation);
-      } catch (error) {
-        log.error("Failed to journal restart publication ACK", { sessionKey: key, error });
-      }
-    };
+    const onPublicationAck = () => observeAcceptance(reservation);
     const outcome = await deliverDaemonRestartSessionEvent(
       {
         restartEpoch: restartInfo.restartEpoch,
@@ -847,7 +912,7 @@ export async function recoverDaemonRestart(input: {
         bindUpdateCohort,
         judgeInterruptedAttempt: ({ attemptId }) =>
           updatePid && snapshot
-            ? judgeUpdateSnapshotAttempt(snapshot, attemptId, updatePid)
+            ? judgeUpdateSnapshotAttempt(snapshot, attemptId, updatePid, predecessorEpoch)
             : judgeRestartInterruptedAttempt(getRuntimeTurnAttempt(attemptId), {
                 hasLaterAttempt: hasLaterRuntimeTurnAttempt,
               }),

@@ -2081,15 +2081,34 @@ export class RuntimeSessionDispatcher {
 
     const sessionKey = restartResume.sessionKey ?? sessionEntry?.sessionKey ?? sessionName;
     if (restartResume.reservationOwner !== undefined) {
-      // A late consumer is proof of acceptance only for the original live destination.
+      // A live handle can outlast a rename even if the new row matches.
+      const live = this.streamingSessions.get(sessionName);
+      if (live && !live.done && (live.sessionKey !== sessionKey || live.agentId !== restartResume.reservationOwner))
+        throw new Error("Reserved restart destination is still occupied by another runtime");
       if (
         sessionEntry?.sessionKey !== sessionKey ||
         sessionEntry.name !== sessionName ||
-        getUnexpiredSession(sessionKey)?.agentId !== restartResume.reservationOwner ||
+        getUnexpiredSession(sessionKey)?.agentId !== restartResume.reservationOwner
+      )
+        return null;
+      // A consumer refused for capacity has not admitted this envelope.
+      // The broker can still independently acknowledge the publication.
+      if (
+        (!live || live.done) &&
+        !this.startReservations.has(sessionName) &&
+        !this.pendingStartSessions.has(sessionName) &&
+        !this.startingSessions.has(sessionName)
+      ) {
+        this.reclaimIdleSessionsForStart(sessionName, prompt);
+        if (!this.hasRuntimeSessionPoolSlotForStart(sessionName, prompt))
+          throw new RuntimeStartCapacityError(this.describeStartCapacity(sessionName, prompt));
+      }
+      if (
         !dbConfirmRestartPublication(
           restartResume.restartEpoch,
           sessionKey,
           restartResume.noticeOnly ? "notice" : "resume",
+          true,
         )
       )
         return null;

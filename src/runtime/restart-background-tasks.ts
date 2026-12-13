@@ -186,14 +186,17 @@ export function reportRestartTasks(
   sessionKey: string,
   agentId: string | null,
   restartEpoch: string,
+  journalName: string,
+  retained: ReadonlySet<string>,
 ) {
-  // The publication already happened. A rename cannot change its owner.
+  // Historical attribution survives pruning. A different live owner never
+  // inherits a previous owner's report or its authority to wake.
   const owner = getSession(sessionKey);
-  if (!owner?.name || !agentId || owner.agentId !== agentId) return;
-  const sessionName = owner.name;
+  if (!agentId || (owner && owner.agentId !== agentId)) return;
+  const sessionName = owner?.name ?? journalName;
   const tasks = deps
     .listOpenTasks({ since: bootStartedAt - DEFAULT_RUNTIME_BACKGROUND_TASK_TTL_MS, before: bootStartedAt, sessionKey })
-    .filter((task) => task.agentId === agentId);
+    .filter((task) => task.agentId === agentId && !retained.has(task.taskId));
   if (tasks.length)
     deps.markReported({ tasks, sessionName, restartEpoch, at: deps.now(), reason: "reported_by_restart_turn" });
 }

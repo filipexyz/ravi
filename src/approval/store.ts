@@ -445,6 +445,7 @@ export function hasOpenTurnApprovalForSession(
     WITH RECURSIVE callers(id) AS (
       SELECT caller_context_id FROM approval_requests
         WHERE status='pending' AND expires_at > ? AND created_at<=? AND caller_context_id IS NOT NULL
+          AND (type!='elicitation' OR ${CALLER_LIVE_AT_WRITE})
       UNION
       SELECT json_extract(c.metadata_json, '$.parentContextId')
         FROM contexts c JOIN callers ON c.context_id=callers.id

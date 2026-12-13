@@ -121,7 +121,13 @@ import {
   type NatsExposureReport,
 } from "./security/nats-exposure.js";
 import { tightenStateDirPermissions } from "./security/state-dir-permissions.js";
-import { launchUpdateEpoch, plannedUpdatePredecessor, UPDATE_EPOCH_ENV } from "./runtime/planned-update.js";
+import { SchemaLockBusyError } from "./db/schema-lock.js";
+import {
+  isOutgoingUpdate,
+  launchUpdateEpoch,
+  plannedUpdatePredecessor,
+  UPDATE_EPOCH_ENV,
+} from "./runtime/planned-update.js";
 import { anchorStateDirEnv, getRestartReasonPath } from "./runtime/restart-reason.js";
 import { getRaviStateDir } from "./utils/paths.js";
 
@@ -169,6 +175,7 @@ anchorStateDirEnv(process.env, process.cwd());
 const RESTART_REASON_FILE = getRestartReasonPath();
 type RestartReasonFile = {
   predecessorPid?: number;
+  predecessorStartedAt?: number;
   reason?: string;
   sessionName?: string;
   restartEpoch?: string;
@@ -182,13 +189,6 @@ function readRestartReasonInfo(options: { consume?: boolean; ensureEpoch?: boole
 
   try {
     const raw = readFileSync(RESTART_REASON_FILE, "utf-8").trim();
-    if (options.consume) {
-      unlinkSync(RESTART_REASON_FILE);
-    }
-    if (!raw) {
-      return null;
-    }
-
     let parsed: RestartReasonFile;
     try {
       parsed = JSON.parse(raw) as RestartReasonFile;
@@ -196,13 +196,18 @@ function readRestartReasonInfo(options: { consume?: boolean; ensureEpoch?: boole
       parsed = { reason: raw };
     }
 
-    if (!parsed.reason) {
+    if (options.consume) {
+      if (isOutgoingUpdate(parsed, process.pid, launchUpdateEpoch)) return null;
+      unlinkSync(RESTART_REASON_FILE);
+    }
+    if (!parsed?.reason) {
       return null;
     }
 
     const createdAt = parsed.createdAt ?? Date.now();
     const restartEpoch = parsed.restartEpoch ?? newRestartEpoch(createdAt);
     const info: RestartReasonInfo = {
+      predecessorStartedAt: parsed.predecessorStartedAt,
       updatePredecessorPid: options.consume
         ? plannedUpdatePredecessor(parsed, launchUpdateEpoch, Date.now())
         : undefined,
@@ -291,20 +296,32 @@ async function shutdown(signal: string, exitCode = 0) {
         stop: () => {
           // Preserve restart intent for interrupted turns; this is not proof
           // that accepted work completed for a schema transition.
-          restartInfo = withRestartReasonLock(
-            RESTART_REASON_FILE,
-            () =>
-              readRestartReasonInfo({ ensureEpoch: true }) ??
-              (() => {
-                const info: RestartReasonInfo = {
-                  reason: "supervised_restart",
-                  restartEpoch: newRestartEpoch(),
-                  createdAt: Date.now(),
-                };
-                writeRestartReasonInfo(info);
-                return info;
-              })(),
-          );
+          try {
+            restartInfo = withRestartReasonLock(
+              RESTART_REASON_FILE,
+              () =>
+                readRestartReasonInfo({ ensureEpoch: true }) ??
+                (() => {
+                  const info: RestartReasonInfo = {
+                    reason: "supervised_restart",
+                    restartEpoch: newRestartEpoch(),
+                    createdAt: Date.now(),
+                  };
+                  writeRestartReasonInfo(info);
+                  return info;
+                })(),
+            );
+          } catch (error) {
+            if (!(error instanceof SchemaLockBusyError)) throw error;
+            // Capture a snapshot even when the sidecar is busy. This path
+            // cannot consume, create or change an intent, or grant authority.
+            log.warn("Restart checkpoint unavailable for writing during shutdown", { error });
+            restartInfo = readRestartReasonInfo() ?? {
+              reason: "supervised_restart",
+              restartEpoch: newRestartEpoch(),
+              createdAt: Date.now(),
+            };
+          }
           dbUpsertDaemonRestartEpoch({
             restartEpoch: restartInfo.restartEpoch,
             reason: restartInfo.reason,
