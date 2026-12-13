@@ -1230,7 +1230,10 @@ export class SlackSocketModeService {
     const messageEvent = envelopeEvent(envelope);
     // Only marked edits need an account lookup. Retain failed observations before normal ACK.
     const evidence =
-      envelopeId && envelope.type === "events_api" && messageEvent && decisionRefreshEvidence(messageEvent);
+      envelopeId &&
+      envelope.type === "events_api" &&
+      messageEvent &&
+      decisionRefreshEvidence(messageEvent, this.localBotIdentity);
     if (evidence) {
       const accountId = this.options.accountId;
       const instanceId = this.options.instanceId ?? accountId;

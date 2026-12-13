@@ -21,7 +21,9 @@ export function decisionOriginLink(
     if (chat.instanceId !== record.instanceId || chat.channel !== "slack" || chat.platformChatId !== address) return;
     const proof = chat.rawProvenance;
     if (!proof) continue;
-    const { teamId: team, eventTeamId, payloadTeamId, localTeamId } = proof;
+    const { teamId: team, eventTeamId, payloadTeamId, localTeamId, sourceTeamId, originTeamId } = proof;
+    // A user's membership can differ in Slack Connect. A disputed source cannot select a workspace.
+    if ([sourceTeamId, originTeamId].some((id) => id != null && id !== team)) return;
     // Socket Mode can fall back to an account name when neither Slack team field is present.
     if ("eventTeamId" in proof && "payloadTeamId" in proof && eventTeamId == null && payloadTeamId == null) continue;
     if ([eventTeamId, payloadTeamId, localTeamId].some((id) => id != null && id !== team)) return;

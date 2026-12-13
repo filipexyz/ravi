@@ -1004,6 +1004,7 @@ describe("one private decision in the thread, conversation and Home", () => {
     team();
     const db = getDb();
     db.exec("ALTER TABLE decision_presentations DROP COLUMN refresh_pending");
+    db.exec("ALTER TABLE decision_presentations DROP COLUMN edit_not_before");
     migrateDecisions(db);
     await Promise.all([reconcilePrivateDecisions(scope, client), reconcilePrivateDecisions(scope, client)]);
     migrateDecisions(db);
@@ -1215,6 +1216,31 @@ describe("one private decision in the thread, conversation and Home", () => {
     return existsSync(root) ? readdirSync(root).flatMap((key) => readdirSync(join(root, key))) : [];
   }
 
+  it("drains a bounded batch of edit markers across aliases without dropping the rest", () => {
+    const aliases = [INSTANCE, "another"];
+    for (let i = 0; i < 25; i++)
+      deferDecisionEdit(INSTANCE, aliases[i % 2]!, {
+        id: "11111111-2222-4333-8444-555555555555",
+        channel: "D123",
+        ts: "1713000105." + String(100 + i),
+      });
+    const seen = new Set<string>();
+    const tick = () =>
+      retryDecisionEdits(
+        { ...scope, instanceAliases: aliases },
+        () => true,
+        ({ ts }) => {
+          seen.add(ts);
+        },
+      );
+    tick();
+    expect(seen.size).toBe(20);
+    expect(pendingEdits()).toHaveLength(5);
+    tick();
+    expect(seen.size).toBe(25);
+    expect(pendingEdits()).toHaveLength(0);
+  });
+
   async function interruptedUpgrade() {
     const f = await fixture("D123");
     await reconcilePrivateDecisions(scope, f.client);
@@ -1298,7 +1324,7 @@ describe("one private decision in the thread, conversation and Home", () => {
       if (variant === "matching") expect(text).toContain(originText);
     });
 
-  for (const path of ["direct", "deferred", "upgrade"] as const)
+  for (const path of ["direct", "deferred", "upgrade", "in-flight close"] as const)
     it("B3 holds the entire Retry-After across " + path, async () => {
       const f = path === "upgrade" ? { ...(await fixture("D123")), event: null } : await interruptedUpgrade();
       const { client, decision, posts, edits } = f;
@@ -1310,20 +1336,21 @@ describe("one private decision in the thread, conversation and Home", () => {
       const dm = posts.find((p) => !p.threadTs)!;
       const start = Date.now();
       const clock = spyOn(Date, "now").mockReturnValue(start);
-      let calls = 0;
+      const calls: Edit[] = [];
       try {
         await reconcilePrivateDecisions(scope, {
           ...client,
           updateMessage: async (input) => {
-            calls++;
-            expect(input.ts).toBe(dm.ts);
+            calls.push(input);
+            if (path === "in-flight close" && f.event) await editObserver()("during", f.event);
             if (path === "upgrade") answerDecisionRecord(decision.id, "private answer");
             throw new SlackApiError("chat.update", "ratelimited", "HTTP 429", 180000);
           },
         });
-        expect(calls).toBe(1);
+        expect(calls).toHaveLength(1);
+        expect(calls[0]).toMatchObject({ channel: dm.channel, ts: dm.ts });
         expect(getDecision(decision.id)?.status).toBe("answered");
-        if (f.event) {
+        if (f.event && path !== "in-flight close") {
           await editObserver(INSTANCE, INSTANCE, path === "deferred")("one", f.event);
           expect(pendingEdits()).toHaveLength(path === "deferred" ? 1 : 0);
         }
@@ -1346,13 +1373,14 @@ describe("one private decision in the thread, conversation and Home", () => {
     it("B4 limits a confirmed repair after the fifth error, " + result, async () => {
       const { client, dm, event, posts, edits, decision } = await interruptedUpgrade();
       const saved = getDecision(decision.id);
-      let attempts = 0;
+      const destinations: string[] = [];
+      const deliveries = decisionDeliveries(decision.id);
       const failing = {
         ...client,
         updateMessage: async (input: Edit) => {
-          attempts++;
-          expect(input).toMatchObject({ channel: dm.channel, ts: dm.ts });
-          if (result === "permanent" && attempts === 5) throw new SlackApiError("chat.update", "cant_update_message");
+          destinations.push(input.channel + "#" + input.ts);
+          if (result === "permanent" && destinations.length === 5)
+            throw new SlackApiError("chat.update", "cant_update_message");
           throw new Error("temporary");
         },
       };
@@ -1366,7 +1394,7 @@ describe("one private decision in the thread, conversation and Home", () => {
       due();
       await reconcilePrivateDecisions(scope, failing);
       expect(states()[0]!.state).toBe("failed");
-      expect(attempts).toBe(5);
+      expect(destinations).toHaveLength(5);
       const deliver = editObserver(INSTANCE, INSTANCE, true);
       await deliver("late", event);
       expect(pendingEdits()).toHaveLength(1);
@@ -1376,7 +1404,8 @@ describe("one private decision in the thread, conversation and Home", () => {
         await editObserver()("repeat-" + i, event);
       }
       expect(pendingEdits()).toHaveLength(0);
-      expect(attempts).toBe(result === "exhaust again" ? 10 : 5);
+      expect(destinations).toEqual(Array(result === "exhaust again" ? 10 : 5).fill(dm.channel + "#" + dm.ts));
+      expect(decisionDeliveries(decision.id)).toEqual(deliveries);
       expect(edits).toHaveLength(result === "recover" ? 2 : 1);
       expect(states()[0]!.state).toBe(result === "recover" ? "closed" : "failed");
       expect(edits.at(-1)).toMatchObject({ channel: dm.channel, ts: dm.ts });
@@ -1963,7 +1992,7 @@ describe("one private decision in the thread, conversation and Home", () => {
       .all() as { surface: string; state: string; attempts: number; next_attempt_at: number }[];
   }
   function due() {
-    runThreadMutation(getDb(), "UPDATE decision_presentations SET next_attempt_at=0");
+    runThreadMutation(getDb(), "UPDATE decision_presentations SET next_attempt_at=0,edit_not_before=0");
   }
   for (const cause of ["absent", "ambiguous", "different sender"] as const)
     it("withholds both presentations when the owner is " + cause, async () => {

@@ -5074,6 +5074,44 @@ describe("Slack Socket Mode foreign bot intake", () => {
       }
     });
 
+  it("excludes foreign authors from private edit retries without fetching identity on the ACK path", async () => {
+    const authTest = mock(async () => ({ ok: true, bot_id: "BLOCAL", user_id: "ULOCAL", team_id: "T1" }));
+    const getRouterConfig = mock(() => botRouterConfig());
+    const service = makeBotService({ published: [], authTest, getRouterConfig });
+    service.warmLocalBotIdentity();
+    await flushBackgroundWork();
+    const observe = spyOn(presentations, "observeDecisionRefresh").mockImplementation(() => {});
+    const acks: string[] = [];
+    try {
+      for (const [user, bot_id] of [
+        ["UOTHER", "BLOCAL"],
+        ["ULOCAL", "BOTHER"],
+        ["ULOCAL", "BLOCAL"],
+      ] as const) {
+        const event = {
+          type: "message",
+          subtype: "message_changed",
+          channel: "D123",
+          message: {
+            ts: "1713000105.000100",
+            user,
+            bot_id,
+            blocks: [{}, { block_id: "ravi_decision_refresh_11111111-2222-4333-8444-555555555555" }],
+          },
+        };
+        await service.handleEnvelope({ envelope_id: user + bot_id, type: "events_api", payload: { event } }, (id) => {
+          acks.push(id);
+        });
+      }
+      expect(acks).toEqual(["UOTHERBLOCAL", "ULOCALBOTHER", "ULOCALBLOCAL"]);
+      expect(getRouterConfig).toHaveBeenCalledTimes(1);
+      expect(observe).toHaveBeenCalledTimes(1);
+      expect(authTest).toHaveBeenCalledTimes(1);
+    } finally {
+      observe.mockRestore();
+    }
+  });
+
   it("rejects structurally invalid bot candidates before auth.test", async () => {
     const published: Array<{ sessionName: string; payload: Record<string, unknown> }> = [];
     const authTest = mock(async () => ({ ok: true, bot_id: "BLOCAL", user_id: "ULOCAL", team_id: "T1" }));

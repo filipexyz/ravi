@@ -59,6 +59,9 @@ export function migrateDecisions(db: Database): void {
     `);
     // Queue a one-time, in-place refresh only for open, editable receipts from before this upgrade.
     const presentations = db.query("PRAGMA table_info(decision_presentations)").all() as Array<{ name: string }>;
+    // A provider's minimum retry time survives invalidation of the current work lease.
+    if (!presentations.some((column) => column.name === "edit_not_before"))
+      db.exec("ALTER TABLE decision_presentations ADD COLUMN edit_not_before INTEGER NOT NULL DEFAULT 0");
     if (!presentations.some((column) => column.name === "refresh_pending")) {
       db.exec("ALTER TABLE decision_presentations ADD COLUMN refresh_pending INTEGER NOT NULL DEFAULT 0");
       db.exec(`UPDATE decision_presentations SET refresh_pending=1
