@@ -1059,18 +1059,21 @@ describe("one private decision in the thread, conversation and Home", () => {
     expect(body).not.toContain("signal");
   });
 
-  function editObserver(accountId = INSTANCE, instanceId = INSTANCE) {
+  function editObserver(accountId = INSTANCE, instanceId = INSTANCE, failConfig = false) {
     const processor = new SlackSocketModeService({
       accountId,
       instanceId,
       appToken: "app",
       botToken: "bot",
-      getRouterConfig: () => ({}) as never,
+      getRouterConfig: () => {
+        if (failConfig) throw new Error("configuration temporarily unavailable");
+        return {} as never;
+      },
       opsHomeRefreshIntervalMs: 0,
       webClient: {} as never,
     });
-    return (envelope_id: string, event: object) =>
-      processor.handleEnvelope({ type: "events_api", envelope_id, payload: { event } });
+    return (envelope_id: string, event: object, ack?: (id: string) => void) =>
+      processor.handleEnvelope({ type: "events_api", envelope_id, payload: { event } }, ack);
   }
 
   for (const outcome of ["answered", "replaced"] as const)
@@ -1184,7 +1187,7 @@ describe("one private decision in the thread, conversation and Home", () => {
   // An already submitted update can be applied after every bounded repair.
   // The fake transport records application separately from completion of the request.
   for (const outcome of ["answered", "replaced"] as const)
-    for (const result of ["timeout", "interrupted"] as const)
+    for (const result of ["timeout", "interrupted", "write failure", "config failure"] as const)
       it("keeps obsolete actions inert after the last repair, " + outcome + ", " + result, async () => {
         const { client, decision, posts, edits } = await fixture("D123");
         await reconcilePrivateDecisions(scope, client);
@@ -1205,7 +1208,7 @@ describe("one private decision in the thread, conversation and Home", () => {
           },
         });
         try {
-          if (result === "timeout") await request;
+          if (result !== "interrupted") await request;
           expect(pending).toMatchObject({ channel: dm.channel, ts: dm.ts });
           expect(edits).toHaveLength(0);
           if (outcome === "answered") answerDecisionRecord(decision.id, "private answer");
@@ -1257,6 +1260,8 @@ describe("one private decision in the thread, conversation and Home", () => {
               outcome === "answered" ? "Esta decisão já foi respondida" : "Este cartão não está disponível",
             );
             expect(JSON.stringify(notice)).not.toContain(CHOICE.question);
+            expect(JSON.stringify(notice)).not.toContain("private answer");
+            expect(JSON.stringify(notice)).not.toContain("Replacement question?");
             expect(JSON.stringify(notice)).not.toContain("slack://");
           }
           expect(findDecisionCardForm(decision.id, "V-origin")).toBeNull();
@@ -1264,17 +1269,46 @@ describe("one private decision in the thread, conversation and Home", () => {
           expect(getDecision(decision.id)).toEqual(saved);
           expect(ledger()).toMatchObject({ state: "closed", refresh_pending: 4 });
 
-          // Positive control after the silent interval. Reapply today's policy on a real match.
+          // Only one inbound event, even if the local observer cannot commit before ACK.
+          const acks: string[] = [];
+          const deliver = editObserver(INSTANCE, INSTANCE, result === "config failure");
+          if (result === "write failure")
+            getDb().exec(`CREATE TEMP TRIGGER fail_evidence BEFORE UPDATE OF refresh_pending ON decision_presentations
+              WHEN OLD.refresh_pending=4 AND NEW.refresh_pending=0 BEGIN SELECT RAISE(ABORT,'temporary write failure'); END`);
+          try {
+            await deliver(
+              "very-late",
+              {
+                type: "message",
+                subtype: "message_changed",
+                channel: dm.channel,
+                message: { ts: dm.ts, blocks },
+              },
+              (id) => {
+                acks.push(id);
+              },
+            );
+            expect(acks).toEqual(["very-late"]);
+            if (result === "write failure" || result === "config failure") {
+              expect(ledger()).toMatchObject({ state: "closed", refresh_pending: 4 });
+              await reconcilePrivateDecisions({ ...scope, accountId: "other-account" }, client);
+              await reconcilePrivateDecisions({ ...scope, instanceAliases: ["other-instance"] }, client);
+              if (result === "write failure") await tick();
+              expect(ledger()).toMatchObject({ state: "closed", refresh_pending: 4 });
+              expect(edits).toHaveLength(3);
+            }
+          } finally {
+            if (result === "write failure") getDb().exec("DROP TRIGGER fail_evidence");
+          }
+          // Policy changes after ACK. Recover solely through the regular reconciler.
           guardOrigin();
           dbSetSetting("knowledge.egress.allow", JSON.stringify({ [INSTANCE]: [] }));
-          await editObserver()("very-late", {
-            type: "message",
-            subtype: "message_changed",
-            channel: dm.channel,
-            message: { ts: dm.ts, blocks },
-          });
           await tick();
+          await tick();
+          expect(acks).toEqual(["very-late"]);
           expect(edits).toHaveLength(4);
+          expect(edits.at(-1)).toMatchObject({ channel: dm.channel, ts: dm.ts });
+          expect(decisionDeliveries(decision.id)).toEqual(deliveries);
           const final = JSON.stringify(edits.at(-1));
           expect(final).not.toContain("actions");
           expect(final).not.toContain("slack://");
@@ -1421,6 +1455,7 @@ describe("one private decision in the thread, conversation and Home", () => {
           },
         },
       });
+      expect(views.length).toBeLessThanOrEqual(1);
       return views[0];
     };
   }
