@@ -7584,6 +7584,9 @@ describe("runtime session trace instrumentation", () => {
       options.restoredInput ??
       createQueuedRuntimeUserMessage({ prompt: "capacity request", source, _agentId: AGENT_ID });
     const streaming = makeStreamingSession({
+      // A restored after_response input starts on an idle host. The generator
+      // marks the turn active when it actually begins its first pull.
+      ...(options.restoredInput ? { turnActive: false } : {}),
       pendingMessages: [queued],
       toolEffectFence: "provider_event_only",
       agentMode: "sentinel",
