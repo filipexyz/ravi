@@ -2181,6 +2181,9 @@ describe("retained supplements and active tasks", () => {
         expect(getDeliverableRuntimeMessages(sessionName, session).map((m) => m.pendingId)).toEqual([
           progress.pendingId,
         ]);
+        // The same task exemption applies when the later input was also retained.
+        progress.retainedSupplement = true;
+        expect(getDeliverableRuntimeMessages(sessionName, session)).toEqual([progress]);
         expect(session.pendingMessages.pop()).toBe(progress);
         expect(getDeliverableRuntimeMessages(sessionName, session)).toEqual([]);
         dbCompleteTask(task.id, { ...assignment, message: "done" });

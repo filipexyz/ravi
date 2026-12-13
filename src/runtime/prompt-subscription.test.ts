@@ -798,7 +798,7 @@ describe("RuntimePromptSubscription", () => {
       mode: "continue",
     });
     await h.deliver(wake, 3);
-    expect(h.executed.at(-1)?._daemonRestartResume?.pendingOnly).toBe(true);
+    expect(h.executed.at(-1)).toEqual(wake);
     expect(listLocalInboxItems()).toHaveLength(1);
     expect(peekLocalInboxItem(later.id)?.status).toBe("snoozed");
   });

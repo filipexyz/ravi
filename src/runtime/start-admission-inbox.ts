@@ -76,6 +76,9 @@ export function preserveRejectedRuntimeStart(input: {
 export type BootstrapState = "active" | "waiting" | "cancelled" | "retired" | "unrelated";
 
 export function isBootstrap(prompt: RuntimeLaunchPrompt): boolean {
+  // A restart inherits the interrupted caller, including a bootstrap origin.
+  // Its envelope is a continuation, never a new first instruction.
+  if (prompt._daemonRestartResume) return false;
   const origin = resolveRuntimeTurnOrigin(prompt._turnOrigin);
   return origin?.producer === "channel" && origin.action === "session.bootstrap";
 }
@@ -87,6 +90,7 @@ export function retainedBootstrap(sessionKey: string) {
     .prepare(`SELECT id FROM inbox_items
     WHERE source_domain = 'system' AND source_type = 'runtime_start_rejected'
       AND json_extract(metadata_json, '$.prompt._turnOrigin.action') = 'session.bootstrap'
+      AND json_extract(metadata_json, '$.prompt._daemonRestartResume') IS NULL
       AND json_extract(metadata_json, '$.sessionKey') = ?
     ORDER BY rowid DESC LIMIT 1`)
     .get(sessionKey) as { id: string } | null;

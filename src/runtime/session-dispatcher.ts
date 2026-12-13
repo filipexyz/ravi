@@ -1385,10 +1385,8 @@ export class RuntimeSessionDispatcher {
       this.reportPromptIntakeFailure(sessionName, prompt, agentId);
       return;
     }
-    const heldBeforeAdmission = this.heldSkipTurnMessages.get(sessionName);
-    prompt = this.consumeHeldSkipTurnMessages(sessionName, prompt);
-    const consumedNotes =
-      heldBeforeAdmission && !this.heldSkipTurnMessages.has(sessionName) ? heldBeforeAdmission : undefined;
+    const consumedNotes: { index: number; note: string | RuntimeLaunchPrompt }[] = [];
+    prompt = this.consumeHeldSkipTurnMessages(sessionName, prompt, consumedNotes);
     // After held `!!` text joins the turn, so the Knowledge line sits right
     // under the surface hint, above everything the model reads this turn.
     prompt = withKnowledgePreamble(prompt, { agentId: agent.id, sessionName });
@@ -2102,11 +2100,15 @@ export class RuntimeSessionDispatcher {
       if (error instanceof RuntimeStartCapacityError) {
         // These atoms were consumed only to compose this attempt. Keep them for
         // the redelivered original, which has not entered the provider.
-        if (consumedNotes)
-          this.heldSkipTurnMessages.set(sessionName, [
-            ...consumedNotes,
-            ...(this.heldSkipTurnMessages.get(sessionName) ?? []),
-          ]);
+        if (consumedNotes.length) {
+          const held = [...(this.heldSkipTurnMessages.get(sessionName) ?? [])];
+          for (const { index, note } of consumedNotes) held.splice(index, 0, note);
+          const current = held.filter(
+            (note) => typeof note === "string" || isCurrentBootstrapInput({ launchPrompt: note }),
+          );
+          if (current.length) this.heldSkipTurnMessages.set(sessionName, current);
+          else this.heldSkipTurnMessages.delete(sessionName);
+        }
         if (bootstrapBeforeAdmission) this.deferredBootstraps.set(sessionName, bootstrapBeforeAdmission);
       }
       throw error;
@@ -2191,12 +2193,17 @@ export class RuntimeSessionDispatcher {
       ? []
       : normalizePersistedRuntimeMessages(dbGetDaemonRestartPendingMessages(restartResume.restartEpoch, sessionKey));
     const pendingMessages = saved.filter((message) => this.restorePendingInput(sessionName, sessionKey, message));
-    const pendingOnly = restartResume.pendingOnly || saved.some((message) => message.bootstrapInput);
-    if (pendingMessages.length === 0 && pendingOnly) {
-      return null;
+    // A credential hold restores the first input itself. After its first yield
+    // the root is no longer replayable, but a validated successor still belongs
+    // with the continuation. Bind the wake too so a late close vetoes both.
+    const dependency = pendingMessages.find((message) => message.bootstrapInput?.dependency)?.bootstrapInput
+      ?.dependency;
+    const restored = [...pendingMessages];
+    if (!restartResume.pendingOnly && (dependency || !saved.some((message) => message.bootstrapInput))) {
+      const wake = dependency ? this.bindBootstrapInput(sessionName, prompt, { original: prompt, dependency }) : prompt;
+      restored.push(createQueuedRuntimeUserMessage(wake));
     }
-
-    const restored = pendingOnly ? pendingMessages : [...pendingMessages, createQueuedRuntimeUserMessage(prompt)];
+    if (!restored.length) return null;
     // The restored texts were saved before (debounce, pending start) or after the app prompt hooks ran; the replay does
     // not run the apps again, but on an agent with a hook on every restored text goes under Ravi's header with a fresh
     // nonce and with its app fences neutralized (spec apps/hooks): no restored text passes for an app block.
@@ -3223,7 +3230,11 @@ export class RuntimeSessionDispatcher {
     log.info("Held skip-turn message for the next turn", { sessionName, held: held.length });
   }
 
-  private consumeHeldSkipTurnMessages(sessionName: string, prompt: RuntimeLaunchPrompt): RuntimeLaunchPrompt {
+  private consumeHeldSkipTurnMessages(
+    sessionName: string,
+    prompt: RuntimeLaunchPrompt,
+    consumed: { index: number; note: string | RuntimeLaunchPrompt }[] = [],
+  ): RuntimeLaunchPrompt {
     // Deferred bootstraps are re-read from `prompt` only, and resume envelopes
     // replay already persisted atoms; the next real turn carries the text.
     if (prompt._deferRuntimeStart || prompt._resumeStashedMessages || prompt._daemonRestartResume) {
@@ -3240,11 +3251,18 @@ export class RuntimeSessionDispatcher {
     if (!held) {
       return prompt;
     }
-    const independent = prompt[retainedSupplement] ? held.filter((entry) => typeof entry === "string") : [];
-    const text = held.flatMap((entry) => {
-      if (typeof entry === "string") return prompt[retainedSupplement] ? [] : [entry];
-      return isCurrentBootstrapInput({ launchPrompt: entry }) ? [entry.prompt] : [];
-    });
+    const independent: string[] = [];
+    const text: string[] = [];
+    for (const note of held) {
+      if (typeof note === "string" && prompt[retainedSupplement]) {
+        independent.push(note);
+        continue;
+      }
+      if (typeof note !== "string" && !isCurrentBootstrapInput({ launchPrompt: note })) continue;
+      // Positions count only surviving entries, including notes left for another turn.
+      consumed.push({ index: independent.length + text.length, note });
+      text.push(typeof note === "string" ? note : note.prompt);
+    }
     if (independent.length) this.heldSkipTurnMessages.set(sessionName, independent);
     else this.heldSkipTurnMessages.delete(sessionName);
     if (!text.length) return prompt;

@@ -510,8 +510,8 @@ export class RuntimePromptSubscription {
         !root.admitted &&
         !root.ended &&
         (state !== "cancelled" || !prompt.source || classifyTurnProvenance({ prompt }).background);
-      // A restart can carry the very input that the inbox is waiting for.
-      // Only a matching durable atom can wake it. Never run the wake text.
+      // A held first input replaces the wake. An already transferred successor
+      // only bypasses later inbox work. The interrupted turn still needs its wake.
       const restart = prompt._daemonRestartResume;
       if (
         !bootstrap &&
@@ -530,7 +530,7 @@ export class RuntimePromptSubscription {
           );
         })
       ) {
-        prompt = { ...prompt, _daemonRestartResume: { ...restart, pendingOnly: true } };
+        if (!root.admitted) prompt = { ...prompt, _daemonRestartResume: { ...restart, pendingOnly: true } };
       } else if (bootstrap || pending || first) {
         if (prompt._decisionDeliveryId) {
           // A decision owns its retry. Let its ledger validate the answer and record

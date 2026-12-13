@@ -2,7 +2,8 @@ import { RuntimePromptSubscription } from "./prompt-subscription.js";
 import { buildChannelTurnOrigin, buildSessionRelayTurnOrigin } from "./turn-origin.js";
 import { getRuntimeTurnAttempt } from "./crash-recovery-store.js";
 import { buildDaemonRestartResumePrompt } from "./daemon-restart-resume.js";
-import { dbUpsertDaemonRestartEpoch } from "../router/router-db.js";
+import { dbCompleteTask, dbCreateTask, dbDispatchTask } from "../tasks/task-db.js";
+import { dbRecordDaemonRestartSessionSnapshot, dbUpsertDaemonRestartEpoch } from "../router/router-db.js";
 import { preserveRejectedRuntimeStart, retainedBootstrap } from "./start-admission-inbox.js";
 import { getRecentHistory } from "../db.js";
 import { listLocalInboxItems, markLocalInboxItem, recordLocalInboxSystemEvent } from "../inbox/local-db.js";
@@ -23,7 +24,11 @@ import {
 } from "./credential-store.js";
 import { inspectRuntimeCredentialPools } from "./credential-pool.js";
 import { RuntimeCredentialUnavailableError } from "./credential-unavailable.js";
-import { createQueuedRuntimeUserMessage, createRuntimeMessageGenerator } from "./delivery-queue.js";
+import {
+  createQueuedRuntimeUserMessage,
+  createRuntimeMessageGenerator,
+  isCurrentBootstrapInput,
+} from "./delivery-queue.js";
 import { getRuntimeLiveState } from "./live-state.js";
 import type { RuntimeHostStreamingSession, RuntimeUserMessage } from "./host-session.js";
 import * as runtimeRequestBuilder from "./runtime-request-builder.js";
@@ -395,6 +400,199 @@ describe("a session whose start finds the credential pool empty", () => {
         session.turnActive = false;
         session.onTurnComplete?.();
         await generator.return(undefined);
+        dispatcher.stopPoolReclaimer();
+      }
+    },
+  );
+
+  function admittedRoot() {
+    const saved = preserveRejectedRuntimeStart({ key: "root", sessionName: "main", prompt: liveRoot }).item;
+    markLocalInboxItem(saved.id, "done", { eventType: "resume_resumed", payload: { bootstrapPendingId: saved.id } });
+    recordLocalInboxSystemEvent(saved.id, "bootstrap_yielded", {
+      sessionKey: SESSION_KEY,
+      runId: "first",
+      pendingId: saved.id,
+    });
+    expect(retainedBootstrap(SESSION_KEY)?.admitted).toBe(true);
+    return saved.id;
+  }
+
+  function retainedSubscription(dispatcher: RuntimeSessionDispatcher, bootstrapState: () => "active" | "cancelled") {
+    return new RuntimePromptSubscription({
+      isRunning: () => true,
+      canAcceptPrompt: () => true,
+      getStreamingSessionCount: () => 0,
+      markConsumerReady: () => {},
+      bootstrapState,
+      handlePrompt: (name, prompt, dependency) => dispatcher.handlePrompt(name, prompt, dependency),
+    });
+  }
+
+  it.each(["continue", "verify_continue", "pending_only", "closed"] as const)(
+    "restores an admitted root's queued successor and respects restart mode %s",
+    async (mode) => {
+      const receipt = admittedRoot();
+      const bootstrapState = () => (mode === "closed" ? ("cancelled" as const) : ("active" as const));
+      const dispatcher = heldDispatcher(bootstrapState);
+      const subscription = retainedSubscription(dispatcher, bootstrapState);
+      const start = spyOn(dispatcher, "startStreamingSession").mockResolvedValue();
+      const now = Date.now();
+      const restartEpoch = "during-root";
+      const follow = { prompt: "queued detail", deliveryBarrier: "after_task" as const };
+      const successor = {
+        ...createQueuedRuntimeUserMessage(follow),
+        retainedSupplement: true,
+        bootstrapInput: { original: follow, dependency: receipt },
+      };
+      const root = {
+        ...createQueuedRuntimeUserMessage(liveRoot),
+        pendingId: receipt,
+        bootstrapInput: { original: liveRoot, receipt },
+      };
+      dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: now });
+      dbRecordDaemonRestartSessionSnapshot({
+        restartEpoch,
+        sessionName: "main",
+        sessionKey: SESSION_KEY,
+        activity: "running",
+        nonIdle: true,
+        stoppedAt: now,
+        lastActivityAt: now,
+        pendingMessages: mode === "continue" ? [root, successor] : [successor],
+      });
+      const assignment = { sessionName: "main", agentId: "main", assignedBy: "test" };
+      const task =
+        mode === "verify_continue" ? dbCreateTask({ title: "Interrupted", instructions: "Finish" }).task : undefined;
+      if (task) dbDispatchTask(task.id, assignment);
+      const wake = {
+        ...buildDaemonRestartResumePrompt({
+          restartEpoch,
+          sessionKey: SESSION_KEY,
+          reason: "test",
+          mode: mode === "closed" ? "verify_continue" : mode,
+          evidence: ["tool started"],
+          taskBarrierTaskId: task?.id,
+        }),
+        _turnOrigin: liveRoot._turnOrigin,
+      };
+      try {
+        // A refused restart with inherited authority must never shadow the real receipt.
+        const refused = preserveRejectedRuntimeStart({ key: "refused-wake", sessionName: "main", prompt: wake }).item;
+        markLocalInboxItem(refused.id, "done");
+        expect(retainedBootstrap(SESSION_KEY)?.item.id).toBe(receipt);
+        const ack = mock(() => {});
+        await (subscription as any).dispatchPrompt("main", wake, { ack, info: { streamSequence: 42 } });
+        expect(ack).toHaveBeenCalledTimes(1);
+        if (mode === "closed") {
+          expect(start).not.toHaveBeenCalled();
+          expect(dispatcher.stashedMessages.has("main")).toBe(false);
+          return;
+        }
+        expect(start).toHaveBeenCalledTimes(1);
+        const messages = dispatcher.stashedMessages.get("main")!;
+        const texts = messages.map((m) => m.message.content);
+        expect(texts).toEqual(mode === "pending_only" ? [follow.prompt] : [follow.prompt, wake.prompt]);
+        expect(messages[0]?.pendingId).toBe(successor.pendingId);
+        if (mode !== "pending_only") expect(messages[1]?.launchPrompt?._turnOrigin).toEqual(liveRoot._turnOrigin);
+        const session = {
+          sessionKey: SESSION_KEY,
+          agentId: "main",
+          queryHandle: { provider: "codex" },
+          pendingMessages: [],
+          starting: false,
+          turnActive: false,
+          done: false,
+          abortController: new AbortController(),
+        } as unknown as RuntimeHostStreamingSession;
+        const generator = createRuntimeMessageGenerator({
+          sessionName: "main",
+          session,
+          stashedMessages: dispatcher.stashedMessages,
+        });
+        const expected = task ? [wake.prompt, follow.prompt] : texts;
+        for (const [index, content] of expected.entries()) {
+          expect((await generator.next()).value?.message.content).toBe(content);
+          if (task && index === 0) {
+            expect(messages[1]?.taskBarrierTaskId).toBe(task.id);
+            expect(content).toContain("tool started");
+            expect(content).toContain("confira o estado real");
+            dbCompleteTask(task.id, { ...assignment, message: "done" });
+          }
+          session.turnActive = false;
+          session.onTurnComplete?.();
+        }
+        session.done = true;
+        expect((await generator.next()).done).toBe(true);
+        expect(session.pendingMessages).toHaveLength(0);
+        markLocalInboxItem(receipt, "archived");
+        expect(messages.filter(isCurrentBootstrapInput)).toEqual([]);
+      } finally {
+        dispatcher.stopPoolReclaimer();
+      }
+    },
+  );
+
+  it.each(["bound first", "independent first", "close after refusal", "close during refusal"])(
+    "restores only consumed notes after a partial capacity refusal, %s",
+    async (order) => {
+      const receipt = admittedRoot();
+      let closed = false;
+      const bootstrapState = () => (closed ? ("cancelled" as const) : ("active" as const));
+      const dispatcher = heldDispatcher(bootstrapState);
+      const subscription = retainedSubscription(dispatcher, bootstrapState);
+      const bound = () => dispatcher.handlePrompt("main", { prompt: "bound-note", _skipTurn: true }, receipt);
+      const independent = () => dispatcher.handlePrompt("main", { prompt: "free-note", _skipTurn: true });
+      const notes = order === "independent first" ? [independent, bound] : [bound, independent];
+      try {
+        for (const submit of notes) await submit();
+        const initial = dispatcher.heldSkipTurnMessages.get("main")!;
+        preserveRejectedRuntimeStart({
+          key: "next",
+          sessionName: "main",
+          prompt: { prompt: "next detail" },
+          waitingForBootstrap: receipt,
+        });
+        const start = spyOn(dispatcher, "startStreamingSession").mockResolvedValue();
+        start.mockImplementationOnce(async () => {
+          expect(dispatcher.heldSkipTurnMessages.get("main")).toEqual(["free-note"]);
+          closed = order === "close during refusal";
+          throw new RuntimeStartCapacityError({
+            reason: "pool_full",
+            lane: "background",
+            active: 1,
+            reserved: 0,
+            max: 1,
+            backgroundLimit: 1,
+            queuePosition: null,
+            occupants: [],
+            largestConsumer: null,
+          });
+        });
+        const attempts = () => start.mock.calls.map(([, prompt]) => prompt._runtimePrompt ?? prompt.prompt);
+        expect((await subscription.resumeRetainedStarts()).map((decision) => decision.outcome)).toEqual(["deferred"]);
+        expect(attempts()[0]).toContain("bound-note");
+        expect(attempts()[0]).not.toContain("free-note");
+        expect(dispatcher.heldSkipTurnMessages.get("main")).toEqual(closed ? ["free-note"] : initial);
+        closed = order.startsWith("close");
+        expect((await subscription.resumeRetainedStarts()).map((decision) => decision.outcome)).toEqual([
+          closed ? "invalid" : "resumed",
+        ]);
+        await subscription.resumeRetainedStarts();
+        await dispatcher.handlePrompt("main", { prompt: "ordinary" });
+        await dispatcher.handlePrompt("main", { prompt: "last" });
+        const delivered = attempts().slice(1);
+        expect(delivered).toHaveLength(closed ? 2 : 3);
+        if (!closed) {
+          expect(delivered[0]).toContain("next detail");
+          expect(delivered[0]).toContain("bound-note");
+          expect(delivered[0]).not.toContain("free-note");
+        }
+        expect(delivered.at(-2)).toContain("ordinary");
+        expect(delivered.at(-2)).toContain("free-note");
+        expect(delivered.join(" ").match(/free-note/g)).toHaveLength(1);
+        expect(delivered.join(" ").match(/bound-note/g) ?? []).toHaveLength(closed ? 0 : 1);
+        expect(dispatcher.heldSkipTurnMessages.has("main")).toBe(false);
+      } finally {
         dispatcher.stopPoolReclaimer();
       }
     },

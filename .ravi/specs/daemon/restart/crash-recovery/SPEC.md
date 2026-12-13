@@ -104,6 +104,8 @@ A restart MAY instead hand an interrupted unsafe turn back to its session as `ve
 
 A `verify_continue` input of a still-active task carries that task id, so the resumed turn keeps the task binding.
 
+For an interrupted first turn with a queued supplement, preserve the authorized `continue` or `verify_continue` as a separate input alongside the validated successor. Never replay the admitted first instruction. Recheck the generation before delivery of both inputs. An exact credential hold before first delivery restores the held instruction alone. An explicit `pending_only` never appends a continuation.
+
 Delivery guarantees differ by path:
 - The boot sweep acts on an attempt only under that attempt's recovery claim, so each attempt is handled at most once.
 - The graceful snapshot path is bounded by the restart delivery ledger: one event per restart epoch and session.
