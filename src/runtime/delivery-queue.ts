@@ -1,3 +1,4 @@
+import { transferBootstrapNotes } from "./start-admission-inbox.js";
 import { getSessionByName } from "../router/sessions.js";
 import { saveMessage } from "../db.js";
 import { recordLocalInboxSystemEvent } from "../inbox/local-db.js";
@@ -20,6 +21,7 @@ import {
 import {
   bootstrapBinding,
   boundNotes,
+  heldNoteId,
   CancelledBootstrapInput,
   retainedSupplement,
   type MessageActorMetadata,
@@ -99,12 +101,16 @@ export function createQueuedRuntimeUserMessage(prompt: RuntimePromptDeliveryMess
     launchPrompt: cloneRuntimeLaunchPrompt(prompt),
     ...(prompt[boundNotes]
       ? {
-          boundNotes: prompt[boundNotes].map(({ prompt, source, context, commands }) => ({
-            prompt,
-            source,
-            context,
-            commands,
-          })),
+          boundNotes: prompt[boundNotes].map(
+            ({ prompt, source, context, commands, [heldNoteId]: inboxId, [bootstrapBinding]: binding }) => ({
+              inboxId,
+              rootReceipt: binding?.dependency,
+              prompt,
+              source,
+              context,
+              commands,
+            }),
+          ),
         }
       : {}),
     ...(prompt[retainedSupplement] ? { retainedSupplement: true as const } : {}),
@@ -231,6 +237,15 @@ export function prepareRuntimeInterruptSuccessor(
   if (session.currentTurnSuperseded || session.interrupted) return null;
   const activePendingIds = new Set(session.currentTurnPendingIds ?? []);
   if (activePendingIds.size === 0) return null;
+  // Supersession cannot fold a note carrier into another user's envelope.
+  // Keep both atoms in place until the provider acknowledges the first.
+  if (
+    session.currentTurnProviderAcknowledged !== true &&
+    session.pendingMessages.some(
+      (message) => message.boundNotes?.length && message.pendingId && activePendingIds.has(message.pendingId),
+    )
+  )
+    return null;
 
   const successors = session.pendingMessages.filter(
     (message) => !message.pendingId || !activePendingIds.has(message.pendingId),
@@ -1476,6 +1491,7 @@ export async function* createRuntimeMessageGenerator({
             log.error("Could not record bound input history", { sessionName, error });
           }
         };
+        if (message.boundNotes) transferBootstrapNotes(message.boundNotes);
         for (const [index, note] of message.boundNotes?.entries() ?? []) {
           saveInput(note, message.pendingId ? `${message.pendingId}:note:${index}` : undefined);
         }

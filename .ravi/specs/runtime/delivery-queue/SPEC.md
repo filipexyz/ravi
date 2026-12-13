@@ -233,6 +233,8 @@ The runtime MAY batch multiple deliverable prompt atoms into one provider turn. 
 
 The runtime MAY let a higher-priority deliverable prompt atom bypass a blocked lower-priority atom, such as an `after_task` reminder during an active task. At a terminal turn boundary, an eligible human atom MUST also bypass preceding independent background atoms, even if those atoms are releasable. The same selection applies within the active reply surface when preparing an interrupt. Unknown actors, replay ownership and the active cross-surface interrupt boundary MUST retain their existing ordering. Bypass decisions MUST be traceable.
 
+A successor MUST NOT supersede an unacknowledged turn carrying bound notes. Keep the successor queued with its own attribution until provider acknowledgement or turn completion.
+
 Only the host can mark a retained supplement. It MUST wait for its own barrier, retain its own authority and reach the adapter separately. The first such supplement bounds selection before human priority, interrupt preparation and batching, except while an active task blocks its `after_task` barrier after applying its own task exemption. In that case it stays queued and eligible input behind it, including the assignment, a restart continuation or a later retained reply needed to finish that task, MUST be considered under its own barriers and reply surface. A response or tool wait alone never creates this exception. Ordinary traffic keeps its existing priority.
 
 Within the same human/background priority and barrier lane, delivery SHOULD be FIFO. Priority comes from canonical turn provenance, never text prefixes or the reply target alone. Priority MUST NOT change the selected atom's authority, reply surface or barrier.

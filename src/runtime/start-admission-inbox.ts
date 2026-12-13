@@ -3,6 +3,7 @@ import {
   findLocalInboxItemByDedupeKey,
   upsertLocalInboxItem,
   peekLocalInboxItem,
+  recordLocalInboxSystemEvent,
   latestLocalInboxEventOf,
   listLocalInboxEvents,
 } from "../inbox/local-db.js";
@@ -168,18 +169,63 @@ export function retainedBootstrap(sessionKey: string) {
   };
 }
 
-/** Restore only notes the host held but never attached to a queued input.
- * The event stores references, never another copy of the user's text. */
-export function waitingBootstrapNotes(sessionKey: string, receipt: string) {
+function waitingNoteIds(receipt: string): string[] {
   const row = getDb()
     .prepare(`
     SELECT payload_json FROM inbox_item_events
     WHERE item_id = ? AND event_type = 'bootstrap_notes_waiting'
     ORDER BY rowid DESC LIMIT 1`)
     .get(receipt) as { payload_json: string } | null;
-  if (!row) return [];
-  const ids: string[] = JSON.parse(row.payload_json).ids;
+  return row ? JSON.parse(row.payload_json).ids : [];
+}
+
+// Modify the durable set by identity. A second note can arrive while a carrier
+// is awaiting app hooks, when its earlier notes are no longer in the live list.
+export function holdBootstrapNote(receipt: string, id: string): void {
+  const ids = waitingNoteIds(receipt);
+  if (!ids.includes(id)) recordLocalInboxSystemEvent(receipt, "bootstrap_notes_waiting", { ids: [...ids, id] });
+}
+
+export function transferBootstrapNotes(notes: readonly { inboxId?: string; rootReceipt?: string }[]): void {
+  const byRoot = new Map<string, Set<string>>();
+  for (const { inboxId, rootReceipt } of notes) {
+    if (!inboxId || !rootReceipt) continue;
+    const group = byRoot.get(rootReceipt) ?? new Set<string>();
+    group.add(inboxId);
+    byRoot.set(rootReceipt, group);
+  }
+  for (const [receipt, group] of byRoot) {
+    const current = waitingNoteIds(receipt);
+    const ids = current.filter((id) => !group.has(id));
+    if (ids.length !== current.length) recordLocalInboxSystemEvent(receipt, "bootstrap_notes_waiting", { ids });
+  }
+}
+
+export function isHeldNoteAvailable(id: string): boolean {
+  const item = peekLocalInboxItem(id);
+  return (
+    !!item &&
+    item.status !== "archived" &&
+    item.status !== "dismissed" &&
+    latestLocalInboxEventOf(id, ["archived", "dismissed"]) === null
+  );
+}
+
+export function waitingBootstrapNotes(sessionKey: string, receipt: string) {
+  const ids = waitingNoteIds(receipt);
+  if (!ids.length) return [];
+  // Snapshot persistence itself transfers ownership, even if the process
+  // stopped between the snapshot commit and pruning the root checkpoint.
+  const saved = getDb()
+    .prepare(`
+    SELECT json_extract(n.value, '$.inboxId') AS id
+    FROM daemon_restart_session_snapshots s,
+         json_each(s.pending_messages_json) m, json_each(m.value, '$.boundNotes') n
+    WHERE s.session_key = ? AND json_extract(n.value, '$.rootReceipt') = ?`)
+    .all(sessionKey, receipt) as { id: string }[];
+  const transferred = new Set(saved.map(({ id }) => id));
   return ids.flatMap((id) => {
+    if (transferred.has(id) || !isHeldNoteAvailable(id)) return [];
     const item = peekLocalInboxItem(id);
     const prompt = item?.metadata.prompt as RuntimeLaunchPrompt | undefined;
     if (

@@ -29,4 +29,4 @@ For `after_task`, the assignment exempt from its own task or an eligible reply c
 
 Look for `dispatch.bound_input_dropped` with the pending ID and receipt or dependency. The queue discarded that input before opening the turn. After preparation, look for `turn.interrupted` with `bootstrap_cancelled_before_yield`. Snoozing a completed receipt cannot pause a live queue entry.
 
-For a held `!!` note, the latest `bootstrap_notes_waiting` event on the root lists the receipts still awaiting composition. Once a carrier takes the notes, check its adapter request and each original source message in history. A carrier that never reached the adapter leaves no note in chat history.
+For a held `!!` note, the latest `bootstrap_notes_waiting` event on the root lists candidate receipts. Exclude archived or dismissed notes and IDs already present in a restart snapshot for that session and root. Preparation alone does not transfer ownership. Once a carrier takes the notes, check its adapter request and each original source message in history. A carrier that never reached the adapter leaves no note in chat history.

@@ -4,7 +4,7 @@ import { getRuntimeTurnAttempt } from "./crash-recovery-store.js";
 import { buildDaemonRestartResumePrompt } from "./daemon-restart-resume.js";
 import { dbCompleteTask, dbCreateTask, dbDispatchTask } from "../tasks/task-db.js";
 import { dbRecordDaemonRestartSessionSnapshot, dbUpsertDaemonRestartEpoch } from "../router/router-db.js";
-import { preserveRejectedRuntimeStart, retainedBootstrap } from "./start-admission-inbox.js";
+import { preserveRejectedRuntimeStart, retainedBootstrap, waitingBootstrapNotes } from "./start-admission-inbox.js";
 import { listSessionEventsForTest } from "../test/session-trace-events.js";
 import { getRecentHistory } from "../db.js";
 import { listLocalInboxItems, markLocalInboxItem, recordLocalInboxSystemEvent } from "../inbox/local-db.js";
@@ -442,7 +442,10 @@ describe("a session whose start finds the credential pool empty", () => {
     return saved.id;
   }
 
-  function retainedSubscription(dispatcher: RuntimeSessionDispatcher, bootstrapState: () => "active" | "cancelled") {
+  function retainedSubscription(
+    dispatcher: RuntimeSessionDispatcher,
+    bootstrapState: () => "active" | "cancelled" | "retired",
+  ) {
     return new RuntimePromptSubscription({
       isRunning: () => true,
       canAcceptPrompt: () => true,
@@ -623,12 +626,88 @@ describe("a session whose start finds the credential pool empty", () => {
     },
   );
 
+  async function holdNote(dispatcher: RuntimeSessionDispatcher, receipt: string, key: string) {
+    const { item } = preserveRejectedRuntimeStart({
+      key,
+      sessionName: "main",
+      waitingForBootstrap: receipt,
+      prompt: { prompt: key, _skipTurn: true, source: { ...SOURCE, sourceMessageId: key } },
+    });
+    const decisions = await retainedSubscription(dispatcher, () => "active").resumeRetainedStarts();
+    expect(decisions.some((decision) => decision.outcome === "resumed")).toBe(true);
+    return item.id;
+  }
+
+  it.each(["archived", "dismissed"] as const)(
+    "filters an individually %s note in memory and after restart",
+    async (status) => {
+      const receipt = admittedRoot();
+      const first = heldDispatcher(() => "active");
+      const after = heldDispatcher(() => "active");
+      try {
+        const id = await holdNote(first, receipt, "abandoned detail");
+        const valid = await holdNote(first, receipt, "valid detail");
+        markLocalInboxItem(id, status);
+        expect(waitingBootstrapNotes(SESSION_KEY, receipt).map((note) => note.id)).toEqual([valid]);
+        for (const dispatcher of [first, after]) {
+          const start = spyOn(dispatcher, "startStreamingSession").mockResolvedValue();
+          await dispatcher.handlePrompt("main", { prompt: "carrier" });
+          const text = start.mock.calls[0]![1]._runtimePrompt;
+          expect(text).toContain("valid detail");
+          expect(text).not.toContain("abandoned detail");
+        }
+      } finally {
+        first.stopPoolReclaimer();
+        after.stopPoolReclaimer();
+      }
+    },
+  );
+
+  it("keeps the waiting reference across app preparation and transfers only the snapshotted note", async () => {
+    const receipt = admittedRoot();
+    const first = heldDispatcher(() => "active");
+    const after = heldDispatcher(() => "active");
+    const waiting = () => waitingBootstrapNotes(SESSION_KEY, receipt).map((note) => note.id);
+    try {
+      const id = await holdNote(first, receipt, "first detail");
+      const start = spyOn(first, "startStreamingSession").mockResolvedValue();
+      spyOn(hooks, "appPromptHooksOn").mockReturnValue(true);
+      let during: string[] = [];
+      spyOn(hooks, "withAppPromptHooks").mockImplementation(async (prompt) => {
+        during = waiting();
+        return prompt;
+      });
+      await first.handlePrompt("main", { prompt: "carrier" });
+      expect(during).toEqual([id]);
+      const message = createQueuedRuntimeUserMessage(start.mock.calls[0]![1]);
+      expect(message.message.content).toContain("first detail");
+      const later = await holdNote(first, receipt, "second detail");
+      expect(waiting()).toEqual([id, later]);
+      const restartEpoch = "note-transfer";
+      dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: Date.now() });
+      first.stashedMessages.set("main", [message]);
+      expect(first.recordDaemonRestartSnapshot({ restartEpoch, reason: "test" })).toBe(1);
+      expect(waiting()).toEqual([later]);
+      // Model a crash after committing the snapshot but before pruning the checkpoint.
+      recordLocalInboxSystemEvent(receipt, "bootstrap_notes_waiting", { ids: [id, later] });
+      expect(waiting()).toEqual([later]);
+      const next = spyOn(after, "startStreamingSession").mockResolvedValue();
+      await after.handlePrompt("main", { prompt: "ordinary" });
+      expect(next.mock.calls[0]![1]._runtimePrompt).toContain("second detail");
+      expect(next.mock.calls[0]![1]._runtimePrompt).not.toContain("first detail");
+    } finally {
+      first.stopPoolReclaimer();
+      after.stopPoolReclaimer();
+    }
+  });
+
   it.each(["ordinary", "supplement", "cancelled", "retired"])(
     "records a held note only at handoff with its own source after restart, %s",
     async (mode) => {
       const receipt = admittedRoot();
       let closed = false;
-      const state = () => (closed ? ("cancelled" as const) : ("active" as const));
+      const state = () =>
+        closed ? (mode === "retired" ? ("retired" as const) : ("cancelled" as const)) : ("active" as const);
       const first = heldDispatcher(state);
       const dispatcher = heldDispatcher(state);
       const after = heldDispatcher(state);
