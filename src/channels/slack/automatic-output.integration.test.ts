@@ -10,7 +10,14 @@ import {
   dbUpsertInstance,
   getDb,
 } from "../../router/router-db.js";
-import { closeSessionStore } from "../../router/sessions.js";
+import { closeSessionStore, getSessionByName } from "../../router/sessions.js";
+import { resolveSessionOutputTargetPreserving } from "../../runtime/session-output-target.js";
+import {
+  createFailureNotice,
+  observeFailureNoticeDelivery,
+  publishFailureNotice,
+  trackFailureRecovery,
+} from "../../runtime/failure-notice.js";
 import type { RouterConfig } from "../../router/types.js";
 import type { ChannelBackendPromptMetadata, MessageTarget } from "../../runtime/message-types.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
@@ -32,7 +39,7 @@ import {
   slackAutomaticTerminalResponseId,
 } from "./automatic-terminal-manifest.js";
 import { slackClientMessageId } from "./client-message-id.js";
-import { SlackSocketModeService, SlackTextDelivery } from "./socket-mode.js";
+import { createSlackNativeRuntimeFromEnv, SlackSocketModeService, SlackTextDelivery } from "./socket-mode.js";
 import type { SlackRoutingPolicy, SlackSocketEnvelope } from "./types.js";
 
 const WINDOW_MS = 5 * 60_000;
@@ -139,6 +146,7 @@ class SlackPeer {
   readonly routingPolicy: SlackRoutingPolicy;
   provider: (turn: PublishedTurn, index: number) => ProviderReply = (_turn, index) => ({ text: `Response ${index}` });
   onWire?: (message: WireMessage) => void;
+  onAssistantHandoff?: (replyId: string) => void;
   private stopRuntime?: () => Promise<void>;
 
   constructor(
@@ -200,7 +208,7 @@ class SlackPeer {
       botToken: "xoxb-fixture",
       accountId: name,
       routeAccountId: name,
-      instanceId: this.instanceId,
+      instanceId: name,
       routingPolicy: this.routingPolicy,
       getRouterConfig: () => this.config,
       webClient: webClient as never,
@@ -227,20 +235,17 @@ class SlackPeer {
       {},
       {
         now: this.harness.now,
-        createRuntime: async () => ({
-          id: this.name,
-          accountId: this.name,
-          instanceId: this.instanceId,
-          connection: this.name,
-          delivery: this.delivery,
-          actions: { channelId: "slack", supports: () => true, executeChatAction: async () => ({ provider: "slack" }) },
-          presence: {
-            channelId: "slack",
-            supports: () => true,
-            sendPresence: async () => ({ provider: "slack", status: "inactive" }),
-          },
-          socketMode: this.service,
-        }),
+        createRuntime: async (env, { channel }) => {
+          // Load the same account and instance aliases as production. No socket is started.
+          const runtime = await createSlackNativeRuntimeFromEnv(env, {
+            channel,
+            resolveSecret: async () => ({
+              secret: JSON.stringify({ appToken: "xapp-fixture", botToken: "xoxb-fixture" }),
+            }),
+          });
+          if (!runtime) throw new Error("Missing fixture runtime");
+          return { ...runtime, delivery: this.delivery, socketMode: this.service };
+        },
         publishOutbound: async (job) => {
           this.jobs.push(job);
           return publishChannelOutboundJobDurably(job, {
@@ -284,7 +289,7 @@ class SlackPeer {
         event: {
           type: "message",
           channel: options.channel ?? CHANNEL,
-          channel_type: "channel",
+          channel_type: options.channel?.startsWith("D") ? "im" : "channel",
           text,
           ts,
           ...(options.thread ? { thread_ts: options.thread } : {}),
@@ -357,7 +362,7 @@ class SlackPeer {
       event: reply.error
         ? { type: "turn.failed", error: reply.error, recoverable: false }
         : { type: "turn.complete", usage: { inputTokens: 1, outputTokens: 1 } },
-      ...(reply.error ? {} : { responseText: reply.text }),
+      ...(reply.error ? {} : { responseText: reply.text, onAssistantHandoff: this.onAssistantHandoff }),
     });
   }
 
@@ -412,6 +417,44 @@ describe("Slack automatic replies through real intake and delivery", () => {
       });
     }
   }
+
+  it.each(["root", "thread", "dm"])(
+    "settles only the canonical Slack instance after a delivered reply (%s)",
+    async (kind) => {
+      const instanceId = "0bc9635c-1ee9-42e3-9112-95be9cdb0334";
+      const peer = await harness.peer("alias-peer", { instanceId });
+      const channel = kind === "dm" ? "DACCEPTANCE" : CHANNEL;
+      const thread = kind === "thread" ? harness.timestamp() : undefined;
+      await peer.notice("question", { human: true, channel, thread });
+      expect(peer.turns).toHaveLength(1);
+      const turn = peer.turns[0]!;
+      const source = turn.payload.source as MessageTarget;
+      expect(source).toMatchObject({ accountId: peer.name, instanceId, chatId: channel });
+      expect(source.threadId).toBe(thread);
+      const resolved = resolveSessionOutputTargetPreserving({
+        sessionKey: getSessionByName(turn.sessionName)!.sessionKey,
+        fallback: source,
+      });
+      expect(resolved.target?.instanceId).toBe(instanceId);
+      const reserve = (address: MessageTarget) =>
+        publishFailureNotice(createFailureNotice(address, "test", "HTTP 503 Service unavailable"), async () => {});
+      const other = { ...source, instanceId: "other" };
+      expect(await reserve(source)).toBe(true);
+      expect(await reserve(other)).toBe(true);
+      peer.onAssistantHandoff = (id) => {
+        expect(trackFailureRecovery("test", source, id, true)).toBe(true);
+      };
+      await harness.drain();
+      expect(peer.wire).toHaveLength(1);
+      expect(harness.results.map(({ result }) => result.status)).toEqual(["delivered"]);
+      expect(await reserve(source)).toBe(false);
+      for (const event of harness.telemetry) observeFailureNoticeDelivery(event);
+      expect(await reserve(source)).toBe(true);
+      expect(await reserve(other)).toBe(false);
+      expect(peer.jobs[0]!.request.target).toMatchObject({ accountId: peer.name, instanceId, chatId: channel });
+      expect(peer.jobs[0]!.request.target.threadId).toBe(thread);
+    },
+  );
 
   it("processes ten independent unmentioned notices exactly once while terminally suppressing excess replies", async () => {
     const peer = await harness.peer("notice-peer");
