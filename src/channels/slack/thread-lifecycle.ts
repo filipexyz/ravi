@@ -112,7 +112,7 @@ import {
   type SlackThreadLifecycleRecord,
   type SlackThreadListState,
 } from "./thread-lifecycle-store.js";
-import { slackThreadCardDecisions, type SlackThreadCardState } from "./thread-card.js";
+import type { SlackThreadCardState } from "./thread-card.js";
 import { getLatestSessionTurn, getSessionTurn, listLatestSessionTurns } from "../../session-trace/session-trace-db.js";
 import { classifyAbortRecovery } from "../../runtime/recovery-classification.js";
 import { getThreadRecoveryExhausted, THREAD_NOTICE_CAUSE_DEDUPE_MS } from "./thread-turn-health.js";
@@ -2175,9 +2175,11 @@ export function slackThreadTitle(record: Pick<SlackThreadLifecycleRecord, "initi
     .map((part) => part.trim())
     .find(Boolean);
   if (!line) return undefined;
-  return line.length > SLACK_THREAD_TITLE_MAX_LENGTH
-    ? `${line.slice(0, SLACK_THREAD_TITLE_MAX_LENGTH - 1).trimEnd()}…`
-    : line;
+  if (line.length <= SLACK_THREAD_TITLE_MAX_LENGTH) return line;
+  // Keep the existing UTF-16 limit, leaving room for the ellipsis and never keeping half a pair.
+  const end = SLACK_THREAD_TITLE_MAX_LENGTH - 1;
+  const splitsPair = (line.codePointAt(end - 1) ?? 0) > 0xffff;
+  return `${line.slice(0, splitsPair ? end - 1 : end).trimEnd()}…`;
 }
 
 /**
@@ -2758,11 +2760,13 @@ export async function updateSlackThreadCard(
     WHERE d.origin_type='thread' AND d.origin_id=? AND x.kind='answer' AND x.status NOT IN ('delivered','superseded') LIMIT 1`)
     .get(record.requestId);
   const status = pending.length ? ("waiting" as const) : state.status;
-  const note = pending.length
-    ? `${decisionHeadline(pending[0]!.ask)}${pending.length > 1 ? ` (+${pending.length - 1})` : ""}`
-    : pendingAnswer
-      ? "Resposta registrada; entrega pendente."
-      : state.note;
+  const note = pending.some((d) => d.ownerType === "human")
+    ? undefined
+    : pending.length
+      ? `${decisionHeadline(pending[0]!.ask)}${pending.length > 1 ? ` (+${pending.length - 1})` : ""}`
+      : pendingAnswer
+        ? "Resposta registrada; entrega pendente."
+        : state.note;
   const humanDecision = pending.some((decision) => decision.ownerType === "human");
   const cardKey = threadCardStateKey({
     status,
@@ -2793,16 +2797,12 @@ export async function updateSlackThreadCard(
       text: record.initialPrompt,
       threadCard: {
         status,
-        // An open decision outranks any other wait: its question and Responder are what the card shows.
+        // The root may be shared. Only private presentations carry a human question and its controls.
         ...(!pending.length && status === "waiting" && state.waitingOn ? { waitingOn: state.waitingOn } : {}),
         ...(note?.trim() ? { note: note.trim() } : {}),
         updatedAt: Date.now(),
         ...(record.requestedBy ? { requestedBy: record.requestedBy } : {}),
         ...(slackThreadRuntimeLabel(record) ? { runtime: slackThreadRuntimeLabel(record) } : {}),
-        // Responder is for a person; a question for an agent or with no owner is answered elsewhere.
-        ...(pending.some((decision) => decision.ownerType === "human")
-          ? { decisions: slackThreadCardDecisions(pending) }
-          : {}),
       },
     },
   });

@@ -2558,13 +2558,6 @@
       "count": 1
     },
     {
-      "id": "src/knowledge/mirror/store.ts:a3578c7b6affe3a28db9df0f",
-      "file": "src/knowledge/mirror/store.ts",
-      "boundary": "knowledge",
-      "rule": "catch-without-binding",
-      "count": 1
-    },
-    {
       "id": "src/knowledge/mirror/store.ts:d91bf20b387a5c2de425f2f3",
       "file": "src/knowledge/mirror/store.ts",
       "boundary": "knowledge",
@@ -5590,7 +5583,7 @@
     }
   ],
   "totals": {
-    "violations": 836,
+    "violations": 835,
     "byDirectory": {
       "src/access": 2,
       "src/adapters": 2,
@@ -5635,7 +5628,7 @@
       "src/knowledge/curator": 13,
       "src/knowledge/egress": 2,
       "src/knowledge/items": 3,
-      "src/knowledge/mirror": 3,
+      "src/knowledge/mirror": 2,
       "src/knowledge/packet": 3,
       "src/knowledge/safety": 12,
       "src/knowledge/store": 6,

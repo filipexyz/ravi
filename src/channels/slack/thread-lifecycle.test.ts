@@ -653,7 +653,7 @@ describe("Slack thread lifecycle", () => {
     });
   });
 
-  it("the card of a question with options carries its buttons, a re-ask rewrites them, and an answer removes them", async () => {
+  it("a shared root carries only the wait, even on re-ask, and clears it on answer", async () => {
     const fixture = seedPendingCreation();
     const jobs: ChannelOutboundJob[] = [];
     const deps = {
@@ -694,25 +694,10 @@ describe("Slack thread lifecycle", () => {
     });
     jobs.length = 0;
     await updateSlackThreadCard(record, { status: "open" }, deps);
-    expect(lastCard()?.decisions).toEqual([
-      {
-        id: decision.id,
-        revision: decision.revision,
-        question: "Qual modelo?",
-        options: [
-          {
-            id: "sonnet",
-            label: "Sonnet",
-            fullText: "Sonnet",
-            risk: "none",
-            needsConfirmation: false,
-            recommended: true,
-          },
-          { id: "opus", label: "Opus", fullText: "Opus", risk: "irreversible", needsConfirmation: true },
-        ],
-      },
-    ]);
-    // A re-ask keeps the id but bumps the revision: the buttons must carry the new one.
+    expect(lastCard()?.status).toBe("waiting");
+    expect(lastCard()?.decisions).toBeUndefined();
+    expect(JSON.stringify(jobs)).not.toContain("Qual modelo?");
+    expect(JSON.stringify(jobs)).not.toContain("Sonnet");
     const reasked = askDecisionRecord(origin, {
       key: "modelo",
       ask: formatDecisionChoice({ ...choice, question: "Qual modelo, de novo?" }),
@@ -722,7 +707,8 @@ describe("Slack thread lifecycle", () => {
     }).decision;
     expect(reasked.revision).toBe(decision.revision + 1);
     await updateSlackThreadCard(record, { status: "open" }, deps);
-    expect(lastCard()?.decisions?.[0]?.revision).toBe(reasked.revision);
+    expect(lastCard()?.decisions).toBeUndefined();
+    expect(JSON.stringify(jobs)).not.toContain("Qual modelo, de novo?");
     answerDecisionRecord(reasked.id, "Sonnet", `card:${owner.id} [answerer:owner_card]`, undefined, "sonnet");
     await updateSlackThreadCard(record, { status: "open" }, deps);
     expect(lastCard()?.decisions).toBeUndefined();
@@ -1811,6 +1797,67 @@ describe("Slack thread asked for from a WhatsApp DM", () => {
     expect(settleThreadCompletionDelivery({ ...base, state: "held", cause: "late", now: 5 })).toBe(false);
     expect(settleThreadCompletionDelivery({ ...base, state: "delivered", cause: null, now: 6 })).toBe(false);
     expect(getThreadCompletionDelivery(base.requestId, 1)).toMatchObject({ state: "refused", heldAt: 2 });
+  });
+
+  it("fits the complete UTF-8 envelope and keeps the longest whole result prefix", () => {
+    seedPendingCreation({ origin });
+    const base = getSlackThreadLifecycle("slack-thread:req-1")!;
+    const note = "\n… (resultado cortado aqui; a íntegra está na thread do Slack)";
+    expect(COMPLETION_MAX_BYTES).toBe(64_000);
+    for (const [title, teamId, platformChatId] of [
+      ["Pesquisa em background", "T0WORKSPACE", "D0OPERATOR05"],
+      ["Ação 🐝", "T01", "D123"],
+    ] as const) {
+      const root = dbUpsertChat({
+        channel: "slack",
+        instanceId: "slack-home",
+        platformChatId,
+        chatType: "dm",
+        rawProvenance: { source: "slack.socket_mode", teamId },
+      });
+      const providerThreadId = "1796500000.000005";
+      const record = { ...base, initialPrompt: title, rootCanonicalChatId: root.id, platformChatId, providerThreadId };
+      const head = `Thread "${title}" concluída.\n`;
+      const tail = `\nLink: slack://channel?team=${teamId}&id=${platformChatId}&thread_ts=${providerThreadId}`;
+      const room = 64_000 - Buffer.byteLength(head + tail);
+      const cut = room - Buffer.byteLength(note);
+      const check = (closeResult: string, expectedBody: string) => {
+        const text = buildCompletionForAskingChat({ ...record, closeResult });
+        const expected = head + expectedBody + tail;
+        expect(Buffer.byteLength(text)).toBeLessThanOrEqual(64_000);
+        expect(Buffer.byteLength(text)).toBe(Buffer.byteLength(expected));
+        expect(text).toBe(expected);
+        expect(text).not.toContain("\uFFFD");
+        expect(Buffer.from(text).toString("utf8")).toBe(text);
+      };
+      for (const bytes of [0, 1, room - 1, room, room + 1, 63_999, 64_000, 64_001]) {
+        const result = "a".repeat(bytes);
+        check(result, bytes <= room ? result : "a".repeat(cut) + note);
+      }
+      for (const symbol of ["a", "ç", "漢", "🐝"]) {
+        const width = Buffer.byteLength(symbol);
+        const exact = "a".repeat(room - width) + symbol;
+        check(exact, exact);
+        // The cut falls before, inside or immediately after this symbol.
+        for (let available = 0; available <= width; available++) {
+          const prefix = "a".repeat(cut - available);
+          check(prefix + symbol + "x".repeat(80), prefix + (available === width ? symbol : "") + note);
+        }
+      }
+    }
+  });
+
+  it("keeps a four-byte character whole at the title abbreviation boundary", () => {
+    seedPendingCreation({ origin });
+    const base = getSlackThreadLifecycle("slack-thread:req-1")!;
+    for (const count of [77, 78]) {
+      const prefix = "x".repeat(count);
+      const title = prefix + "🐝" + "ab";
+      const text = buildCompletionForAskingChat({ ...base, initialPrompt: title, closeResult: "ok" });
+      expect(Buffer.byteLength(text)).toBeLessThanOrEqual(64_000);
+      expect(Buffer.from(text).toString("utf8")).toBe(text);
+      expect(text.startsWith(`Thread "${prefix}${count === 77 ? "🐝" : ""}…" concluída.\nok\n`)).toBe(true);
+    }
   });
 
   it("keeps the whole completion under the transport limit, cutting only the result and never a character", () => {

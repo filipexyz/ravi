@@ -6,7 +6,7 @@ import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ra
 import { saveMessage } from "../../db.js";
 import { listGapsByStatus } from "../gaps/store.js";
 import { replaceMarkedPages } from "../mirror/store.js";
-import { closeKnowledgeDb, getKnowledgeDbPath } from "../store/db.js";
+import { closeKnowledgeDb, getKnowledgeDb, getKnowledgeDbPath, writeKnowledgeMeta } from "../store/db.js";
 import {
   type EgressGuardContext,
   type GuardedSession,
@@ -16,10 +16,11 @@ import {
   guardTextForGuardedSession,
   isGuardedSession,
   normalizeOutboundJid,
+  readChatEgressPolicy,
   REMOVED_LINK_TEXT,
   upsertGuardedSession,
 } from "./guard.js";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 
 const OMNI_UUID = "11111111-2222-4333-8444-555555555555";
 const CHAT = "5511999990000@s.whatsapp.net";
@@ -134,7 +135,33 @@ describe("guard rows", () => {
     expect(isGuardedSession("kagent-dm-1")).toBeNull();
     expect(guardedSessionForChat("whatsapp", CHAT)).toBeNull();
     expect(guardedSessionForInstanceChat(OMNI_UUID, CHAT)).toBeNull();
+    expect(readChatEgressPolicy("whatsapp", CHAT)).toBeNull();
     expect(existsSync(getKnowledgeDbPath())).toBe(false);
+  });
+
+  it("distinguishes an unreadable store from an absent policy without changing the optional lookup", () => {
+    mkdirSync(getKnowledgeDbPath(), { recursive: true });
+    expect(() => readChatEgressPolicy("whatsapp", CHAT)).toThrow();
+    expect(guardedSessionForChat("whatsapp", CHAT)).toBeNull();
+  });
+
+  it("requires all policy reads for guarded chats and skips mirror reads for unguarded ones", () => {
+    upsertGuardedSession(guardRow());
+    dbSetSetting("knowledge.egress.allow", JSON.stringify({ "wa-main": ["example.org"] }));
+    expect(readChatEgressPolicy("whatsapp", CHAT)?.allowHosts).toEqual(["example.org"]);
+    getKnowledgeDb().exec("ALTER TABLE knowledge_marked_pages RENAME TO unavailable_pages");
+    expect(() => readChatEgressPolicy("whatsapp", CHAT)).toThrow();
+    expect(readChatEgressPolicy("slack", CHAT)).toBeNull();
+    expect(readChatEgressPolicy("whatsapp", CHAT, Date.now() + 3600000)).toBeNull();
+  });
+
+  it("rejects unreadable host policies instead of dropping the restrictions", () => {
+    upsertGuardedSession(guardRow());
+    dbSetSetting("knowledge.egress.allow", "invalid");
+    expect(() => readChatEgressPolicy("whatsapp", CHAT)).toThrow("Invalid knowledge egress policy");
+    dbSetSetting("knowledge.egress.allow", "{}");
+    writeKnowledgeMeta("ravi_hosts", '{"hosts":false}');
+    expect(() => readChatEgressPolicy("whatsapp", CHAT)).toThrow("Invalid knowledge mirror hosts");
   });
 
   it("looks rows up by session, by chat and by Omni UUID plus normalized JID", () => {

@@ -86,3 +86,5 @@
   - "thirty failed review creations take none of the audit's PR reads…": this is the Codex probe. The totals are 1, there is one read, and the open thread is `pr-ended`.
 
   Mutants: `failed` counted as live, and the old `status != 'closed'` clause. Each fails a test.
+
+- `src/handoffs/review-dispatch.test.ts` checks all lenses, the unique policy, trusted tools with a separate target and full SHA, and external repositories. `src/handoffs/review-liveness.test.ts` checks static-only fallback for pre-policy briefs.

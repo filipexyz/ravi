@@ -91,7 +91,10 @@ Source commands must select isolated state. On a dedicated development machine/c
 ```bash
 RAVI_STATE_DIR="$(mktemp -d)" bun src/cli/index.ts agents list --help
 # Development broker on :4322 must use its own JetStream storage, not the live server.
-RAVI_STATE_DIR="$(mktemp -d)" NATS_URL="nats://127.0.0.1:4322" bun src/cli/index.ts daemon run
+state="$(mktemp -d)"
+broker="nats://127.0.0.1:4322"
+printf %s "$broker" > "$state/.fixture-nats-url"
+RAVI_STATE_DIR="$state" NATS_URL="$broker" bun --no-env-file src/cli/index.ts daemon run
 ```
 
 Stop the foreground process with Ctrl-C. Do not use checkout `daemon start`, `daemon restart`, `daemon dev` or `channels restart` for this flow: lifecycle commands address shared PM2 process names and may replace installed services. An isolated `RAVI_STATE_DIR` does not isolate PM2, broker consumers or external credentials. Do not link the checkout over the installed `ravi` command or invoke the auto-building wrapper on a production host.
@@ -110,7 +113,29 @@ Installed PM2 services are a separate operational flow. Their lifecycle must use
 
 Configuration changed through the CLI (agents, instances, routes, triggers, cron) is picked up without a restart.
 
+## Reviewing Ravi changes
+
+Default to static review, including on resume. With reviewer context, uncertain code provenance, or missing external isolation, trusted launcher or review preload, use only existing evidence and state what remains unverified. Never remove markers to retry. A private broker only isolates the service.
+
+Changes to the launcher, any preload or `bunfig.toml` always require static review. For other changes, the examples below require trusted code and a verified disposable external runner without operator context, credentials, processes, files or services. Resolve the launcher and all preloads from a trusted checkout of `origin/dev` outside the PR tree. The relative tool paths below refer to that checkout. If any tool is missing or its provenance is uncertain, keep the review static.
+
+The source launcher manages one experiment per invocation. It starts an exclusive loopback JetStream server on an OS-assigned port, waits for readiness, binds the endpoint to a fresh state directory and gives the child a clean environment. It stops the server and removes that fixture on completion, including SIGINT and SIGTERM during startup (exit 130 and 143). If a running helper ignores termination, the launcher gives its direct child two seconds to exit before forcing it to stop, then awaits its exit before cleaning up. Provide trusted Bun, Git and `nats-server` in the runner. The runner may supply only `HOME`, `TMPDIR`, `PATH`, `LANG`, `LC_ALL`, `TZ`, `NODE_ENV` and `NATS_SERVER_BIN`. Use private directories, trusted executable paths and no inherited context.
+
+Start at the root of the trusted tools checkout. Substitute the absolute path of a separate, immutable target checkout for `$TARGET` and the full head SHA verified against the PR for `$SHA`. The launcher checks the target root, HEAD and clean status, including ignored files, before startup and again before entry. Provide trusted dependencies in the target's parent directory. Test and helper paths must name tracked files relative to the target. CLI mode runs the target's `src/cli/index.ts`. Child Bun configuration and the test preload come from the tools checkout.
+
+```bash
+bun --no-env-file --preload ./src/test/review-preload.ts scripts/review-test.ts --target "$TARGET" --sha "$SHA" test src/pr/follow-broker.test.ts
+bun --no-env-file --preload ./src/test/review-preload.ts scripts/review-test.ts --target "$TARGET" --sha "$SHA" cli contacts list --json
+bun --no-env-file --preload ./src/test/review-preload.ts scripts/review-test.ts --target "$TARGET" --sha "$SHA" helper "$TRACKED_HELPER"
+```
+
+Each invocation is independent. Keep a multi-command experiment in one helper. Its children must run the source CLI with `--no-env-file` and the launcher's environment. Never run an installed CLI as a test subject. If the launcher or broker is unavailable, use static review and record the missing proof. Do not run untrusted changes on a live host.
+
+Ordinary `bun test` runs offline unless the fixture selects a broker. Source code, including a checkout bundle and standalone helpers, refuses NATS before reading credentials unless a single dedicated loopback URL matches the fixture file exactly. An explicit state directory, clearing the environment or suppressing audit alone cannot isolate a broker. A suite starting its own server calls `pinFixtureNats(state, url)` with the listener it owns. The marker prevents accidental crossover. Code running as the operator can still open arbitrary network sockets.
+
 ## Test and check
+
+The standard Bun test preload also applies to authors. Even one inherited turn marker, including an empty one, stops the run before test modules load. Never clear markers to retry. If no independent isolated runner is available, use the sanctioned publication path and verify focused checks and the gate in PR CI.
 
 ```bash
 bun run test          # the suite CI runs
@@ -133,7 +158,7 @@ bun run lint:fix      # apply Biome fixes in src/
 - **pre-commit** runs `biome check` on staged `.ts`, `.tsx`, `.js` and `.jsx` files.
 - **pre-push** mirrors CI: `bun run sdk:check`, then `bun run build`, `bun run typecheck` and `bun run test`. If the generated TypeScript SDK is stale, the hook regenerates it with `bun run sdk:generate`, leaves the changed files in your worktree and blocks the push until you commit them.
 
-The pre-push checks clear both runtime identity and Git's repository-local
+The pre-push checks clear selected runtime markers and Git's repository-local
 environment variables. Test fixtures that initialize their own repositories must
 not inherit the pushing checkout's `GIT_DIR`, index or worktree paths.
 
@@ -151,7 +176,7 @@ If a legitimate runtime is refused after rollout, restore the previous known-goo
 
 The production host must not run the full build/suite required by pre-push.
 For that host's explicitly sanctioned Git Data API path, keep pre-commit active,
-run focused tests, upload the Git objects and branch via the API, and verify
+run focused tests in a separate isolated runner when available, publish via the canonical CLI, and verify
 the remote tree and commit SHA against the local commit. Do not use `git push`
 with disabled hooks. Record the literal upload commands and checks left to CI
 in the PR description.

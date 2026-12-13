@@ -237,7 +237,10 @@ const RISK_NOTES = { irreversible: "irreversível", unknown: "risco não informa
  *
  * Everything the decision supplies (question, labels, full texts) is plain text: nothing in it formats or mentions.
  */
-function decisionBlocks(decisions: readonly SlackThreadCardDecision[]): SlackBlockKitBlock[] {
+export function decisionBlocks(
+  decisions: readonly SlackThreadCardDecision[],
+  presentation?: string,
+): SlackBlockKitBlock[] {
   const shown = decisions.slice(0, SLACK_DECISION_ANSWER_MAX_BUTTONS);
   const blocks: SlackBlockKitBlock[] = [];
   const responders: Record<string, unknown>[] = [];
@@ -246,14 +249,14 @@ function decisionBlocks(decisions: readonly SlackThreadCardDecision[]): SlackBlo
     if (!options.length) {
       responders.push({
         type: "button",
-        action_id: slackDecisionAnswerActionId(index),
+        action_id: presentation ? "ravi_private_decision" : slackDecisionAnswerActionId(index),
         text: {
           type: "plain_text",
           text: decision.key ? `Responder: ${decision.key.slice(0, 40)}` : "Responder",
           emoji: true,
         },
         ...(index === 0 ? { style: "primary" } : {}),
-        value: encodeSlackDecisionAnswerValue(decision),
+        value: presentation ?? encodeSlackDecisionAnswerValue(decision),
       });
       return;
     }
@@ -268,26 +271,6 @@ function decisionBlocks(decisions: readonly SlackThreadCardDecision[]): SlackBlo
     const labels = options.map((option) => option.label);
     const repeated = new Set(labels.filter((label, at) => labels.indexOf(label) !== at));
     const shownLabel = (label: string, at: number) => (repeated.has(label) ? `${at + 1}. ${label}` : label);
-    // A full text that says more than its label, and a button text (with its number) long enough for the client to
-    // abbreviate, are written out whole here: the person sees every option's effect before the click, whatever the button shows.
-    const details = options
-      .map((option, at) =>
-        option.fullText.trim() !== option.label.trim()
-          ? `${shownLabel(option.label, at)}: ${option.fullText}`
-          : shownLabel(option.label, at).length > SLACK_BUTTON_VISIBLE_CHARS
-            ? shownLabel(option.label, at)
-            : null,
-      )
-      .filter((line): line is string => line !== null);
-    // Every option's full text is shown whole before the click: the lines are spread over as many sections as needed,
-    // never cut (a line is at most "6. " + 70 + ": " + 500 characters, well under a section's limit).
-    packSlackSectionLines(details).forEach((text, part) => {
-      blocks.push({
-        type: "section",
-        block_id: part === 0 ? `ravi_decision_details_${index + 1}` : `ravi_decision_details_${index + 1}_${part + 1}`,
-        text: { type: "plain_text", text, emoji: false },
-      });
-    });
     // Two buttons that would read the same once the client abbreviates them (the target only at the end of long labels)
     // let a click record an option the person could not tell apart: then no option of this decision gets a button.
     // The permanent "Outra resposta…" button counts too: an option with that label would close the decision from a
@@ -296,13 +279,47 @@ function decisionBlocks(decisions: readonly SlackThreadCardDecision[]): SlackBlo
       ...options.flatMap((option, at) => (option.contentWithheld ? [] : [shownLabel(option.label, at)])),
       SLACK_DECISION_OTHER_ANSWER_LABEL,
     ]);
-    const noDirectButtons = decision.questionWithheld || lookAlike;
+    const noDirectButtons = decision.questionWithheld || lookAlike || options.every((option) => option.contentWithheld);
+    const formLabel =
+      presentation && options.every((o) => o.contentWithheld)
+        ? "Responder"
+        : noDirectButtons
+          ? "Escolher…"
+          : SLACK_DECISION_OTHER_ANSWER_LABEL;
+    // If any private label would be clipped, give the list and the controls matching numbers.
+    const numbered =
+      presentation && options.some((o, at) => shownLabel(o.label, at).length > SLACK_BUTTON_VISIBLE_CHARS);
+    const buttonLabel = (label: string, at: number) => (numbered ? "Opção " + (at + 1) : shownLabel(label, at));
+    // A full text that says more than its label, and a button text (with its number) long enough for the client to
+    // abbreviate, are written out whole here: the person sees every option's effect before the click, whatever the button shows.
+    const details = options.flatMap((option, at) => {
+      if (presentation && option.contentWithheld) return [];
+      const label = shownLabel(option.label, at);
+      if (
+        !numbered &&
+        !noDirectButtons &&
+        option.fullText === option.label &&
+        label.length <= SLACK_BUTTON_VISIBLE_CHARS
+      )
+        return [];
+      // The full effect already includes the label's prefix. Keep the number for repeated labels.
+      const prefix = numbered || repeated.has(option.label) ? String(at + 1) + ". " : "";
+      return [prefix + option.fullText];
+    });
+    // Spread the complete effects across sections without cutting a line.
+    packSlackSectionLines(details).forEach((text, part) => {
+      blocks.push({
+        type: "section",
+        block_id: part === 0 ? `ravi_decision_details_${index + 1}` : `ravi_decision_details_${index + 1}_${part + 1}`,
+        text: { type: "plain_text", text, emoji: false },
+      });
+    });
     blocks.push({
       type: "actions",
       block_id: `ravi_decision_options_${index + 1}`,
       elements: [
         // An option whose text the outbound guard changed here gets no button: the click would record text the person
-        // did not see. It stays answerable through the form ("Outra resposta…"). The action id keeps the option's
+        // did not see. The private form also omits this effect. The action id keeps the option's
         // position among all options, so the other buttons still name theirs.
         ...options.flatMap((option, optionIndex) =>
           noDirectButtons || option.contentWithheld
@@ -310,38 +327,50 @@ function decisionBlocks(decisions: readonly SlackThreadCardDecision[]): SlackBlo
             : [
                 {
                   type: "button",
-                  action_id: slackDecisionOptionActionId(index, optionIndex),
-                  text: { type: "plain_text", text: shownLabel(option.label, optionIndex), emoji: false },
+                  action_id: presentation
+                    ? `ravi_private_decision_${optionIndex + 1}`
+                    : slackDecisionOptionActionId(index, optionIndex),
+                  text: { type: "plain_text", text: buttonLabel(option.label, optionIndex), emoji: false },
                   // Risk outranks the recommendation: a recommended irreversible option is still red.
-                  ...(option.needsConfirmation ? { style: "danger" } : option.recommended ? { style: "primary" } : {}),
-                  value: encodeSlackDecisionOptionValue({
-                    id: decision.id,
-                    revision: decision.revision,
-                    optionId: option.id,
-                  }),
+                  ...((presentation ? option.risk === "irreversible" : option.needsConfirmation)
+                    ? { style: "danger" }
+                    : option.recommended
+                      ? { style: "primary" }
+                      : {}),
+                  value: presentation
+                    ? `${presentation}:${option.id}`
+                    : encodeSlackDecisionOptionValue({
+                        id: decision.id,
+                        revision: decision.revision,
+                        optionId: option.id,
+                      }),
                 },
               ],
         ),
         {
           type: "button",
-          action_id: slackDecisionAnswerActionId(index),
-          text: { type: "plain_text", text: SLACK_DECISION_OTHER_ANSWER_LABEL, emoji: false },
-          value: encodeSlackDecisionAnswerValue(decision),
+          action_id: presentation ? "ravi_private_decision" : slackDecisionAnswerActionId(index),
+          text: { type: "plain_text", text: formLabel, emoji: false },
+          value: presentation ?? encodeSlackDecisionAnswerValue(decision),
         },
       ],
     });
     const notes = [
       ...(decision.questionWithheld
-        ? ["O texto da pergunta foi alterado pelo filtro de saída neste canal; responda em “Outra resposta…”"]
-        : lookAlike
-          ? ["Alguns botões ficariam iguais no Slack; responda em “Outra resposta…”"]
+        ? ["Parte da pergunta foi omitida nesta conversa."]
+        : (presentation || noDirectButtons) && options.some((option) => option.contentWithheld)
+          ? ["Parte das opções foi omitida nesta conversa"]
           : []),
-      ...options
+      ...(presentation ? [] : options)
         .map((option, at) => (option.contentWithheld && !noDirectButtons ? shownLabel(option.label, at) : null))
         .filter((label): label is string => label !== null)
         .map((label) => `${label}: conteúdo omitido neste canal; responda em “Outra resposta…”`),
+      ...(presentation ? ["Confirme no formulário"] : []),
       ...options
-        .filter((option) => option.needsConfirmation)
+        .filter(
+          (option) =>
+            !option.contentWithheld && option.needsConfirmation && (!presentation || option.risk === "irreversible"),
+        )
         .map(
           (option) =>
             `${option.label}: ${RISK_NOTES[option.risk === "irreversible" ? "irreversible" : "unknown"]}, pede confirmação`,
