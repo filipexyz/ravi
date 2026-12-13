@@ -1005,9 +1005,10 @@ async function recordAndEmit(
         return confirmation === undefined ? undefined : confirmation;
       };
       const handoff = async () => {
-        // The sink proves support with identity-bound handoff evidence. Untyped
-        // sinks get one attempt and never acquire a retry by channel name.
-        if (input.terminalRecovery) {
+        // A notification can retire the owner after commit. A single-attempt
+        // sink still owes its original send. Recovery requires a live owner
+        // and a typed refusal for the same immutable request on every retry.
+        if (input.terminalRecovery && !channelOutputSinks.isSingleAttemptSink(output.target)) {
           await handoffTerminalOutputWithRecovery(output, emitOutput, {
             mayEmit: () => input.terminalRecovery!.mayRecover() && (!input.mayWrite || input.mayWrite() === true),
             onState: input.terminalRecovery.onOutputState,

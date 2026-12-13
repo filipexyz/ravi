@@ -336,6 +336,7 @@ describe("channel runtime event projection", () => {
       event: { type: "turn.failed", error: "synthetic private failure", recoverable: false },
       occurredAt: 1793810000000,
       sinks,
+      terminalRecovery: { mayRecover: () => owns },
       beforeRecordEvent: () => owns,
     });
 
