@@ -20,6 +20,7 @@ import { executeWrite } from "../db/write-retry.js";
 import { getDb } from "../router/router-db.js";
 import { isCommentaryMetadata, isFinalAssistantMessage, type UtteranceClass } from "./utterance-class.js";
 import { HEARTBEAT_OK } from "../heartbeat/index.js";
+import { createGhCreationObserver } from "./gh-creation-result.js";
 import { getToolSafety } from "../hooks/tool-safety.js";
 import { nats } from "../nats.js";
 import { isSilentTokenText, stripLeadingSilentMarker } from "../silent-token.js";
@@ -1286,6 +1287,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
   let intentionalSilence = false;
   let reportedTerminalUsage: Extract<RuntimeEvent, { type: "turn.complete" }>["usage"] | undefined;
   const turnToolContinuation = createTurnToolContinuationLedger();
+  const observeGhCreation = createGhCreationObserver(session.sessionKey);
   /** Resolves or creates the pending reply for this logical binding, rejecting identity reuse after closure. */
   const automaticSlackReply = (
     metadata: ChannelBackendPromptMetadata | undefined = streaming.currentChannelBackend,
@@ -3483,6 +3485,13 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
       if (streaming.done) {
         break;
       }
+      // An approved edit belongs to the existing call. Never project its arguments
+      // into the trace, emit a second start or disturb the pending provider envelope.
+      if (event.type === "tool.command_rewritten") {
+        observeGhCreation(event);
+        continue;
+      }
+
       if (event.type !== "turn.interrupted") streaming.currentTurnProviderAcknowledged = true;
       // The provider took the turn: only now is a restart notice written into it consumed.
       if (runtimeEventAcknowledgesTurn(event.type)) acknowledgeRuntimeRestartNotice(streaming);
@@ -3634,6 +3643,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
         fencePendingProviderRawEvent(correlatedProviderRawEvent);
       }
 
+      observeGhCreation(event);
       if (event.type === "tool.progress") {
         if (!toolLivenessLease.progress(event.toolUseId)) {
           log.debug("Ignoring progress for inactive tool", {

@@ -1752,7 +1752,7 @@ function projectRemoteContractDetails(
     Object.assign(details, projectPublicationDetails(remote));
     details.suggestedAction =
       body.outcome === "failed"
-        ? publicationRecoveryAction(remote.code)
+        ? publicationRecoveryAction(remote.code, details)
         : remoteSuggestedAction(op, body.outcome, remote.code);
   }
   return details;

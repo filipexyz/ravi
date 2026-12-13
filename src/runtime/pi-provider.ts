@@ -1237,7 +1237,7 @@ async function* runPiTurns(
             break;
           }
           if (event.type === "extension_ui_request") {
-            await answerPiExtensionUiRequest(state.transport ?? transport, event, input);
+            yield* answerPiExtensionUiRequest(state.transport ?? transport, event, input);
           }
           if (event.type === "agent_start" || event.type === "turn_start") {
             context.lifecycleStarted = true;
@@ -2249,11 +2249,11 @@ async function awaitPiPermissionHooksReady(
   throw new PiPermissionBridgeError(PI_PERMISSION_BRIDGE_UNAVAILABLE_MESSAGE);
 }
 
-async function answerPiExtensionUiRequest(
+async function* answerPiExtensionUiRequest(
   transport: PiRpcTransport,
   event: PiRpcEvent,
   input: RuntimeStartRequest,
-): Promise<void> {
+): AsyncGenerator<RuntimeEvent> {
   const dynamicRequest = parsePiDynamicToolUiRequest(event);
   if (dynamicRequest) {
     if (!transport.writeMessage) {
@@ -2308,7 +2308,11 @@ async function answerPiExtensionUiRequest(
     );
     return;
   }
+  let rewrite: Extract<RuntimeEvent, { type: "tool.command_rewritten" }> | undefined;
   const response = await resolvePiExtensionUiResponse(event, {
+    onCommandRewrite(toolUseId, originalCommand, command) {
+      rewrite = { type: "tool.command_rewritten", toolUseId, originalCommand, command };
+    },
     canUseTool: input.canUseTool,
     approveRuntimeRequest: input.approveRuntimeRequest,
     allowedSkills: input.allowedSkills,
@@ -2321,6 +2325,9 @@ async function answerPiExtensionUiRequest(
   if (!transport.writeMessage) {
     throw new Error("Pi RPC transport cannot answer extension UI permission requests");
   }
+  // Pin the approved observation before releasing the shell. Only the input()
+  // bridge can apply an edit. Legacy boolean dialogs cannot.
+  if (rewrite && event.method === "input") yield rewrite;
   await transport.writeMessage(response);
 }
 

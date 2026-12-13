@@ -6,7 +6,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { LocalCommentObservation, LocalWatchSnapshot } from "./local-events.js";
 import { GhDeadlineError } from "./local-gh.js";
 import { createGhLocalWatchSource, LocalWatchRunner, type LocalWatchSource } from "./local-runner.js";
-import { readLocalWatchSnapshot } from "./local-state.js";
+import { openLocalWatchState } from "./local-state.js";
 import type { WatchNatsPayload, WatchRecord } from "./types.js";
 
 const NOW = Date.parse("2026-12-01T01:00:00Z");
@@ -468,7 +468,7 @@ echo '[]'
       expect((await runner.tick()).watchesScanned).toBe(0);
       writeFileSync(join(dir, "reply"), "");
       expect(await poll).toEqual({ watchesScanned: 1, eventsPublished: 0, errors: 0 });
-      expect(readLocalWatchSnapshot(watch.id, join(dir, "watch-local"))).not.toBeNull();
+      expect(openLocalWatchState(watch, dir).previous).not.toBeNull();
     } finally {
       await runner.stop();
       rmSync(dir, { recursive: true, force: true });
@@ -496,7 +496,7 @@ echo '[]'
         else watches = change === "remove" ? [] : [{ ...watch, updatedAt: watch.updatedAt + 1 }];
         resolve(snapshot([{ number: 1 }]));
         expect(await poll).toEqual({ watchesScanned: 1, eventsPublished: 0, errors: 0 });
-        expect(readLocalWatchSnapshot(watch.id, join(dir, "watch-local"))).toBeNull();
+        expect(openLocalWatchState(watch, dir).previous).toBeNull();
       } finally {
         await runner.stop();
         rmSync(dir, { recursive: true, force: true });
@@ -557,7 +557,7 @@ print "[]";
         expect(existsSync(join(dir, "late"))).toBe(mode === "late-success");
         expect(() => process.kill(pid, 0)).toThrow();
         expect(existsSync(join(dir, "next"))).toBe(false);
-        expect(readLocalWatchSnapshot(watch.id, join(dir, "watch-local"))).toBeNull();
+        expect(openLocalWatchState(watch, dir).previous).toBeNull();
         await runner.start();
         expect(await runner.tick()).toEqual({ watchesScanned: 1, eventsPublished: 0, errors: 0 });
         expect(existsSync(join(dir, "next"))).toBe(true);
@@ -608,8 +608,8 @@ echo '[]'
         "pr other/repo",
         "run other/repo",
       ]);
-      expect(readLocalWatchSnapshot(removed.id, join(dir, "watch-local"))).toBeNull();
-      expect(readLocalWatchSnapshot(other.id, join(dir, "watch-local"))).not.toBeNull();
+      expect(openLocalWatchState(removed, dir).previous).toBeNull();
+      expect(openLocalWatchState(other, dir).previous).not.toBeNull();
     } finally {
       await runner.stop();
       rmSync(dir, { recursive: true, force: true });
@@ -644,5 +644,54 @@ echo '[]'
         h.cleanup();
       }
     });
+  }
+});
+
+it("does not start a batch if the watch disappears just after cursor advancement", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "watch-before-send-"));
+  const watch = makeWatch();
+  openLocalWatchState(watch, dir).advance(snapshot([]));
+  const delivered: string[] = [];
+  const runner = new LocalWatchRunner({
+    stateDir: dir,
+    listLocalWatches: () => (openLocalWatchState(watch, dir).previous?.pullRequests["1"] ? [] : [watch]),
+    source: { readSnapshot: async () => snapshot([{ number: 1 }]), readDeparted: async () => ({}) },
+    publish: async (subject) => {
+      delivered.push(subject);
+    },
+    markEventDelivered: (id) => delivered.push(id),
+  });
+  try {
+    await runner.start();
+    expect(await runner.tick()).toEqual({ watchesScanned: 1, eventsPublished: 0, errors: 0 });
+    expect(openLocalWatchState(watch, dir).previous?.pullRequests["1"]).toBeDefined();
+    expect(delivered).toEqual([]);
+  } finally {
+    await runner.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("keeps the previous cursor when stopped during the final coverage check", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "watch-stop-advance-"));
+  const watch = makeWatch();
+  const remote = makeWatch({ id: "remote", placement: "console" });
+  const runner = new LocalWatchRunner({
+    stateDir: dir,
+    listLocalWatches: () => [watch, remote],
+    source: { readSnapshot: async () => snapshot([]), readDeparted: async () => ({}) },
+    lastConsoleDeliveryAt: () => {
+      void runner.stop();
+      return null;
+    },
+  });
+  try {
+    await runner.start();
+    expect(await runner.tick()).toEqual({ watchesScanned: 1, eventsPublished: 0, errors: 0 });
+    expect(runner.isRunning()).toBe(false);
+    expect(openLocalWatchState(watch, dir).previous).toBeNull();
+  } finally {
+    await runner.stop();
+    rmSync(dir, { recursive: true, force: true });
   }
 });

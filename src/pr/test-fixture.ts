@@ -145,6 +145,7 @@ export function publicationFixture() {
       const watch = {
         ...input,
         id: `watch-${watches.length}`,
+        createdAt: 1,
         placement: input.placement ?? "console",
         status: "active",
         eventTypes: input.eventTypes ?? [],
