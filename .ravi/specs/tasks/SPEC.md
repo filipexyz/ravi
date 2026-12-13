@@ -246,3 +246,9 @@ sync it and replace by atomic rename. Preserve previous body sections and
 progress notes. Detect visible external edits before rename and retry from
 a fresh snapshot. A non-cooperating editor racing the final rename is outside
 the locking guarantee. The guarantee covers process interruption, not power loss.
+
+Local dispatch MUST check open decisions before auto-resume and session
+materialization in the admission transaction. Use resolved session keys to
+compare launch report recipients. On a visible document conflict, rebuild
+from the latest snapshot for up to three attempts. Exhaustion fails the
+write and leaves a journaled document effect pending.

@@ -8,6 +8,7 @@ import { admitTaskDispatch, prepareTaskDispatch, publishTaskDispatch } from "./d
 import {
   dbCreateTask,
   dbArchiveTask,
+  dbBlockTask,
   dbDispatchTask,
   dbCompleteTask,
   dbGetTask,
@@ -306,6 +307,20 @@ describe("channel-independent task threads", () => {
     expect(published[0]).toEqual(prompt);
     expect(dbListAssignments(task.id)).toHaveLength(1);
     expect(count("thread_handoffs")).toBe(1);
+  });
+
+  it("keeps a blocked task and its assignment intact while a decision is open", async () => {
+    const { task, assignment } = fixture();
+    dbBlockTask(task.id, { message: "pending answer", actor: "tester" });
+    dbDecideTask(task.id, { key: "choose", ask: "Which result?" });
+    const before = dbGetTask(task.id);
+    await expect(dispatchTask(task.id, { agentId: "worker", sessionName: "other-worker" })).rejects.toThrow(
+      "open decision",
+    );
+    expect(dbGetTask(task.id)).toEqual(before);
+    expect(dbGetActiveAssignment(task.id)?.id).toBe(assignment.id);
+    expect(resolveSession("other-worker")).toBeFalsy();
+    expect(published).toHaveLength(0);
   });
 
   it("retains a pending assignment when archived between publication and admission", async () => {

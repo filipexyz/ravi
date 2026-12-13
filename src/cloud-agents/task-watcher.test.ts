@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { getTaskDocPath } from "../tasks/task-doc.js";
 import { nats } from "../nats.js";
 import { getDb, dbCreateAgent } from "../router/router-db.js";
-import { getOrCreateSession, deleteSessionByName } from "../router/sessions.js";
+import { getOrCreateSession, deleteSessionByName, updateSessionName } from "../router/sessions.js";
 import { dbClaimTaskAutomationRun } from "../tasks/automations-db.js";
 import { setTaskSessionPromptPublisherForTests } from "../tasks/session-publisher.js";
 import {
@@ -114,6 +114,21 @@ describe("cloud task watcher", () => {
     expect(cloudWatcherPublication("dm", event, "retry").options).toEqual(options);
     expect(cloudWatcherPublication("dm", ["r2", ...event], "ok").options).not.toEqual(options);
   });
+  for (const status of ["completed", "waiting_approval"] as const)
+    it(`never trusts a reassigned legacy destination (${status})`, async () => {
+      const fake = createFakeCloudConsole({
+        runs: [fakeCloudRun({ status, origin: ORIGIN, approvals: [fakeCloudApproval()] })],
+      });
+      record();
+      getDb().exec("UPDATE cloud_agent_task_runs SET origin_key=NULL");
+      deleteSessionByName("dev-main");
+      getOrCreateSession("agent:watcher-fixture:new", "watcher-fixture", stateDir!, { name: "dev-main" });
+      const { watcher, informs } = setup(fake);
+      expect(await watcher.tickOnce()).toMatchObject({ acknowledged: 0, relayed: 0, errors: 1 });
+      expect(informs).toHaveLength(0);
+      expect(getDb().query("SELECT origin_key FROM cloud_agent_task_runs").get()).toEqual({ origin_key: null });
+    });
+
   it("recovers an expired delivery claim before ACK", async () => {
     const fake = createFakeCloudConsole({ runs: [fakeCloudRun({ id: "run_1", status: "completed", origin: ORIGIN })] });
     record();
@@ -481,6 +496,42 @@ describe("watcher through task service", () => {
     expect(emitted).toHaveLength(1);
   });
 
+  it("pins a restored report destination before an uncertain first handoff", async () => {
+    const { restart, hooks, sent } = realDelivery("completed", "reports");
+    deleteSessionByName("reports");
+    expect(await restart().tickOnce()).toMatchObject({ acknowledged: 0 });
+    const key = "agent:watcher-test:reports";
+    getOrCreateSession(key, "watcher-test", stateDir!, { name: "reports" });
+    hooks.afterSend = () => {
+      throw new Error("lost receipt");
+    };
+    expect(await restart().tickOnce()).toMatchObject({ acknowledged: 0 });
+    expect(dbGetTerminalDelivery("run_1")?.pending).toEqual([{ kind: "report", session: "reports", sessionKey: key }]);
+    delete hooks.afterSend;
+    deleteSessionByName("reports");
+    getOrCreateSession("agent:watcher-test:other", "watcher-test", stateDir!, { name: "reports" });
+    expect(await restart().tickOnce()).toMatchObject({ acknowledged: 0 });
+    expect(sent.map((x) => x.target)).toEqual(["regular", "reports"]);
+    deleteSessionByName("reports");
+    getOrCreateSession(key, "watcher-test", stateDir!, { name: "reports" });
+    expect(await restart().tickOnce()).toMatchObject({ acknowledged: 1 });
+    expect(sent[2]?.id).toBe(sent[1]?.id);
+  });
+  it("retains the message ID when a key-addressed report session is renamed", async () => {
+    const { task, restart, hooks, sent } = realDelivery("completed");
+    const key = "agent:watcher-test:reports";
+    getDb().query("UPDATE tasks SET report_to_session_name=? WHERE id=?").run(key, task.id);
+    hooks.afterSend = (name) => {
+      if (name === "reports") throw new Error("lost receipt");
+    };
+    expect(await restart().tickOnce()).toMatchObject({ acknowledged: 0 });
+    updateSessionName(key, "new-reports");
+    expect(await restart().tickOnce()).toMatchObject({ acknowledged: 1 });
+    const both = sent.filter((s) => s.target !== "regular");
+    expect(both.map((s) => s.target)).toEqual(["reports", "new-reports"]);
+    expect(both[0]!.id).toBe(both[1]!.id);
+  });
+
   for (const target of ["", "regular", "reports"]) {
     for (const at of ["plan", "publish"]) {
       it(`retains unresolved origin at ${at} (report=${target || "none"})`, async () => {
@@ -678,7 +729,7 @@ describe("watcher through task service", () => {
   });
 
   for (const mode of ["child", "dependent"]) {
-    for (const pause of ["source", "target", "assignment", "session"])
+    for (const pause of ["source", "target", "assignment", "session", "backoff"])
       it(`checks ${pause} suspension or replacement during ${mode} prompt setup`, async () => {
         const { task, restart, fake } = realDelivery("completed");
         if (mode === "child")
@@ -698,6 +749,21 @@ describe("watcher through task service", () => {
         setTaskSessionPromptPublisherForTests(async (name, payload, options) => {
           setup++;
           const target = String(payload.taskBarrierTaskId);
+          if (pause === "backoff") {
+            await publishSessionPromptWithRetry(
+              async () => {
+                sends++;
+                throw Object.assign(new Error("TIMEOUT"), { name: "NatsError", code: "TIMEOUT" });
+              },
+              { ...options, messageId: "test-worker-attempt" },
+              {
+                delay: async () => {
+                  dbArchiveTask(target, { actor: "tester", reason: "pause" });
+                },
+              },
+            );
+            return;
+          }
           if (pause === "assignment")
             getDb().query("UPDATE task_assignments SET status='superseded' WHERE task_id=?").run(target);
           else if (pause === "session") {
@@ -712,7 +778,7 @@ describe("watcher through task service", () => {
         try {
           expect(await restart().tickOnce()).toMatchObject({ acknowledged: 0 });
           expect(setup).toBe(1);
-          expect(sends).toBe(0);
+          expect(sends).toBe(pause === "backoff" ? 1 : 0);
           expect(fake.writes()).toHaveLength(0);
         } finally {
           setTaskSessionPromptPublisherForTests();
@@ -744,7 +810,14 @@ describe("watcher through task service", () => {
     });
   }
 
-  for (const mode of ["missing", "published", "lost-receipt", "filter-conflict", "inherited-worktree"]) {
+  for (const mode of [
+    "missing",
+    "published",
+    "lost-receipt",
+    "filter-conflict",
+    "inherited-worktree",
+    "named-after-plan",
+  ]) {
     it(`recovers the manual dispatch event independently of its worker prompt (${mode})`, async () => {
       const { task, restart } = realDelivery("completed");
       const next = createTask({
@@ -754,11 +827,19 @@ describe("watcher through task service", () => {
         ...(mode === "inherited-worktree" ? { worktree: { mode: "path" as const, path: stateDir! } } : {}),
         ...(mode === "filter-conflict" ? { reportEvents: ["failed" as const], reportToSessionName: "reports" } : {}),
       }).task;
-      const launch = { agentId: "watcher-test", sessionName: "next-worker" };
+      const reportKey = "agent:watcher-test:reports";
+      const launch = {
+        agentId: "watcher-test",
+        sessionName: "next-worker",
+        ...(mode === "named-after-plan" ? { reportToSessionName: reportKey } : {}),
+      };
       await queueTaskLaunch(next.id, launch);
+      if (mode === "named-after-plan")
+        getDb().query("UPDATE task_launch_plans SET report_to_session_name=? WHERE task_id=?").run(reportKey, next.id);
       interruptEvent = "task.ready";
       expect(await restart().tickOnce()).toMatchObject({ acknowledged: 0 });
       interruptEvent = undefined;
+      if (mode === "named-after-plan") updateSessionName(reportKey, "renamed-reports");
       let prompts = 0;
       setTaskSessionPromptPublisherForTests(async () => {
         prompts++;

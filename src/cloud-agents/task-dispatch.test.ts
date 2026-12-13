@@ -332,6 +332,29 @@ describe("tasks dispatch --cloud: one paid run per dispatch", () => {
     expect(fake.requests.some((r) => r.query.get("cursor") === "c100")).toBe(true);
   });
 
+  it("defers adoption across scans and rejects a conflicting origin on the last page", async () => {
+    const fake = createFakeCloudConsole();
+    fake.lostResponses.push({ method: "POST", path: "/runs", times: 1 });
+    const task = newTask();
+    await dispatch(fake, task, true, { newKey: keys() });
+    const run = fake.runs.get("run_1")!;
+    run.idempotencyKey = "key-1";
+    for (let i = 1; i < 300; i++) fake.runs.set("p" + i, { ...run, id: "p" + i, idempotencyKey: "unused-" + i });
+    fake.runs.set("conflict", {
+      ...run,
+      id: "conflict",
+      origin: { kind: "task", taskId: "different", sessionName: "dev-main", installationId: "inst-1" },
+    });
+    const watcher = new CloudTaskWatcher({ openSession: fakeCloudSessionOpener(fake) });
+    expect(await watcher.tickOnce()).toMatchObject({ adopted: 0, errors: 0 });
+    expect(fake.requests.filter((r) => r.path === "/runs" && r.method === "GET")).toHaveLength(3);
+    expect(await watcher.tickOnce()).toMatchObject({ adopted: 0, errors: 0 });
+    expect(fake.requests.some((r) => r.query.get("cursor") === "c300")).toBe(true);
+    expect(dbGetCloudTaskDispatch(task.id)?.state).toBe("pending");
+    fake.runs.delete("conflict");
+    expect(await watcher.tickOnce()).toMatchObject({ adopted: 1 });
+  });
+
   it("a missing or truncated list never releases an uncertain claim", async () => {
     const fake = createFakeCloudConsole();
     const task = newTask();
@@ -386,6 +409,8 @@ for (const mode of ["paused", "concurrent", "not_ready"] as const) {
       );
       expect(result.result?.every((r) => r.cloudRun.id === "run_1")).toBe(true);
       expect(taskDispatchReturnSchema.safeParse(result.result?.[0]).success).toBe(true);
+      if (mode === "not_ready")
+        expect(result.result?.[0]).toMatchObject({ event: null, localEmission: "not_attempted" });
       if (mode === "paused") expect(result.result?.[0]).toMatchObject({ task: { status: "blocked" }, event: null });
       expect(fake.runs.size).toBe(1);
       expect(dbListTaskEvents(task.id).filter((e) => e.type === "task.progress")).toHaveLength(
@@ -520,7 +545,8 @@ for (const lost of [false, true]) {
         },
         finishTask: async () => {},
       }).tickOnce();
-    await tick();
+    if (lost) expect(await tick()).toMatchObject({ adopted: 1 });
+    expect(await tick()).toMatchObject({ relayed: 0, errors: 1 });
     expect(dbGetCloudTaskRun("run_1")?.relayedApprovals).toEqual([]);
     expect(dbGetCloudTaskDispatch(task.id)?.state).toBe("started");
     run.status = "completed";

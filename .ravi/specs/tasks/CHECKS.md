@@ -74,3 +74,6 @@
 - Archive the worker task between publication and admission. Verify no worker starts.
 - Interrupt TASK.md before rename and race a second update. Verify that the
   prior note and each independently committed event survive exactly once.
+
+- An open decision preserves the blocked task, assignment and absence of
+  a replacement session. Naming a keyed recipient preserves plan equivalence.

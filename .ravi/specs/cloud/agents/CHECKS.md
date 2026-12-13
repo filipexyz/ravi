@@ -94,3 +94,11 @@ owners:
   the recipient assignment or session. Require zero worker prompts for both
   automated children and dependent tasks.
 - An unversioned pending plan with an empty effect list cannot authorize ACK.
+
+- Put a conflicting origin on page four. A partial scan or a matching
+  candidate alongside a conflict must leave the attempt pending.
+- Remove the origin key on an active run and reassign the name. Neither
+  approval nor result may reach the replacement. Lose a separate report
+  reply, then rename or replace its session and check message identity.
+- During a simulated idempotent worker retry, archive the recipient after
+  attempt one. The guard must stop the second broker handoff.

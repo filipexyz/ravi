@@ -207,22 +207,12 @@ export function dbRecordCloudTaskRun(
   return dbGetCloudTaskRun(input.runId)!;
 }
 
-export function dbCloudOriginKey(runId: string, reference: string): string | undefined {
-  const database = db();
-  const key = resolveSession(reference)?.sessionKey;
-  if (key)
-    database
-      .query(
-        "UPDATE cloud_agent_task_runs SET origin_key=? WHERE run_id=? AND session_name=? AND origin_key IS NULL AND state='active'",
-      )
-      .run(key, runId, reference);
-  return (
-    (
-      database
-        .query("SELECT origin_key FROM cloud_agent_task_runs WHERE run_id=? AND session_name=?")
-        .get(runId, reference) as { origin_key: string | null } | null
-    )?.origin_key ?? undefined
-  );
+export function dbCloudOriginKey(runId: string, reference: string): string {
+  const row = db()
+    .query("SELECT origin_key FROM cloud_agent_task_runs WHERE run_id=? AND session_name=?")
+    .get(runId, reference) as { origin_key: string | null } | null;
+  if (!row?.origin_key) throw new Error("Unverified cloud origin requires reconciliation");
+  return row.origin_key;
 }
 
 export function dbGetCloudTaskRun(runId: string): CloudTaskRun | null {

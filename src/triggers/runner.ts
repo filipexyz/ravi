@@ -647,7 +647,12 @@ export class TriggerRunner {
               // Reject durable replays before they can evict new events. Only
               // reserve at flush, since the bucket itself is volatile.
               const key = taskEventIdentity(event);
-              if (key && dbHasTriggerTaskEvent(trigger.id, key.taskId, key.id)) continue;
+              try {
+                if (key && dbHasTriggerTaskEvent(trigger.id, key.taskId, key.id)) continue;
+              } catch (error) {
+                log.error("Cannot check task event for trigger", { triggerId: trigger.id, ...key, error });
+                continue;
+              }
               this.debouncer.add(keyedCooldownKey ?? trigger.id, trigger.id, debounceMs, event);
               continue;
             }

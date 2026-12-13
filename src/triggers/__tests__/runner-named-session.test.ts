@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, mock } from "bun
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { dbCreateAgent, dbUpsertInstance } from "../../router/router-db.js";
+import { dbCreateAgent, dbUpsertInstance, getDb } from "../../router/router-db.js";
 import { buildSessionKey } from "../../router/session-key.js";
 import { deleteSession, getOrCreateSession, listSessions, updateSessionSource } from "../../router/sessions.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
@@ -546,6 +546,29 @@ for (const debounceMs of [0, 30]) {
     for (const t of triggers) expect(dbGetTrigger(t.id)?.fireCount).toBe(2);
   });
 }
+
+it("keeps the subscription alive when one debounce lookup fails", async () => {
+  const topic = "ravi.task.task-1.event";
+  const t = dbCreateTrigger({
+    name: "lookup",
+    agentId: "trigger-test-agent",
+    topic,
+    session: "worker",
+    message: "inspect",
+    cooldownMs: 0,
+    debounceMs: 20,
+  });
+  await startRunner();
+  getDb().exec("CREATE TEMP TABLE trigger_task_event_claims(unusable INTEGER)");
+  try {
+    emit(topic, { kind: "task.event", taskId: "task-1", event: { taskId: "task-1", id: 17, type: "task.dispatched" } });
+    emit(topic, { kind: "ordinary", value: "after lookup failure" });
+    await waitFor(() => dbGetTrigger(t.id)?.fireCount === 1, 2000);
+    expect(publishCalls).toHaveLength(1);
+  } finally {
+    getDb().exec("DROP TABLE temp.trigger_task_event_claims");
+  }
+});
 
 it("keeps a new dispatch ahead of a full batch of durable replays after restart", async () => {
   const topic = "ravi.task.task-1.event";

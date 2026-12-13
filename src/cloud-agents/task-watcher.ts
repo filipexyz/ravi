@@ -185,6 +185,14 @@ function errorMessage(error: unknown): string {
 }
 
 export class CloudTaskWatcher {
+  // Never persist remote response bodies between ticks. A restart begins
+  // at page one and cannot prematurely promote a partial match.
+  private scan?: {
+    login: string;
+    cursor?: string;
+    seen: Set<string>;
+    candidates: Map<string, { claim: CloudTaskDispatch; found?: Pick<CloudRun, "id" | "status">; conflict?: boolean }>;
+  };
   private running = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private inFlight: Promise<CloudTaskWatchTickResult> | null = null;
@@ -256,16 +264,6 @@ export class CloudTaskWatcher {
     }
     if (!session) return { ...result, status: "skipped", reason: "no_login" };
     result.status = "ran";
-    if (pendingClaims.length > 0) {
-      try {
-        await this.adopt(session, pendingClaims, result);
-      } catch (error) {
-        result.errors += 1;
-        log.warn("Could not look for pending cloud task runs", {
-          code: isCloudAuthError(error) ? error.code : "UNKNOWN",
-        });
-      }
-    }
     for (const row of dbListOpenCloudTaskRuns()) {
       if (!sameLogin(row, session)) {
         result.skipped += 1;
@@ -280,11 +278,22 @@ export class CloudTaskWatcher {
         dbSetCloudTaskRunStatus(row.runId, row.status, `${code}: ${errorMessage(error)}`.slice(0, 500));
         if (QUIET_CODES.has(code)) {
           log.debug("Cloud task watch waiting for a valid login", { code });
-          break;
+          return result;
         }
         log.warn("Could not check a cloud task run", { runId: row.runId, taskId: row.taskId, code });
       }
     }
+    if (pendingClaims.length > 0) {
+      try {
+        await this.adopt(session, pendingClaims, result);
+      } catch (error) {
+        this.scan = undefined;
+        result.errors += 1;
+        log.warn("Could not look for pending cloud task runs", {
+          code: isCloudAuthError(error) ? error.code : "UNKNOWN",
+        });
+      }
+    } else this.scan = undefined;
     return result;
   }
 
@@ -310,6 +319,7 @@ export class CloudTaskWatcher {
       await this.acknowledge(session, row.runId, result);
       return;
     }
+    if (row.sessionName) dbCloudOriginKey(row.runId, row.sessionName);
     if (dbGetTerminalDelivery(row.runId)) {
       await this.deliverTerminal(session, row, result);
       return;
@@ -386,32 +396,50 @@ export class CloudTaskWatcher {
   ): Promise<void> {
     const mine = claims.filter((claim) => sameLogin(claim, session));
     result.skipped += claims.length - mine.length;
-    if (mine.length === 0) return;
-    const byKey = new Map(mine.map((c) => [c.idempotencyKey, new Map<string, CloudRun>()]));
-    const seen = new Set<string>();
-    let cursor: string | undefined;
-    do {
-      const page = await session.client.listRuns({ origin: "installation", limit: 100, cursor });
-      for (const item of page.runs) if (item.idempotencyKey) byKey.get(item.idempotencyKey)?.set(item.id, item);
-      cursor = page.cursor ?? undefined;
-      if (cursor && seen.has(cursor)) throw new Error("Cloud list cursor repeated");
-      if (cursor) seen.add(cursor);
-    } while (cursor);
-    for (const claim of mine) {
-      const matches = Array.from(byKey.get(claim.idempotencyKey)!.values()).filter(
-        (run) =>
-          run.idempotencyKey === claim.idempotencyKey &&
-          run.origin?.kind === "task" &&
-          run.origin.taskId === claim.taskId &&
-          run.origin.sessionName === claim.sessionName &&
-          run.origin.installationId === claim.installationId,
-      );
-      const found = matches.length === 1 ? matches[0] : undefined;
+    if (!mine.length) {
+      this.scan = undefined;
+      return;
+    }
+    const login = JSON.stringify([session.installationId, session.organizationId]);
+    if (this.scan?.login !== login)
+      this.scan = {
+        login,
+        seen: new Set(),
+        candidates: new Map(mine.map((claim) => [claim.idempotencyKey, { claim }])),
+      };
+    const scan = this.scan;
+    for (let pages = 0; pages < 3; pages++) {
+      const page = await session.client.listRuns({ origin: "installation", limit: 100, cursor: scan.cursor });
+      for (const run of page.runs) {
+        if (!run.idempotencyKey) continue;
+        const item = scan.candidates.get(run.idempotencyKey);
+        if (!item) continue;
+        const { claim, found } = item;
+        if (
+          (found && found.id !== run.id) ||
+          run.origin?.kind !== "task" ||
+          run.origin.taskId !== claim.taskId ||
+          run.origin.sessionName !== claim.sessionName ||
+          run.origin.installationId !== claim.installationId
+        )
+          item.conflict = true;
+        else item.found = { id: run.id, status: run.status };
+      }
+      scan.cursor = page.cursor ?? undefined;
+      if (!scan.cursor) break;
+      if (scan.seen.has(scan.cursor)) throw new Error("Cloud list cursor repeated");
+      scan.seen.add(scan.cursor);
+    }
+    if (scan.cursor) return;
+    this.scan = undefined;
+    for (const { claim, found, conflict } of scan.candidates.values()) {
+      if (conflict) continue;
       if (found && !dbGetCloudTaskRun(found.id)) {
         const adopted = getDb()
           .transaction(() => {
             const latest = dbGetCloudTaskDispatch(claim.taskId);
             if (
+              paused(claim.taskId) ||
               latest?.state !== "pending" ||
               latest.idempotencyKey !== claim.idempotencyKey ||
               !latest.originKey ||
@@ -467,6 +495,17 @@ export class CloudTaskWatcher {
       let remaining = plan.pending;
       const perform = async (effect: TerminalEffect) => {
         guard();
+        if (effect.kind === "report" && !effect.sessionKey) {
+          const key = resolveSession(effect.session)?.sessionKey;
+          if (!key) throw new Error("Cloud report destination unavailable");
+          const pinned = { ...effect, sessionKey: key };
+          const next = remaining.map((item) => (item === effect ? pinned : item));
+          save(plan.eventId, remaining, next);
+          remaining = next;
+          effect = pinned;
+        }
+        if (effect.kind === "origin" && !effect.sessionKey)
+          throw new Error("Unverified cloud origin requires reconciliation");
         await this.handoff(row, plan, effect, guard);
         // No await between reading the current list and committing its
         // reduction. Both recipient promises share this owner's progress.
@@ -619,7 +658,7 @@ export class CloudTaskWatcher {
     } else if (effect.kind === "report") {
       const { reportTaskEvent } = await import("../tasks/service.js");
       const recipient = await reportTaskEvent(task, event, async (target, payload) => {
-        const expected = effect.sessionKey ?? resolveSession(effect.session)?.sessionKey;
+        const expected = effect.sessionKey;
         if (!expected || resolveSession(target)?.sessionKey !== expected)
           throw new Error("Cloud report destination changed");
         await this.inform(target, identity, String(payload.prompt), guard, payload, expected);
@@ -655,7 +694,8 @@ export class CloudTaskWatcher {
     metadata: Record<string, unknown> = {},
     sessionKey?: string,
   ): Promise<void> {
-    const expectedKey = sessionKey ?? resolveSession(sessionName)?.sessionKey;
+    const expectedKey = sessionKey;
+    if (!expectedKey) throw new Error("Unverified cloud recipient");
     const beforePublish = () => {
       guard();
       const session = resolveSession(sessionName);
@@ -668,7 +708,7 @@ export class CloudTaskWatcher {
     };
     beforePublish();
     if (this.options.informSession) return this.options.informSession(sessionName, prompt);
-    const { payload, options } = cloudWatcherPublication(sessionName, event, prompt);
+    const { payload, options } = cloudWatcherPublication(expectedKey, event, prompt);
     return (this.options.publish ?? publishSessionPrompt)(
       sessionName,
       { ...metadata, ...payload },

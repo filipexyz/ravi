@@ -156,3 +156,6 @@ A trigger with a valid filter, or with no filter, MUST behave exactly as before.
 
 - Process 200 distinct task dispatch events, restart the consumer and enqueue
   one new ID followed by those 200 replays. Only the fresh ID fires once.
+
+- A failed pre-enqueue lookup must not terminate the topic subscription.
+  A subsequent unrelated event still reaches the same debounce rule.

@@ -236,30 +236,32 @@ export function writeTaskDoc(
   // from the first read through the atomic rename, including initialization.
   const lock = acquireSchemaFileLock(docPath + ".lock", 500);
   try {
-    const snapshot = existsSync(docPath) ? readFileSync(docPath, "utf8") : null;
-    let body = snapshot === null ? buildInitialTaskBody(docTask) : stripFrontmatter(snapshot);
-    const preserved = snapshot === null ? undefined : parseTaskDocFrontmatter(snapshot);
-    if (snapshot === null && options.initializeSection) body = appendSection(body, options.initializeSection);
-    if (options.appendSection) body = appendSection(body, options.appendSection);
-    const contents = buildTaskFrontmatter(docTask, preserved) + body.trimEnd() + "\n";
-    if (contents === snapshot) return docPath;
-    const tmp = docPath + "." + randomUUID() + ".tmp";
-    const fd = openSync(tmp, "wx", snapshot === null ? 0o600 : statSync(docPath).mode & 0o777);
-    try {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const snapshot = existsSync(docPath) ? readFileSync(docPath, "utf8") : null;
+      let body = snapshot === null ? buildInitialTaskBody(docTask) : stripFrontmatter(snapshot);
+      const preserved = snapshot === null ? undefined : parseTaskDocFrontmatter(snapshot);
+      if (snapshot === null && options.initializeSection) body = appendSection(body, options.initializeSection);
+      if (options.appendSection) body = appendSection(body, options.appendSection);
+      const contents = buildTaskFrontmatter(docTask, preserved) + body.trimEnd() + "\n";
+      if (contents === snapshot) return docPath;
+      const tmp = docPath + "." + randomUUID() + ".tmp";
+      const fd = openSync(tmp, "wx", snapshot === null ? 0o600 : statSync(docPath).mode & 0o777);
       try {
-        writeFileSync(fd, contents, "utf8");
-        fsyncSync(fd);
+        try {
+          writeFileSync(fd, contents, "utf8");
+          fsyncSync(fd);
+        } finally {
+          closeSync(fd);
+        }
+        // Also refuse a visible edit made by an editor outside our lock.
+        if ((existsSync(docPath) ? readFileSync(docPath, "utf8") : null) !== snapshot) continue;
+        fs.renameSync(tmp, docPath);
       } finally {
-        closeSync(fd);
+        rmSync(tmp, { force: true });
       }
-      // Also refuse a visible edit made by an editor outside our lock.
-      if ((existsSync(docPath) ? readFileSync(docPath, "utf8") : null) !== snapshot)
-        throw new Error("TASK.md changed during update");
-      fs.renameSync(tmp, docPath);
-    } finally {
-      rmSync(tmp, { force: true });
+      return docPath;
     }
-    return docPath;
+    throw new Error("TASK.md changed during update");
   } finally {
     lock.release();
   }

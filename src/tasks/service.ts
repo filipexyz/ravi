@@ -3226,6 +3226,8 @@ function prepareLocalTask(taskId: string, input: DispatchTaskInput) {
   assertLocalExecutor(taskId);
   const task = dbGetTask(taskId);
   if (!task) throw new Error(`Task not found: ${taskId}`);
+  if (dbListTaskDecisions(taskId).some((d) => d.status === "open"))
+    throw new Error("Cannot dispatch a task with an open decision");
   assertLocalReadiness(task);
   const resolvedInput = resolveDispatchTaskReportTarget(input);
   const assignment = dbGetActiveAssignment(taskId);
@@ -3261,6 +3263,8 @@ function admitLocalTask(taskId: string, input: DispatchTaskInput, plan: ReturnTy
   )
     throw new Error("Task changed during dispatch preparation");
   assertTaskStartAllowed(current, "dispatch");
+  if (dbListTaskDecisions(taskId).some((d) => d.status === "open"))
+    throw new Error("Cannot dispatch a task with an open decision");
   assertLocalReadiness(current);
   assertTaskTargetAuthorized({
     agentId: resolvedInput.agentId,
@@ -3323,7 +3327,7 @@ function admitLocalTask(taskId: string, input: DispatchTaskInput, plan: ReturnTy
       value.worktree,
       value.runtimeOverride,
       resolveTaskCheckpointIntervalMs(value.checkpointIntervalMs),
-      value.reportToSessionName,
+      value.reportToSessionName ? resolveSession(value.reportToSessionName)?.sessionKey : undefined,
       resolveTaskReportEvents(value.reportEvents).sort(),
     ];
     const effective = {
@@ -3333,7 +3337,11 @@ function admitLocalTask(taskId: string, input: DispatchTaskInput, plan: ReturnTy
       reportToSessionName: expected.reportToSessionName ?? bootstrappedTask.reportToSessionName,
       reportEvents: expected.reportEvents ?? bootstrappedTask.reportEvents,
     };
-    if (isDeepStrictEqual(settings(effective), settings(assignment))) {
+    if (
+      (!effective.reportToSessionName || resolveSession(effective.reportToSessionName)) &&
+      (!assignment.reportToSessionName || resolveSession(assignment.reportToSessionName)) &&
+      isDeepStrictEqual(settings(effective), settings(assignment))
+    ) {
       getDb()
         .query(`INSERT INTO task_launch_dispatch_receipts(task_id,plan_json,assignment_id,event_id)
         VALUES (?,?,?,?)`)

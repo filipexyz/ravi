@@ -153,7 +153,8 @@ blocker_reason: null
         return ["Result"];
       },
     };
-    expect(() => writeTaskDoc(task, { appendSection: competing })).toThrow("changed during update");
+    writeTaskDoc(task, { appendSection: competing });
+    expect(readFileSync(path, "utf8")).toContain("ravi-task-event:11");
     append(11);
     append(11);
     const text = readFileSync(path, "utf8");

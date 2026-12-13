@@ -352,3 +352,11 @@ only the worker handoff. Before ACK, resume missing dispatch event effects
 by that ID without sending another worker prompt. The CLI and watcher share
 the topic receipt. A lost receipt can repeat a physical publication.
 Recheck both source and recipient suspension at the worker handoff.
+
+Registered runs are checked before adoption. Bound each adoption pass to
+three pages and keep the cursor and candidate identity in memory. Only a
+complete pass can prove a single matching run. Conflicting origins for the
+same key prohibit adoption. Restarting the watcher starts a fresh scan.
+An active run missing its reserved key MUST remain held. When a separate
+report first resolves, persist its key before handoff. Use the verified
+key for message identity across renames.

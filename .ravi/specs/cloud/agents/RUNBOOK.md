@@ -89,3 +89,8 @@ For a child whose dispatch is uncertain, check the exact assignment and
 publication or admission receipt before reconciling with the worker.
 Preserve a linked child and its claim. There is no automatic restart or
 privileged reset for an ambiguous handoff.
+
+Treat a registered active run without a stored origin key as unresolved.
+Do not derive the missing key from the current session name. Keep it on
+hold and seek independent evidence of the original registration. Preserve
+all runs sharing a conflicting key for operator investigation.
