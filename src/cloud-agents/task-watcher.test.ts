@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 
+import { readFileSync } from "node:fs";
+import { getTaskDocPath } from "../tasks/task-doc.js";
 import { nats } from "../nats.js";
 import { getDb, dbCreateAgent } from "../router/router-db.js";
 import { getOrCreateSession, deleteSessionByName } from "../router/sessions.js";
@@ -615,10 +617,21 @@ describe("watcher through task service", () => {
         expect(await restart().tickOnce()).toMatchObject({ delivered: 1 });
         await restart().tickOnce();
         expect(ready()).toBe(status === "completed");
+        const sourceId = dbListTaskEvents(task.id).find(
+          (e) => e.type === (status === "completed" ? "task.done" : "task.failed"),
+        )!.id;
+        const callbackId = dbListTaskEvents(parent).find((e) => e.type === callback)!.id;
+        for (const [taskId, eventId] of [
+          [task.id, sourceId],
+          [parent, callbackId],
+        ] as const) {
+          const doc = readFileSync(getTaskDocPath(dbGetTask(taskId)!), "utf8");
+          expect(doc.split(`<!-- ravi-task-event:${eventId} -->`)).toHaveLength(2);
+        }
         for (const [id, type] of [
           [parent, callback],
-          [dependent, "task.dependency.satisfied"],
-          [dependent, "task.ready"],
+          [dependent.id, "task.dependency.satisfied"],
+          [dependent.id, "task.ready"],
         ] as const) {
           const events = dbListTaskEvents(id).filter((e) => e.type === type);
           expect(events).toHaveLength(id === parent || status === "completed" ? 1 : 0);
@@ -724,6 +737,33 @@ describe("watcher through task service", () => {
       });
     });
   }
+
+  it("keeps an uncertain child dispatch pending without dispatching twice", async () => {
+    const { task, restart, fake } = realDelivery("completed");
+    const rule = createTaskAutomation({
+      name: "dispatch",
+      eventTypes: ["task.done"],
+      titleTemplate: "Child",
+      instructionsTemplate: "Check",
+      inheritParentTask: true,
+      agentId: "watcher-test",
+    });
+    const workers: string[] = [];
+    setTaskSessionPromptPublisherForTests(async (name) => {
+      workers.push(name);
+      throw new Error("Lost reply");
+    });
+    try {
+      for (let i = 0; i < 3; i++) expect(await restart().tickOnce()).toMatchObject({ acknowledged: 0, delivered: 0 });
+      expect(workers).toHaveLength(1);
+      const children = dbListChildTasks(task.id);
+      expect(children).toHaveLength(1);
+      expect(listTaskAutomationRuns(rule.id)).toMatchObject([{ status: "claimed", spawnedTaskId: children[0]!.id }]);
+      expect(fake.writes()).toHaveLength(0);
+    } finally {
+      setTaskSessionPromptPublisherForTests();
+    }
+  });
 
   it("holds an unproven legacy delivery with a missing task", async () => {
     const fake = createFakeCloudConsole();
