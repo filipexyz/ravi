@@ -38,7 +38,13 @@ import { WORKFLOW_CONCLUSIONS_WITH_OUTCOME_EVENT } from "../watch/local-events.j
 import { localWatchPauseCode } from "../watch/local-state.js";
 import { getWatch, retireLocalWatchIfCurrent } from "../watch/watch-db.js";
 import type { WatchRecord } from "../watch/types.js";
-import { addPendingGhFollow, type PendingGhFollow, type PendingPrHead } from "./gh-follow-pending.js";
+import {
+  addPendingGhFollow,
+  GH_REPO_SLUG,
+  readPendingGhFollows,
+  type PendingGhFollow,
+  type PendingPrHead,
+} from "./gh-follow-pending.js";
 
 const log = logger.child("gh-watch");
 
@@ -135,6 +141,7 @@ export interface GhWatchFollowResult {
 }
 
 export interface GhWatchFollowDeps {
+  retireWatch?: typeof retireGhFollowWatch;
   /** Explicit publication only needs the local producer; do not introduce Console network work. */
   localOnly?: boolean;
   listWatches?: typeof listWatchRecords;
@@ -215,7 +222,6 @@ export function tokenizeShellCommand(command: string): string[] {
   return tokens;
 }
 
-const REPO_SLUG = /^[\w.-]+\/[\w.-]+$/;
 const PR_URL = /github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)/;
 /**
  * `&` solto também fecha o segmento. `2>&1` vira `2>`, `&`, `1`; sem o `&`
@@ -291,7 +297,7 @@ function commandStartIndexes(tokens: string[]): number[] {
 
 function normalizeRepo(value: string | undefined): string | null {
   const trimmed = value?.trim().replace(/^\/+|\/+$/g, "") ?? "";
-  if (!trimmed || !REPO_SLUG.test(trimmed)) return null;
+  if (!trimmed || !GH_REPO_SLUG.test(trimmed)) return null;
   return trimmed;
 }
 
@@ -784,11 +790,18 @@ export function isGhFollowManagedWatch(watch: { filters?: Record<string, unknown
   return watch.filters?.managedBy === GH_FOLLOW_MANAGED_FILTER.managedBy;
 }
 
-export function retireGhFollowWatch(selected: WatchRecord, eligible: (current: WatchRecord) => boolean): boolean {
-  return retireLocalWatchIfCurrent(
-    selected,
-    (current) => current.provider === "github" && isGhFollowManagedWatch(current) && eligible(current),
-  );
+// Every automatic retirement, including catalog upgrades outside the sweep,
+// must read a valid queue under the same writer lock as the soft delete.
+export function retireGhFollowWatch(
+  selected: WatchRecord,
+  eligible: (current: WatchRecord, pending: PendingGhFollow[]) => boolean,
+  readPending: () => PendingGhFollow[] | null = readPendingGhFollows,
+): boolean {
+  return retireLocalWatchIfCurrent(selected, (current) => {
+    if (current.provider !== "github" || !isGhFollowManagedWatch(current)) return false;
+    const pending = readPending();
+    return pending !== null && eligible(current, pending);
+  });
 }
 
 /** Um watch local só serve se declara tudo que a derivação sabe produzir. */

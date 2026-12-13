@@ -30,6 +30,24 @@ to `ravi.watch.github.>` during reconciliation. The former cannot receive the
 two-token PR/CI event suffixes in NATS. After updating the runtime, republish
 each affected PR from its owning session to repair its existing subscription.
 
+## Recover an unavailable pending follow queue
+
+If maintenance reports an unavailable queue, inspect the logged cause and the
+installation's `gh-follow/pending.json`. Existing PR subscriptions still receive
+repairs. Automatic watch removal is suspended. A new creation may have failed
+to queue, so check the affected PRs and their subscriptions directly.
+
+For a storage error restore access first. Before repairing content, stop the
+daemon and other queue writers and preserve a byte-for-byte copy. Restore a
+verified complete array including the original timestamps, recipients, heads
+and revisions. Keep unversioned entries intact. Never clear the queue or
+invent missing owner or time data. If provenance is uncertain, preserve the
+original and reconcile the affected PRs with their owners.
+
+After writers resume, check the next maintenance cycle for a successful read,
+one subscription per resolved PR and healthy producers. Expiry still uses the
+original 15-minute window. Verify expired or missed follows separately.
+
 ## Review Burst Delivery
 
 Inspect the generated trigger with `ravi triggers show <trigger-id> --json`:

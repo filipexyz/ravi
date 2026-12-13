@@ -12,31 +12,53 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { z } from "zod";
 import { getDb } from "../router/router-db.js";
-import type { TriggerReplySource } from "../triggers/types.js";
 import { getRaviStateDir } from "../utils/paths.js";
 
-export interface PendingPrHead {
-  owner: string;
-  branch: string;
-  /** An explicit owner:branch may name a renamed fork. */
-  repository?: string;
-  base?: string;
-}
+const nonBlank = z.string().regex(/\S/);
+export const GH_REPO_SLUG = /^[\w.-]+\/[\w.-]+$/;
+const headSchema = z.object({
+  owner: z.string().regex(/^[\w.-]+$/),
+  branch: nonBlank,
+  // An explicit owner:branch may name a renamed fork.
+  repository: nonBlank.optional(),
+  base: nonBlank.optional(),
+});
+export type PendingPrHead = z.infer<typeof headSchema>;
 
-export interface PendingGhFollow {
-  repo: string;
-  /** Pre-existing entries have no revision. Every new observation gets its own. */
-  revision?: string;
-  /** Captured before creation. Never infer a missing head from a later checkout. */
-  head?: PendingPrHead;
-  /** Effective working directory, also part of the queue key. */
-  cwd: string | null;
-  agentId?: string;
-  sessionName?: string;
-  sessionKey?: string;
-  source?: TriggerReplySource;
-  createdAt: number;
+const entrySchema = z.object({
+  repo: z.string().regex(GH_REPO_SLUG),
+  revision: nonBlank.optional(),
+  // Existing observations may have neither a revision nor a verified head.
+  head: headSchema.optional(),
+  cwd: nonBlank.nullable(),
+  agentId: z.string().optional(),
+  sessionName: z.string().optional(),
+  sessionKey: z.string().optional(),
+  source: z
+    .object({
+      channel: z.string(),
+      accountId: z.string(),
+      chatId: z.string(),
+      threadId: z.string().optional(),
+    })
+    .optional(),
+  createdAt: z.number().int().nonnegative(),
+});
+export type PendingGhFollow = z.infer<typeof entrySchema>;
+
+// Check the complete snapshot before acting on any row. Keep the original
+// objects, including unknown context fields and legacy identity key order.
+function validateQueue(rows: unknown): asserts rows is PendingGhFollow[] {
+  if (!Array.isArray(rows)) throw new Error("Expected a pending GitHub follow queue");
+  const revisions = new Set<string>();
+  for (const [index, entry] of rows.entries()) {
+    if (!entrySchema.safeParse(entry).success || (entry.revision && revisions.has(entry.revision))) {
+      throw new Error("Invalid pending GitHub follow at index " + index);
+    }
+    if (entry.revision) revisions.add(entry.revision);
+  }
 }
 
 /** Pendência mais velha que isso não é mais resolvível com confiança. */
@@ -49,13 +71,13 @@ export function pendingGhFollowPath(stateDir = getRaviStateDir()): string {
 export function readPendingGhFollows(): PendingGhFollow[] {
   let raw: string;
   try {
-    raw = readFileSync(pendingGhFollowPath(), "utf8");
+    raw = new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(pendingGhFollowPath()));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw error;
   }
   const parsed = JSON.parse(raw);
-  if (!Array.isArray(parsed)) throw new Error("Expected a pending GitHub follow queue");
+  validateQueue(parsed);
   return parsed;
 }
 
@@ -77,6 +99,7 @@ function updateQueue(
   return getDb()
     .transaction(() => {
       const next = change(read());
+      validateQueue(next);
       write(next);
       return next;
     })
@@ -94,12 +117,23 @@ export function consumePendingGhFollows(
   observed: PendingGhFollow[],
   read = readPendingGhFollows,
   write = writePendingGhFollows,
-): PendingGhFollow[] {
+) {
   // Old entries have no revision. A concurrent replacement always has one,
   // even when its timestamp and context are identical to the observation.
-  const identity = (item: PendingGhFollow) => item.revision ?? JSON.stringify(item);
-  const consumed = new Set(observed.map(identity));
-  return updateQueue((current) => current.filter((item) => !consumed.has(identity(item))), read, write);
+  const identity = (item: PendingGhFollow) => (item.revision ? "revision:" + item.revision : JSON.stringify(item));
+  const selected = new Set(observed.map(identity));
+  const consumed: PendingGhFollow[] = [];
+  const remaining = updateQueue(
+    (current) =>
+      current.filter((item) => {
+        if (!selected.has(identity(item))) return true;
+        consumed.push(item);
+        return false;
+      }),
+    read,
+    write,
+  );
+  return { remaining, consumed };
 }
 
 export function dropExpiredPendingGhFollows(entries: PendingGhFollow[], now = Date.now()): PendingGhFollow[] {

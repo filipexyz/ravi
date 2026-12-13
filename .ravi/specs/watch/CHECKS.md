@@ -89,9 +89,16 @@ A PR follow owns its event producer, not just its trigger:
   In two processes, commit a pending creation before the final check, then
   reverse the order by attempting the write immediately after that read.
   Assert writer exclusion, the surviving queue and the generation after
-  reconciliation in each order. A malformed queue blocks cleanup and remains
-  unchanged. A newly registered trigger or pending create prevents orphan cleanup. A
-  paused replacement prevents retirement of the previous catalog.
+  reconciliation in each order. A newly registered trigger or pending create
+  prevents orphan cleanup. A paused replacement prevents retirement of the
+  previous catalog.
+- In the same suite, fail the initial queue read, the locked consumption read,
+  the write and each final retirement read. Verify that every affected
+  generation survives unchanged, including catalog upgrades during pending
+  registration, repair of an existing follow and observation outside the sweep.
+  Verify that both final reads occur inside a transaction. Restore the file
+  between candidates and confirm that retirement resumes only on the next tick.
+  Check that a missing producer is created and a replacement is reused.
 - `bun test --preload ./src/test/isolated-runtime-preload.ts src/pr/follow-health.test.ts src/hooks/gh-pr-publish.test.ts`
   rejects persisted or loaded follow timing policies that still drop bursts.
 - `bun test --preload ./src/test/isolated-runtime-preload.ts src/hooks/gh-pr-publish.test.ts src/hooks/gh-watch.test.ts src/hooks/gh-follow-sweep.test.ts` passes.

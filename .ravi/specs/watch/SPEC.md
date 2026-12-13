@@ -216,8 +216,17 @@ second trigger runner.
   writers MUST take the same installation's SQLite writer lock before reading
   the queue and hold it through atomic replacement. A committed claim keeps
   the existing generation. If retirement wins, the later claim MUST survive
-  for reconciliation with a new generation. An unreadable queue MUST block
-  orphan removal and queue replacement. A missing file means an empty queue.
+  for reconciliation with a new generation.
+  Every automatic retirement MUST read and validate the entire pending queue
+  inside that transaction, including catalog upgrades initiated by observation,
+  publication or producer reconciliation outside maintenance. Only ENOENT means
+  an empty queue. An invalid or unreadable queue MUST block replacement of the
+  file and retirement of any managed producer. The sweep MUST defer retirement
+  during pending registration until consumption succeeds. A queue failure
+  during the tick MUST veto all further automatic retirement for that tick,
+  even after an immediate repair. The next tick MUST retry from a fresh read.
+  Existing follows MUST still be reconciled. Creating a needed replacement
+  while keeping the previous generation is allowed.
   Catalog replacement MUST recheck that the candidate still lacks coverage and that
   a healthy active local replacement covers the same repository. A failed
   check leaves the candidate intact. Explicit operator removal is unchanged.

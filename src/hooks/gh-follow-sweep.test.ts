@@ -2,9 +2,10 @@ import { sleepSync, spawn } from "bun";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { getDb } from "../router/router-db.js";
 import { getOrCreateSession } from "../router/sessions.js";
-import { dbListTriggers } from "../triggers/triggers-db.js";
-import { createWatch } from "../watch/operations.js";
+import { dbCreateTrigger, dbListTriggers } from "../triggers/triggers-db.js";
+import { createWatch, listWatchRecords } from "../watch/operations.js";
 import { deleteWatch, getWatch, setWatchStateError, upsertWatch } from "../watch/watch-db.js";
 import { LocalWatchRunner } from "../watch/local-runner.js";
 import type { LocalWatchSnapshot } from "../watch/local-events.js";
@@ -97,22 +98,321 @@ describe("gh follow pending queue", () => {
     expect(dropExpiredPendingGhFollows([fresh, old], now)).toEqual([fresh]);
   });
 
-  it("does not overwrite unreadable queue contents or retire an unverified orphan", async () => {
-    const { ciWatchId } = await ensureFollowWatchProducer("o/r");
-    const file = join(stateDir!, "gh-follow/pending.json");
-    mkdirSync(join(stateDir!, "gh-follow"), { recursive: true });
-    writeFileSync(file, "[");
-    expect(() => addPendingGhFollow(pending())).toThrow();
-    await expect(runMaintenance()).rejects.toThrow();
-    expect(readFileSync(file, "utf8")).toBe("[");
-    expect(getWatch(ciWatchId!)?.status).toBe("active");
-  });
-
   it("writes and reads the queue from disk", () => {
     const stored = addPendingGhFollow(pending());
     expect(readPendingGhFollows()).toEqual(stored);
-    expect(consumePendingGhFollows(stored)).toEqual([]);
+    expect(consumePendingGhFollows(stored)).toEqual({ remaining: [], consumed: stored });
     expect(readPendingGhFollows()).toEqual([]);
+  });
+});
+
+describe("pending queue availability", () => {
+  const now = 2_000_000;
+  const expired = pending({ repo: "o/orphan", createdAt: now - PENDING_GH_FOLLOW_TTL_MS });
+  const fresh = pending({
+    repo: "o/new",
+    createdAt: now,
+    agentId: "main",
+    sessionKey: "main",
+    head: { owner: "o", branch: "topic" },
+  });
+  const missingDate = { repo: "o/orphan", cwd: "/bad" };
+  const mixed = JSON.stringify([fresh, missingDate, expired], null, 3) + "\n\n";
+  const tick = {
+    now: () => now,
+    listPrStates: () =>
+      new Map([
+        [1, "OPEN"],
+        [2, "CLOSED"],
+        [42, "OPEN"],
+      ]),
+    emitTriggersRefresh: async () => {},
+  };
+  function put(raw: string) {
+    const file = join(stateDir!, "gh-follow/pending.json");
+    mkdirSync(join(stateDir!, "gh-follow"), { recursive: true });
+    writeFileSync(file, raw);
+    return file;
+  }
+  const stale = async (resourceRef: string) =>
+    (
+      await createWatch({
+        provider: "github",
+        resourceRef,
+        placement: "local",
+        eventTypes: ["pull_request.opened"],
+        filters: { managedBy: "gh-follow" },
+      })
+    ).watch;
+  const active = (resourceRef: string) => listWatchRecords({ resourceRef, status: "active", limit: -1 }).items;
+  function seedTriggers() {
+    for (const n of [1, 2])
+      dbCreateTrigger({
+        name: "gh-follow:o/live#" + n,
+        topic: "ravi.watch.github.*",
+        message: "test",
+        cooldownMs: 1000,
+        filter: SUPERSEDED_FILTER("o/live", n),
+      });
+  }
+
+  for (const [cause, raw] of Object.entries({
+    truncated: "[",
+    object: "{}",
+    missingDate: JSON.stringify([missingDate]),
+    mixed,
+  })) {
+    it("preserves the queue and both generations while repairing known follows, then recovers: " + cause, async () => {
+      const orphan = await stale("o/orphan");
+      const catalog = await stale("o/live");
+      seedTriggers();
+      const file = put(raw);
+      let lookups = 0;
+      const result = await runMaintenanceRaw({
+        ...tick,
+        resolvePrNumber: () => {
+          lookups++;
+          return null;
+        },
+      });
+      expect(readFileSync(file, "utf8")).toBe(raw);
+      expect(lookups).toBe(0);
+      expect(result).toMatchObject({
+        errors: 1,
+        pendingResolved: 0,
+        pendingDropped: 0,
+        triggersRemoved: 1,
+        triggersRepaired: 1,
+        watchesEnsured: 1,
+        watchesRemoved: 0,
+      });
+      expect(dbListTriggers()).toMatchObject([
+        { name: "gh-follow:o/live#1", filter: ghFollowFilter("o/live", 1), cooldownMs: 0 },
+      ]);
+      expect(getWatch(orphan.id)).toEqual(orphan);
+      expect(getWatch(catalog.id)).toEqual(catalog);
+      const replacement = active("o/live").find((w) => w.id !== catalog.id)!;
+      expect(replacement.status).toBe("active");
+      expect(() => addPendingGhFollow(fresh)).toThrow();
+      expect(() => consumePendingGhFollows([expired])).toThrow();
+      expect(readFileSync(file, "utf8")).toBe(raw);
+      put(JSON.stringify([expired, fresh]));
+      const recovered = await runMaintenanceRaw({ ...tick, resolvePrNumber: () => null });
+      expect(recovered).toMatchObject({
+        errors: 0,
+        pendingDropped: 1,
+        triggersRepaired: 0,
+        watchesEnsured: 2,
+        watchesRemoved: 1,
+      });
+      expect(readPendingGhFollows()).toEqual([fresh]);
+      expect(getWatch(orphan.id)).toBeNull();
+      expect(getWatch(catalog.id)).toBeNull();
+      expect(active("o/live")).toEqual([replacement]);
+    });
+  }
+
+  it("rejects malformed rows anywhere before replacing a valid legacy or versioned entry", () => {
+    const [versioned] = addPendingGhFollow(fresh);
+    for (const invalid of [
+      null,
+      42,
+      [],
+      {},
+      missingDate,
+      { ...fresh, repo: "bad" },
+      { ...fresh, cwd: undefined },
+      { ...fresh, cwd: 5 },
+      { ...fresh, createdAt: null },
+      { ...fresh, createdAt: "1" },
+      { ...fresh, createdAt: -1 },
+      { ...fresh, revision: 42 },
+      { ...fresh, head: { owner: "o" } },
+      { ...fresh, source: { chatId: "C" } },
+      versioned,
+    ]) {
+      const raw = JSON.stringify([expired, invalid, versioned]);
+      const file = put(raw);
+      expect(() => readPendingGhFollows()).toThrow();
+      expect(() => addPendingGhFollow(fresh)).toThrow();
+      expect(() => consumePendingGhFollows([expired])).toThrow();
+      expect(readFileSync(file, "utf8")).toBe(raw);
+    }
+    const legacy = { ...fresh, cwd: null, extra: "preserved" };
+    put(JSON.stringify([legacy]));
+    expect(addPendingGhFollow(expired)[0]).toEqual(legacy);
+  });
+
+  it("preserves invalid UTF-8 even inside an otherwise valid field", async () => {
+    const file = put("[]");
+    const bytes = Buffer.from(JSON.stringify([fresh]));
+    bytes[bytes.indexOf("/repo") + 1] = 0xff;
+    writeFileSync(file, bytes);
+    const result = await runMaintenanceRaw({ ...tick, resolvePrNumber: () => null });
+    expect(result.errors).toBe(1);
+    expect(() => addPendingGhFollow(fresh)).toThrow();
+    expect(readFileSync(file)).toEqual(bytes);
+  });
+
+  it("repairs a missing producer after a read error and waits a tick to retire even if the file returns", async () => {
+    const orphan = await stale("o/orphan");
+    seedTriggers();
+    const result = await runMaintenanceRaw({
+      ...tick,
+      readPending: () => {
+        throw Object.assign(new Error("fixture read denied"), { code: "EACCES" });
+      },
+      listPrStates: () => {
+        put("[]");
+        return tick.listPrStates();
+      },
+    });
+    expect(result).toMatchObject({
+      errors: 1,
+      watchesEnsured: 1,
+      triggersRemoved: 1,
+      triggersRepaired: 1,
+      watchesRemoved: 0,
+    });
+    expect(active("o/live")).toHaveLength(1);
+    expect(getWatch(orphan.id)).toEqual(orphan);
+    expect(await runMaintenanceRaw(tick)).toMatchObject({ errors: 0, watchesRemoved: 1 });
+    expect(getWatch(orphan.id)).toBeNull();
+  });
+
+  it("rejects a malformed incoming replacement without changing the saved revision", () => {
+    addPendingGhFollow(fresh);
+    const file = join(stateDir!, "gh-follow/pending.json");
+    const before = readFileSync(file);
+    expect(() => addPendingGhFollow({ ...fresh, createdAt: Number.NaN })).toThrow();
+    expect(readFileSync(file)).toEqual(before);
+  });
+
+  for (const fault of ["reread", "write"]) {
+    it("keeps a completed registration and defers all retirement on failed consume " + fault, async () => {
+      getOrCreateSession("main", "main", stateDir!, { name: "main" });
+      const orphan = await stale("o/orphan");
+      const catalog = await stale("o/live");
+      const registering = await stale("o/new");
+      seedTriggers();
+      const original = JSON.stringify([expired, fresh]);
+      const file = put(original);
+      const attempt = {
+        ...tick,
+        resolvePrNumber: () => 42,
+        ensureFollow: async (
+          input: Parameters<typeof ensureGhWatchFollow>[0],
+          deps?: Parameters<typeof ensureGhWatchFollow>[1],
+        ) => {
+          const registered = await ensureGhWatchFollow(input, {
+            ...deps,
+            emitTriggersRefresh: tick.emitTriggersRefresh,
+          });
+          if (fault === "reread") put(mixed);
+          return registered;
+        },
+      };
+      const result = await runMaintenanceRaw({
+        ...attempt,
+        writePending:
+          fault === "write"
+            ? () => {
+                throw new Error("fixture write failed");
+              }
+            : undefined,
+      });
+      expect(result).toMatchObject({
+        errors: 1,
+        pendingResolved: 1,
+        pendingDropped: 0,
+        triggersRemoved: 1,
+        triggersRepaired: 1,
+        watchesEnsured: 2,
+        watchesRemoved: 0,
+      });
+      expect(readFileSync(file, "utf8")).toBe(fault === "write" ? original : mixed);
+      const saved = dbListTriggers().find((t) => t.name === "gh-follow:o/new#42")!;
+      expect(saved.replySession).toBe("main");
+      for (const selected of [orphan, catalog, registering]) expect(getWatch(selected.id)).toEqual(selected);
+      expect(active("o/new")).toHaveLength(2);
+      expect(active("o/live")).toHaveLength(2);
+      put(original);
+      const recovered = await runMaintenanceRaw({ ...tick, resolvePrNumber: () => 42 });
+      expect(recovered).toMatchObject({ errors: 0, pendingResolved: 1, pendingDropped: 1, watchesRemoved: 1 });
+      expect(readPendingGhFollows()).toEqual([]);
+      expect(
+        dbListTriggers()
+          .filter((t) => t.name === saved.name)
+          .map((t) => t.id),
+      ).toEqual([saved.id]);
+      for (const selected of [orphan, catalog, registering]) expect(getWatch(selected.id)).toBeNull();
+    });
+  }
+
+  for (const path of ["catalog", "orphan"]) {
+    it("latches the last locked " + path + " read failure through the tick", async () => {
+      const first = await stale("o/first");
+      const second = await stale("o/second");
+      if (path === "catalog") seedTriggers();
+      const old = path === "catalog" ? await stale("o/live") : undefined;
+      const file = put("[]");
+      const locked: boolean[] = [];
+      let reads = 0;
+      const result = await runMaintenanceRaw({
+        ...tick,
+        readPending: () => {
+          locked.push(getDb().inTransaction);
+          if (++reads === 2) put(mixed);
+          try {
+            return readPendingGhFollows();
+          } finally {
+            if (reads === 2) put("[]");
+          }
+        },
+      });
+      expect(result).toMatchObject({ errors: 1, watchesRemoved: 0 });
+      expect(locked).toEqual([false, true]);
+      expect(getWatch(first.id)).toEqual(first);
+      expect(getWatch(second.id)).toEqual(second);
+      if (old) expect(getWatch(old.id)).toEqual(old);
+      expect(readFileSync(file, "utf8")).toBe("[]");
+      expect((await runMaintenanceRaw(tick)).watchesRemoved).toBe(2);
+      if (old) expect(getWatch(old.id)).toBeNull();
+    });
+  }
+
+  it("blocks catalog retirement outside the sweep even if corruption starts during replacement", async () => {
+    const old = await stale("o/live");
+    const file = put("[]");
+    const producer = await ensureFollowWatchProducer("o/live", {
+      createWatch: async (input) => {
+        const replacement = await createWatch(input);
+        put(mixed);
+        return replacement;
+      },
+    });
+    expect(producer.ciWatchId).toBeTruthy();
+    expect(getWatch(old.id)).toEqual(old);
+    await observeGhBashCommand("gh pr create --repo o/live --head topic", { cwd: stateDir! }, { localOnly: true });
+    expect(getWatch(old.id)).toEqual(old);
+    expect(readFileSync(file, "utf8")).toBe(mixed);
+    put("[]");
+    expect((await ensureFollowWatchProducer("o/live")).ciWatchId).toBe(producer.ciWatchId);
+    expect(getWatch(old.id)).toBeNull();
+  });
+
+  it("counts only expirations actually consumed under the lock", async () => {
+    addPendingGhFollow(expired);
+    let reads = 0;
+    const result = await runMaintenance({
+      ...tick,
+      readPending: () => {
+        if (++reads === 2) addPendingGhFollow({ ...expired, createdAt: now });
+        return readPendingGhFollows();
+      },
+    });
+    expect(result.pendingDropped).toBe(0);
+    expect(readPendingGhFollows()).toMatchObject([{ ...expired, createdAt: now }]);
   });
 });
 
