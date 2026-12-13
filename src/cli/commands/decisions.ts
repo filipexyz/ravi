@@ -29,6 +29,7 @@ import {
 } from "../../decisions/service.js";
 import {
   decisionDeliveries,
+  decisionPresentationSummary,
   reconcileDecisionDeliveries,
   resetFailedDecisionDeliveries,
   validateDeliveryResolution,
@@ -96,6 +97,20 @@ const mutationSchema = z.object({
   deliveries: z.array(deliverySchema),
 });
 const detailSchema = mutationSchema.extend({
+  presentationSummary: z
+    .object({
+      revision: z.number(),
+      counts: z.object({
+        pending: z.number(),
+        sending: z.number(),
+        sent: z.number(),
+        closed: z.number(),
+        unknown: z.number(),
+        failed: z.number(),
+      }),
+      guidance: z.string().nullable(),
+    })
+    .nullable(),
   history: z.array(
     z.object({
       id: z.number(),
@@ -316,7 +331,12 @@ export class DecisionsCommands {
     return run(() => {
       const decision = requireVisibleDecision(id);
       return output(
-        { decision, deliveries: decisionDeliveries(id), history: decisionHistory(id) },
+        {
+          decision,
+          deliveries: decisionDeliveries(id),
+          history: decisionHistory(id),
+          presentationSummary: decisionPresentationSummary(decision),
+        },
         asJson,
         `${id} [${decision.status}] ${decision.ask}\n${decision.answer ?? "Waiting for an explicit answer."}\n${decisionDeliveries(
           id,

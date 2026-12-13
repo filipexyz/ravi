@@ -14236,6 +14236,18 @@ export type DecisionsShowReturn = {
     snapshot: string;
     type: string;
   }>;
+  presentationSummary: ({
+    counts: {
+      closed: number;
+      failed: number;
+      pending: number;
+      sending: number;
+      sent: number;
+      unknown: number;
+    };
+    guidance: string | null;
+    revision: number;
+  }) | null;
 };
 
 /** Input shape for `decisions.supersede`. */
@@ -19515,7 +19527,7 @@ export type PermissionsAllowReturn = {
     capability?: string;
     kind: string;
     message: string;
-    status: "planned" | "applied" | "unchanged";
+    status: "planned" | "applied" | "unchanged" | "blocked";
     target?: string;
   }>;
   profile: string;
@@ -19643,7 +19655,7 @@ export type PermissionsDenyReturn = {
     capability?: string;
     kind: string;
     message: string;
-    status: "planned" | "applied" | "unchanged";
+    status: "planned" | "applied" | "unchanged" | "blocked";
     target?: string;
   }>;
   profile: string;
@@ -20022,7 +20034,7 @@ export type PermissionsResolveReturn = {
     capability?: string;
     kind: string;
     message: string;
-    status: "planned" | "applied" | "unchanged";
+    status: "planned" | "applied" | "unchanged" | "blocked";
     target?: string;
   }>;
   profile: string;

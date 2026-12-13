@@ -97,7 +97,8 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   back. Because of it, a person's turn in an agent without
   break-glass is held below the agent too. The snapshot
   matcher honors `deny_*` before the admin shortcut and wildcards (an explicit,
-  non-wildcard capability for the exact object still allows it), and the Bash
+  non-wildcard capability for the exact object still allows it, so a named
+  executable written on the agent's ceiling runs in that turn), and the Bash
   PreToolUse hook honors it before the live executor ceiling, so the person gets
   neither system admin nor arbitrary commands. The contact's own capabilities
   count in full; turns with no contact actor (cron, trigger, agent-to-agent)
@@ -367,6 +368,88 @@ For denials recorded with `authorityMode=agent-identity`, `resolve` MUST infer
 `agent:<executorAgentId>` as the recurring target. When the denial also has
 `actorAuthorizationMode=user-overlay`, `resolve` MUST plan a chat-scoped grant
 for `contact:<actorId>` in the denied chat plus the executor agent ceiling.
+
+When the agent already reaches the asked capability only through a
+break-glass wildcard it holds (`admin:system:*`, `execute:executable:*`,
+explicitly or through its `full-access` profile), every
+path that ensures the agent ceiling follows one rule. Those paths all go
+through `ensureAgentCeilingCapability`: `allow --to agent:<id>`, the executor
+ceiling of `allow --to contact:<id> --agent`, `resolve`, and
+`applyPermissionGrant`. In the product today `applyPermissionGrant` is reached by
+the owner-approved `permissions request full-access` card, which grants
+`admin:system:*` (and raises the executor ceiling only when the approved plan
+says so); its `exact` intent is the helper's contract, exercised by tests.
+`allow` and `resolve` refuse any break-glass capability, a named admin entry
+included, with `FULL_ACCESS_APPROVAL_REQUIRED` before the ceiling is touched;
+their preview shows the message below.
+
+- An ordinary capability (`mutate:apps:run`, `use:app:<id>`) MUST be written as
+  an explicit entry: it outlives the break-glass and the inventory names its
+  source. While the break-glass is held, a turn reaches nothing new: the admin
+  shortcut already reached it. The one exception predates this rule: where the
+  agent's own `deny_*` withheld the capability, an explicit entry for the exact
+  object overrides that deny, as any explicit grant did before.
+- A named entry under a break-glass wildcard (`execute:executable:ssh`,
+  `admin:system:users`) MUST NOT be written. A person's turn holds the wildcard
+  back (`deny_*`) but lets an explicit, named entry through (see "Break-glass
+  never reaches a person"), so writing it would open that power to every person
+  with no chat grant who talks to the agent, whoever asked. The ceiling stays
+  unchanged and the operator is told why, in Portuguese, with the way to give
+  it to one person (the per-chat contact grant for a named executable; the
+  owner-approved `permissions request full-access` for a named admin entry);
+  the preview says the same.
+- A break-glass entry covers only itself when deciding "already includes"; the
+  identical explicit entry still counts, so it is never written twice.
+- The preview reports what the apply will do, item by item: it answers each
+  capability against the ceiling the apply will see at that item, counting what
+  earlier items of the same plan write, per agent, targets and executors alike.
+  A capability an earlier item covers is `unchanged` in the preview, as in the
+  apply, never promised as a write. When the batch carries break-glass,
+  `--apply` refuses it whole (`FULL_ACCESS_APPROVAL_REQUIRED`) and writes
+  nothing. Its preview answers each item against the ceiling as it is (no
+  planned write counts), marks `blocked` what the apply would otherwise write,
+  with a message that starts from that decision, and offers no apply command.
+  The owner-approved `permissions request full-access` is a separate request,
+  not the approval of this batch: it grants full access (`admin:system:*`) to a
+  person in a chat, and raises the executor ceiling only when its plan says so,
+  with the same `admin:system:*`. A `blocked` message says this batch does not
+  write the item and states what that separate request does to it, by the key
+  it would store: the same grant only for an `admin` contact grant in a chat;
+  an equivalent but separate entry for another admin spelling (`OWNER`,
+  `Admin.`) in a chat; never a chat-tag grant; an agent's `admin:system:*`
+  ceiling (target or executor) only when its approved plan names that agent as
+  the executor and says so; and never any other item. Every scope hint of such a preview (chat, thread,
+  chat tag, `--force`) says the batch stores nothing. A built-in admin profile (`allow admin`, and every spelling the CLI
+  reads as one: `Admin.`, `admin_`, `OWNER`) has no definition:
+  its profile operation is `unchanged` in the preview, as the upsert answers on
+  the approved path. Every agent of the plan, targets and `--agent` executors
+  (and the agent a `resolve` infers), must exist: a missing one stops the plan
+  (`AGENT_NOT_FOUND`) before any preview or write.
+- Every decision reads the capability in one spelling, the canonical one
+  (permission and type in lower case, as the break-glass classifier reads
+  them): a spelling variant is covered, denied or held back exactly as the
+  canonical entry, and only a real break-glass source explains a hold. What is
+  written, when something is, stays as asked. For "already includes" only,
+  presence counts before coverage: an entry stored exactly as asked is there,
+  even when the agent's own `deny_*` withholds it (a deny on an object `*`
+  holds against the explicit entry too); the repeat is `unchanged`, says the
+  deny still withholds it, writes nothing and keeps the deny. The request is
+  also read as asked: an entry stored in the same spelling (a variant pattern
+  before a variant name) covers it. Repeating a request is therefore
+  `unchanged` in the preview and the apply, with no new entry; the profile
+  definition named again with the same explicit capabilities, label and
+  description is not rewritten either, so the repeat writes nothing at all. A stored variant is never read in another spelling, so it never hides
+  a canonical request, which is still written.
+- Only explicit entries decide "already includes". The `full-access` profile
+  (which expands to the break-glass wildcards and to `use:skill:*`,
+  `use:tool:*`, `use:toolgroup:*`) only tells that break-glass reaches the
+  capability: an ordinary capability asked on a `full-access` agent is written
+  explicitly, so it survives the operator taking the profile away
+  (`ravi agents permissions <agent> bootstrap`). The message names where the
+  coverage came from: the profile, an explicit break-glass wildcard, or both.
+
+`ravi agents permissions <agent>` still sets a ceiling directly, including named
+executables; that path is outside this rule.
 
 Contact grants are chat-scoped (`--chat`, `--chat-tag`) or explicitly global
 (`--force`). They only narrow what the agent does for that contact; they are

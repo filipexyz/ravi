@@ -51,6 +51,20 @@ carries it.
 - A narrow executable grant (`execute:executable:git*`, `execute:executable:curl`)
   is not break-glass.
 
+A named executable (`execute:executable:ssh`) is not break-glass and can be
+granted without the operator's approval; a named admin entry
+(`admin:system:users`) is break-glass, like any `admin` on `system`. Either way,
+a grant never writes such a named entry on an agent whose break-glass wildcard
+above it actually reaches it (held explicitly or through `full-access`): in a
+person's turn the explicit entry would pass the wildcard's hold, opening it to
+every person with no chat grant (`permissions/agent-identity`). A spelling
+variant of the named entry (`Execute:executable:ssh`) gets the canonical
+entry's decision: held back by the same wildcard, covered by the same ordinary
+entry, never held back when no break-glass source reaches it. Where the agent's
+own `deny_*` withholds the named entry, the wildcard does not reach it, and a
+grant writes the explicit entry, as on `dev` before this rule; that case is
+left to a separate change.
+
 ## Rules
 
 - `ravi permissions allow --apply` (and `ravi permissions resolve --apply`, which

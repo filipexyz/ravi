@@ -3,9 +3,9 @@
  * into the Decisões tab, already narrowed to this app's account and instance IN THE QUERY, before any limit. A page of
  * another workspace's decisions can never push this workspace's out of the list or out of the counts.
  *
- * A decision belongs here when it was asked in a task, in a thread whose record is gone, or in a thread of this
+ * A decision belongs here when it was asked in a task or in a thread of this
  * account under one of this instance's names (slug or canonical id). A thread of another account or instance is
- * "elsewhere": never listed, only counted while open.
+ * "elsewhere": never listed, only counted while open. A thread with no record has no provable scope and is omitted.
  */
 
 import { decisionFromRow, type DecisionRow } from "../../decisions/store.js";
@@ -51,8 +51,9 @@ export function listSlackOwnerHomeDecisions(
   const from = `
     FROM decisions d
     LEFT JOIN slack_thread_lifecycle t ON d.origin_type = 'thread' AND t.request_id = d.origin_id
-    WHERE d.owner_type = 'human' AND d.owner_id = ?`;
-  const here = `(t.request_id IS NULL OR (t.account_id = ? AND t.instance_id IN (${names})))`;
+    WHERE d.owner_type = 'human' AND d.owner_id = ?
+      AND (d.origin_type = 'task' OR t.request_id IS NOT NULL)`;
+  const here = `(d.origin_type = 'task' OR (t.account_id = ? AND t.instance_id IN (${names})))`;
   const hereParams = [scope.accountId, ...instanceIds];
   const rows = (where: string, order: string, limit: number) =>
     (

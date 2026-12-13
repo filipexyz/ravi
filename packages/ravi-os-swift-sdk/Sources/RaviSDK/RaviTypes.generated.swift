@@ -17488,12 +17488,14 @@ public struct DecisionsShowReturn: Codable, Sendable {
   public var decision: RaviJSON
   public var deliveries: [RaviJSON]
   public var history: [RaviJSON]
+  public var presentationSummary: RaviJSON
 
-  public init(created: Bool? = nil, decision: RaviJSON, deliveries: [RaviJSON], history: [RaviJSON]) {
+  public init(created: Bool? = nil, decision: RaviJSON, deliveries: [RaviJSON], history: [RaviJSON], presentationSummary: RaviJSON) {
     self.created = created
     self.decision = decision
     self.deliveries = deliveries
     self.history = history
+    self.presentationSummary = presentationSummary
   }
 
   enum CodingKeys: String, CodingKey {
@@ -17501,6 +17503,7 @@ public struct DecisionsShowReturn: Codable, Sendable {
     case decision = "decision"
     case deliveries = "deliveries"
     case history = "history"
+    case presentationSummary = "presentationSummary"
   }
 }
 
