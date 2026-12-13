@@ -1,3 +1,4 @@
+import * as modelBrokerPlanning from "./model-broker-planning.js";
 import { RuntimePromptSubscription } from "./prompt-subscription.js";
 import { buildChannelTurnOrigin, buildSessionRelayTurnOrigin } from "./turn-origin.js";
 import { createRuntimeBootEpoch, createRuntimeTurnAttempt, getRuntimeTurnAttempt } from "./crash-recovery-store.js";
@@ -14,6 +15,7 @@ import {
 import { dbCompleteTask, dbCreateTask, dbDispatchTask } from "../tasks/task-db.js";
 import {
   dbGetDaemonRestartSessionSnapshot,
+  dbListEligibleDaemonRestartSessionSnapshots,
   dbHasDaemonRestartResumeDelivery,
   dbMarkDaemonRestartResumeDelivered,
   dbRecordDaemonRestartSessionSnapshot,
@@ -473,67 +475,100 @@ describe("a session whose start finds the credential pool empty", () => {
     });
   }
 
-  it.each([false, true])("retries a refused cold restart before ACK, exhausted=%s", async (exhausted) => {
-    const receipt = admittedRoot();
-    const state = () => "active" as const;
-    const dispatcher = heldDispatcher(state);
-    const subscription = retainedSubscription(dispatcher, state, [1, 1]);
-    const restartEpoch = "pool-race";
-    const now = Date.now();
-    dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: now });
-    dbRecordDaemonRestartSessionSnapshot({
-      restartEpoch,
-      sessionName: "main",
-      sessionKey: SESSION_KEY,
-      activity: "running",
-      nonIdle: true,
-      stoppedAt: now,
-      lastActivityAt: now,
-      metadata: { currentTurnPendingIds: [receipt] },
-      pendingMessages: [],
-    });
-    const wake = {
-      ...buildDaemonRestartResumePrompt({
+  it.each(["slot returns", "exhausted", "broker unavailable"])(
+    "retries a refused cold restart before ACK, %s",
+    async (mode) => {
+      const exhausted = mode === "exhausted";
+      const receipt = admittedRoot();
+      const state = () => "active" as const;
+      const dispatcher = heldDispatcher(state);
+      const subscription = retainedSubscription(dispatcher, state, [1, 1]);
+      const restartEpoch = "pool-race";
+      const now = Date.now();
+      dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: now });
+      dbRecordDaemonRestartSessionSnapshot({
         restartEpoch,
+        sessionName: "main",
         sessionKey: SESSION_KEY,
-        reason: "test",
-        mode: "verify_continue",
-      }),
-      _turnOrigin: liveRoot._turnOrigin,
-    };
-    const ack = mock(() => {});
-    const delivery = () => (subscription as any).dispatchPrompt("main", wake, { ack, info: { streamSequence: 52 } });
-    const start = dispatcher.startStreamingSession.bind(dispatcher);
-    const ids: string[] = [];
-    let accepted = 0;
-    // The subscription saw a free slot. Refuse the actual reservation until the final attempt.
-    spyOn(dispatcher as any, "hasRuntimeSessionPoolSlotForStart").mockReturnValue(false);
-    spyOn(dispatcher, "startStreamingSession").mockImplementation(async (name, prompt, options) => {
-      const messages = dispatcher.stashedMessages.get(name)!;
-      expect(messages.map((m) => m.message.content)).toEqual([wake.prompt]);
-      ids.push(messages[0]!.pendingId!);
-      if (exhausted || ids.length < 3) return start(name, prompt, options);
-      accepted++;
-    });
-    try {
-      await delivery();
-      expect(ids).toHaveLength(3);
-      expect(new Set(ids).size).toBe(1);
-      expect(ack).toHaveBeenCalledTimes(1);
-      await delivery();
-      expect(ack).toHaveBeenCalledTimes(2);
-      expect(ids).toHaveLength(3);
-      expect(accepted).toBe(exhausted ? 0 : 1);
-      expect(dispatcher.stashedMessages.has("main")).toBe(!exhausted);
-      const saved = listLocalInboxItems().filter(
-        (item) => item.sourceType === "runtime_start_rejected" && item.status === "open",
-      );
-      expect(saved).toHaveLength(exhausted ? 1 : 0);
-      if (exhausted) expect(saved[0]?.metadata).toMatchObject({ prompt: wake, providerHandoff: false });
-    } finally {
-      dispatcher.stopPoolReclaimer();
-    }
-  });
+        activity: "running",
+        nonIdle: true,
+        stoppedAt: now,
+        lastActivityAt: now,
+        metadata: { currentTurnPendingIds: [receipt] },
+        pendingMessages: [],
+      });
+      const wake = {
+        ...buildDaemonRestartResumePrompt({
+          restartEpoch,
+          sessionKey: SESSION_KEY,
+          reason: "test",
+          mode: "verify_continue",
+        }),
+        _turnOrigin: liveRoot._turnOrigin,
+      };
+      const ack = mock(() => {});
+      const nak = mock(() => {});
+      const delivery = () =>
+        (subscription as any).dispatchPrompt("main", wake, { ack, nak, info: { streamSequence: 52 } });
+      if (mode === "broker unavailable") {
+        const prior = createQueuedRuntimeUserMessage({ prompt: "earlier work" });
+        dispatcher.stashedMessages.set("main", [prior]);
+        const plan = spyOn(modelBrokerPlanning, "planRuntimeModelBrokerRoute").mockResolvedValue(undefined);
+        plan.mockRejectedValueOnce(new Error("temporary planning failure"));
+        const launch = spyOn(dispatcher, "startStreamingSession").mockResolvedValue();
+        try {
+          await delivery();
+          expect(nak).toHaveBeenCalledTimes(1);
+          expect(ack).not.toHaveBeenCalled();
+          expect(launch).not.toHaveBeenCalled();
+          expect(dispatcher.stashedMessages.get("main")).toEqual([prior]);
+          await delivery();
+          await delivery();
+          expect(ack).toHaveBeenCalledTimes(2);
+          expect(nak).toHaveBeenCalledTimes(1);
+          expect(plan).toHaveBeenCalledTimes(2);
+          expect(launch).toHaveBeenCalledTimes(1);
+          const queued = dispatcher.stashedMessages.get("main")!;
+          expect(queued[0]).toBe(prior);
+          expect(queued.map((m) => m.message.content)).toEqual(["earlier work", wake.prompt]);
+          expect(queued[1]?.launchPrompt?.[bootstrapBinding]?.dependency).toBe(receipt);
+        } finally {
+          dispatcher.stopPoolReclaimer();
+        }
+        return;
+      }
+      const start = dispatcher.startStreamingSession.bind(dispatcher);
+      const ids: string[] = [];
+      let accepted = 0;
+      // The subscription saw a free slot. Refuse the actual reservation until the final attempt.
+      spyOn(dispatcher as any, "hasRuntimeSessionPoolSlotForStart").mockReturnValue(false);
+      spyOn(dispatcher, "startStreamingSession").mockImplementation(async (name, prompt, options) => {
+        const messages = dispatcher.stashedMessages.get(name)!;
+        expect(messages.map((m) => m.message.content)).toEqual([wake.prompt]);
+        ids.push(messages[0]!.pendingId!);
+        if (exhausted || ids.length < 3) return start(name, prompt, options);
+        accepted++;
+      });
+      try {
+        await delivery();
+        expect(ids).toHaveLength(3);
+        expect(new Set(ids).size).toBe(1);
+        expect(ack).toHaveBeenCalledTimes(1);
+        await delivery();
+        expect(ack).toHaveBeenCalledTimes(2);
+        expect(ids).toHaveLength(3);
+        expect(accepted).toBe(exhausted ? 0 : 1);
+        expect(dispatcher.stashedMessages.has("main")).toBe(!exhausted);
+        const saved = listLocalInboxItems().filter(
+          (item) => item.sourceType === "runtime_start_rejected" && item.status === "open",
+        );
+        expect(saved).toHaveLength(exhausted ? 1 : 0);
+        if (exhausted) expect(saved[0]?.metadata).toMatchObject({ prompt: wake, providerHandoff: false });
+      } finally {
+        dispatcher.stopPoolReclaimer();
+      }
+    },
+  );
 
   it.each(["claimed", "applied", "closed", "close before yield", "other id", "other epoch"] as const)(
     "verifies an orphaned first turn without a shutdown snapshot, %s",
@@ -887,6 +922,7 @@ describe("a session whose start finds the credential pool empty", () => {
     "after tool",
     "after tool with successor",
     "after tool with queue retry",
+    "after tool with notice retry",
   ] as const)("keeps one authorized verification through a second restart, %s", async (phase) => {
     const receipt = admittedRoot();
     let closed = false;
@@ -980,7 +1016,10 @@ describe("a session whose start finds the credential pool empty", () => {
       if (afterTool) {
         const published: RuntimeLaunchPrompt[] = [];
         let failQueue = phase === "after tool with queue retry";
-        const publish = () =>
+        const retryNotice = phase === "after tool with notice retry";
+        const noticeIds: (string | undefined)[] = [];
+        const eligible = () => dbListEligibleDaemonRestartSessionSnapshots({ restartEpoch: "second" });
+        const publish = (saved = dbGetDaemonRestartSessionSnapshot("second", SESSION_KEY)!) =>
           deliverDaemonRestartSessionEvent(
             {
               sessionName: "main",
@@ -988,7 +1027,7 @@ describe("a session whose start finds the credential pool empty", () => {
               kind: "active",
               restartEpoch: "second",
               reason: "second",
-              snapshot: dbGetDaemonRestartSessionSnapshot("second", SESSION_KEY)!,
+              snapshot: saved,
             },
             {
               hasDelivery: dbHasDaemonRestartResumeDelivery,
@@ -999,7 +1038,11 @@ describe("a session whose start finds the credential pool empty", () => {
                 expect(attemptId).toBe("interrupted-verification");
                 return { kind: "notice", attempt: { attemptId } as never, fenceReason: "resume_loop" };
               },
-              publish: async (_name, payload) => {
+              publish: async (_name, payload, options) => {
+                if (withSuccessor && payload._daemonRestartResume?.noticeOnly) {
+                  noticeIds.push(options?.messageId);
+                  if (retryNotice && noticeIds.length === 1) throw new Error("notice connection refused");
+                }
                 if (failQueue && payload._daemonRestartResume?.pendingOnly)
                   throw new Error("queue publication refused");
                 published.push(payload);
@@ -1007,20 +1050,35 @@ describe("a session whose start finds the credential pool empty", () => {
             },
           );
         if (failQueue) {
-          expect((await publish()).status).toBe("failed");
+          expect((await publish()).status).toBe("partial");
           expect(dbHasDaemonRestartResumeDelivery("second", SESSION_KEY)).toBe(false);
           expect(dbGetDaemonRestartSessionSnapshot("second", SESSION_KEY)?.metadata?.loopNoticeDeliveredFor).toBe(
             "interrupted-verification",
           );
           failQueue = false;
         }
-        expect((await publish()).status).toBe("delivered");
+        if (retryNotice) {
+          expect((await publish()).status).toBe("partial");
+          expect(published).toHaveLength(1);
+          expect(published[0]!._daemonRestartResume?.pendingOnly).toBe(true);
+          expect(dbHasDaemonRestartResumeDelivery("second", SESSION_KEY)).toBe(true);
+          const remaining = eligible();
+          expect(remaining).toHaveLength(1);
+          expect(await publish(remaining[0])).toMatchObject({ status: "delivered", deliveryKind: "notice" });
+          expect(noticeIds[0]).toBeTruthy();
+          expect(noticeIds).toEqual([noticeIds[0], noticeIds[0]]);
+        } else {
+          expect((await publish()).status).toBe("delivered");
+        }
+        expect(eligible()).toHaveLength(0);
         expect((await publish()).status).toBe("already_delivered");
         expect(published).toHaveLength(withSuccessor ? 2 : 1);
-        expect(published[0]!._daemonRestartResume?.noticeOnly).toBe(true);
-        if (withSuccessor) expect(published[1]!._daemonRestartResume?.pendingOnly).toBe(true);
+        expect(published[retryNotice ? 1 : 0]!._daemonRestartResume?.noticeOnly).toBe(true);
+        if (withSuccessor) expect(published[retryNotice ? 0 : 1]!._daemonRestartResume?.pendingOnly).toBe(true);
         for (const payload of published) await second.handlePrompt("main", payload);
-        const expected = [published[0]!.prompt, ...(withSuccessor ? ["independent successor"] : [])];
+        const expected = published.map((payload) =>
+          payload._daemonRestartResume?.noticeOnly ? payload.prompt : "independent successor",
+        );
         expect(second.stashedMessages.get("main")?.map((message) => message.message.content)).toEqual(expected);
         for (const text of expected) {
           expect((await generator.next()).value?.message.content).toBe(text);

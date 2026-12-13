@@ -1345,23 +1345,12 @@ export class RuntimeSessionDispatcher {
     let existing = this.streamingSessions.get(sessionName);
     this.assertThreadAttentionRuntime(sessionName, prompt, existing);
     let daemonRestartMessages: RuntimeUserMessage[] | undefined;
-    let stagedRestart: RuntimeUserMessage[] | undefined;
     if (prompt._daemonRestartResume) {
-      const needsColdStartStash =
-        (!existing || existing.done) &&
-        !this.pendingStartSessions.has(sessionName) &&
-        !this.startingSessions.has(sessionName);
       const preparedRestart = this.prepareDaemonRestartResumePrompt(sessionName, prompt, sessionEntry);
       if (!preparedRestart) return;
       prompt = preparedRestart.prompt;
       daemonRestartMessages = preparedRestart.messages;
-      if (needsColdStartStash) {
-        // Until reservation succeeds the transport still owns this delivery.
-        // Remember only the objects inserted here, not unrelated stashed work.
-        const previousLength = this.stashedMessages.get(sessionName)?.length ?? 0;
-        const queued = appendUniqueRuntimeMessagesToStash(sessionName, daemonRestartMessages, this.stashedMessages);
-        stagedRestart = queued.slice(previousLength);
-      } else if (existing && !existing.done) {
+      if (existing && !existing.done) {
         // Keep every persisted atom on the live queue before any model/provider
         // restart decision. If the runtime must be replaced, the normal stash
         // path carries these exact atoms into the replacement session.
@@ -2115,6 +2104,14 @@ export class RuntimeSessionDispatcher {
         deliveryBarrierSource: prompt.deliveryBarrierSource ?? null,
       },
     });
+    // Keep cold inputs with the transport through broker planning. An unowned
+    // stash entry would suppress the redelivery after a preflight NAK.
+    let stagedRestart: RuntimeUserMessage[] | undefined;
+    if (daemonRestartMessages) {
+      const previousLength = this.stashedMessages.get(sessionName)?.length ?? 0;
+      const queued = appendUniqueRuntimeMessagesToStash(sessionName, daemonRestartMessages, this.stashedMessages);
+      stagedRestart = queued.slice(previousLength);
+    }
     try {
       await this.startStreamingSession(sessionName, prompt, { retainReleasedSlot });
     } catch (error) {

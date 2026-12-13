@@ -115,7 +115,7 @@ normative: false
 - Changes to graceful restart only consume the new safety evidence; they do not add an abrupt-crash classifier, sweep, or resume path.
 - The daemon-restart sweep covers turn attempts only. It does not recover durable prompt-queue rows or legacy session turns, does not replay any input, and does not run outside daemon boot.
 
-- Capture a verification interrupted after tool use with and without an independent successor. Pass the saved snapshot through the producer, dispatcher and generator. Expect one loop notice and, only when queued, one separate successor. Fail the queue publish once and reload the snapshot. The notice must not repeat and the session receipt must still be free for the queue.
+- Capture a verification interrupted after tool use with and without an independent successor. Pass the saved snapshot through the producer, dispatcher and generator. Expect one loop notice and, only when queued, one separate successor. Fail the queue publish once and reload the snapshot. The notice must not repeat and the session receipt must still be free for the queue. Reverse the failure and query the real eligibility ledger. A successful queue and failed notice must leave only the notice pending. Reuse the notice message ID on retry and verify that neither publication remains eligible.
 
 ## Commands
 

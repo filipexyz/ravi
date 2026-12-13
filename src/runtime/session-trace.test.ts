@@ -7649,7 +7649,9 @@ describe("runtime session trace instrumentation", () => {
         }
       })(),
     };
+    const stash = new Map<string, RuntimeUserMessage[]>();
     await runTraceLoop(streaming, handle, {
+      stashedMessages: stash,
       capacityRetryRuntime: {
         now: () => now,
         random: () => 0,
@@ -7663,7 +7665,7 @@ describe("runtime session trace instrumentation", () => {
         emitted.push({ topic, data });
       },
     });
-    return { attempts, waits, emitted, inputs, streaming, queued };
+    return { attempts, waits, emitted, inputs, streaming, queued, stash };
   }
 
   it("retries structured capacity once in the same session and completes the logical request", async () => {
@@ -7679,8 +7681,8 @@ describe("runtime session trace instrumentation", () => {
     expect(getSession(SESSION_KEY)?.providerSessionId).toBe("capacity-thread");
   });
 
-  it.each(["alone", "successor"])(
-    "retries the restored continuation after structured refusal and traces a duplicate, %s",
+  it.each(["alone", "successor", "after tool", "fatal tool"])(
+    "checks retry eligibility and duplicates for a restored continuation after structured refusal, %s",
     async (mode) => {
       updateSessionName(SESSION_KEY, SESSION_NAME);
       const root = {
@@ -7734,6 +7736,43 @@ describe("runtime session trace instrumentation", () => {
         const restored = restore()!;
         expect(restored.messages).toHaveLength(1);
         const restoredInput = restored.messages[0]!;
+        if (mode === "fatal tool") {
+          const result = await runCapacityScenario({
+            restoredInput,
+            beforeFailure: [
+              { type: "tool.started", toolUse: { id: "bash-oom", name: "Bash", input: {} } },
+              {
+                type: "tool.completed",
+                toolUseId: "bash-oom",
+                toolName: "Bash",
+                content: "Command failed with exit code 137\nKilled",
+                isError: true,
+              },
+            ],
+          });
+          expect(result.emitted.some((entry) => entry.data.type === "tool.fatal")).toBe(true);
+          expect(result.inputs).toEqual([wake.prompt]);
+          expect(result.waits).toEqual([]);
+          expect(result.stash.get(SESSION_NAME) ?? []).toEqual([]);
+          expect(restore()).toBeNull();
+          return;
+        }
+        if (mode === "after tool") {
+          const result = await runCapacityScenario({
+            restoredInput,
+            beforeFailure: [{ type: "tool.started", toolUse: { id: "already-ran", name: "Read", input: {} } }],
+          });
+          expect(result.inputs).toEqual([wake.prompt]);
+          expect(result.waits).toEqual([]);
+          expect(result.emitted.find((entry) => entry.data.type === "turn.failed")?.data.error).toBe(
+            PROVIDER_CAPACITY_UNSAFE_MESSAGE,
+          );
+          expect(restore()).toBeNull();
+          expect(
+            getRecentHistory(SESSION_NAME, 20).filter((e) => e.role === "user" && e.content === wake.prompt),
+          ).toHaveLength(1);
+          return;
+        }
         // A second copy might already be prepared when the winner reaches the adapter.
         const concurrent = restore()!.messages[0]!;
         const successor = createQueuedRuntimeUserMessage({
