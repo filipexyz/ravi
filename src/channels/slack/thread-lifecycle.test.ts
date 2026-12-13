@@ -541,7 +541,7 @@ describe("Slack thread lifecycle", () => {
     },
   );
 
-  it.each(["admitted", "admitted with supplement", "pending"])(
+  it.each(["admitted", "admitted with supplement", "pending", "pending unlinked"])(
     "bootstrap admission lets a human reply after closure without reopening, root=%s",
     async (mode) => {
       const fixture = seedPendingCreation();
@@ -573,8 +573,9 @@ describe("Slack thread lifecycle", () => {
                 waitingForBootstrap: saved.id,
               }).item
             : undefined;
-        const previous = mode === "pending" ? [] : [root];
-        if (mode !== "pending") {
+        const pending = mode.startsWith("pending");
+        const previous = pending ? [] : [root];
+        if (!pending) {
           await subscription.resumeRetainedStarts();
           expect(ran).toEqual([root]);
           expect(peekLocalInboxItem(saved.id)?.status).toBe("done");
@@ -595,7 +596,12 @@ describe("Slack thread lifecycle", () => {
         const fresh: RuntimeLaunchPrompt = {
           prompt: "new human request",
           deliveryBarrier: "after_response",
-          source: { channel: "slack", accountId: "a", chatId: "thread", actorType: "contact" },
+          source: {
+            channel: "slack",
+            accountId: "a",
+            chatId: "thread",
+            actorType: mode === "pending unlinked" ? "unknown" : "contact",
+          },
         };
         const ack = mock(() => {});
         await (subscription as any).dispatchPrompt(name, fresh, { ack, info: { streamSequence: 2 } });
@@ -606,7 +612,7 @@ describe("Slack thread lifecycle", () => {
         expect(ack).toHaveBeenCalledTimes(2);
         if (old) expect(peekLocalInboxItem(old.id)?.status).toBe("archived");
         expect(ran).toEqual([...previous, fresh]);
-        if (mode === "pending") expect(peekLocalInboxItem(saved.id)?.status).toBe("archived");
+        if (pending) expect(peekLocalInboxItem(saved.id)?.status).toBe("archived");
       } finally {
         events.mockRestore();
       }

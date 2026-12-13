@@ -125,8 +125,9 @@ export function retainedBootstrap(sessionKey: string) {
       WHERE y.item_id = e.item_id AND y.event_type = 'bootstrap_yielded'
         AND y.created_at BETWEEN ? AND ?
         AND json_extract(y.payload_json, '$.sessionKey') = ?
-        AND (json_extract(y.payload_json, '$.runId') = json_extract(e.payload_json, '$.bootstrapRunId')
-          OR json_extract(y.payload_json, '$.pendingId') = json_extract(e.payload_json, '$.bootstrapPendingId'))
+        AND CASE WHEN json_extract(e.payload_json, '$.bootstrapPendingId') IS NOT NULL
+          THEN json_extract(y.payload_json, '$.pendingId') = json_extract(e.payload_json, '$.bootstrapPendingId')
+          ELSE json_extract(y.payload_json, '$.runId') = json_extract(e.payload_json, '$.bootstrapRunId') END
     ) AS started FROM inbox_item_events e
     WHERE e.item_id = ? AND e.event_type = 'resume_resumed'
     ORDER BY e.rowid DESC LIMIT 1`)

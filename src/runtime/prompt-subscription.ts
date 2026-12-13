@@ -1,5 +1,7 @@
 import { DecisionDispatchRejectedError } from "../decisions/model.js";
 import { isDeepStrictEqual } from "node:util";
+import { dbGetDaemonRestartPendingMessages } from "../router/router-db.js";
+import type { RuntimeUserMessage } from "./host-session.js";
 import { getSessionByName } from "../router/sessions.js";
 import {
   findRejectedRuntimeStart,
@@ -29,7 +31,7 @@ import {
 } from "../omni/session-stream.js";
 import { isSqliteCapacityError, SQLITE_CAPACITY_USER_MESSAGE } from "../db/write-retry.js";
 import { logger } from "../utils/logger.js";
-import { bootstrapBinding, type RuntimeLaunchPrompt } from "./message-types.js";
+import { bootstrapBinding, isThreadAttentionPrompt, type RuntimeLaunchPrompt } from "./message-types.js";
 import { classifyTurnProvenance } from "./turn-provenance.js";
 import type { RuntimeSessionPoolSnapshot } from "./session-pool.js";
 import { formatUserFacingTurnFailure } from "./public-failure.js";
@@ -55,7 +57,7 @@ export interface RuntimePromptSubscriptionOptions {
   /** How often saved capacity refusals are retried; 0 disables the timer (tests drive it by hand). */
   retainedStartResumeIntervalMs?: number;
   markConsumerReady(): void;
-  handlePrompt(sessionName: string, prompt: RuntimeLaunchPrompt, supplement?: true): Promise<void>;
+  handlePrompt(sessionName: string, prompt: RuntimeLaunchPrompt, supplement?: string): Promise<void>;
 }
 
 export class RuntimePromptSubscription {
@@ -355,7 +357,8 @@ export class RuntimePromptSubscription {
       },
       runOnce: async (sessionName, prompt, item) => {
         await this.admitAndRun(sessionName, prompt, (accepted) => {
-          if (item.metadata.waitingForBootstrap) return this.options.handlePrompt(sessionName, accepted, true);
+          if (typeof item.metadata.waitingForBootstrap === "string")
+            return this.options.handlePrompt(sessionName, accepted, item.metadata.waitingForBootstrap);
           if (isBootstrap(accepted) && this.options.bootstrapState) {
             const state = this.options.bootstrapState(String(item.metadata.sessionKey), accepted);
             if (state === "unrelated") return this.options.handlePrompt(sessionName, accepted);
@@ -373,8 +376,8 @@ export class RuntimePromptSubscription {
           const key = getSessionByName(sessionName)?.sessionKey ?? sessionName;
           if (this.options.bootstrapState?.(key, prompt) === "unrelated") return;
           const bootstrapRunId = this.options.bootstrapRunId(sessionName, key);
-          if (bootstrapRunId) return { bootstrapRunId };
           const bootstrapPendingId = this.options.bootstrapHeldInput?.(sessionName, prompt);
+          if (bootstrapRunId) return { bootstrapRunId, bootstrapPendingId };
           if (bootstrapPendingId) return { bootstrapPendingId };
           throw new Error("Session bootstrap handoff not confirmed");
         }
@@ -486,8 +489,27 @@ export class RuntimePromptSubscription {
       const pending =
         !root.admitted &&
         !root.ended &&
-        (state !== "cancelled" || classifyTurnProvenance({ prompt }).origin !== "human");
-      if (bootstrap || pending || first) {
+        (state !== "cancelled" || !prompt.source || classifyTurnProvenance({ prompt }).background);
+      // A restart can carry the very input that the inbox is waiting for.
+      // Only a matching durable atom can wake it. Never run the wake text.
+      const restart = prompt._daemonRestartResume;
+      if (
+        !bootstrap &&
+        restart &&
+        !restart.noticeOnly &&
+        restart.sessionKey === sessionKey &&
+        !prompt._decisionDeliveryId &&
+        !prompt._taskAssignmentId &&
+        !isThreadAttentionPrompt(prompt) &&
+        dbGetDaemonRestartPendingMessages(restart.restartEpoch, sessionKey).some((raw) => {
+          const message = raw as RuntimeUserMessage | null;
+          return (
+            message?.bootstrapInput?.receipt === root.item.id && message.pendingId && message.pendingId === root.heldId
+          );
+        })
+      ) {
+        prompt = { ...prompt, _daemonRestartResume: { ...restart, pendingOnly: true } };
+      } else if (bootstrap || pending || first) {
         if (prompt._decisionDeliveryId) {
           // A decision owns its retry. Let its ledger validate the answer and record
           // a proven refusal before ACK, without creating a second recovery owner.

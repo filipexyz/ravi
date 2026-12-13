@@ -1,8 +1,10 @@
 import { RuntimePromptSubscription } from "./prompt-subscription.js";
 import { buildChannelTurnOrigin, buildSessionRelayTurnOrigin } from "./turn-origin.js";
 import { getRuntimeTurnAttempt } from "./crash-recovery-store.js";
-import { preserveRejectedRuntimeStart } from "./start-admission-inbox.js";
-import { listLocalInboxItems } from "../inbox/local-db.js";
+import { buildDaemonRestartResumePrompt } from "./daemon-restart-resume.js";
+import { dbUpsertDaemonRestartEpoch } from "../router/router-db.js";
+import { preserveRejectedRuntimeStart, retainedBootstrap } from "./start-admission-inbox.js";
+import { listLocalInboxItems, markLocalInboxItem } from "../inbox/local-db.js";
 import { bootstrapBinding, type RuntimeLaunchPrompt } from "./message-types.js";
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { writeCachedActorBinding } from "../cloud-auth/actor-bindings.js";
@@ -278,122 +280,272 @@ describe("a session whose start finds the credential pool empty", () => {
     }
   });
 
-  it.each([false, true])("checks the exact first input after a credential hold, cancelled=%s", async (cancel) => {
-    const credential = exhaustedClaudeCredential();
-    let cancelled = false;
-    const bootstrapState = () => (cancelled ? ("cancelled" as const) : ("active" as const));
-    const recovery = new RuntimeCrashRecoveryCoordinator({ instanceId: "fixture" });
-    recovery.start();
-    const dispatcher = heldDispatcher(bootstrapState, recovery);
-    const root: RuntimeLaunchPrompt = {
-      prompt: "Read only. Keep all processes intact.",
-      _turnOrigin: buildChannelTurnOrigin("session.bootstrap", { type: "agent", id: "main" }, "root-context"),
-      deliveryBarrier: "after_tool",
-    };
-    const follow: RuntimeLaunchPrompt = {
-      prompt: "include yesterday",
-      _turnOrigin: buildSessionRelayTurnOrigin("execute", { agentId: "helper" }),
-      deliveryBarrier: "after_response",
-    };
-    const saved = preserveRejectedRuntimeStart({ key: "root", sessionName: "main", prompt: root }).item;
-    preserveRejectedRuntimeStart({ key: "follow", sessionName: "main", prompt: follow, waitingForBootstrap: saved.id });
-    const ran: RuntimeLaunchPrompt[] = [];
-    const subscription = new RuntimePromptSubscription({
-      isRunning: () => true,
-      canAcceptPrompt: () => true,
-      getStreamingSessionCount: () => 0,
-      markConsumerReady: () => {},
-      bootstrapState,
-      bootstrapRunId: () => undefined,
-      bootstrapHeldInput: (name, prompt) => dispatcher.heldBootstrapInput(name, prompt),
-      handlePrompt: async (name, prompt) => {
-        ran.push(prompt[bootstrapBinding]?.original ?? prompt);
-        if (prompt.prompt === root.prompt) await dispatcher.handlePrompt(name, prompt);
-      },
-    });
-    try {
-      await subscription.resumeRetainedStarts();
-      expect(ran).toEqual([root]);
-      expect(dispatcher.credentialWaiter.has("main")).toBe(true);
-      const held = dispatcher.stashedMessages.get("main")![0]!;
-      expect(held.launchPrompt?._turnOrigin).toEqual(root._turnOrigin);
-      expect(held.message.content).toContain(root.prompt);
-      cancelled = cancel;
-      resetRuntimeCredentialHealth(credential);
-      const attempt = {
-        requestBlobSha256: "fixture",
+  it.each(["live", "retained", "cancel live", "cancel retained", "cancel relay", "cancel during prepare"])(
+    "rechecks a copied input on a live queue, %s",
+    async (mode) => {
+      let cancelled = false;
+      const bootstrapState = () => (cancelled ? ("cancelled" as const) : ("active" as const));
+      const dispatcher = heldDispatcher(bootstrapState);
+      const session = {
         sessionKey: SESSION_KEY,
         agentId: "main",
-        provider: "codex",
-        model: "test",
-        originKind: "agent" as const,
-        deliveryBarrier: "after_tool" as const,
+        traceRunId: "live",
+        currentModel: "sonnet",
+        queryHandle: { provider: "claude" },
+        pendingMessages: [],
+        starting: false,
+        done: false,
+        turnActive: false,
+        abortController: new AbortController(),
+        lastActivity: Date.now(),
+      } as unknown as RuntimeHostStreamingSession;
+      dispatcher.streamingSessions.set("main", session);
+      const root = { ...liveRoot, deliveryBarrier: "after_response" as const };
+      const relay = {
+        prompt: "old relay",
+        deliveryBarrier: "after_response" as const,
+        _turnOrigin: buildSessionRelayTurnOrigin("execute", { agentId: "helper" }),
       };
-      recovery.startTurnAttempt({ ...attempt, turnId: "other", runId: "unrelated", pendingIds: ["other"] });
-      await subscription.resumeRetainedStarts();
-      expect(ran).toEqual([root]);
-      // The fake provider consumes the actual waiter stash with the production generator.
-      const start = spyOn(dispatcher, "startStreamingSession").mockImplementation(async (sessionName, prompt) => {
-        expect(prompt._resumeStashedMessages).toBe(true);
-        const session = {
-          sessionKey: SESSION_KEY,
-          agentId: "main",
-          traceRunId: "recovery",
-          queryHandle: { provider: "codex" },
-          pendingMessages: [],
-          starting: false,
-          done: false,
-          turnActive: false,
-          abortController: new AbortController(),
-        } as unknown as RuntimeHostStreamingSession;
-        const generator = createRuntimeMessageGenerator({
-          sessionName,
-          session,
-          stashedMessages: dispatcher.stashedMessages,
-          traceTurnStart: ({ deliverableMessages }) => {
-            const row = recovery.startTurnAttempt({
-              ...attempt,
-              turnId: "first",
-              runId: "recovery",
-              pendingIds: deliverableMessages.map((m) => m.pendingId!),
-            });
-            return {
-              turnId: row.turnId,
-              startedAt: row.startedAt,
-              crashRecoveryAttemptId: row.attemptId,
-              userPromptSha256: "user",
-              systemPromptSha256: "system",
-              requestBlobSha256: "fixture",
-            };
-          },
-        });
-        const next = await generator.next();
-        expect(next.value?.message.content).toContain(root.prompt);
-        expect(getRuntimeTurnAttempt(session.currentCrashRecoveryAttemptId!)?.pendingIds).toEqual([held.pendingId!]);
+      const subscription = new RuntimePromptSubscription({
+        isRunning: () => true,
+        canAcceptPrompt: () => true,
+        getStreamingSessionCount: () => 1,
+        markConsumerReady: () => {},
+        bootstrapState,
+        bootstrapRunId: () => session.traceRunId,
+        handlePrompt: (name, prompt, dependency) => dispatcher.handlePrompt(name, prompt, dependency),
+      });
+      const retained = !mode.includes("live");
+      const prepared: string[] = [];
+      const aborted: string[] = [];
+      const generator = createRuntimeMessageGenerator({
+        sessionName: "main",
+        session,
+        stashedMessages: dispatcher.stashedMessages,
+        beforeTurnStart: ({ deliverableMessages }) => {
+          prepared.push(deliverableMessages[0]!.message.content);
+        },
+        traceTurnStart: async () => {
+          if (mode === "cancel during prepare" && !cancelled) {
+            cancelled = true;
+            session.pendingMessages.push(
+              createQueuedRuntimeUserMessage({
+                prompt: "fresh",
+                deliveryBarrier: "after_response",
+                source: { ...SOURCE, actorType: "contact" },
+              }),
+            );
+          }
+          return {
+            turnId: "fixture",
+            startedAt: Date.now(),
+            crashRecoveryAttemptId: "attempt",
+            userPromptSha256: "user",
+            systemPromptSha256: "system",
+            requestBlobSha256: "blob",
+          };
+        },
+        onBootstrapCancelled: (id) => {
+          aborted.push(id);
+        },
+      });
+      try {
+        if (retained) {
+          const saved = preserveRejectedRuntimeStart({ key: "root", sessionName: "main", prompt: root }).item;
+          preserveRejectedRuntimeStart({
+            key: "relay",
+            sessionName: "main",
+            prompt: relay,
+            waitingForBootstrap: saved.id,
+          });
+          await subscription.resumeRetainedStarts();
+        } else await dispatcher.handlePrompt("main", root);
+        expect(session.pendingMessages).toHaveLength(1);
+        expect(session.pendingMessages[0]?.launchPrompt?.[bootstrapBinding]?.original).toEqual(root);
+        if (mode === "cancel relay") {
+          expect((await generator.next()).value?.message.content).toContain(root.prompt);
+          expect(retainedBootstrap(SESSION_KEY)?.admitted).toBe(true);
+          await subscription.resumeRetainedStarts();
+          expect(session.pendingMessages.at(-1)?.retainedSupplement).toBe(true);
+          session.turnActive = false;
+          session.onTurnComplete?.();
+        }
+        const cancel = mode.startsWith("cancel");
+        cancelled = cancel && mode !== "cancel during prepare";
+        if (cancelled)
+          await dispatcher.handlePrompt("main", {
+            prompt: "fresh",
+            deliveryBarrier: "after_response",
+            source: { ...SOURCE, actorType: "contact" },
+          });
+        const input = await generator.next();
+        expect(input.value?.message.content).toContain(cancel ? "fresh" : root.prompt);
+        expect(prepared.some((text) => text.includes("old relay"))).toBe(false);
+        expect(aborted).toEqual(mode === "cancel during prepare" ? ["attempt"] : []);
+        if (retained) expect(retainedBootstrap(SESSION_KEY)?.admitted).toBe(!cancel || mode === "cancel relay");
+        expect(session.pendingMessages).toHaveLength(1);
+      } finally {
         session.done = true;
         session.turnActive = false;
         session.onTurnComplete?.();
-        expect((await generator.next()).done).toBe(true);
+        await generator.return(undefined);
+        dispatcher.stopPoolReclaimer();
+      }
+    },
+  );
+
+  it.each(["resume", "cancel", "restart", "archive", "closed restart"])(
+    "checks the exact first input after a credential hold, %s",
+    async (mode) => {
+      const restart = mode !== "resume" && mode !== "cancel";
+      const cancel = mode === "cancel" || mode === "archive" || mode === "closed restart";
+      const credential = exhaustedClaudeCredential();
+      let cancelled = false;
+      const bootstrapState = () => (cancelled ? ("cancelled" as const) : ("active" as const));
+      const recovery = new RuntimeCrashRecoveryCoordinator({ instanceId: "fixture" });
+      recovery.start();
+      let dispatcher = heldDispatcher(bootstrapState, recovery);
+      const root: RuntimeLaunchPrompt = {
+        prompt: "Read only. Keep all processes intact.",
+        _turnOrigin: buildChannelTurnOrigin("session.bootstrap", { type: "agent", id: "main" }, "root-context"),
+        deliveryBarrier: "after_tool",
+      };
+      const follow: RuntimeLaunchPrompt = {
+        prompt: "include yesterday",
+        _turnOrigin: buildSessionRelayTurnOrigin("execute", { agentId: "helper" }),
+        deliveryBarrier: "after_response",
+      };
+      const saved = preserveRejectedRuntimeStart({ key: "root", sessionName: "main", prompt: root }).item;
+      preserveRejectedRuntimeStart({
+        key: "follow",
+        sessionName: "main",
+        prompt: follow,
+        waitingForBootstrap: saved.id,
       });
-      expect(await dispatcher.credentialWaiter.check("main")).toBe("resumed");
-      if (cancel) {
-        expect(start).not.toHaveBeenCalled();
-        expect(dispatcher.stashedMessages.has("main")).toBe(false);
+      const ran: RuntimeLaunchPrompt[] = [];
+      const subscription = new RuntimePromptSubscription({
+        isRunning: () => true,
+        canAcceptPrompt: () => true,
+        getStreamingSessionCount: () => 0,
+        markConsumerReady: () => {},
+        bootstrapState,
+        bootstrapRunId: () => undefined,
+        bootstrapHeldInput: (name, prompt) => dispatcher.heldBootstrapInput(name, prompt),
+        handlePrompt: async (name, prompt) => {
+          if (prompt._daemonRestartResume) return dispatcher.handlePrompt(name, prompt);
+          ran.push(prompt[bootstrapBinding]?.original ?? prompt);
+          if (prompt.prompt === root.prompt) await dispatcher.handlePrompt(name, prompt);
+        },
+      });
+      try {
         await subscription.resumeRetainedStarts();
         expect(ran).toEqual([root]);
-        return;
+        expect(dispatcher.credentialWaiter.has("main")).toBe(true);
+        const held = dispatcher.stashedMessages.get("main")![0]!;
+        expect(held.launchPrompt?._turnOrigin).toEqual(root._turnOrigin);
+        expect(held.message.content).toContain(root.prompt);
+        const restartEpoch = "fixture-epoch";
+        if (restart) {
+          dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: Date.now() });
+          dispatcher.stopPoolReclaimer();
+          expect(dispatcher.recordDaemonRestartSnapshot({ restartEpoch, reason: "test" })).toBe(1);
+          dispatcher = heldDispatcher(bootstrapState, recovery);
+          expect(dispatcher.credentialWaiter.has("main")).toBe(false);
+          expect(dispatcher.stashedMessages.size).toBe(0);
+        }
+        if (mode === "archive") markLocalInboxItem(saved.id, "archived");
+        cancelled = mode === "cancel" || mode === "closed restart";
+        resetRuntimeCredentialHealth(credential);
+        const attempt = {
+          requestBlobSha256: "fixture",
+          sessionKey: SESSION_KEY,
+          agentId: "main",
+          provider: "codex",
+          model: "test",
+          originKind: "agent" as const,
+          deliveryBarrier: "after_tool" as const,
+        };
+        recovery.startTurnAttempt({ ...attempt, turnId: "other", runId: "unrelated", pendingIds: ["other"] });
+        await subscription.resumeRetainedStarts();
+        expect(ran).toEqual([root]);
+        // The fake provider consumes the actual waiter stash with the production generator.
+        const start = spyOn(dispatcher, "startStreamingSession").mockImplementation(async (sessionName, prompt) => {
+          expect(prompt._resumeStashedMessages).toBe(true);
+          const session = {
+            sessionKey: SESSION_KEY,
+            agentId: "main",
+            traceRunId: "recovery",
+            queryHandle: { provider: "codex" },
+            pendingMessages: [],
+            starting: false,
+            done: false,
+            turnActive: false,
+            abortController: new AbortController(),
+          } as unknown as RuntimeHostStreamingSession;
+          const generator = createRuntimeMessageGenerator({
+            sessionName,
+            session,
+            stashedMessages: dispatcher.stashedMessages,
+            traceTurnStart: ({ deliverableMessages }) => {
+              const row = recovery.startTurnAttempt({
+                ...attempt,
+                turnId: "first",
+                runId: "recovery",
+                pendingIds: deliverableMessages.map((m) => m.pendingId!),
+              });
+              return {
+                turnId: row.turnId,
+                startedAt: row.startedAt,
+                crashRecoveryAttemptId: row.attemptId,
+                userPromptSha256: "user",
+                systemPromptSha256: "system",
+                requestBlobSha256: "fixture",
+              };
+            },
+          });
+          const next = await generator.next();
+          expect(next.value?.message.content).toContain(root.prompt);
+          expect(next.value?.message.content).not.toContain("Daemon reiniciou");
+          expect(getRuntimeTurnAttempt(session.currentCrashRecoveryAttemptId!)?.pendingIds).toEqual([held.pendingId!]);
+          session.done = true;
+          session.turnActive = false;
+          session.onTurnComplete?.();
+          expect((await generator.next()).done).toBe(true);
+        });
+        if (restart) {
+          const wake = buildDaemonRestartResumePrompt({
+            restartEpoch,
+            reason: "test",
+            sessionKey: SESSION_KEY,
+            mode: "continue",
+          });
+          const ack = mock(() => {});
+          for (const seq of [4, 5]) {
+            await (subscription as any).dispatchPrompt("main", wake, { ack, info: { streamSequence: seq } });
+          }
+          expect(ack).toHaveBeenCalledTimes(2);
+        } else {
+          expect(await dispatcher.credentialWaiter.check("main")).toBe("resumed");
+        }
+        if (cancel) {
+          expect(start).not.toHaveBeenCalled();
+          expect(dispatcher.stashedMessages.has("main")).toBe(false);
+          await subscription.resumeRetainedStarts();
+          expect(ran).toEqual([root]);
+          return;
+        }
+        expect(start).toHaveBeenCalledTimes(1);
+        expect(start.mock.calls[0]![1]._turnOrigin).toEqual(root._turnOrigin);
+        await subscription.resumeRetainedStarts();
+        await subscription.resumeRetainedStarts();
+        expect(ran).toEqual([root, follow]);
+        expect(listLocalInboxItems().filter((item) => item.sourceType === "runtime_start_rejected")).toHaveLength(0);
+      } finally {
+        dispatcher.stopPoolReclaimer();
+        recovery.stopGracefully();
       }
-      expect(start).toHaveBeenCalledTimes(1);
-      expect(start.mock.calls[0]![1]._turnOrigin).toEqual(root._turnOrigin);
-      await subscription.resumeRetainedStarts();
-      await subscription.resumeRetainedStarts();
-      expect(ran).toEqual([root, follow]);
-      expect(listLocalInboxItems().filter((item) => item.sourceType === "runtime_start_rejected")).toHaveLength(0);
-    } finally {
-      dispatcher.stopPoolReclaimer();
-      recovery.stopGracefully();
-    }
-  });
+    },
+  );
 
   it("keeps every message sent while the failing start was running (none is lost)", async () => {
     exhaustedClaudeCredential();

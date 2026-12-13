@@ -17,6 +17,7 @@ import {
 } from "./host-session.js";
 import {
   bootstrapBinding,
+  CancelledBootstrapInput,
   retainedSupplement,
   type MessageActorMetadata,
   type RaviCommandPromptMetadata,
@@ -233,7 +234,7 @@ export function prepareRuntimeInterruptSuccessor(
     (message) => !isSameRuntimeTurnSurface(nextSource, message.launchPrompt?.source),
   );
   const sameSurfaceSuccessors = nextSurfaceIndex < 0 ? successors : successors.slice(0, nextSurfaceIndex);
-  const eligible = throughFirstSupplement(sameSurfaceSuccessors).filter(
+  const eligible = throughFirstSupplement(sessionName, sameSurfaceSuccessors).filter(
     (message) =>
       shouldInterruptRuntimeForIncoming(
         sessionName,
@@ -273,6 +274,7 @@ export function prepareRuntimeInterruptSuccessor(
           (message) =>
             message.pendingId !== undefined &&
             activePendingIds.has(message.pendingId) &&
+            !message.retainedSupplement &&
             // Handing a message to the provider stamps its delivery id; that does not make it a different stream.
             channelSteeringCompatibilityKey({ ...message, clientMessageId: undefined }) === compatibilityKey,
         );
@@ -500,19 +502,18 @@ export function getDeliverableRuntimeMessages(
   }
 
   const activeTaskByExemption = new Map<string, boolean>();
-  const releasable = throughFirstSupplement(session.pendingMessages).filter((message) =>
+  const hasTask = (name: string, exempt?: string) => {
+    const key = exempt ?? "__default__";
+    if (!activeTaskByExemption.has(key)) activeTaskByExemption.set(key, dbHasActiveTaskForSession(name, exempt));
+    return activeTaskByExemption.get(key) ?? false;
+  };
+  const releasable = throughFirstSupplement(sessionName, session.pendingMessages, hasTask).filter((message) =>
     canReleaseRuntimeDeliveryBarrier(
       sessionName,
       session,
       message.deliveryBarrier ?? DEFAULT_DELIVERY_BARRIER,
       message.taskBarrierTaskId,
-      (() => {
-        const key = message.taskBarrierTaskId ?? "__default__";
-        if (!activeTaskByExemption.has(key)) {
-          activeTaskByExemption.set(key, dbHasActiveTaskForSession(sessionName, message.taskBarrierTaskId));
-        }
-        return activeTaskByExemption.get(key) ?? false;
-      })(),
+      hasTask(sessionName, message.taskBarrierTaskId),
     ),
   );
   const deliverable = prioritizeHumanRuntimeMessages(releasable);
@@ -618,10 +619,19 @@ export function isCloneSeedRuntimeMessage(message: RuntimeUserMessage): boolean 
   }
 }
 
-// Apply the ordering boundary before eligibility, priority and batching. An
-// earlier supplement waiting on its own barrier must not be skipped.
-function throughFirstSupplement(messages: RuntimeUserMessage[]): RuntimeUserMessage[] {
-  const index = messages.findIndex((message) => message.retainedSupplement);
+// An active task may need its assignment or a reply to finish. Keep the
+// blocked relay in place, but let the ordinary barrier checks select that
+// input. A response/tool wait alone never lets a later message jump the queue.
+function throughFirstSupplement(
+  sessionName: string,
+  messages: RuntimeUserMessage[],
+  hasTask = dbHasActiveTaskForSession,
+): RuntimeUserMessage[] {
+  const index = messages.findIndex(
+    (message) =>
+      message.retainedSupplement &&
+      !(message.deliveryBarrier === "after_task" && hasTask(sessionName, message.taskBarrierTaskId)),
+  );
   return index < 0 ? messages : messages.slice(0, index + 1);
 }
 
@@ -921,6 +931,7 @@ export interface RuntimeMessageGeneratorOptions {
     error: string;
   }) => void | Promise<void>;
   onCapacityRetryCancelled?: (input: { deliverableMessages: RuntimeUserMessage[] }) => void | Promise<void>;
+  onBootstrapCancelled?: (attemptId: string) => void;
   beforeTurnStart?: (input: { deliverableMessages: RuntimeUserMessage[]; combinedPrompt: string }) => void;
   /** Release the host-owned authority when the physical turn settles or cannot start. */
   afterTurnEnd?: () => void;
@@ -1035,6 +1046,17 @@ function findRuntimeTurnSource(deliverable: RuntimeUserMessage[]): RuntimeMessag
   return [...deliverable].reverse().find((message) => message.launchPrompt)?.launchPrompt?.source;
 }
 
+// Only a producer/receipt veto is terminal. A storage error must propagate.
+export function isCurrentBootstrapInput(message: RuntimeUserMessage): boolean {
+  try {
+    message.launchPrompt?.[bootstrapBinding]?.validate?.();
+    return true;
+  } catch (error) {
+    if (!(error instanceof CancelledBootstrapInput)) throw error;
+    return false;
+  }
+}
+
 export async function* createRuntimeMessageGenerator({
   sessionName,
   session,
@@ -1043,6 +1065,7 @@ export async function* createRuntimeMessageGenerator({
   capacityRetryRuntime,
   onCapacityRetryExhausted,
   onCapacityRetryCancelled,
+  onBootstrapCancelled,
   beforeTurnStart,
   afterTurnEnd,
   transformTurnPrompt,
@@ -1058,6 +1081,10 @@ export async function* createRuntimeMessageGenerator({
   }
 
   while (!session.done) {
+    // Prune before priority, task barriers and opening a thread in beforeTurnStart.
+    if (session.pendingMessages.some((message) => message.launchPrompt?.[bootstrapBinding])) {
+      session.pendingMessages = session.pendingMessages.filter(isCurrentBootstrapInput);
+    }
     const deliverable = getDeliverableRuntimeMessages(sessionName, session);
 
     if (deliverable.length === 0) {
@@ -1154,6 +1181,12 @@ export async function* createRuntimeMessageGenerator({
       if (!session.currentTurnSuperseded) return;
       session.currentTurnSuperseded = false;
       session.interrupted = false;
+      continue;
+    }
+    if (!deliverable.every(isCurrentBootstrapInput)) {
+      discardRetryCohort();
+      session.turnActive = false;
+      session.currentTurnPendingIds = undefined;
       continue;
     }
     // Retain the previous physical turn's terminal latch across its queue drain
@@ -1321,6 +1354,22 @@ export async function* createRuntimeMessageGenerator({
           message.replay = false;
         }
       }
+      // Preparation may have yielded to closure or abandonment. The host must
+      // seal the unused attempt before a successor can take its place.
+      if (!deliverable.every(isCurrentBootstrapInput)) {
+        discardRetryCohort();
+        settlePromptTransform(sessionName, promptTransform, "release", "bootstrap cancelled");
+        if (session.currentCrashRecoveryAttemptId) {
+          if (!onBootstrapCancelled) return;
+          onBootstrapCancelled(session.currentCrashRecoveryAttemptId);
+          session.currentCrashRecoveryAttemptId = undefined;
+        }
+        session.currentTraceTurnId = undefined;
+        session.currentTurnPendingIds = undefined;
+        session.onTurnComplete = null;
+        session.turnActive = false;
+        continue;
+      }
       session.pendingCapacityRetry = undefined;
       session.capacityRetrySnapshotSaved = false;
       settlePromptTransform(sessionName, promptTransform, "commit");
@@ -1348,7 +1397,6 @@ export async function* createRuntimeMessageGenerator({
       for (const message of deliverable) {
         const binding = message.launchPrompt?.[bootstrapBinding];
         if (!binding) continue;
-        binding.validate?.();
         if (binding.receipt && session.currentCrashRecoveryAttemptId && session.traceRunId && message.pendingId) {
           recordLocalInboxSystemEvent(binding.receipt, "bootstrap_yielded", {
             sessionKey: session.sessionKey,

@@ -296,7 +296,7 @@ export class RaviBot {
     this.sessionDispatcher.wakeStreamingSessionIfDeliverable(sessionName);
   }
 
-  private async handlePrompt(sessionName: string, prompt: PromptMessage, supplement?: true): Promise<void> {
+  private async handlePrompt(sessionName: string, prompt: PromptMessage, supplement?: string): Promise<void> {
     await this.sessionDispatcher.handlePrompt(sessionName, prompt, supplement);
   }
 

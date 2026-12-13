@@ -18,6 +18,8 @@ import { interceptOwnerClaimPrompt } from "./owner-claim-intake.js";
 import { DecisionDispatchRejectedError } from "../decisions/model.js";
 import {
   bootstrapBinding,
+  type BootstrapInput,
+  CancelledBootstrapInput,
   retainedSupplement,
   isThreadAttentionPrompt,
   assertThreadAttentionSession,
@@ -77,6 +79,7 @@ import {
   prepareRuntimeInterruptSuccessor,
   pendingApprovalHoldNotice,
   pendingApprovalHoldNoticeTarget,
+  isCurrentBootstrapInput,
   shouldInterruptRuntimeForIncoming,
   type RuntimeInterruptSuccessorPreparation,
   wakeRuntimeSessionIfDeliverable,
@@ -347,13 +350,12 @@ export class RuntimeSessionDispatcher {
   // Host decoration and queueing shallow-copy the launch envelope. Match the
   // origin object by identity, never another request from the same authority.
   heldBootstrapInput(name: string, prompt: RuntimeLaunchPrompt): string | undefined {
-    if (!this.credentialWaiter.has(name)) return;
-    return this.stashedMessages
-      .get(name)
-      ?.find(
-        ({ launchPrompt }) =>
-          launchPrompt && isBootstrap(launchPrompt) && launchPrompt._turnOrigin === prompt._turnOrigin,
-      )?.pendingId;
+    const messages = this.credentialWaiter.has(name)
+      ? this.stashedMessages.get(name)
+      : this.streamingSessions.get(name)?.pendingMessages;
+    return messages?.find(
+      ({ launchPrompt }) => launchPrompt?.[bootstrapBinding]?.original._turnOrigin === prompt._turnOrigin,
+    )?.pendingId;
   }
 
   // A held bootstrap also belongs to its original lifecycle. Neither a new
@@ -667,7 +669,12 @@ export class RuntimeSessionDispatcher {
         nonIdle: snapshot.nonIdle,
         lastActivityAt: snapshot.lastActivityAt,
         stoppedAt: snapshot.stoppedAt,
-        pendingMessages: snapshot.pendingMessages,
+        pendingMessages: snapshot.pendingMessages.map((message) => {
+          const binding = message.launchPrompt?.[bootstrapBinding];
+          if (!binding) return message;
+          const { original, receipt, dependency } = binding;
+          return { ...message, bootstrapInput: { original, receipt, dependency } };
+        }),
         metadata: snapshot.metadata,
         recordedAt: stoppedAt,
       });
@@ -1122,8 +1129,13 @@ export class RuntimeSessionDispatcher {
     wakeRuntimeSessionIfDeliverable(sessionName, this.streamingSessions);
   }
 
-  async handlePrompt(sessionName: string, prompt: RuntimeLaunchPrompt, supplement?: true): Promise<void> {
-    if (supplement) prompt = { ...prompt, [retainedSupplement]: true };
+  async handlePrompt(sessionName: string, prompt: RuntimeLaunchPrompt, supplement?: string): Promise<void> {
+    if (supplement)
+      prompt = {
+        ...prompt,
+        [retainedSupplement]: true,
+        [bootstrapBinding]: { original: prompt, dependency: supplement },
+      };
     if (this.credentialWaiter.has(sessionName)) this.dropCancelledCredentialBootstrap(sessionName);
     // An owner claim code a person sends in a direct message is read here, before any agent
     // or debounce sees it (spec permissions/owner-claim). Everything else goes on untouched.
@@ -1185,6 +1197,8 @@ export class RuntimeSessionDispatcher {
     if (
       !prompt._decisionDeliveryId &&
       !prompt._taskAssignmentId &&
+      !prompt._daemonRestartResume &&
+      !isBootstrap(prompt) &&
       !prompt[retainedSupplement] &&
       !prompt[bootstrapBinding] &&
       !isThreadAttentionPrompt(prompt) &&
@@ -1330,22 +1344,13 @@ export class RuntimeSessionDispatcher {
       }
     }
     if (!prompt._resumeStashedMessages) {
-      if (isBootstrap(prompt) && this.options.bootstrapState) {
-        const binding = prompt[bootstrapBinding] ?? { original: prompt };
-        const original = binding.original;
-        const validate = () => {
-          const key = getSessionByName(sessionName)?.sessionKey ?? sessionName;
-          const state = this.options.bootstrapState?.(key, original);
-          if (state === "retired" || state === "cancelled") throw new Error("Session bootstrap was cancelled");
-          if (binding.receipt) {
-            const root = retainedBootstrap(key);
-            if (state !== "active" || root?.item.id !== binding.receipt || root.ended) {
-              throw new Error("Session bootstrap receipt no longer active");
-            }
-          }
-        };
-        prompt = { ...prompt, [bootstrapBinding]: { ...binding, validate } };
-      }
+      const input =
+        prompt[bootstrapBinding] ??
+        (isBootstrap(prompt) &&
+        this.options.bootstrapState?.(canonicalSessionKey ?? sessionName, prompt) !== "unrelated"
+          ? { original: prompt }
+          : undefined);
+      if (input && this.options.bootstrapState) prompt = this.bindBootstrapInput(sessionName, prompt, input);
       prompt = withSessionSurfaceHint(prompt);
     }
     const inheritedTaskBarrierTaskId = resolveInheritedTaskBindingTaskId({
@@ -2111,6 +2116,54 @@ export class RuntimeSessionDispatcher {
     });
   }
 
+  private bindBootstrapInput(name: string, prompt: RuntimeLaunchPrompt, input: BootstrapInput): RuntimeLaunchPrompt {
+    const { original, receipt, dependency } = input;
+    const validate = () => {
+      const key = getSessionByName(name)?.sessionKey ?? name;
+      const root = receipt || dependency ? retainedBootstrap(key) : null;
+      const state = this.options.bootstrapState?.(key, dependency && root ? root.prompt : original);
+      if (state === "retired" || state === "cancelled")
+        throw new CancelledBootstrapInput("Session bootstrap was cancelled");
+      if (receipt || dependency) {
+        if (
+          state !== "active" ||
+          !root ||
+          root.ended ||
+          (dependency ? root.receipt !== dependency || !root.admitted : root.item.id !== receipt)
+        ) {
+          throw new CancelledBootstrapInput("Session bootstrap receipt no longer active");
+        }
+      }
+    };
+    return {
+      ...prompt,
+      [bootstrapBinding]: { original, receipt, dependency, validate },
+      ...(dependency ? { [retainedSupplement]: true as const } : {}),
+    };
+  }
+
+  private restorePendingInput(name: string, key: string, message: RuntimeUserMessage): boolean {
+    const input = message.bootstrapInput;
+    if (!input) return !message.retainedSupplement;
+    const launch = message.launchPrompt;
+    if (!launch || !this.options.bootstrapState || (getSessionByName(name)?.sessionKey ?? name) !== key) return false;
+    if (input.receipt) {
+      const root = retainedBootstrap(key);
+      if (
+        !root ||
+        root.item.id !== input.receipt ||
+        root.admitted ||
+        root.ended ||
+        root.event !== "resume_resumed" ||
+        !message.pendingId ||
+        message.pendingId !== root.heldId
+      )
+        return false;
+    }
+    message.launchPrompt = this.bindBootstrapInput(name, launch, input);
+    return isCurrentBootstrapInput(message);
+  }
+
   private prepareDaemonRestartResumePrompt(
     sessionName: string,
     prompt: RuntimeLaunchPrompt,
@@ -2123,16 +2176,16 @@ export class RuntimeSessionDispatcher {
     }
 
     const sessionKey = restartResume.sessionKey ?? sessionEntry?.sessionKey ?? sessionName;
-    const pendingMessages = restartResume.noticeOnly
+    const saved = restartResume.noticeOnly
       ? []
       : normalizePersistedRuntimeMessages(dbGetDaemonRestartPendingMessages(restartResume.restartEpoch, sessionKey));
-    if (pendingMessages.length === 0 && restartResume.pendingOnly) {
+    const pendingMessages = saved.filter((message) => this.restorePendingInput(sessionName, sessionKey, message));
+    const pendingOnly = restartResume.pendingOnly || saved.some((message) => message.bootstrapInput);
+    if (pendingMessages.length === 0 && pendingOnly) {
       return null;
     }
 
-    const restored = restartResume.pendingOnly
-      ? pendingMessages
-      : [...pendingMessages, createQueuedRuntimeUserMessage(prompt)];
+    const restored = pendingOnly ? pendingMessages : [...pendingMessages, createQueuedRuntimeUserMessage(prompt)];
     // The restored texts were saved before (debounce, pending start) or after the app prompt hooks ran; the replay does
     // not run the apps again, but on an agent with a hook on every restored text goes under Ravi's header with a fresh
     // nonce and with its app fences neutralized (spec apps/hooks): no restored text passes for an app block.
@@ -2543,8 +2596,10 @@ export class RuntimeSessionDispatcher {
     reason: string,
     options: { retainReleasedSlot?: boolean; cutSource?: RuntimeLaunchPrompt["source"]; cutToolName?: string } = {},
   ): Promise<void> {
-    const stashed = this.stashedMessages.get(sessionName);
+    const stashed = this.stashedMessages.get(sessionName)?.filter(isCurrentBootstrapInput);
+    if (stashed) this.stashedMessages.set(sessionName, stashed);
     if (!stashed || stashed.length === 0) {
+      this.stashedMessages.delete(sessionName);
       return;
     }
 
@@ -4252,7 +4307,14 @@ function inferTaskIdFromDedicatedTaskSessionName(sessionName: string): string | 
 }
 
 function cloneRuntimeUserMessage(message: RuntimeUserMessage): RuntimeUserMessage {
-  return JSON.parse(JSON.stringify(message)) as RuntimeUserMessage;
+  const cloned = JSON.parse(JSON.stringify(message)) as RuntimeUserMessage;
+  // JSON isolates mutable transport data but omits host-only symbols.
+  if (cloned.launchPrompt && message.launchPrompt) {
+    const binding = message.launchPrompt[bootstrapBinding];
+    if (binding) cloned.launchPrompt[bootstrapBinding] = binding;
+    if (message.launchPrompt[retainedSupplement]) cloned.launchPrompt[retainedSupplement] = true;
+  }
+  return cloned;
 }
 
 /**

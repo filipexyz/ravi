@@ -10,6 +10,7 @@ import type { RuntimeCredentialAttemptBinding } from "./credential-types.js";
 import type { ProviderCapacityRetryState } from "./provider-capacity-retry.js";
 import type { SkillGatePersistedListener } from "./skill-gate.js";
 import type {
+  BootstrapInput,
   ChannelBackendPromptMetadata,
   MessageActorMetadata,
   ObservationPromptMetadata,
@@ -80,6 +81,8 @@ export interface RuntimeUserMessage extends RuntimePromptMessage {
   queuedAt?: number;
   /** Keep this supplement ahead of later arrivals through provider selection and restart. */
   retainedSupplement?: true;
+  /** Trusted restart snapshot only. The transport never supplies queue atoms. */
+  bootstrapInput?: BootstrapInput;
   /** Original work for a fresh continuation after yielding to another reply surface. */
   yieldedRequest?: string;
   /** Bounded capacity retry budget travels with this logical input across physical attempts. */

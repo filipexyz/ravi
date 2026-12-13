@@ -1,3 +1,5 @@
+import { dbBlockTask, dbCompleteTask, dbCreateTask, dbDispatchTask } from "../tasks/task-db.js";
+import { createIsolatedRaviState, cleanupIsolatedRaviState } from "../test/ravi-state.js";
 import { describe, expect, it } from "bun:test";
 import {
   canReleaseRuntimeDeliveryBarrier,
@@ -2149,3 +2151,43 @@ function surfacePrompt(prompt: string, channel: string, canonicalChatId: string,
     },
   };
 }
+
+describe("retained supplements and active tasks", () => {
+  it.each(["dispatched", "blocked"])(
+    "lets eligible input advance a %s task before an after_task supplement",
+    async (status) => {
+      const state = await createIsolatedRaviState("ravi-task-supplement-");
+      try {
+        const sessionName = "child";
+        const assignment = { sessionName, agentId: "main", assignedBy: "test" };
+        const { task } = dbCreateTask({ title: "Run assignment", instructions: "Wait for input" });
+        const relay = {
+          ...createQueuedRuntimeUserMessage({ prompt: "relay", deliveryBarrier: "after_task" }),
+          retainedSupplement: true as const,
+        };
+        const session = makeStreamingSession({ pendingMessages: [relay] });
+        dbDispatchTask(task.id, assignment);
+        if (status === "blocked") dbBlockTask(task.id, { ...assignment, message: "waiting" });
+        const progress = createQueuedRuntimeUserMessage(
+          status === "blocked"
+            ? {
+                prompt: "human",
+                source: { channel: "test", accountId: "a", chatId: "c", actorType: "contact" },
+                deliveryBarrier: "after_response",
+              }
+            : { prompt: "assignment", deliveryBarrier: "after_task", taskBarrierTaskId: task.id },
+        );
+        session.pendingMessages.push(progress);
+        expect(getDeliverableRuntimeMessages(sessionName, session).map((m) => m.pendingId)).toEqual([
+          progress.pendingId,
+        ]);
+        expect(session.pendingMessages.pop()).toBe(progress);
+        expect(getDeliverableRuntimeMessages(sessionName, session)).toEqual([]);
+        dbCompleteTask(task.id, { ...assignment, message: "done" });
+        expect(getDeliverableRuntimeMessages(sessionName, session)).toEqual([relay]);
+      } finally {
+        await cleanupIsolatedRaviState(state);
+      }
+    },
+  );
+});

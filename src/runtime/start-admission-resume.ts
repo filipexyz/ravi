@@ -43,7 +43,9 @@ export interface RetainedStartDecision {
   reason?: string;
 }
 
-export type BootstrapConfirmation = { bootstrapRunId: string } | { bootstrapPendingId: string };
+export type BootstrapConfirmation =
+  | { bootstrapRunId: string; bootstrapPendingId?: string }
+  | { bootstrapPendingId: string };
 
 export interface RetainedStartResumeDeps {
   now?(): number;

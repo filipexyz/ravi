@@ -1322,6 +1322,37 @@ async function buildRuntimeStartRequestInternal(
     restartNotices: options.restartNotices,
     onCapacityRetryExhausted: options.onCapacityRetryExhausted,
     onCapacityRetryCancelled: options.onCapacityRetryCancelled,
+    onBootstrapCancelled: (attemptId) => {
+      const completedAt = Date.now();
+      const reason = "bootstrap_cancelled_before_yield";
+      const attempt = crashRecovery.terminalizeTurnAttempt({
+        attemptId,
+        status: "aborted",
+        completedAt,
+        metadata: { terminalReason: reason, providerDelivered: false },
+      });
+      streamingSession.currentCrashRecoveryTerminal = {
+        status: "aborted",
+        completedAt,
+        startedTool: false,
+        materializedOutput: false,
+      };
+      recordTerminalTurnTrace({
+        sessionKey: dbSessionKey,
+        sessionName,
+        agentId: agent.id,
+        runId,
+        turnId: attempt.turnId,
+        provider: runtimeProviderId,
+        model: streamingSession.currentModel,
+        status: "aborted",
+        eventType: "turn.interrupted",
+        abortReason: reason,
+        startedAt: attempt.startedAt,
+        completedAt,
+        payloadJson: { providerDelivered: false },
+      });
+    },
     beforeTurnStart: (input) => {
       stopActiveContextLease?.();
       stopActiveContextLease = undefined;

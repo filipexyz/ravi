@@ -221,10 +221,18 @@ export const retainedSupplement = Symbol("retainedSupplement");
 /** Kept off the wire. Validate the original envelope, before host decoration. */
 export const bootstrapBinding = Symbol("bootstrapBinding");
 
+export interface BootstrapInput {
+  original: RuntimeLaunchPrompt;
+  receipt?: string;
+  dependency?: string;
+}
+
+export class CancelledBootstrapInput extends Error {}
+
 /** Prompt message structure */
 export interface PromptMessage {
   [retainedSupplement]?: true;
-  [bootstrapBinding]?: { original: RuntimeLaunchPrompt; receipt?: string; validate?: () => void };
+  [bootstrapBinding]?: BootstrapInput & { validate?: () => void };
   /** Trusted bridge producer reference; all authority is reloaded from its durable receipt. */
   _bridgeTurnId?: string;
   prompt: string;
