@@ -23862,6 +23862,7 @@ export type SessionsThreadConfigureReturn = {
       }) | null;
     };
     requestId: string;
+    rootIssue?: "refused" | "suppressed" | "unconfirmed" | "retrying" | "conflict";
     runtime: {
       effort: string;
       effortSource: string;
@@ -23997,6 +23998,7 @@ export type SessionsThreadSendReturn = {
       }) | null;
     };
     requestId: string;
+    rootIssue?: "refused" | "suppressed" | "unconfirmed" | "retrying" | "conflict";
     runtime: {
       effort: string;
       effortSource: string;
@@ -24139,6 +24141,7 @@ export type SessionsThreadsReturn = {
       }) | null;
     };
     requestId: string;
+    rootIssue?: "refused" | "suppressed" | "unconfirmed" | "retrying" | "conflict";
     runtime: {
       effort: string;
       effortSource: string;
