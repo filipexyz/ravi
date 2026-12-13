@@ -360,6 +360,8 @@ export interface DaemonRestartSessionEventDeps {
     sessionName: string;
     deliveryKind: DaemonRestartDeliveryKind;
     decisionReason: CrashRecoveryRestartResumeDecision["reason"];
+    /** A notice alongside a queued successor only receipts the interrupted attempt. */
+    separateNoticeAttemptId?: string;
   }): unknown;
   publish(sessionName: string, payload: DaemonRestartPrompt): Promise<void>;
   isTerminalTaskSession(sessionName: string, snapshot?: DaemonRestartSessionSnapshotRecord): boolean;
@@ -367,7 +369,7 @@ export interface DaemonRestartSessionEventDeps {
   /**
    * Judge the durable attempt a snapshot recorded as interrupted mid-action.
    * Without it, an unsafe snapshot keeps the notice-only path. The delivery
-   * ledger keeps this to one event per restart epoch and session.
+   * ledger reserves the session receipt for any independent queued work.
    */
   judgeInterruptedAttempt?(input: { attemptId: string }): RestartAttemptVerdict;
 }
@@ -456,6 +458,7 @@ export async function deliverDaemonRestartSessionEvent(
   let evidence: string[] = [];
   const snapshotAuthority = restoreRestartTurnAuthority(snapshot?.metadata?.[RESTART_TURN_AUTHORITY_METADATA_KEY]);
   let authority: RestartTurnAuthorityFields | undefined;
+  let loopNoticeAttemptId: string | undefined;
   const interruptedAttemptId =
     decision.reason === "unsafe_snapshot" || decision.reason === "pending_only"
       ? snapshotInterruptedAttemptId(snapshot)
@@ -473,6 +476,8 @@ export async function deliverDaemonRestartSessionEvent(
       authority = verdict.authority;
     } else if (verdict.kind === "notice" && !decision.publish) {
       decision = { mode: "skip", publish: false, reason: verdict.fenceReason };
+    } else if (verdict.kind === "notice" && verdict.fenceReason === "resume_loop" && decision.mode === "pending_only") {
+      loopNoticeAttemptId = interruptedAttemptId;
     }
   }
   if (decision.mode === "continue") {
@@ -523,6 +528,37 @@ export async function deliverDaemonRestartSessionEvent(
   }
 
   const source = deps.resolveSource(snapshot);
+  if (loopNoticeAttemptId && snapshot?.metadata?.loopNoticeDeliveredFor !== loopNoticeAttemptId) {
+    // The interrupted attempt and its independent successor have different
+    // owners. A failed notice must not swallow the queue, and a queue retry
+    // must not reissue a notice already recorded on the snapshot.
+    const notice = buildDaemonRestartNoticePrompt({
+      restartEpoch,
+      reason: input.reason,
+      sessionKey,
+      fenceReason: "resume_loop",
+      snapshotMetadata: snapshot?.metadata,
+      runtimeProvider,
+      resumedSessionNames: input.resumedSessionNames,
+    });
+    try {
+      await deps.publish(sessionName, withRestartTurnAuthority(notice, authority, source));
+      deps.markDelivered({
+        restartEpoch,
+        sessionKey,
+        sessionName,
+        deliveryKind: "notice",
+        decisionReason: "resume_loop",
+        separateNoticeAttemptId: loopNoticeAttemptId,
+      });
+    } catch (error) {
+      log.error("Could not deliver or record the restart loop notice; preserving independent pending work", {
+        ...logContext,
+        interruptedAttemptId,
+        error,
+      });
+    }
+  }
   payload = withRestartTurnAuthority(payload, authority, source);
 
   const eventContext = { ...logContext, deliveryKind, decisionReason: decision.reason };

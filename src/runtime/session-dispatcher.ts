@@ -1345,6 +1345,7 @@ export class RuntimeSessionDispatcher {
     let existing = this.streamingSessions.get(sessionName);
     this.assertThreadAttentionRuntime(sessionName, prompt, existing);
     let daemonRestartMessages: RuntimeUserMessage[] | undefined;
+    let stagedRestart: RuntimeUserMessage[] | undefined;
     if (prompt._daemonRestartResume) {
       const needsColdStartStash =
         (!existing || existing.done) &&
@@ -1355,7 +1356,11 @@ export class RuntimeSessionDispatcher {
       prompt = preparedRestart.prompt;
       daemonRestartMessages = preparedRestart.messages;
       if (needsColdStartStash) {
-        this.stashedMessages.set(sessionName, daemonRestartMessages.map(cloneRuntimeUserMessage));
+        // Until reservation succeeds the transport still owns this delivery.
+        // Remember only the objects inserted here, not unrelated stashed work.
+        const previousLength = this.stashedMessages.get(sessionName)?.length ?? 0;
+        const queued = appendUniqueRuntimeMessagesToStash(sessionName, daemonRestartMessages, this.stashedMessages);
+        stagedRestart = queued.slice(previousLength);
       } else if (existing && !existing.done) {
         // Keep every persisted atom on the live queue before any model/provider
         // restart decision. If the runtime must be replaced, the normal stash
@@ -2114,6 +2119,12 @@ export class RuntimeSessionDispatcher {
       await this.startStreamingSession(sessionName, prompt, { retainReleasedSlot });
     } catch (error) {
       if (error instanceof RuntimeStartCapacityError) {
+        if (stagedRestart?.length) {
+          const refused = new Set(stagedRestart);
+          const remaining = this.stashedMessages.get(sessionName)?.filter((message) => !refused.has(message));
+          if (remaining?.length) this.stashedMessages.set(sessionName, remaining);
+          else this.stashedMessages.delete(sessionName);
+        }
         // These atoms were consumed only to compose this attempt. Keep them for
         // the redelivered original, which has not entered the provider.
         if (consumedNotes.length) {
@@ -2326,12 +2337,19 @@ export class RuntimeSessionDispatcher {
         message.pendingId,
       );
       if (receipt.delivered()) return false;
+      // Only this host binding owns its handoff. A fresh transport copy
+      // gets a fresh binding, even if it arrived before the first pull.
       const validate = binding.validate;
+      let handedOff = false;
       binding.validate = () => {
         validate?.();
-        if (receipt.delivered()) throw new CancelledBootstrapInput("Restart input already delivered");
+        if (!handedOff && receipt.delivered()) throw new CancelledBootstrapInput("Restart input already delivered");
       };
-      binding.onRestartYield = receipt.commit;
+      binding.onRestartYield = () => {
+        if (handedOff) return;
+        receipt.commit();
+        handedOff = true;
+      };
       return true;
     });
     if (!restored.length || (rejected && !dependency && !heldFirst)) {

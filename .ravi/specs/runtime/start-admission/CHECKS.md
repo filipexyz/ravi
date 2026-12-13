@@ -43,3 +43,6 @@ Run focused tests with `RAVI_STATE_DIR` set to a disposable directory before Bun
 - Save two identical notes in a composed ordinary request and in a supplement. Archive the first or dismiss the second after the snapshot. Compare with neither removed. Check model input, the carrier text, ordered history by source ID and no further delivery. Close before restore and during asynchronous preparation. Only the ordinary request and independent text survive closure.
 
 - Archive one of two identical notes during preparation for each carrier. Check one drop trace per removed ID without text, the unused attempt reason, no repeated app hook, and delivery of the sibling once. Compare closing the generation during preparation with cancellation of an entire supplement.
+
+- Refuse a cold continuation at reservation after the subscription accepted it. Exercise a free slot on the last attempt and exhausted retries. Check the ACK, inbox, unchanged input ID and duplicate suppression.
+- In the trace host, reject the first pull with a structured pre-execution capacity error. Verify two pulls, one completion, one user history entry and one receipt. Reject both a previously prepared competing copy and a new publication. Archiving must still veto the original binding.

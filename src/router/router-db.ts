@@ -7788,9 +7788,28 @@ export function dbMarkDaemonRestartResumeDelivered(input: {
   sessionName?: string | null;
   deliveryKind: DaemonRestartDeliveryKind;
   decisionReason?: string | null;
+  separateNoticeAttemptId?: string;
   deliveredAt?: number;
 }): boolean {
   const deliveredAt = input.deliveredAt ?? Date.now();
+  // Keep the session delivery slot free until its pending queue is published.
+  if (input.separateNoticeAttemptId) {
+    const attemptId = input.separateNoticeAttemptId;
+    return executeWrite(
+      getDb(),
+      (database) =>
+        database
+          .prepare(`
+      UPDATE daemon_restart_session_snapshots
+         SET metadata_json = json_set(metadata_json, '$.loopNoticeDeliveredFor', ?), updated_at = ?
+       WHERE restart_epoch = ? AND session_key = ?
+         AND json_extract(metadata_json, '$.crashRecoveryAttemptId') = ?
+         AND json_extract(metadata_json, '$.loopNoticeDeliveredFor') IS NOT ?
+    `)
+          .run(attemptId, deliveredAt, input.restartEpoch, input.sessionKey, attemptId, attemptId).changes > 0,
+      { label: "daemon_restart_loop_notice_delivered" },
+    );
+  }
   return executeWrite(
     getDb(),
     (database) => {

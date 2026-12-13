@@ -185,7 +185,12 @@ export function hasIsolatedRuntimeTurnEnvelope(
   prompt:
     | Pick<
         RuntimeLaunchPrompt,
-        "_channelBackend" | "_turnOrigin" | "_cronRunId" | "_triggerAuthority" | "_observationNotice"
+        | "_channelBackend"
+        | "_turnOrigin"
+        | "_cronRunId"
+        | "_triggerAuthority"
+        | "_observationNotice"
+        | "_daemonRestartResume"
       >
     | null
     | undefined,
@@ -197,6 +202,8 @@ export function hasIsolatedRuntimeTurnEnvelope(
     // An observation notice is its own turn: batched with a person's message, the turn would take
     // one provenance for both (observer turns emit no observation events).
     prompt?._observationNotice !== undefined ||
+    // A loop notice must never lend its stop instruction to an independent successor.
+    prompt?._daemonRestartResume?.noticeOnly === true ||
     // A trigger fire that lends its owner's authority: no other prompt's text may share its turn.
     triggerAuthorityLendsOwner(prompt?._triggerAuthority)
   );

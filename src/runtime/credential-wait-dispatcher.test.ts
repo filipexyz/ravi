@@ -8,11 +8,17 @@ import {
 } from "./restart-turn-recovery.js";
 import {
   buildDaemonRestartResumePrompt,
-  buildDaemonRestartNoticePrompt,
+  deliverDaemonRestartSessionEvent,
   RESTART_TURN_AUTHORITY_METADATA_KEY,
 } from "./daemon-restart-resume.js";
 import { dbCompleteTask, dbCreateTask, dbDispatchTask } from "../tasks/task-db.js";
-import { dbRecordDaemonRestartSessionSnapshot, dbUpsertDaemonRestartEpoch } from "../router/router-db.js";
+import {
+  dbGetDaemonRestartSessionSnapshot,
+  dbHasDaemonRestartResumeDelivery,
+  dbMarkDaemonRestartResumeDelivered,
+  dbRecordDaemonRestartSessionSnapshot,
+  dbUpsertDaemonRestartEpoch,
+} from "../router/router-db.js";
 import { preserveRejectedRuntimeStart, retainedBootstrap, waitingBootstrapNotes } from "./start-admission-inbox.js";
 import { listSessionEventsForTest } from "../test/session-trace-events.js";
 import { getRecentHistory } from "../db.js";
@@ -454,8 +460,10 @@ describe("a session whose start finds the credential pool empty", () => {
   function retainedSubscription(
     dispatcher: RuntimeSessionDispatcher,
     bootstrapState: () => "active" | "cancelled" | "retired",
+    startCapacityRetryDelaysMs?: number[],
   ) {
     return new RuntimePromptSubscription({
+      startCapacityRetryDelaysMs,
       isRunning: () => true,
       canAcceptPrompt: () => true,
       getStreamingSessionCount: () => 0,
@@ -464,6 +472,68 @@ describe("a session whose start finds the credential pool empty", () => {
       handlePrompt: (name, prompt, dependency) => dispatcher.handlePrompt(name, prompt, dependency),
     });
   }
+
+  it.each([false, true])("retries a refused cold restart before ACK, exhausted=%s", async (exhausted) => {
+    const receipt = admittedRoot();
+    const state = () => "active" as const;
+    const dispatcher = heldDispatcher(state);
+    const subscription = retainedSubscription(dispatcher, state, [1, 1]);
+    const restartEpoch = "pool-race";
+    const now = Date.now();
+    dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: now });
+    dbRecordDaemonRestartSessionSnapshot({
+      restartEpoch,
+      sessionName: "main",
+      sessionKey: SESSION_KEY,
+      activity: "running",
+      nonIdle: true,
+      stoppedAt: now,
+      lastActivityAt: now,
+      metadata: { currentTurnPendingIds: [receipt] },
+      pendingMessages: [],
+    });
+    const wake = {
+      ...buildDaemonRestartResumePrompt({
+        restartEpoch,
+        sessionKey: SESSION_KEY,
+        reason: "test",
+        mode: "verify_continue",
+      }),
+      _turnOrigin: liveRoot._turnOrigin,
+    };
+    const ack = mock(() => {});
+    const delivery = () => (subscription as any).dispatchPrompt("main", wake, { ack, info: { streamSequence: 52 } });
+    const start = dispatcher.startStreamingSession.bind(dispatcher);
+    const ids: string[] = [];
+    let accepted = 0;
+    // The subscription saw a free slot. Refuse the actual reservation until the final attempt.
+    spyOn(dispatcher as any, "hasRuntimeSessionPoolSlotForStart").mockReturnValue(false);
+    spyOn(dispatcher, "startStreamingSession").mockImplementation(async (name, prompt, options) => {
+      const messages = dispatcher.stashedMessages.get(name)!;
+      expect(messages.map((m) => m.message.content)).toEqual([wake.prompt]);
+      ids.push(messages[0]!.pendingId!);
+      if (exhausted || ids.length < 3) return start(name, prompt, options);
+      accepted++;
+    });
+    try {
+      await delivery();
+      expect(ids).toHaveLength(3);
+      expect(new Set(ids).size).toBe(1);
+      expect(ack).toHaveBeenCalledTimes(1);
+      await delivery();
+      expect(ack).toHaveBeenCalledTimes(2);
+      expect(ids).toHaveLength(3);
+      expect(accepted).toBe(exhausted ? 0 : 1);
+      expect(dispatcher.stashedMessages.has("main")).toBe(!exhausted);
+      const saved = listLocalInboxItems().filter(
+        (item) => item.sourceType === "runtime_start_rejected" && item.status === "open",
+      );
+      expect(saved).toHaveLength(exhausted ? 1 : 0);
+      if (exhausted) expect(saved[0]?.metadata).toMatchObject({ prompt: wake, providerHandoff: false });
+    } finally {
+      dispatcher.stopPoolReclaimer();
+    }
+  });
 
   it.each(["claimed", "applied", "closed", "close before yield", "other id", "other epoch"] as const)(
     "verifies an orphaned first turn without a shutdown snapshot, %s",
@@ -761,146 +831,200 @@ describe("a session whose start finds the credential pool empty", () => {
     }
   });
 
-  it.each(["queued", "starting", "replay", "other turn", "pending only", "closed", "archived", "after tool"] as const)(
-    "keeps one authorized verification through a second restart, %s",
-    async (phase) => {
-      const receipt = admittedRoot();
-      let closed = false;
-      const state = () => (closed ? ("cancelled" as const) : ("active" as const));
-      const first = heldDispatcher(state);
-      const second = heldDispatcher(state);
-      const start = spyOn(first, "startStreamingSession").mockResolvedValue();
-      const resume = spyOn(second, "startStreamingSession").mockResolvedValue();
-      const now = Date.now();
-      const snapshot = {
-        sessionName: "main",
-        sessionKey: SESSION_KEY,
-        activity: "running",
-        nonIdle: true,
-        lastActivityAt: now,
-        stoppedAt: now,
+  it.each([
+    "queued",
+    "starting",
+    "replay",
+    "other turn",
+    "pending only",
+    "closed",
+    "archived",
+    "after tool",
+    "after tool with successor",
+    "after tool with queue retry",
+  ] as const)("keeps one authorized verification through a second restart, %s", async (phase) => {
+    const receipt = admittedRoot();
+    let closed = false;
+    const state = () => (closed ? ("cancelled" as const) : ("active" as const));
+    const first = heldDispatcher(state);
+    const second = heldDispatcher(state);
+    const start = spyOn(first, "startStreamingSession").mockResolvedValue();
+    const resume = spyOn(second, "startStreamingSession").mockResolvedValue();
+    const now = Date.now();
+    const snapshot = {
+      sessionName: "main",
+      sessionKey: SESSION_KEY,
+      activity: "running",
+      nonIdle: true,
+      lastActivityAt: now,
+      stoppedAt: now,
+    };
+    const session = {
+      sessionKey: SESSION_KEY,
+      agentId: "main",
+      queryHandle: { provider: "codex" },
+      pendingMessages: [],
+      starting: false,
+      turnActive: false,
+      done: false,
+      abortController: new AbortController(),
+    } as unknown as RuntimeHostStreamingSession;
+    const generator = createRuntimeMessageGenerator({
+      sessionName: "main",
+      session,
+      stashedMessages: second.stashedMessages,
+    });
+    try {
+      const original = {
+        ...buildDaemonRestartResumePrompt({
+          restartEpoch: "first",
+          sessionKey: SESSION_KEY,
+          reason: "first",
+          mode: "verify_continue",
+          taskBarrierTaskId: "interrupted-task",
+          evidence: ["original evidence"],
+        }),
+        _turnOrigin: liveRoot._turnOrigin,
       };
-      const session = {
-        sessionKey: SESSION_KEY,
-        agentId: "main",
-        queryHandle: { provider: "codex" },
+      dbUpsertDaemonRestartEpoch({ restartEpoch: "first", reason: "test", createdAt: now });
+      dbRecordDaemonRestartSessionSnapshot({
+        ...snapshot,
+        restartEpoch: "first",
+        metadata: { currentTurnPendingIds: [receipt] },
         pendingMessages: [],
-        starting: false,
-        turnActive: false,
-        done: false,
-        abortController: new AbortController(),
-      } as unknown as RuntimeHostStreamingSession;
-      const generator = createRuntimeMessageGenerator({
-        sessionName: "main",
-        session,
-        stashedMessages: second.stashedMessages,
       });
-      try {
-        const original = {
-          ...buildDaemonRestartResumePrompt({
-            restartEpoch: "first",
-            sessionKey: SESSION_KEY,
-            reason: "first",
-            mode: "verify_continue",
-            taskBarrierTaskId: "interrupted-task",
-            evidence: ["original evidence"],
-          }),
-          _turnOrigin: liveRoot._turnOrigin,
-        };
-        dbUpsertDaemonRestartEpoch({ restartEpoch: "first", reason: "test", createdAt: now });
+      await first.handlePrompt("main", original);
+      expect(start).toHaveBeenCalledTimes(1);
+      const previous = first.stashedMessages.get("main")![0]!;
+      expect(previous.launchPrompt?.[bootstrapBinding]?.dependency).toBe(receipt);
+      dbUpsertDaemonRestartEpoch({ restartEpoch: "second", reason: "test", createdAt: now });
+      const afterTool = phase.startsWith("after tool");
+      const withSuccessor = afterTool && phase !== "after tool";
+      if (afterTool) {
+        first.stashedMessages.delete("main");
+        first.streamingSessions.set("main", {
+          ...session,
+          turnActive: true,
+          pendingMessages: withSuccessor
+            ? [
+                previous,
+                createQueuedRuntimeUserMessage({ prompt: "independent successor", deliveryBarrier: "after_response" }),
+              ]
+            : [previous],
+          currentTurnPendingIds: [previous.pendingId!],
+          currentTurnToolStarted: true,
+          currentCrashRecoveryAttemptId: "interrupted-verification",
+        });
+        expect(first.recordDaemonRestartSnapshot({ restartEpoch: "second", reason: "test" })).toBe(1);
+      } else if (phase === "replay" || phase === "other turn") {
         dbRecordDaemonRestartSessionSnapshot({
           ...snapshot,
-          restartEpoch: "first",
-          metadata: { currentTurnPendingIds: [receipt] },
-          pendingMessages: [],
-        });
-        await first.handlePrompt("main", original);
-        expect(start).toHaveBeenCalledTimes(1);
-        const previous = first.stashedMessages.get("main")![0]!;
-        expect(previous.launchPrompt?.[bootstrapBinding]?.dependency).toBe(receipt);
-        dbUpsertDaemonRestartEpoch({ restartEpoch: "second", reason: "test", createdAt: now });
-        const afterTool = phase === "after tool";
-        if (afterTool) {
-          first.stashedMessages.delete("main");
-          first.streamingSessions.set("main", {
-            ...session,
+          restartEpoch: "second",
+          metadata: {
             turnActive: true,
-            pendingMessages: [previous],
-            currentTurnPendingIds: [previous.pendingId!],
-            currentTurnToolStarted: true,
-            currentCrashRecoveryAttemptId: "interrupted-verification",
-          });
-          expect(first.recordDaemonRestartSnapshot({ restartEpoch: "second", reason: "test" })).toBe(1);
-        } else if (phase === "replay" || phase === "other turn") {
-          dbRecordDaemonRestartSessionSnapshot({
-            ...snapshot,
-            restartEpoch: "second",
-            metadata: {
-              turnActive: true,
-              currentTurnPendingIds: [phase === "replay" ? previous.pendingId : "another"],
-            },
-            pendingMessages: [{ ...previous, bootstrapInput: { original, dependency: receipt } }],
-          });
-        } else {
-          if (phase === "starting") first.inFlightStartPrompts.set("main", start.mock.calls[0]![1]);
-          expect(first.recordDaemonRestartSnapshot({ restartEpoch: "second", reason: "test" })).toBe(1);
-        }
-        closed = phase === "closed";
-        if (phase === "archived") markLocalInboxItem(receipt, "archived");
-        const wake = afterTool
-          ? buildDaemonRestartNoticePrompt({
-              restartEpoch: "second",
+            currentTurnPendingIds: [phase === "replay" ? previous.pendingId : "another"],
+          },
+          pendingMessages: [{ ...previous, bootstrapInput: { original, dependency: receipt } }],
+        });
+      } else {
+        if (phase === "starting") first.inFlightStartPrompts.set("main", start.mock.calls[0]![1]);
+        expect(first.recordDaemonRestartSnapshot({ restartEpoch: "second", reason: "test" })).toBe(1);
+      }
+      closed = phase === "closed";
+      if (phase === "archived") markLocalInboxItem(receipt, "archived");
+      if (afterTool) {
+        const published: RuntimeLaunchPrompt[] = [];
+        let failQueue = phase === "after tool with queue retry";
+        const publish = () =>
+          deliverDaemonRestartSessionEvent(
+            {
+              sessionName: "main",
               sessionKey: SESSION_KEY,
+              kind: "active",
+              restartEpoch: "second",
               reason: "second",
-              fenceReason: "resume_loop",
-            })
-          : {
-              ...buildDaemonRestartResumePrompt({
-                restartEpoch: "second",
-                sessionKey: SESSION_KEY,
-                reason: "second",
-                mode: phase === "pending only" ? "pending_only" : "continue",
-                evidence: ["second action"],
-                taskBarrierTaskId: "interrupted-task",
-              }),
-            };
-        await second.handlePrompt("main", wake);
-        if (closed || phase === "archived") {
-          expect(resume).not.toHaveBeenCalled();
-          expect(second.stashedMessages.has("main")).toBe(false);
-          return;
+              snapshot: dbGetDaemonRestartSessionSnapshot("second", SESSION_KEY)!,
+            },
+            {
+              hasDelivery: dbHasDaemonRestartResumeDelivery,
+              markDelivered: dbMarkDaemonRestartResumeDelivered,
+              isTerminalTaskSession: () => false,
+              resolveSource: () => undefined,
+              judgeInterruptedAttempt: ({ attemptId }) => {
+                expect(attemptId).toBe("interrupted-verification");
+                return { kind: "notice", attempt: { attemptId } as never, fenceReason: "resume_loop" };
+              },
+              publish: async (_name, payload) => {
+                if (failQueue && payload._daemonRestartResume?.pendingOnly)
+                  throw new Error("queue publication refused");
+                published.push(payload);
+              },
+            },
+          );
+        if (failQueue) {
+          expect((await publish()).status).toBe("failed");
+          expect(dbHasDaemonRestartResumeDelivery("second", SESSION_KEY)).toBe(false);
+          expect(dbGetDaemonRestartSessionSnapshot("second", SESSION_KEY)?.metadata?.loopNoticeDeliveredFor).toBe(
+            "interrupted-verification",
+          );
+          failQueue = false;
         }
-        expect(resume).toHaveBeenCalledTimes(1);
-        const queued = second.stashedMessages.get("main")!;
-        if (afterTool) {
-          expect(queued.map((message) => message.message.content)).toEqual([wake.prompt]);
-          expect(queued[0]?.launchPrompt?._daemonRestartResume?.noticeOnly).toBe(true);
-          expect((await generator.next()).value?.message.content).toBe(wake.prompt);
-          return;
-        }
-        expect(queued[0]?.pendingId).toBe(previous.pendingId);
-        expect(queued[0]?.launchPrompt?.[bootstrapBinding]?.dependency).toBe(receipt);
-        expect(queued[0]?.launchPrompt?._turnOrigin).toEqual(liveRoot._turnOrigin);
-        expect(queued[0]?.taskBarrierTaskId).toBe("interrupted-task");
-        const expected = phase === "other turn" ? [original.prompt, wake.prompt] : [original.prompt];
-        expect(queued.map((message) => message.message.content)).toEqual(expected);
-        for (const content of expected) {
-          expect((await generator.next()).value?.message.content).toBe(content);
+        expect((await publish()).status).toBe("delivered");
+        expect((await publish()).status).toBe("already_delivered");
+        expect(published).toHaveLength(withSuccessor ? 2 : 1);
+        expect(published[0]!._daemonRestartResume?.noticeOnly).toBe(true);
+        if (withSuccessor) expect(published[1]!._daemonRestartResume?.pendingOnly).toBe(true);
+        for (const payload of published) await second.handlePrompt("main", payload);
+        const expected = [published[0]!.prompt, ...(withSuccessor ? ["independent successor"] : [])];
+        expect(second.stashedMessages.get("main")?.map((message) => message.message.content)).toEqual(expected);
+        for (const text of expected) {
+          expect((await generator.next()).value?.message.content).toBe(text);
           session.turnActive = false;
           session.onTurnComplete?.();
         }
         session.done = true;
         expect((await generator.next()).done).toBe(true);
         expect(session.pendingMessages).toHaveLength(0);
-      } finally {
-        session.done = true;
-        session.onTurnComplete?.();
-        await generator.return(undefined);
-        first.stopPoolReclaimer();
-        second.stopPoolReclaimer();
+        return;
       }
-    },
-  );
+      const wake = buildDaemonRestartResumePrompt({
+        restartEpoch: "second",
+        sessionKey: SESSION_KEY,
+        reason: "second",
+        mode: phase === "pending only" ? "pending_only" : "continue",
+        evidence: ["second action"],
+        taskBarrierTaskId: "interrupted-task",
+      });
+      await second.handlePrompt("main", wake);
+      if (closed || phase === "archived") {
+        expect(resume).not.toHaveBeenCalled();
+        expect(second.stashedMessages.has("main")).toBe(false);
+        return;
+      }
+      expect(resume).toHaveBeenCalledTimes(1);
+      const queued = second.stashedMessages.get("main")!;
+      expect(queued[0]?.pendingId).toBe(previous.pendingId);
+      expect(queued[0]?.launchPrompt?.[bootstrapBinding]?.dependency).toBe(receipt);
+      expect(queued[0]?.launchPrompt?._turnOrigin).toEqual(liveRoot._turnOrigin);
+      expect(queued[0]?.taskBarrierTaskId).toBe("interrupted-task");
+      const expected = phase === "other turn" ? [original.prompt, wake.prompt] : [original.prompt];
+      expect(queued.map((message) => message.message.content)).toEqual(expected);
+      for (const content of expected) {
+        expect((await generator.next()).value?.message.content).toBe(content);
+        session.turnActive = false;
+        session.onTurnComplete?.();
+      }
+      session.done = true;
+      expect((await generator.next()).done).toBe(true);
+      expect(session.pendingMessages).toHaveLength(0);
+    } finally {
+      session.done = true;
+      session.onTurnComplete?.();
+      await generator.return(undefined);
+      first.stopPoolReclaimer();
+      second.stopPoolReclaimer();
+    }
+  });
 
   it.each(["bound first", "independent first", "close after refusal", "close during refusal"])(
     "restores only consumed notes after a partial capacity refusal, %s",
