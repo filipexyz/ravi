@@ -238,3 +238,11 @@ be allowed to deliver events without granting watch management.
 - `ravi watch create github ... --placement auto` uses Console/GitHub App when
   available and errors actionably when install/repo/permission/inbox setup is
   missing.
+
+## Local polling health
+
+Text list and show MUST identify paused polling on an active local watch with
+a WATCH_STATE_* lastErrorCode. Show MUST point to the packaged guide at
+`dist/bundle/watch-local-state.md`. JSON
+keeps status as configured and exposes lastErrorCode separately. A disabled
+watch stays visibly disabled.

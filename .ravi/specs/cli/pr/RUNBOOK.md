@@ -23,6 +23,11 @@ thread publications hand CI to their durable parent.
   context; run through the gateway/agent.`: a runtime context that belongs to
   no session ran the command. It cannot name another session; run it in a
   session, or from the operator's terminal.
+- If `PR_PUBLICATION_INCOMPLETE` reports paused polling in follow or final
+  verification, check CI directly. Use the installed package's
+  `dist/bundle/watch-local-state.md` for individual history checks. Keep the
+  watch and trigger. A diagnosed pause requires a successful poll before
+  retrying with the same expected SHA.
 - `PR_PUBLICATION_INCOMPLETE` in the `follow` phase: the PR exists and the ref
   is published. Read `details.cause`: it is the reason, not load. If it is
   retryable, run `details.suggestedAction` (the same publication with the same

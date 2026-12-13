@@ -181,6 +181,14 @@ a success claim.
   subscription fingerprint. Missing or old runtime fails preflight; a lost
   runner after mutation returns partial failure. `fireCount=0` is legitimate
   before the first event. Never start another runner to make a probe pass.
+- A local producer with unreadable generation history or a persisted
+  WATCH_STATE_* pause MUST yield PR_PUBLICATION_INCOMPLETE, even before
+  a diagnostic tick. Check the cursor read-only during reconciliation, after
+  the live runner probe and before success. Never record completion or return
+  verifiedAt on failure. Preserve the existing PR, trigger and generation.
+  Only a successful advance clears a persisted pause. The remote CLI MUST
+  render the guide and retry order from the typed partial.localPollingPaused
+  flag (literal true), without forwarding remote diagnostic text.
 - Preflight MUST validate durable publisher ownership before any GitHub call,
   using read-only lifecycle/session access so preview cannot bootstrap state.
   Execute MUST revalidate the original publisher before object/ref/PR writes,

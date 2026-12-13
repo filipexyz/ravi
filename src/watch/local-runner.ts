@@ -11,13 +11,12 @@
  * Console, para que filtros e triggers funcionem igual.
  */
 
-import { join } from "node:path";
 import { latestConsoleWatchItemAt } from "../inbox/inbox-db.js";
 import { nats } from "../nats.js";
 import { logger } from "../utils/logger.js";
 import { getRaviStateDir } from "../utils/paths.js";
 import { eventSubject } from "./connectors.js";
-import { readLocalWatchSnapshot, writeLocalWatchSnapshot } from "./local-state.js";
+import { openLocalWatchState, watchStateErrorCode } from "./local-state.js";
 import {
   deriveLocalGitHubEvents,
   PULL_REQUEST_COMMENT_EVENT,
@@ -29,16 +28,19 @@ import {
 } from "./local-events.js";
 import type { WatchNatsPayload, WatchRecord } from "./types.js";
 import { GhDeadlineError, runLocalGh } from "./local-gh.js";
-import { getWatch, listWatches, markWatchEventDelivered } from "./watch-db.js";
+import {
+  advanceLocalWatch,
+  getWatch,
+  isActiveGeneration,
+  listWatches,
+  markWatchEventDelivered,
+  setWatchStateError,
+} from "./watch-db.js";
 
 const log = logger.child("watch:local-runner");
 
 const DEFAULT_INTERVAL_MS = 60_000;
 class WatchChangedError extends Error {}
-
-function sameWatch(watch: WatchRecord, live: WatchRecord | null | undefined): boolean {
-  return live?.status === "active" && live.createdAt === watch.createdAt && live.updatedAt === watch.updatedAt;
-}
 
 /** Teto por tick: um repo com dezenas de PRs abertas não pode virar um poll caro. */
 const MAX_PULL_REQUESTS = 30;
@@ -392,9 +394,11 @@ export class LocalWatchRunner {
   private activePoll?: AbortController;
   private pendingTick?: Promise<LocalWatchTickResult>;
   private childActive = false;
-  private readonly listLocalWatches: () => WatchRecord[];
+  private readonly listLocalWatches: (resourceRef?: string) => WatchRecord[];
   private readonly publish: (subject: string, payload: WatchNatsPayload) => Promise<void>;
-  private readonly markEventDelivered: (watchId: string) => void;
+  private readonly markEventDelivered: (watch: WatchRecord) => void;
+  private readonly advance: typeof advanceLocalWatch;
+  private readonly recordStateError?: typeof setWatchStateError;
   private readonly lastConsoleDeliveryAt: (watchId: string) => number | null;
   private readonly now: () => number;
   private readonly stateDir: string;
@@ -404,14 +408,25 @@ export class LocalWatchRunner {
     this.source = options.source;
     this.ghExecutable = options.ghExecutable ?? "gh";
     this.ghTimeoutMs = Math.min(20_000, options.ghTimeoutMs ?? 20_000);
+    // SQLite LIMIT -1 takes one complete snapshot. Recheck coverage only for the current repo.
     this.listLocalWatches =
-      options.listLocalWatches ?? (() => listWatches({ provider: "github", status: "active" }).items);
+      options.listLocalWatches ??
+      ((resourceRef) => listWatches({ provider: "github", status: "active", resourceRef, limit: -1 }).items);
     this.lookup = options.listLocalWatches ? (id) => this.listLocalWatches().find((item) => item.id === id) : getWatch;
     this.publish = options.publish ?? ((subject, payload) => nats.emit(subject, { ...payload }));
-    this.markEventDelivered = options.markEventDelivered ?? markWatchEventDelivered;
+    const mark = options.markEventDelivered;
+    this.markEventDelivered = mark ? (watch) => mark(watch.id) : markWatchEventDelivered;
+    if (!options.listLocalWatches) this.recordStateError = setWatchStateError;
+    this.advance = options.listLocalWatches
+      ? (watch, save) => {
+          if (!isActiveGeneration(watch, this.lookup(watch.id))) return false;
+          save();
+          return true;
+        }
+      : advanceLocalWatch;
     this.lastConsoleDeliveryAt = options.lastConsoleDeliveryAt ?? latestConsoleWatchItemAt;
     this.now = options.now ?? Date.now;
-    this.stateDir = join(options.stateDir ?? getRaviStateDir(), "watch-local");
+    this.stateDir = options.stateDir ?? getRaviStateDir();
   }
 
   async start(): Promise<void> {
@@ -482,14 +497,16 @@ export class LocalWatchRunner {
 
   private checkWatch(watch: WatchRecord, signal: AbortSignal): void {
     signal.throwIfAborted();
-    if (!sameWatch(watch, this.lookup(watch.id))) throw new WatchChangedError("Local watch changed during poll");
+    if (!isActiveGeneration(watch, this.lookup(watch.id)))
+      throw new WatchChangedError("Local watch changed during poll");
   }
 
   private async pollWatch(watch: WatchRecord, source: LocalWatchSource, signal: AbortSignal): Promise<number> {
     const repo = watch.resourceRef.trim();
     if (!repo) return 0;
 
-    const previous = this.readSnapshotState(watch.id);
+    const cursor = this.withState(watch, () => openLocalWatchState(watch, this.stateDir));
+    const previous = cursor.previous;
     const snapshot = await source.readSnapshot(repo);
     if (this.source) this.checkWatch(watch, signal);
     // Só pergunta o estado final de quem de fato saiu da lista de abertas.
@@ -506,9 +523,9 @@ export class LocalWatchRunner {
     signal.throwIfAborted();
     // While gh was running a watch could have been removed, replaced or
     // disabled. Never recreate a discarded snapshot or publish a stale result.
-    const current = this.listLocalWatches();
+    const current = this.listLocalWatches(watch.resourceRef);
     const live = current.find((item) => item.id === watch.id);
-    if (!sameWatch(watch, live)) return 0;
+    if (!isActiveGeneration(watch, live)) return 0;
     const consoleCovered = consoleCoveredEventTypes(current, watch.provider, watch.resourceRef, {
       now: this.now(),
       lastConsoleDeliveryAt: this.lastConsoleDeliveryAt,
@@ -519,7 +536,8 @@ export class LocalWatchRunner {
       departed,
       ...(comments ? { comments } : {}),
     });
-    this.writeSnapshotState(watch.id, next);
+    signal.throwIfAborted();
+    if (!this.withState(watch, () => this.advance(watch, () => cursor.advance(next)))) return 0;
 
     // O watch declara em quais eventos ele tem interesse; o que o Console já entrega
     // e o resto são descartados aqui, antes de virar tráfego no barramento.
@@ -529,15 +547,16 @@ export class LocalWatchRunner {
       // O watch declara em quais eventos ele tem interesse; o resto é descartado
       // aqui e nunca chega a virar tráfego no barramento.
       if (!allowed.has(event.eventType)) continue;
+      if (!published && (signal.aborted || !isActiveGeneration(watch, this.lookup(watch.id)))) return 0;
       const payload = this.buildPayload(watch, event.eventType, event.payload);
       await this.publish(payload.subject, payload);
       published += 1;
       // The snapshot already advanced. Never replay the sent prefix or
       // send the rest of a stale batch, including its delivery marker.
-      if (signal.aborted || !sameWatch(watch, this.lookup(watch.id))) return published;
+      if (signal.aborted || !isActiveGeneration(watch, this.lookup(watch.id))) return published;
     }
     if (published > 0) {
-      this.markEventDelivered(watch.id);
+      this.markEventDelivered(watch);
       log.info("Local watch published events", { watchId: watch.id, resourceRef: repo, count: published });
     }
     return published;
@@ -563,12 +582,14 @@ export class LocalWatchRunner {
     };
   }
 
-  private readSnapshotState(watchId: string): LocalWatchSnapshot | null {
-    return readLocalWatchSnapshot(watchId, this.stateDir);
-  }
-
-  private writeSnapshotState(watchId: string, snapshot: LocalWatchSnapshot): void {
-    writeLocalWatchSnapshot(watchId, snapshot, this.stateDir);
+  // Only cursor failures affect local poll health. Provider errors never become state codes.
+  private withState<T>(watch: WatchRecord, operation: () => T): T {
+    try {
+      return operation();
+    } catch (error) {
+      this.recordStateError?.(watch, watchStateErrorCode(error));
+      throw error;
+    }
   }
 
   private armTimer(delayMs: number): void {

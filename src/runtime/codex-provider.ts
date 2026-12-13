@@ -705,8 +705,20 @@ async function authorizeCodexCommandExecution(
     return { approved: false, reason: "Codex command approval request did not include a command." };
   }
 
+  // Only the execution item ID pairs with tool.started. Approval request
+  // IDs and the JSON-RPC envelope ID have separate lifetimes.
+  const raw = request.rawRequest;
+  const itemId = firstString(asRecord(raw?.item)?.id, request.metadata?.item?.id);
+  const requestedItem = firstString(raw?.itemId, raw?.item_id);
+  const callId =
+    itemId && requestedItem && itemId !== requestedItem
+      ? undefined
+      : (itemId ??
+        requestedItem ??
+        (request.method === "execCommandApproval" ? firstString(raw?.call_id, raw?.callId) : undefined));
   return hostServices.authorizeCommandExecution({
     command,
+    callId,
     input: request.input,
     eventData: buildCodexApprovalEventData(request),
     // A call the model made; Codex cannot run a changed command, so an app's change is refused (spec apps/hooks).

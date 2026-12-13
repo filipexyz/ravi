@@ -13,9 +13,10 @@ import {
   type GithubRequest,
   type PullRequest,
 } from "../pr/github.js";
-import { prError, type PublicationPhase } from "../pr/contracts.js";
+import { PAUSED_CI_RECOVERY, prError, type PublicationPhase } from "../pr/contracts.js";
 import { requireFollowRuntime } from "../pr/follow-health.js";
 import { dbGetTrigger, serializeReplySource } from "../triggers/triggers-db.js";
+import { localWatchPauseCode } from "../watch/local-state.js";
 import { getWatch } from "../watch/watch-db.js";
 import { resolvePublicationFollowContext } from "../pr/context.js";
 
@@ -62,6 +63,49 @@ export function publishedHeadMismatches(pr: PullRequest, input: GhPrPublication)
   return out;
 }
 
+function requireReadableHistory(code?: string | null) {
+  if (code)
+    throw prError(
+      "PR_PUBLICATION_INCOMPLETE",
+      `PR exists but local CI polling is paused (${code}). ${PAUSED_CI_RECOVERY}`,
+      { retryable: true, partial: { localPollingPaused: true }, suggestedAction: PAUSED_CI_RECOVERY },
+    );
+}
+
+function producerMismatches(repo: string, watch: ReturnType<typeof getWatch>) {
+  const out: string[] = [];
+  if (!watch) out.push("ci watch missing");
+  else {
+    if (watch.status !== "active") out.push(`watch.status=${watch.status}`);
+    if (watch.placement !== "local") out.push(`watch.placement=${watch.placement}`);
+    if (watch.provider !== "github") out.push(`watch.provider=${watch.provider}`);
+    if (watch.resourceRef !== repo) out.push("watch.resourceRef");
+    if (!watch.eventTypes.includes("workflow_run.completed")) out.push("watch.eventTypes");
+  }
+  if (!out.length && watch) requireReadableHistory(localWatchPauseCode(watch));
+  return out;
+}
+
+/** The runner probe and final GitHub reads can both outlive the selected producer. */
+export function assertPublicationProducer(
+  repo: string,
+  follow: GhWatchFollowResult,
+  list?: GhWatchFollowDeps["listWatches"],
+) {
+  const id = follow.ciWatchId;
+  const watch = !id
+    ? null
+    : list
+      ? (list({ provider: "github", status: "active", resourceRef: repo, limit: -1 }).items.find((w) => w.id === id) ??
+        null)
+      : getWatch(id);
+  const mismatches = producerMismatches(repo, watch);
+  if (mismatches.length)
+    throw prError("PR_PUBLICATION_INCOMPLETE", `PR exists but CI follow is incomplete (${mismatches.join(", ")}).`, {
+      retryable: true,
+    });
+}
+
 /** Each condition of a complete CI follow that the stored watch and trigger fail, by name. */
 export function followMismatches(
   input: Pick<GhPrPublication, "repo">,
@@ -70,15 +114,7 @@ export function followMismatches(
   desired: ReturnType<typeof buildGhFollowTriggerInput>,
   desiredReplySource: string | null | undefined,
 ): string[] {
-  const out: string[] = [];
-  if (!watch) out.push("ci watch missing");
-  else {
-    if (watch.status !== "active") out.push(`watch.status=${watch.status}`);
-    if (watch.placement !== "local") out.push(`watch.placement=${watch.placement}`);
-    if (watch.provider !== "github") out.push(`watch.provider=${watch.provider}`);
-    if (watch.resourceRef !== input.repo) out.push("watch.resourceRef");
-    if (!watch.eventTypes.includes("workflow_run.completed")) out.push("watch.eventTypes");
-  }
+  const out = producerMismatches(input.repo, watch);
   if (!trigger) out.push("trigger missing");
   else {
     if (!trigger.enabled) out.push("trigger disabled");
@@ -182,6 +218,7 @@ export async function publishGhPr(input: GhPrPublication, deps: GhPrPublicationD
     { repo: input.repo, prNumber: pr.number, context: input.context, reconcile: true },
     { ...deps.follow, localOnly: true },
   );
+  requireReadableHistory(follow.ciWatchError);
   if (!follow.watchId || !follow.ciWatchId || !follow.triggerId)
     throw prError(
       "PR_PUBLICATION_INCOMPLETE",
@@ -189,6 +226,7 @@ export async function publishGhPr(input: GhPrPublication, deps: GhPrPublicationD
       { retryable: true },
     );
   await (deps.verifyFollow ?? verifyPublicationFollow)(input, follow, pr.number);
+  assertPublicationProducer(input.repo, follow, deps.follow?.listWatches);
   deps.afterFollow?.();
   if (pr.draft) {
     deps.phase?.("ready");
@@ -207,5 +245,6 @@ export async function publishGhPr(input: GhPrPublication, deps: GhPrPublicationD
   if (verified.draft)
     throw prError("PR_PUBLICATION_INCOMPLETE", "PR is still draft; publication incomplete.", { retryable: true });
   resolvePublicationFollowContext(input.context);
+  assertPublicationProducer(input.repo, follow, deps.follow?.listWatches);
   return { url: verified.html_url, number: verified.number, sha: input.sha, ready: true as const, reused, follow };
 }
