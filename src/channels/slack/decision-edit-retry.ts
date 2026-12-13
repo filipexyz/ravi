@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { mkdirSync, readdirSync, rmdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { isBusyError } from "../../db/planner-stats.js";
@@ -12,10 +12,36 @@ const capacity = 200;
 const receipt = /^([a-f0-9-]{36})_(D[A-Z0-9]{1,31})_(\d{6,12}\.\d{1,9})$/;
 const stored = /^([a-f0-9-]{36})_(D[A-Z0-9]{1,31})_(\d{6,12}\.\d{1,9})_[a-f0-9]{64}$/;
 const block = /^ravi_decision_refresh_([a-f0-9-]{36})_(\d{1,3})_([a-f0-9]{32})$/;
-const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 const directory = (account: string, instance: string) =>
-  join(getRaviStateDir(), "slack-decision-edits", digest(JSON.stringify([account, instance.trim()])));
+  join(
+    getRaviStateDir(),
+    "slack-decision-edits",
+    createHash("sha256")
+      .update(JSON.stringify([account, instance.trim()]))
+      .digest("hex"),
+  );
 const address = (e: DecisionEditEvidence) => [e.id, e.channel, e.ts].join("_");
+// Only the sender chooses the random per-edit key. Commit to this exact receipt and
+// slot before delivery. The on-disk record contains no reusable block identifier.
+function reservationName(
+  account: string,
+  instance: string,
+  slot: string,
+  evidence: DecisionEditEvidence,
+  nonce: string,
+) {
+  const message = JSON.stringify([
+    "slack-decision-edit",
+    account,
+    instance.trim(),
+    slot,
+    evidence.id,
+    evidence.channel,
+    evidence.ts,
+  ]);
+  const tag = createHmac("sha256", Buffer.from(nonce, "hex")).update(message).digest("hex");
+  return address(evidence) + "_" + tag;
+}
 const path = (r: Reservation) => join(r.dir, r.slot, r.name);
 const code = (error: unknown) => (error as NodeJS.ErrnoException)?.code;
 
@@ -41,7 +67,7 @@ export function reserveDecisionEdit(account: string, instance: string, evidence:
       const slot = String(i);
       if (used.has(slot) || cache.get(dir)?.get(slot)?.pending) continue;
       const nonce = randomBytes(16).toString("hex");
-      const r = { dir, slot, evidence, name: address(evidence) + "_" + digest(nonce) };
+      const r = { dir, slot, evidence, name: reservationName(account, instance, slot, evidence, nonce) };
       try {
         mkdirSync(join(dir, slot), { mode: 0o700 });
       } catch (error) {
@@ -74,7 +100,7 @@ export function issuedDecisionEdit(account: string, instance: string, marker: un
   const evidence = { id, channel, ts };
   if (Number(slot) >= capacity || String(Number(slot)) !== slot || !receipt.test(address(evidence))) return;
   const dir = directory(account, instance);
-  const r = { dir, slot, evidence, name: address(evidence) + "_" + digest(nonce) };
+  const r = { dir, slot, evidence, name: reservationName(account, instance, slot, evidence, nonce) };
   try {
     if (!statSync(path(r)).isDirectory()) return;
   } catch (error) {

@@ -406,23 +406,75 @@ function mutate(sql: string, ...args: (string | number | null)[]) {
   return runThreadMutation(getDb(), sql, ...args).changes;
 }
 
+const receiptAddress = "id=? AND conversation=? AND message_id=? AND account_id=? AND instance_id=?";
+function receiptKeys(row: Presentation) {
+  return [row.id, row.conversation, row.message_id, row.account_id, row.instance_id];
+}
+
 function closeEditedReceipt(row: Presentation) {
-  // A concurrent edit may have finished first. Only a closed row for this exact receipt proves completion.
-  const address = "id=? AND conversation=? AND message_id=? AND account_id=? AND instance_id=?";
-  const keys = [row.id, row.conversation, row.message_id, row.account_id, row.instance_id];
+  const keys = receiptKeys(row);
   // A late acknowledgement of the first close cannot cancel a corrective edit.
   mutate(
-    `UPDATE decision_presentations SET state='closed',next_attempt_at=? WHERE state='sent' AND ${address} AND refresh_pending=?`,
+    `UPDATE decision_presentations SET state='closed',next_attempt_at=? WHERE state='sent' AND ${receiptAddress} AND refresh_pending=?`,
     Date.now() + 60_000,
     ...keys,
     row.refresh_pending,
   );
   if (
     !getDb()
-      .query(`SELECT 1 FROM decision_presentations WHERE state='closed' AND ${address}`)
+      .query(`SELECT 1 FROM decision_presentations WHERE state='closed' AND ${receiptAddress}`)
       .get(...keys)
   )
     throw new Error("Decision receipt closure not saved");
+}
+
+function saveCloseFailure(row: Presentation, lease: number, error: unknown) {
+  const keys = receiptKeys(row);
+  const api = error instanceof SlackApiError ? error : undefined;
+  const missing = api?.slackError === "message_not_found";
+  const permanent =
+    api && ["cant_update_message", "channel_not_found", "is_archived", "invalid_blocks"].includes(api.slackError);
+  // These replies describe the message itself. A newer claim cannot make it editable.
+  if (missing || permanent) {
+    mutate(
+      `UPDATE decision_presentations SET state=?, refresh_pending=0
+       WHERE ${receiptAddress} AND (state='sent' OR (state IN ('failed','closed') AND refresh_pending IN (2,3,4)))`,
+      missing ? "closed" : "failed",
+      ...keys,
+    );
+    if (!missing) logger.warn("Private decision receipt edit refused", { presentation: row.id });
+    return;
+  }
+
+  const now = Date.now();
+  const retryAfter = api?.retryAfterMs ?? 0;
+  const limited = api?.slackError === "ratelimited" || retryAfter > 0;
+  const deadline = limited ? now + (retryAfter || backoff(0)) : 0;
+  const next = Math.max(now + backoff(row.edit_attempts), deadline);
+  const exhausted = row.edit_attempts + 1 >= MAX_ATTEMPTS;
+  // Only the current editor owns the failure count. An older response can still
+  // extend the minimum retry time, without replacing the current lease or backoff.
+  const owned = mutate(
+    `UPDATE decision_presentations SET state=?, edit_attempts=edit_attempts+1,
+       edit_not_before=MAX(edit_not_before,?), next_attempt_at=MAX(edit_not_before,?)
+     WHERE ${receiptAddress} AND state='sent' AND edit_attempts=? AND refresh_pending=? AND next_attempt_at=?`,
+    exhausted ? "failed" : "sent",
+    deadline,
+    next,
+    ...keys,
+    row.edit_attempts,
+    row.refresh_pending,
+    lease,
+  );
+  if (!owned && limited) {
+    mutate(
+      `UPDATE decision_presentations SET edit_not_before=MAX(edit_not_before,?)
+       WHERE ${receiptAddress}`,
+      deadline,
+      ...keys,
+    );
+  }
+  logger.warn("Private decision receipt edit failed", { presentation: row.id, exhausted: Boolean(owned && exhausted) });
 }
 
 async function present(row: Presentation, scope: Scope, client: Client, recordFailure: (label: string) => void) {
@@ -436,11 +488,12 @@ async function present(row: Presentation, scope: Scope, client: Client, recordFa
       if (row.account_id !== scope.accountId || !row.instance_id || !scope.instanceAliases.includes(row.instance_id))
         return;
       // Edits, unlike posts, can be replayed after a lost response. Address only the original receipt.
+      const lease = Date.now() + 60_000;
       if (
         !mutate(
           `UPDATE decision_presentations SET next_attempt_at=? WHERE id=? AND state='sent' AND next_attempt_at<=?
              AND edit_not_before<=? AND refresh_pending=? AND edit_attempts=? AND edit_attempts<? AND conversation=? AND message_id=? AND account_id=? AND instance_id=?`,
-          Date.now() + 60000,
+          lease,
           row.id,
           Date.now(),
           Date.now(),
@@ -468,38 +521,8 @@ async function present(row: Presentation, scope: Scope, client: Client, recordFa
         return;
       } catch (error) {
         recordFailure("decision-receipt-edit");
-        if (!(error instanceof SlackApiError && error.slackError === "message_not_found")) {
-          const permanent =
-            error instanceof SlackApiError &&
-            ["cant_update_message", "channel_not_found", "is_archived", "invalid_blocks"].includes(error.slackError);
-          const failed = permanent || row.edit_attempts + 1 >= MAX_ATTEMPTS;
-          const retryAfter = error instanceof SlackApiError ? (error.retryAfterMs ?? 0) : 0;
-          const next = Date.now() + Math.max(backoff(row.edit_attempts), retryAfter);
-          const limited = error instanceof SlackApiError && (error.slackError === "ratelimited" || retryAfter > 0);
-          // An observation can invalidate the claim while Slack is replying. Its deadline
-          // and a permanent refusal still apply to this exact message across phases.
-          mutate(
-            `UPDATE decision_presentations SET state=?,edit_attempts=edit_attempts+1,
-               refresh_pending=CASE WHEN ? THEN 0 ELSE refresh_pending END,
-               edit_not_before=MAX(edit_not_before,?),next_attempt_at=MAX(edit_not_before,?)
-             WHERE id=? AND state='sent' AND edit_attempts=? AND (refresh_pending=? OR ?)
-               AND account_id=? AND instance_id=? AND conversation=? AND message_id=?`,
-            failed ? "failed" : "sent",
-            Number(permanent),
-            limited ? next : 0,
-            next,
-            row.id,
-            row.edit_attempts,
-            row.refresh_pending,
-            Number(permanent || limited),
-            row.account_id,
-            row.instance_id,
-            row.conversation,
-            row.message_id,
-          );
-          logger.warn("Private decision receipt edit failed", { presentation: row.id, exhausted: failed });
-          return;
-        }
+        saveCloseFailure(row, lease, error);
+        return;
       }
     }
     mutate(
