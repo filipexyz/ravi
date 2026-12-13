@@ -232,7 +232,16 @@ export interface BootstrapInput {
   dependency?: string;
 }
 
-export class CancelledBootstrapInput extends Error {}
+export class CancelledBootstrapInput extends Error {
+  constructor(
+    message: string,
+    readonly reason:
+      | "bootstrap_cancelled_before_yield"
+      | "restart_input_already_delivered" = "bootstrap_cancelled_before_yield",
+  ) {
+    super(message);
+  }
+}
 
 /** Prompt message structure */
 export interface PromptMessage {

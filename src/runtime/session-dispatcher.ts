@@ -2321,6 +2321,7 @@ export class RuntimeSessionDispatcher {
     // A lost transport ACK can redeliver the whole snapshot, including a
     // successor which already ran. Track each bound atom independently.
     const live = this.streamingSessions.get(sessionName);
+    let alreadyDelivered = 0;
     const restored = candidates.filter((message) => {
       const binding = message.launchPrompt?.[bootstrapBinding];
       if (!binding?.dependency || !message.pendingId) return true;
@@ -2336,14 +2337,18 @@ export class RuntimeSessionDispatcher {
         restartResume.restartEpoch,
         message.pendingId,
       );
-      if (receipt.delivered()) return false;
+      if (receipt.delivered()) {
+        alreadyDelivered++;
+        return false;
+      }
       // Only this host binding owns its handoff. A fresh transport copy
       // gets a fresh binding, even if it arrived before the first pull.
       const validate = binding.validate;
       let handedOff = false;
       binding.validate = () => {
         validate?.();
-        if (!handedOff && receipt.delivered()) throw new CancelledBootstrapInput("Restart input already delivered");
+        if (!handedOff && receipt.delivered())
+          throw new CancelledBootstrapInput("Restart input already delivered", "restart_input_already_delivered");
       };
       binding.onRestartYield = () => {
         if (handedOff) return;
@@ -2358,9 +2363,11 @@ export class RuntimeSessionDispatcher {
         pendingOnly: restartResume.pendingOnly === true,
         skippedReason: rejected
           ? "bootstrap_not_current"
-          : candidates.length
-            ? "restart_already_accepted"
-            : "no_pending_input",
+          : alreadyDelivered > 0 && alreadyDelivered === candidates.length
+            ? "restart_input_already_delivered"
+            : candidates.length
+              ? "restart_already_accepted"
+              : "no_pending_input",
         restoredInputs: restored.length,
       };
       log.warn("Skipping daemon restart continuation", { sessionName, ...payloadJson });

@@ -791,9 +791,50 @@ describe("a session whose start finds the credential pool empty", () => {
         session,
         stashedMessages: dispatcher.stashedMessages,
       });
+      let winnerPull: ReturnType<typeof generator.next> | undefined;
+      // Race a separate consumer's first pull against a prepared attempt.
+      // The duplicate must be sealed before its adapter can see any text.
+      if (mode === "alone duplicate drained") {
+        const contender = heldDispatcher(bootstrapState);
+        const launch = spyOn(contender, "startStreamingSession").mockResolvedValue();
+        const losing = { ...session, pendingMessages: [] as RuntimeUserMessage[] };
+        const reasons: string[] = [];
+        const next = createQueuedRuntimeUserMessage({ prompt: "independent after duplicate" });
+        const competing = createRuntimeMessageGenerator({
+          sessionName: "main",
+          session: losing,
+          stashedMessages: contender.stashedMessages,
+          traceTurnStart: async ({ deliverableMessages }) => {
+            if (deliverableMessages[0]?.pendingId !== next.pendingId) {
+              losing.currentCrashRecoveryAttemptId = "duplicate-attempt";
+              winnerPull = generator.next();
+              await winnerPull;
+            }
+            return undefined;
+          },
+          onBootstrapCancelled: (attemptId, reason) => {
+            expect(attemptId).toBe("duplicate-attempt");
+            reasons.push(reason);
+          },
+        });
+        try {
+          await contender.handlePrompt("main", wake);
+          expect(launch).toHaveBeenCalledTimes(1);
+          losing.pendingMessages.push(next);
+          expect((await competing.next()).value?.message.content).toBe(next.message.content);
+          expect(reasons).toEqual(["restart_input_already_delivered"]);
+        } finally {
+          losing.done = true;
+          losing.onTurnComplete?.();
+          await competing.return(undefined);
+          contender.stopPoolReclaimer();
+        }
+      }
       const expected = task ? [wake.prompt, follow.prompt] : texts;
       for (const [index, content] of expected.entries()) {
-        expect((await generator.next()).value?.message.content).toBe(content);
+        expect((await (index === 0 && winnerPull ? winnerPull : generator.next())).value?.message.content).toBe(
+          content,
+        );
         if (task && index === 0) {
           expect(messages[1]?.taskBarrierTaskId).toBe(task.id);
           expect(content).toContain("tool started");
@@ -818,6 +859,10 @@ describe("a session whose start finds the credential pool empty", () => {
           expect(ack).toHaveBeenCalledTimes(2);
           expect(again).not.toHaveBeenCalled();
           expect(next.stashedMessages.has("main")).toBe(false);
+          const skipped = listSessionEventsForTest(SESSION_KEY).filter(
+            (e) => e.eventType === "dispatch.restart_skipped",
+          );
+          expect(skipped.at(-1)?.payloadJson).toMatchObject({ skippedReason: "restart_input_already_delivered" });
         } finally {
           next.stopPoolReclaimer();
         }

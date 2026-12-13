@@ -7679,89 +7679,115 @@ describe("runtime session trace instrumentation", () => {
     expect(getSession(SESSION_KEY)?.providerSessionId).toBe("capacity-thread");
   });
 
-  it("retries the restored continuation after structured refusal but rejects a fresh transport copy", async () => {
-    updateSessionName(SESSION_KEY, SESSION_NAME);
-    const root = {
-      prompt: "first",
-      _turnOrigin: buildChannelTurnOrigin("session.bootstrap", { type: "agent", id: AGENT_ID }, "root-context"),
-    };
-    const receipt = preserveRejectedRuntimeStart({ key: "trace-root", sessionName: SESSION_NAME, prompt: root }).item
-      .id;
-    markLocalInboxItem(receipt, "done", { eventType: "resume_resumed", payload: { bootstrapPendingId: receipt } });
-    recordLocalInboxSystemEvent(receipt, "bootstrap_yielded", {
-      sessionKey: SESSION_KEY,
-      runId: "first",
-      pendingId: receipt,
-    });
-    const restartEpoch = "trace-capacity";
-    const now = Date.now();
-    dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: now });
-    dbRecordDaemonRestartSessionSnapshot({
-      restartEpoch,
-      sessionName: SESSION_NAME,
-      sessionKey: SESSION_KEY,
-      activity: "running",
-      nonIdle: true,
-      stoppedAt: now,
-      lastActivityAt: now,
-      metadata: { currentTurnPendingIds: [receipt] },
-      pendingMessages: [],
-    });
-    const wake = {
-      ...buildDaemonRestartResumePrompt({
-        restartEpoch,
+  it.each(["alone", "successor"])(
+    "retries the restored continuation after structured refusal and traces a duplicate, %s",
+    async (mode) => {
+      updateSessionName(SESSION_KEY, SESSION_NAME);
+      const root = {
+        prompt: "first",
+        _turnOrigin: buildChannelTurnOrigin("session.bootstrap", { type: "agent", id: AGENT_ID }, "root-context"),
+      };
+      const receipt = preserveRejectedRuntimeStart({ key: "trace-root", sessionName: SESSION_NAME, prompt: root }).item
+        .id;
+      markLocalInboxItem(receipt, "done", { eventType: "resume_resumed", payload: { bootstrapPendingId: receipt } });
+      recordLocalInboxSystemEvent(receipt, "bootstrap_yielded", {
         sessionKey: SESSION_KEY,
-        reason: "test",
-        mode: "verify_continue",
-      }),
-      _turnOrigin: root._turnOrigin,
-      _agentId: AGENT_ID,
-    };
-    const dispatcher = new RuntimeSessionDispatcher({
-      instanceId: "trace-test",
-      maxConcurrentSessions: 10,
-      interactiveReservedSessions: 0,
-      safeEmit: async () => {},
-      notifyRuntimeRecoveryExhausted: async () => {},
-      getConfigModel: () => MODEL,
-      crashRecovery,
-      bootstrapState: () => "active",
-    });
-    const restore = () => dispatcher["prepareDaemonRestartResumePrompt"](SESSION_NAME, wake, getSession(SESSION_KEY));
-    try {
-      const restored = restore()!;
-      expect(restored.messages).toHaveLength(1);
-      const restoredInput = restored.messages[0]!;
-      // A second copy might already be prepared when the winner reaches the adapter.
-      const concurrent = restore()!.messages[0]!;
-      const result = await runCapacityScenario({
-        restoredInput,
-        wait: async () => {
-          expect(restore()).toBeNull();
-          expect(isCurrentBootstrapInput(concurrent)).toBe(false);
-          expect(isCurrentBootstrapInput(restoredInput)).toBe(true);
-        },
+        runId: "first",
+        pendingId: receipt,
       });
-      expect(result.inputs).toEqual([wake.prompt, wake.prompt]);
-      expect(result.waits).toEqual([500]);
-      expect(result.queued.providerCapacityRetry?.retries).toBe(1);
-      expect(result.emitted.filter((e) => e.data.type === "turn.complete")).toHaveLength(1);
-      expect(
-        getRecentHistory(SESSION_NAME, 20).filter((e) => e.role === "user" && e.content === wake.prompt),
-      ).toHaveLength(1);
-      expect(restore()).toBeNull();
-      const row = getDb()
-        .prepare(
-          "SELECT COUNT(*) AS n FROM inbox_item_events WHERE item_id = ? AND event_type = 'bootstrap_restart_yielded'",
-        )
-        .get(receipt);
-      expect(row).toEqual({ n: 1 });
-      markLocalInboxItem(receipt, "archived");
-      expect(isCurrentBootstrapInput(restoredInput)).toBe(false);
-    } finally {
-      dispatcher.stopPoolReclaimer();
-    }
-  });
+      const restartEpoch = "trace-capacity";
+      const now = Date.now();
+      dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: now });
+      dbRecordDaemonRestartSessionSnapshot({
+        restartEpoch,
+        sessionName: SESSION_NAME,
+        sessionKey: SESSION_KEY,
+        activity: "running",
+        nonIdle: true,
+        stoppedAt: now,
+        lastActivityAt: now,
+        metadata: { currentTurnPendingIds: [receipt] },
+        pendingMessages: [],
+      });
+      const wake = {
+        ...buildDaemonRestartResumePrompt({
+          restartEpoch,
+          sessionKey: SESSION_KEY,
+          reason: "test",
+          mode: "verify_continue",
+        }),
+        _turnOrigin: root._turnOrigin,
+        _agentId: AGENT_ID,
+      };
+      const dispatcher = new RuntimeSessionDispatcher({
+        instanceId: "trace-test",
+        maxConcurrentSessions: 10,
+        interactiveReservedSessions: 0,
+        safeEmit: async () => {},
+        notifyRuntimeRecoveryExhausted: async () => {},
+        getConfigModel: () => MODEL,
+        crashRecovery,
+        bootstrapState: () => "active",
+      });
+      const restore = () => dispatcher["prepareDaemonRestartResumePrompt"](SESSION_NAME, wake, getSession(SESSION_KEY));
+      try {
+        const restored = restore()!;
+        expect(restored.messages).toHaveLength(1);
+        const restoredInput = restored.messages[0]!;
+        // A second copy might already be prepared when the winner reaches the adapter.
+        const concurrent = restore()!.messages[0]!;
+        const successor = createQueuedRuntimeUserMessage({
+          prompt: "independent successor",
+          deliveryBarrier: "after_response",
+        });
+        const withSuccessor = mode === "successor";
+        const result = await runCapacityScenario({
+          restoredInput,
+          successes: withSuccessor ? 2 : 1,
+          wait: async (_delay, _signal, streaming) => {
+            expect(restore()).toBeNull();
+            // Race a pre-prepared copy against the host's next pull.
+            streaming.pendingMessages.push(concurrent);
+            if (withSuccessor) streaming.pendingMessages.push(successor);
+            expect(isCurrentBootstrapInput(concurrent)).toBe(false);
+            expect(isCurrentBootstrapInput(restoredInput)).toBe(true);
+          },
+        });
+        expect(result.inputs).toEqual([
+          wake.prompt,
+          wake.prompt,
+          ...(withSuccessor ? [successor.message.content] : []),
+        ]);
+        expect(successor.providerCapacityRetry).toBeUndefined();
+        const dropped = listSessionEventsForTest(SESSION_KEY).filter(
+          (event) => event.eventType === "dispatch.bound_input_dropped",
+        );
+        expect(dropped).toHaveLength(1);
+        expect(dropped[0]?.payloadJson).toMatchObject({
+          pendingId: concurrent.pendingId,
+          dependency: receipt,
+          reason: "restart_input_already_delivered",
+        });
+        expect(result.waits).toEqual([500]);
+        expect(result.queued.providerCapacityRetry?.retries).toBe(1);
+        expect(result.emitted.filter((e) => e.data.type === "turn.complete")).toHaveLength(withSuccessor ? 2 : 1);
+        expect(
+          getRecentHistory(SESSION_NAME, 20).filter((e) => e.role === "user" && e.content === wake.prompt),
+        ).toHaveLength(1);
+        expect(restore()).toBeNull();
+        const row = getDb()
+          .prepare(
+            "SELECT COUNT(*) AS n FROM inbox_item_events WHERE item_id = ? AND event_type = 'bootstrap_restart_yielded'",
+          )
+          .get(receipt);
+        expect(row).toEqual({ n: 1 });
+        markLocalInboxItem(receipt, "archived");
+        expect(isCurrentBootstrapInput(restoredInput)).toBe(false);
+      } finally {
+        dispatcher.stopPoolReclaimer();
+      }
+    },
+  );
 
   it("bounds persistent capacity to three retries and preserves the failed provider session", async () => {
     const result = await runCapacityScenario({ failures: 20 });

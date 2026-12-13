@@ -983,7 +983,7 @@ export interface RuntimeMessageGeneratorOptions {
   onCapacityRetryCancelled?: (input: { deliverableMessages: RuntimeUserMessage[] }) => void | Promise<void>;
   onBootstrapCancelled?: (
     attemptId: string,
-    reason: "bootstrap_cancelled_before_yield" | "bound_notes_changed",
+    reason: CancelledBootstrapInput["reason"] | "bound_notes_changed",
   ) => void | Promise<void>;
   beforeTurnStart?: (input: { deliverableMessages: RuntimeUserMessage[]; combinedPrompt: string }) => void;
   /** Release the host-owned authority when the physical turn settles or cannot start. */
@@ -1100,14 +1100,20 @@ function findRuntimeTurnSource(deliverable: RuntimeUserMessage[]): RuntimeMessag
 }
 
 // Only a producer/receipt veto is terminal. A storage error must propagate.
-export function isCurrentBootstrapInput(message: Pick<RuntimeUserMessage, "launchPrompt">): boolean {
+function bootstrapInputRejection(
+  message: Pick<RuntimeUserMessage, "launchPrompt">,
+): CancelledBootstrapInput["reason"] | undefined {
   try {
     message.launchPrompt?.[bootstrapBinding]?.validate?.();
-    return true;
+    return undefined;
   } catch (error) {
     if (!(error instanceof CancelledBootstrapInput)) throw error;
-    return false;
+    return error.reason;
   }
+}
+
+export function isCurrentBootstrapInput(message: Pick<RuntimeUserMessage, "launchPrompt">): boolean {
+  return !bootstrapInputRejection(message);
 }
 
 export async function* createRuntimeMessageGenerator({
@@ -1134,7 +1140,8 @@ export async function* createRuntimeMessageGenerator({
   }
 
   const keepCurrentInput = (message: RuntimeUserMessage): boolean => {
-    if (isCurrentBootstrapInput(message)) return true;
+    const reason = bootstrapInputRejection(message);
+    if (!reason) return true;
     const binding = message.launchPrompt?.[bootstrapBinding];
     recordRuntimeTraceEvent({
       sessionKey: session.sessionKey ?? sessionName,
@@ -1148,7 +1155,7 @@ export async function* createRuntimeMessageGenerator({
         pendingId: message.pendingId,
         receipt: binding?.receipt,
         dependency: binding?.dependency,
-        reason: "bootstrap_cancelled_before_yield",
+        reason,
       },
     });
     return false;
@@ -1430,24 +1437,20 @@ export async function* createRuntimeMessageGenerator({
       }
       // Preparation may have yielded to closure or abandonment. The host must
       // seal the unused attempt before a successor can take its place.
-      const cancelled = !deliverable.every(isCurrentBootstrapInput);
+      let cancelled: CancelledBootstrapInput["reason"] | undefined;
+      for (const message of deliverable) {
+        cancelled = bootstrapInputRejection(message);
+        if (cancelled) break;
+      }
       const notesChanged = !cancelled && deliverable.some((message) => message.refreshBoundNotes?.(message));
       if (cancelled || notesChanged) {
         // An invalid supplement is terminal. A changed note set leaves the
         // carrier queued for fresh preparation, never yield the stale attempt.
         if (cancelled) discardRetryCohort();
-        settlePromptTransform(
-          sessionName,
-          promptTransform,
-          "release",
-          cancelled ? "bootstrap cancelled" : "notes changed",
-        );
+        settlePromptTransform(sessionName, promptTransform, "release", cancelled ?? "notes changed");
         if (session.currentCrashRecoveryAttemptId) {
           if (!onBootstrapCancelled) return;
-          await onBootstrapCancelled(
-            session.currentCrashRecoveryAttemptId,
-            cancelled ? "bootstrap_cancelled_before_yield" : "bound_notes_changed",
-          );
+          await onBootstrapCancelled(session.currentCrashRecoveryAttemptId, cancelled ?? "bound_notes_changed");
           session.currentCrashRecoveryAttemptId = undefined;
         }
         session.currentTraceTurnId = undefined;
