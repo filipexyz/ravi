@@ -12,7 +12,13 @@ import {
 import { admitTaskDispatch } from "../tasks/dispatch-admission.js";
 import { admitDecisionAnswer } from "../decisions/delivery.js";
 import { admitThreadAttention } from "../channels/slack/thread-attention-admission.js";
-import { drainReleasedWork, holdPausedInput, sessionKeyForWork, workInputRecorded } from "./work-pause.js";
+import {
+  completeWorkStop,
+  drainReleasedWork,
+  holdPausedInput,
+  sessionKeyForWork,
+  workInputRecorded,
+} from "./work-pause.js";
 import { consumeWorkControl } from "./work-control.js";
 import { projectChannelRuntimeEvent } from "../channels/runtime-events.js";
 import { StringCodec, type JsMsg } from "nats";
@@ -150,6 +156,7 @@ export class RuntimePromptSubscription {
             try {
               const raw = sc.decode(msg.data);
               prompt = JSON.parse(raw) as RuntimeLaunchPrompt;
+              delete prompt._workReceipt;
             } catch (err) {
               log.error("Failed to parse session prompt", {
                 error: err,
@@ -231,7 +238,10 @@ export class RuntimePromptSubscription {
   private async acceptControl(sessionName: string, prompt: RuntimeLaunchPrompt, msg: JsMsg): Promise<void> {
     try {
       const result = consumeWorkControl(sessionName, prompt);
-      if (result?.stopped) this.options.stopPausedWork?.(result.stopped);
+      if (result?.stopped) {
+        this.options.stopPausedWork?.(result.stopped);
+        completeWorkStop(result.receipt);
+      }
       if (result?.resumed) this.drainReleased();
       if (result && prompt.source) {
         await nats.emit(`ravi.session.${sessionName}.response`, {
@@ -259,7 +269,8 @@ export class RuntimePromptSubscription {
       this.runInSessionLane(name, async () => {
         if (sessionKeyForWork(name) !== key) throw new Error("Held work target changed in dispatch lane");
         if (holdPausedInput(key, prompt, { admitted })) return;
-        const run = (accepted: RuntimeLaunchPrompt) => this.handlePromptWithCapacityRetry(name, accepted);
+        // This queue already owns the next retry. A refusal must not wait out the live intake backoff.
+        const run = (accepted: RuntimeLaunchPrompt) => this.options.handlePrompt(name, accepted);
         if (admitted) await run(prompt);
         else await this.admitAndRun(name, prompt, run);
       }),
@@ -340,7 +351,7 @@ export class RuntimePromptSubscription {
     if (
       !(await admitThreadAttention(sessionName, prompt, run)) &&
       !(await admitTaskDispatch(sessionName, prompt, run)) &&
-      !(await admitDecisionAnswer(sessionName, prompt, (accepted) => this.options.handlePrompt(sessionName, accepted)))
+      !(await admitDecisionAnswer(sessionName, prompt, run))
     ) {
       await run(prompt);
     }
@@ -466,7 +477,7 @@ export class RuntimePromptSubscription {
       // it. Provider/bootstrap failures can happen before a turn exists, so
       // acknowledging earlier loses the only retryable copy.
       await this.admitAndRun(sessionName, prompt, (accepted) =>
-        this.handlePromptWithCapacityRetry(sessionName, accepted, key),
+        this.handlePromptWithCapacityRetry(sessionName, { ...accepted, _workReceipt: key }, key),
       );
     } catch (error) {
       if (error instanceof RuntimeStartCapacityError) {

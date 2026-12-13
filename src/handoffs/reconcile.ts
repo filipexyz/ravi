@@ -282,7 +282,8 @@ async function reconcileOnce(options: {
   const open = all.filter((h) => !expiredIds.has(h.id));
 
   // A reminder whose record write failed earlier: the parent has it. Record it now, never send it again.
-  const openIds = new Set(open.map((h) => h.id));
+  // A pause only suppresses delivery. Retain the confirmed-send exclusion until the wait closes.
+  const openIds = new Set(listHandoffs().map((h) => h.id));
   /** Receipts written by this retry: the plan was read before them, so they are excluded explicitly. */
   const receiptsRecordedNow = new Set<string>();
   for (const id of [...remindedUnrecorded]) {
@@ -290,6 +291,7 @@ async function reconcileOnce(options: {
       remindedUnrecorded.delete(id);
       continue;
     }
+    if (!open.some((h) => h.id === id)) continue;
     try {
       const recorded = claimParentNudge(id, now);
       remindedUnrecorded.delete(id);

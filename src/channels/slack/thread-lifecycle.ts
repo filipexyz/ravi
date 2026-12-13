@@ -456,6 +456,7 @@ function buildReviewLivenessPorts(
   return {
     now,
     minutes: readReviewLivenessMinutes(),
+    paused: (record) => isWorkPaused(record.childSessionKey) || isWorkPaused(record.parentSessionKey),
     // Only what the runtime itself opened (its request id is the one derived from the brief) or a smoke: a thread a
     // person titled like a review is none of this rule's business.
     listLive: () =>

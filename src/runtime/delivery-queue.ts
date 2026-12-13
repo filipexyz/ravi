@@ -1313,18 +1313,18 @@ export async function* createRuntimeMessageGenerator({
       session.pendingCapacityRetry = undefined;
       session.capacityRetrySnapshotSaved = false;
       // The transform, durable trace and restored capacity wait all yield. Recheck every atom at handoff.
-      if (
-        session.done ||
-        deliverable
-          .map((message) =>
-            holdPausedInput(session.sessionKey, message.launchPrompt ?? { prompt: message.message.content }, {
-              receipt: message.pendingId,
-              admitted: true,
-              attempted: !!message.replay,
-            }),
-          )
-          .some(Boolean)
-      ) {
+      const held = new Set(
+        deliverable.filter((message) =>
+          holdPausedInput(session.sessionKey, message.launchPrompt ?? { prompt: message.message.content }, {
+            receipt: message.pendingId,
+            admitted: true,
+            attempted: !!message.replay,
+          }),
+        ),
+      );
+      if (session.done || held.size) {
+        // The durable row is the sole owner. A mixed cohort's unblocked atoms still belong to the queue.
+        session.pendingMessages = session.pendingMessages.filter((message) => !held.has(message));
         settlePromptTransform(sessionName, promptTransform, "release", "work paused");
         endTurn();
         session.turnActive = false;

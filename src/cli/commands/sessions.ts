@@ -9858,6 +9858,8 @@ export class SessionCommands {
       reportText = `${reportText}\nRisco ALTO (${(reviewDispatch.riskReasons ?? []).slice(0, 3).join("; ")}): duas revisões despachadas pelo runtime no mesmo SHA, ${parts.join(" e ")}, ${reviewDispatch.gate.name} ${reviewDispatch.gate.checkRunId} success.`;
     } else if (reviewDispatch?.status === "dispatched") {
       reportText = `${reportText}\nRevisão despachada pelo runtime: ${reviewDispatch.requestId} (${reviewDispatch.provider}/${reviewDispatch.model}), ${reviewDispatch.gate.name} ${reviewDispatch.gate.checkRunId} success.`;
+    } else if (reviewDispatch?.status === "partial") {
+      reportText += `\nRevisão parcial. Já enfileirada ${reviewDispatch.lenses.map((l) => l.lens + " " + l.requestId).join(", ")}. Após a retomada, repetir o pedido no mesmo SHA para completar ${reviewDispatch.pending.join(", ")}.`;
     } else if (reviewDispatch) {
       reportText = `${reportText}\nRevisão não despachada pelo runtime: ${reviewDispatch.reason}.`;
     }
@@ -9966,6 +9968,12 @@ export class SessionCommands {
         }>;
         riskReasons?: string[];
         runtimeNote?: string;
+      }
+    | {
+        status: "partial";
+        reason: string;
+        lenses: Array<{ lens: ReviewLens; requestId: string }>;
+        pending: ReviewLens[];
       }
     | { status: "skipped"; reason: string }
   > {
@@ -10106,7 +10114,15 @@ export class SessionCommands {
           });
           if (!lensReviewer)
             return { status: "skipped", reason: "the author's model is unknown, so another model cannot be chosen" };
-          if (isWorkPaused(session.sessionKey)) return { status: "skipped", reason: "work paused" };
+          if (isWorkPaused(session.sessionKey)) {
+            if (!lenses.length) return { status: "skipped", reason: "work paused" };
+            return {
+              status: "partial",
+              reason: "work paused",
+              lenses,
+              pending: lensRows.filter((row) => !lenses.some((sent) => sent.lens === row.lens)).map((row) => row.lens),
+            };
+          }
           const queuedLens = await this.queueThread({
             message: buildReviewerBrief({
               target,

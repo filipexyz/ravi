@@ -107,11 +107,12 @@ export async function runDueSessionFollowups(
 
   const runnable = listRunnableSessionFollowupRuns(now, input.runLimit ?? 50);
   for (const run of runnable) {
-    if (isWorkPaused(run.sessionKey ?? resolveRunTarget(run).sessionKey)) continue;
+    const target = resolveRunTarget(run);
+    if (isWorkPaused(target.sessionKey)) continue;
     const leased = leaseSessionFollowupRun(run.id, now);
     if (!leased) continue;
     result.runsProcessed += 1;
-    const outcome = await executeSessionFollowupRun(leased, now);
+    const outcome = await executeSessionFollowupRun(leased, now, target);
     if (outcome === "sent") result.sent += 1;
     else if (outcome === "skipped") result.skipped += 1;
     else result.failed += 1;
@@ -133,11 +134,12 @@ export async function runSessionFollowupNow(id: string, now = Date.now()): Promi
     failed: 0,
   };
   for (const run of runnable) {
-    if (isWorkPaused(run.sessionKey ?? resolveRunTarget(run).sessionKey)) continue;
+    const target = resolveRunTarget(run);
+    if (isWorkPaused(target.sessionKey)) continue;
     const leased = leaseSessionFollowupRun(run.id, now);
     if (!leased) continue;
     result.runsProcessed += 1;
-    const outcome = await executeSessionFollowupRun(leased, now);
+    const outcome = await executeSessionFollowupRun(leased, now, target);
     if (outcome === "sent") result.sent += 1;
     else if (outcome === "skipped") result.skipped += 1;
     else result.failed += 1;
@@ -327,7 +329,11 @@ function resolveCadenceTargets(cadence: SessionFollowupCadence): ResolvedFollowu
   }));
 }
 
-async function executeSessionFollowupRun(run: SessionFollowupRun, now: number): Promise<"sent" | "skipped" | "failed"> {
+async function executeSessionFollowupRun(
+  run: SessionFollowupRun,
+  now: number,
+  target: ResolvedRunTarget,
+): Promise<"sent" | "skipped" | "failed"> {
   const cadence = getSessionFollowupCadence(run.cadenceId);
   if (!cadence) {
     markSessionFollowupRunSkipped(run.id, "Cadence no longer exists", now);
@@ -336,7 +342,6 @@ async function executeSessionFollowupRun(run: SessionFollowupRun, now: number): 
   }
 
   try {
-    const target = resolveRunTarget(run);
     if (!target.sessionName) {
       const reason = target.skipReason ?? "No session resolved for followup target";
       const skipped = markSessionFollowupRunSkipped(run.id, reason, now);

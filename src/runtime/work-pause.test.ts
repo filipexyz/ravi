@@ -185,3 +185,66 @@ it("drains waiting work once under competing passes and leaves uncertain attempt
   await drainReleasedWork(run);
   expect(calls).toEqual(["queued"]);
 });
+
+it("retries an unfinished stop only for the active generation and advances the expanded boundary", async () => {
+  const { completeWorkStop } = await import("./work-pause.js");
+  const stop = () => applyWorkControl(root, "owner", "stop", "!pause", 100);
+  expect(stop().stopped).toEqual([root]);
+  expect(stop().stopped).toEqual([root]);
+  completeWorkStop("stop");
+  expect(stop().stopped).toBeUndefined();
+  const expanded = applyWorkControl(root, "owner", "expand", "!pause all", 250);
+  expect(blockingPause(root, direct("old", "contact", "id"))).toBeTruthy();
+  const fresh = direct("new", "contact", "fresh");
+  fresh.context!.timestamp = 251;
+  expect(blockingPause(root, fresh)).toBeNull();
+  applyWorkControl(root, "owner", "release", `!resume ${expanded.id}`);
+  applyWorkControl(root, "owner", "later", "!pause");
+  expect(applyWorkControl(root, "owner", "expand", "!pause all").stopped).toBeUndefined();
+});
+
+it("keeps a single durable owner through late hold, transport redelivery and concurrent release", async () => {
+  const pause = applyWorkControl(child, "owner", "stop", "!pause");
+  const receipt = "runtime-start:stable";
+  holdPausedInput(child, { prompt: "queued", _workReceipt: receipt }, { receipt: "pending-id", admitted: true });
+  holdPausedInput(child, { prompt: "queued" }, { receipt });
+  holdPausedInput(child, { prompt: "outcome", _mcpCall: { id: "m", server: "s", tool: "t", status: "done" } });
+  applyWorkControl(child, "owner", "release", `!resume ${pause.id}`);
+  const delivered: string[] = [];
+  const run = async (_name: string, prompt: RuntimeLaunchPrompt) => {
+    delivered.push(prompt.prompt);
+  };
+  await Promise.all([drainReleasedWork(run), drainReleasedWork(run)]);
+  expect(delivered).toEqual(["queued"]);
+});
+
+it("pages past 100 blocked senders and a capacity refusal to release an unrelated request", async () => {
+  const { RuntimeStartCapacityError } = await import("./start-admission.js");
+  const target = applyWorkControl(child, "owner", "target", "!pause");
+  for (let i = 0; i < 100; i++)
+    holdPausedInput(child, {
+      prompt: "blocked" + i,
+      _turnOrigin: buildSessionRelayTurnOrigin("execute", { agentId: "main", sessionKey: root }),
+    });
+  applyWorkControl(root, "owner", "source", "!pause");
+  holdPausedInput(child, { prompt: "busy" });
+  holdPausedInput(child, { prompt: "human" });
+  applyWorkControl(child, "owner", "release", `!resume ${target.id}`);
+  const attempts: string[] = [];
+  await drainReleasedWork(async (_name, prompt) => {
+    attempts.push(prompt.prompt);
+    if (prompt.prompt === "busy")
+      throw new RuntimeStartCapacityError({
+        lane: "background",
+        reason: "interactive_reserved_capacity",
+        active: 1,
+        reserved: 0,
+        max: 2,
+        backgroundLimit: 1,
+        queuePosition: null,
+        occupants: [],
+        largestConsumer: null,
+      });
+  });
+  expect(attempts).toEqual(["busy", "human"]);
+});

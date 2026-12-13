@@ -2173,4 +2173,5 @@ it("a pause during asynchronous turn preparation stops the provider handoff", as
   expect((await generator.next()).done).toBeTrue();
   expect(released).toBe(1);
   expect(session.turnActive).toBeFalse();
+  expect(session.pendingMessages).toHaveLength(0);
 });

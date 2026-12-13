@@ -274,12 +274,19 @@ describe("session followup service", () => {
       cadenceId: cadence.id,
       targetType: "chat",
       targetRef: staleDuplicate.id,
+      sessionKey: "agent:dev:former-target",
       chatId: staleDuplicate.id,
       dueAt: 11_000,
       idempotencyKey: "duplicate-platform-chat-stale-run",
       now: 1_000,
     });
 
+    const { applyWorkControl } = await import("../runtime/work-pause.js");
+    const pause = applyWorkControl(session.sessionKey, "owner", "hold-target", "!pause");
+    expect((await runDueSessionFollowups({ now: 11_000 })).runsProcessed).toBe(0);
+    expect(prompts).toHaveLength(0);
+    applyWorkControl(session.sessionKey, "owner", "release-target", `!resume ${pause.id}`);
+    applyWorkControl("agent:dev:former-target", "owner", "hold-former", "!pause");
     const result = await runDueSessionFollowups({ now: 11_000 });
 
     expect(result.sent).toBe(1);

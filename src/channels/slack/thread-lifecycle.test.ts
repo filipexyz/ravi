@@ -881,6 +881,18 @@ describe("Slack thread lifecycle", () => {
     });
   });
 
+  it("filters paused creations before the page limit", async () => {
+    const { listPendingSlackThreadCreations } = await import("./thread-lifecycle-store.js");
+    const { applyWorkControl } = await import("../../runtime/work-pause.js");
+    const first = seedPendingCreation({ requestId: "paused-one", channelId: "CPAUSE" });
+    const pause = applyWorkControl("ravi-parent", "owner", "hold-creation", "!pause all", Date.now());
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const next = seedPendingCreation({ requestId: "awake-two", channelId: "CNEW" });
+    expect(listPendingSlackThreadCreations({ limit: 1 }).map((r) => r.requestId)).toEqual([next.requestId]);
+    applyWorkControl("ravi-parent", "owner", "release-creation", `!resume ${pause.id}`);
+    expect(listPendingSlackThreadCreations({ limit: 1 }).map((r) => r.requestId)).toEqual([first.requestId]);
+  });
+
   it("rejects completion from an expired creation claim", () => {
     const fixture = seedPendingCreation();
     expect(

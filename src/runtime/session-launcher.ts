@@ -412,6 +412,7 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
   // released when the runtime ends, so the jobs wrapper ends its tool calls.
   let runtimeTree: RuntimeTreeMark | null = null;
 
+  const launchAtom = resumeStashedMessages ? undefined : createQueuedRuntimeUserMessage(prompt);
   const streamingSession: RuntimeHostStreamingSession = {
     sessionKey: dbSessionKey,
     agentId: agent.id,
@@ -421,7 +422,7 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     abortController,
     pushMessage: null,
     pendingWake: false,
-    pendingMessages: resumeStashedMessages ? [] : [createQueuedRuntimeUserMessage(prompt)],
+    pendingMessages: launchAtom ? [launchAtom] : [],
     currentSource: resolvedSource,
     currentModel: model,
     currentEffort: runtimeResolution.options.effort,
@@ -551,7 +552,18 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     runtimeCredentialAttempt = builtRuntimeRequest.runtimeCredentialAttempt;
     const { runtimeRequest, toolContext } = builtRuntimeRequest;
 
-    if (holdPausedInput(dbSessionKey, prompt, { admitted: true })) {
+    if (holdPausedInput(dbSessionKey, prompt, { admitted: true, receipt: launchAtom?.pendingId })) {
+      const pending = streamingSession.pendingMessages.filter(
+        (message) =>
+          message !== launchAtom &&
+          !holdPausedInput(dbSessionKey, message.launchPrompt ?? { prompt: message.message.content }, {
+            receipt: message.pendingId,
+            admitted: true,
+            attempted: !!message.replay || !!message.yieldedRequest,
+          }),
+      );
+      if (pending.length) stashedMessages.set(sessionName, [...(stashedMessages.get(sessionName) ?? []), ...pending]);
+      streamingSession.pendingMessages = [];
       streamingSession.done = true;
       if (streamingSessions.get(sessionName) === streamingSession) streamingSessions.delete(sessionName);
       runtimeTree?.release("runtime_start_failed");

@@ -36,6 +36,11 @@ export function workControl(text: string): { _workControl?: string } {
   return /^!(?:pause(?: all)?|paused|resume [a-f0-9]{12})$/.test(command) ? { _workControl: command } : {};
 }
 
+// Commit the stop effect separately. A NAK before this point must retry the stop, not the transition.
+export function completeWorkStop(receipt: string): void {
+  getDb().query("UPDATE work_control_receipts SET result=json_remove(result,'$.stopped') WHERE receipt=?").run(receipt);
+}
+
 function describe(pause: Pause): Result {
   const scope =
     pause.scope === "all"
@@ -59,11 +64,19 @@ export function applyWorkControl(
       const old = db.query("SELECT result FROM work_control_receipts WHERE receipt=?").get(receipt) as {
         result: string;
       } | null;
-      if (old) return JSON.parse(old.result) as Result;
+      if (old) {
+        const saved = JSON.parse(old.result) as Result;
+        if (
+          saved.stopped &&
+          !db.query("SELECT 1 FROM work_pauses WHERE id=? AND root=? AND ended IS NULL").get(saved.id!, root)
+        )
+          delete saved.stopped;
+        return saved;
+      }
       const save = (result: Result) => {
         db.query("INSERT INTO work_control_receipts(receipt,result) VALUES(?,?)").run(
           receipt,
-          JSON.stringify({ id: result.id, reply: result.reply }),
+          JSON.stringify({ id: result.id, reply: result.reply, stopped: result.stopped }),
         );
         return result;
       };
@@ -100,7 +113,7 @@ export function applyWorkControl(
       if (here && here.owner !== owner) return save({ reply: "Já existe uma pausa de outro responsável." });
       if (here && (scope === "here" || here.scope === "all")) return save(describe(here));
       const id = here?.id ?? randomBytes(6).toString("hex");
-      if (here) db.query("UPDATE work_pauses SET scope='all' WHERE id=?").run(id);
+      if (here) db.query("UPDATE work_pauses SET scope='all',since=? WHERE id=?").run(now, id);
       else
         db.query("INSERT INTO work_pauses(id,root,owner,since,scope) VALUES(?,?,?,?,?)").run(
           id,
@@ -189,13 +202,16 @@ export function holdPausedInput(
     prompt._observation ||
     prompt._observationNotice ||
     prompt._jobOutcome ||
+    prompt._mcpCall ||
     prompt._taskRuntime ||
     prompt._backgroundTask ||
     (prompt._slackThreadLifecycle && origin?.action !== "session.bootstrap") ||
     (origin?.producer === "session-relay" && ["answer", "inform"].includes(origin.action)) ||
     (origin?.producer === "channel" && origin.action === "session.return");
-  const payload = JSON.stringify(prompt);
+  // The original receipt remains durable for redelivery. A later fresh hold after release gets its own row.
+  const payload = JSON.stringify({ ...prompt, _workReceipt: undefined });
   const receipt =
+    prompt._workReceipt ??
     (opts.receipt && opts.receipt.startsWith("runtime-start:") ? opts.receipt : undefined) ??
     createHash("sha256")
       .update(JSON.stringify([pause.id, key, opts.receipt, payload]))
@@ -207,35 +223,49 @@ export function holdPausedInput(
   return true;
 }
 
-type HeldInput = { receipt: string; session_key: string; name: string; payload: string; admitted: number };
+type HeldInput = {
+  cursor: number;
+  receipt: string;
+  session_key: string;
+  name: string;
+  payload: string;
+  admitted: number;
+};
 export async function drainReleasedWork(
   run: (name: string, prompt: RuntimeLaunchPrompt, admitted: boolean, key: string) => Promise<void>,
 ): Promise<void> {
   const db = getDb();
-  const rows = db
-    .query(`SELECT i.*,s.name FROM work_pause_inputs i JOIN work_pauses p ON p.id=i.pause_id
+  const page =
+    db.query(`SELECT i.rowid AS cursor,i.*,s.name FROM work_pause_inputs i JOIN work_pauses p ON p.id=i.pause_id
     JOIN sessions s ON s.session_key=i.session_key AND s.created_at=i.session_created_at WHERE p.ended IS NOT NULL AND i.state='waiting'
     AND NOT EXISTS (SELECT 1 FROM work_pause_members m JOIN work_pauses a ON a.id=m.pause_id
       WHERE m.session_key=i.session_key AND a.ended IS NULL)
-    ORDER BY i.rowid LIMIT 100`)
-    .all() as HeldInput[];
-  for (const row of rows) {
-    const prompt = JSON.parse(row.payload) as RuntimeLaunchPrompt;
-    if (blockingPause(row.session_key, prompt)) continue;
-    delete prompt._modelBrokerTurnId;
-    if (
-      !db.query("UPDATE work_pause_inputs SET state='claimed' WHERE receipt=? AND state='waiting'").run(row.receipt)
-        .changes
-    )
-      continue;
-    // A crash or uncertain handoff stays claimed for inspection, never a blind retry.
-    try {
-      await run(row.name ?? row.session_key, prompt, !!row.admitted, row.session_key);
-    } catch (error) {
-      if (!(error instanceof RuntimeStartCapacityError)) throw error;
-      db.query("UPDATE work_pause_inputs SET state='waiting' WHERE receipt=? AND state='claimed'").run(row.receipt);
-      break;
+    AND i.rowid > ? ORDER BY i.rowid LIMIT 100`);
+  let cursor = 0;
+  let sent = 0;
+  while (sent < 100) {
+    const rows = page.all(cursor) as HeldInput[];
+    if (!rows.length) return;
+    for (const row of rows) {
+      cursor = row.cursor;
+      const prompt = JSON.parse(row.payload) as RuntimeLaunchPrompt;
+      if (blockingPause(row.session_key, prompt)) continue;
+      delete prompt._modelBrokerTurnId;
+      if (
+        !db.query("UPDATE work_pause_inputs SET state='claimed' WHERE receipt=? AND state='waiting'").run(row.receipt)
+          .changes
+      )
+        continue;
+      // A crash or uncertain handoff stays claimed for inspection, never a blind retry.
+      try {
+        await run(row.name ?? row.session_key, prompt, !!row.admitted, row.session_key);
+      } catch (error) {
+        if (!(error instanceof RuntimeStartCapacityError)) throw error;
+        db.query("UPDATE work_pause_inputs SET state='waiting' WHERE receipt=? AND state='claimed'").run(row.receipt);
+        continue;
+      }
+      db.query("UPDATE work_pause_inputs SET state='accepted' WHERE receipt=? AND state='claimed'").run(row.receipt);
+      if (++sent >= 100) return;
     }
-    db.query("UPDATE work_pause_inputs SET state='accepted' WHERE receipt=?").run(row.receipt);
   }
 }

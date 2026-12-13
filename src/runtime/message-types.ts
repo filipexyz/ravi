@@ -219,6 +219,8 @@ export type RuntimeTurnOriginMetadata =
 export interface PromptMessage {
   /** Exact command from a direct, human-authored inbound. Never inferred from rendered text. */
   _workControl?: string;
+  /** Assigned by the local consumer after admission. Never read from a transport body. */
+  _workReceipt?: string;
   /** Trusted bridge producer reference; all authority is reloaded from its durable receipt. */
   _bridgeTurnId?: string;
   prompt: string;
