@@ -362,14 +362,15 @@ export class RuntimeSessionDispatcher {
     const held = this.stashedMessages.get(name);
     if (!held?.some((m) => m.launchPrompt && isBootstrap(m.launchPrompt)) || !this.options.bootstrapState) return;
     const key = getSessionByName(name)?.sessionKey ?? name;
-    const root = retainedBootstrap(key);
     const keep = held.filter(({ pendingId, launchPrompt }) => {
       if (!launchPrompt || !isBootstrap(launchPrompt)) return true;
       const binding = launchPrompt[bootstrapBinding];
       const state = this.options.bootstrapState!(key, binding?.original ?? launchPrompt);
       if (state === "unrelated") return true;
       if (state !== "active") return false;
+      // A live start can wait for credentials before the inbox has ever been used.
       if (!binding?.receipt) return true;
+      const root = retainedBootstrap(key);
       return root?.item.id === binding.receipt && root.heldId === pendingId && !root.ended && !root.admitted;
     });
     if (keep.length === held.length) return;
