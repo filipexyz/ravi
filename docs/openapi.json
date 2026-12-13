@@ -116487,7 +116487,8 @@
                             "enum": [
                               "planned",
                               "applied",
-                              "unchanged"
+                              "unchanged",
+                              "blocked"
                             ],
                             "type": "string"
                           },
@@ -117078,7 +117079,8 @@
                             "enum": [
                               "planned",
                               "applied",
-                              "unchanged"
+                              "unchanged",
+                              "blocked"
                             ],
                             "type": "string"
                           },
@@ -119037,7 +119039,8 @@
                             "enum": [
                               "planned",
                               "applied",
-                              "unchanged"
+                              "unchanged",
+                              "blocked"
                             ],
                             "type": "string"
                           },
