@@ -7,12 +7,12 @@ import { getDecision } from "../../decisions/store.js";
 import type { Decision } from "../../decisions/types.js";
 import { type EgressGuardContext, guardEgressText, readChatEgressPolicy } from "../../knowledge/egress/guard.js";
 import type { OwnerHomeDecisions } from "../../ops/owner-home.js";
-import { getDb } from "../../router/router-db.js";
+import { dbGetChat, getDb } from "../../router/router-db.js";
 import { runThreadMutation } from "../../threads/schema-fence.js";
 import { logger } from "../../utils/logger.js";
 import { SlackApiError, SlackTransportError, type SlackWebApiClient } from "./client.js";
 import "./grantors.js";
-import { decisionBlocks } from "./thread-card.js";
+import { decisionOriginLink, originBlock, privateCardLayout } from "./decision-origin.js";
 import type { SlackThreadLifecycleRecord } from "./thread-lifecycle-store.js";
 import type { SlackSocketEnvelope } from "./types.js";
 
@@ -31,6 +31,7 @@ interface Presentation {
   conversation: string | null;
   message_id: string | null;
   editable: number;
+  refresh_pending: number;
   /** Null when even the question was withheld. Never persist the rendered content. */
   visible_option_ids: string | null;
   attempts: number;
@@ -70,10 +71,13 @@ function recipient(decision: Decision, thread: SlackThreadLifecycleRecord, scope
 }
 
 /** The form must never reconstruct omitted effects from the serialized ask. */
-export function visibleDecisionContent(decision: Decision, channel: string) {
+export function visibleDecisionContent(decision: Decision, channel: string, link?: string) {
   // Null is a filtered question. Undefined defers delivery and prevents a form from being recorded.
   try {
-    return projectContent(decision, readChatEgressPolicy("slack", channel));
+    const guard = readChatEgressPolicy("slack", channel);
+    const content = projectContent(decision, guard);
+    if (!content) return null;
+    return { ...content, link: link && (!guard || guardEgressText(link, guard).text === link) ? link : undefined };
   } catch (error) {
     logger.warn("Decision output policy unavailable", { cause: error instanceof Error ? error.name : "unknown" });
     return undefined;
@@ -155,8 +159,13 @@ function guardedDecision(decision: Decision, content: ReturnType<typeof visibleD
   return { ...view, question, questionWithheld: !content, options };
 }
 
-export function privateDecisionBlocks(decision: Decision, id: string, channel: string) {
-  const content = visibleDecisionContent(decision, channel);
+function originLink({ record, chat }: NonNullable<ReturnType<typeof resolveDecisionThread>>) {
+  const root = record.rootCanonicalChatId ? dbGetChat(record.rootCanonicalChatId) : null;
+  return decisionOriginLink(record, chat, root);
+}
+
+export function privateDecisionBlocks(decision: Decision, id: string, channel: string, link?: string) {
+  const content = visibleDecisionContent(decision, channel, link);
   if (content === undefined) return null;
   const view = guardedDecision(decision, content);
   if (view.questionWithheld)
@@ -168,20 +177,76 @@ export function privateDecisionBlocks(decision: Decision, id: string, channel: s
         },
       ],
       visibleOptionIds: null,
+      linked: false,
     };
-  const blocks = decisionBlocks([view], id);
-  const { options, question } = view;
-  if (!options?.length)
-    blocks.unshift({
-      type: "section",
-      text: { type: "plain_text", text: question, emoji: false },
-    });
+  const blocks = privateCardLayout(view, id, content?.link);
+  const { options } = view;
   const visibleOptionIds = options?.filter((o) => !o.contentWithheld).map((o) => o.id) ?? [];
-  return { blocks, visibleOptionIds };
+  return { blocks, visibleOptionIds, linked: !!content?.link };
 }
 
 function answeredRevision(decision: Decision, row: Presentation) {
   return decision.status === "answered" && decision.revision === row.revision + 1;
+}
+
+function verifiedReceipt(decision: Decision, row: Presentation, scope: Scope) {
+  if (row.account_id !== scope.accountId || row.surface !== "origin" || !row.editable) return null;
+  // A definite loss of subscription removes permission to restate content. Read errors still propagate.
+  const binding = resolveDecisionThread(decision.origin);
+  if (!binding) return null;
+  const { record } = binding;
+  if (
+    record.instanceId !== row.instance_id ||
+    record.accountId !== scope.accountId ||
+    !scope.instanceAliases.includes(record.instanceId) ||
+    record.platformChatId !== row.conversation
+  )
+    return null;
+  const target = recipient(decision, record, scope);
+  if (!target?.dm || target.user !== row.recipient) return null;
+  return binding;
+}
+
+/** Upgrade an existing DM once, without a new post or a second delivery ledger. */
+async function refreshOpenReceipt(decision: Decision, row: Presentation, scope: Scope, client: Client) {
+  // Reserve the original receipt against concurrent refresh and closure. A crash leaves closure eligible after the lease.
+  const lease = Date.now() + 60_000;
+  if (
+    !mutate(
+      `UPDATE decision_presentations SET refresh_pending=0,next_attempt_at=?
+     WHERE id=? AND state='sent' AND refresh_pending=1 AND next_attempt_at<=?
+     AND EXISTS (SELECT 1 FROM decisions d WHERE d.id=decision_id AND d.status='open'
+       AND d.revision=decision_presentations.revision AND d.owner_id=?)`,
+      lease,
+      row.id,
+      Date.now(),
+      decision.ownerId,
+    )
+  )
+    return;
+  try {
+    if (!row.message_id || !row.conversation || !row.visible_option_ids) return;
+    const binding = verifiedReceipt(decision, row, scope);
+    if (!binding) return;
+    const link = originLink(binding);
+    if (!link) return;
+    const card = privateDecisionBlocks(decision, row.id, row.conversation, link);
+    if (!card?.linked || JSON.stringify(card.visibleOptionIds) !== row.visible_option_ids) return;
+    const receipt = await client.updateMessage({
+      channel: row.conversation,
+      ts: row.message_id,
+      text: "Decisão para você",
+      blocks: card.blocks,
+    });
+    if (receipt.channel !== row.conversation || receipt.ts !== row.message_id || receipt.messageId !== row.message_id)
+      throw new Error("Slack returned a different decision receipt during refresh");
+  } finally {
+    mutate(
+      "UPDATE decision_presentations SET next_attempt_at=0 WHERE id=? AND state='sent' AND next_attempt_at=?",
+      row.id,
+      lease,
+    );
+  }
 }
 
 /** Only restate content this very DM already showed and may still show. Never copy answer text. */
@@ -190,20 +255,10 @@ function receiptBlocks(decision: Decision, row: Presentation, scope: Scope, stat
   const neutral = [{ type: "section" as const, text: plain(status) }];
   if (!answeredRevision(decision, row) || row.surface !== "origin" || !row.visible_option_ids || !row.conversation)
     return neutral;
-  // A definite loss of subscription removes permission to restate content. Read errors still propagate.
-  const binding = resolveDecisionThread(decision.origin);
+  const binding = verifiedReceipt(decision, row, scope);
   if (!binding) return neutral;
-  const { record } = binding;
-  if (
-    record.instanceId !== row.instance_id ||
-    record.accountId !== scope.accountId ||
-    !scope.instanceAliases.includes(record.instanceId) ||
-    record.platformChatId !== row.conversation
-  )
-    return neutral;
-  const target = recipient(decision, record, scope);
-  if (!target?.dm || target.user !== row.recipient) return neutral;
-  const view = guardedDecision(decision, visibleDecisionContent(decision, row.conversation));
+  const content = visibleDecisionContent(decision, row.conversation, originLink(binding));
+  const view = guardedDecision(decision, content);
   if (view.questionWithheld) return neutral;
   const shown: unknown = JSON.parse(row.visible_option_ids);
   const selected = view.options?.find((o) => o.id === decision.answerChoiceId);
@@ -213,6 +268,7 @@ function receiptBlocks(decision: Decision, row: Presentation, scope: Scope, stat
       : null;
   return [
     { type: "section" as const, text: plain(view.question) },
+    ...(content?.link ? [originBlock(content.link)] : []),
     { type: "context" as const, elements: [plain(choice ? status + " · " + choice : status)] },
   ];
 }
@@ -296,12 +352,19 @@ async function present(row: Presentation, scope: Scope, client: Client, recordFa
     mutate("UPDATE decision_presentations SET state='closed' WHERE id=? AND state=?", row.id, row.state);
     return;
   }
+  if (row.state === "sent" && row.refresh_pending) {
+    await refreshOpenReceipt(decision, row, scope, client);
+    return;
+  }
   if (row.state !== "pending") return;
-  const record = resolveDecisionThread(decision.origin)?.record;
+  const binding = resolveDecisionThread(decision.origin);
+  const record = binding?.record;
   if (record && (record.accountId !== scope.accountId || !scope.instanceAliases.includes(record.instanceId))) return;
   const target = record?.providerThreadId ? recipient(decision, record, scope) : null;
   const card =
-    record?.providerThreadId && target ? privateDecisionBlocks(decision, row.id, record.platformChatId) : null;
+    binding && record?.providerThreadId && target
+      ? privateDecisionBlocks(decision, row.id, record.platformChatId, originLink(binding))
+      : null;
   if (!record?.providerThreadId || !target || !card) {
     const exhausted = row.attempts + 1 >= MAX_ATTEMPTS;
     mutate(
@@ -397,7 +460,7 @@ export async function reconcilePrivateDecisions(
     JOIN slack_thread_lifecycle t ON t.request_id=d.origin_id
     WHERE t.account_id=? AND t.instance_id IN (${scope.instanceAliases.map(() => "?").join(",")}) AND p.next_attempt_at<=?
     AND (p.account_id IS NULL OR (p.account_id=t.account_id AND p.instance_id=t.instance_id))
-    AND (p.state IN ('pending','sending') OR (p.state='sent' AND (d.revision<>p.revision OR d.status<>'open')))
+    AND (p.state IN ('pending','sending') OR (p.state='sent' AND (p.refresh_pending=1 OR d.revision<>p.revision OR d.status<>'open')))
     ORDER BY p.next_attempt_at,p.rowid LIMIT 20`)
     .all(scope.accountId, ...scope.instanceAliases, Date.now()) as Presentation[];
   for (const row of rows) {

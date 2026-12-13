@@ -3,6 +3,7 @@
  * check of who may click (owner, stranger, homonym, agent identity, unknown sender, conversation, card origin, button
  * position) and the daemon's recorded-click match, each one with its own case.
  */
+import { migrateDecisions } from "../../decisions/schema.js";
 import { sleep } from "bun";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
@@ -917,6 +918,118 @@ describe("one private decision in the thread, conversation and Home", () => {
     };
     return { decision, posts, edits, client };
   }
+  const originText = `<slack://channel?team=T123&id=D123&thread_ts=${ROOT_TS}|Abrir thread de origem>`;
+  function team(channel = "D123", teamId = "T123") {
+    dbUpsertChat({
+      channel: "slack",
+      instanceId: INSTANCE,
+      platformChatId: channel,
+      chatType: channel.includes("#") ? "thread" : channel.startsWith("D") ? "dm" : "channel",
+      rawProvenance: { source: "slack.socket_mode", teamId },
+    });
+  }
+
+  for (const kind of ["simple", "choice"] as const)
+    it("links the verified thread below the private " + kind + " question, including the answered DM", async () => {
+      const origin = await thread("D123");
+      const decision =
+        kind === "choice"
+          ? await ask(origin, "choice")
+          : (
+              await runWithContext(caller(PARENT), () =>
+                askDecision(origin, { key: "simple", ask: "Abrir?", ownerType: "human", ownerId: OWNER }),
+              )
+            ).decision;
+      const { client, posts, edits } = await fixture("D123", decision);
+      team();
+      await reconcilePrivateDecisions(scope, client);
+      expect(posts).toHaveLength(2);
+      for (const post of posts) {
+        expect(post.blocks![0]).toMatchObject({
+          type: "section",
+          text: { type: "plain_text", text: kind === "choice" ? CHOICE.question : "Abrir?" },
+        });
+        expect(post.blocks![1]).toEqual({
+          type: "section",
+          text: { type: "mrkdwn", text: originText, verbatim: true },
+        });
+        expect(post.blocks!.findIndex((b) => b.type === "actions")).toBeGreaterThan(1);
+        expect(JSON.stringify(post)).not.toContain("thread_ts=" + post.ts);
+      }
+      expect(getDecision(decision.id)?.status).toBe("open");
+      answerDecisionRecord(decision.id, "fixture");
+      await reconcilePrivateDecisions(scope, client);
+      expect(edits).toHaveLength(1);
+      expect(JSON.stringify(edits)).toContain(originText);
+      expect(JSON.stringify(edits)).not.toContain("actions");
+    });
+
+  it("uses thread provenance alone in private channel ephemerals", async () => {
+    const { client, posts } = await fixture("C123");
+    team("C123#" + ROOT_TS);
+    await reconcilePrivateDecisions(scope, client);
+    expect(posts).toHaveLength(2);
+    for (const post of posts) {
+      expect(post.user).toBe("UOWNERA1");
+      expect(JSON.stringify(post)).toContain(originText.replace("D123", "C123"));
+    }
+  });
+
+  for (const kind of ["missing", "malformed", "conflict", "withheld"] as const)
+    it("omits navigation for a " + kind + " origin or question", async () => {
+      const choice =
+        kind === "withheld" ? { ...CHOICE, question: "Consultar https://acme.ravi.page/restrito?" } : CHOICE;
+      const { client, posts } = await fixture("D123", await ask(await thread("D123"), "link", choice));
+      if (kind !== "missing") team("D123", kind === "malformed" ? "T123&id=C99" : "T123");
+      if (kind === "conflict") team("D123#" + ROOT_TS, "T456");
+      if (kind === "withheld") guardOrigin();
+      await reconcilePrivateDecisions(scope, client);
+      expect(posts).toHaveLength(2);
+      expect(JSON.stringify(posts)).not.toContain("slack://");
+      if (kind === "withheld") expect(JSON.stringify(posts)).not.toContain("actions");
+      else expect(JSON.stringify(posts)).toContain("actions");
+    });
+
+  it("upgrades the original open DM once across competing workers and repeated migrations", async () => {
+    const { client, posts, edits, decision } = await fixture("D123");
+    await reconcilePrivateDecisions(scope, client);
+    const dm = posts.find((post) => !post.threadTs)!;
+    expect(JSON.stringify(dm)).not.toContain("slack://");
+    team();
+    const db = getDb();
+    db.exec("ALTER TABLE decision_presentations DROP COLUMN refresh_pending");
+    migrateDecisions(db);
+    await Promise.all([reconcilePrivateDecisions(scope, client), reconcilePrivateDecisions(scope, client)]);
+    migrateDecisions(db);
+    await reconcilePrivateDecisions(scope, client);
+    expect(edits).toHaveLength(1);
+    expect(edits[0]).toMatchObject({ channel: "D123", ts: dm.ts });
+    expect(JSON.stringify(edits)).toContain(originText);
+    expect(JSON.stringify(edits)).toContain("ravi_private_decision");
+    expect(posts).toHaveLength(2);
+    expect(getDecision(decision.id)?.status).toBe("open");
+  });
+
+  for (const reason of ["detached", "lost participant", "visibility changed", "policy unavailable"] as const)
+    it("does not refresh a stale DM when " + reason, async () => {
+      const { client, posts, edits, decision } = await fixture("D123");
+      await reconcilePrivateDecisions(scope, client);
+      team();
+      runThreadMutation(getDb(), "UPDATE decision_presentations SET refresh_pending=1 WHERE editable=1");
+      if (reason === "detached") detachChatFromSession(decision.origin.sessionKey!, decision.origin.chatId!);
+      if (reason === "lost participant")
+        runThreadMutation(getDb(), "DELETE FROM chat_participants WHERE contact_id=?", OWNER);
+      if (reason === "visibility changed")
+        runThreadMutation(getDb(), "UPDATE decision_presentations SET visible_option_ids='[]'");
+      const restore = reason === "policy unavailable" ? hidePolicyTable() : null;
+      try {
+        await reconcilePrivateDecisions(scope, client);
+      } finally {
+        restore?.();
+      }
+      expect(posts).toHaveLength(2);
+      expect(edits).toHaveLength(0);
+    });
   function openPresentation({ decision, posts }: Pick<Awaited<ReturnType<typeof fixture>>, "decision" | "posts">) {
     const channel = "D123";
     const reply = posts.find((p) => p.threadTs)!;
