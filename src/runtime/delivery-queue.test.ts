@@ -1237,6 +1237,34 @@ describe("runtime delivery queue", () => {
     });
   });
 
+  it("keeps a cloud return pending behind a human tool and the next ready contact input", () => {
+    const target = { channel: "custom", accountId: "a", chatId: "c" };
+    const cloud = createQueuedRuntimeUserMessage({
+      prompt: "run result",
+      source: { ...target, actorType: "system" },
+      deliveryBarrier: "after_response",
+      deliveryBarrierSource: "default",
+    });
+    const contact = createQueuedRuntimeUserMessage({
+      prompt: "follow-up",
+      source: { ...target, actorType: "contact", contactId: "person" },
+    });
+    const active = makeStreamingSession({
+      turnActive: true,
+      toolRunning: true,
+      toolStartTime: Date.now() - 60000,
+      pendingMessages: [cloud],
+    });
+    expect(shouldInterruptRuntimeForIncoming("main", active, cloud.deliveryBarrier!).interrupt).toBe(false);
+    active.pendingMessages.push(contact);
+    active.toolRunning = false;
+    active.turnActive = false;
+    expect(getDeliverableRuntimeMessages("main", active)).toEqual([contact]);
+    expect(active.pendingMessages).toEqual([cloud, contact]);
+    active.pendingMessages = getRuntimeMessagesAfterTurn(active, new Set([contact.pendingId!]));
+    expect(getDeliverableRuntimeMessages("main", active)).toEqual([cloud]);
+  });
+
   it("never lets a default system notice interrupt a running turn", () => {
     // 24/11: o retorno `thread.closed` saía com after_tool e cortava a ferramenta
     // do main; o modelo lia "the user doesn't want to proceed" sem ninguém ter recusado.

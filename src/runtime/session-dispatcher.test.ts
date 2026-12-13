@@ -7616,6 +7616,18 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
       expect(failureNoticeSource(human)).toMatchObject(source);
       const wake = { prompt: "task", source, taskBarrierTaskId: taskId };
       expect(failureNoticeSource(wake)).toBeUndefined();
+      const claimed = { ...wake, _inheritedTaskBarrierTaskId: taskId };
+      const immediate = spyOn(dispatcher, "handlePromptImmediate").mockResolvedValue();
+      try {
+        await dispatcher.handlePrompt(sessionName, claimed);
+        expect(immediate).toHaveBeenCalledTimes(1);
+        const fresh = immediate.mock.calls[0]![1];
+        expect(fresh.taskBarrierTaskId).toBe(taskId);
+        expect(fresh._inheritedTaskBarrierTaskId).toBeUndefined();
+        expect(failureNoticeSource(fresh)).toBeUndefined();
+      } finally {
+        immediate.mockRestore();
+      }
       const targets: unknown[] = [];
       for (const prompt of [wake, human])
         await notifyRetainedRequestExpired(

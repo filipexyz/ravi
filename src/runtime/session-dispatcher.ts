@@ -1079,6 +1079,12 @@ export class RuntimeSessionDispatcher {
   }
 
   async handlePrompt(sessionName: string, prompt: RuntimeLaunchPrompt): Promise<void> {
+    // Only the dispatcher can attest inheritance. Clear producer claims before
+    // debounce or intake. Trusted queued retries keep their original classification.
+    if (prompt._inheritedTaskBarrierTaskId !== undefined) {
+      prompt = { ...prompt };
+      delete prompt._inheritedTaskBarrierTaskId;
+    }
     // An owner claim code a person sends in a direct message is read here, before any agent
     // or debounce sees it (spec permissions/owner-claim). Everything else goes on untouched.
     if (this.takeOwnerClaim(sessionName, prompt)) return;

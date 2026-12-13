@@ -236,6 +236,8 @@ export interface PromptMessage {
   taskBarrierTaskId?: string;
   /** A session binding inherited after intake is not the producer of this message. */
   _inheritedTaskBarrierTaskId?: string;
+  /** The producer has no chat audience for errors. Cannot grant notice eligibility. */
+  _suppressFailureNotice?: boolean;
   source?: MessageTarget;
   context?: MessageContext;
   /** Approval routing: channel to send approval requests when agent has no direct channel */
@@ -393,11 +395,6 @@ export interface PromptMessage {
 }
 
 export type RuntimeLaunchPrompt = PromptMessage;
-
-/** A handoff or lifecycle event is internal even when it retains a human reply address. */
-export function isThreadControlPrompt(prompt: RuntimeLaunchPrompt): boolean {
-  return Boolean(prompt._thread || prompt._slackThreadLifecycle);
-}
 
 /** Trusted internal occurrence metadata; the consumer still validates its durable receipt. */
 export function isThreadAttentionPrompt(prompt: RuntimeLaunchPrompt): boolean {

@@ -981,6 +981,22 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
     onToolBarrierReleased,
   } = options;
   const ownsRuntimeSlot = () => streamingSessions.get(sessionName) === streaming;
+  const noticeSource = () => {
+    if (streaming.suppressChatEmit || streaming.agentMode === "sentinel") return;
+    // The queue lane can be a task inherited after the person wrote.
+    if (streaming.failureNoticeSource !== undefined) return streaming.failureNoticeSource ?? undefined;
+    if (streaming.currentTurnProvenance?.background) return;
+    return failureNoticeSource({ prompt: "", ...streaming.currentTurnAuthority, source: streaming.currentSource });
+  };
+
+  // Preserve the distinction between an inbound address and an output fallback
+  // for every host-built continuation. A task inherited by a human stays inherited.
+  const continuationSource = () => {
+    const inbound = noticeSource();
+    const taskBarrierTaskId = streaming.currentTaskBarrierTaskId;
+    if (!inbound) return { source: streaming.currentSource, taskBarrierTaskId, _suppressFailureNotice: true };
+    return { source: inbound, taskBarrierTaskId, _inheritedTaskBarrierTaskId: taskBarrierTaskId };
+  };
   const recordTurnProgress = createRuntimeTurnProgressRecorder();
   let progressWarningAt = 0;
   const updateOwnedLiveState = (input: Parameters<typeof updateRuntimeLiveState>[1]) => {
@@ -1486,8 +1502,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
       deliveryBarrier: "after_tool",
       deliveryBarrierSource: "inferred",
       ...streaming.currentTurnAuthority,
-      source: streaming.currentSource,
-      taskBarrierTaskId: streaming.currentTaskBarrierTaskId,
+      ...continuationSource(),
       _agentId: agent.id,
       _runtimeProviderId: runtimeSession.provider,
     });
@@ -2337,14 +2352,6 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
     };
   };
   type CapturedChannelTerminalProjection = NonNullable<ReturnType<typeof captureChannelTerminalProjection>>;
-
-  const noticeSource = () => {
-    if (streaming.suppressChatEmit || streaming.agentMode === "sentinel") return;
-    // The queue lane can be a task inherited after the person wrote.
-    if (streaming.failureNoticeSource !== undefined) return streaming.failureNoticeSource ?? undefined;
-    if (streaming.currentTurnProvenance?.background) return;
-    return failureNoticeSource({ prompt: "", ...streaming.currentTurnAuthority, source: streaming.currentSource });
-  };
 
   /**
    * Projects against the supplied request binding and revalidated owner fence.
@@ -5344,8 +5351,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
             // fire's own text, so the recovered turn carries no trigger owner.
             ...withoutTriggerAuthority(streaming.currentTurnAuthority ?? {}),
             _channelBackend: streaming.currentChannelBackend,
-            source: streaming.currentSource,
-            taskBarrierTaskId: streaming.currentTaskBarrierTaskId,
+            ...continuationSource(),
             _agentId: agent.id,
             _runtimeProviderId: runtimeSession.provider,
           });

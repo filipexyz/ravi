@@ -1005,7 +1005,9 @@ async function recordAndEmit(
         return confirmation === undefined ? undefined : confirmation;
       };
       const handoff = async () => {
-        if (input.terminalRecovery && output.target.channelKind === "slack") {
+        // The sink proves support with identity-bound handoff evidence. Untyped
+        // sinks get one attempt and never acquire a retry by channel name.
+        if (input.terminalRecovery) {
           await handoffTerminalOutputWithRecovery(output, emitOutput, {
             mayEmit: () => input.terminalRecovery!.mayRecover() && (!input.mayWrite || input.mayWrite() === true),
             onState: input.terminalRecovery.onOutputState,

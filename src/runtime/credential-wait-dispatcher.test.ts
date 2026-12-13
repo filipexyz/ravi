@@ -151,7 +151,9 @@ describe("failure notices across runtime owners", () => {
   it("accepts a human chat on a new adapter and excludes local surfaces even with a chat id", () => {
     const custom = { ...SOURCE, channel: "custom", actorType: "contact" as const };
     expect(failureNoticeSource({ source: custom, prompt: "hello" })).toEqual(custom);
-    expect(failureNoticeSource({ source: { ...custom, channel: "tui" }, prompt: "hello" })).toBeUndefined();
+    expect(
+      failureNoticeSource({ source: { ...custom, channel: "local" }, _suppressFailureNotice: true, prompt: "hello" }),
+    ).toBeUndefined();
     expect(failureNoticeSource({ source: custom, prompt: "hello", _cliDestination: true })).toBeUndefined();
   });
 
@@ -237,6 +239,7 @@ describe("failure notices across runtime owners", () => {
       { _sessionFollowup: true },
       { _cliDestination: true },
       {
+        _suppressFailureNotice: true,
         _slackThreadLifecycle: {
           requestId: "a",
           eventType: "thread.complete",
@@ -329,7 +332,7 @@ describe("a session whose start finds the credential pool empty", () => {
       expect(events[0]).toMatchObject({ reason: "local_outbox_error", emitId: response._emitId });
       await ask("two before receipt");
       expect(responses).toHaveLength(1);
-      expect(events[0]).toMatchObject({ handoffDisposition: "unknown" });
+      expect(events[0]).toMatchObject({ status: "unknown", handoffDisposition: "unknown" });
       observeFailureNoticeDelivery({ emitId: response._emitId, status: "delivered", target: job.request.target });
       const row = getDb()
         .query("SELECT delivered, expires_at FROM runtime_failure_notices WHERE emit_id=?")

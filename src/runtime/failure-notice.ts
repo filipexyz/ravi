@@ -3,7 +3,7 @@ import { getDb } from "../router/router-db.js";
 import { logger } from "../utils/logger.js";
 import { isRuntimeCredentialUnavailableError, OUTAGE_REASON } from "./credential-unavailable.js";
 import type { RuntimeMessageTarget } from "./host-session.js";
-import { isThreadControlPrompt, type RuntimeLaunchPrompt } from "./message-types.js";
+import type { RuntimeLaunchPrompt } from "./message-types.js";
 import { isFixedPersonFailureSentence, PERSON_FAILURE_SENTENCES } from "./person-failure-sentence.js";
 import {
   classifyCredentialResolutionFailureText,
@@ -28,13 +28,13 @@ export function failureNoticeSource(prompt: RuntimeLaunchPrompt): RuntimeMessage
     source.identityProvenance?.senderKind === "bot" ||
     prompt.context?.identityProvenance?.senderKind === "bot" ||
     prompt._taskRuntime ||
-    source.channel === "tui" ||
+    prompt._suppressFailureNotice ||
     source.actorType === "automation" ||
     source.actorType === "agent" ||
     source.actorType === "system" ||
     prompt._cliDestination ||
     prompt._turnOrigin ||
-    isThreadControlPrompt(prompt) ||
+    prompt._thread ||
     prompt._jobId ||
     prompt._mcpCall ||
     prompt._taskAssignmentId ||
