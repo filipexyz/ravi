@@ -1,6 +1,8 @@
 import { spawn as bunSpawn, file } from "bun";
 import { expect, it } from "bun:test";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
+  realpathSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -12,7 +14,7 @@ import {
 } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { connect } from "nats";
 import { pinFixtureNats } from "./test/nats-fixture.js";
 import { NATS_FIXTURE_FILE, isFixtureBroker, natsTargetOptions } from "./nats-target.js";
@@ -37,6 +39,125 @@ async function child(env: Record<string, string>, ...args: string[]) {
     clearTimeout(timer);
   }
 }
+
+// The fixture target and the tools checkout are siblings or disjoint. Never forward the test runner's environment.
+function runnerEnv({ HOME, TMPDIR, PATH, NATS_SERVER_BIN }: ReviewEnv) {
+  return { HOME, TMPDIR, PATH, NATS_SERVER_BIN, NODE_ENV: "test" };
+}
+
+function targetGit(outer: ReviewEnv, cwd: string, ...args: string[]) {
+  return execFileSync("git", args, { cwd, env: runnerEnv(outer), encoding: "utf8" }).trim();
+}
+
+function launchArgs(target: string, sha: string, ...args: string[]) {
+  return [
+    "--preload",
+    "./src/test/review-preload.ts",
+    "scripts/review-test.ts",
+    "--target",
+    target,
+    "--sha",
+    sha,
+    ...args,
+  ];
+}
+
+function syntheticTarget(outer: ReviewEnv, files: Record<string, string>) {
+  const target = join(outer.TMPDIR, "target");
+  mkdirSync(target);
+  for (const [name, code] of Object.entries(files)) {
+    mkdirSync(dirname(join(target, name)), { recursive: true });
+    writeFileSync(join(target, name), code);
+  }
+  const git = (...args: string[]) => targetGit(outer, target, ...args);
+  git("init", "-q");
+  git("add", ".");
+  git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture");
+  const sha = git("rev-parse", "HEAD");
+  return { target, sha, command: (...args: string[]) => launchArgs(target, sha, ...args) };
+}
+
+function helperCommand(outer: ReviewEnv, path: string) {
+  const { command } = syntheticTarget(outer, { "helper.ts": readFileSync(path, "utf8") });
+  return [process.execPath, "--no-env-file", ...command("helper", "helper.ts")];
+}
+
+for (const mode of ["test", "cli", "helper"]) {
+  it(`runs ${mode} from the pinned target with its own live JetStream and trusted tools`, async () => {
+    await withReviewSandbox(async (outer) => {
+      const marker = join(outer.TMPDIR, "result");
+      const entry = mode === "cli" ? "src/cli/index.ts" : mode === "test" ? "probe.test.ts" : "probe.ts";
+      const probe = `
+        import { readFileSync, writeFileSync } from "node:fs";
+        import { connect } from "nats";
+        async function probe() {
+          const { RAVI_STATE_DIR: state, NATS_URL: url } = process.env;
+          if (readFileSync(state + "/.fixture-nats-url", "utf8") !== url || url === ${JSON.stringify(outer.NATS_URL)}) throw Error("wrong broker");
+          const nc = await connect({ servers: url, ignoreClusterUpdates: true, reconnect: false });
+          try {
+            await nc.jetstreamManager();
+            writeFileSync(${JSON.stringify(marker)}, JSON.stringify({ state, cwd: process.cwd(), arg: process.argv.at(-1) }));
+          } finally { await nc.close(); }
+        }
+        ${mode === "test" ? 'import { it } from "bun:test"; it("probe", probe);' : "await probe();"}
+      `;
+      const { target, command } = syntheticTarget(outer, {
+        [entry]: probe,
+        "bunfig.toml": 'preload = ["./wrong.ts"]\n[test]\npreload = ["./wrong.ts"]',
+        "wrong.ts": 'throw Error("loaded target tooling")',
+      });
+      symlinkSync(join(import.meta.dir, "../node_modules"), join(outer.TMPDIR, "node_modules"));
+      const args = mode === "cli" ? ["fixture"] : mode === "test" ? [entry] : [entry, "fixture"];
+      await child(runnerEnv(outer), ...command(mode, ...args));
+      const result = JSON.parse(readFileSync(marker, "utf8"));
+      expect(result.cwd).toBe(realpathSync(target));
+      if (mode !== "test") expect(result.arg).toBe("fixture");
+      expect(result.state).not.toBe(outer.RAVI_STATE_DIR);
+      expect(existsSync(result.state)).toBe(false);
+    });
+  }, 25_000);
+}
+
+it("refuses missing preload, inherited context, wrong SHA, overlapping tools and dirty targets before entry", async () => {
+  await withReviewSandbox(async (outer) => {
+    const marker = join(outer.TMPDIR, "entry");
+    const { target, sha, command } = syntheticTarget(outer, {
+      "probe.ts": `await Bun.write(${JSON.stringify(marker)}, "ran")`,
+    });
+    const args = command("helper", "probe.ts");
+    function refused(argv: string[], reason: string, extra = {}) {
+      const result = spawnSync(process.execPath, ["--no-env-file", ...argv], {
+        env: { ...runnerEnv(outer), ...extra },
+        encoding: "utf8",
+        timeout: 10000,
+      });
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain(reason);
+      expect(result.stderr).not.toContain("synthetic-turn");
+      expect(existsSync(marker)).toBe(false);
+    }
+    refused(args.slice(2), "REVIEW_PRELOAD_REQUIRED");
+    for (const value of ["", "synthetic-turn"]) {
+      refused(args, "REVIEW_CONTEXT_REFUSED", { RAVI_CONTEXT_KEY: value });
+    }
+    for (const key of ["RAVI_SUPPRESS_AUDIT_EVENTS", "RAVI_GATEWAY_URL", "REVIEW_CANARY"]) {
+      refused(args, "REVIEW_CONTEXT_REFUSED", { [key]: "synthetic-turn" });
+    }
+    refused(launchArgs(target, "0".repeat(40), "helper", "probe.ts"), "REVIEW_TARGET_REFUSED");
+    refused(
+      launchArgs(
+        process.cwd(),
+        targetGit(outer, process.cwd(), "rev-parse", "HEAD"),
+        "helper",
+        "scripts/review-test.ts",
+      ),
+      "REVIEW_TARGET_REFUSED",
+    );
+    refused(launchArgs(target, sha, "helper", "../probe.ts"), "REVIEW_TARGET_REFUSED");
+    writeFileSync(join(target, "probe.ts"), 'throw Error("dirty")');
+    refused(args, "REVIEW_TARGET_REFUSED");
+  });
+}, 25_000);
 
 async function observe(env: ReviewEnv) {
   const nc = await connect({ servers: env.NATS_URL, reconnect: false, ignoreClusterUpdates: true });
@@ -74,7 +195,7 @@ it("starts helpers and their children with a fresh broker and no ambient runtime
       helper,
       `
       import { spawnSync } from "bun";
-      const probe = spawnSync(["bun", "--no-env-file", "-e", 'console.log(JSON.stringify(process.env))']);
+      const probe = spawnSync(["bun", "--no-env-file", "-e", 'const { HOME, RAVI_STATE_DIR, NATS_URL, RAVI_SUPPRESS_AUDIT_EVENTS, RAVI_GATEWAY_URL, REVIEW_CANARY } = process.env; console.log(JSON.stringify({ HOME, RAVI_STATE_DIR, NATS_URL, RAVI_SUPPRESS_AUDIT_EVENTS, RAVI_GATEWAY_URL, REVIEW_CANARY }))']);
       if (probe.exitCode !== 0) throw Error("child failed");
       const env = JSON.parse(probe.stdout.toString());
       console.log(JSON.stringify({
@@ -84,19 +205,8 @@ it("starts helpers and their children with a fresh broker and no ambient runtime
       }));
     `,
     );
-    const probe = JSON.parse(
-      await child(
-        {
-          ...outer,
-          RAVI_SUPPRESS_AUDIT_EVENTS: "1",
-          RAVI_GATEWAY_URL: "http://fixture.invalid",
-          REVIEW_CANARY: "outer",
-        },
-        "scripts/review-test.ts",
-        "helper",
-        helper,
-      ),
-    );
+    const { command } = syntheticTarget(outer, { "probe.ts": readFileSync(helper, "utf8") });
+    const probe = JSON.parse(await child(runnerEnv(outer), ...command("helper", "probe.ts")));
     expect(probe).toMatchObject({ clean: true, pinned: true });
     expect(probe.home).not.toBe(outer.HOME);
     expect(probe.state).not.toBe(outer.RAVI_STATE_DIR);
@@ -110,8 +220,8 @@ it("does not start the helper if the broker cannot start", async () => {
     const marker = join(fixture.TMPDIR, "started");
     const helper = join(fixture.TMPDIR, "helper.ts");
     writeFileSync(helper, `await Bun.write(${JSON.stringify(marker)}, "started");`);
-    const proc = bunSpawn([process.execPath, "--no-env-file", "scripts/review-test.ts", "helper", helper], {
-      env: { ...fixture, NATS_SERVER_BIN: join(fixture.TMPDIR, "missing") },
+    const proc = bunSpawn(helperCommand(fixture, helper), {
+      env: { ...runnerEnv(fixture), NATS_SERVER_BIN: join(fixture.TMPDIR, "missing") },
       stderr: "pipe",
     });
     const err = await new Response(proc.stderr).text();
@@ -242,8 +352,8 @@ for (const [signal, status] of [
         writeFileSync(${JSON.stringify(ready)}, JSON.stringify({ pid: process.pid, root: dirname(process.env.RAVI_STATE_DIR) }));
       `,
       );
-      const launcher = bunSpawn([process.execPath, "--no-env-file", "scripts/review-test.ts", "helper", helper], {
-        env: outer,
+      const launcher = bunSpawn(helperCommand(outer, helper), {
+        env: runnerEnv(outer),
         stderr: "pipe",
       });
       try {
@@ -287,8 +397,8 @@ for (const [signal, status] of [
         { mode: 0o700 },
       );
       writeFileSync(helper, `await Bun.write(${JSON.stringify(marker)}, "ran");`);
-      const launcher = bunSpawn([process.execPath, "--no-env-file", "scripts/review-test.ts", "helper", helper], {
-        env: { ...outer, NATS_SERVER_BIN: adapter },
+      const launcher = bunSpawn(helperCommand(outer, helper), {
+        env: { ...runnerEnv(outer), NATS_SERVER_BIN: adapter },
         stderr: "pipe",
       });
       try {
@@ -380,15 +490,22 @@ it("selects the current fixture after live and terminal close and preserves an e
   });
 }, 20_000);
 
-it("runs the follow broker case through the launcher even when nats-server is absent from PATH", async () => {
+it("runs the source CLI and the follow broker test on a separate checkout of the CI commit", async () => {
   await withReviewSandbox(async (outer) => {
+    const target = join(outer.TMPDIR, "source");
+    const sha = targetGit(outer, process.cwd(), "rev-parse", "HEAD");
+    targetGit(outer, outer.TMPDIR, "clone", "--quiet", "--shared", "--no-checkout", process.cwd(), target);
+    targetGit(outer, target, "checkout", "--quiet", "--detach", sha);
+    symlinkSync(join(import.meta.dir, "../node_modules"), join(outer.TMPDIR, "node_modules"));
+    const env = runnerEnv(outer);
+    const output = await child(
+      env,
+      ...launchArgs(target, sha, "cli", "contacts", "add", "12025550123", "Fixture", "--json"),
+    );
+    expect(JSON.parse(output).status).toBe("added");
     const proc = bunSpawn(
-      [process.execPath, "--no-env-file", "scripts/review-test.ts", "test", "src/pr/follow-broker.test.ts"],
-      {
-        env: outer,
-        stdout: "pipe",
-        stderr: "pipe",
-      },
+      [process.execPath, "--no-env-file", ...launchArgs(target, sha, "test", "src/pr/follow-broker.test.ts")],
+      { env, stdout: "pipe", stderr: "pipe" },
     );
     const [out, err, code] = await Promise.all([
       new Response(proc.stdout).text(),
@@ -399,4 +516,4 @@ it("runs the follow broker case through the launcher even when nats-server is ab
     expect(out + err).toMatch(/\b1 pass\b/);
     expect(out + err).not.toMatch(/\b1 skip\b/);
   });
-}, 20_000);
+}, 60_000);
