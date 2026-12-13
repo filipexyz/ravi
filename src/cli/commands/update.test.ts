@@ -906,15 +906,31 @@ describe("update command helpers", () => {
   );
   it("does not checkpoint an ordinary rebind", () => exerciseRebind(false, undefined, false));
 
-  it.each(["checkpoint", "replacement", "failed-delete", "startedAt", "createdAt", "ambiguous"] as const)(
-    "refuses stop-first cutover on %s before deleting the daemon",
-    (mode) => exerciseRebind(false, undefined, true, mode),
+  const cutChallenges = [
+    "checkpoint",
+    "replacement",
+    "failed-delete",
+    "startedAt",
+    "createdAt",
+    "ambiguous",
+    "final-stopped",
+    "final-pid",
+    "final-pm-id",
+    "final-bundle",
+    "final-duplicate",
+    "save-error",
+    "adopt-restored",
+    "lookup-error",
+    "daemon-during-start",
+  ] as const;
+  it.each([...cutChallenges])("refuses stop-first cutover on %s before deleting the daemon", (mode) =>
+    exerciseRebind(false, undefined, true, mode),
   );
   async function exerciseRebind(
     retry: boolean,
     changed?: "name" | "pm_id" | "pid" | "status",
     plannedUpdate = true,
-    challenge?: "checkpoint" | "replacement" | "failed-delete" | "startedAt" | "createdAt" | "ambiguous",
+    challenge?: (typeof cutChallenges)[number],
   ) {
     const previousStateDir = process.env.RAVI_STATE_DIR;
     const stateDir = mkdtempSync(join(tmpdir(), "ravi-update-rebind-state-"));
@@ -932,7 +948,10 @@ describe("update command helpers", () => {
           const calls: string[] = [];
           // Isolate a rejected daemon stop from the separate lifecycle of the runner.
           if (retry) processes = processes.filter((process) => process.name === "ravi");
-          let failStop = retry || challenge === "failed-delete";
+          const refusedDelete =
+            challenge === "failed-delete" || (challenge && cutChallenges.slice(6).includes(challenge));
+          let failStop = retry || refusedDelete;
+          let runnerReads = 0;
           const original = processes.map(({ name, status, pid, createdAt }) => ({
             name,
             status,
@@ -942,16 +961,32 @@ describe("update command helpers", () => {
           const attempt = () =>
             rebindManagedRuntimeProcesses(original, runtime.target, {
               bunPath: process.execPath,
-              assertPrepared: () => "ready" as const,
+              assertPrepared: () => (challenge === "adopt-restored" ? "adopt-on-start" : "ready"),
+              preparedStateRelease: () => "3.261113.2",
               plannedUpdate,
               // Real clock here; the window has its own tests (src/update-preflight.test.ts).
               stabilityWindowMs: 0,
               runnerEnv: () => ({ RAVI_CHANNELS_CONSUME_OUTBOUND: "1" }),
               pidAlive: () => true,
               schemaPhase: (process) => (process.pid === 11 ? "ready" : null),
-              getProcesses: () => processes,
+              getProcesses: () => {
+                if (challenge === "lookup-error" && calls.at(-1) === "delete 1") throw new Error("PM2 lookup failed");
+                if (challenge?.startsWith("final-") && processes.some((p) => p.pid === 21) && ++runnerReads === 2) {
+                  const runner = processes.find((p) => p.pid === 21)!;
+                  if (challenge === "final-duplicate") processes.push({ ...runner, pm_id: 33 });
+                  if (challenge === "final-stopped") runner.status = "stopped";
+                  if (challenge === "final-pid") runner.pid = 77;
+                  if (challenge === "final-pm-id") runner.pm_id = 77;
+                  if (challenge === "final-bundle") runner.args = [runtime.bundlePath, "channels", "run"];
+                }
+                return processes;
+              },
               run: async (_command, args, options) => {
                 calls.push(args.join(" "));
+                if (args[0] === "save" && challenge === "save-error")
+                  return { success: false, output: "cannot persist" };
+                if (args[0] === "start" && challenge === "daemon-during-start")
+                  processes = processes.map((p) => ({ ...p, createdAt: 22 }));
                 if (args[0] === "delete") {
                   if (failStop && args[1] === "1") {
                     failStop = false;
@@ -1037,9 +1072,18 @@ describe("update command helpers", () => {
             expect(await attempt()).toBe(false);
             expect(processes.find((entry) => entry.name === "ravi")?.pid).toBe(challenge === "replacement" ? 44 : 10);
             expect(calls.filter((call) => call.startsWith("delete"))).toEqual(
-              challenge === "checkpoint" ? [] : challenge === "failed-delete" ? ["delete 2", "delete 1"] : ["delete 2"],
+              challenge === "checkpoint" ? [] : refusedDelete ? ["delete 2", "delete 1"] : ["delete 2"],
             );
-            if (challenge === "ambiguous") {
+            if (
+              challenge.startsWith("final-") ||
+              challenge === "save-error" ||
+              challenge === "lookup-error" ||
+              challenge === "daemon-during-start"
+            ) {
+              if (challenge.startsWith("final-")) expect(runnerReads).toBeGreaterThanOrEqual(2);
+              expect(calls.includes("save --force")).toBe(challenge === "save-error");
+              expect(readChannelsStoppedForUpgrade(stateDir)?.by).toBe("update-refused");
+            } else if (challenge === "ambiguous") {
               expect(calls).toEqual(["delete 2"]);
               expect(readChannelsStoppedForUpgrade(stateDir)).toBeTruthy();
             } else {
@@ -1051,6 +1095,7 @@ describe("update command helpers", () => {
                 args: [old.bundlePath, "channels", "run"],
               });
               if (challenge !== "checkpoint") expect(calls.at(-1)).toBe("save --force");
+              if (challenge === "adopt-restored") expect(readChannelsStoppedForUpgrade(stateDir)).toBeNull();
             }
             return;
           }

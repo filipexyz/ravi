@@ -1481,6 +1481,37 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
         expect(cold.streamingSessions.size).toBe(0);
         expect(dbListPendingRestartAcks()[0]?.publicationWithdrawn).toBe(1);
       });
+      it("N7 retains a deferred bootstrap on withdrawal during cold admission", async () => {
+        const { queued } = await uncertainQueue();
+        const cold = oneSlot();
+        const deferred = { prompt: "preserve until transfer" };
+        cold.deferredBootstraps.set(sessionName, deferred);
+        const incoming = cold.handlePromptImmediate(sessionName, queued);
+        getDb().exec(
+          "UPDATE daemon_restart_pending_acks SET notice_withdrawn=1 WHERE awaiting_notice_since IS NOT NULL",
+        );
+        await incoming;
+        expect(cold.startReservations.size).toBe(0);
+        expect(cold.deferredBootstraps.get(sessionName)).toBe(deferred);
+      });
+      it.each(["key", "agent"] as const)("B24 never captures a stale live handle under a replacement %s", (mode) => {
+        const { f } = scenario({ successor: true });
+        const restartEpoch = "recapture";
+        dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: Date.now() });
+        if (mode === "key") {
+          renameSessionName(sessionKey, "retired");
+          getOrCreateSession(peerKey, "dev", state, { name: sessionName });
+        } else getDb().query("UPDATE sessions SET agent_id='main' WHERE session_key=?").run(sessionKey);
+        const target = mode === "key" ? peerKey : sessionKey;
+        f.dispatcher.stashedMessages.set(sessionName, [createQueuedRuntimeUserMessage({ prompt: "own input" })]);
+        f.dispatcher.recordDaemonRestartSnapshot({ restartEpoch, reason: "test" });
+        const messages = dbGetDaemonRestartPendingMessages(restartEpoch, target) as RuntimeUserMessage[];
+        expect(messages.map((m) => m.message.content)).toEqual(["own input"]);
+        const captured = dbGetDaemonRestartSessionSnapshot(restartEpoch, target)!;
+        expect(captured.agentId).toBe(mode === "key" ? "dev" : "main");
+        expect(captured.metadata?.currentSource).toBeUndefined();
+        expect(captured.metadata?.crashRecoveryAttemptId).toBeUndefined();
+      });
       it("B24 binds restored atoms through a second queue handoff", async () => {
         const { s, queued } = await uncertainQueue();
         await s.f.publish(sessionName, queued);

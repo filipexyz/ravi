@@ -7575,6 +7575,60 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
     }
   }
 
+  it.each(["starting", "pending", "reserved"] as const)(
+    "B23 keeps the entire accepted batch during a competing %s start",
+    async (mode) => {
+      await withTaskSession("ravi-task-race-", async ({ sessionName }) => {
+        const taskId = createRunningTask(sessionName);
+        const sessionKey = `agent:main:test:${sessionName}`;
+        const dispatcher = createDispatcher();
+        const initial = createDispatcher();
+        const after = {
+          deliveryBarrier: "after_task" as const,
+          deliveryBarrierSource: "explicit" as const,
+          taskBarrierTaskId: "another-task",
+        };
+        await initial.handlePromptImmediate(sessionName, { prompt: "first", ...after });
+        const restartEpoch = "release-race";
+        dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: Date.now() });
+        initial.recordDaemonRestartSnapshot({ restartEpoch, reason: "test" });
+        const wake = {
+          ...buildDaemonRestartResumePrompt({
+            restartEpoch,
+            reason: "test",
+            sessionKey,
+            plannedUpdate: true,
+            mode: "pending_only",
+          }),
+          _agentId: "main",
+        };
+        await dispatcher.handlePromptImmediate(sessionName, wake);
+        await dispatcher.handlePromptImmediate(sessionName, { prompt: "second", ...after });
+        expect(dispatcher.deferredAfterTaskStarts.get(sessionName)).toHaveLength(2);
+        dbCompleteTask(taskId, { actor: "test", agentId: "main", sessionName, message: "done" });
+        const busy =
+          mode === "starting"
+            ? dispatcher.startingSessions
+            : mode === "pending"
+              ? dispatcher.pendingStartSessions
+              : dispatcher.startReservations;
+        busy.add(sessionName);
+        await dispatcher.startDeferredAfterTaskSessionIfDeliverable(sessionName);
+        expect(dispatcher.deferredAfterTaskStarts.get(sessionName)).toHaveLength(2);
+        busy.delete(sessionName);
+        const live = createTaskBoundSession({ turnActive: false, sessionKey, currentEffort: "xhigh" });
+        dispatcher.streamingSessions.set(sessionName, live);
+        await Promise.all([
+          dispatcher.startDeferredAfterTaskSessionIfDeliverable(sessionName),
+          dispatcher.startDeferredAfterTaskSessionIfDeliverable(sessionName),
+        ]);
+        await dispatcher.startDeferredAfterTaskSessionIfDeliverable(sessionName);
+        expect(dispatcher.deferredAfterTaskStarts.has(sessionName)).toBe(false);
+        expect(live.pendingMessages.map((m) => m.message.content)).toEqual(["first", "second"]);
+      });
+    },
+  );
+
   it.each([1, 2])("keeps %i distinct identical after-task inputs through two planned updates", async (count) => {
     await withTaskSession("ravi-task-repeat-", async ({ sessionName }) => {
       const taskId = createRunningTask(sessionName);

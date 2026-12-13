@@ -3,7 +3,7 @@ import { writeCachedActorBinding } from "../cloud-auth/actor-bindings.js";
 import { configStore } from "../config-store.js";
 import { createContact } from "../contacts.js";
 import { nats } from "../nats.js";
-import { getOrCreateSession } from "../router/sessions.js";
+import { renameSessionName, getOrCreateSession } from "../router/sessions.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import type { RuntimeCrashRecoveryCoordinator } from "./crash-recovery.js";
 import {
@@ -262,6 +262,45 @@ describe("a session whose start finds the credential pool empty", () => {
 });
 
 describe("startRuntimeSession with an empty credential pool", () => {
+  it.each(["handle", "key"] as const)(
+    "B24 rejects a stale credential hold after replacement of the %s",
+    async (mode) => {
+      const streams: Parameters<typeof startRuntimeSession>[0]["streamingSessions"] = new Map();
+      const prior = createQueuedRuntimeUserMessage({ prompt: "replacement" });
+      const stash = new Map([["main", [prior]]]);
+      const holds: string[] = [];
+      spyOn(runtimeRequestBuilder, "buildRuntimeStartRequest").mockImplementation(async ({ streamingSession }) => {
+        if (mode === "key") {
+          renameSessionName(SESSION_KEY, "retired");
+          getOrCreateSession("agent:main:replacement", "main", stateDir!, { name: "main" });
+        } else streams.set("main", { ...streamingSession, pendingMessages: [prior] });
+        throw new RuntimeCredentialUnavailableError({
+          message: "unavailable",
+          selection: { runtimeProvider: "claude", model: "sonnet", agentId: "main" },
+          outage: { kind: "usage_limit" },
+          now: Date.now(),
+        });
+      });
+      await startRuntimeSession({
+        sessionName: "main",
+        prompt: { prompt: "original", source: SOURCE },
+        configModel: "sonnet",
+        instanceId: "test",
+        streamingSessions: streams,
+        stashedMessages: stash,
+        safeEmit: async () => {},
+        drainPendingStarts: () => {},
+        holdForRuntimeCredential: ({ sessionName }) => {
+          holds.push(sessionName);
+          return true;
+        },
+        crashRecovery: crashRecoveryStub,
+      });
+      expect(holds).toEqual([]);
+      expect(stash.get("main")).toEqual([prior]);
+      if (mode === "handle") expect(streams.get("main")?.pendingMessages).toEqual([prior]);
+    },
+  );
   it("holds a message appended to the starting session's own queue (backoff hand-off, restart resume)", async () => {
     spyOn(runtimeRequestBuilder, "buildRuntimeStartRequest").mockImplementation(async (options) => {
       // What appendUniqueRuntimeMessages does for a live, not-done session while it starts.
