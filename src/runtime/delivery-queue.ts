@@ -101,7 +101,9 @@ export function createQueuedRuntimeUserMessage(prompt: RuntimePromptDeliveryMess
     launchPrompt: cloneRuntimeLaunchPrompt(prompt),
     ...(prompt[boundNotes]
       ? {
-          boundNotes: prompt[boundNotes].map(
+          noteParts: prompt[boundNotes].parts,
+          refreshBoundNotes: prompt[boundNotes].refresh,
+          boundNotes: prompt[boundNotes].notes.map(
             ({ prompt, source, context, commands, [heldNoteId]: inboxId, [bootstrapBinding]: binding }) => ({
               inboxId,
               rootReceipt: binding?.dependency,
@@ -1267,6 +1269,7 @@ export async function* createRuntimeMessageGenerator({
     session.currentTurnCorrelationIds = collectCorrelationIds(deliverable);
     session.currentTurnSuperseded = false;
     session.currentTurnYieldContinuationId = undefined;
+    for (const message of deliverable) message.refreshBoundNotes?.(message);
     const combined = neutralizeForgedRuntimeNotice(
       combineSessionSurfacePromptContents(deliverable.map((message) => message.message.content)),
     );
@@ -1417,9 +1420,18 @@ export async function* createRuntimeMessageGenerator({
       }
       // Preparation may have yielded to closure or abandonment. The host must
       // seal the unused attempt before a successor can take its place.
-      if (!deliverable.every(isCurrentBootstrapInput)) {
-        discardRetryCohort();
-        settlePromptTransform(sessionName, promptTransform, "release", "bootstrap cancelled");
+      const cancelled = !deliverable.every(isCurrentBootstrapInput);
+      const notesChanged = !cancelled && deliverable.some((message) => message.refreshBoundNotes?.(message));
+      if (cancelled || notesChanged) {
+        // An invalid supplement is terminal. A changed note set leaves the
+        // carrier queued for fresh preparation, never yield the stale attempt.
+        if (cancelled) discardRetryCohort();
+        settlePromptTransform(
+          sessionName,
+          promptTransform,
+          "release",
+          cancelled ? "bootstrap cancelled" : "notes changed",
+        );
         if (session.currentCrashRecoveryAttemptId) {
           if (!onBootstrapCancelled) return;
           await onBootstrapCancelled(session.currentCrashRecoveryAttemptId);
@@ -1493,7 +1505,7 @@ export async function* createRuntimeMessageGenerator({
         };
         if (message.boundNotes) transferBootstrapNotes(message.boundNotes);
         for (const [index, note] of message.boundNotes?.entries() ?? []) {
-          saveInput(note, message.pendingId ? `${message.pendingId}:note:${index}` : undefined);
+          saveInput(note, message.pendingId ? `${message.pendingId}:note:${note.inboxId ?? index}` : undefined);
         }
         if (binding) saveInput(message.launchPrompt!, message.pendingId);
       }

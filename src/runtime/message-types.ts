@@ -1,3 +1,4 @@
+import type { RuntimeUserMessage } from "./host-session.js";
 import type { CronRunAuthority } from "../cron/authority.js";
 import type { DeliveryBarrier, DeliveryBarrierSource } from "../delivery-barriers.js";
 import type { TriggerRunAuthority } from "../triggers/authority.js";
@@ -237,7 +238,11 @@ export class CancelledBootstrapInput extends Error {}
 export interface PromptMessage {
   [retainedSupplement]?: true;
   [heldNoteId]?: string;
-  [boundNotes]?: RuntimeLaunchPrompt[];
+  [boundNotes]?: {
+    notes: RuntimeLaunchPrompt[];
+    parts: (string | null)[];
+    refresh: (message: RuntimeUserMessage) => boolean;
+  };
   [bootstrapBinding]?: BootstrapInput & { validate?: () => void };
   /** Trusted bridge producer reference; all authority is reloaded from its durable receipt. */
   _bridgeTurnId?: string;

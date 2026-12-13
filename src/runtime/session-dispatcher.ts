@@ -57,6 +57,7 @@ import {
 } from "../apps/hooks/prompt-preamble.js";
 import {
   dbGetDaemonRestartPendingMessages,
+  dbGetDaemonRestartSessionSnapshot,
   dbGetSetting,
   dbRecordDaemonRestartSessionSnapshot,
 } from "../router/router-db.js";
@@ -1342,13 +1343,7 @@ export class RuntimeSessionDispatcher {
         !this.pendingStartSessions.has(sessionName) &&
         !this.startingSessions.has(sessionName);
       const preparedRestart = this.prepareDaemonRestartResumePrompt(sessionName, prompt, sessionEntry);
-      if (!preparedRestart) {
-        log.warn("Skipping pending-only daemon restart resume because no durable pending messages remain", {
-          sessionName,
-          restartEpoch: prompt._daemonRestartResume.restartEpoch,
-        });
-        return;
-      }
+      if (!preparedRestart) return;
       prompt = preparedRestart.prompt;
       daemonRestartMessages = preparedRestart.messages;
       if (needsColdStartStash) {
@@ -2168,26 +2163,34 @@ export class RuntimeSessionDispatcher {
     };
   }
 
-  private restorePendingInput(name: string, key: string, message: RuntimeUserMessage): boolean {
+  private restorePendingInput(
+    name: string,
+    key: string,
+    message: RuntimeUserMessage,
+  ): "restore" | "reject" | { admitted: string } {
     const input = message.bootstrapInput;
-    if (!input) return !message.retainedSupplement;
+    if (!input) return message.retainedSupplement ? "reject" : "restore";
     const launch = message.launchPrompt;
-    if (!launch || !this.options.bootstrapState || (getSessionByName(name)?.sessionKey ?? name) !== key) return false;
+    if (!launch || !this.options.bootstrapState || (getSessionByName(name)?.sessionKey ?? name) !== key)
+      return "reject";
     if (input.receipt) {
       const root = retainedBootstrap(key);
       if (
         !root ||
         root.item.id !== input.receipt ||
-        root.admitted ||
         root.ended ||
         root.event !== "resume_resumed" ||
         !message.pendingId ||
         message.pendingId !== root.heldId
       )
-        return false;
+        return "reject";
+      // The yielded input is consumed. Its original generation can still own
+      // a continuation, even when nothing else was queued at the checkpoint.
+      if (root.admitted)
+        return this.options.bootstrapState(key, root.prompt) === "active" ? { admitted: root.receipt } : "reject";
     }
     message.launchPrompt = this.bindBootstrapInput(name, launch, input);
-    return isCurrentBootstrapInput(message);
+    return isCurrentBootstrapInput(message) ? "restore" : "reject";
   }
 
   private prepareDaemonRestartResumePrompt(
@@ -2205,18 +2208,83 @@ export class RuntimeSessionDispatcher {
     const saved = restartResume.noticeOnly
       ? []
       : normalizePersistedRuntimeMessages(dbGetDaemonRestartPendingMessages(restartResume.restartEpoch, sessionKey));
-    const pendingMessages = saved.filter((message) => this.restorePendingInput(sessionName, sessionKey, message));
-    // A credential hold restores the first input itself. After its first yield
-    // the root is no longer replayable, but a validated successor still belongs
-    // with the continuation. Bind the wake too so a late close vetoes both.
-    const dependency = pendingMessages.find((message) => message.bootstrapInput?.dependency)?.bootstrapInput
-      ?.dependency;
+    let dependency: string | undefined;
+    let heldFirst = false;
+    let rejected = false;
+    const pendingMessages: RuntimeUserMessage[] = [];
+    for (const message of saved) {
+      const result = this.restorePendingInput(sessionName, sessionKey, message);
+      if (result === "reject") {
+        rejected = true;
+      } else if (result === "restore") {
+        if (message.boundNotes?.length) {
+          message.refreshBoundNotes = (queued) => this.refreshBoundNotes(sessionName, sessionKey, queued);
+          this.refreshBoundNotes(sessionName, sessionKey, message, true);
+        }
+        pendingMessages.push(message);
+        const input = message.bootstrapInput;
+        if (input?.dependency) dependency = input.dependency;
+        else if (input) heldFirst = true;
+      } else {
+        dependency = result.admitted;
+      }
+    }
+    // Non-replayable turns can leave only the interrupted caller and pending
+    // IDs. Match the recorded first input, never a later turn in the same chat.
+    if (
+      !restartResume.noticeOnly &&
+      !restartResume.pendingOnly &&
+      !dependency &&
+      !heldFirst &&
+      !rejected &&
+      this.options.bootstrapState &&
+      isBootstrap({ ...prompt, _daemonRestartResume: undefined })
+    ) {
+      ensureLocalInboxSchema();
+      const root = retainedBootstrap(sessionKey);
+      if (root) {
+        const ids = dbGetDaemonRestartSessionSnapshot(restartResume.restartEpoch, sessionKey)?.metadata
+          ?.currentTurnPendingIds;
+        if (
+          root.admitted &&
+          root.heldId &&
+          Array.isArray(ids) &&
+          ids.includes(root.heldId) &&
+          (getSessionByName(sessionName)?.sessionKey ?? sessionName) === sessionKey &&
+          this.options.bootstrapState(sessionKey, root.prompt) === "active"
+        ) {
+          dependency = root.receipt;
+        } else {
+          rejected = true;
+        }
+      }
+    }
     const restored = [...pendingMessages];
-    if (!restartResume.pendingOnly && (dependency || !saved.some((message) => message.bootstrapInput))) {
+    // A credential hold restores the first input itself. Otherwise a valid
+    // generation owns exactly one wake, never another copy of the first input.
+    if (!restartResume.pendingOnly && !heldFirst && (dependency || !rejected)) {
       const wake = dependency ? this.bindBootstrapInput(sessionName, prompt, { original: prompt, dependency }) : prompt;
       restored.push(createQueuedRuntimeUserMessage(wake));
     }
-    if (!restored.length) return null;
+    if (!restored.length || (rejected && !dependency && !heldFirst)) {
+      const payloadJson = {
+        restartEpoch: restartResume.restartEpoch,
+        pendingOnly: restartResume.pendingOnly === true,
+        skippedReason: rejected ? "bootstrap_not_current" : "no_pending_input",
+        restoredInputs: restored.length,
+      };
+      log.warn("Skipping daemon restart continuation", { sessionName, ...payloadJson });
+      recordRuntimeTraceEvent({
+        sessionKey,
+        sessionName,
+        agentId: sessionEntry?.agentId ?? prompt._agentId,
+        eventType: "dispatch.restart_skipped",
+        eventGroup: "dispatch",
+        status: "skipped",
+        payloadJson,
+      });
+      if (!restored.length) return null;
+    }
     // The restored texts were saved before (debounce, pending start) or after the app prompt hooks ran; the replay does
     // not run the apps again, but on an agent with a hook on every restored text goes under Ravi's header with a fresh
     // nonce and with its app fences neutralized (spec apps/hooks): no restored text passes for an app block.
@@ -3305,11 +3373,53 @@ export class RuntimeSessionDispatcher {
     else this.heldSkipTurnMessages.delete(sessionName);
     if (!text.length) return prompt;
     const notes = consumed.flatMap(({ note }) => (typeof note === "string" ? [] : [note]));
-    return {
-      ...prompt,
-      ...(notes.length ? { [boundNotes]: notes } : {}),
-      _runtimePrompt: combineSessionSurfacePromptContents([...text, resolveRuntimePromptText(prompt)]),
-    };
+    const carrier = resolveRuntimePromptText(prompt);
+    const combined = { ...prompt, _runtimePrompt: combineSessionSurfacePromptContents([...text, carrier]) };
+    if (notes.length) {
+      const key = getSessionByName(sessionName)?.sessionKey ?? sessionName;
+      combined[boundNotes] = {
+        notes,
+        parts: [...consumed.map(({ note }) => (typeof note === "string" ? note : null)), carrier],
+        refresh: (message) => this.refreshBoundNotes(sessionName, key, message),
+      };
+    }
+    return combined;
+  }
+
+  // Keep the caller's own input and independent notes even when the generation
+  // closes. Rebuild by position, never by searching for a note in rendered text.
+  private refreshBoundNotes(name: string, key: string, message: RuntimeUserMessage, restoring = false): boolean {
+    const notes = message.boundNotes;
+    const launch = message.launchPrompt;
+    if (!notes?.length || !launch) return false;
+    const root = retainedBootstrap(key);
+    const active =
+      root?.admitted &&
+      (getSessionByName(name)?.sessionKey ?? name) === key &&
+      this.options.bootstrapState?.(key, root.prompt) === "active";
+    const keep = notes.map(
+      (note) => active && note.rootReceipt === root?.receipt && (!note.inboxId || isHeldNoteAvailable(note.inboxId)),
+    );
+    if (keep.every(Boolean)) return false;
+
+    let index = 0;
+    const parts = (message.noteParts ?? [launch.prompt]).filter((part) => part !== null || keep[index++]);
+    const surviving = notes.filter((_, i) => keep[i]);
+    let next = 0;
+    const text = combineSessionSurfacePromptContents(parts.map((part) => part ?? surviving[next++]!.prompt));
+    const agentId = launch._agentId ?? getSessionByName(name)?.agentId ?? configStore.getConfig().defaultAgent;
+    // Never reuse a hook's response to a superseded composition. Apply the
+    // same framing as a restored turn without re-running external hooks.
+    const clean = { ...launch, _runtimePrompt: text, _knowledgePreamble: undefined, _appHookPreamble: undefined };
+    delete clean[boundNotes];
+    const rebuilt = withKnowledgePreamble(clean, { agentId, sessionName: name });
+    const body = resolveRuntimePromptText(rebuilt);
+    const content = !restoring && appPromptHooksOn(agentId) ? fenceRestoredTurnText(body, newAppTurnNonce()) : body;
+    message.launchPrompt = { ...rebuilt, _runtimePrompt: content };
+    message.message = { ...message.message, content };
+    message.boundNotes = surviving.length ? surviving : undefined;
+    message.noteParts = surviving.length ? parts : undefined;
+    return true;
   }
 
   private clearPendingStartTimeout(pendingStart: PendingRuntimeSessionStart): void {
@@ -4391,7 +4501,8 @@ function inferTaskIdFromDedicatedTaskSessionName(sessionName: string): string | 
 
 function cloneRuntimeUserMessage(message: RuntimeUserMessage): RuntimeUserMessage {
   const cloned = JSON.parse(JSON.stringify(message)) as RuntimeUserMessage;
-  // JSON isolates mutable transport data but omits host-only symbols.
+  // JSON isolates mutable transport data but omits host-only callbacks and symbols.
+  if (message.refreshBoundNotes) cloned.refreshBoundNotes = message.refreshBoundNotes;
   if (cloned.launchPrompt && message.launchPrompt) {
     const binding = message.launchPrompt[bootstrapBinding];
     if (binding) cloned.launchPrompt[bootstrapBinding] = binding;

@@ -456,109 +456,157 @@ describe("a session whose start finds the credential pool empty", () => {
     });
   }
 
-  it.each(["continue", "verify_continue", "pending_only", "closed"] as const)(
-    "restores an admitted root's queued successor and respects restart mode %s",
-    async (mode) => {
-      const receipt = admittedRoot();
-      const bootstrapState = () => (mode === "closed" ? ("cancelled" as const) : ("active" as const));
-      const dispatcher = heldDispatcher(bootstrapState);
-      const subscription = retainedSubscription(dispatcher, bootstrapState);
-      const start = spyOn(dispatcher, "startStreamingSession").mockResolvedValue();
-      const now = Date.now();
-      const restartEpoch = "during-root";
-      const follow = { prompt: "queued detail", deliveryBarrier: "after_task" as const };
-      const successor = {
-        ...createQueuedRuntimeUserMessage(follow),
-        retainedSupplement: true,
-        bootstrapInput: { original: follow, dependency: receipt },
-      };
-      const root = {
-        ...createQueuedRuntimeUserMessage(liveRoot),
-        pendingId: receipt,
-        bootstrapInput: { original: liveRoot, receipt },
-      };
-      dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: now });
-      dbRecordDaemonRestartSessionSnapshot({
+  it.each([
+    "continue",
+    "verify_continue",
+    "pending_only",
+    "closed",
+    "alone",
+    "alone closed",
+    "alone archived",
+    "mismatch",
+    "alone pending",
+    "empty",
+    "empty closed",
+    "empty mismatched",
+    "independent",
+  ] as const)("continues an admitted root exactly once without replaying it, %s", async (mode) => {
+    const receipt = admittedRoot();
+    const closed = mode === "closed" || mode === "alone closed" || mode === "empty closed";
+    const bootstrapState = () => (closed ? ("cancelled" as const) : ("active" as const));
+    const dispatcher = heldDispatcher(bootstrapState);
+    const subscription = retainedSubscription(dispatcher, bootstrapState);
+    const start = spyOn(dispatcher, "startStreamingSession").mockResolvedValue();
+    const now = Date.now();
+    const restartEpoch = "during-root";
+    const follow = { prompt: "queued detail", deliveryBarrier: "after_task" as const };
+    const successor = {
+      ...createQueuedRuntimeUserMessage(follow),
+      retainedSupplement: true,
+      bootstrapInput: { original: follow, dependency: receipt },
+    };
+    const root = {
+      ...createQueuedRuntimeUserMessage(liveRoot),
+      pendingId: mode === "mismatch" ? "unrelated" : receipt,
+      bootstrapInput: { original: liveRoot, receipt },
+    };
+    dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: now });
+    dbRecordDaemonRestartSessionSnapshot({
+      restartEpoch,
+      sessionName: "main",
+      sessionKey: SESSION_KEY,
+      activity: "running",
+      nonIdle: true,
+      stoppedAt: now,
+      lastActivityAt: now,
+      metadata: { currentTurnPendingIds: [mode === "empty mismatched" ? "other" : receipt] },
+      pendingMessages: mode.startsWith("empty")
+        ? []
+        : mode === "continue"
+          ? [root, successor]
+          : mode === "independent"
+            ? [root, createQueuedRuntimeUserMessage({ prompt: "independent" })]
+            : mode.startsWith("alone") || mode === "mismatch"
+              ? [root]
+              : [successor],
+    });
+    const assignment = { sessionName: "main", agentId: "main", assignedBy: "test" };
+    const task =
+      mode === "verify_continue" ? dbCreateTask({ title: "Interrupted", instructions: "Finish" }).task : undefined;
+    if (task) dbDispatchTask(task.id, assignment);
+    const wake = {
+      ...buildDaemonRestartResumePrompt({
         restartEpoch,
-        sessionName: "main",
         sessionKey: SESSION_KEY,
-        activity: "running",
-        nonIdle: true,
-        stoppedAt: now,
-        lastActivityAt: now,
-        pendingMessages: mode === "continue" ? [root, successor] : [successor],
-      });
-      const assignment = { sessionName: "main", agentId: "main", assignedBy: "test" };
-      const task =
-        mode === "verify_continue" ? dbCreateTask({ title: "Interrupted", instructions: "Finish" }).task : undefined;
-      if (task) dbDispatchTask(task.id, assignment);
-      const wake = {
-        ...buildDaemonRestartResumePrompt({
+        reason: "test",
+        mode:
+          mode === "closed" || mode === "verify_continue" || mode.startsWith("empty")
+            ? "verify_continue"
+            : mode === "pending_only" || mode === "alone pending"
+              ? "pending_only"
+              : "continue",
+        evidence: ["tool started"],
+        taskBarrierTaskId: task?.id,
+      }),
+      _turnOrigin: liveRoot._turnOrigin,
+    };
+    try {
+      // A refused restart with inherited authority must never shadow the real receipt.
+      const refused = preserveRejectedRuntimeStart({ key: "refused-wake", sessionName: "main", prompt: wake }).item;
+      markLocalInboxItem(refused.id, "done");
+      expect(retainedBootstrap(SESSION_KEY)?.item.id).toBe(receipt);
+      if (mode === "alone archived") markLocalInboxItem(receipt, "archived");
+      const ack = mock(() => {});
+      await (subscription as any).dispatchPrompt("main", wake, { ack, info: { streamSequence: 42 } });
+      expect(ack).toHaveBeenCalledTimes(1);
+      if (
+        closed ||
+        mode === "empty mismatched" ||
+        mode === "alone archived" ||
+        mode === "mismatch" ||
+        mode === "alone pending"
+      ) {
+        expect(start).not.toHaveBeenCalled();
+        expect(dispatcher.stashedMessages.has("main")).toBe(false);
+        const skipped = listSessionEventsForTest(SESSION_KEY).filter((e) => e.eventType === "dispatch.restart_skipped");
+        expect(skipped).toHaveLength(1);
+        expect(skipped[0]?.payloadJson).toMatchObject({
           restartEpoch,
-          sessionKey: SESSION_KEY,
-          reason: "test",
-          mode: mode === "closed" ? "verify_continue" : mode,
-          evidence: ["tool started"],
-          taskBarrierTaskId: task?.id,
-        }),
-        _turnOrigin: liveRoot._turnOrigin,
-      };
-      try {
-        // A refused restart with inherited authority must never shadow the real receipt.
-        const refused = preserveRejectedRuntimeStart({ key: "refused-wake", sessionName: "main", prompt: wake }).item;
-        markLocalInboxItem(refused.id, "done");
-        expect(retainedBootstrap(SESSION_KEY)?.item.id).toBe(receipt);
-        const ack = mock(() => {});
-        await (subscription as any).dispatchPrompt("main", wake, { ack, info: { streamSequence: 42 } });
-        expect(ack).toHaveBeenCalledTimes(1);
-        if (mode === "closed") {
-          expect(start).not.toHaveBeenCalled();
-          expect(dispatcher.stashedMessages.has("main")).toBe(false);
-          return;
-        }
-        expect(start).toHaveBeenCalledTimes(1);
-        const messages = dispatcher.stashedMessages.get("main")!;
-        const texts = messages.map((m) => m.message.content);
-        expect(texts).toEqual(mode === "pending_only" ? [follow.prompt] : [follow.prompt, wake.prompt]);
-        expect(messages[0]?.pendingId).toBe(successor.pendingId);
-        if (mode !== "pending_only") expect(messages[1]?.launchPrompt?._turnOrigin).toEqual(liveRoot._turnOrigin);
-        const session = {
-          sessionKey: SESSION_KEY,
-          agentId: "main",
-          queryHandle: { provider: "codex" },
-          pendingMessages: [],
-          starting: false,
-          turnActive: false,
-          done: false,
-          abortController: new AbortController(),
-        } as unknown as RuntimeHostStreamingSession;
-        const generator = createRuntimeMessageGenerator({
-          sessionName: "main",
-          session,
-          stashedMessages: dispatcher.stashedMessages,
+          skippedReason: mode === "alone pending" ? "no_pending_input" : "bootstrap_not_current",
         });
-        const expected = task ? [wake.prompt, follow.prompt] : texts;
-        for (const [index, content] of expected.entries()) {
-          expect((await generator.next()).value?.message.content).toBe(content);
-          if (task && index === 0) {
-            expect(messages[1]?.taskBarrierTaskId).toBe(task.id);
-            expect(content).toContain("tool started");
-            expect(content).toContain("confira o estado real");
-            dbCompleteTask(task.id, { ...assignment, message: "done" });
-          }
-          session.turnActive = false;
-          session.onTurnComplete?.();
-        }
-        session.done = true;
-        expect((await generator.next()).done).toBe(true);
-        expect(session.pendingMessages).toHaveLength(0);
-        markLocalInboxItem(receipt, "archived");
-        expect(messages.filter(isCurrentBootstrapInput)).toEqual([]);
-      } finally {
-        dispatcher.stopPoolReclaimer();
+        return;
       }
-    },
-  );
+      expect(start).toHaveBeenCalledTimes(1);
+      const messages = dispatcher.stashedMessages.get("main")!;
+      const texts = messages.map((m) => m.message.content);
+      const hasSuccessor = mode !== "alone" && mode !== "independent" && mode !== "empty";
+      const preceding = hasSuccessor ? [follow.prompt] : mode === "independent" ? ["independent"] : [];
+      expect(texts).toEqual(mode === "pending_only" ? preceding : [...preceding, wake.prompt]);
+      if (hasSuccessor) expect(messages[0]?.pendingId).toBe(successor.pendingId);
+      if (mode !== "pending_only") {
+        const continuation = messages.at(-1)!;
+        expect(continuation.launchPrompt?._turnOrigin).toEqual(liveRoot._turnOrigin);
+        expect(continuation.launchPrompt?.[bootstrapBinding]?.dependency).toBe(receipt);
+        expect(continuation.pendingId).not.toBe(receipt);
+      }
+      const session = {
+        sessionKey: SESSION_KEY,
+        agentId: "main",
+        queryHandle: { provider: "codex" },
+        pendingMessages: [],
+        starting: false,
+        turnActive: false,
+        done: false,
+        abortController: new AbortController(),
+      } as unknown as RuntimeHostStreamingSession;
+      const generator = createRuntimeMessageGenerator({
+        sessionName: "main",
+        session,
+        stashedMessages: dispatcher.stashedMessages,
+      });
+      const expected = task ? [wake.prompt, follow.prompt] : texts;
+      for (const [index, content] of expected.entries()) {
+        expect((await generator.next()).value?.message.content).toBe(content);
+        if (task && index === 0) {
+          expect(messages[1]?.taskBarrierTaskId).toBe(task.id);
+          expect(content).toContain("tool started");
+          expect(content).toContain("confira o estado real");
+          dbCompleteTask(task.id, { ...assignment, message: "done" });
+        }
+        session.turnActive = false;
+        session.onTurnComplete?.();
+      }
+      session.done = true;
+      expect((await generator.next()).done).toBe(true);
+      expect(session.pendingMessages).toHaveLength(0);
+      markLocalInboxItem(receipt, "archived");
+      expect(messages.filter(isCurrentBootstrapInput).map((m) => m.message.content)).toEqual(
+        mode === "independent" ? ["independent"] : [],
+      );
+    } finally {
+      dispatcher.stopPoolReclaimer();
+    }
+  });
 
   it.each(["bound first", "independent first", "close after refusal", "close during refusal"])(
     "restores only consumed notes after a partial capacity refusal, %s",
@@ -626,12 +674,12 @@ describe("a session whose start finds the credential pool empty", () => {
     },
   );
 
-  async function holdNote(dispatcher: RuntimeSessionDispatcher, receipt: string, key: string) {
+  async function holdNote(dispatcher: RuntimeSessionDispatcher, receipt: string, key: string, text = key) {
     const { item } = preserveRejectedRuntimeStart({
       key,
       sessionName: "main",
       waitingForBootstrap: receipt,
-      prompt: { prompt: key, _skipTurn: true, source: { ...SOURCE, sourceMessageId: key } },
+      prompt: { prompt: text, _skipTurn: true, source: { ...SOURCE, sourceMessageId: key } },
     });
     const decisions = await retainedSubscription(dispatcher, () => "active").resumeRetainedStarts();
     expect(decisions.some((decision) => decision.outcome === "resumed")).toBe(true);
@@ -700,6 +748,113 @@ describe("a session whose start finds the credential pool empty", () => {
       after.stopPoolReclaimer();
     }
   });
+
+  for (const carrier of ["ordinary", "supplement"] as const) {
+    it.each(["both", "archive first", "dismiss second", "close", "during preparation"] as const)(
+      `revalidates two equal notes in a saved ${carrier} carrier, %s`,
+      async (mode) => {
+        const receipt = admittedRoot();
+        let closed = false;
+        const state = () => (closed ? ("cancelled" as const) : ("active" as const));
+        const first = heldDispatcher(state);
+        const after = heldDispatcher(state);
+        const start = spyOn(first, "startStreamingSession").mockResolvedValue();
+        const resume = spyOn(after, "startStreamingSession").mockResolvedValue();
+        const session = {
+          sessionKey: SESSION_KEY,
+          agentId: "main",
+          queryHandle: { provider: "codex" },
+          pendingMessages: [],
+          starting: false,
+          turnActive: false,
+          done: false,
+          abortController: new AbortController(),
+        } as unknown as RuntimeHostStreamingSession;
+        const history = () =>
+          getRecentHistory("main")
+            .filter((row) => row.content.includes("equal note"))
+            .map((row) => row.source_message_id);
+        let prepared = 0;
+        const generator = createRuntimeMessageGenerator({
+          sessionName: "main",
+          session,
+          stashedMessages: after.stashedMessages,
+          transformTurnPrompt: async ({ combinedPrompt }) => {
+            prepared++;
+            if (mode === "during preparation" && prepared === 1) closed = true;
+            return combinedPrompt;
+          },
+        });
+        try {
+          const one = await holdNote(first, receipt, "one", "equal note");
+          if (carrier === "ordinary") await first.handlePrompt("main", { prompt: "independent note", _skipTurn: true });
+          const two = await holdNote(first, receipt, "two", "equal note");
+          await first.handlePrompt(
+            "main",
+            { prompt: "own request", source: { ...SOURCE, sourceMessageId: "request" } },
+            carrier === "supplement" ? receipt : undefined,
+          );
+          const saved = createQueuedRuntimeUserMessage(start.mock.calls[0]![1]);
+          expect(saved.boundNotes?.map((n) => n.inboxId)).toEqual([one, two]);
+          expect(saved.message.content.match(/equal note/g)).toHaveLength(2);
+          first.stashedMessages.set("main", [saved]);
+          const restartEpoch = "saved-carrier";
+          dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: Date.now() });
+          expect(first.recordDaemonRestartSnapshot({ restartEpoch, reason: "test" })).toBe(1);
+          first.stopPoolReclaimer();
+          if (mode === "archive first") markLocalInboxItem(one, "archived");
+          if (mode === "dismiss second") markLocalInboxItem(two, "dismissed");
+          closed = mode === "close";
+          const wake = buildDaemonRestartResumePrompt({
+            restartEpoch,
+            sessionKey: SESSION_KEY,
+            reason: "test",
+            mode: "pending_only",
+          });
+          await after.handlePrompt("main", wake);
+          expect(history()).toEqual([]);
+          if (closed && carrier === "supplement") {
+            expect(resume).not.toHaveBeenCalled();
+            return;
+          }
+          expect(resume).toHaveBeenCalledTimes(1);
+          const expected =
+            mode === "archive first"
+              ? ["two"]
+              : mode === "dismiss second"
+                ? ["one"]
+                : mode === "both"
+                  ? ["one", "two"]
+                  : [];
+          if (mode === "during preparation" && carrier === "supplement") {
+            after.stashedMessages
+              .get("main")!
+              .push(createQueuedRuntimeUserMessage({ prompt: "next independent turn" }));
+          }
+          const text = (await generator.next()).value!.message.content;
+          const cancelled = closed && carrier === "supplement";
+          expect(text).toContain(cancelled ? "next independent turn" : "own request");
+          if (cancelled) expect(text).not.toContain("own request");
+          expect(text.match(/equal note/g) ?? []).toHaveLength(expected.length);
+          if (carrier === "ordinary") expect(text.match(/independent note/g)).toHaveLength(1);
+          expect(history()).toEqual(expected);
+          expect(prepared).toBe(mode === "during preparation" ? 2 : 1);
+          session.done = true;
+          session.turnActive = false;
+          session.onTurnComplete?.();
+          expect((await generator.next()).done).toBe(true);
+          expect(session.pendingMessages).toHaveLength(0);
+          expect(waitingBootstrapNotes(SESSION_KEY, receipt)).toEqual([]);
+        } finally {
+          session.done = true;
+          session.onTurnComplete?.();
+          await generator.return(undefined);
+          first.stopPoolReclaimer();
+          after.stopPoolReclaimer();
+        }
+      },
+    );
+  }
 
   it.each(["ordinary", "supplement", "cancelled", "retired"])(
     "records a held note only at handoff with its own source after restart, %s",

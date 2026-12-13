@@ -85,6 +85,10 @@ export interface RuntimeUserMessage extends RuntimePromptMessage {
   bootstrapInput?: BootstrapInput;
   /** The note texts are already in this atom. Keep their own history attribution through restart. */
   boundNotes?: (RuntimeLaunchPrompt & { inboxId?: string; rootReceipt?: string })[];
+  /** Ordered composition before decoration. Each null consumes one bound note, the final string is the carrier. */
+  noteParts?: (string | null)[];
+  /** Host-only callback reattached after reading a snapshot. True means the prepared text changed. */
+  refreshBoundNotes?: (message: RuntimeUserMessage) => boolean;
   /** Original work for a fresh continuation after yielding to another reply surface. */
   yieldedRequest?: string;
   /** Bounded capacity retry budget travels with this logical input across physical attempts. */
