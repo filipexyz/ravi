@@ -325,7 +325,6 @@ import {
   decideReviewDispatch,
   followsPullRequest,
   formatPullRequestHandoffRef,
-  handoffRefSha,
   replayedReviewDecision,
   isFullSha,
   parsePullRequestRef,
@@ -9775,14 +9774,14 @@ export class SessionCommands {
     if (awaitingKind === "merge") {
       // Only a review the runtime itself opened is checked: its request id is the one derived from its own brief. A review
       // a person opened by hand (the lens model main uses while the dispatch is still the old one) carries a title and
-      // nothing else, and is not refused. The record line names the SHA, so it is compared with the SHA of the ref
+      // nothing else, and is not refused. Pass the entire wait target so the core checks both PR and SHA
       // (plain or inside `owner/repo#n@<sha>`, the form `handoffs --audit` prints to tie a wait to its PR).
       const reviewRecord = findSlackThreadLifecycleByChildSession(session.sessionKey);
       if (reviewRecord && isRuntimeReviewRecord(reviewRecord, slackThreadRequestIdForKey)) {
         const problem = reviewMergeReportProblem(
           reviewRecord.initialPrompt ?? "",
           reportText,
-          handoffRefSha(ref?.trim() || null),
+          reviewTarget ? formatPullRequestHandoffRef(reviewTarget) : ref?.trim() || null,
         );
         if (problem) throw new CliExpectedError(problem, "REVIEW_RECORD_REQUIRED", 2);
       }
