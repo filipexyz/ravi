@@ -11,6 +11,7 @@ import { logger } from "../utils/logger.js";
 import {
   getReplayablePendingRuntimeMessages,
   matchesRestoredOwner,
+  takeOwnedStash,
   type RuntimeHostStreamingSession,
   type RuntimeMessageTarget,
   type RuntimeUserMessage,
@@ -1043,13 +1044,12 @@ export async function* createRuntimeMessageGenerator({
   transformTurnPrompt,
   traceTurnStart,
 }: RuntimeMessageGeneratorOptions): AsyncGenerator<RuntimePromptMessage> {
-  const stashed = stashedMessages.get(sessionName);
+  const stashed = takeOwnedStash(stashedMessages, sessionName, session);
   if (stashed && stashed.length > 0) {
     log.info("Re-injecting stashed messages", { sessionName, count: stashed.length });
     for (const message of [...stashed].reverse()) {
-      if (matchesRestoredOwner(message, session)) session.pendingMessages.unshift({ ...message });
+      session.pendingMessages.unshift({ ...message });
     }
-    stashedMessages.delete(sessionName);
   }
 
   while (!session.done) {

@@ -189,3 +189,9 @@ In the same isolated environment run `src/omni/session-stream.test.ts` and the `
 - Hold approval through lease expiry during an ordinary restart with a queued snapshot. Check that the original caller stays valid while held and that any independent deferred queue precedes the ordinary queue exactly once after settlement.
 - Advance a deferred queue past 130 seconds of polling and another boot. Require one submission through confirmation. Let withdrawal win and move the clock back. Check rejection of the late envelope, retention of messages and one native fallback.
 - Compare budget expiry before and after a send across refresh in `src/omni/session-stream.test.ts`. Check the CLI and thread-send classifications.
+
+## Admission and ownership
+
+- Race two cold sessions for one slot with transport acceptance unknown. Only the winner can confirm admission. A withdrawn reservation must release the slot without consuming deferred bootstrap.
+- Hold a restart and a separate prompt behind a task. Test pending, starting and reserved competitors. After release, repeated drains must deliver each input once in order.
+- Reassign the name or agent before shutdown. The new snapshot must contain only its own work. Swap the live handle or key during a failing credential request and verify no stale hold. Change the binding during the pool read and verify no launch. Resume a mixed queue and check both the consumed and untouched IDs.

@@ -387,8 +387,10 @@ export function stashPendingRuntimeMessages(
 
   const keptTurnIds = keepSupersededTurn ? new Set(session.currentTurnPendingIds ?? []) : undefined;
   const replayedTurnIds = replaySilentTurn ? new Set(session.currentTurnPendingIds ?? []) : undefined;
-  stashedMessages.set(
+  stashForOwner(
+    stashedMessages,
     sessionName,
+    session,
     replayableMessages.map((message) => {
       const cloned = cloneRuntimeMessageForStash(message, reconciliationIds, safety.replayable || replaySilentTurn);
       const stashed = isCurrentTurnMessage(message, replayedTurnIds)
@@ -445,7 +447,7 @@ export function stashCurrentTurnRuntimeMessages(
     return 0;
   }
 
-  stashedMessages.set(sessionName, messages);
+  stashForOwner(stashedMessages, sessionName, session, messages);
   return messages.length;
 }
 
@@ -478,6 +480,36 @@ function cloneRuntimeMessageForStash(
     ...message,
     ...(reconcile ? { replay: true, terminalReplayAllowed } : {}),
   };
+}
+
+export type RuntimeQueueOwner = Pick<RuntimeHostStreamingSession, "sessionKey" | "agentId">;
+
+/** A name can be reused while a previous owner's credential hold is still resident. */
+export function takeOwnedStash(
+  stash: Map<string, RuntimeUserMessage[]>,
+  name: string,
+  owner: RuntimeQueueOwner | null,
+) {
+  const all = stash.get(name) ?? [];
+  const eligible = all.filter((message) => matchesRestoredOwner(message, owner));
+  const remaining = all.filter((message) => !matchesRestoredOwner(message, owner));
+  if (remaining.length) stash.set(name, remaining);
+  else stash.delete(name);
+  return eligible;
+}
+
+function stashForOwner(
+  stash: Map<string, RuntimeUserMessage[]>,
+  name: string,
+  session: RuntimeQueueOwner,
+  messages: RuntimeUserMessage[],
+) {
+  const owner = { sessionKey: session.sessionKey, agentId: session.agentId };
+  const foreign = (stash.get(name) ?? []).filter((message) => !matchesRestoredOwner(message, owner));
+  stash.set(name, [
+    ...foreign,
+    ...messages.map((message) => ({ ...message, restoredFor: message.restoredFor ?? owner })),
+  ]);
 }
 
 export function matchesRestoredOwner(

@@ -308,3 +308,9 @@ It MUST NOT abandon prior boots, persist the live dispatcher queue, classify or 
 - `bun test src/approval/service.test.ts src/runtime/control-host.test.ts src/runtime/session-trace.test.ts src/runtime/session-dispatcher.test.ts src/runtime/daemon-restart-resume.test.ts src/bot.runtime-guards.test.ts`
 - `bun run typecheck`
 - `bun run build`
+
+## Accepted work across task and credential waits
+
+Confirm cold admission only with the runtime slot acquired or on an identified queue. Keep untransferred items in order when an after-task release meets an unfinished start. Retry once the competing start releases its slot. A restart selector must leave an unrelated deferred bootstrap for the next interactive prompt.
+
+Capture live state only for the handle's bound, unexpired session key and agent. A failed start must verify the binding and its handle again before writing a credential hold. Recheck that owner across credential probes. Only eligible messages may be consumed or expired. Preserve messages held for other owners of a recycled name.

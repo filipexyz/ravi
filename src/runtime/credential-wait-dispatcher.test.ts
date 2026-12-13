@@ -13,9 +13,9 @@ import {
 } from "./credential-store.js";
 import { inspectRuntimeCredentialPools } from "./credential-pool.js";
 import { RuntimeCredentialUnavailableError } from "./credential-unavailable.js";
-import { createQueuedRuntimeUserMessage } from "./delivery-queue.js";
+import { createQueuedRuntimeUserMessage, createRuntimeMessageGenerator } from "./delivery-queue.js";
 import { getRuntimeLiveState } from "./live-state.js";
-import type { RuntimeUserMessage } from "./host-session.js";
+import type { RuntimeUserMessage, RuntimeHostStreamingSession } from "./host-session.js";
 import * as runtimeRequestBuilder from "./runtime-request-builder.js";
 import { RuntimeSessionDispatcher } from "./session-dispatcher.js";
 import { startRuntimeSession } from "./session-launcher.js";
@@ -262,6 +262,91 @@ describe("a session whose start finds the credential pool empty", () => {
 });
 
 describe("startRuntimeSession with an empty credential pool", () => {
+  it("B24 resumes only the matching credential queue while preserving another owner under the same name", async () => {
+    const own = {
+      ...createQueuedRuntimeUserMessage({ prompt: "owned", source: SOURCE }),
+      restoredFor: { sessionKey: SESSION_KEY, agentId: "main" },
+    };
+    const foreign = {
+      ...createQueuedRuntimeUserMessage({ prompt: "foreign", source: SOURCE }),
+      restoredFor: { sessionKey: "retired", agentId: "main" },
+    };
+    const otherAgent = {
+      ...createQueuedRuntimeUserMessage({ prompt: "other", source: SOURCE }),
+      restoredFor: { sessionKey: SESSION_KEY, agentId: "other" },
+    };
+    const stash = new Map<string, RuntimeUserMessage[]>([["main", [foreign, own, otherAgent]]]);
+    let captured: RuntimeHostStreamingSession | undefined;
+    const holds: string[] = [];
+    spyOn(runtimeRequestBuilder, "buildRuntimeStartRequest").mockImplementation(async ({ streamingSession }) => {
+      captured = streamingSession;
+      throw new RuntimeCredentialUnavailableError({
+        message: "unavailable",
+        selection: { runtimeProvider: "claude", model: "sonnet", agentId: "main" },
+        outage: { kind: "usage_limit" },
+        now: Date.now(),
+      });
+    });
+    await startRuntimeSession({
+      sessionName: "main",
+      prompt: { prompt: "owned", source: SOURCE, _resumeStashedMessages: true },
+      configModel: "sonnet",
+      instanceId: "test",
+      streamingSessions: new Map(),
+      stashedMessages: stash,
+      safeEmit: async () => {},
+      drainPendingStarts: () => {},
+      holdForRuntimeCredential: ({ sessionName }) => {
+        holds.push(sessionName);
+        return true;
+      },
+      crashRecovery: crashRecoveryStub,
+    });
+    expect(holds).toEqual(["main"]);
+    expect(stash.get("main")).toEqual([foreign, own, otherAgent]);
+    const session = captured!;
+    expect(session.done).toBe(true);
+    await createRuntimeMessageGenerator({ sessionName: "main", session, stashedMessages: stash }).next();
+    expect(session.pendingMessages.map((m) => m.pendingId)).toEqual([own.pendingId]);
+    expect(stash.get("main")).toEqual([foreign, otherAgent]);
+  });
+
+  it("B24 discards the old credential check when the name changes during the pool read", async () => {
+    const dispatcher = new RuntimeSessionDispatcher({
+      instanceId: "test",
+      maxConcurrentSessions: 10,
+      interactiveReservedSessions: 0,
+      safeEmit: async () => {},
+      notifyRuntimeRecoveryExhausted: async () => {},
+      getConfigModel: () => "sonnet",
+      crashRecovery: crashRecoveryStub,
+      runtimeCredentialRecheckMs: 3_600_000,
+      isRuntimeCredentialAvailable: async () => {
+        renameSessionName(SESSION_KEY, "retired");
+        getOrCreateSession("agent:main:replacement", "main", stateDir!, { name: "main" });
+        return true;
+      },
+    });
+    try {
+      const start = spyOn(dispatcher, "startStreamingSession").mockResolvedValue(undefined);
+      const held = {
+        ...createQueuedRuntimeUserMessage({ prompt: "held", source: SOURCE }),
+        restoredFor: { sessionKey: SESSION_KEY, agentId: "main" },
+      };
+      dispatcher.stashedMessages.set("main", [held]);
+      dispatcher.credentialWaiter.arm(
+        "main",
+        { runtimeProvider: "claude", model: "sonnet", agentId: "main" },
+        { userPrompt: true },
+      );
+      expect(await dispatcher.credentialWaiter.check("main")).toBe("released");
+      expect(start).not.toHaveBeenCalled();
+      expect(dispatcher.stashedMessages.get("main")).toEqual([held]);
+    } finally {
+      dispatcher.stopPoolReclaimer();
+    }
+  });
+
   it.each(["handle", "key"] as const)(
     "B24 rejects a stale credential hold after replacement of the %s",
     async (mode) => {

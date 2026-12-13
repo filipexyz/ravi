@@ -37,6 +37,8 @@ import { runRuntimeEventLoop, type RuntimeSafeEmit } from "./host-event-loop.js"
 import { getRuntimeToolAccessMode } from "./host-services.js";
 import {
   matchesRestoredOwner,
+  takeOwnedStash,
+  type RuntimeQueueOwner,
   createPendingRuntimeHandle,
   resolveRuntimeToolEffectFence,
   type RuntimeHostStreamingSession,
@@ -146,23 +148,32 @@ export function holdStartForRuntimeCredential(
   options: Pick<StartRuntimeSessionOptions, "sessionName" | "prompt" | "stashedMessages" | "holdForRuntimeCredential">,
   queued: readonly RuntimeUserMessage[],
   selection: RuntimeCredentialWaitSelection,
+  owner?: RuntimeQueueOwner,
 ): RuntimeCredentialStartHold {
   const { sessionName, prompt, stashedMessages } = options;
   if (!options.holdForRuntimeCredential) return { held: false, notify: true };
   const resumedFromHeld = prompt._resumeStashedMessages === true;
+  const held = stashedMessages.get(sessionName) ?? [];
+  const eligible = (message: RuntimeUserMessage) => !owner || matchesRestoredOwner(message, owner);
   const carried = queued.filter(
-    (message) => !message.launchPrompt || isCredentialWaitReplayablePrompt(message.launchPrompt),
+    (message) => eligible(message) && (!message.launchPrompt || isCredentialWaitReplayablePrompt(message.launchPrompt)),
   );
-  if (carried.length > 0) {
-    const held = stashedMessages.get(sessionName) ?? [];
-    const heldIds = new Set(held.map((message) => message.pendingId).filter(Boolean));
-    for (const message of carried) {
-      if (message.pendingId && heldIds.has(message.pendingId)) continue;
-      held.push(message);
-    }
-    stashedMessages.set(sessionName, held);
+  const ids = new Set(
+    held
+      .filter(eligible)
+      .map((m) => m.pendingId)
+      .filter(Boolean),
+  );
+  for (const message of carried) {
+    if (message.pendingId && ids.has(message.pendingId)) continue;
+    held.push(message);
+    if (message.pendingId) ids.add(message.pendingId);
   }
-  if ((stashedMessages.get(sessionName)?.length ?? 0) === 0) return { held: false, notify: true };
+  if (!held.some(eligible)) return { held: false, notify: true };
+  stashedMessages.set(
+    sessionName,
+    held.map((message) => (owner && !message.restoredFor ? { ...message, restoredFor: owner } : message)),
+  );
   // A message someone sent (the launch prompt or one that arrived during the start) is always answered.
   const userPrompt = !resumedFromHeld || carried.length > 0;
   const notify = options.holdForRuntimeCredential({ sessionName, selection, userPrompt });
@@ -210,8 +221,7 @@ function intakeNoticeTargetKey(prompt: RuntimeLaunchPrompt): string | undefined 
  * stash, so only the stashed originals are reported in that case.
  */
 function reportLaunchIntakeFailure(options: StartRuntimeSessionOptions): void {
-  const held = options.stashedMessages.get(options.sessionName) ?? [];
-  options.stashedMessages.delete(options.sessionName);
+  const held = takeOwnedStash(options.stashedMessages, options.sessionName, getSessionByName(options.sessionName));
 
   const prompts: RuntimeLaunchPrompt[] = [];
   if (!(options.prompt._resumeStashedMessages === true && held.length > 0)) {
@@ -271,7 +281,8 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
   if (
     resumeStashedMessages &&
     !options.restartMessages &&
-    stashedMessages.get(sessionName)?.some((message) => !matchesRestoredOwner(message, sessionIdentity.sessionEntry))
+    stashedMessages.get(sessionName)?.length &&
+    !stashedMessages.get(sessionName)?.some((message) => matchesRestoredOwner(message, sessionIdentity.session))
   )
     throw new Error("Stashed restart destination changed before runtime launch");
   let modelBrokerPlanClaim: ClaimedRuntimeModelBrokerPlan | undefined;
@@ -643,7 +654,10 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     const current = ownsDestination();
     const credentialHold =
       current && isRuntimeCredentialUnavailableError(err)
-        ? holdStartForRuntimeCredential(options, streamingSession.pendingMessages.splice(0), err.selection)
+        ? holdStartForRuntimeCredential(options, streamingSession.pendingMessages.splice(0), err.selection, {
+            sessionKey: dbSessionKey,
+            agentId: agent.id,
+          })
         : undefined;
 
     log.error("Failed to start streaming session", {

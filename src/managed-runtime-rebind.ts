@@ -21,6 +21,7 @@ import { hopThroughWaypoint, type WaypointHopDependencies, type WaypointHopOutco
 import { setTimeout as delay } from "node:timers/promises";
 import { buildRunnerPm2Env } from "./channels/pm2-env.js";
 import {
+  completeChannelsUpgradeIntent,
   readChannelsStoppedForUpgrade,
   recordChannelsStoppedForUpgrade,
   settleThreadFenceLeftovers,
@@ -422,13 +423,14 @@ async function waitForManagedRuntimeTarget(
   target: ManagedRuntimeTarget,
   getProcesses: () => Pm2Process[],
   timeoutMs = 10_000,
-): Promise<boolean> {
+): Promise<Pm2Process[] | null> {
   const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (managedRuntimeMatchesTarget(previousProcesses, getProcesses(), target)) return true;
+  for (;;) {
+    const sample = getProcesses();
+    if (managedRuntimeMatchesTarget(previousProcesses, sample, target)) return sample;
+    if (Date.now() >= deadline) return null;
     await delay(250);
   }
-  return managedRuntimeMatchesTarget(previousProcesses, getProcesses(), target);
 }
 
 /** The ready daemon consumes the intent and starts the runner; this waits for both. */
@@ -709,11 +711,12 @@ export async function rebindManagedRuntimeProcesses(
   // writer, even while PM2 reports both processes online.
   // On a pre-fence database the runner comes back through the ready daemon that adopted,
   // whichever start that is: the intent is written before its registration goes.
+  let intakeIntent: ReturnType<typeof recordChannelsStoppedForUpgrade> | undefined;
   const channelsViaDaemon = readiness === "adopt-on-start" && channels?.status === "online";
   const stopIntake = async (removed?: string[]) => {
     if (!prepareStop()) return 1;
     try {
-      if (channelsViaDaemon) recordChannelsStoppedForUpgrade(stateDir, "update");
+      if (channelsViaDaemon) intakeIntent = recordChannelsStoppedForUpgrade(stateDir, "update");
       const result = await remove(CHANNELS_PM2_PROCESS_NAME, removed);
       if (result !== 0) update?.cancelFailedStop();
       return result;
@@ -730,7 +733,7 @@ export async function rebindManagedRuntimeProcesses(
     try {
       const current = getProcesses();
       const owners = current.filter((p) => p.name === PM2_PROCESS_NAME);
-      const owner = owners[0];
+      const owner = owners[0] && { ...owners[0] };
       if (owners.length !== 1 || !owner || owner.status !== "online") return;
       const bundle = managedRuntimeBundlePath(owner);
       const serving = resolveManagedRuntimeTargetFromBundle(bundle);
@@ -775,13 +778,38 @@ export async function rebindManagedRuntimeProcesses(
         )
           return;
       }
-      if (!(await waitForManagedRuntimeTarget([channels], serving, getProcesses))) return;
+      const ready = await waitForManagedRuntimeTarget([channels], serving, getProcesses);
+      const runners = ready?.filter((p) => p.name === CHANNELS_PM2_PROCESS_NAME);
+      if (!runners || runners.length !== 1) return;
+      const { pm_id, pid, startedAt, createdAt } = runners[0]!;
+      // Validate both members in the last PM2 sample, including the runner
+      // receipt. A new registration with the same name is not the one we waited for.
       const after = getProcesses();
-      if (!verified(after) || after.filter((p) => p.name === CHANNELS_PM2_PROCESS_NAME).length !== 1) return;
-      restored = (await save()) === 0;
+      const finalRunners = after.filter((p) => p.name === CHANNELS_PM2_PROCESS_NAME);
+      const runner = finalRunners[0];
+      if (
+        !verified(after) ||
+        finalRunners.length !== 1 ||
+        !runner ||
+        runner.pm_id !== pm_id ||
+        runner.pid !== pid ||
+        runner.startedAt !== startedAt ||
+        runner.createdAt !== createdAt ||
+        !managedRuntimeMatchesTarget([channels], after, serving, { stateDir })
+      )
+        return;
+      if ((await save()) !== 0) return;
+      if (intakeIntent) completeChannelsUpgradeIntent(stateDir, intakeIntent);
+      restored = true;
+    } catch (error) {
+      console.error("ravi update: could not verify intake restoration", error);
     } finally {
       if (!restored) {
-        recordChannelsStoppedForUpgrade(stateDir, "update-refused");
+        try {
+          recordChannelsStoppedForUpgrade(stateDir, "update-refused", { onlyIfAbsent: true });
+        } catch (error) {
+          console.error("ravi update: could not record intake recovery intent", error);
+        }
         console.error(
           "ravi update: intake recovery unverified. Check daemon ownership and ravi-channels before retrying.",
         );
@@ -794,6 +822,9 @@ export async function rebindManagedRuntimeProcesses(
     try {
       stopped = (await remove(PM2_PROCESS_NAME, removedPredecessors)) === 0;
       if (!stopped) return false;
+    } catch (error) {
+      console.error("ravi update: could not verify daemon stop", error);
+      return false;
     } finally {
       if (!stopped) await restoreIntake();
     }

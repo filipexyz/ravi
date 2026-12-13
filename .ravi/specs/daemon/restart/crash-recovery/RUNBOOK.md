@@ -82,3 +82,9 @@ bun run build
 ```
 
 The later feature phases add live queue persistence, classifier/claims execution, sweeps, CLI, and crash-harness validation. Do not report those as covered by the instrumentation child.
+
+## Delayed admission
+
+For `Restart runtime identity is unavailable before admission`, check the pending start, slot and live handle for the same session key and agent. Allow transport redelivery after the competing start finishes. Inspect the publication journal separately from provider execution. A broker acknowledgement alone does not prove a provider ran.
+
+For an already accepted task queue, check task completion and the next runtime drain before replaying anything. Compare snapshot key, agent, epoch and pending IDs with the current binding. A credential wait for an earlier owner cannot authorize release under the new name. Preserve unmatched messages and escalate a persistent mismatch or a missing drain with the original identifiers.

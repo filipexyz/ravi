@@ -297,3 +297,7 @@
   MUST prove the same for `ravi channels restart` (recreated runner) and
   `ravi daemon restart` (standby started beside the predecessor), through the
   real CLI and a fake `pm2` that records the PATH of each `start`.
+
+## Refused daemon stop
+
+In the isolated supervisor fixture, change only the last runner sample. Exercise a stopped runner, a new PID or PM2 registration, a different bundle and duplicate registrations. None may reach save. Change the daemon during launch and fail the PM2 lookup separately. A failed save must leave an intake recovery intent. A successful restoration after an adoption handoff must clear its own intent. Keep the serving daemon and report update failure.

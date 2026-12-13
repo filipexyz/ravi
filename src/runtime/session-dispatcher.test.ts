@@ -2803,6 +2803,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       dispatcher.streamingSessions.set(
         "restart-active",
         createActiveSession({
+          sessionKey: "agent:dev:test:restart-active",
           turnActive: true,
           lastActivity: now - 1_000,
           currentSource: {
@@ -2824,6 +2825,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       dispatcher.streamingSessions.set(
         "restart-idle",
         createActiveSession({
+          sessionKey: "agent:dev:test:restart-idle",
           turnActive: false,
           lastActivity: now - 1_000,
           pendingMessages: [],
@@ -2883,6 +2885,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       dispatcher.streamingSessions.set(
         sessionName,
         createActiveSession({
+          sessionKey: sessionKey,
           turnActive: true,
           currentTraceTurnId: "turn-unsafe-snapshot",
           currentCrashRecoveryAttemptId: "attempt-unsafe-snapshot",
@@ -2946,6 +2949,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       dispatcher.streamingSessions.set(
         sessionName,
         createActiveSession({
+          sessionKey: sessionKey,
           turnActive: false,
           pendingMessages: [createQueuedRuntimeUserMessage({ prompt: forged })],
         }),
@@ -3023,6 +3027,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       dispatcher.streamingSessions.set(
         sessionName,
         createActiveSession({
+          sessionKey: sessionKey,
           turnActive: true,
           currentTraceTurnId: "turn-provider-native-snapshot",
           currentCrashRecoveryAttemptId: "attempt-provider-native-snapshot",
@@ -3073,6 +3078,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       dispatcher.streamingSessions.set(
         sessionName,
         createActiveSession({
+          sessionKey: sessionKey,
           turnActive: true,
           currentTraceTurnId: "turn-unsafe-only",
           currentCrashRecoveryAttemptId: "attempt-unsafe-only",
@@ -3192,18 +3198,25 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       const dispatcher = createDispatcher();
       dispatcher.startingSessions.add(sessionName);
 
-      await expect(
-        dispatcher.handlePromptImmediate(sessionName, {
-          ...buildDaemonRestartNoticePrompt({
-            restartEpoch: "epoch-notice-starting",
-            reason: "version update",
-            sessionKey,
-            fenceReason: "unsafe_snapshot",
-          }),
-          _agentId: "main",
+      const notice = {
+        ...buildDaemonRestartNoticePrompt({
+          restartEpoch: "epoch-notice-starting",
+          reason: "version update",
+          sessionKey,
+          fenceReason: "unsafe_snapshot",
         }),
-      ).rejects.toThrow("runtime identity is unavailable");
+        _agentId: "main",
+      };
+      await expect(dispatcher.handlePromptImmediate(sessionName, notice)).rejects.toThrow(
+        "runtime identity is unavailable",
+      );
       expect(dispatcher.stashedMessages.has(sessionName)).toBe(false);
+      dispatcher.startingSessions.delete(sessionName);
+      const live = createActiveSession({ agentId: "main", sessionKey, turnActive: false, currentEffort: "xhigh" });
+      dispatcher.streamingSessions.set(sessionName, live);
+      await dispatcher.handlePromptImmediate(sessionName, notice);
+      expect(live.pendingMessages).toHaveLength(1);
+      expect(live.pendingMessages[0]?.message.content).toEqual(notice.prompt);
     } finally {
       await cleanupIsolatedRaviState(stateDir);
     }
@@ -3257,6 +3270,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       dispatcher.streamingSessions.set(
         sessionName,
         createActiveSession({
+          sessionKey: sessionKey,
           turnActive: true,
           toolRunning: true,
           currentToolName: "bash",
@@ -3324,6 +3338,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       dispatcher.streamingSessions.set(
         sessionName,
         createActiveSession({
+          sessionKey: sessionKey,
           turnActive: true,
           toolRunning: true,
           currentToolName: "bash",
@@ -3403,6 +3418,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       dispatcher.streamingSessions.set(
         sessionName,
         createActiveSession({
+          sessionKey: sessionKey,
           turnActive: true,
           toolRunning: true,
           currentToolName: "bash",
@@ -3461,6 +3477,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       dispatcher.streamingSessions.set(
         sessionName,
         createActiveSession({
+          sessionKey: sessionKey,
           turnActive: true,
           toolRunning: true,
           currentTraceTurnId: "turn-yielded-only",
@@ -3514,6 +3531,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
         dispatcher.streamingSessions.set(
           sessionName,
           createActiveSession({
+            sessionKey: sessionKey,
             turnActive: true,
             currentTraceTurnId: "turn-capacity-backoff",
             currentCrashRecoveryTerminal: {
@@ -3726,6 +3744,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       dispatcher.streamingSessions.set(
         sessionName,
         createActiveSession({
+          sessionKey: sessionKey,
           turnActive: preparing,
           pendingMessages: restored!.messages,
           currentTurnPendingIds: preparing ? pending.map((message) => message.pendingId!) : undefined,
@@ -3821,6 +3840,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
         pending.providerCapacityRetry = { ...retryState, notBefore };
       }
       const session = createActiveSession({
+        sessionKey: sessionKey,
         turnActive: true,
         currentTraceTurnId: "turn-capacity-fenced",
         currentCrashRecoveryTerminal: {
@@ -3881,6 +3901,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
         dispatcher.streamingSessions.set(
           sessionName,
           createActiveSession({
+            sessionKey: sessionKey,
             turnActive: false,
             currentTraceTurnId: "turn-terminal-snapshot",
             currentTraceTurnTerminalRecorded: true,
@@ -3929,6 +3950,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       dispatcher.streamingSessions.set(
         sessionName,
         createActiveSession({
+          sessionKey: sessionKey,
           turnActive: false,
           currentTraceTurnId: "turn-terminal-post-drain",
           currentTraceTurnTerminalRecorded: true,
@@ -4094,6 +4116,11 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
         "runtime identity is unavailable",
       );
       expect(dispatcher.stashedMessages.has(sessionName)).toBe(false);
+      dispatcher.startingSessions.delete(sessionName);
+      const live = createActiveSession({ agentId: "main", sessionKey, turnActive: false, currentEffort: "xhigh" });
+      dispatcher.streamingSessions.set(sessionName, live);
+      await dispatcher.handlePromptImmediate(sessionName, { ...payload, _agentId: "main" });
+      expect(live.pendingMessages.map((m) => m.pendingId)).toEqual([successor.pendingId]);
     } finally {
       await cleanupIsolatedRaviState(stateDir);
     }
@@ -7618,6 +7645,11 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
         busy.delete(sessionName);
         const live = createTaskBoundSession({ turnActive: false, sessionKey, currentEffort: "xhigh" });
         dispatcher.streamingSessions.set(sessionName, live);
+        if (mode === "reserved") {
+          dispatcher.drainPendingStarts();
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          expect(dispatcher.deferredAfterTaskStarts.has(sessionName)).toBe(false);
+        }
         await Promise.all([
           dispatcher.startDeferredAfterTaskSessionIfDeliverable(sessionName),
           dispatcher.startDeferredAfterTaskSessionIfDeliverable(sessionName),
