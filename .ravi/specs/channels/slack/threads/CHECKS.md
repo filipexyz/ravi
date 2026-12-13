@@ -1,5 +1,11 @@
 # Slack Threads Checks
 
+## Before the first message
+
+- `src/channels/slack/thread-root.test.ts` covers failed staging, restart before publish, duplicate acceptance after parent rename, an old request with missing evidence, final refusal, suppression, claim, conflicting fingerprint, bounded pagination, receipt recovery and one bootstrap across two passes.
+- `src/cli/commands/sessions.test.ts` checks repeat keys after the job disappeared. The listing shows only a bounded reason adjacent to status. The child's queue and turn health remain separate.
+- On historical data use only `ravi sessions threads --state all --json`. Compare the target chat with the original request before deciding whether work is still wanted. Never infer permission to retry from a missing receipt.
+
 ## Regression Scenarios
 
 - [ ] Root Slack message with `route.session` MUST still route to the forced parent session.

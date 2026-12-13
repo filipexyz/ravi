@@ -181,14 +181,17 @@ export interface CloseSlackThreadLifecycleResult {
   handedOffTriggerIds?: string[];
 }
 
-export function createSlackThreadLifecycle(input: CreateSlackThreadLifecycleInput): SlackThreadLifecycleRecord {
+export function createSlackThreadLifecycle(
+  input: CreateSlackThreadLifecycleInput,
+  stageRoot?: (record: SlackThreadLifecycleRecord) => void,
+): SlackThreadLifecycleRecord {
   const requestId = requireText(input.requestId ?? `slack-thread:${randomUUID()}`, "requestId");
   const initialPrompt = requireText(input.initialPrompt, "initialPrompt");
   const now = input.createdAt ?? Date.now();
   executeWrite(
     getDb(),
     (database) => {
-      runThreadMutation(
+      const inserted = runThreadMutation(
         database,
         `
           INSERT INTO slack_thread_lifecycle (
@@ -227,6 +230,7 @@ export function createSlackThreadLifecycle(input: CreateSlackThreadLifecycleInpu
         now,
         now,
       );
+      if (inserted.changes) stageRoot?.(requireSlackThreadLifecycle(requestId));
     },
     { label: "slack_thread_lifecycle_create" },
   );
@@ -396,7 +400,7 @@ export function markSlackThreadRootDelivered(input: {
               failure_reason = NULL,
               updated_at = ?
           WHERE request_id = ?
-            AND source = 'action'
+            AND source = 'action' AND status != 'failed'
             AND (provider_thread_id IS NULL OR provider_thread_id = ?)
         `,
         requireText(input.providerThreadId, "providerThreadId"),
@@ -538,7 +542,8 @@ export const REVIEW_THREAD_PROMPT_PREFIXES = ["Revisão independente: ", "Smoke 
 
 /**
  * Threads of a review or a smoke that are not finished: the ones the review liveness rule watches. A thread in
- * `queued`, `root_delivered` or `starting` has no turn yet, and that is exactly what a dead provider looks like.
+ * Only after a root lands can absence of a turn implicate a provider. An unconfirmed post must never
+ * trigger a second review, even for a historic request whose publication evidence has expired.
  */
 export function listLiveReviewThreadLifecycles(input: { limit?: number } = {}): SlackThreadLifecycleRecord[] {
   const limit = Math.max(1, Math.min(input.limit ?? 200, 500));
@@ -547,7 +552,7 @@ export function listLiveReviewThreadLifecycles(input: { limit?: number } = {}): 
       `
       SELECT *
       FROM slack_thread_lifecycle
-      WHERE status IN ('queued', 'root_delivered', 'starting', 'open')
+      WHERE status IN ('root_delivered', 'starting', 'open')
         AND (initial_prompt LIKE ? OR initial_prompt LIKE ?)
       ORDER BY created_at ASC
       LIMIT ?

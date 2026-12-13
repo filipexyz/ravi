@@ -124934,6 +124934,16 @@ public enum RaviSchemas {
           "requestId": {
             "type": "string"
           },
+          "rootIssue": {
+            "enum": [
+              "refused",
+              "suppressed",
+              "unconfirmed",
+              "retrying",
+              "conflict"
+            ],
+            "type": "string"
+          },
           "runtime": {
             "additionalProperties": false,
             "properties": {
@@ -125874,6 +125884,16 @@ public enum RaviSchemas {
             "type": "object"
           },
           "requestId": {
+            "type": "string"
+          },
+          "rootIssue": {
+            "enum": [
+              "refused",
+              "suppressed",
+              "unconfirmed",
+              "retrying",
+              "conflict"
+            ],
             "type": "string"
           },
           "runtime": {
@@ -126865,6 +126885,16 @@ public enum RaviSchemas {
               "type": "object"
             },
             "requestId": {
+              "type": "string"
+            },
+            "rootIssue": {
+              "enum": [
+                "refused",
+                "suppressed",
+                "unconfirmed",
+                "retrying",
+                "conflict"
+              ],
               "type": "string"
             },
             "runtime": {

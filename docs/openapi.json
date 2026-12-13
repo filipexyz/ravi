@@ -141346,6 +141346,16 @@
                         "requestId": {
                           "type": "string"
                         },
+                        "rootIssue": {
+                          "enum": [
+                            "refused",
+                            "suppressed",
+                            "unconfirmed",
+                            "retrying",
+                            "conflict"
+                          ],
+                          "type": "string"
+                        },
                         "runtime": {
                           "additionalProperties": false,
                           "properties": {
@@ -142312,6 +142322,16 @@
                           "type": "object"
                         },
                         "requestId": {
+                          "type": "string"
+                        },
+                        "rootIssue": {
+                          "enum": [
+                            "refused",
+                            "suppressed",
+                            "unconfirmed",
+                            "retrying",
+                            "conflict"
+                          ],
                           "type": "string"
                         },
                         "runtime": {
@@ -143329,6 +143349,16 @@
                             "type": "object"
                           },
                           "requestId": {
+                            "type": "string"
+                          },
+                          "rootIssue": {
+                            "enum": [
+                              "refused",
+                              "suppressed",
+                              "unconfirmed",
+                              "retrying",
+                              "conflict"
+                            ],
                             "type": "string"
                           },
                           "runtime": {

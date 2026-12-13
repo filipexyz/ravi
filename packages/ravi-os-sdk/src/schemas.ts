@@ -123510,6 +123510,16 @@ export const SessionsThreadConfigureReturnSchema = {
         "requestId": {
           "type": "string"
         },
+        "rootIssue": {
+          "enum": [
+            "refused",
+            "suppressed",
+            "unconfirmed",
+            "retrying",
+            "conflict"
+          ],
+          "type": "string"
+        },
         "runtime": {
           "additionalProperties": false,
           "properties": {
@@ -124448,6 +124458,16 @@ export const SessionsThreadSendReturnSchema = {
           "type": "object"
         },
         "requestId": {
+          "type": "string"
+        },
+        "rootIssue": {
+          "enum": [
+            "refused",
+            "suppressed",
+            "unconfirmed",
+            "retrying",
+            "conflict"
+          ],
           "type": "string"
         },
         "runtime": {
@@ -125437,6 +125457,16 @@ export const SessionsThreadsReturnSchema = {
             "type": "object"
           },
           "requestId": {
+            "type": "string"
+          },
+          "rootIssue": {
+            "enum": [
+              "refused",
+              "suppressed",
+              "unconfirmed",
+              "retrying",
+              "conflict"
+            ],
             "type": "string"
           },
           "runtime": {

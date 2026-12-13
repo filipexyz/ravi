@@ -76,7 +76,7 @@ let stickerCatalog: Array<Record<string, unknown>> = [];
 const publishedOutboundJobs: Array<Record<string, unknown>> = [];
 const savedOutboundJobs = new Map<
   string,
-  { status: "pending" | "published" | "suppressed"; job: Record<string, unknown> }
+  { status: "pending" | "published" | "suppressed"; jobId: string; job: Record<string, unknown> }
 >();
 const createdSlackThreadLifecycles: Array<Record<string, unknown>> = [];
 /** The lifecycle table as the real store keeps it: the first insert for a request id wins, repeats change nothing. */
@@ -260,12 +260,16 @@ mock.module("../../omni/session-stream.js", () => ({
 }));
 
 mock.module("../../channels/outbound-publish-outbox.js", () => ({
+  ensureChannelOutboundPublishOutboxSchema: () => {},
+  saveChannelOutboundPublishJob: (job: any) => {
+    savedOutboundJobs.set(job.request.idempotencyKey, { status: "pending", jobId: job.jobId, job });
+  },
   // The outbox keeps the first job it accepts for a key and answers a repeat from it.
   getChannelOutboundPublishJob: (idempotencyKey: string) => savedOutboundJobs.get(idempotencyKey) ?? null,
   publishChannelOutboundJobDurably: mock(async (job: Record<string, unknown>) => {
     publishedOutboundJobs.push(job);
     const key = (job as any).request.idempotencyKey as string;
-    if (!savedOutboundJobs.has(key)) savedOutboundJobs.set(key, { status: "pending", job });
+    if (!savedOutboundJobs.has(key)) savedOutboundJobs.set(key, { status: "pending", jobId: String(job.jobId), job });
     return {
       ok: true,
       publishedNow: true,
@@ -278,17 +282,19 @@ mock.module("../../channels/outbound-publish-outbox.js", () => ({
 }));
 
 mock.module("../../channels/slack/thread-lifecycle-store.js", () => ({
-  createSlackThreadLifecycle: (input: Record<string, unknown>) => {
+  createSlackThreadLifecycle: (input: Record<string, unknown>, stageRoot?: (record: unknown) => void) => {
     createdSlackThreadLifecycles.push(input);
     const stored = storedSlackThreadRequests.get(String(input.requestId));
     if (stored) return stored;
     const record = {
       ...input,
       status: "queued",
+      createdAt: Date.now(),
       closeSequence: 0,
       parentReturnRequested: false,
     };
     storedSlackThreadRequests.set(String(input.requestId), record);
+    stageRoot?.(record);
     return record;
   },
   getSlackThreadLifecycle: (requestId: string) => {
@@ -3612,6 +3618,21 @@ describe("SessionCommands attach hints", () => {
       expect(publishedOutboundJobs).toHaveLength(2);
       // The saved job still names the parent as it was; a job rebuilt now would say "dev-renamed".
       expect((publishedOutboundJobs[1] as any).request.origin.sessionName).toBe("dev-main");
+    });
+
+    it("never rebuilds a missing root job when an old key is repeated", async () => {
+      seedWhatsAppTurnInSlackAttachedSession("dm");
+      const first = await create("Resumo", { key: "missing" });
+      savedOutboundJobs.clear();
+      const second = await create("Resumo", { key: "missing" });
+      expect(second).toMatchObject({
+        replayed: true,
+        requestId: first.requestId,
+        publishedNow: false,
+        publishPending: false,
+      });
+      expect(publishedOutboundJobs).toHaveLength(1);
+      expect(savedOutboundJobs.size).toBe(0);
     });
 
     it("returns the request a key created even after its thread ended, with nothing to publish", async () => {
