@@ -1,3 +1,4 @@
+import { withRestartReasonLock } from "./restart-checkpoint.js";
 import { randomUUID } from "node:crypto";
 import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -21,24 +22,28 @@ export function planUpdateRestart(stateDir: string, predecessorPid: number) {
   return {
     restartEpoch,
     beforeStop() {
-      const record = { reason: "supervised_restart", restartEpoch, createdAt: Date.now(), predecessorPid };
-      try {
-        const contents = JSON.stringify(record);
-        writeFileSync(path, contents, { flag: "wx", mode: 0o600 });
-        owned = contents;
-      } catch (error) {
-        // A caller already owns this restart. Never replace its intent.
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      }
+      return withRestartReasonLock(path, () => {
+        const record = { reason: "supervised_restart", restartEpoch, createdAt: Date.now(), predecessorPid };
+        try {
+          const contents = JSON.stringify(record);
+          writeFileSync(path, contents, { flag: "wx", mode: 0o600 });
+          owned = contents;
+        } catch (error) {
+          // A caller already owns this restart. Never replace its intent.
+          if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        }
+      });
     },
     /** Only after PM2 confirms that the same predecessor is still online. */
     cancelFailedStop() {
       if (!owned) return;
-      try {
-        if (readFileSync(path, "utf8") === owned) unlinkSync(path);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-      }
+      return withRestartReasonLock(path, () => {
+        try {
+          if (readFileSync(path, "utf8") === owned) unlinkSync(path);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
+      });
     },
   };
 }

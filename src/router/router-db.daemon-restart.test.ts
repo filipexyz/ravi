@@ -5,6 +5,7 @@ import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-
 import { getOrCreateSession, renameSessionName } from "./sessions.js";
 import { prepareThreadFence } from "../threads/schema-fence.js";
 import {
+  getDb,
   dbDeferUpdateQueue,
   dbListDeferredUpdateQueues,
   dbRecordDaemonRestartSessionSnapshot,
@@ -27,6 +28,36 @@ describe("daemon restart delivery ledger", () => {
     stateDir = null;
   });
 
+  it("keeps deferred data but never wakes a 40-day-old queue or expired ephemeral session", () => {
+    const now = Date.now(),
+      sessionKey = "agent:main:reserved",
+      sessionName = "reserved",
+      restartEpoch = "original";
+    getOrCreateSession(sessionKey, "main", stateDir!, { name: sessionName });
+    dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "update" });
+    dbRecordDaemonRestartSessionSnapshot({
+      restartEpoch,
+      sessionKey,
+      sessionName,
+      agentId: "main",
+      activity: "active",
+      nonIdle: true,
+      stoppedAt: now,
+      lastActivityAt: now,
+      pendingMessages: [{ pendingId: "later" }],
+    });
+    dbDeferUpdateQueue(restartEpoch, sessionKey, []);
+    expect(dbListDeferredUpdateQueues(now + 3600000)).toHaveLength(1);
+    expect(dbListDeferredUpdateQueues(now + 3600001)).toEqual([]);
+    expect(dbListDeferredUpdateQueues(now + 40 * 86400000)).toEqual([]);
+    getDb()
+      .query("UPDATE sessions SET ephemeral=1,expires_at=? WHERE session_key=?")
+      .run(now + 10, sessionKey);
+    expect(dbListDeferredUpdateQueues(now + 9)).toHaveLength(1);
+    expect(dbListDeferredUpdateQueues(now + 10)).toEqual([]);
+    expect(dbGetDaemonRestartPendingMessages(restartEpoch, sessionKey)).toEqual([{ pendingId: "later" }]);
+    expect(dbHasDaemonRestartResumeDelivery(restartEpoch, sessionKey)).toBe(false);
+  });
   it("reopens only the original undelivered approval queue with its exclusions and owner", () => {
     const sessionKey = "agent:main:test:held";
     const sessionName = "approval-owner";

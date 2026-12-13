@@ -1,15 +1,16 @@
+import { hasSessionDecisionWait } from "../decisions/store.js";
 import { hasOpenTurnApprovalForSession } from "../approval/store.js";
 import { listHandoffs } from "../handoffs/store.js";
 import {
   dbListDeferredUpdateQueues,
   dbListEligibleDaemonRestartSessionSnapshots,
   dbGetDaemonRestartSessionSnapshot,
-  getDb,
   type DaemonRestartSessionSnapshotRecord,
 } from "../router/router-db.js";
 import { getSession } from "../router/sessions.js";
 import {
   getRuntimeBootEpoch,
+  holdUpdateAttemptForApproval,
   getRuntimeTurnAttempt,
   listRuntimeTurnAttempts,
   hasLaterRuntimeTurnAttempt,
@@ -22,14 +23,7 @@ import { judgeRestartInterruptedAttempt, type RestartAttemptVerdict } from "./re
 export function hasUpdateWait(sessionKey: string, taskId?: string | null): boolean {
   if (hasOpenTurnApprovalForSession(sessionKey, Date.now())) return true;
   if (listHandoffs({ childSessionKey: sessionKey, limit: 1 }).length) return true;
-  return Boolean(
-    getDb()
-      .query(`SELECT 1 FROM decisions d WHERE
-    (d.session_key=? OR (d.origin_type='task' AND d.origin_id=?)) AND
-    (d.status='open' OR EXISTS (SELECT 1 FROM decision_deliveries x WHERE x.decision_id=d.id
-      AND x.kind='answer' AND x.status NOT IN ('delivered','superseded'))) LIMIT 1`)
-      .get(sessionKey, taskId ?? null),
-  );
+  return hasSessionDecisionWait(sessionKey, taskId);
 }
 
 export function updateAttemptState(
@@ -37,7 +31,12 @@ export function updateAttemptState(
   predecessorPid: number | undefined,
   restartEpoch?: string,
 ): "held" | "planned" | undefined {
+  if (attempt.metadata?.approvalHeldAtUpdate) return "held";
   if (!predecessorPid || getRuntimeBootEpoch(attempt.bootEpoch)?.pid !== predecessorPid) return undefined;
+  if (restartEpoch && attempt.status === "running" && hasOpenTurnApprovalForSession(attempt.sessionKey, Date.now())) {
+    holdUpdateAttemptForApproval(attempt, restartEpoch);
+    return "held";
+  }
   if (restartEpoch) {
     const snapshot = dbGetDaemonRestartSessionSnapshot(restartEpoch, attempt.sessionKey);
     const meta = snapshot?.metadata;
@@ -48,7 +47,10 @@ export function updateAttemptState(
       meta?.turnActive &&
       snapshot.agentId === attempt.agentId &&
       snapshot.stoppedAt >= attempt.startedAt &&
-      (meta.updateHold || meta.pendingAbort || meta.currentTurnSuperseded)
+      (meta.updateHold ||
+        meta.pendingAbort ||
+        meta.currentTurnSuperseded ||
+        Array.isArray(meta.approvalDeferredExcludeIds))
     ) {
       const id = meta.updateAttemptId ?? meta.crashRecoveryAttemptId;
       if (

@@ -1293,6 +1293,21 @@ export function getRuntimeTurnAttempt(attemptId: string): RuntimeTurnAttemptReco
   return row ? rowToTurnAttempt(row) : null;
 }
 
+/** Once an update observes a human approval on this physical attempt,
+ * settling it must not make that orphan runnable on a later scan or boot. */
+export function holdUpdateAttemptForApproval(attempt: RuntimeTurnAttemptRecord, restartEpoch: string): void {
+  executeWrite(
+    getDb(),
+    (db) => {
+      db.prepare(`UPDATE runtime_turn_attempts
+    SET metadata_json=json_set(COALESCE(metadata_json,'{}'),'$.approvalHeldAtUpdate',?)
+    WHERE attempt_id=? AND session_key=? AND boot_epoch=? AND status='running'
+      AND recovery_claim_id IS NULL`).run(restartEpoch, attempt.attemptId, attempt.sessionKey, attempt.bootEpoch);
+    },
+    { label: "runtime-update-hold-attempt" },
+  );
+}
+
 export function listRuntimeTurnAttempts(
   options: {
     bootEpoch?: string;

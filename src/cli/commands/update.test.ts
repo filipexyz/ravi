@@ -873,7 +873,13 @@ describe("update command helpers", () => {
   it("deletes, recreates, verifies, and persists the managed runtime", () => exerciseRebind(false));
   it("pairs a fresh update checkpoint after a failed daemon stop", () => exerciseRebind(true));
 
-  async function exerciseRebind(retry: boolean) {
+  it.each(["name", "pm_id", "pid", "status"] as const)(
+    "preserves the checkpoint after an uncertain stop (%s)",
+    (field) => exerciseRebind(true, field),
+  );
+  it("does not checkpoint an ordinary rebind", () => exerciseRebind(false, undefined, false));
+
+  async function exerciseRebind(retry: boolean, changed?: "name" | "pm_id" | "pid" | "status", plannedUpdate = true) {
     const previousStateDir = process.env.RAVI_STATE_DIR;
     const stateDir = mkdtempSync(join(tmpdir(), "ravi-update-rebind-state-"));
     process.env.RAVI_STATE_DIR = stateDir;
@@ -900,7 +906,7 @@ describe("update command helpers", () => {
             rebindManagedRuntimeProcesses(original, runtime.target, {
               bunPath: process.execPath,
               assertPrepared: () => "ready" as const,
-              plannedUpdate: true,
+              plannedUpdate,
               // Real clock here; the window has its own tests (src/update-preflight.test.ts).
               stabilityWindowMs: 0,
               runnerEnv: () => ({ RAVI_CHANNELS_CONSUME_OUTBOUND: "1" }),
@@ -912,6 +918,10 @@ describe("update command helpers", () => {
                 if (args[0] === "delete") {
                   if (failStop && args[1] === "1") {
                     failStop = false;
+                    if (changed) {
+                      const next = { name: "other", pm_id: 99, pid: 12, status: "stopped" };
+                      processes = processes.map((entry) => ({ ...entry, [changed]: next[changed] }));
+                    }
                     return { success: false, output: "predecessor still serving" };
                   }
                   processes = processes.filter((process) => String(process.pm_id) !== args[1]);
@@ -938,7 +948,10 @@ describe("update command helpers", () => {
                     pid,
                     startedAt,
                   });
-                  if (name === "ravi") {
+                  if (name === "ravi" && !plannedUpdate) {
+                    expect(existsSync(join(stateDir, "restart-reason.txt"))).toBe(false);
+                    expect(options?.env?.RAVI_UPDATE_RESTART_EPOCH).toBe("");
+                  } else if (name === "ravi") {
                     const checkpoint = JSON.parse(readFileSync(join(stateDir, "restart-reason.txt"), "utf8"));
                     expect(checkpoint.predecessorPid).toBe(10);
                     expect(options?.env?.RAVI_UPDATE_RESTART_EPOCH).toBe(checkpoint.restartEpoch);
@@ -955,6 +968,10 @@ describe("update command helpers", () => {
 
           if (retry) {
             expect(await attempt()).toBe(false);
+            if (changed) {
+              expect(JSON.parse(readFileSync(join(stateDir, "restart-reason.txt"), "utf8")).predecessorPid).toBe(10);
+              return;
+            }
             expect(existsSync(join(stateDir, "restart-reason.txt"))).toBe(false);
           }
           expect(await attempt()).toBe(true);

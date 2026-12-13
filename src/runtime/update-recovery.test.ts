@@ -1,3 +1,7 @@
+import { spawn, sleepSync } from "bun";
+import { recoverDaemonRestart } from "./restart-boot.js";
+import { recordSessionEvent } from "../session-trace/session-trace-db.js";
+import { withRestartReasonLock, writeRestartIntent } from "./restart-checkpoint.js";
 import { spawnSync } from "node:child_process";
 import {
   buildOrphanedRestartTurnInput,
@@ -5,7 +9,7 @@ import {
   recoverOrphanedRestartTurns,
 } from "./restart-turn-recovery.js";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildRuntimeRequestContext } from "./runtime-request-context.js";
 import { createRuntimeContext } from "./context-registry.js";
@@ -20,6 +24,7 @@ import {
   dbListDeferredUpdateQueues,
   getDb,
   dbGetDaemonRestartSessionSnapshot,
+  dbRecordDaemonRestartSessionSnapshot,
   dbHasDaemonRestartResumeDelivery,
   dbMarkDaemonRestartResumeDelivered,
   dbUpsertDaemonRestartEpoch,
@@ -40,7 +45,6 @@ import type { RuntimeLaunchPrompt } from "./message-types.js";
 import { planUpdateRestart, plannedUpdatePredecessor } from "./planned-update.js";
 import { RuntimeSessionDispatcher } from "./session-dispatcher.js";
 import {
-  hasUpdateNoticeSuccessor,
   revisitUpdateSnapshots,
   revisitApprovalQueues,
   bindUpdateCohort,
@@ -268,7 +272,7 @@ function fixture(
     ).prepareDaemonRestartResumePrompt(name, payload, null);
     messages.push(...(prepared?.messages ?? []));
   };
-  const deliver = (plannedUpdate = true, saved = snapshot) =>
+  const deliver = (plannedUpdate = true, saved = snapshot, beforePublish?: () => void, snapshotEligible = true) =>
     deliverDaemonRestartSessionEvent(
       {
         sessionName,
@@ -279,6 +283,7 @@ function fixture(
         plannedUpdate,
         updateHeld: hasUpdateWait(sessionKey),
         snapshot: saved,
+        snapshotEligible,
       },
       {
         updateSessionMatches,
@@ -287,11 +292,15 @@ function fixture(
         markDelivered: dbMarkDaemonRestartResumeDelivered,
         resolveSource: () => source,
         isTerminalTaskSession: () => false,
-        judgeInterruptedAttempt: ({ attemptId }) => judgeUpdateSnapshotAttempt(saved, attemptId, pid),
+        judgeInterruptedAttempt: ({ attemptId }) => {
+          const result = judgeUpdateSnapshotAttempt(saved, attemptId, pid);
+          beforePublish?.();
+          return result;
+        },
         publish,
       },
     );
-  return { deliver, publish, published, messages, snapshot, attemptId, successor };
+  return { deliver, publish, published, messages, snapshot, attemptId, successor, current };
 }
 
 describe("planned update through SQLite snapshot, ledger, delivery and dispatcher", () => {
@@ -392,98 +401,6 @@ describe("planned update through SQLite snapshot, ledger, delivery and dispatche
     expect((await run()).resumed).toEqual([]);
     expect(f.messages.map((m) => m.message.content)).toEqual(["later", expect.stringContaining("Verifique na origem")]);
   });
-  for (const deferred of [false, true]) {
-    it.each([
-      "aborted",
-      "superseded",
-      "legacyStop",
-      "legacySuperseded",
-      "ordinaryResume",
-      "missingAuthority",
-      "scheduled",
-      "lateWait",
-    ] as const)(`keeps the successor after a partial stop for %s (deferred ${deferred})`, async (mode) => {
-      const f = fixture({
-        partialStop: true,
-        safe: true,
-        successor: true,
-        [mode]: true,
-        aborted: mode === "aborted" || mode === "legacyStop",
-        superseded: mode === "superseded" || mode === "legacySuperseded",
-      });
-      const restartEpoch = f.snapshot.restartEpoch;
-      if (mode.startsWith("legacy")) {
-        getDb()
-          .query(
-            "UPDATE daemon_restart_session_snapshots SET metadata_json=json_remove(metadata_json, '$.updateHold', '$.updateAttemptId') WHERE restart_epoch=?",
-          )
-          .run(restartEpoch);
-      }
-      const now = Date.now();
-      createRuntimeBootEpoch({
-        bootEpoch: "new",
-        instanceId: "new",
-        pid: 9999,
-        startedAt: now,
-        leaseExpiresAt: now + 600000,
-      });
-      let clock = deferred ? now : now + 180000;
-      const run = () =>
-        recoverOrphanedRestartTurns(
-          { currentBootEpoch: "new", restartEpoch, windowMs: 3600000 },
-          {
-            ...createLedgerOrphanedRestartTurnDeps("new", { now: () => clock }),
-            resolveSessionName: () => sessionName,
-            hasDelivery: dbHasDaemonRestartResumeDelivery,
-            isTerminalTaskSession: () => false,
-            updatePredecessorPid: pid,
-            updateState: (a) => updateAttemptState(a, pid, restartEpoch),
-            deliver: async ({ verdict }) => {
-              if (verdict.kind !== "notice" || !hasUpdateNoticeSuccessor(restartEpoch, verdict.attempt))
-                dbMarkDaemonRestartResumeDelivered({
-                  restartEpoch,
-                  sessionKey,
-                  sessionName,
-                  deliveryKind: verdict.kind,
-                });
-              await f.publish(
-                sessionName,
-                buildOrphanedRestartTurnInput({ restartEpoch, reason, plannedUpdate: true, verdict }),
-              );
-              return true;
-            },
-          },
-        );
-      const pending = new Set([sessionKey]);
-      const revisit = (stillPending: string[]) =>
-        revisitUpdateSnapshots({
-          restartEpoch,
-          windowMs: 3600000,
-          deferred: pending,
-          stillPending: new Set(stillPending),
-          publish: async (snapshot) => (await f.deliver(true, snapshot)).status === "delivered",
-        });
-      if (deferred) {
-        const early = await run();
-        await revisit(early.pendingSessionKeys);
-        clock = now + 180000;
-      }
-      if (mode === "lateWait")
-        openHandoff({ childSessionKey: sessionKey, parentSessionKey: "parent", kind: "decision", now });
-      const result = await run();
-      expect(result.resumed).toEqual([]);
-      const notice = mode === "ordinaryResume" || mode === "missingAuthority";
-      expect(result.noticed).toHaveLength(notice ? 1 : 0);
-      await revisit(result.pendingSessionKeys);
-      expect(await revisit([])).toEqual([]);
-      expect((await run()).resumed).toEqual([]);
-      expect(f.messages.filter((m) => m.launchPrompt?._daemonRestartResume?.noticeOnly)).toHaveLength(notice ? 1 : 0);
-      expect(
-        f.messages.filter((m) => !m.launchPrompt?._daemonRestartResume?.noticeOnly).map((m) => m.pendingId),
-      ).toEqual([f.successor.pendingId]);
-      expect(dbHasDaemonRestartResumeDelivery(restartEpoch, sessionKey)).toBe(true);
-    });
-  }
   it.each(["direct", "legacy", "derived"] as const)(
     "defers successors through a %s approval and opens a fresh context only after settlement",
     async (mode) => {
@@ -704,4 +621,563 @@ describe("planned update through SQLite snapshot, ledger, delivery and dispatche
     await legacy.deliver();
     expect(legacy.published[0]?._daemonRestartResume?.noticeOnly).toBe(true);
   });
+});
+
+describe("boot recovery with real SQLite, controlled clock and local transport", () => {
+  function scenario(
+    opts: {
+      partialStop?: boolean;
+      successor?: boolean;
+      ordinaryResume?: boolean;
+      scheduled?: boolean;
+      approval?: boolean;
+      task?: boolean;
+      safe?: boolean;
+      aborted?: boolean;
+      superseded?: boolean;
+      missingAuthority?: boolean;
+      expired?: boolean;
+      failures?: number;
+      legacy?: boolean;
+    } = {},
+  ) {
+    dbCreateAgent({ id: "dev", cwd: state });
+    getOrCreateSession(sessionKey, "dev", state, { name: sessionName });
+    const now = Date.now();
+    const owner = createRuntimeContext({
+      kind: "turn-runtime",
+      agentId: "dev",
+      sessionKey,
+      sessionName,
+      capabilities: [],
+      ttlMs: 600000,
+    });
+    const expiresAt = now + 300000;
+    const open = () =>
+      createApprovalRequest({
+        id: "hold",
+        type: "permission",
+        channel: "slack",
+        accountId: "fixture",
+        chatId: "fixture",
+        callerContextId: owner.contextId,
+        createdAt: now,
+        expiresAt,
+      });
+    if (opts.approval) open();
+    const f = fixture({ ...opts, approval: false, caller: opts.approval ? owner.contextKey : undefined });
+    const restartEpoch = f.snapshot.restartEpoch;
+    if (opts.legacy)
+      getDb()
+        .query(
+          "UPDATE daemon_restart_session_snapshots SET metadata_json=json_remove(metadata_json,'$.updateHold','$.updateAttemptId') WHERE restart_epoch=?",
+        )
+        .run(restartEpoch);
+    if (opts.task)
+      recordSessionEvent({
+        sessionKey,
+        sessionName,
+        agentId: "dev",
+        eventType: "background_task.started",
+        eventGroup: "session",
+        timestamp: now - 10000,
+        payloadJson: { taskId: "lost", description: "fixture" },
+      });
+    const events: string[] = [];
+    const timers: { ms: number; run: () => Promise<void> }[] = [];
+    let clock = opts.expired ? now + 180000 : now;
+    const attempts: string[] = [];
+    let boots = 0;
+    const boot = async (mode: "paired" | "caller" | "other" = "paired") => {
+      timers.length = 0;
+      const bootEpoch = "new-" + ++boots;
+      createRuntimeBootEpoch({
+        bootEpoch,
+        instanceId: bootEpoch,
+        pid: 9000 + boots,
+        startedAt: now + boots,
+        leaseExpiresAt: now + 600000,
+      });
+      await recoverDaemonRestart({
+        reason:
+          mode === "paired"
+            ? { reason, restartEpoch, createdAt: now, updatePredecessorPid: pid }
+            : {
+                reason: "manual",
+                restartEpoch: bootEpoch,
+                createdAt: now,
+                sessionName: mode === "caller" ? sessionName : "other",
+              },
+        bootEpoch,
+        now: () => clock,
+        schedule: (run, ms) => timers.push({ run, ms }),
+        publish: async (name, payload, options) => {
+          if (name !== sessionName) return;
+          if (options?.messageId) {
+            attempts.push(options.messageId);
+            if (attempts.length <= (opts.failures ?? 0)) throw new Error("fixture transport unavailable");
+          }
+          const prompt = payload as unknown as RuntimeLaunchPrompt;
+          const resume = prompt._daemonRestartResume;
+          events.push(
+            payload._backgroundTask
+              ? "task"
+              : resume?.noticeOnly
+                ? "notice"
+                : resume?.updateContinuation
+                  ? "verify"
+                  : "queue",
+          );
+          if (!payload._backgroundTask) await f.publish(name, prompt);
+          if (opts.approval) {
+            const cold = new RuntimeSessionDispatcher({
+              instanceId: "cold",
+              crashRecovery: { acceptingDeliveries: true } as never,
+              maxConcurrentSessions: 10,
+              interactiveReservedSessions: 0,
+              safeEmit: async () => {},
+              notifyRuntimeRecoveryExhausted: async () => {},
+              getConfigModel: () => "test",
+            });
+            const started: string[] = [];
+            Object.assign(cold, {
+              startStreamingSession: async (_name: string, input: RuntimeLaunchPrompt) => {
+                started.push(input.prompt);
+                buildRuntimeRequestContext({
+                  dbSessionKey: sessionKey,
+                  sessionName,
+                  sessionCwd: state,
+                  agent: { id: "dev", cwd: state },
+                  prompt: input,
+                  resolvedSource: input.source,
+                  runtimeProviderId: "codex",
+                  model: "test",
+                  runtimeResolution: {
+                    options: {},
+                    sources: { model: null, effort: null, thinking: null },
+                    hasTaskRuntimeContext: false,
+                  },
+                } as never);
+              },
+            });
+            await cold.handlePromptImmediate(name, prompt);
+            expect(started).toHaveLength(1);
+          }
+        },
+      });
+    };
+    const tick = async (lease = false) => {
+      const i = timers.findIndex((t) => (lease ? t.ms > 60000 : t.ms <= 60000));
+      expect(i).toBeGreaterThanOrEqual(0);
+      const [timer] = timers.splice(i, 1);
+      if (lease) clock = now + 180000;
+      await timer!.run();
+    };
+    const pending = () => {
+      expect(events).toEqual([]);
+      expect(dbGetContext(owner.contextId)?.revokedAt).toBeFalsy();
+      expect(getApprovalRequest("hold")).toMatchObject({
+        status: "pending",
+        expiresAt,
+        callerContextId: owner.contextId,
+      });
+    };
+    const settle = () =>
+      expect(
+        claimApprovalDecision({ id: "hold", decision: "rejected", decidedBy: "fixture", now: Date.now() })?.status,
+      ).toBe("decided");
+    return { f, boot, events, tick, pending, settle, timers, owner, open, attempts };
+  }
+  for (const deferred of [false, true]) {
+    it.each([
+      "aborted",
+      "superseded",
+      "legacyStop",
+      "legacySuperseded",
+      "ordinaryResume",
+      "missingAuthority",
+      "scheduled",
+      "lateWait",
+    ] as const)(`keeps the successor after a partial stop for %s (deferred ${deferred})`, async (mode) => {
+      const s = scenario({
+        partialStop: true,
+        safe: true,
+        successor: true,
+        expired: !deferred,
+        legacy: mode.startsWith("legacy"),
+        ordinaryResume: mode === "ordinaryResume",
+        missingAuthority: mode === "missingAuthority",
+        scheduled: mode === "scheduled",
+        aborted: mode === "aborted" || mode === "legacyStop",
+        superseded: mode === "superseded" || mode === "legacySuperseded",
+      });
+      const { f } = s;
+      const { restartEpoch } = f.snapshot;
+      const hold = () =>
+        openHandoff({ childSessionKey: sessionKey, parentSessionKey: "parent", kind: "decision", now: Date.now() });
+      if (!deferred && mode === "lateWait") hold();
+      await s.boot();
+      if (deferred) {
+        if (mode === "lateWait") hold();
+        if (mode === "aborted" || mode === "superseded" || mode.startsWith("legacy"))
+          expect(s.events).toEqual(["queue"]);
+        else expect(s.events).toEqual([]);
+        await s.tick(true);
+      }
+      await s.tick();
+      const notice = mode === "ordinaryResume" || mode === "missingAuthority";
+      expect(s.events).toEqual(notice ? ["notice", "queue"] : ["queue"]);
+      expect(f.messages.filter((m) => m.launchPrompt?._daemonRestartResume?.noticeOnly)).toHaveLength(notice ? 1 : 0);
+      expect(
+        f.messages.filter((m) => !m.launchPrompt?._daemonRestartResume?.noticeOnly).map((m) => m.pendingId),
+      ).toEqual([f.successor.pendingId]);
+      expect(dbHasDaemonRestartResumeDelivery(restartEpoch, sessionKey)).toBe(true);
+    });
+  }
+
+  it.each([true, false])("limits a late approval to the successor even after judgment, safe=%s", async (safe) => {
+    const s = scenario({ safe, successor: true });
+    const f = s.f;
+    expect((await f.deliver(true, f.snapshot, s.open)).status).toBe("skipped_update");
+    s.pending();
+    const queues = dbListDeferredUpdateQueues();
+    expect(queues).toHaveLength(1);
+    s.settle();
+    await f.deliver(true, queues[0]!);
+    expect(f.messages.map((m) => m.pendingId)).toEqual([f.successor.pendingId]);
+  });
+  it("keeps the queue ahead of a native wake on transient transport failure", async () => {
+    const s = scenario({ approval: true, successor: true, task: true, failures: 2 });
+    await s.boot();
+    s.pending();
+    s.settle();
+    for (const ms of [5000, 10000, 20000]) {
+      expect(s.timers.map((t) => t.ms)).toEqual([ms]);
+      expect(s.events).toEqual([]);
+      await s.tick();
+    }
+    expect(s.attempts).toEqual(Array(3).fill("update:" + s.f.snapshot.restartEpoch + ":" + sessionKey));
+    expect(s.events).toEqual(["queue"]);
+    expect(s.timers).toHaveLength(0);
+  });
+  it("restarts queue recovery when an approval arrives during the lease", async () => {
+    const s = scenario({ partialStop: true, successor: true, task: true });
+    await s.boot();
+    await s.tick();
+    s.open();
+    await s.tick(true);
+    s.pending();
+    expect(dbListDeferredUpdateQueues()).toHaveLength(1);
+    s.settle();
+    await s.tick();
+    expect(s.events).toEqual(["queue"]);
+    expect(s.f.messages.map((m) => m.pendingId)).toEqual([s.f.successor.pendingId]);
+  });
+  it("retains the original queue without waking its session 40 days later", async () => {
+    const s = scenario({ approval: true, successor: true });
+    await s.boot();
+    s.pending();
+    const epoch = s.f.snapshot.restartEpoch;
+    expect(dbListDeferredUpdateQueues()).toHaveLength(1);
+    s.settle();
+    getDb()
+      .query("UPDATE daemon_restart_session_snapshots SET stopped_at=? WHERE restart_epoch=?")
+      .run(Date.now() - 40 * 86400000, epoch);
+    await s.boot("other");
+    await s.tick();
+    expect(s.events).toEqual([]);
+    expect(s.timers).toHaveLength(0);
+    expect(dbHasDaemonRestartResumeDelivery(epoch, sessionKey)).toBe(false);
+    expect(dbGetDaemonRestartSessionSnapshot(epoch, sessionKey)?.pendingMessageCount).toBe(1);
+  });
+  for (const successor of [true, false])
+    for (const order of ["lease-first", "queue-first", "graceful"]) {
+      it(
+        "keeps rejection final and reconciles the native task once, " + order + " successor=" + successor,
+        async () => {
+          const s = scenario({
+            approval: true,
+            legacy: true,
+            successor,
+            task: true,
+            partialStop: order !== "graceful",
+          });
+          await s.boot();
+          s.pending();
+          expect(dbListDeferredUpdateQueues()).toHaveLength(successor ? 1 : 0);
+          await s.tick();
+          s.pending();
+          expect(s.timers.filter((t) => t.ms <= 60000)).toHaveLength(1);
+          s.settle();
+          if (order === "lease-first") await s.tick(true);
+          await s.tick();
+          if (order === "queue-first") await s.tick(true);
+          if (s.timers.length) await s.tick();
+          expect(s.timers).toHaveLength(0);
+          expect(s.events).toEqual([successor ? "queue" : "task"]);
+          expect(s.f.messages.map((m) => m.pendingId)).toEqual(successor ? [s.f.successor.pendingId] : []);
+          expect(getApprovalRequest("hold")).toMatchObject({
+            status: "decided",
+            decision: "rejected",
+            callerContextId: s.owner.contextId,
+          });
+          expect(dbHasDaemonRestartResumeDelivery(s.f.snapshot.restartEpoch, sessionKey)).toBe(successor);
+          await s.boot("other");
+          await s.tick();
+          expect(s.events).toHaveLength(1);
+        },
+      );
+    }
+  it.each(["caller", "other"] as const)(
+    "preserves caller and deadline across a second ordinary boot (%s)",
+    async (mode) => {
+      const s = scenario({ approval: true, successor: true, task: mode === "other" });
+      await s.boot();
+      s.pending();
+      await s.boot(mode);
+      s.pending();
+      await s.tick();
+      s.pending();
+      s.settle();
+      await s.tick();
+      expect(s.events).toEqual(mode === "other" ? ["queue"] : ["queue", "notice"]);
+      expect(s.f.messages.filter((m) => m.pendingId === s.f.successor.pendingId)).toHaveLength(1);
+      expect(getApprovalRequest("hold")).toMatchObject({ status: "decided", callerContextId: s.owner.contextId });
+      expect(dbListDeferredUpdateQueues()).toEqual([]);
+    },
+  );
+  it("keeps ordinary notices immediate without an update reservation", async () => {
+    const s = scenario();
+    await s.boot("caller");
+    expect(s.events).toEqual(["notice"]);
+  });
+  it.each([true, false])("uses the actual lease and notice receipt with successor=%s", async (successor) => {
+    const s = scenario({ ordinaryResume: true, partialStop: true, successor, task: true });
+    await s.boot();
+    expect(s.events).toEqual([]);
+    await s.tick(true);
+    expect(s.events).toEqual(successor ? ["notice", "queue"] : ["notice"]);
+    expect(dbHasDaemonRestartResumeDelivery(s.f.snapshot.restartEpoch, sessionKey)).toBe(true);
+  });
+  it("does not count a deferred skip as a delivery for a lost task", async () => {
+    const s = scenario({ scheduled: true, partialStop: true, task: true });
+    await s.boot();
+    expect(s.events).toEqual([]);
+    await s.tick(true);
+    expect(s.events).toEqual(["task"]);
+  });
+  it("verifies exactly once after a lease without a hold", async () => {
+    const s = scenario({ partialStop: true, legacy: true });
+    await s.boot();
+    expect(s.events).toEqual([]);
+    await s.tick(true);
+    expect(s.events).toEqual(["verify"]);
+  });
+});
+
+it.each(["cleanup", "writer"] as const)(
+  "serializes competing %s with checkpoint ownership across processes",
+  async (childOp) => {
+    const file = join(state, "restart-reason.txt");
+    const plan = planUpdateRestart(state, pid);
+    if (childOp === "writer") plan.beforeStop();
+    const script = `
+ import {writeRestartIntent} from "./src/runtime/restart-checkpoint.ts";
+ import {planUpdateRestart} from "./src/runtime/planned-update.ts";
+ import {existsSync,writeFileSync} from "node:fs";
+ const root=process.env.RAVI_STATE_DIR;
+ const plan=planUpdateRestart(root,4242);
+ const cleanup=process.argv[1]==="cleanup";
+ if(cleanup)plan.beforeStop();
+ writeFileSync(root+"/ready","");
+ const until=Date.now()+5000;
+ while(!existsSync(root+"/go")&&Date.now()<until)Bun.sleepSync(5);
+ writeFileSync(root+"/attempting","");
+ if(cleanup)plan.cancelFailedStop();
+ else writeRestartIntent(root+"/restart-reason.txt","manual","other");
+ writeFileSync(root+"/finished","");
+ `;
+    const child = spawn([process.execPath, "--no-env-file", "--config=/dev/null", "-e", script, childOp], {
+      env: { HOME: state, RAVI_STATE_DIR: state, TMPDIR: state, PATH: process.env.PATH },
+      stdout: "ignore",
+      stderr: "inherit",
+    });
+    function waitFor(signal: string) {
+      const until = Date.now() + 4500;
+      while (!existsSync(join(state, signal)) && Date.now() < until) sleepSync(5);
+      expect(existsSync(join(state, signal))).toBe(true);
+    }
+    try {
+      waitFor("ready");
+      withRestartReasonLock(file, () => {
+        expect(JSON.parse(readFileSync(file, "utf8")).predecessorPid).toBe(pid);
+        writeFileSync(join(state, "go"), "");
+        waitFor("attempting");
+        sleepSync(80);
+        expect(existsSync(join(state, "finished"))).toBe(false);
+        if (childOp === "writer") plan.cancelFailedStop();
+        else writeRestartIntent(file, "manual", "other");
+      });
+    } finally {
+      await child.exited;
+    }
+    expect(child.exitCode).toBe(0);
+    expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({ reason: "manual", sessionName: "other" });
+  },
+  15000,
+);
+
+it("retains ambiguous held input without replaying it or writing a receipt", async () => {
+  const f = fixture({ safe: true, successor: true, wait: true });
+  f.snapshot.metadata!.currentTurnPendingIds = [];
+  expect((await f.deliver()).status).toBe("skipped_update");
+  expect(dbHasDaemonRestartResumeDelivery(f.snapshot.restartEpoch, sessionKey)).toBe(false);
+});
+it("does not reopen an invalid or fully excluded deferred cohort", async () => {
+  const f = fixture({ safe: true });
+  for (const ids of [[42], getRuntimeTurnAttempt(f.attemptId)!.pendingIds]) {
+    f.snapshot.metadata!.approvalDeferredExcludeIds = ids;
+    expect((await f.deliver()).status).toBe("skipped_update");
+  }
+  expect(f.published).toHaveLength(0);
+});
+it("revisits only selected keys inside the original window", async () => {
+  const f = fixture({ safe: true });
+  const another = "agent:dev:unrelated";
+  getOrCreateSession(another, "dev", state, { name: "unrelated" });
+  const restartEpoch = f.snapshot.restartEpoch;
+  dbRecordDaemonRestartSessionSnapshot({
+    restartEpoch,
+    sessionKey: another,
+    sessionName: "unrelated",
+    agentId: "dev",
+    activity: "active",
+    nonIdle: true,
+    stoppedAt: Date.now(),
+    lastActivityAt: Date.now(),
+    pendingMessages: [f.successor],
+  });
+  const seen: string[] = [];
+  const visit = (windowMs: number) =>
+    revisitUpdateSnapshots({
+      restartEpoch,
+      windowMs,
+      deferred: new Set([sessionKey]),
+      stillPending: new Set(),
+      publish: async (s) => {
+        seen.push(s.sessionKey);
+        return true;
+      },
+    });
+  expect(await visit(3600000)).toEqual([sessionKey]);
+  getDb()
+    .query("UPDATE daemon_restart_session_snapshots SET stopped_at=? WHERE session_key=?")
+    .run(Date.now() - 60000, sessionKey);
+  expect(await visit(1000)).toEqual([]);
+  expect(seen).toEqual([sessionKey]);
+});
+
+it("excludes precisely the physical IDs and delivers the independent successor once", async () => {
+  const f = fixture({ safe: true, successor: true, effect: "startedTool" });
+  const ids = getRuntimeTurnAttempt(f.attemptId)!.pendingIds;
+  expect(f.snapshot.pendingMessageCount).toBe(2);
+  expect(ids).toEqual([f.current.pendingId!]);
+  expect((await f.deliver()).status).toBe("delivered");
+  expect(f.published[0]._daemonRestartResume!.excludePendingIds).toEqual(ids);
+  expect(f.messages.map((m) => m.message.content)).toEqual(["later", expect.stringContaining("Verifique na origem")]);
+  expect(f.messages[0].pendingId).toBe(f.successor.pendingId);
+  expect(f.messages.some((m) => ids.includes(m.pendingId!))).toBe(false);
+  expect((await f.deliver()).status).toBe("already_delivered");
+  expect(f.published).toHaveLength(1);
+});
+for (const [key, flag] of [
+  ["aborted", "pendingAbort"],
+  ["superseded", "currentTurnSuperseded"],
+]) {
+  it("snapshot holds " + flag, () => {
+    const f = fixture({ safe: true, [key]: true });
+    expect(f.snapshot.metadata!.updateHold).toBe(true);
+  });
+  it("preserves legacy " + flag, async () => {
+    const f = fixture({ safe: true, successor: true });
+    delete f.snapshot.metadata!.updateHold;
+    f.snapshot.metadata![flag] = true;
+    expect(judgeUpdateSnapshotAttempt(f.snapshot, f.attemptId, pid).kind).toBe("resume");
+    await f.deliver();
+    expect(f.messages.map((m) => m.message.content)).toEqual(["later"]);
+  });
+}
+for (const change of ["status", "claim", "reason"]) {
+  it("holds interrupted input on " + change, async () => {
+    const f = fixture({
+      safe: true,
+      partialStop: change === "claim",
+      terminalReason: change === "reason" ? "explicit_abort" : "shutdown_all",
+    });
+    if (change === "claim") {
+      const now = Date.now(),
+        restartEpoch = f.snapshot.restartEpoch;
+      createRuntimeBootEpoch({
+        bootEpoch: "new",
+        instanceId: "new",
+        pid: 9999,
+        startedAt: now,
+        leaseExpiresAt: now + 600000,
+      });
+      await recoverOrphanedRestartTurns(
+        { currentBootEpoch: "new", restartEpoch, windowMs: 3600000 },
+        {
+          ...createLedgerOrphanedRestartTurnDeps("new", { now: () => now + 180000 }),
+          resolveSessionName: () => sessionName,
+          hasDelivery: dbHasDaemonRestartResumeDelivery,
+          isTerminalTaskSession: () => false,
+          updatePredecessorPid: pid,
+          updateState: (a) => updateAttemptState(a, pid, restartEpoch),
+          deliver: async () => true,
+        },
+      );
+      expect(getRuntimeTurnAttempt(f.attemptId)?.recoveryClaimId).toBeTruthy();
+      getDb()
+        .query(
+          "UPDATE runtime_turn_attempts SET status='aborted',completed_at=?, metadata_json=json_set(metadata_json,'$.terminalReason','shutdown_all') WHERE attempt_id=?",
+        )
+        .run(now + 180010, f.attemptId);
+    }
+    if (change === "status")
+      getDb().query("UPDATE runtime_turn_attempts SET status='interrupted' WHERE attempt_id=?").run(f.attemptId);
+    expect(judgeUpdateSnapshotAttempt(f.snapshot, f.attemptId, pid)).toMatchObject({
+      kind: "skip",
+      reason: "update_held",
+    });
+  });
+}
+
+it("rejects each mismatched snapshot field before planning", async () => {
+  const f = fixture({ safe: true });
+  for (const patch of [
+    { nonIdle: false },
+    { sessionKey: "different" },
+    { sessionName: "different" },
+    { restartEpoch: "different" },
+    { agentId: "different" },
+  ]) {
+    expect((await f.deliver(true, { ...f.snapshot, ...patch })).status).toBe("skipped_update");
+  }
+  expect((await f.deliver(true, f.snapshot, undefined, false)).status).toBe("skipped_update");
+  expect(f.published).toHaveLength(0);
+  expect((await f.deliver()).status).toBe("delivered");
+});
+it("requires the attempt's task, agent and full cohort", () => {
+  const f = fixture({ safe: true });
+  const snapshot = f.snapshot;
+  for (const input of [
+    { ...snapshot, agentId: "different" },
+    { ...snapshot, metadata: { ...snapshot.metadata, currentTaskBarrierTaskId: "different" } },
+  ]) {
+    expect(judgeUpdateSnapshotAttempt(input, f.attemptId, pid)).toMatchObject({ kind: "skip", reason: "update_held" });
+  }
+  expect(judgeUpdateSnapshotAttempt(snapshot, f.attemptId, pid).kind).toBe("resume");
+  expect(
+    bindUpdateCohort({ ...snapshot, metadata: { currentTurnPendingIds: [f.current.pendingId, "new"] } }),
+  ).toBeUndefined();
 });

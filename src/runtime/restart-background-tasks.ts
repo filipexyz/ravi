@@ -90,6 +90,7 @@ export async function recoverLostBackgroundTasks(
     excludeSessionKeys?: ReadonlySet<string>;
     deferredSessionKeys?: ReadonlySet<string>;
     onlySessionKeys?: ReadonlySet<string>;
+    hasRestartDelivery?: (sessionKey: string) => boolean;
     holdForApproval?: (sessionKey: string) => boolean;
   },
   deps: LostBackgroundTaskDeps,
@@ -109,7 +110,7 @@ export async function recoverLostBackgroundTasks(
     if (input.deferredSessionKeys?.has(sessionKey) || (input.onlySessionKeys && !input.onlySessionKeys.has(sessionKey)))
       continue;
     const sessionName = deps.resolveSessionName(sessionTasks[0]);
-    if (input.excludeSessionKeys?.has(sessionKey)) {
+    if (input.excludeSessionKeys?.has(sessionKey) || input.hasRestartDelivery?.(sessionKey)) {
       // The restart's own turn reports these tasks. Record them as lost anyway,
       // so a second restart within the window does not wake the session again.
       deps.markReported({

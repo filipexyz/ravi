@@ -137,3 +137,11 @@ Run `bun test src/runtime/update-recovery.test.ts src/runtime/restart-turn-recov
 ## Partial stop and approval interleavings
 
 Run `bun test src/runtime/update-recovery.test.ts src/runtime/restart-turn-recovery.test.ts src/runtime/restart-background-tasks.test.ts` in isolated state. Exercise both lease timings, a held predecessor, a fenced notice with a successor, a scheduled origin, a newly opened wait and a lost task. Check the original successor ID and repeat the pass. Rename the second session and start a later attempt in separate runs during the first delivery. For direct, derived and first-upgrade approvals, verify that the original caller remains live through repeated scans, settle the fixture request and open the actual successor context. Check the original decision and caller again.
+
+### Planned update across boots
+
+Run the focused Bun tests below only in a verified disposable sandbox without inherited turn context, access to live transports or process managers, or in CI.
+
+- `src/runtime/update-recovery.test.ts` exercises the production boot coordinator with SQLite, local transport and controlled timers. Check rejection before and after the lease pass, with and without an independent successor, and another ordinary boot with the caller or a native task. Check the original approval caller, deadline, input IDs, receipt and total wake count. Fail publication twice and verify the stable message ID and increasing delay. Interleave the ordinary writer with checkpoint withdrawal in both orders.
+- `src/router/router-db.daemon-restart.test.ts` checks the inclusive restart window, expiry of ephemeral ownership and retained data after 40 days. Verify that an ineligible queue has no receipt.
+- `src/runtime/restart-background-tasks.test.ts` checks that only selected sessions participate in retries and that a recorded wake owns the task report.

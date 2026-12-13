@@ -24,7 +24,7 @@ import { handOffUpdateFromTurn } from "./update.js";
 
 import "reflect-metadata";
 import { execSync, spawn, spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { writeRestartIntent } from "../../runtime/restart-checkpoint.js";
 import {
   existsSync,
   writeFileSync,
@@ -111,54 +111,18 @@ import {
 const RAVI_DIR = join(homedir(), ".ravi");
 const ENV_FILE = join(RAVI_DIR, ".env");
 const RESTART_REASON_FILE = getRestartReasonPath();
-type RestartReasonFile = {
-  reason?: string;
-  sessionName?: string;
-  restartEpoch?: string;
-  createdAt?: number;
-};
-
-function newRestartEpoch(createdAt = Date.now()): string {
-  return `restart_${createdAt}_${randomUUID().replace(/-/g, "").slice(0, 8)}`;
-}
-
-// Shared with `ravi update`, which has the same tree-kill hazard.
 export { isInsideDaemonProcessTree };
-
-function readRestartReason(file = RESTART_REASON_FILE): RestartReasonFile | null {
-  if (!existsSync(file)) return null;
-  try {
-    const raw = readFileSync(file, "utf-8").trim();
-    if (!raw) return null;
-    try {
-      return JSON.parse(raw) as RestartReasonFile;
-    } catch {
-      return { reason: raw };
-    }
-  } catch {
-    return null;
-  }
-}
-
 function writeRestartReason(
   reason: string,
   sessionName?: string,
   options: { preserveExistingSession?: boolean; file?: string } = {},
 ): void {
   const file = options.file ?? RESTART_REASON_FILE;
-  mkdirSync(dirname(file), { recursive: true });
-  const existing = options.preserveExistingSession ? readRestartReason(file) : null;
-  const existingSession = existing?.sessionName;
-  const targetSession = sessionName ?? existingSession;
-  const createdAt = existing?.createdAt ?? Date.now();
-  const restartEpoch = existing?.restartEpoch ?? newRestartEpoch(createdAt);
-  const payload = {
-    reason,
+  const {
     restartEpoch,
     createdAt,
-    ...(targetSession ? { sessionName: targetSession } : {}),
-  };
-  writeFileSync(file, JSON.stringify(payload));
+    sessionName: targetSession,
+  } = writeRestartIntent(file, reason, sessionName, options.preserveExistingSession);
   // The installed operator hands this file to the daemon; only runtime code
   // may persist the epoch in the real database.
   if (!hasRuntimeInvocationContext()) return;

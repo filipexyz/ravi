@@ -2,6 +2,7 @@ import { hasOpenTurnApprovalForSession } from "../approval/store.js";
 import type { RuntimeUserMessage } from "./host-session.js";
 import {
   dbDeferUpdateQueue,
+  RESTART_RESUME_WINDOW_MS,
   dbGetDaemonRestartPendingMessages,
   type DaemonRestartDeliveryKind,
   type DaemonRestartSessionSnapshotRecord,
@@ -493,7 +494,8 @@ function planUpdateSnapshot(
   // A deferred successor never becomes permission to revisit the held turn.
   const excluded = meta?.approvalDeferredExcludeIds;
   if (Array.isArray(excluded)) {
-    if (!excluded.every((id) => typeof id === "string")) return null;
+    if (snapshot.stoppedAt < Date.now() - RESTART_RESUME_WINDOW_MS || !excluded.every((id) => typeof id === "string"))
+      return null;
     return pending.some((m) => !m.pendingId || !excluded.includes(m.pendingId))
       ? { decision: pendingOnly, excludePendingIds: excluded }
       : null;
@@ -546,6 +548,12 @@ function planUpdateSnapshot(
     pending.some((message) => !message.pendingId || !currentIds.includes(message.pendingId))
   ) {
     return { decision: pendingOnly, excludePendingIds: currentIds };
+  }
+  if (held && pending.length && !currentIds.length) {
+    log.warn("Retaining ambiguous update input without physical turn IDs", {
+      sessionKey: snapshot.sessionKey,
+      restartEpoch: snapshot.restartEpoch,
+    });
   }
   if (!held && !attemptId && pending.length && safety?.durableBinding === "active" && safety.replayable === true) {
     return { decision: { mode: "skip", publish: false, reason: "authority_unreadable" } };
@@ -608,8 +616,11 @@ export async function deliverDaemonRestartSessionEvent(
     // Even a successor with its own authority reclaims the same runtime
     // context slot. Keep it in SQLite until the original caller is settled.
     if (hasOpenTurnApprovalForSession(sessionKey, Date.now())) {
-      if (plan.decision.mode === "pending_only")
-        dbDeferUpdateQueue(restartEpoch, sessionKey, plan.excludePendingIds ?? []);
+      // The approval can open after judgment. Recompute with the hold in
+      // force so even a previously replayable cohort stays excluded.
+      const held = planUpdateSnapshot({ ...input, updateHeld: true }, deps);
+      if (held?.decision.mode === "pending_only")
+        dbDeferUpdateQueue(restartEpoch, sessionKey, held.excludePendingIds ?? []);
       return { status: "skipped_update" };
     }
     decision = plan.decision;

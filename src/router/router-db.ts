@@ -7706,13 +7706,15 @@ export function dbRecordDaemonRestartSessionSnapshot(
   );
 }
 
+export const RESTART_RESUME_WINDOW_MS = 60 * 60 * 1000;
+
 export function dbListEligibleDaemonRestartSessionSnapshots(input: {
   restartEpoch: string;
   now?: number;
   windowMs?: number;
 }): DaemonRestartSessionSnapshotRecord[] {
   const now = input.now ?? Date.now();
-  const windowMs = input.windowMs ?? 60 * 60 * 1000;
+  const windowMs = input.windowMs ?? RESTART_RESUME_WINDOW_MS;
   const cutoff = now - windowMs;
   const rows = getDb()
     .prepare(
@@ -7761,17 +7763,17 @@ export function dbDeferUpdateQueue(restartEpoch: string, sessionKey: string, exc
   });
 }
 
-export function dbListDeferredUpdateQueues(): DaemonRestartSessionSnapshotRecord[] {
+export function dbListDeferredUpdateQueues(now = Date.now()): DaemonRestartSessionSnapshotRecord[] {
   const rows = getDb()
     .query(`SELECT s.* FROM daemon_restart_session_snapshots s
     JOIN sessions live ON live.session_key=s.session_key AND live.name=s.session_name AND live.agent_id=s.agent_id
-    WHERE s.pending_message_count>0 AND s.non_idle=1
+    WHERE s.pending_message_count>0 AND s.non_idle=1 AND s.stopped_at>=?
       AND (live.ephemeral=0 OR live.expires_at IS NULL OR live.expires_at>?)
       AND json_type(s.metadata_json,'$.approvalDeferredExcludeIds')='array'
       AND NOT EXISTS (SELECT 1 FROM daemon_restart_resume_deliveries d
         WHERE d.restart_epoch=s.restart_epoch AND d.session_key=s.session_key)
     ORDER BY s.stopped_at`)
-    .all(Date.now()) as DaemonRestartSessionSnapshotRow[];
+    .all(now - RESTART_RESUME_WINDOW_MS, now) as DaemonRestartSessionSnapshotRow[];
   return rows.map(rowToDaemonRestartSessionSnapshot);
 }
 

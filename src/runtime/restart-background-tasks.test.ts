@@ -44,6 +44,20 @@ async function recover(excludeSessionKeys?: Set<string>) {
 }
 
 describe("background tasks lost in a daemon restart", () => {
+  it("limits approval retries to their own tasks and reads a receipt at retry time", async () => {
+    task("background_task.started", "held", bootStartedAt - 100);
+    const deps = createStoreLostBackgroundTaskDeps(publish);
+    const input = { restartEpoch: "retry", reason: "restart", bootStartedAt };
+    await recoverLostBackgroundTasks({ ...input, onlySessionKeys: new Set(["another"]) }, deps);
+    expect(publish).not.toHaveBeenCalled();
+    const result = await recoverLostBackgroundTasks(
+      { ...input, hasRestartDelivery: (key) => key === sessionKey },
+      deps,
+    );
+    expect(result.skipped).toEqual([{ sessionKey, reason: "woken_by_restart" }]);
+    expect(publish).not.toHaveBeenCalled();
+    expect((await recover()).woken).toEqual([]);
+  });
   it.each(["skipped", "delivered", "approval"] as const)(
     "waits for a real deferred outcome before reporting a lost task (%s)",
     async (mode) => {
