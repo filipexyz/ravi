@@ -108,21 +108,22 @@ export class SessionPromptPublishTimeoutError extends Error {
   readonly idempotent: boolean;
   constructor(input: {
     phase: SessionPromptPublishPhase;
+    /** An earlier cycle submitted to the stream before this setup or budget failure. */
+    priorSend?: true;
     attempts: number;
     messageId: string | undefined;
     repeatable?: boolean;
     waitedMs: number;
     cause: unknown;
   }) {
-    const where =
-      input.phase === "publish"
+    const where = input.priorSend
+      ? "the prompt may already be queued. The retry deadline expired after an earlier send"
+      : input.phase === "publish"
         ? `the session prompt stream did not confirm the prompt after ${input.attempts} attempt(s) in ${Math.round(input.waitedMs / 1000)} s`
         : input.phase === "connect"
           ? "the connection to NATS did not answer in time, so nothing was sent"
           : input.phase === "budget"
-            ? input.attempts > 0
-              ? "the prompt may already be queued. The retry deadline expired after an earlier send"
-              : "the earlier steps used up the time budget before the publish, so nothing was sent"
+            ? "the earlier steps used up the time budget before the publish, so nothing was sent"
             : "the session prompt stream did not answer its setup check in time, so nothing was sent";
     super(`Could not queue the session prompt: ${where}.`, { cause: input.cause });
     this.name = "SessionPromptPublishTimeoutError";
@@ -130,7 +131,7 @@ export class SessionPromptPublishTimeoutError extends Error {
     this.attempts = input.attempts;
     this.messageId = input.messageId;
     this.waitedMs = input.waitedMs;
-    this.mayHaveRun = input.phase === "publish" || input.attempts > 0;
+    this.mayHaveRun = input.phase === "publish" || input.priorSend === true;
     this.idempotent = Boolean(input.messageId) && input.repeatable === true;
   }
 }
@@ -234,6 +235,7 @@ export async function publishSessionPromptWithRetry(
       if (error.mayHaveRun) throw error;
       throw new SessionPromptPublishTimeoutError({
         phase: error.phase,
+        priorSend: true,
         attempts: sends,
         messageId: options.messageId,
         repeatable: options.repeatable,

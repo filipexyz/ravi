@@ -556,6 +556,43 @@ describe("idempotent session prompt publish under a saturated daemon", () => {
     expect(clock).toBeLessThanOrEqual(10_000);
   });
 
+  it.each(["connect", "infrastructure", "budget"] as const)(
+    "distinguishes setup retries from a previous send at %s",
+    async (phase) => {
+      const setup = new SessionPromptPublishTimeoutError({
+        phase,
+        attempts: 3,
+        messageId: "stable",
+        repeatable: true,
+        waitedMs: 5000,
+        cause: new Error("timeout"),
+      });
+      expect(setup.mayHaveRun).toBe(false);
+      expect(setup.message).toContain("nothing was sent");
+      const failure = await publishSessionPromptWithRetry(
+        async () => {
+          throw new Error("stream not found");
+        },
+        { messageId: "stable", repeatable: true },
+        {
+          revalidate: async () => {
+            throw setup;
+          },
+        },
+      ).catch((error: unknown) => error);
+      expect(failure).toMatchObject({
+        phase,
+        attempts: 1,
+        code: "PROMPT_PUBLISH_TIMEOUT",
+        mayHaveRun: true,
+        idempotent: true,
+        cause: setup,
+      });
+      expect((failure as Error).message).toContain("may already be queued");
+      expect((failure as Error).message).not.toContain("nothing was sent");
+    },
+  );
+
   it("says nothing was sent when the earlier steps used up the whole budget", async () => {
     let published = false;
     const failure = await publishSessionPromptWithRetry(
