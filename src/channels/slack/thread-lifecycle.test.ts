@@ -653,7 +653,7 @@ describe("Slack thread lifecycle", () => {
     });
   });
 
-  it("the card of a question with options carries its buttons, a re-ask rewrites them, and an answer removes them", async () => {
+  it("a shared root carries only the wait, even on re-ask, and clears it on answer", async () => {
     const fixture = seedPendingCreation();
     const jobs: ChannelOutboundJob[] = [];
     const deps = {
@@ -694,25 +694,10 @@ describe("Slack thread lifecycle", () => {
     });
     jobs.length = 0;
     await updateSlackThreadCard(record, { status: "open" }, deps);
-    expect(lastCard()?.decisions).toEqual([
-      {
-        id: decision.id,
-        revision: decision.revision,
-        question: "Qual modelo?",
-        options: [
-          {
-            id: "sonnet",
-            label: "Sonnet",
-            fullText: "Sonnet",
-            risk: "none",
-            needsConfirmation: false,
-            recommended: true,
-          },
-          { id: "opus", label: "Opus", fullText: "Opus", risk: "irreversible", needsConfirmation: true },
-        ],
-      },
-    ]);
-    // A re-ask keeps the id but bumps the revision: the buttons must carry the new one.
+    expect(lastCard()?.status).toBe("waiting");
+    expect(lastCard()?.decisions).toBeUndefined();
+    expect(JSON.stringify(jobs)).not.toContain("Qual modelo?");
+    expect(JSON.stringify(jobs)).not.toContain("Sonnet");
     const reasked = askDecisionRecord(origin, {
       key: "modelo",
       ask: formatDecisionChoice({ ...choice, question: "Qual modelo, de novo?" }),
@@ -722,7 +707,8 @@ describe("Slack thread lifecycle", () => {
     }).decision;
     expect(reasked.revision).toBe(decision.revision + 1);
     await updateSlackThreadCard(record, { status: "open" }, deps);
-    expect(lastCard()?.decisions?.[0]?.revision).toBe(reasked.revision);
+    expect(lastCard()?.decisions).toBeUndefined();
+    expect(JSON.stringify(jobs)).not.toContain("Qual modelo, de novo?");
     answerDecisionRecord(reasked.id, "Sonnet", `card:${owner.id} [answerer:owner_card]`, undefined, "sonnet");
     await updateSlackThreadCard(record, { status: "open" }, deps);
     expect(lastCard()?.decisions).toBeUndefined();

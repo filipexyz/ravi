@@ -1,3 +1,4 @@
+import { obsoleteDecisionPublication } from "./decision-outbound-policy.js";
 import { TrackedWorkDrain, type WorkDrainProof } from "../runtime/work-drain.js";
 import { createHash } from "node:crypto";
 import type { Database } from "bun:sqlite";
@@ -593,6 +594,11 @@ export async function publishChannelOutboundJobDurably(
   }
 
   try {
+    if (obsoleteDecisionPublication(saved.job)) {
+      const record = store.markSuppressed(saved.idempotencyKey, "obsolete_decision_publication", now());
+      if (record.status !== "suppressed") throw new Error("DECISION_SUPPRESSION_NOT_RECORDED");
+      return { ok: true, disposition: "suppressed", record, publishedNow: false };
+    }
     await (options.publisher ?? publishChannelOutboundJob)(saved.job);
     const published = store.markPublished(saved.idempotencyKey, now());
     requireMatchingPublishRecord(published, job, requestFingerprint);
@@ -767,6 +773,10 @@ export async function reconcileDueChannelOutboundPublishes(
       // A consumer may have terminally suppressed a previously published copy
       // while this reconciler held an older pending snapshot.
       if (store.get(record.idempotencyKey)?.status === "suppressed") continue;
+      if (obsoleteDecisionPublication(record.job)) {
+        store.markSuppressed(record.idempotencyKey, "obsolete_decision_publication", now());
+        continue;
+      }
       await (options.publisher ?? publishChannelOutboundJob)(record.job);
       const updated = store.markPublished(record.idempotencyKey, now());
       if (updated.status === "suppressed") continue;

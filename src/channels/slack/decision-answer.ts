@@ -26,7 +26,7 @@ import {
   type OwnerCardAnswerOutcome,
   type OwnerCardRefusal,
 } from "../../decisions/owner-card.js";
-import { WIDE_DECISION_ANSWER_MAX } from "../../decisions/service.js";
+import { resolveDecisionThread, WIDE_DECISION_ANSWER_MAX } from "../../decisions/service.js";
 import { decisionCardDecisions, decisionCardShowsOption } from "../../decisions/card-view.js";
 import {
   findDecisionCardClick,
@@ -55,6 +55,7 @@ import {
 } from "./thread-card.js";
 import { isInstallationOwner } from "../../decisions/org-tag.js";
 import type { SlackSocketEnvelope } from "./types.js";
+import { isPrivateDecisionAction, privateDecisionClick, visibleDecisionContent } from "./decision-presentations.js";
 import { slackOpsHomeDecisionFromEnvelope } from "./ops-home.js";
 
 const log = logger.child("slack:decision-answer");
@@ -127,11 +128,16 @@ export function parseSlackDecisionAnswerForm(value: unknown): SlackDecisionAnswe
 export function buildSlackDecisionAnswerModal(
   ref: SlackDecisionAnswerFormRef,
   question: string,
-  options: { offerOrg: boolean; choice?: DecisionChoice | null; preselect?: string } = { offerOrg: true },
+  options: {
+    offerOrg: boolean;
+    choice?: DecisionChoice | null;
+    optionNumbers?: readonly number[];
+    preselect?: string;
+  } = { offerOrg: true },
 ): Record<string, unknown> {
   const choice = options.choice ?? null;
   // With a choice, the stored text repeats the options: the heading is only the question (at most 280), and each
-  // option comes whole in its own block below, so nothing is cut.
+  // option is shown whole below, in its radio or a separate section.
   const heading = choice ? choice.question.trim() : question.trim();
   const shown = heading.length > QUESTION_MAX_LENGTH ? `${heading.slice(0, QUESTION_MAX_LENGTH - 1)}…` : heading;
   return {
@@ -143,7 +149,7 @@ export function buildSlackDecisionAnswerModal(
     close: { type: "plain_text", text: "Cancelar" },
     blocks: [
       { type: "section", text: { type: "plain_text", text: shown || "(sem texto)", emoji: false } },
-      ...(choice ? choiceBlocks(choice, options.preselect) : []),
+      ...(choice ? choiceBlocks(choice, options.preselect, options.optionNumbers) : []),
       {
         type: "input",
         block_id: SLACK_DECISION_ANSWER_TEXT_BLOCK,
@@ -182,23 +188,36 @@ export function buildSlackDecisionAnswerModal(
   };
 }
 
-/**
- * The options as radio buttons (the short label), and the full text of each one above them: what is recorded is the
- * full text, so it is shown whole before anything is submitted. The recommendation is only text: nothing is
- * preselected. A confirmation box appears when some option's risk is not `none`.
- */
-function choiceBlocks(choice: DecisionChoice, preselect?: string): Record<string, unknown>[] {
-  const riskNote = (risk: string) =>
-    risk === "irreversible" ? " (irreversível)" : risk === "unknown" ? " (risco não informado)" : "";
-  // One block per option, never cut: label (70) + full text (500) + risk note fit one block's 3000 characters, and
-  // at most 6 options + the recommendation stay far under Slack's 100 blocks.
-  // Numbered, so two options with the same label are told apart; the recommended one is marked, never preselected.
-  const recommended = choice.recommendation?.optionId ?? null;
-  const details = choice.options.map(
-    (option, index) =>
-      `${index + 1}. ${option.label}: ${option.fullText}${riskNote(option.risk)}${option.id === recommended ? " · recomendada" : ""}`,
-  );
-  if (choice.recommendation) details.push(`Recomendação: ${choice.recommendation.text}`);
+/** One complete effect per choice. Only effects too long for a Slack radio need a numbered section. */
+function choiceBlocks(
+  choice: DecisionChoice,
+  preselect?: string,
+  optionNumbers?: readonly number[],
+): Record<string, unknown>[] {
+  const details: string[] = [];
+  const radios = choice.options.map((option, index) => {
+    const number = optionNumbers?.[index] ?? index + 1;
+    const effect = String(number) + ". " + option.fullText;
+    const long = effect.length > 75;
+    if (long) details.push(effect);
+    const description = [
+      option.id === choice.recommendation?.optionId ? "Recomendada" : "",
+      option.risk === "irreversible"
+        ? "Irreversível, confirme abaixo"
+        : option.risk === "unknown"
+          ? "Risco não informado, confirme abaixo"
+          : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    return {
+      text: { type: "plain_text", text: long ? "Opção " + number : effect, emoji: false },
+      value: (decisionOptionNeedsConfirmation(option) ? "c:" : "n:") + option.id,
+      ...(description ? { description: { type: "plain_text", text: description, emoji: false } } : {}),
+    };
+  });
+  const initial = radios[choice.options.findIndex((option) => option.id === preselect)];
+  if (choice.recommendation) details.push("Recomendação: " + choice.recommendation.text);
   const needsConfirmation = choice.options.some(decisionOptionNeedsConfirmation);
   return [
     ...details.map((text) => ({ type: "section", text: { type: "plain_text", text, emoji: false } })),
@@ -211,23 +230,9 @@ function choiceBlocks(choice: DecisionChoice, preselect?: string): Record<string
         type: "radio_buttons",
         action_id: SLACK_DECISION_ANSWER_CHOICE_ACTION,
         // Opened from an option's own button (a risky one): that option comes marked; the confirmation stays empty.
-        ...(preselectedOption(choice, preselect) ? { initial_option: preselectedOption(choice, preselect) } : {}),
+        ...(initial ? { initial_option: initial } : {}),
         options: [
-          ...choice.options.map((option, index) => ({
-            text: { type: "plain_text", text: `${index + 1}. ${option.label}` },
-            value: `${decisionOptionNeedsConfirmation(option) ? "c" : "n"}:${option.id}`,
-            ...(option.risk !== "none"
-              ? {
-                  description: {
-                    type: "plain_text",
-                    text:
-                      option.risk === "irreversible"
-                        ? "Irreversível: confirme abaixo"
-                        : "Risco não informado: confirme abaixo",
-                  },
-                }
-              : {}),
-          })),
+          ...radios,
           // A radio cannot be cleared once picked: this one goes back to the free-text answer.
           { text: { type: "plain_text", text: "Outra resposta (escreva abaixo)" }, value: CHOICE_OTHER },
         ],
@@ -254,27 +259,6 @@ function choiceBlocks(choice: DecisionChoice, preselect?: string): Record<string
         ]
       : []),
   ];
-}
-
-/** The radio entry for the option the card's button named, exactly as the radio lists it; null for any other id. */
-function preselectedOption(choice: DecisionChoice, optionId?: string): Record<string, unknown> | null {
-  if (!optionId) return null;
-  const index = choice.options.findIndex((option) => option.id === optionId);
-  if (index < 0) return null;
-  const option = choice.options[index]!;
-  return {
-    text: { type: "plain_text", text: `${index + 1}. ${option.label}` },
-    value: `${decisionOptionNeedsConfirmation(option) ? "c" : "n"}:${option.id}`,
-    ...(option.risk !== "none"
-      ? {
-          description: {
-            type: "plain_text",
-            text:
-              option.risk === "irreversible" ? "Irreversível: confirme abaixo" : "Risco não informado: confirme abaixo",
-          },
-        }
-      : {}),
-  };
 }
 
 function scopeOption(scope: "origin" | "org") {
@@ -327,6 +311,7 @@ export function isSlackDecisionAnswerOpenEnvelope(envelope: SlackSocketEnvelope)
 export interface SlackDecisionAnswerFormDependencies {
   readonly getDecision: (id: string) => Decision | null;
   readonly getThread: typeof getSlackThreadLifecycle;
+  readonly hasLiveThread?: (origin: Decision["origin"]) => boolean;
   /** The thread's open decisions, in the order the card offers them. */
   readonly listOpenDecisions: (threadRequestId: string) => Decision[];
   readonly resolveSender: typeof resolveVerifiedSenderOwner;
@@ -353,8 +338,9 @@ export function resolveSlackDecisionCard(
   slack: { accountId: string; instanceId: string },
   deps: Pick<
     SlackDecisionAnswerFormDependencies,
-    "getDecision" | "getThread" | "resolveSender"
+    "getDecision" | "getThread" | "resolveSender" | "hasLiveThread"
   > = defaultFormDependencies,
+  surface: "root" | "private" | "home" = "root",
 ): Decision | null {
   const decision = deps.getDecision(open.form.decisionId);
   if (
@@ -366,10 +352,11 @@ export function resolveSlackDecisionCard(
   )
     return null;
   const thread = deps.getThread(decision.origin.id);
-  // Only a root the Ravi posted as a card (`action`): a thread a person started has no card to click.
+  // Only controls on the root need a Ravi-authored root. Home and private messages have their own bindings.
   if (
     !thread ||
-    !slackThreadHasDecisionCard(thread) ||
+    (surface === "root" && !slackThreadHasDecisionCard(thread)) ||
+    (surface === "home" && !canAnswerSlackDecisionFromHome(decision, thread, slack.accountId, deps.hasLiveThread)) ||
     thread.platformChatId !== open.form.channelId ||
     thread.providerThreadId !== open.form.threadTs ||
     thread.instanceId !== slack.instanceId
@@ -386,7 +373,29 @@ export function resolveSlackDecisionCard(
   return decision;
 }
 
-/** Whether a thread has the card whose form answers its decisions: a root the Ravi posted (`action`) with its request. */
+/** Home uses the decision's stored origin, independently of who wrote the root. */
+export function canAnswerSlackDecisionFromHome(
+  decision: Decision,
+  thread: NonNullable<ReturnType<typeof getSlackThreadLifecycle>>,
+  accountId: string,
+  hasLiveThread: (origin: Decision["origin"]) => boolean = (origin) => Boolean(resolveDecisionThread(origin)),
+): boolean {
+  const origin = decision.origin;
+  return (
+    origin.type === "thread" &&
+    thread.requestId === origin.id &&
+    thread.accountId === accountId &&
+    Boolean(origin.chatId && origin.sessionKey) &&
+    thread.threadCanonicalChatId === origin.chatId &&
+    thread.childSessionKey === origin.sessionKey &&
+    SLACK_ID.test(thread.platformChatId) &&
+    SLACK_TS.test(thread.providerThreadId ?? "") &&
+    (thread.source === "action" || thread.source === "inbound") &&
+    hasLiveThread(origin)
+  );
+}
+
+/** Only an existing control on a Ravi-authored root can use the root action path. */
 export function slackThreadHasDecisionCard(
   thread: Pick<NonNullable<ReturnType<typeof getSlackThreadLifecycle>>, "source" | "initialPrompt">,
 ): boolean {
@@ -394,10 +403,10 @@ export function slackThreadHasDecisionCard(
 }
 
 /** A modal that only says something: closing it changes nothing. */
-function noticeView(message: string): Record<string, unknown> {
+function noticeView(message: string, title = "Responder decisão"): Record<string, unknown> {
   return {
     type: "modal",
-    title: { type: "plain_text", text: "Responder decisão" },
+    title: { type: "plain_text", text: title },
     close: { type: "plain_text", text: "Fechar" },
     blocks: [{ type: "section", text: { type: "plain_text", text: message.slice(0, 2900), emoji: false } }],
   };
@@ -435,21 +444,24 @@ export async function openSlackDecisionAnswerForm(input: {
   if (!open) return;
   try {
     const decision = resolveSlackDecisionCard(open, { accountId: input.accountId, instanceId: input.instanceId }, deps);
-    if (!decision) {
+    const visible = decision && visibleDecisionContent(decision, open.form.channelId);
+    if (!decision || !visible) {
       await input.client.viewsOpen({ triggerId: open.triggerId, view: unavailableView() });
       return;
     }
     const result = await input.client.viewsOpen({
       triggerId: open.triggerId,
-      view: buildSlackDecisionAnswerModal(open.form, decision.ask, {
+      view: buildSlackDecisionAnswerModal(open.form, visible.question, {
         offerOrg: deps.isInstallationOwner(decision.ownerId!),
-        choice: decision.choice,
+        choice: visible.choice,
+        optionNumbers: visible.optionNumbers,
       }),
     });
     const viewId = text(record(result?.view)?.id);
     if (!result?.ok || !viewId) return;
     // The record is what lets the submission answer: a form opened any other way never does.
     deps.recordForm(decision, {
+      ...(decision.choice ? { visibleOptionIds: visible.choice?.options.map((o) => o.id) ?? [] } : {}),
       formId: viewId,
       revision: decision.revision,
       senderId: open.userId,
@@ -488,9 +500,28 @@ export async function openSlackDecisionAnswerFormFromHome(input: {
   const deps = input.dependencies ?? defaultFormDependencies;
   const envelopeId = text(input.envelope.envelope_id);
   if (envelopeId) await input.ack(envelopeId);
-  const click = slackOpsHomeDecisionFromEnvelope(input.envelope);
+  const privateReceipt = isPrivateDecisionAction(input.envelope);
+  let click;
+  try {
+    click = privateReceipt
+      ? privateDecisionClick(input.envelope, {
+          accountId: input.accountId,
+          instanceAliases: input.instanceAliases ?? [input.instanceId],
+        })
+      : slackOpsHomeDecisionFromEnvelope(input.envelope);
+  } catch (error) {
+    log.warn("Could not resolve private decision receipt", { cause: error instanceof Error ? error.name : "unknown" });
+    return;
+  }
   if (!click) return;
   try {
+    if ("unavailable" in click && click.unavailable) {
+      await input.client.viewsOpen({
+        triggerId: click.triggerId,
+        view: noticeView("Resposta indisponível nesta thread.", "Status da decisão"),
+      });
+      return;
+    }
     const stored = deps.getDecision(click.decisionId);
     const thread = stored?.origin.type === "thread" ? deps.getThread(stored.origin.id) : null;
     const channelId = text(thread?.platformChatId);
@@ -507,10 +538,29 @@ export async function openSlackDecisionAnswerFormFromHome(input: {
         ? threadInstance
         : input.instanceId;
     const decision = form
-      ? resolveSlackDecisionCard({ userId: click.userId, form }, { accountId: input.accountId, instanceId }, deps)
+      ? resolveSlackDecisionCard(
+          { userId: click.userId, form },
+          { accountId: input.accountId, instanceId },
+          deps,
+          privateReceipt ? "private" : "home",
+        )
       : null;
-    if (!decision || !form) {
-      await input.client.viewsOpen({ triggerId: click.triggerId, view: unavailableView() });
+    if (privateReceipt && "answered" in click && click.answered) {
+      await input.client.viewsOpen({
+        triggerId: click.triggerId,
+        view: noticeView("Esta decisão já foi respondida.", "Status da decisão"),
+      });
+      return;
+    }
+    const visible = decision && form && visibleDecisionContent(decision, form.channelId);
+    if (!decision || !form || !visible) {
+      await input.client.viewsOpen({
+        triggerId: click.triggerId,
+        view:
+          decision && form
+            ? noticeView("Pergunta indisponível nesta conversa.", "Status da decisão")
+            : unavailableView(),
+      });
       return;
     }
     // The option the button named, preselected; an id the decision does not have preselects nothing (the form's
@@ -518,15 +568,17 @@ export async function openSlackDecisionAnswerFormFromHome(input: {
     const preselect = click.optionId ?? undefined;
     const result = await input.client.viewsOpen({
       triggerId: click.triggerId,
-      view: buildSlackDecisionAnswerModal(form, decision.ask, {
+      view: buildSlackDecisionAnswerModal(form, visible.question, {
         offerOrg: deps.isInstallationOwner(decision.ownerId!),
-        choice: decision.choice,
+        choice: visible.choice,
+        optionNumbers: visible.optionNumbers,
         ...(preselect ? { preselect } : {}),
       }),
     });
     const viewId = text(record(result?.view)?.id);
     if (!result?.ok || !viewId) return;
     deps.recordForm(decision, {
+      ...(decision.choice ? { visibleOptionIds: visible.choice?.options.map((o) => o.id) ?? [] } : {}),
       formId: viewId,
       revision: decision.revision,
       senderId: click.userId,
@@ -654,6 +706,7 @@ export async function handleSlackDecisionOptionClick(input: {
   const slack = { accountId: input.accountId, instanceId: input.instanceId };
   try {
     const decision = resolveSlackDecisionCard(click, slack, deps);
+    const visible = decision && visibleDecisionContent(decision, click.form.channelId);
     const shown = decision ? decisionCardDecisions(deps.listOpenDecisions(decision.origin.id)) : [];
     const option =
       decision &&
@@ -662,18 +715,19 @@ export async function handleSlackDecisionOptionClick(input: {
         revision: decision.revision,
         optionId: click.optionId,
       })
-        ? decision.choice?.options.find((candidate) => candidate.id === click.optionId)
+        ? visible?.choice?.options.find((candidate) => candidate.id === click.optionId)
         : undefined;
-    if (!decision || !option) {
+    if (!decision || !visible || !option) {
       await input.client.viewsOpen({ triggerId: click.triggerId, view: unavailableView() });
       return "unavailable";
     }
     if (decisionOptionNeedsConfirmation(option)) {
       const result = await input.client.viewsOpen({
         triggerId: click.triggerId,
-        view: buildSlackDecisionAnswerModal(click.form, decision.ask, {
+        view: buildSlackDecisionAnswerModal(click.form, visible.question, {
           offerOrg: deps.isInstallationOwner(decision.ownerId!),
-          choice: decision.choice,
+          choice: visible.choice,
+          optionNumbers: visible.optionNumbers,
           preselect: option.id,
         }),
       });
@@ -682,6 +736,7 @@ export async function handleSlackDecisionOptionClick(input: {
       // Recorded only once Slack gave the form its id. If this record fails, the form is already open but bound to
       // nothing: its submission matches no recorded form and answers nothing (fail closed); the person opens it again.
       deps.recordForm(decision, {
+        ...(decision.choice ? { visibleOptionIds: visible.choice?.options.map((o) => o.id) ?? [] } : {}),
         formId: viewId,
         revision: decision.revision,
         senderId: click.userId,
@@ -899,17 +954,27 @@ type SlackFormRefusal = "not_this_form" | "invalid_scope" | "invalid_choice";
 
 export type SlackDecisionAnswerOutcome = OwnerCardAnswerOutcome | { kind: "refused"; reason: SlackFormRefusal };
 
-/** The submission matches the form the runner opened from the real card for this person, at this revision. */
-function matchesOpenedForm(submission: SlackDecisionAnswerSubmission, deps: SlackDecisionAnswerDependencies): boolean {
+/** Check the recorded form binding before distinguishing an option it never offered. */
+function formRefusal(
+  submission: SlackDecisionAnswerSubmission,
+  deps: SlackDecisionAnswerDependencies,
+): SlackFormRefusal | null {
   const form = deps.findForm(submission.form.decisionId, submission.viewId);
-  return Boolean(
-    form &&
-      form.channel === "slack" &&
-      form.senderId === submission.userId &&
-      form.revision === submission.form.revision &&
-      form.chatId === submission.form.channelId &&
-      form.threadId === submission.form.threadTs,
-  );
+  if (
+    !form ||
+    form.channel !== "slack" ||
+    form.senderId !== submission.userId ||
+    form.revision !== submission.form.revision ||
+    form.chatId !== submission.form.channelId ||
+    form.threadId !== submission.form.threadTs
+  )
+    return "not_this_form";
+  if (
+    submission.choiceInvalid ||
+    (submission.chosen && form.visibleOptionIds && !form.visibleOptionIds.includes(submission.chosen))
+  )
+    return "invalid_choice";
+  return null;
 }
 
 const NOTICES: Record<OwnerCardRefusal | SlackFormRefusal, string> = {
@@ -935,26 +1000,25 @@ export async function handleSlackDecisionAnswerSubmission(
   const submission = parseSlackDecisionAnswerSubmission(data);
   if (!submission) return null;
   const scope = submission.scope;
-  const outcome: SlackDecisionAnswerOutcome = !matchesOpenedForm(submission, dependencies)
-    ? { kind: "refused", reason: "not_this_form" }
+  const refusal = formRefusal(submission, dependencies);
+  const outcome: SlackDecisionAnswerOutcome = refusal
+    ? { kind: "refused", reason: refusal }
     : scope === "invalid"
       ? { kind: "refused", reason: "invalid_scope" }
-      : submission.choiceInvalid
-        ? { kind: "refused", reason: "invalid_choice" }
-        : await dependencies.answer({
-            decisionId: submission.form.decisionId,
-            revision: submission.form.revision,
-            answer: submission.answer,
-            ...(submission.chosen ? { chosen: submission.chosen, riskConfirmed: submission.riskConfirmed } : {}),
-            scope,
-            actor: {
-              channel: "slack",
-              senderId: submission.userId,
-              accountId: submission.accountId,
-              instanceId: submission.instanceId,
-            },
-            interactionRef: `slack:view:${submission.viewId}`,
-          });
+      : await dependencies.answer({
+          decisionId: submission.form.decisionId,
+          revision: submission.form.revision,
+          answer: submission.answer,
+          ...(submission.chosen ? { chosen: submission.chosen, riskConfirmed: submission.riskConfirmed } : {}),
+          scope,
+          actor: {
+            channel: "slack",
+            senderId: submission.userId,
+            accountId: submission.accountId,
+            instanceId: submission.instanceId,
+          },
+          interactionRef: `slack:view:${submission.viewId}`,
+        });
   const notice =
     outcome.kind === "answered"
       ? outcome.decision.scope.type === "org"

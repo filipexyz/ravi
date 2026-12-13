@@ -464,6 +464,8 @@ export async function retireDecisionIfWaitFails<T>(
  * the channel did not open from the real card (another app's, an agent's) never answers.
  */
 export interface DecisionCardForm {
+  /** Structured effects offered when the form opened, bound to this revision. */
+  visibleOptionIds?: readonly string[];
   formId: string;
   revision: number;
   /** The platform sender the form was opened for. */

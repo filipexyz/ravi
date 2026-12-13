@@ -230,9 +230,9 @@ aba Home do app e ve o estado do Ravi em vez da Home padrao:
   precisam de atencao, disco e carga, credenciais) e, se uma leitura falhou,
   "indisponivel agora", nunca zero;
 - Decisoes MUST listar as decisoes abertas cujo dono e o contato dono
-  (`owner_type = human`), a mais antiga primeiro (no maximo 8 com botoes, o
-  resto contado), com a pergunta em `plain_text`, o titulo e o link da thread
-  e o tempo de espera; uma decisao com opcoes MUST ter um botao por opcao (a
+  (`owner_type = human`), a mais antiga primeiro (no maximo 8, o
+  resto contado sem instruir a responder itens indisponiveis), com a pergunta em `plain_text`, o titulo e o link da thread
+  e o tempo de espera; uma decisao com opcoes MUST ter um botao por opcao permitida (a
   recomendada com `primary`) e *Outra resposta…*; sem opcoes, so
   *Responder…*. Uma decisao de tarefa (sem cartao) MUST aparecer sem botao,
   dizendo que e de uma tarefa e como responder por ela. Depois, as ultimas 15
@@ -246,19 +246,31 @@ aba Home do app e ve o estado do Ravi em vez da Home padrao:
   (deste workspace e de outro) MUST sair de UMA leitura so, sem contagem em
   leitura separada: o numero e o tamanho da lista que essa leitura trouxe, e
   quando a leitura bate no teto (500) cada numero aparece como piso (`N+`).
+  Decisoes de thread sem registro de origem MUST ficar fora das listas,
+  historicos e contagens antes dos limites. Tarefas continuam visiveis.
+  Se a origem sumir durante a projecao, interromper a leitura sem exibir o texto.
   Leitura que falhou MUST dizer
   que nao leu, nunca "nada esperando";
 - o botao de decisao da Home (`ravi_home_decision_<n>`, valor
   `<id>:<revisao>[:<opcao>]`) MUST abrir o MESMO formulario do cartao da thread
-  da decisao, apontado para esse cartao (canal e raiz lidos da thread da
-  decisao, nunca do clique), passando pela mesma checagem
-  (`resolveSlackDecisionCard`: aberta, mesma revisao, cartao desta instancia,
-  quem clicou e o dono; a instancia conta pelos seus nomes equivalentes, slug
-  ou id canonico, e qualquer outra instancia segue recusada) e registrado do
-  mesmo jeito; a opcao do botao vem
-  pre-selecionada e nada e respondido antes de a pessoa enviar. Falha na
-  checagem MUST abrir so o aviso, sem formulario. Uma decisao cujo cartao nao
-  esta neste app MUST aparecer sem botao, apontando para a thread;
+  da decisao. A conta, a instancia (slug ou id canonico), a conversa e a
+  sessao da thread MUST corresponder a origem registrada. O canal e a raiz
+  vem do registro da thread. A Home aceita raiz iniciada por pessoa ou pelo
+  app. Apenas controles na propria raiz exigem autoria do app. Conferir dono
+  verificado, decisao aberta e revisao no clique e no envio. Pre-selecionar
+  a opcao do botao e registrar o formulario, sem responder antes do envio.
+  Falha nessa checagem MUST abrir apenas o aviso. Uma thread sem vinculo
+  valido neste app MUST aparecer sem botao quando visivel ao dono. A lista e
+  o clique conferem a sessao em uso, o chat canonico e sua inscricao ativa.
+  Apos desvincular, informar a indisponibilidade sem apontar para outro cartao.
+  Se a origem sumir durante a leitura, mesmo alem do limite de exibicao,
+  interromper a leitura antes de contar as decisoes. Se a politica de saida
+  estiver indisponivel, mostrar erro no painel e apenas um aviso no clique,
+  sem registrar formulario.
+  A lista e o formulario MUST respeitar a protecao de saida da conversa de origem.
+  Preservar a numeracao original das opcoes no cartao e no formulario.
+  Pergunta retida aparece indisponivel e sem acao. Omitir efeitos que nao
+  possam ser exibidos integralmente e recomendacoes restritas ou sem opcao visivel.
 - Threads MUST agrupar as threads (precisa de atencao, esperando decisao,
   esperando CI/revisao/merge com o numero da PR, rodando, esperando outra
   coisa, paradas), cada grupo da mais antiga para a mais nova (no maximo 8, o

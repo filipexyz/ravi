@@ -521,9 +521,7 @@ describe("what the card shows before the click", () => {
     expect(question.text).toEqual({ type: "plain_text", text: "Qual modelo para a revisão?", emoji: false });
     const details = card.blocks.find((block) => block.block_id === "ravi_decision_details_1") as Record<string, any>;
     expect(details.text.type).toBe("plain_text");
-    expect(details.text.text).toBe(
-      "Sonnet: Sonnet 5.5 para a thread\nApagar sessões: Apagar as sessões antigas\nTalvez: Talvez depois",
-    );
+    expect(details.text.text).toBe("Sonnet 5.5 para a thread\nApagar as sessões antigas\nTalvez depois");
   });
 });
 
@@ -546,8 +544,7 @@ describe("every option's full text before the click", () => {
       expect(block.text.text.length).toBeLessThanOrEqual(2900);
     }
     const shown = details.map((block) => block.text.text).join("\n");
-    for (const [at, option] of options.entries())
-      expect(shown).toContain(`${at + 1}. ${option.label}: ${option.fullText}`);
+    for (const [at, option] of options.entries()) expect(shown).toContain(`${at + 1}. ${option.fullText}`);
     expect(new Set(card.blocks.map((block) => block.block_id)).size).toBe(card.blocks.length);
   });
 });
@@ -584,8 +581,8 @@ describe("options the outbound guard changed", () => {
         { action: "ravi_decision_answer", text: "Outra resposta…" },
       ]);
       const shown = JSON.stringify(blocks);
-      expect(shown).toContain("3. Igual: Igual, a terceira");
-      expect(shown).toContain("4. Igual: Igual, a quarta");
+      expect(shown).toContain("3. Igual, a terceira");
+      expect(shown).toContain("4. Igual, a quarta");
       expect(shown).toContain("Segunda: conteúdo omitido neste canal; responda em “Outra resposta…”");
     }
   });
@@ -607,10 +604,8 @@ describe("options the outbound guard changed", () => {
       ] as never,
     });
     for (const blocks of [card.blocks, card.fallbackBlocks]) {
-      expect(buttons(blocks)).toEqual([{ action: "ravi_decision_answer", text: "Outra resposta…" }]);
-      expect(JSON.stringify(blocks)).toContain(
-        "O texto da pergunta foi alterado pelo filtro de saída neste canal; responda em “Outra resposta…”",
-      );
+      expect(buttons(blocks)).toEqual([{ action: "ravi_decision_answer", text: "Escolher…" }]);
+      expect(JSON.stringify(blocks)).toContain("Parte da pergunta foi omitida nesta conversa.");
     }
   });
 });
