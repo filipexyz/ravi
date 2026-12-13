@@ -213,7 +213,9 @@ const prompt = (lens?: "SEGURANÇA" | "CORREÇÃO E SPEC") =>
   [
     "Revisão independente: filipexyz/ravi #1262 @ aaaaaaa",
     "VOCÊ É A REVISORA desta PR",
-    ...(lens ? [`Esta é a lente de ${lens}.`] : []),
+    ...(lens
+      ? [`Risco ALTO: esta PR tem DUAS revisões independentes no mesmo SHA, uma por lente. Esta é a lente de ${lens}.`]
+      : []),
     `- SHA a revisar: ${SHA}`,
   ].join("\n");
 
@@ -541,7 +543,9 @@ describe("which threads are the runtime's own reviews", () => {
         {
           requestId: idFor("p", `${key}:security`),
           parentSessionKey: "p",
-          initialPrompt: brief("\nlente de SEGURANÇA"),
+          initialPrompt: brief(
+            "\nRisco ALTO: esta PR tem DUAS revisões independentes no mesmo SHA, uma por lente. Esta é a lente de SEGURANÇA.",
+          ),
         },
         idFor,
       ),

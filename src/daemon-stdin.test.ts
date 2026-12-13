@@ -1,3 +1,5 @@
+import { processExitState } from "./runtime-maintenance.js";
+import { createIsolatedPm2 } from "./test/isolated-pm2.js";
 import { seedPreparedThreadState } from "./test/prepared-thread-state.js";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { which } from "bun";
@@ -6,10 +8,13 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import {
   copyFileSync,
   existsSync,
+  linkSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -345,6 +350,199 @@ describe("daemon CLI boot wiring", () => {
   });
 });
 
+// Stand in for a detached manager and its app, even on hosts without PM2.
+// Neither process accepts signals from the fixture. Both have a hard lifetime.
+function fakeManager() {
+  const cli = join(stateDir, "fake-pm2");
+  writeFileSync(
+    cli,
+    `#!/usr/bin/env python3
+import os, pathlib, socket, subprocess, sys, time
+home = pathlib.Path(os.environ["PM2_HOME"])
+stop = home / "stop"
+if sys.argv[1] == "kill":
+    if (home / "fail-once").exists():
+        (home / "fail-once").unlink()
+        sys.exit(1)
+    stop.touch()
+elif sys.argv[1] == "ping":
+    if stop.exists(): stop.unlink()
+    subprocess.Popen([sys.executable, __file__, "manager"], start_new_session=True,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for _ in range(300):
+        if (home / "pm2.pid").exists(): break
+        time.sleep(.01)
+    else: sys.exit(1)
+elif sys.argv[1] == "late-app":
+    for _ in range(1200):
+        if os.getppid() != int(sys.argv[2]): break
+        time.sleep(.01)
+    else: sys.exit(1)
+    time.sleep(.3)
+    pathlib.Path(os.environ["LATE_APP_REPORT"]).write_text("home present" if home.is_dir() else "home removed")
+else:
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(str(home / "rpc.sock"))
+    server.listen()
+    late = "LATE_APP_REPORT" in os.environ
+    app = subprocess.Popen([sys.executable, __file__, "late-app", str(os.getpid())] if late else
+                           [sys.executable, "-c", "import time; time.sleep(12)"])
+    (home / "pids").mkdir(exist_ok=True)
+    (home / "pids" / "app.pid").write_text(str(app.pid))
+    (home / "pm2.pid").write_text(str(os.getpid()))
+    for _ in range(1000):
+        if stop.exists(): break
+        time.sleep(.01)
+    time.sleep(.05)
+    if not late:
+        app.terminate()
+        app.wait()
+`,
+    { mode: 0o755 },
+  );
+  return cli;
+}
+
+describe("isolated PM2 teardown", () => {
+  it.each(["success", "error", "retry", "SIGINT", "SIGTERM"] as const)(
+    "waits for manager and app on %s",
+    (mode) => {
+      const report = join(stateDir, "report.json");
+      const driver = `
+      import { createIsolatedPm2 } from "./src/test/isolated-pm2.ts";
+      import { readFileSync, rmSync, writeFileSync } from "node:fs";
+      const { pm2Home, pm2Command, cleanup } = createIsolatedPm2(${JSON.stringify(fakeManager())});
+      if (pm2Command(["ping"]).status !== 0) throw new Error("ping failed");
+      const pid = file => Number(readFileSync(pm2Home + "/" + file));
+      writeFileSync(${JSON.stringify(report)}, JSON.stringify([pm2Home, pid("pm2.pid"), pid("pids/app.pid")]));
+      rmSync(pm2Home + "/pm2.pid");
+      const mode = ${JSON.stringify(mode)};
+      if (mode === "retry") writeFileSync(pm2Home + "/fail-once", "");
+      if (mode.startsWith("SIG")) {
+        process.kill(process.pid, mode);
+        await Bun.sleep(3000);
+        process.exit(99);
+      }
+      try {
+        if (mode === "error") throw new Error("fixture failed");
+      } finally {
+        cleanup();
+      }
+    `;
+      const result = spawnSync(process.execPath, ["-e", driver], { encoding: "utf8", timeout: 10_000 });
+      expect(result.status, result.stderr).toBe({ success: 0, error: 1, retry: 0, SIGINT: 130, SIGTERM: 143 }[mode]);
+      const [home, manager, app] = JSON.parse(readFileSync(report, "utf8"));
+      expect(existsSync(home)).toBe(false);
+      expect(processExitState(manager)).toBe("exited");
+      expect(processExitState(app)).toBe("exited");
+    },
+    15_000,
+  );
+
+  it("keeps the home until an app that outlives its manager exits", () => {
+    const fixture = createIsolatedPm2(fakeManager());
+    const report = join(stateDir, "late-app.txt");
+    try {
+      expect(fixture.pm2Command(["ping"], { LATE_APP_REPORT: report }).status).toBe(0);
+      const app = Number(readFileSync(join(fixture.pm2Home, "pids", "app.pid")));
+      fixture.cleanup();
+      expect(processExitState(app)).toBe("exited");
+      expect(readFileSync(report, "utf8")).toBe("home present");
+      expect(existsSync(fixture.pm2Home)).toBe(false);
+    } finally {
+      fixture.cleanup();
+    }
+  }, 15_000);
+
+  it("refuses a replaced socket without pm2.pid and preserves the other manager", () => {
+    const cli = fakeManager();
+    const own = createIsolatedPm2(cli);
+    const other = createIsolatedPm2(cli);
+    const socket = join(own.pm2Home, "rpc.sock");
+    const replacement = join(other.pm2Home, "rpc.sock");
+    const held = join(own.pm2Home, "original.sock");
+    try {
+      expect(own.pm2Command(["ping"]).status).toBe(0);
+      expect(other.pm2Command(["ping"]).status).toBe(0);
+      const pid = Number(readFileSync(join(other.pm2Home, "pm2.pid")));
+      const inode = lstatSync(replacement).ino;
+      rmSync(join(own.pm2Home, "pm2.pid"));
+      renameSync(socket, held);
+      try {
+        // Same home and cached PID. Only the socket identity changes.
+        linkSync(replacement, socket);
+        expect(own.cleanup).toThrow("manager changed");
+        expect(lstatSync(socket).ino).toBe(inode);
+        expect(existsSync(join(own.pm2Home, "stop"))).toBe(false);
+        expect(existsSync(join(other.pm2Home, "stop"))).toBe(false);
+        expect(processExitState(pid)).toBe("present");
+      } finally {
+        if (existsSync(held)) renameSync(held, socket);
+      }
+      own.cleanup();
+      expect(lstatSync(replacement).ino).toBe(inode);
+      expect(processExitState(pid)).toBe("present");
+    } finally {
+      try {
+        own.cleanup();
+      } finally {
+        other.cleanup();
+      }
+    }
+  }, 15_000);
+
+  it("pins the new manager after an explicit stop and restart", () => {
+    const fixture = createIsolatedPm2(fakeManager());
+    try {
+      expect(fixture.pm2Command(["ping"]).status).toBe(0);
+      const pidFile = join(fixture.pm2Home, "pm2.pid");
+      const first = Number(readFileSync(pidFile));
+      expect(fixture.pm2Command(["kill"]).status).toBe(0);
+      expect(processExitState(first)).toBe("exited");
+      expect(fixture.pm2Command(["ping"]).status).toBe(0);
+      expect(Number(readFileSync(pidFile))).not.toBe(first);
+    } finally {
+      fixture.cleanup();
+    }
+  }, 15_000);
+
+  it("refuses a replaced home and leaves another live instance alone", () => {
+    const cli = fakeManager();
+    const own = createIsolatedPm2(cli);
+    const other = createIsolatedPm2(cli);
+    const held = own.pm2Home + "-held";
+    try {
+      expect(other.pm2Command(["ping"]).status).toBe(0);
+      expect(own.pm2Command(["ping"], { PM2_HOME: other.pm2Home }).status).toBe(0);
+      const pid = Number(readFileSync(join(other.pm2Home, "pm2.pid")));
+      const pidFile = join(own.pm2Home, "pm2.pid");
+      const original = readFileSync(pidFile);
+      writeFileSync(pidFile, String(pid));
+      try {
+        expect(own.cleanup).toThrow("manager changed");
+        expect(existsSync(join(own.pm2Home, "stop"))).toBe(false);
+      } finally {
+        writeFileSync(pidFile, original);
+      }
+      renameSync(own.pm2Home, held);
+      try {
+        symlinkSync(other.pm2Home, own.pm2Home);
+        expect(own.cleanup).toThrow("home changed");
+        expect(existsSync(join(other.pm2Home, "stop"))).toBe(false);
+        expect(processExitState(pid)).toBe("present");
+      } finally {
+        rmSync(own.pm2Home, { force: true });
+        renameSync(held, own.pm2Home);
+      }
+      own.cleanup();
+      expect(processExitState(pid)).toBe("present");
+    } finally {
+      own.cleanup();
+      other.cleanup();
+    }
+  }, 15_000);
+});
+
 const isolatedPm2Executable = which("pm2");
 if (process.env.RAVI_REQUIRE_PM2_TEST === "1" && !isolatedPm2Executable) {
   throw new Error(
@@ -372,15 +570,7 @@ it.skipIf(!isolatedPm2Executable)(
     copyFileSync(process.execPath, executable);
     const bunPath = join(stateDir, "ravi 'bun\" alias");
     symlinkSync(executable, bunPath);
-    const pm2Home = mkdtempSync("/tmp/ravi-pm2-");
-    const env = {
-      PATH: process.env.PATH,
-      PM2_HOME: pm2Home,
-      PM2_SILENT: "true",
-      NO_COLOR: "1",
-    };
-    const pm2Command = (args: string[], overrides: Record<string, string> = {}) =>
-      spawnSync(pm2, args, { env: { ...env, ...overrides }, encoding: "utf8", timeout: 20_000 });
+    const { pm2Home, pm2Command, cleanup } = createIsolatedPm2(pm2);
     const writePackage = () => {
       mkdirSync(join(packageRoot, "dist", "bundle"), { recursive: true });
       writeFileSync(join(packageRoot, "package.json"), JSON.stringify({ name: "ravi.bot", type: "module" }));
@@ -567,8 +757,7 @@ it.skipIf(!isolatedPm2Executable)(
       expect(existsSync(join(stateDir, "ravi.db"))).toBe(false);
       expect(existsSync(join(pm2Home, "pm2.pid"))).toBe(false);
     } finally {
-      pm2Command(["kill"]);
-      rmSync(pm2Home, { recursive: true, force: true });
+      cleanup();
     }
   },
   45_000,
@@ -592,10 +781,7 @@ it.skipIf(!isolatedPm2Executable)(
     seed.exec("CREATE TABLE sentinel (value TEXT); INSERT INTO sentinel VALUES ('existing-installation')");
     seed.close();
     const report = join(fixtureRoot, "daemon.json");
-    const pm2Home = mkdtempSync("/tmp/ravi-pm2-legacy-");
-    const env = { PATH: process.env.PATH, PM2_HOME: pm2Home, PM2_SILENT: "true", NO_COLOR: "1" };
-    const pm2Command = (args: string[], overrides: Record<string, string> = {}) =>
-      spawnSync(pm2, args, { env: { ...env, ...overrides }, encoding: "utf8", timeout: 20_000 });
+    const { pm2Command, cleanup } = createIsolatedPm2(pm2);
     const jlist = () => parsePm2Processes(pm2Command(["jlist"]).stdout);
     for (const dir of ["", "db", "utils", "threads"]) mkdirSync(join(packageRoot, "dist", dir), { recursive: true });
     mkdirSync(bundleDir, { recursive: true });
@@ -742,8 +928,7 @@ it.skipIf(!isolatedPm2Executable)(
         failed: false,
       });
     } finally {
-      pm2Command(["kill"]);
-      rmSync(pm2Home, { recursive: true, force: true });
+      cleanup();
       rmSync(fixtureRoot, { recursive: true, force: true });
     }
   },
@@ -755,7 +940,6 @@ it.skipIf(!isolatedPm2Executable)(
   () => {
     const pm2 = isolatedPm2Executable!;
     const root = mkdtempSync("/tmp/ravi-prefence-start-");
-    const pm2Home = mkdtempSync("/tmp/ravi-pm2-prefence-");
     const packageRoot = join(root, ".bun", "install", "global", "node_modules", "ravi.bot");
     const bundleDir = join(packageRoot, "dist", "bundle");
     const bundlePath = join(bundleDir, "index.js");
@@ -771,8 +955,7 @@ it.skipIf(!isolatedPm2Executable)(
     const legacy = new Database(join(stateDir, "ravi.db"));
     legacy.run("create table sessions (name text)");
     legacy.close();
-    const pm2Env = { PATH: process.env.PATH, PM2_HOME: pm2Home, PM2_SILENT: "true", NO_COLOR: "1" };
-    const pm2Command = (args: string[]) => spawnSync(pm2, args, { env: pm2Env, encoding: "utf8", timeout: 20_000 });
+    const { pm2Home, pm2Command, cleanup } = createIsolatedPm2(pm2);
     const online = () =>
       parsePm2Processes(pm2Command(["jlist"]).stdout)
         .filter((entry) => entry.status === "online")
@@ -820,8 +1003,7 @@ it.skipIf(!isolatedPm2Executable)(
       expect(online()).toEqual(before);
       expect(existsSync(join(stateDir, "pm2-registration-backups"))).toBe(false);
     } finally {
-      pm2Command(["kill"]);
-      rmSync(pm2Home, { recursive: true, force: true });
+      cleanup();
       rmSync(root, { recursive: true, force: true });
     }
   },
@@ -833,14 +1015,12 @@ it.skipIf(!isolatedPm2Executable)(
   () => {
     const pm2 = isolatedPm2Executable!;
     const root = mkdtempSync("/tmp/ravi-pm2-id-collision-");
-    const pm2Home = mkdtempSync("/tmp/ravi-pm2-id-home-");
     const idle = join(root, "idle.js");
     writeFileSync(idle, "setInterval(() => {}, 1000);\n");
     const legacyLauncher = join(root, ".bun", "ravi-pm2-stdin");
     mkdirSync(join(legacyLauncher, ".."), { recursive: true });
     writeFileSync(legacyLauncher, '#!/bin/sh\nexec "$@" < /dev/null\n', { mode: 0o755 });
-    const pm2Env = { PATH: process.env.PATH, PM2_HOME: pm2Home, PM2_SILENT: "true", NO_COLOR: "1" };
-    const pm2Command = (args: string[]) => spawnSync(pm2, args, { env: pm2Env, encoding: "utf8", timeout: 20_000 });
+    const { pm2Command, cleanup } = createIsolatedPm2(pm2);
     const jlist = () => parsePm2Processes(pm2Command(["jlist"]).stdout);
     try {
       // The earlier release's daemon gets id 0; then an operator app named "0" and one in a namespace named "0".
@@ -864,8 +1044,7 @@ it.skipIf(!isolatedPm2Executable)(
         expect(pm2Command(["delete", args[1]!]).status).toBe(0);
       }
     } finally {
-      pm2Command(["kill"]);
-      rmSync(pm2Home, { recursive: true, force: true });
+      cleanup();
       rmSync(root, { recursive: true, force: true });
     }
   },
@@ -877,7 +1056,6 @@ it.skipIf(!isolatedPm2Executable)(
   async () => {
     const pm2 = isolatedPm2Executable!;
     const root = mkdtempSync("/tmp/ravi-crash-loop-");
-    const pm2Home = mkdtempSync("/tmp/ravi-pm2-crash-loop-");
     const packageRoot = join(root, ".bun", "install", "global", "node_modules", "ravi.bot");
     const bundleDir = join(packageRoot, "dist", "bundle");
     const bundlePath = join(bundleDir, "index.js");
@@ -892,8 +1070,7 @@ it.skipIf(!isolatedPm2Executable)(
     writeFileSync(crashing, "setTimeout(() => process.exit(1), 300);\n");
     const legacyLauncher = join(bundleDir, "ravi-pm2-stdin");
     writeFileSync(legacyLauncher, '#!/bin/sh\nexec "$@" < /dev/null\n', { mode: 0o755 });
-    const pm2Env = { PATH: process.env.PATH, PM2_HOME: pm2Home, PM2_SILENT: "true", NO_COLOR: "1" };
-    const pm2Command = (args: string[]) => spawnSync(pm2, args, { env: pm2Env, encoding: "utf8", timeout: 20_000 });
+    const { pm2Home, pm2Command, cleanup } = createIsolatedPm2(pm2);
     const jlist = () => parsePm2Processes(pm2Command(["jlist"]).stdout);
     try {
       expect(
@@ -945,8 +1122,7 @@ it.skipIf(!isolatedPm2Executable)(
       expect(ravi.map((entry) => entry.interpreter)).toEqual(["/bin/sh"]);
       expect(jlist().find((entry) => entry.name === "api")).toMatchObject({ namespace: "ravi", status: "online" });
     } finally {
-      pm2Command(["kill"]);
-      rmSync(pm2Home, { recursive: true, force: true });
+      cleanup();
       rmSync(root, { recursive: true, force: true });
     }
   },

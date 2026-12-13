@@ -6,7 +6,9 @@ import { discoverPlugins } from "../plugins/index.js";
 import { getRaviStateDir } from "../utils/paths.js";
 import { parseRaviAppCapability, parseRaviAppCommand, tokenizeRaviAppCommand } from "./command.js";
 import { markCompositionCycles, markUnavailableDependencies, validateComposition } from "./composition.js";
+import { appCommandEscapes, describeAppCommandEscapes } from "./store/command-paths.js";
 import { markStoreOwnership } from "./store/discovery-guard.js";
+import { readReceipt } from "./store/receipts.js";
 import { validateAppHooks } from "./hooks/manifest.js";
 import {
   RaviAppError,
@@ -159,14 +161,35 @@ export function getAppManifest(id: string, options: RaviAppDiscoveryOptions = {}
 
 export function checkAppManifests(id?: string, options: RaviAppDiscoveryOptions = {}): RaviAppCheckResult[] {
   const records = id?.trim() ? [getAppManifest(id, options)] : discoverAppManifests(options);
-  return records.map((record) => ({
-    id: record.id,
-    path: record.path,
-    source: record.source,
-    ok: record.valid,
-    errors: record.errors,
-    warnings: record.warnings,
-  }));
+  return records.map((record) => {
+    const errors = [...record.errors];
+    const warnings = [...record.warnings];
+    // A store app runs only from its approved copy, so a command that names a file outside it is refused at run time
+    // (spec apps/store); any other app gets a warning, because installing it as it is would be refused.
+    const escapes = record.manifest ? describeAppCommandEscapes(appCommandEscapes(record.manifest)) : [];
+    if (escapes.length > 0) {
+      if (isStoreInstalled(record, options.env)) errors.push(...escapes);
+      else warnings.push(...escapes.map((escape) => `${escape}; the app store refuses to install it like this`));
+    }
+    return {
+      id: record.id,
+      path: record.path,
+      source: record.source,
+      ok: record.valid && errors.length === record.errors.length,
+      errors,
+      warnings,
+    };
+  });
+}
+
+function isStoreInstalled(record: RaviAppManifestRecord, env: NodeJS.ProcessEnv | undefined): boolean {
+  if (record.source !== "state") return false;
+  try {
+    return readReceipt(record.manifest?.id ?? record.id, env ?? process.env) !== null;
+  } catch {
+    // no-cause: an unreadable receipt already makes the record invalid (markStoreOwnership); check reports that error.
+    return false;
+  }
 }
 
 export function discoverAppRoots(options: RaviAppDiscoveryOptions = {}): RaviAppDiscoveryRoot[] {

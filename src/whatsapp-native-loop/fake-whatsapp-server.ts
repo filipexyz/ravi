@@ -84,6 +84,7 @@ export class FakeWhatsAppServer {
   private readonly media = new Map<string, { bytes: Buffer; mimeType: string }>();
   private readonly failures: Array<{ op: string; error: ErrorReply }> = [];
   private readonly crashAfterAccept: string[] = [];
+  private deferTextReply?: (reply: () => void) => void;
   /** Ack-required events WhatsApp still holds for redelivery (no `accepted`/`rejected` ack yet), per instance. */
   private readonly unacked = new Map<
     string,
@@ -144,6 +145,22 @@ export class FakeWhatsAppServer {
    */
   acceptThenCrashNext(op: string): void {
     this.crashAfterAccept.push(op);
+  }
+
+  /** Accept the next text as usual, but let the test decide when its reply reaches the host. */
+  holdNextTextReply(): () => void {
+    if (this.deferTextReply) throw new Error("a text reply is already on hold");
+    let pending: (() => void) | undefined;
+    const defer = (reply: () => void) => {
+      pending = reply;
+      this.deferTextReply = undefined;
+    };
+    this.deferTextReply = defer;
+    return () => {
+      if (this.deferTextReply === defer) this.deferTextReply = undefined;
+      pending?.();
+      pending = undefined;
+    };
   }
 
   /** Registers the bytes a `downloadMedia` of `mediaRef` writes. */
@@ -365,7 +382,10 @@ export class FakeWhatsAppServer {
       this.crash(connection.instance);
       return;
     }
-    this.reply(connection, request, this.answer(connection, request));
+    const outcome = this.answer(connection, request);
+    const reply = () => this.reply(connection, request, outcome);
+    if (request.op === "sendText" && this.deferTextReply) this.deferTextReply(reply);
+    else reply();
   }
 
   private answer(
