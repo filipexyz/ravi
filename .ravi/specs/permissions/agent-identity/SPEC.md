@@ -269,15 +269,20 @@ their preview shows the message below.
   identical explicit entry still counts, so it is never written twice.
 - The preview reports what the apply will do, item by item: it answers each
   capability against the ceiling the apply will see at that item, counting what
-  earlier items of the same plan write. A capability an earlier item covers is
-  `unchanged` in the preview, as in the apply, never promised as a write.
+  earlier items of the same plan write, per agent, targets and executors alike.
+  A capability an earlier item covers is `unchanged` in the preview, as in the
+  apply, never promised as a write. When the batch carries break-glass,
+  `--apply` refuses it whole (`FULL_ACCESS_APPROVAL_REQUIRED`) and writes
+  nothing, so the preview marks what would be written once approved as
+  `blocked`, with the reason, and offers no apply command. An agent that does
+  not exist stops the plan (`AGENT_NOT_FOUND`) before any preview or write.
 - Only explicit entries decide "already includes". The `full-access` profile
   (which expands to the break-glass wildcards and to `use:skill:*`,
   `use:tool:*`, `use:toolgroup:*`) only tells that break-glass reaches the
   capability: an ordinary capability asked on a `full-access` agent is written
   explicitly, so it survives the operator taking the profile away
-  (`ravi agents permissions <agent> bootstrap`). The message says the
-  capability came from the profile, not from a break-glass entry of its own.
+  (`ravi agents permissions <agent> bootstrap`). The message names where the
+  coverage came from: the profile, an explicit break-glass wildcard, or both.
 
 `ravi agents permissions <agent>` still sets a ceiling directly, including named
 executables; that path is outside this rule.

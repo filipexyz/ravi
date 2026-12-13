@@ -54,10 +54,14 @@ carries it.
 A named executable (`execute:executable:ssh`) is not break-glass and can be
 granted without the operator's approval; a named admin entry
 (`admin:system:users`) is break-glass, like any `admin` on `system`. Either way,
-a grant never writes such a named entry on an agent that already holds the
-wildcard above it: in a person's turn the explicit entry would pass the
-wildcard's hold, opening it to every person with no chat grant
-(`permissions/agent-identity`).
+a grant never writes such a named entry on an agent whose break-glass wildcard
+above it actually reaches it (held explicitly or through `full-access`): in a
+person's turn the explicit entry would pass the wildcard's hold, opening it to
+every person with no chat grant (`permissions/agent-identity`). A spelling
+variant of the named entry (`Execute:executable:ssh`) is held back the same
+way. Where the agent's own `deny_*` withholds the named entry, the wildcard does
+not reach it, and a grant writes the explicit entry, as on `dev` before this
+rule; that case is left to a separate change.
 
 ## Rules
 

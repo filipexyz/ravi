@@ -321,6 +321,12 @@ export function ensureAgentCeilingCapability(input: EnsureAgentCeilingInput): En
   if (!result.agent) {
     throw new Error(`Agent not found: ${input.agentId}`);
   }
+  // Where the coverage came from: an explicit break-glass entry, the full-access profile, or both.
+  const coverageSource = result.coveredByProfile
+    ? "the agent's full-access profile"
+    : result.coveredByProfileToo
+      ? "break-glass (an explicit wildcard and the agent's full-access profile)"
+      : "a break-glass wildcard";
   return {
     status: result.changed ? (dryRun ? "planned" : "applied") : "unchanged",
     changed: result.changed,
@@ -339,8 +345,8 @@ export function ensureAgentCeilingCapability(input: EnsureAgentCeilingInput): En
           : "Agent runtime ceiling already includes this capability."
         : result.coveredByBreakGlass
           ? dryRun
-            ? `Will add the capability to the agent runtime ceiling explicitly; today only ${result.coveredByProfile ? "the agent's full-access profile" : "a break-glass wildcard"} covers it.`
-            : `Added capability to agent runtime ceiling explicitly; before, only ${result.coveredByProfile ? "the agent's full-access profile" : "a break-glass wildcard"} covered it.`
+            ? `Will add the capability to the agent runtime ceiling explicitly; today only ${coverageSource} covers it.`
+            : `Added capability to agent runtime ceiling explicitly; before, only ${coverageSource} covered it.`
           : dryRun
             ? "Will add the capability to the agent runtime ceiling."
             : "Added capability to agent runtime ceiling.",

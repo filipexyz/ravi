@@ -7,6 +7,7 @@
 //   person's turn holds the wildcard back but would let the explicit entry through, so writing it would open that power
 //   to every person with no chat grant. The ceiling stays unchanged and the operator is told why and what to do.
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { ContractError } from "../cli/agent-contract.js";
 import { AgentsCommands } from "../cli/commands/agents.js";
 import { PermissionsCommands } from "../cli/commands/permissions.js";
 import { createContact } from "../contacts.js";
@@ -72,10 +73,34 @@ const fullAccessProfile = () =>
   runApprovedBreakGlassGrant("test fixture", () =>
     dbUpdateAgent(AGENT, { defaults: { runtimePermissions: { profile: "full-access" } } }),
   );
-const ceilingOps = (payload: { operations: Array<{ kind: string; status: string; capability?: string }> }) =>
+const ceilingOps = (payload: {
+  operations: Array<{ kind: string; status: string; target?: string; capability?: string }>;
+}) =>
   payload.operations
     .filter((op) => op.kind === "agent-profile" || op.kind === "agent-ceiling")
-    .map((op) => ({ capability: op.capability, status: op.status }));
+    .map((op) => ({ kind: op.kind, target: op.target, capability: op.capability, status: op.status }));
+/** A full-access agent (through its profile only) with the given explicit entries. */
+const fullAccessAgent = (agentId: string, capabilities: string[] = []) => {
+  dbCreateAgent({ id: agentId, cwd: `/tmp/${agentId}` });
+  runApprovedBreakGlassGrant("test fixture", () =>
+    dbUpdateAgent(agentId, {
+      defaults: { runtimePermissions: { profile: "full-access", ...(capabilities.length ? { capabilities } : {}) } },
+    }),
+  );
+};
+const storedOf = (agentId: string) =>
+  (getAgentRuntimePermissionsConfigFromDefaults(dbGetAgent(agentId)?.defaults)?.capabilities ?? []).map((c) =>
+    typeof c === "string" ? c : `${c.permission}:${c.objectType}:${c.objectId}`,
+  );
+const contractError = (fn: () => unknown): ContractError => {
+  try {
+    fn();
+  } catch (error) {
+    if (error instanceof ContractError) return error;
+    throw error;
+  }
+  throw new Error("Expected a ContractError");
+};
 
 beforeEach(async () => {
   stateDir = await createIsolatedRaviState("ravi-ceiling-explicit-");
@@ -197,6 +222,164 @@ describe("an ordinary capability only break-glass covered is written explicitly"
         );
       }
     }
+  });
+
+  it("one command over several agents and executors: the preview equals the apply per agent and item", () => {
+    // A and C start empty, B already holds the pattern; A is both a target and an executor of the same command.
+    fullAccessAgent("multi-a");
+    fullAccessAgent("multi-b", ["use:skill:review*"]);
+    fullAccessAgent("multi-c");
+    const allow = (apply: boolean) =>
+      new PermissionsCommands().allow(
+        "multi-skills",
+        "agent:multi-a,agent:multi-b",
+        "multi-a,multi-c",
+        "use:skill:review*,use:skill:review-one",
+        undefined,
+        undefined,
+        apply,
+        true,
+      );
+    const preview = allow(false);
+    expect([storedOf("multi-a"), storedOf("multi-b"), storedOf("multi-c")]).toEqual([[], ["use:skill:review*"], []]);
+    const p = "use:skill:review*";
+    const e = "use:skill:review-one";
+    expect(ceilingOps(preview)).toEqual([
+      { kind: "agent-profile", target: "agent:multi-a", capability: p, status: "planned" },
+      { kind: "agent-profile", target: "agent:multi-a", capability: e, status: "unchanged" },
+      { kind: "agent-profile", target: "agent:multi-b", capability: p, status: "unchanged" },
+      { kind: "agent-profile", target: "agent:multi-b", capability: e, status: "unchanged" },
+      // A as executor sees what the same plan wrote on A as a target.
+      { kind: "agent-ceiling", target: "agent:multi-a", capability: p, status: "unchanged" },
+      { kind: "agent-ceiling", target: "agent:multi-a", capability: e, status: "unchanged" },
+      // C does not borrow A's plan.
+      { kind: "agent-ceiling", target: "agent:multi-c", capability: p, status: "planned" },
+      { kind: "agent-ceiling", target: "agent:multi-c", capability: e, status: "unchanged" },
+    ]);
+    // Covered by what is stored says so; covered by an earlier item of this plan says that instead.
+    const messageOf = (kind: string, target: string, capability: string) =>
+      preview.operations.find((op) => op.kind === kind && op.target === target && op.capability === capability)
+        ?.message;
+    expect(messageOf("agent-profile", "agent:multi-b", p)).toBe(
+      "Agent runtime ceiling already includes this capability.",
+    );
+    expect(messageOf("agent-profile", "agent:multi-a", e)).toContain(
+      "an earlier capability of this plan already covers it",
+    );
+    const applied = allow(true);
+    expect(
+      ceilingOps(preview).map((op) => ({ ...op, status: op.status === "planned" ? "applied" : op.status })),
+    ).toEqual(ceilingOps(applied));
+    expect([storedOf("multi-a"), storedOf("multi-b"), storedOf("multi-c")]).toEqual([[p], [p], [p]]);
+  });
+
+  it("allow --to contact --agent: an ordinary capability the executor lacks is planned, then written", () => {
+    fullAccessAgent("executor-ordinary");
+    const personA = person("Person A");
+    const chatA = chat();
+    const allow = (apply: boolean) =>
+      new PermissionsCommands().allow(
+        "executor-skills",
+        `contact:${personA.id}`,
+        "executor-ordinary",
+        "use:skill:review*,use:skill:review-one",
+        undefined,
+        undefined,
+        apply,
+        true,
+        chatA.id,
+      );
+    const preview = allow(false);
+    expect(storedOf("executor-ordinary")).toEqual([]);
+    expect(ceilingOps(preview).map((op) => op.status)).toEqual(["planned", "unchanged"]);
+    const applied = allow(true);
+    expect(ceilingOps(applied).map((op) => op.status)).toEqual(["applied", "unchanged"]);
+    expect(storedOf("executor-ordinary")).toEqual(["use:skill:review*"]);
+  });
+
+  it("a batch --apply refuses promises no write in its preview, in either order, and writes nothing", () => {
+    for (const [agentId, caps] of [
+      ["refused-skill-first", "use:skill:read-doc,admin:system:reports"],
+      ["refused-admin-first", "admin:system:reports,use:skill:read-doc"],
+    ]) {
+      fullAccessAgent(agentId);
+      const allow = (apply: boolean) =>
+        new PermissionsCommands().allow(
+          `p-${agentId}`,
+          `agent:${agentId}`,
+          undefined,
+          caps,
+          undefined,
+          undefined,
+          apply,
+          true,
+        );
+      const preview = allow(false);
+      const ops = preview.operations.filter((op) => op.kind === "agent-profile");
+      // Nothing in the preview is promised as a write: the ordinary skill is blocked with the reason, the named admin
+      // entry is kept behind break-glass with the operator's way to ask for it.
+      expect(preview.operations.some((op) => op.status === "planned")).toBe(false);
+      const skill = ops.find((op) => op.capability === "use:skill:read-doc");
+      expect(skill?.status).toBe("blocked");
+      expect(skill?.message).toContain("FULL_ACCESS_APPROVAL_REQUIRED");
+      const admin = ops.find((op) => op.capability === "admin:system:reports");
+      expect(admin?.status).toBe("unchanged");
+      expect(admin?.message).toContain("ravi permissions request full-access");
+      expect(preview.nextCommand).toBeUndefined();
+      // The approval rule holds: the apply is refused before any write.
+      expect(contractError(() => allow(true)).code).toBe("FULL_ACCESS_APPROVAL_REQUIRED");
+      expect(storedOf(agentId)).toEqual([]);
+    }
+  });
+
+  it("an agent that does not exist stops the plan before any write, in the preview and the apply", () => {
+    fullAccessAgent("present-agent");
+    for (const apply of [false, true]) {
+      const error = contractError(() =>
+        new PermissionsCommands().allow(
+          "present-and-absent",
+          "agent:present-agent,agent:absent-agent",
+          undefined,
+          "use:skill:read-doc",
+          undefined,
+          undefined,
+          apply,
+          true,
+        ),
+      );
+      expect(error.code).toBe("AGENT_NOT_FOUND");
+      expect(storedOf("present-agent")).toEqual([]);
+    }
+  });
+
+  it("names both sources when an explicit wildcard and the full-access profile cover the capability", () => {
+    fullAccessAgent("two-sources", ["admin:system:*"]);
+    const preview = ensureAgentCeilingCapability({
+      agentId: "two-sources",
+      capability: cap("use", "skill", "paper"),
+      dryRun: true,
+    });
+    expect(preview.message).toContain("an explicit wildcard and the agent's full-access profile");
+    const applied = ensureAgentCeilingCapability({ agentId: "two-sources", capability: cap("use", "skill", "paper") });
+    expect(applied.message).toContain("an explicit wildcard and the agent's full-access profile");
+    expect(storedOf("two-sources")).toEqual(["admin:system:*", "use:skill:paper"]);
+  });
+
+  it("reports the effect of every ensure: write, covered, kept behind break-glass", () => {
+    withBreakGlass(cap("execute", "executable", "*"));
+    expect(ensureAgentCeilingCapability({ agentId: AGENT, capability: cap("use", "skill", "x") }).effect).toBe("write");
+    expect(ensureAgentCeilingCapability({ agentId: AGENT, capability: cap("use", "skill", "x") }).effect).toBe(
+      "covered",
+    );
+    expect(
+      ensureAgentCeilingCapability({ agentId: AGENT, capability: cap("execute", "executable", "ssh") }).effect,
+    ).toBe("kept-behind-break-glass");
+    // A spelling variant of a named entry is held back the same way, never stored.
+    for (const variant of [cap("Execute", "executable", "ssh"), cap("execute", "Executable", "ssh")]) {
+      const result = ensureAgentCeilingCapability({ agentId: AGENT, capability: variant });
+      expect(result.effect).toBe("kept-behind-break-glass");
+    }
+    expect(ceilingKeys()).toEqual(["execute:executable:*", "use:skill:x"]);
   });
 
   it("a full-access profile never counts as already covering: an explicit skill outlives leaving full-access", () => {
@@ -419,5 +602,8 @@ describe("which entries are named under a break-glass wildcard", () => {
     expect(namesUnderBreakGlass(cap("mutate", "system", "x"))).toBe(false);
     expect(namesUnderBreakGlass(cap("execute", "system", "x"))).toBe(false);
     expect(namesUnderBreakGlass(cap("admin", "executable", "x"))).toBe(false);
+    // Read as the break-glass classifier reads it.
+    expect(namesUnderBreakGlass(cap("Execute", "Executable", "ssh"))).toBe(true);
+    expect(namesUnderBreakGlass(cap(" admin ", "system", "users"))).toBe(true);
   });
 });

@@ -279,7 +279,7 @@ const permissionTargetReturnSchema = z.object({
 
 const permissionAllowOperationReturnSchema = z.object({
   kind: z.string(),
-  status: z.enum(["planned", "applied", "unchanged"]),
+  status: z.enum(["planned", "applied", "unchanged", "blocked"]),
   target: z.string().optional(),
   capability: z.string().optional(),
   message: z.string(),
@@ -1226,7 +1226,11 @@ interface PermissionConfirmation {
 
 interface PermissionAllowOperation {
   kind: string;
-  status: "planned" | "applied" | "unchanged";
+  /**
+   * `planned` in a preview means the apply writes it; `blocked` means it would, but `--apply` refuses the whole batch
+   * (break-glass needs the owner's approval), so nothing is written.
+   */
+  status: "planned" | "applied" | "unchanged" | "blocked";
   target?: string;
   capability?: string;
   message: string;
@@ -1260,6 +1264,21 @@ function buildPermissionAllowPlan(input: PermissionAllowInput): PermissionAllowP
   const force = input.force === true;
 
   ensureSupportedTargets(targets);
+  // Every agent the plan touches exists before anything is planned or written, so neither a preview nor a partial
+  // apply reaches an agent that is not there.
+  for (const agentId of dedupeStrings([
+    ...targets.filter((target) => target.type === "agent").map((target) => target.id),
+    ...agentCeilings,
+  ])) {
+    if (!dbGetAgent(agentId)) {
+      contractFail(op, "AGENT_NOT_FOUND", `Agent not found: ${agentId}`, {
+        asJson: input.asJson,
+        exitCode: CONTRACT_EXIT_USAGE,
+        details: { suggestedAction: "List agents with `ravi agents list`." },
+        diagnostic: errorDiagnostic(`Agent not found: ${agentId}`, { operation: op }),
+      });
+    }
+  }
   const contacts = resolveContactTargets(op, targets, input.asJson);
   const scopes =
     contacts.length > 0
@@ -1342,6 +1361,18 @@ function buildPermissionAllowPlan(input: PermissionAllowInput): PermissionAllowP
     }
   }
 
+  // A batch that carries break-glass is refused whole by `--apply` (above): its preview promises no write. What would be
+  // written once the owner approves stays visible, marked `blocked`.
+  if (!input.apply && breakGlass.length > 0) {
+    for (const [index, operation] of operations.entries()) {
+      if (operation.status !== "planned") continue;
+      operations[index] = {
+        ...operation,
+        status: "blocked",
+        message: `${operation.message} Blocked: --apply refuses this whole batch (FULL_ACCESS_APPROVAL_REQUIRED, break-glass: ${breakGlass.join(", ")}); nothing is written without the owner's approval.`,
+      };
+    }
+  }
   const changedCount = operations.filter((operation) => operation.status === "applied").length;
   const contactRefs = contacts.map((contact) => `contact:${contact.id}`);
   const agentRefs = dedupeStrings([
@@ -2974,27 +3005,22 @@ function planAgentCapabilityOperation(input: {
   // The preview asks the same ensure without writing, against the ceiling the apply will see at this item, so it
   // reports the same status and message as the apply will.
   const planned = input.plannedCeilings.get(input.agentId) ?? [];
-  let preview: ReturnType<typeof ensureAgentCeilingCapability> | null = null;
-  try {
-    preview = ensureAgentCeilingCapability({
-      agentId: input.agentId,
-      capability: input.capability,
-      dryRun: true,
-      plannedCapabilities: planned,
-    });
-  } catch {
-    // no-cause: the only throw is a missing agent; its preview keeps the generic line and the apply reports it.
-    preview = null;
-  }
-  if (preview?.effect === "write") {
+  // The agent exists: the plan checked every agent before planning.
+  const preview = ensureAgentCeilingCapability({
+    agentId: input.agentId,
+    capability: input.capability,
+    dryRun: true,
+    plannedCapabilities: planned,
+  });
+  if (preview.effect === "write") {
     input.plannedCeilings.set(input.agentId, [...planned, input.capability]);
   }
   input.operations.push({
     kind: input.kind ?? "agent-profile",
-    status: preview && preview.effect !== "write" ? "unchanged" : "planned",
+    status: preview.effect === "write" ? "planned" : "unchanged",
     target: `agent:${input.agentId}`,
     capability,
-    message: preview?.message ?? "Would ensure agent runtime ceiling includes this capability.",
+    message: preview.message,
   });
 }
 
