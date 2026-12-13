@@ -1,5 +1,5 @@
 import { describe, expect, it, spyOn } from "bun:test";
-import { serve } from "bun";
+import { serve, which } from "bun";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
@@ -16,7 +16,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, delimiter, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
 import { buildChannelsPm2StartArgs, buildDaemonPm2StartArgs } from "../../daemon-stdin.js";
 import { resolveManagedRuntimeTargetFromPackageRoot } from "../../managed-runtime.js";
 import {
@@ -85,6 +85,7 @@ function createSourceUpdateScenario(
   const checkout = join(root, "checkout");
   const globalRoot = join(root, "global", "node_modules", "ravi.bot");
   const bin = join(root, "bin");
+  if (bin.includes(delimiter)) throw new Error("Source update fixture needs a single PATH entry");
   const stateDir = join(root, "state");
   const pm2Calls = join(root, "pm2-calls");
   const pm2Snapshot = join(root, "pm2.json");
@@ -207,9 +208,17 @@ writeFileSync(snapshotPath, JSON.stringify(entries));
 `,
   );
 
+  // A detached supervisor can outlive cleanup. Once the stub disappears a late
+  // jlist must fail, even when the caller has PM2 installed next to Bun.
+  for (const tool of ["bash", "cp", "git", "mkdir", "ps", "sh", "which"]) {
+    const executable = which(tool);
+    if (!executable) throw new Error(`Source update fixture requires ${tool}`);
+    symlinkSync(executable, join(bin, tool));
+  }
   const env: NodeJS.ProcessEnv = {
     ...process.env,
-    PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`,
+    PATH: bin,
+    RAVI_PM2_EXECUTABLE: join(bin, "bun"),
     RAVI_REPO: checkout,
     PM2_HOME: join(root, "pm2-home"),
     RAVI_STATE_DIR: stateDir,
@@ -224,6 +233,7 @@ writeFileSync(snapshotPath, JSON.stringify(entries));
     stateDir,
     pm2Calls,
     pm2Snapshot,
+    env,
     run(...args: string[]) {
       return spawnSync("bun", ["src/cli/index.ts", "update", "--next", ...args], {
         cwd: process.cwd(),
@@ -431,6 +441,23 @@ describe("update command helpers", () => {
     expect(
       buildSourceUpdateOutcome({ sourceRoot: "/srv/ravi", channel: "next", pathCli: null, globalInstalls: [] }),
     ).toEqual({ cliUpdated: false, pathCli: null, staleInstalls: [], warnings: [] });
+  });
+
+  it("cannot fall through to a host PM2 when the source update supervisor outlives cleanup", () => {
+    const scenario = createSourceUpdateScenario({ managedProcesses: true });
+    const bin = dirname(scenario.pathRavi);
+    let path: string;
+    try {
+      const target = resolveManagedRuntimeTargetFromPackageRoot(scenario.checkout)!;
+      const supervisor = buildManagedRuntimeRebindSupervisorInvocation(target, [], scenario.env);
+      path = supervisor.env.PATH!;
+      expect(scenario.env.PATH).toBe(bin);
+      expect(path).toBe(bin);
+      expect(which("pm2", { PATH: path })).toBe(join(bin, "pm2"));
+    } finally {
+      scenario.cleanup();
+    }
+    expect(which("pm2", { PATH: path })).toBeNull();
   });
 
   // Runs the real CLI against a git fixture: this is the scenario from the bug

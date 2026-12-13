@@ -2,6 +2,7 @@ import { errorDiagnostic } from "../utils/error-diagnostic.js";
 import {
   ContractError,
   CONTRACT_EXIT_ERROR,
+  CONTRACT_EXIT_POLICY,
   CONTRACT_EXIT_USAGE,
   contractDryRun,
   contractFail,
@@ -9,6 +10,7 @@ import {
 } from "../cli/agent-contract.js";
 import { describeUnavailableDependency } from "./composition.js";
 import { RAVI_APP_REFUSALS, isRaviAppRefusalCode } from "./refusal.js";
+import { APP_COMMAND_OUTSIDE_PACKAGE, APP_COMMAND_OUTSIDE_PACKAGE_HINT } from "./store/command-paths.js";
 import { RaviAppError, type RaviAppRunResult } from "./types.js";
 
 const APP_OPERATION_FAILED_MESSAGE = "Ravi app operation failed.";
@@ -101,6 +103,22 @@ export function enforceRaviAppRunResult(result: RaviAppRunResult, asJson: boolea
         details: { retryable: true, suggestedAction: "Inspect provider health and retry" },
       },
       diagnostic: errorDiagnostic("Ravi app permission provider failed.", { operation: "apps run" }),
+    });
+  }
+
+  // A store app whose command names a file outside its approved copy (spec apps/store, "Discovery and run"). The
+  // refusal is policy (exit 3) and its next step is fixed: the text is Ravi's own and names no host path.
+  if (result.errorCode === APP_COMMAND_OUTSIDE_PACKAGE) {
+    const headline = "Ravi app runs a file outside its approved copy.";
+    contractFail("apps run", APP_COMMAND_OUTSIDE_PACKAGE, headline, {
+      asJson,
+      exitCode: CONTRACT_EXIT_POLICY,
+      details: { suggestedAction: APP_COMMAND_OUTSIDE_PACKAGE_HINT },
+      // The terminal prints the cause, not the next step: the cause carries the code and the fix, so a text caller
+      // sees both (JSON carries them as `code` and `suggestedAction` too).
+      diagnostic: errorDiagnostic(`${APP_COMMAND_OUTSIDE_PACKAGE}: ${APP_COMMAND_OUTSIDE_PACKAGE_HINT}`, {
+        operation: "apps run",
+      }),
     });
   }
 
