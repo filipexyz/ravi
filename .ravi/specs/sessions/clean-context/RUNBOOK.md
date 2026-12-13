@@ -35,9 +35,9 @@ The automatic review dispatch runs reviewers as the agent named by `handoffs.rev
    - Follow the brief in the first message: what to review (PR, SHA), the findings format and how to deliver.
    - You do not orchestrate: do not open threads, do not delegate, do not create crons. Do the review.
    - Do not edit the PR, comment on it or push. Read, prove, write the findings to a file and deliver with `ravi sessions report`.
-   - Do not run the whole suite on this machine; only focused tests, if needed.
+   - Review statically by default. Follow the external isolation and trusted tooling requirements in `quality/state-boundary`. Report missing evidence and stay static whenever a prerequisite is missing.
    - Verdict per SHA: MERGEABLE or NOT MERGEABLE, with stable IDs (B1… blocking, N1… non-blocking), file:line, proof and the fix asked.
    ```
 
-2. Register it: `ravi agents create reviewer ~/ravi/reviewer`. It needs no route. Review threads run as this agent, with its own permissions, so give it what a reviewer needs (read, focused tests) and nothing the author's session does not hold, or the dispatch falls back to a clean context.
+2. Register it: `ravi agents create reviewer ~/ravi/reviewer`. It needs no route. Review threads run as this agent, with its own permissions, so give it what a reviewer needs (read and report) and nothing the author's session does not hold, or the dispatch falls back to a clean context.
 3. Optional: point the dispatch at another agent with `ravi settings set handoffs.review.agent <agent>`, or set it to `off` to start reviewers with a clean context.
