@@ -1684,24 +1684,24 @@ export function buildTaskSessionLink(task: TaskRecord): {
   };
 }
 
+/** Read the configured recipient without requiring that the session is online. */
+export function taskReportDestination(task: TaskRecord, event: TaskEvent): string | null {
+  const kind = toTaskReportEvent(event.type);
+  if (!kind) return null;
+  const latest = dbListAssignments(task.id)[0];
+  if (!resolveTaskReportEvents(latest?.reportEvents ?? task.reportEvents).includes(kind)) return null;
+  return latest?.reportToSessionName?.trim() || task.reportToSessionName?.trim() || null;
+}
+
 export async function reportTaskEvent(
   task: TaskRecord,
   event: TaskEvent,
   publish: typeof publishTaskSessionPrompt = publishTaskSessionPrompt,
 ): Promise<string | null> {
   const reportEvent = toTaskReportEvent(event.type);
-  if (!reportEvent) {
-    return null;
-  }
-
-  const latestAssignment = dbListAssignments(task.id)[0] ?? null;
-  const reportToSessionName = latestAssignment?.reportToSessionName?.trim() || task.reportToSessionName?.trim() || null;
-  const reportEvents = resolveTaskReportEvents(latestAssignment?.reportEvents ?? task.reportEvents);
-
-  if (!reportToSessionName || !reportEvents.includes(reportEvent)) {
-    return null;
-  }
-
+  const reportToSessionName = taskReportDestination(task, event);
+  if (!reportEvent || !reportToSessionName) return null;
+  const latestAssignment = dbListAssignments(task.id)[0];
   const profile = resolveTaskProfileForTask(task);
   const sourceSessionName = task.assigneeSessionName?.trim() || event.sessionName?.trim() || task.id;
   const resolvedReportToSessionName = resolveTaskReportToSessionName(reportToSessionName, {
@@ -2387,17 +2387,23 @@ export function getTaskActor(): { actor?: string; agentId?: string; sessionName?
   };
 }
 
-export async function emitTaskEvent(
-  task: TaskRecord,
-  event: TaskEvent,
-  options: { report?: false | typeof publishTaskSessionPrompt } = {},
-): Promise<void> {
+/** The watcher journals topic handoff separately from the per-event automation claims. */
+export async function publishTaskEvent(task: TaskRecord, event: TaskEvent, beforePublish?: () => void) {
   const payload = buildTaskEventPayload(task, event);
-  await nats.emit(`${TASK_EVENT_PREFIX}.${task.id}.event`, payload as unknown as Record<string, unknown>);
+  await nats.emit(
+    `${TASK_EVENT_PREFIX}.${task.id}.event`,
+    payload as unknown as Record<string, unknown>,
+    beforePublish ? { beforePublish } : undefined,
+  );
+  return payload;
+}
 
-  if (options.report !== false && toTaskReportEvent(event.type)) {
+export async function emitTaskEvent(task: TaskRecord, event: TaskEvent): Promise<void> {
+  const payload = await publishTaskEvent(task, event);
+
+  if (toTaskReportEvent(event.type)) {
     try {
-      await reportTaskEvent(task, event, options.report);
+      await reportTaskEvent(task, event);
     } catch (error) {
       log.warn("Failed to publish task report", {
         taskId: task.id,
@@ -3706,10 +3712,33 @@ export function blockTask(
   };
 }
 
+type TerminalJournal = {
+  guard: () => void;
+  record: (task: TaskRecord, event: TaskEvent, wasNoop: boolean) => void;
+};
+
+/** The transition and the durable event reference commit or roll back together.
+ * Document, workflow and network work stays outside this writer transaction. */
+function commitTerminal(
+  transition: typeof dbFailTask,
+  taskId: string,
+  input: TaskTerminalInput,
+  journal?: TerminalJournal,
+) {
+  if (!journal) return transition(taskId, input);
+  return getDb()
+    .transaction(() => {
+      const result = transition(taskId, input, journal.guard);
+      journal.record(result.task, result.event, !!result.wasNoop);
+      return result;
+    })
+    .immediate();
+}
+
 export function failTask(
   taskId: string,
   input: TaskTerminalInput,
-  beforeTransition?: () => void,
+  journal?: TerminalJournal,
 ): {
   task: TaskRecord;
   event: TaskEvent;
@@ -3722,7 +3751,7 @@ export function failTask(
   }
   assertTaskMutationAuthorized(existingTask, "fail", { verb: "fail" });
   const { profile } = ensureResolvedTaskProfile(existingTask, { persistMissingProfileId: true });
-  const result = dbFailTask(taskId, input, beforeTransition);
+  const result = commitTerminal(dbFailTask, taskId, input, journal);
   const documentedTask = result.wasNoop
     ? result.task
     : syncRequiredTaskDocumentAfterRuntimeEvent(result.task, profile, result.event);
@@ -3738,7 +3767,7 @@ export function failTask(
 export async function completeTask(
   taskId: string,
   input: TaskTerminalInput,
-  beforeTransition?: () => void,
+  journal?: TerminalJournal,
 ): Promise<{
   task: TaskRecord;
   event: TaskEvent;
@@ -3752,7 +3781,7 @@ export async function completeTask(
   assertTaskMutationAuthorized(existingTask, "done", { verb: "complete" });
   assertTaskActorMatchesAssignment(taskId, input, "complete");
   const { profile } = ensureResolvedTaskProfile(existingTask, { persistMissingProfileId: true });
-  const result = dbCompleteTask(taskId, input, beforeTransition);
+  const result = commitTerminal(dbCompleteTask, taskId, input, journal);
   const documentedTask = result.wasNoop
     ? result.task
     : syncRequiredTaskDocumentAfterRuntimeEvent(result.task, profile, result.event);

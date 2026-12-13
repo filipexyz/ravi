@@ -2,7 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 
 import { nats } from "../nats.js";
 import { dbListTaskEvents } from "../tasks/task-db.js";
-import { getDb } from "../router/router-db.js";
+import { runWithContext } from "../cli/context.js";
+import { createRuntimeContext } from "../runtime/context-registry.js";
+import { resolveRequesterContextIdFor } from "../runtime/delegated-requester.js";
+import { createContact } from "../contacts.js";
+import { AGENT_IDENTITY_AUTHORITY_MODE } from "../permissions/agent-identity-permissions-provider.js";
+import { dbCreateAgent, getDb } from "../router/router-db.js";
 import { runCloudTaskDispatch } from "../cli/cloud-task-dispatch.js";
 import { dbSetLibraryAgentOrigin } from "../library/agents-db.js";
 import {
@@ -384,4 +389,63 @@ it("checks each durable cloud claim field independently", () => {
     expect(() => dbClaimCloudTaskDispatch({ ...claim, [key]: "other" })).toThrow("binding");
     expect(dbGetCloudTaskDispatch(claim.taskId)?.idempotencyKey).toBe(original.idempotencyKey);
   }
+});
+
+it("returns the registered run when progress emission fails", async () => {
+  const fake = createFakeCloudConsole();
+  const task = newTask();
+  const d = deps(fake);
+  const emit = spyOn(nats, "emit").mockRejectedValue(new Error("disconnected"));
+  try {
+    const outcome = await capture(() =>
+      runCloudTaskDispatch(
+        { task, agentId: "triage", informSession: "dev-main", actor: "tester", execute: true, asJson: true },
+        { openSession: d.openSession, findLibraryAgent: d.findLibraryAgent },
+      ),
+    );
+    expect(outcome.error).toBeUndefined();
+    expect(JSON.parse(outcome.lines.join("\n"))).toMatchObject({
+      cloudRun: { id: "run_1" },
+      localProgress: "applied",
+      localEmission: "failed",
+      task: { status: "in_progress" },
+    });
+    expect(fake.runs.size).toBe(1);
+    expect(dbGetCloudTaskDispatch(task.id)?.runId).toBe("run_1");
+    expect(dbListTaskEvents(task.id).filter((e) => e.type === "task.progress")).toHaveLength(1);
+  } finally {
+    emit.mockRestore();
+  }
+});
+
+it("binds the paid start to the verified requester before retrying the fake Console", async () => {
+  const agentId = "requester-test";
+  dbCreateAgent({ id: agentId, cwd: stateDir! });
+  const task = createTask({ title: "Check", instructions: "Inspect", createdByAgentId: agentId }).task;
+  const fake = createFakeCloudConsole();
+  fake.lostResponses.push({ method: "POST", path: "/runs", times: 1 });
+  const turns = ["5511900077881", "5511900077882"].map((phone) => {
+    const contact = createContact({ phone, name: "Example" });
+    const context = createRuntimeContext({
+      kind: "turn-runtime",
+      agentId,
+      metadata: {
+        actorPrincipal: `contact:${contact.id}`,
+        actorResolution: "resolved",
+        actor: { actorType: "contact", contactId: contact.id },
+        authorityMode: AGENT_IDENTITY_AUTHORITY_MODE,
+        turnProvenance: { origin: "human" },
+      },
+    });
+    expect(resolveRequesterContextIdFor(context)).toBe(context.contextId);
+    return { agentId, context };
+  });
+  const prepared = await prepareCloudTaskDispatch({ task, agentId: "triage", informSession: "dev-main" }, deps(fake));
+  const start = (i: number) => runWithContext(turns[i]!, () => executeCloudTaskDispatch(prepared));
+  await expect(start(0)).rejects.toThrow();
+  expect(dbGetCloudTaskDispatch(task.id)?.state).toBe("pending");
+  await expect(start(1)).rejects.toThrow("binding");
+  expect(fake.writes()).toHaveLength(1);
+  expect((await start(0)).id).toBe("run_1");
+  expect(fake.runs.size).toBe(1);
 });

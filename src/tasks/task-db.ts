@@ -1759,6 +1759,15 @@ export function dbMarkTaskAcceptedForSession(
     .immediate();
 }
 
+export function dbGetTaskEvent(taskId: string, eventId: number): TaskEvent {
+  ensureTaskSchema();
+  const row = getDb()
+    .query("SELECT * FROM task_events WHERE task_id=? AND id=?")
+    .get(taskId, eventId) as TaskEventRow | null;
+  if (!row) throw new Error("Missing task event for pending delivery");
+  return rowToEvent(row);
+}
+
 export function dbListTaskEvents(taskId: string, limit = 100): TaskEvent[] {
   ensureTaskSchema();
   const db = getDb();

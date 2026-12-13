@@ -203,3 +203,9 @@ the workspace and renders templates outside the writer transaction. Before
 materializing the session it MUST recheck executor exclusion, task snapshot,
 assignment, launch plan, readiness, agent and worker identity, target authority
 and report destination under the writer lock.
+
+For a watched cloud termination, the durable task event and its pending
+publication reference MUST commit together. An interrupted watcher resumes
+the stored event by task and event ID. Completion and failure share this
+contract. The watcher checks ownership and suspension after connecting
+to the event broker and before claiming automation work.

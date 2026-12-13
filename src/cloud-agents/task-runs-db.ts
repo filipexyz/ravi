@@ -86,6 +86,14 @@ function db(): Database {
       );
       CREATE INDEX IF NOT EXISTS idx_cloud_agent_task_runs_state ON cloud_agent_task_runs(state);
       CREATE INDEX IF NOT EXISTS idx_cloud_agent_task_runs_task ON cloud_agent_task_runs(task_id);
+      CREATE TABLE IF NOT EXISTS cloud_agent_task_terminal (
+        run_id TEXT PRIMARY KEY REFERENCES cloud_agent_task_runs(run_id) ON DELETE CASCADE,
+        status TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        prompt TEXT NOT NULL,
+        event_id INTEGER,
+        pending_json TEXT
+      );
       CREATE TABLE IF NOT EXISTS cloud_agent_task_dispatches (
         task_id TEXT PRIMARY KEY,
         attempt INTEGER NOT NULL,
@@ -243,7 +251,7 @@ export function dbSetCloudTaskRunStatus(
 ) {
   db()
     .prepare(
-      "UPDATE cloud_agent_task_runs SET status = ?, last_error = ?, updated_at = ? WHERE run_id = ? AND state='active'",
+      "UPDATE cloud_agent_task_runs SET status = COALESCE((SELECT status FROM cloud_agent_task_terminal t WHERE t.run_id=cloud_agent_task_runs.run_id),?), last_error = ?, updated_at = ? WHERE run_id = ? AND state='active'",
     )
     .run(status, lastError, now, runId);
 }
@@ -277,6 +285,61 @@ export function dbRecordRelayedApproval(runId: string, approvalId: string, lease
   if (!changed.changes) throw new Error("Cloud approval lease lost or approval already relayed");
 }
 
+// A null plan has no committed transition yet. An empty plan proves every
+// local step succeeded. Store only bounded presentation text, never a raw run.
+export type TerminalEffect =
+  | { kind: "topic" | "automations"; taskId: string; eventId: number }
+  | { kind: "origin"; session: string; report: boolean }
+  | { kind: "report"; session: string };
+
+export interface TerminalResult {
+  status: string;
+  summary: string;
+  prompt: string;
+}
+export interface TerminalDelivery extends TerminalResult {
+  eventId: number | null;
+  pending: TerminalEffect[] | null;
+}
+
+export function dbGetTerminalDelivery(runId: string): TerminalDelivery | null {
+  const row = db()
+    .query("SELECT status,summary,prompt,event_id,pending_json FROM cloud_agent_task_terminal WHERE run_id=?")
+    .get(runId) as (TerminalResult & { event_id: number | null; pending_json: string | null }) | null;
+  if (!row) return null;
+  return {
+    status: row.status,
+    summary: row.summary,
+    prompt: row.prompt,
+    eventId: row.event_id,
+    pending: row.pending_json === null ? null : JSON.parse(row.pending_json),
+  };
+}
+
+/** Two GETs can finish out of order. The first terminal observation wins. */
+export function dbFreezeTerminalResult(runId: string, result: TerminalResult) {
+  db()
+    .query(`INSERT INTO cloud_agent_task_terminal(run_id,status,summary,prompt)
+    SELECT run_id,?,?,? FROM cloud_agent_task_runs WHERE run_id=? AND state='active'
+    ON CONFLICT(run_id) DO NOTHING`)
+    .run(result.status, result.summary, result.prompt, runId);
+}
+
+/** The caller checks suspension and ownership under the same write lock.
+ * CAS prevents a delayed writer from putting a completed effect back. */
+export function dbSaveTerminalPlan(
+  runId: string,
+  eventId: number | null,
+  previous: TerminalEffect[] | null,
+  pending: TerminalEffect[],
+) {
+  const changed = db()
+    .query(`UPDATE cloud_agent_task_terminal SET event_id=?,pending_json=?
+    WHERE run_id=? AND pending_json IS ? AND (event_id IS NULL OR event_id=?)`)
+    .run(eventId, JSON.stringify(pending), runId, previous === null ? null : JSON.stringify(previous), eventId);
+  if (!changed.changes) throw new Error("Cloud terminal plan changed");
+}
+
 /** A crash before finish/inform must not make an ACK eligible. Fence stale owners. */
 export function dbClaimCloudDelivery(runId: string, now = Date.now()): string | null {
   const lease = randomUUID();
@@ -304,9 +367,16 @@ export function dbFinishCloudDelivery(runId: string, lease: string, status: stri
       .query(`UPDATE cloud_agent_task_runs SET delivery_lease=NULL,lease_until=NULL,
     state=CASE WHEN ? IS NULL THEN 'active' ELSE 'delivered' END,
     status=COALESCE(?,status),delivered_at=?,updated_at=?,delivery_proof=CASE WHEN ? IS NOT NULL THEN 1 END
-    WHERE run_id=? AND state='active' AND delivery_lease=? AND lease_until>?`)
-      .run(status, status, status === null ? null : now, now, status, runId, lease, now).changes > 0
+    WHERE run_id=? AND state='active' AND delivery_lease=? AND lease_until>?
+      AND (? IS NULL OR EXISTS (SELECT 1 FROM cloud_agent_task_terminal t
+        WHERE t.run_id=cloud_agent_task_runs.run_id AND t.status=? AND t.pending_json='[]'))`)
+      .run(status, status, status === null ? null : now, now, status, runId, lease, now, status, status).changes > 0
   );
+}
+
+/** Discard the quoted output as soon as handoff proof is durable. */
+export function dbClearTerminalDelivery(runId: string) {
+  db().query("DELETE FROM cloud_agent_task_terminal WHERE run_id=? AND pending_json='[]'").run(runId);
 }
 
 export function dbMarkCloudTaskRunAcknowledged(runId: string, now = Date.now()): void {

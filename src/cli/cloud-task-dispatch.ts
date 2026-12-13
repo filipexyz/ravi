@@ -12,6 +12,7 @@ import {
   prepareCloudTaskDispatch,
   type CloudTaskDispatchDeps,
 } from "../cloud-agents/task-dispatch.js";
+import { logger } from "../utils/logger.js";
 import type { CloudRun } from "../cloud-agents/types.js";
 import { getDb } from "../router/router-db.js";
 import { dbGetTask, dbListTaskDecisions } from "../tasks/task-db.js";
@@ -25,6 +26,7 @@ export interface CloudTaskDispatchCommandDeps extends CloudTaskDispatchDeps {
     task: TaskRecord;
     event: TaskEvent;
     localProgress?: "applied";
+    localEmission?: "published" | "failed";
   }>;
 }
 
@@ -33,6 +35,7 @@ export interface CloudTaskDispatchResult {
   task: TaskRecord;
   event: TaskEvent | null;
   localProgress: "applied" | "paused" | "already_in_progress" | "terminal";
+  localEmission: "published" | "failed" | "not_attempted";
   cloudRun: CloudRun;
 }
 
@@ -80,6 +83,7 @@ export async function runCloudTaskDispatch(
         task: marked.task,
         event: marked.event,
         localProgress: marked.localProgress ?? "applied",
+        localEmission: marked.localEmission ?? "not_attempted",
         cloudRun: run,
       };
       if (input.asJson) {
@@ -88,6 +92,8 @@ export async function runCloudTaskDispatch(
         console.log(`\n✓ Dispatched ${input.task.id} to the cloud`);
         console.log(`  Run:      ${run.id} (${run.status})`);
         console.log(`  Local:    ${result.task.status} (${result.localProgress})`);
+        if (result.localEmission === "failed")
+          console.log("  Local progress recorded, event publication failed. Do not restart this run.");
         console.log(`  Agent:    ${prepared.plan.library.ref} in ${prepared.plan.project}`);
         console.log(`  Result:   ${input.informSession ?? "ravi tasks show / ravi cloud runs show"}`);
         console.log(`  Follow:   ravi cloud runs follow ${run.id}`);
@@ -122,6 +128,16 @@ async function defaultMarkInProgress(input: { taskId: string; actor: string; mes
       };
     })
     .immediate();
-  if (result.event) await emitTaskEvent(result.task, result.event);
-  return result;
+  if (!result.event) return { ...result, localEmission: "not_attempted" as const };
+  try {
+    await emitTaskEvent(result.task, result.event);
+    return { ...result, localEmission: "published" as const };
+  } catch (error) {
+    logger.warn("Cloud run recorded but local progress publication failed", {
+      taskId: input.taskId,
+      eventId: result.event.id,
+      error,
+    });
+    return { ...result, localEmission: "failed" as const };
+  }
 }

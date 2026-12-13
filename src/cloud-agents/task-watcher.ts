@@ -5,7 +5,7 @@
  * started for tasks (`ravi tasks dispatch --cloud`); only while one is still
  * open does it call the Console. For each open run it:
  *
- * 1. reads the run (`GET runs/<id>`, which syncs it with the provider);
+ * 1. resumes a stored terminal observation or reads the run (`GET runs/<id>`);
  * 2. relays each new pending approval into the originating session as a
  *    `[System] Inform` carrying the approve and deny commands (once per
  *    approval);
@@ -25,7 +25,7 @@
 
 import { createHash } from "node:crypto";
 import { getDb } from "../router/router-db.js";
-import { dbGetTask, dbListTaskDecisions } from "../tasks/task-db.js";
+import { dbGetTask, dbGetTaskEvent, dbListTaskDecisions } from "../tasks/task-db.js";
 import { RUNTIME_TURN_ORIGIN_PROTOCOL, RUNTIME_TURN_ORIGIN_SCHEMA_VERSION } from "../runtime/turn-origin.js";
 import { isCloudAuthError } from "../cloud-auth/errors.js";
 import { publishSessionPrompt } from "../omni/session-stream.js";
@@ -33,6 +33,12 @@ import { logger } from "../utils/logger.js";
 import { openCloudAgentsSession, type CloudAgentsSession, type CloudAgentsSessionOptions } from "./client.js";
 import {
   dbClaimCloudDelivery,
+  dbGetTerminalDelivery,
+  dbFreezeTerminalResult,
+  dbSaveTerminalPlan,
+  dbClearTerminalDelivery,
+  type TerminalDelivery,
+  type TerminalEffect,
   dbOwnsCloudDelivery,
   dbRecordRelayedApproval,
   dbReconcileUnprovenDelivery,
@@ -302,6 +308,10 @@ export class CloudTaskWatcher {
       await this.acknowledge(session, row.runId, result);
       return;
     }
+    if (dbGetTerminalDelivery(row.runId)) {
+      await this.deliverTerminal(session, row, result);
+      return;
+    }
     let run: CloudRun;
     try {
       run = await session.client.getRun(row.runId);
@@ -313,24 +323,37 @@ export class CloudTaskWatcher {
         (error.code === "NOT_FOUND" || error.status === 404) &&
         row.installationId !== null
       ) {
-        await this.deliverTerminal(session, row, result, null);
+        const summary = `Cloud run ${row.runId} is no longer found on the Console for the login that started it.`;
+        dbFreezeTerminalResult(row.runId, {
+          status: "missing",
+          summary,
+          prompt: `[System] Inform: ${summary} Task ${row.taskId} is marked failed.`,
+        });
+        await this.deliverTerminal(session, row, result);
         return;
       }
       throw error;
     }
-    if (paused(row.taskId)) return;
     if (run.id !== row.runId) throw new Error("Cloud run identity mismatch");
-    dbSetCloudTaskRunStatus(row.runId, run.status);
-
     if (isTerminalCloudRunStatus(run.status)) {
-      await this.deliverTerminal(session, row, result, run);
+      dbFreezeTerminalResult(row.runId, {
+        status: run.status,
+        summary: taskSummary(run),
+        prompt: buildCloudRunResultInform(run, row.taskId),
+      });
+      await this.deliverTerminal(session, row, result);
       return;
     }
+    if (paused(row.taskId) || dbGetTerminalDelivery(row.runId)) return;
+    dbSetCloudTaskRunStatus(row.runId, run.status);
     const pending = run.approvals.filter((a) => a.status === "pending" && !row.relayedApprovals.includes(a.id));
     if (!pending.length) return;
     const lease = dbClaimCloudDelivery(row.runId);
     if (!lease) return;
-    const guard = () => assertDelivery(row, lease);
+    const guard = () => {
+      assertDelivery(row, lease);
+      if (dbGetTerminalDelivery(row.runId)) throw new Error("Approval superseded by terminal result");
+    };
     try {
       for (const approval of pending) {
         guard();
@@ -402,68 +425,54 @@ export class CloudTaskWatcher {
     }
   }
 
-  private async deliverTerminal(
-    session: CloudAgentsSession,
-    row: CloudTaskRun,
-    result: CloudTaskWatchTickResult,
-    run: CloudRun | null,
-  ) {
-    const status = run?.status ?? "missing";
-    const message = run
-      ? taskSummary(run)
-      : `Cloud run ${row.runId} is no longer found on the Console for the login that started it.`;
-    const outcome = status === "completed" ? "done" : "failed";
-    const event = [row.runId, "terminal", status];
+  private async deliverTerminal(session: CloudAgentsSession, row: CloudTaskRun, result: CloudTaskWatchTickResult) {
+    if (paused(row.taskId)) return;
     const lease = dbClaimCloudDelivery(row.runId);
     if (!lease) return;
     const guard = () => assertDelivery(row, lease);
+    const save = (eventId: number | null, previous: TerminalEffect[] | null, pending: TerminalEffect[]) => {
+      getDb()
+        .transaction(() => {
+          // A pause after a successful handoff stops the next effect, but
+          // must not erase the receipt for the one already handed off.
+          if (!dbOwnsCloudDelivery(row.runId, lease)) throw new Error("Cloud terminal lease lost");
+          dbSaveTerminalPlan(row.runId, eventId, previous, pending);
+        })
+        .immediate();
+    };
+    let status: string;
     try {
-      const input = { taskId: row.taskId, outcome, message } as const;
-      let reportMetadata: Record<string, unknown> = {};
-      if (this.options.finishTask) {
+      const frozen = dbGetTerminalDelivery(row.runId);
+      if (!frozen) throw new Error("Missing terminal observation");
+      status = frozen.status;
+      if (frozen.pending === null) await this.planTerminal(row, frozen, guard, save);
+      const plan = dbGetTerminalDelivery(row.runId);
+      if (!plan?.pending) throw new Error("Missing terminal delivery plan");
+      let remaining = plan.pending;
+      const perform = async (effect: TerminalEffect) => {
         guard();
-        await this.options.finishTask(input);
-      } else {
-        const { completeTask, emitTaskEvent, failTask, reportTaskEvent } = await import("../tasks/service.js");
-        const terminal = { actor: ACTOR, message };
-        const finished =
-          outcome === "done" ? await completeTask(row.taskId, terminal, guard) : failTask(row.taskId, terminal, guard);
-        guard();
-        if (finished.task.status !== outcome) throw new Error("Conflicting terminal task outcome");
-        if (!finished.wasNoop) {
-          // The terminal report is part of delivery, retried independently from task automations.
-          await emitTaskEvent(finished.task, finished.event, { report: false });
-          for (const related of finished.relatedEvents) {
-            await emitTaskEvent(related.task, related.event, {
-              report: (target, payload) =>
-                this.inform(
-                  target,
-                  [row.runId, "related", String(related.event.id)],
-                  String(payload.prompt),
-                  guard,
-                  payload,
-                ),
-            });
-          }
-        }
-        await reportTaskEvent(finished.task, finished.event, async (target, payload) => {
-          if (target === row.sessionName) {
-            reportMetadata = payload;
-            return;
-          }
-          await this.inform(target, event, String(payload.prompt), guard, payload);
-        });
+        await this.handoff(row, plan, effect, guard);
+        // No await between reading the current list and committing its
+        // reduction. Both recipient promises share this owner's progress.
+        const next = remaining.filter((item) => item !== effect);
+        save(plan.eventId, remaining, next);
+        remaining = next;
+      };
+      // Topic publication precedes the automation claims for that event.
+      // Independent sessions must not wait for one another's connection.
+      const recipients: TerminalEffect[] = [];
+      for (const effect of plan.pending) {
+        if (effect.kind === "origin" || effect.kind === "report") recipients.push(effect);
+        else await perform(effect);
       }
-      if (row.sessionName) {
-        const prompt = run
-          ? buildCloudRunResultInform(run, row.taskId)
-          : `[System] Inform: ${message} Task ${row.taskId} is marked failed.`;
-        await this.inform(row.sessionName, event, prompt, guard, reportMetadata);
-      }
+      const results = await Promise.allSettled(recipients.map(perform));
+      const failures = results.flatMap((r) => (r.status === "rejected" ? [r.reason] : []));
+      if (failures.length) throw new AggregateError(failures, "Cloud terminal recipient pending");
       getDb()
         .transaction(() => {
           guard();
-          if (!dbFinishCloudDelivery(row.runId, lease, status)) throw new Error("Cloud delivery lease expired");
+          if (!dbFinishCloudDelivery(row.runId, lease, status)) throw new Error("Cloud delivery incomplete");
+          dbClearTerminalDelivery(row.runId);
         })
         .immediate();
     } catch (error) {
@@ -472,8 +481,85 @@ export class CloudTaskWatcher {
     }
     result.delivered++;
     if (paused(row.taskId)) return;
-    if (run) await this.acknowledge(session, row.runId, result);
-    else dbMarkCloudTaskRunAcknowledged(row.runId);
+    if (status === "missing") dbMarkCloudTaskRunAcknowledged(row.runId);
+    else await this.acknowledge(session, row.runId, result);
+  }
+
+  private async planTerminal(
+    row: CloudTaskRun,
+    frozen: TerminalDelivery,
+    guard: () => void,
+    save: (eventId: number | null, previous: TerminalEffect[] | null, pending: TerminalEffect[]) => void,
+  ) {
+    const outcome = frozen.status === "completed" ? "done" : "failed";
+    guard();
+    if (this.options.finishTask) {
+      await this.options.finishTask({ taskId: row.taskId, outcome, message: frozen.summary });
+      save(null, null, row.sessionName ? [{ kind: "origin", session: row.sessionName, report: false }] : []);
+      return;
+    }
+    const { completeTask, failTask, taskReportDestination } = await import("../tasks/service.js");
+    const terminal = { actor: ACTOR, message: frozen.summary };
+    const pending: TerminalEffect[] = [];
+    const journal: NonNullable<Parameters<typeof failTask>[2]> = {
+      guard,
+      record(task, event, wasNoop) {
+        if (task.status !== outcome || event.type !== `task.${outcome}`)
+          throw new Error("Conflicting terminal task outcome");
+        if (!wasNoop) pending.push(...eventEffects(task.id, event.id));
+        // Read the configured name in the transition transaction. Resolution
+        // and profile rendering can fail and belong to the individual send.
+        const report = taskReportDestination(task, event);
+        if (report && report !== row.sessionName) pending.push({ kind: "report", session: report });
+        if (row.sessionName)
+          pending.push({ kind: "origin", session: row.sessionName, report: report === row.sessionName });
+        save(event.id, null, pending);
+      },
+    };
+    const finished =
+      outcome === "done" ? await completeTask(row.taskId, terminal, journal) : failTask(row.taskId, terminal, journal);
+    if (finished.relatedEvents.length) {
+      const related = finished.relatedEvents.flatMap(({ task, event }) => eventEffects(task.id, event.id));
+      save(finished.event.id, pending, [...related, ...pending]);
+    }
+  }
+
+  private async handoff(row: CloudTaskRun, plan: TerminalDelivery, effect: TerminalEffect, guard: () => void) {
+    const identity = [row.runId, "terminal", plan.status];
+    if (effect.kind === "origin") {
+      const metadata = effect.report
+        ? {
+            _taskRuntime: {
+              taskId: row.taskId,
+              kind: "report",
+              event: plan.status === "completed" ? "task.done" : "task.failed",
+            },
+          }
+        : {};
+      await this.inform(effect.session, identity, plan.prompt, guard, metadata);
+      return;
+    }
+    const taskId = effect.kind === "report" ? row.taskId : effect.taskId;
+    const eventId = effect.kind === "report" ? plan.eventId : effect.eventId;
+    const task = dbGetTask(taskId);
+    if (!task || eventId === null) throw new Error("Missing cloud task or event");
+    const event = dbGetTaskEvent(taskId, eventId);
+    if (effect.kind === "report") {
+      const { reportTaskEvent } = await import("../tasks/service.js");
+      const recipient = await reportTaskEvent(task, event, async (target, payload) => {
+        if (target !== effect.session) throw new Error("Cloud report destination changed");
+        await this.inform(target, identity, String(payload.prompt), guard, payload);
+      });
+      if (!recipient) throw new Error("Cloud report destination unavailable");
+    } else if (effect.kind === "topic") {
+      const { publishTaskEvent } = await import("../tasks/service.js");
+      guard();
+      await publishTaskEvent(task, event, guard);
+    } else {
+      const { executeTaskAutomationsForEvent } = await import("../tasks/automations.js");
+      guard();
+      await executeTaskAutomationsForEvent(task, event, guard);
+    }
   }
 
   /** `POST runs/<id>/delivered`; on failure the row stays `delivered` and only this is retried. */
@@ -503,6 +589,13 @@ export class CloudTaskWatcher {
       { ...options, beforePublish: guard },
     );
   }
+}
+
+function eventEffects(taskId: string, eventId: number): TerminalEffect[] {
+  return [
+    { kind: "topic", taskId, eventId },
+    { kind: "automations", taskId, eventId },
+  ];
 }
 
 function assertDelivery(row: CloudTaskRun, lease: string) {

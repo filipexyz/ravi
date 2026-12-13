@@ -201,7 +201,9 @@ runs a task as a cloud run of the local agent's Library definition.
   includes the recorded run and `localProgress`. A pause, existing progress
   or terminal task MUST return `paused`, `already_in_progress` or `terminal`
   respectively, with a null event. A new progress event returns `applied`.
-  No local assignment is created, so
+  A failed local progress publication MUST preserve the recorded run, event
+  and progress state. The CLI reports `localEmission` as `published`,
+  `failed` or `not_attempted`. No local assignment is created, so
   restart recovery and checkpoints never prompt a local session for it.
 - The idempotency key is claimed in `ravi.db` (`cloud_agent_task_dispatches`)
   before the Console is called. While the claim is pending (the start got no
@@ -225,12 +227,17 @@ runs a task as a cloud run of the local agent's Library definition.
 The daemon runs the cloud task watcher. Every 30 s it reads the open rows of
 `cloud_agent_task_runs`; with none it MUST NOT call the Console.
 
-For each open run it reads `runs/<id>`, then:
+For each active run without a terminal observation it reads `runs/<id>`.
+For a stored observation it resumes only the remaining local work.
 
 1. Each new pending approval is relayed once to the session as a
    `[System] Inform` carrying `ravi cloud runs approve <run> <approval>
    --execute` and the deny command, and told not to approve on its own.
-2. When the run ends a watcher takes a temporary exclusive
+2. The first terminal observation wins, including an initial authoritative
+   404. Persist the status, bounded summary and quoted result before any
+   terminal effect. Retry without another GET. A later 404 on ACK closes
+   delivery without replacing the frozen outcome or its publication IDs.
+   When the run ends a watcher takes a temporary exclusive
    two-minute lease on the active row. It marks the task `done` (completed) or `failed`
    (failed, stopped, budget exceeded) and the session gets a `[System] Inform`
    with cost, files, the Console link and the result quoted inside
@@ -266,6 +273,16 @@ For each open run it reads `runs/<id>`, then:
 - Terminal reports to a distinct configured session MUST also succeed before
   proof. A matching destination gets one result with report metadata.
   Retrying a failed handoff MUST NOT repeat the terminal transition.
+- The terminal transaction MUST record the event ID, pending event publication,
+  automation processing and configured recipients. Resume from that event
+  even if the task is already terminal. Topic handoff precedes automations,
+  which use the existing unique claim per automation and event.
+- A missing report session or a failed send MUST NOT prevent an independent
+  destination from receiving its notification. Record each completed handoff
+  individually. Recheck suspension before the next effect. A pause after a
+  successful handoff can preserve that receipt but MUST prevent final proof.
+  Only an empty pending list permits proof and removal of the frozen output.
+  An unresolved recipient keeps the run open without redirection.
 - Watcher notifications MUST use automation provenance, background admission,
   no borrowed approval origin, an after-response barrier and a stable message
   ID for the destination and event.
@@ -275,7 +292,11 @@ For each open run it reads `runs/<id>`, then:
 Overlapping ticks MUST NOT concurrently own a terminal delivery. A retry
 after publication uses the same ID. Transport deduplication only covers the
 stream window. A process crash after publish but before local persistence
-can repeat an inform outside that window.
+can repeat an inform outside that window. Core NATS topic publication
+is a handoff, without broker deduplication. A crash after handoff and before
+recording success can repeat the same logical event ID. Consumers must use
+that ID for deduplication. An already claimed automation is never blindly
+started again after an interruption.
 
 ## Acceptance Criteria
 

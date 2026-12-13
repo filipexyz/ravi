@@ -57,3 +57,6 @@
   and outcome one at a time. Test dispatch, done and fail permissions separately.
 - Local admission must preserve blocked tasks on refusal and recheck remote
   exclusion before worker session creation.
+- Exercise the terminal journal with the real task service, a recording
+  topic transport and an enabled task automation. Verify rollback, suspension,
+  ownership change and restart without a second child task.

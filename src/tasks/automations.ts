@@ -588,6 +588,7 @@ export async function executeTaskAutomation(
 export async function executeTaskAutomationsForEvent(
   task: TaskRecord,
   event: TaskEvent,
+  beforeClaim?: () => void,
 ): Promise<TaskAutomationExecutionResult[]> {
   const eventType = toAutomationEventType(event.type);
   if (!eventType) {
@@ -600,12 +601,14 @@ export async function executeTaskAutomationsForEvent(
   const results: TaskAutomationExecutionResult[] = [];
 
   for (const automation of automations) {
+    beforeClaim?.();
     try {
       const result = await executeTaskAutomation(automation, task, event);
       if (result) {
         results.push(result);
       }
     } catch (error) {
+      if (beforeClaim) throw error;
       log.error("Task automation execution failed", {
         automationId: automation.id,
         taskId: task.id,

@@ -63,3 +63,12 @@ owners:
 - Losing the reply for approval A before B appears preserves A's ID.
 - Concurrent start replies produce one progress event. A pause after POST
   returns the registered run without clearing the block.
+- Restart while either recipient is unavailable, then recover it. Verify one
+  handoff per confirmed destination and no ACK until both complete.
+- Interrupt after the terminal commit, after topic publication, and after an
+  automation. Recover a single task event ID and a single spawned follow-up.
+  Reject a terminal write if its pending publication cannot be recorded.
+- Remove the run after a failed send or a lost reply for success and failure.
+  Assert one GET, stable status, result and publication ID across restart.
+- With the fake Console, vary only the requester on retry and disconnect the
+  progress publisher after registration. Do not start another run.

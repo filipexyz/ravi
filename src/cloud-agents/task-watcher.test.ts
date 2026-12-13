@@ -2,15 +2,24 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 
 import { nats } from "../nats.js";
 import { getDb, dbCreateAgent } from "../router/router-db.js";
-import { getOrCreateSession } from "../router/sessions.js";
+import { getOrCreateSession, deleteSessionByName } from "../router/sessions.js";
 import { createTask, reportTaskProgress } from "../tasks/service.js";
-import { dbCompleteTask, dbGetTask, dbListTaskEvents } from "../tasks/task-db.js";
+import { createTaskAutomation, listTaskAutomationRuns } from "../tasks/automations.js";
+import {
+  dbCompleteTask,
+  dbGetTask,
+  dbListTaskEvents,
+  dbUnarchiveTask,
+  dbArchiveTask,
+  dbListChildTasks,
+} from "../tasks/task-db.js";
 import { publishSessionPromptWithRetry } from "../omni/session-stream.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { classifyRuntimeSessionStartLane } from "../runtime/session-pool.js";
 import { classifyTurnProvenance } from "../runtime/turn-provenance.js";
 import {
   dbClaimCloudDelivery,
+  dbGetTerminalDelivery,
   dbGetCloudTaskRun,
   dbHasOpenCloudTaskRuns,
   dbRecordCloudTaskRun,
@@ -340,25 +349,37 @@ function realDelivery(status: "completed" | "failed" | "missing", reportToSessio
     organizationId: "org-1",
   });
   const sent: Array<{ target: string; id?: string; payload: Record<string, unknown> & { prompt: string } }> = [];
-  const hooks: { beforeSend?: () => void; afterSend?: () => void } = {};
-  const watcher = new CloudTaskWatcher({
-    openSession: fakeCloudSessionOpener(fake),
-    publish: async (target, payload, options = {}) => {
-      hooks.beforeSend?.();
-      await publishSessionPromptWithRetry(async () => {
-        sent.push({ target, id: options.messageId, payload: { ...payload, prompt: String(payload.prompt) } });
-        hooks.afterSend?.();
-        return {};
-      }, options);
-    },
-  });
-  return { watcher, fake, task, sent, hooks };
+  const hooks: { beforeSend?: (target: string) => void; afterSend?: (target: string) => void } = {};
+  const restart = () =>
+    new CloudTaskWatcher({
+      openSession: fakeCloudSessionOpener(fake),
+      publish: async (target, payload, options = {}) => {
+        hooks.beforeSend?.(target);
+        await publishSessionPromptWithRetry(async () => {
+          sent.push({ target, id: options.messageId, payload: { ...payload, prompt: String(payload.prompt) } });
+          hooks.afterSend?.(target);
+          return {};
+        }, options);
+      },
+    });
+  return { watcher: restart(), restart, fake, task, sent, hooks };
 }
 
 describe("watcher through task service", () => {
   let restore: () => void;
+  const emitted: number[] = [];
+  let onTopic: (() => void) | undefined;
   beforeEach(() => {
-    const emit = spyOn(nats, "emit").mockResolvedValue(undefined);
+    emitted.length = 0;
+    onTopic = undefined;
+    const emit = spyOn(nats, "emit").mockImplementation(async (_topic, data, options) => {
+      options?.beforePublish?.();
+      const event = data.event as { type: string; id: number };
+      if (event.type === "task.done" || event.type === "task.failed") {
+        onTopic?.();
+        emitted.push(event.id);
+      }
+    });
     restore = () => emit.mockRestore();
   });
   afterEach(() => restore());
@@ -382,9 +403,12 @@ describe("watcher through task service", () => {
         const { watcher, task, sent } = realDelivery(status, target);
         expect(await watcher.tickOnce()).toMatchObject({ delivered: 1, errors: 0 });
         expect(dbGetTask(task.id)?.status).toBe(status === "completed" ? "done" : "failed");
-        expect(sent.map((s) => s.target)).toEqual(target === "regular" ? ["regular"] : ["reports", "regular"]);
+        expect(sent.map((s) => s.target).sort()).toEqual(target === "regular" ? ["regular"] : ["regular", "reports"]);
         expect(new Set(sent.map((s) => s.id)).size).toBe(sent.length);
-        expect(sent[0]!.payload._taskRuntime).toMatchObject({ taskId: task.id, kind: "report" });
+        expect(sent.find((s) => s.target === target)!.payload._taskRuntime).toMatchObject({
+          taskId: task.id,
+          kind: "report",
+        });
         for (const { payload, target, id } of sent) {
           expect(id).toMatch(/^cloud-watch:/);
           expect(classifyRuntimeSessionStartLane(target, payload)).toBe("background");
@@ -397,17 +421,144 @@ describe("watcher through task service", () => {
 
   it("retries a failed report without a second task transition", async () => {
     const { watcher, task, sent, fake, hooks } = realDelivery("completed", "reports");
-    hooks.afterSend = () => {
-      throw new Error("lost acknowledgement");
+    hooks.afterSend = (target) => {
+      if (target === "reports") throw new Error("lost acknowledgement");
     };
     expect(await watcher.tickOnce()).toMatchObject({ errors: 1, delivered: 0 });
     expect(fake.writes()).toHaveLength(0);
     delete hooks.afterSend;
     expect(await watcher.tickOnce()).toMatchObject({ acknowledged: 1 });
-    expect(sent.map((s) => s.target)).toEqual(["reports", "reports", "regular"]);
-    expect(sent[0]!.id).toBe(sent[1]!.id);
+    expect(sent.map((s) => s.target).sort()).toEqual(["regular", "reports", "reports"]);
+    expect(new Set(sent.filter((s) => s.target === "reports").map((s) => s.id)).size).toBe(1);
     expect(dbListTaskEvents(task.id).filter((e) => e.type === "task.done")).toHaveLength(1);
   });
+
+  it("delivers to the origin once while the report session is missing across restarts", async () => {
+    const { restart, task, fake, sent } = realDelivery("completed", "reports");
+    expect(deleteSessionByName("reports")).toBe(true);
+    for (let i = 0; i < 3; i++) {
+      expect(await restart().tickOnce()).toMatchObject({ errors: 1, acknowledged: 0 });
+      expect(sent.map((s) => s.target)).toEqual(["regular"]);
+      expect(fake.writes()).toHaveLength(0);
+      expect(dbGetTerminalDelivery("run_1")?.pending).toEqual([{ kind: "report", session: "reports" }]);
+    }
+    getOrCreateSession("agent:watcher-test:reports", "watcher-test", stateDir!, { name: "reports" });
+    expect(await restart().tickOnce()).toMatchObject({ acknowledged: 1 });
+    expect(sent.map((s) => s.target)).toEqual(["regular", "reports"]);
+    expect(dbGetTerminalDelivery("run_1")).toBeNull();
+    expect(dbGetTask(task.id)?.status).toBe("done");
+    expect(emitted).toHaveLength(1);
+  });
+
+  for (const unavailable of ["reports", "regular"]) {
+    it(`only repeats the unavailable recipient (${unavailable})`, async () => {
+      const { restart, sent, hooks, fake } = realDelivery("failed", "reports");
+      hooks.beforeSend = (target) => {
+        if (target === unavailable) throw new Error("offline");
+      };
+      for (let i = 0; i < 3; i++) expect(await restart().tickOnce()).toMatchObject({ acknowledged: 0 });
+      expect(sent).toHaveLength(1);
+      expect(sent[0]!.target).not.toBe(unavailable);
+      expect(fake.writes()).toHaveLength(0);
+      delete hooks.beforeSend;
+      expect(await restart().tickOnce()).toMatchObject({ acknowledged: 1 });
+      expect(sent.map((s) => s.target).sort()).toEqual(["regular", "reports"]);
+    });
+  }
+
+  for (const interruption of ["archive", "lease", "disconnect", "archive after topic", "after automation"] as const) {
+    it(`resumes one terminal event and one automation after ${interruption}`, async () => {
+      const { task, restart, sent, fake, hooks } = realDelivery("completed");
+      const automation = createTaskAutomation({
+        name: "completion",
+        eventTypes: ["task.done"],
+        titleTemplate: "Check result",
+        instructionsTemplate: "Inspect result",
+        inheritParentTask: true,
+      });
+      // The plan is written by the same transaction as task.done.
+      if (interruption === "archive" || interruption === "lease") {
+        const action =
+          interruption === "archive"
+            ? "UPDATE tasks SET archived_at=123 WHERE id=(SELECT task_id FROM cloud_agent_task_runs WHERE run_id=NEW.run_id)"
+            : "UPDATE cloud_agent_task_runs SET delivery_lease='replacement',lease_until=1 WHERE run_id=NEW.run_id";
+        getDb().exec(`CREATE TEMP TRIGGER interrupt_plan AFTER UPDATE ON cloud_agent_task_terminal
+          WHEN OLD.pending_json IS NULL BEGIN ${action}; END`);
+      }
+      if (interruption === "disconnect")
+        onTopic = () => {
+          throw new Error("NATS unavailable");
+        };
+      if (interruption === "archive after topic")
+        onTopic = () => {
+          dbArchiveTask(task.id, { actor: "tester", reason: "hold" });
+        };
+      if (interruption === "after automation")
+        hooks.beforeSend = () => {
+          throw new Error("recipient down");
+        };
+      expect(await restart().tickOnce()).toMatchObject({ delivered: 0, acknowledged: 0 });
+      expect(dbGetTask(task.id)?.status).toBe("done");
+      expect(fake.writes()).toHaveLength(0);
+      expect(sent).toHaveLength(0);
+      const id = dbListTaskEvents(task.id).find((e) => e.type === "task.done")!.id;
+      expect(dbGetTerminalDelivery("run_1")?.eventId).toBe(id);
+      expect(emitted).toHaveLength(
+        interruption === "archive after topic" || interruption === "after automation" ? 1 : 0,
+      );
+      if (dbGetTask(task.id)?.archivedAt) {
+        expect(await restart().tickOnce()).toMatchObject({ acknowledged: 0 });
+        dbUnarchiveTask(task.id, { actor: "tester" });
+      }
+      onTopic = undefined;
+      delete hooks.beforeSend;
+      expect(await restart().tickOnce()).toMatchObject({ delivered: 1, acknowledged: 1 });
+      await restart().tickOnce();
+      expect(emitted).toEqual([id]);
+      expect(listTaskAutomationRuns(automation.id)).toMatchObject([{ triggerEventId: id, status: "spawned" }]);
+      expect(dbListChildTasks(task.id)).toHaveLength(1);
+      expect(sent).toHaveLength(1);
+      expect(fake.writes()).toHaveLength(1);
+    });
+  }
+
+  it("rolls the terminal event back if journaling its emission fails", async () => {
+    const { restart, task, fake } = realDelivery("failed");
+    getDb().exec(`CREATE TEMP TRIGGER fail_plan BEFORE UPDATE ON cloud_agent_task_terminal
+      WHEN OLD.pending_json IS NULL BEGIN SELECT RAISE(ABORT,'journal unavailable'); END`);
+    expect(await restart().tickOnce()).toMatchObject({ errors: 1, acknowledged: 0 });
+    expect(dbGetTask(task.id)?.status).toBe("in_progress");
+    expect(dbListTaskEvents(task.id).some((e) => e.type === "task.failed")).toBe(false);
+    expect(fake.writes()).toHaveLength(0);
+    fake.runs.clear();
+    getDb().exec("DROP TRIGGER fail_plan");
+    expect(await restart().tickOnce()).toMatchObject({ acknowledged: 1 });
+    expect(emitted).toHaveLength(1);
+  });
+
+  for (const status of ["completed", "failed"] as const) {
+    for (const when of ["beforeSend", "afterSend"] as const) {
+      it(`keeps ${status} through a ${when} failure and a subsequent 404`, async () => {
+        const { restart, task, fake, hooks, sent } = realDelivery(status);
+        fake.runs.get("run_1")!.result = "Original result";
+        hooks[when] = () => {
+          throw new Error("interrupted");
+        };
+        expect(await restart().tickOnce()).toMatchObject({ acknowledged: 0, errors: 1 });
+        expect(fake.writes()).toHaveLength(0);
+        fake.runs.clear();
+        delete hooks[when];
+        expect(await restart().tickOnce()).toMatchObject({ delivered: 1, acknowledged: 1 });
+        expect(dbGetTask(task.id)?.status).toBe(status === "completed" ? "done" : "failed");
+        expect(dbGetCloudTaskRun("run_1")?.status).toBe(status);
+        expect(fake.requests.filter((r) => r.method === "GET" && r.path === "/runs/run_1")).toHaveLength(1);
+        expect(sent).toHaveLength(when === "afterSend" ? 2 : 1);
+        expect(new Set(sent.map((s) => s.id)).size).toBe(1);
+        expect(sent.every((s) => s.payload.prompt.includes("Original result"))).toBe(true);
+        expect(emitted).toHaveLength(1);
+      });
+    }
+  }
 
   for (const boundary of ["beforeSend", "afterSend"] as const) {
     it(`fences a lease takeover at ${boundary}`, async () => {
