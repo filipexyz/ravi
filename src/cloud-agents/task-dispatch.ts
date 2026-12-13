@@ -10,7 +10,11 @@
  * task in progress.
  */
 
-import { isCloudAuthError } from "../cloud-auth/errors.js";
+import { createHash } from "node:crypto";
+import { getDb } from "../router/router-db.js";
+import { requireRemoteTask } from "../tasks/service.js";
+import { getContext } from "../cli/context.js";
+import { resolveRequesterContextIdFor } from "../runtime/delegated-requester.js";
 import { dbGetLibraryAgentState } from "../library/agents-db.js";
 import { isLibraryNotFoundError, openLibrarySession } from "../library/client.js";
 import { parseLibraryRef } from "../library/refs.js";
@@ -26,8 +30,9 @@ import {
   CloudTaskDispatchActiveError,
   dbClaimCloudTaskDispatch,
   dbGetActiveCloudTaskRunForTask,
-  dbMarkCloudTaskDispatchFailed,
   dbMarkCloudTaskDispatchStarted,
+  dbGetCloudTaskDispatch,
+  dbGetCloudTaskRun,
   dbRecordCloudTaskRun,
   type CloudTaskDispatch,
 } from "./task-runs-db.js";
@@ -120,6 +125,7 @@ export async function prepareCloudTaskDispatch(
   const active = dbGetActiveCloudTaskRunForTask(task.id);
   if (active) throw taskRunActiveError(task.id, active.runId);
 
+  requireRemoteTask(task.id, "cloud");
   const open = deps.openSession ?? ((options: CloudAgentsSessionOptions) => openCloudAgentsSession(options));
   const explicitProject = input.project?.trim() || null;
   const session = await open({ project: explicitProject });
@@ -174,42 +180,75 @@ export async function executeCloudTaskDispatch(prepared: PreparedCloudTaskDispat
   const { plan, session } = prepared;
   let claim: CloudTaskDispatch;
   try {
-    claim = dbClaimCloudTaskDispatch(
-      {
-        taskId: plan.taskId,
-        agentId: plan.agentId,
-        sessionName: plan.informSession,
-        project: plan.project,
-        installationId: session.installationId,
-        organizationId: session.organizationId,
-      },
-      prepared.newIdempotencyKey ? { newKey: prepared.newIdempotencyKey } : {},
-    );
+    claim = getDb()
+      .transaction(() => {
+        const current = requireRemoteTask(plan.taskId, "cloud");
+        if (buildCloudTaskPrompt(current) !== prepared.body.prompt)
+          throw new Error("Cloud task changed after preparation");
+        const ctx = getContext()?.context;
+        const binding = createHash("sha256")
+          .update(
+            JSON.stringify([
+              prepared.body,
+              current.threadId,
+              current.updatedAt,
+              ctx?.agentId,
+              ctx?.sessionKey,
+              resolveRequesterContextIdFor(ctx),
+            ]),
+          )
+          .digest("hex");
+        return dbClaimCloudTaskDispatch(
+          {
+            binding,
+            taskId: plan.taskId,
+            agentId: plan.agentId,
+            sessionName: plan.informSession,
+            project: plan.project,
+            installationId: session.installationId,
+            organizationId: session.organizationId,
+          },
+          prepared.newIdempotencyKey ? { newKey: prepared.newIdempotencyKey } : {},
+        );
+      })
+      .immediate();
   } catch (error) {
     if (error instanceof CloudTaskDispatchActiveError) throw taskRunActiveError(plan.taskId, error.runId);
     throw error;
   }
-  let run: CloudRun;
-  try {
-    run = await session.client.startRun({ ...prepared.body, idempotencyKey: claim.idempotencyKey });
-  } catch (error) {
-    // An HTTP answer means the Console decided: the next dispatch may use a new key.
-    if (isCloudAuthError(error) && error.status !== undefined) {
-      dbMarkCloudTaskDispatchFailed(plan.taskId, claim.idempotencyKey);
-    }
-    throw error;
-  }
-  dbRecordCloudTaskRun({
-    runId: run.id,
-    taskId: plan.taskId,
-    agentId: plan.agentId,
-    sessionName: plan.informSession,
-    project: plan.project,
-    status: run.status,
-    installationId: session.installationId,
-    organizationId: session.organizationId,
-  });
-  dbMarkCloudTaskDispatchStarted(plan.taskId, claim.idempotencyKey, run.id);
+  // An HTTP error (including a proxy 5xx) does not prove that no run began.
+  const run = await session.client.startRun({ ...prepared.body, idempotencyKey: claim.idempotencyKey });
+  getDb()
+    .transaction(() => {
+      const current = dbGetCloudTaskDispatch(plan.taskId);
+      const recorded = dbGetCloudTaskRun(run.id);
+      if (
+        current?.idempotencyKey !== claim.idempotencyKey ||
+        (current.runId && current.runId !== run.id) ||
+        (recorded &&
+          (recorded.taskId !== plan.taskId ||
+            recorded.installationId !== session.installationId ||
+            recorded.organizationId !== session.organizationId ||
+            recorded.sessionName !== plan.informSession)) ||
+        (run.idempotencyKey !== undefined && run.idempotencyKey !== claim.idempotencyKey) ||
+        run.origin?.taskId !== plan.taskId ||
+        run.origin.sessionName !== plan.informSession ||
+        run.origin.installationId !== session.installationId
+      )
+        throw new Error("Cloud receipt identity mismatch");
+      dbRecordCloudTaskRun({
+        runId: run.id,
+        taskId: plan.taskId,
+        agentId: plan.agentId,
+        sessionName: plan.informSession,
+        project: plan.project,
+        status: run.status,
+        installationId: session.installationId,
+        organizationId: session.organizationId,
+      });
+      dbMarkCloudTaskDispatchStarted(plan.taskId, claim.idempotencyKey, run.id);
+    })
+    .immediate();
   return run;
 }
 

@@ -1,8 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
-import { dbGetCloudTaskRun, dbHasOpenCloudTaskRuns, dbRecordCloudTaskRun } from "./task-runs-db.js";
+import { classifyRuntimeSessionStartLane } from "../runtime/session-pool.js";
+import { classifyTurnProvenance } from "../runtime/turn-provenance.js";
 import {
+  dbClaimCloudDelivery,
+  dbGetCloudTaskRun,
+  dbHasOpenCloudTaskRuns,
+  dbRecordCloudTaskRun,
+} from "./task-runs-db.js";
+import {
+  cloudWatcherPublication,
   buildCloudApprovalInform,
   buildCloudRunResultInform,
   CloudTaskWatcher,
@@ -67,6 +75,25 @@ function record(
 }
 
 describe("cloud task watcher", () => {
+  it("sends automation through the background lane with a stable event ID", () => {
+    const event = ["r1", "terminal", "completed"];
+    const { payload, options } = cloudWatcherPublication("dm", event, "ok");
+    expect(classifyTurnProvenance({ prompt: payload })).toMatchObject({ origin: "system", background: true });
+    expect(classifyRuntimeSessionStartLane("dm", payload)).toBe("background");
+    expect(payload.deliveryBarrier).toBe("after_response");
+    expect(payload._turnOrigin.borrowApprovalOrigin).toBe(false);
+    expect(cloudWatcherPublication("dm", event, "retry").options).toEqual(options);
+    expect(cloudWatcherPublication("dm", ["r2", ...event], "ok").options).not.toEqual(options);
+  });
+  it("recovers an expired delivery claim before ACK", async () => {
+    const fake = createFakeCloudConsole({ runs: [fakeCloudRun({ id: "run_1", status: "completed", origin: ORIGIN })] });
+    record();
+    expect(dbClaimCloudDelivery("run_1", Date.now() - 180000)).toBeTruthy();
+    const { watcher, finished, informs } = setup(fake);
+    expect(await watcher.tickOnce()).toMatchObject({ delivered: 1, acknowledged: 1 });
+    expect(finished).toHaveLength(1);
+    expect(informs).toHaveLength(1);
+  });
   it("makes no Console call while nothing is open", async () => {
     const fake = createFakeCloudConsole();
     const { watcher, openSession } = setup(fake);

@@ -108,6 +108,14 @@ function db(): Database {
       database.exec("ALTER TABLE cloud_agent_task_runs ADD COLUMN installation_id TEXT");
     if (!columns.has("organization_id"))
       database.exec("ALTER TABLE cloud_agent_task_runs ADD COLUMN organization_id TEXT");
+    if (!columns.has("delivery_lease"))
+      database.exec("ALTER TABLE cloud_agent_task_runs ADD COLUMN delivery_lease TEXT");
+    if (!columns.has("lease_until")) database.exec("ALTER TABLE cloud_agent_task_runs ADD COLUMN lease_until INTEGER");
+    const dispatchColumns = database.prepare("PRAGMA table_info(cloud_agent_task_dispatches)").all() as {
+      name: string;
+    }[];
+    if (!dispatchColumns.some((c) => c.name === "binding"))
+      database.exec("ALTER TABLE cloud_agent_task_dispatches ADD COLUMN binding TEXT");
     ensured.add(database);
   }
   return database;
@@ -192,7 +200,7 @@ export function dbListOpenCloudTaskRuns(): CloudTaskRun[] {
 export function dbGetActiveCloudTaskRunForTask(taskId: string): CloudTaskRun | null {
   const row = db()
     .prepare(
-      "SELECT * FROM cloud_agent_task_runs WHERE task_id = ? AND state = 'active' ORDER BY created_at DESC LIMIT 1",
+      "SELECT * FROM cloud_agent_task_runs WHERE task_id = ? AND state != 'acknowledged' ORDER BY created_at DESC LIMIT 1",
     )
     .get(taskId) as Row | null;
   return row ? toRun(row) : null;
@@ -223,28 +231,36 @@ export function dbAddRelayedApprovals(runId: string, approvalIds: readonly strin
     .run(JSON.stringify(next), now, runId);
 }
 
-/**
- * Mark the result delivered. Returns false when another process already did
- * (the state moved on), so a result reaches the session once.
- */
-export function dbMarkCloudTaskRunDelivered(runId: string, status: string, now = Date.now()): boolean {
-  const result = db()
-    .prepare(
-      `UPDATE cloud_agent_task_runs SET state = 'delivered', status = ?, delivered_at = ?, updated_at = ?, last_error = NULL
-       WHERE run_id = ? AND state = 'active'`,
-    )
-    .run(status, now, now, runId);
-  return result.changes > 0;
+/** A crash before finish/inform must not make an ACK eligible. Fence stale owners. */
+export function dbClaimCloudDelivery(runId: string, now = Date.now()): string | null {
+  const lease = randomUUID();
+  const changed = db()
+    .query(`UPDATE cloud_agent_task_runs SET delivery_lease=?,lease_until=?
+    WHERE run_id=? AND state='active' AND (lease_until IS NULL OR lease_until<=?)`)
+    .run(lease, now + 120_000, runId, now);
+  return changed.changes ? lease : null;
 }
 
-/** The inform could not be sent: back to `active`, so the next tick tries again. */
-export function dbReopenCloudTaskRun(runId: string, lastError: string, now = Date.now()): void {
-  db()
-    .prepare(
-      `UPDATE cloud_agent_task_runs SET state = 'active', delivered_at = NULL, last_error = ?, updated_at = ?
-       WHERE run_id = ? AND state = 'delivered'`,
-    )
-    .run(lastError.slice(0, 500), now, runId);
+export function dbOwnsCloudDelivery(runId: string, lease: string): boolean {
+  return Boolean(
+    db()
+      .query(
+        "SELECT 1 FROM cloud_agent_task_runs WHERE run_id=? AND state='active' AND delivery_lease=? AND lease_until>?",
+      )
+      .get(runId, lease, Date.now()),
+  );
+}
+
+export function dbFinishCloudDelivery(runId: string, lease: string, status: string | null): boolean {
+  const now = Date.now();
+  return (
+    db()
+      .query(`UPDATE cloud_agent_task_runs SET delivery_lease=NULL,lease_until=NULL,
+    state=CASE WHEN ? IS NULL THEN 'active' ELSE 'delivered' END,
+    status=COALESCE(?,status),delivered_at=?,updated_at=?
+    WHERE run_id=? AND state='active' AND delivery_lease=?`)
+      .run(status, status, status === null ? null : now, now, runId, lease).changes > 0
+  );
 }
 
 export function dbMarkCloudTaskRunAcknowledged(runId: string, now = Date.now()): void {
@@ -323,9 +339,8 @@ export class CloudTaskDispatchActiveError extends Error {
 
 /**
  * The idempotency key for this dispatch, claimed before the Console is called
- * (one transaction): a pending claim keeps its key, so a retry or a concurrent
- * call starts the same run; after a run that ended (or a start the Console
- * answered with an error) the next dispatch gets a new key. Throws
+ * (one transaction): a matching pending claim keeps its key, so a retry or a concurrent
+ * call starts the same run; after a run that ended the next dispatch gets a new key. Throws
  * `CloudTaskDispatchActiveError` while the claimed run is still open here.
  */
 export function dbClaimCloudTaskDispatch(
@@ -336,6 +351,7 @@ export function dbClaimCloudTaskDispatch(
     project: string;
     installationId: string;
     organizationId: string | null;
+    binding?: string;
   },
   options: { newKey?: () => string; now?: number } = {},
 ): CloudTaskDispatch {
@@ -344,7 +360,21 @@ export function dbClaimCloudTaskDispatch(
   const newKey = options.newKey ?? (() => `ravi-task:${input.taskId}:${randomUUID()}`);
   const claim = database.transaction(() => {
     const current = dbGetCloudTaskDispatch(input.taskId);
-    if (current?.state === "pending") return current;
+    if (current?.state === "pending") {
+      const match = database
+        .query("SELECT 1 FROM cloud_agent_task_dispatches WHERE task_id=? AND binding=?")
+        .get(input.taskId, input.binding ?? null);
+      if (
+        !match ||
+        current.agentId !== input.agentId ||
+        current.sessionName !== input.sessionName ||
+        current.project !== input.project ||
+        current.installationId !== input.installationId ||
+        current.organizationId !== input.organizationId
+      )
+        throw new Error("Pending cloud dispatch binding changed or unavailable");
+      return current;
+    }
     if (current?.state === "started" && current.runId) {
       const run = dbGetCloudTaskRun(current.runId);
       if (run && run.state !== "acknowledged") throw new CloudTaskDispatchActiveError(current.runId);
@@ -372,6 +402,9 @@ export function dbClaimCloudTaskDispatch(
         now,
         now,
       );
+    database
+      .query("UPDATE cloud_agent_task_dispatches SET binding=? WHERE task_id=?")
+      .run(input.binding ?? null, input.taskId);
     return dbGetCloudTaskDispatch(input.taskId)!;
   });
   return claim.immediate();
@@ -387,23 +420,13 @@ function setDispatchState(
   db()
     .prepare(
       `UPDATE cloud_agent_task_dispatches SET state = ?, run_id = COALESCE(?, run_id), updated_at = ?
-       WHERE task_id = ? AND idempotency_key = ?`,
+       WHERE task_id = ? AND idempotency_key = ? AND state='pending'`,
     )
     .run(state, runId, now, taskId, idempotencyKey);
 }
 
 export function dbMarkCloudTaskDispatchStarted(taskId: string, idempotencyKey: string, runId: string): void {
   setDispatchState(taskId, idempotencyKey, "started", runId);
-}
-
-/** The Console answered the start with an error: no run for this key, the next dispatch gets a new one. */
-export function dbMarkCloudTaskDispatchFailed(taskId: string, idempotencyKey: string): void {
-  setDispatchState(taskId, idempotencyKey, "failed", null);
-}
-
-/** A pending claim whose run never showed up on the Console. */
-export function dbAbandonCloudTaskDispatch(taskId: string, idempotencyKey: string): void {
-  setDispatchState(taskId, idempotencyKey, "abandoned", null);
 }
 
 /** Claims whose start got no answer: the watcher looks for their run on the Console. */

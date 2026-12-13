@@ -13,6 +13,7 @@ import {
   type CloudTaskDispatchDeps,
 } from "../cloud-agents/task-dispatch.js";
 import type { CloudRun } from "../cloud-agents/types.js";
+import { getDb } from "../router/router-db.js";
 import type { TaskEvent, TaskRecord } from "../tasks/types.js";
 import { contractDryRun } from "./agent-contract.js";
 import { parseCloudBudget, withCloudAgentsContract } from "./cloud-agents-contract.js";
@@ -88,8 +89,14 @@ export async function runCloudTaskDispatch(
 }
 
 async function defaultMarkInProgress(input: { taskId: string; actor: string; message: string }) {
-  const { emitTaskEvent, reportTaskProgress } = await import("../tasks/service.js");
-  const result = reportTaskProgress(input.taskId, { actor: input.actor, message: input.message });
+  const { emitTaskEvent, reportTaskProgress, requireRemoteTask } = await import("../tasks/service.js");
+  const result = getDb()
+    .transaction(() => {
+      // The task may have been paused while the Console was starting the run.
+      requireRemoteTask(input.taskId, "cloud");
+      return reportTaskProgress(input.taskId, { actor: input.actor, message: input.message });
+    })
+    .immediate();
   await emitTaskEvent(result.task, result.event);
   return result;
 }

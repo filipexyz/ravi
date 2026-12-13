@@ -1,3 +1,6 @@
+import { getDb } from "../router/router-db.js";
+import { dbGetCloudTaskDispatch, dbGetActiveCloudTaskRunForTask } from "../cloud-agents/task-runs-db.js";
+import { assertNoVmAttempt, dispatchVmAttempt, type VmDispatch, type VmReceipt } from "./vm-executor.js";
 import { publishTaskDispatch, taskDispatchSessionKey } from "./dispatch-admission.js";
 import { getContext } from "../cli/context.js";
 import { resolveRequesterContextIdFor } from "../runtime/delegated-requester.js";
@@ -2768,13 +2771,19 @@ export async function queueTaskLaunch(
     throw new Error(`Task ${taskId} is already ready; dispatch it instead of arming a launch plan.`);
   }
   const resolvedInput = resolveDispatchTaskReportTarget(input);
+  assertLocalExecutor(taskId);
   const prepared = prepareTaskDispatchContext(task, resolvedInput, { materializeSession: false });
-  const launchPlan = dbSetTaskLaunchPlan(taskId, {
-    ...resolvedInput,
-    agentId: prepared.agentId,
-    sessionName: prepared.sessionName,
-    ...(prepared.worktree ? { worktree: prepared.worktree } : {}),
-  });
+  const launchPlan = getDb()
+    .transaction(() => {
+      assertLocalExecutor(taskId);
+      return dbSetTaskLaunchPlan(taskId, {
+        ...resolvedInput,
+        agentId: prepared.agentId,
+        sessionName: prepared.sessionName,
+        ...(prepared.worktree ? { worktree: prepared.worktree } : {}),
+      });
+    })
+    .immediate();
   const eventResult = dbAppendTaskEvent(
     taskId,
     "task.launch-planned",
@@ -3025,7 +3034,52 @@ async function buildDependencySatisfiedRelatedEvents(
   return relatedEvents;
 }
 
-export async function dispatchTask(
+function assertLocalExecutor(taskId: string) {
+  assertNoVmAttempt(taskId);
+  const cloud = dbGetCloudTaskDispatch(taskId);
+  if (cloud?.state === "pending" || dbGetActiveCloudTaskRunForTask(taskId)) {
+    throw new Error("Remote start pending or active. Reconcile before local dispatch.");
+  }
+}
+
+/** Called under the same writer lock that claims the remote attempt. No auto-resume here. */
+export function requireRemoteTask(taskId: string, executor: "vm" | "cloud"): TaskRecord {
+  const task = dbGetTask(taskId);
+  if (!task) throw new Error(`Task not found: ${taskId}`);
+  assertTaskMutationAuthorized(task, "dispatch", { verb: "delegate" });
+  assertTaskStartAllowed(task, "dispatch");
+  const { readiness, launchPlan, dependents } = getTaskDependencySurface(task);
+  if (
+    task.status !== "open" ||
+    !readiness.canStart ||
+    launchPlan ||
+    dbGetActiveAssignment(taskId) ||
+    dbListTaskDecisions(taskId).some((d) => d.status === "open")
+  ) {
+    throw new Error("Remote dispatch requires a ready task without a local assignment, plan or open decision");
+  }
+  const profile = resolveTaskProfileForTask(task);
+  if (executor === "cloud") assertNoVmAttempt(taskId);
+  else {
+    if (
+      profile.id !== "default" ||
+      task.parentTaskId ||
+      dependents.length ||
+      task.worktree ||
+      task.assigneeAgentId ||
+      task.assigneeSessionName
+    ) {
+      throw new Error("VM pilot requires an independent default-profile task");
+    }
+    if (dbGetCloudTaskDispatch(taskId)?.state === "pending" || dbGetActiveCloudTaskRunForTask(taskId)) {
+      throw new Error("Cloud dispatch already pending or active");
+    }
+  }
+  return task;
+}
+
+export function dispatchTask(taskId: string, input: VmDispatch): Promise<VmReceipt>;
+export function dispatchTask(
   taskId: string,
   input: DispatchTaskInput,
 ): Promise<{
@@ -3035,7 +3089,32 @@ export async function dispatchTask(
   sessionName: string;
   primaryArtifact: TaskProfileArtifactRef | null;
   dispatchSummary: string;
-}> {
+}>;
+export async function dispatchTask(taskId: string, input: DispatchTaskInput | VmDispatch) {
+  if ("executor" in input) {
+    if (input.executor !== "vm") throw new Error("Unknown task executor");
+    return dispatchVmAttempt(
+      input,
+      () => requireRemoteTask(taskId, "vm"),
+      (receipt) => {
+        const failed = receipt.outcome === "failed";
+        assertTaskMutationAuthorized(requireRemoteTask(taskId, "vm"), failed ? "fail" : "done", { verb: "finish" });
+        const finish = failed ? dbFailTask : dbCompleteTask;
+        finish(taskId, {
+          actor: "vm-executor",
+          message: `Public version check ${receipt.outcome} (run ${receipt.runId}, SHA-256 ${receipt.digest})`,
+        });
+      },
+    );
+  }
+  const admitted = getDb()
+    .transaction(() => admitLocalTask(taskId, input))
+    .immediate();
+  return publishLocalTask(admitted);
+}
+
+function admitLocalTask(taskId: string, input: DispatchTaskInput) {
+  assertLocalExecutor(taskId);
   const existingTask = dbGetTask(taskId);
   if (!existingTask) {
     throw new Error(`Task not found: ${taskId}`);
@@ -3097,6 +3176,30 @@ export async function dispatchTask(
       ),
     },
   );
+  return {
+    task,
+    assignment,
+    event,
+    resumeResult,
+    agentId,
+    sessionName,
+    sessionCwd,
+    worktree,
+    primaryArtifact,
+  };
+}
+
+async function publishLocalTask({
+  task,
+  assignment,
+  event,
+  resumeResult,
+  agentId,
+  sessionName,
+  sessionCwd,
+  worktree,
+  primaryArtifact,
+}: ReturnType<typeof admitLocalTask>) {
   const taskProfile = resolveTaskProfileForTask(task);
   const documentedTask = taskProfileRequiresTaskDocument(taskProfile)
     ? ensureRequiredTaskDocument(task, {
@@ -3122,7 +3225,7 @@ export async function dispatchTask(
             mode: "refresh-profile",
           });
         } catch (error) {
-          log.warn("Failed to attach the task observer binding", { taskId, sessionName, error });
+          log.warn("Failed to attach the task observer binding", { taskId: task.id, sessionName, error });
         }
       }
     }

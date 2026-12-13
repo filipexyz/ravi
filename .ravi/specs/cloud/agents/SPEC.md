@@ -202,8 +202,11 @@ runs a task as a cloud run of the local agent's Library definition.
 - The idempotency key is claimed in `ravi.db` (`cloud_agent_task_dispatches`)
   before the Console is called. While the claim is pending (the start got no
   answer), a retry or a concurrent `--execute` MUST send the same key, so the
-  Console replays the same run; an HTTP error releases it, and the next
-  dispatch gets a new key.
+  Console replays the same run. An HTTP error alone MUST NOT release the key.
+  The binding covers the request body, task revision and thread, dispatching
+  context, agent, destination, project, installation and organization. Missing
+  or changed bindings MUST stop a retry. An unresolved attempt needs manual
+  reconciliation when the Console cannot confirm it.
 - The session that gets the result is `--report-to`, else the dispatching
   session. `--report-to` MUST resolve to an existing session (name, key or
   chat id) before the brake, or dispatch fails with `REPORT_TARGET_NOT_FOUND`. The Console requires one: without it dispatch MUST fail with
@@ -223,14 +226,16 @@ For each open run it reads `runs/<id>`, then:
 1. Each new pending approval is relayed once to the session as a
    `[System] Inform` carrying `ravi cloud runs approve <run> <approval>
    --execute` and the deny command, and told not to approve on its own.
-2. When the run ended, the row is claimed (`active` -> `delivered`) before
-   anything is sent; the task is marked `done` (completed) or `failed`
+2. When the run ends a watcher takes a temporary exclusive
+   two-minute lease on the active row. It marks the task `done` (completed) or `failed`
    (failed, stopped, budget exceeded) and the session gets a `[System] Inform`
    with cost, files, the Console link and the result quoted inside
    `<result>...</result>` as untrusted text (tags inside the result are
    neutralized; cut at 12,000 characters).
-3. Then it calls `runs/<id>/delivered`. A failed task update or inform reopens
-   the claim for the next tick; a failed acknowledgement is retried without
+3. Only after finishing the task and handing off the inform may the lease
+   owner mark the row delivered and call `runs/<id>/delivered`. An expired
+   lease is recoverable. A failed task update or inform releases the lease
+   for the next tick. A failed acknowledgement is retried without
    delivering again. A run the Console no longer knows (404 for the login
    that started it) fails the task.
 
@@ -238,12 +243,21 @@ For each open run it reads `runs/<id>`, then:
   skipped, never polled or failed: the Console answers 404 for runs that login
   cannot see. A row without a recorded login only keeps the 404 as its error.
 - For each pending dispatch claim the watcher reads
-  `runs?origin=installation` and adopts the run with the claim's task id that
-  it does not know yet; a claim with no run after 15 minutes is abandoned.
+  `runs?origin=installation`. Adoption MUST require exactly one matching
+  echoed idempotency key, installation, task and session. Missing keys,
+  elapsed time and incomplete lists MUST NOT imply rejection.
+- Blocked or archived tasks and open decisions suspend active delivery.
+  A start reply MUST NOT clear a pause recorded during submission.
+- Watcher notifications MUST use automation provenance, background admission,
+  no borrowed approval origin, an after-response barrier and a stable message
+  ID for the destination and event.
 - Error text and file names from the run MUST be collapsed to one line and
   quoted inside `<result>` with the result.
 
-A result MUST be delivered at most once, also across overlapping ticks.
+Overlapping ticks MUST NOT concurrently own a terminal delivery. A retry
+after publication uses the same ID. Transport deduplication only covers the
+stream window. A process crash after publish but before local persistence
+can repeat an inform outside that window.
 
 ## Acceptance Criteria
 

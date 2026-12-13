@@ -197,6 +197,8 @@ export interface CloudRunOutcome {
 }
 
 export interface CloudRun {
+  /** Only an echoed attempt key can prove ownership of an uncertain start. */
+  idempotencyKey?: string;
   id: string;
   agentId: string;
   agentName: string;

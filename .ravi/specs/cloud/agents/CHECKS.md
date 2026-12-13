@@ -44,10 +44,14 @@ owners:
 - `tasks dispatch --cloud` MUST fail with `CLOUD_TASK_SESSION_REQUIRED` when no session gets the result.
 - `tasks dispatch --cloud` MUST fail with `REPORT_TARGET_NOT_FOUND` for an unknown `--report-to`, before the brake.
 - A retry after a lost start response, and two concurrent `--execute` calls, MUST start one run (same idempotency key).
-- The watcher MUST adopt the run of a pending dispatch claim from `runs?origin=installation`.
+- The watcher MUST require an exact attempt match in `runs?origin=installation`. A missing key, time or task id alone cannot resolve uncertainty.
 - The watcher MUST skip rows of another installation or organization without a Console call and without failing the task.
 - File names and error text MUST appear only inside `<result>`, one line each.
 - The watcher MUST make no Console call when no task run is open.
 - The watcher MUST relay each pending approval once with the approve command.
 - The watcher MUST deliver a terminal run once, mark the task done or failed, then acknowledge it.
 - A failed acknowledgement MUST be retried without delivering again.
+
+- A 503 MUST retain the start key. Retrying with a different budget or local session MUST fail before dispatch.
+- An expired pre-delivery lease MUST recover task completion before ACK.
+- Classifying a watcher publication into a regular session MUST yield system provenance and the background lane.

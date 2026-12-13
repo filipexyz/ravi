@@ -519,6 +519,7 @@ export function requireRun(value: unknown, consoleUrl: string): CloudRun {
   const error = objectValue(run.error);
   return {
     id: run.id,
+    ...(typeof run.idempotencyKey === "string" ? { idempotencyKey: run.idempotencyKey } : {}),
     agentId: stringOr(run.agentId, ""),
     agentName: stringOr(run.agentName, stringOr(run.agentId, "")),
     projectId: stringOr(run.projectId, ""),

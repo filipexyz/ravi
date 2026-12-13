@@ -2,7 +2,14 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 
 import { runCloudTaskDispatch } from "../cli/cloud-task-dispatch.js";
 import { dbSetLibraryAgentOrigin } from "../library/agents-db.js";
-import { completeTask, createTask, failTask, getTaskDetails, reportTaskProgress } from "../tasks/service.js";
+import {
+  dispatchTask,
+  completeTask,
+  createTask,
+  failTask,
+  getTaskDetails,
+  reportTaskProgress,
+} from "../tasks/service.js";
 import type { TaskRecord } from "../tasks/types.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import {
@@ -244,7 +251,7 @@ describe("tasks dispatch --cloud: one paid run per dispatch", () => {
     expect(fake.runs.size).toBe(1);
   });
 
-  it("a start the Console refused releases the key", async () => {
+  it("an ambiguous 503 keeps the key and blocks local materialization", async () => {
     const fake = createFakeCloudConsole();
     fake.failures.push({
       method: "POST",
@@ -256,9 +263,14 @@ describe("tasks dispatch --cloud: one paid run per dispatch", () => {
     const task = newTask();
     const newKey = keys();
     expect((await dispatch(fake, task, true, { newKey })).error).toBeDefined();
-    expect(dbGetCloudTaskDispatch(task.id)?.state).toBe("failed");
+    expect(dbGetCloudTaskDispatch(task.id)?.state).toBe("pending");
+    await expect(dispatchTask(task.id, { agentId: "triage", sessionName: "local-copy" })).rejects.toThrow(
+      "Remote start",
+    );
+    expect((await dispatch(fake, task, true, { newKey, budget: "10" })).error).toBeDefined();
+    expect(fake.writes()).toHaveLength(1);
     expect((await dispatch(fake, task, true, { newKey })).error).toBeUndefined();
-    expect(startKeys(fake)).toEqual(["key-1", "key-2"]);
+    expect(startKeys(fake)).toEqual(["key-1", "key-1"]);
   });
 
   it("the watcher adopts the run of a lost start, and a later dispatch is refused", async () => {
@@ -269,6 +281,9 @@ describe("tasks dispatch --cloud: one paid run per dispatch", () => {
     expect(dbGetCloudTaskRun("run_1")).toBeNull();
 
     const watcher = new CloudTaskWatcher({ openSession: fakeCloudSessionOpener(fake), informSession: async () => {} });
+    // A matching task id (even at the same time) cannot establish attempt identity.
+    expect(await watcher.tickOnce()).toMatchObject({ adopted: 0 });
+    fake.runs.get("run_1")!.idempotencyKey = "key-1";
     expect(await watcher.tickOnce()).toMatchObject({ adopted: 1 });
     const list = fake.requests.find((request) => request.method === "GET" && request.path === "/runs");
     expect(list?.query.get("origin")).toBe("installation");
@@ -284,7 +299,7 @@ describe("tasks dispatch --cloud: one paid run per dispatch", () => {
     expect(fake.runs.size).toBe(1);
   });
 
-  it("the watcher abandons a claim whose run never showed up", async () => {
+  it("a missing or truncated list never releases an uncertain claim", async () => {
     const fake = createFakeCloudConsole();
     const task = newTask();
     dbClaimCloudTaskDispatch(
@@ -300,8 +315,8 @@ describe("tasks dispatch --cloud: one paid run per dispatch", () => {
     );
     const watcher = new CloudTaskWatcher({ openSession: fakeCloudSessionOpener(fake) });
     expect(await watcher.tickOnce()).toMatchObject({ adopted: 0, errors: 0 });
-    expect(dbGetCloudTaskDispatch(task.id)?.state).toBe("abandoned");
+    expect(dbGetCloudTaskDispatch(task.id)?.state).toBe("pending");
     await dispatch(fake, task, true, { newKey: () => "new-key" });
-    expect(startKeys(fake)).toEqual(["new-key"]);
+    expect(startKeys(fake)).toEqual([]);
   });
 });
