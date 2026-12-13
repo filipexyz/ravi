@@ -1,5 +1,5 @@
 import { getDb } from "../router/router-db.js";
-import { dbGetCloudTaskDispatch, dbGetActiveCloudTaskRunForTask } from "../cloud-agents/task-runs-db.js";
+import { dbHasCloudAttemptForTask } from "../cloud-agents/task-runs-db.js";
 import { assertNoVmAttempt, dispatchVmAttempt, type VmDispatch, type VmReceipt } from "./vm-executor.js";
 import { publishTaskDispatch, taskDispatchSessionKey } from "./dispatch-admission.js";
 import { getContext } from "../cli/context.js";
@@ -3036,8 +3036,7 @@ async function buildDependencySatisfiedRelatedEvents(
 
 function assertLocalExecutor(taskId: string) {
   assertNoVmAttempt(taskId);
-  const cloud = dbGetCloudTaskDispatch(taskId);
-  if (cloud?.state === "pending" || dbGetActiveCloudTaskRunForTask(taskId)) {
+  if (dbHasCloudAttemptForTask(taskId)) {
     throw new Error("Remote start pending or active. Reconcile before local dispatch.");
   }
 }
@@ -3071,7 +3070,7 @@ export function requireRemoteTask(taskId: string, executor: "vm" | "cloud"): Tas
     ) {
       throw new Error("VM pilot requires an independent default-profile task");
     }
-    if (dbGetCloudTaskDispatch(taskId)?.state === "pending" || dbGetActiveCloudTaskRunForTask(taskId)) {
+    if (dbHasCloudAttemptForTask(taskId)) {
       throw new Error("Cloud dispatch already pending or active");
     }
   }

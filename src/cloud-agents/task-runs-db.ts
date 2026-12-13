@@ -116,7 +116,9 @@ function db(): Database {
     }[];
     if (!dispatchColumns.some((c) => c.name === "binding"))
       database.exec("ALTER TABLE cloud_agent_task_dispatches ADD COLUMN binding TEXT");
-    ensured.add(database);
+    // A surrounding dispatch may still roll back both CREATE and ALTER.
+    // Cache readiness only when the schema is already committed.
+    if (!database.inTransaction) ensured.add(database);
   }
   return database;
 }
@@ -194,6 +196,23 @@ export function dbListOpenCloudTaskRuns(): CloudTaskRun[] {
     .prepare("SELECT * FROM cloud_agent_task_runs WHERE state != 'acknowledged' ORDER BY created_at ASC")
     .all() as Row[];
   return rows.map(toRun);
+}
+
+/** Admission is read-only. Do not bootstrap remote tables during a local dispatch. */
+export function dbHasCloudAttemptForTask(taskId: string): boolean {
+  const database = getDb();
+  const tables = database
+    .query(
+      "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('cloud_agent_task_dispatches','cloud_agent_task_runs')",
+    )
+    .all() as { name: string }[];
+  return tables.some(({ name }) =>
+    name === "cloud_agent_task_dispatches"
+      ? !!database.query("SELECT 1 FROM cloud_agent_task_dispatches WHERE task_id=? AND state='pending'").get(taskId)
+      : !!database
+          .query("SELECT 1 FROM cloud_agent_task_runs WHERE task_id=? AND state!='acknowledged' LIMIT 1")
+          .get(taskId),
+  );
 }
 
 /** The run of a task that has not delivered its result yet, if any. */

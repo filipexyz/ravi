@@ -64,7 +64,9 @@ function attempt(taskId: string) {
 }
 
 export function assertNoVmAttempt(taskId: string) {
-  if (attempt(taskId))
+  const db = getDb();
+  if (!db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='task_vm_attempts'").get()) return;
+  if (db.query("SELECT 1 FROM task_vm_attempts WHERE task_id=?").get(taskId))
     throw new Error("Task already delegated to VM. Reconcile that attempt before local or cloud work.");
 }
 

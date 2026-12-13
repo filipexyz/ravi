@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 
+import { getDb } from "../router/router-db.js";
 import { runCloudTaskDispatch } from "../cli/cloud-task-dispatch.js";
 import { dbSetLibraryAgentOrigin } from "../library/agents-db.js";
 import {
@@ -94,6 +95,16 @@ function dispatch(
 }
 
 describe("tasks dispatch --cloud", () => {
+  it("does not cache schema preparation across a refused admission", () => {
+    const database = getDb();
+    const deny = database.transaction(() => {
+      expect(dbGetCloudTaskDispatch("not-started")).toBeNull();
+      throw new Error("admission refused");
+    });
+    expect(() => deny.immediate()).toThrow("admission refused");
+    expect(() => deny.immediate()).toThrow("admission refused");
+    expect(dbGetActiveCloudTaskRunForTask("not-started")).toBeNull();
+  });
   it("is braked: prints the plan and starts nothing", async () => {
     const fake = createFakeCloudConsole();
     const task = newTask();
