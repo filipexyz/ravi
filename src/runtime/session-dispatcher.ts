@@ -115,6 +115,7 @@ import {
   RUNTIME_RECOVERY_RESTART_LIMITS,
   STUCK_SESSION_RECLAIM_REASON,
 } from "./recovery-classification.js";
+import { failureNoticeSource } from "./failure-notice.js";
 import { formatUserFacingTurnFailure } from "./public-failure.js";
 import { PERSON_FAILURE_SENTENCES } from "./person-failure-sentence.js";
 import { isScheduledProviderCapacityRetry } from "./provider-capacity-retry.js";
@@ -2120,8 +2121,8 @@ export class RuntimeSessionDispatcher {
         restartStashedSession: ({ sessionName: stashedSessionName, reason, cutSource, cutToolName }) =>
           this.restartStashedSession(stashedSessionName, reason, { cutSource, cutToolName }),
         onToolBarrierReleased: (releasedSessionName) => this.releaseQueuedPromptsAfterTool(releasedSessionName),
-        holdForRuntimeCredential: ({ sessionName: heldSessionName, selection, userPrompt }) =>
-          this.credentialWaiter.arm(heldSessionName, selection, { userPrompt }),
+        holdForRuntimeCredential: ({ sessionName: heldSessionName, selection }) =>
+          this.credentialWaiter.arm(heldSessionName, selection),
         crashRecovery: this.options.crashRecovery,
       });
     } finally {
@@ -2535,7 +2536,7 @@ export class RuntimeSessionDispatcher {
       // stashed turn available for an explicit retry and never publish the
       // technical failure onto the session's user-facing response subject;
       // a chat user only gets a generic notice so the turn doesn't look hung.
-      if (prompt.source && isUserFacingPromptSource(prompt.source)) {
+      if (failureNoticeSource(prompt) && isUserFacingPromptSource(prompt.source)) {
         await nats
           .emit(`ravi.session.${sessionName}.response`, {
             response: formatUserFacingTurnFailure(RUNTIME_RECOVERY_EXHAUSTED_USER_MESSAGE),

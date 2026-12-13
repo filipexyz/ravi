@@ -3,6 +3,14 @@ import { writeCachedActorBinding } from "../cloud-auth/actor-bindings.js";
 import { configStore } from "../config-store.js";
 import { createContact } from "../contacts.js";
 import { nats } from "../nats.js";
+import { closeRouterDb, getDb } from "../router/router-db.js";
+import {
+  createFailureNotice,
+  failureNoticeSource,
+  observeFailureNoticeDelivery,
+  publishFailureNotice as publish,
+  recoverFailureNotices,
+} from "./failure-notice.js";
 import { getOrCreateSession } from "../router/sessions.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import type { RuntimeCrashRecoveryCoordinator } from "./crash-recovery.js";
@@ -15,7 +23,7 @@ import { inspectRuntimeCredentialPools } from "./credential-pool.js";
 import { RuntimeCredentialUnavailableError } from "./credential-unavailable.js";
 import { createQueuedRuntimeUserMessage } from "./delivery-queue.js";
 import { getRuntimeLiveState } from "./live-state.js";
-import type { RuntimeUserMessage } from "./host-session.js";
+import type { RuntimeMessageTarget, RuntimeUserMessage } from "./host-session.js";
 import * as runtimeRequestBuilder from "./runtime-request-builder.js";
 import { RuntimeSessionDispatcher } from "./session-dispatcher.js";
 import { startRuntimeSession } from "./session-launcher.js";
@@ -50,6 +58,122 @@ afterEach(async () => {
   mock.restore();
   await cleanupIsolatedRaviState(stateDir);
   stateDir = null;
+});
+
+describe("failure notices across runtime owners", () => {
+  function publishFailureNotice(
+    input: { source: RuntimeMessageTarget | undefined; provider: string; error: string; held?: boolean },
+    send: (id: string) => Promise<void>,
+  ) {
+    return publish(createFailureNotice(input.source, input.provider, input.error, input.held), send);
+  }
+  const failure = { provider: "first", source: SOURCE, error: "HTTP 503 Service unavailable" };
+  const sent = async (emitId: string) => {
+    responses.push({ emitId });
+  };
+  it("reserves once under contention, persists across restart and opens again on recovery", async () => {
+    const results = await Promise.all(Array.from({ length: 30 }, () => publishFailureNotice(failure, sent)));
+    expect(results.filter(Boolean)).toHaveLength(1);
+    observeFailureNoticeDelivery({ ...responses[0], status: "delivered" });
+    closeRouterDb();
+    expect(await publishFailureNotice({ ...failure, error: "Error: Connection error." }, sent)).toBe(false);
+    expect(await publishFailureNotice({ ...failure, error: "connect ECONNREFUSED 127.0.0.1:8080" }, sent)).toBe(false);
+    expect(
+      await publishFailureNotice({ ...failure, error: "You've hit your session limit - resets 4:20pm" }, sent),
+    ).toBe(false);
+    expect(
+      await publishFailureNotice({ ...failure, error: "You've hit your session limit - resets 5:20pm" }, sent),
+    ).toBe(false);
+    recoverFailureNotices("other", SOURCE);
+    expect(await publishFailureNotice(failure, sent)).toBe(false);
+    recoverFailureNotices(failure.provider, SOURCE);
+    expect(await publishFailureNotice(failure, sent)).toBe(true);
+    expect(responses).toHaveLength(2);
+  });
+
+  it("isolates accounts, instances, chats, threads and providers even when session names are reused", async () => {
+    for (const override of [
+      {},
+      { accountId: "other" },
+      { instanceId: "other" },
+      { chatId: "other" },
+      { threadId: "one" },
+      { threadId: "two" },
+      { channel: "other" },
+    ]) {
+      const input = { ...failure, source: { ...SOURCE, ...override } };
+      expect(await publishFailureNotice(input, sent)).toBe(true);
+      expect(await publishFailureNotice(input, sent)).toBe(false);
+    }
+    expect(await publishFailureNotice({ ...failure, provider: "second" }, sent)).toBe(true);
+  });
+
+  it("updates for intervention and actual queue disposition, not wording or oscillation", async () => {
+    const auth = { ...failure, error: "401 Unauthorized", held: true };
+    for (const input of [{ ...failure, held: true }, auth, auth, { ...failure, held: true }, failure, failure]) {
+      await publishFailureNotice(input, sent);
+    }
+    expect(responses).toHaveLength(3);
+    for (const error of ["local invariant A", "local invariant B", "local invariant A"])
+      await publishFailureNotice({ ...failure, error }, sent);
+    expect(responses).toHaveLength(5);
+    for (const error of ["HTTP 400 Bad Request", "HTTP 400 Bad Request"])
+      await publishFailureNotice({ ...failure, error }, sent);
+    expect(responses).toHaveLength(7);
+    expect(JSON.stringify(getDb().query("SELECT * FROM runtime_failure_notices").all())).not.toContain("invariant");
+  });
+
+  it("releases a failed send, ignores retryable, stale and contradictory receipts and bounds a missing receipt", async () => {
+    await expect(
+      publishFailureNotice(failure, async () => {
+        throw new Error("send failed");
+      }),
+    ).rejects.toThrow("send failed");
+    expect(await publishFailureNotice(failure, sent)).toBe(true);
+    const first = responses[0]!;
+    observeFailureNoticeDelivery({ ...first, status: "failed", retryable: true });
+    expect(await publishFailureNotice(failure, sent)).toBe(false);
+    observeFailureNoticeDelivery({ ...first, status: "failed", retryable: false });
+    expect(await publishFailureNotice(failure, sent)).toBe(true);
+    observeFailureNoticeDelivery({ ...first, status: "dropped" });
+    expect(await publishFailureNotice(failure, sent)).toBe(false);
+    getDb().run("UPDATE runtime_failure_notices SET expires_at=0");
+    expect(await publishFailureNotice(failure, sent)).toBe(true);
+    const latest = responses.at(-1)!;
+    observeFailureNoticeDelivery({ ...latest, status: "delivered" });
+    observeFailureNoticeDelivery({ ...latest, status: "failed" });
+    expect(await publishFailureNotice(failure, sent)).toBe(false);
+  });
+
+  it("trusts turn provenance, not the prompt text or a previous output address", async () => {
+    const human = {
+      source: { ...SOURCE, actorType: "contact" as const },
+      prompt: "[System] Execute: quoted by someone",
+    };
+    expect(failureNoticeSource(human)).toEqual(human.source);
+    for (const metadata of [
+      { source: undefined },
+      { _jobOutcome: { jobId: "job", status: "failed" } },
+      { _heartbeat: true },
+      { _trigger: true },
+      { _cron: true },
+      { _resumeStashedMessages: true },
+      { _sessionFollowup: true },
+      { _cliDestination: true },
+      {
+        _slackThreadLifecycle: {
+          requestId: "a",
+          eventType: "thread.complete",
+          parentSessionKey: "p",
+          childSessionKey: "c",
+        },
+      },
+    ]) {
+      const source = failureNoticeSource({ ...human, ...metadata });
+      expect(await publishFailureNotice({ ...failure, source }, sent)).toBe(false);
+    }
+    expect(responses).toHaveLength(0);
+  });
 });
 
 function exhaustedClaudeCredential(): string {
@@ -105,8 +229,8 @@ describe("a session whose start finds the credential pool empty", () => {
     expect(responses).toHaveLength(1);
     const notice = String(responses[0]!.response);
     // Portuguese, the reason and when it comes back (the reset is 3 days away), never the label.
-    expect(notice).toContain("Atingi o limite de uso do serviço de IA. Volto a responder em cerca de 3 dias.");
-    expect(notice).toContain("Sua mensagem fica guardada por até 4 horas e roda sozinha assim que o acesso voltar.");
+    expect(notice).toContain("Atingi o limite de uso do serviço de IA. O limite deve ser renovado em cerca de 3 dias.");
+    expect(notice).toContain("Sua mensagem está na fila por até 4 horas.");
     expect(notice).not.toContain("claude-oauth-internal-label");
     expect(runtimeEvents.find((event) => event.type === "turn.failed")).toMatchObject({ credentialHold: true });
 
@@ -221,6 +345,25 @@ describe("a session whose start finds the credential pool empty", () => {
     });
   }
 
+  it("holds each request but only notifies the originating conversation once across starts", async () => {
+    exhaustedClaudeCredential();
+    const dispatcher = heldDispatcher();
+    try {
+      for (const prompt of [
+        { prompt: "first", source: SOURCE },
+        { prompt: "another", source: SOURCE },
+        { prompt: "wake", _jobOutcome: { jobId: "j", status: "failed" }, source: SOURCE },
+        { prompt: "internal" },
+      ])
+        await dispatcher.handlePromptImmediate("main", prompt);
+      expect(runtimeEvents.filter((e) => e.type === "turn.failed")).toHaveLength(4);
+      expect(responses).toHaveLength(1);
+      expect(dispatcher.stashedMessages.get("main")).toHaveLength(4);
+    } finally {
+      dispatcher.stopPoolReclaimer();
+    }
+  });
+
   it("keeps every message sent while the failing start was running (none is lost)", async () => {
     exhaustedClaudeCredential();
     const dispatcher = heldDispatcher();
@@ -236,6 +379,7 @@ describe("a session whose start finds the credential pool empty", () => {
       String(message.message.content).split("\n").at(-1),
     );
     expect([...held].sort()).toEqual(["first", "second", "third"]);
+    expect(responses).toHaveLength(1);
     expect(dispatcher.credentialWaiter.has("main")).toBe(true);
     dispatcher.stopPoolReclaimer();
   });
@@ -297,7 +441,7 @@ describe("startRuntimeSession with an empty credential pool", () => {
       String(message.message.content).split("\n").at(-1),
     );
     expect(held).toEqual(["launch", "arrived during start"]);
-    expect(String(responses.at(-1)?.response)).toContain("Sua mensagem fica guardada por até 4 horas");
+    expect(String(responses.at(-1)?.response)).toContain("Sua mensagem está na fila por até 4 horas");
   });
 
   // The operator reading alone (their own direct chat) also reads why the start failed.
@@ -327,8 +471,7 @@ describe("startRuntimeSession with an empty credential pool", () => {
       });
       const notice = String(responses.at(-1)?.response);
       // What the person reads comes first, the wait notice included; the cause sits under it.
-      const person =
-        "⚠️ Atingi o limite de uso do serviço de IA. Tente de novo mais tarde. Sua mensagem fica guardada por até 4 horas e roda sozinha assim que o acesso voltar.";
+      const person = "⚠️ Sua mensagem está na fila por até 4 horas. Atingi o limite de uso do serviço de IA.";
       expect(notice).toBe(operator ? `${person}\nCausa: ${cause}` : person);
     },
   );
@@ -392,7 +535,7 @@ describe("who reads a failed start's cause, through the real dispatcher", () => 
     const notice = String(responses[0]!.response);
     const [personLine, ...operatorLines] = notice.split("\n");
     expect(personLine).toContain("Atingi o limite de uso do serviço de IA.");
-    expect(personLine).toContain("Sua mensagem fica guardada por até 4 horas");
+    expect(personLine).toContain("Sua mensagem está na fila por até 4 horas");
     if (cause) {
       expect(operatorLines).toHaveLength(1);
       expect(operatorLines[0]).toStartWith("Causa: No managed runtime credential could be resolved");

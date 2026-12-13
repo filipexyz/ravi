@@ -1,3 +1,4 @@
+import { publishFailureNotice, type FailureNotice } from "../runtime/failure-notice.js";
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
@@ -461,6 +462,7 @@ export async function projectChannelRuntimeEvent(input: {
   afterRecordEvent?: (state: ChannelBackendRuntimeState | undefined, manifest?: SlackAutomaticTerminalManifest) => void;
   /** Internal, owned inline recovery. Never accepted from a serialized channel request. */
   terminalRecovery?: ChannelTerminalRecoveryOptions;
+  failureNotice?: FailureNotice;
 }): Promise<KnownChannelRuntimeEvent[]> {
   const metadata = parseChannelBackendMetadata(input.metadata);
   const occurredAt = input.occurredAt ?? Date.now();
@@ -480,6 +482,7 @@ export async function projectChannelRuntimeEvent(input: {
       afterRecordEvent: input.afterRecordEvent,
       prepareTerminalManifest: input.prepareTerminalManifest,
       terminalRecovery: input.terminalRecovery,
+      failureNotice: input.failureNotice,
     });
     if (!recorded) return;
     projected.push(recorded.event);
@@ -778,6 +781,7 @@ interface RecordAndEmitInput {
   }) => SlackAutomaticTerminalManifest;
   afterRecordEvent?: (state: ChannelBackendRuntimeState | undefined, manifest?: SlackAutomaticTerminalManifest) => void;
   terminalRecovery?: ChannelTerminalRecoveryOptions;
+  failureNotice?: FailureNotice;
 }
 
 /** Preserve the recorded sequence and payload instead of rereading the later terminal row. */
@@ -993,7 +997,7 @@ async function recordAndEmit(
         const confirmation = await requester.emitOutput(envelope, context);
         return confirmation === undefined ? undefined : confirmation;
       };
-      try {
+      const handoff = async () => {
         if (input.terminalRecovery && output.target.channelKind === "slack") {
           await handoffTerminalOutputWithRecovery(output, emitOutput, {
             mayEmit: () => input.terminalRecovery!.mayRecover() && (!input.mayWrite || input.mayWrite() === true),
@@ -1001,6 +1005,14 @@ async function recordAndEmit(
           });
         } else {
           await emitOutput(output);
+        }
+      };
+      try {
+        // The terminal event, manifest and disposal remain per turn. Only the chat text coalesces.
+        if (output.kind === "safe_error" && input.failureNotice) {
+          await publishFailureNotice(input.failureNotice, handoff, output.outputId);
+        } else {
+          await handoff();
         }
       } catch (error) {
         // Notification failure retains precedence but never selects text retry

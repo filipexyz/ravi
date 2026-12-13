@@ -39,6 +39,7 @@ import { unlink } from "node:fs/promises";
 import { nats, flushNats as flushNatsConnection } from "./nats.js";
 import type { ResponseContentPart, ResponseMediaAttachment, ResponseMessage } from "./runtime/message-types.js";
 import { configStore } from "./config-store.js";
+import { observeFailureNoticeDelivery } from "./runtime/failure-notice.js";
 import { recordDeliveryTrace, recordPresenceTrace, recordResponseEmittedTrace } from "./session-trace/channel-trace.js";
 import { listRecentSessionEventsByType } from "./session-trace/session-trace-db.js";
 import { logger } from "./utils/logger.js";
@@ -2458,6 +2459,7 @@ export class Gateway {
         event.data && typeof event.data === "object" && !Array.isArray(event.data)
           ? (event.data as Record<string, unknown>)
           : {};
+      observeFailureNoticeDelivery(data);
       await this.handleDeliveryObservationEvent(sessionName, data);
     });
   }

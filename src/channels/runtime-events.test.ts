@@ -1,3 +1,4 @@
+import { createFailureNotice, publishFailureNotice } from "../runtime/failure-notice.js";
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { Database } from "bun:sqlite";
 import { getHistory } from "../db.js";
@@ -155,6 +156,35 @@ describe("channel runtime event projection", () => {
       state: "failed",
       lastSequence: 2,
     });
+  });
+
+  it("keeps a failed terminal and runtime notifications when another owner has already warned the conversation", async () => {
+    const metadata = await acceptedMetadata();
+    const outputs: ChannelOutputEnvelope[] = [];
+    const sinks = new ChannelRuntimeEventSinkRegistry();
+    const events: KnownChannelRuntimeEvent[] = [];
+    sinks.register(metadata.target, {
+      async emit(event) {
+        events.push(event);
+      },
+    });
+    unregisterOutput = channelOutputSinks.register(metadata.target, {
+      async emit(output) {
+        outputs.push(output);
+      },
+    });
+    const error = "HTTP 503 Service unavailable";
+    const failureNotice = createFailureNotice({ channel: "custom", accountId: "a", chatId: "c" }, "test", error);
+    await publishFailureNotice(failureNotice, async () => {});
+    await projectChannelRuntimeEvent({
+      metadata,
+      sinks,
+      failureNotice,
+      event: { type: "turn.failed", error, recoverable: false },
+    });
+    expect(outputs).toHaveLength(0);
+    expect(events.map((e) => e.kind)).toEqual(["turn.state_changed", "turn.terminal_output"]);
+    expect(dbGetChannelBackendRuntimeState(metadata.binding.turnId)?.state).toBe("failed");
   });
 
   it("commits failure before the first bootstrap notification can retire its owner", async () => {

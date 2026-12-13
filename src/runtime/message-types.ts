@@ -392,6 +392,11 @@ export interface PromptMessage {
 
 export type RuntimeLaunchPrompt = PromptMessage;
 
+/** A handoff or lifecycle event is internal even when it retains a human reply address. */
+export function isThreadControlPrompt(prompt: RuntimeLaunchPrompt): boolean {
+  return Boolean(prompt._thread || prompt._slackThreadLifecycle);
+}
+
 /** Trusted internal occurrence metadata; the consumer still validates its durable receipt. */
 export function isThreadAttentionPrompt(prompt: RuntimeLaunchPrompt): boolean {
   const meta = prompt._slackThreadLifecycle;

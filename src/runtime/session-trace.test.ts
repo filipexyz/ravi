@@ -68,14 +68,7 @@ import {
   pickRuntimeTurnAuthorityEnvelope,
 } from "./delivery-queue.js";
 import type { RuntimeHostStreamingSession, RuntimeMessageTarget, RuntimeUserMessage } from "./host-session.js";
-import {
-  classifyUserFacingRuntimeLimitFailure,
-  MAX_INACTIVITY_RECOVERIES,
-  resetInactivityRecoveryBudget,
-  resetUserFacingRuntimeLimitSuppressionsForTest,
-  runRuntimeEventLoop,
-  shouldSuppressUserFacingRuntimeLimitFailure,
-} from "./host-event-loop.js";
+import { MAX_INACTIVITY_RECOVERIES, resetInactivityRecoveryBudget, runRuntimeEventLoop } from "./host-event-loop.js";
 import type { ModelBrokerAttemptFeedback } from "./model-broker.js";
 import { registerModelBroker, unregisterModelBroker } from "./model-broker-registry.js";
 import {
@@ -597,14 +590,12 @@ describe("runtime session trace instrumentation", () => {
     getOrCreateSession(SESSION_KEY, AGENT_ID, stateDir ?? "/tmp");
     crashRecovery = new RuntimeCrashRecoveryCoordinator({ instanceId: "trace-test" });
     crashRecovery.start();
-    resetUserFacingRuntimeLimitSuppressionsForTest();
     natsEmitSpy = spyOn(nats, "emit").mockImplementation(async () => {});
   });
 
   afterEach(async () => {
     natsEmitSpy?.mockRestore();
     natsEmitSpy = undefined;
-    resetUserFacingRuntimeLimitSuppressionsForTest();
     if (crashRecovery.acceptingDeliveries) {
       crashRecovery.stopGracefully("test_cleanup");
     }
@@ -2924,7 +2915,9 @@ describe("runtime session trace instrumentation", () => {
     expect(error.outage.since).toBe(failedAt);
     expect(error.outage.nextRecheckAt).toBe(resetAt);
     // Chat text: Portuguese, the reason and when it comes back, never the label.
-    expect(error.publicMessage).toBe("Atingi o limite de uso do serviço de IA. Volto a responder em cerca de 3 dias.");
+    expect(error.publicMessage).toBe(
+      "Atingi o limite de uso do serviço de IA. O limite deve ser renovado em cerca de 3 dias.",
+    );
     expect(error.publicMessage).not.toContain("trace-secret-label");
   });
 
@@ -7121,107 +7114,42 @@ describe("runtime session trace instrumentation", () => {
     expect(responses).toEqual([operator ? `${sentence}\nCausa: ${rawError}\nTurno: turn-operator-failure` : sentence]);
   });
 
-  it("deduplicates user-facing provider session limit failures within the same reset window", () => {
-    const now = new Date("2026-06-16T15:56:00-03:00").getTime();
-    const scope = "codex:whatsapp:main:120363424772797713@g.us";
-    const error = "You've hit your session limit - resets 4:20pm (America/Sao_Paulo)";
-
-    const classified = classifyUserFacingRuntimeLimitFailure(error, now);
-    expect(classified?.kind).toBe("session_limit");
-    expect(classified?.windowKey).toContain("4:20pm");
-    expect(classified?.expiresAt ?? 0).toBeGreaterThan(now);
-
-    expect(shouldSuppressUserFacingRuntimeLimitFailure({ error, scope, now }).suppressed).toBe(false);
-    expect(shouldSuppressUserFacingRuntimeLimitFailure({ error, scope, now: now + 1_000 }).suppressed).toBe(true);
-    expect(
-      shouldSuppressUserFacingRuntimeLimitFailure({
-        error: "You've hit your session limit - resets 5:20pm (America/Sao_Paulo)",
-        scope,
-        now: now + 2_000,
-      }).suppressed,
-    ).toBe(false);
-    expect(
-      shouldSuppressUserFacingRuntimeLimitFailure({
-        error,
-        scope: "codex:whatsapp:main:other-chat",
-        now: now + 3_000,
-      }).suppressed,
-    ).toBe(false);
-  });
-
-  it("does not deduplicate ordinary provider failures that mention limits", () => {
-    const scope = "codex:whatsapp:main:120363424772797713@g.us";
-    const error = "Tool output exceeded the size limit.";
-
-    expect(classifyUserFacingRuntimeLimitFailure(error)).toBeUndefined();
-    expect(shouldSuppressUserFacingRuntimeLimitFailure({ error, scope }).suppressed).toBe(false);
-    expect(shouldSuppressUserFacingRuntimeLimitFailure({ error, scope }).suppressed).toBe(false);
-  });
-
-  it("deduplicates provider transport failures inside their own 15 minute window", () => {
-    const now = new Date("2026-10-27T10:36:00-03:00").getTime();
-    const scope = "pi:slack:ravi-hil:C123";
-    const error = "Error: Connection error.";
-
-    const classified = classifyUserFacingRuntimeLimitFailure(error, now);
-    expect(classified?.kind).toBe("transport");
-    expect(classified?.expiresAt).toBe(now + 15 * 60_000);
-
-    expect(shouldSuppressUserFacingRuntimeLimitFailure({ error, scope, now }).suppressed).toBe(false);
-    expect(shouldSuppressUserFacingRuntimeLimitFailure({ error, scope, now: now + 60_000 }).suppressed).toBe(true);
-    expect(shouldSuppressUserFacingRuntimeLimitFailure({ error, scope, now: now + 16 * 60_000 }).suppressed).toBe(
-      false,
-    );
-    expect(
-      shouldSuppressUserFacingRuntimeLimitFailure({
-        error,
-        scope: "pi:slack:ravi-hil:C999",
-        now: now + 1_000,
-      }).suppressed,
-    ).toBe(false);
-  });
-
-  it("deduplicates transport failures that differ only in endpoint details", () => {
-    const now = new Date("2026-10-27T10:36:00-03:00").getTime();
-    const scope = "pi:slack:ravi-hil:C123";
-
-    expect(
-      shouldSuppressUserFacingRuntimeLimitFailure({
-        error: "Error: connect ECONNREFUSED 127.0.0.1:443",
-        scope,
-        now,
-      }).suppressed,
-    ).toBe(false);
-    // Same outage, different port/endpoint text: still one unavailable notice.
-    expect(
-      shouldSuppressUserFacingRuntimeLimitFailure({
-        error: "Error: connect ECONNREFUSED 127.0.0.1:8443",
-        scope,
-        now: now + 60_000,
-      }).suppressed,
-    ).toBe(true);
-  });
-
-  it("keeps the session-limit window separate from the transport window", () => {
-    const now = new Date("2026-10-27T10:36:00-03:00").getTime();
-    const scope = "pi:slack:ravi-hil:C123";
-
-    const limit = classifyUserFacingRuntimeLimitFailure("You've hit your session limit - resets 4:20pm", now);
-    const transport = classifyUserFacingRuntimeLimitFailure("Error: Connection error.", now);
-
-    expect(limit?.kind).toBe("session_limit");
-    expect(transport?.kind).toBe("transport");
-    expect(transport?.expiresAt ?? 0).toBeLessThan(limit?.expiresAt ?? 0);
-    expect(
-      shouldSuppressUserFacingRuntimeLimitFailure({ error: "Error: Connection error.", scope, now }).suppressed,
-    ).toBe(false);
-    expect(
-      shouldSuppressUserFacingRuntimeLimitFailure({
-        error: "You've hit your session limit - resets 4:20pm",
-        scope,
-        now: now + 1_000,
-      }).suppressed,
-    ).toBe(false);
+  it("never leaks internal failures through the bound chat and never filters genuine assistant text", async () => {
+    const currentSource = attachSpeakingOutputChat();
+    const responses: unknown[] = [];
+    const emit = spyOn(nats, "emit").mockImplementation(async (topic: string, data: Record<string, unknown>) => {
+      if (topic.endsWith(".response")) responses.push(data.response);
+    });
+    const error = "HTTP 503 Service unavailable";
+    try {
+      for (const [index, origin] of [null, currentSource, currentSource, null].entries()) {
+        const streaming = makeStreamingSession({ agentMode: "active", currentSource, failureNoticeSource: origin });
+        seedAdapterTrace(streaming, "incident-" + index);
+        await runTraceLoop(streaming, makeRuntimeSession([{ type: "turn.failed", error, recoverable: false }]));
+      }
+      expect(responses).toHaveLength(1);
+      expect(listSessionEventsForTest(SESSION_KEY).filter((e) => e.eventType === "turn.failed")).toHaveLength(4);
+      const streaming = makeStreamingSession({
+        agentMode: "active",
+        currentSource,
+        failureNoticeSource: currentSource,
+      });
+      seedAdapterTrace(streaming, "incident-success");
+      await runTraceLoop(
+        streaming,
+        makeRuntimeSession([
+          { type: "assistant.message", text: String(responses[0]) },
+          makeClaudeTurnComplete("incident-ok"),
+        ]),
+      );
+      expect(responses).toHaveLength(2);
+      const next = makeStreamingSession({ agentMode: "active", currentSource, failureNoticeSource: currentSource });
+      seedAdapterTrace(next, "incident-next");
+      await runTraceLoop(next, makeRuntimeSession([{ type: "turn.failed", error, recoverable: false }]));
+      expect(responses).toHaveLength(3);
+    } finally {
+      emit.mockRestore();
+    }
   });
 
   it("times out active provider turns that stop emitting runtime events", async () => {

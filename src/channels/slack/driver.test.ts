@@ -115,7 +115,7 @@ describe("renderSlackSafeError", () => {
         },
         now,
       ),
-    ).toBe(notice("Atingi o limite de uso do serviço de IA. Volto a responder em cerca de 3 dias."));
+    ).toBe(notice("Atingi o limite de uso do serviço de IA. O limite deve ser renovado em cerca de 3 dias."));
     expect(
       renderChannelBackendSafeError(
         { code: "UNAVAILABLE", category: "availability", retryable: false, reason: "no_credit" },

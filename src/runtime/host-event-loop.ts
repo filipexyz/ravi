@@ -146,7 +146,12 @@ import {
   operatorRuntimeFailureDetail,
   shouldEmitUserFacingTurnFailure,
 } from "./public-failure.js";
-import { isTransportFailureMessage } from "./transport-failure.js";
+import {
+  createFailureNotice,
+  failureNoticeSource,
+  publishFailureNotice,
+  recoverFailureNotices,
+} from "./failure-notice.js";
 import {
   createTurnToolContinuationLedger,
   listOpenTurnToolNames,
@@ -239,18 +244,9 @@ export function resetInactivityRecoveryBudget(sessionName: string): void {
   inactivityRecoveryAttempts.delete(sessionName);
 }
 const RUNTIME_SESSION_CLOSE_TIMEOUT_MS = 5_000;
-const USER_FACING_LIMIT_SUPPRESSION_DEFAULT_MS = 60 * 60_000;
-const USER_FACING_LIMIT_SUPPRESSION_MAX_MS = 24 * 60 * 60_000;
-const USER_FACING_LIMIT_SUPPRESSION_RESET_GRACE_MS = 60_000;
-// Transport drops are transient by nature. A provider outage that outlives this
-// window is worth surfacing again, so transport keeps a short window and never
-// borrows the hour-long session-limit constant.
-const USER_FACING_TRANSPORT_SUPPRESSION_MS = 15 * 60_000;
 const GENERATED_IMAGE_ITEM_TYPE = "imageGeneration";
 const GENERATED_MEDIA_FILE_PREFIX = "ravi-generated-media";
 const MAX_GENERATED_MEDIA_BYTES = 50 * 1024 * 1024;
-
-const userFacingRuntimeLimitSuppressions = new Map<string, number>();
 
 interface RuntimeSessionRecoveryPlan {
   reason: string;
@@ -852,151 +848,6 @@ function isAlreadyProcessingFailure(event: { error?: string; rawEvent?: Record<s
     .join("\n")
     .toLowerCase();
   return details.includes("already processing");
-}
-
-type UserFacingRuntimeLimitFailure = {
-  kind: "session_limit" | "transport";
-  windowKey: string;
-  expiresAt: number;
-};
-
-type UserFacingRuntimeLimitSuppressionDecision =
-  | {
-      suppressed: false;
-      classified?: UserFacingRuntimeLimitFailure;
-    }
-  | {
-      suppressed: true;
-      classified: UserFacingRuntimeLimitFailure;
-      previousExpiresAt: number;
-    };
-
-function firstNonEmptyLine(value: string): string {
-  return (
-    value
-      .split("\n")
-      .map((line) => line.trim())
-      .find(Boolean) ?? ""
-  );
-}
-
-function normalizeSuppressionText(value: string): string {
-  return value.replace(/\s+/g, " ").trim().toLowerCase();
-}
-
-function extractSessionLimitResetDescriptor(error: string): string | undefined {
-  const firstLine = firstNonEmptyLine(error);
-  const match = firstLine.match(/\breset(?:s|ting)?\s+(.+?)(?:$|[.;])/i);
-  const raw = match?.[1]?.trim();
-  if (!raw) return undefined;
-  return normalizeSuppressionText(raw.replace(/^at\s+/i, "")).slice(0, 120);
-}
-
-function parseResetDescriptorTime(descriptor: string, now: number): number | undefined {
-  const match = descriptor.match(/\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b/i);
-  if (!match) return undefined;
-
-  let hour = Number(match[1]);
-  const minute = match[2] === undefined ? 0 : Number(match[2]);
-  const meridiem = match[3]?.toLowerCase();
-  if (!Number.isInteger(hour) || hour < 0 || hour > 23 || !Number.isInteger(minute) || minute < 0 || minute > 59) {
-    return undefined;
-  }
-
-  if (meridiem === "pm" && hour < 12) hour += 12;
-  if (meridiem === "am" && hour === 12) hour = 0;
-
-  const resetAt = new Date(now);
-  resetAt.setHours(hour, minute, 0, 0);
-  if (resetAt.getTime() <= now - USER_FACING_LIMIT_SUPPRESSION_RESET_GRACE_MS) {
-    resetAt.setDate(resetAt.getDate() + 1);
-  }
-  return resetAt.getTime();
-}
-
-export function classifyUserFacingRuntimeLimitFailure(
-  error: string,
-  now = Date.now(),
-): UserFacingRuntimeLimitFailure | undefined {
-  const normalized = normalizeSuppressionText(error);
-
-  // Transport failures repeat identically while a provider link is down. They
-  // are classified by the closed transport signature list, never by free text,
-  // and deduplicated inside their own short window per chat scope. The window
-  // key is the failure class itself: transport errors routinely differ only in
-  // endpoint details (host:port in ECONNREFUSED/ETIMEDOUT messages) while
-  // mapping to the exact same unavailable notice, so the normalized first line
-  // must not split one outage into several suppression windows.
-  if (isTransportFailureMessage(error)) {
-    return {
-      kind: "transport",
-      windowKey: "transport",
-      expiresAt: now + USER_FACING_TRANSPORT_SUPPRESSION_MS,
-    };
-  }
-
-  const isExactSessionLimit = /you['’]?ve hit your session limit/i.test(error);
-  const isGenericSessionLimitWithReset = /\bsession limit\b/i.test(error) && /\breset(?:s|ting)?\b/i.test(error);
-  if (!isExactSessionLimit && !isGenericSessionLimitWithReset) return undefined;
-
-  const resetDescriptor = extractSessionLimitResetDescriptor(error);
-  const resetAt = resetDescriptor ? parseResetDescriptorTime(resetDescriptor, now) : undefined;
-  const expiresAt = resetAt
-    ? Math.min(resetAt + USER_FACING_LIMIT_SUPPRESSION_RESET_GRACE_MS, now + USER_FACING_LIMIT_SUPPRESSION_MAX_MS)
-    : now + USER_FACING_LIMIT_SUPPRESSION_DEFAULT_MS;
-  const windowKey = resetDescriptor
-    ? `reset:${resetDescriptor}`
-    : `message:${firstNonEmptyLine(normalized).slice(0, 160)}`;
-
-  return {
-    kind: "session_limit",
-    windowKey,
-    expiresAt,
-  };
-}
-
-export function resetUserFacingRuntimeLimitSuppressionsForTest(): void {
-  userFacingRuntimeLimitSuppressions.clear();
-}
-
-function pruneExpiredUserFacingRuntimeLimitSuppressions(now: number): void {
-  for (const [key, expiresAt] of userFacingRuntimeLimitSuppressions.entries()) {
-    if (expiresAt <= now) {
-      userFacingRuntimeLimitSuppressions.delete(key);
-    }
-  }
-}
-
-export function shouldSuppressUserFacingRuntimeLimitFailure(input: {
-  error: string;
-  scope: string;
-  now?: number;
-}): UserFacingRuntimeLimitSuppressionDecision {
-  const now = input.now ?? Date.now();
-  const classified = classifyUserFacingRuntimeLimitFailure(input.error, now);
-  if (!classified) return { suppressed: false };
-
-  pruneExpiredUserFacingRuntimeLimitSuppressions(now);
-  const key = `${input.scope}:${classified.kind}:${classified.windowKey}`;
-  const previousExpiresAt = userFacingRuntimeLimitSuppressions.get(key);
-  if (previousExpiresAt !== undefined && previousExpiresAt > now) {
-    return { suppressed: true, classified, previousExpiresAt };
-  }
-
-  userFacingRuntimeLimitSuppressions.set(key, classified.expiresAt);
-  return { suppressed: false, classified };
-}
-
-function buildUserFacingFailureSuppressionScope(input: {
-  sessionKey: string;
-  provider: RuntimeProviderId;
-  source?: RuntimeHostStreamingSession["currentSource"];
-}): string {
-  const source = input.source;
-  const outputScope = source
-    ? `${source.channel}:${source.accountId ?? ""}:${source.chatId ?? source.canonicalChatId ?? ""}`
-    : input.sessionKey;
-  return `${input.provider}:${outputScope}`;
 }
 
 function resolveCostTrackingModel(
@@ -2482,6 +2333,13 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
   };
   type CapturedChannelTerminalProjection = NonNullable<ReturnType<typeof captureChannelTerminalProjection>>;
 
+  const noticeSource = () => {
+    if (streaming.suppressChatEmit || streaming.agentMode === "sentinel" || streaming.currentTurnProvenance?.background)
+      return;
+    if (streaming.failureNoticeSource !== undefined) return streaming.failureNoticeSource ?? undefined;
+    return failureNoticeSource({ prompt: "", ...streaming.currentTurnAuthority, source: streaming.currentSource });
+  };
+
   /**
    * Projects against the supplied request binding and revalidated owner fence.
    * A yielding physical attempt leaves its logical request open. For automatic
@@ -2535,6 +2393,11 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
         // Initial running-state sinks can yield to another owner. The pure
         // guard is checked again inside each synchronous DB transaction attempt.
         beforeRecordEvent: mayProject,
+        ...(event.type === "turn.failed"
+          ? {
+              failureNotice: createFailureNotice(noticeSource(), runtimeSession.provider, event.error),
+            }
+          : {}),
         ...(capturedTerminal
           ? {
               occurredAt: capturedTerminal.occurredAt,
@@ -3212,6 +3075,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
     text: string,
     metadata?: RuntimeEventMetadata,
     traceTurnId = streaming.currentTraceTurnId,
+    noticeEmitId?: string,
   ) => {
     const mediaParts = isCommentaryResponse(metadata) ? [] : pendingGeneratedMedia.splice(0);
     const channelBackendOwnsText = streaming.currentChannelBackend !== undefined;
@@ -3224,12 +3088,13 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
     }
     const responseText = channelBackendOwnsText ? "" : text;
     const emitId =
-      mediaParts.length > 0
+      noticeEmitId ??
+      (mediaParts.length > 0
         ? `media-${createHash("sha256")
             .update(mediaParts.map((media) => media.idempotencyKey ?? media.filePath).join("\n"))
             .digest("hex")
             .slice(0, 16)}`
-        : Math.random().toString(36).slice(2, 8);
+        : Math.random().toString(36).slice(2, 8));
     // Resolve the target chat per `.ravi/specs/sessions/attach/SPEC.md`.
     // Attach selects the chat that receives this session's external output.
     // Sentinel agents observe silently → no target.
@@ -4518,6 +4383,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
         // consecutive inactivity budget so repeated silence reaches the cap.
         if (ownsRuntimeSlot() && inactivityRecoveryCompletionHasProgress(responseText)) {
           resetInactivityRecoveryBudget(sessionName);
+          recoverFailureNotices(runtimeSession.provider, noticeSource());
         }
         await recordRuntimeCredentialTurnSuccess(
           streaming,
@@ -5640,33 +5506,21 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
               error: event.error,
             });
           } else {
-            const suppression = shouldSuppressUserFacingRuntimeLimitFailure({
-              error: event.error,
-              scope: buildUserFacingFailureSuppressionScope({
-                sessionKey: session.sessionKey,
-                provider: runtimeSession.provider,
-                source: streaming.currentSource,
-              }),
-            });
-            if (suppression.suppressed) {
-              log.info("Suppressing repeated user-facing runtime limit failure", {
-                runId,
-                sessionName,
-                provider: runtimeSession.provider,
-                windowKey: suppression.classified.windowKey,
-                previousExpiresAt: suppression.previousExpiresAt,
-              });
-            } else {
-              // The operator alone, in their own direct chat, also reads the cause and the turn.
-              const operatorNote = streaming.currentTurnAuthority?._operatorPrivateReader
-                ? { cause: operatorRuntimeFailureDetail(operatorCause), reference: failedTraceTurnId }
-                : undefined;
-              await emitResponse(
-                formatUserFacingTurnFailure(event.error, Date.now(), operatorNote),
-                undefined,
-                failedTraceTurnId,
-              );
-            }
+            const operatorNote = streaming.currentTurnAuthority?._operatorPrivateReader
+              ? { cause: operatorRuntimeFailureDetail(operatorCause), reference: failedTraceTurnId }
+              : undefined;
+            // Generated artifacts have their own idempotency keys and are independent of failure text.
+            if (pendingGeneratedMedia.length && noticeSource()) await emitResponse("", undefined, failedTraceTurnId);
+            await publishFailureNotice(
+              createFailureNotice(noticeSource(), runtimeSession.provider, event.error),
+              async (emitId) =>
+                emitResponse(
+                  formatUserFacingTurnFailure(event.error, Date.now(), operatorNote),
+                  undefined,
+                  failedTraceTurnId,
+                  emitId,
+                ),
+            ).catch((error) => log.warn("Failed to publish turn failure notice", { sessionName, error }));
           }
         }
         updateOwnedLiveState({

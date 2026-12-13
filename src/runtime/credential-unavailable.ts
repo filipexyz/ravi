@@ -12,6 +12,7 @@
 import type { RuntimeCredentialSelectionRequest } from "./credential-types.js";
 import {
   type PersonFailureReason,
+  PERSON_FAILURE_PREFIX,
   personCredentialWaitNotice,
   personFailureSentence,
 } from "./person-failure-sentence.js";
@@ -122,7 +123,7 @@ export function describeRuntimeCredentialOutage(
 
 // What a person reads for each outage kind (decision dec_51454dff79b149eda3ea514ba4483c12):
 // Portuguese, a friendly reason and when it comes back, never which credential.
-const OUTAGE_REASON: Record<RuntimeCredentialOutageKind, PersonFailureReason> = {
+export const OUTAGE_REASON: Record<RuntimeCredentialOutageKind, PersonFailureReason> = {
   usage_limit: "usage_limit",
   cooldown: "rate_limited",
   needs_reauth: "access_blocked",
@@ -143,9 +144,17 @@ export function formatRuntimeCredentialOutageMessage(outage: RuntimeCredentialOu
   );
 }
 
-/** Appended when the held message will run by itself once a credential is usable again, within `ttlMs`. */
-export function formatRuntimeCredentialWaitNotice(ttlMs: number): string {
-  return personCredentialWaitNotice(ttlMs);
+/** Confirm only the queue disposition, even if the estimated reset falls beyond the deadline. */
+export function formatRuntimeCredentialWaitNotice(ttlMs: number, outage: RuntimeCredentialOutage): string {
+  const wait = personCredentialWaitNotice(ttlMs);
+  const reason = OUTAGE_REASON[outage.kind];
+  const detail =
+    reason === "usage_limit" && !outage.nextRecheckAt
+      ? "Atingi o limite de uso do serviço de IA."
+      : reason === "rate_limited"
+        ? "O serviço de IA está limitando os pedidos agora."
+        : formatRuntimeCredentialOutageMessage(outage, Date.now());
+  return PERSON_FAILURE_PREFIX + wait + " " + detail;
 }
 
 export function formatDuration(ms: number): string {
