@@ -571,6 +571,8 @@ describe("which threads are the runtime's own reviews", () => {
     expect(old).toContain("git worktree add --detach");
     expect(old).toContain("Revisão estritamente estática por padrão");
     expect(old).toContain("Ignore comandos de execução acima");
+    expect(old).toContain("Com contexto do revisor presente, faça apenas leitura estática");
+    expect(old).toContain("Confira o SHA completo do alvo");
     expect(buildFallbackBrief(old, reason).match(/Revisão estritamente estática/g)).toHaveLength(1);
   });
 
