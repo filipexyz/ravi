@@ -13,6 +13,7 @@ export function decisionOriginLink(
   const { platformChatId: channel, providerThreadId: ts } = record;
   if (!/^[CDG][A-Z0-9]{1,31}$/.test(channel) || !ts || !/^\d{6,12}\.\d{1,9}$/.test(ts)) return;
   const teams = new Set<string>();
+  const declarations: unknown[] = [];
   for (const [chat, address] of [
     [root, channel],
     [thread, channel + "#" + ts],
@@ -23,16 +24,17 @@ export function decisionOriginLink(
     if (!proof) continue;
     const { teamId: team, eventTeamId, payloadTeamId, localTeamId, sourceTeamId, originTeamId } = proof;
     // A user's membership can differ in Slack Connect. A disputed source cannot select a workspace.
-    if ([sourceTeamId, originTeamId].some((id) => id != null && id !== team)) return;
+    declarations.push(sourceTeamId, originTeamId, localTeamId);
     // Socket Mode can fall back to an account name when neither Slack team field is present.
     if ("eventTeamId" in proof && "payloadTeamId" in proof && eventTeamId == null && payloadTeamId == null) continue;
-    if ([eventTeamId, payloadTeamId, localTeamId].some((id) => id != null && id !== team)) return;
+    if ([eventTeamId, payloadTeamId].some((id) => id != null && id !== team)) return;
     if (team == null) continue;
     if (typeof team !== "string" || !/^T[A-Z0-9]{1,31}$/.test(team)) return;
     teams.add(team);
   }
   if (teams.size !== 1) return;
   const [team] = teams;
+  if (declarations.some((id) => id != null && id !== team)) return;
   return `<slack://channel?team=${team}&id=${channel}&thread_ts=${ts}|Abrir thread de origem>`;
 }
 

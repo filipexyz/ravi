@@ -1278,6 +1278,71 @@ describe("one private decision in the thread, conversation and Home", () => {
     return { ...f, dm, event };
   }
 
+  for (const source of ["T123", "T456"] as const)
+    it("compares declared source to the verified root despite an account fallback, " + source, async () => {
+      const { client, posts } = await fixture("D123");
+      team();
+      team("D123#" + ROOT_TS, INSTANCE, {
+        eventTeamId: null,
+        payloadTeamId: null,
+        sourceTeamId: source,
+        originTeamId: source,
+      });
+      await reconcilePrivateDecisions(scope, client);
+      expect(posts).toHaveLength(2);
+      for (const post of posts) expect(JSON.stringify(post).includes(originText)).toBe(source === "T123");
+    });
+
+  it("releases the reserved slot after a definite upgrade refusal", async () => {
+    const { client, decision, edits } = await fixture("D123");
+    await reconcilePrivateDecisions(scope, client);
+    team();
+    markForUpgrade();
+    let calls = 0;
+    await reconcilePrivateDecisions(scope, {
+      ...client,
+      updateMessage: async () => {
+        calls++;
+        throw new SlackApiError("chat.update", "invalid_blocks");
+      },
+    });
+    expect(calls).toBe(1);
+    const root = join(state!, "slack-decision-edits");
+    expect(readdirSync(root).flatMap((d) => readdirSync(join(root, d)))).toEqual([]);
+    answerDecisionRecord(decision.id, "private answer");
+    await reconcilePrivateDecisions(scope, client);
+    expect(edits).toHaveLength(1);
+    expect(JSON.stringify(edits)).not.toContain("actions");
+  });
+
+  it("retries only slot cleanup after the pending marker is removed", () => {
+    const e = { id: "11111111-2222-4333-8444-555555555555", channel: "D123", ts: ROOT_TS };
+    const { reservation: r } = reserveDecisionEdit(INSTANCE, INSTANCE, e)!;
+    deferDecisionEdit(r);
+    const blocked = join(r.dir, r.slot, r.name, "fixture");
+    writeFileSync(blocked, "");
+    const seen: string[] = [];
+    const tick = () =>
+      retryDecisionEdits(
+        scope,
+        () => true,
+        ({ ts }) => {
+          seen.push(ts);
+        },
+      );
+    tick();
+    expect(pendingEdits()).toHaveLength(0);
+    expect(existsSync(blocked)).toBe(true);
+    unlinkSync(blocked);
+    tick();
+    expect(seen).toEqual([ROOT_TS]);
+    expect(existsSync(join(r.dir, r.slot))).toBe(false);
+    const next = reserveDecisionEdit(INSTANCE, INSTANCE, e)!;
+    expect(next.reservation.slot).toBe(r.slot);
+    tick();
+    expect(issuedDecisionEdit(INSTANCE, INSTANCE, next.blockId, e.channel, e.ts)).toBeDefined();
+  });
+
   it("N8 authenticates issuance before storage on a cold connection even when lookup fails", async () => {
     const { event, client, edits, dm } = await interruptedUpgrade();
     await reconcilePrivateDecisions(scope, client);

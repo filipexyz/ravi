@@ -5108,6 +5108,9 @@ describe("Slack Socket Mode foreign bot intake", () => {
         await service.handleEnvelope({ envelope_id: user + bot_id, type: "events_api", payload: { event } }, (id) => {
           acks.push(id);
         });
+        const expected = user === "ULOCAL" && bot_id === "BLOCAL" ? 1 : 0;
+        expect(getRouterConfig).toHaveBeenCalledTimes(expected);
+        expect(observe).toHaveBeenCalledTimes(expected);
       }
       expect(acks).toEqual(["UOTHERBLOCAL", "ULOCALBOTHER", "ULOCALBLOCAL"]);
       expect(getRouterConfig).toHaveBeenCalledTimes(1);

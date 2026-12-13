@@ -369,12 +369,15 @@ async function refreshOpenReceipt(decision: Decision, row: Presentation, scope: 
       throw new Error("Slack returned a different decision receipt during refresh");
     uncertain = false;
   } catch (error) {
-    if (error instanceof SlackApiError && error.slackError === "ratelimited")
-      limitedUntil = Date.now() + Math.max(backoff(0), error.retryAfterMs ?? 0);
+    if (error instanceof SlackApiError) {
+      // chat.update produces SlackApiError only on explicit refusal or HTTP 429.
+      uncertain = false;
+      if (error.slackError === "ratelimited") limitedUntil = Date.now() + Math.max(backoff(0), error.retryAfterMs ?? 0);
+    }
     throw error;
   } finally {
     settleRefresh(row, uncertain, limitedUntil);
-    if (issued && (!uncertain || limitedUntil)) releaseDecisionEdit(issued.reservation);
+    if (issued && !uncertain) releaseDecisionEdit(issued.reservation);
   }
 }
 
