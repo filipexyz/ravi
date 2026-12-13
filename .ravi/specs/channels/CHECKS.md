@@ -14,6 +14,12 @@
 
 ## Native WhatsApp full loop
 
+- [ ] The fake server MUST preserve a JSON line across arbitrary TCP reads.
+      Split a request before, within and after two-, three- and four-byte UTF-8
+      characters. Each split must record the same text as an unsplit request.
+      Decoding reads independently can turn one two-byte character into two
+      replacement characters, adding four bytes (`thread-return.test.ts`).
+
 - [ ] Wait for each condition where it becomes observable. The fake server's
       `sentTo` records acceptance before the host receives a reply. It cannot
       prove that the consumer wrote its receipt or removed a staged file.
