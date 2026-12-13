@@ -83,8 +83,8 @@ interface GhReviewComment extends Omit<GhIssueComment, "issue_url"> {
  * implementação pedir um campo novo, o teste falha aqui em vez de silenciosamente
  * receber `undefined` — foi assim que `headBranch` ficou vazio por semanas.
  */
-function fakeGh(world: GhWorld): (args: string[]) => string {
-  return (args: string[]) => {
+function fakeGh(world: GhWorld): (args: string[]) => Promise<string> {
+  return async (args: string[]) => {
     const [group, command] = args;
     if (group === "pr" && command === "list") {
       const json = args[args.indexOf("--json") + 1] ?? "";
@@ -112,12 +112,12 @@ function fakeGh(world: GhWorld): (args: string[]) => string {
 }
 
 /** Percorre o MESMO caminho do poller, só sem NATS nem banco. */
-function produceEvents(before: GhWorld, after: GhWorld): string[] {
+async function produceEvents(before: GhWorld, after: GhWorld): Promise<string[]> {
   const source = createGhLocalWatchSource(fakeGh(after));
-  const previous = snapshotFrom(before);
-  const current = source.readSnapshot(REPO);
-  const departed = source.readDeparted(REPO, departedNumbersBetween(previous, current));
-  const comments = source.readComments?.(
+  const previous = await snapshotFrom(before);
+  const current = await source.readSnapshot(REPO);
+  const departed = await source.readDeparted(REPO, departedNumbersBetween(previous, current));
+  const comments = await source.readComments?.(
     REPO,
     after.prs.map((pr) => pr.number),
   );
@@ -129,10 +129,10 @@ function produceEvents(before: GhWorld, after: GhWorld): string[] {
   }).events.map((event) => event.eventType);
 }
 
-function snapshotFrom(world: GhWorld): LocalWatchSnapshot {
+async function snapshotFrom(world: GhWorld): Promise<LocalWatchSnapshot> {
   const source = createGhLocalWatchSource(fakeGh(world));
-  const snapshot = source.readSnapshot(REPO);
-  const observed = source.readComments?.(
+  const snapshot = await source.readSnapshot(REPO);
+  const observed = await source.readComments?.(
     REPO,
     world.prs.map((pr) => pr.number),
   );
@@ -233,11 +233,11 @@ function declaredLocalEventTypes(): string[] {
 }
 
 describe("github connector contract", () => {
-  it("declares exactly the events it can produce", () => {
+  it("declares exactly the events it can produce", async () => {
     const declared = declaredLocalEventTypes();
     const produced = new Set<string>();
     for (const scenario of Object.values(SCENARIOS)) {
-      for (const eventType of produceEvents(scenario.before, scenario.after)) produced.add(eventType);
+      for (const eventType of await produceEvents(scenario.before, scenario.after)) produced.add(eventType);
     }
 
     // As duas direções importam: declarar o que não existe mente para quem confia na
@@ -245,16 +245,16 @@ describe("github connector contract", () => {
     expect([...produced].sort()).toEqual(declared);
   });
 
-  it("can produce every declared event on its own", () => {
+  it("can produce every declared event on its own", async () => {
     for (const [eventType, scenario] of Object.entries(SCENARIOS)) {
-      expect(produceEvents(scenario.before, scenario.after)).toContain(eventType);
+      expect(await produceEvents(scenario.before, scenario.after)).toContain(eventType);
     }
   });
 
-  it("keeps every scenario inside the declared set", () => {
+  it("keeps every scenario inside the declared set", async () => {
     const declared = new Set(declaredLocalEventTypes());
     for (const [name, scenario] of Object.entries(SCENARIOS)) {
-      for (const eventType of produceEvents(scenario.before, scenario.after)) {
+      for (const eventType of await produceEvents(scenario.before, scenario.after)) {
         expect({ scenario: name, eventType, declared: declared.has(eventType) }).toMatchObject({ declared: true });
       }
     }
@@ -270,8 +270,8 @@ describe("github connector contract", () => {
 });
 
 describe("gh pr list fields the poller keeps", () => {
-  it("asks for mergeability and the base and keeps a known state, never UNKNOWN", () => {
-    const source = createGhLocalWatchSource((args) => {
+  it("asks for mergeability and the base and keeps a known state, never UNKNOWN", async () => {
+    const source = createGhLocalWatchSource(async (args) => {
       if (args[0] === "pr" && args[1] === "list") {
         const fields = (args[args.indexOf("--json") + 1] ?? "").split(",");
         expect(fields).toContain("mergeable");
@@ -284,7 +284,7 @@ describe("gh pr list fields the poller keeps", () => {
       }
       return "[]";
     });
-    const snapshot = source.readSnapshot(REPO);
+    const snapshot = await source.readSnapshot(REPO);
     expect(snapshot.mergeableTracked).toBe(true);
     expect(snapshot.pullRequests["1"]).toMatchObject({
       mergeable: "CONFLICTING",
@@ -296,8 +296,8 @@ describe("gh pr list fields the poller keeps", () => {
 });
 
 describe("gh run list fields the poller keeps", () => {
-  it("asks for the run url and head commit and keeps them in the snapshot", () => {
-    const source = createGhLocalWatchSource((args) => {
+  it("asks for the run url and head commit and keeps them in the snapshot", async () => {
+    const source = createGhLocalWatchSource(async (args) => {
       if (args[0] === "run" && args[1] === "list") {
         const fields = (args[args.indexOf("--json") + 1] ?? "").split(",");
         expect(fields).toContain("url");
@@ -316,7 +316,7 @@ describe("gh run list fields the poller keeps", () => {
       }
       return "[]";
     });
-    const run = source.readSnapshot(REPO).workflowRuns["5"];
+    const run = (await source.readSnapshot(REPO)).workflowRuns["5"];
     expect(run?.url).toBe("https://github.com/o/r/actions/runs/5");
     expect(run?.headSha).toBe("abc123");
   });

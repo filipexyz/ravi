@@ -63,6 +63,7 @@ function statefulFakePm2Script(): string {
     FAKE_PM2_ENV_PRELUDE,
     'printf "%s\\n" "$*" >> "$DAEMON_TEST_PM2_LOG"',
     'if [ "$1" = "start" ]; then date +%s000 > "$DAEMON_TEST_STARTED"; fi',
+    'if [ "$1" = "start" ]; then printf "%s\\n" "$NODE_EXTRA_CA_CERTS" >> "$DAEMON_TEST_PM2_LOG.start-ca"; fi',
     // The PATH each `pm2 start` was given: what the new process will run with.
     'if [ "$1" = "start" ]; then printf "%s\\n" "$PATH" >> "$DAEMON_TEST_PM2_LOG.start-path"; fi',
     'if [ "$1" = "delete" ]; then printf "%s\\n" "$2" >> "$DAEMON_TEST_DELETED"; fi',
@@ -406,6 +407,7 @@ describe("daemon runtime target", () => {
       RAVI_SESSION_NAME: "main",
       RAVI_DAEMON_RESTART_POLL_MS: "20",
     });
+    writeFileSync(join(tempRoot, "state", ".env"), "NODE_EXTRA_CA_CERTS=/installation.pem\n");
     const result = spawnSync("bun", ["src/cli/index.ts", "daemon", "restart", "-m", "keep the path", "--json"], {
       cwd: process.cwd(),
       encoding: "utf8",
@@ -416,6 +418,7 @@ describe("daemon runtime target", () => {
     const started = readFileSync(`${pm2LogPath}.start-path`, "utf8").trim().split("\n");
     expect(started).toHaveLength(1);
     const entries = started[0]!.split(delimiter);
+    expect(readFileSync(`${pm2LogPath}.start-ca`, "utf8").trim()).toBe("/installation.pem");
     expect(entries).toContain("/opt/login-only/bin");
     // Appended: the caller's own directories still come first.
     expect(entries.indexOf("/opt/login-only/bin")).toBeGreaterThan(entries.indexOf(fakeBinDir));
@@ -437,6 +440,7 @@ describe("daemon runtime target", () => {
     const legacy = new Database(join(tempRoot, "state", "ravi.db"));
     legacy.run("create table sessions (name text)");
     legacy.close();
+    writeFileSync(join(tempRoot, "state", ".env"), "NODE_EXTRA_CA_CERTS=/installation.pem\n");
 
     const env = restartCliEnv(
       tempRoot,
@@ -467,6 +471,7 @@ describe("daemon runtime target", () => {
 
     const started = readFileSync(`${pm2LogPath}.start-path`, "utf8").trim().split("\n");
     expect(started).toHaveLength(1);
+    expect(readFileSync(`${pm2LogPath}.start-ca`, "utf8").trim()).toBe("/installation.pem");
     expect(started[0]!.split(delimiter)).toContain("/opt/login-only/bin");
     // The registration the upgrade removed is kept like the one `daemon start` replaces.
     expect(readdirSync(join(tempRoot, "state", "pm2-registration-backups"))).toHaveLength(1);
@@ -553,6 +558,67 @@ describe("daemon runtime target", () => {
 });
 
 describe("DaemonCommands --json", () => {
+  it("uses the daemon's PM2 cwd for relative state and the same CA with or without JSON", () => {
+    const root = realpathSync(makeTempDir("ravi-daemon-ca-cwd-"));
+    const caller = join(root, "caller");
+    const install = join(root, "install");
+    const state = join(install, "state");
+    const bundle = join(install, "dist", "bundle", "index.js");
+    const log = join(root, "pm2.log");
+    const cli = join(process.cwd(), "src/cli/index.ts");
+    mkdirSync(join(bundle, ".."), { recursive: true });
+    writeFileSync(bundle, "export {};\n");
+    mkdirSync(caller);
+    // Bun needs the project decorator settings to register commands when running the source CLI outside the repo.
+    symlinkSync(join(process.cwd(), "tsconfig.json"), join(caller, "tsconfig.json"));
+    seedPreparedThreadState(state);
+    const env = restartCliEnv(caller, log, { RAVI_BUNDLE: bundle, RAVI_DAEMON_CWD: caller });
+    const fake = join(caller, "bin", "pm2");
+    writeFileSync(
+      fake,
+      [
+        "#!/bin/sh",
+        FAKE_PM2_ENV_PRELUDE,
+        'if [ "$1" = "start" ]; then',
+        '  printf "%s\\n" "$RAVI_STATE_DIR" "$NODE_EXTRA_CA_CERTS" > "$DAEMON_TEST_PM2_LOG"',
+        "fi",
+        'printf "[]\\n"',
+      ].join("\n"),
+    );
+    chmodSync(fake, 0o755);
+    writeFileSync(join(caller, "state", ".env"), "NODE_EXTRA_CA_CERTS=/caller.pem\n");
+    const file = join(state, ".env");
+    writeFileSync(file, "NODE_EXTRA_CA_CERTS=/installation.pem\n");
+    const start = (dir: string, json: boolean, ca: string) => {
+      rmSync(log, { force: true });
+      const result = spawnSync(process.execPath, [cli, "daemon", "start", ...(json ? ["--json"] : [])], {
+        cwd: caller,
+        env: { ...env, RAVI_STATE_DIR: dir },
+        encoding: "utf8",
+        timeout: 20_000,
+      });
+      expect(result.status).toBe(0);
+      expect(readFileSync(log, "utf8")).toBe(`${state}\n${ca}\n`);
+    };
+    start(state, true, "/installation.pem");
+    start("state", false, "/installation.pem");
+    start("state", true, "/installation.pem");
+    rmSync(file);
+    start("state", false, "");
+
+    // The restart worker must use the same state even when RAVI_DAEMON_CWD differs from PM2's --cwd.
+    const handoff = spawnSync(process.execPath, [cli, "daemon", "restart", "-m", "CA rotation", "--json"], {
+      cwd: caller,
+      env: { ...env, RAVI_STATE_DIR: "state", RAVI_SESSION_NAME: "main" },
+      encoding: "utf8",
+      timeout: 20_000,
+    });
+    expect(handoff.status).toBe(0);
+    expect(handoff.stdout).toContain('"mode": "handoff"');
+    expect(readFileSync(join(state, "restart-reason.txt"), "utf8")).toContain("CA rotation");
+    expect(existsSync(join(caller, "state", "restart-reason.txt"))).toBe(false);
+  }, 90_000);
+
   it("starts a quiet daemon with Bun and without inherited session routing", () => {
     const tempRoot = makeTempDir("ravi-daemon-start-json-");
     const binDir = join(tempRoot, "bin");

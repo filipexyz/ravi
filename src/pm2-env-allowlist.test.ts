@@ -3,7 +3,10 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { sleepSync, which } from "bun";
+import { serve, sleep, sleepSync, which } from "bun";
+import { applyRaviEnvFile } from "./cli/env-file.js";
+import { buildDaemonPm2StartArgs } from "./daemon-stdin.js";
+import { parsePm2Jlist } from "./pm2-output.js";
 import { isPm2EnvNameAllowed, PM2_ENV_ALLOWED_NAMES, pm2AllowedEnv, pm2ReadEnv } from "./pm2-env-allowlist.js";
 import { buildPm2Env, clearedPm2ContextEnv, pm2JlistOptions, runPm2 } from "./pm2.js";
 
@@ -57,6 +60,43 @@ describe("the PM2 environment", () => {
     expect(isPm2EnvNameAllowed("NODE_AUTH_TOKEN")).toBe(false);
     expect(isPm2EnvNameAllowed("BUN_AUTH_TOKEN")).toBe(false);
     expect(pm2ReadEnv({ HOME: "/h", ANTHROPIC_API_KEY: shellSecret })).toEqual({ HOME: "/h" });
+  });
+
+  it("takes only the current absolute CA path from the installation for daemon starts", () => {
+    const state = mkdtempSync(join(tmpdir(), "ravi-ca-source-"));
+    const file = join(state, ".env");
+    const overrides = {
+      NODE_EXTRA_CA_CERTS: "/override.pem",
+      SSL_CERT_FILE: "/other.pem",
+      NODE_OPTIONS: "--trace-warnings",
+      NODE_TLS_REJECT_UNAUTHORIZED: "0",
+    };
+    const launch = () => buildPm2Env(overrides, { daemonStateDir: state });
+    try {
+      withProcessEnv({ NODE_EXTRA_CA_CERTS: "/shell.pem" }, () => {
+        expect(launch().NODE_EXTRA_CA_CERTS).toBeUndefined();
+        for (const invalid of ["", "relative.pem", "https://ca.invalid", "/bad\0path", "/bad\rpath"]) {
+          writeFileSync(file, `NODE_EXTRA_CA_CERTS=${invalid}\n`);
+          expect(launch().NODE_EXTRA_CA_CERTS).toBeUndefined();
+        }
+        writeFileSync(
+          file,
+          "NODE_EXTRA_CA_CERTS='/first.pem'\nNODE_EXTRA_CA_CERTS=/last.pem\nSSL_CERT_FILE=/other.pem\nNODE_OPTIONS=--trace-warnings\n",
+        );
+        expect(launch().NODE_EXTRA_CA_CERTS).toBe("/last.pem");
+        expect(launch().SSL_CERT_FILE).toBeUndefined();
+        expect(launch().NODE_OPTIONS).toBeUndefined();
+        expect(launch().NODE_TLS_REJECT_UNAUTHORIZED).toBeUndefined();
+        expect(buildPm2Env(overrides).NODE_EXTRA_CA_CERTS).toBeUndefined();
+        expect(pm2ReadEnv(overrides)).toEqual({});
+        writeFileSync(file, "NODE_EXTRA_CA_CERTS=/rotated.pem\n");
+        expect(launch().NODE_EXTRA_CA_CERTS).toBe("/rotated.pem");
+        rmSync(file);
+        expect(launch().NODE_EXTRA_CA_CERTS).toBeUndefined();
+      });
+    } finally {
+      rmSync(state, { recursive: true, force: true });
+    }
   });
 
   it("the jlist read gets only the allowed names", () => {
@@ -238,7 +278,10 @@ describe("every pm2 spawn passes the allowed environment in the call", () => {
   it("refuses an update supervisor call that hands PM2 another environment", () => {
     const source = readFileSync(new URL("./managed-runtime-rebind.ts", import.meta.url), "utf8");
     expect(supervisorCallsUseTheList(source)).toBe(true);
-    const mutated = source.replace("execute(args, runtimeEnv, target.cwd)", "execute(args, process.env, target.cwd)");
+    const mutated = source.replace(
+      "execute(args, buildPm2Env(runtimeEnv, { daemonStateDir }), target.cwd)",
+      "execute(args, process.env, target.cwd)",
+    );
     expect(mutated).not.toBe(source);
     expect(supervisorCallsUseTheList(mutated)).toBe(false);
   });
@@ -262,7 +305,8 @@ describe("a real PM2", () => {
       const pm2Home = join(home, "pm2");
       mkdirSync(stateDir, { recursive: true });
       writeFileSync(join(stateDir, ".env"), `RAVI_TEST_PM2_ENV_SECRET=${fileSecret}\n`);
-      const report = join(home, "report.json");
+      // Both probes can be live. A late report from the old registration must never satisfy the new one.
+      const report = join(home, "ravi-env-new.json");
       const envFileModule = new URL("./cli/env-file.ts", import.meta.url).pathname;
       // What the daemon does at boot (src/cli/env.ts): find the state dir in its environment, reload `.env` over it.
       const probe = join(home, "probe.ts");
@@ -274,7 +318,7 @@ describe("a real PM2", () => {
           `import { applyRaviEnvFile } from ${JSON.stringify(envFileModule)};`,
           `const before = process.env.RAVI_TEST_PM2_ENV_SECRET === ${JSON.stringify(fileSecret)};`,
           `applyRaviEnvFile(process.env, join(process.env.RAVI_STATE_DIR ?? "", ".env"), true);`,
-          `writeFileSync(${JSON.stringify(report)}, JSON.stringify({ before, after: process.env.RAVI_TEST_PM2_ENV_SECRET === ${JSON.stringify(fileSecret)} }));`,
+          `writeFileSync(join(${JSON.stringify(home)}, process.env.name + ".json"), JSON.stringify({ before, after: process.env.RAVI_TEST_PM2_ENV_SECRET === ${JSON.stringify(fileSecret)} }));`,
           `setInterval(() => {}, 1000);`,
         ].join("\n"),
       );
@@ -316,7 +360,6 @@ describe("a real PM2", () => {
             OPENROUTER_API_KEY: shellSecret,
           },
           () => {
-            rmSync(report, { force: true });
             const started = runPm2(
               ["start", probe, "--name", "ravi-env-new", "--interpreter", process.execPath],
               { RAVI_TEST_PM2_ENV_OVERRIDE: overrideSecret },
@@ -359,3 +402,104 @@ describe("a real PM2", () => {
     90_000,
   );
 });
+
+it.skipIf(!pm2 || !which("openssl"))(
+  "the daemon trusts the installation CA at exec, after recreation and from a saved PM2 registration",
+  async () => {
+    const home = mkdtempSync(join(tmpdir(), "ravi-ca-"));
+    const state = join(home, ".ravi");
+    const pm2Home = join(home, "pm2");
+    const ca = join(home, "test ca.pem");
+    const key = join(home, "key.pem");
+    const bundlePath = join(home, "dist", "bundle", "index.js");
+    const report = join(home, "report.json");
+    const envFile = join(state, ".env");
+    mkdirSync(state);
+    mkdirSync(join(home, "dist", "bundle"), { recursive: true });
+    const env = { PATH: process.env.PATH ?? "", HOME: home, PM2_HOME: pm2Home, RAVI_STATE_DIR: state };
+    const command = (...args: string[]) =>
+      spawnSync(pm2 as string, args, { cwd: home, env, timeout: 15_000, encoding: "utf8" });
+    const generate = spawnSync("openssl", [
+      "req",
+      "-x509",
+      "-newkey",
+      "ec",
+      "-pkeyopt",
+      "ec_paramgen_curve:prime256v1",
+      "-nodes",
+      "-days",
+      "1",
+      "-subj",
+      "/CN=localhost",
+      "-addext",
+      "subjectAltName=IP:127.0.0.1",
+      "-keyout",
+      key,
+      "-out",
+      ca,
+    ]);
+    expect(generate.status).toBe(0);
+    const server = serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      tls: { cert: readFileSync(ca), key: readFileSync(key) },
+      fetch: () => new Response("trusted"),
+    });
+    try {
+      writeFileSync(envFile, `NODE_EXTRA_CA_CERTS="${ca}"\nRAVI_TEST_PM2_ENV_SECRET=${fileSecret}\n`);
+      writeFileSync(
+        bundlePath,
+        `
+        import { writeFileSync } from "node:fs";
+        import { applyRaviEnvFile } from ${JSON.stringify(new URL("./cli/env-file.ts", import.meta.url).href)};
+        const before = process.env.NODE_EXTRA_CA_CERTS ?? null;
+        applyRaviEnvFile(process.env, process.env.RAVI_STATE_DIR + "/.env", true);
+        const after = process.env.NODE_EXTRA_CA_CERTS;
+        const tls = await fetch("https://127.0.0.1:${server.port}/").then(r => r.text(), e => e.code);
+        writeFileSync(${JSON.stringify(report)}, JSON.stringify({before, after, tls}));
+        setInterval(() => {}, 1000);
+      `,
+      );
+      const caller = { ...env };
+      applyRaviEnvFile(caller, envFile, false);
+      const start = () => {
+        const args = buildDaemonPm2StartArgs({ bundlePath });
+        const launch = buildPm2Env(caller, { daemonStateDir: state });
+        expect(launch.PM2_HOME).toBe(pm2Home);
+        expect(spawnSync(pm2 as string, args, { cwd: home, env: launch, timeout: 15_000 }).status).toBe(0);
+      };
+      expect(caller).toMatchObject({ NODE_EXTRA_CA_CERTS: ca, RAVI_TEST_PM2_ENV_SECRET: fileSecret });
+      for (const phase of ["create", "recreate", "resurrect", "remove"]) {
+        rmSync(report, { force: true });
+        if (phase === "resurrect") {
+          expect(command("kill").status).toBe(0);
+          expect(command("resurrect").status).toBe(0);
+        } else {
+          if (phase !== "create") expect(command("delete", "ravi").status).toBe(0);
+          // A supervisor still holding the old path must not restore a removed CA.
+          if (phase === "remove") writeFileSync(envFile, "");
+          start();
+          expect(command("save", "--force").status).toBe(0);
+        }
+        const deadline = Date.now() + 10_000;
+        while (!existsSync(report) && Date.now() < deadline) await sleep(50);
+        const live = command("jlist").stdout;
+        const dump = readFileSync(join(pm2Home, "dump.pm2"), "utf8");
+        for (const text of [live, dump]) expect(text).not.toContain(fileSecret);
+        const child = JSON.parse(readFileSync(report, "utf8"));
+        const expected = phase === "remove" ? undefined : ca;
+        expect(parsePm2Jlist(live)[0]?.pm2_env.env.NODE_EXTRA_CA_CERTS).toBe(expected);
+        expect(JSON.parse(dump)[0].env.NODE_EXTRA_CA_CERTS).toBe(expected);
+        expect(child.before).toBe(expected ?? null);
+        expect(child.after).toBe(expected);
+        if (expected) expect(child.tls).toBe("trusted");
+        else expect(child.tls).toMatch(/CERT|ISSUER/);
+      }
+    } finally {
+      server.stop(true);
+      command("kill");
+      rmSync(home, { recursive: true, force: true });
+    }
+  },
+  90_000,
+);

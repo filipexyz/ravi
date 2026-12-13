@@ -25,7 +25,10 @@ export const RUNNER_BEHAVIOR_ENV_KEYS = [
   "RAVI_SLACK_WORKING_REACTION",
 ] as const;
 
-/** Every name Ravi forwards to PM2: paths, locale, terminal and Ravi's own launch settings, never a credential name. */
+/** Read only from the installation file for a new daemon registration. Never forwarded from the caller. */
+export const PM2_DAEMON_CA_PATH = "NODE_EXTRA_CA_CERTS";
+
+/** Every name Ravi forwards from the caller to PM2: paths, locale, terminal and Ravi's own launch settings, never a credential name. */
 export const PM2_ENV_ALLOWED_NAMES: readonly string[] = [
   // Where things are, and who runs them.
   "PATH",
