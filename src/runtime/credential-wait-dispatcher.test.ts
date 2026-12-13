@@ -23,7 +23,7 @@ import { inspectRuntimeCredentialPools } from "./credential-pool.js";
 import { RuntimeCredentialUnavailableError } from "./credential-unavailable.js";
 import { createQueuedRuntimeUserMessage } from "./delivery-queue.js";
 import { getRuntimeLiveState } from "./live-state.js";
-import type { RuntimeMessageTarget, RuntimeUserMessage } from "./host-session.js";
+import type { RuntimeUserMessage } from "./host-session.js";
 import * as runtimeRequestBuilder from "./runtime-request-builder.js";
 import { RuntimeSessionDispatcher } from "./session-dispatcher.js";
 import { startRuntimeSession } from "./session-launcher.js";
@@ -62,7 +62,7 @@ afterEach(async () => {
 
 describe("failure notices across runtime owners", () => {
   function publishFailureNotice(
-    input: { source: RuntimeMessageTarget | undefined; provider: string; error: string; held?: boolean },
+    input: { source: ReturnType<typeof failureNoticeSource>; provider: string; error: string; held?: boolean },
     send: (id: string) => Promise<void>,
   ) {
     return publish(createFailureNotice(input.source, input.provider, input.error, input.held), send);
@@ -208,6 +208,25 @@ function exhaustedClaudeCredential(): string {
 }
 
 describe("a session whose start finds the credential pool empty", () => {
+  it("holds each request but only notifies the originating conversation once across starts", async () => {
+    exhaustedClaudeCredential();
+    const dispatcher = heldDispatcher();
+    try {
+      for (const prompt of [
+        { prompt: "first", source: SOURCE },
+        { prompt: "another", source: SOURCE },
+        { prompt: "wake", _jobOutcome: { jobId: "j", status: "failed" }, source: SOURCE },
+        { prompt: "internal" },
+      ])
+        await dispatcher.handlePromptImmediate("main", prompt);
+      expect(runtimeEvents.filter((e) => e.type === "turn.failed")).toHaveLength(4);
+      expect(responses).toHaveLength(1);
+      expect(dispatcher.stashedMessages.get("main")).toHaveLength(4);
+    } finally {
+      dispatcher.stopPoolReclaimer();
+    }
+  });
+
   it("keeps the message, tells the chat once with the outage, and resumes by itself when a credential is usable (no restart)", async () => {
     const credentialId = exhaustedClaudeCredential();
     const dispatcher = new RuntimeSessionDispatcher({
@@ -344,25 +363,6 @@ describe("a session whose start finds the credential pool empty", () => {
       runtimeCredentialRecheckMs: 3_600_000,
     });
   }
-
-  it("holds each request but only notifies the originating conversation once across starts", async () => {
-    exhaustedClaudeCredential();
-    const dispatcher = heldDispatcher();
-    try {
-      for (const prompt of [
-        { prompt: "first", source: SOURCE },
-        { prompt: "another", source: SOURCE },
-        { prompt: "wake", _jobOutcome: { jobId: "j", status: "failed" }, source: SOURCE },
-        { prompt: "internal" },
-      ])
-        await dispatcher.handlePromptImmediate("main", prompt);
-      expect(runtimeEvents.filter((e) => e.type === "turn.failed")).toHaveLength(4);
-      expect(responses).toHaveLength(1);
-      expect(dispatcher.stashedMessages.get("main")).toHaveLength(4);
-    } finally {
-      dispatcher.stopPoolReclaimer();
-    }
-  });
 
   it("keeps every message sent while the failing start was running (none is lost)", async () => {
     exhaustedClaudeCredential();
