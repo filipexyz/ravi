@@ -103915,7 +103915,8 @@ class RaviSchemas {
             "enum": [
               "planned",
               "applied",
-              "unchanged"
+              "unchanged",
+              "blocked"
             ],
             "type": "string"
           },
@@ -104454,7 +104455,8 @@ class RaviSchemas {
             "enum": [
               "planned",
               "applied",
-              "unchanged"
+              "unchanged",
+              "blocked"
             ],
             "type": "string"
           },
@@ -106231,7 +106233,8 @@ class RaviSchemas {
             "enum": [
               "planned",
               "applied",
-              "unchanged"
+              "unchanged",
+              "blocked"
             ],
             "type": "string"
           },

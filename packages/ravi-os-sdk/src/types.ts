@@ -19402,7 +19402,7 @@ export type PermissionsAllowReturn = {
     capability?: string;
     kind: string;
     message: string;
-    status: "planned" | "applied" | "unchanged";
+    status: "planned" | "applied" | "unchanged" | "blocked";
     target?: string;
   }>;
   profile: string;
@@ -19530,7 +19530,7 @@ export type PermissionsDenyReturn = {
     capability?: string;
     kind: string;
     message: string;
-    status: "planned" | "applied" | "unchanged";
+    status: "planned" | "applied" | "unchanged" | "blocked";
     target?: string;
   }>;
   profile: string;
@@ -19909,7 +19909,7 @@ export type PermissionsResolveReturn = {
     capability?: string;
     kind: string;
     message: string;
-    status: "planned" | "applied" | "unchanged";
+    status: "planned" | "applied" | "unchanged" | "blocked";
     target?: string;
   }>;
   profile: string;

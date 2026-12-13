@@ -251,13 +251,11 @@ export function ensureAgentRuntimeCapability(
         (existing) => !isBreakGlassCapability(existing) || sameCapability(existing, normalizedCapability),
       )
     : existingCapabilities;
-  const covers = (capabilities: ContextCapability[]) =>
-    canWithCapabilities(
-      capabilities,
-      normalizedCapability.permission,
-      normalizedCapability.objectType,
-      normalizedCapability.objectId,
-    );
+  // One evaluation site: the capability as asked, or (for a spelling variant below) as its canonical spelling.
+  const covers = (
+    capabilities: ContextCapability[],
+    spelling: Pick<ContextCapability, "permission" | "objectType"> = normalizedCapability,
+  ) => canWithCapabilities(capabilities, spelling.permission, spelling.objectType, normalizedCapability.objectId);
   const alreadyCovered = covers(coveringCapabilities);
   const coveredByPlan =
     alreadyCovered &&
@@ -287,12 +285,7 @@ export function ensureAgentRuntimeCapability(
     (coveredByBreakGlass ||
       (options.explicitOverBreakGlass === true &&
         spelledOff &&
-        canWithCapabilities(
-          heldCapabilities,
-          canonicalPermission,
-          canonicalObjectType,
-          normalizedCapability.objectId,
-        )));
+        covers(heldCapabilities, { permission: canonicalPermission, objectType: canonicalObjectType })));
   // Covered, or kept behind break-glass: nothing to write. A preview answers what the write would be and stops here.
   if (alreadyCovered || keptBehindBreakGlass || options.dryRun) {
     const changed = !alreadyCovered && !keptBehindBreakGlass;
