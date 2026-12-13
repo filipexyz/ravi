@@ -2350,14 +2350,23 @@ export class RuntimeSessionDispatcher {
     const restored = candidates.filter((message) => {
       if (!message.pendingId) return true;
       const sameInput = (other: RuntimeUserMessage) => other.pendingId === message.pendingId;
+      // An accepted task wait owns even ordinary successors for this epoch.
+      // An ordinary stash alone is not proof that a consumer will drain it.
       if (
-        deferred?.some((start) => start.restartMessages?.some(sameInput)) ||
-        this.stashedMessages.get(sessionName)?.some(sameInput) ||
-        (live && !live.done && live.pendingMessages.some(sameInput))
+        deferred?.some(
+          (start) =>
+            start.prompt._daemonRestartResume?.restartEpoch === restartResume.restartEpoch &&
+            start.restartMessages?.some(sameInput),
+        )
       )
         return false;
       const binding = message.launchPrompt?.[bootstrapBinding];
       if (!binding?.dependency) return true;
+      if (
+        this.stashedMessages.get(sessionName)?.some(sameInput) ||
+        (live && !live.done && live.pendingMessages.some(sameInput))
+      )
+        return false;
       const receipt = restartInputReceipt(
         binding.dependency,
         sessionKey,
