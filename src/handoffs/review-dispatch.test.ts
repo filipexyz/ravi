@@ -376,6 +376,8 @@ describe("review by lenses", () => {
         "não isolam o contexto do revisor",
         "isolamento comprovado antes do início",
         "Não execute código, testes, CLI",
+        "Se a PR alterar o lançador, bunfig.toml ou qualquer preload, faça apenas leitura estática",
+        "origin/dev fora da árvore da PR",
         "bun --no-env-file --preload ./src/test/review-preload.ts scripts/review-test.ts",
         "L1. TRIAGEM",
         "L3. PORTÃO DE CONFIANÇA",
