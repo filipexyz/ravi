@@ -7,6 +7,8 @@ capability: state-boundary
 status: active
 normative: true
 applies_to:
+  - src/test/review-context.ts
+  - src/test/review-preload.ts
   - src/db/state-boundary.ts
   - src/threads/schema-fence.ts
   - src/threads/bootstrap-authorization.ts
@@ -149,6 +151,8 @@ applies_to:
 - Channel preflight MUST validate the canonical state and credential paths that the stores actually use. Divergent injected and process paths MUST refuse before NATS; equivalent path aliases MUST remain valid.
 - No new confirmation flag, launcher variable, environment classification or configuration-before-release step is required. A legitimate installed daemon MUST retain access based on its process identity.
 - Fixture cleanup MUST restore the enclosing `RAVI_STATE_DIR`, including absence. This repair is independent of the opening guard.
+- The managed Bun test preload MUST refuse inherited Ravi actor, turn, session or gateway markers by presence before loading test modules, even with isolated state. A review runner MUST also supply a minimal environment and load `src/test/review-preload.ts` before the trusted launcher for test, CLI and helper modes. Unexpected environment names MUST stop the launch without exposing names or values. No opt-out.
+- These checks prevent accidental inheritance only. Code and tooling MUST be trusted and the disposable runner MUST already be isolated from the reviewer's turn, files, processes, credentials and services. Without independent proof or any prerequisite, review statically and report the gap. Clearing variables is not proof of isolation.
 - Every test that can reach state, including capability materialization and injected maintenance with remaining default dependencies, MUST create its own isolated fixture. It MUST pass without an enclosing `RAVI_STATE_DIR`; CI isolation MUST NOT conceal missing fixture ownership.
 - CI and release jobs that run source checks directly or through Git hooks MUST supply temporary job-scoped `RAVI_STATE_DIR`. The real-state guard MUST remain enforced in CI; missing isolation is a caller defect, not a reason to admit the runner's default state.
 - Symlink aliases, dangling links and legacy default DB paths MUST be protected. Hardlinked databases MUST be refused because SQLite WAL identity is path-based.

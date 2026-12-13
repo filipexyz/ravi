@@ -6,7 +6,10 @@ import { afterAll } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { assertNoReviewContext } from "./review-context.js";
 import { needsIsolatedState } from "./state-isolation.js";
+
+assertNoReviewContext(process.env);
 
 if (needsIsolatedState(process.env, homedir())) {
   const stateDir = mkdtempSync(join(tmpdir(), "ravi-test-state-"));

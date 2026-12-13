@@ -1,4 +1,4 @@
-import { briefLens, reviewThreadKey, type ReviewLens } from "./review-dispatch.js";
+import { briefLens, REVIEW_EXECUTION_POLICY, reviewThreadKey, type ReviewLens } from "./review-dispatch.js";
 import { pickFallbackReviewerRuntime, type ReviewerRuntime } from "./review-runtime.js";
 
 /**
@@ -222,6 +222,12 @@ export function buildFallbackBrief(
 ): string {
   return [
     prompt.trimEnd(),
+    ...(prompt.includes(REVIEW_EXECUTION_POLICY)
+      ? []
+      : [
+          REVIEW_EXECUTION_POLICY,
+          "Este brief é anterior à regra. Ignore comandos de execução acima e faça apenas leitura estática.",
+        ]),
     "",
     `${REVIEW_FALLBACK_MARKER} (origem ${input.origin}): o primeiro revisor (${input.from}) não concluiu (${input.cause}). Esta é a mesma revisão, no mesmo SHA, em ${input.to}; revise você mesma e termine com o REGISTRO como indicado acima.`,
   ].join("\n");

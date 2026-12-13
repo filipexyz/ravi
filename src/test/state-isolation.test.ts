@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { assertNoReviewContext, RAVI_RUNTIME_CONTEXT_ENV_KEYS } from "./review-context.js";
 import { canonicalPath, isWithin, needsIsolatedState } from "./state-isolation.js";
 
 const repoRoot = join(import.meta.dir, "..", "..");
@@ -16,6 +17,61 @@ function sandbox(prefix: string): string {
 
 afterEach(() => {
   for (const dir of sandboxes.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+describe("managed test context", () => {
+  it("checks the managed environment before a synthetic launcher loads in every mode", () => {
+    const home = sandbox("ravi-review-entry-");
+    const entry = join(home, "synthetic.ts");
+    writeFileSync(entry, 'console.log("fixture ran")');
+    writeFileSync(join(home, ".env"), "SYNTHETIC_FILE=unused");
+    for (const mode of ["test", "cli", "helper"]) {
+      for (const key of [null, "RAVI_CONTEXT_KEY", "SYNTHETIC_UNKNOWN"]) {
+        const result = spawnSync(
+          process.execPath,
+          ["--no-env-file", "--preload", join(repoRoot, "src/test/review-preload.ts"), entry, mode],
+          {
+            cwd: home,
+            env: { HOME: home, TMPDIR: home, ...(key ? { [key]: "synthetic-value" } : {}) },
+            encoding: "utf8",
+          },
+        );
+        expect(result.stdout + result.stderr).not.toContain("synthetic-value");
+        if (key) {
+          expect(result.status).not.toBe(0);
+          expect(result.stderr).toContain("REVIEW_CONTEXT_REFUSED");
+          expect(result.stdout).not.toContain("fixture ran");
+        } else {
+          expect(result.status, result.stderr).toBe(0);
+          expect(result.stdout).toContain("fixture ran");
+        }
+      }
+    }
+  });
+
+  it("accepts a synthetic fixture without a turn", () => {
+    expect(() => assertNoReviewContext({ RAVI_STATE_DIR: "/fixture/state", NODE_ENV: "test" })).not.toThrow();
+  });
+
+  it("refuses each turn marker before reading any value, even with disposable services", () => {
+    for (const key of new Set([
+      ...RAVI_RUNTIME_CONTEXT_ENV_KEYS,
+      "RAVI_CONTEXT_KEY",
+      "RAVI_SESSION_KEY",
+      "RAVI_SESSION_NAME",
+      "RAVI_AGENT_ID",
+      "RAVI_GATEWAY_URL",
+      "RAVI_TURN_SCOPED_AUTHORITY",
+    ])) {
+      const env = { RAVI_STATE_DIR: "/fixture/state", NATS_URL: "disabled" };
+      Object.defineProperty(env, key, {
+        get() {
+          throw new Error("values must not be read");
+        },
+      });
+      expect(() => assertNoReviewContext(env)).toThrow("REVIEW_CONTEXT_REFUSED");
+    }
+  });
 });
 
 describe("needsIsolatedState", () => {
@@ -49,16 +105,14 @@ describe("the bunfig preload", () => {
   });
 
   /** A child `bun test` from the repo root, as a contributor or the ravi-stress container would run it. */
-  function runChild(home: string, stateDir: string | undefined) {
+  function runChild(home: string, stateDir: string | undefined, turn: Record<string, string> = {}) {
     const marker = join(home, "marker.json");
-    const env: Record<string, string> = {};
-    for (const [key, value] of Object.entries(process.env)) {
-      if (value !== undefined && !key.startsWith("RAVI_")) env[key] = value;
-    }
+    const env: Record<string, string> = { NATS_URL: "nats://ambient.invalid:4222", TMPDIR: home };
     env.HOME = home;
+    Object.assign(env, turn);
     env.RAVI_STATE_ISOLATION_MARKER = marker;
     if (stateDir !== undefined) env.RAVI_STATE_DIR = stateDir;
-    const result = spawnSync(process.execPath, ["test", "src/test/state-isolation.child.test.ts"], {
+    const result = spawnSync(process.execPath, ["--no-env-file", "test", "src/test/state-isolation.child.test.ts"], {
       cwd: repoRoot,
       env,
       encoding: "utf8",
@@ -69,6 +123,17 @@ describe("the bunfig preload", () => {
       : null;
     return { exitCode: result.status, output, used: reported?.dir ?? null, existed: reported?.existed ?? null };
   }
+
+  it("stops before the synthetic test writes its marker, including with explicit isolated state", () => {
+    for (const value of ["", "synthetic-turn"]) {
+      const home = sandbox("ravi-iso-turn-");
+      const child = runChild(home, join(home, "fixture"), { RAVI_CONTEXT_KEY: value });
+      expect(child.exitCode).not.toBe(0);
+      expect(child.output).toContain("REVIEW_CONTEXT_REFUSED");
+      expect(child.output).not.toContain("synthetic-turn");
+      expect(child.used).toBeNull();
+    }
+  });
 
   it("isolates a process that sets no RAVI_STATE_DIR, without touching its home", () => {
     const home = sandbox("ravi-iso-home-");
