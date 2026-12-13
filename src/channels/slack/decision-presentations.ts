@@ -2,10 +2,11 @@ import { resolveVerifiedSenderOwner } from "../../approval/grantor.js";
 import { isSlackHumanUserId, listOwnedPlatformIdentities } from "../../contacts.js";
 import { decisionCardDecisions } from "../../decisions/card-view.js";
 import { isInstallationOwner } from "../../decisions/org-tag.js";
-import { requireDecisionThread, resolveDecisionThread } from "../../decisions/service.js";
+import { resolveDecisionThread } from "../../decisions/service.js";
 import { getDecision } from "../../decisions/store.js";
 import type { Decision } from "../../decisions/types.js";
 import { guardedSessionForChat, guardTextForGuardedSession } from "../../knowledge/egress/guard.js";
+import type { OwnerHomeDecisions } from "../../ops/owner-home.js";
 import { getDb } from "../../router/router-db.js";
 import { runThreadMutation } from "../../threads/schema-fence.js";
 import { logger } from "../../utils/logger.js";
@@ -68,22 +69,96 @@ function recipient(decision: Decision, thread: SlackThreadLifecycleRecord, scope
   return { user: senderId, dm: participant?.kind === "dm" && /^D[A-Z0-9]+$/.test(thread.platformChatId) };
 }
 
+/** The form must never reconstruct omitted effects from the serialized ask. */
+export function visibleDecisionContent(decision: Decision, channel: string) {
+  return projectContent(decision, guardedSessionForChat("slack", channel));
+}
+
+function projectContent(decision: Decision, guarded: ReturnType<typeof guardedSessionForChat>) {
+  const allowed = (value: string) => !guarded || guardTextForGuardedSession(value, guarded).text === value;
+  const choice = decision.choice;
+  const question = choice?.question ?? decision.ask;
+  if (!allowed(question)) return null;
+  if (!choice) return { question, choice: null };
+  const options = choice.options.filter((o) => allowed(o.label) && allowed(o.fullText));
+  const rec = choice.recommendation;
+  const recommendation =
+    rec && allowed(rec.text) && (!rec.optionId || options.some((o) => o.id === rec.optionId)) ? rec : null;
+  return { question, choice: options.length ? { ...choice, options, recommendation } : null };
+}
+
+/** Apply the originating chat's policy only to the bounded, workspace-scoped Home list. */
+export function guardDecisionHome(
+  home: OwnerHomeDecisions,
+  origins: ReadonlyMap<string, { decision: Decision; channel: string }>,
+): OwnerHomeDecisions {
+  type HomeItem = OwnerHomeDecisions["pending" | "answered" | "closed"][number];
+  function project<T extends HomeItem>(item: T): T {
+    const origin = origins.get(item.id);
+    if (!origin) return item;
+    const guard = guardedSessionForChat("slack", origin.channel);
+    if (!guard) return item;
+    const content = projectContent(origin.decision, guard);
+    const options = (content?.choice?.options ?? []).map((o) => ({
+      id: o.id,
+      label: o.label,
+      recommended: content?.choice?.recommendation?.optionId === o.id,
+    }));
+    const ref = "thread" in item ? item.thread : null;
+    const selected = origin.decision.answerChoiceId;
+    const hideAnswer = !content || (selected && !options.some((o) => o.id === selected));
+    return {
+      ...item,
+      question: content ? item.question : "Pergunta indisponível nesta conversa.",
+      ...("options" in item ? { options } : {}),
+      ...(ref
+        ? {
+            thread: {
+              ...ref,
+              title: guardTextForGuardedSession(ref.title, guard).text,
+              answerHere: !!content && ref.answerHere,
+            },
+          }
+        : {}),
+      ...("answer" in item
+        ? { answer: hideAnswer ? "Resposta indisponível" : guardTextForGuardedSession(item.answer, guard).text }
+        : {}),
+    };
+  }
+  return {
+    ...home,
+    pending: home.pending.map(project),
+    answered: home.answered.map(project),
+    closed: home.closed.map(project),
+  };
+}
+
 function guardedDecision(decision: Decision, channel: string) {
-  const guarded = guardedSessionForChat("slack", channel);
-  const guard = (s: string) => (guarded ? guardTextForGuardedSession(s, guarded).text : s);
+  const content = visibleDecisionContent(decision, channel);
   const view = decisionCardDecisions([decision])[0]!;
-  const question = view.question ?? decision.ask.trim().split("\n")[0]!;
-  const safe = guard(question);
+  const question = content?.question.trim().split("\n")[0]?.slice(0, 2900) || "Decisão";
   const options = view.options?.map((o) => {
-    const label = guard(o.label);
-    const fullText = guard(o.fullText);
-    return { ...o, label, fullText, contentWithheld: label !== o.label || fullText !== o.fullText };
+    const visible = content?.choice?.options.some((option) => option.id === o.id);
+    // Keep original action positions even when an earlier effect is withheld.
+    return visible
+      ? { ...o, recommended: content?.choice?.recommendation?.optionId === o.id }
+      : { ...o, label: "Opção indisponível", fullText: "", recommended: false, contentWithheld: true };
   });
-  return { ...view, question: safe.slice(0, 2900) || "Decisão", questionWithheld: safe !== question, options };
+  return { ...view, question, questionWithheld: !content, options };
 }
 
 export function privateDecisionBlocks(decision: Decision, id: string, channel: string) {
   const view = guardedDecision(decision, channel);
+  if (view.questionWithheld)
+    return {
+      blocks: [
+        {
+          type: "section" as const,
+          text: { type: "plain_text" as const, text: "Pergunta indisponível nesta conversa.", emoji: false },
+        },
+      ],
+      visibleOptionIds: null,
+    };
   const blocks = decisionBlocks([view], id);
   const { options, question } = view;
   if (!options?.length)
@@ -91,9 +166,7 @@ export function privateDecisionBlocks(decision: Decision, id: string, channel: s
       type: "section",
       text: { type: "plain_text", text: question, emoji: false },
     });
-  const visibleOptionIds = view.questionWithheld
-    ? null
-    : (options?.filter((o) => !o.contentWithheld).map((o) => o.id) ?? []);
+  const visibleOptionIds = options?.filter((o) => !o.contentWithheld).map((o) => o.id) ?? [];
   return { blocks, visibleOptionIds };
 }
 
@@ -138,7 +211,7 @@ function mutate(sql: string, ...args: (string | number | null)[]) {
   return runThreadMutation(getDb(), sql, ...args).changes;
 }
 
-async function present(row: Presentation, scope: Scope, client: Client) {
+async function present(row: Presentation, scope: Scope, client: Client, recordFailure: (label: string) => void) {
   const decision = getDecision(row.decision_id);
   if (!decision || decision.origin.type !== "thread") return;
   const current = decision.status === "open" && decision.revision === row.revision;
@@ -162,6 +235,7 @@ async function present(row: Presentation, scope: Scope, client: Client) {
       try {
         await client.updateMessage({ channel: row.conversation, ts: row.message_id, text, blocks });
       } catch (error) {
+        recordFailure("decision-receipt-edit");
         if (!(error instanceof SlackApiError && error.slackError === "message_not_found")) {
           const permanent =
             error instanceof SlackApiError &&
@@ -184,15 +258,10 @@ async function present(row: Presentation, scope: Scope, client: Client) {
     return;
   }
   if (row.state !== "pending") return;
-  const { record } = requireDecisionThread(decision.origin);
-  if (
-    record.accountId !== scope.accountId ||
-    !scope.instanceAliases.includes(record.instanceId) ||
-    !record.providerThreadId
-  )
-    return;
-  const target = recipient(decision, record, scope);
-  if (!target) {
+  const record = resolveDecisionThread(decision.origin)?.record;
+  if (record && (record.accountId !== scope.accountId || !scope.instanceAliases.includes(record.instanceId))) return;
+  const target = record?.providerThreadId ? recipient(decision, record, scope) : null;
+  if (!record?.providerThreadId || !target) {
     const exhausted = row.attempts + 1 >= MAX_ATTEMPTS;
     mutate(
       "UPDATE decision_presentations SET state=?,next_attempt_at=?,attempts=attempts+1 WHERE id=? AND state='pending' AND attempts=?",
@@ -238,12 +307,16 @@ async function present(row: Presentation, scope: Scope, client: Client) {
           ...(row.surface === "thread" ? { threadTs: record.providerThreadId } : {}),
         });
     if (result.channel !== channel || !result.messageId) throw new Error("Missing decision presentation receipt");
-    mutate(
-      "UPDATE decision_presentations SET state='sent',message_id=?,next_attempt_at=0 WHERE id=? AND state IN ('sending','unknown')",
-      result.messageId,
-      row.id,
-    );
+    if (
+      !mutate(
+        "UPDATE decision_presentations SET state='sent',message_id=?,next_attempt_at=0 WHERE id=? AND state IN ('sending','unknown')",
+        result.messageId,
+        row.id,
+      )
+    )
+      throw new Error("Decision presentation receipt not saved");
   } catch (error) {
+    recordFailure("decision-post");
     const limited = error instanceof SlackApiError && error.slackError === "ratelimited";
     const unsent = error instanceof SlackTransportError && error.details?.mayHaveRun === false;
     const safeRetry = limited || unsent;
@@ -266,7 +339,12 @@ async function present(row: Presentation, scope: Scope, client: Client) {
 }
 
 /** Finish the current receipt on drain, leaving every unclaimed row for the next runner. */
-export async function reconcilePrivateDecisions(scope: Scope, client: Client, accepting: () => boolean = () => true) {
+export async function reconcilePrivateDecisions(
+  scope: Scope,
+  client: Client,
+  accepting: () => boolean = () => true,
+  recordFailure: (label: string) => void = () => {},
+) {
   if (!scope.instanceAliases.length) return;
   const rows = getDb()
     .query(`SELECT p.* FROM decision_presentations p JOIN decisions d ON d.id=p.decision_id
@@ -281,8 +359,9 @@ export async function reconcilePrivateDecisions(scope: Scope, client: Client, ac
     try {
       if (row.state === "sending")
         mutate("UPDATE decision_presentations SET state='unknown' WHERE id=? AND state='sending'", row.id);
-      else await present(row, scope, client);
+      else await present(row, scope, client, recordFailure);
     } catch (error) {
+      recordFailure("decision-reconciliation");
       mutate(
         "UPDATE decision_presentations SET next_attempt_at=? WHERE id=? AND state=?",
         Date.now() + Math.max(60_000, error instanceof SlackApiError ? (error.retryAfterMs ?? 0) : 0),
@@ -348,7 +427,8 @@ export function privateDecisionClick(envelope: SlackSocketEnvelope, scope: Scope
     return null;
   const d = getDecision(row.decision_id);
   if (!d || d.origin.type !== "thread") return null;
-  const { record } = requireDecisionThread(d.origin);
+  const record = resolveDecisionThread(d.origin)?.record;
+  if (!record) return { unavailable: true as const, triggerId: payload.trigger_id };
   if (
     record.accountId !== scope.accountId ||
     !scope.instanceAliases.includes(record.instanceId) ||

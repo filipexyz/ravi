@@ -280,7 +280,12 @@ export function decisionBlocks(
       SLACK_DECISION_OTHER_ANSWER_LABEL,
     ]);
     const noDirectButtons = decision.questionWithheld || lookAlike || options.every((option) => option.contentWithheld);
-    const formLabel = noDirectButtons ? "Escolher…" : SLACK_DECISION_OTHER_ANSWER_LABEL;
+    const formLabel =
+      presentation && options.every((o) => o.contentWithheld)
+        ? "Responder"
+        : noDirectButtons
+          ? "Escolher…"
+          : SLACK_DECISION_OTHER_ANSWER_LABEL;
     // If any private label would be clipped, give the list and the controls matching numbers.
     const numbered =
       presentation && options.some((o, at) => shownLabel(o.label, at).length > SLACK_BUTTON_VISIBLE_CHARS);
@@ -288,6 +293,7 @@ export function decisionBlocks(
     // A full text that says more than its label, and a button text (with its number) long enough for the client to
     // abbreviate, are written out whole here: the person sees every option's effect before the click, whatever the button shows.
     const details = options.flatMap((option, at) => {
+      if (presentation && option.contentWithheld) return [];
       const label = shownLabel(option.label, at);
       if (
         !numbered &&
@@ -313,7 +319,7 @@ export function decisionBlocks(
       block_id: `ravi_decision_options_${index + 1}`,
       elements: [
         // An option whose text the outbound guard changed here gets no button: the click would record text the person
-        // did not see. It stays answerable through the form ("Outra resposta…"). The action id keeps the option's
+        // did not see. The private form also omits this effect. The action id keeps the option's
         // position among all options, so the other buttons still name theirs.
         ...options.flatMap((option, optionIndex) =>
           noDirectButtons || option.contentWithheld
@@ -352,16 +358,19 @@ export function decisionBlocks(
     const notes = [
       ...(decision.questionWithheld
         ? ["Parte da pergunta foi omitida nesta conversa."]
-        : noDirectButtons && options.some((option) => option.contentWithheld)
-          ? ["Parte das opções foi omitida nesta conversa."]
+        : (presentation || noDirectButtons) && options.some((option) => option.contentWithheld)
+          ? ["Parte das opções foi omitida nesta conversa"]
           : []),
-      ...options
+      ...(presentation ? [] : options)
         .map((option, at) => (option.contentWithheld && !noDirectButtons ? shownLabel(option.label, at) : null))
         .filter((label): label is string => label !== null)
         .map((label) => `${label}: conteúdo omitido neste canal; responda em “Outra resposta…”`),
       ...(presentation ? ["Confirme no formulário"] : []),
       ...options
-        .filter((option) => option.needsConfirmation && (!presentation || option.risk === "irreversible"))
+        .filter(
+          (option) =>
+            !option.contentWithheld && option.needsConfirmation && (!presentation || option.risk === "irreversible"),
+        )
         .map(
           (option) =>
             `${option.label}: ${RISK_NOTES[option.risk === "irreversible" ? "irreversible" : "unknown"]}, pede confirmação`,

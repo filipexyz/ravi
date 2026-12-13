@@ -230,9 +230,9 @@ aba Home do app e ve o estado do Ravi em vez da Home padrao:
   precisam de atencao, disco e carga, credenciais) e, se uma leitura falhou,
   "indisponivel agora", nunca zero;
 - Decisoes MUST listar as decisoes abertas cujo dono e o contato dono
-  (`owner_type = human`), a mais antiga primeiro (no maximo 8 com botoes, o
-  resto contado), com a pergunta em `plain_text`, o titulo e o link da thread
-  e o tempo de espera; uma decisao com opcoes MUST ter um botao por opcao (a
+  (`owner_type = human`), a mais antiga primeiro (no maximo 8, o
+  resto contado sem instruir a responder itens indisponiveis), com a pergunta em `plain_text`, o titulo e o link da thread
+  e o tempo de espera; uma decisao com opcoes MUST ter um botao por opcao permitida (a
   recomendada com `primary`) e *Outra resposta…*; sem opcoes, so
   *Responder…*. Uma decisao de tarefa (sem cartao) MUST aparecer sem botao,
   dizendo que e de uma tarefa e como responder por ela. Depois, as ultimas 15
@@ -260,6 +260,9 @@ aba Home do app e ve o estado do Ravi em vez da Home padrao:
   valido neste app MUST aparecer sem botao quando visivel ao dono. A lista e
   o clique conferem a sessao em uso, o chat canonico e sua inscricao ativa.
   Apos desvincular, informar a indisponibilidade sem apontar para outro cartao.
+  A lista e o formulario MUST respeitar a protecao de saida da conversa de origem.
+  Pergunta retida aparece indisponivel e sem acao. Omitir efeitos que nao
+  possam ser exibidos integralmente e recomendacoes restritas ou sem opcao visivel.
 - Threads MUST agrupar as threads (precisa de atencao, esperando decisao,
   esperando CI/revisao/merge com o numero da PR, rodando, esperando outra
   coisa, paradas), cada grupo da mais antiga para a mais nova (no maximo 8, o

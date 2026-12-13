@@ -917,19 +917,16 @@ describe("one private decision in the thread, conversation and Home", () => {
     };
     return { decision, posts, edits, client };
   }
-  async function submitChoice({ decision, posts }: Awaited<ReturnType<typeof fixture>>, source: string) {
+  function openPresentation({ decision, posts }: Pick<Awaited<ReturnType<typeof fixture>>, "decision" | "posts">) {
     const channel = "D123";
-    expect(posts).toHaveLength(2);
     const reply = posts.find((p) => p.threadTs)!;
     const dm = posts.find((p) => !p.threadTs)!;
-    expect(reply).toMatchObject({ channel, user: "UOWNERA1", threadTs: ROOT_TS });
-    expect(dm.user).toBeUndefined();
-    expect(dm.channel).toBe(channel);
-    const open = async (where: string, who = "UOWNERA1", overrideTs?: string) => {
+    return async (where: string, who = "UOWNERA1", overrideTs?: string) => {
       const msg = where === "thread" ? reply : dm;
-      const action = (
-        msg.blocks!.find((b) => b.type === "actions")!.elements as { value: string; action_id: string }[]
-      )[0]!;
+      const action =
+        where === "home"
+          ? null
+          : (msg.blocks!.find((b) => b.type === "actions")!.elements as { value: string; action_id: string }[])[0]!;
       const ts = overrideTs ?? msg.ts;
       const views: Record<string, unknown>[] = [];
       await openSlackDecisionAnswerFormFromHome({
@@ -964,6 +961,16 @@ describe("one private decision in the thread, conversation and Home", () => {
       });
       return views[0];
     };
+  }
+  async function submitChoice({ decision, posts }: Awaited<ReturnType<typeof fixture>>, source: string) {
+    const channel = "D123";
+    expect(posts).toHaveLength(2);
+    const reply = posts.find((p) => p.threadTs)!;
+    const dm = posts.find((p) => !p.threadTs)!;
+    expect(reply).toMatchObject({ channel, user: "UOWNERA1", threadTs: ROOT_TS });
+    expect(dm.user).toBeUndefined();
+    expect(dm.channel).toBe(channel);
+    const open = openPresentation({ decision, posts });
     expect(await open("thread", "UOTHER01")).toBeUndefined();
     expect(await open("origin", "UOWNERA1", ROOT_TS)).toBeUndefined();
     const modal = await open(source);
@@ -1302,9 +1309,9 @@ describe("one private decision in the thread, conversation and Home", () => {
     it("stops before recipient lookup when " + field + " changes after selecting the batch", async () => {
       const { client, posts } = await fixture("D123");
       const origins = await import("../../decisions/service.js");
-      const load = origins.requireDecisionThread;
-      const binding = spyOn(origins, "requireDecisionThread").mockImplementation((origin) => {
-        const actual = load(origin);
+      const load = origins.resolveDecisionThread;
+      const binding = spyOn(origins, "resolveDecisionThread").mockImplementation((origin) => {
+        const actual = load(origin)!;
         return { ...actual, record: { ...actual.record, [field]: "other" } };
       });
       const sender = spyOn(grantors, "resolveVerifiedSenderOwner");
@@ -1366,21 +1373,25 @@ describe("one private decision in the thread, conversation and Home", () => {
     expect(edits[0]).toMatchObject({ channel: "D123", ts: posts.find((p) => !p.threadTs)!.ts });
     expect(JSON.stringify(edits)).toContain(CHOICE.question);
   });
+  function guardOrigin() {
+    getKnowledgeDb()
+      .query(
+        "INSERT INTO knowledge_guarded_sessions(session_name,agent_id,instance_id,channel,chat_id,normalized_chat_id,contact_id,guarded_until) VALUES(?,?,?,?,?,?,?,?)",
+      )
+      .run(PARENT, "main", INSTANCE, "slack", "D123", "D123", OWNER, Date.now() + 60000);
+  }
   it("guards a private choice on both posts, even if the guard later expires", async () => {
     const origin = await thread("D123");
     const choice: DecisionChoice = {
       ...CHOICE,
+      recommendation: { text: "Veja https://acme.ravi.page/recomendacao", optionId: "opus" },
       options: [
         { ...CHOICE.options[0]!, label: "Consultar", fullText: "Consultar https://acme.ravi.page/relatorio" },
         CHOICE.options[1]!,
       ],
     };
     const decision = await ask(origin, "guard", choice);
-    getKnowledgeDb()
-      .query(
-        "INSERT INTO knowledge_guarded_sessions(session_name,agent_id,instance_id,channel,chat_id,normalized_chat_id,contact_id,guarded_until) VALUES(?,?,?,?,?,?,?,?)",
-      )
-      .run(PARENT, "main", INSTANCE, "slack", "D123", "D123", OWNER, Date.now() + 60000);
+    guardOrigin();
     const { posts, edits, client } = await fixture("D123", decision);
     await reconcilePrivateDecisions(scope, client);
     expect(posts).toHaveLength(2);
@@ -1389,11 +1400,120 @@ describe("one private decision in the thread, conversation and Home", () => {
       expect(JSON.stringify(post)).not.toContain("ravi_private_decision_1");
       expect(JSON.stringify(post)).toContain("ravi_private_decision_2");
     }
+    const modal = await openPresentation({ decision, posts })("thread");
+    expect(modal?.callback_id).toBe("ravi_decision_answer_submit");
+    expect(JSON.stringify(modal)).not.toContain("acme.ravi.page");
+    expect(JSON.stringify(modal)).not.toContain("Consultar");
+    expect(JSON.stringify(modal)).toContain('"initial_option"');
+    expect(JSON.stringify(modal)).toContain("n:opus");
     getKnowledgeDb().query("DELETE FROM knowledge_guarded_sessions WHERE session_name=?").run(PARENT);
+    const deps = { ...(await daemonDeps()), findForm: findDecisionCardForm };
+    const event = {
+      provider: "slack",
+      source: "slack.socket_mode",
+      interactionType: "view_submission",
+      accountId: INSTANCE,
+      instanceId: INSTANCE,
+      userId: "UOWNERA1",
+      viewId: "V-thread",
+      viewCallbackId: modal!.callback_id,
+      viewPrivateMetadata: modal!.private_metadata,
+      stateValues: { ravi_decision_answer_choice: { choice: { selected_option: { value: "n:sonnet" } } } },
+    };
+    expect((await handleSlackDecisionAnswerSubmission(event, deps))?.kind).toBe("refused");
+    expect(getDecision(decision.id)?.status).toBe("open");
     answerDecisionRecord(decision.id, choice.options[0]!.fullText, undefined, undefined, "sonnet");
     await reconcilePrivateDecisions(scope, client);
     expect(edits).toHaveLength(1);
     expect(JSON.stringify(edits)).not.toContain("acme.ravi.page");
+  });
+  it("bounds missing bindings before send and refuses a detached private tap with a notice", async () => {
+    const sample = await fixture("D123");
+    const { decision, client, posts } = sample;
+    const post: typeof client.postEphemeral = async (input) => {
+      const result = await client.postEphemeral(input);
+      expect(detachChatFromSession(decision.origin.sessionKey!, decision.origin.chatId!).detached).toBe(true);
+      return result;
+    };
+    await reconcilePrivateDecisions(scope, { ...client, postEphemeral: post, postMessage: post });
+    for (let i = 0; i < 6; i++) {
+      due();
+      await reconcilePrivateDecisions(scope, client);
+    }
+    expect(posts).toHaveLength(1);
+    expect(states().find((r) => r.state === "failed")?.attempts).toBe(5);
+    const notice = await openPresentation(sample)(posts[0]!.threadTs ? "thread" : "origin");
+    expect(notice?.type).toBe("modal");
+    expect(notice?.submit).toBeUndefined();
+    expect(JSON.stringify(notice)).not.toContain(CHOICE.question);
+  });
+  it("never posts a re-asked revision selected before the claim", async () => {
+    const { decision, client, posts } = await fixture("D123");
+    const { askDecisionRecord } = await import("../../decisions/store.js");
+    const original = grantors.resolveVerifiedSenderOwner;
+    const resolver = spyOn(grantors, "resolveVerifiedSenderOwner").mockImplementationOnce((input) => {
+      const actor = original(input);
+      askDecisionRecord(decision.origin, { key: decision.key, ask: "New?", ownerType: "human", ownerId: OWNER });
+      return actor;
+    });
+    try {
+      await reconcilePrivateDecisions(scope, client);
+      expect(getDecision(decision.id)).toMatchObject({ revision: 2, status: "open", ownerId: OWNER });
+      expect(posts).toHaveLength(0);
+    } finally {
+      resolver.mockRestore();
+    }
+  });
+  for (const field of ["account_id", "instance_id"] as const)
+    it("refuses a saved receipt with divergent " + field, async () => {
+      const sample = await fixture("D123");
+      await reconcilePrivateDecisions(scope, sample.client);
+      runThreadMutation(getDb(), "UPDATE decision_presentations SET " + field + "='other' WHERE surface='origin'");
+      expect(await openPresentation(sample)("origin")).toBeUndefined();
+      answerDecisionRecord(sample.decision.id, "Sonnet", undefined, undefined, "sonnet");
+      await reconcilePrivateDecisions(scope, sample.client);
+      expect(sample.edits).toHaveLength(0);
+      expect(states().find((r) => r.surface === "origin")?.state).toBe("sent");
+    });
+  it("checks the guard again after posting and still accepts the allowed preselection", async () => {
+    const origin = await thread("D123");
+    const choice: DecisionChoice = {
+      ...CHOICE,
+      options: [CHOICE.options[0]!, { ...CHOICE.options[1]!, fullText: "Opus https://acme.ravi.page/relatorio" }],
+      recommendation: { text: "Opus", optionId: "opus" },
+    };
+    const decision = await ask(origin, "changed-guard", choice);
+    const sample = await fixture("D123", decision);
+    await reconcilePrivateDecisions(scope, sample.client);
+    expect(JSON.stringify(sample.posts)).toContain("acme.ravi.page");
+    guardOrigin();
+    const { open } = await submitChoice(sample, "thread");
+    expect(getDecision(decision.id)?.answerChoiceId).toBe("sonnet");
+    expect(findDecisionCardForm(decision.id, "V-thread")?.visibleOptionIds).toEqual(["sonnet"]);
+    expect((await open("origin"))?.submit).toBeUndefined();
+  });
+  it("withholds a protected question through guard expiry and DM closure", async () => {
+    const origin = await thread("D123");
+    const choice = { ...CHOICE, question: "Check https://acme.ravi.page/relatorio ?" };
+    const decision = await ask(origin, "protected", choice);
+    const sample = await fixture("D123", decision);
+    guardOrigin();
+    await reconcilePrivateDecisions(scope, sample.client);
+    expect(sample.posts).toHaveLength(2);
+    for (const post of sample.posts) {
+      expect(JSON.stringify(post)).not.toContain("acme.ravi.page");
+      expect(JSON.stringify(post)).not.toContain("actions");
+    }
+    const notice = await openPresentation(sample)("home");
+    expect(notice?.type).toBe("modal");
+    expect(notice?.submit).toBeUndefined();
+    expect(JSON.stringify(notice)).not.toContain("acme.ravi.page");
+    getKnowledgeDb().query("DELETE FROM knowledge_guarded_sessions WHERE session_name=?").run(PARENT);
+    answerDecisionRecord(decision.id, "Sonnet", undefined, undefined, "sonnet");
+    await reconcilePrivateDecisions(scope, sample.client);
+    expect(sample.edits).toHaveLength(1);
+    expect(JSON.stringify(sample.edits)).not.toContain("acme.ravi.page");
+    expect(JSON.stringify(sample.edits)).not.toContain("Sonnet");
   });
   it("checks the sole container receipt, button position and current recipient", async () => {
     const { client, posts } = await fixture("D123");
@@ -1411,9 +1531,9 @@ describe("one private decision in the thread, conversation and Home", () => {
       privateDecisionClick({ type: "interactive", payload: { ...payload, ...change } } as never, account);
     expect(click({})?.optionId).toBe("sonnet");
     const origins = await import("../../decisions/service.js");
-    const load = origins.requireDecisionThread;
-    const binding = spyOn(origins, "requireDecisionThread").mockImplementationOnce((origin) => {
-      const actual = load(origin);
+    const load = origins.resolveDecisionThread;
+    const binding = spyOn(origins, "resolveDecisionThread").mockImplementationOnce((origin) => {
+      const actual = load(origin)!;
       return { ...actual, record: { ...actual.record, platformChatId: "D999" } };
     });
     const sender = spyOn(grantors, "resolveVerifiedSenderOwner");
@@ -1532,6 +1652,69 @@ describe("one private decision in the thread, conversation and Home", () => {
       service.start();
       return service;
     }
+    for (const failure of ["lost", "incomplete", "not persisted"]) {
+      it(transport + " refuses a drain proof for a receipt " + failure + " before the deadline", async () => {
+        const { client, posts } = await fixture("D123");
+        if (failure === "not persisted")
+          getDb().exec(
+            "CREATE TEMP TRIGGER skip_receipt BEFORE UPDATE OF state ON decision_presentations WHEN NEW.state='sent' BEGIN SELECT RAISE(IGNORE); END",
+          );
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        const post: typeof client.postMessage = async (input) => {
+          const result = await client.postMessage(input);
+          await gate;
+          if (failure === "lost") throw new Error("missing reply");
+          return failure === "incomplete" ? { ...result, messageId: "" } : result;
+        };
+        const service = start({ ...client, postMessage: post, postEphemeral: post });
+        try {
+          for (let i = 0; i < 100 && !posts.length; i++) await sleep(10);
+          expect(posts).toHaveLength(1);
+          const draining = service.requestDrain(2000);
+          release();
+          await expect(draining).rejects.toThrow("WORK_DRAIN_UNPROVEN");
+          expect(
+            states()
+              .map((r) => r.state)
+              .sort(),
+          ).toEqual(["pending", "unknown"]);
+          expect(posts).toHaveLength(1);
+        } finally {
+          release();
+          if (failure === "not persisted") getDb().exec("DROP TRIGGER skip_receipt");
+          await expect(service.stop()).rejects.toThrow("WORK_DRAIN_UNPROVEN");
+        }
+        expect(() => service.start()).toThrow("WORK_DRAIN_ADMISSION_CLOSED");
+        due();
+        await reconcilePrivateDecisions(scope, client);
+        expect(posts).toHaveLength(2);
+        expect(posts.filter((p) => p.threadTs)).toHaveLength(1);
+        expect(
+          states()
+            .map((r) => r.state)
+            .sort(),
+        ).toEqual(["sent", "unknown"]);
+      });
+    }
+    it(transport + " keeps the second surface running after losing a receipt before drain", async () => {
+      const { client, posts } = await fixture("D123");
+      const service = start({
+        ...client,
+        postEphemeral: async (input: Parameters<typeof client.postEphemeral>[0]) => {
+          await client.postEphemeral(input);
+          throw new Error("lost");
+        },
+      });
+      for (let i = 0; i < 100 && posts.length < 2; i++) await sleep(10);
+      await expect(service.stop()).rejects.toThrow("WORK_DRAIN_UNPROVEN");
+      due();
+      await reconcilePrivateDecisions(scope, client);
+      expect(posts).toHaveLength(2);
+      expect(states().map((r) => r.state)).toEqual(["sent", "unknown"]);
+    });
     it(transport +
       " delivers without inbound events and reconciles the original DM after Home submission", async () => {
       const sample = await fixture("D123");
@@ -1598,6 +1781,7 @@ describe("one private decision in the thread, conversation and Home", () => {
         expect(() => service.start()).toThrow("WORK_DRAIN_ADMISSION_CLOSED");
         release();
         await drain;
+        if (transport === "gateway") expect(() => service.start()).toThrow("WORK_DRAIN_ADMISSION_CLOSED");
         expect(
           states()
             .map((r) => r.state)

@@ -34,3 +34,9 @@
 - Binding loss — exercise both kinds of root before and after detach in the Home list and click handler. After a valid answer, detach or relink the identity and verify a single neutral edit to the saved DM. A temporary storage error must defer the edit and retain the original receipt.
 - Replay — in both queue orders allow only current agent and unassigned notices. Cover missing provenance, answered and replaced revisions, direct durable publication and consumption of already published jobs.
 - Diagnostics — `src/cli/commands/decisions.test.ts` checks authorized presentation counts. Exercise the edit retry limit and permanent refusal separately from post retries. Cover HTTP 429 before JSON parsing for form posts and JSON views.
+
+## Private decision transitions
+
+- In `src/channels/slack/decision-card-options.real.test.ts`, hold an accepted post during drain in both transports. Lose, truncate or prevent persistence of the receipt before timeout. Assert unproven drain, no restart on that processor and no repost of the uncertain row. Lose a receipt before drain too and check independent progress. After a successful Gateway drain, reject start before stop joins the old loop.
+- Inspect the entire modal with protected choices and recommendations. Check the active guard again after posting, preserve a permitted preselection, reject a hidden option after expiry, withhold a protected question through receipt editing, bound unresolved bindings and return a neutral notice for a verified stale tap. Discriminate owner and revision races and mismatching receipt scopes.
+- In `src/cli/commands/decisions.test.ts`, read the authorized summary before and after retirement with one and two revisions, after answer and after replacement. In `src/decisions/decisions.test.ts`, verify both queue orders after retirement without a revision bump and a mismatch between historical and current owner types.

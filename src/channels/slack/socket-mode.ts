@@ -107,7 +107,7 @@ import {
   DEFAULT_OWNER_HOME_LAYOUT,
   type OwnerHomeDecisions,
 } from "../../ops/owner-home.js";
-import { isPrivateDecisionAction, reconcilePrivateDecisions } from "./decision-presentations.js";
+import { guardDecisionHome, isPrivateDecisionAction, reconcilePrivateDecisions } from "./decision-presentations.js";
 import { listSlackOwnerHomeDecisions } from "./owner-home-decisions.js";
 import { readOpsHealthSnapshot, type OpsHealthSnapshot } from "../../ops/health-snapshot.js";
 import { installationOwnerContactIds, isInstallationOwnerContact } from "../../permissions/source/owner-contacts.js";
@@ -1895,7 +1895,8 @@ export class SlackSocketModeService {
   /** Both transports own exactly one independent timer for this account. No inbound traffic required. */
   startDecisionReconciler(): void {
     if (this.decisionTimer || this.workDrain.status().phase !== "accepting") return;
-    const accepting = () => this.decisionTimer !== null && this.workDrain.status().phase === "accepting";
+    // A failed operation invalidates proof, but admission stays open until requestDrain clears the timer.
+    const accepting = () => this.decisionTimer !== null;
     const tick = () => {
       if (!accepting() || this.reconcilingDecisions) return;
       this.reconcilingDecisions = true;
@@ -1911,8 +1912,10 @@ export class SlackSocketModeService {
             },
             this.webClient,
             accepting,
+            (label) => this.workDrain.recordFailure(label),
           );
         } catch (error) {
+          this.workDrain.recordFailure("decision-reconciliation");
           log.warn("Slack decision reconciliation failed", {
             accountId: this.options.accountId,
             cause: error instanceof Error ? error.name : "unknown",
@@ -2493,7 +2496,8 @@ export class SlackSocketModeService {
         { accountId: this.options.accountId, instanceIds: aliases },
         { answered: layout.answeredDecisions, closed: layout.closedDecisions },
       );
-      decisions = ownerHomeDecisions(
+      const origins = new Map<string, { decision: (typeof rows.open)[number]; channel: string }>();
+      const home = ownerHomeDecisions(
         rows,
         (decision) => {
           if (decision.origin.type !== "thread") return null;
@@ -2502,6 +2506,7 @@ export class SlackSocketModeService {
           // A thread of another Slack account or instance (another workspace) is never shown here: only counted.
           if (record.accountId !== this.options.accountId || !aliases.includes(record.instanceId))
             return OWNER_HOME_ELSEWHERE;
+          origins.set(decision.id, { decision, channel: record.platformChatId });
           return {
             title: ownerHomeThreadTitle(record.initialPrompt, record.childSessionName ?? record.requestId),
             link: slackThreadLink(record) ?? null,
@@ -2510,6 +2515,7 @@ export class SlackSocketModeService {
         },
         layout,
       );
+      decisions = guardDecisionHome(home, origins);
     } catch (error) {
       decisionsError = "a leitura das decisões falhou (detalhe no log do runner)";
       log.warn("Slack owner Home could not read the decisions", {

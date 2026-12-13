@@ -55,7 +55,7 @@ import {
 } from "./thread-card.js";
 import { isInstallationOwner } from "../../decisions/org-tag.js";
 import type { SlackSocketEnvelope } from "./types.js";
-import { isPrivateDecisionAction, privateDecisionClick } from "./decision-presentations.js";
+import { isPrivateDecisionAction, privateDecisionClick, visibleDecisionContent } from "./decision-presentations.js";
 import { slackOpsHomeDecisionFromEnvelope } from "./ops-home.js";
 
 const log = logger.child("slack:decision-answer");
@@ -435,21 +435,23 @@ export async function openSlackDecisionAnswerForm(input: {
   if (!open) return;
   try {
     const decision = resolveSlackDecisionCard(open, { accountId: input.accountId, instanceId: input.instanceId }, deps);
-    if (!decision) {
+    const visible = decision && visibleDecisionContent(decision, open.form.channelId);
+    if (!decision || !visible) {
       await input.client.viewsOpen({ triggerId: open.triggerId, view: unavailableView() });
       return;
     }
     const result = await input.client.viewsOpen({
       triggerId: open.triggerId,
-      view: buildSlackDecisionAnswerModal(open.form, decision.ask, {
+      view: buildSlackDecisionAnswerModal(open.form, visible.question, {
         offerOrg: deps.isInstallationOwner(decision.ownerId!),
-        choice: decision.choice,
+        choice: visible.choice,
       }),
     });
     const viewId = text(record(result?.view)?.id);
     if (!result?.ok || !viewId) return;
     // The record is what lets the submission answer: a form opened any other way never does.
     deps.recordForm(decision, {
+      ...(decision.choice ? { visibleOptionIds: visible.choice?.options.map((o) => o.id) ?? [] } : {}),
       formId: viewId,
       revision: decision.revision,
       senderId: open.userId,
@@ -503,6 +505,13 @@ export async function openSlackDecisionAnswerFormFromHome(input: {
   }
   if (!click) return;
   try {
+    if ("unavailable" in click && click.unavailable) {
+      await input.client.viewsOpen({
+        triggerId: click.triggerId,
+        view: noticeView("Resposta indisponível nesta thread.", "Status da decisão"),
+      });
+      return;
+    }
     const stored = deps.getDecision(click.decisionId);
     const thread = stored?.origin.type === "thread" ? deps.getThread(stored.origin.id) : null;
     const channelId = text(thread?.platformChatId);
@@ -533,8 +542,15 @@ export async function openSlackDecisionAnswerFormFromHome(input: {
       });
       return;
     }
-    if (!decision || !form) {
-      await input.client.viewsOpen({ triggerId: click.triggerId, view: unavailableView() });
+    const visible = decision && form && visibleDecisionContent(decision, form.channelId);
+    if (!decision || !form || !visible) {
+      await input.client.viewsOpen({
+        triggerId: click.triggerId,
+        view:
+          decision && form
+            ? noticeView("Pergunta indisponível nesta conversa.", "Status da decisão")
+            : unavailableView(),
+      });
       return;
     }
     // The option the button named, preselected; an id the decision does not have preselects nothing (the form's
@@ -542,15 +558,16 @@ export async function openSlackDecisionAnswerFormFromHome(input: {
     const preselect = click.optionId ?? undefined;
     const result = await input.client.viewsOpen({
       triggerId: click.triggerId,
-      view: buildSlackDecisionAnswerModal(form, decision.ask, {
+      view: buildSlackDecisionAnswerModal(form, visible.question, {
         offerOrg: deps.isInstallationOwner(decision.ownerId!),
-        choice: decision.choice,
+        choice: visible.choice,
         ...(preselect ? { preselect } : {}),
       }),
     });
     const viewId = text(record(result?.view)?.id);
     if (!result?.ok || !viewId) return;
     deps.recordForm(decision, {
+      ...(decision.choice ? { visibleOptionIds: visible.choice?.options.map((o) => o.id) ?? [] } : {}),
       formId: viewId,
       revision: decision.revision,
       senderId: click.userId,
@@ -678,6 +695,7 @@ export async function handleSlackDecisionOptionClick(input: {
   const slack = { accountId: input.accountId, instanceId: input.instanceId };
   try {
     const decision = resolveSlackDecisionCard(click, slack, deps);
+    const visible = decision && visibleDecisionContent(decision, click.form.channelId);
     const shown = decision ? decisionCardDecisions(deps.listOpenDecisions(decision.origin.id)) : [];
     const option =
       decision &&
@@ -686,18 +704,18 @@ export async function handleSlackDecisionOptionClick(input: {
         revision: decision.revision,
         optionId: click.optionId,
       })
-        ? decision.choice?.options.find((candidate) => candidate.id === click.optionId)
+        ? visible?.choice?.options.find((candidate) => candidate.id === click.optionId)
         : undefined;
-    if (!decision || !option) {
+    if (!decision || !visible || !option) {
       await input.client.viewsOpen({ triggerId: click.triggerId, view: unavailableView() });
       return "unavailable";
     }
     if (decisionOptionNeedsConfirmation(option)) {
       const result = await input.client.viewsOpen({
         triggerId: click.triggerId,
-        view: buildSlackDecisionAnswerModal(click.form, decision.ask, {
+        view: buildSlackDecisionAnswerModal(click.form, visible.question, {
           offerOrg: deps.isInstallationOwner(decision.ownerId!),
-          choice: decision.choice,
+          choice: visible.choice,
           preselect: option.id,
         }),
       });
@@ -706,6 +724,7 @@ export async function handleSlackDecisionOptionClick(input: {
       // Recorded only once Slack gave the form its id. If this record fails, the form is already open but bound to
       // nothing: its submission matches no recorded form and answers nothing (fail closed); the person opens it again.
       deps.recordForm(decision, {
+        ...(decision.choice ? { visibleOptionIds: visible.choice?.options.map((o) => o.id) ?? [] } : {}),
         formId: viewId,
         revision: decision.revision,
         senderId: click.userId,
@@ -932,7 +951,8 @@ function matchesOpenedForm(submission: SlackDecisionAnswerSubmission, deps: Slac
       form.senderId === submission.userId &&
       form.revision === submission.form.revision &&
       form.chatId === submission.form.channelId &&
-      form.threadId === submission.form.threadTs,
+      form.threadId === submission.form.threadTs &&
+      (!submission.chosen || !form.visibleOptionIds || form.visibleOptionIds.includes(submission.chosen)),
   );
 }
 

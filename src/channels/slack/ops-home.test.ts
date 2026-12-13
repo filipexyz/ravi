@@ -275,6 +275,26 @@ describe("owner operations Home", () => {
     expect(overview).toContain("*Decisões esperando você*\\n🟡 9+");
   });
 
+  it("counts overflow without sending the owner to eight unavailable actions", () => {
+    const first = decisions().pending[0]!;
+    const pending = Array.from({ length: 8 }, (_, i) => ({
+      ...first,
+      id: "dec_" + i,
+      question: "Pergunta " + (i + 1) + "?",
+      thread: { ...first.thread!, answerHere: false },
+    }));
+    const view = buildSlackOpsHomeView({
+      snapshot: snapshot(),
+      threads: [],
+      tab: "decisions",
+      decisions: decisions({ pending, pendingTotal: 9 }),
+    });
+    const text = allText(view);
+    expect(text.match(/Resposta indisponível/g)).toHaveLength(8);
+    expect(text).toContain("e mais 1 fora desta lista");
+    expect(text).not.toContain("responda as primeiras");
+  });
+
   it("counts the decisions beyond the list instead of hiding them", () => {
     const text = allText(
       buildSlackOpsHomeView({

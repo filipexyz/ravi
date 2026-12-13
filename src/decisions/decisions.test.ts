@@ -46,6 +46,7 @@ import {
   askDecisionRecord,
   answerDecisionRecord,
   getDecisionWaitSummary,
+  retireDecisionForWait,
 } from "./store.js";
 import {
   admitDecisionAnswer as admit,
@@ -963,6 +964,17 @@ describe("human questions have a private handoff and no public notice", () => {
       const currentUnassigned = notice((await ask(origin, "no-owner", "unassigned")).decision.id);
       const obsolete = [old];
       for (const kind of ["agent", "unassigned"] as const) {
+        const retired = (await ask(origin, kind + "-retired", kind)).decision;
+        obsolete.push(notice(retired.id));
+        expect(retireDecisionForWait(retired.id, "withdrawn")).toBe(true);
+        expect(getDecision(retired.id)?.revision).toBe(retired.revision);
+        const mismatch = (await ask(origin, kind + "-different", kind)).decision;
+        obsolete.push(notice(mismatch.id));
+        runThreadMutation(
+          getDb(),
+          "UPDATE decision_history SET snapshot_json=json_set(snapshot_json,'$.ownerType','human') WHERE decision_id=? AND type='asked'",
+          mismatch.id,
+        );
         const done = (await ask(origin, kind + "-answered", kind)).decision;
         obsolete.push(notice(done.id));
         answerDecisionRecord(done.id, "done");

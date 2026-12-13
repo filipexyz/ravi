@@ -109,13 +109,13 @@
   "reads only that person's decisions…"), open ones oldest first with one button per
   option (recommended `primary`, "offers one button per option, up to the six a
   question holds…") and *Outra resposta…*, *Responder…* for free text, no
-  button where the decision's card is not in this app, a task's decision
+  button without a live binding in this app, a task's decision
   pointed to the task, and say so when nothing waits or the read failed (the
   "Decisões …" tests in `src/channels/slack/ops-home.test.ts`; "points a task's
   decision to the task…"). "Decididas por você" MUST list only what the owner
   answered personally ("shows only what the owner answered personally…").
   A decision whose thread is of another Slack account or instance MUST NOT
-  appear (open ones only counted), and a decision on this app's card MUST get
+  appear (open ones only counted), and a decision on a live thread in this app MUST get
   its buttons under either name of the instance, opening the card's form
   ("lists the owner's decisions of this app with their buttons under either
   name of the instance…"; the workspace is narrowed in the read, before every
@@ -132,12 +132,13 @@
   `<!channel>`, `<@U…>` or `<url|…>` an agent wrote reaches Slack as markup
   ("prints agent text as plain text or escaped…").
 - A decision button on the Home MUST open the same form as the decision's
-  thread card, pointed at that card, with the option preselected, and record it
+  thread, bound to its verified origin, with the permitted option preselected, and record it
   like the card does; for anyone but the owner, an older revision, a decision
-  without its card or a card of another instance it MUST open only the notice
+  without a live binding or in another instance it MUST open only the notice
   and record nothing ("answering from the owner's Home" in
   `src/channels/slack/decision-answer.test.ts`; "answers a decision click on the
   Home with the card's form check, never a turn").
+- Check both human and app roots. Test a protected question in the rendered Home and an authenticated tap after detach. Verify the overflow count with eight unavailable entries and no instruction to answer them. Exercise guarded effects and recommendations through the entire form payload in `decision-card-options.real.test.ts`.
 - A `ravi_home_refresh` tap on a Home view MUST republish the Home for the
   tapping user (owner check again) and MUST NOT start a turn.
 - `bun test --preload ./src/test/isolated-runtime-preload.ts src/ops/ src/channels/slack/ops-home.test.ts src/channels/slack/ops-home-refresher.test.ts`

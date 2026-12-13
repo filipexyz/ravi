@@ -372,6 +372,7 @@ describe("answering from the owner's Home", () => {
     expect(recorded).toEqual([
       {
         formId: "V-home",
+        visibleOptionIds: ["sonnet", "opus"],
         revision: 2,
         senderId: "UOWNER",
         channel: "slack",

@@ -8062,7 +8062,7 @@ describe("Slack App Home", () => {
         } as never,
       ).decision;
     const decision = ask(here.requestId, "k1", "Qual modelo?", true);
-    const typedDecision = ask(typed.requestId, "k2", "Pergunta na thread de pessoa?");
+    const typedDecision = ask(typed.requestId, "k2", "Pergunta na thread de pessoa? https://acme.ravi.page/fixture");
     ask(otherAccount.requestId, "k3", "SEGREDO pergunta de outra conta?");
     ask(otherInstance.requestId, "k4", "SEGREDO pergunta de outra instância?");
     const published: PublishedHome[] = [];
@@ -8121,6 +8121,22 @@ describe("Slack App Home", () => {
       c: "D123",
       t: "1713000000.000302",
     });
+    const { getKnowledgeDb } = await import("../../knowledge/store/db.js");
+    getKnowledgeDb()
+      .query(
+        "INSERT INTO knowledge_guarded_sessions(session_name,agent_id,instance_id,channel,chat_id,normalized_chat_id,contact_id,guarded_until) VALUES(?,?,?,?,?,?,?,?)",
+      )
+      .run("fixture-home", "hana", "slack-main", "slack", "D123", "D123", ownerId, Date.now() + 60000);
+    try {
+      await service.handleEnvelope(homeOpenedEnvelope({ envelopeId: "Ev-home-guarded" }), async () => {});
+      const protectedHome = JSON.stringify(published.at(-1)!.view.blocks);
+      expect(protectedHome).not.toContain("acme.ravi.page");
+      expect(protectedHome).not.toContain(typedDecision.id);
+      expect(protectedHome).toContain("Pergunta indisponível");
+      expect(protectedHome).toContain(decision.id + ":1:o1");
+    } finally {
+      getKnowledgeDb().query("DELETE FROM knowledge_guarded_sessions WHERE session_name=?").run("fixture-home");
+    }
     for (const { origin } of [typedDecision, decision]) {
       expect(detachChatFromSession(origin.sessionKey!, origin.chatId!).detached).toBe(true);
     }

@@ -50,7 +50,8 @@ export function decisionDeliveries(decisionId: string): DecisionDelivery[] {
 /** Authorized show only. Counts deliberately exclude all recipient and provider identifiers. */
 export function decisionPresentationSummary(decision: Decision) {
   if (decision.origin.type !== "thread" || decision.ownerType !== "human") return null;
-  const revision = decision.status === "open" ? decision.revision : decision.revision - 1;
+  // Only answering advances past the question. Retiring an open wait keeps its revision.
+  const revision = decision.answeredAt == null ? decision.revision : decision.revision - 1;
   const rows = getDb()
     .query("SELECT state FROM decision_presentations WHERE decision_id=? AND revision=?")
     .all(decision.id, revision) as { state: string }[];

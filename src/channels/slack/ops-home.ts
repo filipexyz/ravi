@@ -310,7 +310,7 @@ function decisionsBlocks(
     blocks.push(
       context(
         "ravi_ops_decisions_more",
-        `_e mais ${decisions.pendingTotal - decisions.pending.length}${decisions.pendingCapped ? "+" : ""}; responda as primeiras para ver as demais._`,
+        `_e mais ${decisions.pendingTotal - decisions.pending.length}${decisions.pendingCapped ? "+" : ""} fora desta lista._`,
       ),
     );
   }
