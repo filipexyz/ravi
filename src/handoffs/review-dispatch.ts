@@ -459,12 +459,16 @@ export function reviewMergeReportProblem(prompt: string, message: string, ref: s
     return "this review was opened in the old format (no lenses) and does not count before a merge: ask the parent for a new review in the lens format (reviews/modelo-brief-revisao-lentes.md)";
   const match = REVIEW_RECORD.exec(message);
   if (!match)
-    return "a review that says MERGEÁVEL ends its report with the record line: `REGISTRO: revisor=<your model> lente=<security lens: segurança | correctness lens: correção e spec | single: única> sha=<full SHA> achados=/tmp/review-<repo>-<pr>-<sha7>.md`; the parent copies it into the PR body";
+    return "a review that says MERGEÁVEL ends its report with the record line: `REGISTRO: revisor=<your model> lente=<security lens: segurança | correctness lens: correção e spec | single: única> sha=<full SHA> achados=<absolute .md path for this attempt>`; the parent copies it into the PR body";
   const wantLens = REVIEW_RECORD_LENS_LABEL[briefLens(prompt)];
   if (match[2]!.trim().toLowerCase() !== wantLens)
     return `the record line declares lente=${match[2]!.trim()}, but this review is the "${wantLens}" lens`;
   if (!ref || match[3] !== ref.trim().toLowerCase())
     return "the record line names a different SHA than the one this report waits on (--ref)";
+  const prefix = /^\d+\. .*?REGISTRO: .*? achados=(\/tmp\/review-[\w.-]+-)<id>\.md`$/m.exec(prompt)?.[1];
+  const path = match[4]!;
+  if (!prefix || !path.startsWith(prefix) || !/^[a-zA-Z0-9]{12}\.md$/.test(path.slice(prefix.length)))
+    return "use the exact findings path for this attempt from the brief (the directory returned by mktemp plus .md)";
   return null;
 }
 
@@ -520,13 +524,26 @@ export function buildReviewerBrief(input: {
     ...(input.lens === "security" ? SECURITY_LENS : []),
     ...(input.lens === "correctness" ? CORRECTNESS_LENS : []),
     "",
+    reviewInstructions(target, input.lens ?? "single"),
+  ].join("\n");
+}
+
+// The brief is part of the idempotent request. Allocate at execution, even on a replay of the same text.
+export function reviewInstructions(target: ReviewTarget, lens: ReviewLens | "single"): string {
+  const sha7 = target.sha.slice(0, 7);
+  const label = { security: "seguranca", correctness: "correcao", single: "unica" }[lens];
+  const prefix = `/tmp/review-${target.repo.split("/")[1]}-${target.pr}-${sha7}-${label}-`;
+  return [
     "Como revisar:",
     "1. Confira que o head da PR ainda é este SHA; se mudou, diga e pare.",
     "2. Leia o diff contra a base e os comentários dos bots neste SHA (Devin, CodeRabbit) e as respostas do autor. Foque autoridade, desenho e regressões; não repita o que os bots já cobriram.",
-    "3. Não edite a PR nem comente nela. Não rode a suíte inteira nesta máquina; só testes focados, se precisar. Não mexa no checkout do autor: para ler outro SHA use `git worktree add /tmp/review-<sha> <sha>` e apague depois.",
+    "3. Não edite a PR nem comente nela. Não rode a suíte inteira nesta máquina; só testes focados, se precisar. Não mexa no checkout do autor.",
+    `Tentativa: a cada execução, inclusive reabertura, reserve uma pasta nova com \`d=$(mktemp -d ${prefix}XXXXXXXXXXXX) || exit 1\`. Mostre o caminho com \`printf %s "$d"\` na mesma chamada e use-o nas próximas chamadas. <id> são os 12 caracteres sorteados.`,
+    `Para ler o código use \`git worktree add --detach "\${d:?}/tree" ${target.sha}\`. Só se o add teve sucesso, ao terminar rode \`git worktree remove "\${d:?}/tree"\`. Nunca force, reutilize ou limpe outra árvore.`,
+    `Escreva o parecer completo em \`$d/parecer\`. Publique uma vez com \`ln "\${d:?}/parecer" "\${d:?}.md" && test "$d/parecer" -ef "$d.md" && unlink "$d/parecer"\`. Não edite depois. Em caso de erro pare e avise, sem substituir arquivos. Ao final use \`rmdir "\${d:?}"\` só na pasta vazia. Informe o caminho real do .md nos dois vereditos.`,
     `4. Escreva os achados num arquivo (IDs estáveis: B1… bloqueante, N1… não bloqueante; arquivo:linha, prova, correção pedida) e dê o veredito por SHA: MERGEÁVEL ou NÃO MERGEÁVEL em ${sha7}.`,
     `5. Entregue com \`ravi sessions report\`: o veredito numa linha e o caminho do arquivo. Se for MERGEÁVEL, termine o report com \`--awaiting merge --ref ${target.sha} --pr ${target.repo}#${target.pr}\` (a espera fecha sozinha quando a PR for mergeada ou fechada); se não for, com \`--awaiting instruction --ref ${target.sha}\`.`,
     // The parent copies this line into the PR body, and the runtime refuses a merge wait without it.
-    `6. Se for MERGEÁVEL, termine a mensagem do report com a linha de registro, exatamente neste formato (o main a copia para o corpo da PR; sem ela o \`--awaiting merge\` é recusado): \`REGISTRO: revisor=<seu modelo> lente=${REVIEW_RECORD_LENS_LABEL[input.lens ?? "single"]} sha=${target.sha} achados=/tmp/review-<repo>-${target.pr}-${sha7}.md\``,
+    `6. Se for MERGEÁVEL, termine a mensagem do report com a linha de registro, exatamente neste formato (o main a copia para o corpo da PR; sem ela o \`--awaiting merge\` é recusado): \`REGISTRO: revisor=<seu modelo> lente=${REVIEW_RECORD_LENS_LABEL[lens]} sha=${target.sha} achados=${prefix}<id>.md\``,
   ].join("\n");
 }

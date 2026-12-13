@@ -1,4 +1,10 @@
-import { briefLens, reviewThreadKey, type ReviewLens } from "./review-dispatch.js";
+import {
+  briefLens,
+  parsePullRequestRef,
+  reviewInstructions,
+  reviewThreadKey,
+  type ReviewLens,
+} from "./review-dispatch.js";
 import { pickFallbackReviewerRuntime, type ReviewerRuntime } from "./review-runtime.js";
 
 /**
@@ -220,8 +226,15 @@ export function buildFallbackBrief(
   prompt: string,
   input: { cause: string; from: string; to: string; origin: string },
 ): string {
+  // A review opened before per-attempt allocation may still be awaiting its first fallback.
+  const target = reviewBriefTarget(prompt);
+  const start = prompt.lastIndexOf("\nComo revisar:\n");
+  const brief =
+    start >= 0 && target && parsePullRequestRef(`${target.repo}#${target.pr}`)
+      ? prompt.slice(0, start + 1) + reviewInstructions(target, briefLens(prompt))
+      : prompt;
   return [
-    prompt.trimEnd(),
+    brief.trimEnd(),
     "",
     `${REVIEW_FALLBACK_MARKER} (origem ${input.origin}): o primeiro revisor (${input.from}) não concluiu (${input.cause}). Esta é a mesma revisão, no mesmo SHA, em ${input.to}; revise você mesma e termine com o REGISTRO como indicado acima.`,
   ].join("\n");

@@ -4955,7 +4955,7 @@ describe("SessionCommands attach hints", () => {
     const merge = (message: string, ref = sha) =>
       new SessionCommands().report(message, undefined, true, "merge", ref, "filipexyz/ravi#938");
     const record = (lens: string, at = sha) =>
-      `MERGEÁVEL.\nREGISTRO: revisor=sonnet lente=${lens} sha=${at} achados=/tmp/review-ravi-938-${at.slice(0, 7)}.md`;
+      `MERGEÁVEL.\nREGISTRO: revisor=sonnet lente=${lens} sha=${at} achados=/tmp/review-ravi-938-${at.slice(0, 7)}-seguranca-a1b2c3d4e5f6.md`;
 
     // A reviewer in the lens format: refused without the record line, with another lens or another SHA.
     // The runtime's own review: its request id is the one derived from the brief's PR, SHA and lens.
@@ -4971,6 +4971,9 @@ describe("SessionCommands attach hints", () => {
     await expect(merge(record("correção e spec"))).rejects.toMatchObject({ code: "REVIEW_RECORD_REQUIRED" });
     await expect(merge(record("segurança", "b".repeat(40)))).rejects.toMatchObject({ code: "REVIEW_RECORD_REQUIRED" });
     expect(listOpenHandoffs(parentKey)).toHaveLength(0);
+    await expect(merge(record("segurança").replace("-seguranca-a1b2c3d4e5f6", ""))).rejects.toMatchObject({
+      code: "REVIEW_RECORD_REQUIRED",
+    });
     // With the record line for its lens and the SHA the wait names, the wait is delivered.
     const delivered = (await merge(record("segurança"))) as Record<string, any>;
     expect(delivered.handoff).toMatchObject({ kind: "merge", status: "open" });
@@ -5037,7 +5040,7 @@ describe("SessionCommands attach hints", () => {
       ),
     };
     const record = (at: string) =>
-      `MERGEÁVEL.\nREGISTRO: revisor=sonnet lente=segurança sha=${at} achados=/tmp/review-ravi-938-${at.slice(0, 7)}.md`;
+      `MERGEÁVEL.\nREGISTRO: revisor=sonnet lente=segurança sha=${at} achados=/tmp/review-ravi-938-${at.slice(0, 7)}-seguranca-a1b2c3d4e5f6.md`;
     const report = (message: string, ref: string) =>
       new SessionCommands().report(message, undefined, true, "merge", ref) as Promise<Record<string, any>>;
     // The form `handoffs --audit` prints: `--ref <owner/repo#n>@<sha>`.
