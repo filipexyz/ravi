@@ -11,6 +11,7 @@ import { ContractError } from "../cli/agent-contract.js";
 import { AgentsCommands } from "../cli/commands/agents.js";
 import { PermissionsCommands } from "../cli/commands/permissions.js";
 import { createContact } from "../contacts.js";
+import { dbGetTagDefinition } from "../tags/index.js";
 import { dbCreateAgent, dbGetAgent, dbUpdateAgent, dbUpsertChat, type ContextCapability } from "../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import {
@@ -19,7 +20,12 @@ import {
   materializeAgentDefaultCapabilities,
   namesUnderBreakGlass,
 } from "./agent-default-capabilities-provider.js";
-import { applyPermissionGrant, ensureAgentCeilingCapability } from "./apply-grant.js";
+import {
+  applyPermissionGrant,
+  BUILT_IN_ADMIN_PROFILE_MESSAGE,
+  ensureAgentCeilingCapability,
+  upsertPermissionProfileDefinition,
+} from "./apply-grant.js";
 import { runApprovedBreakGlassGrant } from "./break-glass.js";
 import { canWithCapabilities } from "./capability-snapshot.js";
 import { recordPermissionDenial } from "./denials.js";
@@ -116,7 +122,10 @@ describe("an ordinary capability only break-glass covered is written explicitly"
     withBreakGlass(cap("admin", "system", "*"));
     const result = ensureAgentCeilingCapability({ agentId: AGENT, capability: cap("mutate", "apps", "run") });
     expect(result.status).toBe("applied");
-    expect(result.message).toContain("break-glass");
+    // Only the explicit wildcard covered it (no profile): the message names that source alone.
+    expect(result.message).toBe(
+      "Added capability to agent runtime ceiling explicitly; before, only a break-glass wildcard covered it.",
+    );
     expect(ceilingKeys()).toEqual(expect.arrayContaining(["admin:system:*", "mutate:apps:run"]));
     expect(ensureAgentCeilingCapability({ agentId: AGENT, capability: cap("mutate", "apps", "run") }).status).toBe(
       "unchanged",
@@ -321,7 +330,11 @@ describe("an ordinary capability only break-glass covered is written explicitly"
       expect(preview.operations.some((op) => op.status === "planned")).toBe(false);
       const skill = ops.find((op) => op.capability === "use:skill:read-doc");
       expect(skill?.status).toBe("blocked");
+      // The message starts from the decision, and does not say an approval would write the item.
+      expect(skill?.message.startsWith("Not written: `allow --apply` refuses this whole batch")).toBe(true);
       expect(skill?.message).toContain("FULL_ACCESS_APPROVAL_REQUIRED");
+      expect(skill?.message).toContain("no approval writes this item");
+      expect(preview.confirmation.message.startsWith("Nothing would be written:")).toBe(true);
       const admin = ops.find((op) => op.capability === "admin:system:reports");
       expect(admin?.status).toBe("unchanged");
       expect(admin?.message).toContain("ravi permissions request full-access");
@@ -330,6 +343,153 @@ describe("an ordinary capability only break-glass covered is written explicitly"
       expect(contractError(() => allow(true)).code).toBe("FULL_ACCESS_APPROVAL_REQUIRED");
       expect(storedOf(agentId)).toEqual([]);
     }
+  });
+
+  it("a missing executor (--agent) stops the plan before any write: target agent, contact grant and profile", () => {
+    fullAccessAgent("present-target");
+    const personA = person("Person A");
+    const chatA = chat();
+    for (const apply of [false, true]) {
+      const viaAgent = contractError(() =>
+        new PermissionsCommands().allow(
+          "missing-executor",
+          "agent:present-target",
+          "absent-executor",
+          "use:skill:read-doc",
+          undefined,
+          undefined,
+          apply,
+          true,
+        ),
+      );
+      expect(viaAgent.code).toBe("AGENT_NOT_FOUND");
+      const viaContact = contractError(() =>
+        new PermissionsCommands().allow(
+          "missing-executor",
+          `contact:${personA.id}`,
+          "absent-executor",
+          "use:skill:read-doc",
+          undefined,
+          undefined,
+          apply,
+          true,
+          chatA.id,
+        ),
+      );
+      expect(viaContact.code).toBe("AGENT_NOT_FOUND");
+      expect(storedOf("present-target")).toEqual([]);
+      expect(dbGetTagDefinition("permission-missing-executor")).toBeNull();
+    }
+  });
+
+  it("resolve of a denial whose agent was removed stops before any write", () => {
+    const denial = recordPermissionDenial({
+      subjectType: "agent",
+      subjectId: "removed-agent",
+      relation: "use",
+      objectType: "skill",
+      objectId: "read-doc",
+      agentId: "removed-agent",
+      sessionName: "removed-session",
+      contextId: "ctx_removed_agent",
+      detail: { context: { authorityMode: "agent-identity", executorAgentId: "removed-agent" } },
+    });
+    for (const apply of [false, true]) {
+      const error = contractError(() =>
+        new PermissionsCommands().resolve(String(denial!.id), "read doc", undefined, apply, true),
+      );
+      expect(error.code).toBe("AGENT_NOT_FOUND");
+    }
+    expect(dbGetTagDefinition("permission-read-doc")).toBeNull();
+  });
+
+  it("allow admin previews the built-in profile as unchanged, as the approved path answers, and blocks the grant", () => {
+    const personA = person("Person A");
+    const chatA = chat();
+    const preview = new PermissionsCommands().allow(
+      "admin",
+      `contact:${personA.id}`,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      false,
+      true,
+      chatA.id,
+    );
+    const profileOp = preview.operations.find((op) => op.kind === "profile");
+    // The approved request writes the same built-in profile through the upsert, which answers unchanged.
+    const approvedPath = upsertPermissionProfileDefinition({
+      profile: "permission-admin",
+      capabilities: [cap("admin", "system", "*")],
+    });
+    expect(approvedPath.status).toBe("unchanged");
+    expect(profileOp).toMatchObject({ status: approvedPath.status, message: BUILT_IN_ADMIN_PROFILE_MESSAGE });
+    expect(preview.operations.find((op) => op.kind === "contact-chat-grant")?.status).toBe("blocked");
+    expect(preview.operations.some((op) => op.status === "planned")).toBe(false);
+    expect(dbGetTagDefinition("permission-admin")).toBeNull();
+  });
+
+  it("a spelling variant is judged as the canonical entry: ordinary coverage, break-glass hold and own deny", () => {
+    // Ordinary coverage, no break-glass anywhere: the variant is covered like the canonical entry, never "kept".
+    for (const [agentId, entry] of [
+      ["variant-prefix", "execute:executable:git*"],
+      ["variant-exact", "execute:executable:git-status"],
+    ]) {
+      dbCreateAgent({ id: agentId, cwd: `/tmp/${agentId}` });
+      dbUpdateAgent(agentId, { defaults: { runtimePermissions: { profile: "explicit-only", capabilities: [entry] } } });
+      for (const asked of [cap("execute", "executable", "git-status"), cap("Execute", "executable", "git-status")]) {
+        const result = ensureAgentCeilingCapability({ agentId, capability: asked });
+        expect(result.effect).toBe("covered");
+        expect(result.message).toBe("Agent runtime ceiling already includes this capability.");
+      }
+      const viaCli = new PermissionsCommands().allow(
+        `git-${agentId}`,
+        `agent:${agentId}`,
+        undefined,
+        "Execute:executable:git-status",
+        undefined,
+        undefined,
+        false,
+        true,
+      );
+      const op = viaCli.operations.find((o) => o.kind === "agent-profile");
+      expect(op?.status).toBe("unchanged");
+      expect(op?.message).not.toContain("Não gravei");
+      expect(storedOf(agentId)).toEqual([entry]);
+    }
+    // A real break-glass source: the variant is held back like the canonical entry.
+    withBreakGlass(cap("execute", "executable", "*"));
+    for (const asked of [cap("execute", "executable", "ssh"), cap("Execute", "executable", "ssh")]) {
+      expect(ensureAgentCeilingCapability({ agentId: AGENT, capability: asked }).effect).toBe(
+        "kept-behind-break-glass",
+      );
+    }
+    // The agent's own deny of the canonical entry: variant and canonical get the same decision (write, as on dev).
+    fullAccessAgent("variant-deny", ["deny_execute:executable:ssh"]);
+    const effects = [cap("execute", "executable", "ssh"), cap("Execute", "executable", "ssh")].map(
+      (asked) => ensureAgentCeilingCapability({ agentId: "variant-deny", capability: asked, dryRun: true }).effect,
+    );
+    expect(effects).toEqual(["write", "write"]);
+  });
+
+  it("a refused batch is answered against today's ceiling: no item leans on a wildcard that will not be written", () => {
+    dbCreateAgent({ id: "no-break-glass", cwd: "/tmp/no-break-glass" });
+    const preview = new PermissionsCommands().allow(
+      "exec-and-ssh",
+      "agent:no-break-glass",
+      undefined,
+      "execute:executable:*,execute:executable:ssh",
+      undefined,
+      undefined,
+      false,
+      true,
+    );
+    const ssh = preview.operations.find((op) => op.capability === "execute:executable:ssh");
+    // The agent holds no wildcard today, so ssh is not "kept behind" one: it is simply not written with the batch.
+    expect(ssh?.status).toBe("blocked");
+    expect(ssh?.message).not.toContain("Não gravei");
+    expect(storedOf("no-break-glass")).toEqual([]);
   });
 
   it("an agent that does not exist stops the plan before any write, in the preview and the apply", () => {

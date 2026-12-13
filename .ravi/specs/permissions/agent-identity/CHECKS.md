@@ -120,12 +120,20 @@
   one command over several targets and executors (an agent both a target and an
   executor included), what it marks `planned` MUST be exactly what the apply
   stores, per agent. A batch that carries break-glass MUST have no `planned`
-  item: what approval would write is `blocked` with the reason, there is no
-  apply command, and `--apply` fails with `FULL_ACCESS_APPROVAL_REQUIRED`
-  writing nothing, in either order. A missing agent MUST fail the preview and
-  the apply with `AGENT_NOT_FOUND` before any write. Each ensure reports its
-  `effect` (`write`, `covered`, `kept-behind-break-glass`), and a spelling
-  variant of a named entry is kept behind like the canonical one
+  item: what the apply would otherwise write is `blocked`, its message starts
+  with "Not written" and does not say an approval writes it, the confirmation
+  says nothing would be written, there is no apply command, and `--apply`
+  fails with `FULL_ACCESS_APPROVAL_REQUIRED` writing nothing, in either order.
+  `allow admin` for a contact in a chat MUST preview the built-in profile as
+  `unchanged` with the upsert's message (as the approved path answers) and the
+  contact grant as `blocked`. A missing agent MUST fail the preview and the
+  apply with `AGENT_NOT_FOUND` before any write, whether it is a target, an
+  `--agent` executor (with an agent or a contact target) or the agent a
+  `resolve` infers. Each ensure reports its `effect` (`write`, `covered`,
+  `kept-behind-break-glass`). A spelling variant MUST get the canonical
+  entry's decision: covered by an ordinary exact or prefix entry with no
+  break-glass (never "kept"), kept behind a real break-glass wildcard, and
+  written like the canonical entry when the agent's own `deny_*` withholds it
   (`agent-ceiling-explicit.test.ts`).
 - On an agent `full-access` only through its profile, `allow --to agent
   --capabilities use:skill:<x> --apply` MUST write `use:skill:<x>`, and it MUST

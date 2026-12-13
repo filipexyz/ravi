@@ -75,6 +75,9 @@ export function isAdminPermissionProfile(profileSlug: string): boolean {
   return ADMIN_PERMISSION_PROFILES.includes(profileSlug);
 }
 
+/** What an upsert answers for a built-in admin profile; the `allow` preview reports the same. */
+export const BUILT_IN_ADMIN_PROFILE_MESSAGE = "Built-in admin permission profile needs no definition.";
+
 export function normalizePermissionProfileSlug(profile: string): string {
   const base = profile
     .trim()
@@ -147,7 +150,7 @@ function upsertPermissionProfileInTransaction(input: UpsertPermissionProfileInpu
       status: "unchanged",
       tagSlug,
       created: false,
-      message: "Built-in admin permission profile needs no definition.",
+      message: BUILT_IN_ADMIN_PROFILE_MESSAGE,
     };
   }
 

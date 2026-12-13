@@ -243,49 +243,37 @@ export function ensureAgentRuntimeCapability(
     ? materializeAgentRuntimeProfileCapabilities(current?.profile, "existing").map(stripCapabilitySource)
     : [];
   const heldCapabilities = [...existingCapabilities, ...profileCapabilities];
+  // Every decision below reads the capability in one spelling: the canonical one (permission and type in lower case,
+  // as the break-glass classifier reads them). A spelling variant (`Execute:executable:git-status`) is then covered,
+  // denied, or held back exactly as the canonical entry is, and only a real break-glass source explains a hold. What
+  // is written, when something is, stays as asked.
+  const decision: Pick<ContextCapability, "permission" | "objectType" | "objectId"> = options.explicitOverBreakGlass
+    ? {
+        permission: normalizedCapability.permission.toLowerCase(),
+        objectType: normalizedCapability.objectType.toLowerCase(),
+        objectId: normalizedCapability.objectId,
+      }
+    : normalizedCapability;
   // Only explicit entries cover. A break-glass entry covers only itself: any other one (admin:system:* for an
   // execute:executable:* request too) is set aside, and the identical explicit entry still counts, so it is not
   // written twice.
-  const coveringCapabilities = options.explicitOverBreakGlass
-    ? existingCapabilities.filter(
-        (existing) => !isBreakGlassCapability(existing) || sameCapability(existing, normalizedCapability),
-      )
-    : existingCapabilities;
-  // One evaluation site: the capability as asked, or (for a spelling variant below) as its canonical spelling.
-  const covers = (
-    capabilities: ContextCapability[],
-    spelling: Pick<ContextCapability, "permission" | "objectType"> = normalizedCapability,
-  ) => canWithCapabilities(capabilities, spelling.permission, spelling.objectType, normalizedCapability.objectId);
+  const ordinaryOf = (capabilities: ContextCapability[]) =>
+    options.explicitOverBreakGlass
+      ? capabilities.filter((existing) => !isBreakGlassCapability(existing) || sameCapability(existing, decision))
+      : capabilities;
+  const coveringCapabilities = ordinaryOf(existingCapabilities);
+  // The one evaluation site.
+  const covers = (capabilities: ContextCapability[]) =>
+    canWithCapabilities(capabilities, decision.permission, decision.objectType, decision.objectId);
   const alreadyCovered = covers(coveringCapabilities);
-  const coveredByPlan =
-    alreadyCovered &&
-    options.dryRun === true &&
-    !covers(
-      options.explicitOverBreakGlass
-        ? storedCapabilities.filter(
-            (existing) => !isBreakGlassCapability(existing) || sameCapability(existing, normalizedCapability),
-          )
-        : storedCapabilities,
-    );
+  const coveredByPlan = alreadyCovered && options.dryRun === true && !covers(ordinaryOf(storedCapabilities));
   const coveredByBreakGlass = !alreadyCovered && options.explicitOverBreakGlass === true && covers(heldCapabilities);
   const coveredByProfile = coveredByBreakGlass && !covers(existingCapabilities);
   const coveredByProfileToo = coveredByBreakGlass && !coveredByProfile && covers(profileCapabilities);
   // A named entry under a break-glass wildcard (`execute:executable:ssh`) is never written over that wildcard: a
   // person's turn holds the wildcard back but would let the explicit entry through, so writing it would open the
   // command to every person with no chat grant, whoever asked for it. It stays reachable only through the wildcard.
-  // A spelling variant (`Execute:executable:ssh`) matches nothing today, but it names the same entry: it is held back
-  // when the canonical spelling would be, so no reader that normalizes case later finds it written.
-  const canonicalPermission = normalizedCapability.permission.toLowerCase();
-  const canonicalObjectType = normalizedCapability.objectType.toLowerCase();
-  const spelledOff =
-    canonicalPermission !== normalizedCapability.permission || canonicalObjectType !== normalizedCapability.objectType;
-  const keptBehindBreakGlass =
-    !alreadyCovered &&
-    namesUnderBreakGlass(normalizedCapability) &&
-    (coveredByBreakGlass ||
-      (options.explicitOverBreakGlass === true &&
-        spelledOff &&
-        covers(heldCapabilities, { permission: canonicalPermission, objectType: canonicalObjectType })));
+  const keptBehindBreakGlass = coveredByBreakGlass && namesUnderBreakGlass(decision);
   // Covered, or kept behind break-glass: nothing to write. A preview answers what the write would be and stops here.
   if (alreadyCovered || keptBehindBreakGlass || options.dryRun) {
     const changed = !alreadyCovered && !keptBehindBreakGlass;

@@ -273,9 +273,22 @@ their preview shows the message below.
   A capability an earlier item covers is `unchanged` in the preview, as in the
   apply, never promised as a write. When the batch carries break-glass,
   `--apply` refuses it whole (`FULL_ACCESS_APPROVAL_REQUIRED`) and writes
-  nothing, so the preview marks what would be written once approved as
-  `blocked`, with the reason, and offers no apply command. An agent that does
-  not exist stops the plan (`AGENT_NOT_FOUND`) before any preview or write.
+  nothing. Its preview answers each item against the ceiling as it is (no
+  planned write counts), marks `blocked` what the apply would otherwise write,
+  with a message that starts from that decision, and offers no apply command.
+  No approval writes a `blocked` item: the owner-approved `permissions request
+  full-access` grants full access (`admin:system:*`) to a person in a chat, and
+  raises the executor ceiling only when that plan says so, with the same
+  `admin:system:*`. A built-in admin profile (`allow admin`) has no definition:
+  its profile operation is `unchanged` in the preview, as the upsert answers on
+  the approved path. Every agent of the plan, targets and `--agent` executors
+  (and the agent a `resolve` infers), must exist: a missing one stops the plan
+  (`AGENT_NOT_FOUND`) before any preview or write.
+- Every decision reads the capability in one spelling, the canonical one
+  (permission and type in lower case, as the break-glass classifier reads
+  them): a spelling variant is covered, denied or held back exactly as the
+  canonical entry, and only a real break-glass source explains a hold. What is
+  written, when something is, stays as asked.
 - Only explicit entries decide "already includes". The `full-access` profile
   (which expands to the break-glass wildcards and to `use:skill:*`,
   `use:tool:*`, `use:toolgroup:*`) only tells that break-glass reaches the

@@ -77,7 +77,9 @@ import {
   derivePermissionProfileSlugForCapability,
   ensureAgentCeilingCapability,
   grantContactProfile,
+  BUILT_IN_ADMIN_PROFILE_MESSAGE,
   FULL_ACCESS_PROFILE,
+  isAdminPermissionProfile,
   labelFromProfile,
   normalizePermissionProfileSlug,
   upsertPermissionProfileDefinition,
@@ -1335,6 +1337,9 @@ function buildPermissionAllowPlan(input: PermissionAllowInput): PermissionAllowP
   // The preview walks the plan in the order the apply does and remembers what each item would write per agent, so a
   // later item that an earlier one covers is reported as the apply will find it.
   const plannedCeilings = new Map<string, AuthorizationCapability[]>();
+  // A batch `--apply` refuses writes nothing, so its preview answers every item against the ceiling as it is today:
+  // no item is reported as covered by another item that will never be written.
+  const blockedBatch = !input.apply && breakGlass.length > 0;
   for (const target of targets) {
     if (target.type !== "agent") continue;
     for (const capability of capabilities) {
@@ -1344,6 +1349,7 @@ function buildPermissionAllowPlan(input: PermissionAllowInput): PermissionAllowP
         operations,
         apply: input.apply,
         plannedCeilings,
+        simulatePlan: !blockedBatch,
       });
     }
   }
@@ -1357,19 +1363,21 @@ function buildPermissionAllowPlan(input: PermissionAllowInput): PermissionAllowP
         apply: input.apply,
         kind: "agent-ceiling",
         plannedCeilings,
+        simulatePlan: !blockedBatch,
       });
     }
   }
 
-  // A batch that carries break-glass is refused whole by `--apply` (above): its preview promises no write. What would be
-  // written once the owner approves stays visible, marked `blocked`.
-  if (!input.apply && breakGlass.length > 0) {
+  // A batch that carries break-glass is refused whole by `--apply` (above): its preview promises no write. An item the
+  // apply would otherwise write is `blocked`, and its message starts from that decision. No approval writes it either:
+  // the owner-approved request grants full access in a chat, not this item.
+  if (blockedBatch) {
     for (const [index, operation] of operations.entries()) {
       if (operation.status !== "planned") continue;
       operations[index] = {
         ...operation,
         status: "blocked",
-        message: `${operation.message} Blocked: --apply refuses this whole batch (FULL_ACCESS_APPROVAL_REQUIRED, break-glass: ${breakGlass.join(", ")}); nothing is written without the owner's approval.`,
+        message: `Not written: \`allow --apply\` refuses this whole batch (FULL_ACCESS_APPROVAL_REQUIRED, break-glass: ${breakGlass.join(", ")}), and no approval writes this item. Without break-glass in the batch: ${operation.message}`,
       };
     }
   }
@@ -1402,6 +1410,7 @@ function buildPermissionAllowPlan(input: PermissionAllowInput): PermissionAllowP
       force,
       profile: tagSlug,
       capabilities: capabilityRefs,
+      ...(blockedBatch ? { blockedBy: breakGlass } : {}),
     }),
     hints: buildAllowHints({
       contacts: contactRefs,
@@ -2409,6 +2418,8 @@ function buildConfirmation(input: {
   capabilities: string[];
   count?: number;
   total?: number;
+  /** Break-glass reasons that make `--apply` refuse the whole batch. */
+  blockedBy?: string[];
 }): PermissionConfirmation {
   const scopeLabels = input.scopes.map((scope) => scope.label);
   const global = input.scopes.some((scope) => scope.type === "global");
@@ -2437,6 +2448,7 @@ function confirmationMessage(input: {
   profile?: string;
   count?: number;
   total?: number;
+  blockedBy?: string[];
 }): string {
   const where = input.global ? "globally (all chats, --force)" : `only in ${input.scopeLabels.join(" and ")}`;
   const who = input.contacts.join(", ");
@@ -2461,7 +2473,10 @@ function confirmationMessage(input: {
       `${input.dryRun ? "Would ensure" : "Ensured"} ${input.agents.join(", ")} ceiling includes ${input.profile}.`,
     );
   }
-  return parts.join(" ") || `No contact or agent targets for ${input.profile}.`;
+  const summary = parts.join(" ") || `No contact or agent targets for ${input.profile}.`;
+  return input.blockedBy && input.blockedBy.length > 0
+    ? `Nothing would be written: \`allow --apply\` refuses this batch (FULL_ACCESS_APPROVAL_REQUIRED, break-glass: ${input.blockedBy.join(", ")}). Without break-glass in the batch: ${summary}`
+    : summary;
 }
 
 function buildAllowHints(input: {
@@ -2766,6 +2781,18 @@ function planPermissionTagOperation(input: {
     return;
   }
 
+  // Same decision as the upsert: a built-in admin profile has no definition to create or update, so the preview
+  // never shows (or blocks) a write the apply and an approved request do not make.
+  if (isAdminPermissionProfile(normalizePermissionProfileSlug(input.tagSlug))) {
+    input.operations.push({
+      kind: "profile",
+      status: "unchanged",
+      target: input.tagSlug,
+      message: BUILT_IN_ADMIN_PROFILE_MESSAGE,
+    });
+    return;
+  }
+
   if (input.existingTag) {
     assertProviderOwnedPermissionProfile(input.tagSlug, input.existingTag.kind, input.existingTag.source);
     const current = readPermissionTagCapabilities(input.existingTag);
@@ -2986,6 +3013,8 @@ function planAgentCapabilityOperation(input: {
   kind?: string;
   /** Preview only: what earlier items of this plan would write, per agent. */
   plannedCeilings: Map<string, AuthorizationCapability[]>;
+  /** Preview only: count earlier items of the plan (false for a batch `--apply` refuses, which writes nothing). */
+  simulatePlan: boolean;
 }): void {
   const capability = formatCanonicalCapability(input.capability);
   if (input.apply) {
@@ -3004,7 +3033,7 @@ function planAgentCapabilityOperation(input: {
   }
   // The preview asks the same ensure without writing, against the ceiling the apply will see at this item, so it
   // reports the same status and message as the apply will.
-  const planned = input.plannedCeilings.get(input.agentId) ?? [];
+  const planned = input.simulatePlan ? (input.plannedCeilings.get(input.agentId) ?? []) : [];
   // The agent exists: the plan checked every agent before planning.
   const preview = ensureAgentCeilingCapability({
     agentId: input.agentId,
@@ -3012,7 +3041,7 @@ function planAgentCapabilityOperation(input: {
     dryRun: true,
     plannedCapabilities: planned,
   });
-  if (preview.effect === "write") {
+  if (input.simulatePlan && preview.effect === "write") {
     input.plannedCeilings.set(input.agentId, [...planned, input.capability]);
   }
   input.operations.push({
