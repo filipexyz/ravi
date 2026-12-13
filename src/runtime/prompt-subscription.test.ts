@@ -127,7 +127,7 @@ describe("RuntimePromptSubscription", () => {
     };
     let attempts = 0;
     const handlePrompt = mock(async (_name: string, received: unknown) => {
-      expect(received).toEqual({ ...prompt, _workReceipt: expect.stringMatching(/^runtime-start:/) });
+      expect(received).toEqual(prompt);
       attempts++;
       if (exhausted || attempts < 3) throw new RuntimeStartCapacityError(capacity);
     });
@@ -196,10 +196,12 @@ describe("RuntimePromptSubscription", () => {
     const { holdPausedInput } = await import("./work-pause.js");
     const prompt = { prompt: "prepared" };
     const message = makePromptMessage("ravi.session.child.prompt", prompt);
-    const handlePrompt = mock(async (_name: string, accepted: typeof prompt) => {
+    const handlePrompt = mock(async (_name: string, accepted: typeof prompt, receipt?: string) => {
+      expect(accepted).toEqual(prompt);
+      expect(receipt).toMatch(/^runtime-start:/);
       await Promise.resolve();
       applyWorkControl("child", "owner", "async-pause", "!pause");
-      expect(holdPausedInput("child", { ...accepted }, { admitted: true })).toBeTrue();
+      expect(holdPausedInput("child", { ...accepted, _workReceipt: receipt }, { admitted: true })).toBeTrue();
     });
     const subscription = new RuntimePromptSubscription({
       isRunning: () => true,
@@ -260,12 +262,15 @@ describe("RuntimePromptSubscription", () => {
     subscription.subscribe();
     await waitUntil(() => message.ack.mock.calls.length === 1);
     expect(handlePrompt).toHaveBeenCalledTimes(1);
-    expect(handlePrompt).toHaveBeenCalledWith("worker", {
-      _workReceipt: expect.stringMatching(/^runtime-start:/),
-      prompt: "frozen task",
-      _taskAssignmentId: "assignment",
-      taskBarrierTaskId: "task",
-    });
+    expect(handlePrompt).toHaveBeenCalledWith(
+      "worker",
+      {
+        prompt: "frozen task",
+        _taskAssignmentId: "assignment",
+        taskBarrierTaskId: "task",
+      },
+      expect.stringMatching(/^runtime-start:/),
+    );
     expect(message.nak).not.toHaveBeenCalled();
   });
 
@@ -364,10 +369,13 @@ describe("RuntimePromptSubscription", () => {
     expect(canAcceptPrompt).toHaveBeenCalledWith("dev");
     expect(message.ack).toHaveBeenCalledTimes(1);
     expect(message.nak).not.toHaveBeenCalled();
-    expect(handlePrompt).toHaveBeenCalledWith("dev", {
-      _workReceipt: expect.stringMatching(/^runtime-start:/),
-      prompt: "continue",
-    });
+    expect(handlePrompt).toHaveBeenCalledWith(
+      "dev",
+      {
+        prompt: "continue",
+      },
+      expect.stringMatching(/^runtime-start:/),
+    );
     expect(callOrder).toEqual(["dispatch", "ack"]);
     expect(subscription.promptsReceived).toBe(1);
   });
@@ -391,11 +399,14 @@ describe("RuntimePromptSubscription", () => {
     await waitUntil(() => normal.ack.mock.calls.length === 1 && emitCalls.length > 0);
 
     expect(note.ack).toHaveBeenCalledTimes(1);
-    expect(handlePrompt).toHaveBeenCalledWith("dev", {
-      _workReceipt: expect.stringMatching(/^runtime-start:/),
-      prompt: "anota",
-      _skipTurn: true,
-    });
+    expect(handlePrompt).toHaveBeenCalledWith(
+      "dev",
+      {
+        prompt: "anota",
+        _skipTurn: true,
+      },
+      expect.stringMatching(/^runtime-start:/),
+    );
     expect(subscription.promptsReceived).toBe(2);
     expect(
       emitCalls.filter((call) => call.topic === "ravi.session.dev.runtime").map((call) => call.payload.prompt),
@@ -460,10 +471,13 @@ describe("RuntimePromptSubscription", () => {
     await waitUntil(() => background.ack.mock.calls.length === 1 && interactive.ack.mock.calls.length === 1);
 
     expect(interactiveBypassedBlockedBackground).toBe(true);
-    expect(handlePrompt).toHaveBeenCalledWith("main", {
-      _workReceipt: expect.stringMatching(/^runtime-start:/),
-      prompt: "interactive",
-    });
+    expect(handlePrompt).toHaveBeenCalledWith(
+      "main",
+      {
+        prompt: "interactive",
+      },
+      expect.stringMatching(/^runtime-start:/),
+    );
     expect(background.nak).not.toHaveBeenCalled();
     expect(interactive.nak).not.toHaveBeenCalled();
   });

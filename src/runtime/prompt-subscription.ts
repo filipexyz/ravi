@@ -54,7 +54,7 @@ export interface RuntimePromptSubscriptionOptions {
   retainedStartResumeIntervalMs?: number;
   markConsumerReady(): void;
   stopPausedWork?(keys: string[]): void;
-  handlePrompt(sessionName: string, prompt: RuntimeLaunchPrompt): Promise<void>;
+  handlePrompt(sessionName: string, prompt: RuntimeLaunchPrompt, receipt?: string): Promise<void>;
 }
 
 export class RuntimePromptSubscription {
@@ -410,7 +410,7 @@ export class RuntimePromptSubscription {
     const delays = this.options.startCapacityRetryDelaysMs ?? START_CAPACITY_RETRY_DELAYS_MS;
     for (let attempt = 0; ; attempt++) {
       try {
-        await this.options.handlePrompt(sessionName, prompt);
+        await this.options.handlePrompt(sessionName, prompt, receipt);
         return;
       } catch (error) {
         // Only this typed refusal proves that no provider handoff happened.
@@ -477,7 +477,7 @@ export class RuntimePromptSubscription {
       // it. Provider/bootstrap failures can happen before a turn exists, so
       // acknowledging earlier loses the only retryable copy.
       await this.admitAndRun(sessionName, prompt, (accepted) =>
-        this.handlePromptWithCapacityRetry(sessionName, { ...accepted, _workReceipt: key }, key),
+        this.handlePromptWithCapacityRetry(sessionName, accepted, key),
       );
     } catch (error) {
       if (error instanceof RuntimeStartCapacityError) {
