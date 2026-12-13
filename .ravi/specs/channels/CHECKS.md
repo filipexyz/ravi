@@ -11,3 +11,12 @@
       identity or instance ownership.
 - [ ] Feature code SHOULD depend on normalized Ravi channel concepts before raw
       provider payloads.
+
+## Native WhatsApp full loop
+
+- [ ] Wait for each condition where it becomes observable. The fake server's
+      `sentTo` records acceptance before the host receives a reply. It cannot
+      prove that the consumer wrote its receipt or removed a staged file.
+      Check the receipt for that close, the media directory for cleanup and
+      the agent for prompt arrival. Server waiters wake only on server traffic
+      (`src/whatsapp-native-loop/full-loop.test.ts` and `thread-return.test.ts`).
