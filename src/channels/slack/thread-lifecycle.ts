@@ -2860,6 +2860,14 @@ function storedClosedCardState(
 }
 
 /**
+ * Runtime events that change a root's phase without a provider start or terminal: an interruption ends the turn
+ * (presence handles it on its own path) and a queued status puts it in line. Both schedule a card refresh.
+ */
+export function isThreadCardRefreshHint(eventType: string | undefined, status: string | undefined): boolean {
+  return eventType === "turn.interrupted" || (eventType === "status" && status === "queued");
+}
+
+/**
  * Runtime notifications are hints. Read a single fresh snapshot for a batch, including after a missed event.
  * The card shows phases only (queued, starting, running, its own held messages, finished turn, failure);
  * progress (operations, reports) stays inside the thread and never rewrites the root.

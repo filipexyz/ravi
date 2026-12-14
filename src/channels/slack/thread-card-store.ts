@@ -175,7 +175,6 @@ export function deferCardEdit(revision: Revision, until: number): void {
   );
 }
 
-/** A due root this pass could not project (binding changed, bridge): look again later, not every sweep. */
 /**
  * A due root this pass could not project (binding changed, bridge, stale batch): look again later, not every
  * sweep. Fenced by the revision the sweep selected, so a revision claimed meanwhile (a wait the wait rule just

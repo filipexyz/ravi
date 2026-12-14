@@ -88,6 +88,7 @@ import {
   handleSlackThreadCreationDelivery,
   reconcileSlackThreadLifecycle,
   refreshSlackThreadCards,
+  isThreadCardRefreshHint,
 } from "./channels/slack/thread-lifecycle.js";
 import { reconcileHandoffs } from "./handoffs/reconcile.js";
 import { sendSlackMedia } from "./channels/slack/media.js";
@@ -2525,9 +2526,7 @@ export class Gateway {
           sessionName &&
           (this.isPresenceStartEvent(eventType, data.nativeEvent) ||
             this.isTerminalRuntimeEvent(eventType, data.status, data.nativeEvent) ||
-            // An interruption ends the turn without a provider terminal; presence handles it on its own path.
-            eventType === "turn.interrupted" ||
-            (eventType === "status" && data.status === "queued"))
+            isThreadCardRefreshHint(eventType, data.status))
         )
           this.scheduleCardRefresh(sessionName);
         await this.handleRuntimePresenceEvent(sessionName, { ...data, type: eventType });

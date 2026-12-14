@@ -316,3 +316,10 @@ bun run build
 - [ ] A wait card the wait rule claims while the sweep awaits its snapshot MUST
       keep its own 2-minute retry; the sweep postpones only the revision it
       selected (`src/channels/slack/thread-lifecycle.test.ts`).
+- [ ] A wait card shown through the wait rule (`updateSlackThreadCard` with a
+      waiting state) MUST be retried past the 8-claim cap while Slack never
+      confirms it, and a sweep MUST project due roots before ordinary
+      candidates (`src/channels/slack/thread-lifecycle.test.ts`).
+- [ ] An interruption and a queued status MUST schedule a card refresh; other
+      runtime statuses MUST NOT (`isThreadCardRefreshHint`,
+      `src/channels/slack/thread-lifecycle.test.ts`).

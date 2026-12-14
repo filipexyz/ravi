@@ -6,7 +6,7 @@ import {
   THREAD_CARD_COALESCE_MS,
 } from "./thread-card-store.js";
 import { THREAD_AUTOCLOSE_CARD_NOTE } from "../../threads/autoclose.js";
-import { refreshSlackThreadCards } from "./thread-lifecycle.js";
+import { isThreadCardRefreshHint, refreshSlackThreadCards } from "./thread-lifecycle.js";
 import type { SessionQueueLiveSnapshot } from "../../runtime/session-queue-state.js";
 import { acceptSlackThreadRoot } from "./thread-root.js";
 import { peekLocalInboxItem, recordLocalInboxSystemEvent } from "../../inbox/local-db.js";
@@ -1569,6 +1569,88 @@ describe("Slack thread lifecycle", () => {
     // Mutant: postponing by request id moves the wait rule's retry from 2 to 10 minutes.
     expect(row.retry_at).toBe(waitClaimedAt + 120_000);
     expect(isCardEditPending(fixture.requestId, "wait")).toBe(true);
+  });
+
+  it("retries a refused wait card shown through the wait rule past the 8-claim cap (round 9 N2a)", async () => {
+    const fixture = seedPendingCreation();
+    let now = Date.now();
+    const jobs: ChannelOutboundJob[] = [];
+    const deps = {
+      publishPrompt: mock(async () => {}),
+      publishEvent: mock(async () => {}),
+      // Slack never confirms the edit: every attempt stays owed.
+      publishOutbound: mock(async (job: ChannelOutboundJob) => {
+        jobs.push(job);
+      }),
+      now: () => now,
+    };
+    await finalizeSlackThreadCreation(fixture.requestId, deps);
+    jobs.length = 0;
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      const shown = await updateSlackThreadCard(
+        getSlackThreadLifecycle(fixture.requestId)!,
+        { status: "waiting", waitingOn: "CI", note: "filipexyz/ravi#9104" },
+        deps,
+      );
+      // The wait rule retries until shown: an unconfirmed edit is never reported as shown.
+      expect(shown).toBe(false);
+      now += 3_600_000;
+    }
+    // Mutant: claiming the wait capped (uncapped=false in updateSlackThreadCard) stops at 8 edits.
+    expect(jobs.filter((job) => isCardEdit(job))).toHaveLength(12);
+  });
+
+  it("projects due roots before ordinary candidates in a sweep (round 9 N2b)", async () => {
+    const a = seedPendingCreation({ requestId: "slack-thread:card-a", threadTs: "1713000000.000101" });
+    const b = seedPendingCreation({ requestId: "slack-thread:card-b", threadTs: "1713000000.000102" });
+    let now = Date.now();
+    const jobs: ChannelOutboundJob[] = [];
+    const deps = {
+      publishPrompt: mock(async () => {}),
+      publishEvent: mock(async () => {}),
+      publishOutbound: mock(async (job: ChannelOutboundJob) => {
+        jobs.push(job);
+      }),
+      now: () => now,
+    };
+    await finalizeSlackThreadCreation(a.requestId, deps);
+    await finalizeSlackThreadCreation(b.requestId, deps);
+    // Only b owes an edit; a comes first in the ordinary candidate order (same checked_at, smaller id).
+    expect(claimCardEdit(getSlackThreadLifecycle(b.requestId)!, "owed", "running", now)).not.toBeNull();
+    now += 360_000;
+    expect(dueCardRetries(now)).toEqual([b.requestId]);
+    jobs.length = 0;
+    const roots = [a, b].map((fixture) => getSlackThreadLifecycle(fixture.requestId)!);
+    await refreshSlackThreadCards(
+      [],
+      true,
+      deps,
+      async () => ({ live: { ...emptyLive(), takenAt: now }, liveError: null }),
+      () => ({
+        items: roots.map((root, index) => ({
+          sessionName: root.childSessionName!,
+          sessionKey: root.childSessionKey!,
+          itemId: `item-${index}`,
+          eligibility: "eligible" as const,
+          refusedAt: root.createdAt,
+          lane: "background" as const,
+        })),
+        truncated: false,
+        coverage: { status: "ok" as const, error: null },
+      }),
+    );
+    const edited = jobs.filter((job) => isCardEdit(job)).map((job) => cardOf(job).providerMessageId);
+    // Mutant: [...candidates, ...retries] publishes a before the owed b.
+    expect(edited).toEqual(["1713000000.000102", "1713000000.000101"]);
+  });
+
+  it("schedules a card refresh on an interruption and on a queued status only (round 9 N2c)", () => {
+    // Mutant: dropping turn.interrupted leaves an interrupted root showing its old phase.
+    expect(isThreadCardRefreshHint("turn.interrupted", undefined)).toBe(true);
+    expect(isThreadCardRefreshHint("status", "queued")).toBe(true);
+    expect(isThreadCardRefreshHint("status", "running")).toBe(false);
+    expect(isThreadCardRefreshHint("stream.chunk", undefined)).toBe(false);
+    expect(isThreadCardRefreshHint(undefined, "queued")).toBe(false);
   });
 
   it("lets a due root skipped on a stale batch yield its slot for a minute (CodeRabbit 4919927142)", async () => {
