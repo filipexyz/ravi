@@ -319,6 +319,10 @@ export async function reconcileReviewLiveness<R extends ReviewThreadRecord>(
           "esta já era a revisão de fallback: não abro uma terceira; é decisão sua (revisão por mão ou nova tentativa).";
       } else if (peerAlive || ports.fallbackExists(record)) {
         outcome = "já existe outra revisão deste SHA e lente em andamento; não abro duas ao mesmo tempo.";
+      } else if (!record.initiatorSessionKey) {
+        // Without the requesting session a reopening can never succeed: retire now and tell the parent once,
+        // instead of keeping the original and repeating the same notice every pass.
+        outcome = "não há sessão que pediu esta revisão para reabri-la; despache à mão.";
       } else if (!runtime) {
         outcome = "não sei o modelo do autor, então não escolho outro revisor sozinho; despache à mão.";
       } else {

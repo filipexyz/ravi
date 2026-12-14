@@ -472,6 +472,28 @@ describe("review liveness reconciliation (full cycle with a fake provider)", () 
     expect(w.log.order).toEqual([`stop:${dead.requestId}`]);
   });
 
+  it("without the requesting session a reopening is impossible: retired at once, the parent hears it once", async () => {
+    const dead = record({ initiatorSessionKey: undefined });
+    const w = world([dead], { [dead.requestId]: evidence() });
+    let attempts = 0;
+    const open = w.ports.openFallback;
+    w.ports.openFallback = async (input) => {
+      attempts++;
+      return open(input);
+    };
+    const first = await reconcileReviewLiveness(w.ports);
+    expect(first).toMatchObject({ fallbacks: 0, notified: 1, failures: 0 });
+    expect(attempts).toBe(0);
+    expect(w.log.order).toEqual([`stop:${dead.requestId}`, `retire:${dead.requestId}`]);
+    expect(w.log.notices).toHaveLength(1);
+    expect(w.log.notices[0]).toContain("não há sessão que pediu esta revisão");
+    expect(w.ports.listLive().map((r) => r.requestId)).not.toContain(dead.requestId);
+
+    const second = await reconcileReviewLiveness(w.ports);
+    expect(second).toMatchObject({ fallbacks: 0, notified: 0, failures: 0 });
+    expect(w.log.notices).toHaveLength(1);
+  });
+
   it("a review that concluded marks its provider healthy; a Claude review writes no health", async () => {
     const good = record({ createdAt: NOW - MIN });
     const claude = record({ providerOverride: "claude", modelOverride: "sonnet" });
