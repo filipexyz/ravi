@@ -78,12 +78,32 @@ target resolution, and operational inspection.
   appearing active. Reviews of new guards MUST cover persisted state, scheduler
   load/cycles, manual execution and operator-visible status, not only creation.
 - Before arming timers (including load and config refresh), and immediately before
-  execution, the scheduler MUST check shell ownership with `cronOwnerActsAsOperator`.
-  The meaning of operator and operator-bound contact stays unchanged; a legacy NULL
-  owner is nobody (cli/connectors 13).
-- An enabled shell job whose owner does not act as the operator MUST be disabled
+  execution, the scheduler MUST check shell ownership with `cronOwnershipCheck`,
+  which reads `cronOwnerOperatorVerdict`. The meaning of operator and
+  operator-bound contact stays unchanged; a legacy NULL owner is nobody
+  (cli/connectors 13). The verdict has three answers:
+  - `operator`: the owner is `operator`, or a contact whose binding is readable,
+    names the active Console user and, when both sides have an org, the same org.
+    Only this answer lets a shell job run.
+  - `not-operator`: shown by an owner that is not `operator` or a contact (an
+    agent, `unknown`, a legacy NULL), or by a readable binding that names another
+    Console user or org.
+  - `unproven`: neither could be shown because the evidence could not be read: no
+    active login, no readable binding for the contact (missing, expired, other
+    installation or a failed read) or a throw while resolving. The reason is one of
+    `active_login_unreadable`, `binding_unreadable_or_expired`, `resolution_error`.
+- An enabled shell job whose owner is `not-operator` MUST be disabled
   atomically and have its next run cleared. It MUST NOT execute, count as a run,
   overwrite past outcomes, be deleted, or automatically regain enabled state.
+- An enabled shell job whose owner is `unproven` MUST NOT execute and MUST NOT be
+  disabled, notified about or counted as a run. A job that is due is pushed back
+  5 minutes by a write that moves `next_run_at` later only, for the same owner,
+  without touching past outcomes (`dbDeferShellJobForOwner`), so the timer does not
+  spin on it. It runs once the owner reads as `operator`; a one-shot job that came
+  due in the meantime therefore runs late, not never. The cause (code
+  `CRON_SHELL_OWNER_UNPROVEN`, the reason and, for a throw, its message) is logged
+  at most once an hour per job. No notice reaches the operator: a job held for a long
+  time is visible only in `cron list` and `cron show`.
 - The winning enabled-to-disabled transition MUST emit one high-severity log and
   send one notice, even without `onError`, by direct message with no model in the
   path (`src/cron/automation-notice.ts`, the delivery cron failures use). It goes
@@ -100,8 +120,10 @@ target resolution, and operational inspection.
   Notice delivery is best effort: failure is logged and MUST NOT re-enable or retry
   the job. This is at-most-once notice submission, not guaranteed delivery.
 - Read-only list/show MUST derive `ownershipError=CRON_SHELL_NOT_OPERATOR` for
-  ineligible shell jobs (null otherwise). Text list MUST display `invalid-owner`
-  before reconciliation and `disabled-owner` afterwards, not an active status.
+  shell jobs whose owner is `not-operator`, `ownershipError=CRON_SHELL_OWNER_UNPROVEN`
+  for `unproven` ones (null otherwise). Text list MUST display `invalid-owner`
+  before reconciliation and `disabled-owner` afterwards for the first, and
+  `owner-unproven` for an enabled job in the second, not an active status.
 - This policy MUST NOT apply to agent jobs or change creation, approval or owner
   classification rules. Target-resolution failures remain diagnostic only.
 

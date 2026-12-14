@@ -19,6 +19,28 @@ or change its owner in the DB. Correcting ownership never auto-enables it.
 Rollback of the code does not enable rows already disabled; inspect each one
 before an explicit operator recovery. No production data is deleted.
 
+## Shell Job Held: Owner Unproven
+
+`cron list` displays `owner-unproven` for an enabled shell job and `cron show <id> --json`
+reports `ownershipError: CRON_SHELL_OWNER_UNPROVEN`. The job is still enabled, does not run
+and sends no notice: the scheduler could not read the evidence that its owner is the operator
+(not that the owner is someone else). `cron run` reports the trigger but the daemon runs
+nothing.
+
+Find the cause in the daemon log (`cron:runner`, "Shell cron held: owner could not be checked"),
+logged at most once an hour per job. `reason` is `active_login_unreadable` (no active
+`ravi login`, or its credentials cannot be read), `binding_unreadable_or_expired` (the
+contact's Console binding is missing, older than its 24 h cache, for another installation or
+unreadable) or `resolution_error` (with `cause`). Restore the evidence: `ravi login`, then
+let the binding refresh (the link watcher revalidates it) or run `ravi link` again. The job runs
+at its next scheduled time, or at the next 5-minute retry if it was already due; a one-shot that
+came due meanwhile runs late.
+
+A contact that was never bound to the operator, or whose link was revoked or removed (the
+binding cache is deleted, which reads as missing), stays in this state for good: convert the
+job to an agent prompt or recreate it from the operator's own authenticated turn. Do not
+change its owner in the DB.
+
 ## Stale Agent on a Cron Job
 
 ### Symptom

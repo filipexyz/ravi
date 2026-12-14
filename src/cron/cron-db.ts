@@ -203,6 +203,20 @@ export function dbDisableShellJobForOwner(job: CronJob): boolean {
 }
 
 /**
+ * Push a due shell job's next run back without disabling it and without
+ * recording a run: its owner could not be checked right now. Only a job still
+ * enabled with the same owner moves, and only to a later time.
+ */
+export function dbDeferShellJobForOwner(job: CronJob, nextRunAt: number): boolean {
+  const result = getDb()
+    .prepare(`UPDATE cron_jobs SET next_run_at = ?, updated_at = ?
+      WHERE id = ? AND enabled = 1 AND execution_type = 'shell' AND owner_principal IS ?
+        AND next_run_at IS NOT NULL AND next_run_at < ?`)
+    .run(nextRunAt, Date.now(), job.id, job.ownerPrincipal ?? null, nextRunAt);
+  return result.changes > 0;
+}
+
+/**
  * Update a cron job.
  */
 export function dbUpdateCronJob(id: string, updates: Partial<CronJob>): CronJob {
