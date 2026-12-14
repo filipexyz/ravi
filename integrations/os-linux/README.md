@@ -6,6 +6,8 @@ This preview creates an independent Ravi Bridge identity and serves the public i
 
 Use a fresh Linux x86-64 VPS, a dedicated operator account with an existing local Docker Engine and BuildKit, Bash, Git, coreutils, flock, curl and OpenSSH with local Unix socket forwarding. The build requires registry access and space for Docker layers. Runtime containers run offline. Use a private home directory on local disk and the same operator for every command. No global Bun, PM2 or Mac is required.
 
+Use an authorized local Linux Docker Engine **without UID/GID remapping**. The preview uses matching numeric owners for private bind mounts (mode 0700). [Rootless Docker and userns-remap](https://docs.docker.com/engine/security/rootless/uid-gid-mapping/) translate those IDs. The installer checks Docker security options before creating state or building either image. If the check fails, inspect `docker info` and choose a compatible authorized host. Keep the directory permissions and daemon configuration intact.
+
 In an independent operator terminal set `SHA` to the full reviewed commit ID. Use an empty checkout directory.
 
 ```bash
@@ -16,7 +18,7 @@ test "$(git rev-parse HEAD)" = "$SHA" &&
 integrations/os-linux/os install "$SHA"
 ```
 
-The installer builds only committed paths, installs dependencies from the frozen lock and runs the packaged CLI's `bridge init`. It prints public enrollment material. Keep the state in `~/.local/share/ravi-os` private. Back it up as sensitive data. A second install refuses to replace it. A failed build leaves its printed staging directory for inspection. The commit pins source, not the upstream Bun image tag.
+The installer builds only committed paths, installs dependencies from the frozen lock and runs the packaged CLI's `bridge init`. It prints public enrollment material. Keep the state in `~/.local/share/ravi-os` private. Back it up as sensitive data. A second install refuses to replace it. A failed build leaves its printed staging directory for inspection. The commit pins the source. The base image uses a mutable `oven/bun:1.3.14-slim` tag, so later builds can resolve different layers. The installation records local image IDs for reuse.
 
 ## Start with or without the desktop
 
@@ -29,11 +31,14 @@ integrations/os-linux/os serve "$UI"
 
 The directory must contain index.html and only browser-public files. This mount is read-only and never enters either image. A build expecting a simulator API or a general gateway login is incompatible. No credentials belong in the browser.
 
-In a second VPS terminal from the same checkout, run the checks below. Stop serving with Ctrl+C and start again with the same command. Compare the ID before and after.
+In a second VPS terminal from the same checkout, verify the identity and run the smoke command matching the mode you started. A missing or unexpected desktop fails the check. Stop serving with Ctrl+C and start again with the same command. Compare the ID before and after.
 
 ```bash
 integrations/os-linux/os identity
-integrations/os-linux/smoke
+# For serve without a desktop
+integrations/os-linux/smoke --without-ui
+# Or for serve with a mounted desktop
+integrations/os-linux/smoke --with-ui
 ```
 
 For a browser check, open this tunnel on your workstation with the verified operator SSH host. Substitute the absolute socket path printed by `serve`. Keep port 17413 and use a private workstation. Other local processes that reach the tunnel can read the public ID and UI.
@@ -44,6 +49,8 @@ ssh -NT -o StrictHostKeyChecking=yes -o ForwardAgent=no -o ExitOnForwardFailure=
 ```
 
 Visit http://127.0.0.1:17413/installation for the ID and availability. Without a UI, the root returns HTTP 503 with `UI_REQUIRED`. With a mounted build, check for `ui: true` and open http://127.0.0.1:17413/. The container user must be able to read the static files (UID 1000 when invoked by root). The server loads index.html and simple alphanumeric, underscore or hyphen asset names with js, css, svg, png, webp or woff2 extensions at the root and in assets/. The client can GET /installation and compare runtimeId with the terminal. It must respect chat=false. The UI receives neither state nor a general gateway. Close both foreground processes to stop access. No boot service is installed.
+
+If the Docker client terminates abruptly, the container can keep serving the private socket. If the next start reports an existing container, verify its name and mounts with `docker inspect <reported-name>`. After confirming it belongs to this installation, use `docker stop <reported-name>` and retry. Keep the state directory intact.
 
 ## Authorization boundary
 
