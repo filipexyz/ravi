@@ -3932,6 +3932,8 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
   ensureColumn(db, "slack_thread_lifecycle", "child_agent_id", "TEXT");
   // Additive and nullable: the chosen agent's grants approved with the request (JSON), the most a delayed child holds.
   ensureColumn(db, "slack_thread_lifecycle", "child_agent_ceiling", "TEXT");
+  // Additive and nullable: the parent name a root job was staged under, frozen at accept (a rename never touches it).
+  ensureColumn(db, "slack_thread_lifecycle", "root_session_name", "TEXT");
   ensureColumn(db, "triggers", "filter_reject_count", "INTEGER DEFAULT 0");
   migrateTriggerDebounce(db);
   ensureColumn(db, "triggers", "last_filter_reject_at", "INTEGER");

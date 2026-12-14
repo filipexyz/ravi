@@ -13,6 +13,9 @@ import {
   readCardState,
   retryCardEdit,
 } from "./thread-card-store.js";
+import { slackThreadRuntimeLabel, reconcileQueuedRoots, rootIssueFor } from "./thread-root.js";
+import type { RootIssue } from "../../threads/root-outcome.js";
+export { slackThreadRuntimeLabel } from "./thread-root.js";
 import { threadInitialInstruction } from "./thread-bootstrap-state.js";
 import { isWorkPaused, isPendingWorkPaused } from "../../runtime/work-pause.js";
 import { threadAgentBeyondSnapshot } from "../../permissions/source/thread-agent.js";
@@ -425,6 +428,7 @@ export async function reconcileSlackThreadLifecycle(
   let parentReturns = 0;
   let failures = 0;
 
+  failures += reconcileQueuedRoots(dependencies.now?.() ?? Date.now());
   for (const record of listPendingSlackThreadCreations()) {
     try {
       const result = await finalizeSlackThreadCreation(record.requestId, dependencies);
@@ -2165,6 +2169,7 @@ export interface SlackThreadRuntimeSummary {
 }
 
 export interface SlackThreadSummary {
+  rootIssue?: RootIssue;
   turnHealth: ThreadTurnHealth | null;
   requestId: string;
   title: string | null;
@@ -2250,7 +2255,9 @@ export function slackThreadLink(record: SlackThreadLifecycleRecord): string | un
 }
 
 export function summarizeSlackThread(record: SlackThreadLifecycleRecord): SlackThreadSummary {
+  const rootIssue = rootIssueFor(record, Date.now());
   return {
+    ...(rootIssue ? { rootIssue } : {}),
     turnHealth: getThreadTurnHealth(record.requestId),
     requestId: record.requestId,
     title: slackThreadTitle(record) ?? null,
@@ -2328,19 +2335,6 @@ export function summarizeSlackThreadRuntime(record: SlackThreadLifecycleRecord):
     thinkingSource: resolved.thinking.source ?? null,
     requested,
   };
-}
-
-/** Compact label for a thread's requested runtime shape; undefined when nothing was pinned. */
-export function slackThreadRuntimeLabel(input: {
-  providerOverride?: string;
-  modelOverride?: string;
-  effortOverride?: string;
-  thinkingLevel?: string;
-}): string | undefined {
-  const parts = [input.providerOverride, input.modelOverride, input.effortOverride, input.thinkingLevel]
-    .map((value) => value?.trim())
-    .filter((value): value is string => Boolean(value));
-  return parts.length > 0 ? parts.join(" · ") : undefined;
 }
 
 /** Threads owned by the channel-root session of `session` (itself, or the parent of a thread child). */
