@@ -23,6 +23,39 @@ describe("Codex features for a confined person", () => {
     expect(CODEX_FEATURES_KEPT_FOR_CONFINED).toContain("hooks");
   });
 
+  // Independent of the local CLI and of the fake server generated from the production lists.
+  test("covers the 15 additions from experimentalFeature/list between 0.174.0 and 0.177.4", () => {
+    const additions = [
+      "code_mode_schema_composition",
+      "compress_skill_paths",
+      "config_tools",
+      "defer_async_user_messaging",
+      "defer_current_time_tool",
+      "defer_environment_context",
+      "defer_goal_tools",
+      "guardian_audio_transcription",
+      "hide_model_catalog_in_context",
+      "mcp_refresh_reason_telemetry",
+      "model_catalog_lookup",
+      "omit_tool_namespace_descriptions",
+      "pets",
+      "pets_creation",
+      "tui_dots",
+    ];
+    expect(unreviewedCodexFeatures(additions)).toEqual([]);
+    expect(unreviewedCodexFeatures([...additions, "future_feature"])).toEqual(["future_feature"]);
+  });
+
+  test("neither refusal turns review provenance into an installation recommendation", () => {
+    for (const names of [null, ["future_feature"]]) {
+      const message = unreviewedCodexRefusal(names);
+      expect(message).not.toContain(CODEX_FEATURES_REVIEWED_VERSION);
+      expect(message).not.toMatch(/\d+\.\d+\.\d+|voltar|downgrade|reinici/i);
+    }
+    expect(unreviewedCodexRefusal(["future_feature"])).toContain("por precaução");
+    expect(unreviewedCodexRefusal(null)).toContain("lista completa");
+  });
+
   test("a confined turn on a Codex with a feature nobody reviewed is refused in Portuguese, with the names", () => {
     expect(unreviewedCodexFeatures(["goals", "hooks"])).toEqual([]);
     expect(unreviewedCodexFeatures(["goals", "brand_new_agent_tool"])).toEqual(["brand_new_agent_tool"]);
