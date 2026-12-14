@@ -1532,6 +1532,27 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
 
   // Initialize schema
   db.exec(`
+    CREATE TABLE IF NOT EXISTS runtime_failure_notices (
+      scope TEXT NOT NULL,
+      state TEXT NOT NULL,
+      emit_id TEXT NOT NULL UNIQUE,
+      delivered INTEGER NOT NULL DEFAULT 0,
+      expires_at INTEGER NOT NULL,
+      PRIMARY KEY (scope, state)
+    );
+    CREATE INDEX IF NOT EXISTS idx_runtime_failure_notices_expiry ON runtime_failure_notices(expires_at);
+    CREATE TABLE IF NOT EXISTS runtime_failure_replies (
+      reply_id TEXT NOT NULL,
+      notice_id TEXT NOT NULL REFERENCES runtime_failure_notices(emit_id) ON DELETE CASCADE,
+      destination TEXT NOT NULL,
+      completed INTEGER NOT NULL,
+      delivered INTEGER NOT NULL DEFAULT 0,
+      expires_at INTEGER NOT NULL,
+      PRIMARY KEY (reply_id, notice_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_runtime_failure_replies_notice ON runtime_failure_replies(notice_id);
+    CREATE INDEX IF NOT EXISTS idx_runtime_failure_replies_expiry ON runtime_failure_replies(expires_at);
+
     CREATE TABLE IF NOT EXISTS runtime_model_presets (
       id TEXT PRIMARY KEY,
       provider TEXT NOT NULL,
@@ -3911,6 +3932,8 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
   ensureColumn(db, "slack_thread_lifecycle", "child_agent_id", "TEXT");
   // Additive and nullable: the chosen agent's grants approved with the request (JSON), the most a delayed child holds.
   ensureColumn(db, "slack_thread_lifecycle", "child_agent_ceiling", "TEXT");
+  // Additive and nullable: the parent name a root job was staged under, frozen at accept (a rename never touches it).
+  ensureColumn(db, "slack_thread_lifecycle", "root_session_name", "TEXT");
   ensureColumn(db, "triggers", "filter_reject_count", "INTEGER DEFAULT 0");
   migrateTriggerDebounce(db);
   ensureColumn(db, "triggers", "last_filter_reject_at", "INTEGER");
