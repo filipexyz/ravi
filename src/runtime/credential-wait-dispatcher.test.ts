@@ -1202,6 +1202,80 @@ describe("a session whose start finds the credential pool empty", () => {
     },
   );
 
+  it("releases a pending-only successor on the pool sweep when a slot returns after the task", async () => {
+    const state = () => "active" as const;
+    const dispatcher = new RuntimeSessionDispatcher({
+      bootstrapState: state,
+      instanceId: "test",
+      maxConcurrentSessions: 10,
+      interactiveReservedSessions: 0,
+      safeEmit: async (_topic, data) => {
+        runtimeEvents.push(data);
+      },
+      notifyRuntimeRecoveryExhausted: async () => {},
+      getConfigModel: () => "sonnet",
+      crashRecovery: crashRecoveryStub,
+      runtimeCredentialRecheckMs: 3_600_000,
+      reclaimIntervalMs: 5,
+    });
+    const subscription = retainedSubscription(dispatcher, state);
+    const launch = spyOn(dispatcher, "startStreamingSession").mockResolvedValue();
+    let poolFull = false;
+    const canAccept = dispatcher.canAcceptRuntimePrompt.bind(dispatcher);
+    spyOn(dispatcher, "canAcceptRuntimePrompt").mockImplementation((name) => !poolFull && canAccept(name));
+    const assignment = { sessionName: "main", agentId: "main", assignedBy: "test" };
+    const blocker = dbCreateTask({ title: "Blocker", instructions: "Finish" }).task;
+    dbDispatchTask(blocker.id, assignment);
+    const restartEpoch = "sweep-after-task";
+    const now = Date.now();
+    const follow = { prompt: "queued successor", deliveryBarrier: "after_task" as const };
+    const successor = createQueuedRuntimeUserMessage(follow);
+    dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: now });
+    dbRecordDaemonRestartSessionSnapshot({
+      restartEpoch,
+      sessionName: "main",
+      sessionKey: SESSION_KEY,
+      activity: "queued",
+      nonIdle: true,
+      stoppedAt: now,
+      lastActivityAt: now,
+      pendingMessages: [successor],
+    });
+    const wake = buildDaemonRestartResumePrompt({
+      restartEpoch,
+      sessionKey: SESSION_KEY,
+      reason: "test",
+      mode: "pending_only",
+    });
+    const ack = mock(() => {});
+    const waitUntil = async (done: () => boolean) => {
+      for (let i = 0; i < 200 && !done(); i++) await new Promise((resolve) => setTimeout(resolve, 5));
+    };
+    try {
+      await (subscription as any).dispatchPrompt("main", wake, { ack, info: { streamSequence: 108 } });
+      expect(ack).toHaveBeenCalledTimes(1);
+      expect(dispatcher.deferredAfterTaskStarts.get("main")).toHaveLength(1);
+      // The last task ends while the pool is full: its terminal event finds no slot.
+      poolFull = true;
+      dbCompleteTask(blocker.id, { ...assignment, message: "done" });
+      await dispatcher.startDeferredAfterTaskSessionIfDeliverable("main");
+      dispatcher.startPoolReclaimer();
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      expect(launch).not.toHaveBeenCalled();
+      expect(dispatcher.deferredAfterTaskStarts.get("main")).toHaveLength(1);
+      // Only the sweep can release it now; no task event repeats.
+      poolFull = false;
+      await waitUntil(() => !dispatcher.deferredAfterTaskStarts.has("main"));
+      expect(dispatcher.deferredAfterTaskStarts.has("main")).toBe(false);
+      expect(launch).toHaveBeenCalledTimes(1);
+      const queue = dispatcher.stashedMessages.get("main");
+      expect(queue).toHaveLength(1);
+      expect(queue?.[0]?.pendingId).toBe(successor.pendingId);
+    } finally {
+      dispatcher.stopPoolReclaimer();
+    }
+  });
+
   it.each([
     "queued",
     "starting",
