@@ -288,3 +288,10 @@ bun run build
       the running cloud-run label and the core activity table in
       `src/channels/slack/thread-card.test.ts`, and the creation payload in
       `src/channels/slack/socket-mode.test.ts`.
+- [ ] A queued root whose order read alternates every 30 seconds between complete
+      and timed out for an hour MUST make at most the first edit plus 12
+      rewrites; a reopened root MUST stay running with its held count when a
+      message arrives during the turn; a close the outbound keeps refusing MUST
+      be claimed at 0, 2, 6 and 14 minutes over 15 minutes of 30-second sweeps,
+      not every sweep, and MUST be delivered once the outbound recovers
+      (`src/channels/slack/thread-lifecycle.test.ts`).

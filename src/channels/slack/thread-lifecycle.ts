@@ -1,14 +1,7 @@
 import { isBridgeSessionRef } from "../../bridge/isolation.js";
 import { threadCardActivity } from "../../threads/card-activity.js";
 import { deriveQueueStatesForSessions } from "../../runtime/session-queue-read.js";
-import {
-  claimCardEdit,
-  dueCardRetries,
-  markCardDue,
-  postponeCardEdit,
-  readCardState,
-  retryCardEdit,
-} from "./thread-card-store.js";
+import { claimCardEdit, dueCardRetries, markCardDue, postponeCardEdit, readCardState } from "./thread-card-store.js";
 import { slackThreadRuntimeLabel, reconcileQueuedRoots, rootIssueFor } from "./thread-root.js";
 import type { RootIssue } from "../../threads/root-outcome.js";
 export { slackThreadRuntimeLabel } from "./thread-root.js";
@@ -2923,7 +2916,12 @@ export async function refreshSlackThreadCards(
         skip(current.requestId);
         continue;
       }
-      const turn = getLatestSessionTurn(key, current.closeSequence ? current.updatedAt : current.createdAt);
+      // Anchor the turn to the open generation: updated_at also moves when a message arrives or a parent return
+      // completes, which would hide a turn already running after a reopen.
+      const turn = getLatestSessionTurn(
+        key,
+        current.closeSequence ? (current.reopenedAt ?? current.updatedAt) : current.createdAt,
+      );
       const evidence = turn
         ? (getDb()
             .query(
@@ -2999,7 +2997,8 @@ export async function updateSlackThreadCard(
     (status === "closed") !== (fresh.status === "closed")
   )
     return false;
-  const phase = activity?.kind === "queued" && activity.position ? "ranked" : activity?.kind;
+  // A known place is not its own phase: an order read that times out and comes back must not flap the root.
+  const phase = activity?.kind;
   if (stillCurrent && !stillCurrent()) return true;
   const revision = claimCardEdit(fresh, cardKey, phase ?? cardKey, now, JSON.stringify(state));
   if (!revision) return true;
@@ -3037,7 +3036,7 @@ export async function updateSlackThreadCard(
     if (!(status === "waiting" && state.waitingOn) && status !== "closed") forgetThreadWaitCard(record.requestId);
     return true;
   } catch (error) {
-    retryCardEdit(revision);
+    // The claim already set the backoff for this revision: a refused enqueue keeps it, never due at once.
     log.warn("Failed to update Slack thread card", { requestId: record.requestId, error: errorMessage(error) });
     return false;
   }

@@ -1,10 +1,4 @@
-import {
-  claimCardEdit,
-  deliverCardEdit,
-  dueCardRetries,
-  retryCardEdit,
-  THREAD_CARD_COALESCE_MS,
-} from "./thread-card-store.js";
+import { claimCardEdit, deliverCardEdit, dueCardRetries, THREAD_CARD_COALESCE_MS } from "./thread-card-store.js";
 import { THREAD_AUTOCLOSE_CARD_NOTE } from "../../threads/autoclose.js";
 import { refreshSlackThreadCards } from "./thread-lifecycle.js";
 import type { SessionQueueLiveSnapshot } from "../../runtime/session-queue-state.js";
@@ -99,6 +93,7 @@ import {
   claimSlackThreadCreation,
   completeSlackThreadCreation,
   closeSlackThreadLifecycle,
+  registerInboundSlackThread,
   reopenSlackThreadLifecycle,
   createSlackThreadLifecycle,
   findSlackThreadLifecycleByChildSession,
@@ -883,7 +878,8 @@ describe("Slack thread lifecycle", () => {
     await tick();
     expect(jobs).toHaveLength(1);
     truncated = true;
-    now += 31_000;
+    // Losing the place stays in the queued phase (review B8): it shows once the window passes.
+    now += THREAD_CARD_COALESCE_MS + 1_000;
     await tick();
     expect(last().threadCard?.activity).toEqual({ kind: "queued" });
     live.sessions.push({
@@ -1106,6 +1102,135 @@ describe("Slack thread lifecycle", () => {
     expect(places.size).toBeGreaterThan(1);
   });
 
+  it("keeps a queued root to one rewrite per window when the order read flaps between complete and timed out", async () => {
+    const fixture = seedPendingCreation();
+    let now = Date.now();
+    const jobs: ChannelOutboundJob[] = [];
+    const deps = {
+      publishPrompt: mock(async () => {}),
+      publishEvent: mock(async () => {}),
+      publishOutbound: mock(async (job: ChannelOutboundJob) => {
+        jobs.push(job);
+      }),
+      now: () => now,
+    };
+    await finalizeSlackThreadCreation(fixture.requestId, deps);
+    const record = getSlackThreadLifecycle(fixture.requestId)!;
+    const items = [
+      {
+        sessionName: record.childSessionName!,
+        sessionKey: record.childSessionKey!,
+        itemId: "own",
+        eligibility: "eligible" as const,
+        refusedAt: record.createdAt,
+        lane: "background" as const,
+      },
+    ];
+    const edits = () => jobs.filter((job) => isCardEdit(job));
+    const shown = new Set<string>();
+    // A single eligible start, first in its lane, no turn and no wait, for an hour: only the read flaps.
+    for (let step = 0; step <= 120; step += 1) {
+      const complete = step % 2 === 0;
+      await refreshSlackThreadCards(
+        [record.childSessionKey!],
+        false,
+        deps,
+        async () =>
+          complete
+            ? { live: { ...emptyLive(), takenAt: now }, liveError: null }
+            : { live: null, liveError: "runtime host did not answer within 2000 ms" },
+        () => ({ items, truncated: false, coverage: { status: "ok" as const, error: null } }),
+      );
+      const last = edits().at(-1);
+      if (last && cardOf(last).threadCardRevision) {
+        await deliverCardEdit(cardOf(last).threadCardRevision!, async () => "ok");
+        shown.add(JSON.stringify(cardOf(last).threadCard?.activity));
+      }
+      now += 30_000;
+    }
+    // Mutant: a known place as its own phase ("ranked") makes every read a transition (121 edits).
+    expect(edits().every((job) => cardOf(job).threadCard?.activity?.kind === "queued")).toBe(true);
+    expect(edits().length).toBeLessThanOrEqual(1 + 12);
+    expect(shown.size).toBe(2);
+  });
+
+  it("keeps a reopened root running when a message arrives during the turn (anchor is the reopen, not updated_at)", async () => {
+    const fixture = seedPendingCreation();
+    let now = Date.now();
+    const jobs: ChannelOutboundJob[] = [];
+    const deps = {
+      publishPrompt: mock(async () => {}),
+      publishEvent: mock(async () => {}),
+      publishOutbound: mock(async (job: ChannelOutboundJob) => {
+        jobs.push(job);
+      }),
+      now: () => now,
+    };
+    await finalizeSlackThreadCreation(fixture.requestId, deps);
+    const record = getSlackThreadLifecycle(fixture.requestId)!;
+    await closeSlackThreadRecord(record, "feito", deps);
+    const inbound = (seenAt: number) =>
+      registerInboundSlackThread({
+        requestId: record.requestId,
+        parentSessionKey: record.parentSessionKey,
+        parentSessionName: record.parentSessionName,
+        childSessionKey: record.childSessionKey!,
+        childSessionName: record.childSessionName!,
+        accountId: record.accountId,
+        instanceId: record.instanceId,
+        platformChatId: record.platformChatId,
+        threadCanonicalChatId: record.threadCanonicalChatId!,
+        providerThreadId: record.providerThreadId!,
+        seenAt,
+      });
+    // An inbound message reopens the closed thread: that instant is the open generation.
+    now += 1_000;
+    const reopenedAt = now;
+    expect(inbound(now).reopenedAt).toBe(reopenedAt);
+    const sessionKey = record.childSessionKey!;
+    const sessionName = record.childSessionName!;
+    const busy = (heldMessages: number) => ({
+      live: {
+        ...emptyLive(),
+        takenAt: now,
+        sessions: [
+          {
+            sessionName,
+            busy: true,
+            activity: "turn" as const,
+            toolName: null,
+            toolSince: null,
+            heldMessages,
+            heldSince: now,
+            lastActivity: now,
+          },
+        ],
+      },
+      liveError: null,
+    });
+    now += 1_000;
+    upsertSessionTurn({ turnId: "turn-reopened", sessionKey, startedAt: now, updatedAt: now, status: "running" });
+    recordSessionEvent({
+      turnId: "turn-reopened",
+      sessionKey,
+      eventType: "adapter.request",
+      eventGroup: "runtime",
+      timestamp: now,
+      status: "complete",
+    });
+    const last = () => cardOf(jobs.filter((job) => isCardEdit(job)).at(-1)!);
+    await refreshSlackThreadCards([sessionKey], false, deps, async () => busy(1), emptyRetained);
+    expect(last().threadCard?.activity).toEqual({ kind: "running", behind: 1 });
+    await deliverCardEdit(last().threadCardRevision!, async () => "ok");
+    // A second message during the running turn moves updated_at, never the open generation.
+    now += 1_000;
+    expect(inbound(now).reopenedAt).toBe(reopenedAt);
+    now += THREAD_CARD_COALESCE_MS + 1_000;
+    await refreshSlackThreadCards([sessionKey], false, deps, async () => busy(2), emptyRetained);
+    // Mutant: anchoring on updated_at hides the running turn and shows "Aguardando início" (starting).
+    expect(last().threadCard?.activity).toEqual({ kind: "running", behind: 2 });
+  });
+
   it("stops retrying an edit Slack refused 8 times, and postpones a due root it cannot project", async () => {
     const fixture = seedPendingCreation();
     await finalizeSlackThreadCreation(fixture.requestId, {
@@ -1118,11 +1243,8 @@ describe("Slack thread lifecycle", () => {
     let claims = 0;
     for (let attempt = 0; attempt < 12; attempt += 1) {
       const revision = claimCardEdit(getSlackThreadLifecycle(fixture.requestId)!, "same", "running", now);
-      if (revision) {
-        claims += 1;
-        // The consumer could not deliver it: left due for the next reconciliation.
-        retryCardEdit(revision);
-      }
+      // The consumer could not deliver it: the claim's backoff leaves it due later.
+      if (revision) claims += 1;
       now += 3_600_000;
     }
     expect(claims).toBe(8);
@@ -1130,12 +1252,11 @@ describe("Slack thread lifecycle", () => {
 
     // A due root whose binding no longer projects leaves the due list for 10 minutes, not every sweep.
     getDb().exec("DELETE FROM slack_thread_card_updates");
-    const revision = claimCardEdit(getSlackThreadLifecycle(fixture.requestId)!, "due", "running", now)!;
-    retryCardEdit(revision);
-    expect(dueCardRetries(now)).toContain(record.requestId);
+    expect(claimCardEdit(getSlackThreadLifecycle(fixture.requestId)!, "due", "running", now)).not.toBeNull();
+    const sweepAt = now + 120_000;
+    expect(dueCardRetries(sweepAt)).toContain(record.requestId);
     // The child session is gone: the root no longer projects.
     deleteSession(record.childSessionKey!);
-    const sweepAt = now;
     await refreshSlackThreadCards(
       [],
       true,
@@ -1284,7 +1405,11 @@ describe("Slack thread lifecycle", () => {
     const first = jobs.filter((job) => isCardEdit(job));
     expect(first).toHaveLength(1);
     refuse = false;
+    // Review B7 (2026-12-14): a refused enqueue keeps the claim's backoff, it is not due at the next sweep.
     now += 1_000;
+    await refreshSlackThreadCards([], true, deps, emptySnapshot, emptyRetained);
+    expect(jobs.filter((job) => isCardEdit(job))).toHaveLength(1);
+    now += 120_000;
     await refreshSlackThreadCards([], true, deps, emptySnapshot, emptyRetained);
     const edits = jobs.filter((job) => isCardEdit(job));
     expect(edits).toHaveLength(2);
@@ -1292,6 +1417,41 @@ describe("Slack thread lifecycle", () => {
     const { updatedAt: _b, ...after } = cardOf(edits[1]!).threadCard!;
     expect(after).toEqual(before);
     expect(JSON.stringify(after)).not.toContain(THREAD_AUTOCLOSE_CARD_NOTE);
+  });
+
+  it("spaces the claims of a close the outbound keeps refusing, then delivers it when the outbound recovers", async () => {
+    const fixture = seedPendingCreation();
+    const jobs: ChannelOutboundJob[] = [];
+    let now = Date.now() + 120_000;
+    let refuse = true;
+    const deps = {
+      publishPrompt: mock(async () => {}),
+      publishEvent: mock(async () => {}),
+      publishOutbound: mock(async (job: ChannelOutboundJob) => {
+        jobs.push(job);
+        if (refuse && isCardEdit(job)) throw new Error("outbound full");
+      }),
+      now: () => now,
+    };
+    await finalizeSlackThreadCreation(fixture.requestId, deps);
+    await closeSlackThreadRecord(getSlackThreadLifecycle(fixture.requestId)!, undefined, deps);
+    const start = now;
+    // Every 30-second sweep for 15 minutes: claims at 0, 2, 6 and 14 minutes, never one per sweep.
+    for (let sweep = 1; sweep <= 30; sweep += 1) {
+      now = start + sweep * 30_000;
+      await refreshSlackThreadCards([], true, deps, emptySnapshot, emptyRetained);
+    }
+    // Mutant: a refused enqueue made due at once spends the 8 claims in 3.5 minutes and drops the close.
+    expect(jobs.filter((job) => isCardEdit(job))).toHaveLength(4);
+    refuse = false;
+    for (let sweep = 1; sweep <= 40 && dueCardRetries(now).length === 0; sweep += 1) now += 30_000;
+    await refreshSlackThreadCards([], true, deps, emptySnapshot, emptyRetained);
+    const edits = jobs.filter((job) => isCardEdit(job));
+    expect(edits).toHaveLength(5);
+    const last = cardOf(edits.at(-1)!);
+    expect(last.threadCard?.status).toBe("closed");
+    await deliverCardEdit(last.threadCardRevision!, async () => "ok");
+    expect(dueCardRetries(now + 7_200_000)).not.toContain(fixture.requestId);
   });
 
   it("does not overwrite a wait that starts while the batch publishes another root", async () => {

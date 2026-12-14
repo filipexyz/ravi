@@ -337,20 +337,23 @@ credential holds, interruption, failure and missing live data MUST remain distin
 
 A runtime notification invalidates the view. It MUST NOT supply state directly.
 Re-read on notifications and periodically in bounded batches. The root changes
-only on a phase transition (queued, ranked, starting, running, waiting, finished
-turn, failure, closed). Changes inside a phase (held-message count, position)
-are coalesced to at most one rewrite per thread every 5 minutes
+only on a phase transition (queued, starting, running, waiting, finished turn,
+failure, closed). Changes inside a phase (held-message count, a place gained,
+moved or lost, including by an order read that times out and comes back) are
+coalesced to at most one rewrite per thread every 5 minutes
 (`THREAD_CARD_COALESCE_MS`). Losing live data, or getting it back, is not a
 transition between activity phases and waits for the same window; a wait,
 decision, reopen or close is always a transition. A thread that was closed and reopened
 never shows a place: its retained item may be a follow-up, not the bootstrap.
+After a reopen the turn is looked up from the reopen instant, which only a
+reopen moves; a message or a parent return during the turn does not hide it.
 The wait rule is the only writer of a wait; the activity refresh re-reads the
 wait at the claim and leaves a waiting root alone. Persist a revision per
 managed root with the projection it shows, verify it before chat.update,
 serialize edits for that root, honor Retry-After durably per account (a
 restarted runner waits for the same deadline) and re-claim an unconfirmed
 revision with backoff, giving up after 8 claims of it (a redelivered edit job
-is not a claim). This retry does not cover a waiting root: the activity refresh
+is not a claim); an enqueue the outbound refuses keeps that backoff. This retry does not cover a waiting root: the activity refresh
 leaves it to the wait rule. Only a successful update confirms the revision. The close owes its card in the transaction that closes the thread, so
 a crash before the first edit still shows the close; a retry re-renders the
 recorded projection, never another flow's note. No edit creates another thread

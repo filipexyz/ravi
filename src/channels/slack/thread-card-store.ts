@@ -19,12 +19,11 @@ export const THREAD_CARD_COALESCE_MS = 5 * 60_000;
 const NON_TRANSITION_PHASES = new Set(["unknown"]);
 const NON_TRANSITION_KEYS = new Set([...NON_TRANSITION_PHASES].map(digest));
 /**
- * The activity phases (ThreadCardActivity kinds, plus "ranked"). Only these wait out the window after an
+ * The activity phases (ThreadCardActivity kinds; a known place is part of "queued"). Only these wait out the window after an
  * unavailable snapshot; a wait, a decision, a reopen or a close is always a transition and always rewrites.
  */
 const ACTIVITY_PHASES = new Set([
   "queued",
-  "ranked",
   "starting",
   "running",
   "credential",
@@ -148,11 +147,6 @@ export function readCardState(requestId: string): string | null {
     card_state: string | null;
   } | null;
   return row?.card_state ?? null;
-}
-
-/** A rejected enqueue did not reach Slack. Leave the latest revision due for the next reconciliation. */
-export function retryCardEdit(revision: Revision): void {
-  setRetryAt(revision.requestId, revision.id, 0);
 }
 
 /** Slack asked to wait (Retry-After): the revision is not due before then. */

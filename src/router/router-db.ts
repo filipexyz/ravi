@@ -3944,6 +3944,9 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
   ensureColumn(db, "slack_thread_lifecycle", "thinking_level", "TEXT");
   ensureColumn(db, "slack_thread_lifecycle", "initiator_context_id", "TEXT");
   ensureColumn(db, "slack_thread_lifecycle", "close_context_id", "TEXT");
+  // Additive and nullable: the reopen generation. updated_at also moves on messages and parent returns, so the
+  // root card anchors the current turn here (a writer without it falls back to updated_at).
+  ensureColumn(db, "slack_thread_lifecycle", "reopened_at", "INTEGER");
   // Additive and nullable: a protocol-1 writer (3.261117.4) names its columns and keeps writing rows without it.
   ensureColumn(db, "slack_thread_lifecycle", "origin_json", "TEXT");
   // Additive and nullable: `skip` marks a thread asked for with `create-thread --clean-context`.
