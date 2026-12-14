@@ -1715,6 +1715,34 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
       updated_at INTEGER NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS work_pauses (
+      id TEXT PRIMARY KEY, root TEXT NOT NULL, owner TEXT NOT NULL, surface TEXT NOT NULL, since INTEGER NOT NULL,
+      scope TEXT NOT NULL CHECK(scope IN ('here','all')), ended INTEGER
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS work_pause_root ON work_pauses(root) WHERE ended IS NULL;
+    CREATE TABLE IF NOT EXISTS work_pause_members (
+      pause_id TEXT NOT NULL REFERENCES work_pauses(id), session_key TEXT NOT NULL,
+      PRIMARY KEY(session_key, pause_id)
+    );
+    CREATE TABLE IF NOT EXISTS work_task_edges (
+      assignment_id TEXT PRIMARY KEY, parent_key TEXT NOT NULL, executor_key TEXT NOT NULL, dedicated INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS work_task_executor ON work_task_edges(executor_key);
+    CREATE TABLE IF NOT EXISTS work_pause_assignments (
+      assignment_id TEXT NOT NULL, pause_id TEXT NOT NULL REFERENCES work_pauses(id), executor_key TEXT NOT NULL,
+      PRIMARY KEY(assignment_id,pause_id)
+    );
+    CREATE INDEX IF NOT EXISTS work_pause_executor ON work_pause_assignments(executor_key);
+    CREATE TABLE IF NOT EXISTS work_control_receipts (receipt TEXT PRIMARY KEY, result TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS work_pause_inputs (
+      receipt TEXT PRIMARY KEY, pause_id TEXT REFERENCES work_pauses(id), session_key TEXT NOT NULL,
+      session_created_at INTEGER, payload TEXT NOT NULL, admitted INTEGER NOT NULL, state TEXT NOT NULL
+        CHECK(state IN ('waiting','recorded','claimed','accepted'))
+    );
+    CREATE TABLE IF NOT EXISTS work_pause_snapshots (
+      restart_epoch TEXT NOT NULL, session_key TEXT NOT NULL, PRIMARY KEY(restart_epoch,session_key)
+    );
+    CREATE INDEX IF NOT EXISTS work_pause_waiting ON work_pause_inputs(state,pause_id);
     CREATE TABLE IF NOT EXISTS session_goals (
       session_key TEXT PRIMARY KEY REFERENCES sessions(session_key) ON DELETE CASCADE,
       goal_id TEXT NOT NULL,
@@ -4091,6 +4119,7 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
   hashStoredContextKeys(db);
   db.exec("CREATE INDEX IF NOT EXISTS idx_contexts_agent ON contexts(agent_id)");
   db.exec("CREATE INDEX IF NOT EXISTS idx_contexts_session ON contexts(session_key)");
+  db.exec("CREATE INDEX IF NOT EXISTS idx_contexts_session_expiry ON contexts(session_key, expires_at, revoked_at)");
   db.exec("CREATE INDEX IF NOT EXISTS idx_contexts_agent_kind ON contexts(agent_id, kind, created_at DESC)");
   db.exec("CREATE INDEX IF NOT EXISTS idx_contexts_session_kind ON contexts(session_key, kind, created_at DESC)");
   db.exec("CREATE INDEX IF NOT EXISTS idx_contexts_created ON contexts(created_at DESC)");
@@ -7724,11 +7753,17 @@ export function dbListEligibleDaemonRestartSessionSnapshots(input: {
         AND snapshots.non_idle = 1
         AND snapshots.stopped_at >= ?
         AND (live_sessions.ephemeral = 0 OR live_sessions.expires_at IS NULL OR live_sessions.expires_at > ?)
-        AND NOT EXISTS (
-          SELECT 1
-          FROM daemon_restart_resume_deliveries delivered
-          WHERE delivered.restart_epoch = snapshots.restart_epoch
-            AND delivered.session_key = snapshots.session_key
+        AND (
+          NOT EXISTS (
+            SELECT 1
+            FROM daemon_restart_resume_deliveries delivered
+            WHERE delivered.restart_epoch = snapshots.restart_epoch
+              AND delivered.session_key = snapshots.session_key
+          )
+          OR (
+            json_extract(snapshots.metadata_json, '$.loopNoticePendingFor') = json_extract(snapshots.metadata_json, '$.crashRecoveryAttemptId')
+            AND json_extract(snapshots.metadata_json, '$.loopNoticeDeliveredFor') IS NOT json_extract(snapshots.metadata_json, '$.loopNoticePendingFor')
+          )
         )
       ORDER BY snapshots.stopped_at ASC, snapshots.session_name ASC
     `,
@@ -7788,9 +7823,29 @@ export function dbMarkDaemonRestartResumeDelivered(input: {
   sessionName?: string | null;
   deliveryKind: DaemonRestartDeliveryKind;
   decisionReason?: string | null;
+  separateNoticeAttemptId?: string;
+  pendingNoticeAttemptId?: string;
   deliveredAt?: number;
 }): boolean {
   const deliveredAt = input.deliveredAt ?? Date.now();
+  // Keep the session delivery slot free until its pending queue is published.
+  if (input.separateNoticeAttemptId) {
+    const attemptId = input.separateNoticeAttemptId;
+    return executeWrite(
+      getDb(),
+      (database) =>
+        database
+          .prepare(`
+      UPDATE daemon_restart_session_snapshots
+         SET metadata_json = json_set(json_remove(metadata_json, '$.loopNoticePendingFor'), '$.loopNoticeDeliveredFor', ?), updated_at = ?
+       WHERE restart_epoch = ? AND session_key = ?
+         AND json_extract(metadata_json, '$.crashRecoveryAttemptId') = ?
+         AND json_extract(metadata_json, '$.loopNoticeDeliveredFor') IS NOT ?
+    `)
+          .run(attemptId, deliveredAt, input.restartEpoch, input.sessionKey, attemptId, attemptId).changes > 0,
+      { label: "daemon_restart_loop_notice_delivered" },
+    );
+  }
   return executeWrite(
     getDb(),
     (database) => {
@@ -7811,6 +7866,19 @@ export function dbMarkDaemonRestartResumeDelivered(input: {
           input.decisionReason ?? null,
           deliveredAt,
         );
+      // Commit the outstanding notice and the successful queue receipt together.
+      const attemptId = input.pendingNoticeAttemptId;
+      if (result.changes && attemptId && input.deliveryKind === "resume" && input.decisionReason === "pending_only") {
+        database
+          .prepare(`
+          UPDATE daemon_restart_session_snapshots
+             SET metadata_json = json_set(metadata_json, '$.loopNoticePendingFor', ?), updated_at = ?
+           WHERE restart_epoch = ? AND session_key = ?
+             AND json_extract(metadata_json, '$.crashRecoveryAttemptId') = ?
+             AND json_extract(metadata_json, '$.loopNoticeDeliveredFor') IS NOT ?
+        `)
+          .run(attemptId, deliveredAt, input.restartEpoch, input.sessionKey, attemptId, attemptId);
+      }
       return result.changes > 0;
     },
     { label: "daemon_restart_resume_delivered" },
@@ -11804,6 +11872,18 @@ export function dbListContexts(options: ListContextsOptions = {}): ContextRecord
   if (!options.includeInactive) {
     where.push("(revoked_at IS NULL OR revoked_at = 0 OR revoked_at > ?)");
     params.push(now);
+    if (options.sessionKey) {
+      // Seek three disjoint expiry ranges within this session. A global expiry list
+      // still leaves SQLite visiting every historical row of a long-lived session.
+      const select = `SELECT * FROM contexts INDEXED BY idx_contexts_session_expiry WHERE ${where.join(" AND ")}`;
+      const rows = getDb()
+        .prepare(`${select} AND expires_at IS NULL
+          UNION ALL ${select} AND expires_at = 0
+          UNION ALL ${select} AND expires_at > ?
+          ORDER BY created_at DESC`)
+        .all(...params, ...params, ...params, now) as ContextRow[];
+      return rows.map((row) => rowToContext(row));
+    }
     // Select expiry candidates first so creation-order sorting cannot scan all historical payloads.
     where.push(`context_id IN (
       SELECT context_id FROM contexts WHERE expires_at IS NULL
@@ -12146,9 +12226,27 @@ export function getAnnounceCompaction(): boolean {
 // Database Management
 // ============================================================================
 
-/**
- * Close the database connection
- */
+/** Fixed membership from persisted ownership, never a session-name prefix. UNION also closes cycles. */
+export function dbListWorkSessionTree(root: string): string[] {
+  return (
+    getDb()
+      .query(`WITH RECURSIVE edges(parent,child) AS (
+      SELECT parent_session_key,child_session_key FROM slack_thread_lifecycle WHERE status IN ('open','starting','root_delivered','queued')
+      UNION ALL SELECT initiator_session_key,child_session_key FROM slack_thread_lifecycle
+        WHERE status IN ('open','starting','root_delivered','queued') AND initiator_session_key IS NOT NULL
+      UNION ALL SELECT parent_session_key,child_session_key FROM automation_child_runs WHERE status='open'
+      UNION ALL SELECT parent_session_key,child_session_key FROM session_handoffs WHERE status='open'
+      UNION ALL SELECT parent_key,executor_key FROM work_task_edges e WHERE dedicated=1
+        AND NOT EXISTS (SELECT 1 FROM work_task_edges x WHERE x.executor_key=e.executor_key
+          AND x.assignment_id<>e.assignment_id)
+    ), tree(k) AS (
+      SELECT ? UNION SELECT child FROM edges JOIN tree ON parent=k WHERE child IS NOT NULL
+    ) SELECT k FROM tree`)
+      .all(root) as { k: string }[]
+  ).map((row) => row.k);
+}
+
+/** Close the database connection. */
 export function closeRouterDb(): void {
   if (routerDbState.db !== null) {
     routerDbState.db.close();

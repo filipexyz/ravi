@@ -13,6 +13,7 @@ import {
 import type { RuntimeHostStreamingSession } from "./runtime/host-session.js";
 import type { PromptMessage } from "./runtime/message-types.js";
 import { RuntimeHostSubscriptions } from "./runtime/host-subscriptions.js";
+import { threadBootstrapState } from "./channels/slack/thread-bootstrap-state.js";
 import { RuntimePromptSubscription } from "./runtime/prompt-subscription.js";
 import { notifyRuntimeRecoveryExhausted } from "./runtime/runtime-recovery-alert.js";
 import { safeEmit } from "./runtime/safe-emit.js";
@@ -81,6 +82,7 @@ export class RaviBot {
     });
     this.sessionDispatcher = new RuntimeSessionDispatcher({
       instanceId: this.instanceId,
+      bootstrapState: threadBootstrapState,
       maxConcurrentSessions,
       interactiveReservedSessions,
       safeEmit,
@@ -103,10 +105,19 @@ export class RaviBot {
     this.promptSubscription = new RuntimePromptSubscription({
       isRunning: () => this.running,
       canAcceptPrompt: () => this.crashRecovery.acceptingDeliveries,
+      bootstrapState: threadBootstrapState,
+      bootstrapHeldInput: (name, prompt) => this.sessionDispatcher.heldBootstrapInput(name, prompt),
+      bootstrapRunId: (name, key) => {
+        const live = this.streamingSessions.get(name);
+        return live?.sessionKey === key && !live.starting && !live.done ? live.traceRunId : undefined;
+      },
       getStreamingSessionCount: () => this.streamingSessions.size,
       getRuntimeSessionPoolSnapshot: () => this.sessionDispatcher.getRuntimeSessionPoolSnapshot(),
       markConsumerReady: () => this.markConsumerReady(),
-      handlePrompt: (sessionName, prompt) => this.handlePrompt(sessionName, prompt),
+      stopPausedWork: (keys) => this.sessionDispatcher.stopPausedWork(keys),
+      // Preserve the exact admitted task envelope. Only the runtime copy carries transport metadata.
+      handlePrompt: (sessionName, prompt, receipt, supplement) =>
+        this.handlePrompt(sessionName, receipt ? { ...prompt, _workReceipt: receipt } : prompt, supplement),
     });
   }
 
@@ -295,8 +306,8 @@ export class RaviBot {
     this.sessionDispatcher.wakeStreamingSessionIfDeliverable(sessionName);
   }
 
-  private async handlePrompt(sessionName: string, prompt: PromptMessage): Promise<void> {
-    await this.sessionDispatcher.handlePrompt(sessionName, prompt);
+  private async handlePrompt(sessionName: string, prompt: PromptMessage, supplement?: string): Promise<void> {
+    await this.sessionDispatcher.handlePrompt(sessionName, prompt, supplement);
   }
 
   private async handlePromptImmediate(sessionName: string, prompt: PromptMessage): Promise<void> {

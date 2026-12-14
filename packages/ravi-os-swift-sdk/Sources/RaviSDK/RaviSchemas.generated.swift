@@ -121061,7 +121061,7 @@ public enum RaviSchemas {
         "type": "string"
       },
       "choiceJson": {
-        "description": "With --awaiting decision, instead of --ask/--options/--recommend: the structured choice (same rules as decisions ask --choice-json, except that a decision a report opens records risk \"none\" as \"unknown\": the owner always confirms). Example: {\"kind\":\"single\",\"question\":\"Faço o deploy hoje?\",\"options\":[{\"id\":\"hoje\",\"label\":\"Sim, hoje\",\"fullText\":\"Sim, hoje às 22h\",\"risk\":\"irreversible\"},{\"id\":\"esperar\",\"label\":\"Esperar\",\"risk\":\"none\"}],\"recommendation\":{\"text\":\"Esperar a revisão\",\"optionId\":\"esperar\"}}",
+        "description": "With --awaiting decision, use instead of --ask/--options/--recommend. A recommendation requires optionId. Its text may explain the choice but cannot name a different option verbatim. Risk \"none\" becomes \"unknown\" so the owner always confirms. Example: {\"kind\":\"single\",\"question\":\"Faço o deploy hoje?\",\"options\":[{\"id\":\"hoje\",\"label\":\"Sim, hoje\",\"fullText\":\"Sim, hoje às 22h\",\"risk\":\"irreversible\"},{\"id\":\"esperar\",\"label\":\"Esperar\",\"risk\":\"none\"}],\"recommendation\":{\"text\":\"Esperar a revisão\",\"optionId\":\"esperar\"}}",
         "type": "string"
       },
       "message": {
@@ -121077,7 +121077,7 @@ public enum RaviSchemas {
         "type": "string"
       },
       "recommend": {
-        "description": "With --awaiting decision and --ask: what this thread recommends",
+        "description": "With --awaiting decision and --ask, copy the exact text of one unique option when there are two or more choices. If a label cannot fit, omit --recommend or use --choice-json with short labels.",
         "type": "string"
       },
       "ref": {
@@ -121295,6 +121295,69 @@ public enum RaviSchemas {
                   "model",
                   "publishPending",
                   "gate"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "lenses": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "lens": {
+                          "enum": [
+                            "security",
+                            "correctness"
+                          ],
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "lens",
+                        "requestId"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "pending": {
+                    "items": {
+                      "enum": [
+                        "security",
+                        "correctness"
+                      ],
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "reason": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "const": "partial",
+                    "type": "string"
+                  },
+                  "uncertain": {
+                    "items": {
+                      "enum": [
+                        "security",
+                        "correctness"
+                      ],
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "status",
+                  "reason",
+                  "lenses",
+                  "pending",
+                  "uncertain"
                 ],
                 "type": "object"
               },
@@ -121551,7 +121614,7 @@ public enum RaviSchemas {
         "type": "boolean"
       },
       "force": {
-        "description": "Resume even if the session was served later or the request expired (also after the daemon closed it)",
+        "description": "Override supersession or expiry for ordinary requests. Cannot renew an expired first instruction or detach a supplement.",
         "type": "boolean"
       },
       "item": {

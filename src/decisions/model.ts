@@ -2,9 +2,12 @@ import type { Decision, DecisionOwnerType, DecisionScope, DecisionStatus } from 
 
 /** A verified rejection before queueing or execution; safe to retry with the same delivery id. */
 export class DecisionDispatchRejectedError extends Error {
-  readonly reason = "DECISION_AGENT_MISSING";
-  constructor() {
-    super("The waiting session's agent is unavailable; the decision was not admitted.");
+  constructor(readonly reason: "DECISION_AGENT_MISSING" | "DECISION_BOOTSTRAP_PENDING" = "DECISION_AGENT_MISSING") {
+    super(
+      reason === "DECISION_BOOTSTRAP_PENDING"
+        ? "The waiting session has not admitted its first instruction."
+        : "The waiting session's agent is unavailable; the decision was not admitted.",
+    );
     this.name = "DecisionDispatchRejectedError";
   }
 }

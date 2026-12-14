@@ -150,15 +150,23 @@ export function sweepJobContinuations(deps: HoldDeps = {}): number {
  * gravado no job: ele fecha `failed` e o aviso diz o motivo, em vez de o
  * script tratar a recusa como "zero resultados".
  */
-export function recordJobAuthDenial(contextId: string, command: string, reason: string): number {
+export function recordJobAuthDenial(
+  contextId: string,
+  callerJobId: string | undefined,
+  command: string,
+  reason: string,
+): number {
+  // A turn can run a publisher, a poller and foreground commands at once.
+  // Keep uncorrelated denials in the command audit. Never guess by context.
+  if (!callerJobId) return 0;
   try {
     const note = `${command}: ${reason}`.slice(0, 300);
     const result = getDb()
       .prepare(
         `UPDATE jobs SET auth_denials = COALESCE(auth_denials, 0) + 1, last_auth_denial = ?, updated_at = ?
-          WHERE context_id = ? AND status IN ('pending','running')`,
+          WHERE id = ? AND context_id = ? AND origin = 'detach' AND status IN ('pending','running')`,
       )
-      .run(note, Date.now(), contextId);
+      .run(note, Date.now(), callerJobId, contextId);
     return Number(result.changes ?? 0);
   } catch (error) {
     log.warn("Could not record a job auth denial", { contextId, error });

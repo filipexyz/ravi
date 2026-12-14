@@ -18,6 +18,7 @@ import {
   type PlatformIdentity,
 } from "../../contacts.js";
 import { publish } from "../../nats.js";
+import { workControl } from "../../runtime/work-pause.js";
 import { publishSessionPrompt } from "../../omni/session-stream.js";
 import {
   attachChatToSession,
@@ -107,7 +108,14 @@ import {
   DEFAULT_OWNER_HOME_LAYOUT,
   type OwnerHomeDecisions,
 } from "../../ops/owner-home.js";
-import { guardDecisionHome, isPrivateDecisionAction, reconcilePrivateDecisions } from "./decision-presentations.js";
+import { deferDecisionEdit, releaseDecisionEdit } from "./decision-edit-retry.js";
+import {
+  decisionRefreshEvidence,
+  guardDecisionHome,
+  isPrivateDecisionAction,
+  observeDecisionRefresh,
+  reconcilePrivateDecisions,
+} from "./decision-presentations.js";
 import { listSlackOwnerHomeDecisions } from "./owner-home-decisions.js";
 import { readOpsHealthSnapshot, type OpsHealthSnapshot } from "../../ops/health-snapshot.js";
 import { installationOwnerContactIds, isInstallationOwnerContact } from "../../permissions/source/owner-contacts.js";
@@ -923,6 +931,17 @@ export class SlackPresenceStack implements NativePresenceDelivery {
   }
 }
 
+// File processing may fail or skip a file. Its caption still isn't a standalone command.
+export function slackWorkControl(
+  message: Pick<SlackNormalizedMessage, "text" | "senderKind" | "files">,
+  isGroup: boolean,
+  invocation: boolean,
+) {
+  return !invocation && !isGroup && message.senderKind === "user" && !message.files.length
+    ? workControl(message.text)
+    : {};
+}
+
 export class SlackSocketModeService {
   private readonly webClient: SlackWebApiClient;
   private readonly getRouterConfig: () => RouterConfig;
@@ -1221,6 +1240,29 @@ export class SlackSocketModeService {
     }
     const envelopeId = cleanSlackId(envelope.envelope_id);
     const messageEvent = envelopeEvent(envelope);
+    // Only marked edits need an account lookup. Retain failed observations before normal ACK.
+    const accountId = this.options.accountId;
+    const instanceId = this.options.instanceId ?? accountId;
+    const reservation =
+      envelopeId &&
+      envelope.type === "events_api" &&
+      messageEvent &&
+      decisionRefreshEvidence(messageEvent, accountId, instanceId, this.localBotIdentity);
+    if (reservation) {
+      let stage = "config";
+      try {
+        const instanceAliases = resolveSlackInstanceAliases(this.getRouterConfig(), instanceId).scopedAliases;
+        stage = "write";
+        observeDecisionRefresh(reservation.evidence, { accountId, instanceAliases });
+        releaseDecisionEdit(reservation);
+      } catch (error) {
+        deferDecisionEdit(reservation);
+        log.warn("Deferred a private decision edit", {
+          stage,
+          cause: error instanceof Error ? error.name : "unknown",
+        });
+      }
+    }
     if (envelopeId && messageEvent && isSlackMessageEventStructurallyEligible(messageEvent)) {
       const accepted = acceptSlackInboundEnvelope({
         scopeId: this.inboundScopeId(),
@@ -1905,6 +1947,7 @@ export class SlackSocketModeService {
           await reconcilePrivateDecisions(
             {
               accountId: this.options.accountId,
+              connectionInstanceId: this.options.instanceId ?? this.options.accountId,
               instanceAliases: resolveSlackInstanceAliases(
                 this.getRouterConfig(),
                 this.options.instanceId ?? this.options.accountId,
@@ -3722,6 +3765,7 @@ export class SlackSocketModeService {
           name: sessionName,
         },
         prompt: {
+          ...slackWorkControl(message, isGroup, Boolean(invocation)),
           prompt: formatSlackPrompt(
             { ...message, text: commandExpansion.content ?? promptText },
             processedFiles,

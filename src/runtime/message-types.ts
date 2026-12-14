@@ -1,3 +1,4 @@
+import type { RuntimeUserMessage } from "./host-session.js";
 import type { CronRunAuthority } from "../cron/authority.js";
 import type { DeliveryBarrier, DeliveryBarrierSource } from "../delivery-barriers.js";
 import type { TriggerRunAuthority } from "../triggers/authority.js";
@@ -215,8 +216,53 @@ export type RuntimeTurnOriginMetadata =
   | ChannelTurnOriginMetadata
   | SignalTurnOriginMetadata;
 
+/** Only the local resume coordinator can attach this queue constraint. Never read it from transport JSON. */
+export const retainedSupplement = Symbol("retainedSupplement");
+
+/** Kept off the wire. Validate the original envelope, before host decoration. */
+export const bootstrapBinding = Symbol("bootstrapBinding");
+
+/** Notes attached by the host. Never read their provenance from a wire field. */
+export const boundNotes = Symbol("boundNotes");
+export const heldNoteId = Symbol("heldNoteId");
+
+export interface BootstrapInput {
+  original: RuntimeLaunchPrompt;
+  receipt?: string;
+  dependency?: string;
+}
+
+export class CancelledBootstrapInput extends Error {
+  constructor(
+    message: string,
+    readonly reason:
+      | "bootstrap_cancelled_before_yield"
+      | "restart_input_already_delivered" = "bootstrap_cancelled_before_yield",
+  ) {
+    super(message);
+  }
+}
+
 /** Prompt message structure */
 export interface PromptMessage {
+  [retainedSupplement]?: true;
+  [heldNoteId]?: string;
+  [boundNotes]?: {
+    notes: RuntimeLaunchPrompt[];
+    parts: (string | null)[];
+    refresh: (message: RuntimeUserMessage) => boolean;
+  };
+  [bootstrapBinding]?: BootstrapInput & { validate?: () => void; onRestartYield?: () => void };
+  /** Exact command from a direct, human-authored inbound. Never inferred from rendered text. */
+  _workControl?: string;
+  /** Assigned by the local consumer after admission. Never read from a transport body. */
+  _workReceipt?: string;
+  /** Only the local restart/stop ledger can restore a scheduled capacity retry. */
+  _workRetry?: {
+    pendingId: string;
+    clientMessageId?: string;
+    state: import("./provider-capacity-retry.js").ProviderCapacityRetryState;
+  };
   /** Trusted bridge producer reference; all authority is reloaded from its durable receipt. */
   _bridgeTurnId?: string;
   prompt: string;
@@ -256,6 +302,9 @@ export interface PromptMessage {
   _observationNotice?: { bindingId: string; sourceSessionKey: string };
   /** Task runtime metadata for reports, stall notices and observer nudges. */
   _taskRuntime?: TaskRuntimePromptMetadata;
+  /** Assignment session resolved by the task publisher, independent of the report destination. */
+  _taskReportSourceSessionKey?: string;
+  _taskReportAssignmentId?: string;
   /**
    * A wake the runtime itself sends when a native background task of the session finished or was lost
    * (`publishBackgroundWake`). No person wrote it: its turn is `background`, never `unknown`.
@@ -302,6 +351,8 @@ export interface PromptMessage {
   _decisionDeliveryId?: string;
   /** Durable task dispatch admission, keyed by the execution assignment. */
   _taskAssignmentId?: string;
+  /** A follow-up for an existing assignment. Never an execution claim. */
+  _taskAssigneeInput?: { assignmentId: string; kind: "checkpoint" | "comment" };
   /** Frozen assignment session identity, rechecked at runtime launch. */
   _taskSessionKey?: string;
   /** Canonical waiting session, rechecked after asynchronous dispatch preflight. */

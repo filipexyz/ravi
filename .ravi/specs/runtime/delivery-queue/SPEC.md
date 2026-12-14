@@ -231,7 +231,11 @@ Each session owns its pending prompt queue. The queue MUST preserve the original
 
 The runtime MAY batch multiple deliverable prompt atoms into one provider turn. Batched prompt atoms MUST keep their original order inside the combined prompt.
 
-The runtime MAY let a higher-priority deliverable prompt atom bypass a blocked lower-priority atom, such as an `after_task` reminder during an active task. At a terminal turn boundary, an eligible human atom MUST also bypass preceding known background atoms, even if those atoms are releasable. The same selection applies within the active reply surface when preparing an interrupt. Unknown actors, replay ownership and the active cross-surface interrupt boundary MUST retain their existing ordering. Bypass decisions MUST be traceable.
+The runtime MAY let a higher-priority deliverable prompt atom bypass a blocked lower-priority atom, such as an `after_task` reminder during an active task. At a terminal turn boundary, an eligible human atom MUST also bypass preceding independent background atoms, even if those atoms are releasable. The same selection applies within the active reply surface when preparing an interrupt. Unknown actors, replay ownership and the active cross-surface interrupt boundary MUST retain their existing ordering. Bypass decisions MUST be traceable.
+
+A successor MUST NOT supersede an unacknowledged turn carrying bound notes. Keep the successor queued with its own attribution until provider acknowledgement or turn completion.
+
+Only the host can mark a retained supplement. It MUST wait for its own barrier, retain its own authority and reach the adapter separately. The first such supplement bounds selection before human priority, interrupt preparation and batching, except while an active task blocks its `after_task` barrier after applying its own task exemption. In that case it stays queued and eligible input behind it, including the assignment, a restart continuation or a later retained reply needed to finish that task, MUST be considered under its own barriers and reply surface. A response or tool wait alone never creates this exception. Ordinary traffic keeps its existing priority.
 
 Within the same human/background priority and barrier lane, delivery SHOULD be FIFO. Priority comes from canonical turn provenance, never text prefixes or the reply target alone. Priority MUST NOT change the selected atom's authority, reply surface or barrier.
 
@@ -268,6 +272,20 @@ text MUST preserve chronological order, the newest atom MUST own the successor
 envelope, and the older channel bindings MUST reach a terminal interrupted
 state. An incompatible actor, channel, thread, authority, or barrier ends the
 run and retains FIFO ownership.
+
+At normal turn completion the generator MUST also fold fresh, compatible
+human channel `after_tool` inputs that waited together, even when an earlier
+cross-surface event prevented an interrupt. Known internal background
+`after_response` events may be bypassed and MUST stay queued unchanged.
+Unknown actors, commands, edits, retained or yielded attempts and incompatible
+inputs end the batch. Select at most 16 messages and 32 KiB including separators,
+delivering an oversized first message intact. Keep one channel binding (the
+newest), terminalize older folded bindings as interrupted, and retain the
+combined input for recovery. Arrivals after selection wait for another turn.
+The runtime prompt MUST tell the provider to check prior results and handle
+all outstanding requests without repeating completed actions. Reading history
+alone never acknowledges pending work. Readiness probes MUST NOT change the
+queue or channel bindings.
 
 When a later prompt atom intentionally interrupts an active provider turn, the
 atoms already yielded to that turn MUST be dequeued before the next provider
@@ -403,3 +421,32 @@ Each queued, released, batched, bypassed, or interrupted prompt SHOULD include:
 - `bun test src/cli/commands/sessions.test.ts`
 - `bun test src/session-trace/channel-trace.test.ts`
 - `bun run build`
+
+## Human work pause
+
+A pause is a durable admission decision. A prompt asking a worker to stop, a goal status, an interrupt and a handoff waiting for instruction do not create or release it.
+
+- Trusted inbound adapters MAY mark exact standalone controls before rendering. Verify a direct human sender against platform identity and current installation ownership. Match the original control, session and sender envelope when a backend receipt exists. Group, relay, automation, model text and edited input cannot release a pause.
+- `!pause` freezes this session. `!pause all` snapshots existing work and open descendants by stored session keys. New direct requests on that parent and work outside the snapshot stay available. Controls run ahead of the dispatch tail. `!paused` reads the hold. Only `!resume <pause-id>` by the same verified owner here releases that generation, once. An older receipt cannot clear another hold. A separate child pause survives parent release.
+- Check before admission, at dequeue, at native steer and after asynchronous preparation before provider handoff. Active turns use the existing interrupt and atomic tool-result barrier. Pending approvals retain their own decision authority. A pause neither grants approval nor undoes an external effect.
+- Preserve blocked inputs before acknowledging them. Keep outcomes, CI, reminders, reports, answers and already attempted work as local records, without replaying them as tasks. Keep unstarted work under its original authority. On release use a conditional claim and the normal dispatch lane. Only proven pre-handoff capacity refusal may release a claim. An uncertain handoff requires inspection.
+- Restart, update, recovery, retries and the passage of time MUST NOT lift the pause. Neither an orphan nor a restart snapshot may start a paused session.
+
+- A held atom MUST leave the volatile queue once recorded. The transport receipt MUST identify the same input through asynchronous preparation, even after loss of the acknowledgement. Restart and MCP results remain records.
+- A failed stop MUST be retried only while the same pause is active. Expanding the scope MUST use the expansion time as its boundary.
+- A blocked source or capacity refusal MUST NOT prevent later eligible inputs from draining. Each released input gets one admission attempt per pass. Fresh requests exempt from the pause retain their ordinary retry policy.
+- A control requires a standalone text message. Captions, attachments (even when file processing failed) and quotes cannot act as controls. Bind the generation to its verified owner, session and original conversation, including the account, instance and thread where present. A second direct chat attached to the same session cannot release it.
+- A parent instruction to execute work in a child remains pending until started. Relayed results and attention events remain records. The original transport receipt identifies an instruction across redelivery and concurrent drains.
+- Reconcile a paused restart snapshot transactionally once per epoch and session. Classify each original message separately. A fresh eligible request can run immediately, a held request waits and an attempted turn stays recorded. A client id assigned during preparation does not prove handoff when the current cohort explicitly records that it has not happened. Never publish a blanket continuation for the same snapshot.
+- Repeating a partially completed stop must retain exempt messages in each volatile queue. Interrupt only the active cohort covered by the pause and respect pending approval and tool-result barriers.
+
+### Independent stops and recovery
+
+- A directed instruction requires both the sender and the target to be eligible. A lifecycle field naming the target cannot stand in for the sender. Recheck both when claiming a held instruction.
+- Before releasing an interrupted slot, transfer exempt unstarted successors to the durable dispatcher. They MUST progress without another inbound. Already handed-off inputs retain only a receipt.
+- A scheduled provider capacity retry is the next logical attempt. Preserve its pending identity, cohort, original delay, spent budget and expiry across recovery. A previous physical client id cannot authorize replay. Consume the schedule once, with a fresh physical id. An elapsed deadline permits no handoff.
+- Classify quotes using normalized reply context, including a native quote without a separate reply id.
+- During live backoff and asynchronous preparation a second pause MUST preserve the same retry schedule as restart recovery. Only the physical handoff consumes it. This applies to the live queue, stashed atoms and pending starts.
+- An eligible unattempted successor transferred from a stopped worker MUST remain dispatchable, including an independent automation or report. Only blocked notices and attempted work become records.
+- Orphan recovery MUST check the recorded task and executor against paused assignments before claiming the attempt. Recheck on receipt of a continuation. A later recovery pass can claim the attempt once after release.
+- Loss of the original surface or verified owner leaves the hold in force. A different instance, conversation or replacement owner MUST NOT release it. This contract provides no administrative override.

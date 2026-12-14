@@ -3,7 +3,7 @@ import { resolveSession } from "../router/sessions.js";
 import type { RuntimeLaunchPrompt } from "../runtime/message-types.js";
 import { RuntimeStartCapacityError } from "../runtime/start-admission.js";
 import { prepareThreadHandoff, markThreadHandoffDelivered } from "../threads/service.js";
-import { dbGetTask } from "./task-db.js";
+import { dbGetActiveAssignment, dbGetTask } from "./task-db.js";
 import { publishTaskSessionPrompt } from "./session-publisher.js";
 import type { TaskAssignment, TaskRecord } from "./types.js";
 
@@ -22,6 +22,21 @@ function receipt(assignmentId: string): DispatchReceipt {
   const row = getDb().query("SELECT * FROM task_assignments WHERE id=?").get(assignmentId) as DispatchReceipt | null;
   if (!row) throw new Error("Task assignment not found");
   return row;
+}
+
+/** Reports can outlive the task and its session name. Use the actual handoff, even after completion. */
+export function taskReportSourceSessionKey(
+  assignment: TaskAssignment | null,
+  fallbackName: string,
+): string | undefined {
+  if (assignment) {
+    const binding = getDb()
+      .query(`SELECT h.target_session_key FROM task_assignments a
+      JOIN thread_handoffs h ON h.id=a.handoff_id WHERE a.id=?`)
+      .get(assignment.id) as { target_session_key: string } | null;
+    if (binding) return binding.target_session_key;
+  }
+  return resolveSession(assignment?.sessionName || fallbackName)?.sessionKey;
 }
 
 /** Expiring the session row must not change an already frozen executor identity. */
@@ -102,6 +117,7 @@ export async function admitTaskDispatch(
   sessionName: string,
   prompt: RuntimeLaunchPrompt,
   handle: (prompt: RuntimeLaunchPrompt) => Promise<void>,
+  mode: "new" | "resume_admitted" = "new",
 ): Promise<boolean> {
   if (!prompt._taskAssignmentId) return false;
   // Initialize/migrate task storage before entering the claim transaction.
@@ -125,7 +141,11 @@ export async function admitTaskDispatch(
       )
         throw new Error("Task dispatch envelope differs");
       if (task.status === "done" || task.status === "failed" || row.status === "superseded") return null;
-      if (row.execution_status !== "pending" && row.execution_status !== "refused") return null;
+      if (mode === "resume_admitted") {
+        // The pause ledger has already claimed this input. Revalidate its original grant without
+        // resetting the assignment, taking another claim, or accepting terminal/replaced work.
+        if (row.execution_status !== "admitted" || dbGetActiveAssignment(task.id)?.id !== id) return null;
+      } else if (row.execution_status !== "pending" && row.execution_status !== "refused") return null;
       const session = resolveSession(sessionName);
       if (session?.agentId !== row.agent_id) throw new Error("Task dispatch target differs");
       const handoff = getDb()
@@ -133,11 +153,15 @@ export async function admitTaskDispatch(
         .get(row.handoff_id) as { target_session_key: string; thread_id: string } | null;
       if (handoff?.target_session_key !== session.sessionKey || handoff.thread_id !== task.threadId)
         throw new Error("Task dispatch identity differs");
-      getDb().query("UPDATE task_assignments SET execution_status='accepting' WHERE id=?").run(id);
+      if (mode === "new") getDb().query("UPDATE task_assignments SET execution_status='accepting' WHERE id=?").run(id);
       return frozen;
     })
     .immediate();
   if (!expected) return true;
+  if (mode === "resume_admitted") {
+    await handle(expected);
+    return true;
+  }
   try {
     await handle(expected);
     getDb()

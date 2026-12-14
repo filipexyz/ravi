@@ -77,6 +77,9 @@ normative: false
 - A boot still inside its lease is left alone, and its waiting sessions are reported. The caller notice for a caller in that list is held until the deferred pass, and is sent only if that pass delivered nothing to the caller.
 - PM2 registers the daemon and the channels runner with `--kill-timeout 20000`, above the daemon's 15 s shutdown guard.
 - Every attempt records `restartTurnAuthority`, the turn's `context`, `_turnOrigin` and `_approvalSource`, JSON-safe and marked when the turn ran under automation authority. Every restart snapshot records the same for a live session.
+- In `credential-wait-dispatcher.test.ts`, restart twice after admission. Keep the queued verification once through a second snapshot of a stash, including an in-flight launch, and through replay of that verification. Compare with a different interrupted turn, explicit pending-only, closure and archive. Verify the original pending ID, authority, task, evidence and adapter delivery count. Interrupt that verification after a tool starts. Expect only the `resume_loop` notice.
+- Exercise orphan recovery without a snapshot from durable boot and attempt through the subscription and generator. Compare a pending claim and a completed claim with a different epoch, unrelated pending ID, closure before dispatch and closure before yield.
+- Deliver one restart notification twice before handoff and again in a fresh dispatcher after drain. Confirm both transport deliveries, one continuation and one copy of any separately queued supplement.
 - A restart input restores that envelope before the recorded `source`, on both the sweep and the graceful path. For a relay narrowed to a contact's capabilities, a relay held below break-glass, and a Slack thread-child relay, the resumed runtime context has exactly the capabilities and break-glass withholding of the original turn (`restart-resume-authority.test.ts`).
 - A `continue` or `verify_continue` whose recorded envelope is missing, unreadable, or automation never continues the turn.
   - A `continue` with durable queued messages degrades to `pending_only` and redelivers them.
@@ -112,6 +115,11 @@ normative: false
 - Changes to graceful restart only consume the new safety evidence; they do not add an abrupt-crash classifier, sweep, or resume path.
 - The daemon-restart sweep covers turn attempts only. It does not recover durable prompt-queue rows or legacy session turns, does not replay any input, and does not run outside daemon boot.
 
+- Refuse validation or the launcher before admission during task release. Redeliver the snapshot, then release concurrently. Check that only the unaccepted inputs remain eligible and that the generator receives each once.
+- On a live turn with native steer enabled, compare same-sender after-tool input against a restored pending-only envelope. Only the ordinary input can steer.
+- Deliver a pending-only successor twice while a task blocks a cold session. Verify one deferred start, another snapshot with the original pending ID, and one pull after the task releases. Exercise both ordinary and bound inputs.
+- Capture a verification interrupted after tool use with and without an independent successor. Pass the saved snapshot through the producer, dispatcher and generator. Expect one loop notice and, only when queued, one separate successor. Fail the queue publish once and reload the snapshot. The notice must not repeat and the session receipt must still be free for the queue. Reverse the failure and query the real eligibility ledger. A successful queue and failed notice must leave only the notice pending. Reuse the notice message ID on retry and verify that neither publication remains eligible. Lose the queue ACK after acceptance and compare a successful notice receipt with zero updated rows and a thrown write. Repeated publications must reuse their respective IDs and the queue must never share the notice ID. Drive the bounded boot retry after the consumer has already pulled an ordinary successor. Assert two queue attempts with one transport ID and one successor pull.
+
 ## Commands
 
 ```bash
@@ -129,3 +137,4 @@ bun test src/daemon-stdin.test.ts
 bun run typecheck
 bun run build
 ```
+- Reject an orphan publication during connection, infrastructure setup or budget exhaustion. None can authorize a later wake. Lose the publish ACK for a claimed orphan. After claim completion accept the exact delivered wake, reject a definite failure or different epoch and do not count an unknown result as confirmed. Snapshot a deferred pending-only successor and inspect its mode. Fail the loop notice twice with a delivered queue and expect partial status until success.

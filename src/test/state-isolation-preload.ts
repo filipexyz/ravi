@@ -3,14 +3,22 @@
  * Gives the process a private state directory when the caller did not choose an isolated one.
  */
 import { afterAll } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { isFixtureBroker } from "../nats-target.js";
-import { assertNoReviewContext } from "./review-context.js";
+import { hasReviewContext } from "./review-context.js";
 import { needsIsolatedState } from "./state-isolation.js";
 
-assertNoReviewContext(process.env);
+if (hasReviewContext(process.env)) {
+  // Bun can treat a thrown preload error as a failure of just the first test file.
+  // Stop the whole runner, even if the diagnostic cannot be written.
+  try {
+    writeSync(2, "REVIEW_CONTEXT_REFUSED: use static review. An isolated service does not isolate the reviewer.\n");
+  } finally {
+    process.exit(1);
+  }
+}
 
 if (needsIsolatedState(process.env, homedir())) {
   const stateDir = mkdtempSync(join(tmpdir(), "ravi-test-state-"));

@@ -332,15 +332,15 @@ ravi sessions close-thread [--return "resultado"]
 
 # Na thread: esperar uma decisão do dono. O relatório vai para o pai; o dono lê só a pergunta curta
 ravi sessions report "relatório completo para o pai" --awaiting decision \
-  --ask "Qual modo é o padrão para quem escreve sem ravi link?" \
-  --options "vinculado: só o convite; conversa: agente sem ferramentas" \
-  --recommend "vinculado em toda org"
+  --ask "O aviso está pronto. Enviar hoje antecipa a campanha em um dia. Quando envio?" \
+  --options "Enviar hoje; Manter amanhã" \
+  --recommend "Manter amanhã"
 
 # No pai: fechar uma filha pelo nome (fora da thread o nome vai em --session, não posicional)
 ravi sessions close-thread --session <sessão-da-thread> --return "resultado"
 ```
 
-Esperar uma decisão: `--awaiting decision` grava uma decisão para o dono, e o dono lê só a pergunta, nunca o relatório. Passe `--ask` (uma linha, até 280 caracteres), `--options` (um valor, escolhas separadas por `;`, até 6) e `--recommend`. Com 2 ou mais escolhas, em geral o cartão do dono ganha um botão por escolha, e o dono sempre confirma antes de gravar (nenhuma decisão aberta por report grava com um clique, nem por `--choice-json`). Exceções do contrato de decisões: uma escolha só com reticências, ou uma escolha comprida cujo primeiro grafema não cabe nas 69 unidades que sobram ao lado das reticências, deixa a pergunta em texto (escolha comprida comum só tem o rótulo abreviado); botões que o cartão precisa reter (texto alterado pelo filtro de saída, ou dois que se leriam iguais) são respondidos pelo formulário. Sem `--ask`, o relatório só vira a pergunta quando já é uma linha curta; um relatório longo é recusado (`DECISION_QUESTION_INVALID`) antes de publicar qualquer coisa. A espera fecha quando a resposta é registrada com `ravi decisions answer`.
+Esperar uma decisão: `--awaiting decision` grava uma decisão para o dono, e o dono lê só a pergunta, nunca o relatório. Passe `--ask` (uma linha, até 280 caracteres), `--options` (um valor, escolhas separadas por `;`, até 6) e, se recomendar, copie em `--recommend` uma única opção literalmente. Explique o motivo na pergunta. Para separar rótulo e efeito, use `--choice-json` com `label` curto no começo do `fullText` e `recommendation.optionId` apontando para a escolha. O texto pode justificar a recomendação. Se repetir literalmente uma opção, ela deve corresponder ao ID. Quando um rótulo não couber, omita `--recommend` ou use `--choice-json` com rótulos curtos válidos. Com 2 ou mais escolhas, em geral o cartão do dono ganha um botão por escolha, e o dono sempre confirma antes de gravar (nenhuma decisão aberta por report grava com um clique, nem por `--choice-json`). Exceções do contrato de decisões: uma escolha só com reticências, ou uma escolha comprida cujo primeiro grafema não cabe nas 69 unidades que sobram ao lado das reticências, deixa a pergunta em texto (escolha comprida comum só tem o rótulo abreviado); botões que o cartão precisa reter (texto alterado pelo filtro de saída, ou dois que se leriam iguais) são respondidos pelo formulário. Sem `--ask`, o relatório só vira a pergunta quando já é uma linha curta; um relatório longo é recusado (`DECISION_QUESTION_INVALID`) antes de publicar qualquer coisa. A espera fecha quando a resposta é registrada com `ravi decisions answer`.
 
 Retorno ao pai: a thread que termina o trabalho fala com o pai por `report` ou `close-thread --return`. Responder só dentro da thread não chega ao pai. Quando um turno da filha, iniciado pelo pai, termina sem retorno, o runtime pede uma vez à própria thread um retorno curto. Se ela continuar calada, o pai recebe um `[System] Inform` com a última mensagem dela. Isso vale para qualquer provider. Para evitar o aviso, feche cada turno de trabalho com `report` ou com o `close-thread --return`.
 
@@ -478,3 +478,14 @@ tokens ou provider session ids em documentacao compartilhada.
 - **Source automático**: Todos os comandos de comunicação incluem source (channel/chatId) automaticamente — o agent sabe onde responder.
 - **`send` vs `inform`**: `send` é a opção mais geral e pode esperar resposta com `-w`; `inform` é fogo-e-esqueça explícito para contexto.
 - **Isolamento de contexto**: `sessions read` deve recuperar apenas a sessão atual. Nunca use histórico de outro grupo/DM como fallback para responder uma sessão fria.
+
+### Pausa de trabalho pelo responsável
+
+Em mensagem direta, inclusive na thread do DM, o responsável verificado envia o comando sozinho.
+
+- `!pause` pausa a sessão atual.
+- `!pause all` pausa a automação da conversa e as frentes que já estavam abertas. Novos pedidos diretos na conversa principal continuam disponíveis.
+- `!paused` consulta a pausa e recupera o código.
+- `!resume <código>` encerra essa pausa uma vez. Só funciona na conversa de origem, com a mesma pessoa. Uma pausa separada na filha continua valendo.
+
+Uma instrução ao agente, um relatório de espera ou um CI verde não mudam a pausa. O runtime guarda resultados sem repetir ações que já começaram. Antes de continuar uma ação interrompida, confira na origem o que chegou a acontecer. Aprovações pendentes continuam exigindo resposta.

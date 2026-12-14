@@ -345,6 +345,8 @@ The root domain (`example.com`) serves the host directly when your DNS provider 
 
 Pages that read and write a Base (`--uses ravi.bases.*`) work only for signed-in members of the organization, on `private` or `protected_link` routes. `ship` refuses them on a public route (exit 2) unless you pass `--members-best-effort` on purpose. Each ship declares the actions its own route calls; the host allows the union over its active routes, so shipping one route never removes another's. See [Interactive pages with Bases](/console/bases).
 
+A route declaring `ravi.salas.*` requires Pages sign-in. Use `private` (the default) or `protected_link`. A password alone does not establish a member session. The Bases override never applies to Salas, even when the same route uses both.
+
 ## Advanced and compatibility commands
 
 | Command | What it does |

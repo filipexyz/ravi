@@ -8,6 +8,7 @@ import {
   reconcileReviewLiveness,
   reviewFallbackKey,
   reviewIdentity,
+  reviewEndEvidence,
   reviewStartFailure,
   reviewThreadKind,
   type ReviewEvidence,
@@ -147,6 +148,33 @@ describe("review liveness decision", () => {
     expect(decideReviewLiveness({ ...base, evidence: evidence({ lastActivityAt: NOW - MIN }) })).toEqual({
       state: "ok",
     });
+  });
+
+  it("a retained request that expired ends the wait even after a later held retry (CodeRabbit 4907131383)", () => {
+    const H = 60 * MIN;
+    const t0 = NOW - 5 * H;
+    const requestId = "req-1";
+    // A retry at t0+3h failed again and was held: on its own it would open a new 4 h window.
+    const heldRetry = {
+      timestamp: t0 + 3 * H,
+      status: "failed",
+      payloadJson: { credentialHold: true },
+    };
+    const expiredAt = { timestamp: t0 + 4 * H, status: "expired", payloadJson: { requestId } };
+    const input = { ...base, now: t0 + 4 * H + MIN, createdAt: t0 };
+    // Same precedence as the thread-lifecycle port: the request's own end event wins over the latest start.
+    const ended = reviewEndEvidence(requestId, expiredAt) ?? reviewStartFailure(heldRetry);
+    expect(decideReviewLiveness({ ...input, evidence: evidence({ startFailure: ended }) })).toEqual({
+      state: "terminal",
+      cause: "o pedido de revisão expirou enquanto aguardava acesso",
+    });
+    // Still held, no end event: the 4 h wait from the latest held start is unchanged.
+    const held = reviewEndEvidence(requestId, undefined) ?? reviewStartFailure(heldRetry);
+    expect(decideReviewLiveness({ ...input, evidence: evidence({ startFailure: held }) })).toMatchObject({
+      state: "waiting",
+    });
+    // An end event of another request is not evidence for this one.
+    expect(reviewEndEvidence(requestId, { ...expiredAt, payloadJson: { requestId: "req-2" } })).toBeUndefined();
   });
 
   it("a failed or timed-out turn without a verdict is dead at once, even inside the limit", () => {
@@ -435,6 +463,21 @@ describe("review liveness reconciliation (full cycle with a fake provider)", () 
     expect(w.log.opened).toHaveLength(0);
     expect(w.log.health.map((h) => h.ok)).toEqual([true, false]);
     expect(w.log.notices[0]).toContain("smoke");
+  });
+
+  it("a pause while the stop is in flight prevents both replacement and retirement", async () => {
+    const dead = record();
+    const w = world([dead], { [dead.requestId]: evidence() });
+    let paused = false;
+    w.ports.paused = () => paused;
+    const stop = w.ports.stop;
+    w.ports.stop = async (row) => {
+      await stop(row);
+      paused = true;
+    };
+    await reconcileReviewLiveness(w.ports);
+    expect(w.log.order).toEqual([`stop:${dead.requestId}`]);
+    expect(w.log.notices).toHaveLength(0);
   });
 
   it("the replaced reviewer is stopped first, then the fallback opens, then the old thread closes: never two running", async () => {

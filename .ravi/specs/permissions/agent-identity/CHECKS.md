@@ -66,6 +66,9 @@
 - Claude's checklist tools (`TodoWrite`, `TaskCreate`, `TaskUpdate`,
   `TaskList`, `TaskGet`) MUST be refused for a confined person
   (`confined-tool.test.ts`).
+- The 15 additions in the Codex 0.177.4 inventory MUST be classified.
+  Both refusal paths MUST avoid version and restart advice
+  (`codex-confined-features.test.ts`, `codex-provider.test.ts`).
 - In Codex, a confined person's turn MUST have `view_image` and every feature
   of `CONFINED_CODEX_FEATURES_OFF` off (goals included), MUST be refused when
   the running Codex has a feature outside the review or its list cannot be

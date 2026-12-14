@@ -10,6 +10,7 @@ import type { RuntimeCredentialAttemptBinding } from "./credential-types.js";
 import type { ProviderCapacityRetryState } from "./provider-capacity-retry.js";
 import type { SkillGatePersistedListener } from "./skill-gate.js";
 import type {
+  BootstrapInput,
   ChannelBackendPromptMetadata,
   MessageActorMetadata,
   ObservationPromptMetadata,
@@ -78,6 +79,16 @@ export interface RuntimeUserMessage extends RuntimePromptMessage {
   launchPrompt?: RuntimeLaunchPrompt;
   pendingId?: string;
   queuedAt?: number;
+  /** Keep this supplement ahead of later arrivals through provider selection and restart. */
+  retainedSupplement?: true;
+  /** Trusted restart snapshot only. The transport never supplies queue atoms. */
+  bootstrapInput?: BootstrapInput;
+  /** The note texts are already in this atom. Keep their own history attribution through restart. */
+  boundNotes?: (RuntimeLaunchPrompt & { inboxId?: string; rootReceipt?: string })[];
+  /** Ordered composition before decoration. Each null consumes one bound note, the final string is the carrier. */
+  noteParts?: (string | null)[];
+  /** Host-only callback reattached after reading a snapshot. True means the prepared text changed. */
+  refreshBoundNotes?: (message: RuntimeUserMessage) => boolean;
   /** Original work for a fresh continuation after yielding to another reply surface. */
   yieldedRequest?: string;
   /** Bounded capacity retry budget travels with this logical input across physical attempts. */
@@ -220,6 +231,8 @@ export interface RuntimeHostStreamingSession {
   traceRunId?: string;
   /** Pending message ids yielded to the currently active provider turn. */
   currentTurnPendingIds?: string[];
+  /** Set synchronously at the actual provider handoff, after asynchronous preparation. */
+  currentTurnHandedOff?: boolean;
   /**
    * `_correlationId`s of the prompts this physical turn consumed. Runtime events carry
    * them as `_correlationIds`, so a waiter knows which turn is its own.

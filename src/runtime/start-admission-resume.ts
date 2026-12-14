@@ -1,3 +1,4 @@
+import { blockingPause } from "./work-pause.js";
 import { getDb } from "../router/router-db.js";
 import { getSession } from "../router/sessions.js";
 import {
@@ -43,14 +44,24 @@ export interface RetainedStartDecision {
   reason?: string;
 }
 
+export type BootstrapConfirmation =
+  | { bootstrapRunId: string; bootstrapPendingId?: string }
+  | { bootstrapPendingId: string };
+
 export interface RetainedStartResumeDeps {
   now?(): number;
+  /** Check dependencies inside the session lane, immediately before claiming the saved envelope. */
+  beforeClaim?(item: LocalInboxItem, envelope: RetainedEnvelope): "deferred" | "invalid" | undefined;
   ttlMs?: number;
   /**
    * Runs the saved prompt once inside the session's dispatch lane. A RuntimeStartCapacityError means no
    * provider handoff happened; any other error means the turn may have started and must not run again.
    */
-  runOnce(sessionName: string, prompt: RuntimeLaunchPrompt): Promise<void>;
+  runOnce(
+    sessionName: string,
+    prompt: RuntimeLaunchPrompt,
+    item: LocalInboxItem,
+  ): Promise<void> | Promise<BootstrapConfirmation | undefined>;
   /**
    * Runs `work` inside the session's dispatch lane, after the work already queued for it. The pass re-checks the
    * request and claims it there, so a live turn that started while it waited supersedes it. Default: no lane.
@@ -88,6 +99,30 @@ export function listRetainedStarts(options: { resumableOnly?: boolean } = {}): L
   return options.resumableOnly ? items.filter((item) => !isRetainedStartClaimed(item.id)) : items;
 }
 
+// Unlike the bounded CLI listing, automatic recovery must look past an entire held page.
+function* runnableStarts(): Generator<LocalInboxItem> {
+  let afterId: string | undefined;
+  let eligible = 0;
+  while (eligible < RETAINED_START_LIST_LIMIT) {
+    const rows: LocalInboxItem[] = listLocalInboxItemsBySourceType({
+      sourceDomain: "system",
+      sourceType: RETAINED_START_SOURCE_TYPE,
+      statuses: RESUMABLE_STATUSES,
+      afterId,
+      limit: 100,
+    });
+    for (const item of rows) {
+      afterId = item.id;
+      const envelope = retainedStartEnvelope(item);
+      if (envelope && blockingPause(envelope.sessionKey, envelope.prompt)) continue;
+      if (isRetainedStartClaimed(item.id)) continue;
+      yield item;
+      if (++eligible >= RETAINED_START_LIST_LIMIT) return;
+    }
+    if (rows.length < 100) return;
+  }
+}
+
 /** Claims a saved request for one run. False when another runner owns it or it left the expected status. */
 export function claimRetainedStart(
   itemId: string,
@@ -107,7 +142,9 @@ function isBoundToSessionName(prompt: RuntimeLaunchPrompt): boolean {
     _decisionDeliveryId?: unknown;
     _slackThreadLifecycle?: unknown;
   };
-  return Boolean(bound._taskAssignmentId || bound._decisionDeliveryId || bound._slackThreadLifecycle);
+  return Boolean(
+    bound._taskAssignmentId || bound._taskAssigneeInput || bound._decisionDeliveryId || bound._slackThreadLifecycle,
+  );
 }
 
 /**
@@ -146,7 +183,8 @@ export function retainedStartEnvelope(
 
 /**
  * When a resume (daemon or operator) first claimed another saved request of the same session after `refusedAt`,
- * or null. Turns from that moment on may be that resume's own turn, which serves the other request, not this one.
+ * or null. A dependent can be saved during its bootstrap's provider startup, even after the claim.
+ * Only a dependent gets that exception, including ties within a millisecond.
  */
 export function firstSiblingResumeClaimAfter(sessionKey: string, refusedAt: number, itemId: string): number | null {
   const claims = RETAINED_START_FENCE.claimEvents;
@@ -159,9 +197,13 @@ export function firstSiblingResumeClaimAfter(sessionKey: string, refusedAt: numb
           AND json_extract(i.metadata_json, '$.sessionKey') = ?
           AND i.id <> ?
           AND e.event_type IN (${claims.map(() => "?").join(",")})
-          AND e.created_at > ?`,
+          AND (e.created_at > ? OR i.id = (
+            SELECT json_extract(metadata_json, '$.waitingForBootstrap') FROM inbox_items WHERE id = ?
+          ))`,
     )
-    .get(RETAINED_START_SOURCE_TYPE, sessionKey, itemId, ...claims, refusedAt) as { at?: number | null } | null;
+    .get(RETAINED_START_SOURCE_TYPE, sessionKey, itemId, ...claims, refusedAt, itemId) as {
+    at?: number | null;
+  } | null;
   return typeof row?.at === "number" ? row.at : null;
 }
 
@@ -202,7 +244,8 @@ export function classifyRetainedStart(
   };
   if (!envelope) return { ...base, outcome: "invalid", reason: "saved envelope is missing session or prompt" };
   if (now - refusedAt(item) > ttlMs) return { ...base, outcome: "expired" };
-  if (sessionTurnStartedAfter(envelope.sessionKey, refusedAt(item), item.id)) return { ...base, outcome: "superseded" };
+  const cutoff = typeof item.metadata.forcedTransferAt === "number" ? item.metadata.forcedTransferAt : refusedAt(item);
+  if (sessionTurnStartedAfter(envelope.sessionKey, cutoff, item.id)) return { ...base, outcome: "superseded" };
   return { ...base, outcome: "resumed" };
 }
 
@@ -213,6 +256,7 @@ function closeRetainedStart(
   extra = {},
 ) {
   markLocalInboxItem(item.id, status, {
+    preserveAbandonment: true,
     eventType: `resume_${outcome}`,
     payload: { status, outcome, ...extra },
   });
@@ -265,10 +309,11 @@ export async function resumeRetainedStarts(deps: RetainedStartResumeDeps): Promi
   const inLane = deps.inLane ?? ((_sessionName: string, work: () => Promise<void>) => work());
   const decisions: RetainedStartDecision[] = [];
   const blocked = new Set<"background" | "interactive">();
-  for (const item of listRetainedStarts({ resumableOnly: true })) {
+  for (const item of runnableStarts()) {
     const now = clock();
     const decision = classifyRetainedStart(item, now, ttlMs);
     const { envelope, ...report } = decision;
+    if (envelope && blockingPause(envelope.sessionKey, envelope.prompt)) continue;
     if (decision.outcome !== "resumed" || !envelope) {
       await closeUnrunnable(deps, item, decision, now, ttlMs);
       decisions.push(report);
@@ -283,16 +328,25 @@ export async function resumeRetainedStarts(deps: RetainedStartResumeDeps): Promi
       continue;
     }
     let claimed = false;
+    let confirmation: BootstrapConfirmation | undefined;
     let laneDecision: RetainedStartDecision | null = null;
     try {
       await inLane(target.sessionName, async () => {
         // Live work queued ahead of this request may have started a turn, or the TTL may have passed while waiting.
+        if (blockingPause(envelope.sessionKey, envelope.prompt)) return;
         const laneNow = clock();
         const fresh = classifyRetainedStart(item, laneNow, ttlMs);
         if (fresh.outcome !== "resumed") {
           const { envelope: _ignored, ...freshReport } = fresh;
           await closeUnrunnable(deps, item, fresh, laneNow, ttlMs);
           laneDecision = freshReport;
+          return;
+        }
+        const barrier = deps.beforeClaim?.(item, envelope);
+        if (barrier) {
+          const reason = "session bootstrap " + (barrier === "invalid" ? "unavailable" : "pending");
+          if (barrier === "invalid") closeRetainedStart(item, "archived", barrier, { reason });
+          laneDecision = { ...report, outcome: barrier, reason };
           return;
         }
         // Claim before running: a second pass, a second daemon or an operator resume must not run it too.
@@ -304,7 +358,8 @@ export async function resumeRetainedStarts(deps: RetainedStartResumeDeps): Promi
         )
           return;
         claimed = true;
-        await deps.runOnce(target.sessionName, envelope.prompt);
+        const result = await deps.runOnce(target.sessionName, envelope.prompt, item);
+        if (result) confirmation = result;
       });
     } catch (error) {
       if (!claimed) {
@@ -313,6 +368,7 @@ export async function resumeRetainedStarts(deps: RetainedStartResumeDeps): Promi
       }
       if (error instanceof RuntimeStartCapacityError) {
         markLocalInboxItem(item.id, "open", {
+          preserveAbandonment: true,
           eventType: "resume_deferred",
           payload: { status: "open", outcome: "deferred", reason: error.capacity.reason },
         });
@@ -332,7 +388,7 @@ export async function resumeRetainedStarts(deps: RetainedStartResumeDeps): Promi
       continue;
     }
     if (!claimed) continue;
-    closeRetainedStart(item, "done", "resumed");
+    closeRetainedStart(item, "done", "resumed", confirmation);
     decisions.push({ ...report, sessionName: target.sessionName });
   }
   return decisions;

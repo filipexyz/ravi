@@ -1,3 +1,5 @@
+import { isCurrentTaskDispatch } from "../tasks/dispatch-validity.js";
+import { holdPausedAtom, holdPausedInput, scheduleWorkSuccessors } from "./work-pause.js";
 import { runWithContext } from "../cli/context.js";
 import { saveMessage } from "../db.js";
 import { nats } from "../nats.js";
@@ -39,7 +41,7 @@ import {
   type RuntimeHostStreamingSession,
   type RuntimeUserMessage,
 } from "./host-session.js";
-import { isThreadAttentionPrompt, type RuntimeLaunchPrompt } from "./message-types.js";
+import { bootstrapBinding, isThreadAttentionPrompt, type RuntimeLaunchPrompt } from "./message-types.js";
 import type { RuntimeSessionStartLane } from "./session-pool.js";
 import { shouldUseTurnScopedAuthorityForPrompt } from "./runtime-request-context.js";
 import { buildRuntimeStartRequest, resolveRuntimePromptSource } from "./runtime-request-builder.js";
@@ -340,7 +342,7 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
   const approvalSource = prompt._approvalSource;
 
   updateRuntimeSessionMetadata(dbSessionKey, prompt);
-  if (!resumeStashedMessages) {
+  if (!resumeStashedMessages && !prompt[bootstrapBinding]) {
     saveMessage(
       sessionName,
       "user",
@@ -411,6 +413,7 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
   // released when the runtime ends, so the jobs wrapper ends its tool calls.
   let runtimeTree: RuntimeTreeMark | null = null;
 
+  const launchAtom = resumeStashedMessages ? undefined : createQueuedRuntimeUserMessage(prompt);
   const streamingSession: RuntimeHostStreamingSession = {
     sessionKey: dbSessionKey,
     agentId: agent.id,
@@ -420,7 +423,7 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     abortController,
     pushMessage: null,
     pendingWake: false,
-    pendingMessages: resumeStashedMessages ? [] : [createQueuedRuntimeUserMessage(prompt)],
+    pendingMessages: launchAtom ? [launchAtom] : [],
     currentSource: resolvedSource,
     currentModel: model,
     currentEffort: runtimeResolution.options.effort,
@@ -550,6 +553,28 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     runtimeCredentialAttempt = builtRuntimeRequest.runtimeCredentialAttempt;
     const { runtimeRequest, toolContext } = builtRuntimeRequest;
 
+    const staleTask = !isCurrentTaskDispatch(dbSessionKey, prompt);
+    if (
+      staleTask ||
+      (launchAtom
+        ? holdPausedAtom(dbSessionKey, launchAtom)
+        : holdPausedInput(dbSessionKey, prompt, { admitted: true }))
+    ) {
+      const pending = streamingSession.pendingMessages.filter(
+        (message) => message !== launchAtom && !holdPausedAtom(dbSessionKey, message),
+      );
+      scheduleWorkSuccessors(dbSessionKey, pending);
+      streamingSession.pendingMessages = [];
+      streamingSession.done = true;
+      if (streamingSessions.get(sessionName) === streamingSession) streamingSessions.delete(sessionName);
+      runtimeTree?.release("runtime_start_failed");
+      await abandonRuntimeStartAttempt(
+        runtimeCredentialAttempt,
+        staleTask ? "task assignment expired before start" : "work paused before start",
+      );
+      return;
+    }
+    prompt[bootstrapBinding]?.validate?.();
     const runtimeSession = runtimeProvider.startSession(runtimeRequest);
     markRuntimeCredentialAttemptStarted(runtimeCredentialAttempt?.attemptId);
     streamingSession.currentRuntimeCredential = runtimeCredentialAttempt;

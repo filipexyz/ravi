@@ -151,6 +151,8 @@ const LOCAL_INBOX_SCHEMA_OBJECTS = [
   "inbox_item_events",
   "idx_inbox_items_status_updated",
   "idx_inbox_items_source",
+  "idx_inbox_runtime_bootstrap",
+  "idx_inbox_bootstrap_dependents",
   "idx_inbox_items_snoozed",
   "idx_inbox_item_events_item",
 ] as const;
