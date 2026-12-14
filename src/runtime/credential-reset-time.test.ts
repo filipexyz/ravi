@@ -135,7 +135,15 @@ describe("classifier reset evidence", () => {
     expect(classify({ message: "rate limited", limitType: "five_hour", resetAt: SAO_PAULO_14H }).kind).toBe(
       "quota_exhausted",
     );
-    expect(classify({ message: "rate limited", limitType: "seven_day" }).kind).toBe("quota_exhausted");
+    for (const limitType of ["seven_day", "seven_day_opus", "seven_day_sonnet"]) {
+      expect(classify({ message: "rate limited", limitType })).toMatchObject({
+        kind: "quota_exhausted",
+        scope: "account",
+        retryableByCredential: true,
+      });
+      expect(classify({ message: "shared capacity", limitType }).scope).toBe("provider");
+    }
+    expect(classify({ message: "rate limited", limitType: "seven_day_new_model" }).kind).toBe("rate_limited");
     expect(
       classify({
         runtimeProvider: "codex",
@@ -333,7 +341,7 @@ describe("exhausted Claude credential recovers at the real reset", () => {
     expect(quotaEpisode(owner, observed + 4 * HOUR)).toBeNull();
   });
 
-  it("keeps the shared retry at provider scope and a synthetic minute out of account recovery", () => {
+  it("keeps the shared retry at provider scope and a synthetic minute out of account recovery", async () => {
     createRuntimeCredential(claudeCredential("primary"));
     const shared = classifyRuntimeCredentialFailure({
       runtimeProvider: "claude",
@@ -353,8 +361,17 @@ describe("exhausted Claude credential recovers at the real reset", () => {
     expect(short).toMatchObject({ kind: "rate_limited", scope: "account" });
     recordRuntimeCredentialFailure("primary", short, observed);
     expect(activeQuotaWindow("primary", observed + 1)).toBeNull();
-    recordRuntimeCredentialFailure("primary", { ...short, resetAt: reset }, observed);
-    expect(activeQuotaWindow("primary", observed + 2)?.provider_reset).toBe(reset);
+    const overlap = recordRuntimeCredentialFailure("primary", shared, observed + 1);
+    expect(overlap.providerHealth?.cooldownUntil).toBe(observed + 5001);
+    expect(overlap.credential.status).toBe("cooldown");
+    expect(overlap.credential.resetAt).toBe(observed + 60_000);
+    expect(overlap.health.cooldownUntil).toBe(observed + 60_000);
+    const request = { runtimeProvider: "claude" as const, upstreamProvider: "anthropic" };
+    expect(selectRuntimeCredential({ ...request, now: observed + 59_999 }).credential).toBeNull();
+    await refreshRuntimeCredentialPool({ ...request, now: observed + 60_000 });
+    expect(selectRuntimeCredential({ ...request, now: observed + 60_000 }).credential?.id).toBe("primary");
+    recordRuntimeCredentialFailure("primary", { ...short, resetAt: reset }, observed + 60_001);
+    expect(activeQuotaWindow("primary", observed + 60_002)?.provider_reset).toBe(reset);
   });
 
   it("keeps estimates below account evidence, respects explicit reset and bounds a malformed provider clock", () => {

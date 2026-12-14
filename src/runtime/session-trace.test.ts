@@ -8386,7 +8386,7 @@ describe("runtime session trace instrumentation", () => {
     expect(claimQuotaSwitch(next.episode, peer.credentialId)).toBe(true);
   });
 
-  it.each(["safe", "tool", "mutated", "uncertain"] as const)(
+  it.each(["safe", "model change", "tool", "mutated", "uncertain"] as const)(
     "account quota restarts only the safe cohort (%s)",
     async (mode) => {
       const messages = ["original", "successor"].map((prompt) =>
@@ -8399,6 +8399,7 @@ describe("runtime session trace instrumentation", () => {
         toolEffectFence: mode === "uncertain" ? "provider_event_only" : "host_write_ahead",
       });
       seedAdapterTrace(streaming, "quota-turn");
+      if (mode === "model change") streaming.currentModel = "other-model";
       streaming.currentTurnToolStarted = mode === "tool";
       streaming.currentTurnInputMutated = mode === "mutated";
       const stash = new Map<string, RuntimeUserMessage[]>();
@@ -8415,7 +8416,15 @@ describe("runtime session trace instrumentation", () => {
           },
         },
       );
-      if (mode === "safe") {
+      if (mode === "safe" || mode === "model change") {
+        const owner = {
+          sessionKey: SESSION_KEY,
+          agentId: AGENT_ID,
+          runtimeProvider: PROVIDER,
+          model: streaming.currentModel,
+        };
+        expect(quotaEpisode(owner)?.turn_id).toBe("quota-turn");
+        if (mode === "model change") expect(quotaEpisode({ ...owner, model: MODEL })).toBeNull();
         expect(restarts).toEqual(["runtime_credential_quota_exhausted"]);
         expect(stash.get(SESSION_NAME)?.map((m) => [m.message.content, m.retainsInputCohort])).toEqual([
           ["original", true],

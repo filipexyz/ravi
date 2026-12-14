@@ -228,6 +228,8 @@ function classifyKind(input: {
     !text.includes("shared capacity") &&
     (input.rejectedWindow === "five_hour" ||
       input.rejectedWindow === "seven_day" ||
+      input.rejectedWindow === "seven_day_opus" ||
+      input.rejectedWindow === "seven_day_sonnet" ||
       /^(?:Claude provider error \((?:rate_limit(?:_error)?|http_429)\):\s*)?you['’]ve hit your 5-hour limit(?:\s*·\s*resets?\b|$)/i.test(
         input.message ?? "",
       ))

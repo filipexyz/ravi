@@ -4829,11 +4829,13 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
         const currentTurnReplaySafety = getRuntimeTurnReplaySafety(streaming, crashRecovery);
         const currentTurnHadToolStarted = currentTurnReplaySafety.startedTool;
         const currentTurnHadMaterializedOutput = currentTurnReplaySafety.materializedOutput;
+        // One provider process can serve different models on successive turns.
+        const failedModel = streaming.currentModel ?? model;
         const credentialFailureRecord = !suppressedRecoverable
           ? await recordRuntimeCredentialTurnFailure({
               streaming,
               provider: runtimeSession.provider,
-              model,
+              model: failedModel,
               error: event.error,
               rawEvent: event.rawEvent,
               ...(event.providerLimit ? { providerLimit: event.providerLimit } : {}),
@@ -5219,7 +5221,12 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
               !!streaming.currentTraceTurnId &&
               ownMessages.length > 0 &&
               beginQuotaEpisode(
-                { sessionKey: session.sessionKey, agentId: agent.id, runtimeProvider: runtimeSession.provider, model },
+                {
+                  sessionKey: session.sessionKey,
+                  agentId: agent.id,
+                  runtimeProvider: runtimeSession.provider,
+                  model: failedModel,
+                },
                 streaming.currentRuntimeCredential.credentialId,
                 streaming.currentTraceTurnId,
               )))

@@ -157,6 +157,9 @@ Run the focused credential-reset-time and session-trace files in the isolated ru
 | Ignore live ownership, managed slot, approval, activity, abort, pending IDs, crash, tool or background work | credential-wait-dispatcher observes shutdown, episode creation or loss of queued input in a protected case |
 | Skip routing revalidation | An approval arriving during preflight no longer protects the live handle. A reset must also prevent retirement |
 | Let an idle-gap timeout override a protected account handle | Running the delayed decision against the same queued session aborts the process or starts a replacement |
+| Drop the model-specific weekly evidence | Generic rate-limit text with a rejected Opus or Sonnet weekly window loses its account scope |
+| Clear the ordinary credential cooldown on a shared 429 | The synthetic minute loses its deadline and cannot recover on refresh at 60 seconds |
+| Key the episode to the launch model | The turn after a model change loses its physical failure ID in session-trace |
 | Omit launcher hold persistence | The real launcher leaves held false or loses the rejecting turn's provider reset |
 | Publish on every start, or on internal, cron, sentinel, done or replaced handles | The launcher response count, target or generation differs |
 | Omit success cleanup | The event loop retains the old generation and prevents an independent switch claim |

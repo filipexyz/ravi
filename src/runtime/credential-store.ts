@@ -906,6 +906,15 @@ export function recordRuntimeCredentialFailure(
         );
       }
       if (signal.scope === "provider") {
+        // A provider throttle must not remove an existing account deadline,
+        // including an ordinary cooldown with no confirmed window.
+        if (
+          signal.kind === "rate_limited" &&
+          db
+            .query("SELECT 1 FROM runtime_credential_health WHERE credential_id=? AND cooldown_until>?")
+            .get(credentialId, now)
+        )
+          return;
         // Shared pressure from an overlapping handle cannot replace an account reset.
         if (
           db

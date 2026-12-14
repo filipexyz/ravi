@@ -15,7 +15,7 @@ import { createContact } from "../../contacts.js";
 import { accessActorFromTurn } from "../../access/actor.js";
 import { resolveConnectorTurn } from "../../link/connector-turn.js";
 import { recordSessionEvent, upsertSessionTurn } from "../../session-trace/session-trace-db.js";
-import { markQuotaHeld } from "../../runtime/credential-episode.js";
+import { heldQuotaNotice, markQuotaHeld } from "../../runtime/credential-episode.js";
 import { ensureRuntimeCredentialTables } from "../../runtime/credential-store.js";
 import { recordTerminalTurnTrace } from "../../session-trace/runtime-trace.js";
 import { markThreadParentReturn } from "./thread-parent-return.js";
@@ -250,7 +250,7 @@ describe("Slack thread lifecycle", () => {
     });
   });
 
-  it.each(["silent", "quota"])(
+  it.each(["silent", "quota", "prior no_signal"])(
     "reconciles a published but unadmitted %s attention until its consumer accepts the frozen occurrence",
     async (kind) => {
       dbCreateAgent({ id: "ravi", cwd: "/tmp/ravi" });
@@ -284,7 +284,18 @@ describe("Slack thread lifecycle", () => {
         timestamp: startedAt,
         payloadJson: { context_id: context.contextId },
       });
-      if (kind === "quota") {
+      const sent: RuntimeLaunchPrompt[] = [];
+      const publishPrompt = mock(async (_name: string, payload: Record<string, unknown>) => {
+        sent.push(payload as unknown as RuntimeLaunchPrompt);
+      });
+      const tick = () => reconcileSlackThreadLifecycle({ ...deps, publishPrompt, now: () => now });
+      if (kind === "prior no_signal") {
+        expect((await tick()).failures).toBe(0);
+        expect(sent).toHaveLength(1);
+        expect(sent[0]?._slackThreadLifecycle?.reason).toBe("no_signal");
+        now += 30_000;
+      }
+      if (kind !== "silent") {
         recordTerminalTurnTrace({
           sessionKey: child.sessionKey,
           sessionName: child.name,
@@ -301,11 +312,20 @@ describe("Slack thread lifecycle", () => {
           [child.sessionKey, child.agentId, turnId, now + 3600000, now + 600000],
         );
       }
-      const sent: RuntimeLaunchPrompt[] = [];
-      const publishPrompt = mock(async (_name: string, payload: Record<string, unknown>) => {
-        sent.push(payload as unknown as RuntimeLaunchPrompt);
-      });
-      const tick = () => reconcileSlackThreadLifecycle({ ...deps, publishPrompt, now: () => now });
+      if (kind === "prior no_signal") {
+        markQuotaHeld("fixture", now + 600000);
+        expect((await tick()).failures).toBe(0);
+        expect(sent).toHaveLength(2);
+        expect(sent[1]).toEqual(sent[0]);
+        expect(heldQuotaNotice(child.sessionKey, turnId, now)?.notified).toBe(false);
+        const handle = mock(async () => {});
+        await admitThreadAttention(record.parentSessionName, sent[1]!, handle);
+        now += 30_000;
+        await tick();
+        expect(sent).toHaveLength(2);
+        expect(handle).toHaveBeenCalledTimes(1);
+        return;
+      }
       if (kind === "quota") {
         expect((await tick()).failures).toBe(0);
         expect(sent).toHaveLength(0);
@@ -314,6 +334,7 @@ describe("Slack thread lifecycle", () => {
       expect((await tick()).failures).toBe(0);
       await tick();
       if (kind === "quota") {
+        expect(heldQuotaNotice(child.sessionKey, turnId, now)?.notified).toBe(true);
         expect(sent[0]?.prompt).toContain("Pedido guardado.");
         expect(sent[0]?.prompt).toContain(new Date(now + 600000).toISOString().slice(0, 16).replace("T", " ") + " UTC");
       }
