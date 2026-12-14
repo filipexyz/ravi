@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, mock } from "bun
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { dbCreateAgent, dbUpsertInstance, getDb } from "../../router/router-db.js";
+import { dbCreateAgent, dbUpsertInstance } from "../../router/router-db.js";
 import { buildSessionKey } from "../../router/session-key.js";
 import { deleteSession, getOrCreateSession, listSessions, updateSessionSource } from "../../router/sessions.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
@@ -87,7 +87,7 @@ mock.module("../../omni/session-stream.js", () => ({
 }));
 
 const { TriggerRunner } = await import("../runner.js");
-const { dbCreateTrigger, dbGetTrigger, dbUpdateTrigger, dbHasTriggerTaskEvent } = await import("../triggers-db.js");
+const { dbCreateTrigger, dbGetTrigger, dbUpdateTrigger } = await import("../triggers-db.js");
 
 let stateDir: string | null = null;
 let markerDir: string | null = null;
@@ -509,97 +509,6 @@ describe("reply account follows the destination", () => {
 
     expect(fired.payload.source).toEqual({ channel: "slack", accountId: "slack-account", chatId: "C123" });
   });
-});
-
-for (const debounceMs of [0, 30]) {
-  it(`reserves each task event once per trigger across runner restart (debounce=${debounceMs})`, async () => {
-    const topic = "ravi.task.task-1.event";
-    const triggers = ["first", "second"].map((name) =>
-      dbCreateTrigger({
-        name,
-        agentId: "trigger-test-agent",
-        topic,
-        session: name,
-        message: "inspect",
-        cooldownMs: 0,
-        debounceMs,
-      }),
-    );
-    const send = (id: number, progress: number) =>
-      emit(topic, {
-        kind: "task.event",
-        taskId: "task-1",
-        progress,
-        event: { taskId: "task-1", id, type: "task.done" },
-      });
-    const first = await startRunner();
-    send(42, 100);
-    await waitFor(() => triggers.every((t) => dbGetTrigger(t.id)?.fireCount === 1));
-    await first.stop();
-    await startRunner();
-    send(42, 99);
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    expect(publishCalls).toHaveLength(2);
-    send(43, 100);
-    await waitFor(() => publishCalls.length >= 4);
-    expect(publishCalls).toHaveLength(4);
-    for (const t of triggers) expect(dbGetTrigger(t.id)?.fireCount).toBe(2);
-  });
-}
-
-it("keeps the subscription alive when one debounce lookup fails", async () => {
-  const topic = "ravi.task.task-1.event";
-  const t = dbCreateTrigger({
-    name: "lookup",
-    agentId: "trigger-test-agent",
-    topic,
-    session: "worker",
-    message: "inspect",
-    cooldownMs: 0,
-    debounceMs: 20,
-  });
-  await startRunner();
-  getDb().exec("CREATE TEMP TABLE trigger_task_event_claims(unusable INTEGER)");
-  try {
-    emit(topic, { kind: "task.event", taskId: "task-1", event: { taskId: "task-1", id: 17, type: "task.dispatched" } });
-    emit(topic, { kind: "ordinary", value: "after lookup failure" });
-    await waitFor(() => dbGetTrigger(t.id)?.fireCount === 1, 2000);
-    expect(publishCalls).toHaveLength(1);
-  } finally {
-    getDb().exec("DROP TABLE temp.trigger_task_event_claims");
-  }
-  emit(topic, { kind: "task.event", taskId: "task-1", event: { taskId: "task-1", id: 17, type: "task.dispatched" } });
-  await waitFor(() => dbGetTrigger(t.id)?.fireCount === 2, 2000);
-  expect(publishCalls).toHaveLength(2);
-});
-
-it("keeps a new dispatch ahead of a full batch of durable replays after restart", async () => {
-  const topic = "ravi.task.task-1.event";
-  const t = dbCreateTrigger({
-    name: "bounded",
-    agentId: "trigger-test-agent",
-    topic,
-    session: "worker",
-    message: "inspect",
-    cooldownMs: 0,
-    debounceMs: 60,
-  });
-  const send = (id: number) =>
-    emit(topic, { kind: "task.event", taskId: "task-1", event: { taskId: "task-1", id, type: "task.dispatched" } });
-  const first = await startRunner();
-  for (let id = 1; id <= 200; id++) send(id);
-  await waitFor(() => dbGetTrigger(t.id)?.fireCount === 1);
-  await first.stop();
-  for (let id = 1; id <= 200; id++) expect(dbHasTriggerTaskEvent(t.id, "task-1", id)).toBe(true);
-  await startRunner();
-  send(201);
-  for (let id = 1; id <= 200; id++) send(id);
-  await waitFor(() => dbGetTrigger(t.id)?.fireCount === 2);
-  expect(dbHasTriggerTaskEvent(t.id, "task-1", 201)).toBe(true);
-  send(201);
-  await new Promise((resolve) => setTimeout(resolve, 150));
-  expect(publishCalls).toHaveLength(2);
-  expect(dbGetTrigger(t.id)?.fireCount).toBe(2);
 });
 
 describe("TriggerRunner named sessions", () => {

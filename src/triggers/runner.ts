@@ -56,8 +56,6 @@ import { spawnedAutomationEnv } from "../runtime/turn-origin.js";
 import {
   dbDisableShellTriggerForOwner,
   dbListTriggers,
-  dbClaimTriggerTaskEvent,
-  dbHasTriggerTaskEvent,
   dbGetTrigger,
   dbRecordTriggerFilterRejects,
   dbUpdateTriggerState,
@@ -644,21 +642,10 @@ export class TriggerRunner {
             }
 
             if (debounced) {
-              // Reject durable replays before they can evict new events. Only
-              // reserve at flush, since the bucket itself is volatile.
-              const key = taskEventIdentity(event);
-              try {
-                if (key && dbHasTriggerTaskEvent(trigger.id, key.taskId, key.id)) continue;
-              } catch (error) {
-                this.recentEventFires.delete(dedupeKey);
-                log.error("Cannot check task event for trigger", { triggerId: trigger.id, ...key, error });
-                continue;
-              }
               this.debouncer.add(keyedCooldownKey ?? trigger.id, trigger.id, debounceMs, event);
               continue;
             }
 
-            if (!claimTaskEvent(trigger.id, event)) continue;
             // Set cooldown immediately to prevent race condition:
             // Without this, multiple events arriving in rapid succession
             // all pass the cooldown check before the first fireTrigger
@@ -734,10 +721,6 @@ export class TriggerRunner {
       this.debouncer.requeue(batch, remaining);
       return;
     }
-    // Reserve at flush, never while an event is only in a volatile bucket.
-    // A replay must neither consume cooldown nor hide a new event in the burst.
-    batch.events = batch.events.filter((event) => claimTaskEvent(trigger.id, event));
-    if (!batch.events.length) return;
     if (keyed) this.markKeyedFire(batch.key, trigger.cooldownMs);
     else trigger.lastFiredAt = Date.now();
 
@@ -1736,40 +1719,10 @@ export async function stopTriggerRunner(): Promise<void> {
   }
 }
 
-function taskEventIdentity({ topic, data }: { topic: string; data: unknown }) {
-  const value = data as { kind?: unknown; taskId?: unknown; event?: { id?: unknown; taskId?: unknown } } | null;
-  const id = value?.event?.id;
-  if (
-    value?.kind !== "task.event" ||
-    typeof value.taskId !== "string" ||
-    !value.taskId ||
-    value.event?.taskId !== value.taskId ||
-    topic !== `ravi.task.${value.taskId}.event` ||
-    typeof id !== "number" ||
-    !Number.isSafeInteger(id) ||
-    id <= 0
-  )
-    return null;
-  return { taskId: value.taskId, id };
-}
-
-function claimTaskEvent(triggerId: string, event: { topic: string; data: unknown }): boolean {
-  const key = taskEventIdentity(event);
-  if (!key) return true;
-  try {
-    return dbClaimTriggerTaskEvent(triggerId, key.taskId, key.id);
-  } catch (error) {
-    log.error("Cannot reserve task event for trigger", { triggerId, ...key, error });
-    return false;
-  }
-}
-
 export function getTriggerEventDedupeKey(
   trigger: Pick<Trigger, "id">,
   event: { topic: string; data: unknown },
 ): string {
-  const task = taskEventIdentity(event);
-  if (task) return `${trigger.id}\0${event.topic}\0task-event:${task.id}`;
   const identity =
     readStringPath(event.data, "dedupeKey") ??
     readStringPath(event.data, "eventId") ??

@@ -1,4 +1,3 @@
-import { getDb } from "../router/router-db.js";
 import { getAgent } from "../router/config.js";
 import { expandHome } from "../router/resolver.js";
 import { logger } from "../utils/logger.js";
@@ -13,13 +12,9 @@ import {
   taskProfileUsesTaskDocument,
 } from "./profiles.js";
 import { getTaskDocPath } from "./task-doc.js";
-import { dbGetActiveAssignment, dbGetTaskEvent, dbGetTask, dbListAssignments } from "./task-db.js";
+import { dbGetActiveAssignment, dbGetTask, dbListAssignments } from "./task-db.js";
 import {
   dbClaimTaskAutomationRun,
-  dbAutomationRunForEvent,
-  dbLinkAutomationChild,
-  dbPendingChildCreation,
-  dbAssertNoPendingAutomation,
   dbCreateTaskAutomation,
   dbDeleteTaskAutomation,
   dbFinalizeTaskAutomationRun,
@@ -462,7 +457,6 @@ export async function executeTaskAutomation(
   automation: TaskAutomation,
   task: TaskRecord,
   event: TaskEvent,
-  guard?: () => void,
 ): Promise<TaskAutomationExecutionResult | null> {
   const eventType = toAutomationEventType(event.type);
   if (!eventType) {
@@ -477,23 +471,16 @@ export async function executeTaskAutomation(
 
   const assignment = dbGetActiveAssignment(task.id);
   const context = buildAutomationTemplateContext(task, event, assignment);
-  const taskService = await import("./service.js");
-  const claim = () =>
-    dbClaimTaskAutomationRun({
-      automationId: automation.id,
-      triggerTaskId: task.id,
-      triggerEventId: event.id,
-      triggerEventType: eventType,
-      message: `Claimed for ${task.id}/${event.type}`,
-    });
-  guard?.();
-  const previous = guard ? dbAutomationRunForEvent(automation.id, event.id) : null;
-  if (previous && previous.status !== "claimed") return null;
-  const creationEventId = previous ? dbPendingChildCreation(previous.id) : undefined;
-  if (previous && (!previous.spawnedTaskId || automation.agentId || !creationEventId))
-    throw new Error(`Automation run ${previous.id} requires reconciliation`);
-  let claimedRun = guard ? previous : claim();
-  if (!guard && !claimedRun) return null;
+  const claimedRun = dbClaimTaskAutomationRun({
+    automationId: automation.id,
+    triggerTaskId: task.id,
+    triggerEventId: event.id,
+    triggerEventType: eventType,
+    message: `Claimed for ${task.id}/${event.type}`,
+  });
+  if (!claimedRun) {
+    return null;
+  }
   try {
     const filter = compileFilter(automation.filter);
     if (!filter.valid) {
@@ -503,19 +490,12 @@ export async function executeTaskAutomation(
         error: filter.error,
       });
     }
-    if (!previous && !filter.evaluate(context.data)) {
-      const run = getDb()
-        .transaction(() => {
-          guard?.();
-          claimedRun ??= claim();
-          if (!claimedRun) return null;
-          return dbFinalizeTaskAutomationRun(claimedRun.id, {
-            status: "skipped",
-            message: filter.valid ? "Filter did not match." : `Filter is invalid: ${filter.error ?? "unknown error"}`,
-          });
-        })
-        .immediate();
-      return run ? { automation, run } : null;
+    if (!filter.evaluate(context.data)) {
+      const run = dbFinalizeTaskAutomationRun(claimedRun.id, {
+        status: "skipped",
+        message: filter.valid ? "Filter did not match." : `Filter is invalid: ${filter.error ?? "unknown error"}`,
+      });
+      return { automation, run };
     }
 
     const title = renderTemplateValue(automation.titleTemplate, context);
@@ -547,33 +527,15 @@ export async function executeTaskAutomation(
       createdBy: `task automation:${automation.id}`,
     };
 
-    const normalizedAgentId = trimOrUndefined(automation.agentId);
-    const prepareChild = () => {
-      guard?.();
-      if (previous?.spawnedTaskId && creationEventId) {
-        const task = dbGetTask(previous.spawnedTaskId);
-        const event = task && dbGetTaskEvent(task.id, creationEventId);
-        if (!task || event?.type !== "task.created") throw new Error("Missing linked child creation");
-        return { task, event };
-      }
-      claimedRun ??= claim();
-      if (!claimedRun) throw new Error("Concurrent automation claim");
-      const created = taskService.createTask(taskInput);
-      if (guard) dbLinkAutomationChild(claimedRun.id, created.task.id, normalizedAgentId ? null : created.event.id);
-      return created;
-    };
-    // No committed claim without its child, and no network I/O under the writer.
-    const created = guard ? getDb().transaction(prepareChild).immediate() : prepareChild();
-    if (!claimedRun) throw new Error("Missing automation claim");
-    guard?.();
-    if (guard) await taskService.publishTaskEvent(created.task, created.event, guard);
-    else await taskService.emitTaskEvent(created.task, created.event);
+    const taskService = await import("./service.js");
+    const created = taskService.createTask(taskInput);
+    await taskService.emitTaskEvent(created.task, created.event);
 
     let spawnedTask = created.task;
     let dispatchSessionName: string | undefined;
 
+    const normalizedAgentId = trimOrUndefined(automation.agentId);
     if (normalizedAgentId) {
-      guard?.();
       if (!getAgent(normalizedAgentId)) {
         throw new Error(`Agent not found in runtime config: ${normalizedAgentId}`);
       }
@@ -593,29 +555,20 @@ export async function executeTaskAutomation(
         ...(taskInput.reportEvents ? { reportEvents: taskInput.reportEvents } : {}),
         ...(taskInput.worktree ? { worktree: taskInput.worktree } : {}),
       };
-      const dispatched = await taskService.dispatchLocalTask(created.task.id, dispatchInput, guard);
-      if (guard) await taskService.publishTaskEvent(dispatched.task, dispatched.event, guard);
-      else await taskService.emitTaskEvent(dispatched.task, dispatched.event);
+      const dispatched = await taskService.dispatchTask(created.task.id, dispatchInput);
+      await taskService.emitTaskEvent(dispatched.task, dispatched.event);
       spawnedTask = dispatched.task;
       dispatchSessionName = dispatched.sessionName;
     }
 
-    const runId = claimedRun.id;
-    const run = getDb()
-      .transaction(() => {
-        guard?.();
-        if (dbAutomationRunForEvent(automation.id, event.id)?.status !== "claimed")
-          throw new Error("Automation claim changed");
-        dbRecordTaskAutomationFire(automation.id);
-        return dbFinalizeTaskAutomationRun(runId, {
-          status: "spawned",
-          spawnedTaskId: spawnedTask.id,
-          message: normalizedAgentId
-            ? `Spawned ${spawnedTask.id} and dispatched to ${normalizedAgentId}/${dispatchSessionName ?? "-"}`
-            : `Spawned ${spawnedTask.id}`,
-        });
-      })
-      .immediate();
+    dbRecordTaskAutomationFire(automation.id);
+    const run = dbFinalizeTaskAutomationRun(claimedRun.id, {
+      status: "spawned",
+      spawnedTaskId: spawnedTask.id,
+      message: normalizedAgentId
+        ? `Spawned ${spawnedTask.id} and dispatched to ${normalizedAgentId}/${dispatchSessionName ?? "-"}`
+        : `Spawned ${spawnedTask.id}`,
+    });
 
     return {
       automation,
@@ -624,7 +577,6 @@ export async function executeTaskAutomation(
       ...(dispatchSessionName ? { dispatchSessionName } : {}),
     };
   } catch (error) {
-    if (guard || !claimedRun) throw error;
     const run = dbFinalizeTaskAutomationRun(claimedRun.id, {
       status: "failed",
       message: error instanceof Error ? error.message : String(error),
@@ -636,7 +588,6 @@ export async function executeTaskAutomation(
 export async function executeTaskAutomationsForEvent(
   task: TaskRecord,
   event: TaskEvent,
-  beforeClaim?: () => void,
 ): Promise<TaskAutomationExecutionResult[]> {
   const eventType = toAutomationEventType(event.type);
   if (!eventType) {
@@ -649,14 +600,12 @@ export async function executeTaskAutomationsForEvent(
   const results: TaskAutomationExecutionResult[] = [];
 
   for (const automation of automations) {
-    beforeClaim?.();
     try {
-      const result = await executeTaskAutomation(automation, task, event, beforeClaim);
+      const result = await executeTaskAutomation(automation, task, event);
       if (result) {
         results.push(result);
       }
     } catch (error) {
-      if (beforeClaim) throw error;
       log.error("Task automation execution failed", {
         automationId: automation.id,
         taskId: task.id,
@@ -666,6 +615,5 @@ export async function executeTaskAutomationsForEvent(
     }
   }
 
-  if (beforeClaim) dbAssertNoPendingAutomation(task.id, event.id);
   return results;
 }

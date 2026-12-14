@@ -1,4 +1,3 @@
-import { getOrCreateSession, updateSessionName } from "../router/sessions.js";
 import { closeRouterDb } from "../router/router-db.js";
 import { createIsolatedRaviState, cleanupIsolatedRaviState } from "../test/ravi-state.js";
 import { listLocalInboxItems } from "../inbox/local-db.js";
@@ -168,43 +167,6 @@ describe("RuntimePromptSubscription", () => {
     expect(emitCalls.filter((call) => call.payload.type === "dispatch.start_retry")).toHaveLength(0);
     expect(listLocalInboxItems()).toHaveLength(0);
   });
-
-  for (const scenario of ["current", "removed-name", "replacement", "legacy"]) {
-    it(`checks a serialized cloud notification before session dispatch (${scenario})`, async () => {
-      const key = "agent:main:original";
-      getOrCreateSession(key, "main", stateDir, { name: "original" });
-      const message = makePromptMessage("ravi.session.original.prompt", {
-        prompt: "cloud result",
-        _turnOrigin: {
-          protocol: "ravi.runtime.turn-origin",
-          schemaVersion: 1,
-          producer: "session-relay",
-          action: "inform",
-          principal: { type: "automation", id: "cloud-task-watcher" },
-          borrowApprovalOrigin: false,
-        },
-        ...(scenario === "legacy" ? {} : { _cloudRecipientKey: key }),
-      });
-      if (scenario === "removed-name" || scenario === "replacement") updateSessionName(key, "renamed");
-      if (scenario === "replacement") getOrCreateSession("agent:main:other", "main", stateDir, { name: "original" });
-      consumedMessages = [message];
-      const handlePrompt = mock(async () => {});
-      const subscription = new RuntimePromptSubscription({
-        isRunning: () => running,
-        canAcceptPrompt: () => true,
-        getStreamingSessionCount: () => 0,
-        ensurePromptInfrastructure: ensureInfrastructureMock,
-        markConsumerReady: () => {},
-        handlePrompt,
-      });
-      subscription.subscribe();
-      await waitUntil(() => message.ack.mock.calls.length + message.nak.mock.calls.length > 0, 2000);
-      const allowed = scenario === "current";
-      expect(message.ack).toHaveBeenCalledTimes(allowed ? 1 : 0);
-      expect(message.nak).toHaveBeenCalledTimes(allowed ? 0 : 1);
-      expect(handlePrompt).toHaveBeenCalledTimes(allowed ? 1 : 0);
-    });
-  }
 
   it("consumes task dispatch through assignment admission before any channel or runtime work", async () => {
     const message = makePromptMessage("ravi.session.worker.prompt", {

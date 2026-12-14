@@ -1633,7 +1633,7 @@ export const taskDispatchReturnSchema = z
   .object({
     mode: z.string(),
     task: taskRecordReturnSchema,
-    event: taskEventReturnSchema.nullable(),
+    event: taskEventReturnSchema,
     readiness: looseObjectSchema.optional(),
   })
   .passthrough();

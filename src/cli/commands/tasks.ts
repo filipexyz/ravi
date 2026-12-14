@@ -49,7 +49,7 @@ import {
   readTaskDocFrontmatter,
   resolveTaskProfile,
   resolveTaskProfileForTask,
-  resolveTaskReportSession,
+  resolveTaskReportToSessionName,
   resolveTaskRuntimeForRead,
   reportTaskProgress,
   saveTaskObserverChecklist,
@@ -265,7 +265,6 @@ function parseReportEvents(value?: string): TaskReportEvent[] | undefined {
 }
 
 function resolveDispatchActor(actorSessionName: string | undefined): {
-  sessionKey?: string;
   actor: string;
   agentId?: string;
   sessionName?: string;
@@ -275,7 +274,6 @@ function resolveDispatchActor(actorSessionName: string | undefined): {
     const ctx = getTaskActor();
     return {
       actor: ctx.actor ?? "cli",
-      sessionKey: getContext()?.sessionKey,
       ...(ctx.agentId ? { agentId: ctx.agentId } : {}),
       ...(ctx.sessionName ? { sessionName: ctx.sessionName } : {}),
     };
@@ -291,7 +289,6 @@ function resolveDispatchActor(actorSessionName: string | undefined): {
     actor: label,
     ...(session.agentId ? { agentId: session.agentId } : {}),
     sessionName: label,
-    sessionKey: session.sessionKey,
   };
 }
 
@@ -1984,14 +1981,9 @@ export class TaskCommands {
       // The result comes back as a [System] Inform to the reporting session, or the dispatching one.
       const actor = resolveDispatchActor(actorSessionName);
       // Same resolution as a local dispatch, but before the brake: a wrong --report-to never starts a paid run.
-      let reportTo: ReturnType<typeof resolveTaskReportSession>;
+      let reportTo: string | undefined;
       try {
-        reportTo = resolveTaskReportSession(reportToSessionName, { callerSessionName: actor.sessionName });
-        if (!reportTo && (actor.sessionName || actor.sessionKey)) {
-          reportTo = resolveTaskReportSession(actor.sessionName ?? actor.sessionKey);
-          if (!actor.sessionKey || reportTo?.sessionKey !== actor.sessionKey)
-            throw new Error("Dispatching session changed. Pass an explicit --report-to destination.");
-        }
+        reportTo = resolveTaskReportToSessionName(reportToSessionName, { callerSessionName: actor.sessionName });
       } catch (error) {
         contractFail(
           "tasks dispatch",
@@ -2011,8 +2003,7 @@ export class TaskCommands {
         agentId: normalizedAgentId,
         ...(project?.trim() ? { project: project.trim() } : {}),
         ...(budget !== undefined ? { budget } : {}),
-        informSession: reportTo?.name ?? reportTo?.sessionKey ?? actor.sessionName ?? null,
-        originKey: reportTo?.sessionKey,
+        informSession: reportTo || actor.sessionName || null,
         actor: actor.actor,
         execute: execute === true,
         asJson,

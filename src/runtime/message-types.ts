@@ -304,8 +304,6 @@ export interface PromptMessage {
   _taskAssignmentId?: string;
   /** Frozen assignment session identity, rechecked at runtime launch. */
   _taskSessionKey?: string;
-  /** Immutable recipient of an already published cloud result or approval. */
-  _cloudRecipientKey?: string;
   /** Canonical waiting session, rechecked after asynchronous dispatch preflight. */
   _decisionSessionKey?: string;
   /**

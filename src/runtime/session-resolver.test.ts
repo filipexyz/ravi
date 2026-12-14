@@ -4,7 +4,6 @@ import { writeFileSync } from "node:fs";
 import {
   getOrCreateSession,
   getSession,
-  updateSessionName,
   updateProviderSession,
   updateSessionRuntimeProviderOverride,
 } from "../router/sessions.js";
@@ -12,7 +11,7 @@ import { dbSetSetting } from "../router/router-db.js";
 import { RUNTIME_DEFAULT_PROVIDER_SETTING } from "./runtime-defaults.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { configStore } from "../config-store.js";
-import { resolveRuntimeSession, resolveRuntimeSessionIdentity } from "./session-resolver.js";
+import { resolveRuntimeSession } from "./session-resolver.js";
 import { registerRuntimeProvider, unregisterRuntimeProvider } from "./provider-registry.js";
 import type { RuntimeCapabilities, SessionRuntimeProvider } from "./types.js";
 
@@ -72,19 +71,6 @@ describe("runtime session resolver", () => {
     unregisterRuntimeProvider(FILE_BACKED_PROVIDER);
     await cleanupIsolatedRaviState(stateDir);
     stateDir = null;
-  });
-
-  it("binds cloud intake to the recorded key at cold launch and refuses a reused name", () => {
-    const dir = stateDir!;
-    getOrCreateSession(SESSION_KEY, "main", dir, { name: SESSION_NAME });
-    const prompt = { prompt: "result", _cloudRecipientKey: SESSION_KEY };
-    const launch = (sessionName: string) => resolveRuntimeSessionIdentity({ sessionName, prompt });
-    expect(launch(SESSION_NAME)?.dbSessionKey).toBe(SESSION_KEY);
-    updateSessionName(SESSION_KEY, "resolver-new");
-    expect(() => launch(SESSION_NAME)).toThrow("Cloud recipient");
-    getOrCreateSession("agent:main:dm:replacement", "main", dir, { name: SESSION_NAME });
-    expect(() => launch(SESSION_NAME)).toThrow("Cloud recipient");
-    expect(launch("resolver-new")?.dbSessionKey).toBe(SESSION_KEY);
   });
 
   it("resumes stored provider state for the same runtime provider", () => {

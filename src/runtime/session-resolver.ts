@@ -1,4 +1,3 @@
-import { verifiedCloudRecipient } from "./cloud-recipient.js";
 import { chosenThreadChildAgentId } from "../threads/child-agent.js";
 import { configStore } from "../config-store.js";
 import { DecisionError, DecisionDispatchRejectedError } from "../decisions/model.js";
@@ -200,8 +199,7 @@ export function resolveRuntimeSessionIdentity(options: {
   prompt: RuntimeLaunchPrompt;
 }): RuntimeSessionIdentity | null {
   const routerConfig = configStore.getConfig();
-  const sessionEntry =
-    verifiedCloudRecipient(options.sessionName, options.prompt) ?? getSessionByName(options.sessionName);
+  const sessionEntry = getSessionByName(options.sessionName);
   assertThreadAttentionSession(options.prompt, sessionEntry);
   // Dispatch preflight can await I/O. A renamed/replaced session must not inherit its queued answer.
   if (
@@ -234,15 +232,11 @@ export function resolveRuntimeSessionIdentity(options: {
     routerConfig.defaultAgent;
   const agent =
     routerConfig.agents[agentId] ??
-    (options.prompt._cloudRecipientKey ||
-    options.prompt._decisionDeliveryId ||
-    options.prompt._taskAssignmentId ||
-    isThreadAttentionPrompt(options.prompt)
+    (options.prompt._decisionDeliveryId || options.prompt._taskAssignmentId || isThreadAttentionPrompt(options.prompt)
       ? undefined
       : routerConfig.agents[routerConfig.defaultAgent]);
 
   if (!agent) {
-    if (options.prompt._cloudRecipientKey) throw new Error("Cloud recipient agent unavailable");
     if (options.prompt._decisionDeliveryId) throw new DecisionDispatchRejectedError();
     if (options.prompt._taskAssignmentId) throw new Error("Task assignment agent is unavailable");
     if (isThreadAttentionPrompt(options.prompt)) throw new Error("Thread attention agent is unavailable");

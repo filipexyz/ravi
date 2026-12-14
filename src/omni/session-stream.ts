@@ -39,8 +39,6 @@ export interface EnsureSessionPromptInfrastructureOptions {
 }
 
 export interface PublishSessionPromptOptions {
-  /** Synchronous admission fence after connection/setup and immediately before each broker handoff. */
-  beforePublish?: () => void;
   /** Stable JetStream message id used to collapse publication retries. */
   messageId?: string;
   /**
@@ -190,15 +188,6 @@ export async function publishSessionPromptWithRetry(
   const startedAt = now();
   const base = resolveSessionPromptPublishOptions(options);
   if (!base) {
-    options.beforePublish?.();
-    if (options.deadlineAt !== undefined && options.deadlineAt - now() < SESSION_PROMPT_PUBLISH_MIN_ATTEMPT_MS)
-      throw new SessionPromptPublishTimeoutError({
-        phase: "budget",
-        attempts: 0,
-        messageId: undefined,
-        waitedMs: now() - startedAt,
-        cause: new Error("no time left to publish"),
-      });
     try {
       const ack = await publish(undefined);
       reportSessionPromptPublishAck(options, ack);
@@ -221,12 +210,9 @@ export async function publishSessionPromptWithRetry(
   for (let attempt = 1; attempt <= SESSION_PROMPT_PUBLISH_ATTEMPTS; attempt++) {
     const remaining = options.deadlineAt === undefined ? Number.POSITIVE_INFINITY : options.deadlineAt - now();
     if (remaining < SESSION_PROMPT_PUBLISH_MIN_ATTEMPT_MS) break;
-    options.beforePublish?.();
-    const budget = options.deadlineAt === undefined ? remaining : options.deadlineAt - now();
-    if (budget < SESSION_PROMPT_PUBLISH_MIN_ATTEMPT_MS) break;
     attempts = attempt;
     try {
-      const ack = await publish({ ...base, timeout: Math.min(SESSION_PROMPT_PUBLISH_ACK_TIMEOUT_MS, budget) });
+      const ack = await publish({ ...base, timeout: Math.min(SESSION_PROMPT_PUBLISH_ACK_TIMEOUT_MS, remaining) });
       const duplicate = ack?.duplicate === true;
       options.onAck?.({
         duplicate: attempt === 1 && duplicate,

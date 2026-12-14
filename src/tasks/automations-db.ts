@@ -236,11 +236,6 @@ function ensureTaskAutomationSchema(): void {
       UNIQUE (automation_id, trigger_event_id)
     );
 
-    CREATE TABLE IF NOT EXISTS task_automation_child_events (
-      run_id INTEGER PRIMARY KEY REFERENCES task_automation_runs(id) ON DELETE CASCADE,
-      event_id INTEGER NOT NULL
-    );
-
     CREATE INDEX IF NOT EXISTS idx_task_automations_enabled ON task_automations(enabled, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_task_automation_runs_automation ON task_automation_runs(automation_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_task_automation_runs_trigger ON task_automation_runs(trigger_task_id, created_at DESC);
@@ -432,45 +427,6 @@ export function dbListTaskAutomationRuns(automationId: string, limit = 20): Task
     .prepare("SELECT * FROM task_automation_runs WHERE automation_id = ? ORDER BY created_at DESC LIMIT ?")
     .all(automationId, limit) as TaskAutomationRunRow[];
   return rows.map(rowToTaskAutomationRun);
-}
-
-export function dbAutomationRunForEvent(automationId: string, eventId: number) {
-  ensureTaskAutomationSchema();
-  const row = getDb()
-    .query("SELECT * FROM task_automation_runs WHERE automation_id=? AND trigger_event_id=?")
-    .get(automationId, eventId) as TaskAutomationRunRow | null;
-  return row ? rowToTaskAutomationRun(row) : null;
-}
-
-export function dbAssertNoPendingAutomation(taskId: string, eventId: number) {
-  ensureTaskAutomationSchema();
-  const pending = getDb()
-    .query(
-      "SELECT id FROM task_automation_runs WHERE trigger_task_id=? AND trigger_event_id=? AND status IN ('claimed','failed') LIMIT 1",
-    )
-    .get(taskId, eventId) as { id: number } | null;
-  if (pending) throw new Error(`Automation run ${pending.id} requires reconciliation`);
-}
-
-export function dbLinkAutomationChild(runId: number, childId: string, creationEventId: number | null) {
-  if (
-    !getDb()
-      .query(
-        "UPDATE task_automation_runs SET spawned_task_id=?, updated_at=? WHERE id=? AND status='claimed' AND spawned_task_id IS NULL",
-      )
-      .run(childId, Date.now(), runId).changes
-  )
-    throw new Error("Lost automation claim");
-  if (creationEventId !== null)
-    getDb().query("INSERT INTO task_automation_child_events(run_id,event_id) VALUES(?,?)").run(runId, creationEventId);
-}
-
-export function dbPendingChildCreation(runId: number) {
-  return (
-    getDb().query("SELECT event_id FROM task_automation_child_events WHERE run_id=?").get(runId) as {
-      event_id: number;
-    } | null
-  )?.event_id;
 }
 
 export function dbClaimTaskAutomationRun(input: {

@@ -1,7 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
-import { getDb } from "../router/router-db.js";
-import { dbHasCloudAttemptForTask } from "../cloud-agents/task-runs-db.js";
-import { assertNoVmAttempt, dispatchVmAttempt, type VmDispatch, type VmReceipt } from "./vm-executor.js";
 import { publishTaskDispatch, taskDispatchSessionKey } from "./dispatch-admission.js";
 import { getContext } from "../cli/context.js";
 import { resolveRequesterContextIdFor } from "../runtime/delegated-requester.js";
@@ -24,7 +20,6 @@ import {
   findSessionByChatId,
   getOrCreateSession,
   getSessionByName,
-  getSession,
   resolveSession,
 } from "../router/sessions.js";
 import { assessSessionThreadIdentity } from "../router/thread-identity.js";
@@ -75,7 +70,6 @@ import {
   dbGetTask,
   dbGetActiveAssignment,
   dbGetTaskLaunchPlan,
-  dbGetTaskEvent,
   dbListAssignments,
   dbListTaskComments,
   dbListTaskDecisions,
@@ -110,7 +104,7 @@ import {
   type TaskObserverChecklistItem,
 } from "./observer-contract.js";
 import { disableTaskObserverRule, ensureTaskObserverRuleForDispatch } from "./observer-rule.js";
-import { ensureObservationSchema, reconcileObserverBindingsForSession } from "../runtime/observation-plane.js";
+import { reconcileObserverBindingsForSession } from "../runtime/observation-plane.js";
 import {
   DEFAULT_TASK_CHECKPOINT_INTERVAL_MS,
   DEFAULT_TASK_OBSERVER_STALL_INTERVAL_MS,
@@ -201,24 +195,14 @@ export function resolveTaskReportToSessionName(
   rawSessionName?: string | null,
   options: TaskReportTargetResolutionOptions = {},
 ): string | undefined {
-  const session = resolveTaskReportSession(rawSessionName, options);
-  return session?.name ?? session?.sessionKey;
-}
-
-export function resolveTaskReportSession(
-  rawSessionName?: string | null,
-  options: TaskReportTargetResolutionOptions = {},
-) {
   const target = rawSessionName?.trim();
   if (!target) {
     return undefined;
   }
 
-  const session = target.startsWith("agent:")
-    ? getSession(target)
-    : (resolveSession(target) ?? findSessionByChatId(target));
+  const session = resolveSession(target) ?? findSessionByChatId(target);
   if (session) {
-    return session;
+    return session.name ?? session.sessionKey;
   }
 
   const callerSessionName = options.callerSessionName?.trim();
@@ -237,9 +221,9 @@ function resolveCreateTaskReportTarget(input: CreateTaskInput): CreateTaskInput 
 
   return {
     ...input,
-    reportToSessionName: resolveTaskReportSession(input.reportToSessionName, {
+    reportToSessionName: resolveTaskReportToSessionName(input.reportToSessionName, {
       callerSessionName: input.createdBySessionName,
-    })?.sessionKey,
+    }),
   };
 }
 
@@ -250,9 +234,9 @@ function resolveDispatchTaskReportTarget(input: DispatchTaskInput): DispatchTask
 
   return {
     ...input,
-    reportToSessionName: resolveTaskReportSession(input.reportToSessionName, {
+    reportToSessionName: resolveTaskReportToSessionName(input.reportToSessionName, {
       callerSessionName: input.assignedBySessionName,
-    })?.sessionKey,
+    }),
   };
 }
 
@@ -1140,14 +1124,10 @@ function syncRequiredTaskDocumentAfterRuntimeEvent(
     return task;
   }
 
-  return appendTaskDocumentSection(
-    task,
-    { ...buildTaskRuntimeStateDocSection(task, event), eventId: event.id },
-    {
-      profile,
-      initializeSection: buildTaskMaterializedDocSection(task),
-    },
-  );
+  return appendTaskDocumentSection(task, buildTaskRuntimeStateDocSection(task, event), {
+    profile,
+    initializeSection: buildTaskMaterializedDocSection(task),
+  });
 }
 
 function ensureResolvedTaskProfile(
@@ -1542,7 +1522,9 @@ function assertTaskStartAllowed(task: TaskRecord, action: "dispatch" | "arm a la
 function prepareTaskDispatchContext(
   task: TaskRecord,
   input: DispatchTaskInput,
-  action: "dispatch" | "arm a launch plan",
+  options: {
+    materializeSession: boolean;
+  },
 ): {
   task: TaskRecord;
   profile: ResolvedTaskProfile;
@@ -1553,7 +1535,7 @@ function prepareTaskDispatchContext(
   taskDocPath: string | null;
   primaryArtifact: TaskProfileArtifactRef | null;
 } {
-  assertTaskStartAllowed(task, action);
+  assertTaskStartAllowed(task, options.materializeSession ? "dispatch" : "arm a launch plan");
   assertTaskTargetAuthorized({
     agentId: input.agentId,
     workerSessionName: input.sessionName,
@@ -1573,7 +1555,20 @@ function prepareTaskDispatchContext(
   );
   const existingSession = assertTaskSessionOwnership(input.sessionName, resolvedAgent.id);
 
-  const sessionName = existingSession?.name ?? input.sessionName;
+  let sessionName = existingSession?.name ?? input.sessionName;
+  if (options.materializeSession) {
+    const session = getOrCreateSession(
+      taskDispatchSessionKey(task, resolvedAgent.id, input.sessionName, existingSession?.sessionKey),
+      resolvedAgent.id,
+      sessionCwd,
+      {
+        name: existingSession?.name ?? input.sessionName,
+      },
+    );
+    applyTaskSessionTtlForAgent(session, resolvedAgent.id, { source: "task.dispatch_context" });
+    sessionName = session.name ?? sessionName;
+  }
+
   const { taskDocPath, primaryArtifact } = validateTaskProfileRuntimeOrThrow(bootstrappedTask, profile, {
     stage: "task.dispatch",
     effectiveCwd: sessionCwd,
@@ -1700,24 +1695,20 @@ export function buildTaskSessionLink(task: TaskRecord): {
   };
 }
 
-/** Read the configured recipient without requiring that the session is online. */
-export function taskReportDestination(task: TaskRecord, event: TaskEvent): string | null {
-  const kind = toTaskReportEvent(event.type);
-  if (!kind) return null;
-  const latest = dbListAssignments(task.id)[0];
-  if (!resolveTaskReportEvents(latest?.reportEvents ?? task.reportEvents).includes(kind)) return null;
-  return latest?.reportToSessionName?.trim() || task.reportToSessionName?.trim() || null;
-}
-
-export async function reportTaskEvent(
-  task: TaskRecord,
-  event: TaskEvent,
-  publish: typeof publishTaskSessionPrompt = publishTaskSessionPrompt,
-): Promise<string | null> {
+export async function reportTaskEvent(task: TaskRecord, event: TaskEvent): Promise<string | null> {
   const reportEvent = toTaskReportEvent(event.type);
-  const reportToSessionName = taskReportDestination(task, event);
-  if (!reportEvent || !reportToSessionName) return null;
-  const latestAssignment = dbListAssignments(task.id)[0];
+  if (!reportEvent) {
+    return null;
+  }
+
+  const latestAssignment = dbListAssignments(task.id)[0] ?? null;
+  const reportToSessionName = latestAssignment?.reportToSessionName?.trim() || task.reportToSessionName?.trim() || null;
+  const reportEvents = resolveTaskReportEvents(latestAssignment?.reportEvents ?? task.reportEvents);
+
+  if (!reportToSessionName || !reportEvents.includes(reportEvent)) {
+    return null;
+  }
+
   const profile = resolveTaskProfileForTask(task);
   const sourceSessionName = task.assigneeSessionName?.trim() || event.sessionName?.trim() || task.id;
   const resolvedReportToSessionName = resolveTaskReportToSessionName(reportToSessionName, {
@@ -1737,7 +1728,7 @@ export async function reportTaskEvent(
     ...(task.assigneeAgentId ? { agentId: task.assigneeAgentId } : {}),
     sessionName: sourceSessionName,
   });
-  await publish(resolvedReportToSessionName, {
+  await publishTaskSessionPrompt(resolvedReportToSessionName, {
     prompt: `[System] Answer: [from: ${sourceSessionName}] ${buildTaskReportMessageForProfile(task, reportEvent, {
       effectiveCwd,
       sourceSessionName,
@@ -2403,33 +2394,9 @@ export function getTaskActor(): { actor?: string; agentId?: string; sessionName?
   };
 }
 
-/** The watcher journals topic handoff separately from the per-event automation claims. */
-export async function publishTaskEvent(task: TaskRecord, event: TaskEvent, beforePublish?: () => void) {
-  const payload = buildTaskEventPayload(task, event);
-  // A manual CLI and a resuming watcher can own the same dispatch task event.
-  // A prompt receipt is never a receipt for this topic.
-  const dispatch =
-    event.type === "task.dispatched" &&
-    (getDb()
-      .query("SELECT topic_published_at FROM task_launch_dispatch_receipts WHERE task_id=? AND event_id=?")
-      .get(task.id, event.id) as { topic_published_at: number | null } | null);
-  if (dispatch && dispatch.topic_published_at !== null) return payload;
-  await nats.emit(
-    `${TASK_EVENT_PREFIX}.${task.id}.event`,
-    payload as unknown as Record<string, unknown>,
-    beforePublish ? { beforePublish } : undefined,
-  );
-  if (dispatch)
-    getDb()
-      .query(
-        "UPDATE task_launch_dispatch_receipts SET topic_published_at=COALESCE(topic_published_at,?) WHERE task_id=? AND event_id=?",
-      )
-      .run(Date.now(), task.id, event.id);
-  return payload;
-}
-
 export async function emitTaskEvent(task: TaskRecord, event: TaskEvent): Promise<void> {
-  const payload = await publishTaskEvent(task, event);
+  const payload = buildTaskEventPayload(task, event);
+  await nats.emit(`${TASK_EVENT_PREFIX}.${task.id}.event`, payload as unknown as Record<string, unknown>);
 
   if (toTaskReportEvent(event.type)) {
     try {
@@ -2722,7 +2689,10 @@ export function getTaskLaunchPlan(taskId: string): TaskLaunchPlan | null {
   return dbGetTaskLaunchPlan(taskId);
 }
 
-function recordTaskReadiness(taskId: string, beforeUnsatisfiedCount: number): RelatedTaskEvent[] {
+async function reconcileTaskReadinessTransition(
+  taskId: string,
+  beforeUnsatisfiedCount: number,
+): Promise<Array<{ task: TaskRecord; event: TaskEvent }>> {
   const task = dbGetTask(taskId);
   if (!task) {
     return [];
@@ -2748,93 +2718,35 @@ function recordTaskReadiness(taskId: string, beforeUnsatisfiedCount: number): Re
     },
     { touchTask: true },
   );
-  return [readyEvent];
-}
-
-async function reconcileTaskReadinessTransition(taskId: string, beforeUnsatisfiedCount: number) {
-  const events = recordTaskReadiness(taskId, beforeUnsatisfiedCount);
-  return dispatchReadyTasks(events);
-}
-
-function launchInput(launchPlan: TaskLaunchPlan): DispatchTaskInput {
-  return {
-    agentId: launchPlan.agentId,
-    sessionName: launchPlan.sessionName,
-    assignedBy: launchPlan.assignedBy ?? "task.launch-plan",
-    ...(launchPlan.assignedByAgentId ? { assignedByAgentId: launchPlan.assignedByAgentId } : {}),
-    ...(launchPlan.assignedBySessionName ? { assignedBySessionName: launchPlan.assignedBySessionName } : {}),
-    ...(launchPlan.worktree ? { worktree: launchPlan.worktree } : {}),
-    ...(typeof launchPlan.checkpointIntervalMs === "number"
-      ? { checkpointIntervalMs: launchPlan.checkpointIntervalMs }
-      : {}),
-    ...(launchPlan.reportToSessionName ? { reportToSessionName: launchPlan.reportToSessionName } : {}),
-    ...(launchPlan.reportEvents ? { reportEvents: launchPlan.reportEvents } : {}),
-    ...(launchPlan.runtimeOverride ? { runtimeOverride: launchPlan.runtimeOverride } : {}),
-  };
-}
-
-type RelatedTaskEvent = { task: TaskRecord; event: TaskEvent };
-
-async function dispatchReadyTasks(events: RelatedTaskEvent[]) {
-  const related: RelatedTaskEvent[] = [];
-  for (const item of events) {
-    related.push(item);
-    if (item.event.type !== "task.ready") continue;
-    const launch = dbGetTaskLaunchPlan(item.task.id);
-    if (!launch) continue;
-    const { task, event } = await dispatchTask(item.task.id, launchInput(launch));
-    related.push({ task, event });
+  const relatedEvents = [readyEvent];
+  if (!dependencySurface.launchPlan) {
+    return relatedEvents;
   }
-  return related;
-}
 
-// The dispatch event and the handoff fence share the assignment transaction.
-// After admission, an uncertain worker publication requires reconciliation.
-export async function dispatchJournaledLaunch(
-  launch: TaskLaunchPlan,
-  guard: () => void,
-  record: (event: TaskEvent, assignmentId: string) => void,
-) {
-  const taskId = launch.taskId;
-  const input = launchInput(launch);
-  const fulfilled = getDb()
-    .transaction(() => {
-      guard();
-      if (dbGetTaskLaunchPlan(taskId)) return false;
-      const manual = getDb()
-        .query(`SELECT p.assignment_id,p.event_id FROM task_launch_dispatch_receipts p
-        JOIN task_assignments a ON a.id=p.assignment_id
-        WHERE p.task_id=? AND p.plan_json=? AND a.task_id=p.task_id AND a.status!='superseded'
-        AND (a.dispatch_published_at IS NOT NULL OR a.execution_status='admitted')`)
-        .get(taskId, JSON.stringify(launch)) as { assignment_id: string; event_id: number } | null;
-      if (!manual) throw new Error("Dependent launch missing matching dispatch proof");
-      const event = dbGetTaskEvent(taskId, manual.event_id);
-      if (event.type !== "task.dispatched") throw new Error("Dependent dispatch event changed");
-      record(event, manual.assignment_id);
-      return true;
-    })
-    .immediate();
-  if (fulfilled) return;
-  const prepared = prepareLocalTask(taskId, input);
-  const admitted = getDb()
-    .transaction(() => {
-      guard();
-      const task = dbGetTask(taskId);
-      if (
-        !task ||
-        task.archivedAt ||
-        task.status !== "open" ||
-        dbListTaskDecisions(taskId).some((d) => d.status === "open") ||
-        JSON.stringify(dbGetTaskLaunchPlan(taskId)) !== JSON.stringify(launch)
-      )
-        throw new Error("Dependent launch changed or suspended");
-      const result = admitLocalTask(taskId, input, prepared);
-      record(result.event, result.assignment.id);
-      return result;
-    })
-    .immediate();
-  guard();
-  await publishLocalTask(admitted, guard);
+  const dispatched = await dispatchTask(taskId, {
+    agentId: dependencySurface.launchPlan.agentId,
+    sessionName: dependencySurface.launchPlan.sessionName,
+    assignedBy: dependencySurface.launchPlan.assignedBy ?? "task.launch-plan",
+    ...(dependencySurface.launchPlan.assignedByAgentId
+      ? { assignedByAgentId: dependencySurface.launchPlan.assignedByAgentId }
+      : {}),
+    ...(dependencySurface.launchPlan.assignedBySessionName
+      ? { assignedBySessionName: dependencySurface.launchPlan.assignedBySessionName }
+      : {}),
+    ...(dependencySurface.launchPlan.worktree ? { worktree: dependencySurface.launchPlan.worktree } : {}),
+    ...(typeof dependencySurface.launchPlan.checkpointIntervalMs === "number"
+      ? { checkpointIntervalMs: dependencySurface.launchPlan.checkpointIntervalMs }
+      : {}),
+    ...(dependencySurface.launchPlan.reportToSessionName
+      ? { reportToSessionName: dependencySurface.launchPlan.reportToSessionName }
+      : {}),
+    ...(dependencySurface.launchPlan.reportEvents ? { reportEvents: dependencySurface.launchPlan.reportEvents } : {}),
+    ...(dependencySurface.launchPlan.runtimeOverride
+      ? { runtimeOverride: dependencySurface.launchPlan.runtimeOverride }
+      : {}),
+  });
+  relatedEvents.push({ task: dispatched.task, event: dispatched.event });
+  return relatedEvents;
 }
 
 export async function queueTaskLaunch(
@@ -2856,19 +2768,13 @@ export async function queueTaskLaunch(
     throw new Error(`Task ${taskId} is already ready; dispatch it instead of arming a launch plan.`);
   }
   const resolvedInput = resolveDispatchTaskReportTarget(input);
-  assertLocalExecutor(taskId);
-  const prepared = prepareTaskDispatchContext(task, resolvedInput, "arm a launch plan");
-  const launchPlan = getDb()
-    .transaction(() => {
-      assertLocalExecutor(taskId);
-      return dbSetTaskLaunchPlan(taskId, {
-        ...resolvedInput,
-        agentId: prepared.agentId,
-        sessionName: prepared.sessionName,
-        ...(prepared.worktree ? { worktree: prepared.worktree } : {}),
-      });
-    })
-    .immediate();
+  const prepared = prepareTaskDispatchContext(task, resolvedInput, { materializeSession: false });
+  const launchPlan = dbSetTaskLaunchPlan(taskId, {
+    ...resolvedInput,
+    agentId: prepared.agentId,
+    sessionName: prepared.sessionName,
+    ...(prepared.worktree ? { worktree: prepared.worktree } : {}),
+  });
   const eventResult = dbAppendTaskEvent(
     taskId,
     "task.launch-planned",
@@ -3044,7 +2950,6 @@ export async function removeTaskDependency(
 function buildChildStateRelatedEvents(
   task: TaskRecord,
   event: TaskEvent,
-  deferDocument = false,
 ): Array<{ task: TaskRecord; event: TaskEvent }> {
   if (!task.parentTaskId || (task.status !== "blocked" && task.status !== "done" && task.status !== "failed")) {
     return [];
@@ -3068,24 +2973,18 @@ function buildChildStateRelatedEvents(
     },
     { touchTask: true },
   );
-  if (deferDocument) return [callback];
-  return [{ task: syncCallbackDocument(task, callback), event: callback.event }];
-}
-
-function syncCallbackDocument(task: TaskRecord, callback: RelatedTaskEvent) {
   const { task: callbackTask, profile } = ensureResolvedTaskProfile(callback.task, { persistMissingProfileId: true });
-  const documentedParent = appendTaskDocumentSection(
-    callbackTask,
-    { ...buildChildStateDocSection(task, callback.event), eventId: callback.event.id },
-    {
-      profile,
-      initializeSection: buildTaskMaterializedDocSection(callbackTask),
-    },
-  );
-  return documentedParent;
+  const documentedParent = appendTaskDocumentSection(callbackTask, buildChildStateDocSection(task, callback.event), {
+    profile,
+    initializeSection: buildTaskMaterializedDocSection(callbackTask),
+  });
+  return [{ task: documentedParent, event: callback.event }];
 }
 
-function recordSatisfiedDependencies(task: TaskRecord, event: TaskEvent): RelatedTaskEvent[] {
+async function buildDependencySatisfiedRelatedEvents(
+  task: TaskRecord,
+  event: TaskEvent,
+): Promise<Array<{ task: TaskRecord; event: TaskEvent }>> {
   if (task.status !== "done" || typeof event.id !== "number") {
     return [];
   }
@@ -3119,60 +3018,14 @@ function recordSatisfiedDependencies(task: TaskRecord, event: TaskEvent): Relate
       continue;
     }
     seen.add(dependentTask.id);
-    const readinessEvents = recordTaskReadiness(dependentTask.id, beforeUnsatisfiedCount);
+    const readinessEvents = await reconcileTaskReadinessTransition(dependentTask.id, beforeUnsatisfiedCount);
     relatedEvents.push(...readinessEvents);
   }
 
   return relatedEvents;
 }
 
-function assertLocalExecutor(taskId: string) {
-  assertNoVmAttempt(taskId);
-  if (dbHasCloudAttemptForTask(taskId)) {
-    throw new Error("Remote start pending or active. Reconcile before local dispatch.");
-  }
-}
-
-/** Called under the same writer lock that claims the remote attempt. No auto-resume here. */
-export function requireRemoteTask(taskId: string, executor: "vm" | "cloud"): TaskRecord {
-  const task = dbGetTask(taskId);
-  if (!task) throw new Error(`Task not found: ${taskId}`);
-  assertTaskMutationAuthorized(task, "dispatch", { verb: "delegate" });
-  assertTaskStartAllowed(task, "dispatch");
-  const { readiness, launchPlan, dependencies, dependents } = getTaskDependencySurface(task);
-  if (
-    task.status !== "open" ||
-    !readiness.canStart ||
-    launchPlan ||
-    dbGetActiveAssignment(taskId) ||
-    dbListTaskDecisions(taskId).some((d) => d.status === "open")
-  ) {
-    throw new Error("Remote dispatch requires a ready task without a local assignment, plan or open decision");
-  }
-  const profile = resolveTaskProfileForTask(task);
-  if (executor === "cloud") assertNoVmAttempt(taskId);
-  else {
-    if (
-      profile.id !== "default" ||
-      task.parentTaskId ||
-      dbListChildTasks(taskId).length ||
-      dependencies.length ||
-      dependents.length ||
-      task.worktree ||
-      task.assigneeAgentId ||
-      task.assigneeSessionName
-    ) {
-      throw new Error("VM pilot requires an independent default-profile task");
-    }
-    if (dbHasCloudAttemptForTask(taskId)) {
-      throw new Error("Cloud dispatch already pending or active");
-    }
-  }
-  return task;
-}
-
-export function dispatchTask(taskId: string, input: VmDispatch): Promise<VmReceipt>;
-export function dispatchTask(
+export async function dispatchTask(
   taskId: string,
   input: DispatchTaskInput,
 ): Promise<{
@@ -3182,132 +3035,39 @@ export function dispatchTask(
   sessionName: string;
   primaryArtifact: TaskProfileArtifactRef | null;
   dispatchSummary: string;
-}>;
-export async function dispatchTask(taskId: string, input: DispatchTaskInput | VmDispatch) {
-  if ("executor" in input) {
-    if (input.executor !== "vm") throw new Error("Unknown task executor");
-    return dispatchVmAttempt(
-      input,
-      () => requireRemoteTask(taskId, "vm"),
-      (receipt) => {
-        const failed = receipt.outcome === "failed";
-        assertTaskMutationAuthorized(requireRemoteTask(taskId, "vm"), failed ? "fail" : "done", { verb: "finish" });
-        const finish = failed ? dbFailTask : dbCompleteTask;
-        finish(taskId, {
-          actor: "vm-executor",
-          message: `Public version check ${receipt.outcome} (run ${receipt.runId}, SHA-256 ${receipt.digest})`,
-        });
-      },
+}> {
+  const existingTask = dbGetTask(taskId);
+  if (!existingTask) {
+    throw new Error(`Task not found: ${taskId}`);
+  }
+  const dependencySurface = getTaskDependencySurface(existingTask);
+  if (existingTask.status === "open" && dependencySurface.readiness.unsatisfiedDependencyCount > 0) {
+    throw new Error(
+      `Task ${taskId} is waiting on ${dependencySurface.readiness.unsatisfiedDependencyCount} dependencies. Arm a launch plan instead of dispatching it early.`,
     );
   }
-  return dispatchLocalTask(taskId, input);
-}
-
-export function dispatchLocalTask(taskId: string, input: DispatchTaskInput, guard?: () => void) {
-  const plan = prepareLocalTask(taskId, input);
-  const admitted = getDb()
-    .transaction(() => {
-      guard?.();
-      return admitLocalTask(taskId, input, plan);
-    })
-    .immediate();
-  return publishLocalTask(admitted, guard);
-}
-
-function assertLocalReadiness(task: TaskRecord) {
-  if (task.status !== "open") return;
-  const waiting = dbListTaskDependencies(task.id).filter((d) => typeof d.satisfiedAt !== "number").length;
-  if (waiting)
-    throw new Error(
-      `Task ${task.id} is waiting on ${waiting} dependencies. Arm a launch plan instead of dispatching it early.`,
-    );
-}
-
-// No worker exists yet. Workspace I/O, document checks and dispatch/resume
-// template validation must not hold the router writer.
-function prepareLocalTask(taskId: string, input: DispatchTaskInput) {
-  assertLocalExecutor(taskId);
-  const task = dbGetTask(taskId);
-  if (!task) throw new Error(`Task not found: ${taskId}`);
-  if (dbListTaskDecisions(taskId).some((d) => d.status === "open"))
-    throw new Error("Cannot dispatch a task with an open decision");
-  assertLocalReadiness(task);
+  // Validate the whole dispatch (report target, session ownership, profile)
+  // and materialize the assignee's session before auto-resuming, so a refused
+  // dispatch leaves a blocked task blocked. All of it runs before the first
+  // await, so no prompt can claim the session name in between.
   const resolvedInput = resolveDispatchTaskReportTarget(input);
-  const assignment = dbGetActiveAssignment(taskId);
-  const launch = dbGetTaskLaunchPlan(taskId);
-  const sessionKey = resolveSession(input.sessionName)?.sessionKey;
-  const prepared = prepareTaskDispatchContext(task, resolvedInput, "dispatch");
-  if (prepared.task.status !== task.status || prepared.task.updatedAt !== task.updatedAt)
-    throw new Error("Task changed during dispatch preparation");
-  // Dispatch auto-resumes a blocked task before writing its event.
-  const projected: TaskRecord =
-    prepared.task.status === "blocked"
-      ? { ...prepared.task, status: "in_progress", blockerReason: undefined }
-      : prepared.task;
-  const { agentId, sessionName, sessionCwd, profile, worktree, taskDocPath, primaryArtifact } = prepared;
-  const eventMessage = buildTaskDispatchEventMessageForProfile(
-    projected,
-    { ...resolvedInput, agentId, sessionName, ...(worktree ? { worktree } : {}) },
-    { effectiveCwd: sessionCwd, ...(worktree ? { worktree } : {}), taskDocPath, taskProfile: profile, primaryArtifact },
-  );
-  return { resolvedInput, prepared, assignment, launch, sessionKey, eventMessage };
-}
-
-function admitLocalTask(taskId: string, input: DispatchTaskInput, plan: ReturnType<typeof prepareLocalTask>) {
-  assertLocalExecutor(taskId);
-  const { resolvedInput, prepared } = plan;
-  const current = dbGetTask(taskId);
-  if (
-    !current ||
-    !isDeepStrictEqual(current, prepared.task) ||
-    !isDeepStrictEqual(dbGetActiveAssignment(taskId), plan.assignment) ||
-    !isDeepStrictEqual(dbGetTaskLaunchPlan(taskId), plan.launch) ||
-    resolveDispatchTaskReportTarget(input).reportToSessionName !== resolvedInput.reportToSessionName
-  )
-    throw new Error("Task changed during dispatch preparation");
-  assertTaskStartAllowed(current, "dispatch");
-  if (dbListTaskDecisions(taskId).some((d) => d.status === "open"))
-    throw new Error("Cannot dispatch a task with an open decision");
-  assertLocalReadiness(current);
-  assertTaskTargetAuthorized({
-    agentId: resolvedInput.agentId,
-    workerSessionName: resolvedInput.sessionName,
-    reportToSessionName: resolvedInput.reportToSessionName,
-  });
-  assertTaskSessionThreadIdentity(resolvedInput.sessionName);
-  const agent = requireTaskRuntimeAgent(resolvedInput.agentId);
-  const existing = assertTaskSessionOwnership(resolvedInput.sessionName, agent.id);
-  if (
-    agent.id !== prepared.agentId ||
-    agent.cwd !== prepared.sessionCwd ||
-    existing?.sessionKey !== plan.sessionKey ||
-    (existing?.name ?? resolvedInput.sessionName) !== prepared.sessionName
-  )
-    throw new Error("Worker identity changed during dispatch preparation");
-  const session = getOrCreateSession(
-    taskDispatchSessionKey(current, agent.id, resolvedInput.sessionName, existing?.sessionKey),
-    agent.id,
-    agent.cwd,
-    { name: prepared.sessionName },
-  );
-  if ((session.name ?? prepared.sessionName) !== prepared.sessionName) throw new Error("Worker session name changed");
-  applyTaskSessionTtlForAgent(session, agent.id, { source: "task.dispatch_context" });
+  const prepared = prepareTaskDispatchContext(existingTask, resolvedInput, { materializeSession: true });
   const resumeResult = dbAutoResumeBlockedTask(taskId, "dispatch", {
     actor: input.assignedBy,
     agentId: input.assignedByAgentId,
     sessionName: input.assignedBySessionName,
   });
   const bootstrappedTask = resumeResult.resumed ? resumeResult.task : prepared.task;
-  const { profile, agentId, sessionName, sessionCwd, worktree, primaryArtifact } = prepared;
+  const { profile, agentId, sessionName, sessionCwd, worktree, taskDocPath, primaryArtifact } = prepared;
   // Observed tasks use the checkpoint only as a silence window, so it defaults
   // far above the old worker-nudge cadence unless the caller set one.
   // A task created before it was observed carries the old 5 min default.
-  const defaultInterval =
+  const observerStallIntervalMs =
     taskProfileUsesObserver(profile) &&
+    typeof resolvedInput.checkpointIntervalMs !== "number" &&
     resolveTaskCheckpointIntervalMs(bootstrappedTask.checkpointIntervalMs) === DEFAULT_TASK_CHECKPOINT_INTERVAL_MS
       ? DEFAULT_TASK_OBSERVER_STALL_INTERVAL_MS
-      : bootstrappedTask.checkpointIntervalMs;
-  const observerStallIntervalMs = resolvedInput.checkpointIntervalMs === undefined ? defaultInterval : undefined;
+      : undefined;
 
   const { task, assignment, event } = dbDispatchTask(
     taskId,
@@ -3319,65 +3079,24 @@ function admitLocalTask(taskId: string, input: DispatchTaskInput, plan: ReturnTy
       ...(worktree ? { worktree } : {}),
     },
     {
-      eventMessage: plan.eventMessage,
+      eventMessage: buildTaskDispatchEventMessageForProfile(
+        bootstrappedTask,
+        {
+          ...resolvedInput,
+          agentId,
+          sessionName,
+          ...(worktree ? { worktree } : {}),
+        },
+        {
+          effectiveCwd: sessionCwd,
+          ...(worktree ? { worktree } : {}),
+          taskDocPath,
+          taskProfile: profile,
+          primaryArtifact,
+        },
+      ),
     },
   );
-  if (plan.launch) {
-    const expected = launchInput(plan.launch);
-    const settings = (value: DispatchTaskInput) => [
-      value.agentId,
-      value.sessionName,
-      value.worktree,
-      value.runtimeOverride,
-      resolveTaskCheckpointIntervalMs(value.checkpointIntervalMs),
-      value.reportToSessionName ? resolveSession(value.reportToSessionName)?.sessionKey : undefined,
-      resolveTaskReportEvents(value.reportEvents).sort(),
-    ];
-    const effective = {
-      ...expected,
-      worktree: expected.worktree ?? bootstrappedTask.worktree,
-      checkpointIntervalMs: expected.checkpointIntervalMs ?? defaultInterval,
-      reportToSessionName: expected.reportToSessionName ?? bootstrappedTask.reportToSessionName,
-      reportEvents: expected.reportEvents ?? bootstrappedTask.reportEvents,
-    };
-    if (
-      (!effective.reportToSessionName || resolveSession(effective.reportToSessionName)) &&
-      (!assignment.reportToSessionName || resolveSession(assignment.reportToSessionName)) &&
-      isDeepStrictEqual(settings(effective), settings(assignment))
-    ) {
-      getDb()
-        .query(`INSERT INTO task_launch_dispatch_receipts(task_id,plan_json,assignment_id,event_id)
-        VALUES (?,?,?,?)`)
-        .run(taskId, JSON.stringify(plan.launch), assignment.id, event.id);
-    }
-  }
-  return {
-    task,
-    assignment,
-    event,
-    resumeResult,
-    agentId,
-    sessionName,
-    sessionCwd,
-    worktree,
-    primaryArtifact,
-  };
-}
-
-async function publishLocalTask(
-  {
-    task,
-    assignment,
-    event,
-    resumeResult,
-    agentId,
-    sessionName,
-    sessionCwd,
-    worktree,
-    primaryArtifact,
-  }: ReturnType<typeof admitLocalTask>,
-  guard?: () => void,
-) {
   const taskProfile = resolveTaskProfileForTask(task);
   const documentedTask = taskProfileRequiresTaskDocument(taskProfile)
     ? ensureRequiredTaskDocument(task, {
@@ -3403,7 +3122,7 @@ async function publishLocalTask(
             mode: "refresh-profile",
           });
         } catch (error) {
-          log.warn("Failed to attach the task observer binding", { taskId: task.id, sessionName, error });
+          log.warn("Failed to attach the task observer binding", { taskId, sessionName, error });
         }
       }
     }
@@ -3417,7 +3136,7 @@ async function publishLocalTask(
     primaryArtifact,
   });
   syncWorkflowNodeRunForTask(documentedTask.id);
-  await publishTaskDispatch(documentedTask, assignment, prompt, guard);
+  await publishTaskDispatch(documentedTask, assignment, prompt);
   // Emit the resume only after the dispatch is recorded and published, so a
   // failed event publish cannot leave a resumed task with no dispatch.
   if (resumeResult.resumed) {
@@ -3847,55 +3566,9 @@ export function blockTask(
   };
 }
 
-export function syncJournaledDocument(source: TaskRecord, task: TaskRecord, event: TaskEvent) {
-  if (task.id !== source.id) {
-    if (event.relatedTaskId !== source.id || !event.type.startsWith("task.child."))
-      throw new Error("Unexpected parent callback");
-    syncCallbackDocument(source, { task, event });
-    return;
-  }
-  syncRequiredTaskDocumentAfterRuntimeEvent(task, resolveTaskProfileForTask(task), event);
-}
-
-type TerminalJournal = {
-  guard: () => void;
-  record: (task: TaskRecord, event: TaskEvent, wasNoop: boolean, related: RelatedTaskEvent[]) => void;
-};
-
-/** The transition and the durable event reference commit or roll back together.
- * Document and network work stays outside this writer transaction. */
-function commitTerminal(
-  transition: typeof dbFailTask,
-  taskId: string,
-  input: TaskTerminalInput,
-  journal?: TerminalJournal,
-) {
-  if (!journal) return transition(taskId, input);
-  // Schema caches must never outlive DDL rolled back with the journal.
-  ensureObservationSchema();
-  dbGetTaskWorkflowSurface(taskId);
-  return getDb()
-    .transaction(() => {
-      const result = transition(taskId, input, journal.guard);
-      const related: RelatedTaskEvent[] = [];
-      if (!result.wasNoop) {
-        disableTaskObserverRule(taskId);
-        syncWorkflowNodeRunForTask(taskId);
-        related.push(
-          ...recordSatisfiedDependencies(result.task, result.event),
-          ...buildChildStateRelatedEvents(result.task, result.event, true),
-        );
-      }
-      journal.record(result.task, result.event, !!result.wasNoop, related);
-      return result;
-    })
-    .immediate();
-}
-
 export function failTask(
   taskId: string,
   input: TaskTerminalInput,
-  journal?: TerminalJournal,
 ): {
   task: TaskRecord;
   event: TaskEvent;
@@ -3908,8 +3581,7 @@ export function failTask(
   }
   assertTaskMutationAuthorized(existingTask, "fail", { verb: "fail" });
   const { profile } = ensureResolvedTaskProfile(existingTask, { persistMissingProfileId: true });
-  const result = commitTerminal(dbFailTask, taskId, input, journal);
-  if (journal) return { ...result, relatedEvents: [] };
+  const result = dbFailTask(taskId, input);
   const documentedTask = result.wasNoop
     ? result.task
     : syncRequiredTaskDocumentAfterRuntimeEvent(result.task, profile, result.event);
@@ -3925,7 +3597,6 @@ export function failTask(
 export async function completeTask(
   taskId: string,
   input: TaskTerminalInput,
-  journal?: TerminalJournal,
 ): Promise<{
   task: TaskRecord;
   event: TaskEvent;
@@ -3939,8 +3610,7 @@ export async function completeTask(
   assertTaskMutationAuthorized(existingTask, "done", { verb: "complete" });
   assertTaskActorMatchesAssignment(taskId, input, "complete");
   const { profile } = ensureResolvedTaskProfile(existingTask, { persistMissingProfileId: true });
-  const result = commitTerminal(dbCompleteTask, taskId, input, journal);
-  if (journal) return { ...result, relatedEvents: [] };
+  const result = dbCompleteTask(taskId, input);
   const documentedTask = result.wasNoop
     ? result.task
     : syncRequiredTaskDocumentAfterRuntimeEvent(result.task, profile, result.event);
@@ -3948,7 +3618,7 @@ export async function completeTask(
   syncWorkflowNodeRunForTask(taskId);
   const dependencyRelatedEvents = result.wasNoop
     ? []
-    : await dispatchReadyTasks(recordSatisfiedDependencies(result.task, result.event));
+    : await buildDependencySatisfiedRelatedEvents(result.task, result.event);
   return {
     ...result,
     task: documentedTask,

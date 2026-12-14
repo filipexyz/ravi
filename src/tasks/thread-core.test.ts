@@ -2,19 +2,11 @@ import { runThreadMutation } from "../threads/schema-fence.js";
 import { afterAll, afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { closeRouterDb, dbCreateAgent, getDb } from "../router/router-db.js";
-import {
-  updateSessionName,
-  closeSessionStore,
-  deleteSessionByName,
-  getOrCreateSession,
-  resolveSession,
-} from "../router/sessions.js";
+import { closeSessionStore, deleteSessionByName, getOrCreateSession, resolveSession } from "../router/sessions.js";
 import { getThreadById, listThreadEntries, updateThreadStatus } from "../threads/service.js";
 import { admitTaskDispatch, prepareTaskDispatch, publishTaskDispatch } from "./dispatch-admission.js";
 import {
   dbCreateTask,
-  dbArchiveTask,
-  dbBlockTask,
   dbDispatchTask,
   dbCompleteTask,
   dbGetTask,
@@ -35,8 +27,7 @@ mock.module("../nats.js", () => ({
   publish: async () => {},
 }));
 const slackLifecycle = await import("../channels/slack/thread-lifecycle.js");
-const { createTask, dispatchTask, archiveTask, unarchiveTask, completeTask, recoverActiveTasksAfterRestart } =
-  await import("./service.js");
+const { createTask, dispatchTask, completeTask, recoverActiveTasksAfterRestart } = await import("./service.js");
 const { RuntimePromptSubscription } = await import("../runtime/prompt-subscription.js");
 import { logger } from "../utils/logger.js";
 logger.setLevel("error");
@@ -280,156 +271,6 @@ describe("channel-independent task threads", () => {
     expect(handle).toHaveBeenCalledTimes(4);
   });
 
-  for (const duringRetry of [false, true])
-    it(`retains an archived prompt across transport ACK and restart (capacity retry=${duringRetry})`, async () => {
-      const { task } = createTask({ title: "Deferred", instructions: "Run once" });
-      const { assignment, sessionName } = await dispatchTask(task.id, {
-        agentId: "worker",
-        sessionName: "held-worker",
-      });
-      const prompt = published[0]!;
-      let attempts = 0;
-      const launches: RuntimeLaunchPrompt[] = [];
-      const pause = () => archiveTask(task.id, { actor: "operator", reason: "hold" });
-      const make = () =>
-        new RuntimePromptSubscription({
-          isRunning: () => true,
-          canAcceptPrompt: () => true,
-          getStreamingSessionCount: () => 0,
-          markConsumerReady: () => {},
-          startCapacityRetryDelaysMs: [25],
-          handlePrompt: async (_name, p) => {
-            attempts++;
-            if (duringRetry && attempts === 1) {
-              setTimeout(pause, 1);
-              throw new RuntimeStartCapacityError({
-                lane: "background",
-                reason: "concurrency_limit",
-                active: 1,
-                reserved: 0,
-                max: 1,
-                backgroundLimit: 1,
-                queuePosition: null,
-                occupants: [],
-                largestConsumer: null,
-              });
-            }
-            launches.push(p);
-          },
-        });
-      const msg = {
-        subject: "ravi.session.held-worker.prompt",
-        info: { stream: "SESSION_PROMPTS", streamSequence: 1, timestampNanos: 1 },
-        ack: mock(() => {}),
-        nak: mock(() => {}),
-      };
-      if (!duringRetry) pause();
-      await (make() as any).dispatchPrompt(sessionName, prompt, msg);
-      expect(msg.ack).toHaveBeenCalledTimes(1);
-      expect(msg.nak).not.toHaveBeenCalled();
-      expect(launches).toHaveLength(0);
-      expect(count("task_dispatch_holds")).toBe(1);
-      expect(listLocalInboxItems()).toHaveLength(0);
-      expect(execution(assignment.id)).toEqual({ execution_status: "pending" });
-      closeSessionStore();
-      closeRouterDb();
-      const consumer = make();
-      await consumer.resumeRetainedStarts();
-      expect(launches).toHaveLength(0);
-      unarchiveTask(task.id, { actor: "operator" });
-      await Promise.all([
-        consumer.resumeRetainedStarts(),
-        make().resumeRetainedStarts(),
-        (consumer as any).dispatchPrompt(sessionName, prompt, msg),
-      ]);
-      await consumer.resumeRetainedStarts();
-      expect(launches).toEqual([prompt]);
-      expect(execution(assignment.id)).toEqual({ execution_status: "admitted" });
-      expect(count("task_dispatch_holds")).toBe(0);
-      expect(published).toHaveLength(1);
-    });
-
-  for (const status of ["completed", "waiting_approval"] as const)
-    for (const change of ["missing", "reused", "launch"] as const)
-      it(`checks the cloud recipient after broker acceptance (${status}, ${change})`, async () => {
-        const { CloudTaskWatcher } = await import("../cloud-agents/task-watcher.js");
-        const { dbRecordCloudTaskRun } = await import("../cloud-agents/task-runs-db.js");
-        const { createFakeCloudConsole, fakeCloudSessionOpener, fakeCloudRun, fakeCloudApproval } = await import(
-          "../cloud-agents/test-fixtures.js"
-        );
-        const { resolveRuntimeSessionIdentity } = await import("../runtime/session-resolver.js");
-        const key = "agent:worker:original";
-        const name = "original";
-        getOrCreateSession(key, "worker", stateDir, { name });
-        const task = createTask({ title: "Observe", instructions: "Return result" }).task;
-        const origin = {
-          kind: "task",
-          taskId: task.id,
-          sessionName: name,
-          installationId: "inst-1",
-          deliveredAt: null,
-        };
-        const fake = createFakeCloudConsole({
-          runs: [fakeCloudRun({ status, origin, approvals: [fakeCloudApproval()] })],
-        });
-        dbRecordCloudTaskRun({
-          runId: "run_1",
-          taskId: task.id,
-          agentId: "triage",
-          sessionName: name,
-          originKey: key,
-          project: "clinica",
-          status: "starting",
-          installationId: "inst-1",
-          organizationId: "org-1",
-        });
-        const accepted: RuntimeLaunchPrompt[] = [];
-        const watcher = new CloudTaskWatcher({
-          openSession: fakeCloudSessionOpener(fake),
-          publish: async (target, payload) => {
-            expect(target).toBe(name);
-            accepted.push(JSON.parse(JSON.stringify(payload)));
-          },
-        });
-        await watcher.tickOnce();
-        expect(accepted).toHaveLength(1);
-        expect(accepted[0]?._cloudRecipientKey).toBe(key);
-        const replace = () => {
-          updateSessionName(key, "renamed");
-          if (change !== "missing") getOrCreateSession("agent:worker:other", "worker", stateDir, { name });
-        };
-        if (change !== "launch") replace();
-        let reached = 0;
-        const started: string[] = [];
-        const subscription = new RuntimePromptSubscription({
-          isRunning: () => true,
-          canAcceptPrompt: () => true,
-          getStreamingSessionCount: () => 0,
-          markConsumerReady: () => {},
-          handlePrompt: async (sessionName, prompt) => {
-            reached++;
-            if (change === "launch") replace();
-            const target = resolveRuntimeSessionIdentity({ sessionName, prompt });
-            if (target) started.push(target.dbSessionKey);
-          },
-        });
-        const message = {
-          subject: "ravi.session.original.prompt",
-          info: { stream: "SESSION_PROMPTS", streamSequence: 2, timestampNanos: 2 },
-          ack: mock(() => {}),
-          nak: mock(() => {}),
-        };
-        await (subscription as any).dispatchPrompt(name, accepted[0], message);
-        expect(reached).toBe(change === "launch" ? 1 : 0);
-        expect(started).toEqual([]);
-        expect(message.ack).not.toHaveBeenCalled();
-        expect(message.nak).toHaveBeenCalledTimes(1);
-        expect(() => resolveRuntimeSessionIdentity({ sessionName: name, prompt: accepted[0]! })).toThrow(
-          "Cloud recipient",
-        );
-        if (change === "missing") expect(resolveSession(name)).toBeNull();
-      });
-
   it("holds ambiguous admission as uncertain and never retries the task", async () => {
     const { prompt, assignment, task } = fixture();
     let calls = 0;
@@ -464,29 +305,6 @@ describe("channel-independent task threads", () => {
     expect(published[0]).toEqual(prompt);
     expect(dbListAssignments(task.id)).toHaveLength(1);
     expect(count("thread_handoffs")).toBe(1);
-  });
-
-  it("keeps a blocked task and its assignment intact while a decision is open", async () => {
-    const { task, assignment } = fixture();
-    dbBlockTask(task.id, { message: "pending answer", actor: "tester" });
-    dbDecideTask(task.id, { key: "choose", ask: "Which result?" });
-    const before = dbGetTask(task.id);
-    await expect(dispatchTask(task.id, { agentId: "worker", sessionName: "other-worker" })).rejects.toThrow(
-      "open decision",
-    );
-    expect(dbGetTask(task.id)).toEqual(before);
-    expect(dbGetActiveAssignment(task.id)?.id).toBe(assignment.id);
-    expect(resolveSession("other-worker")).toBeFalsy();
-    expect(published).toHaveLength(0);
-  });
-
-  it("retains a pending assignment when archived between publication and admission", async () => {
-    const { task, prompt, assignment } = fixture();
-    dbArchiveTask(task.id, { actor: "test", reason: "on hold" });
-    const handle = mock(async () => {});
-    await admitTaskDispatch("offline-work", prompt, handle);
-    expect(handle).not.toHaveBeenCalled();
-    expect(execution(assignment.id)).toMatchObject({ execution_status: "pending" });
   });
 
   it("rejects target/envelope tampering and ignores a superseded assignment", async () => {

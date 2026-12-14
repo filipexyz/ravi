@@ -512,18 +512,6 @@ function ensureTaskSchema(): void {
       FOREIGN KEY (satisfied_by_event_id) REFERENCES task_events(id) ON DELETE SET NULL
     );
 
-    CREATE TABLE IF NOT EXISTS task_dispatch_holds (
-      assignment_id TEXT PRIMARY KEY REFERENCES task_assignments(id) ON DELETE CASCADE
-    );
-
-    CREATE TABLE IF NOT EXISTS task_launch_dispatch_receipts (
-      task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-      assignment_id TEXT PRIMARY KEY REFERENCES task_assignments(id) ON DELETE CASCADE,
-      plan_json TEXT NOT NULL,
-      event_id INTEGER NOT NULL UNIQUE REFERENCES task_events(id) ON DELETE CASCADE,
-      topic_published_at INTEGER
-    );
-
     CREATE TABLE IF NOT EXISTS task_launch_plans (
       task_id TEXT PRIMARY KEY,
       agent_id TEXT NOT NULL,
@@ -1771,15 +1759,6 @@ export function dbMarkTaskAcceptedForSession(
     .immediate();
 }
 
-export function dbGetTaskEvent(taskId: string, eventId: number): TaskEvent {
-  ensureTaskSchema();
-  const row = getDb()
-    .query("SELECT * FROM task_events WHERE task_id=? AND id=?")
-    .get(taskId, eventId) as TaskEventRow | null;
-  if (!row) throw new Error("Missing task event for pending delivery");
-  return rowToEvent(row);
-}
-
 export function dbListTaskEvents(taskId: string, limit = 100): TaskEvent[] {
   ensureTaskSchema();
   const db = getDb();
@@ -1831,19 +1810,6 @@ export function dbListTaskComments(taskId: string, limit = 100): TaskComment[] {
     .prepare("SELECT * FROM task_comments WHERE task_id = ? ORDER BY created_at ASC LIMIT ?")
     .all(taskId, limit) as TaskCommentRow[];
   return rows.map(rowToComment);
-}
-
-/** Resume only work whose broker message was consumed during a reversible pause. */
-export function dbHeldTaskDispatches() {
-  ensureTaskSchema();
-  return getDb()
-    .query(`SELECT a.session_name, a.dispatch_payload_json
-    FROM task_dispatch_holds h JOIN task_assignments a ON a.id=h.assignment_id
-    WHERE a.execution_status IN ('pending','refused')`)
-    .all() as {
-    session_name: string;
-    dispatch_payload_json: string;
-  }[];
 }
 
 export function dbGetActiveAssignment(taskId: string): TaskAssignment | null {
@@ -2305,13 +2271,11 @@ export function dbBlockTask(
 export function dbFailTask(
   taskId: string,
   input: TaskTerminalInput,
-  beforeTransition?: () => void,
 ): { task: TaskRecord; event: TaskEvent; wasNoop?: boolean } {
   ensureTaskSchema();
   return getDb()
     .transaction(() => {
       const task = getTaskOrThrow(taskId);
-      beforeTransition?.();
       if (task.status === "done" || task.status === "failed") {
         return getTerminalTaskNoopResult(task);
       }
@@ -2352,13 +2316,11 @@ export function dbFailTask(
 export function dbCompleteTask(
   taskId: string,
   input: TaskTerminalInput,
-  beforeTransition?: () => void,
 ): { task: TaskRecord; event: TaskEvent; wasNoop?: boolean } {
   ensureTaskSchema();
   return getDb()
     .transaction(() => {
       const task = getTaskOrThrow(taskId);
-      beforeTransition?.();
       if (task.status === "done" || task.status === "failed") {
         return getTerminalTaskNoopResult(task, "task.done");
       }

@@ -96,18 +96,3 @@ Phase 1 does not import Slack lifecycle records or pending channel deliveries in
 Thread bindings. They retain their existing writer until the explicit phase 2 cutover;
 new task Threads do not invoke or write that lifecycle. No automatic production rollout is
 part of this change.
-
-## Paused assignment intake
-
-Before acknowledging a suspended pending dispatch, the subscriber MUST
-persist a hold on the exact assignment. Archive, block and open decision
-are reversible. Terminal or superseded work MUST NOT resume. The hold uses
-the immutable stored envelope, survives broker expiry and process restart,
-and excludes ordinary dispatch replay. The retained-start pass retries
-through the same session lane and admission claim after suspension clears.
-On capacity refusal, the same hold remains responsible for held work.
-
-Each bounded runtime retry after a proven refusal MUST recheck the current
-task, decision, assignment and session identity within the accepting claim.
-If suspended, transfer ownership to the hold before ACK. A process lost
-while accepting or an uncertain handoff still requires reconciliation.

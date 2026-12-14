@@ -28172,7 +28172,7 @@ export type TasksDispatchInput = {
 
 /** Return shape for `tasks.dispatch`. */
 export type TasksDispatchReturn = {
-  event: (Record<string, unknown>) | null;
+  event: Record<string, unknown>;
   mode: string;
   readiness?: Record<string, unknown>;
   task: Record<string, unknown>;

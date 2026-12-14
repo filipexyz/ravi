@@ -40295,12 +40295,12 @@ public struct TasksDispatchOptions: Codable, Sendable {
 }
 
 public struct TasksDispatchReturn: Codable, Sendable {
-  public var event: RaviJSON
+  public var event: [String: RaviJSON]
   public var mode: String
   public var readiness: [String: RaviJSON]?
   public var task: [String: RaviJSON]
 
-  public init(event: RaviJSON, mode: String, readiness: [String: RaviJSON]? = nil, task: [String: RaviJSON]) {
+  public init(event: [String: RaviJSON], mode: String, readiness: [String: RaviJSON]? = nil, task: [String: RaviJSON]) {
     self.event = event
     self.mode = mode
     self.readiness = readiness

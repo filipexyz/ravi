@@ -1,25 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 
-import { getOrCreateSession, deleteSessionByName } from "../router/sessions.js";
-import { nats } from "../nats.js";
-import { taskDispatchReturnSchema } from "../cli/commands/operational-return-schemas.js";
-import { dbListTaskEvents } from "../tasks/task-db.js";
-import { runWithContext } from "../cli/context.js";
-import { createRuntimeContext } from "../runtime/context-registry.js";
-import { resolveRequesterContextIdFor } from "../runtime/delegated-requester.js";
-import { createContact } from "../contacts.js";
-import { AGENT_IDENTITY_AUTHORITY_MODE } from "../permissions/agent-identity-permissions-provider.js";
-import { dbCreateAgent, getDb } from "../router/router-db.js";
 import { runCloudTaskDispatch } from "../cli/cloud-task-dispatch.js";
 import { dbSetLibraryAgentOrigin } from "../library/agents-db.js";
-import {
-  dispatchTask,
-  completeTask,
-  createTask,
-  failTask,
-  getTaskDetails,
-  reportTaskProgress,
-} from "../tasks/service.js";
+import { completeTask, createTask, failTask, getTaskDetails, reportTaskProgress } from "../tasks/service.js";
 import type { TaskRecord } from "../tasks/types.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import {
@@ -36,19 +19,12 @@ import {
   dbGetCloudTaskRun,
 } from "./task-runs-db.js";
 import { CloudTaskWatcher } from "./task-watcher.js";
-import {
-  fakeCloudApproval,
-  createFakeCloudConsole,
-  type FakeCloudConsole,
-  fakeCloudSessionOpener,
-} from "./test-fixtures.js";
+import { createFakeCloudConsole, type FakeCloudConsole, fakeCloudSessionOpener } from "./test-fixtures.js";
 
 let stateDir: string | null = null;
 
 beforeEach(async () => {
   stateDir = await createIsolatedRaviState("ravi-cloud-task-dispatch-test-");
-  dbCreateAgent({ id: "watcher-test", cwd: stateDir! });
-  getOrCreateSession("agent:watcher-test:dev-main", "watcher-test", stateDir!, { name: "dev-main" });
 });
 
 afterEach(async () => {
@@ -111,16 +87,6 @@ function dispatch(
 }
 
 describe("tasks dispatch --cloud", () => {
-  it("does not cache schema preparation across a refused admission", () => {
-    const database = getDb();
-    const deny = database.transaction(() => {
-      expect(dbGetCloudTaskDispatch("not-started")).toBeNull();
-      throw new Error("admission refused");
-    });
-    expect(() => deny.immediate()).toThrow("admission refused");
-    expect(() => deny.immediate()).toThrow("admission refused");
-    expect(dbGetActiveCloudTaskRunForTask("not-started")).toBeNull();
-  });
   it("is braked: prints the plan and starts nothing", async () => {
     const fake = createFakeCloudConsole();
     const task = newTask();
@@ -215,7 +181,6 @@ describe("tasks dispatch --cloud", () => {
     const run = fake.runs.get("run_1")!;
     run.status = "completed";
     run.result = "12 tickets labeled.";
-
     const informs: string[] = [];
     const watcher = new CloudTaskWatcher({
       openSession: fakeCloudSessionOpener(fake),
@@ -279,7 +244,7 @@ describe("tasks dispatch --cloud: one paid run per dispatch", () => {
     expect(fake.runs.size).toBe(1);
   });
 
-  it("an ambiguous 503 keeps the key and blocks local materialization", async () => {
+  it("a start the Console refused releases the key", async () => {
     const fake = createFakeCloudConsole();
     fake.failures.push({
       method: "POST",
@@ -291,14 +256,9 @@ describe("tasks dispatch --cloud: one paid run per dispatch", () => {
     const task = newTask();
     const newKey = keys();
     expect((await dispatch(fake, task, true, { newKey })).error).toBeDefined();
-    expect(dbGetCloudTaskDispatch(task.id)?.state).toBe("pending");
-    await expect(dispatchTask(task.id, { agentId: "triage", sessionName: "local-copy" })).rejects.toThrow(
-      "Remote start",
-    );
-    expect((await dispatch(fake, task, true, { newKey, budget: "10" })).error).toBeDefined();
-    expect(fake.writes()).toHaveLength(1);
+    expect(dbGetCloudTaskDispatch(task.id)?.state).toBe("failed");
     expect((await dispatch(fake, task, true, { newKey })).error).toBeUndefined();
-    expect(startKeys(fake)).toEqual(["key-1", "key-1"]);
+    expect(startKeys(fake)).toEqual(["key-1", "key-2"]);
   });
 
   it("the watcher adopts the run of a lost start, and a later dispatch is refused", async () => {
@@ -309,13 +269,6 @@ describe("tasks dispatch --cloud: one paid run per dispatch", () => {
     expect(dbGetCloudTaskRun("run_1")).toBeNull();
 
     const watcher = new CloudTaskWatcher({ openSession: fakeCloudSessionOpener(fake), informSession: async () => {} });
-    // A matching task id (even at the same time) cannot establish attempt identity.
-    expect(await watcher.tickOnce()).toMatchObject({ adopted: 0 });
-    const original = fake.runs.get("run_1")!;
-    fake.runs.clear();
-    for (let i = 0; i < 100; i++)
-      fake.runs.set("page_" + i, { ...original, id: "page_" + i, idempotencyKey: "different-" + i });
-    fake.runs.set("run_1", { ...original, idempotencyKey: "key-1" });
     expect(await watcher.tickOnce()).toMatchObject({ adopted: 1 });
     const list = fake.requests.find((request) => request.method === "GET" && request.path === "/runs");
     expect(list?.query.get("origin")).toBe("installation");
@@ -328,34 +281,10 @@ describe("tasks dispatch --cloud: one paid run per dispatch", () => {
     });
     expect(dbGetCloudTaskDispatch(task.id)).toMatchObject({ state: "started", runId: "run_1" });
     expect((await dispatch(fake, task, true)).error).toMatchObject({ code: CLOUD_TASK_RUN_ACTIVE });
-    expect(fake.runs.size).toBe(101);
-    expect(fake.requests.some((r) => r.query.get("cursor") === "c100")).toBe(true);
+    expect(fake.runs.size).toBe(1);
   });
 
-  it("defers adoption across scans and rejects a conflicting origin on the last page", async () => {
-    const fake = createFakeCloudConsole();
-    fake.lostResponses.push({ method: "POST", path: "/runs", times: 1 });
-    const task = newTask();
-    await dispatch(fake, task, true, { newKey: keys() });
-    const run = fake.runs.get("run_1")!;
-    run.idempotencyKey = "key-1";
-    for (let i = 1; i < 300; i++) fake.runs.set("p" + i, { ...run, id: "p" + i, idempotencyKey: "unused-" + i });
-    fake.runs.set("conflict", {
-      ...run,
-      id: "conflict",
-      origin: { kind: "task", taskId: "different", sessionName: "dev-main", installationId: "inst-1" },
-    });
-    const watcher = new CloudTaskWatcher({ openSession: fakeCloudSessionOpener(fake) });
-    expect(await watcher.tickOnce()).toMatchObject({ adopted: 0, errors: 0 });
-    expect(fake.requests.filter((r) => r.path === "/runs" && r.method === "GET")).toHaveLength(3);
-    expect(await watcher.tickOnce()).toMatchObject({ adopted: 0, errors: 0 });
-    expect(fake.requests.some((r) => r.query.get("cursor") === "c300")).toBe(true);
-    expect(dbGetCloudTaskDispatch(task.id)?.state).toBe("pending");
-    fake.runs.delete("conflict");
-    expect(await watcher.tickOnce()).toMatchObject({ adopted: 1 });
-  });
-
-  it("a missing or truncated list never releases an uncertain claim", async () => {
+  it("the watcher abandons a claim whose run never showed up", async () => {
     const fake = createFakeCloudConsole();
     const task = newTask();
     dbClaimCloudTaskDispatch(
@@ -371,190 +300,8 @@ describe("tasks dispatch --cloud: one paid run per dispatch", () => {
     );
     const watcher = new CloudTaskWatcher({ openSession: fakeCloudSessionOpener(fake) });
     expect(await watcher.tickOnce()).toMatchObject({ adopted: 0, errors: 0 });
-    expect(dbGetCloudTaskDispatch(task.id)?.state).toBe("pending");
+    expect(dbGetCloudTaskDispatch(task.id)?.state).toBe("abandoned");
     await dispatch(fake, task, true, { newKey: () => "new-key" });
-    expect(startKeys(fake)).toEqual([]);
+    expect(startKeys(fake)).toEqual(["new-key"]);
   });
 });
-
-for (const mode of ["paused", "concurrent", "not_ready"] as const) {
-  it(`keeps the registered run identity through the default progress path (${mode})`, async () => {
-    const fake = createFakeCloudConsole();
-    const task = newTask();
-    if (mode === "not_ready") {
-      const prerequisite = newTask();
-      dbGetCloudTaskDispatch(task.id);
-      getDb().exec(`CREATE TEMP TRIGGER wait_after_record AFTER INSERT ON cloud_agent_task_runs BEGIN
-        INSERT INTO task_dependencies(task_id,depends_on_task_id,created_at) VALUES(NEW.task_id,'${prerequisite.id}',123);
-      END`);
-    }
-    if (mode === "paused") {
-      dbGetCloudTaskDispatch(task.id);
-      getDb().exec(`CREATE TEMP TRIGGER pause_after_record AFTER INSERT ON cloud_agent_task_runs BEGIN
-        UPDATE tasks SET status='blocked',blocker_reason='hold' WHERE id=NEW.task_id;
-      END`);
-    }
-    const emit = spyOn(nats, "emit").mockResolvedValue(undefined);
-    try {
-      const d = deps(fake);
-      const start = () =>
-        runCloudTaskDispatch(
-          { task, agentId: "triage", informSession: "dev-main", actor: "tester", execute: true, asJson: true },
-          { openSession: d.openSession, findLibraryAgent: d.findLibraryAgent },
-        );
-      const result = await capture(() => Promise.all(mode !== "concurrent" ? [start()] : [start(), start()]));
-      expect(result.error).toBeUndefined();
-      expect(result.result?.map((r) => r.localProgress).sort()).toEqual(
-        mode !== "concurrent" ? [mode] : ["already_in_progress", "applied"],
-      );
-      expect(result.result?.every((r) => r.cloudRun.id === "run_1")).toBe(true);
-      expect(taskDispatchReturnSchema.safeParse(result.result?.[0]).success).toBe(true);
-      if (mode === "not_ready")
-        expect(result.result?.[0]).toMatchObject({ event: null, localEmission: "not_attempted" });
-      if (mode === "paused") expect(result.result?.[0]).toMatchObject({ task: { status: "blocked" }, event: null });
-      expect(fake.runs.size).toBe(1);
-      expect(dbListTaskEvents(task.id).filter((e) => e.type === "task.progress")).toHaveLength(
-        mode !== "concurrent" ? 0 : 1,
-      );
-    } finally {
-      emit.mockRestore();
-    }
-  });
-}
-
-it("checks each durable cloud claim field independently", () => {
-  const claim = {
-    taskId: newTask().id,
-    binding: "stamp",
-    agentId: "triage",
-    project: "clinica",
-    sessionName: "regular",
-    installationId: "one",
-    organizationId: "org",
-  };
-  const original = dbClaimCloudTaskDispatch(claim);
-  for (const key of ["originKey", "binding", "agentId", "project", "sessionName", "installationId", "organizationId"]) {
-    expect(() => dbClaimCloudTaskDispatch({ ...claim, [key]: "other" })).toThrow("binding");
-    expect(dbGetCloudTaskDispatch(claim.taskId)?.idempotencyKey).toBe(original.idempotencyKey);
-  }
-});
-
-it("returns the registered run when progress emission fails", async () => {
-  const fake = createFakeCloudConsole();
-  const task = newTask();
-  const d = deps(fake);
-  const emit = spyOn(nats, "emit").mockRejectedValue(new Error("disconnected"));
-  try {
-    const outcome = await capture(() =>
-      runCloudTaskDispatch(
-        { task, agentId: "triage", informSession: "dev-main", actor: "tester", execute: true, asJson: true },
-        { openSession: d.openSession, findLibraryAgent: d.findLibraryAgent },
-      ),
-    );
-    expect(outcome.error).toBeUndefined();
-    expect(JSON.parse(outcome.lines.join("\n"))).toMatchObject({
-      cloudRun: { id: "run_1" },
-      localProgress: "applied",
-      localEmission: "failed",
-      task: { status: "in_progress" },
-    });
-    expect(fake.runs.size).toBe(1);
-    expect(dbGetCloudTaskDispatch(task.id)?.runId).toBe("run_1");
-    expect(dbListTaskEvents(task.id).filter((e) => e.type === "task.progress")).toHaveLength(1);
-  } finally {
-    emit.mockRestore();
-  }
-});
-
-it("binds the paid start to the verified requester before retrying the fake Console", async () => {
-  const agentId = "requester-test";
-  dbCreateAgent({ id: agentId, cwd: stateDir! });
-  const task = createTask({ title: "Check", instructions: "Inspect", createdByAgentId: agentId }).task;
-  const fake = createFakeCloudConsole();
-  fake.lostResponses.push({ method: "POST", path: "/runs", times: 1 });
-  const contacts = ["5511900077881", "5511900077882"].map((phone) => createContact({ phone, name: "Example" }));
-  const turns = [contacts[0]!, contacts[1]!, contacts[0]!].map((contact) => {
-    const context = createRuntimeContext({
-      kind: "turn-runtime",
-      agentId,
-      metadata: {
-        actorPrincipal: `contact:${contact.id}`,
-        actorResolution: "resolved",
-        actor: { actorType: "contact", contactId: contact.id },
-        authorityMode: AGENT_IDENTITY_AUTHORITY_MODE,
-        turnProvenance: { origin: "human" },
-      },
-    });
-    expect(resolveRequesterContextIdFor(context)).toBe(context.contextId);
-    return { agentId, context };
-  });
-  const prepared = await prepareCloudTaskDispatch({ task, agentId: "triage", informSession: "dev-main" }, deps(fake));
-  const start = (i: number) => runWithContext(turns[i]!, () => executeCloudTaskDispatch(prepared));
-  await expect(start(0)).rejects.toThrow();
-  expect(dbGetCloudTaskDispatch(task.id)?.state).toBe("pending");
-  await expect(start(1)).rejects.toThrow("binding");
-  expect(fake.writes()).toHaveLength(1);
-  expect((await start(2)).id).toBe("run_1");
-  expect(fake.runs.size).toBe(1);
-});
-
-it("refuses a changed recipient before claiming a paid start", async () => {
-  const fake = createFakeCloudConsole();
-  const task = newTask();
-  const prepared = await prepareCloudTaskDispatch({ task, agentId: "triage", informSession: "dev-main" }, deps(fake));
-  deleteSessionByName("dev-main");
-  getOrCreateSession("agent:watcher-test:other", "watcher-test", stateDir!, { name: "dev-main" });
-  await expect(executeCloudTaskDispatch(prepared)).rejects.toThrow("recipient");
-  expect(dbGetCloudTaskDispatch(task.id)).toBeNull();
-  expect(fake.writes()).toHaveLength(0);
-});
-
-for (const lost of [false, true]) {
-  it(`pins the approval and result recipient before POST (lost=${lost})`, async () => {
-    const fake = createFakeCloudConsole();
-    const task = newTask();
-    if (lost) fake.lostResponses.push({ method: "POST", path: "/runs", times: 1 });
-    const prepared = await prepareCloudTaskDispatch({ task, agentId: "triage", informSession: "dev-main" }, deps(fake));
-    const client = prepared.session.client;
-    const start = client.startRun.bind(client);
-    const key = "agent:watcher-test:dev-main";
-    client.startRun = async (body) => {
-      expect(dbGetCloudTaskDispatch(task.id)?.originKey).toBe(key);
-      expect(deleteSessionByName("dev-main")).toBe(true);
-      getOrCreateSession("agent:watcher-test:other", "watcher-test", stateDir!, { name: "dev-main" });
-      return start(body);
-    };
-    if (lost) {
-      await expect(executeCloudTaskDispatch(prepared)).rejects.toThrow();
-      const retry = await prepareCloudTaskDispatch({ task, agentId: "triage", informSession: "dev-main" }, deps(fake));
-      await expect(executeCloudTaskDispatch(retry)).rejects.toThrow("binding");
-      expect(fake.writes()).toHaveLength(1);
-    } else await executeCloudTaskDispatch(prepared);
-    const run = fake.runs.get("run_1")!;
-    Object.assign(run, {
-      idempotencyKey: "ravi-task:fixed-key",
-      status: "waiting_approval",
-      approvals: [fakeCloudApproval()],
-    });
-    const sent: string[] = [];
-    const tick = () =>
-      new CloudTaskWatcher({
-        openSession: fakeCloudSessionOpener(fake),
-        informSession: async (name) => {
-          sent.push(name);
-        },
-        finishTask: async () => {},
-      }).tickOnce();
-    if (lost) expect(await tick()).toMatchObject({ adopted: 1 });
-    expect(await tick()).toMatchObject({ relayed: 0, errors: 1 });
-    expect(dbGetCloudTaskRun("run_1")?.relayedApprovals).toEqual([]);
-    expect(dbGetCloudTaskDispatch(task.id)?.state).toBe("started");
-    run.status = "completed";
-    expect(await tick()).toMatchObject({ acknowledged: 0 });
-    expect(sent).toEqual([]);
-    deleteSessionByName("dev-main");
-    getOrCreateSession(key, "watcher-test", stateDir!, { name: "dev-main" });
-    expect(await tick()).toMatchObject({ acknowledged: 1 });
-    expect(sent).toEqual(["dev-main"]);
-  });
-}

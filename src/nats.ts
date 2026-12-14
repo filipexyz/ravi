@@ -148,7 +148,7 @@ export function getNats(): NatsConnection {
 export async function publish(
   topic: string,
   data: Record<string, unknown>,
-  opts?: { quietConnect?: boolean; beforePublish?: () => void },
+  opts?: { quietConnect?: boolean },
 ): Promise<void> {
   const conn = await ensureConnected({ quiet: opts?.quietConnect });
 
@@ -166,9 +166,7 @@ export async function publish(
     });
   }
 
-  const encoded = sc.encode(JSON.stringify(data));
-  opts?.beforePublish?.();
-  conn.publish(topic, encoded);
+  conn.publish(topic, sc.encode(JSON.stringify(data)));
 }
 
 /** Wait until the server has processed everything published on this connection. */

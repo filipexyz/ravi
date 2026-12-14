@@ -147361,16 +147361,9 @@ class RaviSchemas {
   "additionalProperties": {},
   "properties": {
     "event": {
-      "anyOf": [
-        {
-          "additionalProperties": {},
-          "properties": {},
-          "type": "object"
-        },
-        {
-          "type": "null"
-        }
-      ]
+      "additionalProperties": {},
+      "properties": {},
+      "type": "object"
     },
     "mode": {
       "type": "string"
