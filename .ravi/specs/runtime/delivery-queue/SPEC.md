@@ -269,6 +269,20 @@ envelope, and the older channel bindings MUST reach a terminal interrupted
 state. An incompatible actor, channel, thread, authority, or barrier ends the
 run and retains FIFO ownership.
 
+At normal turn completion the generator MUST also fold fresh, compatible
+human channel `after_tool` inputs that waited together, even when an earlier
+cross-surface event prevented an interrupt. Known internal background
+`after_response` events may be bypassed and MUST stay queued unchanged.
+Unknown actors, commands, edits, retained or yielded attempts and incompatible
+inputs end the batch. Select at most 16 messages and 32 KiB including separators,
+delivering an oversized first message intact. Keep one channel binding (the
+newest), terminalize older folded bindings as interrupted, and retain the
+combined input for recovery. Arrivals after selection wait for another turn.
+The runtime prompt MUST tell the provider to check prior results and handle
+all outstanding requests without repeating completed actions. Reading history
+alone never acknowledges pending work. Readiness probes MUST NOT change the
+queue or channel bindings.
+
 When a later prompt atom intentionally interrupts an active provider turn, the
 atoms already yielded to that turn MUST be dequeued before the next provider
 turn. The interrupting atom MUST become the next eligible work according to its

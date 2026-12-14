@@ -2004,6 +2004,204 @@ describe("runtime delivery queue", () => {
     expect(afterDrain.get("dev")).toEqual([successor]);
   });
 
+  it("folds human steering after a surface boundary kept it behind a long turn", async () => {
+    const active = createQueuedRuntimeUserMessage(channelPrompt("already answered", "active"));
+    const relay = createQueuedRuntimeUserMessage({
+      prompt: "internal event",
+      deliveryBarrier: "after_response",
+      _turnOrigin: buildSessionRelayTurnOrigin("inform", { agentId: "worker", sessionKey: "agent:worker:main" }),
+    });
+    const questions = Array.from({ length: 9 }, (_, i) =>
+      createQueuedRuntimeUserMessage(channelPrompt(`request ${i}`, `question-${i}`)),
+    );
+    const reports = questions.map((_, i) => createQueuedRuntimeUserMessage(progressPrompt("progress", i)));
+    const fresh = createQueuedRuntimeUserMessage(channelPrompt("new request", "fresh"));
+    const session = makeStreamingSession({ pendingMessages: [active] });
+    const closed: RuntimeUserMessage[] = [];
+    const generator = createRuntimeMessageGenerator({
+      sessionName: "queue-fixture",
+      session,
+      stashedMessages: new Map(),
+      beforeTurnStart: ({ deliverableMessages }) => {
+        session.currentSource = deliverableMessages[0]?.launchPrompt?.source;
+      },
+      onSteeringFold: (older) => {
+        closed.push(...older);
+        // A new arrival while closing earlier bindings is outside the frozen cohort.
+        session.pendingMessages.push(fresh);
+      },
+    });
+    await generator.next();
+    session.pendingMessages.push(relay, ...questions.flatMap((question, i) => [reports[i]!, question]));
+    expect(prepareRuntimeInterruptSuccessor("queue-fixture", session)).toBeNull();
+    session.turnActive = false;
+    session.onTurnComplete?.();
+
+    const next = await generator.next();
+    expect(next.value?.message.content.split("\n\n[queued messages]")[0]).toBe(
+      questions.map((q) => q.message.content).join("\n\n"),
+    );
+    expect(next.value?.message.content).toContain("do not repeat completed actions");
+    expect(next.value?.message.content).not.toContain("new request");
+    expect(session.currentSource?.sourceMessageId).toBe("message-question-8");
+    expect(session.currentTurnPendingIds).toEqual([questions[8]!.pendingId!]);
+    expect(closed).toEqual(questions.slice(0, -1));
+    session.turnActive = false;
+    session.onTurnComplete?.();
+    expect((await generator.next()).value?.message.content).toBe("new request");
+    expect(session.pendingMessages).toEqual([relay, ...reports, fresh]);
+    session.done = true;
+    session.turnActive = false;
+    session.onTurnComplete?.();
+    await generator.next();
+    expect(session.pendingMessages).toEqual([relay, ...reports]);
+  });
+
+  it("drains nine interleaved requests once each, in order, never mixing sender, conversation or approval scope", async () => {
+    const active = createQueuedRuntimeUserMessage(channelPrompt("already answered", "active"));
+    const relay = createQueuedRuntimeUserMessage({
+      prompt: "internal event",
+      deliveryBarrier: "after_response",
+      _turnOrigin: buildSessionRelayTurnOrigin("inform", { agentId: "worker", sessionKey: "agent:worker:main" }),
+    });
+    const scopes = ["a", "a", "other", "a", "a", "thread", "approval", "a", "a"] as const;
+    const questions = scopes.map((scope, i) => {
+      const base = channelPrompt(
+        `request ${i}`,
+        `q-${i}`,
+        scope === "other" ? "user-b" : "user-a",
+        scope === "thread" ? "t-2" : undefined,
+      );
+      return createQueuedRuntimeUserMessage(
+        scope === "approval" ? { ...base, _approvalSource: channelPrompt("", "approval").source } : base,
+      );
+    });
+    const reports = questions.map((_, i) => createQueuedRuntimeUserMessage(progressPrompt("progress", i)));
+    const session = makeStreamingSession({ pendingMessages: [active] });
+    const closed: RuntimeUserMessage[] = [];
+    const generator = createRuntimeMessageGenerator({
+      sessionName: "queue-fixture",
+      session,
+      stashedMessages: new Map(),
+      onSteeringFold: (older) => {
+        closed.push(...older);
+      },
+    });
+    expect((await generator.next()).value?.message.content).toBe("already answered");
+    session.pendingMessages.push(relay, ...questions.flatMap((question, i) => [reports[i]!, question]));
+    expect(prepareRuntimeInterruptSuccessor("queue-fixture", session)).toBeNull();
+
+    const turns: number[][] = [];
+    for (let guard = 0; turns.flat().length < questions.length && guard < questions.length; guard++) {
+      session.turnActive = false;
+      session.onTurnComplete?.();
+      const content: string = (await generator.next()).value?.message.content ?? "";
+      expect(content).not.toContain("already answered");
+      turns.push(
+        content
+          .split("\n\n[queued messages]")[0]!
+          .split("\n\n")
+          .map((part: string) => Number(/^request (\d)$/.exec(part)?.[1] ?? Number.NaN)),
+      );
+    }
+
+    expect(turns.flat()).toEqual(questions.map((_, i) => i));
+    for (const turn of turns) expect(new Set(turn.map((i) => scopes[i]!)).size).toBe(1);
+    expect(turns).toContainEqual([2]);
+    expect(turns).toContainEqual([5]);
+    expect(turns).toContainEqual([6]);
+    const yieldedFirst = new Set(turns.map((turn) => turn.at(-1)!));
+    expect(closed.every((message) => !yieldedFirst.has(questions.indexOf(message)))).toBe(true);
+    expect(closed).toHaveLength(questions.length - turns.length);
+    session.done = true;
+    session.turnActive = false;
+    session.onTurnComplete?.();
+    await generator.next();
+    expect(session.pendingMessages).toEqual([relay, ...reports]);
+  });
+
+  it("stops the terminal fold at incompatible input and never skips it to reach another question", async () => {
+    const other = () => createQueuedRuntimeUserMessage(channelPrompt("boundary", "b"));
+    for (const boundary of [
+      createQueuedRuntimeUserMessage(channelPrompt("different sender", "b", "other")),
+      createQueuedRuntimeUserMessage(channelPrompt("different thread", "b", "user-a", "thread")),
+      createQueuedRuntimeUserMessage({ prompt: "unknown" }),
+      { ...other(), replay: true, clientMessageId: "attempt" },
+      { ...other(), retainsInputCohort: true },
+      { ...other(), yieldedRequest: "unfinished" },
+      { ...other(), deliveryBarrier: "after_response" as const },
+      { ...other(), taskBarrierTaskId: "bound" },
+      createQueuedRuntimeUserMessage({
+        ...channelPrompt("edit", "b"),
+        context: { ...channelPrompt("", "b").context, isEditedMessage: true },
+      }),
+      createQueuedRuntimeUserMessage({
+        ...channelPrompt("approval", "b"),
+        _approvalSource: channelPrompt("", "b").source,
+      }),
+      createQueuedRuntimeUserMessage({
+        ...channelPrompt("command", "b"),
+        commands: [
+          {
+            id: "action",
+            scope: "agent",
+            sourcePath: "action",
+            originalText: "action",
+            arguments: "",
+            renderedPromptSha256: "hash",
+          },
+        ],
+      }),
+      createQueuedRuntimeUserMessage(channelPrompt("ü".repeat(16384), "large")),
+    ]) {
+      const first = createQueuedRuntimeUserMessage(channelPrompt("first", "a"));
+      const last = createQueuedRuntimeUserMessage(channelPrompt("last", "c"));
+      const session = makeStreamingSession({ pendingMessages: [first, boundary, last] });
+      const generator = createRuntimeMessageGenerator({
+        sessionName: "queue-fixture",
+        session,
+        stashedMessages: new Map(),
+      });
+      expect((await generator.next()).value?.message.content).toBe("first");
+      expect(session.pendingMessages).toEqual([first, boundary, last]);
+      await generator.return(undefined);
+    }
+  });
+
+  it("bounds a terminal batch and keeps the combined prompt intact for replay", async () => {
+    const requests = Array.from({ length: 17 }, (_, i) =>
+      createQueuedRuntimeUserMessage(channelPrompt(`q${i}`, `t${i}`)),
+    );
+    const session = makeStreamingSession({ pendingMessages: [...requests] });
+    const generator = createRuntimeMessageGenerator({
+      sessionName: "queue-fixture",
+      session,
+      stashedMessages: new Map(),
+    });
+    const first = await generator.next();
+    expect(first.value?.message.content.split("\n\n[queued messages]")[0]).toBe(
+      requests
+        .slice(0, 16)
+        .map((q) => q.message.content)
+        .join("\n\n"),
+    );
+    expect(session.pendingMessages).toHaveLength(2);
+    const combined = session.pendingMessages[0]!;
+    expect(combined.launchPrompt?._runtimePrompt).toBe(first.value?.message.content);
+    expect(combined.launchPrompt?.prompt).not.toContain("[queued messages]");
+    combined.replay = true;
+    session.interrupted = true;
+    session.turnActive = false;
+    session.onTurnComplete?.();
+    const retry = await generator.next();
+    expect(retry.value?.clientMessageId).toBe(first.value?.clientMessageId);
+    expect(retry.value?.message.content).toBe(first.value?.message.content);
+    session.turnActive = false;
+    session.onTurnComplete?.();
+    expect((await generator.next()).value?.message.content).toBe("q16");
+    await generator.return(undefined);
+  });
+
   it("delivers at most one channel backend message in a local runtime turn", () => {
     const first = createQueuedRuntimeUserMessage(channelPrompt("first", "turn-a"));
     const second = createQueuedRuntimeUserMessage(channelPrompt("second", "turn-b"));
