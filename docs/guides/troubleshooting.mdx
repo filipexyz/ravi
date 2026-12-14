@@ -217,6 +217,8 @@ Ravi needs NATS with JetStream at `NATS_URL` (default `nats://127.0.0.1:4222`). 
 
 Omni also creates `IDENTITY`, `MEDIA`, `ACCESS`, `SESSION`, `CUSTOM`, `SYSTEM` and `AGENT`. A `KV_ravi-leader` stream holds the leader lock that decides which daemon runs cron and heartbeat.
 
+If the daemon logs `Leader store refused the lease write`, no daemon is leader: cron, heartbeat, jobs and the CI follow producer stay stopped while the daemon itself looks online, and `ravi pr publish` fails with `FOLLOW_RUNTIME_UNAVAILABLE`. The log line carries the JetStream reason (`cause`). After a full disk it is usually `err_code=10077 error opening msg block file`. Free disk as described above and restart the managed NATS server, then confirm `Acquired leadership role=runners` in the daemon log.
+
 Ravi's own commands cover most needs:
 
 ```bash

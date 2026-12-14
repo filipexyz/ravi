@@ -64,11 +64,53 @@ async function ensureLeaderBucket(): Promise<KV> {
   return kv;
 }
 
+/** JetStream "wrong last sequence": `create` found a value under the key, so another daemon holds the lease. */
+const LEASE_HELD_ERR_CODE = 10071;
+
+/** How often the same store failure is logged again at error level while it persists. */
+const STORE_FAILURE_RELOG_MS = 5 * 60_000;
+
+const lastStoreFailure = new Map<string, { description: string; at: number }>();
+
+function isLeaseHeld(error: unknown): boolean {
+  return (error as { api_error?: { err_code?: unknown } } | null)?.api_error?.err_code === LEASE_HELD_ERR_CODE;
+}
+
+function describeStoreFailure(error: unknown): string {
+  const api = (error as { api_error?: { err_code?: unknown; description?: unknown } } | null)?.api_error;
+  if (api && typeof api.description === "string") return `err_code=${String(api.err_code)} ${api.description}`;
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * A lease write the store refused is not a lease someone else holds. When JetStream cannot write the leader
+ * stream (13/12: a full disk left KV_ravi-leader answering every write with err_code 10077), no daemon can be
+ * leader and every leader-only runner (cron, heartbeat, jobs, local watch) stays stopped. Say that, with the
+ * store's reason, instead of reporting a held lease with an unknown holder.
+ */
+function reportStoreFailure(role: string, error: unknown): void {
+  const description = describeStoreFailure(error);
+  const now = Date.now();
+  const previous = lastStoreFailure.get(role);
+  if (previous && previous.description === description && now - previous.at < STORE_FAILURE_RELOG_MS) {
+    log.debug("Leader store still refuses the lease write", { role, daemonId, cause: description });
+    return;
+  }
+  lastStoreFailure.set(role, { description, at: now });
+  log.error("Leader store refused the lease write; no daemon is leader and leader-only runners stay stopped", {
+    role,
+    daemonId,
+    cause: description,
+    error,
+  });
+}
+
 /**
  * Try to acquire leadership for a role.
  *
  * Returns true if this daemon is now leader.
- * Returns false if another daemon already holds the lease.
+ * Returns false if another daemon already holds the lease, or if the store refused the lease write
+ * (reported at error level with the store's reason).
  */
 export async function tryAcquireLeadership(role: string): Promise<boolean> {
   const store = await ensureLeaderBucket();
@@ -76,10 +118,15 @@ export async function tryAcquireLeadership(role: string): Promise<boolean> {
   try {
     // `create` is atomic — succeeds only if key doesn't exist
     await store.create(role, sc.encode(daemonId));
+    lastStoreFailure.delete(role);
     log.info("Acquired leadership", { role, daemonId });
     return true;
-  } catch {
-    // Key exists — another daemon is leader
+  } catch (error) {
+    if (!isLeaseHeld(error)) {
+      reportStoreFailure(role, error);
+      return false;
+    }
+    lastStoreFailure.delete(role);
     const entry = await store.get(role).catch(() => null);
     const currentLeader = entry ? sc.decode(entry.value) : "unknown";
     log.info("Leadership already held", { role, currentLeader, daemonId });
@@ -132,7 +179,10 @@ export async function watchForLeadershipVacancy(role: string, onVacancy: () => P
 
         if (!entry) {
           // Key is gone — leader's TTL expired (or leader cleanly released it)
-          log.info("Leadership vacancy detected (key missing), attempting takeover", { role });
+          // While the store refuses writes, the failure is already reported; do not repeat this every poll.
+          if (lastStoreFailure.has(role))
+            log.debug("Leadership vacancy detected (key missing), attempting takeover", { role });
+          else log.info("Leadership vacancy detected (key missing), attempting takeover", { role });
           const won = await tryAcquireLeadership(role);
           if (won) {
             startLeadershipRenewal(role);

@@ -2831,13 +2831,6 @@
       "count": 1
     },
     {
-      "id": "src/leader/index.ts:8e6f1274fd8623d829ddf76d",
-      "file": "src/leader/index.ts",
-      "boundary": "leader",
-      "rule": "catch-without-binding",
-      "count": 1
-    },
-    {
       "id": "src/leader/index.ts:a7a763348b4e9a4d4fda2829",
       "file": "src/leader/index.ts",
       "boundary": "leader",
@@ -5583,7 +5576,7 @@
     }
   ],
   "totals": {
-    "violations": 835,
+    "violations": 834,
     "byDirectory": {
       "src/access": 2,
       "src/adapters": 2,
@@ -5633,7 +5626,7 @@
       "src/knowledge/safety": 12,
       "src/knowledge/store": 6,
       "src/knowledge/turn": 5,
-      "src/leader": 4,
+      "src/leader": 3,
       "src/library": 49,
       "src/link": 20,
       "src/mailbox": 2,
