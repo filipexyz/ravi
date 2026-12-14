@@ -138,10 +138,11 @@ export const OUTAGE_REASON: Record<RuntimeCredentialOutageKind, PersonFailureRea
 
 /** Chat text: the kind of outage and, when the pool knows it, when a credential frees up. Never a label. */
 export function formatRuntimeCredentialOutageMessage(outage: RuntimeCredentialOutage, now: number): string {
+  const retryAt = "providerResetAt" in outage ? outage.providerResetAt : outage.nextRecheckAt;
   return personFailureSentence(
     {
       reason: OUTAGE_REASON[outage.kind],
-      ...(outage.nextRecheckAt !== undefined ? { retryAt: outage.nextRecheckAt } : {}),
+      ...(retryAt !== undefined ? { retryAt } : {}),
     },
     now,
   );

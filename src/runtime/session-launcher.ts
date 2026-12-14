@@ -566,7 +566,8 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     const runtimeSession = runtimeProvider.startSession(runtimeRequest);
     markRuntimeCredentialAttemptStarted(runtimeCredentialAttempt?.attemptId);
     streamingSession.currentRuntimeCredential = runtimeCredentialAttempt;
-    const persistedRuntimeProviderSessionId = runtimeRequest.resumeSession ? storedProviderSessionId : undefined;
+    const persistedRuntimeProviderSessionId =
+      canResumeStoredSession && !streamingSession.quotaEpisodeId ? storedProviderSessionId : undefined;
     // Do not stamp last-used `runtimeProvider` until a successful authenticated
     // turn. A failed Claude `/login` stub used to overwrite Codex here.
     if (canResumeStoredSession && persistedRuntimeProviderSessionId) {
@@ -594,7 +595,9 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
         if (claimQuotaSwitch(streamingSession.quotaEpisodeId, runtimeCredentialAttempt.credentialId)) {
           void nats
             .emit(`ravi.session.${sessionName}.response`, {
-              response: "Atingi o limite de uso. Retomei seu pedido com outra conta autorizada, no mesmo modelo.",
+              response: original?._operatorPrivateReader
+                ? "Retomei seu pedido no mesmo modelo com outra conta autorizada após atingir o limite de uso."
+                : "Retomei seu pedido no mesmo modelo após atingir o limite de uso.",
               target,
               _emitId: streamingSession.quotaEpisodeId,
               _instanceId: instanceId,

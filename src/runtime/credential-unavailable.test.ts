@@ -129,6 +129,16 @@ describe("formatRuntimeCredentialOutageMessage", () => {
 
   it("only estimates a quota episode from the provider clock", () => {
     const outage = { kind: "usage_limit" as const, nextRecheckAt: NOW + 60 * MIN, providerResetAt: undefined };
+    const unheld = new RuntimeCredentialUnavailableError({
+      message: "unavailable",
+      selection: { runtimeProvider: "claude" },
+      outage,
+      now: NOW,
+    });
+    expect(unheld.publicMessage).toBe(PERSON_FAILURE_SENTENCES.usageLimit);
+    expect(formatRuntimeCredentialOutageMessage({ ...outage, providerResetAt: NOW + 7 * MIN }, NOW)).toContain(
+      "7 minutos",
+    );
     expect(formatRuntimeCredentialWaitNotice(4 * 60 * MIN, outage, NOW)).toBe(
       formatRuntimeCredentialWaitNotice(4 * 60 * MIN, { kind: "usage_limit" }, NOW),
     );

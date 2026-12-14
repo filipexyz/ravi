@@ -9,6 +9,8 @@ import {
   runtimeCredentialIdentifierMessage,
   RUNTIME_CREDENTIAL_LABEL_UNSAFE_MESSAGE,
 } from "./credential-label.js";
+import { MAX_RESET_HORIZON_MS } from "./credential-reset-time.js";
+import { isAccountWindow } from "./credential-classifier.js";
 import { createHash, randomUUID } from "node:crypto";
 import type { Database, SQLQueryBindings } from "bun:sqlite";
 import { getDb } from "../router/router-db.js";
@@ -227,10 +229,11 @@ export function ensureRuntimeCredentialTables(): void {
       until_ms INTEGER NOT NULL, provider_reset INTEGER
     );
     CREATE TABLE IF NOT EXISTS runtime_credential_episodes (
-      session_key TEXT PRIMARY KEY, agent_id TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL,
+      session_key TEXT NOT NULL, agent_id TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL,
       episode TEXT NOT NULL, turn_id TEXT, first_slot TEXT NOT NULL,
       expires_at INTEGER NOT NULL, switched INTEGER NOT NULL DEFAULT 0, held INTEGER NOT NULL DEFAULT 0,
-      provider_reset INTEGER, parent_notified INTEGER NOT NULL DEFAULT 0
+      provider_reset INTEGER, parent_notified INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY(session_key,agent_id,provider,model), UNIQUE(episode)
     );
     CREATE TABLE IF NOT EXISTS runtime_provider_health (
       id TEXT PRIMARY KEY,
@@ -859,8 +862,18 @@ export function recordRuntimeCredentialFailure(
   ensureRuntimeCredentialTables();
   const credential = getRuntimeCredential(credentialId);
   if (!credential) throw new Error(`Runtime credential not found: ${credentialId}`);
+  // Structured/header resets must respect the same horizon as textual notices.
+  // Preserve the refusal, but never display an invalid date or pin the slot indefinitely.
+  if (
+    isAccountWindow(signal) &&
+    signal.resetAt !== undefined &&
+    (!Number.isFinite(signal.resetAt) || signal.resetAt > now + MAX_RESET_HORIZON_MS)
+  ) {
+    signal = { ...signal, resetAt: undefined, retryAfterMs: undefined };
+  }
   const nextStatus = statusForFailure(credential, signal);
-  const cooldownUntil = signal.scope === "provider" ? undefined : cooldownUntilForFailure(signal, now);
+  const cooldownUntil =
+    signal.scope === "provider" && signal.kind === "rate_limited" ? undefined : cooldownUntilForFailure(signal, now);
   const providerHealth = providerHealthForSignal(signal, now);
 
   executeWrite(
@@ -953,9 +966,7 @@ export function recordRuntimeCredentialFailure(
       // Only a proven account/credential constraint permits an automatic slot change.
       // The synthetic hourly recheck is never the provider's promised reset.
       if (
-        signal.confidence === "high" &&
-        (signal.scope === "account" || signal.scope === "credential") &&
-        (signal.kind === "quota_exhausted" || signal.kind === "rate_limited") &&
+        isAccountWindow(signal) &&
         cooldownUntil !== undefined &&
         cooldownUntil > now &&
         signal.retryableByCredential

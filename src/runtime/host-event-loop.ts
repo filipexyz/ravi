@@ -60,7 +60,7 @@ import {
   inactivityRecoveryCompletionHasProgress,
 } from "./inactivity-recovery-checkpoint.js";
 import { piContextSaturationUserNotice, readPiContextSaturationNotice } from "./pi-context-saturation.js";
-import { classifyRuntimeCredentialFailure } from "./credential-classifier.js";
+import { classifyRuntimeCredentialFailure, isAccountWindow } from "./credential-classifier.js";
 import {
   decideProviderCapacityRetry,
   PROVIDER_CAPACITY_EXHAUSTED_MESSAGE,
@@ -4861,10 +4861,8 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
             undefined,
           );
         const accountLimit =
-          credentialFailureSignal?.confidence === "high" &&
-          (credentialFailureSignal.scope === "account" || credentialFailureSignal.scope === "credential") &&
-          (credentialFailureSignal.kind === "quota_exhausted" ||
-            (credentialFailureSignal.kind === "rate_limited" && credentialFailureSignal.resetAt !== undefined)) &&
+          !!credentialFailureSignal &&
+          isAccountWindow(credentialFailureSignal) &&
           streaming.currentRuntimeCredential?.authMethod !== "model-broker" &&
           !!streaming.currentRuntimeCredential;
         const capacityDecision =

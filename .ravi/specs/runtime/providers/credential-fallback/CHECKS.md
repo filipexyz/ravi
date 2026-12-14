@@ -152,6 +152,18 @@ Run the focused credential-reset-time and session-trace files in the isolated ru
 | Provider reset provenance | A synthetic hourly recheck appears as a confirmed return time |
 | Replay authority before restart | A started tool, modified input or event-only fence hides an uncertain failure |
 | Cohort marker and successor retention | First input loses isolation or the second disappears |
-| Cold recovery on changed credentials | Root or child attempts resume, forks or omits the saved decision |
+| Reuse an incompatible credential binding | The root or child cold start with changed fingerprints loses bounded history or attempts resume |
+| Bypass the idle check on ordinary after-response dispatch | The positive sibling rejection case keeps the idle handle or loses the original prompt |
+| Ignore live ownership, managed slot, approval, activity, abort, pending IDs, crash, tool or background work | credential-wait-dispatcher observes shutdown, episode creation or loss of queued input in a protected case |
+| Skip routing revalidation | An approval arriving during preflight no longer protects the live handle. A reset must also prevent retirement |
+| Omit launcher hold persistence | The real launcher leaves held false or loses the rejecting turn's provider reset |
+| Publish on every start, or on internal, cron, sentinel, done or replaced handles | The launcher response count, target or generation differs |
+| Omit success cleanup | The event loop retains the old generation and prevents an independent switch claim |
+| Consume failed-turn attention before hold | The pending child publishes before its launcher decision |
+| Reuse one generation across owners | A second model or agent replaces an existing claim or deadline |
+| Treat synthetic throttle as an account window | A minute recheck permits retirement without a provider reset |
+| Allow a later input to select the retained envelope | session-dispatcher observes the wrong destination, authority, barrier or text |
+
+These are observable counterexamples, not a record of executed source mutations. The changed-fingerprint fixture does not isolate the compatible-key or parent-fork predicates. Replay fixtures exercise tool, mutation and uncertainty fences without isolating every interruption, supersession, trace-ID or empty-input predicate. Concurrent guards can also reject the same input.
 
 Inspect the adapter's delivery receipt separately from provider attempts. For a held child verify a single parent notice, no generic terminal outcome per new message, and an independent claim after a successful recovery. Distinguish static mutation predictions from executed mutant runs.

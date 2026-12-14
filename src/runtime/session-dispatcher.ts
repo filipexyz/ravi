@@ -1784,13 +1784,37 @@ export class RuntimeSessionDispatcher {
       existing = this.streamingSessions.get(sessionName);
     }
 
+    // Ordinary after_response input normally goes straight to the live
+    // queue. An idle handle on a rejected account must reach preflight too.
+    // This first read grants no authority to retire anything after the await.
+    const idleQuotaSlot = (live: RuntimeHostStreamingSession) => {
+      const slot = live.currentRuntimeCredential;
+      if (
+        !slot ||
+        slot.authMethod === "model-broker" ||
+        !sessionEntry ||
+        sessionEntry.sessionKey !== live.sessionKey ||
+        sessionEntry.agentId !== live.agentId ||
+        live.agentId !== agent.id ||
+        live.queryHandle.provider !== requestedProvider ||
+        !this.isReclaimableForStart(sessionName, live) ||
+        live.pendingAbort ||
+        live.currentTurnPendingIds?.length ||
+        live.currentCrashRecoveryAttemptId ||
+        !activeQuotaWindow(slot.credentialId) ||
+        turnHasOpenApprovalRequest(sessionName, live)
+      )
+        return;
+      return slot;
+    };
     if (
       existing &&
       (shouldDeferSavedProviderChange(existing) ||
-        shouldQueuePromptOnLiveSession(sessionName, existing, prompt, agent.id, sessionRuntimeProviderOverride, {
-          provider: requestedProvider,
-          revision: sessionEntry?.runtimeProviderConfigRevision ?? 0,
-        }))
+        (!idleQuotaSlot(existing) &&
+          shouldQueuePromptOnLiveSession(sessionName, existing, prompt, agent.id, sessionRuntimeProviderOverride, {
+            provider: requestedProvider,
+            revision: sessionEntry?.runtimeProviderConfigRevision ?? 0,
+          })))
     ) {
       await this.enqueuePromptOnLiveSession(sessionName, existing, prompt, {
         sessionEntry: sessionEntry ?? undefined,
@@ -1837,28 +1861,15 @@ export class RuntimeSessionDispatcher {
         if (live.agentId === agent.id && live.queryHandle.provider === requestedProvider) {
           // A sibling session can use up a shared account. Retire only a fully
           // idle handle; active input, approvals and in-flight tools keep ownership.
-          const slot = live.currentRuntimeCredential;
-          if (
-            !slot ||
-            slot.authMethod === "model-broker" ||
-            !sessionEntry ||
-            !this.isReclaimableForStart(sessionName, live) ||
-            live.pendingAbort ||
-            turnHasOpenApprovalRequest(sessionName, live) ||
-            live.currentTurnPendingIds?.length ||
-            live.currentCrashRecoveryAttemptId ||
-            !activeQuotaWindow(slot.credentialId) ||
-            !beginQuotaEpisode(
-              {
-                sessionKey: sessionEntry.sessionKey,
-                agentId: agent.id,
-                runtimeProvider: requestedProvider,
-                model: live.currentModel,
-              },
-              slot.credentialId,
-            )
-          )
-            return false;
+          const slot = idleQuotaSlot(live);
+          if (!slot || modelBrokerPlan) return false;
+          const owner = {
+            sessionKey: live.sessionKey,
+            agentId: live.agentId,
+            runtimeProvider: requestedProvider,
+            model: live.currentModel,
+          };
+          if (!beginQuotaEpisode(owner, slot.credentialId)) return false;
           restartReason = "runtime_credential_limit";
         }
         log.info("Streaming: restarting session after runtime identity change", {

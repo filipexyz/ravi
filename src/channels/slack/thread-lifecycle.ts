@@ -1,4 +1,4 @@
-import { acknowledgeQuotaParent, heldQuotaNotice } from "../../runtime/credential-episode.js";
+import { acknowledgeQuotaParent, heldQuotaNotice, quotaRestartPending } from "../../runtime/credential-episode.js";
 import { slackThreadRuntimeLabel, reconcileQueuedRoots, rootIssueFor } from "./thread-root.js";
 import type { RootIssue } from "../../threads/root-outcome.js";
 export { slackThreadRuntimeLabel } from "./thread-root.js";
@@ -136,7 +136,7 @@ import { RETAINED_START_TTL_MS } from "../../runtime/start-admission-resume.js";
 import { deriveSessionQueueState, indexSessionQueueSources } from "../../runtime/session-queue-state.js";
 import { classifyAbortRecovery } from "../../runtime/recovery-classification.js";
 import { getThreadRecoveryExhausted, THREAD_NOTICE_CAUSE_DEDUPE_MS } from "./thread-turn-health.js";
-import { observeThreadTurn } from "./thread-turn-health.js";
+import { observeThreadTurn, THREAD_UNRECOVERED_ABORT_GRACE_MS } from "./thread-turn-health.js";
 import { listHandoffs } from "../../handoffs/store.js";
 import {
   fallbackOrigin,
@@ -772,6 +772,18 @@ async function reconcileThreadTurnHealth(dependencies: SlackThreadLifecycleDepen
         continue;
       // An automation run's thread needs no notice: the core returns the run's outcome to its parent.
       if (isChildRunSurfaceRef(record.requestId)) continue;
+      // Wait for the launcher to distinguish a restart from an actual hold.
+      // No claim is consumed here. A stalled launcher gets the normal grace only.
+      if (health.reason === "failed") {
+        const failed = getLatestSessionTurn(record.childSessionKey);
+        if (
+          failed?.turnId === health.turnId &&
+          failed.completedAt != null &&
+          now - failed.completedAt < THREAD_UNRECOVERED_ABORT_GRACE_MS &&
+          quotaRestartPending(record.childSessionKey, health.turnId, now)
+        )
+          continue;
+      }
       claimId = claimThreadTurnNotice(requestId, health.turnId, now);
       if (!claimId) continue;
       // Fence a concurrent close/reopen/new turn before publishing the observation.

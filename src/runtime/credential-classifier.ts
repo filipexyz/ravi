@@ -291,6 +291,15 @@ function classifyKind(input: {
   return { kind: "unknown", confidence: "low", scope: "unknown" };
 }
 
+/** The host and the credential store must agree before a peer can retire a session. */
+export function isAccountWindow(signal: RuntimeCredentialFailureSignal): boolean {
+  return (
+    signal.confidence === "high" &&
+    (signal.scope === "account" || signal.scope === "credential") &&
+    (signal.kind === "quota_exhausted" || (signal.kind === "rate_limited" && signal.resetAt !== undefined))
+  );
+}
+
 function isRetryableByCredential(kind: RuntimeCredentialFailureKind, scope: RuntimeCredentialFailureScope): boolean {
   if (kind === "rate_limited" || kind === "quota_exhausted" || kind === "billing_blocked" || kind === "auth_invalid") {
     return scope !== "request" && scope !== "provider";

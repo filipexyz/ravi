@@ -1,3 +1,4 @@
+import { beginQuotaEpisode, quotaEpisode, claimQuotaSwitch } from "./credential-episode.js";
 import { bootstrapBinding, CancelledBootstrapInput } from "./message-types.js";
 import { capabilitySetHash } from "../permissions/source/canonical.js";
 import { resolveRuntimeContext } from "./context-registry.js";
@@ -8351,6 +8352,38 @@ describe("runtime session trace instrumentation", () => {
     );
     expect(stashedMessages.size).toBe(0);
     expect(restarts).toEqual([]);
+  });
+
+  it("ends the episode on an owned turn success and permits a fresh notice on the next rejection", async () => {
+    const prior = seedRuntimeCredentialAttempt("rcred_first");
+    const owner = { sessionKey: SESSION_KEY, agentId: AGENT_ID, runtimeProvider: PROVIDER, model: MODEL };
+    const reject = (turn: string) => {
+      recordRuntimeCredentialFailure(prior.credentialId, {
+        runtimeProvider: PROVIDER,
+        scope: "account",
+        source: "sdk-error",
+        kind: "quota_exhausted",
+        retryableByCredential: true,
+        confidence: "high",
+        resetAt: Date.now() + 60_000,
+      });
+      return beginQuotaEpisode(owner, prior.credentialId, turn)!;
+    };
+    const first = reject("first");
+    const peer = seedRuntimeCredentialAttempt("rcred_second");
+    expect(claimQuotaSwitch(first.episode, peer.credentialId)).toBe(true);
+    const streaming = makeStreamingSession({ quotaEpisodeId: first.episode, currentRuntimeCredential: peer });
+    seedAdapterTrace(streaming, "resumed");
+    await runTraceLoop(
+      streaming,
+      makeRuntimeSession([{ type: "assistant.message", text: "Resolved" }, makeClaudeTurnComplete("answered")]),
+    );
+    expect(getSessionTurn("resumed")?.status).toBe("complete");
+    expect(quotaEpisode(owner)).toBeNull();
+    expect(streaming.quotaEpisodeId).toBeUndefined();
+    const next = reject("second");
+    expect(next.episode).not.toBe(first.episode);
+    expect(claimQuotaSwitch(next.episode, peer.credentialId)).toBe(true);
   });
 
   it.each(["safe", "tool", "mutated", "uncertain"] as const)(

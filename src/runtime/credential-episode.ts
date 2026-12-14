@@ -61,7 +61,7 @@ export function beginQuotaEpisode(owner: QuotaOwner, slot: string, turnId?: stri
           db.run("UPDATE runtime_credential_episodes SET turn_id=?,held=0 WHERE episode=?", [turnId, previous.episode]);
       } else {
         db.run(
-          `INSERT OR REPLACE INTO runtime_credential_episodes
+          `INSERT INTO runtime_credential_episodes
         (session_key,agent_id,provider,model,episode,turn_id,first_slot,expires_at,provider_reset)
         VALUES(?,?,?,?,?,?,?,?,?)`,
           [...key(owner), randomUUID(), turnId ?? null, slot, now + RETAINED_REQUEST_TTL_MS, window.provider_reset],
@@ -92,6 +92,14 @@ export function finishQuotaEpisode(id: string) {
 
 export function acknowledgeQuotaParent(episode: string) {
   getDb().run("UPDATE runtime_credential_episodes SET parent_notified=1 WHERE episode=?", [episode]);
+}
+
+/** Between failure and a replacement start there is no terminal outcome to publish yet. */
+export function quotaRestartPending(sessionKey: string, turnId: string, now: number) {
+  ensureRuntimeCredentialTables();
+  return !!getDb()
+    .query("SELECT 1 FROM runtime_credential_episodes WHERE session_key=? AND turn_id=? AND held=0 AND expires_at>?")
+    .get(sessionKey, turnId, now);
 }
 
 export function heldQuotaNotice(sessionKey: string, turnId: string, now = Date.now()) {

@@ -15,6 +15,7 @@ import { createContact } from "../../contacts.js";
 import { accessActorFromTurn } from "../../access/actor.js";
 import { resolveConnectorTurn } from "../../link/connector-turn.js";
 import { recordSessionEvent, upsertSessionTurn } from "../../session-trace/session-trace-db.js";
+import { markQuotaHeld } from "../../runtime/credential-episode.js";
 import { ensureRuntimeCredentialTables } from "../../runtime/credential-store.js";
 import { recordTerminalTurnTrace } from "../../session-trace/runtime-trace.js";
 import { markThreadParentReturn } from "./thread-parent-return.js";
@@ -290,13 +291,13 @@ describe("Slack thread lifecycle", () => {
           turnId,
           status: "failed",
           eventType: "turn.failed",
-          completedAt: startedAt + 3000,
+          completedAt: now - 100,
         });
         ensureRuntimeCredentialTables();
         getDb().run(
           `INSERT INTO runtime_credential_episodes
          (session_key,agent_id,provider,model,episode,turn_id,first_slot,expires_at,provider_reset,held)
-         VALUES (?,?,'claude','opus','fixture',?,'slot',?,?,1)`,
+         VALUES (?,?,'claude','opus','fixture',?,'slot',?,?,0)`,
           [child.sessionKey, child.agentId, turnId, now + 3600000, now + 600000],
         );
       }
@@ -305,6 +306,11 @@ describe("Slack thread lifecycle", () => {
         sent.push(payload as unknown as RuntimeLaunchPrompt);
       });
       const tick = () => reconcileSlackThreadLifecycle({ ...deps, publishPrompt, now: () => now });
+      if (kind === "quota") {
+        expect((await tick()).failures).toBe(0);
+        expect(sent).toHaveLength(0);
+        markQuotaHeld("fixture", now + 600000);
+      }
       expect((await tick()).failures).toBe(0);
       await tick();
       if (kind === "quota") {
