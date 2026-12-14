@@ -25,6 +25,22 @@
   does not reach the operator, also when the owner has a chat. Run the files
   separately if module mocks are shared.
 
+## Unproven Ownership MUST Hold, Not Disable
+
+- `bun test src/link/connector-turn.test.ts` MUST prove the three verdicts: an owner that
+  is `operator` or bound to the active user is `operator`; an agent, `unknown`, NULL or a
+  contact bound to another user is `not-operator`; no readable binding, no active login and a
+  throwing reader are `unproven` with their reason, and `cronOwnerActsAsOperator` is false for
+  all of them.
+- `bun test src/cron/runner.test.ts` MUST prove an `unproven` shell job stays enabled, does
+  not execute, records no run and sends no notice (also with a readable login and a missing
+  binding); that a due one is pushed back at least 5 minutes at load and runs once the owner
+  is proven; and that the contact-owned `not-operator` cases above still disable and notify.
+- `bun test src/cron/cron-db.test.ts` MUST prove `dbDeferShellJobForOwner` moves only a due,
+  enabled shell job of the same owner, only later, and leaves past outcomes alone.
+- `bun test src/cli/commands/cron-commands.test.ts` MUST show an enabled `unproven` job as
+  `owner-unproven` with `ownershipError: CRON_SHELL_OWNER_UNPROVEN` without mutating rows.
+
 ## Distant Jobs MUST NOT Overflow The Timer
 
 - `bun test src/cron/runner.test.ts` MUST prove a job more than 2,147,483,647 ms

@@ -701,6 +701,31 @@ describe("CronCommands JSON list target resolution", () => {
     expect(tr.state).toBe("ok");
   });
 
+  it("shows an enabled shell job whose owner could not be checked as owner-unproven, not as invalid", async () => {
+    const base = cronJobs[0]!;
+    // A contact owner with no active login and no readable binding is neither shown to be the operator nor not.
+    cronJobs = [
+      { ...base, id: "unproven-shell", executionType: "shell", ownerPrincipal: "contact:c_unbound", enabled: true },
+    ];
+    const payload = await captureJson(async () => new CronCommands().list(true));
+    const items = payload.items as Array<Record<string, unknown>>;
+    expect(items.find((job) => job.id === "unproven-shell")).toMatchObject({
+      enabled: true,
+      ownershipError: "CRON_SHELL_OWNER_UNPROVEN",
+      runsAsOperator: false,
+    });
+    const lines: string[] = [];
+    const originalLog = console.log;
+    console.log = (...args: unknown[]) => lines.push(args.join(" "));
+    try {
+      new CronCommands().list();
+    } finally {
+      console.log = originalLog;
+    }
+    expect(lines.find((line) => line.includes("unproven-shell"))).toContain("owner-unproven");
+    expect(cronJobs[0]!.enabled).toBe(true);
+  });
+
   it("distinguishes invalid shell ownership from operator shell and agent jobs in list", async () => {
     const base = cronJobs[0]!;
     cronJobs = [
