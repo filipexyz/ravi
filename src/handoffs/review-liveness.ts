@@ -114,10 +114,19 @@ export interface ReviewEvidence {
   /** Latest launch only, scoped to this attempt. No raw error or credential identifier. */
   startFailure?: {
     at: number;
-    reason: "held" | "credential" | "start" | "obsolete";
+    reason: "held" | "credential" | "start" | "obsolete" | "expired";
     agentRestricted?: boolean;
     quotaExhausted?: boolean;
   };
+}
+
+export function reviewEndEvidence(
+  requestId: string,
+  event?: { timestamp: number; status: string | null; payloadJson?: unknown },
+): ReviewEvidence["startFailure"] {
+  if (!event || (event.status !== "obsolete" && event.status !== "expired")) return;
+  if ((event.payloadJson as { requestId?: unknown } | null)?.requestId !== requestId) return;
+  return { at: event.timestamp, reason: event.status };
 }
 
 export function reviewStartFailure(event?: {
@@ -127,7 +136,6 @@ export function reviewStartFailure(event?: {
   error?: string | null;
 }): ReviewEvidence["startFailure"] {
   if (!event) return;
-  if (event.status === "obsolete") return { at: event.timestamp, reason: "obsolete" };
   if (event.status !== "failed") return;
   const payload = event.payloadJson as Record<string, unknown> | null;
   // An existing credential wait may predate the trace field. Guard its resume without discarding a live request.
@@ -176,9 +184,13 @@ export function decideReviewLiveness(input: {
   if (finished) return { state: "concluded" };
   const turn = evidence.turn;
   const failure = evidence.startFailure;
-  if (input.kind === "review" && !turn && failure && failure.at >= input.createdAt) {
+  if (input.kind === "review" && failure && failure.at >= input.createdAt) {
     if (failure.reason === "obsolete")
       return { state: "terminal", cause: "pedido de revisão superado antes da retomada" };
+    if (failure.reason === "expired")
+      return { state: "terminal", cause: "o pedido de revisão expirou enquanto aguardava acesso" };
+  }
+  if (input.kind === "review" && !turn && failure && failure.at >= input.createdAt) {
     if (failure.reason !== "start") {
       const waiting = failure.reason === "held" && input.now - failure.at < RETAINED_REQUEST_TTL_MS;
       const causes = [

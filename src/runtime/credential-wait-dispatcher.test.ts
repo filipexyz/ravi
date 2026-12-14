@@ -5,6 +5,7 @@ import { reviewThreadKey } from "../handoffs/review-dispatch.js";
 import * as launcher from "./session-launcher.js";
 import type { ReviewResumePorts } from "../handoffs/review-resume.js";
 import { writeCachedActorBinding } from "../cloud-auth/actor-bindings.js";
+import { getUserMessagesAfterMessageId } from "../db.js";
 import { configStore } from "../config-store.js";
 import { createContact } from "../contacts.js";
 import { nats } from "../nats.js";
@@ -215,8 +216,9 @@ describe("a session whose start finds the credential pool empty", () => {
     dispatcher.stopPoolReclaimer();
   });
 
-  function heldDispatcher(reviewResume?: ReviewResumePorts) {
+  function heldDispatcher(reviewResume?: ReviewResumePorts, now?: () => number) {
     return new RuntimeSessionDispatcher({
+      now,
       reviewResume: reviewResume && {
         ...reviewResume,
         threadStart: (prompt) =>
@@ -377,6 +379,85 @@ describe("a session whose start finds the credential pool empty", () => {
       dispatcher.stopPoolReclaimer();
     }
   });
+
+  for (const scenario of ["expiry", "redelivery", "follow-up"]) {
+    it(`reconciles a held review on ${scenario} without losing ordinary messages`, async () => {
+      const id = exhaustedClaudeCredential();
+      const sha = "c".repeat(40);
+      const binding = {
+        requestId: reviewThreadKey({ repo: "o/r", pr: 1484, sha }),
+        parentSessionKey: "parent",
+        childSessionKey: SESSION_KEY,
+        eventType: "thread.created",
+      };
+      const review = { prompt: "held review", source: SOURCE, _slackThreadLifecycle: binding };
+      let now = Date.now();
+      let closed = false;
+      let reads = 0;
+      const dispatcher = heldDispatcher(
+        {
+          readThread: () => ({
+            ...binding,
+            status: closed ? "closed" : "open",
+            createdAt: 1,
+            initialPrompt: `Revisão independente: o/r #1484 @ ccccccc\n- SHA a revisar: ${sha}`,
+          }),
+          requestIdForKey: (_, key) => key,
+          followedRepositories: () => new Set(["o/r"]),
+          readPull: async () => {
+            reads++;
+            if (scenario === "follow-up" && reads === 1) throw new Error("read timed out");
+            if (scenario === "redelivery") {
+              closed = true;
+              const stash = dispatcher.stashedMessages.get("main")!;
+              stash.push(createQueuedRuntimeUserMessage(review), createQueuedRuntimeUserMessage({ prompt: "sibling" }));
+            }
+            return { state: "open", headSha: sha };
+          },
+        },
+        () => now,
+      );
+      try {
+        await dispatcher.handlePromptImmediate("main", review);
+        const start = spyOn(launcher, "startRuntimeSession").mockResolvedValue();
+        if (scenario === "expiry") {
+          now = dispatcher.stashedMessages.get("main")![0]!.queuedAt! + 241 * 60_000;
+          expect(await dispatcher.credentialWaiter.check("main")).toBe("released");
+          expect(listRecentSessionEventsByType(SESSION_KEY, "review.start.ended")[0]).toMatchObject({
+            status: "expired",
+            payloadJson: { requestId: binding.requestId },
+          });
+          expect(start).not.toHaveBeenCalled();
+          return;
+        }
+        resetRuntimeCredentialHealth(id);
+        if (scenario === "redelivery") {
+          expect(await dispatcher.credentialWaiter.check("main")).toBe("waiting");
+        } else {
+          await dispatcher.handlePromptImmediate("main", { prompt: "sibling", source: SOURCE });
+        }
+        expect(start).not.toHaveBeenCalled();
+        expect(await dispatcher.credentialWaiter.check("main")).toBe("resumed");
+        expect(start).toHaveBeenCalledTimes(1);
+        const resumed = start.mock.calls[0]![0].prompt;
+        expect(resumed.prompt).toContain("sibling");
+        if (scenario === "redelivery") {
+          expect(resumed.prompt).not.toContain("held review");
+          expect(listRecentSessionEventsByType(SESSION_KEY, "review.start.ended")[0]).toMatchObject({
+            status: "obsolete",
+            payloadJson: { requestId: binding.requestId },
+          });
+        } else {
+          expect(resumed.prompt).toContain("held review");
+          expect(
+            getUserMessagesAfterMessageId("main", 0, 10).filter((row) => row.content.includes("sibling")),
+          ).toHaveLength(1);
+        }
+      } finally {
+        dispatcher.stopPoolReclaimer();
+      }
+    });
+  }
 
   for (const status of ["closed", "open"]) {
     it(`checks a ${status} review already held before credentials return`, async () => {

@@ -345,6 +345,61 @@ describe("Slack thread lifecycle", () => {
     expect(sent.join(" ")).not.toContain("revisão substituída");
   });
 
+  for (const status of ["obsolete", "expired"]) {
+    it(`keeps an ${status} review terminal across a new start in its session`, async () => {
+      dbCreateAgent({ id: "ravi", cwd: "/tmp/ravi" });
+      const sha = "a".repeat(40);
+      const target = { repo: "filipexyz/ravi", pr: 1484, sha };
+      const fixture = seedPendingCreation({
+        requestId: slackThreadRequestIdForKey("ravi-parent", reviewThreadKey(target)),
+        initialPrompt: `Revisão independente: filipexyz/ravi #1484 @ aaaaaaa\nVOCÊ É A REVISORA desta PR\n- SHA a revisar: ${sha}`,
+      });
+      const deps = { publishPrompt: mock(async () => {}), publishEvent: mock(async () => {}) };
+      await finalizeSlackThreadCreation(fixture.requestId, deps);
+      const thread = getSlackThreadLifecycle(fixture.requestId)!;
+      const sessionKey = thread.childSessionKey!;
+      const timestamp = thread.createdAt + 240 * 60_000;
+      recordSessionEvent({
+        sessionKey,
+        eventGroup: "runtime",
+        eventType: "runtime.start",
+        status: "failed",
+        timestamp: timestamp - 60 * 60_000,
+        payloadJson: { credentialHold: true },
+      });
+      recordSessionEvent({
+        sessionKey,
+        eventGroup: "runtime",
+        eventType: "review.start.ended",
+        status,
+        timestamp,
+        payloadJson: { requestId: fixture.requestId },
+      });
+      if (status === "obsolete") {
+        recordSessionEvent({
+          sessionKey,
+          eventGroup: "runtime",
+          eventType: "runtime.start",
+          status: "starting",
+          timestamp: timestamp + 1,
+        });
+        upsertSessionTurn({
+          sessionKey,
+          turnId: "sibling",
+          status: "failed",
+          startedAt: timestamp + 1,
+          updatedAt: timestamp + 2,
+          completedAt: timestamp + 2,
+        });
+      }
+      await reconcileSlackThreadLifecycle({ ...deps, now: () => timestamp + 60_000 });
+      const ended = getSlackThreadLifecycle(fixture.requestId)!;
+      expect(ended.status).toBe("closed");
+      expect(ended.closeResult).toContain(status === "obsolete" ? "superado" : "expirou");
+      expect(ended.closeResult).not.toContain("substituído");
+    });
+  }
+
   it("a review thread that never answers is retired, its parent told the real cause, and codex marked unhealthy", async () => {
     dbCreateAgent({ id: "ravi", cwd: "/tmp/ravi" });
     const sha = "a".repeat(40);

@@ -129,6 +129,7 @@ import {
   reviewBriefTarget,
   reconcileReviewLiveness,
   reviewStartFailure,
+  reviewEndEvidence,
   reviewFallbackKey,
   reviewThreadKind,
   type ReviewLivenessPorts,
@@ -474,9 +475,14 @@ function buildReviewLivenessPorts(
       const turn = getLatestSessionTurn(child);
       return {
         lastActivityAt: row.last,
-        startFailure: turn
-          ? undefined
-          : reviewStartFailure(listRecentSessionEventsByType(child, "runtime.start", { limit: 1 })[0]),
+        startFailure:
+          reviewEndEvidence(
+            record.requestId,
+            listRecentSessionEventsByType(child, "review.start.ended", { limit: 1 })[0],
+          ) ??
+          (turn
+            ? undefined
+            : reviewStartFailure(listRecentSessionEventsByType(child, "runtime.start", { limit: 1 })[0])),
         turn: turn ? { status: turn.status, completedAt: turn.completedAt } : null,
         hasVerdict: listHandoffs({ childSessionKey: child, includeClosed: true }).length > 0,
       };

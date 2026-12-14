@@ -369,16 +369,21 @@ export class RuntimeSessionDispatcher {
       const remaining = current.filter((item) => item !== message);
       if (remaining.length) this.stashedMessages.set(sessionName, remaining);
       else this.stashedMessages.delete(sessionName);
-      recordRuntimeTraceEvent({
-        sessionKey: start.childSessionKey,
-        sessionName,
-        eventType: "runtime.start",
-        eventGroup: "runtime",
-        status: "obsolete",
-        payloadJson: { reason: "review_obsolete" },
-      });
+      this.recordReviewEnd(sessionName, start, "obsolete");
     }
     return true;
+  }
+
+  private recordReviewEnd(sessionName: string, start: HeldThreadStart, status: "expired" | "obsolete"): void {
+    // This request ended, even if a sibling in this session starts a new runtime afterwards.
+    recordRuntimeTraceEvent({
+      sessionKey: start.childSessionKey,
+      sessionName,
+      eventType: "review.start.ended",
+      eventGroup: "runtime",
+      status,
+      payloadJson: { requestId: start.requestId },
+    });
   }
 
   private pendingStartTimeoutMs(): number {
@@ -433,6 +438,16 @@ export class RuntimeSessionDispatcher {
       expired: expired.length,
       kept: kept.length,
     });
+    // Write expiry before delivery can yield, fail or coalesce multiple notices for one chat.
+    const ports = this.options.reviewResume;
+    if (ports) {
+      for (const message of expired) {
+        const start = message.launchPrompt && ports.threadStart(message.launchPrompt);
+        if (!start || getSessionByName(sessionName)?.sessionKey !== start.childSessionKey) continue;
+        const state = heldReviewState(start, ports);
+        if (state !== "keep" && state !== "retry") this.recordReviewEnd(sessionName, start, "expired");
+      }
+    }
     const notifiedChats = new Set<string>();
     for (const message of expired) {
       const prompt = message.launchPrompt ?? { prompt: message.message.content };
@@ -1888,25 +1903,7 @@ export class RuntimeSessionDispatcher {
 
     if (!existing && this.pendingStartSessions.has(sessionName)) {
       log.info("Streaming: queueing while session start waits for runtime pool slot", { sessionName });
-      if (sessionEntry) {
-        updateRuntimeSessionMetadata(sessionEntry.sessionKey, prompt);
-      }
-      if (!prompt._resumeStashedMessages) {
-        saveMessage(
-          sessionName,
-          "user",
-          resolvePersistedUserText(prompt),
-          sessionEntry?.providerSessionId ?? sessionEntry?.sdkSessionId,
-          {
-            agentId: sessionEntry?.agentId ?? agent.id,
-            channel: prompt.source?.channel ?? prompt.context?.channelId,
-            accountId: prompt.source?.accountId ?? prompt.context?.accountId,
-            chatId: prompt.source?.chatId ?? prompt.context?.chatId,
-            sourceMessageId: prompt.source?.sourceMessageId ?? prompt.context?.messageId,
-            commands: prompt.commands,
-          },
-        );
-      }
+      persistQueuedPrompt(sessionName, prompt, sessionEntry, agent.id);
       const queued = daemonRestartMessages
         ? appendUniqueRuntimeMessagesToStash(sessionName, daemonRestartMessages, this.stashedMessages)
         : stashPromptForStartingSession(sessionName, prompt, this.stashedMessages);
@@ -1959,25 +1956,7 @@ export class RuntimeSessionDispatcher {
 
     if (!existing && this.startingSessions.has(sessionName)) {
       log.info("Streaming: queueing during cold start", { sessionName });
-      if (sessionEntry) {
-        updateRuntimeSessionMetadata(sessionEntry.sessionKey, prompt);
-      }
-      if (!prompt._resumeStashedMessages) {
-        saveMessage(
-          sessionName,
-          "user",
-          resolvePersistedUserText(prompt),
-          sessionEntry?.providerSessionId ?? sessionEntry?.sdkSessionId,
-          {
-            agentId: sessionEntry?.agentId ?? agent.id,
-            channel: prompt.source?.channel ?? prompt.context?.channelId,
-            accountId: prompt.source?.accountId ?? prompt.context?.accountId,
-            chatId: prompt.source?.chatId ?? prompt.context?.chatId,
-            sourceMessageId: prompt.source?.sourceMessageId ?? prompt.context?.messageId,
-            commands: prompt.commands,
-          },
-        );
-      }
+      persistQueuedPrompt(sessionName, prompt, sessionEntry, agent.id);
       const queued = daemonRestartMessages
         ? appendUniqueRuntimeMessagesToStash(sessionName, daemonRestartMessages, this.stashedMessages)
         : stashPromptForStartingSession(sessionName, prompt, this.stashedMessages);
@@ -2156,14 +2135,22 @@ export class RuntimeSessionDispatcher {
       if (ports && stash?.some((m) => m.launchPrompt && ports.threadStart(m.launchPrompt))) {
         // While this slot is reserved, new arrivals join the stash. Check here, not just on the timer:
         // a fresh prompt or a daemon restart can also cause the launcher to drain held work.
+        // Check the actual launch batch after the read. A redelivery can append in place.
+        const snapshot = new Set(stash);
         let ready = false;
         try {
-          ready = await this.reconcileHeldReviews(sessionName, true);
+          const checked = await this.reconcileHeldReviews(sessionName, true);
+          const current = this.stashedMessages.get(sessionName) ?? [];
+          ready =
+            checked && !current.some((m) => !snapshot.has(m) && m.launchPrompt && ports.threadStart(m.launchPrompt));
         } catch (error) {
           log.warn("Could not verify held review before launch", { sessionName, error });
         }
         if (!ready) {
-          if (!prompt._resumeStashedMessages) stashPromptForStartingSession(sessionName, prompt, this.stashedMessages);
+          if (!prompt._resumeStashedMessages) {
+            persistQueuedPrompt(sessionName, prompt, getSessionByName(sessionName), prompt._agentId);
+            stashPromptForStartingSession(sessionName, prompt, this.stashedMessages);
+          }
           if (options.credentialResume) throw new ReviewResumeDeferred();
           if (!this.credentialWaiter.has(sessionName)) {
             const session = getSessionByName(sessionName);
@@ -4034,6 +4021,33 @@ function getDebounceCompatibilityKey(prompt: RuntimeLaunchPrompt): string {
 
 function getMessageTargetKey(target: RuntimeMessageTarget): string {
   return [target.channel, target.accountId, target.chatId, target.threadId ?? ""].join(":");
+}
+
+function persistQueuedPrompt(
+  sessionName: string,
+  prompt: RuntimeLaunchPrompt,
+  sessionEntry: SessionEntry | null | undefined,
+  agentId?: string,
+): void {
+  if (sessionEntry) {
+    updateRuntimeSessionMetadata(sessionEntry.sessionKey, prompt);
+  }
+  if (!prompt._resumeStashedMessages) {
+    saveMessage(
+      sessionName,
+      "user",
+      resolvePersistedUserText(prompt),
+      sessionEntry?.providerSessionId ?? sessionEntry?.sdkSessionId,
+      {
+        agentId: sessionEntry?.agentId ?? agentId,
+        channel: prompt.source?.channel ?? prompt.context?.channelId,
+        accountId: prompt.source?.accountId ?? prompt.context?.accountId,
+        chatId: prompt.source?.chatId ?? prompt.context?.chatId,
+        sourceMessageId: prompt.source?.sourceMessageId ?? prompt.context?.messageId,
+        commands: prompt.commands,
+      },
+    );
+  }
 }
 
 export function stashPromptForStartingSession(
