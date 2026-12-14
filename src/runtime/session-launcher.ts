@@ -662,7 +662,11 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
       : undefined;
 
     if (credentialHold?.held && streamingSession.quotaEpisodeId && isRuntimeCredentialUnavailableError(err)) {
-      markQuotaHeld(streamingSession.quotaEpisodeId, err.outage.providerResetAt);
+      try {
+        markQuotaHeld(streamingSession.quotaEpisodeId, err.outage.providerResetAt);
+      } catch (error) {
+        log.warn("Could not record the quota notice for an existing hold", { sessionName, error });
+      }
     }
 
     log.error("Failed to start streaming session", {

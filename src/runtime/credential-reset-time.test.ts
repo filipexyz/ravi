@@ -232,7 +232,16 @@ describe("exhausted Claude credential recovers at the real reset", () => {
       createRuntimeCredential({ ...claudeCredential(label), priority: 100, ...policy });
     exhausted("primary");
     recordRuntimeCredentialSuccess("primary", observed + 1);
-    expect(activeQuotaWindow("primary", observed + 1)?.provider_reset).toBe(reset);
+    recordRuntimeCredentialFailure(
+      "primary",
+      classifyRuntimeCredentialFailure({
+        runtimeProvider: "claude",
+        httpStatus: 429,
+        message: "shared capacity",
+      }),
+      observed + 2,
+    );
+    expect(activeQuotaWindow("primary", observed + 3)?.provider_reset).toBe(reset);
     const begin = beginQuotaEpisode(owner, "primary", "physical-1", observed)!;
     const selection = {
       ...owner,

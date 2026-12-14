@@ -127,6 +127,16 @@ describe("formatRuntimeCredentialOutageMessage", () => {
     ).toBe("⚠️ Sua mensagem está na fila por até 4 horas. O limite deve ser liberado em cerca de 7 minutos.");
   });
 
+  it("only estimates a quota episode from the provider clock", () => {
+    const outage = { kind: "usage_limit" as const, nextRecheckAt: NOW + 60 * MIN, providerResetAt: undefined };
+    expect(formatRuntimeCredentialWaitNotice(4 * 60 * MIN, outage, NOW)).toBe(
+      formatRuntimeCredentialWaitNotice(4 * 60 * MIN, { kind: "usage_limit" }, NOW),
+    );
+    expect(
+      formatRuntimeCredentialWaitNotice(4 * 60 * MIN, { ...outage, providerResetAt: NOW + 7 * MIN }, NOW),
+    ).toContain("7 minutos");
+  });
+
   it("tells the person how long the held message waits", () => {
     expect(formatRuntimeCredentialWaitNotice(4 * 60 * MIN, { kind: "usage_limit" })).toBe(
       "⚠️ Sua mensagem está na fila por até 4 horas. Atingi o limite de uso do serviço de IA.",

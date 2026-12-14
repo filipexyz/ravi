@@ -789,22 +789,26 @@ async function reconcileThreadTurnHealth(dependencies: SlackThreadLifecycleDepen
         health.reason === "failed"
           ? describeFailedTurn(requestId, health.turnId, record.childSessionKey, record.childSessionName)
           : null;
-      // One notice per thread and cause: a provider that keeps failing makes a new turn each time, and the parent
-      // already knows. The turn is still marked noticed so it is not retried. The thread is told anyway: this
-      // dedupe is for the parent only, and the person looking at the thread must see every turn that died.
-      if (
-        failed?.cause &&
-        hasRecentThreadNoticeForCause(requestId, health.turnId, failed.cause, now - THREAD_NOTICE_CAUSE_DEDUPE_MS)
-      ) {
-        await publishThreadOutcome(record, health.turnId, health.reason!, failed, dependencies);
-        finishThreadTurnNotice(requestId, claimId, true, dependencies.now?.() ?? Date.now());
-        continue;
-      }
       // Same durable claim, parent authority and frozen payload as every
       // other attention notice. A retained request is not a dead turn.
       const quotaWait =
         health.reason === "failed" ? heldQuotaNotice(record.childSessionKey, health.turnId, now) : undefined;
-      if (quotaWait?.notified) {
+      // A prior publication still awaiting consumer admission must retry its
+      // frozen event. Suppress only another physical turn in this episode.
+      const frozenContext = frozenThreadAttentionCallerContextId(requestId, health.turnId);
+      if (quotaWait?.notified && !frozenContext) {
+        finishThreadTurnNotice(requestId, claimId, true, dependencies.now?.() ?? Date.now());
+        continue;
+      }
+      // One notice per thread and cause: a provider that keeps failing makes a new turn each time, and the parent
+      // already knows. The turn is still marked noticed so it is not retried. The thread is told anyway: this
+      // dedupe is for the parent only, and the person looking at the thread must see every turn that died.
+      if (
+        !quotaWait &&
+        failed?.cause &&
+        hasRecentThreadNoticeForCause(requestId, health.turnId, failed.cause, now - THREAD_NOTICE_CAUSE_DEDUPE_MS)
+      ) {
+        await publishThreadOutcome(record, health.turnId, health.reason!, failed, dependencies);
         finishThreadTurnNotice(requestId, claimId, true, dependencies.now?.() ?? Date.now());
         continue;
       }
@@ -821,9 +825,7 @@ async function reconcileThreadTurnHealth(dependencies: SlackThreadLifecycleDepen
           principal: resolveChannelLifecyclePrincipal("session.return", record.childSessionKey),
           // A notice frozen by an earlier pass already carries the authority it was prepared under; republishing it
           // must not need the turn's evidence again (session_events retention may have pruned it since).
-          callerContextId:
-            frozenThreadAttentionCallerContextId(requestId, health.turnId) ??
-            observedTurnCallerContextId(record.childSessionKey, health.turnId),
+          callerContextId: frozenContext ?? observedTurnCallerContextId(record.childSessionKey, health.turnId),
           payload: {
             prompt: buildSlackThreadParentNotice(record, "precisa de atenção.", "Estado", description),
             _agentId: parent.agentId,

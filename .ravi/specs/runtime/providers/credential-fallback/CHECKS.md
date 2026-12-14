@@ -145,9 +145,10 @@ Run the focused credential-reset-time and session-trace files in the isolated ru
 | --- | --- |
 | Five-hour provider signature | Replayed SDK fixture enters transient capacity instead of quota, losing the 23:30 UTC decision |
 | Recovery-only healthy requirement or agent/model/profile filtering | An unknown or unauthorized peer wins before the eligible slot exists |
-| Active-window fence on late success | A second handle clears the original rejection |
+| Active-window fence on late success or shared pressure | A second handle clears the original rejection |
 | Switch compare-and-set or parent receipt | Concurrent claims or reopening SQLite produces another notice |
 | Exact turn, owner or expiry match | An old turn, a different agent or an expired episode receives the hold |
+| Frozen parent attention retry | Pending publication never reaches its consumer in thread-lifecycle.test |
 | Provider reset provenance | A synthetic hourly recheck appears as a confirmed return time |
 | Replay authority before restart | A started tool, modified input or event-only fence hides an uncertain failure |
 | Cohort marker and successor retention | First input loses isolation or the second disappears |

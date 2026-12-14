@@ -154,6 +154,9 @@ export function formatRuntimeCredentialWaitNotice(
   now = Date.now(),
 ): string {
   const wait = personCredentialWaitNotice(ttlMs);
+  // A quota episode has its own provider clock. A synthetic recheck does
+  // not promise the account will actually be available at that time.
+  if ("providerResetAt" in outage) outage = { ...outage, nextRecheckAt: outage.providerResetAt };
   const reason = OUTAGE_REASON[outage.kind];
   const detail =
     reason === "usage_limit" && !outage.nextRecheckAt

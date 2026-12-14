@@ -4426,7 +4426,11 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
           }
         }
         if (streaming.quotaEpisodeId && ownsRuntimeSlot()) {
-          finishQuotaEpisode(streaming.quotaEpisodeId);
+          try {
+            finishQuotaEpisode(streaming.quotaEpisodeId);
+          } catch (error) {
+            log.warn("Could not expire the quota notice after success", { sessionName, error });
+          }
           streaming.quotaEpisodeId = undefined;
         }
         await recordRuntimeCredentialTurnSuccess(

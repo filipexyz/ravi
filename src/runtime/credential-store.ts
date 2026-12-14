@@ -866,6 +866,41 @@ export function recordRuntimeCredentialFailure(
   executeWrite(
     getDb(),
     (db) => {
+      if (providerHealth) {
+        db.prepare(
+          `
+          INSERT INTO runtime_provider_health (
+            id, runtime_provider, upstream_provider, model, scope, kind, cooldown_until, last_request_id, reason, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(id) DO UPDATE SET
+            kind = excluded.kind,
+            cooldown_until = excluded.cooldown_until,
+            last_request_id = excluded.last_request_id,
+            reason = excluded.reason,
+            updated_at = excluded.updated_at
+        `,
+        ).run(
+          providerHealth.id,
+          providerHealth.runtimeProvider,
+          providerHealth.upstreamProvider ?? null,
+          providerHealth.model ?? null,
+          providerHealth.scope ?? null,
+          providerHealth.kind,
+          providerHealth.cooldownUntil ?? null,
+          providerHealth.lastRequestId ?? null,
+          providerHealth.reason ?? null,
+          now,
+        );
+      }
+      if (signal.scope === "provider") {
+        // Shared pressure from an overlapping handle cannot replace an account reset.
+        if (
+          db
+            .query("SELECT 1 FROM runtime_credential_windows WHERE credential_id=? AND until_ms>?")
+            .get(credentialId, now)
+        )
+          return;
+      }
       db.prepare(
         `
         UPDATE runtime_credentials
@@ -931,32 +966,6 @@ export function recordRuntimeCredentialFailure(
           [credentialId, cooldownUntil, signal.resetAt ?? null],
         );
       }
-      if (providerHealth) {
-        db.prepare(
-          `
-          INSERT INTO runtime_provider_health (
-            id, runtime_provider, upstream_provider, model, scope, kind, cooldown_until, last_request_id, reason, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-          ON CONFLICT(id) DO UPDATE SET
-            kind = excluded.kind,
-            cooldown_until = excluded.cooldown_until,
-            last_request_id = excluded.last_request_id,
-            reason = excluded.reason,
-            updated_at = excluded.updated_at
-        `,
-        ).run(
-          providerHealth.id,
-          providerHealth.runtimeProvider,
-          providerHealth.upstreamProvider ?? null,
-          providerHealth.model ?? null,
-          providerHealth.scope ?? null,
-          providerHealth.kind,
-          providerHealth.cooldownUntil ?? null,
-          providerHealth.lastRequestId ?? null,
-          providerHealth.reason ?? null,
-          now,
-        );
-      }
     },
     { label: "runtime-credential-failure" },
   );
@@ -981,6 +990,11 @@ export function recordRuntimeCredentialLimitPressure(
   executeWrite(
     getDb(),
     (db) => {
+      // A pressure estimate is weaker evidence than a live account rejection.
+      if (
+        db.query("SELECT 1 FROM runtime_credential_windows WHERE credential_id=? AND until_ms>?").get(credentialId, now)
+      )
+        return;
       db.prepare(
         `
         UPDATE runtime_credentials
