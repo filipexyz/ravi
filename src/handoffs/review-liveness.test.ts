@@ -8,6 +8,8 @@ import {
   reconcileReviewLiveness,
   reviewFallbackKey,
   reviewIdentity,
+  reviewEndEvidence,
+  reviewStartFailure,
   reviewThreadKind,
   type ReviewEvidence,
   type ReviewThreadRecord,
@@ -133,6 +135,7 @@ describe("reviewer runtime configuration", () => {
 const evidence = (over: Partial<ReviewEvidence> = {}): ReviewEvidence => ({
   lastActivityAt: null,
   turn: null,
+  waitingForSlot: false,
   hasVerdict: false,
   ...over,
 });
@@ -148,13 +151,75 @@ describe("review liveness decision", () => {
     });
   });
 
+  it("a retained request that expired ends the wait even after a later held retry (CodeRabbit 4907131383)", () => {
+    const H = 60 * MIN;
+    const t0 = NOW - 5 * H;
+    const requestId = "req-1";
+    // A retry at t0+3h failed again and was held: on its own it would open a new 4 h window.
+    const heldRetry = {
+      timestamp: t0 + 3 * H,
+      status: "failed",
+      payloadJson: { credentialHold: true },
+    };
+    const expiredAt = { timestamp: t0 + 4 * H, status: "expired", payloadJson: { requestId } };
+    const input = { ...base, now: t0 + 4 * H + MIN, createdAt: t0 };
+    // Same precedence as the thread-lifecycle port: the request's own end event wins over the latest start.
+    const ended = reviewEndEvidence(requestId, expiredAt) ?? reviewStartFailure(heldRetry);
+    expect(decideReviewLiveness({ ...input, evidence: evidence({ startFailure: ended }) })).toEqual({
+      state: "terminal",
+      cause: "o pedido de revisão expirou enquanto aguardava acesso",
+    });
+    // Still held, no end event: the 4 h wait from the latest held start is unchanged.
+    const held = reviewEndEvidence(requestId, undefined) ?? reviewStartFailure(heldRetry);
+    expect(decideReviewLiveness({ ...input, evidence: evidence({ startFailure: held }) })).toMatchObject({
+      state: "waiting",
+    });
+    // An end event of another request is not evidence for this one.
+    expect(reviewEndEvidence(requestId, { ...expiredAt, payloadJson: { requestId: "req-2" } })).toBeUndefined();
+  });
+
+  it("keeps capacity and credential waits apart when both are observed before the first turn", () => {
+    const at = base.createdAt + MIN;
+    const decide = (startFailure: ReviewEvidence["startFailure"], waitingForSlot = true) =>
+      decideReviewLiveness({ ...base, evidence: evidence({ waitingForSlot, startFailure }) });
+    // Capacity alone, or a generic start failure now queued for a slot: the attempt is preserved (#1480).
+    expect(decide(undefined)).toEqual({ state: "ok" });
+    expect(decide({ at, reason: "start" })).toEqual({ state: "ok" });
+    expect(decide({ at, reason: "start" }, false)).toMatchObject({ state: "failed" });
+    // A credential hold keeps its own wait and notice even with a queued slot.
+    expect(decide({ at, reason: "held" })).toMatchObject({ state: "waiting" });
+    // A denial without a hold and request-level ends stay terminal: a slot cannot revive them.
+    expect(decide({ at, reason: "credential" })).toMatchObject({ state: "terminal" });
+    expect(decide({ at, reason: "obsolete" })).toMatchObject({ state: "terminal" });
+    expect(decide({ at, reason: "expired" })).toMatchObject({ state: "terminal" });
+  });
+
+  it("counts silence from admission and never excuses a started turn with a queued successor", () => {
+    const decide = (age: number, status = "running") =>
+      decideReviewLiveness({
+        ...base,
+        createdAt: NOW - 30 * MIN,
+        evidence: evidence({
+          waitingForSlot: true,
+          turn: { startedAt: NOW - age, status, completedAt: status === "running" ? null : NOW },
+        }),
+      });
+    expect(decide(8 * MIN - 1).state).toBe("ok");
+    expect(decide(8 * MIN).state).toBe("stalled");
+    expect(decide(MIN, "failed").state).toBe("failed");
+    expect(decide(MIN, "timeout").state).toBe("failed");
+  });
+
   it("a failed or timed-out turn without a verdict is dead at once, even inside the limit", () => {
     for (const status of ["failed", "timeout"]) {
       expect(
         decideReviewLiveness({
           ...base,
           createdAt: NOW - MIN,
-          evidence: evidence({ lastActivityAt: NOW - 20, turn: { status, completedAt: NOW - 10 } }),
+          evidence: evidence({
+            lastActivityAt: NOW - 20,
+            turn: { startedAt: NOW - 7 * MIN, status, completedAt: NOW - 10 },
+          }),
         }),
       ).toMatchObject({ state: "failed", cause: expect.stringContaining(status) });
     }
@@ -162,7 +227,8 @@ describe("review liveness decision", () => {
 
   it("an interrupted or aborted turn waits for its resume (a restart, a new message) before it counts as dead", () => {
     for (const status of ["interrupted", "aborted"]) {
-      const turn = (completedAt: number) => evidence({ lastActivityAt: NOW - MIN, turn: { status, completedAt } });
+      const turn = (completedAt: number) =>
+        evidence({ lastActivityAt: NOW - MIN, turn: { startedAt: NOW - 7 * MIN, status, completedAt } });
       expect(decideReviewLiveness({ ...base, createdAt: NOW - 2 * MIN, evidence: turn(NOW - 4 * MIN) })).toEqual({
         state: "ok",
       });
@@ -178,7 +244,10 @@ describe("review liveness decision", () => {
       decideReviewLiveness({
         ...base,
         createdAt: NOW - 40 * MIN,
-        evidence: evidence({ lastActivityAt, turn: { status: "running", completedAt: null } }),
+        evidence: evidence({
+          lastActivityAt,
+          turn: { startedAt: NOW - 40 * MIN, status: "running", completedAt: null },
+        }),
       });
     expect(working(NOW - 30_000)).toEqual({ state: "ok" });
     // It paused longer than a mute reviewer is allowed, but not longer than the quiet a working one gets.
@@ -192,7 +261,10 @@ describe("review liveness decision", () => {
     expect(
       decideReviewLiveness({
         ...base,
-        evidence: evidence({ hasVerdict: true, turn: { status: "failed", completedAt: NOW } }),
+        evidence: evidence({
+          hasVerdict: true,
+          turn: { startedAt: NOW - 7 * MIN, status: "failed", completedAt: NOW },
+        }),
       }),
     ).toEqual({ state: "concluded" });
   });
@@ -202,7 +274,10 @@ describe("review liveness decision", () => {
       decideReviewLiveness({
         ...base,
         kind: "smoke",
-        evidence: evidence({ lastActivityAt: NOW, turn: { status: "complete", completedAt: NOW } }),
+        evidence: evidence({
+          lastActivityAt: NOW,
+          turn: { startedAt: NOW - 7 * MIN, status: "complete", completedAt: NOW },
+        }),
       }),
     ).toEqual({ state: "concluded" });
     expect(decideReviewLiveness({ ...base, kind: "smoke", evidence: evidence() })).toMatchObject({ state: "stalled" });
@@ -278,7 +353,7 @@ function world(records: ReviewThreadRecord[], evidenceOf: Record<string, ReviewE
         initialPrompt: message,
         providerOverride: runtime.provider,
         modelOverride: runtime.model,
-        createdAt: NOW,
+        createdAt: ports.now(),
       });
       records.push(next);
       return { requestId: next.requestId };
@@ -301,6 +376,49 @@ function world(records: ReviewThreadRecord[], evidenceOf: Record<string, ReviewE
 }
 
 describe("review liveness reconciliation (full cycle with a fake provider)", () => {
+  it("a peer of the same SHA and lens that waits for access blocks the fallback of a silent sibling", async () => {
+    const silent = record();
+    const held = record({ createdAt: NOW - 20 * MIN });
+    const records = [silent, held];
+    const { ports, log } = world(records, {
+      [silent.requestId]: evidence(),
+      [held.requestId]: evidence({ startFailure: { at: NOW - 10 * MIN, reason: "held" } }),
+    });
+    await reconcileReviewLiveness(ports);
+    expect(log.opened).toHaveLength(0);
+    expect(log.notices.some((text) => text.includes("já existe outra revisão deste SHA e lente"))).toBe(true);
+  });
+  it("preserves both attempts across consecutive capacity windows, then exhausts them only on real failures", async () => {
+    const original = record({ createdAt: NOW });
+    const records = [original];
+    const signals: Record<string, ReviewEvidence> = {};
+    const { ports, log } = world(records, signals);
+    let now = NOW;
+    ports.now = () => now;
+    const tick = () => reconcileReviewLiveness(ports);
+    const quiet = { fallbacks: 0, notified: 0, failures: 0 };
+    for (const attempt of [0, 1]) {
+      const current = records[attempt]!;
+      signals[current.requestId] = evidence({ waitingForSlot: true });
+      const before = structuredClone(log);
+      for (const minute of [8, 16]) {
+        now = current.createdAt + minute * MIN;
+        expect(await tick()).toEqual(quiet);
+        expect(log).toEqual(before);
+        expect(ports.listLive()).toEqual([current]);
+      }
+      signals[current.requestId] = evidence({ turn: { status: "failed", startedAt: now, completedAt: now + 1 } });
+      now++;
+      expect(await tick()).toEqual({ fallbacks: 1 - attempt, notified: 1, failures: 0 });
+    }
+    expect(await tick()).toEqual(quiet);
+    expect(log.opened).toHaveLength(1);
+    expect(log.retired).toHaveLength(2);
+    expect(log.notices).toHaveLength(2);
+    expect(log.notices[1]).toContain("não abro uma terceira");
+    expect(ports.listLive()).toEqual([]);
+  });
+
   it("a provider that never answers: the same review reopens once on Sonnet, the parent hears why, codex is marked unhealthy", async () => {
     const dead = record();
     const w = world([dead], { [dead.requestId]: evidence() });
@@ -333,7 +451,7 @@ describe("review liveness reconciliation (full cycle with a fake provider)", () 
     const w = world([r], {
       [r.requestId]: evidence({
         lastActivityAt: NOW - 6 * MIN,
-        turn: { status: "interrupted", completedAt: NOW - 6 * MIN },
+        turn: { startedAt: NOW - 7 * MIN, status: "interrupted", completedAt: NOW - 6 * MIN },
       }),
     });
     const result = await reconcileReviewLiveness(w.ports);
@@ -408,6 +526,29 @@ describe("review liveness reconciliation (full cycle with a fake provider)", () 
     const result = await reconcileReviewLiveness(w.ports);
     expect(result).toMatchObject({ fallbacks: 0, failures: 1 });
     expect(w.log.notices[0]).toContain("não consegui");
+    expect(w.log.order).toEqual([`stop:${dead.requestId}`]);
+  });
+
+  it("without the requesting session a reopening is impossible: retired at once, the parent hears it once", async () => {
+    const dead = record({ initiatorSessionKey: undefined });
+    const w = world([dead], { [dead.requestId]: evidence() });
+    let attempts = 0;
+    const open = w.ports.openFallback;
+    w.ports.openFallback = async (input) => {
+      attempts++;
+      return open(input);
+    };
+    const first = await reconcileReviewLiveness(w.ports);
+    expect(first).toMatchObject({ fallbacks: 0, notified: 1, failures: 0 });
+    expect(attempts).toBe(0);
+    expect(w.log.order).toEqual([`stop:${dead.requestId}`, `retire:${dead.requestId}`]);
+    expect(w.log.notices).toHaveLength(1);
+    expect(w.log.notices[0]).toContain("não há sessão que pediu esta revisão");
+    expect(w.ports.listLive().map((r) => r.requestId)).not.toContain(dead.requestId);
+
+    const second = await reconcileReviewLiveness(w.ports);
+    expect(second).toMatchObject({ fallbacks: 0, notified: 0, failures: 0 });
+    expect(w.log.notices).toHaveLength(1);
   });
 
   it("a review that concluded marks its provider healthy; a Claude review writes no health", async () => {
@@ -426,7 +567,10 @@ describe("review liveness reconciliation (full cycle with a fake provider)", () 
     const ok = record({ initialPrompt: "Smoke de revisão: codex/gpt-6-astra\nResponda OK." });
     const dead = record({ initialPrompt: "Smoke de revisão: codex/gpt-6-astra\nResponda OK." });
     const w = world([ok, dead], {
-      [ok.requestId]: evidence({ lastActivityAt: NOW, turn: { status: "complete", completedAt: NOW } }),
+      [ok.requestId]: evidence({
+        lastActivityAt: NOW,
+        turn: { startedAt: NOW - 7 * MIN, status: "complete", completedAt: NOW },
+      }),
       [dead.requestId]: evidence(),
     });
     const result = await reconcileReviewLiveness(w.ports);
@@ -476,7 +620,10 @@ describe("review liveness reconciliation (full cycle with a fake provider)", () 
   it("a reviewer that only makes tool calls for 40 minutes is never replaced", async () => {
     const r = record({ createdAt: NOW - 40 * MIN });
     const w = world([r], {
-      [r.requestId]: evidence({ lastActivityAt: NOW - 20_000, turn: { status: "running", completedAt: null } }),
+      [r.requestId]: evidence({
+        lastActivityAt: NOW - 20_000,
+        turn: { startedAt: NOW - 40 * MIN, status: "running", completedAt: null },
+      }),
     });
     const result = await reconcileReviewLiveness(w.ports);
     expect(result).toMatchObject({ fallbacks: 0, notified: 0 });
@@ -611,5 +758,88 @@ describe("which threads are the runtime's own reviews", () => {
       requestedBy: "Luís",
     });
     expect(fallbackOrigin({})).toEqual({});
+  });
+});
+
+describe("review launch failure before a provider turn (#1484)", () => {
+  it("recognizes the observed failure without exposing diagnostics and lets a newer start supersede it", () => {
+    const failed = {
+      timestamp: NOW,
+      status: "failed",
+      error: "No managed runtime credential could be resolved for provider private-label",
+    };
+    expect(reviewStartFailure(failed)).toEqual({ at: NOW, reason: "held" });
+    expect(reviewStartFailure({ ...failed, payloadJson: { credentialHold: false } })).toEqual({
+      at: NOW,
+      reason: "credential",
+    });
+    expect(reviewStartFailure({ ...failed, status: "starting" })).toBeUndefined();
+    expect(reviewStartFailure({ ...failed, error: "unrelated" })).toEqual({ at: NOW, reason: "start" });
+  });
+  it("distinguishes agent scope from a quota limit even when both affect the same pool", () => {
+    for (const agentRestricted of [true, false])
+      for (const quotaExhausted of [true, false]) {
+        const startFailure = reviewStartFailure({
+          timestamp: NOW,
+          status: "failed",
+          payloadJson: {
+            credentialHold: true,
+            credentialAgentRestricted: agentRestricted,
+            credentialQuotaExhausted: quotaExhausted,
+          },
+        });
+        const result = decideReviewLiveness({
+          now: NOW,
+          createdAt: NOW - 50,
+          closed: false,
+          minutes: 8,
+          kind: "review",
+          evidence: evidence({ startFailure }),
+        });
+        expect(result.state).toBe("waiting");
+        if (result.state !== "waiting") throw new Error("Expected a held review");
+        expect(result.cause.includes("restrição de acesso")).toBe(agentRestricted);
+        expect(result.cause.includes("cota esgotada")).toBe(quotaExhausted);
+      }
+  });
+  it("keeps both credential holds past two 15-minute windows without replacing them or counting the error delivery", async () => {
+    const security = record({ initialPrompt: prompt("SEGURANÇA"), providerOverride: "claude", modelOverride: "opus" });
+    const correctness = record({
+      initialPrompt: prompt("CORREÇÃO E SPEC"),
+      providerOverride: "claude",
+      modelOverride: "sonnet",
+    });
+    const failed = evidence({ lastActivityAt: NOW - 100, startFailure: { at: NOW - 500, reason: "held" } });
+    const w = world([security, correctness], { [security.requestId]: failed, [correctness.requestId]: failed });
+    for (const minutes of [0, 15.5, 31]) {
+      w.ports.now = () => NOW + minutes * MIN;
+      await reconcileReviewLiveness(w.ports);
+    }
+    expect(w.log.order).toEqual([]);
+    expect(w.log.notices).toHaveLength(2);
+    expect(w.log.notices.every((n) => n.includes("runtime.start sem credencial"))).toBe(true);
+    w.ports.now = () => NOW + 241 * MIN;
+    await reconcileReviewLiveness(w.ports);
+    expect(w.log.retired).toHaveLength(2);
+    expect(w.log.opened).toHaveLength(0);
+  });
+
+  it("a replacement with no turn reports the credential block and never opens another reviewer", async () => {
+    const original = record();
+    const records = [original];
+    const ev: Record<string, ReviewEvidence> = { [original.requestId]: evidence() };
+    const w = world(records, ev);
+    await reconcileReviewLiveness(w.ports);
+    const replacement = records[1]!;
+    ev[replacement.requestId] = evidence({ startFailure: { at: NOW + 20, reason: "held" } });
+    w.ports.now = () => NOW + 16 * MIN;
+    await reconcileReviewLiveness(w.ports);
+    expect(w.log.notices.at(-1)).toContain("sem credencial");
+    expect(w.log.retired).toHaveLength(1);
+    ev[replacement.requestId] = evidence({ startFailure: { at: NOW + 17 * MIN, reason: "obsolete" } });
+    w.ports.now = () => NOW + 18 * MIN;
+    await reconcileReviewLiveness(w.ports);
+    expect(w.log.retired).toHaveLength(2);
+    expect(w.log.opened).toHaveLength(1);
   });
 });

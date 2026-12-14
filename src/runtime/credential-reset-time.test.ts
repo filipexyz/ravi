@@ -21,7 +21,26 @@ const WEEKLY_NOTICE =
   "Claude provider error (rate_limit): You've hit your weekly limit · resets 2pm (America/Sao_Paulo)";
 const HOUR = 60 * 60_000;
 
+// The Codex usage limit as it reached the ravi-salas channel on 14/12/2026 17:02:53Z.
+const CODEX_USAGE_LIMIT =
+  "You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 20th, 2026 10:16 AM.";
+const CODEX_INCIDENT_AT = Date.parse("2026-12-14T17:02:53.000Z");
+
 describe("provider reset time parsing", () => {
+  it("reads Codex 'try again at Dec 20th, 2026 10:16 AM' in the host zone, year included", () => {
+    expect(parseProviderResetTextEpochMs(CODEX_USAGE_LIMIT, CODEX_INCIDENT_AT, "America/Sao_Paulo")).toBe(
+      Date.parse("2026-12-20T13:16:00.000Z"),
+    );
+    expect(parseProviderResetTextEpochMs(CODEX_USAGE_LIMIT, CODEX_INCIDENT_AT, "UTC")).toBe(
+      Date.parse("2026-12-20T10:16:00.000Z"),
+    );
+    // An explicit year is not rolled forward, and a past dated year is refused rather than guessed.
+    expect(
+      parseProviderResetTextEpochMs("try again at Dec 1st, 2026 10:16 AM", CODEX_INCIDENT_AT, "UTC"),
+    ).toBeUndefined();
+    expect(parseProviderResetTextEpochMs("try again later", CODEX_INCIDENT_AT, "UTC")).toBeUndefined();
+  });
+
   it("reads 'resets 2pm (America/Sao_Paulo)' at 11:25 as 14:00 the same day, not +24 h", () => {
     expect(parseProviderResetTextEpochMs(WEEKLY_NOTICE, INCIDENT_AT, "UTC")).toBe(SAO_PAULO_14H);
   });

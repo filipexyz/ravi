@@ -3941,6 +3941,8 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
   ensureColumn(db, "slack_thread_wait_watch", "state_checked_at", "INTEGER");
   // Unchanged re-informs since the PR last changed; capped so a stuck wait is not told forever.
   ensureColumn(db, "slack_thread_wait_watch", "reinforms", "INTEGER NOT NULL DEFAULT 0");
+  // One claim per automatic review root, independent of transport retries and the close transaction.
+  ensureColumn(db, "slack_thread_lifecycle", "review_start_claim", "TEXT");
   ensureColumn(db, "slack_thread_lifecycle", "requested_by", "TEXT");
   ensureColumn(db, "slack_thread_lifecycle", "provider_override", "TEXT");
   ensureColumn(db, "slack_thread_lifecycle", "effort_override", "TEXT");
