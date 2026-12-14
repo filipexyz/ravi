@@ -71608,7 +71608,7 @@ class RaviSchemas {
       "type": "string"
     },
     "at": {
-      "description": "One-shot time (e.g., 2025-02-01T15:00)",
+      "description": "One-shot time (e.g., 2025-02-01T15:00). Without an offset it is read in --tz, or in this machine's timezone when --tz is absent; an explicit offset (Z, -03:00) always wins",
       "type": "string"
     },
     "cron": {
@@ -71672,7 +71672,7 @@ class RaviSchemas {
       "type": "string"
     },
     "tz": {
-      "description": "Timezone (e.g., America/Sao_Paulo)",
+      "description": "Timezone for --cron and for an --at time without an offset (e.g., America/Sao_Paulo)",
       "type": "string"
     },
     "visible": {

@@ -23,3 +23,8 @@
   explicitly as unbraked.
 - `bun test src/cli/commands/cron-commands.test.ts` SHOULD pass after any
   change to the cron contract surface.
+- `bun test src/cron/schedule.test.ts` MUST pass: a time without an offset is
+  read in `--tz UTC` and `--tz America/Sao_Paulo` whatever the machine zone is,
+  an explicit offset wins, and the one-shot description includes UTC.
+- `bun test src/cli/commands/cron-commands.test.ts` MUST prove that `cron add`
+  passes `--tz` to the one-shot parser and warns only when the tz cannot apply.

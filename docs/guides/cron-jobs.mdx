@@ -88,7 +88,7 @@ Pass exactly one of these:
 | `*/15 9-18 * * 1-5` | Every 15 minutes, 09:00 to 18:59, weekdays |
 | `0 0 1 * *` | First day of the month at midnight |
 
-`--tz` applies only to `--cron`. Without it, the job stores the `defaultTimezone` setting in effect when you add it (changing the setting later does not move existing jobs), and without that setting, it uses the timezone of the machine running the daemon:
+`--tz` applies to `--cron` and to an `--at` time written without an offset (`--at "2026-12-15T02:00" --tz America/Sao_Paulo` is 02:00 in São Paulo). An `--at` time with an explicit offset (`Z`, `-03:00`) is absolute and wins over `--tz`; the command warns that `--tz` was ignored. Without `--tz`, an `--at` time without an offset is read in the timezone of the machine running the daemon. For `--cron`, without `--tz` the job stores the `defaultTimezone` setting in effect when you add it (changing the setting later does not move existing jobs), and without that setting, it uses the timezone of the machine running the daemon:
 
 ```bash
 ravi settings set defaultTimezone America/Sao_Paulo
@@ -213,7 +213,7 @@ Scripts and other agents that create jobs on retries should pass `--idempotency-
     4. `ravi cron run <id> --execute` runs it once to separate a schedule problem from a job problem.
   </Accordion>
   <Accordion title="It runs at the wrong time">
-    Check the timezone in the `Schedule` line of `ravi cron show <id>`. Without `--tz`, the job uses `defaultTimezone` (`ravi settings get defaultTimezone`) or the daemon machine's timezone. For `--at`, add an explicit offset.
+    Check the timezone in the `Schedule` line of `ravi cron show <id>`. Without `--tz`, the job uses `defaultTimezone` (`ravi settings get defaultTimezone`) or the daemon machine's timezone. For `--at`, pass `--tz` or add an explicit offset; the `Schedule` line shows the one-shot time in local time and in UTC.
   </Accordion>
   <Accordion title="It ran but nothing showed up in the chat">
     1. `ravi cron show <id>`: read `Session`, `Reply session` and `Routing`.

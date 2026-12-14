@@ -156,6 +156,8 @@ mock.module("../../router/router-db.js", () => ({
   },
 }));
 
+const scheduleInputCalls: unknown[][] = [];
+
 mock.module("../../cron/index.js", () => ({
   createCronJobIdempotently: (input: Record<string, unknown>, idempotency?: unknown) => {
     creationIdempotency = idempotency;
@@ -187,7 +189,10 @@ mock.module("../../cron/index.js", () => ({
     cronJob = null;
     return deleted;
   },
-  parseScheduleInput: () => ({ type: "at", at: 1 }),
+  parseScheduleInput: (...args: unknown[]) => {
+    scheduleInputCalls.push(args);
+    return { type: "at", at: 1 };
+  },
   describeSchedule: (schedule: Record<string, unknown>) =>
     schedule.type === "every" ? "every 30m" : String(schedule.type),
   formatDurationMs: (ms: number) => `${Math.round(ms / 60000)}m`,
@@ -334,6 +339,45 @@ describe("CronCommands --json", () => {
         onError: "notify-session:ops",
       },
     });
+  });
+
+  it("warns when --tz cannot change an --at time because it carries its own offset, and stays quiet otherwise", async () => {
+    const add = (at: string | undefined, every: string | undefined) =>
+      captureJson(() =>
+        new CronCommands().add(
+          "Tz warn",
+          undefined,
+          every,
+          at,
+          "America/Sao_Paulo",
+          undefined,
+          "echo ok",
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          true,
+        ),
+      );
+
+    scheduleInputCalls.length = 0;
+    await add("2026-12-15T02:00", undefined);
+    expect(scheduleInputCalls).toEqual([["2026-12-15T02:00", "America/Sao_Paulo"]]);
+
+    expect(((await add("2026-12-15T02:00:00Z", undefined)) as { warnings: string[] }).warnings.join(" ")).toContain(
+      "explicit offset",
+    );
+    expect(((await add("2026-12-15T02:00", undefined)) as { warnings: string[] }).warnings.join(" ")).not.toContain(
+      "--tz",
+    );
+    expect(((await add(undefined, "30m")) as { warnings: string[] }).warnings.join(" ")).toContain(
+      "only used with --cron and --at",
+    );
   });
 
   it("rejects shell jobs that also provide an agent message", async () => {
