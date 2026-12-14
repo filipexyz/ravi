@@ -348,9 +348,10 @@ The wait rule is the only writer of a wait; the activity refresh re-reads the
 wait at the claim and leaves a waiting root alone. Persist a revision per
 managed root with the projection it shows, verify it before chat.update,
 serialize edits for that root, honor Retry-After durably per account (a
-restarted runner waits for the same deadline) and retry unconfirmed revisions
-with backoff, giving up after 8 attempts. Only a successful update confirms the
-revision. The close owes its card in the transaction that closes the thread, so
+restarted runner waits for the same deadline) and re-claim an unconfirmed
+revision with backoff, giving up after 8 claims of it (a redelivered edit job
+is not a claim). This retry does not cover a waiting root: the activity refresh
+leaves it to the wait rule. Only a successful update confirms the revision. The close owes its card in the transaction that closes the thread, so
 a crash before the first edit still shows the close; a retry re-renders the
 recorded projection, never another flow's note. No edit creates another thread
 reply. When Slack rejects the card block, retry with classic blocks.

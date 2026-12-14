@@ -521,26 +521,32 @@ export class Gateway {
 
   private flushCardRefreshSoon(): void {
     if (!this.running || this.cardRefresh || this.cardBusy) return;
-    this.cardRefresh = setTimeout(async () => {
+    this.cardRefresh = setTimeout(() => {
       this.cardRefresh = undefined;
       if (!this.running) return;
-      const sweep = this.cardSweep;
-      const sessions = [...this.cardSessions];
-      this.cardSessions.clear();
-      this.cardSweep = false;
       this.cardBusy = true;
-      try {
-        const keys = sessions.flatMap((session) => {
-          const key = getSessionByName(session)?.sessionKey;
-          return key ? [key] : [];
+      // Tracked before the first await: a drain that starts while the refresh runs waits for it.
+      this.workDrain
+        .run("slack-card-refresh", async () => {
+          const sweep = this.cardSweep;
+          const sessions = [...this.cardSessions];
+          this.cardSessions.clear();
+          this.cardSweep = false;
+          try {
+            const keys = sessions.flatMap((session) => {
+              const key = getSessionByName(session)?.sessionKey;
+              return key ? [key] : [];
+            });
+            await refreshSlackThreadCards(keys, sweep);
+          } catch (error) {
+            log.warn("Slack card refresh failed", { error });
+          }
+        })
+        .catch((error) => log.debug("Slack card refresh not admitted", { error }))
+        .finally(() => {
+          this.cardBusy = false;
+          if (this.cardSweep || this.cardSessions.size) this.flushCardRefreshSoon();
         });
-        await refreshSlackThreadCards(keys, sweep);
-      } catch (error) {
-        log.warn("Slack card refresh failed", { error });
-      } finally {
-        this.cardBusy = false;
-        if (this.cardSweep || this.cardSessions.size) this.flushCardRefreshSoon();
-      }
     }, 1500);
     this.cardRefresh.unref?.();
   }
