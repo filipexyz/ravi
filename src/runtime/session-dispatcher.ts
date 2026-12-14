@@ -95,6 +95,7 @@ import {
   type ReviewResumePorts,
   type HeldThreadStart,
 } from "../handoffs/review-resume.js";
+import { tryEnterReviewAttempt } from "../handoffs/review-attempt.js";
 import { RuntimeCredentialWaiter } from "./credential-wait.js";
 import { getReviewEndEvent } from "../session-trace/session-trace-db.js";
 import { RETAINED_REQUEST_TTL_MS, notifyRetainedRequestExpired } from "./retained-request-expiry.js";
@@ -2658,6 +2659,7 @@ export class RuntimeSessionDispatcher {
     this.pendingStartSessions.add(sessionName);
     let reserved = false;
     const expired: RuntimeUserMessage[] = [];
+    const leaveReviewAttempts: Array<() => void> = [];
     try {
       prompt[bootstrapBinding]?.validate?.();
       reserved = await this.reserveRuntimeSessionStart(sessionName, prompt, options);
@@ -2685,8 +2687,24 @@ export class RuntimeSessionDispatcher {
         expired.push(...this.pruneHeldMessages(sessionName));
         const snapshot = new Set(this.stashedMessages.get(sessionName) ?? []);
         let ready = false;
+        // Same exclusion as review liveness (#1480): from this eligibility read through the
+        // launch below, no liveness pass may retire or replace these attempts. A pass already
+        // inside one of them wins; the held work waits for the next recheck.
+        let entered = true;
+        const enteredIds = new Set<string>();
+        for (const message of snapshot) {
+          const start = message.launchPrompt && ports.threadStart(message.launchPrompt);
+          if (!start || enteredIds.has(start.requestId)) continue;
+          enteredIds.add(start.requestId);
+          const leave = tryEnterReviewAttempt(start.requestId);
+          if (!leave) {
+            entered = false;
+            break;
+          }
+          leaveReviewAttempts.push(leave);
+        }
         try {
-          const checked = await this.reconcileHeldReviews(sessionName, snapshot);
+          const checked = entered && (await this.reconcileHeldReviews(sessionName, snapshot));
           const current = this.stashedMessages.get(sessionName) ?? [];
           ready =
             checked && !current.some((m) => !snapshot.has(m) && m.launchPrompt && ports.threadStart(m.launchPrompt));
@@ -2758,6 +2776,7 @@ export class RuntimeSessionDispatcher {
         crashRecovery: this.options.crashRecovery,
       });
     } finally {
+      for (const leave of leaveReviewAttempts) leave();
       this.inFlightStartPrompts.delete(sessionName);
       this.startingSessions.delete(sessionName);
       this.pendingStartSessions.delete(sessionName);

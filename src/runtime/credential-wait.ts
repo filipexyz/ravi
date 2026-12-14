@@ -40,8 +40,9 @@ export interface RuntimeCredentialWaitDeps {
    */
   resume(sessionName: string): Promise<"started" | "capacity_full" | "review_deferred">;
   /**
-   * Drop the held messages queued before `cutoff` (a message without a queue
-   * time counts from `holdSince`) and tell whoever sent them.
+   * Drop the held messages queued at or before `cutoff` (a message without a
+   * queue time counts from `holdSince`) and tell whoever sent them. Nothing
+   * expires while the owner pause holds the session.
    */
   expireHeldMessages(sessionName: string, input: { cutoff: number; holdSince: number }): Promise<void>;
   /** Default RETAINED_REQUEST_TTL_MS. */

@@ -36,6 +36,7 @@ import { reviewStartFailure } from "../handoffs/review-liveness.js";
 import { reviewThreadKey } from "../handoffs/review-dispatch.js";
 import * as launcher from "./session-launcher.js";
 import type { ReviewResumePorts } from "../handoffs/review-resume.js";
+import { tryEnterReviewAttempt } from "../handoffs/review-attempt.js";
 import { Gateway } from "../gateway.js";
 import {
   getChannelOutboundPublishJob,
@@ -767,6 +768,52 @@ describe("a session whose start finds the credential pool empty", () => {
       expect(start).toHaveBeenCalledTimes(1);
       expect(start.mock.calls[0]![0].prompt.prompt).toBe("keep me");
       expect(dispatcher.stashedMessages.get("main")).toHaveLength(1);
+    } finally {
+      dispatcher.stopPoolReclaimer();
+    }
+  });
+
+  it("waits while a liveness pass holds the review attempt, then resumes once (#1480 exclusion)", async () => {
+    const id = exhaustedClaudeCredential();
+    const sha = "c".repeat(40);
+    const binding = {
+      requestId: reviewThreadKey({ repo: "o/r", pr: 1484, sha }),
+      parentSessionKey: "parent",
+      childSessionKey: SESSION_KEY,
+      eventType: "thread.created",
+    };
+    const review = { prompt: "held review", source: SOURCE, _slackThreadLifecycle: binding };
+    let reads = 0;
+    const dispatcher = reviewDispatcher({
+      readThread: () => ({
+        ...binding,
+        status: "open",
+        createdAt: 1,
+        initialPrompt: `Revisão independente: o/r #1484 @ ccccccc\n- SHA a revisar: ${sha}`,
+      }),
+      requestIdForKey: (_, key) => key,
+      followedRepositories: () => new Set(["o/r"]),
+      readPull: async () => {
+        reads++;
+        return { state: "open", headSha: sha };
+      },
+    });
+    try {
+      await dispatcher.handlePromptImmediate("main", review);
+      const start = spyOn(launcher, "startRuntimeSession").mockResolvedValue();
+      resetRuntimeCredentialHealth(id);
+      const leave = tryEnterReviewAttempt(binding.requestId)!;
+      expect(await dispatcher.credentialWaiter.check("main")).toBe("waiting");
+      expect(start).not.toHaveBeenCalled();
+      expect(reads).toBe(0);
+      expect(dispatcher.stashedMessages.get("main")).toHaveLength(1);
+      leave();
+      expect(await dispatcher.credentialWaiter.check("main")).toBe("resumed");
+      expect(start).toHaveBeenCalledTimes(1);
+      // The dispatcher released the attempt after the launch: liveness may enter again.
+      const again = tryEnterReviewAttempt(binding.requestId);
+      expect(again).not.toBeNull();
+      again?.();
     } finally {
       dispatcher.stopPoolReclaimer();
     }

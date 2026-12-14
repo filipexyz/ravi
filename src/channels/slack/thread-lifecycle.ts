@@ -126,6 +126,13 @@ import {
   listLatestSessionTurns,
   listRecentSessionEventsByType,
 } from "../../session-trace/session-trace-db.js";
+import {
+  readRetainedStartsForQueue,
+  requestSessionQueueLiveSnapshot,
+  type SessionQueueLiveResult,
+} from "../../runtime/session-queue-read.js";
+import { RETAINED_START_TTL_MS } from "../../runtime/start-admission-resume.js";
+import { deriveSessionQueueState, indexSessionQueueSources } from "../../runtime/session-queue-state.js";
 import { classifyAbortRecovery } from "../../runtime/recovery-classification.js";
 import { getThreadRecoveryExhausted, THREAD_NOTICE_CAUSE_DEDUPE_MS } from "./thread-turn-health.js";
 import { observeThreadTurn } from "./thread-turn-health.js";
@@ -270,6 +277,7 @@ export interface SlackThreadLifecycleDependencies {
    * Absent: the CI wait is rechecked by the thread as before.
    */
   probeCiWait?: (ref: string) => Promise<PrCiState | null>;
+  readReviewQueueLive?: () => Promise<SessionQueueLiveResult>;
 }
 
 const DEFAULT_DEPENDENCIES: SlackThreadLifecycleDependencies = {
@@ -277,6 +285,7 @@ const DEFAULT_DEPENDENCIES: SlackThreadLifecycleDependencies = {
   publishEvent: nats.emit,
   publishOutbound: publishChannelOutboundJobDurably,
   probeCiWait: (ref) => readPrCiState(ref, reviewGithubRead()),
+  readReviewQueueLive: requestSessionQueueLiveSnapshot,
 };
 
 export interface FinalizeSlackThreadCreationResult {
@@ -456,7 +465,7 @@ export async function reconcileSlackThreadLifecycle(
   });
   // A review that never answers, or dies without a verdict, is reopened on the fallback runtime (review-liveness.ts).
   try {
-    const liveness = await reconcileReviewLiveness(buildReviewLivenessPorts(dependencies));
+    const liveness = await reconcileReviewLiveness(await buildReviewLivenessPorts(dependencies));
     failures += liveness.failures;
     if (liveness.fallbacks > 0 || liveness.notified > 0) log.info("Reconciled review liveness", liveness);
   } catch (error) {
@@ -472,27 +481,46 @@ export async function reconcileSlackThreadLifecycle(
 /** Health is rewritten when it changes or once an hour, not on every 30 s tick of a thread that already concluded. */
 const REVIEW_HEALTH_REWRITE_MS = 60 * 60_000;
 
-function buildReviewLivenessPorts(
+export async function buildReviewLivenessPorts(
   dependencies: SlackThreadLifecycleDependencies,
-): ReviewLivenessPorts<SlackThreadLifecycleRecord> {
+): Promise<ReviewLivenessPorts<SlackThreadLifecycleRecord>> {
   const now = () => dependencies.now?.() ?? Date.now();
-  return {
-    now,
-    minutes: readReviewLivenessMinutes(),
-    paused: (record) => threadWorkPaused(record),
-    // Only what the runtime itself opened (its request id is the one derived from the brief) or a smoke: a thread a
-    // person titled like a review is none of this rule's business.
-    listLive: () =>
-      listLiveReviewThreadLifecycles()
-        .filter((record) => !threadWorkPaused(record))
-        .filter(
-          (record) =>
-            reviewThreadKind(record.initialPrompt) === "smoke" ||
-            isRuntimeReviewRecord(record, slackThreadRequestIdForKey),
+  const checkedAt = now();
+  const minutes = readReviewLivenessMinutes();
+  // A title alone does not make a manually opened thread a runtime review.
+  const listLive = () =>
+    listLiveReviewThreadLifecycles()
+      .filter((record) => !threadWorkPaused(record))
+      .filter(
+        (record) =>
+          reviewThreadKind(record.initialPrompt) === "smoke" ||
+          isRuntimeReviewRecord(record, slackThreadRequestIdForKey),
+      );
+  const records = listLive();
+  // At most one host request per pass, only when a first turn could be overdue. Refresh the rows after I/O:
+  // a turn, verdict or close may have arrived while the host answered.
+  const needsQueue = records.some(
+    (r) => r.childSessionKey && checkedAt - r.createdAt >= minutes * 60_000 && !getLatestSessionTurn(r.childSessionKey),
+  );
+  const queue = needsQueue
+    ? indexSessionQueueSources({
+        ...((await dependencies.readReviewQueueLive?.()) ?? { live: null, liveError: "no host" }),
+        // A claimed start can outlive its recovery window after a crash. Keep its replay fence, but
+        // stop treating it as a capacity wait once it can no longer run.
+        retained: readRetainedStartsForQueue(checkedAt).items.filter(
+          (item) => item.eligibility !== "claimed" || checkedAt - item.refusedAt <= RETAINED_START_TTL_MS,
         ),
+        threadWaits: [],
+      })
+    : null;
+  return {
+    now: () => checkedAt,
+    minutes,
+    paused: (record) => threadWorkPaused(record),
+    listLive: queue ? listLive : () => records,
     readEvidence: (record) => {
       const child = record.childSessionKey;
-      if (!child) return { lastActivityAt: null, turn: null, hasVerdict: false };
+      if (!child) return { lastActivityAt: null, turn: null, waitingForSlot: false, hasVerdict: false };
       const row = getDb()
         .prepare(
           `SELECT MAX(timestamp) AS last FROM session_events WHERE session_key = ?
@@ -507,7 +535,9 @@ function buildReviewLivenessPorts(
           (turn
             ? undefined
             : reviewStartFailure(listRecentSessionEventsByType(child, "runtime.start", { limit: 1 })[0])),
-        turn: turn ? { status: turn.status, completedAt: turn.completedAt } : null,
+        turn,
+        waitingForSlot:
+          !turn && !!queue && deriveSessionQueueState(getSession(child)?.name ?? child, queue).reason === "no_slot",
         hasVerdict: listHandoffs({ childSessionKey: child, includeClosed: true }).length > 0,
       };
     },

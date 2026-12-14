@@ -61,7 +61,7 @@ export interface RetainedStartResumeDeps {
     sessionName: string,
     prompt: RuntimeLaunchPrompt,
     item: LocalInboxItem,
-  ): Promise<void> | Promise<BootstrapConfirmation | undefined>;
+  ): Promise<void> | Promise<BootstrapConfirmation | "superseded" | undefined>;
   /**
    * Runs `work` inside the session's dispatch lane, after the work already queued for it. The pass re-checks the
    * request and claims it there, so a live turn that started while it waited supersedes it. Default: no lane.
@@ -359,7 +359,10 @@ export async function resumeRetainedStarts(deps: RetainedStartResumeDeps): Promi
           return;
         claimed = true;
         const result = await deps.runOnce(target.sessionName, envelope.prompt, item);
-        if (result) confirmation = result;
+        if (result === "superseded") {
+          closeRetainedStart(item, "done", "superseded");
+          laneDecision = { ...report, outcome: "superseded" };
+        } else if (result) confirmation = result;
       });
     } catch (error) {
       if (!claimed) {

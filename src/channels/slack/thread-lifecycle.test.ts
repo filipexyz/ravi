@@ -6,6 +6,8 @@ import { nats as promptEvents } from "../../nats.js";
 import { spyOn } from "bun:test";
 import { threadBootstrapState } from "./thread-bootstrap-state.js";
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
+import { claimRetainedStart, isRetainedStartClaimed } from "../../runtime/start-admission-resume.js";
+import type { SessionQueueLiveResult } from "../../runtime/session-queue-read.js";
 import { createRuntimeContext } from "../../runtime/context-registry.js";
 import { runWithContext } from "../../cli/context.js";
 import { buildRuntimeRequestContext } from "../../runtime/runtime-request-context.js";
@@ -438,6 +440,85 @@ describe("Slack thread lifecycle", () => {
     });
   }
 
+  it.each(["pending", "retained", "claimed"])(
+    "keeps a %s review waiting for capacity through two 8-minute windows",
+    async (source) => {
+      dbCreateAgent({ id: "ravi", cwd: "/tmp/ravi" });
+      const sha = "b".repeat(40);
+      const fixture = seedPendingCreation({
+        requestId: slackThreadRequestIdForKey(
+          "ravi-parent",
+          reviewThreadKey({ repo: "filipexyz/ravi", pr: 1476, sha }),
+        ),
+        initialPrompt: `Revisão independente: filipexyz/ravi #1476 @ bbbbbbb\nVOCÊ É A REVISORA desta PR\n- SHA a revisar: ${sha}`,
+      });
+      const deps = { publishPrompt: mock(async () => {}), publishEvent: mock(async () => {}) };
+      await finalizeSlackThreadCreation(fixture.requestId, deps);
+      const created = getSlackThreadLifecycle(fixture.requestId)!;
+      const sessionName = created.childSessionName!;
+      const since = created.createdAt;
+      let claim: string | undefined;
+      if (source !== "pending") {
+        const { item } = preserveRejectedRuntimeStart({
+          key: fixture.requestId,
+          sessionName,
+          prompt: { prompt: created.initialPrompt! },
+          capacity: {
+            lane: "background",
+            reason: "interactive_reserved_capacity",
+            active: 8,
+            reserved: 0,
+            max: 12,
+            backgroundLimit: 8,
+            queuePosition: null,
+            occupants: [],
+            largestConsumer: null,
+          },
+        });
+        if (source === "claimed") {
+          expect(claimRetainedStart(item.id, ["open"], "resume_claimed")).toBe(true);
+          claim = item.id;
+        }
+      }
+      const readReviewQueueLive = async (): Promise<SessionQueueLiveResult> =>
+        source !== "pending"
+          ? { live: null, liveError: "host unavailable" }
+          : {
+              liveError: null,
+              live: {
+                takenAt: since,
+                sessions: [],
+                credentialHolds: [],
+                pool: { active: 8, limit: 12, backgroundLimit: 8, interactiveReserved: 4, pendingStarts: 1 },
+                pendingStarts: [{ sessionName, lane: "background", since }],
+              },
+            };
+      const { readReviewHealth } = await import("../../handoffs/review-runtime.js");
+      const health = readReviewHealth("codex");
+      const sent: string[] = [];
+      const publishPrompt = async (_name: string, payload: Record<string, unknown>) => {
+        sent.push(String(payload.prompt));
+      };
+      for (const minute of [8, 16]) {
+        const result = await reconcileSlackThreadLifecycle({
+          ...deps,
+          publishPrompt,
+          readReviewQueueLive,
+          now: () => since + minute * 60_000,
+        });
+        expect(result.failures).toBe(0);
+        expect(getSlackThreadLifecycle(fixture.requestId)?.status).toBe("open");
+        expect(readReviewHealth("codex")).toEqual(health);
+        expect(sent.some((prompt) => prompt.includes("revisão substituída"))).toBe(false);
+      }
+      // The saved request expires after four hours. A vanished pending start also stops protecting a lost prompt.
+      await reconcileSlackThreadLifecycle({ ...deps, publishPrompt, now: () => since + 241 * 60_000 });
+      expect(getSlackThreadLifecycle(fixture.requestId)?.status).toBe("closed");
+      expect(sent.filter((prompt) => prompt.includes("revisão substituída"))).toHaveLength(1);
+      if (claim) expect(isRetainedStartClaimed(claim)).toBe(true);
+    },
+  );
+
   it("a review thread that never answers is retired, its parent told the real cause, and codex marked unhealthy", async () => {
     dbCreateAgent({ id: "ravi", cwd: "/tmp/ravi" });
     const sha = "a".repeat(40);
@@ -482,6 +563,27 @@ describe("Slack thread lifecycle", () => {
     await reconcileSlackThreadLifecycle({ ...deps, publishPrompt, now: () => late + 30_000 });
     expect(sent.filter((p) => String(p.prompt).includes("revisão substituída"))).toHaveLength(1);
     expect(sent.length).toBeGreaterThanOrEqual(before);
+  });
+
+  it("does not count delivery receipts or emitted responses as reviewer work", async () => {
+    dbCreateAgent({ id: "ravi", cwd: "/tmp/ravi" });
+    const sha = "e".repeat(40);
+    const fixture = seedPendingCreation({
+      requestId: slackThreadRequestIdForKey("ravi-parent", reviewThreadKey({ repo: "filipexyz/ravi", pr: 1487, sha })),
+      initialPrompt: `Revisão independente: filipexyz/ravi #1487 @ eeeeeee\nVOCÊ É A REVISORA desta PR\n- SHA a revisar: ${sha}`,
+    });
+    const deps = { publishPrompt: mock(async () => {}), publishEvent: mock(async () => {}) };
+    await finalizeSlackThreadCreation(fixture.requestId, deps);
+    const created = getSlackThreadLifecycle(fixture.requestId)!;
+    const sessionKey = created.childSessionKey!;
+    // Recent enough that counting them as work would stretch the quiet limit to 15 min.
+    const recent = created.createdAt + 8 * 60_000 + 30_000;
+    recordSessionEvent({ sessionKey, eventType: "response.emitted", eventGroup: "response", timestamp: recent });
+    recordSessionEvent({ sessionKey, eventType: "delivery.delivered", eventGroup: "delivery", timestamp: recent });
+    await reconcileSlackThreadLifecycle({ ...deps, now: () => created.createdAt + 9 * 60_000 });
+    const retired = getSlackThreadLifecycle(fixture.requestId)!;
+    expect(retired.status).toBe("closed");
+    expect(retired.closeResult).toContain("no sign of work in 8 min");
   });
 
   it("a thread a person titled like a review is not watched, replaced or closed by the liveness rule", async () => {
