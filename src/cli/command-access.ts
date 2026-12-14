@@ -49,6 +49,8 @@ export interface CliCommandAccessInput {
   access?: CommandAccessOptions;
   input?: Record<string, unknown>;
   source: CliCommandAccessSource;
+  /** Accounting only, after authorization has already denied the command. */
+  callerJobId?: string;
   /** The contact a `channel-command` acts for. Required for that source, ignored by the others. */
   subject?: { type: "contact"; id: string };
 }
@@ -135,11 +137,16 @@ export function enforceCliCommandAccess(input: CliCommandAccessInput): CliComman
       recordInactiveContextDenial(inputWithAccess, authority.inactiveContext);
       // A job still running under a context that died (its cap, an
       // eligibility revoke) closes `failed` with this reason, never silently.
-      recordJobAuthDenial(authority.inactiveContext.contextId, command, RUNTIME_CONTEXT_INACTIVE);
+      recordJobAuthDenial(authority.inactiveContext.contextId, input.callerJobId, command, RUNTIME_CONTEXT_INACTIVE);
     }
     if (authority.jobContinuationContext) {
       recordInactiveContextDenial(inputWithAccess, authority.jobContinuationContext, JOB_CONTINUATION_DENIED);
-      recordJobAuthDenial(authority.jobContinuationContext.contextId, command, JOB_CONTINUATION_DENIED);
+      recordJobAuthDenial(
+        authority.jobContinuationContext.contextId,
+        input.callerJobId,
+        command,
+        JOB_CONTINUATION_DENIED,
+      );
     }
     return {
       allowed: false,

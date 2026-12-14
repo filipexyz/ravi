@@ -583,13 +583,20 @@ runtime history; an emergency interrupt remains immediate.
   last job holding it ends (`dbFinishJob`) or by the runner sweep. An
   eligibility revocation (actor blocked, agent deleted, profile reduced, context
   no longer live) is never turned into a continuation.
-- A `ravi` call refused inside a detached job because its turn ended (the
-  continuation refused a write, or the context is gone) is recorded on the job:
-  the job closes `failed` even on exit 0 and its outcome names the refused
-  command. A refusal inside a job never reads as an empty result. Until 02/12
-  every call (including `jobs finish`) got 401 after the turn ended, and a
-  metrics script read the refusal as "zero owners" and raised a false security
-  alert.
+- The detach wrapper reserves an id before launching the command and only
+  registers it on detach. The CLI carries that id from `RAVI_DETACHED_JOB_ID`
+  in `x-ravi-detached-job` as caller-declared correlation. It MUST NOT confer
+  authority, select a command target or extend the hold.
+- On a continuation or inactive-context refusal at the command gate, record
+  the refusal only on a live detached job matching both that id and the
+  resolved context. A missing, malformed, foreign, unknown or finished id
+  MUST NOT charge another job, even the last one running. The command
+  denial stands independently. Authentication failures before the gate
+  have no authenticated caller to charge.
+- A job with an attributed refusal closes `failed` even on exit 0 and its
+  outcome names the refused command. Preserve the process exit code.
+  Delivery failures MUST NOT change the result. Callers should stop polling
+  on terminal query errors and check effects before retrying writes.
 - New public commands MUST NOT increase either return-schema debt baseline.
 - A public return schema is concrete: no final `unknown`, `any`, unknown array,
   empty passthrough object or arbitrary `additionalProperties` contract.
