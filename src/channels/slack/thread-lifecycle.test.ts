@@ -3423,13 +3423,15 @@ describe("Slack thread orchestration", () => {
     expect(cards()[1]).not.toHaveProperty("waitingOn");
   });
 
-  it("edits the waiting card again on the next tick when the edit failed; a report does not rewrite it", async () => {
+  it("edits the waiting card again once the backoff passes when the edit failed; a report does not rewrite it", async () => {
     const fixture = seedPendingCreation();
     const { dependencies } = capture();
     let fail = false;
+    let now = Date.now();
     const jobs: ChannelOutboundJob[] = [];
     const withCards = {
       ...dependencies,
+      now: () => now,
       publishOutbound: mock(async (job: ChannelOutboundJob) => {
         if (fail) throw new Error("slack down");
         jobs.push(job);
@@ -3451,6 +3453,11 @@ describe("Slack thread orchestration", () => {
     await reconcileSlackThreadLifecycle(withCards);
     expect(waitingCards()).toHaveLength(0);
     fail = false;
+    // Review B7: the refused edit keeps its backoff; the wait rule does not record it as shown meanwhile.
+    now += 1_000;
+    await reconcileSlackThreadLifecycle(withCards);
+    expect(waitingCards()).toHaveLength(0);
+    now += 120_000;
     await reconcileSlackThreadLifecycle(withCards);
     expect(waitingCards()).toHaveLength(1);
 

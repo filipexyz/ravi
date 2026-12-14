@@ -113,6 +113,16 @@ export function claimCardEdit(
   return result.changes ? revision : null;
 }
 
+/**
+ * This exact projection was claimed and is not confirmed yet (waiting out its backoff). The caller has not
+ * shown it: a writer that retries until shown (the wait rule) must try again, not record it as shown.
+ */
+export function isCardEditPending(requestId: string, key: string): boolean {
+  return !!getDb()
+    .query("SELECT 1 FROM slack_thread_card_updates WHERE request_id=? AND state_key=? AND retry_at IS NOT NULL")
+    .get(requestId, digest(key));
+}
+
 function setRetryAt(requestId: string, revision: string, retryAt: number | null): void {
   executeWrite(
     getDb(),

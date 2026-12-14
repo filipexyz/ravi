@@ -1,7 +1,14 @@
 import { isBridgeSessionRef } from "../../bridge/isolation.js";
 import { threadCardActivity } from "../../threads/card-activity.js";
 import { deriveQueueStatesForSessions } from "../../runtime/session-queue-read.js";
-import { claimCardEdit, dueCardRetries, markCardDue, postponeCardEdit, readCardState } from "./thread-card-store.js";
+import {
+  claimCardEdit,
+  dueCardRetries,
+  isCardEditPending,
+  markCardDue,
+  postponeCardEdit,
+  readCardState,
+} from "./thread-card-store.js";
 import { slackThreadRuntimeLabel, reconcileQueuedRoots, rootIssueFor } from "./thread-root.js";
 import type { RootIssue } from "../../threads/root-outcome.js";
 export { slackThreadRuntimeLabel } from "./thread-root.js";
@@ -3001,7 +3008,8 @@ export async function updateSlackThreadCard(
   const phase = activity?.kind;
   if (stillCurrent && !stillCurrent()) return true;
   const revision = claimCardEdit(fresh, cardKey, phase ?? cardKey, now, JSON.stringify(state));
-  if (!revision) return true;
+  // A refused edit of this same projection still waiting out its backoff is not shown yet.
+  if (!revision) return !isCardEditPending(record.requestId, cardKey);
   const job = buildChannelChatActionJob({
     sessionName: record.parentSessionName,
     requestId: `slack-thread-card:${record.requestId}:${randomUUID()}`,
