@@ -37,6 +37,7 @@ import {
   type UnixSocketProbeFailure,
   type UnixSocketProbeResult,
 } from "../isolation/execution-plane.js";
+import { DETACHED_JOB_HEADER, detachedJobId } from "./caller-job.js";
 import { resolveRuntimeContext } from "../runtime/context-registry.js";
 import { readCredentialsFile, selectDefaultCredentialsKey } from "../runtime/credentials-store.js";
 import {
@@ -1752,7 +1753,7 @@ function projectRemoteContractDetails(
     Object.assign(details, projectPublicationDetails(remote));
     details.suggestedAction =
       body.outcome === "failed"
-        ? publicationRecoveryAction(remote.code)
+        ? publicationRecoveryAction(remote.code, details)
         : remoteSuggestedAction(op, body.outcome, remote.code);
   }
   return details;
@@ -1888,6 +1889,8 @@ export async function dispatchRemote(input: RemoteDispatchInput): Promise<Remote
     authorization: `Bearer ${input.contextKey}`,
     ...(socketPath ? { "x-ravi-gateway-internal": "1" } : {}),
   };
+  const callerJobId = detachedJobId(process.env.RAVI_DETACHED_JOB_ID);
+  if (callerJobId) headers[DETACHED_JOB_HEADER] = callerJobId;
   const parsedCwd = parseCallerCwd(input.cwd ?? process.cwd());
   if (parsedCwd.ok && parsedCwd.cwd) {
     headers[CALLER_CWD_HEADER] = parsedCwd.cwd;

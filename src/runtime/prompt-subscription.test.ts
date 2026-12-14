@@ -1,3 +1,4 @@
+import { applyWorkControl } from "./work-pause.js";
 import { closeRouterDb } from "../router/router-db.js";
 import { createIsolatedRaviState, cleanupIsolatedRaviState } from "../test/ravi-state.js";
 import { listLocalInboxItems } from "../inbox/local-db.js";
@@ -78,6 +79,11 @@ mock.module("../tasks/dispatch-admission.js", () => ({
     taskAdmission(session, prompt, handle),
 }));
 
+// The transport test replaces task and decision admissions. Keep the channel projection and
+// identity graph (which use the real task service) out of that partial module graph.
+mock.module("../channels/runtime-events.js", () => ({ projectChannelRuntimeEvent: mock(async () => {}) }));
+mock.module("./work-control.js", () => ({ consumeWorkControl: mock(() => null) }));
+
 const { RuntimePromptSubscription } = await import("./prompt-subscription.js");
 
 afterAll(() => {
@@ -149,6 +155,69 @@ describe("RuntimePromptSubscription", () => {
     }
   });
 
+  it("stops retrying a capacity refusal when the owner pauses before the next attempt", async () => {
+    const prompt = { prompt: "queued" };
+    const message = makePromptMessage("ravi.session.child.prompt", prompt);
+    const handlePrompt = mock(async () => {
+      applyWorkControl("child", "owner", "pause-during-retry", "!pause");
+      throw new RuntimeStartCapacityError({
+        lane: "interactive",
+        reason: "concurrency_limit",
+        active: 1,
+        reserved: 0,
+        max: 1,
+        backgroundLimit: 0,
+        queuePosition: null,
+        occupants: [],
+        largestConsumer: null,
+      });
+    });
+    const subscription = new RuntimePromptSubscription({
+      isRunning: () => true,
+      canAcceptPrompt: () => true,
+      getStreamingSessionCount: () => 1,
+      markConsumerReady: () => {},
+      handlePrompt,
+      startCapacityRetryDelaysMs: [1, 1],
+    });
+    await (subscription as any).dispatchPrompt("child", prompt, message);
+    expect(handlePrompt).toHaveBeenCalledTimes(1);
+    expect(message.ack).toHaveBeenCalledTimes(1);
+    expect(listLocalInboxItems()).toHaveLength(0);
+    expect(emitCalls.some((c) => c.payload.type === "dispatch.start_retry")).toBeFalse();
+    const pause = applyWorkControl("child", "owner", "status", "!paused");
+    applyWorkControl("child", "owner", "release", `!resume ${pause.id}`);
+    await (subscription as any).dispatchPrompt("child", prompt, message);
+    expect(handlePrompt).toHaveBeenCalledTimes(1);
+    expect(message.ack).toHaveBeenCalledTimes(2);
+  });
+
+  it("a pause during dispatch keeps the transport receipt through a lost ACK", async () => {
+    const { holdPausedInput } = await import("./work-pause.js");
+    const prompt = { prompt: "prepared" };
+    const message = makePromptMessage("ravi.session.child.prompt", prompt);
+    const handlePrompt = mock(async (_name: string, accepted: typeof prompt, receipt?: string) => {
+      expect(accepted).toEqual(prompt);
+      expect(receipt).toMatch(/^runtime-start:/);
+      await Promise.resolve();
+      applyWorkControl("child", "owner", "async-pause", "!pause");
+      expect(holdPausedInput("child", { ...accepted, _workReceipt: receipt }, { admitted: true })).toBeTrue();
+    });
+    const subscription = new RuntimePromptSubscription({
+      isRunning: () => true,
+      canAcceptPrompt: () => true,
+      getStreamingSessionCount: () => 1,
+      markConsumerReady: () => {},
+      handlePrompt,
+    });
+    await (subscription as any).dispatchPrompt("child", prompt, message);
+    const pause = applyWorkControl("child", "owner", "inspect", "!paused");
+    applyWorkControl("child", "owner", "resume", `!resume ${pause.id}`);
+    await (subscription as any).dispatchPrompt("child", prompt, message);
+    expect(handlePrompt).toHaveBeenCalledTimes(1);
+    expect(message.ack).toHaveBeenCalledTimes(2);
+  });
+
   it("never locally retries an ambiguous provider failure after admission", async () => {
     const message = makePromptMessage("ravi.session.child.prompt", { prompt: "original" });
     const handlePrompt = mock(async () => {
@@ -193,11 +262,15 @@ describe("RuntimePromptSubscription", () => {
     subscription.subscribe();
     await waitUntil(() => message.ack.mock.calls.length === 1);
     expect(handlePrompt).toHaveBeenCalledTimes(1);
-    expect(handlePrompt).toHaveBeenCalledWith("worker", {
-      prompt: "frozen task",
-      _taskAssignmentId: "assignment",
-      taskBarrierTaskId: "task",
-    });
+    expect(handlePrompt).toHaveBeenCalledWith(
+      "worker",
+      {
+        prompt: "frozen task",
+        _taskAssignmentId: "assignment",
+        taskBarrierTaskId: "task",
+      },
+      expect.stringMatching(/^runtime-start:/),
+    );
     expect(message.nak).not.toHaveBeenCalled();
   });
 
@@ -296,7 +369,13 @@ describe("RuntimePromptSubscription", () => {
     expect(canAcceptPrompt).toHaveBeenCalledWith("dev");
     expect(message.ack).toHaveBeenCalledTimes(1);
     expect(message.nak).not.toHaveBeenCalled();
-    expect(handlePrompt).toHaveBeenCalledWith("dev", { prompt: "continue" });
+    expect(handlePrompt).toHaveBeenCalledWith(
+      "dev",
+      {
+        prompt: "continue",
+      },
+      expect.stringMatching(/^runtime-start:/),
+    );
     expect(callOrder).toEqual(["dispatch", "ack"]);
     expect(subscription.promptsReceived).toBe(1);
   });
@@ -320,7 +399,14 @@ describe("RuntimePromptSubscription", () => {
     await waitUntil(() => normal.ack.mock.calls.length === 1 && emitCalls.length > 0);
 
     expect(note.ack).toHaveBeenCalledTimes(1);
-    expect(handlePrompt).toHaveBeenCalledWith("dev", { prompt: "anota", _skipTurn: true });
+    expect(handlePrompt).toHaveBeenCalledWith(
+      "dev",
+      {
+        prompt: "anota",
+        _skipTurn: true,
+      },
+      expect.stringMatching(/^runtime-start:/),
+    );
     expect(subscription.promptsReceived).toBe(2);
     expect(
       emitCalls.filter((call) => call.topic === "ravi.session.dev.runtime").map((call) => call.payload.prompt),
@@ -385,7 +471,13 @@ describe("RuntimePromptSubscription", () => {
     await waitUntil(() => background.ack.mock.calls.length === 1 && interactive.ack.mock.calls.length === 1);
 
     expect(interactiveBypassedBlockedBackground).toBe(true);
-    expect(handlePrompt).toHaveBeenCalledWith("main", { prompt: "interactive" });
+    expect(handlePrompt).toHaveBeenCalledWith(
+      "main",
+      {
+        prompt: "interactive",
+      },
+      expect.stringMatching(/^runtime-start:/),
+    );
     expect(background.nak).not.toHaveBeenCalled();
     expect(interactive.nak).not.toHaveBeenCalled();
   });

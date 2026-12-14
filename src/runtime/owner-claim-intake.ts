@@ -36,6 +36,7 @@ function isDirectChannelMessage(prompt: RuntimeLaunchPrompt): boolean {
   for (const marker of [
     "_decisionDeliveryId",
     "_taskAssignmentId",
+    "_taskAssigneeInput",
     "_heartbeat",
     "_observation",
     "_observationNotice",

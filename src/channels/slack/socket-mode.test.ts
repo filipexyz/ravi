@@ -1952,7 +1952,7 @@ describe("Slack Socket Mode routing", () => {
           channel: "C123",
           channel_type: "channel",
           user: "U123",
-          text: "durable?",
+          text: "!pause all",
           ts: "1713000000.000200",
         },
       },
@@ -2009,6 +2009,8 @@ describe("Slack Socket Mode routing", () => {
       failed: 0,
     });
     expect(published).toHaveLength(1);
+    // Replaying a group message after a failed publish must never authorize a work control.
+    expect(published[0]?._workControl).toBeUndefined();
     expect(getSlackInboundEnvelope("slack-instance-1", "env-durable-a")).toMatchObject({
       state: "processed",
     });
@@ -9331,4 +9333,11 @@ describe("Responder on a decision card", () => {
       }),
     ]);
   });
+});
+
+it("never turns a caption into a work control when no file could be processed", async () => {
+  const { slackWorkControl } = await import("./socket-mode.js");
+  const message = { text: "!pause", senderKind: "user" as const, files: [{ id: "unavailable" }] };
+  expect(slackWorkControl(message, false, false)).toEqual({});
+  expect(slackWorkControl({ ...message, files: [] }, false, false)).toEqual({ _workControl: "!pause" });
 });

@@ -29,6 +29,7 @@ interface MockWatch {
   provider: string;
   placement: string;
   status: string;
+  lastErrorCode?: string | null;
   resourceRef: string;
   eventTypes: string[];
   eventSubjects: string[];
@@ -546,4 +547,35 @@ describe("watch envelopes and compact mode", () => {
       expect(Object.keys(item).sort()).toEqual(["id", "provider"]);
     }
   });
+});
+
+it("shows paused polling beside the affected watch and keeps the configured status in JSON", () => {
+  const commands = new WatchCommands();
+  watchStore = [
+    buildWatch(),
+    buildWatch({ id: "needs-review", lastErrorCode: "WATCH_STATE_UNBOUND" }),
+    buildWatch({ id: "inactive-row", status: "disabled", lastErrorCode: "WATCH_STATE_UNBOUND" }),
+    buildWatch({ id: "remote-row", placement: "console", lastErrorCode: "WATCH_STATE_IO" }),
+    buildWatch({ id: "provider-row", lastErrorCode: "PROVIDER_FAILURE" }),
+  ];
+  const lines: string[] = [];
+  const log = console.log;
+  try {
+    console.log = (line) => lines.push(String(line));
+    const page = commands.list();
+    expect(lines.find((line) => line.includes("watch-gh-1"))).toContain("active");
+    expect(lines.find((line) => line.includes("needs-review"))).toContain("polling paused (WATCH_STATE_UNBOUND)");
+    expect(lines.find((line) => line.includes("inactive-row"))).toContain("disabled");
+    expect(lines.find((line) => line.includes("remote-row"))).toContain("active");
+    expect(lines.find((line) => line.includes("provider-row"))).toContain("active");
+    expect(page.items[1]).toMatchObject({ status: "active", lastErrorCode: "WATCH_STATE_UNBOUND" });
+    commands.show("needs-review");
+    expect(lines.join("\n")).toContain("dist/bundle/watch-local-state.md");
+    lines.length = 0;
+    watchStore[1]!.lastErrorCode = null;
+    commands.show("needs-review");
+    expect(lines.join("\n")).not.toContain("paused");
+  } finally {
+    console.log = log;
+  }
 });

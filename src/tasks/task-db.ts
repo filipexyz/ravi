@@ -399,6 +399,17 @@ function applyTaskWorktreeSchemaMigrations(): void {
   `).run(DEFAULT_TASK_CHECKPOINT_INTERVAL_MS, DEFAULT_TASK_REPORT_EVENTS_JSON, DEFAULT_TASK_CHECKPOINT_INTERVAL_MS);
 }
 
+function bindTaskWork(db: ReturnType<typeof getDb>, id: string | null): void {
+  db.query(`INSERT OR IGNORE INTO work_task_edges(assignment_id,parent_key,executor_key,dedicated)
+    SELECT a.id,p.session_key,x.session_key,x.session_key=('agent:' || a.agent_id || ':thread:' || t.thread_id)
+    FROM task_assignments a JOIN tasks t ON t.id=a.task_id
+    JOIN sessions p ON p.name=COALESCE(a.assigned_by_session_name,t.created_by_session_name)
+    LEFT JOIN thread_handoffs h ON h.id=a.handoff_id
+    JOIN sessions x ON x.name=a.session_name AND x.agent_id=a.agent_id
+      AND (h.id IS NULL OR x.session_key=h.target_session_key)
+    WHERE a.status IN ('assigned','accepted','blocked') AND (?1 IS NULL OR a.id=?1)`).run(id);
+}
+
 function ensureTaskSchema(): void {
   const currentDbPath = getRaviDbPath();
   if (schemaReady && schemaDbPath === currentDbPath) return;
@@ -551,6 +562,16 @@ function ensureTaskSchema(): void {
   );
   db.exec("CREATE INDEX IF NOT EXISTS idx_task_launch_plans_session ON task_launch_plans(session_name)");
   migrateTaskThreads(db);
+  // A live edge belongs to one assignment. Its pause membership outlives completion
+  // so a terminal report still observes the original stop.
+  db.exec(`
+    CREATE TRIGGER IF NOT EXISTS retire_task_work AFTER UPDATE OF status ON task_assignments
+      WHEN NEW.status NOT IN ('assigned','accepted','blocked')
+      BEGIN DELETE FROM work_task_edges WHERE assignment_id=NEW.id; END;
+    CREATE TRIGGER IF NOT EXISTS remove_task_work AFTER DELETE ON task_assignments
+      BEGIN DELETE FROM work_task_edges WHERE assignment_id=OLD.id; END;
+  `);
+  bindTaskWork(db, null);
   schemaReady = true;
   schemaDbPath = currentDbPath;
 }
@@ -1965,6 +1986,7 @@ export function dbDispatchTask(
         reportEvents,
         now,
       );
+      bindTaskWork(db, assignmentId);
 
       db.prepare(`
     UPDATE tasks

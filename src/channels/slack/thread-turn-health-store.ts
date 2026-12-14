@@ -1,3 +1,4 @@
+import { THREAD_WORK_ELIGIBLE_SQL } from "./thread-work-eligibility.js";
 import { runThreadMutation } from "../../threads/schema-fence.js";
 import { randomUUID } from "node:crypto";
 import { executeWrite } from "../../db/write-retry.js";
@@ -147,11 +148,11 @@ export function listThreadTurnHealthCandidates(): string[] {
   return (
     getDb()
       .prepare(`
-    SELECT l.request_id FROM slack_thread_lifecycle l
-    LEFT JOIN slack_thread_turn_health h ON h.request_id = l.request_id
-    WHERE l.child_session_key IS NOT NULL
-      AND (l.status = 'open' OR (l.status = 'closed' AND h.state IS NOT NULL AND h.state != 'closed'))
-    ORDER BY COALESCE(h.checked_at, 0), l.request_id LIMIT 100
+    SELECT t.request_id FROM slack_thread_lifecycle t
+    LEFT JOIN slack_thread_turn_health h ON h.request_id = t.request_id
+    WHERE t.child_session_key IS NOT NULL AND ${THREAD_WORK_ELIGIBLE_SQL}
+      AND (t.status = 'open' OR (t.status = 'closed' AND h.state IS NOT NULL AND h.state != 'closed'))
+    ORDER BY COALESCE(h.checked_at, 0), t.request_id LIMIT 100
   `)
       .all() as Array<{ request_id: string }>
   ).map((row) => row.request_id);

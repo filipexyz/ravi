@@ -3,7 +3,7 @@ import { ContractError } from "../cli/agent-contract.js";
 import { CliExpectedError } from "../cli/expected-error.js";
 import { isAutomationHoldCause } from "../permissions/source/hold.js";
 import { logger } from "../utils/logger.js";
-import { publishGhPr, type GhPrPublicationDeps } from "../hooks/gh-pr-publish.js";
+import { assertPublicationProducer, publishGhPr, type GhPrPublicationDeps } from "../hooks/gh-pr-publish.js";
 import type { GhWatchFollowContext } from "../hooks/gh-watch.js";
 import { publicationBudgetMs, publicationTimeoutError } from "./budget.js";
 import { planSchema, prError, REPO, SHA, type PublicationPhase } from "./contracts.js";
@@ -301,6 +301,7 @@ export async function executePublication(
     if ((await git.text(["rev-parse", "HEAD"])) !== plan.localSha)
       throw prError("LOCAL_HEAD_CHANGED", "Local HEAD changed during final verification.");
     const followContext = resolvePublicationFollowContext(input.context);
+    assertPublicationProducer(plan.repo, published.follow, options.publication?.follow?.listWatches);
     journal.record("complete", "confirmed", {
       prNumber: published.number,
       sha: plan.localSha,
@@ -358,6 +359,9 @@ export async function executePublication(
     } catch {
       /* The durable intent remains uncertain; never invent a successful result. */
     }
+    // Carry only the typed pause signal into this attempt's verified progress.
+    const paused = z.object({ localPollingPaused: z.literal(true) }).safeParse(failure.details?.partial);
+    if (failure.code === "PR_PUBLICATION_INCOMPLETE" && paused.success) Object.assign(partial, paused.data);
     throw prError(failure.code, failure.message, { ...failure.details, partial }, failure.exitCode);
   } finally {
     journal.close();

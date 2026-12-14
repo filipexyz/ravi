@@ -75,3 +75,10 @@
   broker on an ephemeral loopback port and verifies actual delivery of PR,
   CI and comment subjects. It skips explicitly when `nats-server` is absent;
   topic reconciliation remains covered by the always-on helper tests.
+- Run `bun test src/hooks/gh-pr-publish.test.ts` and `bun test src/pr/service.test.ts`
+  separately. Prove rejection before and after the diagnosis, after the
+  live probe and during final check reads. Assert no completion in the journal
+  until retry succeeds with the same watch and trigger. Use temporary SQLite,
+  simulated GitHub requests and an injected runtime probe.
+- In `src/cli/remote-gateway.test.ts`, verify the pause headline, phase, PR
+  number and packaged guide. Reject string flags and private remote text.

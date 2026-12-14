@@ -1,8 +1,13 @@
+import "reflect-metadata";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { enforceCliCommandAccess } from "../cli/command-access.js";
+import { JobsCommands } from "../cli/commands/jobs.js";
+import { buildRegistry } from "../cli/registry-snapshot.js";
+import { dispatchRemote } from "../cli/remote-gateway.js";
+import { createGatewayHandlerContext, handleGatewayRequest } from "../sdk/gateway/server.js";
 import { runWithContext } from "../cli/context.js";
 import { dbGetContext, type ContextRecord } from "../router/router-db.js";
 import { createRuntimeContext, resolveRuntimeContext } from "../runtime/context-registry.js";
@@ -23,7 +28,7 @@ import {
   releaseJobContinuation,
   sweepJobContinuations,
 } from "./continuation.js";
-import { buildJobOutcomeSummary } from "./runner.js";
+import { buildJobOutcomeSummary, JobsRunner } from "./runner.js";
 import { dbFinishJob, dbGetJob, dbRegisterJob } from "./store.js";
 
 let stateDir: string | null = null;
@@ -209,10 +214,63 @@ describe("job continuation: a turn that ends with a running detached job", () =>
     expect(releaseJobContinuation(ctx.contextId, { isAlive: dead })).toBe(false);
   });
 
+  it("charges a refused poll only to its caller, independently of exit and delivery", async () => {
+    const ctx = turnContext();
+    const publisher = registerJob(ctx.contextId);
+    const poller = registerJob(ctx.contextId);
+    holdTurnContextForLiveJobs(ctx.contextId, "turn_context_completed", { isAlive: alive });
+    const gateway = createGatewayHandlerContext({ registry: buildRegistry([JobsCommands]) });
+    const previous = process.env.RAVI_DETACHED_JOB_ID;
+    const poll = async () => {
+      const result = await dispatchRemote({
+        config: { url: "http://fixture.local", source: "env" },
+        contextKey: ctx.contextKey,
+        groupSegments: ["jobs"],
+        command: "list",
+        body: {},
+        fetchImpl: (async (url: string | URL | Request, init?: RequestInit) => {
+          if (typeof url !== "string") throw new Error("expected a CLI URL string");
+          const response = await handleGatewayRequest(new Request(url, init), gateway);
+          if (!response) throw new Error("missing fixture route");
+          return response;
+        }) as typeof fetch,
+      });
+      expect(result.status).toBe(403);
+      expect(result.body).toContain(JOB_CONTINUATION_DENIED);
+    };
+    try {
+      delete process.env.RAVI_DETACHED_JOB_ID;
+      await poll();
+      process.env.RAVI_DETACHED_JOB_ID = "invalid\nheader";
+      await poll();
+      process.env.RAVI_DETACHED_JOB_ID = poller.id;
+      await poll();
+    } finally {
+      if (previous === undefined) delete process.env.RAVI_DETACHED_JOB_ID;
+      else process.env.RAVI_DETACHED_JOB_ID = previous;
+    }
+    for (const job of [publisher, poller]) dbFinishJob(job.id, { status: "succeeded", exitCode: 0, signal: null });
+    expect(dbGetJob(publisher.id)).toMatchObject({ status: "succeeded", exitCode: 0, authDenials: 0 });
+    expect(dbGetJob(poller.id)).toMatchObject({ status: "failed", exitCode: 0, authDenials: 1 });
+    const runner = new JobsRunner({
+      notifySession: async (job) => {
+        if (job.id === publisher.id) throw new Error("fixture delivery failed");
+      },
+    });
+    await runner.handleJobFinished(publisher.id);
+    await runner.handleJobFinished(poller.id);
+    expect(dbGetJob(publisher.id)).toMatchObject({
+      status: "succeeded",
+      deliveryState: "pending",
+      deliveryAttempts: 1,
+    });
+    expect(dbGetJob(poller.id)).toMatchObject({ status: "failed", deliveryState: "notified" });
+  });
+
   it("a job whose ravi call was refused closes failed with the reason, even on exit 0", () => {
     const ctx = turnContext();
     const job = registerJob(ctx.contextId);
-    expect(recordJobAuthDenial(ctx.contextId, "contacts tag", JOB_CONTINUATION_DENIED)).toBe(1);
+    expect(recordJobAuthDenial(ctx.contextId, job.id, "contacts tag", JOB_CONTINUATION_DENIED)).toBe(1);
 
     dbFinishJob(job.id, { status: "succeeded", exitCode: 0, signal: null });
     const finished = dbGetJob(job.id)!;
@@ -221,6 +279,20 @@ describe("job continuation: a turn that ends with a running detached job", () =>
     expect(finished.authDenials).toBe(1);
     expect(buildJobOutcomeSummary(finished)).toContain("foram recusadas porque o turno que o lançou terminou");
     expect(buildJobOutcomeSummary(finished)).toContain("contacts tag");
+  });
+
+  it("never guesses from the context, follows a foreign id or changes a finished job", () => {
+    const ctx = turnContext();
+    const job = registerJob(ctx.contextId);
+    const foreign = registerJob(turnContext().contextId);
+    const refuse = (id?: string) => recordJobAuthDenial(ctx.contextId, id, "jobs list", JOB_CONTINUATION_DENIED);
+    expect(refuse()).toBe(0);
+    expect(refuse("job_missing")).toBe(0);
+    expect(refuse(foreign.id)).toBe(0);
+    dbFinishJob(job.id, { status: "succeeded", exitCode: 0, signal: null });
+    expect(refuse(job.id)).toBe(0);
+    expect(dbGetJob(job.id)?.authDenials).toBe(0);
+    expect(dbGetJob(foreign.id)?.authDenials).toBe(0);
   });
 
   it("a job without refusals keeps its real outcome", () => {
@@ -238,6 +310,7 @@ describe("job continuation: a turn that ends with a running detached job", () =>
     const record = { ...dbGetContext(ctx.contextId)!, revokedAt: 1 };
     const result = runWithContext({ agentId: "main", context: record }, () =>
       enforceCliCommandAccess({
+        callerJobId: job.id,
         group: "contacts",
         command: "find",
         access: { kind: "read", resource: "contacts", action: "find", risk: "low" },

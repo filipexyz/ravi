@@ -204,7 +204,7 @@ export class WatchCommands {
     }
     console.log(`\nWatches (${page.items.length} returned of ${page.total}):\n`);
     for (const watch of page.items) {
-      console.log(`  ${watch.id}  ${watch.provider}  ${watch.status}  ${watch.placement}  ${watch.resourceRef}`);
+      console.log(`  ${watch.id}  ${watch.provider}  ${watchStatus(watch)}  ${watch.placement}  ${watch.resourceRef}`);
     }
     if (pagination.nextCommand) {
       console.log("\nNext page:");
@@ -539,13 +539,26 @@ function printConnector(connector: WatchConnectorDefinition): void {
   console.log("");
 }
 
+function pausedForHistory(watch: WatchRecord) {
+  return watch.placement === "local" && watch.status === "active" && watch.lastErrorCode?.startsWith("WATCH_STATE_");
+}
+
+function watchStatus(watch: WatchRecord) {
+  return pausedForHistory(watch) ? `polling paused (${watch.lastErrorCode})` : watch.status;
+}
+
 function printWatchSummary(watch: WatchRecord): void {
   console.log(`Watch ${watch.id}`);
   console.log(`  Name:       ${watch.name ?? "(none)"}`);
   console.log(`  Provider:   ${watch.provider}`);
   console.log(`  Resource:   ${watch.resourceRef}`);
   console.log(`  Placement:  ${watch.placement}`);
-  console.log(`  Status:     ${watch.status}`);
+  console.log(`  Status:     ${watchStatus(watch)}`);
+  if (pausedForHistory(watch)) {
+    console.log(
+      "  Check local history before resuming. See dist/bundle/watch-local-state.md in the installed package.",
+    );
+  }
   console.log(`  Events:     ${watch.eventTypes.join(", ") || "(none)"}`);
   console.log(`  Subjects:`);
   for (const subject of watch.eventSubjects) console.log(`    - ${subject}`);

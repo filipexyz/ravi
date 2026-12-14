@@ -1,3 +1,4 @@
+import { readTurnOriginMessage } from "../turn-origin-message.js";
 import { runtimeCommandSource } from "../../runtime/context-source.js";
 import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 import "reflect-metadata";
@@ -284,7 +285,27 @@ export class ContextCommands {
   info(
     @Arg("contextId", { description: "Context ID to inspect" }) contextId: string,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson = false,
+    @Option({
+      flags: "--origin-message",
+      localOnly: true,
+      description: "Local host only. Return only the active human turn's unique journal message (requires --json)",
+    })
+    originMessage = false,
   ) {
+    if (originMessage) {
+      const message = asJson === true && originMessage === true && readTurnOriginMessage(contextId);
+      if (!message) {
+        const reason = "A unique active human origin is unavailable to this caller.";
+        contractFail("context info", "ORIGIN_UNPROVEN", reason, {
+          asJson,
+          diagnostic: errorDiagnostic(reason, { operation: "context info" }),
+          details: { suggestedAction: "Use --json on the authorized local host during the original turn." },
+        });
+      }
+      const payload = { originMessage: message };
+      this.printJson(payload);
+      return payload;
+    }
     const context = dbGetContext(contextId);
     if (!context) {
       failContextNotFound("context info", contextId, asJson);
@@ -776,12 +797,12 @@ export class ContextCommands {
       const pagesLinkReason = pagesLinkGuardReason("Bash", { command });
       if (pagesLinkReason) return buildPreToolUseDenyResult(pagesLinkReason);
 
+      const toolUseId = typeof payload.tool_use_id === "string" ? payload.tool_use_id : null;
       // App tool-before hooks on this agent (spec apps/hooks): the chain runs before Ravi's checks. This hook can only
       // allow or deny the call Codex already holds, so an app's change is refused instead of letting the original run.
       if (context.agentId && context.sessionName) {
         const appHooks = await import("../../apps/hooks/tool-before.js");
         if (appHooks.appToolBeforeHooksOn(context.agentId)) {
-          const toolUseId = typeof payload.tool_use_id === "string" ? payload.tool_use_id : null;
           const chain = await appHooks.runAppToolBeforeChain(
             { agentId: context.agentId, sessionName: context.sessionName },
             {
@@ -838,6 +859,7 @@ export class ContextCommands {
       if (command.includes("gh")) {
         const { observeGhBashCommand } = await import("../../hooks/gh-watch.js");
         await observeGhBashCommand(command, {
+          toolUseId: toolUseId ?? undefined,
           agentId: context.agentId,
           sessionKey: context.sessionKey,
           sessionName: context.sessionName,

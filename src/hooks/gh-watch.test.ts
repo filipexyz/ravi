@@ -187,6 +187,30 @@ describe("gh watch intent", () => {
     });
   });
 
+  it("consumes creation metadata with pflag arity before reading identity flags", () => {
+    for (const option of ["-b", "--body", "--title", "-t", "-F", "-a", "-l", "-m", "-p", "-r", "-T", "--recover"]) {
+      for (const value of ["-Hstable", "--head=stable", "--base=stable", "-Rc/d", "-H", ""]) {
+        expect(parseGhWatchIntent("gh pr create -Ro/r -dfHrelease -Bdev " + option + " '" + value + "'")).toMatchObject(
+          { creating: true, repo: "o/r", head: "release", base: "dev", prNumber: null },
+        );
+      }
+    }
+    expect(parseGhWatchIntent("gh pr create --dry-run --head release")).toBeNull();
+    expect(parseGhWatchIntent("gh pr create --unknown -Hstable")).toBeNull();
+  });
+
+  it("keeps a create head separate from links to other PRs in metadata", () => {
+    expect(
+      parseGhWatchIntent("gh pr create -Ro/r -H=123 --base=dev --body=https://github.com/a/b/pull/41"),
+    ).toMatchObject({
+      repo: "o/r",
+      head: "123",
+      base: "dev",
+      prNumber: null,
+      follow: true,
+    });
+  });
+
   it("still reads repo from --repo and PR URLs when --head is present", () => {
     expect(parseGhWatchIntent("gh pr create --head fix/busy-turn-honest --title x --repo owner/real")).toMatchObject({
       repo: "owner/real",
@@ -343,7 +367,7 @@ describe("gh watch follow", () => {
         created.push(input.eventTypes ?? []);
         return { watch: watch({ id: "local_new", placement: "local" }), createdRemote: false };
       },
-      removeWatch: async (id) => {
+      retireWatch: ({ id }) => {
         removed.push(id);
         return true;
       },
@@ -365,7 +389,7 @@ describe("gh watch follow", () => {
         }) as never,
       localEventTypes: () => LOCAL_TYPES,
       createWatch: async () => ({ watch: watch({ id: "local_new", placement: "local" }), createdRemote: false }),
-      removeWatch: async (id) => {
+      retireWatch: ({ id }) => {
         removed.push(id);
         return true;
       },
@@ -464,6 +488,33 @@ describe("gh watch follow", () => {
     expect(result).toMatchObject({ ciWatchId: "local_new", ciWatchReused: false });
   });
 
+  it("preserves paused managed watches through catalog changes and maintenance", async () => {
+    for (const status of ["disabled", "active"] as const) {
+      const writes: string[] = [];
+      const paused = watch({
+        status,
+        placement: "local",
+        filters: { managedBy: "gh-follow" },
+        lastErrorCode: "WATCH_STATE_UNBOUND",
+        eventTypes: status === "disabled" ? LOCAL_TYPES : ["pull_request.opened"],
+      });
+      const result = await ensureFollowWatchProducer("o/r", {
+        listWatches: () => ({ items: [paused] }) as never,
+        localEventTypes: () => LOCAL_TYPES,
+        createWatch: async () => {
+          writes.push("create");
+          return { watch: paused, createdRemote: false };
+        },
+        retireWatch: () => {
+          writes.push("remove");
+          return true;
+        },
+      });
+      expect(writes).toEqual([]);
+      expect(result).toMatchObject({ ciWatchId: null, ciWatchError: "WATCH_STATE_UNBOUND" });
+    }
+  });
+
   it("reconciles the producer to the current event set on every maintenance pass", async () => {
     const created: string[][] = [];
     const result = await ensureFollowWatchProducer("o/r", {
@@ -484,7 +535,7 @@ describe("gh watch follow", () => {
         created.push(input.eventTypes ?? []);
         return { watch: watch({ id: "local_new", placement: "local" }), createdRemote: false };
       },
-      removeWatch: async () => true,
+      retireWatch: () => true,
     });
 
     expect(created).toEqual([LOCAL_TYPES]);
@@ -1085,8 +1136,24 @@ describe("gh watch observation", () => {
       }),
     );
 
-    expect(asked).toEqual(["/workspace", "/workspace/checkout/repo"]);
+    expect(asked).toEqual(["/workspace/checkout/repo"]);
     expect(queued).toEqual([{ repo: "o/r", cwd: "/workspace/checkout/repo" }]);
+  });
+
+  it("never falls back to the starting repo if the cd destination has no repo", async () => {
+    resetGhWatchCaches();
+    const queued: string[] = [];
+    await observeGhBashCommand(
+      "cd ../missing && gh pr create --title x",
+      { cwd: "/workspace/repo" },
+      deps({
+        resolveRepoFromCwd: (cwd) => (cwd === "/workspace/repo" ? "o/source" : null),
+        addPending: (entry) => {
+          queued.push(entry.repo);
+        },
+      }),
+    );
+    expect(queued).toEqual([]);
   });
 
   it("keeps the cd directory for the pending entry when the repository is explicit", async () => {
@@ -1128,7 +1195,7 @@ describe("gh watch observation", () => {
     );
 
     // O segundo `cd` é relativo ao primeiro, não ao cwd da sessão.
-    expect(asked).toEqual(["/workspace", "/srv/checkout/repo"]);
+    expect(asked).toEqual(["/srv/checkout/repo"]);
     expect(queued).toEqual([{ repo: "o/r", cwd: "/srv/checkout/repo" }]);
   });
 
@@ -1164,7 +1231,7 @@ describe("gh watch observation", () => {
       }),
     );
 
-    // O número nasce durante a execução: a PR é resolvida pelo cwd no tick seguinte.
+    // O número nasce durante a execução: a inscrição espera a URL confirmada antes de consultar a PR.
     expect(queued).toEqual([{ repo: "o/r", cwd: "/repo", sessionName: "main" }]);
   });
 

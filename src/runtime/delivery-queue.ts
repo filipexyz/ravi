@@ -1,3 +1,5 @@
+import { isCurrentTaskDispatch } from "../tasks/dispatch-validity.js";
+import { holdPausedAtom } from "./work-pause.js";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { type ApprovalRequestType, openApprovalRequestTypesForCaller } from "../approval/store.js";
@@ -81,7 +83,14 @@ export function createQueuedRuntimeUserMessage(prompt: RuntimePromptDeliveryMess
     taskBarrierTaskId: prompt.taskBarrierTaskId,
     commands: prompt.commands,
     launchPrompt: cloneRuntimeLaunchPrompt(prompt),
-    pendingId: Math.random().toString(36).slice(2, 10),
+    pendingId: prompt._workRetry?.pendingId ?? Math.random().toString(36).slice(2, 10),
+    ...(prompt._workRetry
+      ? {
+          providerCapacityRetry: { ...prompt._workRetry.state },
+          clientMessageId: prompt._workRetry.clientMessageId,
+          replay: false,
+        }
+      : {}),
     queuedAt: Date.now(),
   };
 }
@@ -150,12 +159,20 @@ export function hasIsolatedRuntimeTurnEnvelope(
   prompt:
     | Pick<
         RuntimeLaunchPrompt,
-        "_channelBackend" | "_turnOrigin" | "_cronRunId" | "_triggerAuthority" | "_observationNotice"
+        | "_channelBackend"
+        | "_turnOrigin"
+        | "_cronRunId"
+        | "_triggerAuthority"
+        | "_observationNotice"
+        | "_taskAssigneeInput"
+        | "_taskAssignmentId"
       >
     | null
     | undefined,
 ): boolean {
   return (
+    prompt?._taskAssigneeInput !== undefined ||
+    prompt?._taskAssignmentId !== undefined ||
     prompt?._channelBackend !== undefined ||
     prompt?._turnOrigin !== undefined ||
     prompt?._cronRunId !== undefined ||
@@ -294,6 +311,7 @@ export function prepareRuntimeInterruptSuccessor(
 function cloneRuntimeLaunchPrompt(prompt: RuntimePromptDeliveryMessage): RuntimeLaunchPrompt {
   return {
     ...prompt,
+    _workRetry: undefined,
     source: prompt.source ? { ...prompt.source } : undefined,
     context: prompt.context ? { ...prompt.context } : undefined,
     _approvalSource: prompt._approvalSource ? { ...prompt._approvalSource } : undefined,
@@ -436,6 +454,76 @@ function channelSteeringCompatibilityKey(message: RuntimeUserMessage): string | 
         }
       : null,
   });
+}
+
+// A different surface can keep human steering queued until the active turn finishes.
+// At that boundary, select the same human lane as normal priority dispatch. Only
+// the generator may commit a fold: wake/readiness probes must leave the queue intact.
+function foldQueuedHumanSteering(session: RuntimeHostStreamingSession, first: RuntimeUserMessage) {
+  const key = freshHumanSteeringKey(first);
+  if (!key) return;
+  const cohort = [first];
+  let bytes = Buffer.byteLength(first.message.content);
+  for (const candidate of session.pendingMessages.slice(session.pendingMessages.indexOf(first) + 1)) {
+    if (retainsAttemptInput(candidate) || candidate.clientMessageId || candidate.yieldedRequest !== undefined) break;
+    const provenance = classifyTurnProvenance({ prompt: candidate.launchPrompt });
+    if (
+      provenance.background &&
+      candidate.deliveryBarrier === "after_response" &&
+      !candidate.launchPrompt?._channelBackend &&
+      !candidate.commands?.length &&
+      !candidate.launchPrompt?.commands?.length
+    )
+      continue;
+    if (
+      freshHumanSteeringKey(candidate) !== key ||
+      candidate.launchPrompt?._operatorPrivateReader !== first.launchPrompt?._operatorPrivateReader ||
+      !isDeepStrictEqual(candidate.launchPrompt?._approvalSource, first.launchPrompt?._approvalSource)
+    )
+      break;
+    bytes += 2 + Buffer.byteLength(candidate.message.content);
+    if (bytes > MAX_QUEUE_BATCH_BYTES || cohort.length >= MAX_QUEUE_BATCH_MESSAGES) break;
+    cohort.push(candidate);
+  }
+  if (cohort.length < 2) return;
+
+  const newest = cohort.at(-1)!;
+  const merged = mergeRuntimeSteeringCohort(cohort, newest);
+  // History is visible before dispatch. A previous turn may already have acted
+  // on some requests, but reading a row alone never acknowledges it.
+  const content = combineSessionSurfacePromptContents(cohort.map((message) => message.message.content));
+  merged.message.content =
+    content +
+    "\n\n[queued messages] These messages waited together in chronological order. Check prior results before acting. Address every outstanding request together and do not repeat completed actions or answers.";
+  merged.launchPrompt!._runtimePrompt = merged.message.content;
+  const selected = new Set(cohort);
+  session.pendingMessages = [merged, ...session.pendingMessages.filter((message) => !selected.has(message))];
+  return { merged, older: cohort.slice(0, -1) };
+}
+
+function freshHumanSteeringKey(message: RuntimeUserMessage): string | null {
+  const prompt = message.launchPrompt;
+  if (
+    !prompt ||
+    !message.pendingId ||
+    retainsAttemptInput(message) ||
+    message.yieldedRequest !== undefined ||
+    message.silentTurnReplays ||
+    message.deliveryBarrier !== "after_tool" ||
+    classifyTurnProvenance({ prompt }).origin !== "human" ||
+    prompt._bridgeTurnId ||
+    prompt._taskRuntime ||
+    prompt._taskAssignmentId ||
+    prompt._decisionDeliveryId ||
+    prompt._modelBrokerTurnId ||
+    prompt._observationNotice ||
+    prompt._triggerAuthority ||
+    prompt._cronAuthority ||
+    prompt._cliDestination ||
+    prompt._correlationId
+  )
+    return null;
+  return channelSteeringCompatibilityKey(message);
 }
 
 function isGeneratingText(session: RuntimeHostStreamingSession): boolean {
@@ -620,8 +708,8 @@ function prioritizeHumanRuntimeMessages(messages: RuntimeUserMessage[]): Runtime
   return messages;
 }
 
-const MAX_PROGRESS_BATCH_MESSAGES = 16;
-const MAX_PROGRESS_BATCH_BYTES = 32 * 1024;
+const MAX_QUEUE_BATCH_MESSAGES = 16;
+const MAX_QUEUE_BATCH_BYTES = 32 * 1024;
 
 function progressReportEnvelope(message: RuntimeUserMessage): object | null {
   const prompt = message.launchPrompt;
@@ -678,10 +766,10 @@ function getCompatibleProgressReports(messages: RuntimeUserMessage[]): RuntimeUs
   if (!envelope) return [];
   const batch = [first];
   let bytes = Buffer.byteLength(first.message.content);
-  for (const message of messages.slice(1, MAX_PROGRESS_BATCH_MESSAGES)) {
+  for (const message of messages.slice(1, MAX_QUEUE_BATCH_MESSAGES)) {
     const next = progressReportEnvelope(message);
     bytes += Buffer.byteLength(message.message.content) + 2;
-    if (!next || bytes > MAX_PROGRESS_BATCH_BYTES || !isDeepStrictEqual(envelope, next)) break;
+    if (!next || bytes > MAX_QUEUE_BATCH_BYTES || !isDeepStrictEqual(envelope, next)) break;
     batch.push(message);
   }
   // Originals stay queued until the terminal acknowledgement. No latest-wins
@@ -792,7 +880,7 @@ export function shouldInterruptRuntimeForIncoming(
   return { interrupt: true, reason: "response" };
 }
 
-function turnHasOpenApprovalRequest(sessionName: string, session: RuntimeHostStreamingSession): boolean {
+export function turnHasOpenApprovalRequest(sessionName: string, session: RuntimeHostStreamingSession): boolean {
   return turnOpenApprovalRequestTypes(sessionName, session).length > 0;
 }
 
@@ -900,6 +988,7 @@ export interface RuntimeMessageGeneratorOptions {
     error: string;
   }) => void | Promise<void>;
   onCapacityRetryCancelled?: (input: { deliverableMessages: RuntimeUserMessage[] }) => void | Promise<void>;
+  onSteeringFold?: (older: RuntimeUserMessage[]) => void | Promise<void>;
   beforeTurnStart?: (input: { deliverableMessages: RuntimeUserMessage[]; combinedPrompt: string }) => void;
   /** Release the host-owned authority when the physical turn settles or cannot start. */
   afterTurnEnd?: () => void;
@@ -1022,6 +1111,7 @@ export async function* createRuntimeMessageGenerator({
   capacityRetryRuntime,
   onCapacityRetryExhausted,
   onCapacityRetryCancelled,
+  onSteeringFold,
   beforeTurnStart,
   afterTurnEnd,
   transformTurnPrompt,
@@ -1037,6 +1127,10 @@ export async function* createRuntimeMessageGenerator({
   }
 
   while (!session.done) {
+    session.pendingMessages = session.pendingMessages.filter(
+      (message) =>
+        isCurrentTaskDispatch(session.sessionKey, message.launchPrompt) && !holdPausedAtom(session.sessionKey, message),
+    );
     const deliverable = getDeliverableRuntimeMessages(sessionName, session);
 
     if (deliverable.length === 0) {
@@ -1054,6 +1148,11 @@ export async function* createRuntimeMessageGenerator({
       continue;
     }
 
+    const fold = deliverable.length === 1 ? foldQueuedHumanSteering(session, deliverable[0]!) : undefined;
+    if (fold) {
+      deliverable[0] = fold.merged;
+      log.info("Generator: coalesced queued human steering", { sessionName, older: fold.older.length });
+    }
     const yieldedIds = new Set(
       deliverable.map((message) => message.pendingId).filter((pendingId): pendingId is string => Boolean(pendingId)),
     );
@@ -1072,6 +1171,7 @@ export async function* createRuntimeMessageGenerator({
       session.currentTraceRequestBlobSha256 = undefined;
       session.currentTraceTurnTerminalRecorded = false;
       session.currentTraceStatusRecorded = undefined;
+      session.currentTurnHandedOff = false;
       session.currentTurnPendingIds = [...yieldedIds];
       session.currentTurnSuperseded = false;
       session.currentTurnYieldContinuationId = undefined;
@@ -1148,6 +1248,7 @@ export async function* createRuntimeMessageGenerator({
     for (const message of deliverable) {
       message.clientMessageId = clientMessageId;
     }
+    session.currentTurnHandedOff = false;
     session.currentTurnPendingIds = [...yieldedIds];
     session.currentTurnCorrelationIds = collectCorrelationIds(deliverable);
     session.currentTurnSuperseded = false;
@@ -1196,10 +1297,13 @@ export async function* createRuntimeMessageGenerator({
     let promptContent = combined;
     let promptTransform: RuntimeTurnPromptTransform | undefined;
     try {
+      const closingOlder = fold && onSteeringFold?.(fold.older);
       beforeTurnStart?.({
         combinedPrompt: combined,
         deliverableMessages: deliverable.map((message) => ({ ...message })),
       });
+
+      if (closingOlder) await closingOlder;
 
       if (transformTurnPrompt) {
         try {
@@ -1292,6 +1396,27 @@ export async function* createRuntimeMessageGenerator({
           session.currentTurnSuperseded = false;
           continue;
         }
+      }
+      session.pendingCapacityRetry = undefined;
+      session.capacityRetrySnapshotSaved = false;
+      // The transform, durable trace and restored capacity wait all yield. Recheck every atom at handoff.
+      const held = new Set(
+        deliverable.filter(
+          (message) =>
+            !isCurrentTaskDispatch(session.sessionKey, message.launchPrompt) ||
+            holdPausedAtom(session.sessionKey, message),
+        ),
+      );
+      if (session.done || held.size) {
+        // The durable row is the sole owner. A mixed cohort's unblocked atoms still belong to the queue.
+        session.pendingMessages = session.pendingMessages.filter((message) => !held.has(message));
+        settlePromptTransform(sessionName, promptTransform, "release", "work paused");
+        endTurn();
+        session.turnActive = false;
+        session.onTurnComplete = null;
+        return;
+      }
+      if (restoredRetry) {
         for (const message of deliverable) {
           if (message.providerCapacityRetry) {
             const { startedAt, retries } = message.providerCapacityRetry;
@@ -1300,8 +1425,6 @@ export async function* createRuntimeMessageGenerator({
           message.replay = false;
         }
       }
-      session.pendingCapacityRetry = undefined;
-      session.capacityRetrySnapshotSaved = false;
       settlePromptTransform(sessionName, promptTransform, "commit");
       // Not consumed here: the adapter can still fail before it sends the prompt. The host consumes it on the
       // provider's first event for this turn (`acknowledgeRuntimeRestartNotice`); a turn that fails to prepare,
@@ -1309,6 +1432,7 @@ export async function* createRuntimeMessageGenerator({
       session.restartNoticeInFlight = restartNotice
         ? { notices: restartNotices, sessionName, notice: restartNotice }
         : undefined;
+      session.currentTurnHandedOff = true;
       yield {
         type: "user" as const,
         message: { role: "user" as const, content: promptContent },

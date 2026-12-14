@@ -274,12 +274,19 @@ describe("session followup service", () => {
       cadenceId: cadence.id,
       targetType: "chat",
       targetRef: staleDuplicate.id,
+      sessionKey: "agent:dev:former-target",
       chatId: staleDuplicate.id,
       dueAt: 11_000,
       idempotencyKey: "duplicate-platform-chat-stale-run",
       now: 1_000,
     });
 
+    const { applyWorkControl } = await import("../runtime/work-pause.js");
+    const pause = applyWorkControl(session.sessionKey, "owner", "hold-target", "!pause");
+    expect((await runDueSessionFollowups({ now: 11_000 })).runsProcessed).toBe(0);
+    expect(prompts).toHaveLength(0);
+    applyWorkControl(session.sessionKey, "owner", "release-target", `!resume ${pause.id}`);
+    applyWorkControl("agent:dev:former-target", "owner", "hold-former", "!pause");
     const result = await runDueSessionFollowups({ now: 11_000 });
 
     expect(result.sent).toBe(1);
@@ -499,3 +506,41 @@ function setLatestMessageCreatedAt(sessionId: string, createdAt: number): void {
     db.close();
   }
 }
+
+it.each(["scheduled", "manual"])("pages past 101 paused runs without leasing them (%s)", async (mode) => {
+  const { applyWorkControl } = await import("../runtime/work-pause.js");
+  const { runSessionFollowupNow } = await import("./service.js");
+  const held = getOrCreateSession("agent:dev:held", "dev", "/tmp/dev", { name: "dev-held" });
+  getOrCreateSession("agent:dev:awake", "dev", "/tmp/dev", {
+    name: "dev-awake",
+    lastChannel: "whatsapp",
+    lastAccountId: "main",
+    lastTo: "awake@g.us",
+  });
+  const cadence = createSessionFollowupCadence({
+    name: "Page through held runs",
+    targetType: "session",
+    targetRef: "dev-awake",
+    schedule: { type: "at", at: 60_000 },
+    messageTemplate: "Awake",
+    now: 1000,
+  });
+  for (let i = 0; i < 101; i++)
+    createSessionFollowupRun({
+      cadenceId: cadence.id,
+      targetType: "session",
+      targetRef: "dev-held",
+      dueAt: 11000,
+      idempotencyKey: "held-" + i,
+      now: 1000,
+    });
+  applyWorkControl(held.sessionKey, "owner", "paused-runs", "!pause");
+  const result =
+    mode === "scheduled"
+      ? await runDueSessionFollowups({ now: 61_000, runLimit: 1 })
+      : await runSessionFollowupNow(cadence.id, 61_000);
+  expect(result.runsProcessed).toBe(1);
+  expect(prompts.map((p) => p.sessionName)).toEqual(["dev-awake"]);
+  const rows = listSessionFollowupRuns({ cadenceId: cadence.id, limit: 200 }).items;
+  expect(rows.filter((r) => r.status === "pending" && r.attemptCount === 0)).toHaveLength(101);
+});

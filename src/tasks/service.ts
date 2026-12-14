@@ -1,4 +1,4 @@
-import { publishTaskDispatch, taskDispatchSessionKey } from "./dispatch-admission.js";
+import { publishTaskDispatch, taskDispatchSessionKey, taskReportSourceSessionKey } from "./dispatch-admission.js";
 import { getContext } from "../cli/context.js";
 import { resolveRequesterContextIdFor } from "../runtime/delegated-requester.js";
 import { resolveSubject, type SubjectRef } from "../identity/subject.js";
@@ -1417,6 +1417,7 @@ export function resolveTaskSessionContext(
 export type TaskAssigneeSessionTarget =
   | {
       ok: true;
+      assignmentId: string;
       agentId: string;
       sessionName: string;
       sessionCwd: string;
@@ -1437,11 +1438,15 @@ export type TaskAssigneeSessionTarget =
  */
 export function resolveTaskAssigneeSession(
   task: TaskRecord,
-  assignment?: Pick<TaskAssignment, "agentId" | "sessionName" | "worktree"> | null,
+  assignment?: Pick<TaskAssignment, "id" | "agentId" | "sessionName" | "worktree"> | null,
 ): TaskAssigneeSessionTarget {
-  const activeAssignment = assignment === undefined ? dbGetActiveAssignment(task.id) : assignment;
-  const agentId = activeAssignment?.agentId ?? task.assigneeAgentId;
-  const sessionName = activeAssignment?.sessionName ?? task.assigneeSessionName;
+  const activeAssignment = dbGetActiveAssignment(task.id);
+  if (!activeAssignment || (assignment !== undefined && assignment?.id !== activeAssignment.id)) {
+    return { ok: false, reason: `Task ${task.id} has no matching active assignment.` };
+  }
+  const assignmentId = activeAssignment.id;
+  const agentId = activeAssignment.agentId;
+  const sessionName = activeAssignment.sessionName;
   if (!agentId || !sessionName) {
     return { ok: false, reason: `Task ${task.id} has no assigned agent and session.` };
   }
@@ -1449,9 +1454,13 @@ export function resolveTaskAssigneeSession(
   try {
     assertTaskSessionThreadIdentity(sessionName);
     const profile = resolveTaskProfileForTask(task);
-    const worktreeInput = activeAssignment?.worktree ?? task.worktree;
+    const worktreeInput = activeAssignment.worktree ?? task.worktree;
     if (resolveSession(sessionName)) {
-      return { ok: true, ...resolveTaskSessionContext(task, profile, agentId, sessionName, worktreeInput) };
+      return {
+        ok: true,
+        assignmentId,
+        ...resolveTaskSessionContext(task, profile, agentId, sessionName, worktreeInput),
+      };
     }
     // Build the brief before the session exists: a failure must not leave an empty session that
     // the next prompt would treat as live.
@@ -1473,7 +1482,7 @@ export function resolveTaskAssigneeSession(
       primaryArtifact,
     });
     const context = resolveTaskSessionContext(task, profile, agentId, sessionName, worktreeInput);
-    return { ok: true, ...context, briefPrompt };
+    return { ok: true, assignmentId, ...context, briefPrompt };
   } catch (error) {
     return {
       ok: false,
@@ -1491,8 +1500,12 @@ export function resolveTaskAssigneeSession(
 export async function publishTaskAssigneePrompt(
   task: TaskRecord,
   target: Extract<TaskAssigneeSessionTarget, { ok: true }>,
+  kind: "checkpoint" | "comment",
   payload: Record<string, unknown> & { prompt: string },
 ): Promise<void> {
+  const session = resolveSession(target.sessionName);
+  if (!session || session.agentId !== target.agentId || dbGetActiveAssignment(task.id)?.id !== target.assignmentId)
+    throw new Error("Task assignment changed before follow-up publication");
   try {
     await publishTaskSessionPrompt(target.sessionName, {
       ...payload,
@@ -1504,6 +1517,8 @@ export async function publishTaskAssigneePrompt(
           }
         : {}),
       _agentId: target.agentId,
+      _taskAssigneeInput: { assignmentId: target.assignmentId, kind },
+      _taskSessionKey: session.sessionKey,
     });
   } catch (error) {
     // A recreated session that never got its brief is dropped, so the next prompt recreates it again.
@@ -1741,6 +1756,8 @@ export async function reportTaskEvent(task: TaskRecord, event: TaskEvent): Promi
       message: neutralizeOptionalText(task.summary ?? task.blockerReason ?? event.message ?? null),
     })}`,
     deliveryBarrier: "after_response",
+    _taskReportSourceSessionKey: taskReportSourceSessionKey(latestAssignment, sourceSessionName),
+    _taskReportAssignmentId: latestAssignment?.id,
     _taskRuntime: { taskId: task.id, kind: "report", event: event.type },
   });
 
@@ -1778,6 +1795,8 @@ export async function reportTaskStall(task: TaskRecord, event: TaskEvent): Promi
   await publishTaskSessionPrompt(resolvedReportToSessionName, {
     prompt: `[System] Answer: [from: ${sourceSessionName}] ${lines.join("\n")}`,
     deliveryBarrier: "after_response",
+    _taskReportSourceSessionKey: taskReportSourceSessionKey(latestAssignment, sourceSessionName),
+    _taskReportAssignmentId: latestAssignment?.id,
     _taskRuntime: { taskId: task.id, kind: "stalled", event: event.type },
   });
   return resolvedReportToSessionName;
@@ -3446,7 +3465,7 @@ export async function commentTask(
 
   let steeredSessionName: string | undefined;
   if (steerTarget?.ok && shouldSteerTaskComment(taskAfterResume)) {
-    await publishTaskAssigneePrompt(taskAfterResume, steerTarget, {
+    await publishTaskAssigneePrompt(taskAfterResume, steerTarget, "comment", {
       prompt: buildTaskCommentSteerPrompt(taskAfterResume, comment),
       deliveryBarrier: "after_response",
       // The steer belongs to this task: it runs in the task's binding.

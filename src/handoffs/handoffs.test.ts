@@ -627,6 +627,10 @@ describe("handoffs store and reconciler", () => {
       expect(ownerCalls).toBe(0);
       expect(getHandoff(a.id)?.parentNudgedAt).toBe(T0 + HANDOFF_OWNER_ESCALATION_MS);
       expect(getHandoff(b.id)?.parentNudgedAt).toBeNull();
+      const { applyWorkControl } = await import("../runtime/work-pause.js");
+      const pause = applyWorkControl(CHILD_B, "owner", "paused-receipt", "!pause");
+      await reconcileHandoffs({ now: T0 + HANDOFF_OWNER_ESCALATION_MS + 1, ports });
+      applyWorkControl(CHILD_B, "owner", "resume-receipt", `!resume ${pause.id}`);
       // Next tick: the write lands, the parent is not reminded again and the owner is not told.
       // The stale event of B is owed: none in the tick whose receipt write failed.
       expect(stale).toEqual([{ id: a.id, tick: 0 }]);

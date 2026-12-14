@@ -780,6 +780,7 @@ async function authorizeRuntimeCommandExecution(
   if (command.includes("gh")) {
     const { observeGhBashCommand } = await import("../hooks/gh-watch.js");
     await observeGhBashCommand(command, {
+      toolUseId: request.callId ?? undefined,
       agentId: options.agentId,
       sessionKey: options.context.sessionKey,
       sessionName: options.context.sessionName ?? options.sessionName,
@@ -921,6 +922,7 @@ async function authorizeToolUseWithAppHooks(
       };
     }
     const shell = await authorizeRuntimeCommandExecution(options, {
+      callId: request.callId,
       command,
       input: chain.input,
       eventData: request.eventData,

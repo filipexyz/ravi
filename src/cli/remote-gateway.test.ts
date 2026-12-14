@@ -1919,6 +1919,27 @@ describe("remote gateway exit taxonomy", () => {
     )?.envelope().error;
   }
 
+  it("shows paused polling and the packaged recovery guide from typed publication progress only", () => {
+    const partial = {
+      phase: "follow",
+      repo: "o/r",
+      head: "fix/test",
+      localSha: "a".repeat(40),
+      refPublished: true,
+      prNumber: 9,
+      uncertain: true,
+    };
+    const fail = (localPollingPaused: unknown) =>
+      failedPublication({ code: "PR_PUBLICATION_INCOMPLETE", partial: { ...partial, localPollingPaused } });
+    const problem = fail(true);
+    expect(problem?.message).toContain("Local CI polling is paused");
+    expect(problem?.message).toContain("follow (PR #9)");
+    expect(problem?.suggestedAction).toContain("dist/bundle/watch-local-state.md");
+    expect(JSON.stringify(problem)).not.toContain("PRIVATE_REMOTE");
+    expect(JSON.stringify(fail("PRIVATE_REMOTE"))).not.toContain("PRIVATE_REMOTE");
+    expect(fail("true")?.message).not.toContain("paused");
+  });
+
   // E12 (02/12): every failed publication used to read "pr publish failed (<code>). Check the input ...".
   it("reads a publication timeout from its typed fields and says where the budget is set", () => {
     const envelope = failedPublication({
