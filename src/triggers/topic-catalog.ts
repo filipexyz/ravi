@@ -624,7 +624,7 @@ const TOPICS: readonly TriggerTopicCatalogEntry[] = [
     ],
     notes: [
       "Emitted once per chat, when the daemon or the channel runner first inserts the canonical chat row; a repeated or concurrent upsert announces nothing. Best effort: a crash or NATS outage between the insert and the emit loses the event. Unlike ravi.chats.pending it does not depend on the instance group policy.",
-      "`title` is text written by a third party (the group creator): the trigger prompt fences it as data, never as an instruction.",
+      "`title` is text written by a third party (the group creator). In the prompt's Data/Events block it is fenced as data (angle brackets escaped), never an instruction. Paths that bypass that block do not fence it: `{{data.title}}` in the message inserts the raw value, and `{{data}}` inserts the full event JSON (the last event in a batch). Do not template `title` into an instruction.",
     ],
   },
   {

@@ -140,11 +140,9 @@ function eventLinesFor(topic: string, data: unknown): string[] {
     const value = rest[field];
     delete rest[field];
     if (typeof value !== "string" || !value) continue;
-    const text = value
-      .replace(/<\/?untrusted[^>]*>/gi, "")
-      .replace(/\s+/g, " ")
-      .trim()
-      .slice(0, 200);
+    // Escape rather than strip: a third party cannot spell a closing tag out of the
+    // pieces left behind by a removal pass, because no `<` or `>` survives.
+    const text = value.replace(/</g, "\u2039").replace(/>/g, "\u203a").replace(/\s+/g, " ").trim().slice(0, 200);
     if (text) fenced.push(`<untrusted field="${field}">${text}</untrusted>`);
   }
   return [
