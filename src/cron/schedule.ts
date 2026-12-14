@@ -164,7 +164,8 @@ function wallClockToEpoch(dateTime: string, timeZone: string): number {
   const [year, month, day, hour, minute, second] = fields;
   // The calendar date must exist ("2026-02-30" and years below 100 do not round-trip).
   const date = new Date(Date.UTC(year, month - 1, day));
-  const endOfDay = hour === 24 && minute === 0 && second === 0 && ms === 0;
+  // The whole fraction counts, not just the milliseconds kept: 24:00:00.0001 is not 24:00.
+  const endOfDay = hour === 24 && minute === 0 && second === 0 && /^0*$/.test(match[7] ?? "");
   if (
     date.getUTCFullYear() !== year ||
     date.getUTCMonth() !== month - 1 ||

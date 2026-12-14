@@ -74,6 +74,11 @@ describe("--at time zone", () => {
     expect(parseDateTime("2026-12-15T02:00:00.123456", "UTC")).toBe(Date.parse("2026-12-15T02:00:00.123Z"));
     expect(() => parseDateTime("2026-12-15T24:01", "UTC")).toThrow("Invalid date/time format");
     expect(() => parseDateTime("2026-12-15T24:00:00.5", "UTC")).toThrow("Invalid date/time format");
+    expect(() => parseDateTime("2026-12-15T24:00:00.0001", "UTC")).toThrow("Invalid date/time format");
+    expect(() => parseDateTime("2026-12-15T24:00:00.0000001", "UTC")).toThrow("Invalid date/time format");
+    expect(parseDateTime("2026-12-15T24:00:00.000", "UTC")).toBe(Date.parse("2026-12-16T00:00:00Z"));
+    expect(parseDateTime("2026-12-15T24:00:00.0000", "UTC")).toBe(Date.parse("2026-12-16T00:00:00Z"));
+    expect(parseDateTime("2026-12-15T23:59:59.0001", "UTC")).toBe(Date.parse("2026-12-15T23:59:59.000Z"));
     expect(() => parseDateTime("2026-12-15T02:60", "UTC")).toThrow("Invalid date/time format");
     expect(() => parseDateTime("2026-02-30T02:00", "UTC")).toThrow("Invalid date/time format");
     expect(() => parseDateTime("0026-12-15T02:00", "UTC")).toThrow("Invalid date/time format");
