@@ -297,6 +297,7 @@ export interface RuntimeHostStreamingSession {
   durableTurnPreparationFailed?: boolean;
   /** Managed runtime credential selected for this provider process, if any. */
   currentRuntimeCredential?: RuntimeCredentialAttemptBinding;
+  quotaEpisodeId?: string;
   /**
    * Live `RAVI_CONTEXT_KEY` published into the provider spawn/tool env.
    * Native Pi steer must not keep a long-lived turn on a revoked/expired key.

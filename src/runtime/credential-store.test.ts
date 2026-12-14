@@ -215,17 +215,19 @@ describe("runtime credential store and pool", () => {
       runtimeProvider: "claude",
       upstreamProvider: "anthropic",
     });
+    const observed = Date.parse("2026-12-14T21:22:00Z");
     const signal = classifyRuntimeCredentialFailure({
       runtimeProvider: "claude",
+      now: observed,
       providerCode: "rate_limit",
       message: "You've hit your weekly limit · resets 10am (America/Sao_Paulo)",
     });
-    const transition = recordRuntimeCredentialFailure("rcred_weekly", signal, 1_000);
+    const transition = recordRuntimeCredentialFailure("rcred_weekly", signal, observed);
     expect(transition.credential.status).toBe("exhausted");
     // The notice carries its reset, so the cooldown ends at that reset, not at a fixed 24 h.
-    expect(signal.resetAt).toBeDefined();
+    expect(signal.resetAt).toBe(Date.parse("2026-12-15T13:00:00Z"));
     expect(getRuntimeCredentialHealth("rcred_weekly")?.cooldownUntil).toBe(signal.resetAt);
-    for (const now of [2_000, 61_001, 3_601_000]) {
+    for (const now of [observed + 1_000, observed + 60_001, observed + 3_600_000, signal.resetAt! - 1]) {
       const selected = selectRuntimeCredential({ runtimeProvider: "claude", upstreamProvider: "anthropic", now });
       expect(selected.credential).toBeNull();
       expect(selected.rejected).toContainEqual({

@@ -1,3 +1,8 @@
+import { beginQuotaEpisode, quotaEpisode, heldQuotaNotice } from "./credential-episode.js";
+import * as hostLoop from "./host-event-loop.js";
+import * as providerRegistry from "./provider-registry.js";
+import { dbCreateContext } from "../router/router-db.js";
+import { createApprovalRequest } from "../approval/store.js";
 import { SessionPromptPublishTimeoutError } from "../omni/session-stream.js";
 import * as modelBrokerPlanning from "./model-broker-planning.js";
 import { RuntimePromptSubscription } from "./prompt-subscription.js";
@@ -608,6 +613,258 @@ describe("a session whose start finds the credential pool empty", () => {
       runtimeCredentialRecheckMs: 3_600_000,
     });
   }
+
+  const quotaOwner = { sessionKey: SESSION_KEY, agentId: "main", runtimeProvider: "claude" as const, model: "sonnet" };
+  function rejectedAccount() {
+    const id = exhaustedClaudeCredential();
+    const reset = Date.now() + 90 * 60_000;
+    recordRuntimeCredentialFailure(id, {
+      kind: "quota_exhausted",
+      runtimeProvider: "claude",
+      scope: "account",
+      source: "sdk-error",
+      confidence: "high",
+      retryableByCredential: true,
+      resetAt: reset,
+    });
+    return { id, reset };
+  }
+
+  it.each([
+    "idle",
+    "active",
+    "approval",
+    "pending ids",
+    "abort",
+    "crash",
+    "tool",
+    "background",
+    "tool result",
+    "unmanaged",
+    "broker",
+    "no window",
+    "stale owner",
+    "missing session",
+    "approval during preflight",
+    "reset during preflight",
+  ])("dispatches an ordinary message after a sibling account rejection (%s)", async (mode) => {
+    const { id } = rejectedAccount();
+    const dispatcher = heldDispatcher();
+    const start = spyOn(dispatcher, "startStreamingSession").mockResolvedValue();
+    const name = mode === "missing session" ? "no-such-session" : "main";
+    const interrupt = mock(async () => {});
+    const live: RuntimeHostStreamingSession = {
+      sessionKey: mode === "stale owner" ? "previous-session" : SESSION_KEY,
+      agentId: "main",
+      currentModel: "sonnet",
+      queryHandle: { provider: "claude", events: (async function* () {})(), interrupt },
+      abortController: new AbortController(),
+      pendingMessages: [],
+      pushMessage: null,
+      pendingWake: false,
+      starting: false,
+      done: false,
+      turnActive: mode === "active",
+      compacting: false,
+      interrupted: false,
+      currentToolSafety: null,
+      onTurnComplete: null,
+      lastActivity: Date.now(),
+      toolRunning: mode === "tool",
+      toolResultDeliveryPending: mode === "tool result",
+      pendingAbort: mode === "abort",
+      currentTurnPendingIds: mode === "pending ids" ? ["pending"] : [],
+      currentCrashRecoveryAttemptId: mode === "crash" ? "in-flight" : undefined,
+      pendingBackgroundTasks:
+        mode === "background" ? new Map([["task", { taskId: "task", startedAt: Date.now() }]]) : undefined,
+      currentRuntimeCredential:
+        mode === "unmanaged"
+          ? undefined
+          : {
+              credentialId: id,
+              runtimeProvider: "claude",
+              authMethod: mode === "broker" ? "model-broker" : "oauth",
+              label: "slot",
+              fingerprint: "fixture",
+              resolvedEnv: {},
+              sensitiveEnvKeys: [],
+              remoteForwardEnvKeys: [],
+              bindings: [],
+            },
+    };
+    const openApproval = () => {
+      live.currentRuntimeContextKey = "rctx-pending";
+      dbCreateContext({
+        contextId: "approval-owner",
+        contextKey: "rctx-pending",
+        kind: "turn-runtime",
+        sessionName: name,
+        capabilities: [],
+        createdAt: Date.now(),
+      });
+      createApprovalRequest({
+        id: "waiting",
+        type: "permission",
+        ...SOURCE,
+        sessionName: name,
+        agentId: "main",
+        callerContextId: "approval-owner",
+        createdAt: Date.now(),
+        expiresAt: Date.now() + 300_000,
+      });
+    };
+    if (mode === "approval") openApproval();
+    if (mode === "no window") resetRuntimeCredentialHealth(id);
+    const plan = spyOn(modelBrokerPlanning, "planRuntimeModelBrokerRoute").mockImplementation(async () => {
+      if (mode === "approval during preflight") openApproval();
+      if (mode === "reset during preflight") resetRuntimeCredentialHealth(id);
+      return undefined;
+    });
+    dispatcher.streamingSessions.set(name, live);
+    const prompt = {
+      prompt: "same conversation",
+      source: SOURCE,
+      deliveryBarrier: "after_response" as const,
+      _agentId: "main",
+    };
+    try {
+      await dispatcher.handlePromptImmediate(name, prompt);
+      if (mode === "idle") {
+        expect(live.internalAbortReason).toBe("runtime_credential_limit");
+        expect(interrupt).toHaveBeenCalledTimes(1);
+        expect(live.abortController.signal.aborted).toBe(true);
+        expect(dispatcher.streamingSessions.has(name)).toBe(false);
+        expect(start).toHaveBeenCalledTimes(1);
+        const restart = start.mock.calls[0]?.[1];
+        expect(restart).toMatchObject({ source: SOURCE, deliveryBarrier: "after_response" });
+        expect(restart?.prompt.split("\n").at(-1)).toBe(prompt.prompt);
+        expect(quotaEpisode(quotaOwner)?.first_slot).toBe(id);
+      } else {
+        if (mode.endsWith("during preflight")) expect(plan).toHaveBeenCalledTimes(1);
+        if (mode === "no window") expect(plan).not.toHaveBeenCalled();
+        if (
+          [
+            "approval",
+            "approval during preflight",
+            "pending ids",
+            "abort",
+            "crash",
+            "background",
+            "tool result",
+          ].includes(mode)
+        ) {
+          // Run the delayed recovery decision against the same live state.
+          await dispatcher["recoverIdleGapSession"](name, live, SESSION_KEY);
+        }
+        expect(dispatcher.streamingSessions.get(name)).toBe(live);
+        expect(live.abortController.signal.aborted).toBe(false);
+        expect(interrupt).not.toHaveBeenCalled();
+        expect(start).not.toHaveBeenCalled();
+        expect(live.pendingMessages.map((m) => String(m.message.content).split("\n").at(-1))).toEqual([prompt.prompt]);
+        expect(quotaEpisode(quotaOwner)).toBeNull();
+      }
+    } finally {
+      // A queued idle fixture has no consumer. Never let its recovery timer
+      // launch a new provider against the next test's isolated database.
+      if (live.idleGapRecoveryTimer) clearTimeout(live.idleGapRecoveryTimer);
+      dispatcher.stopPoolReclaimer();
+    }
+  });
+
+  it("marks the actual launcher hold with the rejecting turn and its provider clock", async () => {
+    const { id, reset } = rejectedAccount();
+    const episode = beginQuotaEpisode(quotaOwner, id, "first-turn")!;
+    const dispatcher = heldDispatcher();
+    try {
+      expect(heldQuotaNotice(SESSION_KEY, "first-turn")).toBeUndefined();
+      await dispatcher.handlePromptImmediate("main", { prompt: "kept", source: SOURCE });
+      expect(dispatcher.credentialWaiter.has("main")).toBe(true);
+      expect(dispatcher.stashedMessages.get("main")?.map((m) => String(m.message.content).split("\n").at(-1))).toEqual([
+        "kept",
+      ]);
+      expect(quotaEpisode(quotaOwner)).toMatchObject({ episode: episode.episode, held: 1, provider_reset: reset });
+      expect(heldQuotaNotice(SESSION_KEY, "first-turn")?.text).toContain(
+        new Date(reset).toISOString().slice(0, 16).replace("T", " ") + " UTC",
+      );
+      expect(responses).toHaveLength(1);
+    } finally {
+      dispatcher.stopPoolReclaimer();
+    }
+  });
+
+  it.each(["human", "operator", "internal", "cron", "sentinel", "done", "replaced"])(
+    "emits the actual switch once for the admitted launch source (%s)",
+    async (mode) => {
+      const { id } = rejectedAccount();
+      const episode = beginQuotaEpisode(quotaOwner, id, "first-turn")!;
+      createRuntimeCredential({
+        id: "peer",
+        label: "fixture-peer",
+        runtimeProvider: "claude",
+        agentAllowlist: ["main"],
+        modelAllowlist: ["sonnet"],
+        bindings: [
+          {
+            sourceKind: "provider-profile",
+            targetKind: "auth-profile",
+            targetName: "profile",
+            secretRef: "file:/fixture",
+            sensitive: true,
+            remoteForward: false,
+          },
+        ],
+      });
+      const provider = providerRegistry.createRuntimeProvider("claude");
+      spyOn(providerRegistry, "createRuntimeProvider").mockReturnValue(provider);
+      const live = new Map<string, RuntimeHostStreamingSession>();
+      const started = spyOn(provider, "startSession").mockImplementation(() => {
+        if (mode === "done") live.get("main")!.done = true;
+        if (mode === "replaced") live.set("main", { ...live.get("main")! });
+        return { provider: "claude", events: (async function* () {})(), interrupt: async () => {} };
+      });
+      const loop = spyOn(hostLoop, "runRuntimeEventLoop").mockResolvedValue();
+      if (mode === "sentinel") {
+        const config = configStore.getConfig();
+        spyOn(configStore, "getConfig").mockReturnValue({
+          ...config,
+          agents: { main: { ...config.agents.main!, mode: "sentinel" } },
+        });
+      }
+      const target = { ...SOURCE, threadId: "original" };
+      const original: RuntimeLaunchPrompt = {
+        prompt: "original",
+        source: target,
+        ...(mode === "operator" ? { _operatorPrivateReader: true } : {}),
+        ...(mode === "internal" ? { source: { ...target, actorType: "system" as const } } : {}),
+        ...(mode === "cron" ? { _jobId: "job" } : {}),
+      };
+      for (let i = 0; i < 2; i++) {
+        const stash = new Map([["main", [createQueuedRuntimeUserMessage(original)]]]);
+        await startRuntimeSession({
+          sessionName: "main",
+          prompt: { prompt: "restart", _resumeStashedMessages: true, source: { ...SOURCE, threadId: "wrong" } },
+          configModel: "sonnet",
+          instanceId: "test",
+          streamingSessions: live,
+          stashedMessages: stash,
+          safeEmit: async () => {},
+          drainPendingStarts: () => {},
+          crashRecovery: crashRecoveryStub,
+        });
+        expect(started).toHaveBeenCalledTimes(i + 1);
+        expect(loop.mock.calls[i]?.[0].streaming.quotaEpisodeId).toBe(episode.episode);
+        expect(loop.mock.calls[i]?.[0].streaming.currentRuntimeCredential?.credentialId).toBe("peer");
+        live.get("main")?.abortController.abort();
+        live.clear();
+      }
+      if (mode === "human" || mode === "operator") {
+        expect(responses).toHaveLength(1);
+        expect(responses[0]).toMatchObject({ target, _emitId: episode.episode });
+        expect(String(responses[0]?.response)).toContain("Retomei seu pedido");
+        expect(String(responses[0]?.response).includes("conta")).toBe(mode === "operator");
+      } else expect(responses).toEqual([]);
+    },
+  );
 
   function reviewDispatcher(reviewResume?: ReviewResumePorts, now?: () => number) {
     return new RuntimeSessionDispatcher({

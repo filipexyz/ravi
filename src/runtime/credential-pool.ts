@@ -128,9 +128,19 @@ function getIneligibilityReason(
 ): string | null {
   if (!credential.enabled) return "disabled";
   if (credential.authMethod === "model-broker") return "model_broker_requires_route_lease";
+  if (request.recoveringQuota) {
+    const denied = policyDenial(credential, request);
+    if (denied) return denied;
+  }
+  if (request.recoveringQuota && credential.status !== "healthy" && !INELIGIBLE_STATUSES.has(credential.status))
+    return "health_unconfirmed";
   if (INELIGIBLE_STATUSES.has(credential.status)) return `status:${credential.status}`;
   const health = getRuntimeCredentialHealth(credential.id);
   if (health?.cooldownUntil && health.cooldownUntil > now) return "cooldown";
+  return policyDenial(credential, request);
+}
+
+function policyDenial(credential: RuntimeCredentialRecord, request: RuntimeCredentialSelectionRequest) {
   if (!matchesOptional(credential.upstreamProvider, request.upstreamProvider)) return "upstream_mismatch";
   if (!matchesAllowlist(credential.modelAllowlist, request.model)) return "model_not_allowed";
   if (matchesDenylist(credential.modelDenylist, request.model)) return "model_denied";
