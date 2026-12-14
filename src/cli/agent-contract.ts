@@ -615,6 +615,17 @@ function validateContractTaxonomy(code: string, exitCode: number): ContractExitC
   return exitCode;
 }
 
+export function cliOnlyOptionError(op: string): ContractError {
+  const reason = "This option is available only on the local host.";
+  return new ContractError(
+    op,
+    "CLI_ONLY_OPTION",
+    reason,
+    CONTRACT_EXIT_USAGE,
+    errorDiagnostic(reason, { operation: op }),
+  );
+}
+
 export function contractFailureOutcome(error: Pick<ContractError, "code" | "exitCode">): ContractFailureOutcome {
   if (error.exitCode === CONTRACT_EXIT_POLICY) return "blocked";
   if (error.exitCode === CONTRACT_EXIT_USAGE) return "usage_error";

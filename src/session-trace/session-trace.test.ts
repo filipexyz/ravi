@@ -516,6 +516,33 @@ describe("session trace query", () => {
     });
   });
 
+  it("keeps only a digest of a single journal input, distinct from the transformed prompt", () => {
+    const base = {
+      sessionKey: "agent:main:journal",
+      prompt: "transformed",
+      systemPrompt: "instructions",
+      cwd: "/tmp",
+      resume: false,
+      fork: false,
+      hasHooks: false,
+      pluginNames: [],
+      mcpServerNames: [],
+      hasRemoteSpawn: false,
+    };
+    for (const [index, journalText] of ["original", "batch", "Bearer secret123456789", "password=hidden"].entries()) {
+      const trace = recordAdapterRequestTrace({
+        ...base,
+        turnId: "journal-" + index,
+        journalText,
+        queuedMessageCount: index === 1 ? 2 : 1,
+      });
+      const request = getSessionTraceBlob(trace!.requestBlobSha256)?.contentJson;
+      expect(JSON.stringify(request)).not.toContain(journalText);
+      if (!index) expect(request).toMatchObject({ journal_sha256: expect.stringMatching(/^[a-f0-9]{64}$/) });
+      else expect(request).not.toHaveProperty("journal_sha256");
+    }
+  });
+
   it("records who a relayed turn acts for, which its empty channel source cannot show", () => {
     const actingFor = {
       principal: "contact:c1",

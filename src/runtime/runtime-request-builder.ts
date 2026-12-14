@@ -1180,6 +1180,17 @@ async function buildRuntimeStartRequestInternal(
       effortSource: currentTurnRuntimeResolution.sources.effort,
       thinkingSource: currentTurnRuntimeResolution.sources.thinking,
       prompt: input.combinedPrompt,
+      // Bind the journal text before inbox, recovery and signals change the provider prompt.
+      journalText:
+        turnPrompt?.source?.sourceMessageId &&
+        runtimeContext.metadata?.directHumanTurn === true &&
+        input.deliverableMessages.length === 1 &&
+        !firstMessage?.replay &&
+        !firstMessage?.providerCapacityRetry &&
+        !turnPrompt._resumeStashedMessages &&
+        !turnPrompt._daemonRestartResume
+          ? resolvePersistedUserText(turnPrompt)
+          : undefined,
       systemPrompt: systemPromptAppend,
       systemPromptSectionMetadata,
       cwd: sessionCwd,
