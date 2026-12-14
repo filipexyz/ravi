@@ -338,10 +338,17 @@ bun run build
       saved with `waitingForBootstrap`) and an open turn, read through
       `refreshSlackThreadCards` with the real retained reader and every edit
       confirmed: good and timed-out reads alternating every 10 s MUST NOT edit
-      within 5 minutes; a real change read live MUST show at once; the same
-      alternation for an hour MUST rewrite at most 12 times, only between the
-      live phase and unknown (`src/channels/slack/thread-lifecycle.test.ts`,
-      review B12).
+      within 5 minutes; a real change read live MUST show at once; after it,
+      good and timed-out reads alternating every 30 s for an hour MUST rewrite
+      at most 12 times, only between the new live phase and unknown, every edit
+      carrying its revision and confirmed
+      (`src/channels/slack/thread-lifecycle.test.ts`, review B12).
+- [ ] A finished failed or timed-out turn whose attention the health
+      reconciler persisted, with no retained item and with an owed one, MUST
+      show its live phase (the failure, or Na fila) on a live read, make no
+      edit at 30 s (timed out) and 60 s (live), make exactly one edit to unknown
+      after five minutes of continuous loss and exactly one edit back after the
+      next window (`src/channels/slack/thread-lifecycle.test.ts`, Codex B13).
 - [ ] Losing and getting back the live read, with nothing else changing, MUST
       never project a concrete phase: across turn health (attention or normal),
       retained item (eligible or absent) and turn (none, open, finished,

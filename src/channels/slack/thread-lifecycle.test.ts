@@ -2166,8 +2166,10 @@ describe("Slack thread lifecycle", () => {
         const before = edits().length;
         await refreshSlackThreadCards([sessionKey], false, deps, async () => read() as never);
         if (edits().length > before) {
+          // Every edit carries its revision and its delivery succeeds (Codex N5).
           const revision = cardOf(edits().at(-1)!).threadCardRevision;
-          if (revision) await deliverCardEdit(revision, async () => "ok");
+          expect(revision).toBeTruthy();
+          expect(await deliverCardEdit(revision!, async () => "ok")).toBe("ok");
         }
       };
 
@@ -2194,7 +2196,142 @@ describe("Slack thread lifecycle", () => {
       }
       const later = edits().slice(settled).map(kindOf);
       expect(later.length).toBeLessThanOrEqual(12);
+      // Not vacuous: the hour of alternation does reach unknown and back, once per window at most.
+      expect(later).toContain("unknown");
       expect(later.every((kind) => kind === row.change.kind || kind === "unknown")).toBe(true);
+    });
+  });
+
+  /**
+   * Codex B13 at 158510e (with Sonnet B1): a finished failed or timed-out turn whose attention the real health
+   * reconciler persisted, with no retained item and with an owed one. Read live: the failure, or "Na fila" ahead of
+   * it. A timed-out read projects unknown (never "attention"): no edit at 30 s and 60 s; after five minutes of
+   * continuous loss exactly one edit to unknown; once reads are good again, exactly one edit back after the next
+   * window. Every edit is confirmed. Mutant: restoring `attention ? "attention" : "unknown"` edits at 30 s.
+   */
+  describe("a finished turn whose attention the health reconciler persisted (Codex B13)", () => {
+    const cases = (["failed", "timeout"] as const).flatMap((status) =>
+      [false, true].map(
+        (owed) => [`${status}, ${owed ? "owed supplement" : "no retained item"}`, status, owed] as const,
+      ),
+    );
+    it.each(cases)("%s", async (_name, status, owed) => {
+      const fixture = seedPendingCreation();
+      const t0 = Date.now();
+      let at = t0 + 10 * 60_000;
+      const now = () => at;
+      const jobs: ChannelOutboundJob[] = [];
+      const deps = {
+        publishPrompt: mock(async () => {}),
+        publishEvent: mock(async () => {}),
+        publishOutbound: mock(async (job: ChannelOutboundJob) => {
+          jobs.push(job);
+        }),
+        now,
+      };
+      await finalizeSlackThreadCreation(fixture.requestId, deps);
+      const record = getSlackThreadLifecycle(fixture.requestId)!;
+      const sessionName = record.childSessionName!;
+      const sessionKey = record.childSessionKey!;
+      if (owed) {
+        // As in B11: A's resume was claimed and ran the turn; B, saved before that claim, is still owed.
+        const capacity = {
+          lane: "background" as const,
+          reason: "background_limit",
+          active: 8,
+          reserved: 0,
+          max: 12,
+          backgroundLimit: 8,
+          queuePosition: null,
+          occupants: [],
+          largestConsumer: null,
+        };
+        const save = (prompt: string, occurredAt: number) => {
+          const { item } = preserveRejectedRuntimeStart({
+            key: `runtime-start:${sessionName}:${prompt}`,
+            sessionName,
+            prompt: { prompt },
+            capacity,
+          });
+          getDb().prepare("UPDATE inbox_items SET occurred_at = ? WHERE id = ?").run(occurredAt, item.id);
+          return item;
+        };
+        const first = save("primeiro", t0 - 120_000);
+        save("segundo", t0 - 60_000);
+        expect(claimRetainedStart(first.id, ["open"], "resume_claimed")).toBe(true);
+      }
+      // The turn ran (its adapter.request recorded) and ended failed or timed out a minute ago.
+      upsertSessionTurn({
+        turnId: "turn-a",
+        sessionKey,
+        sessionName,
+        status,
+        startedAt: t0 + 1_000,
+        updatedAt: at - 61_000,
+        completedAt: at - 61_000,
+      });
+      recordSessionEvent({
+        turnId: "turn-a",
+        sessionKey,
+        eventType: "adapter.request",
+        eventGroup: "runtime",
+        timestamp: t0 + 1_000,
+        status: "complete",
+      });
+      // The real reconciler (the gateway's 30 s tick) persists the health: attention for this very turn.
+      await reconcileSlackThreadLifecycle(deps);
+      // Whatever the reconciler itself showed on the root is confirmed, then only the refresh is observed.
+      for (const job of jobs.filter((candidate) => isCardEdit(candidate))) {
+        const revision = cardOf(job).threadCardRevision;
+        if (revision) await deliverCardEdit(revision, async () => "ok");
+      }
+      jobs.length = 0;
+      const { getThreadTurnHealth } = await import("./thread-turn-health-store.js");
+      expect(getThreadTurnHealth(fixture.requestId)).toMatchObject({
+        turnId: "turn-a",
+        state: "attention",
+        reason: "failed",
+      });
+
+      const live = (): { live: SessionQueueLiveSnapshot; liveError: null } => ({
+        live: { ...emptyLive(), takenAt: at },
+        liveError: null,
+      });
+      const timedOut = () => ({ live: null, liveError: "runtime host did not answer within 2000 ms" });
+      const edits = () => jobs.filter((job) => isCardEdit(job));
+      const kinds = () => edits().map((job): string => cardOf(job).threadCard?.activity?.kind ?? "none");
+      const refresh = async (read: typeof live | typeof timedOut) => {
+        const before = edits().length;
+        await refreshSlackThreadCards([sessionKey], false, deps, async () => read() as never);
+        if (edits().length > before) {
+          // Every edit carries its revision and its delivery succeeds (N5).
+          const revision = cardOf(edits().at(-1)!).threadCardRevision;
+          expect(revision).toBeTruthy();
+          expect(await deliverCardEdit(revision!, async () => "ok")).toBe("ok");
+        }
+      };
+      const livePhase = owed ? "queued" : "failed";
+
+      await refresh(live);
+      expect(kinds()).toEqual([livePhase]);
+      // 30 s: the read times out. 60 s: a good read again. Neither edits.
+      at += 30_000;
+      await refresh(timedOut);
+      at += 30_000;
+      await refresh(live);
+      expect(kinds()).toEqual([livePhase]);
+      // Continuous loss for five minutes: exactly one edit, to unknown, once the window has passed.
+      for (let step = 0; step < 10; step += 1) {
+        at += 30_000;
+        await refresh(timedOut);
+      }
+      expect(kinds()).toEqual([livePhase, "unknown"]);
+      // Good reads again: the card stays unknown inside the next window, then exactly one edit back.
+      for (let step = 0; step < 11; step += 1) {
+        at += 30_000;
+        await refresh(live);
+      }
+      expect(kinds()).toEqual([livePhase, "unknown", livePhase]);
     });
   });
 
