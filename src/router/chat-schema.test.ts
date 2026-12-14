@@ -1525,6 +1525,34 @@ describe("slack thread lifecycle schema", () => {
     expect(row.origin_json).toBeNull();
   });
 
+  it("adds root_session_name to a ravi.db created before the root name was frozen, leaving older rows null", () => {
+    expect(lifecycleColumns(getDb())).toContain("root_session_name");
+    createSlackThreadLifecycle({
+      requestId: "slack-thread:before-freeze",
+      parentSessionKey: "p",
+      parentSessionName: "p",
+      accountId: "ravi-slack",
+      instanceId: "ravi-slack",
+      platformChatId: "C1",
+      initialPrompt: "x",
+    });
+    closeRouterDb();
+
+    // Dropping the column turns the row into one written before the column existed.
+    const legacyDb = new Database(join(stateDir!, "ravi.db"));
+    legacyDb.exec("ALTER TABLE slack_thread_lifecycle DROP COLUMN root_session_name");
+    expect(lifecycleColumns(legacyDb)).not.toContain("root_session_name");
+    legacyDb.close();
+
+    const upgraded = getDb();
+    expect(lifecycleColumns(upgraded)).toContain("root_session_name");
+    // Rows accepted before the column existed fall back to the staged evidence; the migration never invents a name.
+    const row = upgraded
+      .prepare("SELECT root_session_name FROM slack_thread_lifecycle WHERE request_id = 'slack-thread:before-freeze'")
+      .get() as { root_session_name: string | null };
+    expect(row.root_session_name).toBeNull();
+  });
+
   it("adds the thread runtime columns to a ravi.db created before threads could pin them", () => {
     const columns = ["provider_override", "effort_override", "thinking_level", "review_start_claim"];
     for (const column of columns) {
