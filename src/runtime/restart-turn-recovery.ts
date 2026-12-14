@@ -23,6 +23,7 @@
  * - a turn that was itself a restart resume gets a notice instead, so a turn
  *   that brings the daemon down cannot loop.
  */
+import { isSessionPromptPublishTimeoutError } from "../omni/session-stream.js";
 import { isRestartWorkPaused } from "./work-pause.js";
 import { getUnexpiredSession } from "../router/sessions.js";
 import { logger } from "../utils/logger.js";
@@ -245,6 +246,11 @@ export function buildOrphanedRestartTurnInput(input: {
   );
 }
 
+/** Only a lost publish acknowledgement can leave a wake in the stream. */
+export function classifyOrphanedRestartPublishFailure(error: unknown): "uncertain" | false {
+  return isSessionPromptPublishTimeoutError(error) && error.mayHaveRun ? "uncertain" : false;
+}
+
 interface RecoveryPlan {
   decision: RuntimeRecoveryDecision;
   reasonCode: string;
@@ -286,7 +292,7 @@ export interface OrphanedRestartTurnDeps {
   deliver(input: {
     verdict: RestartAttemptVerdict & { kind: "resume" | "notice" };
     sessionName: string;
-  }): Promise<boolean>;
+  }): Promise<boolean | "uncertain">;
 }
 
 export interface OrphanedRestartTurnOutcome {
@@ -483,15 +489,23 @@ export async function recoverOrphanedRestartTurns(
         });
         continue;
       }
-      let delivered = true;
-      if (plan.verdict && sessionName) {
-        delivered = await deps.deliver({ verdict: plan.verdict, sessionName });
-        if (delivered) outcome.deliveredSessionKeys.push(attempt.sessionKey);
-      }
+      const publication =
+        plan.verdict && sessionName ? await deps.deliver({ verdict: plan.verdict, sessionName }) : true;
+      const delivered = publication === true;
+      if (delivered && plan.verdict && sessionName) outcome.deliveredSessionKeys.push(attempt.sessionKey);
+      // A missing ACK is not proof of delivery. A later consumer can still
+      // prove the exact interrupted input against the original host claim.
+      const uncertain = publication === "uncertain";
       deps.completeClaim({
         claimId: claim.claimId,
         status: delivered ? "applied" : "failed",
-        result: { action: plan.action, reasonCode: plan.reasonCode, delivered, restartEpoch: input.restartEpoch },
+        result: {
+          action: plan.action,
+          reasonCode: plan.reasonCode,
+          delivered,
+          restartEpoch: input.restartEpoch,
+          ...(uncertain ? { publicationUncertain: true } : {}),
+        },
       });
       if (!plan.verdict) {
         outcome.skipped.push({ sessionKey: attempt.sessionKey, attemptId: attempt.attemptId, reason: plan.reasonCode });
@@ -499,7 +513,7 @@ export async function recoverOrphanedRestartTurns(
         outcome.skipped.push({
           sessionKey: attempt.sessionKey,
           attemptId: attempt.attemptId,
-          reason: "publish_failed",
+          reason: uncertain ? "publish_uncertain" : "publish_failed",
         });
       } else if (sessionName) {
         if (plan.verdict.kind === "resume") outcome.resumed.push(sessionName);

@@ -1,3 +1,5 @@
+import { dbBlockTask, dbCompleteTask, dbCreateTask, dbDispatchTask } from "../tasks/task-db.js";
+import { createIsolatedRaviState, cleanupIsolatedRaviState } from "../test/ravi-state.js";
 import { describe, expect, it } from "bun:test";
 import {
   canReleaseRuntimeDeliveryBarrier,
@@ -103,6 +105,29 @@ describe("runtime turn reader", () => {
 });
 
 describe("runtime delivery queue", () => {
+  it.each(["note carrier", "retained supplement"])(
+    "keeps both inputs intact until the provider acknowledges a %s",
+    (kind) => {
+      const carrier = createQueuedRuntimeUserMessage(channelPrompt("carrier", "first-turn"));
+      if (kind === "retained supplement") carrier.retainedSupplement = true;
+      else carrier.boundNotes = [channelPrompt("detail", "note")];
+      const successor = createQueuedRuntimeUserMessage(channelPrompt("successor", "second-turn"));
+      const session = makeStreamingSession({
+        pendingMessages: [carrier, successor],
+        turnActive: true,
+        currentTurnPendingIds: [carrier.pendingId!],
+        currentTurnProviderAcknowledged: false,
+        currentSource: carrier.launchPrompt?.source,
+      });
+      expect(prepareRuntimeInterruptSuccessor("queue-fixture", session)).toBeNull();
+      expect(session.pendingMessages).toEqual([carrier, successor]);
+      session.currentTurnProviderAcknowledged = true;
+      expect(prepareRuntimeInterruptSuccessor("queue-fixture", session)?.message).toBe(successor);
+      expect(successor.boundNotes).toBeUndefined();
+      expect(successor.message.content).toBe("successor");
+    },
+  );
+
   for (const acknowledged of [false, true]) {
     it(`a message superseded before the provider acknowledged its turn rides with the successor (acknowledged=${acknowledged})`, async () => {
       const first = createQueuedRuntimeUserMessage(channelPrompt("https://example.test/quota-axi/", "first-turn"));
@@ -2357,6 +2382,49 @@ function surfacePrompt(prompt: string, channel: string, canonicalChatId: string,
     },
   };
 }
+
+describe("retained supplements and active tasks", () => {
+  it.each(["dispatched", "blocked"])(
+    "lets eligible input advance a %s task before an after_task supplement",
+    async (status) => {
+      const state = await createIsolatedRaviState("ravi-task-supplement-");
+      try {
+        const sessionName = "child";
+        const assignment = { sessionName, agentId: "main", assignedBy: "test" };
+        const { task } = dbCreateTask({ title: "Run assignment", instructions: "Wait for input" });
+        const relay = {
+          ...createQueuedRuntimeUserMessage({ prompt: "relay", deliveryBarrier: "after_task" }),
+          retainedSupplement: true as const,
+        };
+        const session = makeStreamingSession({ pendingMessages: [relay] });
+        dbDispatchTask(task.id, assignment);
+        if (status === "blocked") dbBlockTask(task.id, { ...assignment, message: "waiting" });
+        const progress = createQueuedRuntimeUserMessage(
+          status === "blocked"
+            ? {
+                prompt: "human",
+                source: { channel: "test", accountId: "a", chatId: "c", actorType: "contact" },
+                deliveryBarrier: "after_response",
+              }
+            : { prompt: "assignment", deliveryBarrier: "after_task", taskBarrierTaskId: task.id },
+        );
+        session.pendingMessages.push(progress);
+        expect(getDeliverableRuntimeMessages(sessionName, session).map((m) => m.pendingId)).toEqual([
+          progress.pendingId,
+        ]);
+        // The same task exemption applies when the later input was also retained.
+        progress.retainedSupplement = true;
+        expect(getDeliverableRuntimeMessages(sessionName, session)).toEqual([progress]);
+        expect(session.pendingMessages.pop()).toBe(progress);
+        expect(getDeliverableRuntimeMessages(sessionName, session)).toEqual([]);
+        dbCompleteTask(task.id, { ...assignment, message: "done" });
+        expect(getDeliverableRuntimeMessages(sessionName, session)).toEqual([relay]);
+      } finally {
+        await cleanupIsolatedRaviState(state);
+      }
+    },
+  );
+});
 
 it.each([false, true])(
   "keeps only the scheduled next attempt through repeated paused boots and a live stop during backoff, expired=%s",

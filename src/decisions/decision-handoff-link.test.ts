@@ -17,12 +17,13 @@ import {
   answerDecision,
   askDecision,
   askDecisionForWait,
+  decisionHistory,
   decisionKeyForWait,
   resolveDecisionAnswerSource,
   resolveDecisionOrigin,
 } from "./service.js";
-import { getDecision, retireDecisionIfWaitFails } from "./store.js";
-import { decisionQuestionNotice } from "./delivery.js";
+import { decisionRetirement, getDecision, retireDecisionIfWaitFails } from "./store.js";
+import { decisionDeliveries, decisionQuestionNotice } from "./delivery.js";
 import { formatDecisionQuestion } from "./question.js";
 import { listHandoffs } from "../handoffs/store.js";
 import type { DecisionOrigin } from "./types.js";
@@ -278,6 +279,46 @@ describe("decision waits are recorded decisions", () => {
     expect(getDecision(first.id)?.choice?.options.map((option) => option.id)).toEqual(["o1", "o2", "o3"]);
   });
 
+  it("keeps a historical unlinked wait unchanged when its input fails current report validation", async () => {
+    const { decisionWaitQuestion, formatDecisionChoice } = await import("./question.js");
+    const origin = await thread();
+    const choice = {
+      kind: "single" as const,
+      question: "Qual cor?",
+      options: ["Azul", "Verde"].map((label, i) => ({
+        id: "o" + i,
+        label,
+        fullText: label,
+        risk: "unknown" as const,
+      })),
+      recommendation: { text: "Azul por contraste", optionId: null },
+    };
+    const original = await runWithContext(caller(origin.sessionKey!), () =>
+      askDecisionForWait(origin.sessionKey!, "color", formatDecisionChoice(choice), {
+        ownerContactIds: () => [OWNER],
+        choice,
+      }),
+    );
+    const before = getDecision(original.id);
+    const history = decisionHistory(original.id);
+    const deliveries = decisionDeliveries(original.id);
+    expect(before?.choice).toEqual(choice);
+    expect(() => decisionWaitQuestion({ report: "retry", choiceJson: JSON.stringify(choice) })).toThrow(
+      "recommendation.optionId",
+    );
+    expect(() =>
+      decisionWaitQuestion({
+        report: "retry",
+        ask: choice.question,
+        options: choice.options.map((o) => o.fullText),
+        recommend: choice.recommendation.text,
+      }),
+    ).toThrow("--recommend");
+    expect(getDecision(original.id)).toEqual(before);
+    expect(decisionHistory(original.id)).toEqual(history);
+    expect(decisionDeliveries(original.id)).toEqual(deliveries);
+  });
+
   it("no single owner leaves the decision unassigned", async () => {
     const origin = await thread();
     const decision = await runWithContext(caller(origin.sessionKey!), () =>
@@ -395,6 +436,7 @@ describe("a retired wait retires its question", () => {
       note: "Deploy cancelado; aguardo instrução",
     });
     expect(getDecision(asked.decision.id)?.status).toBe("superseded");
+    expect(decisionRetirement(getDecision(asked.decision.id)!)).toBe("replaced");
     const pending = getDb()
       .query(
         "SELECT count(*) AS n FROM decision_deliveries WHERE decision_id=? AND kind='question' AND status='pending'",
@@ -406,6 +448,15 @@ describe("a retired wait retires its question", () => {
     ).toEqual({ n: 0 });
   });
 
+  it("a child close retires the question without deriving its disposition from the reason", async () => {
+    const origin = await thread();
+    const { decision } = await waitOnDecision(origin, "closed", "Continuar?");
+    await acknowledgeChildHandoffs(origin.sessionKey!, "wait superseded by text");
+    const retired = getDecision(decision.id)!;
+    expect(retired.answeredAt).toBeNull();
+    expect(decisionRetirement(retired)).toBe("closed");
+  });
+
   it("asking the same decision again keeps it open; an explicit ack retires it; an answer is never retired", async () => {
     const origin = await thread();
     const first = await waitOnDecision(origin, "deploy", "Faço o deploy?");
@@ -414,6 +465,7 @@ describe("a retired wait retires its question", () => {
     expect(getDecision(first.decision.id)?.status).toBe("open");
     await acknowledgeHandoffById(again.handoff.id, "parent handled it");
     expect(getDecision(first.decision.id)?.status).toBe("superseded");
+    expect(decisionRetirement(getDecision(first.decision.id)!)).toBe("acknowledged");
 
     const other = await thread("2");
     const answeredWait = await waitOnDecision(other, null, "Pergunta?");

@@ -11,6 +11,7 @@ import {
   dbRecordDaemonRestartSessionSnapshot,
   dbGetDaemonRestartPendingMessages,
   dbGetDaemonRestartResumeDelivery,
+  dbGetDaemonRestartSessionSnapshot,
   dbHasDaemonRestartResumeDelivery,
   dbMarkDaemonRestartResumeDelivered,
   dbUpsertDaemonRestartEpoch,
@@ -91,6 +92,43 @@ describe("daemon restart delivery ledger", () => {
     expect(dbListDeferredUpdateQueues()).toHaveLength(1);
     dbMarkDaemonRestartResumeDelivered({ restartEpoch: "paired", sessionKey, sessionName, deliveryKind: "resume" });
     expect(dbListDeferredUpdateQueues()).toEqual([]);
+  });
+
+  it("receipts only the matching interrupted attempt and leaves the successor delivery slot free", () => {
+    const base = { restartEpoch: "epoch-loop", sessionKey: "agent:main:main", sessionName: "main" };
+    dbUpsertDaemonRestartEpoch({ restartEpoch: base.restartEpoch, reason: "test", createdAt: 1 });
+    const successor = { pendingId: "successor", message: { role: "user", content: "next" } };
+    dbRecordDaemonRestartSessionSnapshot({
+      ...base,
+      activity: "running",
+      nonIdle: true,
+      stoppedAt: 2,
+      lastActivityAt: 2,
+      metadata: { live: true, crashRecoveryAttemptId: "verification" },
+      pendingMessages: [successor],
+    });
+    const notice = {
+      ...base,
+      deliveryKind: "notice" as const,
+      decisionReason: "resume_loop",
+      separateNoticeAttemptId: "verification",
+    };
+    expect(dbMarkDaemonRestartResumeDelivered({ ...notice, separateNoticeAttemptId: "other" })).toBe(false);
+    expect(dbMarkDaemonRestartResumeDelivered({ ...notice, sessionKey: "other" })).toBe(false);
+    expect(dbMarkDaemonRestartResumeDelivered({ ...notice, restartEpoch: "other" })).toBe(false);
+    expect(dbMarkDaemonRestartResumeDelivered(notice)).toBe(true);
+    expect(dbMarkDaemonRestartResumeDelivered(notice)).toBe(false);
+    expect(dbGetDaemonRestartSessionSnapshot(base.restartEpoch, base.sessionKey)?.metadata).toMatchObject({
+      live: true,
+      crashRecoveryAttemptId: "verification",
+      loopNoticeDeliveredFor: "verification",
+    });
+    expect(dbGetDaemonRestartPendingMessages(base.restartEpoch, base.sessionKey)).toEqual([successor]);
+    expect(dbHasDaemonRestartResumeDelivery(base.restartEpoch, base.sessionKey)).toBe(false);
+    expect(
+      dbMarkDaemonRestartResumeDelivered({ ...base, deliveryKind: "resume", decisionReason: "pending_only" }),
+    ).toBe(true);
+    expect(dbGetDaemonRestartResumeDelivery(base.restartEpoch, base.sessionKey)?.deliveryKind).toBe("resume");
   });
 
   it("records whether a restart delivered a resume or only a notice", () => {

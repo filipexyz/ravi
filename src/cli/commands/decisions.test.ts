@@ -1,9 +1,10 @@
-import { afterAll, afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { runWithContext } from "../context.js";
 import { ContractError } from "../agent-contract.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
 import { dbCreateTask, dbDispatchTask } from "../../tasks/task-db.js";
-import { listDecisions } from "../../decisions/store.js";
+import { listDecisions, recordDecisionAnswerSource } from "../../decisions/store.js";
+import type { DecisionAttribution } from "../../decisions/types.js";
 import { getDb } from "../../router/router-db.js";
 
 mock.module("../../nats.js", () => ({
@@ -23,6 +24,16 @@ afterEach(async () => {
   state = null;
 });
 const command = new DecisionsCommands();
+
+async function shownText(id: string) {
+  const log = spyOn(console, "log").mockImplementation(() => {});
+  try {
+    await command.show(id, false);
+    return log.mock.calls.map((args) => args.join(" ")).join("\n");
+  } finally {
+    log.mockRestore();
+  }
+}
 
 describe("decisions CLI contract", () => {
   it("normalizes keys, records actor provenance, returns a concrete shape and refuses a second answer", async () => {
@@ -66,6 +77,9 @@ describe("decisions CLI contract", () => {
       const shown = await command.show(result.decision.id, true);
       expect(shown.history).toHaveLength(2);
       expect(shown.presentationSummary).toBeNull();
+      const text = await shownText(result.decision.id);
+      expect(text).toContain("After 18h");
+      expect(text).not.toContain("Unverified author");
     });
   });
   it("rejects invalid selectors, keys, owners and empty answers before writing", async () => {
@@ -182,6 +196,40 @@ describe("decisions CLI contract", () => {
           undefined,
           true,
         );
+      const routes: Array<[DecisionAttribution | undefined, string]> = [
+        [{ kind: "owner_card", model: null }, "Verified owner on card"],
+        [{ kind: "operator", model: null }, "Local operator"],
+        [{ kind: "ravi", model: "test[1m]" }, "Ravi (test[1m])"],
+        [{ kind: "ravi_recorded", sourceExtent: "whole", model: null }, "Owner message recorded by Ravi"],
+        [{ kind: "ravi_recorded", sourceExtent: "excerpt", model: null }, "Owner message excerpt recorded by Ravi"],
+        [undefined, "Unverified author"],
+      ];
+      for (const [index, [actor, label]] of routes.entries()) {
+        const { decision } = await askPrivate("route-" + index, "Which route?");
+        const recorded = answerDecisionRecord(decision.id, "Today", undefined, undefined, null, actor);
+        if (actor?.kind === "owner_card" || actor?.kind === "ravi_recorded") {
+          recordDecisionAnswerSource(
+            recorded,
+            { contactId: "contact-fixture", messageId: "fixture-" + index, excerpt: "Today" },
+            "fixture",
+          );
+        }
+        expect(await shownText(decision.id)).toContain(
+          label + " · " + new Date(recorded.answeredAt!).toISOString() + "\nToday",
+        );
+      }
+      for (const [mode, label] of [
+        ["closed", "Closed"],
+        ["acknowledged", "Acknowledged"],
+        ["replaced", "Superseded"],
+      ] as const) {
+        const { decision } = await askPrivate("retire-" + mode, "Still waiting?");
+        const now = Date.now();
+        expect(retireDecisionForWait(decision.id, "private reason", now, mode)).toBe(true);
+        const text = await shownText(decision.id);
+        expect(text).toContain(label + " without an answer · " + new Date(now).toISOString());
+        expect(text).not.toContain("private reason");
+      }
       const id = asked.decision.id;
       expect(retireDecisionForWait(id, "withdrawn")).toBe(true);
       const retired = await command.show(id, true);

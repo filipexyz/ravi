@@ -725,7 +725,9 @@ export async function startDaemon() {
     await startCalendarAssistantRunner();
     log.info("Meeting assistant runner started (leader)");
   } else {
-    log.info("Not leader — heartbeat, cron, and task checkpoint runners skipped (another daemon is running them)");
+    log.info(
+      "Not leader — heartbeat, cron, and task checkpoint runners not started on this daemon; polling for the lease",
+    );
     watchForLeadershipVacancy("runners", async () => {
       log.info("Leadership vacancy detected — starting heartbeat, cron, and task checkpoint runners");
       await startHeartbeatRunner();

@@ -2817,20 +2817,6 @@
       "count": 1
     },
     {
-      "id": "src/leader/index.ts:8e6f1274fd8623d829ddf76d",
-      "file": "src/leader/index.ts",
-      "boundary": "leader",
-      "rule": "catch-without-binding",
-      "count": 1
-    },
-    {
-      "id": "src/leader/index.ts:a7a763348b4e9a4d4fda2829",
-      "file": "src/leader/index.ts",
-      "boundary": "leader",
-      "rule": "rejection-without-binding",
-      "count": 1
-    },
-    {
       "id": "src/library/agent-definitions.ts:61158d95b3395a4880fed200",
       "file": "src/library/agent-definitions.ts",
       "boundary": "library",
@@ -5619,7 +5605,7 @@
       "src/knowledge/safety": 12,
       "src/knowledge/store": 6,
       "src/knowledge/turn": 5,
-      "src/leader": 4,
+      "src/leader": 2,
       "src/library": 49,
       "src/link": 20,
       "src/mailbox": 2,

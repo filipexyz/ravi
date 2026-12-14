@@ -43,6 +43,7 @@ import {
 } from "./restart-background-tasks.js";
 import {
   buildOrphanedRestartTurnInput,
+  classifyOrphanedRestartPublishFailure,
   isLaterAttempt,
   createLedgerOrphanedRestartTurnDeps,
   hasOrphanedRestartTurns,
@@ -582,7 +583,7 @@ export async function recoverDaemonRestart(input: {
   async function deliverOrphanedRestartTurn(
     restartInfo: RestartReasonInfo,
     input: Parameters<OrphanedRestartTurnDeps["deliver"]>[0],
-  ): Promise<boolean> {
+  ): Promise<boolean | "uncertain"> {
     const { verdict, sessionName } = input;
     const attempt = verdict.attempt;
     const payload = buildOrphanedRestartTurnInput({
@@ -647,7 +648,8 @@ export async function recoverDaemonRestart(input: {
         }
         // Settlement can wait behind an older receipt or fail after the
         // consumer confirmed admission. Only the witness proves acceptance.
-        return ack.awaitingConfirmationSince == null || witnessedPublications.has(ack);
+        if (ack.awaitingConfirmationSince == null || witnessedPublications.has(ack)) return true;
+        return classifyOrphanedRestartPublishFailure(error);
       }
       observeAcceptance(ack);
       try {
@@ -692,7 +694,7 @@ export async function recoverDaemonRestart(input: {
           uncertain ? "orphan_unknown" : "orphan_unsent",
         );
       log.error("Failed to publish orphaned turn restart event", { ...context, error });
-      return false;
+      return classifyOrphanedRestartPublishFailure(error);
     }
     if (!separateNotice) {
       try {
@@ -881,15 +883,29 @@ export async function recoverDaemonRestart(input: {
         hasDelivery,
         // A restart event can be queued behind an earlier boot's
         // receipt. Persist its own cutoff before this process can exit.
+        reloadEligible: () =>
+          dbListEligibleDaemonRestartSessionSnapshots({
+            restartEpoch: epoch,
+            windowMs: RESTART_RESUME_WINDOW_MS,
+          }).find((row) => row.sessionKey === snapshot?.sessionKey),
         markDelivered: (receipt) => {
+          // A loop notice beside a queued successor is receipted on the
+          // snapshot only. It never consumes the session's queue receipt.
+          if (receipt.separateNoticeAttemptId) return dbMarkDaemonRestartResumeDelivered(receipt);
           if (!reservation) return recordAcknowledgement({ ...receipt, agentId, orphan: false });
           witnessedPublications.add(reservation);
+          if (receipt.pendingNoticeAttemptId) reservation.pendingNoticeAttemptId = receipt.pendingNoticeAttemptId;
           if (!commitAck(reservation)) throw new Error("Restart publication awaiting receipt repair");
         },
-        publish: async (name, payload, decisionReason) => {
+        publish: async (name, payload, decisionReason, publication) => {
           const meta = payload._daemonRestartResume;
           if (!meta || !agentId) throw Object.assign(new Error("Missing restart destination"), { mayHaveRun: false });
           meta.destinationAgentId = agentId;
+          if (publication?.separateNotice) {
+            // Its stable ID makes a retry safe; the snapshot records it.
+            await publishSessionPrompt(name, payload, { messageId: publication.messageId, repeatable: true });
+            return;
+          }
           if (!plannedUpdate || options.deferredQueue) {
             const pending: PendingRestartAck = {
               restartEpoch: epoch,
@@ -916,8 +932,9 @@ export async function recoverDaemonRestart(input: {
             pendingAcks.add(pending);
             meta.reservationOwner = agentId;
           }
-          const delivery =
-            plannedUpdate || options.delayedNotice
+          const delivery = publication
+            ? { messageId: publication.messageId, repeatable: true }
+            : plannedUpdate || options.delayedNotice
               ? { messageId: `${plannedUpdate ? "update" : "restart-notice"}:${epoch}:${key}`, repeatable: true }
               : undefined;
           await publishSessionPrompt(name, payload, reservation ? { ...delivery, onAck: onPublicationAck } : delivery);
@@ -934,7 +951,7 @@ export async function recoverDaemonRestart(input: {
               }),
       },
     );
-    if (outcome.status === "failed") {
+    if (outcome.status === "failed" || (outcome.status === "partial" && outcome.mayHaveRun !== undefined)) {
       if (reservation) {
         if (outcome.mayHaveRun) {
           log.warn("Awaiting restart publication confirmation", { restartEpoch: epoch, sessionKey: key });

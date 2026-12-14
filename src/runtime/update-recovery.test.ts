@@ -1454,11 +1454,13 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
       it("B23 confirms a cold admission only while the destination holds the slot", async () => {
         const { s, queued } = await uncertainQueue();
         const cold = oneSlot();
-        const start = spyOn(launcher, "startRuntimeSession").mockImplementation(async ({ restartMessages }) => {
+        const start = spyOn(launcher, "startRuntimeSession").mockImplementation(async () => {
           expect(cold.startReservations.has(sessionName)).toBe(true);
           expect(dbListPendingRestartAcks()[0]?.awaitingConfirmationSince).toBeNull();
-          expect(restartMessages?.map((m) => m.pendingId)).toEqual([s.f.successor.pendingId]);
-          expect(cold.stashedMessages.has(sessionName)).toBe(false);
+          // Cold atoms are staged under their owner; only that owner can take them.
+          const staged = cold.stashedMessages.get(sessionName) ?? [];
+          expect(staged.map((m) => m.pendingId)).toEqual([s.f.successor.pendingId]);
+          expect(staged.every((m) => m.restoredFor?.sessionKey === queued._daemonRestartResume?.sessionKey)).toBe(true);
         });
         try {
           await cold.handlePromptImmediate(sessionName, queued);

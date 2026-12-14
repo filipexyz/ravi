@@ -671,6 +671,79 @@ describe("daemon restart verify-and-continue for turns interrupted mid-action", 
     expect(marked[0]?.decisionReason).toBe("resume_loop");
   });
 
+  it("publishes a separate loop notice and the queued successor on the second restart", async () => {
+    const { deps, published, marked } = restartEventHarness();
+    deps.judgeInterruptedAttempt = () => ({ kind: "notice", attempt: interruptedAttempt, fenceReason: "resume_loop" });
+    const snapshot = snapshotRecord({
+      pendingMessageCount: 1,
+      metadata: {
+        ...INTERRUPTED_SNAPSHOT_METADATA,
+        [CRASH_RECOVERY_RESTART_RESUME_MODE_METADATA_KEY]: "pending_only",
+      },
+    });
+    const outcome = await deliverDaemonRestartSessionEvent({ ...RESTART_EVENT_BASE, kind: "active", snapshot }, deps);
+    expect(outcome).toMatchObject({ status: "delivered", deliveryKind: "resume", decision: { mode: "pending_only" } });
+    expect(published).toHaveLength(2);
+    expect(published[0]?.payload._daemonRestartResume).toMatchObject({ noticeOnly: true });
+    expect(published[0]?.payload._daemonRestartResume).not.toHaveProperty("pendingOnly");
+    expect(published[0]?.payload.prompt).toContain("já era uma retomada automática");
+    expect(published[1]?.payload._daemonRestartResume).toMatchObject({ pendingOnly: true });
+    expect(published[1]?.payload._daemonRestartResume).not.toHaveProperty("noticeOnly");
+    expect(marked).toMatchObject([
+      { deliveryKind: "notice", decisionReason: "resume_loop", separateNoticeAttemptId: "attempt-interrupted" },
+      { deliveryKind: "resume", decisionReason: "pending_only" },
+    ]);
+  });
+
+  it.each(["zero rows", "write failed", "recorded"])(
+    "uses separate stable publication IDs after a lost queue ACK, notice receipt %s",
+    async (receipt) => {
+      const { deps } = restartEventHarness();
+      const snapshot = snapshotRecord({
+        pendingMessageCount: 1,
+        metadata: {
+          ...INTERRUPTED_SNAPSHOT_METADATA,
+          [CRASH_RECOVERY_RESTART_RESUME_MODE_METADATA_KEY]: "pending_only",
+        },
+      });
+      deps.judgeInterruptedAttempt = () => ({
+        kind: "notice",
+        attempt: interruptedAttempt,
+        fenceReason: "resume_loop",
+      });
+      const queued = new Map<string, string>();
+      const attempts: string[] = [];
+      let lostAck = true;
+      let recorded = false;
+      deps.publish = async (_session, payload, _reason, options) => {
+        const id = options?.messageId ?? "";
+        const kind = payload._daemonRestartResume?.noticeOnly ? "notice" : "queue";
+        attempts.push(kind);
+        queued.set(id, kind);
+        if (kind === "queue" && lostAck) {
+          lostAck = false;
+          throw new Error("lost publish ACK");
+        }
+      };
+      deps.markDelivered = (record) => {
+        if (!record.separateNoticeAttemptId) return true;
+        if (receipt === "zero rows") return false;
+        if (receipt === "write failed") throw new Error("write failed after notice publication");
+        recorded = true;
+        return true;
+      };
+      const deliver = () => deliverDaemonRestartSessionEvent({ ...RESTART_EVENT_BASE, kind: "active", snapshot }, deps);
+      expect((await deliver()).status).toBe("partial");
+      if (recorded) snapshot.metadata = { ...snapshot.metadata, loopNoticeDeliveredFor: "attempt-interrupted" };
+      expect((await deliver()).status).toBe("delivered");
+      expect(attempts).toEqual(
+        receipt === "recorded" ? ["notice", "queue", "queue"] : ["notice", "queue", "notice", "queue"],
+      );
+      expect(queued.has("")).toBe(false);
+      expect([...queued.values()]).toEqual(["notice", "queue"]);
+    },
+  );
+
   it("keeps the notice when the attempt is not resumable", async () => {
     const { deps } = restartEventHarness();
     deps.judgeInterruptedAttempt = () => ({ kind: "skip", reason: "superseded" });

@@ -1299,6 +1299,28 @@ export function createRuntimeTurnAttempt(input: CreateRuntimeTurnAttemptInput): 
   );
 }
 
+/** A missing shutdown snapshot proves nothing. Only the daemon's actual
+ * apply claim for this epoch can identify an interrupted orphaned turn.
+ * Delivery can race completion of the claim. */
+export function claimedRestartPendingIds(restartEpoch: string, sessionKey: string): string[] {
+  const row = getDb()
+    .prepare(`
+    SELECT a.pending_ids_json FROM runtime_recovery_candidates c
+    JOIN runtime_recovery_claims k ON k.claim_id = c.claim_id AND k.recovery_run_id = c.recovery_run_id
+    JOIN runtime_recovery_runs r ON r.recovery_run_id = k.recovery_run_id
+    JOIN runtime_turn_attempts a ON a.attempt_id = k.attempt_id AND a.session_key = k.session_key
+    WHERE c.session_key = ? AND k.session_key = c.session_key AND c.attempt_id = k.attempt_id
+      AND c.decision = 'resume' AND c.action = 'publish_verify_continue'
+      AND (k.status IN ('claimed', 'applied')
+           OR (k.status = 'failed' AND json_type(k.result_json, '$.publicationUncertain') = 'true'))
+      AND r.mode = 'apply'
+      AND json_extract(r.metadata_json, '$.kind') = 'daemon_restart_orphaned_turns'
+      AND json_extract(r.metadata_json, '$.restartEpoch') = ?
+    LIMIT 1`)
+    .get(sessionKey, restartEpoch) as { pending_ids_json: string | null } | null;
+  return row ? parseStringArray(row.pending_ids_json, "runtime_turn_attempts.pending_ids_json") : [];
+}
+
 export function getRuntimeTurnAttempt(attemptId: string): RuntimeTurnAttemptRecord | null {
   const row = getTurnAttemptRow(getDb(), requiredText(attemptId, "attemptId"));
   return row ? rowToTurnAttempt(row) : null;

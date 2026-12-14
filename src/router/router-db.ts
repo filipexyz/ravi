@@ -7781,11 +7781,17 @@ export function dbListEligibleDaemonRestartSessionSnapshots(input: {
         AND snapshots.non_idle = 1
         AND snapshots.stopped_at >= ?
         AND (live_sessions.ephemeral = 0 OR live_sessions.expires_at IS NULL OR live_sessions.expires_at > ?)
-        AND NOT EXISTS (
-          SELECT 1
-          FROM daemon_restart_resume_deliveries delivered
-          WHERE delivered.restart_epoch = snapshots.restart_epoch
-            AND delivered.session_key = snapshots.session_key
+        AND (
+          NOT EXISTS (
+            SELECT 1
+            FROM daemon_restart_resume_deliveries delivered
+            WHERE delivered.restart_epoch = snapshots.restart_epoch
+              AND delivered.session_key = snapshots.session_key
+          )
+          OR (
+            json_extract(snapshots.metadata_json, '$.loopNoticePendingFor') = json_extract(snapshots.metadata_json, '$.crashRecoveryAttemptId')
+            AND json_extract(snapshots.metadata_json, '$.loopNoticeDeliveredFor') IS NOT json_extract(snapshots.metadata_json, '$.loopNoticePendingFor')
+          )
         )
       ORDER BY snapshots.stopped_at ASC, snapshots.session_name ASC
     `,
@@ -7906,6 +7912,8 @@ export interface PendingRestartAck {
   /** Non-null between reservation and proof of acceptance. deliveredAt is zero until then. */
   awaitingConfirmationSince?: number | null;
   publicationWithdrawn?: number;
+  /** In memory only: a loop notice that failed beside this queue receipt. */
+  pendingNoticeAttemptId?: string;
 }
 
 export function dbHasRestartOrphanPublication(attemptId: string): boolean {
@@ -8177,11 +8185,29 @@ type RestartReceipt = {
   sessionName?: string | null;
   deliveryKind: DaemonRestartDeliveryKind;
   decisionReason?: string | null;
+  separateNoticeAttemptId?: string;
+  pendingNoticeAttemptId?: string;
   deliveredAt?: number;
 };
 
 function insertRestartReceipt(db: Database, input: RestartReceipt) {
-  return (
+  const deliveredAt = input.deliveredAt ?? Date.now();
+  // Keep the session delivery slot free until its pending queue is published.
+  if (input.separateNoticeAttemptId) {
+    const attemptId = input.separateNoticeAttemptId;
+    return (
+      db
+        .prepare(`
+      UPDATE daemon_restart_session_snapshots
+         SET metadata_json = json_set(json_remove(metadata_json, '$.loopNoticePendingFor'), '$.loopNoticeDeliveredFor', ?), updated_at = ?
+       WHERE restart_epoch = ? AND session_key = ?
+         AND json_extract(metadata_json, '$.crashRecoveryAttemptId') = ?
+         AND json_extract(metadata_json, '$.loopNoticeDeliveredFor') IS NOT ?
+    `)
+        .run(attemptId, deliveredAt, input.restartEpoch, input.sessionKey, attemptId, attemptId).changes > 0
+    );
+  }
+  const inserted =
     db
       .prepare(`INSERT INTO daemon_restart_resume_deliveries
     (restart_epoch,session_key,session_name,delivery_kind,decision_reason,delivered_at)
@@ -8192,9 +8218,20 @@ function insertRestartReceipt(db: Database, input: RestartReceipt) {
         input.sessionName ?? null,
         input.deliveryKind,
         input.decisionReason ?? null,
-        input.deliveredAt ?? Date.now(),
-      ).changes > 0
-  );
+        deliveredAt,
+      ).changes > 0;
+  // Commit the outstanding notice and the successful queue receipt together.
+  const attemptId = input.pendingNoticeAttemptId;
+  if (inserted && attemptId && input.deliveryKind === "resume" && input.decisionReason === "pending_only") {
+    db.prepare(`
+      UPDATE daemon_restart_session_snapshots
+         SET metadata_json = json_set(metadata_json, '$.loopNoticePendingFor', ?), updated_at = ?
+       WHERE restart_epoch = ? AND session_key = ?
+         AND json_extract(metadata_json, '$.crashRecoveryAttemptId') = ?
+         AND json_extract(metadata_json, '$.loopNoticeDeliveredFor') IS NOT ?
+    `).run(attemptId, deliveredAt, input.restartEpoch, input.sessionKey, attemptId, attemptId);
+  }
+  return inserted;
 }
 
 export function dbMarkDaemonRestartResumeDelivered(input: RestartReceipt, onConfirmed?: () => void): boolean {
@@ -8202,7 +8239,7 @@ export function dbMarkDaemonRestartResumeDelivered(input: RestartReceipt, onConf
     getDb(),
     (db) => {
       const inserted = insertRestartReceipt(db, input);
-      if (inserted) onConfirmed?.();
+      if (inserted && !input.separateNoticeAttemptId) onConfirmed?.();
       return inserted;
     },
     { label: "daemon_restart_resume_delivered" },
