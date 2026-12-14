@@ -7753,11 +7753,17 @@ export function dbListEligibleDaemonRestartSessionSnapshots(input: {
         AND snapshots.non_idle = 1
         AND snapshots.stopped_at >= ?
         AND (live_sessions.ephemeral = 0 OR live_sessions.expires_at IS NULL OR live_sessions.expires_at > ?)
-        AND NOT EXISTS (
-          SELECT 1
-          FROM daemon_restart_resume_deliveries delivered
-          WHERE delivered.restart_epoch = snapshots.restart_epoch
-            AND delivered.session_key = snapshots.session_key
+        AND (
+          NOT EXISTS (
+            SELECT 1
+            FROM daemon_restart_resume_deliveries delivered
+            WHERE delivered.restart_epoch = snapshots.restart_epoch
+              AND delivered.session_key = snapshots.session_key
+          )
+          OR (
+            json_extract(snapshots.metadata_json, '$.loopNoticePendingFor') = json_extract(snapshots.metadata_json, '$.crashRecoveryAttemptId')
+            AND json_extract(snapshots.metadata_json, '$.loopNoticeDeliveredFor') IS NOT json_extract(snapshots.metadata_json, '$.loopNoticePendingFor')
+          )
         )
       ORDER BY snapshots.stopped_at ASC, snapshots.session_name ASC
     `,
@@ -7817,9 +7823,29 @@ export function dbMarkDaemonRestartResumeDelivered(input: {
   sessionName?: string | null;
   deliveryKind: DaemonRestartDeliveryKind;
   decisionReason?: string | null;
+  separateNoticeAttemptId?: string;
+  pendingNoticeAttemptId?: string;
   deliveredAt?: number;
 }): boolean {
   const deliveredAt = input.deliveredAt ?? Date.now();
+  // Keep the session delivery slot free until its pending queue is published.
+  if (input.separateNoticeAttemptId) {
+    const attemptId = input.separateNoticeAttemptId;
+    return executeWrite(
+      getDb(),
+      (database) =>
+        database
+          .prepare(`
+      UPDATE daemon_restart_session_snapshots
+         SET metadata_json = json_set(json_remove(metadata_json, '$.loopNoticePendingFor'), '$.loopNoticeDeliveredFor', ?), updated_at = ?
+       WHERE restart_epoch = ? AND session_key = ?
+         AND json_extract(metadata_json, '$.crashRecoveryAttemptId') = ?
+         AND json_extract(metadata_json, '$.loopNoticeDeliveredFor') IS NOT ?
+    `)
+          .run(attemptId, deliveredAt, input.restartEpoch, input.sessionKey, attemptId, attemptId).changes > 0,
+      { label: "daemon_restart_loop_notice_delivered" },
+    );
+  }
   return executeWrite(
     getDb(),
     (database) => {
@@ -7840,6 +7866,19 @@ export function dbMarkDaemonRestartResumeDelivered(input: {
           input.decisionReason ?? null,
           deliveredAt,
         );
+      // Commit the outstanding notice and the successful queue receipt together.
+      const attemptId = input.pendingNoticeAttemptId;
+      if (result.changes && attemptId && input.deliveryKind === "resume" && input.decisionReason === "pending_only") {
+        database
+          .prepare(`
+          UPDATE daemon_restart_session_snapshots
+             SET metadata_json = json_set(metadata_json, '$.loopNoticePendingFor', ?), updated_at = ?
+           WHERE restart_epoch = ? AND session_key = ?
+             AND json_extract(metadata_json, '$.crashRecoveryAttemptId') = ?
+             AND json_extract(metadata_json, '$.loopNoticeDeliveredFor') IS NOT ?
+        `)
+          .run(attemptId, deliveredAt, input.restartEpoch, input.sessionKey, attemptId, attemptId);
+      }
       return result.changes > 0;
     },
     { label: "daemon_restart_resume_delivered" },

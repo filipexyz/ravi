@@ -6,6 +6,7 @@ import { buildCliOffsetPagination, parseCliListLimit, parseCliListOffset } from 
 import { strictOffsetPaginationReturnSchema } from "./operational-return-schemas.js";
 import { latestLocalInboxEventOf, markLocalInboxItem, peekLocalInboxItem } from "../../inbox/local-db.js";
 import { errorDiagnostic } from "../../utils/error-diagnostic.js";
+import { firstBootstrapDependent, isBootstrap, retainedBootstrap } from "../../runtime/start-admission-inbox.js";
 import { publishSessionPrompt } from "../../omni/session-stream.js";
 import {
   RETAINED_START_SOURCE_TYPE,
@@ -79,6 +80,12 @@ const retainedResumeReturnSchema = z.object({
 function describe(item: ReturnType<typeof listRetainedStarts>[number], now: number) {
   const decision = classifyRetainedStart(item, now);
   const prompt = decision.envelope?.prompt.prompt ?? "";
+  const dependency = item.metadata.waitingForBootstrap;
+  if (dependency && decision.envelope && decision.outcome === "resumed") {
+    const root = retainedBootstrap(decision.envelope.sessionKey);
+    if (!root || root.ended || root.receipt !== dependency) decision.outcome = "invalid";
+    else if (!root.admitted || firstBootstrapDependent(root.receipt)?.id !== item.id) decision.outcome = "deferred";
+  }
   return {
     itemId: item.id,
     sessionName: decision.sessionName,
@@ -158,7 +165,7 @@ export class SessionRetainedCommands {
     @Option({
       flags: "--force",
       description:
-        "Resume even if the session was served later or the request expired (also after the daemon closed it)",
+        "Override supersession or expiry for ordinary requests. Cannot renew an expired first instruction or detach a supplement.",
     })
     force?: boolean,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
@@ -175,11 +182,34 @@ export class SessionRetainedCommands {
         "ravi sessions retained list",
       );
     }
+    // Republishing strips the dependency and the original FIFO position. Only
+    // the ordered pass may run this receipt, even when --force was requested.
+    if (item.metadata.waitingForBootstrap) {
+      refuse(
+        "RETAINED_START_DEPENDENT",
+        "A saved supplement cannot run independently. Resume its first instruction or archive this supplement.",
+        itemId,
+        asJson,
+      );
+    }
     const now = Date.now();
     const plan = describe(item, now);
     const decision = classifyRetainedStart(item, now);
     if (!decision.envelope) {
       refuse("RETAINED_START_INVALID", `Saved request ${itemId} has no usable prompt envelope.`, itemId, asJson);
+    }
+    if (isBootstrap(decision.envelope.prompt)) {
+      if (decision.outcome === "expired" || latestLocalInboxEventOf(item.id, ["resume_expired"])) {
+        refuse(
+          "RETAINED_BOOTSTRAP_EXPIRED",
+          "The first instruction expired. Force cannot renew its deadline. Check prior effects before issuing a new request.",
+          itemId,
+          asJson,
+        );
+      }
+      const root = retainedBootstrap(decision.envelope.sessionKey);
+      if (root?.item.id === item.id && root.abandoned)
+        refuse("RETAINED_START_CLOSED", "The original receipt was abandoned.", itemId, asJson);
     }
     const open = item.status === "open" || item.status === "seen" || item.status === "assigned";
     let blocker: "expired" | "superseded" | null = null;
@@ -252,6 +282,7 @@ export class SessionRetainedCommands {
     } catch (error) {
       // The publish may have reached the broker: keep the claim so nothing runs the request a second time.
       markLocalInboxItem(item.id, "assigned", {
+        preserveAbandonment: true,
         eventType: "resume_requeue_failed",
         actorType: "unknown",
         payload: { status: "assigned", error: error instanceof Error ? error.message : String(error) },
@@ -260,6 +291,7 @@ export class SessionRetainedCommands {
     }
     const requeuedAt = new Date().toISOString();
     markLocalInboxItem(item.id, "done", {
+      preserveAbandonment: true,
       eventType: "resume_requeued",
       actorType: "unknown",
       payload: { status: "done", outcome: "requeued", requeuedAt, forced: Boolean(force) },

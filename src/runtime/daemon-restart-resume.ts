@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { DaemonRestartDeliveryKind, DaemonRestartSessionSnapshotRecord } from "../router/router-db.js";
 import { reconcilePausedSnapshot } from "./work-pause.js";
 import { dbGetDaemonRestartPendingMessages } from "../router/router-db.js";
@@ -355,6 +356,8 @@ export interface DaemonRestartSessionEventInput {
 }
 
 export interface DaemonRestartSessionEventDeps {
+  /** Recheck boot eligibility before a single retry of a partial publication. */
+  reloadEligible?(): DaemonRestartSessionSnapshotRecord | undefined;
   hasDelivery(restartEpoch: string, sessionKey: string): boolean;
   markDelivered(input: {
     restartEpoch: string;
@@ -362,14 +365,17 @@ export interface DaemonRestartSessionEventDeps {
     sessionName: string;
     deliveryKind: DaemonRestartDeliveryKind;
     decisionReason: CrashRecoveryRestartResumeDecision["reason"];
+    /** A notice alongside a queued successor only receipts the interrupted attempt. */
+    separateNoticeAttemptId?: string;
+    pendingNoticeAttemptId?: string;
   }): unknown;
-  publish(sessionName: string, payload: DaemonRestartPrompt): Promise<void>;
+  publish(sessionName: string, payload: DaemonRestartPrompt, options?: { messageId: string }): Promise<void>;
   isTerminalTaskSession(sessionName: string, snapshot?: DaemonRestartSessionSnapshotRecord): boolean;
   resolveSource(snapshot?: DaemonRestartSessionSnapshotRecord): MessageTarget | undefined;
   /**
    * Judge the durable attempt a snapshot recorded as interrupted mid-action.
    * Without it, an unsafe snapshot keeps the notice-only path. The delivery
-   * ledger keeps this to one event per restart epoch and session.
+   * ledger reserves the session receipt for any independent queued work.
    */
   judgeInterruptedAttempt?(input: { attemptId: string }): RestartAttemptVerdict;
 }
@@ -415,12 +421,19 @@ function snapshotInterruptedAttemptId(snapshot?: DaemonRestartSessionSnapshotRec
   return cleanString(metadata[DAEMON_RESTART_INTERRUPTED_ATTEMPT_METADATA_KEY]);
 }
 
+function restartPublicationId(kind: "loop-notice" | "pending", epoch: string, sessionKey: string, attemptId: string) {
+  const digest = createHash("sha256")
+    .update(JSON.stringify([epoch, sessionKey, attemptId]))
+    .digest("hex");
+  return `restart-${kind}-${digest}`;
+}
+
 export type DaemonRestartSessionEventOutcome =
   | { status: "already_delivered" }
   | { status: "skipped_terminal_task" }
   | { status: "paused" }
   | {
-      status: "delivered" | "failed";
+      status: "delivered" | "failed" | "partial";
       deliveryKind: DaemonRestartDeliveryKind;
       decision: CrashRecoveryRestartResumeDecision;
     };
@@ -434,10 +447,44 @@ export async function deliverDaemonRestartSessionEvent(
   input: DaemonRestartSessionEventInput,
   deps: DaemonRestartSessionEventDeps,
 ): Promise<DaemonRestartSessionEventOutcome> {
+  const outcome = await deliverRestartEventOnce(input, deps);
+  if (outcome.status !== "partial" || !input.snapshot) return outcome;
+  // Only retry from a fresh eligible snapshot with a receipt for the
+  // successful publication. A failed receipt write is ambiguous.
+  const remaining = deps.reloadEligible?.();
+  const attemptId = snapshotInterruptedAttemptId(input.snapshot);
+  if (
+    !remaining ||
+    remaining.sessionKey !== input.sessionKey ||
+    remaining.restartEpoch !== input.restartEpoch ||
+    !attemptId ||
+    snapshotInterruptedAttemptId(remaining) !== attemptId ||
+    (remaining.metadata?.loopNoticePendingFor !== attemptId && remaining.metadata?.loopNoticeDeliveredFor !== attemptId)
+  )
+    return outcome;
+  return deliverRestartEventOnce({ ...input, snapshot: remaining }, deps);
+}
+
+async function deliverRestartEventOnce(
+  input: DaemonRestartSessionEventInput,
+  deps: DaemonRestartSessionEventDeps,
+): Promise<DaemonRestartSessionEventOutcome> {
   const { restartEpoch, sessionName, sessionKey, kind, snapshot } = input;
   const logContext = { restartEpoch, restartReason: input.reason, sessionName, sessionKey, kind };
 
-  if (deps.hasDelivery(restartEpoch, sessionKey)) {
+  const queueDelivered = deps.hasDelivery(restartEpoch, sessionKey);
+  const attemptId = snapshotInterruptedAttemptId(snapshot);
+  // A successor can already have started. Preserve the original notice verdict
+  // without judging the superseded attempt again or authorizing another resume.
+  const retryNotice =
+    queueDelivered &&
+    input.snapshotEligible !== false &&
+    snapshot?.restartEpoch === restartEpoch &&
+    snapshot.sessionKey === sessionKey &&
+    attemptId &&
+    snapshot.metadata?.loopNoticePendingFor === attemptId &&
+    snapshot.metadata.loopNoticeDeliveredFor !== attemptId;
+  if (queueDelivered && !retryNotice) {
     log.info("Restart resume event already delivered", logContext);
     return { status: "already_delivered" };
   }
@@ -475,11 +522,13 @@ export async function deliverDaemonRestartSessionEvent(
   let evidence: string[] = [];
   const snapshotAuthority = restoreRestartTurnAuthority(snapshot?.metadata?.[RESTART_TURN_AUTHORITY_METADATA_KEY]);
   let authority: RestartTurnAuthorityFields | undefined;
+  let loopNoticeAttemptId: string | undefined;
   const interruptedAttemptId =
-    decision.reason === "unsafe_snapshot" || decision.reason === "pending_only"
-      ? snapshotInterruptedAttemptId(snapshot)
-      : undefined;
-  if (interruptedAttemptId && deps.judgeInterruptedAttempt) {
+    decision.reason === "unsafe_snapshot" || decision.reason === "pending_only" ? attemptId : undefined;
+  if (retryNotice) {
+    decision = { mode: "skip", publish: false, reason: "resume_loop" };
+    loopNoticeAttemptId = attemptId;
+  } else if (interruptedAttemptId && deps.judgeInterruptedAttempt) {
     const verdict = deps.judgeInterruptedAttempt({ attemptId: interruptedAttemptId });
     log.info("Restart snapshot interrupted attempt verdict", {
       ...logContext,
@@ -492,6 +541,8 @@ export async function deliverDaemonRestartSessionEvent(
       authority = verdict.authority;
     } else if (verdict.kind === "notice" && !decision.publish) {
       decision = { mode: "skip", publish: false, reason: verdict.fenceReason };
+    } else if (verdict.kind === "notice" && verdict.fenceReason === "resume_loop" && decision.mode === "pending_only") {
+      loopNoticeAttemptId = interruptedAttemptId;
     }
   }
   if (decision.mode === "continue") {
@@ -511,6 +562,45 @@ export async function deliverDaemonRestartSessionEvent(
     authority = snapshotAuthority.authority;
   }
   const runtimeProvider = snapshot?.runtimeProvider as RuntimeProviderId | undefined;
+  const source = deps.resolveSource(snapshot);
+  let noticePending = false;
+  let noticeDelivered = !!loopNoticeAttemptId && snapshot?.metadata?.loopNoticeDeliveredFor === loopNoticeAttemptId;
+  if (loopNoticeAttemptId && !noticeDelivered) {
+    const notice = buildDaemonRestartNoticePrompt({
+      restartEpoch,
+      reason: input.reason,
+      sessionKey,
+      fenceReason: "resume_loop",
+      snapshotMetadata: snapshot?.metadata,
+      runtimeProvider,
+      resumedSessionNames: input.resumedSessionNames,
+    });
+    const messageId = restartPublicationId("loop-notice", restartEpoch, sessionKey, loopNoticeAttemptId);
+    const noticeContext = { ...logContext, loopNoticeAttemptId };
+    try {
+      await deps.publish(sessionName, withRestartTurnAuthority(notice, authority, source), { messageId });
+      noticeDelivered = true;
+    } catch (error) {
+      noticePending = true;
+      log.error("Failed to publish restart loop notice", { ...noticeContext, error });
+    }
+    if (noticeDelivered) {
+      try {
+        const recorded = deps.markDelivered({
+          restartEpoch,
+          sessionKey,
+          sessionName,
+          deliveryKind: "notice",
+          decisionReason: "resume_loop",
+          separateNoticeAttemptId: loopNoticeAttemptId,
+        });
+        if (recorded === false) log.warn("Restart loop notice published but no snapshot row changed", noticeContext);
+      } catch (error) {
+        log.error("Restart loop notice published but its receipt write failed", { ...noticeContext, error });
+      }
+    }
+    if (retryNotice) return { status: noticeDelivered ? "delivered" : "partial", deliveryKind: "notice", decision };
+  }
   let deliveryKind: DaemonRestartDeliveryKind;
   let payload: DaemonRestartPrompt;
   if (decision.publish) {
@@ -541,7 +631,6 @@ export async function deliverDaemonRestartSessionEvent(
     });
   }
 
-  const source = deps.resolveSource(snapshot);
   payload = withRestartTurnAuthority(payload, authority, source);
 
   const eventContext = { ...logContext, deliveryKind, decisionReason: decision.reason };
@@ -551,19 +640,34 @@ export async function deliverDaemonRestartSessionEvent(
       sourceActorType: source?.actorType ?? null,
       sourceContactId: source?.contactId ?? null,
     });
-    await deps.publish(sessionName, payload);
+    // After an ambiguous ACK the stream can already contain the queue.
+    // A successor starting may change the verdict before the second pass.
+    if (interruptedAttemptId && decision.mode === "pending_only") {
+      await deps.publish(sessionName, payload, {
+        messageId: restartPublicationId("pending", restartEpoch, sessionKey, interruptedAttemptId),
+      });
+    } else {
+      await deps.publish(sessionName, payload);
+    }
   } catch (error) {
     log.error("Failed to publish restart event; leaving it unrecorded", { ...eventContext, error });
-    return { status: "failed", deliveryKind, decision };
+    return { status: noticeDelivered ? "partial" : "failed", deliveryKind, decision };
   }
 
   try {
-    deps.markDelivered({ restartEpoch, sessionKey, sessionName, deliveryKind, decisionReason: decision.reason });
+    deps.markDelivered({
+      restartEpoch,
+      sessionKey,
+      sessionName,
+      deliveryKind,
+      decisionReason: decision.reason,
+      ...(noticePending ? { pendingNoticeAttemptId: loopNoticeAttemptId } : {}),
+    });
   } catch (error) {
     log.error("Restart event published but its delivery record failed", { ...eventContext, error });
   }
   log.info(deliveryKind === "resume" ? "Restart resume event published" : "Restart notice published", eventContext);
-  return { status: "delivered", deliveryKind, decision };
+  return { status: noticePending ? "partial" : "delivered", deliveryKind, decision };
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
