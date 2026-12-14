@@ -262,7 +262,9 @@ bun run build
 - [ ] A 60-minute running turn sampled every 30 seconds MUST make at most the
       entry into running plus 12 root rewrites, also with a flapping live snapshot;
       a 30-second window MUST fail it; a wait right after an unavailable-data
-      card MUST still rewrite the root at once (`src/channels/slack/thread-lifecycle.test.ts`).
+      card MUST still rewrite the root at once; a start still pending ten minutes
+      after creation MUST NOT re-send the posted neutral card
+      (`src/channels/slack/thread-lifecycle.test.ts`).
 - [ ] A close whose process dies before the first card edit MUST still show the
       close on the next sweep, with and without a confirmed open revision; a
       refused manual close without a result MUST retry the same card, never the

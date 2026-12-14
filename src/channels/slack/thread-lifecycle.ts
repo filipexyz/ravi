@@ -2591,7 +2591,7 @@ export async function reportSlackThreadProgress(
       supersedeKey: threadNoticeSupersedeKey(record.requestId),
     });
     markThreadParentReturn(record.requestId, dependencies.now?.() ?? Date.now());
-    // Project the receipt on reconciliation. Report text is private to the parent.
+    // A report never rewrites the root card: its text goes to the parent and stays in the thread.
     return { record, messageId };
   }
   await publishChannelSessionPrompt(
@@ -2620,7 +2620,7 @@ export async function reportSlackThreadProgress(
     dependencies.publishPrompt,
   );
   markThreadParentReturn(record.requestId, dependencies.now?.() ?? Date.now());
-  // Project the receipt on reconciliation. Report text is private to the parent.
+  // A report never rewrites the root card: its text goes to the parent and stays in the thread.
   return { record, messageId };
 }
 

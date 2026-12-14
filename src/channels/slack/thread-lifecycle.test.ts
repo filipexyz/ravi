@@ -744,6 +744,48 @@ describe("Slack thread lifecycle", () => {
     );
   });
 
+  it("never re-sends the posted neutral start, however long the start takes", async () => {
+    const fixture = seedPendingCreation();
+    const jobs: ChannelOutboundJob[] = [];
+    const deps = {
+      publishPrompt: mock(async () => {}),
+      publishEvent: mock(async () => {}),
+      publishOutbound: mock(async (job: ChannelOutboundJob) => {
+        jobs.push(job);
+      }),
+      now: () => Date.now() + 10 * 60_000,
+    };
+    await finalizeSlackThreadCreation(fixture.requestId, deps);
+    const record = getSlackThreadLifecycle(fixture.requestId)!;
+    // Ten minutes after creation the runtime has reserved the slot but no turn exists yet: still "starting".
+    await refreshSlackThreadCards(
+      [record.childSessionKey!],
+      false,
+      deps,
+      async () => ({
+        live: {
+          ...emptyLive(),
+          takenAt: deps.now(),
+          sessions: [
+            {
+              sessionName: record.childSessionName!,
+              busy: true,
+              activity: "turn",
+              toolName: null,
+              toolSince: null,
+              heldMessages: 0,
+              heldSince: null,
+              lastActivity: deps.now(),
+            },
+          ],
+        },
+        liveError: null,
+      }),
+      emptyRetained,
+    );
+    expect(jobs.filter((job) => isCardEdit(job))).toHaveLength(0);
+  });
+
   it("shows a wait at once even right after the card showed unavailable live data", async () => {
     const fixture = seedPendingCreation();
     const jobs: ChannelOutboundJob[] = [];

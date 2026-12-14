@@ -65,8 +65,9 @@ export function claimCardEdit(
       "SELECT revision,state_key,phase_key,claimed_at,retry_at,attempts FROM slack_thread_card_updates WHERE request_id=?",
     )
     .get(record.requestId) as Row | null;
-  // The newly posted root already shows the neutral start state.
-  if (!row && phase === "starting" && !record.closeSequence && now - record.createdAt < 60_000) return null;
+  // The posted root already shows the neutral start state: until another projection was claimed, showing it
+  // again would be a duplicate edit, however long the start takes.
+  if (!row && phase === "starting" && !record.closeSequence) return null;
   const retry = row?.state_key === stateKey;
   if (retry && (row.retry_at === null || row.retry_at > now)) return null;
   if (retry && row.attempts >= MAX_ATTEMPTS) {
