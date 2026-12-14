@@ -304,6 +304,47 @@ describe("Slack thread lifecycle", () => {
     expect(getSlackThreadLifecycle(fixture.requestId)?.status).toBe("closed");
   });
 
+  it("reports a pre-turn credential hold once and ignores delivery of the error as reviewer work", async () => {
+    dbCreateAgent({ id: "ravi", cwd: "/tmp/ravi" });
+    const sha = "d".repeat(40);
+    const target = { repo: "filipexyz/ravi", pr: 1484, sha };
+    const fixture = seedPendingCreation({
+      requestId: slackThreadRequestIdForKey("ravi-parent", reviewThreadKey(target)),
+      initialPrompt: `Revisão independente: filipexyz/ravi #1484 @ ddddddd\nVOCÊ É A REVISORA desta PR\n- SHA a revisar: ${sha}`,
+    });
+    const deps = { publishPrompt: mock(async () => {}), publishEvent: mock(async () => {}) };
+    await finalizeSlackThreadCreation(fixture.requestId, deps);
+    const thread = getSlackThreadLifecycle(fixture.requestId)!;
+    const sessionKey = thread.childSessionKey!;
+    const timestamp = thread.createdAt + 100;
+    recordSessionEvent({
+      sessionKey,
+      eventType: "runtime.start",
+      eventGroup: "runtime",
+      timestamp,
+      status: "failed",
+      error: "private-pool-detail",
+      payloadJson: { credentialHold: true, credentialFailureKind: "usage_limit" },
+    });
+    recordSessionEvent({
+      sessionKey,
+      eventType: "delivery.delivered",
+      eventGroup: "delivery",
+      timestamp: timestamp + 500,
+    });
+    const sent: string[] = [];
+    const publishPrompt = mock(async (_name: string, payload: Record<string, unknown>) => {
+      sent.push(String(payload.prompt));
+    });
+    for (const minute of [1, 16, 32]) {
+      await reconcileSlackThreadLifecycle({ ...deps, publishPrompt, now: () => timestamp + minute * 60_000 });
+      expect(getSlackThreadLifecycle(fixture.requestId)?.status).toBe("open");
+    }
+    expect(sent.filter((text) => text.includes("runtime.start sem credencial"))).toHaveLength(1);
+    expect(sent.join(" ")).not.toContain("private-pool-detail");
+    expect(sent.join(" ")).not.toContain("revisão substituída");
+  });
+
   it("a review thread that never answers is retired, its parent told the real cause, and codex marked unhealthy", async () => {
     dbCreateAgent({ id: "ravi", cwd: "/tmp/ravi" });
     const sha = "a".repeat(40);

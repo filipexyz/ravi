@@ -49,6 +49,27 @@ describe("session trace query", () => {
     stateDir = null;
   });
 
+  it("retains the typed hold and category on a failed start without copying the raw pool response", () => {
+    const sessionKey = "agent:main:credential-hold";
+    for (const credentialHold of [true, false]) {
+      recordSessionEvent({
+        sessionKey,
+        eventType: "runtime.start",
+        eventGroup: "runtime",
+        status: "failed",
+        error: "no eligible credential",
+        payloadJson: {
+          credentialHold,
+          credentialFailureKind: "usage_limit",
+          credentialOutage: { pool: "private-pool-detail" },
+        },
+      });
+      const payload = listRecentSessionEventsByType(sessionKey, "runtime.start", { limit: 1 })[0]?.payloadJson;
+      expect(payload).toMatchObject({ credentialHold, credentialFailureKind: "usage_limit" });
+      expect(JSON.stringify(payload)).not.toContain("private-pool-detail");
+    }
+  });
+
   it("lets a trace that is part of an acceptance say it failed, while the best-effort one stays silent", () => {
     const input = {
       sessionKey: "agent:main:trace-throw",
