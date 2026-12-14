@@ -3,11 +3,22 @@
  * check of who may click (owner, stranger, homonym, agent identity, unknown sender, conversation, card origin, button
  * position) and the daemon's recorded-click match, each one with its own case.
  */
+import { existsSync, mkdirSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+  deferDecisionEdit,
+  issuedDecisionEdit,
+  releaseDecisionEdit,
+  reserveDecisionEdit,
+  retryDecisionEdits,
+} from "./decision-edit-retry.js";
+import { migrateDecisions } from "../../decisions/schema.js";
+import { Database } from "bun:sqlite";
 import { sleep } from "bun";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
 import { runWithContext, type ToolContext } from "../../cli/context.js";
-import { dbUpsertChat, dbUpsertChatParticipant, getDb } from "../../router/router-db.js";
+import { dbSetSetting, dbUpsertChat, dbUpsertChatParticipant, getDb } from "../../router/router-db.js";
 import { getOrCreateSession, getSession } from "../../router/index.js";
 import { createSlackThreadLifecycle, markSlackThreadRootDelivered } from "./thread-lifecycle-store.js";
 import { finalizeSlackThreadCreation } from "./thread-lifecycle.js";
@@ -31,7 +42,7 @@ import { SlackApiError, SlackTransportError, SlackWebApiClient } from "./client.
 import { SlackSocketModeService } from "./socket-mode.js";
 import { SlackGatewayModeService } from "./gateway-mode.js";
 import { privateDecisionClick, privateDecisionBlocks, reconcilePrivateDecisions } from "./decision-presentations.js";
-import { answerDecisionRecord, findDecisionCardForm } from "../../decisions/store.js";
+import { answerDecisionRecord, askDecisionRecord, findDecisionCardForm } from "../../decisions/store.js";
 import { handleSlackDecisionAnswerSubmission, openSlackDecisionAnswerFormFromHome } from "./decision-answer.js";
 import { decisionDeliveries, reconcileDecisionDeliveries } from "../../decisions/delivery.js";
 import { guardChannelOutboundJob } from "../outbound-consumer.js";
@@ -917,16 +928,1625 @@ describe("one private decision in the thread, conversation and Home", () => {
     };
     return { decision, posts, edits, client };
   }
+  const originText = `<slack://channel?team=T123&id=D123&thread_ts=${ROOT_TS}|Abrir thread de origem>`;
+  function team(channel = "D123", teamId = "T123", metadata: Record<string, unknown> = {}) {
+    dbUpsertChat({
+      channel: "slack",
+      instanceId: INSTANCE,
+      platformChatId: channel,
+      chatType: channel.includes("#") ? "thread" : channel.startsWith("D") ? "dm" : "channel",
+      rawProvenance: { source: "slack.socket_mode", teamId, ...metadata },
+    });
+  }
+
+  for (const kind of ["simple", "choice"] as const)
+    it("links the verified thread below the private " + kind + " question, including the answered DM", async () => {
+      const origin = await thread("D123");
+      const decision =
+        kind === "choice"
+          ? await ask(origin, "choice")
+          : (
+              await runWithContext(caller(PARENT), () =>
+                askDecision(origin, { key: "simple", ask: "Abrir?", ownerType: "human", ownerId: OWNER }),
+              )
+            ).decision;
+      const { client, posts, edits } = await fixture("D123", decision);
+      team();
+      await reconcilePrivateDecisions(scope, client);
+      expect(posts).toHaveLength(2);
+      for (const post of posts) {
+        expect(post.blocks![0]).toMatchObject({
+          type: "section",
+          text: { type: "plain_text", text: kind === "choice" ? CHOICE.question : "Abrir?" },
+        });
+        expect(post.blocks![1]).toEqual({
+          type: "section",
+          text: { type: "mrkdwn", text: originText, verbatim: true },
+        });
+        expect(post.blocks!.findIndex((b) => b.type === "actions")).toBeGreaterThan(1);
+        expect(JSON.stringify(post)).not.toContain("thread_ts=" + post.ts);
+      }
+      expect(getDecision(decision.id)?.status).toBe("open");
+      answerDecisionRecord(decision.id, "fixture");
+      await reconcilePrivateDecisions(scope, client);
+      expect(edits).toHaveLength(1);
+      expect(JSON.stringify(edits)).toContain(originText);
+      expect(JSON.stringify(edits)).not.toContain("actions");
+    });
+
+  it("uses thread provenance alone in private channel ephemerals", async () => {
+    const { client, posts } = await fixture("C123");
+    team("C123#" + ROOT_TS);
+    await reconcilePrivateDecisions(scope, client);
+    expect(posts).toHaveLength(2);
+    for (const post of posts) {
+      expect(post.user).toBe("UOWNERA1");
+      expect(JSON.stringify(post)).toContain(originText.replace("D123", "C123"));
+    }
+  });
+
+  for (const kind of ["missing", "malformed", "conflict", "account fallback", "other workspace", "withheld"] as const)
+    it("omits navigation for a " + kind + " origin or question", async () => {
+      const choice =
+        kind === "withheld" ? { ...CHOICE, question: "Consultar https://acme.ravi.page/restrito?" } : CHOICE;
+      const { client, posts } = await fixture("D123", await ask(await thread("D123"), "link", choice));
+      if (kind !== "missing") team("D123", kind === "malformed" ? "T123&id=C99" : "T123");
+      if (kind === "conflict") team("D123#" + ROOT_TS, "T456");
+      if (kind === "account fallback") team("D123", "T123", { eventTeamId: null, payloadTeamId: null });
+      if (kind === "other workspace") team("D123", "T123", { eventTeamId: "T123", payloadTeamId: "T456" });
+      if (kind === "withheld") guardOrigin();
+      await reconcilePrivateDecisions(scope, client);
+      expect(posts).toHaveLength(2);
+      expect(JSON.stringify(posts)).not.toContain("slack://");
+      if (kind === "withheld") expect(JSON.stringify(posts)).not.toContain("actions");
+      else expect(JSON.stringify(posts)).toContain("actions");
+    });
+
+  it("upgrades the original open DM once across competing workers and repeated migrations", async () => {
+    const { client, posts, edits, decision } = await fixture("D123");
+    await reconcilePrivateDecisions(scope, client);
+    const dm = posts.find((post) => !post.threadTs)!;
+    expect(JSON.stringify(dm)).not.toContain("slack://");
+    team();
+    const db = getDb();
+    db.exec("ALTER TABLE decision_presentations DROP COLUMN refresh_pending");
+    db.exec("ALTER TABLE decision_presentations DROP COLUMN edit_not_before");
+    migrateDecisions(db);
+    await Promise.all([reconcilePrivateDecisions(scope, client), reconcilePrivateDecisions(scope, client)]);
+    migrateDecisions(db);
+    await reconcilePrivateDecisions(scope, client);
+    expect(edits).toHaveLength(1);
+    expect(edits[0]).toMatchObject({ channel: "D123", ts: dm.ts });
+    expect(JSON.stringify(edits)).toContain(originText);
+    expect(JSON.stringify(edits)).toContain("ravi_private_decision");
+    expect(posts).toHaveLength(2);
+    expect(getDecision(decision.id)?.status).toBe("open");
+  });
+
+  function markForUpgrade() {
+    runThreadMutation(getDb(), "UPDATE decision_presentations SET refresh_pending=1 WHERE editable=1");
+  }
+
+  for (const restricted of [true, false])
+    it(
+      "keeps the visible question and actions with a guarded " + (restricted ? "filtered" : "allowed") + " link",
+      async () => {
+        const { client, posts, edits } = await fixture("D123");
+        team();
+        guardOrigin();
+        if (restricted) dbSetSetting("knowledge.egress.allow", JSON.stringify({ [INSTANCE]: [] }));
+        await reconcilePrivateDecisions(scope, client);
+        expect(posts).toHaveLength(2);
+        for (const post of posts) {
+          const text = JSON.stringify(post.blocks);
+          expect(text).toContain(CHOICE.question);
+          expect(text).toContain("actions");
+          expect(text.includes(originText)).toBe(!restricted);
+        }
+        markForUpgrade();
+        await reconcilePrivateDecisions(scope, client);
+        expect(edits).toHaveLength(restricted ? 0 : 1);
+        expect(posts).toHaveLength(2);
+      },
+    );
+
+  type Edit = Parameters<SlackWebApiClient["updateMessage"]>[0];
+
+  function refusedEdit(error: string) {
+    return new SlackWebApiClient({
+      appToken: "app",
+      botToken: "bot",
+      fetchImpl: (async () => Response.json({ ok: false, error })) as unknown as typeof fetch,
+    });
+  }
+
+  it("forwards an edit deadline to fetch without serializing it into Slack fields", async () => {
+    let seen: AbortSignal | null | undefined;
+    let body = "";
+    const client = new SlackWebApiClient({
+      appToken: "app",
+      botToken: "bot",
+      fetchImpl: (async (_: unknown, init: RequestInit) => {
+        seen = init.signal;
+        body = String(init.body);
+        return Response.json({ ok: true, channel: "D123", ts: ROOT_TS });
+      }) as unknown as typeof fetch,
+    });
+    const signal = AbortSignal.timeout(30000);
+    await client.updateMessage({ channel: "D123", ts: ROOT_TS, text: "test", signal });
+    expect(seen).toBe(signal);
+    expect(body).not.toContain("signal");
+  });
+
+  function editObserver(accountId = INSTANCE, instanceId = INSTANCE, failConfig = false) {
+    const processor = new SlackSocketModeService({
+      accountId,
+      instanceId,
+      appToken: "app",
+      botToken: "bot",
+      getRouterConfig: () => {
+        if (failConfig) throw new Error("configuration temporarily unavailable");
+        return {} as never;
+      },
+      opsHomeRefreshIntervalMs: 0,
+      webClient: {} as never,
+    });
+    return (envelope_id: string, event: object, ack?: (id: string) => void) =>
+      processor.handleEnvelope({ type: "events_api", envelope_id, payload: { event } }, ack);
+  }
+
+  for (const outcome of ["answered", "replaced"] as const)
+    for (const result of ["ack", "lost", "late close ack", "after timeout", "no event"] as const)
+      it("converges after a late refresh applied over a " + outcome + " receipt, " + result, async () => {
+        const { client, posts, edits, decision } = await fixture("D123");
+        await reconcilePrivateDecisions(scope, client);
+        const dm = posts.find((p) => !p.threadTs)!;
+        team();
+        markForUpgrade();
+        let release!: () => void;
+        const hold = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        let pending!: Edit;
+        const timeout = result === "after timeout" || result === "no event";
+        const slow = reconcilePrivateDecisions(scope, {
+          ...client,
+          updateMessage: async (input) => {
+            pending = input;
+            if (timeout) throw new Error("transfer outcome unknown");
+            await hold;
+            const ack = await client.updateMessage(input);
+            if (result === "lost") throw new Error("lost acknowledgement");
+            return ack;
+          },
+        });
+        expect(pending.ts).toBe(dm.ts);
+        if (timeout) await slow;
+        if (outcome === "answered") answerDecisionRecord(decision.id, "private answer");
+        else askDecisionRecord(decision.origin, { key: decision.key, ask: "New?", ownerType: "human", ownerId: OWNER });
+        const saved = getDecision(decision.id);
+        expect(saved?.status).toBe(outcome === "answered" ? "answered" : "open");
+        // Advance the lease deterministically, without using a sleep or a real network.
+        due();
+        let confirm!: () => void;
+        const holdClose = new Promise<void>((resolve) => {
+          confirm = resolve;
+        });
+        let applied!: () => void;
+        const closeApplied = new Promise<void>((resolve) => {
+          applied = resolve;
+        });
+        const firstClose = reconcilePrivateDecisions(scope, {
+          ...client,
+          updateMessage: async (input) => {
+            const ack = await client.updateMessage(input);
+            applied();
+            if (result === "late close ack") await holdClose;
+            return ack;
+          },
+        });
+        if (result !== "late close ack") await firstClose;
+        else await closeApplied;
+        expect(edits).toHaveLength(1);
+        expect(JSON.stringify(edits[0])).not.toContain("actions");
+        if (result !== "late close ack") expect(states()[0]!.state).toBe("closed");
+        release();
+        await slow;
+        if (timeout) await client.updateMessage(pending);
+        if (result === "no event") due();
+        if (result === "after timeout") {
+          const deliver = editObserver();
+          const event = {
+            type: "message",
+            subtype: "message_changed",
+            channel: dm.channel,
+            message: { ts: dm.ts, blocks: pending.blocks },
+          };
+          await editObserver("other-account", INSTANCE)("wrong-account", event);
+          expect(states()[0]!.state).toBe("closed");
+          await editObserver(INSTANCE, "other-instance")("wrong-instance", event);
+          expect(states()[0]!.state).toBe("closed");
+          await deliver("wrong-address", { ...event, channel: "D999" });
+          await deliver("wrong-time", { ...event, message: { ...event.message, ts: ROOT_TS } });
+          expect(states()[0]!.state).toBe("closed");
+          await deliver("refresh", event);
+          await deliver("duplicate", event);
+        }
+        expect(edits).toHaveLength(2);
+        expect(JSON.stringify(edits.at(-1))).toContain("actions");
+        confirm();
+        await firstClose;
+        await reconcilePrivateDecisions(scope, client);
+        expect(states()[0]!.state).toBe("closed");
+        expect(edits).toHaveLength(3);
+        const final = edits.at(-1);
+        expect(final).toMatchObject({
+          channel: dm.channel,
+          ts: dm.ts,
+          text: outcome === "answered" ? "Decisão respondida" : "Pergunta encerrada",
+        });
+        const text = JSON.stringify(final);
+        expect(text).not.toContain("actions");
+        expect(text).not.toContain("private answer");
+        expect(text.includes(originText)).toBe(outcome === "answered");
+        expect(text.includes(CHOICE.question)).toBe(outcome === "answered");
+        expect(getDecision(decision.id)).toEqual(saved);
+        due();
+        await reconcilePrivateDecisions(scope, client);
+        const expectedEdits = result === "lost" ? 4 : 3;
+        expect(edits).toHaveLength(expectedEdits);
+        expect(edits.at(-1)).toEqual(final);
+        expect(pending.signal).toBeInstanceOf(AbortSignal);
+        due();
+        await reconcilePrivateDecisions(scope, client);
+        expect(edits).toHaveLength(expectedEdits);
+        expect(posts).toHaveLength(2);
+      });
+
+  it("retains one scoped retry in memory if the state directory cannot accept a marker", () => {
+    const path = join(state!, "slack-decision-edits");
+    const evidence = { id: "11111111-2222-4333-8444-555555555555", channel: "D123", ts: ROOT_TS };
+    const { reservation } = reserveDecisionEdit(INSTANCE, INSTANCE, evidence)!;
+    renameSync(path, path + ".offline");
+    writeFileSync(path, "");
+    try {
+      deferDecisionEdit(reservation);
+      deferDecisionEdit(reservation);
+    } finally {
+      unlinkSync(path);
+      renameSync(path + ".offline", path);
+    }
+    const seen: unknown[] = [];
+    const observe = (item: unknown) => {
+      seen.push(item);
+    };
+    retryDecisionEdits(scope, () => false, observe);
+    retryDecisionEdits({ ...scope, accountId: "another" }, () => true, observe);
+    expect(seen).toEqual([]);
+    retryDecisionEdits(scope, () => true, observe);
+    retryDecisionEdits(scope, () => true, observe);
+    expect(seen).toEqual([evidence]);
+  });
+
+  function pendingEdits() {
+    const root = join(state!, "slack-decision-edits");
+    return existsSync(root)
+      ? readdirSync(root, { recursive: true }).filter((name) => String(name).endsWith("/pending"))
+      : [];
+  }
+
+  it("drains a bounded batch of edit markers across aliases without dropping the rest", () => {
+    const aliases = [INSTANCE, "another"];
+    for (let i = 0; i < 25; i++)
+      deferDecisionEdit(
+        reserveDecisionEdit(INSTANCE, aliases[i % 2]!, {
+          id: "11111111-2222-4333-8444-555555555555",
+          channel: "D123",
+          ts: "1713000105." + String(100 + i),
+        })!.reservation,
+      );
+    const seen = new Set<string>();
+    const tick = () =>
+      retryDecisionEdits(
+        { ...scope, instanceAliases: aliases },
+        () => true,
+        ({ ts }) => {
+          seen.add(ts);
+        },
+      );
+    tick();
+    expect(seen.size).toBe(20);
+    expect(pendingEdits()).toHaveLength(5);
+    tick();
+    expect(seen.size).toBe(25);
+    expect(pendingEdits()).toHaveLength(0);
+  });
+
+  async function interruptedUpgrade() {
+    const f = await fixture("D123");
+    await reconcilePrivateDecisions(scope, f.client);
+    const dm = f.posts.find((post) => !post.threadTs)!;
+    team();
+    markForUpgrade();
+    let upgrade!: Edit;
+    await reconcilePrivateDecisions(scope, {
+      ...f.client,
+      updateMessage: async (input) => {
+        upgrade = input;
+        throw new Error("unknown outcome");
+      },
+    });
+    expect(upgrade).toMatchObject({ channel: dm.channel, ts: dm.ts });
+    answerDecisionRecord(f.decision.id, "private answer");
+    const event = {
+      type: "message",
+      subtype: "message_changed",
+      channel: dm.channel,
+      message: { ts: dm.ts, blocks: upgrade.blocks },
+    };
+    return { ...f, dm, event };
+  }
+
+  for (const source of ["T123", "T456"] as const)
+    it("compares declared source to the verified root despite an account fallback, " + source, async () => {
+      const { client, posts } = await fixture("D123");
+      team();
+      team("D123#" + ROOT_TS, INSTANCE, {
+        eventTeamId: null,
+        payloadTeamId: null,
+        sourceTeamId: source,
+        originTeamId: source,
+      });
+      await reconcilePrivateDecisions(scope, client);
+      expect(posts).toHaveLength(2);
+      for (const post of posts) expect(JSON.stringify(post).includes(originText)).toBe(source === "T123");
+    });
+
+  it("releases the reserved slot after a definite upgrade refusal", async () => {
+    const { client, decision, edits } = await fixture("D123");
+    await reconcilePrivateDecisions(scope, client);
+    team();
+    markForUpgrade();
+    let calls = 0;
+    await reconcilePrivateDecisions(scope, {
+      ...client,
+      updateMessage: async () => {
+        calls++;
+        throw new SlackApiError("chat.update", "invalid_blocks");
+      },
+    });
+    expect(calls).toBe(1);
+    const root = join(state!, "slack-decision-edits");
+    expect(readdirSync(root).flatMap((d) => readdirSync(join(root, d)))).toEqual([]);
+    answerDecisionRecord(decision.id, "private answer");
+    await reconcilePrivateDecisions(scope, client);
+    expect(edits).toHaveLength(1);
+    expect(JSON.stringify(edits)).not.toContain("actions");
+  });
+
+  for (const result of ["internal_error", "fatal_error", "settlement failure"] as const)
+    for (const exhaust of [false, true])
+      it("applies the upgrade before the reply, " + result + ", exhausted=" + exhaust, async () => {
+        const { client, decision, edits, posts } = await fixture("D123");
+        await reconcilePrivateDecisions(scope, client);
+        const dm = posts.find((post) => !post.threadTs)!;
+        team();
+        markForUpgrade();
+        let signalStarted!: () => void;
+        const started = new Promise<void>((resolve) => {
+          signalStarted = resolve;
+        });
+        let release!: () => void;
+        const held = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        const order: string[] = [];
+        const api = new SlackWebApiClient({
+          appToken: "app",
+          botToken: "bot",
+          fetchImpl: (async (_url: unknown, init: RequestInit) => {
+            const form = new URLSearchParams(String(init.body));
+            signalStarted();
+            await held;
+            await client.updateMessage({
+              channel: form.get("channel")!,
+              ts: form.get("ts")!,
+              text: form.get("text")!,
+              blocks: JSON.parse(form.get("blocks")!),
+            });
+            order.push("applied");
+            const reply =
+              result === "settlement failure"
+                ? { ok: true, channel: dm.channel, ts: dm.ts }
+                : { ok: false, error: result };
+            order.push("reply");
+            return Response.json(reply);
+          }) as unknown as typeof fetch,
+        });
+        const request = reconcilePrivateDecisions(scope, {
+          ...client,
+          updateMessage: (input) => api.updateMessage(input),
+        });
+        const tick = async (target = client) => {
+          due();
+          await reconcilePrivateDecisions(scope, target);
+        };
+        const ledger = () =>
+          getDb()
+            .query("SELECT state,refresh_pending,edit_attempts FROM decision_presentations WHERE editable=1")
+            .get();
+        const exhaustClosures = async (phase: number) => {
+          let attempts = 0;
+          const failing = {
+            ...client,
+            updateMessage: async () => {
+              attempts++;
+              throw new Error("temporary");
+            },
+          };
+          for (let i = 0; i < 6; i++) await tick(failing);
+          expect(attempts).toBe(5);
+          expect(ledger()).toMatchObject({ state: "failed", refresh_pending: phase, edit_attempts: 5 });
+        };
+        try {
+          await Promise.race([started, request]);
+          answerDecisionRecord(decision.id, "private answer");
+          const saved = getDecision(decision.id);
+          const deliveries = decisionDeliveries(decision.id);
+          await tick();
+          const priorCloses = exhaust && result === "settlement failure" ? 1 : 2;
+          if (priorCloses === 1) await exhaustClosures(4);
+          else {
+            await tick();
+            expect(ledger()).toMatchObject({ state: "closed", refresh_pending: 4 });
+          }
+          expect(edits).toHaveLength(priorCloses);
+          if (result === "settlement failure")
+            getDb().exec(`CREATE TEMP TRIGGER fail_late_settlement BEFORE UPDATE OF refresh_pending ON decision_presentations
+              WHEN OLD.refresh_pending=4 AND NEW.refresh_pending=0 BEGIN SELECT RAISE(ABORT,'failed settlement'); END`);
+          release();
+          await request;
+          expect(order).toEqual(["applied", "reply"]);
+          expect(edits).toHaveLength(priorCloses + 1);
+          const applied = edits[priorCloses] as Edit;
+          expect(applied).toMatchObject({ channel: dm.channel, ts: dm.ts });
+          expect(JSON.stringify(applied)).toContain("actions");
+          expect(JSON.stringify(applied)).toContain(originText);
+          const event = {
+            type: "message",
+            subtype: "message_changed",
+            channel: dm.channel,
+            message: { ts: dm.ts, blocks: applied.blocks },
+          };
+          const deliver = editObserver();
+          const acks: string[] = [];
+          guardOrigin();
+          dbSetSetting("knowledge.egress.allow", JSON.stringify({ [INSTANCE]: [] }));
+          if (result === "settlement failure") {
+            expect(pendingEdits()).toHaveLength(1);
+            await tick();
+            expect(pendingEdits()).toHaveLength(1);
+            getDb().exec("DROP TRIGGER fail_late_settlement");
+          }
+          if (exhaust && result !== "settlement failure") await exhaustClosures(3);
+          if (result !== "settlement failure" || exhaust)
+            await deliver("confirmed", event, (id) => {
+              acks.push(id);
+            });
+          await tick();
+          expect(edits).toHaveLength(priorCloses + 2);
+          expect(acks).toEqual(result === "settlement failure" && !exhaust ? [] : ["confirmed"]);
+          await deliver("duplicate", event);
+          await tick();
+          await tick();
+          expect(pendingEdits()).toHaveLength(0);
+          expect(edits).toHaveLength(priorCloses + 2);
+          expect(edits[priorCloses + 1]).toMatchObject({ channel: dm.channel, ts: dm.ts, text: "Decisão respondida" });
+          expect(JSON.stringify(edits[priorCloses + 1])).not.toContain("actions");
+          expect(JSON.stringify(edits[priorCloses + 1])).not.toContain("slack://");
+          expect(ledger()).toMatchObject({ state: "closed", refresh_pending: 0 });
+          expect(getDecision(decision.id)).toEqual(saved);
+          expect(decisionDeliveries(decision.id)).toEqual(deliveries);
+          expect(posts).toHaveLength(2);
+        } finally {
+          release();
+          await request;
+          getDb().exec("DROP TRIGGER IF EXISTS fail_late_settlement");
+        }
+      });
+
+  it("recovers a confirmed upgrade after five close errors while the settlement write keeps failing", async () => {
+    const { client, decision, edits, posts } = await fixture("D123");
+    await reconcilePrivateDecisions(scope, client);
+    team();
+    markForUpgrade();
+    getDb().exec(`CREATE TEMP TRIGGER fail_confirmed BEFORE UPDATE OF refresh_pending ON decision_presentations
+      WHEN OLD.refresh_pending=2 AND NEW.refresh_pending=0 BEGIN SELECT RAISE(ABORT,'confirmation write'); END`);
+    let attempts = 0;
+    try {
+      await reconcilePrivateDecisions(scope, client);
+      expect(edits).toHaveLength(1);
+      answerDecisionRecord(decision.id, "private answer");
+      const down = {
+        ...client,
+        updateMessage: async () => {
+          attempts++;
+          throw new Error("temporary");
+        },
+      };
+      for (let i = 0; i < 6; i++) {
+        due();
+        await reconcilePrivateDecisions(scope, down);
+      }
+      expect(attempts).toBe(5);
+      expect(
+        getDb().query("SELECT state,refresh_pending,edit_attempts FROM decision_presentations WHERE editable=1").get(),
+      ).toMatchObject({ state: "failed", refresh_pending: 2, edit_attempts: 5 });
+      expect(pendingEdits()).toHaveLength(1);
+    } finally {
+      getDb().exec("DROP TRIGGER IF EXISTS fail_confirmed");
+    }
+    await reconcilePrivateDecisions(scope, client);
+    const applied = edits[0] as Edit;
+    await editObserver()("late", {
+      type: "message",
+      subtype: "message_changed",
+      channel: applied.channel,
+      message: { ts: applied.ts, blocks: applied.blocks },
+    });
+    due();
+    await reconcilePrivateDecisions(scope, client);
+    expect(edits).toHaveLength(2);
+    expect(edits[1]).toMatchObject({ channel: applied.channel, ts: applied.ts, text: "Decisão respondida" });
+    expect(JSON.stringify(edits[1])).not.toContain("actions");
+    expect(posts).toHaveLength(2);
+    expect(pendingEdits()).toHaveLength(0);
+  });
+
+  for (const fault of [false, true])
+    it("recovers the last slot on proven pre-send failure, failed settlement=" + fault, async () => {
+      const { client, decision, edits, posts } = await fixture("D123");
+      await reconcilePrivateDecisions(scope, client);
+      team();
+      markForUpgrade();
+      const e = { id: "11111111-2222-4333-8444-555555555555", channel: "D123", ts: ROOT_TS };
+      const slots = Array.from(
+        { length: 199 },
+        (_, i) => reserveDecisionEdit(INSTANCE, INSTANCE, { ...e, ts: "1713000105." + String(100 + i) })!,
+      );
+      let calls = 0;
+      const api = new SlackWebApiClient({
+        appToken: "app",
+        botToken: "bot",
+        fetchImpl: (async () => {
+          calls++;
+          throw Object.assign(new Error("fixture offline"), { code: "ECONNREFUSED" });
+        }) as unknown as typeof fetch,
+      });
+      if (fault)
+        getDb().exec(`CREATE TEMP TRIGGER fail_unsent_settlement BEFORE UPDATE OF refresh_pending ON decision_presentations
+          WHEN OLD.refresh_pending=2 BEGIN SELECT RAISE(ABORT,'failed settlement'); END`);
+      try {
+        await reconcilePrivateDecisions(scope, { ...client, updateMessage: (input) => api.updateMessage(input) });
+      } finally {
+        getDb().exec("DROP TRIGGER IF EXISTS fail_unsent_settlement");
+      }
+      expect(calls).toBe(1);
+      expect(reserveDecisionEdit(INSTANCE, INSTANCE, e)?.reservation.slot).toBe("199");
+      expect(reserveDecisionEdit(INSTANCE, INSTANCE, e)).toBeUndefined();
+      expect(issuedDecisionEdit(INSTANCE, INSTANCE, slots[0]!.blockId, "D123", "1713000105.100")).toBeDefined();
+      await reconcilePrivateDecisions(scope, client);
+      expect(edits).toHaveLength(0);
+      answerDecisionRecord(decision.id, "private answer");
+      due();
+      await reconcilePrivateDecisions(scope, client);
+      expect(edits).toHaveLength(1);
+      expect(JSON.stringify(edits)).not.toContain("actions");
+      expect(posts).toHaveLength(2);
+    }, 15000);
+
+  for (const reason of [
+    "edit_window_closed",
+    "cant_update_message",
+    "channel_not_found",
+    "is_archived",
+    "message_not_found",
+    "invalid_blocks",
+    "success",
+  ] as const)
+    it("B4 counts every update across upgrade, retry and closure, " + reason, async () => {
+      const sample = await fixture("D123");
+      const { client, decision, posts, edits } = sample;
+      await reconcilePrivateDecisions(scope, client);
+      const dm = posts.find((p) => !p.threadTs)!;
+      team();
+      markForUpgrade();
+      const calls: Edit[] = [];
+      const transport = {
+        ...client,
+        updateMessage: async (input: Edit) => {
+          calls.push(input);
+          if (calls.length === 1 && reason !== "success") return refusedEdit(reason).updateMessage(input);
+          return client.updateMessage(input);
+        },
+      };
+      const retry = async () => {
+        due();
+        await reconcilePrivateDecisions(scope, transport);
+      };
+      await retry();
+      expect(calls).toHaveLength(1);
+      expect(JSON.stringify(calls[0])).toContain(originText);
+      const event = {
+        type: "message",
+        subtype: "message_changed",
+        channel: dm.channel,
+        message: { ts: dm.ts, blocks: calls[0]!.blocks },
+      };
+      const deliver = editObserver();
+      await deliver("replay-open", event);
+      await retry();
+      expect(calls).toHaveLength(1);
+      expect(getDecision(decision.id)?.status).toBe("open");
+      const open = openPresentation(sample);
+      if (reason === "message_not_found") {
+        expect(await open("origin")).toBeUndefined();
+        answerDecisionRecord(decision.id, "private answer");
+      } else {
+        expect(await open("origin", "UOTHER01")).toBeUndefined();
+        await submitChoice(sample, "origin");
+        expect(getDecision(decision.id)?.answer).toBe("Sonnet");
+      }
+      const saved = getDecision(decision.id);
+      const deliveries = decisionDeliveries(decision.id);
+      const normal = reason === "success" || reason === "invalid_blocks";
+      await retry();
+      expect(calls).toHaveLength(normal ? 2 : 1);
+      for (let i = 0; i < 3; i++) {
+        await deliver("replay-closed-" + i, event);
+        await retry();
+      }
+      expect(calls).toHaveLength(normal ? 2 : 1);
+      for (const input of calls) expect(input).toMatchObject({ channel: dm.channel, ts: dm.ts });
+      if (normal) {
+        expect(calls[1]).toMatchObject({ text: "Decisão respondida" });
+        expect(JSON.stringify(calls[1])).not.toContain("actions");
+        expect(JSON.stringify(calls[1])).toContain(originText);
+      } else expect(edits).toHaveLength(0);
+      expect(states()[0]!.state).toBe(normal || reason === "message_not_found" ? "closed" : "failed");
+      expect((await open("origin"))?.callback_id).toBeUndefined();
+      expect(posts).toHaveLength(2);
+      expect(getDecision(decision.id)).toEqual(saved);
+      expect(decisionDeliveries(decision.id)).toEqual(deliveries);
+    });
+
+  it("B4 keeps an earlier close when the open upgrade returns a late edit_window_closed", async () => {
+    const { client, decision, edits, posts } = await fixture("D123");
+    await reconcilePrivateDecisions(scope, client);
+    team();
+    markForUpgrade();
+    const calls: Edit[] = [];
+    const transport = {
+      ...client,
+      updateMessage: async (input: Edit) => {
+        calls.push(input);
+        if (calls.length > 1) return client.updateMessage(input);
+        answerDecisionRecord(decision.id, "private answer");
+        due();
+        await reconcilePrivateDecisions(scope, transport);
+        return refusedEdit("edit_window_closed").updateMessage(input);
+      },
+    };
+    await reconcilePrivateDecisions(scope, transport);
+    expect(states()[0]!.state).toBe("closed");
+    for (let i = 0; i < 3; i++) {
+      due();
+      await reconcilePrivateDecisions(scope, transport);
+    }
+    expect(calls).toHaveLength(2);
+    expect(edits).toHaveLength(1);
+    expect(JSON.stringify(edits)).not.toContain("actions");
+    expect(states()[0]!.state).toBe("closed");
+    expect(posts).toHaveLength(2);
+  });
+
+  it("N8 retires the verified disk generation despite a different process cache", () => {
+    const evidence = { id: "11111111-2222-4333-8444-555555555555", channel: "D123", ts: ROOT_TS };
+    const disk = reserveDecisionEdit(INSTANCE, INSTANCE, evidence)!;
+    const { dir, slot } = disk.reservation;
+    const parent = join(dir, slot);
+    renameSync(parent, parent + ".saved");
+    const cached = reserveDecisionEdit(INSTANCE, INSTANCE, { ...evidence, ts: "1713000105.123" })!;
+    expect(cached.reservation.slot).toBe(slot);
+    renameSync(parent, parent + ".cached");
+    renameSync(parent + ".saved", parent);
+    const verified = issuedDecisionEdit(INSTANCE, INSTANCE, disk.blockId, evidence.channel, evidence.ts)!;
+    expect(verified.name).toBe(disk.reservation.name);
+    deferDecisionEdit(verified);
+    const seen: string[] = [];
+    const tick = () =>
+      retryDecisionEdits(
+        scope,
+        () => true,
+        ({ ts }) => {
+          seen.push(ts);
+        },
+      );
+    tick();
+    tick();
+    expect(seen).toEqual([ROOT_TS]);
+    expect(existsSync(parent)).toBe(false);
+    renameSync(parent + ".cached", parent);
+    releaseDecisionEdit(verified);
+    expect(issuedDecisionEdit(INSTANCE, INSTANCE, cached.blockId, evidence.channel, "1713000105.123")).toBeDefined();
+    deferDecisionEdit(cached.reservation);
+    tick();
+    tick();
+    expect(seen).toEqual([ROOT_TS, "1713000105.123"]);
+    expect(existsSync(parent)).toBe(false);
+  });
+
+  it("reclaims an empty slot without touching a live verifier", () => {
+    const e = { id: "11111111-2222-4333-8444-555555555555", channel: "D123", ts: ROOT_TS };
+    const { reservation, blockId } = reserveDecisionEdit(INSTANCE, INSTANCE, e)!;
+    const empty = join(reservation.dir, "199");
+    mkdirSync(empty);
+    let observations = 0;
+    retryDecisionEdits(
+      scope,
+      () => true,
+      () => {
+        observations++;
+      },
+    );
+    expect(observations).toBe(0);
+    expect(existsSync(empty)).toBe(false);
+    expect(issuedDecisionEdit(INSTANCE, INSTANCE, blockId, e.channel, e.ts)).toBeDefined();
+  });
+
+  it("releases a definite rejection even if local settlement throws", async () => {
+    const { client } = await fixture("D123");
+    await reconcilePrivateDecisions(scope, client);
+    team();
+    markForUpgrade();
+    let calls = 0;
+    getDb().exec(`CREATE TEMP TRIGGER fail_settlement BEFORE UPDATE OF refresh_pending ON decision_presentations
+      WHEN OLD.refresh_pending=2 AND NEW.refresh_pending=0 BEGIN SELECT RAISE(ABORT,'failed settlement'); END`);
+    try {
+      await reconcilePrivateDecisions(scope, {
+        ...client,
+        updateMessage: async (input) => {
+          calls++;
+          return refusedEdit("invalid_blocks").updateMessage(input);
+        },
+      });
+      expect(calls).toBe(1);
+      const root = join(state!, "slack-decision-edits");
+      expect(readdirSync(root).flatMap((d) => readdirSync(join(root, d)))).toEqual([]);
+    } finally {
+      getDb().exec("DROP TRIGGER fail_settlement");
+    }
+  });
+
+  it("retries only slot cleanup after the pending marker is removed", () => {
+    const e = { id: "11111111-2222-4333-8444-555555555555", channel: "D123", ts: ROOT_TS };
+    const { reservation: r, blockId: previous } = reserveDecisionEdit(INSTANCE, INSTANCE, e)!;
+    deferDecisionEdit(r);
+    const blocked = join(r.dir, r.slot, r.name, "fixture");
+    writeFileSync(blocked, "");
+    const seen: string[] = [];
+    const tick = () =>
+      retryDecisionEdits(
+        scope,
+        () => true,
+        ({ ts }) => {
+          seen.push(ts);
+        },
+      );
+    tick();
+    expect(pendingEdits()).toHaveLength(0);
+    expect(existsSync(blocked)).toBe(true);
+    unlinkSync(blocked);
+    tick();
+    expect(seen).toEqual([ROOT_TS]);
+    expect(existsSync(join(r.dir, r.slot))).toBe(false);
+    const next = reserveDecisionEdit(INSTANCE, INSTANCE, e)!;
+    expect(next.reservation.slot).toBe(r.slot);
+    expect(issuedDecisionEdit(INSTANCE, INSTANCE, previous, e.channel, e.ts)).toBeUndefined();
+    tick();
+    expect(issuedDecisionEdit(INSTANCE, INSTANCE, next.blockId, e.channel, e.ts)).toBeDefined();
+  });
+
+  it("N8 authenticates issuance before storage on a cold connection even when lookup fails", async () => {
+    const { event, client, edits, dm } = await interruptedUpgrade();
+    await reconcilePrivateDecisions(scope, client);
+    due();
+    await reconcilePrivateDecisions(scope, client);
+    const deliver = editObserver(INSTANCE, INSTANCE, true);
+    const acks: string[] = [];
+    const ack = (id: string) => {
+      acks.push(id);
+    };
+    const marker = String((event.message.blocks![1] as { block_id: string }).block_id);
+    const id = marker.slice("ravi_decision_refresh_".length).split("_")[0]!;
+    const root = join(state!, "slack-decision-edits");
+    const before = readdirSync(root, { recursive: true }).sort();
+    const signature = marker.split("_").at(-1)!;
+    expect(signature).toMatch(/^[a-f0-9]{128}$/);
+    expect(marker.length).toBeLessThanOrEqual(255);
+    expect(before.join("/")).not.toContain(signature);
+    for (const [key, block_id] of [
+      ["unsigned", "ravi_decision_refresh_" + id],
+      ["unknown", marker.slice(0, -1) + (marker.endsWith("0") ? "1" : "0")],
+    ] as const)
+      await deliver(key, { ...event, message: { ts: dm.ts, blocks: [{}, { block_id }] } }, ack);
+    await deliver("time", { ...event, message: { ...event.message, ts: ROOT_TS } }, ack);
+    await deliver("channel", { ...event, channel: "D999" }, ack);
+    await editObserver("different", INSTANCE, true)("account", event, ack);
+    await editObserver(INSTANCE, "different", true)("instance", event, ack);
+    expect(acks).toEqual(["unsigned", "unknown", "time", "channel", "account", "instance"]);
+    expect(readdirSync(root, { recursive: true }).sort()).toEqual(before);
+    expect(pendingEdits()).toHaveLength(0);
+    await deliver("genuine", event, ack);
+    await deliver("duplicate", event, ack);
+    expect(acks.slice(6)).toEqual(["genuine", "duplicate"]);
+    expect(pendingEdits()).toHaveLength(1);
+    await reconcilePrivateDecisions(scope, client);
+    await deliver("replay", event, ack);
+    await reconcilePrivateDecisions(scope, client);
+    expect(pendingEdits()).toHaveLength(0);
+    expect(edits).toHaveLength(3);
+    expect(edits.at(-1)).toMatchObject({ channel: dm.channel, ts: dm.ts });
+  });
+
+  it("N8 keeps the single issued edit in memory across simultaneous configuration and disk failure", async () => {
+    const { event, client, edits, dm } = await interruptedUpgrade();
+    await reconcilePrivateDecisions(scope, client);
+    due();
+    await reconcilePrivateDecisions(scope, client);
+    const path = join(state!, "slack-decision-edits");
+    const deliver = editObserver(INSTANCE, INSTANCE, true);
+    const acks: string[] = [];
+    const ack = (id: string) => {
+      acks.push(id);
+    };
+    renameSync(path, path + ".offline");
+    writeFileSync(path, "");
+    try {
+      await deliver("wrong", { ...event, message: { ...event.message, ts: ROOT_TS } }, ack);
+      await deliver("issued", event, ack);
+      expect(acks).toEqual(["wrong", "issued"]);
+    } finally {
+      unlinkSync(path);
+      renameSync(path + ".offline", path);
+    }
+    expect(pendingEdits()).toHaveLength(0);
+    await reconcilePrivateDecisions(scope, client);
+    await reconcilePrivateDecisions(scope, client);
+    expect(edits).toHaveLength(3);
+    expect(edits.at(-1)).toMatchObject({ channel: dm.channel, ts: dm.ts });
+    expect(JSON.stringify(edits)).not.toContain("actions");
+  });
+
+  it("N8 reserves capacity before updating and preserves the last genuine confirmation at saturation", async () => {
+    const { event, client, edits, dm, posts, decision } = await interruptedUpgrade();
+    await reconcilePrivateDecisions(scope, client);
+    due();
+    await reconcilePrivateDecisions(scope, client);
+    const saved = getDecision(decision.id);
+    const other = { id: "11111111-2222-4333-8444-555555555555", channel: "D123", ts: ROOT_TS };
+    for (let i = 1; i < 200; i++) {
+      const reserved = reserveDecisionEdit(INSTANCE, INSTANCE, { ...other, ts: "1713000105." + String(100 + i) })!;
+      deferDecisionEdit(reserved.reservation);
+    }
+    expect(pendingEdits()).toHaveLength(199);
+    expect(reserveDecisionEdit(INSTANCE, INSTANCE, other)).toBeUndefined();
+    expect(reserveDecisionEdit("other", INSTANCE, other)).toBeDefined();
+    const acks: string[] = [];
+    await editObserver(INSTANCE, INSTANCE, true)("last", event, (id) => {
+      acks.push(id);
+    });
+    expect(acks).toEqual(["last"]);
+    expect(pendingEdits()).toHaveLength(200);
+    expect(reserveDecisionEdit(INSTANCE, INSTANCE, other)).toBeUndefined();
+    for (let i = 0; i < 11; i++) await reconcilePrivateDecisions(scope, client);
+    expect(edits).toHaveLength(3);
+    expect(edits.at(-1)).toMatchObject({ channel: dm.channel, ts: dm.ts });
+    expect(getDecision(decision.id)).toEqual(saved);
+    expect(posts).toHaveLength(2);
+    expect(pendingEdits()).toHaveLength(0);
+    const reused = reserveDecisionEdit(INSTANCE, INSTANCE, other)!;
+    expect(reused).toBeDefined();
+    const old = String((event.message.blocks![1] as { block_id: string }).block_id);
+    expect(issuedDecisionEdit(INSTANCE, INSTANCE, old, dm.channel, dm.ts)).toBeUndefined();
+    expect(issuedDecisionEdit(INSTANCE, INSTANCE, reused.blockId, other.channel, other.ts)).toBeDefined();
+  }, 15000);
+
+  it("N8 limits memory retention and skips only the optional upgrade when full", async () => {
+    const { client, posts, edits, decision } = await fixture("D123");
+    await reconcilePrivateDecisions(scope, client);
+    team();
+    markForUpgrade();
+    const slots = Array.from(
+      { length: 200 },
+      (_, i) =>
+        reserveDecisionEdit(INSTANCE, INSTANCE, {
+          id: "11111111-2222-4333-8444-555555555555",
+          channel: "D123",
+          ts: "1713000105." + String(100 + i),
+        })!.reservation,
+    );
+    await reconcilePrivateDecisions(scope, client);
+    expect(edits).toHaveLength(0);
+    const path = join(state!, "slack-decision-edits");
+    renameSync(path, path + ".offline");
+    writeFileSync(path, "");
+    try {
+      for (const slot of slots) {
+        deferDecisionEdit(slot);
+        deferDecisionEdit(slot);
+      }
+    } finally {
+      unlinkSync(path);
+      renameSync(path + ".offline", path);
+    }
+    expect(pendingEdits()).toHaveLength(0);
+    const seen: string[] = [];
+    for (let i = 0; i < 11; i++)
+      retryDecisionEdits(
+        scope,
+        () => true,
+        ({ ts }) => {
+          seen.push(ts);
+        },
+      );
+    expect(seen).toHaveLength(200);
+    expect(new Set(seen).size).toBe(200);
+    answerDecisionRecord(decision.id, "private answer");
+    await reconcilePrivateDecisions(scope, client);
+    expect(edits).toHaveLength(1);
+    expect(JSON.stringify(edits)).not.toContain("actions");
+    expect(posts).toHaveLength(2);
+  }, 15000);
+
+  for (const variant of ["matching", "source", "origin", "both"] as const)
+    it("B2 validates inbound origin on the repaired receipt, " + variant, async () => {
+      const { client, edits, event, dm } = await interruptedUpgrade();
+      await reconcilePrivateDecisions(scope, client);
+      const socket = new SlackSocketModeService({
+        accountId: INSTANCE,
+        instanceId: INSTANCE,
+        appToken: "app",
+        botToken: "bot",
+        getRouterConfig: () => ({}) as never,
+        opsHomeRefreshIntervalMs: 0,
+        webClient: { authTest: async () => ({ ok: false }) } as never,
+      });
+      const message = await socket["normalizeEnvelope"]({
+        type: "events_api",
+        envelope_id: "source",
+        payload: {
+          team_id: "T123",
+          event: {
+            type: "message",
+            channel: "D123",
+            channel_type: "im",
+            user: "UOWNERA1",
+            user_team: "TUSER",
+            team: "T123",
+            source_team: variant === "matching" ? "T123" : "T456",
+            ts: ROOT_TS,
+            text: "source",
+          },
+        },
+      });
+      expect(message).toMatchObject({
+        teamId: "T123",
+        eventTeamId: "T123",
+        payloadTeamId: "T123",
+        userTeamId: "TUSER",
+        sourceTeamId: variant === "matching" ? "T123" : "T456",
+        originTeamId: variant === "matching" ? "T123" : "T456",
+      });
+      team("D123", "T123", {
+        eventTeamId: message!.eventTeamId,
+        payloadTeamId: message!.payloadTeamId,
+        userTeamId: message!.userTeamId,
+        sourceTeamId: variant === "origin" ? null : message!.sourceTeamId,
+        originTeamId: variant === "source" ? null : message!.originTeamId,
+      });
+      await editObserver()("evidence", event);
+      await reconcilePrivateDecisions(scope, client);
+      expect(edits).toHaveLength(2);
+      expect(edits[1]).toMatchObject({ channel: dm.channel, ts: dm.ts });
+      const text = JSON.stringify(edits[1]);
+      expect(text).toContain(CHOICE.question);
+      expect(text).not.toContain("actions");
+      expect(text).not.toContain("private answer");
+      expect(text.includes("slack://")).toBe(variant === "matching");
+      if (variant === "matching") expect(text).toContain(originText);
+    });
+
+  for (const path of ["direct", "deferred", "upgrade", "in-flight close"] as const)
+    it("B3 holds the entire Retry-After across " + path, async () => {
+      const f = path === "upgrade" ? { ...(await fixture("D123")), event: null } : await interruptedUpgrade();
+      const { client, decision, posts, edits } = f;
+      if (path === "upgrade") {
+        await reconcilePrivateDecisions(scope, client);
+        team();
+        markForUpgrade();
+      }
+      const dm = posts.find((p) => !p.threadTs)!;
+      const start = Date.now();
+      const clock = spyOn(Date, "now").mockReturnValue(start);
+      const calls: Edit[] = [];
+      try {
+        await reconcilePrivateDecisions(scope, {
+          ...client,
+          updateMessage: async (input) => {
+            calls.push(input);
+            if (path === "in-flight close" && f.event) await editObserver()("during", f.event);
+            if (path === "upgrade") answerDecisionRecord(decision.id, "private answer");
+            throw new SlackApiError("chat.update", "ratelimited", "HTTP 429", 180000);
+          },
+        });
+        expect(calls).toHaveLength(1);
+        expect(calls[0]).toMatchObject({ channel: dm.channel, ts: dm.ts });
+        expect(getDecision(decision.id)?.status).toBe("answered");
+        if (f.event && path !== "in-flight close") {
+          await editObserver(INSTANCE, INSTANCE, path === "deferred")("one", f.event);
+          expect(pendingEdits()).toHaveLength(path === "deferred" ? 1 : 0);
+        }
+        clock.mockReturnValue(start + 179999);
+        await reconcilePrivateDecisions(scope, client);
+        expect(pendingEdits()).toHaveLength(0);
+        expect(edits).toHaveLength(0);
+        clock.mockReturnValue(start + 180000);
+        await reconcilePrivateDecisions(scope, client);
+        expect(edits).toHaveLength(1);
+        expect(edits[0]).toMatchObject({ channel: dm.channel, ts: dm.ts, text: "Decisão respondida" });
+        expect(JSON.stringify(edits)).not.toContain("actions");
+        expect(posts).toHaveLength(2);
+      } finally {
+        clock.mockRestore();
+      }
+    });
+
+  for (const result of ["recover", "exhaust again", "permanent", "edit_window_closed"] as const)
+    it("B4 limits a confirmed repair after the fifth error, " + result, async () => {
+      const { client, dm, event, posts, edits, decision } = await interruptedUpgrade();
+      const saved = getDecision(decision.id);
+      const destinations: string[] = [];
+      const deliveries = decisionDeliveries(decision.id);
+      const failing = {
+        ...client,
+        updateMessage: async (input: Edit) => {
+          destinations.push(input.channel + "#" + input.ts);
+          if (result === "edit_window_closed" && destinations.length === 5)
+            return refusedEdit(result).updateMessage(input);
+          if (result === "permanent" && destinations.length === 5)
+            throw new SlackApiError("chat.update", "cant_update_message");
+          throw new Error("temporary");
+        },
+      };
+      for (let i = 0; i < 4; i++) {
+        due();
+        await reconcilePrivateDecisions(scope, failing);
+      }
+      due();
+      await reconcilePrivateDecisions(scope, client);
+      expect(edits).toHaveLength(1);
+      due();
+      await reconcilePrivateDecisions(scope, failing);
+      expect(states()[0]!.state).toBe("failed");
+      expect(destinations).toHaveLength(5);
+      const deliver = editObserver(INSTANCE, INSTANCE, true);
+      await deliver("late", event);
+      expect(pendingEdits()).toHaveLength(1);
+      for (let i = 0; i < 7; i++) {
+        due();
+        await reconcilePrivateDecisions(scope, result === "exhaust again" ? failing : client);
+        await editObserver()("repeat-" + i, event);
+      }
+      expect(pendingEdits()).toHaveLength(0);
+      expect(destinations).toEqual(Array(result === "exhaust again" ? 10 : 5).fill(dm.channel + "#" + dm.ts));
+      expect(decisionDeliveries(decision.id)).toEqual(deliveries);
+      expect(edits).toHaveLength(result === "recover" ? 2 : 1);
+      expect(states()[0]!.state).toBe(result === "recover" ? "closed" : "failed");
+      expect(edits.at(-1)).toMatchObject({ channel: dm.channel, ts: dm.ts });
+      expect(JSON.stringify(edits)).not.toContain("actions");
+      expect(posts).toHaveLength(2);
+      expect(getDecision(decision.id)).toEqual(saved);
+    });
+
+  for (const outcome of [
+    "ratelimited",
+    "message_not_found",
+    "cant_update_message",
+    "edit_window_closed",
+    "invalid_blocks",
+  ] as const)
+    it("preserves late close result across a newer claim, " + outcome, async () => {
+      const { event, client, edits, dm, decision, posts } = await interruptedUpgrade();
+      const start = Date.now();
+      const clock = spyOn(Date, "now").mockReturnValue(start);
+      const saved = getDecision(decision.id);
+      const previous = decisionDeliveries(decision.id);
+      const attempts: Edit[] = [];
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let signalStarted!: () => void;
+      const started = new Promise<void>((resolve) => {
+        signalStarted = resolve;
+      });
+      const first = reconcilePrivateDecisions(scope, {
+        ...client,
+        updateMessage: async (input) => {
+          attempts.push(input);
+          signalStarted();
+          await held;
+          if (outcome === "edit_window_closed") return refusedEdit(outcome).updateMessage(input);
+          throw new SlackApiError("chat.update", outcome, "late close", outcome === "ratelimited" ? 180000 : undefined);
+        },
+      });
+      try {
+        await Promise.race([started, first]);
+        expect(attempts).toHaveLength(1);
+        const deliver = editObserver();
+        await deliver("cross", event);
+        const ledger = () =>
+          getDb()
+            .query("SELECT state,refresh_pending,edit_attempts FROM decision_presentations WHERE editable=1")
+            .get();
+        expect(ledger()).toMatchObject({ state: "sent", refresh_pending: 0, edit_attempts: 0 });
+        if (outcome !== "message_not_found") {
+          await reconcilePrivateDecisions(scope, {
+            ...client,
+            updateMessage: async (input) => {
+              attempts.push(input);
+              throw new Error("temporary");
+            },
+          });
+          expect(ledger()).toMatchObject({ state: "sent", edit_attempts: 1 });
+        }
+        release();
+        await first;
+        await deliver("repeat", event);
+        const retry = outcome === "invalid_blocks" || outcome === "ratelimited";
+        const deadline = outcome === "invalid_blocks" ? 60000 : 180000;
+        clock.mockReturnValue(start + deadline - 1);
+        await reconcilePrivateDecisions(scope, client);
+        expect(edits).toHaveLength(0);
+        if (retry) expect(ledger()).toMatchObject({ state: "sent", edit_attempts: 1 });
+        clock.mockReturnValue(start + deadline);
+        await reconcilePrivateDecisions(scope, client);
+        expect(edits).toHaveLength(retry ? 1 : 0);
+        clock.mockReturnValue(start + 3600000);
+        await reconcilePrivateDecisions(scope, client);
+        expect(edits).toHaveLength(retry ? 1 : 0);
+        expect(ledger()).toMatchObject({
+          state: outcome === "cant_update_message" || outcome === "edit_window_closed" ? "failed" : "closed",
+          refresh_pending: 0,
+        });
+        for (const edit of [...edits, ...attempts]) expect(edit).toMatchObject({ channel: dm.channel, ts: dm.ts });
+        expect(posts).toHaveLength(2);
+        expect(getDecision(decision.id)).toEqual(saved);
+        expect(decisionDeliveries(decision.id)).toEqual(previous);
+      } finally {
+        release();
+        await first;
+        clock.mockRestore();
+      }
+    });
+
+  for (const outcome of ["ratelimited", "cant_update_message", "edit_window_closed"] as const)
+    it("N1 consumes evidence during the fifth safety edit, " + outcome, async () => {
+      const { client, dm, event, posts, edits, decision } = await interruptedUpgrade();
+      const saved = getDecision(decision.id);
+      const deliveries = decisionDeliveries(decision.id);
+      const ledger = () =>
+        getDb()
+          .query(
+            "SELECT state,refresh_pending,edit_attempts,edit_not_before FROM decision_presentations WHERE editable=1",
+          )
+          .get();
+      await reconcilePrivateDecisions(scope, client);
+      expect(ledger()).toMatchObject({ state: "closed", refresh_pending: 3, edit_attempts: 0 });
+      expect(edits).toHaveLength(1);
+      const attempts: Edit[] = [];
+      const acks: string[] = [];
+      const deliver = editObserver();
+      const failing = {
+        ...client,
+        updateMessage: async (input: Edit) => {
+          attempts.push(input);
+          if (attempts.length < 5) throw new Error("temporary");
+          await deliver("during-fifth", event, (id) => {
+            acks.push(id);
+          });
+          if (outcome === "edit_window_closed") return refusedEdit(outcome).updateMessage(input);
+          throw new SlackApiError("chat.update", outcome, "fifth", outcome === "ratelimited" ? 180000 : undefined);
+        },
+      };
+      for (let i = 0; i < 4; i++) {
+        due();
+        await reconcilePrivateDecisions(scope, failing);
+      }
+      expect(ledger()).toMatchObject({ state: "sent", refresh_pending: 4, edit_attempts: 4 });
+      const start = Date.now();
+      const clock = spyOn(Date, "now").mockReturnValue(start);
+      try {
+        due();
+        await reconcilePrivateDecisions(scope, failing);
+        expect(acks).toEqual(["during-fifth"]);
+        expect(attempts).toHaveLength(5);
+        const limited = outcome === "ratelimited";
+        expect(ledger()).toMatchObject({
+          state: limited ? "sent" : "failed",
+          refresh_pending: 0,
+          edit_attempts: 4,
+          edit_not_before: limited ? start + 180000 : 0,
+        });
+        clock.mockReturnValue(start + 179999);
+        await reconcilePrivateDecisions(scope, client);
+        expect(edits).toHaveLength(1);
+        clock.mockReturnValue(start + 180000);
+        await reconcilePrivateDecisions(scope, client);
+        expect(edits).toHaveLength(limited ? 2 : 1);
+        await deliver("replay", event);
+        clock.mockReturnValue(start + 3600000);
+        await reconcilePrivateDecisions(scope, client);
+        expect(edits).toHaveLength(limited ? 2 : 1);
+        expect(ledger()).toMatchObject({ state: limited ? "closed" : "failed", refresh_pending: 0 });
+        for (const edit of [...attempts, ...edits]) expect(edit).toMatchObject({ channel: dm.channel, ts: dm.ts });
+        expect(JSON.stringify(edits)).not.toContain("actions");
+        expect(posts).toHaveLength(2);
+        expect(getDecision(decision.id)).toEqual(saved);
+        expect(decisionDeliveries(decision.id)).toEqual(deliveries);
+      } finally {
+        clock.mockRestore();
+      }
+    });
+
+  it("N3 reaches every pending receipt at capacity despite a full batch of persistent failures", () => {
+    const aliases = [INSTANCE, "another"];
+    for (let i = 0; i <= 200; i++)
+      deferDecisionEdit(
+        reserveDecisionEdit(INSTANCE, i === 200 ? aliases[1]! : INSTANCE, {
+          id: "11111111-2222-4333-8444-555555555555",
+          channel: "D123",
+          ts: "1713000105." + String(100 + i),
+        })!.reservation,
+      );
+    const blocked = new Set<string>();
+    const repaired = new Set<string>();
+    const tick = () => {
+      let calls = 0;
+      retryDecisionEdits(
+        { ...scope, instanceAliases: aliases },
+        () => true,
+        ({ ts }) => {
+          calls++;
+          if (blocked.size < 20) blocked.add(ts);
+          if (blocked.has(ts)) throw new Error("persistent receipt failure");
+          repaired.add(ts);
+        },
+      );
+      expect(calls).toBeLessThanOrEqual(20);
+    };
+    tick();
+    expect(blocked.size).toBe(20);
+    expect(pendingEdits()).toHaveLength(201);
+    for (let i = 0; i < 10; i++) tick();
+    expect(repaired.size).toBe(181);
+    expect(repaired.has("1713000105.300")).toBe(true);
+    expect(pendingEdits()).toHaveLength(20);
+    retryDecisionEdits(
+      { ...scope, instanceAliases: aliases },
+      () => true,
+      ({ ts }) => repaired.add(ts),
+    );
+    expect(repaired.size).toBe(201);
+    expect(pendingEdits()).toHaveLength(0);
+  }, 15000);
+
+  it("B5 acknowledges once and processes another envelope while a second writer holds the router", async () => {
+    const { client, dm, event, edits } = await interruptedUpgrade();
+    await reconcilePrivateDecisions(scope, client);
+    due();
+    await reconcilePrivateDecisions(scope, client);
+    expect(edits).toHaveLength(2);
+    const deliver = editObserver();
+    const db = getDb();
+    const before = db.query("PRAGMA busy_timeout").get();
+    const writer = new Database(db.filename, { create: false, readwrite: true });
+    const acks: string[] = [];
+    const elapsed: number[] = [];
+    try {
+      writer.exec("BEGIN IMMEDIATE");
+      const start = performance.now();
+      const ack = (id: string) => {
+        elapsed.push(performance.now() - start);
+        acks.push(id);
+      };
+      await deliver("held", event, ack);
+      expect(acks).toEqual(["held"]);
+      expect(pendingEdits()).toHaveLength(1);
+      expect(elapsed[0]).toBeLessThan(3000);
+      const recovery = reconcilePrivateDecisions(scope, client);
+      await deliver("other", { ...event, message: { ts: dm.ts, blocks: [] } }, ack);
+      await recovery;
+      expect(elapsed[1]).toBeLessThan(3000);
+      expect(pendingEdits()).toHaveLength(1);
+      expect(db.query("PRAGMA busy_timeout").get()).toEqual(before);
+      expect(edits).toHaveLength(2);
+    } finally {
+      writer.close();
+    }
+    await reconcilePrivateDecisions(scope, client);
+    await reconcilePrivateDecisions(scope, client);
+    expect(acks).toEqual(["held", "other"]);
+    expect(edits).toHaveLength(3);
+    expect(edits.at(-1)).toMatchObject({ channel: dm.channel, ts: dm.ts });
+    expect(pendingEdits()).toHaveLength(0);
+  }, 15000);
+
+  // An already submitted update can be applied after every bounded repair.
+  // The fake transport records application separately from completion of the request.
+  for (const outcome of ["answered", "replaced"] as const)
+    for (const result of [
+      "timeout",
+      "interrupted",
+      "write failure",
+      "config failure",
+      "internal_error",
+      "fatal_error",
+    ] as const)
+      it("keeps obsolete actions inert after the last repair, " + outcome + ", " + result, async () => {
+        const { client, decision, posts, edits } = await fixture("D123");
+        await reconcilePrivateDecisions(scope, client);
+        const dm = posts.find((post) => !post.threadTs)!;
+        team();
+        markForUpgrade();
+        let pending!: Edit;
+        let release!: () => void;
+        const hold = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        const request = reconcilePrivateDecisions(scope, {
+          ...client,
+          updateMessage: async (input) => {
+            pending = input;
+            if (result === "interrupted") await hold;
+            if (result === "internal_error" || result === "fatal_error")
+              return refusedEdit(result).updateMessage(input);
+            throw new Error("no application acknowledgement");
+          },
+        });
+        try {
+          if (result !== "interrupted") await request;
+          expect(pending).toMatchObject({ channel: dm.channel, ts: dm.ts });
+          expect(edits).toHaveLength(0);
+          if (outcome === "answered") answerDecisionRecord(decision.id, "private answer");
+          else {
+            const choice = { ...CHOICE, question: "Replacement question?" };
+            askDecisionRecord(decision.origin, {
+              key: decision.key,
+              ask: formatDecisionChoice(choice),
+              choice,
+              ownerType: "human",
+              ownerId: OWNER,
+            });
+          }
+          const saved = getDecision(decision.id);
+          expect(saved?.revision).toBe(decision.revision + 1);
+          expect(saved?.status).toBe(outcome === "answered" ? "answered" : "open");
+          const deliveries = decisionDeliveries(decision.id);
+          const tick = async () => {
+            due();
+            await reconcilePrivateDecisions(scope, client);
+          };
+          await tick();
+          await tick();
+          expect(edits).toHaveLength(2);
+          expect(JSON.stringify(edits)).not.toContain("actions");
+          expect(JSON.stringify(edits).includes(originText)).toBe(outcome === "answered");
+          const ledger = () =>
+            getDb().query("SELECT state,refresh_pending FROM decision_presentations WHERE message_id=?").get(dm.ts);
+          expect(ledger()).toMatchObject({ state: "closed", refresh_pending: 4 });
+
+          // Apply the original payload now, with neither ACK nor event.
+          await client.updateMessage(pending);
+          await tick();
+          expect(edits).toHaveLength(3);
+          const visible = edits.at(-1) as Edit;
+          expect(visible).toMatchObject({ channel: dm.channel, ts: dm.ts, text: "Decisão para você" });
+          const blocks = visible.blocks!;
+          expect(blocks[1]).toMatchObject({ type: "section", text: { text: originText } });
+          expect([blocks[0], ...blocks.slice(2)]).toEqual([...dm.blocks!]);
+          const buttons = blocks.find((block) => block.type === "actions")!.elements as unknown[];
+          expect(buttons.length).toBeGreaterThan(1);
+          const tap = openPresentation({ decision, posts: [{ ...dm, blocks }] });
+          for (const index of buttons.keys()) {
+            const notice = await tap("origin", "UOWNERA1", dm.ts, index);
+            expect(notice?.type).toBe("modal");
+            expect(notice?.submit).toBeUndefined();
+            expect(notice?.callback_id).toBeUndefined();
+            expect(JSON.stringify(notice)).toContain(
+              outcome === "answered" ? "Esta decisão já foi respondida" : "Este cartão não está disponível",
+            );
+            expect(JSON.stringify(notice)).not.toContain(CHOICE.question);
+            expect(JSON.stringify(notice)).not.toContain("private answer");
+            expect(JSON.stringify(notice)).not.toContain("Replacement question?");
+            expect(JSON.stringify(notice)).not.toContain("slack://");
+          }
+          expect(findDecisionCardForm(decision.id, "V-origin")).toBeNull();
+          expect(decisionDeliveries(decision.id)).toEqual(deliveries);
+          expect(getDecision(decision.id)).toEqual(saved);
+          expect(ledger()).toMatchObject({ state: "closed", refresh_pending: 4 });
+
+          // Only one inbound event, even if the local observer cannot commit before ACK.
+          const acks: string[] = [];
+          const deferred = result === "config failure" || result === "write failure";
+          let pendingAtAck = -1;
+          const deliver = editObserver(INSTANCE, INSTANCE, result === "config failure");
+          if (result === "write failure")
+            getDb().exec(`CREATE TEMP TRIGGER fail_evidence BEFORE UPDATE OF refresh_pending ON decision_presentations
+              WHEN OLD.refresh_pending=4 AND NEW.refresh_pending=0 BEGIN SELECT RAISE(ABORT,'temporary write failure'); END`);
+          try {
+            await deliver(
+              "very-late",
+              {
+                type: "message",
+                subtype: "message_changed",
+                channel: dm.channel,
+                message: { ts: dm.ts, blocks },
+              },
+              (id) => {
+                pendingAtAck = pendingEdits().length;
+                acks.push(id);
+              },
+            );
+            expect(acks).toEqual(["very-late"]);
+            expect(pendingAtAck).toBe(deferred ? 1 : 0);
+            if (deferred) {
+              expect(ledger()).toMatchObject({ state: "closed", refresh_pending: 4 });
+              await reconcilePrivateDecisions({ ...scope, accountId: "other-account" }, client);
+              await reconcilePrivateDecisions({ ...scope, instanceAliases: ["other-instance"] }, client);
+              if (result === "write failure") await tick();
+              expect(pendingEdits()).toHaveLength(1);
+              expect(ledger()).toMatchObject({ state: "closed", refresh_pending: 4 });
+              expect(edits).toHaveLength(3);
+            }
+          } finally {
+            if (result === "write failure") getDb().exec("DROP TRIGGER fail_evidence");
+          }
+          // Policy changes after ACK. Recover solely through the regular reconciler.
+          guardOrigin();
+          dbSetSetting("knowledge.egress.allow", JSON.stringify({ [INSTANCE]: [] }));
+          await tick();
+          await tick();
+          expect(acks).toEqual(["very-late"]);
+          expect(pendingEdits()).toHaveLength(0);
+          expect(edits).toHaveLength(4);
+          expect(edits.at(-1)).toMatchObject({ channel: dm.channel, ts: dm.ts });
+          expect(decisionDeliveries(decision.id)).toEqual(deliveries);
+          const final = JSON.stringify(edits.at(-1));
+          expect(final).not.toContain("actions");
+          expect(final).not.toContain("slack://");
+          expect(final.includes(CHOICE.question)).toBe(outcome === "answered");
+          expect(JSON.stringify([edits, posts])).not.toContain("private answer");
+          expect(JSON.stringify([edits, posts])).not.toContain("Replacement question?");
+          expect(ledger()).toMatchObject({ state: "closed", refresh_pending: 0 });
+          expect(getDecision(decision.id)).toEqual(saved);
+          expect(posts).toHaveLength(2);
+        } finally {
+          release();
+          await request;
+        }
+      });
+
+  for (const reason of ["account_id", "instance_id", "missing team", "mismatching receipt"] as const)
+    it("bounds the upgrade to the saved DM under " + reason, async () => {
+      const { client, edits, posts } = await fixture("D123");
+      await reconcilePrivateDecisions(scope, client);
+      markForUpgrade();
+      if (reason !== "missing team") team();
+      if (reason === "account_id" || reason === "instance_id")
+        runThreadMutation(getDb(), "UPDATE decision_presentations SET " + reason + "='other' WHERE editable=1");
+      const failures: string[] = [];
+      await reconcilePrivateDecisions(
+        scope,
+        { ...client, updateMessage: async (input) => ({ ...(await client.updateMessage(input)), channel: "D999" }) },
+        () => true,
+        (kind) => failures.push(kind),
+      );
+      expect(edits).toHaveLength(reason === "mismatching receipt" ? 1 : 0);
+      expect(failures).toEqual(reason === "mismatching receipt" ? ["decision-reconciliation"] : []);
+      expect(posts).toHaveLength(2);
+    });
+
+  it("does not send the open upgrade after the question changes during recipient lookup", async () => {
+    const { client, decision, edits } = await fixture("D123");
+    await reconcilePrivateDecisions(scope, client);
+    team();
+    markForUpgrade();
+    const original = grantors.resolveVerifiedSenderOwner;
+    const resolver = spyOn(grantors, "resolveVerifiedSenderOwner").mockImplementationOnce((input) => {
+      const actor = original(input);
+      askDecisionRecord(decision.origin, { key: decision.key, ask: "New?", ownerType: "human", ownerId: OWNER });
+      return actor;
+    });
+    try {
+      await reconcilePrivateDecisions(scope, client);
+      expect(getDecision(decision.id)?.revision).toBe(2);
+      expect(edits).toHaveLength(0);
+      await reconcilePrivateDecisions(scope, client);
+      expect(edits).toHaveLength(1);
+      expect(JSON.stringify(edits)).not.toContain("actions");
+    } finally {
+      resolver.mockRestore();
+    }
+  });
+
+  it("keeps the closure edit available after a failed navigation refresh without reposting", async () => {
+    const { client, posts, edits, decision } = await fixture("D123");
+    await reconcilePrivateDecisions(scope, client);
+    team();
+    runThreadMutation(getDb(), "UPDATE decision_presentations SET refresh_pending=1 WHERE editable=1");
+    let attempts = 0;
+    const failing = {
+      ...client,
+      updateMessage: async () => {
+        attempts++;
+        throw new Error("refresh outcome unknown");
+      },
+    };
+    await reconcilePrivateDecisions(scope, failing);
+    runThreadMutation(getDb(), "UPDATE decision_presentations SET next_attempt_at=0 WHERE editable=1");
+    await reconcilePrivateDecisions(scope, failing);
+    expect(attempts).toBe(1);
+    answerDecisionRecord(decision.id, "fixture");
+    await reconcilePrivateDecisions(scope, client);
+    expect(edits).toHaveLength(1);
+    expect(JSON.stringify(edits)).not.toContain("actions");
+    expect(posts).toHaveLength(2);
+  });
+
+  for (const reason of ["detached", "lost participant", "visibility changed", "policy unavailable"] as const)
+    it("does not refresh a stale DM when " + reason, async () => {
+      const { client, posts, edits, decision } = await fixture("D123");
+      await reconcilePrivateDecisions(scope, client);
+      team();
+      runThreadMutation(getDb(), "UPDATE decision_presentations SET refresh_pending=1 WHERE editable=1");
+      if (reason === "detached") detachChatFromSession(decision.origin.sessionKey!, decision.origin.chatId!);
+      if (reason === "lost participant")
+        runThreadMutation(getDb(), "DELETE FROM chat_participants WHERE contact_id=?", OWNER);
+      if (reason === "visibility changed")
+        runThreadMutation(getDb(), "UPDATE decision_presentations SET visible_option_ids='[]'");
+      const restore = reason === "policy unavailable" ? hidePolicyTable() : null;
+      try {
+        await reconcilePrivateDecisions(scope, client);
+      } finally {
+        restore?.();
+      }
+      expect(posts).toHaveLength(2);
+      expect(edits).toHaveLength(0);
+    });
   function openPresentation({ decision, posts }: Pick<Awaited<ReturnType<typeof fixture>>, "decision" | "posts">) {
     const channel = "D123";
     const reply = posts.find((p) => p.threadTs)!;
     const dm = posts.find((p) => !p.threadTs)!;
-    return async (where: string, who = "UOWNERA1", overrideTs?: string) => {
+    return async (where: string, who = "UOWNERA1", overrideTs?: string, buttonIndex = 0) => {
       const msg = where === "thread" ? reply : dm;
       const action =
         where === "home"
           ? null
-          : (msg.blocks!.find((b) => b.type === "actions")!.elements as { value: string; action_id: string }[])[0]!;
+          : (msg.blocks!.find((b) => b.type === "actions")!.elements as { value: string; action_id: string }[])[
+              buttonIndex
+            ]!;
       const ts = overrideTs ?? msg.ts;
       const views: Record<string, unknown>[] = [];
       await openSlackDecisionAnswerFormFromHome({
@@ -959,6 +2579,7 @@ describe("one private decision in the thread, conversation and Home", () => {
           },
         },
       });
+      expect(views.length).toBeLessThanOrEqual(1);
       return views[0];
     };
   }
@@ -1112,25 +2733,26 @@ describe("one private decision in the thread, conversation and Home", () => {
       expect(states().map((row) => row.state)).toEqual(["closed", "closed"]);
     });
   }
-  it("bounds permanent DM edit refusals without another post", async () => {
-    const { client, decision, posts } = await fixture("D123");
-    await reconcilePrivateDecisions(scope, client);
-    answerDecisionRecord(decision.id, "fixture");
-    let attempts = 0;
-    for (let pass = 0; pass < 7; pass++) {
-      due();
-      await reconcilePrivateDecisions(scope, {
-        ...client,
-        updateMessage: async () => {
-          attempts++;
-          throw new SlackApiError("chat.update", "cant_update_message");
-        },
-      });
-    }
-    expect(attempts).toBe(1);
-    expect(states()[0]!.state).toBe("failed");
-    expect(posts).toHaveLength(2);
-  });
+  for (const reason of ["cant_update_message", "edit_window_closed", "invalid_blocks"] as const)
+    it("bounds permanent DM edit refusals without another post, " + reason, async () => {
+      const { client, decision, posts } = await fixture("D123");
+      await reconcilePrivateDecisions(scope, client);
+      answerDecisionRecord(decision.id, "fixture");
+      let attempts = 0;
+      for (let pass = 0; pass < 7; pass++) {
+        due();
+        await reconcilePrivateDecisions(scope, {
+          ...client,
+          updateMessage: async () => {
+            attempts++;
+            throw new SlackApiError("chat.update", reason);
+          },
+        });
+      }
+      expect(attempts).toBe(1);
+      expect(states()[0]!.state).toBe("failed");
+      expect(posts).toHaveLength(2);
+    });
   it("shows full private effects once and opens a single chooser for similar labels", async () => {
     const { decision } = await fixture("D123");
     const first = "Reunião de acompanhamento da equipe pela manhã";
@@ -1218,7 +2840,7 @@ describe("one private decision in the thread, conversation and Home", () => {
       .all() as { surface: string; state: string; attempts: number; next_attempt_at: number }[];
   }
   function due() {
-    runThreadMutation(getDb(), "UPDATE decision_presentations SET next_attempt_at=0");
+    runThreadMutation(getDb(), "UPDATE decision_presentations SET next_attempt_at=0,edit_not_before=0");
   }
   for (const cause of ["absent", "ambiguous", "different sender"] as const)
     it("withholds both presentations when the owner is " + cause, async () => {
@@ -1700,7 +3322,6 @@ describe("one private decision in the thread, conversation and Home", () => {
   });
   it("never posts a re-asked revision selected before the claim", async () => {
     const { decision, client, posts } = await fixture("D123");
-    const { askDecisionRecord } = await import("../../decisions/store.js");
     const original = grantors.resolveVerifiedSenderOwner;
     const resolver = spyOn(grantors, "resolveVerifiedSenderOwner").mockImplementationOnce((input) => {
       const actor = original(input);

@@ -7,19 +7,28 @@ import { getDecision } from "../../decisions/store.js";
 import type { Decision } from "../../decisions/types.js";
 import { type EgressGuardContext, guardEgressText, readChatEgressPolicy } from "../../knowledge/egress/guard.js";
 import type { OwnerHomeDecisions } from "../../ops/owner-home.js";
-import { getDb } from "../../router/router-db.js";
+import { dbGetChat, getDb } from "../../router/router-db.js";
 import { runThreadMutation } from "../../threads/schema-fence.js";
 import { logger } from "../../utils/logger.js";
 import { SlackApiError, SlackTransportError, type SlackWebApiClient } from "./client.js";
 import "./grantors.js";
-import { decisionBlocks } from "./thread-card.js";
+import {
+  type DecisionEditEvidence,
+  deferAppliedDecisionEdit,
+  issuedDecisionEdit,
+  releaseDecisionEdit,
+  reserveDecisionEdit,
+  retryDecisionEdits,
+} from "./decision-edit-retry.js";
+import { decisionOriginLink, originBlock, privateCardLayout } from "./decision-origin.js";
 import type { SlackThreadLifecycleRecord } from "./thread-lifecycle-store.js";
-import type { SlackSocketEnvelope } from "./types.js";
+import type { SlackEventPayload, SlackSocketEnvelope } from "./types.js";
 
 const MAX_ATTEMPTS = 5;
+const EDIT_REFUSED = 5;
 const backoff = (attempts: number) => 60_000 * 2 ** Math.min(attempts, 4);
 
-type Scope = { accountId: string; instanceAliases: readonly string[] };
+type Scope = { accountId: string; connectionInstanceId?: string; instanceAliases: readonly string[] };
 type Client = Pick<SlackWebApiClient, "postMessage" | "postEphemeral" | "updateMessage">;
 interface Presentation {
   id: string;
@@ -31,6 +40,8 @@ interface Presentation {
   conversation: string | null;
   message_id: string | null;
   editable: number;
+  /** 0 settled, 1 ready, 2 in flight, 3 outcome unknown, 4 safety edit claimed, 5 edits refused. Only 1 sends controls. */
+  refresh_pending: number;
   /** Null when even the question was withheld. Never persist the rendered content. */
   visible_option_ids: string | null;
   attempts: number;
@@ -70,10 +81,13 @@ function recipient(decision: Decision, thread: SlackThreadLifecycleRecord, scope
 }
 
 /** The form must never reconstruct omitted effects from the serialized ask. */
-export function visibleDecisionContent(decision: Decision, channel: string) {
+export function visibleDecisionContent(decision: Decision, channel: string, link?: string) {
   // Null is a filtered question. Undefined defers delivery and prevents a form from being recorded.
   try {
-    return projectContent(decision, readChatEgressPolicy("slack", channel));
+    const guard = readChatEgressPolicy("slack", channel);
+    const content = projectContent(decision, guard);
+    if (!content) return null;
+    return { ...content, link: link && (!guard || guardEgressText(link, guard).text === link) ? link : undefined };
   } catch (error) {
     logger.warn("Decision output policy unavailable", { cause: error instanceof Error ? error.name : "unknown" });
     return undefined;
@@ -155,8 +169,13 @@ function guardedDecision(decision: Decision, content: ReturnType<typeof visibleD
   return { ...view, question, questionWithheld: !content, options };
 }
 
-export function privateDecisionBlocks(decision: Decision, id: string, channel: string) {
-  const content = visibleDecisionContent(decision, channel);
+function originLink({ record, chat }: NonNullable<ReturnType<typeof resolveDecisionThread>>) {
+  const root = record.rootCanonicalChatId ? dbGetChat(record.rootCanonicalChatId) : null;
+  return decisionOriginLink(record, chat, root);
+}
+
+export function privateDecisionBlocks(decision: Decision, id: string, channel: string, link?: string) {
+  const content = visibleDecisionContent(decision, channel, link);
   if (content === undefined) return null;
   const view = guardedDecision(decision, content);
   if (view.questionWithheld)
@@ -168,20 +187,234 @@ export function privateDecisionBlocks(decision: Decision, id: string, channel: s
         },
       ],
       visibleOptionIds: null,
+      linked: false,
     };
-  const blocks = decisionBlocks([view], id);
-  const { options, question } = view;
-  if (!options?.length)
-    blocks.unshift({
-      type: "section",
-      text: { type: "plain_text", text: question, emoji: false },
-    });
+  const blocks = privateCardLayout(view, id, content?.link);
+  const { options } = view;
   const visibleOptionIds = options?.filter((o) => !o.contentWithheld).map((o) => o.id) ?? [];
-  return { blocks, visibleOptionIds };
+  return { blocks, visibleOptionIds, linked: !!content?.link };
 }
 
 function answeredRevision(decision: Decision, row: Presentation) {
   return decision.status === "answered" && decision.revision === row.revision + 1;
+}
+
+function verifiedReceipt(decision: Decision, row: Presentation, scope: Scope) {
+  if (row.account_id !== scope.accountId || row.surface !== "origin" || !row.editable) return null;
+  // A definite loss of subscription removes permission to restate content. Read errors still propagate.
+  const binding = resolveDecisionThread(decision.origin);
+  if (!binding) return null;
+  const { record } = binding;
+  if (
+    record.instanceId !== row.instance_id ||
+    record.accountId !== scope.accountId ||
+    !scope.instanceAliases.includes(record.instanceId) ||
+    record.platformChatId !== row.conversation
+  )
+    return null;
+  const target = recipient(decision, record, scope);
+  if (!target?.dm || target.user !== row.recipient) return null;
+  return binding;
+}
+
+/**
+ * A closing edit may have overtaken this upgrade, even if Slack lost the reply.
+ * Invalidate *its* claim as well as any closed receipt. Only the presentation is
+ * rearmed. The decision stays final and the next editor rechecks what it may show.
+ */
+function settleRefresh(row: Presentation, uncertain: boolean, limitedUntil: number) {
+  // A definitive rate limit cannot have applied the upgrade. Settle its lease and persist
+  // the deadline together, even if an event already consumed the original refresh phase.
+  if (limitedUntil) {
+    mutate(
+      `UPDATE decision_presentations SET edit_not_before=MAX(edit_not_before,?),
+         next_attempt_at=MAX(edit_not_before,?,CASE WHEN refresh_pending=2 THEN 0 ELSE next_attempt_at END),
+         refresh_pending=0
+       WHERE id=? AND account_id=? AND instance_id=? AND conversation IS ? AND message_id IS ?`,
+      limitedUntil,
+      limitedUntil,
+      row.id,
+      row.account_id,
+      row.instance_id,
+      row.conversation,
+      row.message_id,
+    );
+    return;
+  }
+  mutate(
+    `UPDATE decision_presentations SET refresh_pending=?,state='sent',next_attempt_at=edit_not_before,
+       edit_attempts=CASE WHEN state='failed' THEN 0 ELSE edit_attempts END
+     WHERE id=? AND account_id=? AND instance_id=? AND conversation IS ? AND message_id IS ?
+       AND (state IN ('sent','closed') OR (state='failed' AND edit_attempts>=? AND ?=0))
+       AND refresh_pending IN (2,4)`,
+    uncertain ? 3 : 0,
+    row.id,
+    row.account_id,
+    row.instance_id,
+    row.conversation,
+    row.message_id,
+    MAX_ATTEMPTS,
+    Number(uncertain),
+  );
+}
+
+/** A timed-out request may still apply later. Treat its exact Slack edit as
+ * evidence to reconcile, never as authority to answer or choose a destination. */
+export function decisionRefreshEvidence(
+  event: SlackEventPayload,
+  account: string,
+  instance: string,
+  local?: { botId: string; userId: string } | null,
+) {
+  if (
+    event.type !== "message" ||
+    event.subtype !== "message_changed" ||
+    typeof event.channel !== "string" ||
+    !event.channel.startsWith("D")
+  )
+    return;
+  const message = event.message as { ts?: string; blocks?: unknown[]; bot_id?: unknown; user?: unknown } | undefined;
+  if (typeof message?.ts !== "string" || !Array.isArray(message.blocks)) return;
+  // Reject known foreign edits before scope lookup or storage. Never wait for auth.test
+  // here. Missing author metadata still requires an exact match against the saved receipt.
+  if (
+    local &&
+    ((message.bot_id != null && message.bot_id !== local.botId) ||
+      (message.user != null && message.user !== local.userId))
+  )
+    return;
+  const marker = (message.blocks[1] as { block_id?: unknown } | undefined)?.block_id;
+  return issuedDecisionEdit(account, instance, marker, event.channel, message.ts);
+}
+
+export function observeDecisionRefresh(evidence: DecisionEditEvidence, scope: Scope) {
+  if (!scope.instanceAliases.length) return;
+  // No await or callback while this connection has a different timeout. Both the ACK
+  // path and the retry batch must yield to a second writer instead of blocking the socket.
+  const db = getDb();
+  const { timeout } = db.query("PRAGMA busy_timeout").get() as { timeout: number };
+  db.exec("PRAGMA busy_timeout = 0");
+  try {
+    // Only transient exhaustion leaves the marker armed. Consuming it and granting
+    // one new budget is atomic, so even a crash before marker cleanup cannot replay it.
+    runThreadMutation(
+      db,
+      `UPDATE decision_presentations SET refresh_pending=0,state='sent',next_attempt_at=edit_not_before,
+         edit_attempts=CASE WHEN state='failed' THEN 0 ELSE edit_attempts END
+       WHERE id=? AND account_id=? AND instance_id IN (${scope.instanceAliases.map(() => "?").join(",")})
+         AND conversation=? AND message_id=? AND editable=1 AND surface='origin'
+         AND (state IN ('sent','closed') OR (state='failed' AND edit_attempts>=?))
+         AND refresh_pending IN (2,3,4)`,
+      evidence.id,
+      scope.accountId,
+      ...scope.instanceAliases,
+      evidence.channel,
+      evidence.ts,
+      MAX_ATTEMPTS,
+    );
+  } finally {
+    db.exec(`PRAGMA busy_timeout = ${timeout}`);
+  }
+}
+
+// Only these outcomes prove the submitted upgrade could not have applied.
+// In particular, Slack allows partial application on internal_error and fatal_error.
+const receiptRefusals = new Set(["cant_update_message", "edit_window_closed", "channel_not_found", "is_archived"]);
+const payloadRefusals = new Set(["invalid_blocks", "msg_too_long", "invalid_attachments", "block_mismatch"]);
+
+/** Upgrade an existing DM once, without a new post or a second delivery ledger. */
+async function refreshOpenReceipt(decision: Decision, row: Presentation, scope: Scope, client: Client) {
+  // Reserve the original receipt against concurrent refresh and closure. A crash leaves closure eligible after the lease.
+  const lease = Date.now() + 60_000;
+  if (
+    !mutate(
+      `UPDATE decision_presentations SET refresh_pending=2,next_attempt_at=?
+     WHERE id=? AND state='sent' AND refresh_pending=1 AND next_attempt_at<=?
+     AND EXISTS (SELECT 1 FROM decisions d WHERE d.id=decision_id AND d.status='open'
+       AND d.revision=decision_presentations.revision AND d.owner_id=?)`,
+      lease,
+      row.id,
+      Date.now(),
+      decision.ownerId,
+    )
+  )
+    return;
+  let uncertain = false;
+  let applied = false;
+  let terminal: "missing" | "refused" | undefined;
+  let limitedUntil = 0;
+  let issued: ReturnType<typeof reserveDecisionEdit>;
+  try {
+    if (!row.message_id || !row.conversation || !row.visible_option_ids || !row.instance_id) return;
+    const binding = verifiedReceipt(decision, row, scope);
+    if (!binding) return;
+    const link = originLink(binding);
+    if (!link) return;
+    const card = privateDecisionBlocks(decision, row.id, row.conversation, link);
+    if (!card?.linked || JSON.stringify(card.visibleOptionIds) !== row.visible_option_ids) return;
+    // Recipient lookup can overlap a revision change. Never send a superseded projection.
+    if (
+      !getDb()
+        .query(`SELECT 1 FROM decisions WHERE id=? AND status='open' AND revision=? AND owner_id=?`)
+        .get(row.decision_id, row.revision, decision.ownerId)
+    )
+      return;
+    issued = reserveDecisionEdit(scope.accountId, scope.connectionInstanceId ?? row.instance_id, {
+      id: row.id,
+      channel: row.conversation,
+      ts: row.message_id,
+    });
+    if (!issued) return;
+    const { blockId } = issued;
+    const request = {
+      signal: AbortSignal.timeout(30_000),
+      channel: row.conversation,
+      ts: row.message_id,
+      text: "Decisão para você",
+      blocks: card.blocks.map((block, index) => (index === 1 ? { ...block, block_id: blockId } : block)),
+    };
+    uncertain = true;
+    const receipt = await client.updateMessage(request);
+    if (receipt.channel !== row.conversation || receipt.ts !== row.message_id || receipt.messageId !== row.message_id)
+      throw new Error("Slack returned a different decision receipt during refresh");
+    applied = true;
+    uncertain = false;
+  } catch (error) {
+    if (error instanceof SlackTransportError && error.details?.mayHaveRun === false) uncertain = false;
+    if (error instanceof SlackApiError) {
+      const code = error.slackError;
+      if (code === "ratelimited") limitedUntil = Date.now() + Math.max(backoff(0), error.retryAfterMs ?? 0);
+      if (code === "message_not_found") terminal = "missing";
+      else if (receiptRefusals.has(code)) terminal = "refused";
+      if (limitedUntil || terminal || payloadRefusals.has(code)) uncertain = false;
+    }
+    throw error;
+  } finally {
+    let settled = false;
+    try {
+      if (terminal) {
+        // Keep the original DM actionable while its question is open. A refusal
+        // to edit cannot undo delivery or a close that already succeeded.
+        mutate(
+          `UPDATE decision_presentations SET
+             state=CASE WHEN ? THEN 'closed' ELSE state END,
+             refresh_pending=CASE WHEN state='sent' AND NOT ? THEN ${EDIT_REFUSED} ELSE 0 END,
+             next_attempt_at=0
+           WHERE ${receiptAddress} AND state IN ('sent','closed','failed')`,
+          Number(terminal === "missing"),
+          Number(terminal === "missing"),
+          ...receiptKeys(row),
+        );
+      } else settleRefresh(row, uncertain, limitedUntil);
+      settled = true;
+    } finally {
+      if (issued && !uncertain) {
+        // The exact reply itself confirms application, even if no edit event follows.
+        if (applied && !settled) deferAppliedDecisionEdit(issued.reservation);
+        else releaseDecisionEdit(issued.reservation);
+      }
+    }
+  }
 }
 
 /** Only restate content this very DM already showed and may still show. Never copy answer text. */
@@ -190,20 +423,10 @@ function receiptBlocks(decision: Decision, row: Presentation, scope: Scope, stat
   const neutral = [{ type: "section" as const, text: plain(status) }];
   if (!answeredRevision(decision, row) || row.surface !== "origin" || !row.visible_option_ids || !row.conversation)
     return neutral;
-  // A definite loss of subscription removes permission to restate content. Read errors still propagate.
-  const binding = resolveDecisionThread(decision.origin);
+  const binding = verifiedReceipt(decision, row, scope);
   if (!binding) return neutral;
-  const { record } = binding;
-  if (
-    record.instanceId !== row.instance_id ||
-    record.accountId !== scope.accountId ||
-    !scope.instanceAliases.includes(record.instanceId) ||
-    record.platformChatId !== row.conversation
-  )
-    return neutral;
-  const target = recipient(decision, record, scope);
-  if (!target?.dm || target.user !== row.recipient) return neutral;
-  const view = guardedDecision(decision, visibleDecisionContent(decision, row.conversation));
+  const content = visibleDecisionContent(decision, row.conversation, originLink(binding));
+  const view = guardedDecision(decision, content);
   if (view.questionWithheld) return neutral;
   const shown: unknown = JSON.parse(row.visible_option_ids);
   const selected = view.options?.find((o) => o.id === decision.answerChoiceId);
@@ -213,6 +436,7 @@ function receiptBlocks(decision: Decision, row: Presentation, scope: Scope, stat
       : null;
   return [
     { type: "section" as const, text: plain(view.question) },
+    ...(content?.link ? [originBlock(content.link)] : []),
     { type: "context" as const, elements: [plain(choice ? status + " · " + choice : status)] },
   ];
 }
@@ -221,17 +445,88 @@ function mutate(sql: string, ...args: (string | number | null)[]) {
   return runThreadMutation(getDb(), sql, ...args).changes;
 }
 
+const receiptAddress = "id=? AND conversation=? AND message_id=? AND account_id=? AND instance_id=?";
+function receiptKeys(row: Presentation) {
+  return [row.id, row.conversation, row.message_id, row.account_id, row.instance_id];
+}
+
 function closeEditedReceipt(row: Presentation) {
-  // A concurrent edit may have finished first. Only a closed row for this exact receipt proves completion.
-  const address = "id=? AND conversation=? AND message_id=? AND account_id=? AND instance_id=?";
-  const keys = [row.id, row.conversation, row.message_id, row.account_id, row.instance_id];
-  mutate(`UPDATE decision_presentations SET state='closed' WHERE state='sent' AND ${address}`, ...keys);
+  const keys = receiptKeys(row);
+  // A late acknowledgement of the first close cannot cancel a corrective edit.
+  mutate(
+    `UPDATE decision_presentations SET state='closed',next_attempt_at=? WHERE state='sent' AND ${receiptAddress} AND refresh_pending=?`,
+    Date.now() + 60_000,
+    ...keys,
+    row.refresh_pending,
+  );
   if (
     !getDb()
-      .query(`SELECT 1 FROM decision_presentations WHERE state='closed' AND ${address}`)
+      .query(`SELECT 1 FROM decision_presentations WHERE state='closed' AND ${receiptAddress}`)
       .get(...keys)
   )
     throw new Error("Decision receipt closure not saved");
+}
+
+function saveCloseFailure(row: Presentation, lease: number, error: unknown) {
+  const keys = receiptKeys(row);
+  const api = error instanceof SlackApiError ? error : undefined;
+  const missing = api?.slackError === "message_not_found";
+  const permanent = api && receiptRefusals.has(api.slackError);
+  // These replies describe the message itself. A newer claim cannot make it editable.
+  if (missing || permanent) {
+    mutate(
+      `UPDATE decision_presentations SET state=?, refresh_pending=0
+       WHERE ${receiptAddress} AND (state='sent' OR (state IN ('failed','closed') AND refresh_pending IN (2,3,4)))`,
+      missing ? "closed" : "failed",
+      ...keys,
+    );
+    if (!missing) logger.warn("Private decision receipt edit refused", { presentation: row.id });
+    return;
+  }
+
+  // A rejected payload may have been superseded by a new policy or projection.
+  if (api && payloadRefusals.has(api.slackError)) {
+    mutate(
+      `UPDATE decision_presentations SET state='failed',refresh_pending=0
+       WHERE ${receiptAddress} AND state='sent' AND edit_attempts=? AND refresh_pending=? AND next_attempt_at=?`,
+      ...keys,
+      row.edit_attempts,
+      row.refresh_pending,
+      lease,
+    );
+    logger.warn("Private decision receipt payload refused", { presentation: row.id });
+    return;
+  }
+
+  const now = Date.now();
+  const retryAfter = api?.retryAfterMs ?? 0;
+  const limited = api?.slackError === "ratelimited" || retryAfter > 0;
+  const deadline = limited ? now + (retryAfter || backoff(0)) : 0;
+  const next = Math.max(now + backoff(row.edit_attempts), deadline);
+  const exhausted = row.edit_attempts + 1 >= MAX_ATTEMPTS;
+  // Only the current editor owns the failure count. An older response can still
+  // extend the minimum retry time, without replacing the current lease or backoff.
+  const owned = mutate(
+    `UPDATE decision_presentations SET state=?, edit_attempts=edit_attempts+1,
+       edit_not_before=MAX(edit_not_before,?), next_attempt_at=MAX(edit_not_before,?)
+     WHERE ${receiptAddress} AND state='sent' AND edit_attempts=? AND refresh_pending=? AND next_attempt_at=?`,
+    exhausted ? "failed" : "sent",
+    deadline,
+    next,
+    ...keys,
+    row.edit_attempts,
+    row.refresh_pending,
+    lease,
+  );
+  if (!owned && limited) {
+    mutate(
+      `UPDATE decision_presentations SET edit_not_before=MAX(edit_not_before,?)
+       WHERE ${receiptAddress}`,
+      deadline,
+      ...keys,
+    );
+  }
+  logger.warn("Private decision receipt edit failed", { presentation: row.id, exhausted: Boolean(owned && exhausted) });
 }
 
 async function present(row: Presentation, scope: Scope, client: Client, recordFailure: (label: string) => void) {
@@ -244,14 +539,25 @@ async function present(row: Presentation, scope: Scope, client: Client, recordFa
       // Use only the saved receipt in its original workspace, even if the waiting session was detached.
       if (row.account_id !== scope.accountId || !row.instance_id || !scope.instanceAliases.includes(row.instance_id))
         return;
+      if (row.refresh_pending === EDIT_REFUSED) {
+        mutate(
+          `UPDATE decision_presentations SET state='failed', refresh_pending=0
+           WHERE ${receiptAddress} AND state='sent' AND refresh_pending=${EDIT_REFUSED}`,
+          ...receiptKeys(row),
+        );
+        return;
+      }
       // Edits, unlike posts, can be replayed after a lost response. Address only the original receipt.
+      const lease = Date.now() + 60_000;
       if (
         !mutate(
           `UPDATE decision_presentations SET next_attempt_at=? WHERE id=? AND state='sent' AND next_attempt_at<=?
-             AND edit_attempts=? AND edit_attempts<? AND conversation=? AND message_id=? AND account_id=? AND instance_id=?`,
-          Date.now() + 60000,
+             AND edit_not_before<=? AND refresh_pending=? AND edit_attempts=? AND edit_attempts<? AND conversation=? AND message_id=? AND account_id=? AND instance_id=?`,
+          lease,
           row.id,
           Date.now(),
+          Date.now(),
+          row.refresh_pending,
           row.edit_attempts,
           MAX_ATTEMPTS,
           row.conversation,
@@ -275,33 +581,31 @@ async function present(row: Presentation, scope: Scope, client: Client, recordFa
         return;
       } catch (error) {
         recordFailure("decision-receipt-edit");
-        if (!(error instanceof SlackApiError && error.slackError === "message_not_found")) {
-          const permanent =
-            error instanceof SlackApiError &&
-            ["cant_update_message", "channel_not_found", "is_archived", "invalid_blocks"].includes(error.slackError);
-          const failed = permanent || row.edit_attempts + 1 >= MAX_ATTEMPTS;
-          const retryAfter = error instanceof SlackApiError ? (error.retryAfterMs ?? 0) : 0;
-          mutate(
-            "UPDATE decision_presentations SET state=?,edit_attempts=edit_attempts+1,next_attempt_at=? WHERE id=? AND state='sent' AND edit_attempts=?",
-            failed ? "failed" : "sent",
-            Date.now() + Math.max(backoff(row.edit_attempts), retryAfter),
-            row.id,
-            row.edit_attempts,
-          );
-          logger.warn("Private decision receipt edit failed", { presentation: row.id, exhausted: failed });
-          return;
-        }
+        saveCloseFailure(row, lease, error);
+        return;
       }
     }
-    mutate("UPDATE decision_presentations SET state='closed' WHERE id=? AND state=?", row.id, row.state);
+    mutate(
+      "UPDATE decision_presentations SET state='closed',refresh_pending=0 WHERE id=? AND state=? AND refresh_pending=?",
+      row.id,
+      row.state,
+      row.refresh_pending,
+    );
+    return;
+  }
+  if (row.state === "sent" && row.refresh_pending === 1) {
+    await refreshOpenReceipt(decision, row, scope, client);
     return;
   }
   if (row.state !== "pending") return;
-  const record = resolveDecisionThread(decision.origin)?.record;
+  const binding = resolveDecisionThread(decision.origin);
+  const record = binding?.record;
   if (record && (record.accountId !== scope.accountId || !scope.instanceAliases.includes(record.instanceId))) return;
   const target = record?.providerThreadId ? recipient(decision, record, scope) : null;
   const card =
-    record?.providerThreadId && target ? privateDecisionBlocks(decision, row.id, record.platformChatId) : null;
+    binding && record?.providerThreadId && target
+      ? privateDecisionBlocks(decision, row.id, record.platformChatId, originLink(binding))
+      : null;
   if (!record?.providerThreadId || !target || !card) {
     const exhausted = row.attempts + 1 >= MAX_ATTEMPTS;
     mutate(
@@ -391,28 +695,54 @@ export async function reconcilePrivateDecisions(
   accepting: () => boolean = () => true,
   recordFailure: (label: string) => void = () => {},
 ) {
-  if (!scope.instanceAliases.length) return;
+  if (!scope.instanceAliases.length || !accepting()) return;
+  if (!retryDecisionEdits(scope, accepting, observeDecisionRefresh)) return;
   const rows = getDb()
     .query(`SELECT p.* FROM decision_presentations p JOIN decisions d ON d.id=p.decision_id
     JOIN slack_thread_lifecycle t ON t.request_id=d.origin_id
-    WHERE t.account_id=? AND t.instance_id IN (${scope.instanceAliases.map(() => "?").join(",")}) AND p.next_attempt_at<=?
+    WHERE t.account_id=? AND t.instance_id IN (${scope.instanceAliases.map(() => "?").join(",")}) AND p.next_attempt_at<=? AND p.edit_not_before<=?
     AND (p.account_id IS NULL OR (p.account_id=t.account_id AND p.instance_id=t.instance_id))
-    AND (p.state IN ('pending','sending') OR (p.state='sent' AND (d.revision<>p.revision OR d.status<>'open')))
+    AND (p.state IN ('pending','sending') OR (p.state='sent' AND (p.refresh_pending=1 OR d.revision<>p.revision OR d.status<>'open'))
+      OR (p.state='closed' AND p.refresh_pending IN (2,3) AND p.editable=1 AND (d.revision<>p.revision OR d.status<>'open')))
     ORDER BY p.next_attempt_at,p.rowid LIMIT 20`)
-    .all(scope.accountId, ...scope.instanceAliases, Date.now()) as Presentation[];
+    .all(scope.accountId, ...scope.instanceAliases, Date.now(), Date.now()) as Presentation[];
   for (const row of rows) {
     if (!accepting()) break;
     try {
       if (row.state === "sending")
         mutate("UPDATE decision_presentations SET state='unknown' WHERE id=? AND state='sending'", row.id);
-      else await present(row, scope, client, recordFailure);
+      else {
+        if (row.state === "closed") {
+          // An interrupted or unconfirmed upgrade may have applied without a message_changed event.
+          // Reassert closure once. Keep listening for positive evidence even after this bounded pass.
+          if (
+            !mutate(
+              `UPDATE decision_presentations SET state='sent',refresh_pending=4
+            WHERE id=? AND state='closed' AND refresh_pending=? AND next_attempt_at<=?
+            AND conversation=? AND message_id=? AND account_id=? AND instance_id=?`,
+              row.id,
+              row.refresh_pending,
+              Date.now(),
+              row.conversation,
+              row.message_id,
+              row.account_id,
+              row.instance_id,
+            )
+          )
+            continue;
+          row.state = "sent";
+          row.refresh_pending = 4;
+        }
+        await present(row, scope, client, recordFailure);
+      }
     } catch (error) {
       recordFailure("decision-reconciliation");
       mutate(
-        "UPDATE decision_presentations SET next_attempt_at=? WHERE id=? AND state=?",
+        "UPDATE decision_presentations SET next_attempt_at=? WHERE id=? AND state=? AND refresh_pending=?",
         Date.now() + Math.max(60_000, error instanceof SlackApiError ? (error.retryAfterMs ?? 0) : 0),
         row.id,
         row.state,
+        row.refresh_pending,
       );
       logger.warn("Private decision reconciliation deferred", {
         presentation: row.id,
