@@ -1201,12 +1201,18 @@ export function classifyChannelRuntimeFailure(
       // The operator's provider account has to change; retrying will not help.
       return withPersonReason({ code: "UNAVAILABLE", category: "availability", retryable: false }, person);
     default:
+      // A provider usage limit written only as text (Codex: "You've hit your usage limit ... try again
+      // at Dec 20th, 2026 10:16 AM") still tells the person why and until when.
+      if (person?.reason === "usage_limit") {
+        return withPersonReason({ code: "UNAVAILABLE", category: "availability", retryable: false }, person);
+      }
       return { code: "INTERNAL", category: "internal", retryable: recoverable };
   }
 }
 
 // Provider failures the classifier recognizes from text alone, with no status.
-const PROVIDER_FAILURE_TEXT = /\b(?:insufficient (?:balance|credits)|out of extra usage|overloaded)\b/i;
+const PROVIDER_FAILURE_TEXT =
+  /\b(?:insufficient (?:balance|credits)|out of extra usage|overloaded|(?:usage|weekly|daily|monthly) limit)\b/i;
 
 function channelAssistantPhase(metadata: RuntimeEvent["metadata"]): "commentary" | "final_answer" | "unknown" {
   const phase = metadata?.item?.phase;
