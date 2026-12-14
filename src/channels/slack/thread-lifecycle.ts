@@ -1,3 +1,4 @@
+import { acknowledgeQuotaParent, heldQuotaNotice, quotaRestartPending } from "../../runtime/credential-episode.js";
 import { slackThreadRuntimeLabel, reconcileQueuedRoots, rootIssueFor } from "./thread-root.js";
 import type { RootIssue } from "../../threads/root-outcome.js";
 export { slackThreadRuntimeLabel } from "./thread-root.js";
@@ -135,7 +136,7 @@ import { RETAINED_START_TTL_MS } from "../../runtime/start-admission-resume.js";
 import { deriveSessionQueueState, indexSessionQueueSources } from "../../runtime/session-queue-state.js";
 import { classifyAbortRecovery } from "../../runtime/recovery-classification.js";
 import { getThreadRecoveryExhausted, THREAD_NOTICE_CAUSE_DEDUPE_MS } from "./thread-turn-health.js";
-import { observeThreadTurn } from "./thread-turn-health.js";
+import { observeThreadTurn, THREAD_UNRECOVERED_ABORT_GRACE_MS } from "./thread-turn-health.js";
 import { listHandoffs } from "../../handoffs/store.js";
 import {
   fallbackOrigin,
@@ -771,6 +772,18 @@ async function reconcileThreadTurnHealth(dependencies: SlackThreadLifecycleDepen
         continue;
       // An automation run's thread needs no notice: the core returns the run's outcome to its parent.
       if (isChildRunSurfaceRef(record.requestId)) continue;
+      // Wait for the launcher to distinguish a restart from an actual hold.
+      // No claim is consumed here. A stalled launcher gets the normal grace only.
+      if (health.reason === "failed") {
+        const failed = getLatestSessionTurn(record.childSessionKey);
+        if (
+          failed?.turnId === health.turnId &&
+          failed.completedAt != null &&
+          now - failed.completedAt < THREAD_UNRECOVERED_ABORT_GRACE_MS &&
+          quotaRestartPending(record.childSessionKey, health.turnId, now)
+        )
+          continue;
+      }
       claimId = claimThreadTurnNotice(requestId, health.turnId, now);
       if (!claimId) continue;
       // Fence a concurrent close/reopen/new turn before publishing the observation.
@@ -788,10 +801,22 @@ async function reconcileThreadTurnHealth(dependencies: SlackThreadLifecycleDepen
         health.reason === "failed"
           ? describeFailedTurn(requestId, health.turnId, record.childSessionKey, record.childSessionName)
           : null;
+      // Same durable claim, parent authority and frozen payload as every
+      // other attention notice. A retained request is not a dead turn.
+      const quotaWait =
+        health.reason === "failed" ? heldQuotaNotice(record.childSessionKey, health.turnId, now) : undefined;
+      // A prior publication still awaiting consumer admission must retry its
+      // frozen event. Suppress only another physical turn in this episode.
+      const frozenContext = frozenThreadAttentionCallerContextId(requestId, health.turnId);
+      if (quotaWait?.notified && !frozenContext) {
+        finishThreadTurnNotice(requestId, claimId, true, dependencies.now?.() ?? Date.now());
+        continue;
+      }
       // One notice per thread and cause: a provider that keeps failing makes a new turn each time, and the parent
       // already knows. The turn is still marked noticed so it is not retried. The thread is told anyway: this
       // dedupe is for the parent only, and the person looking at the thread must see every turn that died.
       if (
+        !quotaWait &&
         failed?.cause &&
         hasRecentThreadNoticeForCause(requestId, health.turnId, failed.cause, now - THREAD_NOTICE_CAUSE_DEDUPE_MS)
       ) {
@@ -803,7 +828,7 @@ async function reconcileThreadTurnHealth(dependencies: SlackThreadLifecycleDepen
         no_signal: "Sem sinal do turno há pelo menos 15 minutos. Isso não comprova morte do provider.",
         no_reply: "O turno terminou sem resposta final nem silêncio intencional.",
         owner_lost: "O turno ficou sem dono válido: lease da tentativa ou do runtime expirado/encerrado.",
-        failed: failed?.text ?? "O turno registrou falha ou timeout.",
+        failed: quotaWait?.text ?? failed?.text ?? "O turno registrou falha ou timeout.",
       }[health.reason!];
       await publishChannelSessionPrompt(
         {
@@ -812,9 +837,7 @@ async function reconcileThreadTurnHealth(dependencies: SlackThreadLifecycleDepen
           principal: resolveChannelLifecyclePrincipal("session.return", record.childSessionKey),
           // A notice frozen by an earlier pass already carries the authority it was prepared under; republishing it
           // must not need the turn's evidence again (session_events retention may have pruned it since).
-          callerContextId:
-            frozenThreadAttentionCallerContextId(requestId, health.turnId) ??
-            observedTurnCallerContextId(record.childSessionKey, health.turnId),
+          callerContextId: frozenContext ?? observedTurnCallerContextId(record.childSessionKey, health.turnId),
           payload: {
             prompt: buildSlackThreadParentNotice(record, "precisa de atenção.", "Estado", description),
             _agentId: parent.agentId,
@@ -831,6 +854,7 @@ async function reconcileThreadTurnHealth(dependencies: SlackThreadLifecycleDepen
               childSessionName: record.childSessionName,
               turnId: health.turnId,
               reason: health.reason,
+              ...(quotaWait ? { quotaEpisodeId: quotaWait.episode } : {}),
               ...(failed?.cause ? { cause: failed.cause } : {}),
             },
           },
@@ -839,13 +863,17 @@ async function reconcileThreadTurnHealth(dependencies: SlackThreadLifecycleDepen
         async (sessionName, payload, options) => {
           const frozen = prepareThreadAttentionNotice(requestId, claimId!, sessionName, payload, now);
           await dependencies.publishPrompt(sessionName, frozen, options);
+          // A reason change never replaces this turn's frozen occurrence. A
+          // previous no_signal notice cannot consume the episode's receipt.
+          const meta = frozen._slackThreadLifecycle as { quotaEpisodeId?: string } | undefined;
+          if (quotaWait && meta?.quotaEpisodeId === quotaWait.episode) acknowledgeQuotaParent(quotaWait.episode);
         },
       );
       // The people looking at the thread see the outcome too: the parent notice above only reaches the parent.
       // Before the claim is finished, so a failed hand-off fails the claim and the next pass retries both: the
       // parent notice is frozen under its message id and the thread job is keyed by the turn, so a retry sends
       // neither twice.
-      await publishThreadOutcome(record, health.turnId, health.reason!, failed, dependencies);
+      if (!quotaWait) await publishThreadOutcome(record, health.turnId, health.reason!, failed, dependencies);
       finishThreadTurnNotice(requestId, claimId, true, dependencies.now?.() ?? Date.now());
     } catch (error) {
       failures++;

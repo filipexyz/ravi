@@ -2,7 +2,7 @@ import * as closeAllDbs from "../db/close-all.js";
 import { PERSON_FAILURE_PREFIX, PERSON_FAILURE_SENTENCES } from "../runtime/person-failure-sentence.js";
 import * as natsConnection from "../nats.js";
 import { describe, expect, it, mock, spyOn } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { StateSchemaNotReadyError } from "../db/schema-owner.js";
@@ -565,6 +565,14 @@ describe("channel runner native delivery registry", () => {
     ).toBe(responder);
     expect(startResponder).toHaveBeenCalledTimes(1);
     expect(startResponder).toHaveBeenCalledWith({ connection });
+  });
+});
+
+describe("channel runner chat-created announcements", () => {
+  it("wires ravi.chats.created emission into the runner process that creates chats", () => {
+    const source = readFileSync(new URL("./runner.ts", import.meta.url), "utf8");
+    expect(source).toContain('import { startChatCreatedEvents } from "../chats/created-event.js"');
+    expect(source).toContain("startChatCreatedEvents((topic, payload) => nats.emit(topic, payload))");
   });
 });
 

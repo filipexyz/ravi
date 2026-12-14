@@ -46,6 +46,7 @@ export {
   parseDurationMs,
   formatDurationMs,
   parseDateTime,
+  hasExplicitOffset,
   parseScheduleInput,
   describeSchedule,
 } from "./schedule.js";

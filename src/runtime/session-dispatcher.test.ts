@@ -2485,6 +2485,36 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
     reclaimState = undefined;
   });
 
+  it("builds a retained restart from the original cohort without relaying its successor", () => {
+    const first = { channel: "slack", accountId: "fixture", chatId: "first" };
+    const later = { ...first, chatId: "later" };
+    const original = createQueuedRuntimeUserMessage({
+      prompt: "original",
+      _agentId: "original",
+      source: first,
+      _approvalSource: first,
+      deliveryBarrier: "after_response",
+    });
+    const successor = createQueuedRuntimeUserMessage({
+      prompt: "later",
+      _agentId: "other",
+      source: later,
+      _approvalSource: later,
+      deliveryBarrier: "after_tool",
+    });
+    const stash = [{ ...original, retainsInputCohort: true }, successor];
+    const restart = buildStashedRestartPrompt(stash)!;
+    expect(restart).toMatchObject({
+      prompt: "original",
+      _agentId: "original",
+      source: first,
+      _approvalSource: first,
+      deliveryBarrier: "after_response",
+    });
+    expect(stash.map((m) => m.message.content)).toEqual(["original", "later"]);
+    expect(stash[1]).toBe(successor);
+  });
+
   function createActiveSession(overrides: Partial<RuntimeHostStreamingSession> = {}): RuntimeHostStreamingSession {
     return {
       sessionKey: "fixture-active-session",

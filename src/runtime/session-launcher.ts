@@ -1,5 +1,6 @@
 import { getUnexpiredSession } from "../router/sessions.js";
 import { getSessionByName } from "../router/index.js";
+import { claimQuotaSwitch, markQuotaHeld } from "./credential-episode.js";
 import { isCurrentTaskDispatch } from "../tasks/dispatch-validity.js";
 import { holdPausedAtom, holdPausedInput, scheduleWorkSuccessors } from "./work-pause.js";
 import { runWithContext } from "../cli/context.js";
@@ -606,10 +607,12 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
       return;
     }
     prompt[bootstrapBinding]?.validate?.();
+    const original = resumeStashedMessages ? stashedMessages.get(sessionName)?.[0]?.launchPrompt : prompt;
     const runtimeSession = runtimeProvider.startSession(runtimeRequest);
     markRuntimeCredentialAttemptStarted(runtimeCredentialAttempt?.attemptId);
     streamingSession.currentRuntimeCredential = runtimeCredentialAttempt;
-    const persistedRuntimeProviderSessionId = canResumeStoredSession ? storedProviderSessionId : undefined;
+    const persistedRuntimeProviderSessionId =
+      canResumeStoredSession && !streamingSession.quotaEpisodeId ? storedProviderSessionId : undefined;
     // Do not stamp last-used `runtimeProvider` until a successful authenticated
     // turn. A failed Claude `/login` stub used to overwrite Codex here.
     if (canResumeStoredSession && persistedRuntimeProviderSessionId) {
@@ -623,6 +626,35 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
 
     streamingSession.queryHandle = runtimeSession;
     streamingSession.starting = false;
+    // Only an admitted human input can address this notice. Never use a session fallback.
+    const target = original && failureNoticeSource(original);
+    if (
+      streamingSession.quotaEpisodeId &&
+      runtimeCredentialAttempt &&
+      target &&
+      agent.mode !== "sentinel" &&
+      streamingSessions.get(sessionName) === streamingSession &&
+      !streamingSession.done
+    ) {
+      try {
+        if (claimQuotaSwitch(streamingSession.quotaEpisodeId, runtimeCredentialAttempt.credentialId)) {
+          void nats
+            .emit(`ravi.session.${sessionName}.response`, {
+              response: original?._operatorPrivateReader
+                ? "Retomei seu pedido no mesmo modelo com outra conta autorizada após atingir o limite de uso."
+                : "Retomei seu pedido no mesmo modelo após atingir o limite de uso.",
+              target,
+              _emitId: streamingSession.quotaEpisodeId,
+              _instanceId: instanceId,
+              _pid: process.pid,
+              _v: 2,
+            })
+            .catch((error) => log.warn("Failed to publish credential recovery notice", { sessionName, error }));
+        }
+      } catch (error) {
+        log.warn("Could not claim credential recovery notice", { sessionName, error });
+      }
+    }
 
     runWithContext(toolContext, () =>
       runRuntimeEventLoop({
@@ -683,6 +715,14 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
             agentId: agent.id,
           })
         : undefined;
+
+    if (credentialHold?.held && streamingSession.quotaEpisodeId && isRuntimeCredentialUnavailableError(err)) {
+      try {
+        markQuotaHeld(streamingSession.quotaEpisodeId, err.outage.providerResetAt);
+      } catch (error) {
+        log.warn("Could not record the quota notice for an existing hold", { sessionName, error });
+      }
+    }
 
     log.error("Failed to start streaming session", {
       sessionName,

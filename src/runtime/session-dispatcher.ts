@@ -1,5 +1,6 @@
 import { getUnexpiredSession } from "../router/sessions.js";
 import { takeOwnedStash, matchesRestoredOwner } from "./host-session.js";
+import { activeQuotaWindow, beginQuotaEpisode } from "./credential-episode.js";
 import {
   isRuntimeSessionServing,
   RuntimeStartCapacityError,
@@ -89,6 +90,7 @@ import { appHookContinuityOf } from "./compaction-epoch.js";
 import { resolveRuntimeContext, revokeAgentRuntimeContextsForSession } from "./context-registry.js";
 import type { RuntimeCrashRecoveryCoordinator } from "./crash-recovery.js";
 import { selectRuntimeCredential } from "./credential-pool.js";
+import { previewRuntimeCredentialResolution } from "./credential-resolver.js";
 import { refreshRuntimeCredentialPool } from "./credential-refresh.js";
 import type { RuntimeCredentialWaitSelection } from "./credential-unavailable.js";
 import {
@@ -396,6 +398,8 @@ export class RuntimeSessionDispatcher {
           // database. A provider hook registered later (OAuth refresh) would run
           // here once per held session per recheck; gate it before adding one.
           await refreshRuntimeCredentialPool({ ...selection, reason: "preselect" });
+          // A healthy badge does not prove that a start can bind the slot.
+          if (selection.recoveringQuota) return previewRuntimeCredentialResolution(selection).selected !== null;
           return selectRuntimeCredential(selection).credential !== null;
         }),
       // The failed start already gave its slot back, so the resume goes through
@@ -1935,13 +1939,37 @@ export class RuntimeSessionDispatcher {
       existing = this.streamingSessions.get(sessionName);
     }
 
+    // Ordinary after_response input normally goes straight to the live
+    // queue. An idle handle on a rejected account must reach preflight too.
+    // This first read grants no authority to retire anything after the await.
+    const idleQuotaSlot = (live: RuntimeHostStreamingSession) => {
+      const slot = live.currentRuntimeCredential;
+      if (
+        !slot ||
+        slot.authMethod === "model-broker" ||
+        !sessionEntry ||
+        sessionEntry.sessionKey !== live.sessionKey ||
+        sessionEntry.agentId !== live.agentId ||
+        live.agentId !== agent.id ||
+        live.queryHandle.provider !== requestedProvider ||
+        !this.isReclaimableForStart(sessionName, live) ||
+        live.pendingAbort ||
+        live.currentTurnPendingIds?.length ||
+        live.currentCrashRecoveryAttemptId ||
+        !activeQuotaWindow(slot.credentialId) ||
+        turnHasOpenApprovalRequest(sessionName, live)
+      )
+        return;
+      return slot;
+    };
     if (
       existing &&
       (shouldDeferSavedProviderChange(existing) ||
-        shouldQueuePromptOnLiveSession(sessionName, existing, prompt, agent.id, sessionRuntimeProviderOverride, {
-          provider: requestedProvider,
-          revision: sessionEntry?.runtimeProviderConfigRevision ?? 0,
-        }))
+        (!idleQuotaSlot(existing) &&
+          shouldQueuePromptOnLiveSession(sessionName, existing, prompt, agent.id, sessionRuntimeProviderOverride, {
+            provider: requestedProvider,
+            revision: sessionEntry?.runtimeProviderConfigRevision ?? 0,
+          })))
     ) {
       await this.enqueuePromptOnLiveSession(sessionName, existing, prompt, {
         sessionEntry: sessionEntry ?? undefined,
@@ -1995,8 +2023,21 @@ export class RuntimeSessionDispatcher {
       }
       const retireForRuntimeIdentityChange = (live: RuntimeHostStreamingSession): boolean => {
         if (this.streamingSessions.get(sessionName) !== live || live.done) return false;
-        if (live.agentId === agent.id && live.queryHandle.provider === requestedProvider) return false;
-        const restartReason = live.agentId !== agent.id ? "agent_change" : "provider_change";
+        let restartReason = live.agentId !== agent.id ? "agent_change" : "provider_change";
+        if (live.agentId === agent.id && live.queryHandle.provider === requestedProvider) {
+          // A sibling session can use up a shared account. Retire only a fully
+          // idle handle; active input, approvals and in-flight tools keep ownership.
+          const slot = idleQuotaSlot(live);
+          if (!slot || modelBrokerPlan) return false;
+          const owner = {
+            sessionKey: live.sessionKey,
+            agentId: live.agentId,
+            runtimeProvider: requestedProvider,
+            model: live.currentModel,
+          };
+          if (!beginQuotaEpisode(owner, slot.credentialId)) return false;
+          restartReason = "runtime_credential_limit";
+        }
         log.info("Streaming: restarting session after runtime identity change", {
           sessionName,
           reason: restartReason,
@@ -4296,6 +4337,22 @@ export class RuntimeSessionDispatcher {
       return;
     }
 
+    // An idle-gap callback can follow the protected queue path above. A
+    // missing consumer cannot authorize retiring work pinned to this handle.
+    const slot = current.currentRuntimeCredential;
+    if (
+      slot &&
+      slot.authMethod !== "model-broker" &&
+      activeQuotaWindow(slot.credentialId) &&
+      (current.pendingAbort ||
+        current.currentTurnPendingIds?.length ||
+        current.currentCrashRecoveryAttemptId ||
+        current.toolResultDeliveryPending ||
+        hasProcessBoundBackgroundWork(current) ||
+        turnHasOpenApprovalRequest(sessionName, current))
+    )
+      return;
+
     const restartPrompt = buildStashedRestartPrompt(current.pendingMessages);
     if (!restartPrompt) {
       return;
@@ -5116,6 +5173,12 @@ export function buildStashedRestartPrompt(messages: RuntimeUserMessage[]): Runti
     return null;
   }
 
+  // Retried work has its own envelope. A later sender must not choose its
+  // destination, approval source, agent or model. The actual stash stays intact.
+  if (messages[0]?.retainsInputCohort && messages.length > 1) {
+    const end = messages.findIndex((message) => !message.retainsInputCohort);
+    if (end > 0) messages = messages.slice(0, end);
+  }
   const launchPrompts = messages
     .map((message) => message.launchPrompt)
     .filter((prompt): prompt is RuntimeLaunchPrompt => Boolean(prompt));

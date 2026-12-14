@@ -36,6 +36,7 @@ import { normalizePhone, normalizeRoutePattern } from "../utils/phone.js";
 import { normalizeLimitOffsetPage, type ListPage } from "../utils/pagination.js";
 import { timestampLikeToMs } from "../utils/provider-timestamp.js";
 import { executeWrite } from "../db/write-retry.js";
+import { notifyChatCreated } from "../chats/created-hook.js";
 import {
   persistPreparedSlackAutomaticTerminalManifest,
   type SlackAutomaticTerminalManifest,
@@ -5591,7 +5592,7 @@ function upsertChat(database: Database, input: UpsertChatInput): ChatRecord {
     normalizeChatIdentity(channel, input.platformChatId, chatType);
   const id = semanticId("chat", [channel, instanceId, normalizedChatId]);
 
-  database
+  const inserted = database
     .prepare(
       `
       INSERT INTO chats (
@@ -5600,15 +5601,7 @@ function upsertChat(database: Database, input: UpsertChatInput): ChatRecord {
         first_seen_at, last_seen_at, created_at, updated_at
       )
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(channel, instance_id, normalized_chat_id) DO UPDATE SET
-        platform_chat_id = excluded.platform_chat_id,
-        chat_type = excluded.chat_type,
-        title = COALESCE(excluded.title, chats.title),
-        avatar_url = COALESCE(excluded.avatar_url, chats.avatar_url),
-        metadata_json = COALESCE(excluded.metadata_json, chats.metadata_json),
-        raw_provenance_json = COALESCE(excluded.raw_provenance_json, chats.raw_provenance_json),
-        last_seen_at = MAX(chats.last_seen_at, excluded.last_seen_at),
-        updated_at = excluded.updated_at
+      ON CONFLICT(channel, instance_id, normalized_chat_id) DO NOTHING
     `,
     )
     .run(
@@ -5627,11 +5620,48 @@ function upsertChat(database: Database, input: UpsertChatInput): ChatRecord {
       now,
       now,
     );
+  // Only the writer whose INSERT took effect created the chat; a concurrent or
+  // repeated upsert falls through to the update below and announces nothing.
+  const created = inserted.changes > 0;
+  if (!created) {
+    database
+      .prepare(
+        `
+        UPDATE chats SET
+          platform_chat_id = ?,
+          chat_type = ?,
+          title = COALESCE(?, title),
+          avatar_url = COALESCE(?, avatar_url),
+          metadata_json = COALESCE(?, metadata_json),
+          raw_provenance_json = COALESCE(?, raw_provenance_json),
+          last_seen_at = MAX(last_seen_at, ?),
+          updated_at = ?
+        WHERE channel = ? AND instance_id = ? AND normalized_chat_id = ?
+      `,
+      )
+      .run(
+        input.platformChatId,
+        chatType,
+        input.title ?? null,
+        input.avatarUrl ?? null,
+        cleanJsonRecord(input.metadata),
+        cleanJsonRecord(input.rawProvenance),
+        now,
+        now,
+        channel,
+        instanceId,
+        normalizedChatId,
+      );
+  }
 
   const row = database
     .prepare("SELECT * FROM chats WHERE channel = ? AND instance_id = ? AND normalized_chat_id = ?")
     .get(channel, instanceId, normalizedChatId) as ChatRow;
-  return rowToChat(row);
+  const chat = rowToChat(row);
+  if (created) {
+    notifyChatCreated(chat, () => Boolean(database.prepare("SELECT 1 FROM chats WHERE id = ?").get(chat.id)));
+  }
+  return chat;
 }
 
 const OPAQUE_CANONICAL_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._~-]{0,127}$/;

@@ -1,3 +1,4 @@
+import { beginQuotaEpisode, finishQuotaEpisode } from "./credential-episode.js";
 import { blockingPause } from "./work-pause.js";
 import { fireAppToolAfterHooks } from "../apps/hooks/tool-after.js";
 import { syncRuntimeSessionGoal } from "./session-goals.js";
@@ -59,7 +60,7 @@ import {
   inactivityRecoveryCompletionHasProgress,
 } from "./inactivity-recovery-checkpoint.js";
 import { piContextSaturationUserNotice, readPiContextSaturationNotice } from "./pi-context-saturation.js";
-import { classifyRuntimeCredentialFailure } from "./credential-classifier.js";
+import { classifyRuntimeCredentialFailure, isAccountWindow } from "./credential-classifier.js";
 import {
   decideProviderCapacityRetry,
   PROVIDER_CAPACITY_EXHAUSTED_MESSAGE,
@@ -4424,6 +4425,14 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
             recoveryReplies.clear();
           }
         }
+        if (streaming.quotaEpisodeId && ownsRuntimeSlot()) {
+          try {
+            finishQuotaEpisode(streaming.quotaEpisodeId);
+          } catch (error) {
+            log.warn("Could not expire the quota notice after success", { sessionName, error });
+          }
+          streaming.quotaEpisodeId = undefined;
+        }
         await recordRuntimeCredentialTurnSuccess(
           streaming,
           resolveModelBrokerEffectState(getRuntimeTurnReplaySafety(streaming, crashRecovery)),
@@ -4820,11 +4829,13 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
         const currentTurnReplaySafety = getRuntimeTurnReplaySafety(streaming, crashRecovery);
         const currentTurnHadToolStarted = currentTurnReplaySafety.startedTool;
         const currentTurnHadMaterializedOutput = currentTurnReplaySafety.materializedOutput;
+        // One provider process can serve different models on successive turns.
+        const failedModel = streaming.currentModel ?? model;
         const credentialFailureRecord = !suppressedRecoverable
           ? await recordRuntimeCredentialTurnFailure({
               streaming,
               provider: runtimeSession.provider,
-              model,
+              model: failedModel,
               error: event.error,
               rawEvent: event.rawEvent,
               ...(event.providerLimit ? { providerLimit: event.providerLimit } : {}),
@@ -4851,14 +4862,20 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
                 : next,
             undefined,
           );
-        const capacityDecision = suppressedRecoverable
-          ? { action: "not_capacity" as const }
-          : decideProviderCapacityRetry({
-              signal: credentialFailureSignal,
-              state: capacityState,
-              now: options.capacityRetryRuntime?.now?.(),
-              random: options.capacityRetryRuntime?.random,
-            });
+        const accountLimit =
+          !!credentialFailureSignal &&
+          isAccountWindow(credentialFailureSignal) &&
+          streaming.currentRuntimeCredential?.authMethod !== "model-broker" &&
+          !!streaming.currentRuntimeCredential;
+        const capacityDecision =
+          suppressedRecoverable || accountLimit
+            ? { action: "not_capacity" as const }
+            : decideProviderCapacityRetry({
+                signal: credentialFailureSignal,
+                state: capacityState,
+                now: options.capacityRetryRuntime?.now?.(),
+                random: options.capacityRetryRuntime?.random,
+              });
         let capacityTerminalReason: string | undefined;
         // The provider's own failure text when capacity retries run out: the chat gets the capacity
         // sentence, agents and the operator keep this cause (operatorCause below).
@@ -5195,7 +5212,24 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
           credentialFailureSignal?.retryableByCredential &&
           modelBrokerRetryApproved &&
           streaming.currentRuntimeCredential?.credentialId &&
-          mayRecoverCurrentTurn()
+          mayRecoverCurrentTurn() &&
+          (!accountLimit ||
+            (currentTurnReplaySafety.durableBinding === "terminal" &&
+              currentTurnReplaySafety.replayable &&
+              !streaming.interrupted &&
+              !streaming.currentTurnSuperseded &&
+              !!streaming.currentTraceTurnId &&
+              ownMessages.length > 0 &&
+              beginQuotaEpisode(
+                {
+                  sessionKey: session.sessionKey,
+                  agentId: agent.id,
+                  runtimeProvider: runtimeSession.provider,
+                  model: failedModel,
+                },
+                streaming.currentRuntimeCredential.credentialId,
+                streaming.currentTraceTurnId,
+              )))
         ) {
           const restartReason = `runtime_credential_${credentialFailureSignal.kind}`;
           const stashedCount = stashOwnedCurrentTurnMessages({
@@ -5221,7 +5255,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
                 metadata: event.metadata ?? null,
               },
             });
-            if (streaming.currentRuntimeCredential.authMethod !== "model-broker") {
+            if (!accountLimit && streaming.currentRuntimeCredential.authMethod !== "model-broker") {
               try {
                 await refreshRuntimeCredential(streaming.currentRuntimeCredential.credentialId, {
                   reason: "retryable_failure",

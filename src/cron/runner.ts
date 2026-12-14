@@ -28,7 +28,7 @@ import { spawnedAutomationEnv } from "../runtime/turn-origin.js";
 import { RAVI_CONTEXT_KEY_ENV } from "../runtime/context-registry.js";
 import { cronOwnerActsAsOperator } from "../link/connector-turn.js";
 import { CRON_RUN_AUTHORITY_ENV, type CronRunAuthority } from "./authority.js";
-import { cronOwnershipError } from "./ownership.js";
+import { cronOwnershipCheck, type CronOwnershipCheck } from "./ownership.js";
 import {
   dbGetDueJobs,
   dbGetNextDueJob,
@@ -36,6 +36,7 @@ import {
   dbDeleteCronJob,
   dbGetCronJob,
   dbListCronJobs,
+  dbDeferShellJobForOwner,
   dbDisableShellJobForOwner,
   dbSetJobNextRun,
 } from "./cron-db.js";
@@ -93,6 +94,11 @@ import {
 } from "./run-db.js";
 
 const log = logger.child("cron:runner");
+
+/** A shell job whose owner could not be checked is asked again after this long. */
+const UNPROVEN_OWNER_RETRY_MS = 5 * 60_000;
+/** The cause of a held job is logged at most this often per job. */
+const UNPROVEN_OWNER_LOG_INTERVAL_MS = 60 * 60_000;
 const MAX_NOTIFY_OUTPUT_CHARS = 4000;
 /**
  * How long `stop()` waits for the failure report in flight. The daemon stops its
@@ -124,6 +130,7 @@ export class CronRunner {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private running = false;
   private processing = false;
+  private readonly unprovenOwnerLoggedAt = new Map<string, number>();
   private runtimeEventStream: ReturnType<typeof nats.subscribe> | null = null;
   private runtimeEventAbort: AbortController | null = null;
   private runtimeEventLoop: Promise<void> | null = null;
@@ -750,10 +757,40 @@ export class CronRunner {
     }
   }
 
+  /**
+   * The owner could not be checked (login or binding unreadable): the job does
+   * not run, but it is not turned off either, since nothing showed that its
+   * owner is not the operator. A due job is pushed back so the timer does not
+   * spin on it, and the cause is logged at most once per interval.
+   */
+  private holdUnprovenOwner(job: CronJob, check: Extract<CronOwnershipCheck, { state: "unproven" }>): void {
+    if (!job.enabled) return;
+    const now = Date.now();
+    if (job.nextRunAt !== undefined && job.nextRunAt !== null && job.nextRunAt <= now) {
+      dbDeferShellJobForOwner(job, now + UNPROVEN_OWNER_RETRY_MS);
+    }
+    const last = this.unprovenOwnerLoggedAt.get(job.id) ?? 0;
+    if (now - last < UNPROVEN_OWNER_LOG_INTERVAL_MS) return;
+    this.unprovenOwnerLoggedAt.set(job.id, now);
+    log.warn("Shell cron held: owner could not be checked, job left enabled and not run", {
+      jobId: job.id,
+      jobName: job.name,
+      code: check.code,
+      reason: check.reason,
+      ...(check.cause ? { cause: check.cause } : {}),
+      retryInMs: UNPROVEN_OWNER_RETRY_MS,
+    });
+  }
+
   /** Invalid ownership is configuration state, not a failed execution. */
   private reconcileOwnership(job: CronJob): boolean {
-    const code = cronOwnershipError(job);
-    if (!code) return true;
+    const check = cronOwnershipCheck(job);
+    if (check.state === "ok") return true;
+    if (check.state === "unproven") {
+      this.holdUnprovenOwner(job, check);
+      return false;
+    }
+    const code = check.code;
     if (dbDisableShellJobForOwner(job)) {
       // The persisted transition is the notice claim, including across reloads
       // and competing runners. Never include the command, env or output here.
