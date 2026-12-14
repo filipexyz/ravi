@@ -25,7 +25,7 @@ const MILLISECONDS_EPOCH_MIN = 1_000_000_000_000; // 2001-09-09 in milliseconds
 const PAST_RESET_GRACE_MS = 60 * 60_000;
 
 /** Provider limit windows are at most weekly; anything further is not trusted. */
-const MAX_RESET_HORIZON_MS = 32 * 24 * 60 * 60_000;
+export const MAX_RESET_HORIZON_MS = 32 * 24 * 60 * 60_000;
 
 const MONTHS: Record<string, number> = {
   jan: 0,

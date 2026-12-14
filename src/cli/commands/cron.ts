@@ -38,6 +38,7 @@ import { getAgent } from "../../router/config.js";
 import { deriveSourceFromSessionKey } from "../../router/session-key.js";
 import { resolveSession } from "../../router/sessions.js";
 import { childRunParentRefusal, findChildRunByChildSession } from "../../automation/child-runs.js";
+import { hasExplicitOffset } from "../../cron/schedule.js";
 import { getDefaultTimezone, getAccountForAgent, getDefaultAgentId, dbGetAgent } from "../../router/router-db.js";
 import {
   createCronJobIdempotently,
@@ -747,8 +748,17 @@ export class CronCommands {
     @Arg("name", { description: "Job name" }) name: string,
     @Option({ flags: "--cron <expr>", description: "Cron expression (e.g., '0 9 * * *')" }) cronExpr?: string,
     @Option({ flags: "--every <interval>", description: "Interval (e.g., 30m, 1h)" }) every?: string,
-    @Option({ flags: "--at <datetime>", description: "One-shot time (e.g., 2025-02-01T15:00)" }) at?: string,
-    @Option({ flags: "--tz <timezone>", description: "Timezone (e.g., America/Sao_Paulo)" }) tz?: string,
+    @Option({
+      flags: "--at <datetime>",
+      description:
+        "One-shot time (e.g., 2025-02-01T15:00). Without an offset it is read in --tz, or, when --tz is absent, in the timezone of the process running the command (the gateway host for a gateway call); an explicit offset (Z, -03:00) always wins",
+    })
+    at?: string,
+    @Option({
+      flags: "--tz <timezone>",
+      description: "Timezone for --cron and for an --at time without an offset (e.g., America/Sao_Paulo)",
+    })
+    tz?: string,
     @Option({ flags: "--message <text>", description: "Prompt message" }) message?: string,
     @Option({ flags: "--shell <cmd>", description: "Run a shell command directly without invoking an agent" })
     shell?: string,
@@ -855,14 +865,20 @@ export class CronCommands {
       fail("Only one of --cron, --every, or --at can be specified");
     }
 
-    // Warn if --tz is used without --cron
-    if (tz && !cronExpr) {
-      const warning = "Warning: --tz is only used with --cron, ignoring";
-      if (asJson) {
-        warnings.push(warning);
-      } else {
-        console.log(warning);
-      }
+    // --tz applies to --cron and to an --at time written without an offset.
+    // Anything else is ignored, and says so.
+    const ignoredTzReason =
+      tz && every
+        ? "--tz is only used with --cron and --at, ignoring"
+        : tz && at && hasExplicitOffset(at)
+          ? "--tz is ignored because the --at time has an explicit offset, which wins"
+          : undefined;
+    if (ignoredTzReason) {
+      const warning = `Warning: ${ignoredTzReason}`;
+      // Always part of the returned warnings: a gateway caller never sets the
+      // presentation flag, so only the local printing depends on it.
+      warnings.push(warning);
+      if (!asJson) console.log(warning);
     }
 
     // Use default timezone for cron if not specified
@@ -887,7 +903,7 @@ export class CronCommands {
       } else if (every) {
         schedule = { type: "every", every: parseDurationMs(every) };
       } else if (at) {
-        schedule = parseScheduleInput(at);
+        schedule = parseScheduleInput(at, tz);
       } else {
         fail("No schedule provided");
       }

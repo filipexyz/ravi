@@ -1025,6 +1025,48 @@ export function cronOwnerActsAsOperator(ownerPrincipal: string | null, deps: Con
   }
 }
 
+/**
+ * What can be shown about whether a cron job's owner acts as the operator.
+ * `unproven` is not a "no": the evidence needed to say yes or no could not be
+ * read right now (no active login, or no readable binding for the contact: a
+ * cache that expired or a read that failed under load). Only a readable
+ * binding that names another Console user, or an owner that is not a contact,
+ * proves a "no".
+ */
+export type CronOwnerOperatorVerdict =
+  | { kind: "operator" }
+  | { kind: "not-operator" }
+  | {
+      kind: "unproven";
+      reason: "active_login_unreadable" | "binding_unreadable_or_expired" | "resolution_error";
+      cause?: string;
+    };
+
+export function cronOwnerOperatorVerdict(
+  ownerPrincipal: string | null,
+  deps: ConnectorTurnDeps = {},
+): CronOwnerOperatorVerdict {
+  if (ownerPrincipal === null) return { kind: "not-operator" };
+  if (ownerPrincipal === CRON_OPERATOR_OWNER) return { kind: "operator" };
+  if (!ownerPrincipal.startsWith("contact:")) return { kind: "not-operator" };
+  try {
+    const owner = resolveOwner(deps, deps.env ?? process.env);
+    if (!owner.userId) return { kind: "unproven", reason: "active_login_unreadable" };
+    const identity = (deps.getContactBinding ?? readContactBinding)(ownerPrincipal.slice("contact:".length));
+    const consoleUserId = cleanString(identity?.consoleUserId);
+    if (!consoleUserId) return { kind: "unproven", reason: "binding_unreadable_or_expired" };
+    return isOwnerUser(owner, consoleUserId, cleanString(identity?.consoleOrgId))
+      ? { kind: "operator" }
+      : { kind: "not-operator" };
+  } catch (error) {
+    return {
+      kind: "unproven",
+      reason: "resolution_error",
+      cause: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
 /** `operator` is the operator; so is a contact bound to the active Console user. NULL is nobody. */
 function cronOwnerIsOperator(ownerPrincipal: string | null, owner: OwnerIdentity, deps: ConnectorTurnDeps): boolean {
   if (ownerPrincipal === null) return false;

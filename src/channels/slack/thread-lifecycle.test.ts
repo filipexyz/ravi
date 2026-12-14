@@ -26,6 +26,8 @@ import { createContact } from "../../contacts.js";
 import { accessActorFromTurn } from "../../access/actor.js";
 import { resolveConnectorTurn } from "../../link/connector-turn.js";
 import { recordSessionEvent, upsertSessionTurn } from "../../session-trace/session-trace-db.js";
+import { heldQuotaNotice, markQuotaHeld } from "../../runtime/credential-episode.js";
+import { ensureRuntimeCredentialTables } from "../../runtime/credential-store.js";
 import { recordTerminalTurnTrace } from "../../session-trace/runtime-trace.js";
 import { markThreadParentReturn } from "./thread-parent-return.js";
 import { admitThreadAttention } from "./thread-attention-admission.js";
@@ -259,57 +261,107 @@ describe("Slack thread lifecycle", () => {
     });
   });
 
-  it("reconciles a published but unadmitted attention until its consumer accepts the frozen occurrence", async () => {
-    dbCreateAgent({ id: "ravi", cwd: "/tmp/ravi" });
-    const fixture = seedPendingCreation();
-    const deps = { publishPrompt: mock(async () => {}), publishEvent: mock(async () => {}) };
-    await finalizeSlackThreadCreation(fixture.requestId, deps);
-    const record = getSlackThreadLifecycle(fixture.requestId)!;
-    const child = getSession(record.childSessionKey!)!;
-    let now = Date.now();
-    const turnId = "pending-attention-turn";
-    const startedAt = now - 20 * 60_000;
-    const context = createRuntimeContext({
-      kind: "turn-runtime",
-      agentId: child.agentId,
-      sessionKey: child.sessionKey,
-      sessionName: child.name,
-      capabilities: [],
-    });
-    upsertSessionTurn({
-      turnId,
-      sessionKey: record.childSessionKey!,
-      startedAt,
-      updatedAt: startedAt,
-      status: "running",
-    });
-    recordSessionEvent({
-      sessionKey: record.childSessionKey!,
-      turnId,
-      eventType: "adapter.request",
-      eventGroup: "runtime",
-      timestamp: startedAt,
-      payloadJson: { context_id: context.contextId },
-    });
-    const sent: RuntimeLaunchPrompt[] = [];
-    const publishPrompt = mock(async (_name: string, payload: Record<string, unknown>) => {
-      sent.push(payload as unknown as RuntimeLaunchPrompt);
-    });
-    const tick = () => reconcileSlackThreadLifecycle({ ...deps, publishPrompt, now: () => now });
-    expect((await tick()).failures).toBe(0);
-    await tick();
-    expect(sent).toHaveLength(1);
-    now += 30_000;
-    await tick();
-    expect(sent).toHaveLength(2);
-    expect(sent[1]).toEqual(sent[0]);
-    const handle = mock(async () => {});
-    await admitThreadAttention(record.parentSessionName, sent[1]!, handle);
-    now += 30_000;
-    await tick();
-    expect(sent).toHaveLength(2);
-    expect(handle).toHaveBeenCalledTimes(1);
-  });
+  it.each(["silent", "quota", "prior no_signal"])(
+    "reconciles a published but unadmitted %s attention until its consumer accepts the frozen occurrence",
+    async (kind) => {
+      dbCreateAgent({ id: "ravi", cwd: "/tmp/ravi" });
+      const fixture = seedPendingCreation();
+      const deps = { publishPrompt: mock(async () => {}), publishEvent: mock(async () => {}) };
+      await finalizeSlackThreadCreation(fixture.requestId, deps);
+      const record = getSlackThreadLifecycle(fixture.requestId)!;
+      const child = getSession(record.childSessionKey!)!;
+      let now = Date.now();
+      const turnId = "pending-attention-turn";
+      const startedAt = now - 20 * 60_000;
+      const context = createRuntimeContext({
+        kind: "turn-runtime",
+        agentId: child.agentId,
+        sessionKey: child.sessionKey,
+        sessionName: child.name,
+        capabilities: [],
+      });
+      upsertSessionTurn({
+        turnId,
+        sessionKey: record.childSessionKey!,
+        startedAt,
+        updatedAt: startedAt,
+        status: "running",
+      });
+      recordSessionEvent({
+        sessionKey: record.childSessionKey!,
+        turnId,
+        eventType: "adapter.request",
+        eventGroup: "runtime",
+        timestamp: startedAt,
+        payloadJson: { context_id: context.contextId },
+      });
+      const sent: RuntimeLaunchPrompt[] = [];
+      const publishPrompt = mock(async (_name: string, payload: Record<string, unknown>) => {
+        sent.push(payload as unknown as RuntimeLaunchPrompt);
+      });
+      const tick = () => reconcileSlackThreadLifecycle({ ...deps, publishPrompt, now: () => now });
+      if (kind === "prior no_signal") {
+        expect((await tick()).failures).toBe(0);
+        expect(sent).toHaveLength(1);
+        expect(sent[0]?._slackThreadLifecycle?.reason).toBe("no_signal");
+        now += 30_000;
+      }
+      if (kind !== "silent") {
+        recordTerminalTurnTrace({
+          sessionKey: child.sessionKey,
+          sessionName: child.name,
+          turnId,
+          status: "failed",
+          eventType: "turn.failed",
+          completedAt: now - 100,
+        });
+        ensureRuntimeCredentialTables();
+        getDb().run(
+          `INSERT INTO runtime_credential_episodes
+         (session_key,agent_id,provider,model,episode,turn_id,first_slot,expires_at,provider_reset,held)
+         VALUES (?,?,'claude','opus','fixture',?,'slot',?,?,0)`,
+          [child.sessionKey, child.agentId, turnId, now + 3600000, now + 600000],
+        );
+      }
+      if (kind === "prior no_signal") {
+        markQuotaHeld("fixture", now + 600000);
+        expect((await tick()).failures).toBe(0);
+        expect(sent).toHaveLength(2);
+        expect(sent[1]).toEqual(sent[0]);
+        expect(heldQuotaNotice(child.sessionKey, turnId, now)?.notified).toBe(false);
+        const handle = mock(async () => {});
+        await admitThreadAttention(record.parentSessionName, sent[1]!, handle);
+        now += 30_000;
+        await tick();
+        expect(sent).toHaveLength(2);
+        expect(handle).toHaveBeenCalledTimes(1);
+        return;
+      }
+      if (kind === "quota") {
+        expect((await tick()).failures).toBe(0);
+        expect(sent).toHaveLength(0);
+        markQuotaHeld("fixture", now + 600000);
+      }
+      expect((await tick()).failures).toBe(0);
+      await tick();
+      if (kind === "quota") {
+        expect(heldQuotaNotice(child.sessionKey, turnId, now)?.notified).toBe(true);
+        expect(sent[0]?.prompt).toContain("Pedido guardado.");
+        expect(sent[0]?.prompt).toContain(new Date(now + 600000).toISOString().slice(0, 16).replace("T", " ") + " UTC");
+      }
+      expect(sent).toHaveLength(1);
+      now += 30_000;
+      await tick();
+      expect(sent).toHaveLength(2);
+      expect(sent[1]).toEqual(sent[0]);
+      const handle = mock(async () => {});
+      await admitThreadAttention(record.parentSessionName, sent[1]!, handle);
+      now += 30_000;
+      await tick();
+      expect(sent).toHaveLength(2);
+      expect(handle).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("a thread that reported and was then woken by a silent job notice closes by itself", async () => {
     dbCreateAgent({ id: "ravi", cwd: "/tmp/ravi" });

@@ -156,6 +156,8 @@ mock.module("../../router/router-db.js", () => ({
   },
 }));
 
+const scheduleInputCalls: unknown[][] = [];
+
 mock.module("../../cron/index.js", () => ({
   createCronJobIdempotently: (input: Record<string, unknown>, idempotency?: unknown) => {
     creationIdempotency = idempotency;
@@ -187,7 +189,10 @@ mock.module("../../cron/index.js", () => ({
     cronJob = null;
     return deleted;
   },
-  parseScheduleInput: () => ({ type: "at", at: 1 }),
+  parseScheduleInput: (...args: unknown[]) => {
+    scheduleInputCalls.push(args);
+    return { type: "at", at: 1 };
+  },
   describeSchedule: (schedule: Record<string, unknown>) =>
     schedule.type === "every" ? "every 30m" : String(schedule.type),
   formatDurationMs: (ms: number) => `${Math.round(ms / 60000)}m`,
@@ -334,6 +339,101 @@ describe("CronCommands --json", () => {
         onError: "notify-session:ops",
       },
     });
+  });
+
+  it("warns when --tz cannot change an --at time because it carries its own offset, and stays quiet otherwise", async () => {
+    const add = (at: string | undefined, every: string | undefined) =>
+      captureJson(() =>
+        new CronCommands().add(
+          "Tz warn",
+          undefined,
+          every,
+          at,
+          "America/Sao_Paulo",
+          undefined,
+          "echo ok",
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          true,
+        ),
+      );
+
+    scheduleInputCalls.length = 0;
+    await add("2026-12-15T02:00", undefined);
+    expect(scheduleInputCalls).toEqual([["2026-12-15T02:00", "America/Sao_Paulo"]]);
+
+    expect(((await add("2026-12-15T02:00:00Z", undefined)) as { warnings: string[] }).warnings.join(" ")).toContain(
+      "explicit offset",
+    );
+    expect(((await add("2026-12-15T02:00", undefined)) as { warnings: string[] }).warnings.join(" ")).not.toContain(
+      "--tz",
+    );
+    expect(((await add(undefined, "30m")) as { warnings: string[] }).warnings.join(" ")).toContain(
+      "only used with --cron and --at",
+    );
+
+    const cronWithTz = (await captureJson(() =>
+      new CronCommands().add(
+        "Tz cron",
+        "0 9 * * *",
+        undefined,
+        undefined,
+        "America/Sao_Paulo",
+        undefined,
+        "echo ok",
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        true,
+      ),
+    )) as { warnings: string[] };
+    expect(cronWithTz.warnings.join(" ")).not.toContain("--tz");
+  });
+
+  it("returns the --tz warning to a gateway caller that sets no presentation flag, printing it once", async () => {
+    const run = async (at: string, tz: string) => {
+      const lines: string[] = [];
+      const originalLog = console.log;
+      console.log = (...args: unknown[]) => {
+        lines.push(args.map((arg) => String(arg)).join(" "));
+      };
+      try {
+        const result = (await new CronCommands().add(
+          "Tz gateway",
+          undefined,
+          undefined,
+          at,
+          tz,
+          undefined,
+          "echo ok",
+        )) as { warnings: string[] };
+        return { warnings: result.warnings, lines };
+      } finally {
+        console.log = originalLog;
+      }
+    };
+
+    for (const at of ["2026-12-15T02:00:00Z", "2026-12-15T02:00:00-03:00"]) {
+      const { warnings, lines } = await run(at, "America/Sao_Paulo");
+      expect(warnings.filter((w) => w.includes("explicit offset"))).toHaveLength(1);
+      expect(lines.filter((l) => l.includes("explicit offset"))).toHaveLength(1);
+    }
+    const control = await run("2026-12-15T02:00", "America/Sao_Paulo");
+    expect(control.warnings.join(" ")).not.toContain("--tz");
+    expect(control.lines.join(" ")).not.toContain("--tz");
   });
 
   it("rejects shell jobs that also provide an agent message", async () => {
@@ -699,6 +799,31 @@ describe("CronCommands JSON list target resolution", () => {
     expect(shellItem).toBeDefined();
     const tr = shellItem!.targetResolution as Record<string, unknown>;
     expect(tr.state).toBe("ok");
+  });
+
+  it("shows an enabled shell job whose owner could not be checked as owner-unproven, not as invalid", async () => {
+    const base = cronJobs[0]!;
+    // A contact owner with no active login and no readable binding is neither shown to be the operator nor not.
+    cronJobs = [
+      { ...base, id: "unproven-shell", executionType: "shell", ownerPrincipal: "contact:c_unbound", enabled: true },
+    ];
+    const payload = await captureJson(async () => new CronCommands().list(true));
+    const items = payload.items as Array<Record<string, unknown>>;
+    expect(items.find((job) => job.id === "unproven-shell")).toMatchObject({
+      enabled: true,
+      ownershipError: "CRON_SHELL_OWNER_UNPROVEN",
+      runsAsOperator: false,
+    });
+    const lines: string[] = [];
+    const originalLog = console.log;
+    console.log = (...args: unknown[]) => lines.push(args.join(" "));
+    try {
+      new CronCommands().list();
+    } finally {
+      console.log = originalLog;
+    }
+    expect(lines.find((line) => line.includes("unproven-shell"))).toContain("owner-unproven");
+    expect(cronJobs[0]!.enabled).toBe(true);
   });
 
   it("distinguishes invalid shell ownership from operator shell and agent jobs in list", async () => {

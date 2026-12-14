@@ -357,3 +357,7 @@ bun run build
       needing attention with an owed supplement MUST make no edit through 290 s
       of alternating reads (`src/channels/slack/thread-lifecycle.test.ts`,
       round 13 B1).
+
+## Quota attention receipts
+
+In `thread-lifecycle.test.ts`, publish a no-signal occurrence without consumer admission, then fail and hold that same turn. Reconciliation MUST retry the identical frozen envelope, preserve a false quota receipt and admit it only once. Without a prior occurrence, the held notice must carry the reset and mark the episode notified. A restart decision in progress consumes no claim during grace.
