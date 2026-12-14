@@ -282,6 +282,8 @@ mock.module("../../permissions/agent-default-capabilities-provider.js", () => ({
 
 mock.module("../../runtime/turn-origin.js", () => ({
   buildRuntimeCallerPrincipal: () => ({}),
+  // Reached through the Slack thread intake; group commands never carry a turn origin.
+  resolveRuntimeTurnOrigin: () => null,
 }));
 
 mock.module("../../utils/phone.js", () => ({

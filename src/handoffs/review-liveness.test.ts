@@ -8,6 +8,8 @@ import {
   reconcileReviewLiveness,
   reviewFallbackKey,
   reviewIdentity,
+  reviewEndEvidence,
+  reviewStartFailure,
   reviewThreadKind,
   type ReviewEvidence,
   type ReviewThreadRecord,
@@ -147,6 +149,49 @@ describe("review liveness decision", () => {
     expect(decideReviewLiveness({ ...base, evidence: evidence({ lastActivityAt: NOW - MIN }) })).toEqual({
       state: "ok",
     });
+  });
+
+  it("a retained request that expired ends the wait even after a later held retry (CodeRabbit 4907131383)", () => {
+    const H = 60 * MIN;
+    const t0 = NOW - 5 * H;
+    const requestId = "req-1";
+    // A retry at t0+3h failed again and was held: on its own it would open a new 4 h window.
+    const heldRetry = {
+      timestamp: t0 + 3 * H,
+      status: "failed",
+      payloadJson: { credentialHold: true },
+    };
+    const expiredAt = { timestamp: t0 + 4 * H, status: "expired", payloadJson: { requestId } };
+    const input = { ...base, now: t0 + 4 * H + MIN, createdAt: t0 };
+    // Same precedence as the thread-lifecycle port: the request's own end event wins over the latest start.
+    const ended = reviewEndEvidence(requestId, expiredAt) ?? reviewStartFailure(heldRetry);
+    expect(decideReviewLiveness({ ...input, evidence: evidence({ startFailure: ended }) })).toEqual({
+      state: "terminal",
+      cause: "o pedido de revisão expirou enquanto aguardava acesso",
+    });
+    // Still held, no end event: the 4 h wait from the latest held start is unchanged.
+    const held = reviewEndEvidence(requestId, undefined) ?? reviewStartFailure(heldRetry);
+    expect(decideReviewLiveness({ ...input, evidence: evidence({ startFailure: held }) })).toMatchObject({
+      state: "waiting",
+    });
+    // An end event of another request is not evidence for this one.
+    expect(reviewEndEvidence(requestId, { ...expiredAt, payloadJson: { requestId: "req-2" } })).toBeUndefined();
+  });
+
+  it("keeps capacity and credential waits apart when both are observed before the first turn", () => {
+    const at = base.createdAt + MIN;
+    const decide = (startFailure: ReviewEvidence["startFailure"], waitingForSlot = true) =>
+      decideReviewLiveness({ ...base, evidence: evidence({ waitingForSlot, startFailure }) });
+    // Capacity alone, or a generic start failure now queued for a slot: the attempt is preserved (#1480).
+    expect(decide(undefined)).toEqual({ state: "ok" });
+    expect(decide({ at, reason: "start" })).toEqual({ state: "ok" });
+    expect(decide({ at, reason: "start" }, false)).toMatchObject({ state: "failed" });
+    // A credential hold keeps its own wait and notice even with a queued slot.
+    expect(decide({ at, reason: "held" })).toMatchObject({ state: "waiting" });
+    // A denial without a hold and request-level ends stay terminal: a slot cannot revive them.
+    expect(decide({ at, reason: "credential" })).toMatchObject({ state: "terminal" });
+    expect(decide({ at, reason: "obsolete" })).toMatchObject({ state: "terminal" });
+    expect(decide({ at, reason: "expired" })).toMatchObject({ state: "terminal" });
   });
 
   it("counts silence from admission and never excuses a started turn with a queued successor", () => {
@@ -331,6 +376,18 @@ function world(records: ReviewThreadRecord[], evidenceOf: Record<string, ReviewE
 }
 
 describe("review liveness reconciliation (full cycle with a fake provider)", () => {
+  it("a peer of the same SHA and lens that waits for access blocks the fallback of a silent sibling", async () => {
+    const silent = record();
+    const held = record({ createdAt: NOW - 20 * MIN });
+    const records = [silent, held];
+    const { ports, log } = world(records, {
+      [silent.requestId]: evidence(),
+      [held.requestId]: evidence({ startFailure: { at: NOW - 10 * MIN, reason: "held" } }),
+    });
+    await reconcileReviewLiveness(ports);
+    expect(log.opened).toHaveLength(0);
+    expect(log.notices.some((text) => text.includes("já existe outra revisão deste SHA e lente"))).toBe(true);
+  });
   it("preserves both attempts across consecutive capacity windows, then exhausts them only on real failures", async () => {
     const original = record({ createdAt: NOW });
     const records = [original];
@@ -701,5 +758,88 @@ describe("which threads are the runtime's own reviews", () => {
       requestedBy: "Luís",
     });
     expect(fallbackOrigin({})).toEqual({});
+  });
+});
+
+describe("review launch failure before a provider turn (#1484)", () => {
+  it("recognizes the observed failure without exposing diagnostics and lets a newer start supersede it", () => {
+    const failed = {
+      timestamp: NOW,
+      status: "failed",
+      error: "No managed runtime credential could be resolved for provider private-label",
+    };
+    expect(reviewStartFailure(failed)).toEqual({ at: NOW, reason: "held" });
+    expect(reviewStartFailure({ ...failed, payloadJson: { credentialHold: false } })).toEqual({
+      at: NOW,
+      reason: "credential",
+    });
+    expect(reviewStartFailure({ ...failed, status: "starting" })).toBeUndefined();
+    expect(reviewStartFailure({ ...failed, error: "unrelated" })).toEqual({ at: NOW, reason: "start" });
+  });
+  it("distinguishes agent scope from a quota limit even when both affect the same pool", () => {
+    for (const agentRestricted of [true, false])
+      for (const quotaExhausted of [true, false]) {
+        const startFailure = reviewStartFailure({
+          timestamp: NOW,
+          status: "failed",
+          payloadJson: {
+            credentialHold: true,
+            credentialAgentRestricted: agentRestricted,
+            credentialQuotaExhausted: quotaExhausted,
+          },
+        });
+        const result = decideReviewLiveness({
+          now: NOW,
+          createdAt: NOW - 50,
+          closed: false,
+          minutes: 8,
+          kind: "review",
+          evidence: evidence({ startFailure }),
+        });
+        expect(result.state).toBe("waiting");
+        if (result.state !== "waiting") throw new Error("Expected a held review");
+        expect(result.cause.includes("restrição de acesso")).toBe(agentRestricted);
+        expect(result.cause.includes("cota esgotada")).toBe(quotaExhausted);
+      }
+  });
+  it("keeps both credential holds past two 15-minute windows without replacing them or counting the error delivery", async () => {
+    const security = record({ initialPrompt: prompt("SEGURANÇA"), providerOverride: "claude", modelOverride: "opus" });
+    const correctness = record({
+      initialPrompt: prompt("CORREÇÃO E SPEC"),
+      providerOverride: "claude",
+      modelOverride: "sonnet",
+    });
+    const failed = evidence({ lastActivityAt: NOW - 100, startFailure: { at: NOW - 500, reason: "held" } });
+    const w = world([security, correctness], { [security.requestId]: failed, [correctness.requestId]: failed });
+    for (const minutes of [0, 15.5, 31]) {
+      w.ports.now = () => NOW + minutes * MIN;
+      await reconcileReviewLiveness(w.ports);
+    }
+    expect(w.log.order).toEqual([]);
+    expect(w.log.notices).toHaveLength(2);
+    expect(w.log.notices.every((n) => n.includes("runtime.start sem credencial"))).toBe(true);
+    w.ports.now = () => NOW + 241 * MIN;
+    await reconcileReviewLiveness(w.ports);
+    expect(w.log.retired).toHaveLength(2);
+    expect(w.log.opened).toHaveLength(0);
+  });
+
+  it("a replacement with no turn reports the credential block and never opens another reviewer", async () => {
+    const original = record();
+    const records = [original];
+    const ev: Record<string, ReviewEvidence> = { [original.requestId]: evidence() };
+    const w = world(records, ev);
+    await reconcileReviewLiveness(w.ports);
+    const replacement = records[1]!;
+    ev[replacement.requestId] = evidence({ startFailure: { at: NOW + 20, reason: "held" } });
+    w.ports.now = () => NOW + 16 * MIN;
+    await reconcileReviewLiveness(w.ports);
+    expect(w.log.notices.at(-1)).toContain("sem credencial");
+    expect(w.log.retired).toHaveLength(1);
+    ev[replacement.requestId] = evidence({ startFailure: { at: NOW + 17 * MIN, reason: "obsolete" } });
+    w.ports.now = () => NOW + 18 * MIN;
+    await reconcileReviewLiveness(w.ports);
+    expect(w.log.retired).toHaveLength(2);
+    expect(w.log.opened).toHaveLength(1);
   });
 });

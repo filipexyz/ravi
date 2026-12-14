@@ -1,5 +1,16 @@
 import { createHash } from "node:crypto";
+import type { RuntimeLaunchPrompt } from "../../runtime/message-types.js";
+import { resolveRuntimeTurnOrigin } from "../../runtime/turn-origin.js";
 import type { SlackThreadLifecycleRecord } from "./thread-lifecycle-store.js";
+
+/** Lifecycle metadata alone cannot put ordinary or relayed prompts on hold.
+ * The internal bus supplies provenance. The dispatcher still verifies the persisted binding. */
+export function slackReviewThreadStart(prompt: RuntimeLaunchPrompt) {
+  const start = prompt._slackThreadLifecycle;
+  if (start?.eventType !== "thread.created") return;
+  const origin = resolveRuntimeTurnOrigin(prompt._turnOrigin);
+  return origin?.producer === "channel" && origin.action === "session.bootstrap" ? start : undefined;
+}
 
 /**
  * How long `create-thread` treats an identical request from the same asker as the one it already accepted.

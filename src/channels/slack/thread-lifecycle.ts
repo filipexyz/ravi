@@ -130,7 +130,13 @@ import {
   type SlackThreadListState,
 } from "./thread-lifecycle-store.js";
 import type { SlackThreadCardState } from "./thread-card.js";
-import { getLatestSessionTurn, getSessionTurn, listLatestSessionTurns } from "../../session-trace/session-trace-db.js";
+import {
+  getLatestSessionTurn,
+  getReviewEndEvent,
+  getSessionTurn,
+  listLatestSessionTurns,
+  listRecentSessionEventsByType,
+} from "../../session-trace/session-trace-db.js";
 import {
   readRetainedStartsForQueue,
   requestSessionQueueLiveSnapshot,
@@ -147,6 +153,8 @@ import {
   isRuntimeReviewRecord,
   reviewBriefTarget,
   reconcileReviewLiveness,
+  reviewStartFailure,
+  reviewEndEvidence,
   reviewFallbackKey,
   reviewThreadKind,
   type ReviewLivenessPorts,
@@ -527,13 +535,17 @@ export async function buildReviewLivenessPorts(
       const row = getDb()
         .prepare(
           `SELECT MAX(timestamp) AS last FROM session_events WHERE session_key = ?
-             AND event_type IN ('adapter.request','tool.start','tool.end','assistant.message','runtime.status',
-               'response.emitted','delivery.delivered')`,
+             AND event_type IN ('adapter.request','tool.start','tool.end','assistant.message','runtime.status')`,
         )
         .get(child) as { last: number | null };
       const turn = getLatestSessionTurn(child);
       return {
         lastActivityAt: row.last,
+        startFailure:
+          reviewEndEvidence(record.requestId, getReviewEndEvent(child, record.requestId, record.createdAt)) ??
+          (turn
+            ? undefined
+            : reviewStartFailure(listRecentSessionEventsByType(child, "runtime.start", { limit: 1 })[0])),
         turn,
         waitingForSlot:
           !turn && !!queue && deriveSessionQueueState(getSession(child)?.name ?? child, queue).reason === "no_slot",
@@ -592,17 +604,21 @@ export async function buildReviewLivenessPorts(
       if (result.ok || result.code === RUNTIME_NO_ACTIVE_TURN || result.code === RUNTIME_SESSION_NOT_ACTIVE) return;
       throw new Error(`could not interrupt the replaced reviewer's turn: ${result.code ?? "RUNTIME_CONTROL_FAILED"}`);
     },
-    retire: async (record, reason) => {
+    retire: async (record, reason, outcome) => {
       if (record.childSessionKey) {
-        await closeSlackThreadRecord(record, `revisor substituído: ${reason}`, dependencies);
+        await closeSlackThreadRecord(
+          record,
+          `${outcome ? "revisão encerrada" : "revisor substituído"}: ${reason}`,
+          dependencies,
+        );
         return;
       }
       failSlackThreadLifecycle({ requestId: record.requestId, reason: `review liveness: ${reason}`, now: now() });
     },
-    notifyParent: async (record, text) => {
+    notifyParent: async (record, text, outcome) => {
       const parent = getSession(record.parentSessionKey);
       if (!parent) return;
-      const messageId = `review-liveness:${record.requestId}`;
+      const messageId = `review-liveness:${record.requestId}${outcome ? ":" + outcome : ""}`;
       await publishChannelSessionPrompt(
         {
           sessionName: parent.name ?? parent.sessionKey,
@@ -611,8 +627,12 @@ export async function buildReviewLivenessPorts(
           payload: {
             prompt: buildSlackThreadParentNotice(
               record,
-              "teve a revisão substituída pelo runtime.",
-              "Causa e troca",
+              outcome === "waiting"
+                ? "aguarda acesso para iniciar a revisão."
+                : outcome
+                  ? "encerrou sem parecer."
+                  : "teve a revisão substituída pelo runtime.",
+              outcome ? "Estado da revisão" : "Causa e troca",
               text,
             ),
             _agentId: parent.agentId,

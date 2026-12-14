@@ -1,3 +1,5 @@
+import { getSlackThreadLifecycle } from "./channels/slack/thread-lifecycle-store.js";
+import { slackReviewThreadStart, slackThreadRequestIdForKey } from "./channels/slack/thread-request-identity.js";
 import { logger } from "./utils/logger.js";
 import type { Config } from "./utils/config.js";
 import { close as closeDb } from "./db.js";
@@ -84,6 +86,11 @@ export class RaviBot {
       maxConcurrentSessions,
       interactiveReservedSessions,
       safeEmit,
+      reviewResume: {
+        threadStart: slackReviewThreadStart,
+        readThread: getSlackThreadLifecycle,
+        requestIdForKey: slackThreadRequestIdForKey,
+      },
       notifyRuntimeRecoveryExhausted: async (input) => {
         await notifyRuntimeRecoveryExhausted(input);
       },
