@@ -1,10 +1,6 @@
 import { isBridgeSessionRef } from "../../bridge/isolation.js";
 import { threadCardActivity } from "../../threads/card-activity.js";
-import {
-  deriveQueueStatesForSessions,
-  readRetainedStartsForQueue,
-  requestSessionQueueLiveSnapshot,
-} from "../../runtime/session-queue-read.js";
+import { deriveQueueStatesForSessions } from "../../runtime/session-queue-read.js";
 import {
   claimCardEdit,
   dueCardRetries,

@@ -1133,9 +1133,8 @@ describe("Slack thread lifecycle", () => {
     const revision = claimCardEdit(getSlackThreadLifecycle(fixture.requestId)!, "due", "running", now)!;
     retryCardEdit(revision);
     expect(dueCardRetries(now)).toContain(record.requestId);
-    getDb()
-      .query("UPDATE slack_thread_lifecycle SET child_session_name=? WHERE request_id=?")
-      .run("renamed", record.requestId);
+    // The child session is gone: the root no longer projects.
+    deleteSession(record.childSessionKey!);
     const sweepAt = now;
     await refreshSlackThreadCards(
       [],
