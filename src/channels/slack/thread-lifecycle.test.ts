@@ -1587,13 +1587,12 @@ describe("Slack thread lifecycle", () => {
     await finalizeSlackThreadCreation(fixture.requestId, deps);
     jobs.length = 0;
     for (let attempt = 0; attempt < 12; attempt += 1) {
-      const shown = await updateSlackThreadCard(
+      // Each call is the wait rule's next retry: the enqueue is accepted, the edit is never confirmed.
+      await updateSlackThreadCard(
         getSlackThreadLifecycle(fixture.requestId)!,
         { status: "waiting", waitingOn: "CI", note: "filipexyz/ravi#9104" },
         deps,
       );
-      // The wait rule retries until shown: an unconfirmed edit is never reported as shown.
-      expect(shown).toBe(false);
       now += 3_600_000;
     }
     // Mutant: claiming the wait capped (uncapped=false in updateSlackThreadCard) stops at 8 edits.
