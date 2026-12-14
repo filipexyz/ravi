@@ -229,6 +229,7 @@ describe("job continuation: a turn that ends with a running detached job", () =>
         command: "list",
         body: {},
         fetchImpl: (async (url: string | URL | Request, init?: RequestInit) => {
+          if (typeof url !== "string") throw new Error("expected a CLI URL string");
           const response = await handleGatewayRequest(new Request(url, init), gateway);
           if (!response) throw new Error("missing fixture route");
           return response;
