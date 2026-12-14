@@ -44,3 +44,14 @@
 - `bun test src/cli/commands/tasks.test.ts src/cli/commands/tasks-profiles.test.ts`
 
 - Run `bun test src/tasks/thread-core.test.ts src/runtime/prompt-subscription.test.ts` in isolated state to verify channel-free creation and assignment admission.
+
+## VM admission
+
+- `src/tasks/vm-executor.test.ts` checks a lost response, competing local
+  dispatch, unavailable observation, changed request, changed requester,
+  authority, destination and instructions, revocation, pause, invalid receipt,
+  terminal failure, child and dependency refusal and scoped grants.
+- The same file checks that an uncertain VM attempt refuses a launch plan and a
+  cloud start claim (zero `startRun` calls), and that a pending cloud claim
+  refuses VM and local dispatch.
+- Assert no local assignment, worker session or prompt publication.

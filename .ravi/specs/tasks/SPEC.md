@@ -170,3 +170,29 @@ ravi tasks profiles init <profile-id> --preset <doc-first|brainstorm|runtime-onl
 - Encoding a pending question as `blocked --reason` instead of a decision with an owner and a key.
 - Responding to a decision from the worker's own assignment session.
 - Making `show` or `watch` create files as a display side effect.
+
+## Explicit executor admission
+
+The service MUST select the executor before materializing a local session.
+A VM attempt or a pending or unacknowledged cloud start MUST refuse local
+dispatch and launch plans, checked again inside the writer transaction that
+records the assignment or plan. A VM attempt MUST refuse a cloud start claim
+inside the claim transaction, and a pending or unacknowledged cloud start MUST
+refuse a VM attempt. No transport exception may select the local executor.
+
+The VM pilot is an internal host capability for one independent default-profile
+task comparing a public version change. It MUST NOT be selected by task text,
+queue pressure or a channel. The trusted host supplies the transport and
+authorization. A missing grant or a missing, expired, revoked or different
+verified requester MUST stop dispatch and result acceptance. VM dispatch MUST
+refuse blocked, archived, terminal or unready tasks, open decisions, local
+assignments, launch plans, parents, children and dependencies.
+
+Only the opaque key, SHA-256 digest and projected base/head SHA, line and version
+strings may cross the boundary. The core MUST persist a single attempt before
+submission and use observation only after uncertainty. It MUST check the same
+task record, requester, authority, destination and digest before accepting a
+bound receipt. Terminal receipt and task transition MUST commit together. The
+pilot stores the outcome without waking a worker. A missing receipt needs
+reconciliation. This capability does not authorize general remote access,
+production activation or automatic redistribution.

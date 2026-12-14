@@ -6,7 +6,9 @@ import { dbCreateAgent, getDb } from "../router/router-db.js";
 import { getSessionByName } from "../router/sessions.js";
 import { createRuntimeContext, revokeRuntimeContext } from "../runtime/context-registry.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
-import { createTask, dispatchTask, getDefaultTaskSessionName } from "./service.js";
+import { createTask, dispatchTask, getDefaultTaskSessionName, queueTaskLaunch } from "./service.js";
+import { executeCloudTaskDispatch, type PreparedCloudTaskDispatch } from "../cloud-agents/task-dispatch.js";
+import { dbClaimCloudTaskDispatch } from "../cloud-agents/task-runs-db.js";
 import { setTaskSessionPromptPublisherForTests } from "./session-publisher.js";
 import {
   dbAddTaskDependency,
@@ -266,5 +268,62 @@ it("rejects instruction edits even with the same millisecond timestamp", async (
     return receipt;
   };
   await expect(dispatchTask(task.id, vm)).rejects.toThrow("binding");
+  checkNoWorker();
+});
+
+it("refuses a launch plan while a VM attempt is uncertain", async () => {
+  const { task, vm, checkNoWorker } = fixture();
+  vm.transport.submit = async () => {
+    throw new Error("lost");
+  };
+  await expect(dispatchTask(task.id, vm)).rejects.toThrow("lost");
+  const upstream = createTask({ title: "upstream", instructions: "Wait" }).task;
+  dbAddTaskDependency(task.id, upstream.id);
+  await expect(queueTaskLaunch(task.id, { agentId: "tester", sessionName: "planned" })).rejects.toThrow("delegated");
+  checkNoWorker();
+});
+
+it("refuses a cloud start claim while a VM attempt is uncertain", async () => {
+  const { task, vm, checkNoWorker } = fixture();
+  vm.transport.submit = async () => {
+    throw new Error("lost");
+  };
+  await expect(dispatchTask(task.id, vm)).rejects.toThrow("lost");
+  let starts = 0;
+  const prepared = {
+    plan: { taskId: task.id, agentId: "tester", project: "p", informSession: "report" },
+    body: {},
+    session: {
+      installationId: "inst",
+      organizationId: null,
+      client: {
+        startRun: async () => {
+          starts++;
+          throw new Error("must not start");
+        },
+      },
+    },
+  } as unknown as PreparedCloudTaskDispatch;
+  await expect(executeCloudTaskDispatch(prepared)).rejects.toThrow("delegated");
+  expect(starts).toBe(0);
+  checkNoWorker();
+});
+
+it("refuses VM and local dispatch while a cloud start is pending", async () => {
+  const { task, vm, sent, checkNoWorker } = fixture();
+  dbClaimCloudTaskDispatch({
+    taskId: task.id,
+    agentId: "tester",
+    sessionName: "report",
+    project: "p",
+    installationId: "inst",
+    organizationId: null,
+  });
+  await expect(dispatchTask(task.id, vm)).rejects.toThrow("Cloud dispatch already pending");
+  await expect(dispatchTask(task.id, { agentId: "tester", sessionName: "local-copy" })).rejects.toThrow(
+    "Remote start pending",
+  );
+  expect(sent).toHaveLength(0);
+  expect(getSessionByName("local-copy")).toBeFalsy();
   checkNoWorker();
 });
