@@ -210,7 +210,7 @@ describe("pages ship helpers", () => {
       for (const membersBestEffort of [false, true]) {
         expect(checkShipLiveData({ uses, visibility, membersBestEffort })).toEqual({
           status: "refused",
-          salasUses,
+          connector: "salas",
           visibility,
         });
       }

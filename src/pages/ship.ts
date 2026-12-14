@@ -153,7 +153,7 @@ export const SHIP_LIVE_DATA_OVERRIDE_WARNING = `${SHIP_MEMBERS_BEST_EFFORT_FLAG}
 
 export type ShipLiveDataCheck =
   | { status: "ok" }
-  | { status: "refused"; salasUses: string[]; visibility: string }
+  | { status: "refused"; connector: "salas"; visibility: string }
   | { status: "refused"; basesUses: string[] }
   | { status: "overridden"; basesUses: string[]; warning: string };
 
@@ -171,8 +171,9 @@ export function checkShipLiveData(input: {
   if (visibility === "private" || visibility === "protected_link") return { status: "ok" };
 
   // Salas always requires sign-in, including when the same route also uses Bases.
-  const salasUses = uses.filter((id) => id.startsWith(RAVI_SALAS_USE_PREFIX));
-  if (salasUses.length > 0) return { status: "refused", salasUses, visibility };
+  if (uses.some((id) => id.startsWith(RAVI_SALAS_USE_PREFIX))) {
+    return { status: "refused", connector: "salas", visibility };
+  }
 
   const basesUses = uses.filter((id) => id.startsWith(RAVI_BASES_USE_PREFIX));
   if (basesUses.length === 0 || visibility !== "public") return { status: "ok" };

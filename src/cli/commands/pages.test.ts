@@ -2732,11 +2732,13 @@ describe("pages ship page kit", () => {
         "LIVE_DATA_PUBLIC_ROUTE",
         2,
       );
-      expect(error.details).toMatchObject({ salasUses: [salas], visibility: "public", retryable: false });
-      expect(error.details).not.toHaveProperty("override");
-      const message = JSON.stringify(error.envelope().error);
-      expect(message).toContain("protected_link");
-      expect(message).not.toContain("--members-best-effort");
+      const failure = error.envelope().error;
+      expect(failure).toMatchObject({ visibility: "public", retryable: false });
+      expect(failure.message).toContain("ravi.salas.* requires a signed-in Pages session");
+      expect(failure.suggestedAction).toContain("protected_link");
+      expect(failure).not.toHaveProperty("override");
+      expect(JSON.stringify(failure)).not.toContain("--members-best-effort");
+      expect(JSON.stringify(failure)).not.toContain(salas);
     }
     const invalid = await expectCloudError(() => shipKit(command, { uses: [salas], visibility: "password" }));
     expect(invalid.code).toBe("PAYLOAD_INVALID");
@@ -2756,7 +2758,9 @@ describe("pages ship page kit", () => {
       "LIVE_DATA_PUBLIC_ROUTE",
       2,
     );
-    expect(error.details.salasUses).toEqual([salas]);
+    expect(error.message).toContain("ravi.salas.* requires a signed-in Pages session");
+    expect(error.details.suggestedAction).toContain("protected_link");
+    expect(error.details).not.toHaveProperty("override");
     expect(client.createPageUploadSession).not.toHaveBeenCalled();
     expect(client.finalizeArtifactPublish).not.toHaveBeenCalled();
     await captureConsole(() => shipKit(command, { uses, visibility: "protected_link" }));

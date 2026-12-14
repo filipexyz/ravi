@@ -2692,7 +2692,7 @@ async function resolveShipHost(
 
 /** Keep each line short so the remote gateway preserves the reason and the remedy. */
 function failShipLiveData(refusal: Extract<ShipLiveDataCheck, { status: "refused" }>, asJson?: boolean): never {
-  const salas = "salasUses" in refusal;
+  const salas = "connector" in refusal;
   const lines = salas
     ? ([
         "Refusing to ship: ravi.salas.* requires a signed-in Pages session. Nothing was uploaded or published.",
@@ -2701,7 +2701,7 @@ function failShipLiveData(refusal: Extract<ShipLiveDataCheck, { status: "refused
     : SHIP_LIVE_DATA_REFUSAL_LINES;
   const [headline, remedy] = lines;
   const details = salas
-    ? { salasUses: refusal.salasUses, visibility: refusal.visibility, suggestedAction: remedy }
+    ? { visibility: refusal.visibility, suggestedAction: remedy }
     : {
         basesUses: refusal.basesUses,
         visibility: "public",
