@@ -512,6 +512,10 @@ function ensureTaskSchema(): void {
       FOREIGN KEY (satisfied_by_event_id) REFERENCES task_events(id) ON DELETE SET NULL
     );
 
+    CREATE TABLE IF NOT EXISTS task_dispatch_holds (
+      assignment_id TEXT PRIMARY KEY REFERENCES task_assignments(id) ON DELETE CASCADE
+    );
+
     CREATE TABLE IF NOT EXISTS task_launch_dispatch_receipts (
       task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
       assignment_id TEXT PRIMARY KEY REFERENCES task_assignments(id) ON DELETE CASCADE,
@@ -1827,6 +1831,19 @@ export function dbListTaskComments(taskId: string, limit = 100): TaskComment[] {
     .prepare("SELECT * FROM task_comments WHERE task_id = ? ORDER BY created_at ASC LIMIT ?")
     .all(taskId, limit) as TaskCommentRow[];
   return rows.map(rowToComment);
+}
+
+/** Resume only work whose broker message was consumed during a reversible pause. */
+export function dbHeldTaskDispatches() {
+  ensureTaskSchema();
+  return getDb()
+    .query(`SELECT a.session_name, a.dispatch_payload_json
+    FROM task_dispatch_holds h JOIN task_assignments a ON a.id=h.assignment_id
+    WHERE a.execution_status IN ('pending','refused')`)
+    .all() as {
+    session_name: string;
+    dispatch_payload_json: string;
+  }[];
 }
 
 export function dbGetActiveAssignment(taskId: string): TaskAssignment | null {

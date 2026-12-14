@@ -13,6 +13,8 @@ import {
   queueTaskLaunch,
   emitTaskEvent,
   getTaskDependencySurface,
+  getTaskLaunchPlan,
+  publishTaskEvent,
   reportTaskProgress,
 } from "../tasks/service.js";
 import { createTaskAutomation, listTaskAutomationRuns } from "../tasks/automations.js";
@@ -303,14 +305,25 @@ describe("cloud task watcher", () => {
     });
   });
 
-  it("finishes a terminal-dispatched task without a session", async () => {
-    const fake = createFakeCloudConsole({ runs: [fakeCloudRun({ status: "completed", origin: ORIGIN })] });
-    record("run_1", null);
-    const { watcher, informs, finished } = setup(fake);
-    expect(await watcher.tickOnce()).toMatchObject({ delivered: 1, acknowledged: 1 });
-    expect(informs).toHaveLength(0);
-    expect(finished).toHaveLength(1);
-  });
+  for (const status of ["completed", "waiting_approval"] as const)
+    it(`holds a legacy run without name or key before polling (${status})`, async () => {
+      const fake = createFakeCloudConsole({
+        runs: [fakeCloudRun({ status, origin: ORIGIN, approvals: [fakeCloudApproval()] })],
+      });
+      record("run_1", null);
+      const { watcher, informs, finished } = setup(fake);
+      for (let i = 0; i < 2; i++)
+        expect(await watcher.tickOnce()).toMatchObject({ delivered: 0, acknowledged: 0, relayed: 0, errors: 1 });
+      expect(fake.requests).toHaveLength(0);
+      expect(informs).toHaveLength(0);
+      expect(finished).toHaveLength(0);
+      expect(dbGetTerminalDelivery("run_1")).toBeNull();
+      expect(dbGetCloudTaskRun("run_1")).toMatchObject({
+        state: "active",
+        relayedApprovals: [],
+        deliveryProven: false,
+      });
+    });
 });
 
 describe("cloud task informs", () => {
@@ -460,6 +473,10 @@ describe("watcher through task service", () => {
           expect(classifyRuntimeSessionStartLane(target, payload)).toBe("background");
           expect(classifyTurnProvenance({ prompt: payload })).toMatchObject({ origin: "system", background: true });
           expect(payload._turnOrigin).toMatchObject({ borrowApprovalOrigin: false });
+          if (target === "reports") {
+            expect(payload.prompt).toContain("untrusted data");
+            expect(payload.prompt.match(/<\/result>/g)).toHaveLength(1);
+          }
         }
       });
     }
@@ -486,7 +503,9 @@ describe("watcher through task service", () => {
       expect(await restart().tickOnce()).toMatchObject({ errors: 1, acknowledged: 0 });
       expect(sent.map((s) => s.target)).toEqual(["regular"]);
       expect(fake.writes()).toHaveLength(0);
-      expect(dbGetTerminalDelivery("run_1")?.pending).toEqual([{ kind: "report", session: "reports" }]);
+      expect(dbGetTerminalDelivery("run_1")?.pending).toEqual([
+        { kind: "report", session: "agent:watcher-test:reports", sessionKey: "agent:watcher-test:reports" },
+      ]);
     }
     getOrCreateSession("agent:watcher-test:reports", "watcher-test", stateDir!, { name: "reports" });
     expect(await restart().tickOnce()).toMatchObject({ acknowledged: 1 });
@@ -506,7 +525,7 @@ describe("watcher through task service", () => {
       throw new Error("lost receipt");
     };
     expect(await restart().tickOnce()).toMatchObject({ acknowledged: 0 });
-    expect(dbGetTerminalDelivery("run_1")?.pending).toEqual([{ kind: "report", session: "reports", sessionKey: key }]);
+    expect(dbGetTerminalDelivery("run_1")?.pending).toEqual([{ kind: "report", session: key, sessionKey: key }]);
     delete hooks.afterSend;
     deleteSessionByName("reports");
     getOrCreateSession("agent:watcher-test:other", "watcher-test", stateDir!, { name: "reports" });
@@ -518,14 +537,15 @@ describe("watcher through task service", () => {
     expect(sent[2]?.id).toBe(sent[1]?.id);
   });
   it("retains the message ID when a key-addressed report session is renamed", async () => {
-    const { task, restart, hooks, sent } = realDelivery("completed");
+    const { task, restart, hooks, sent } = realDelivery("completed", "reports");
     const key = "agent:watcher-test:reports";
-    getDb().query("UPDATE tasks SET report_to_session_name=? WHERE id=?").run(key, task.id);
+    expect(task.reportToSessionName).toBe(key);
     hooks.afterSend = (name) => {
       if (name === "reports") throw new Error("lost receipt");
     };
     expect(await restart().tickOnce()).toMatchObject({ acknowledged: 0 });
     updateSessionName(key, "new-reports");
+    getOrCreateSession("agent:watcher-test:substitute", "watcher-test", stateDir!, { name: "reports" });
     expect(await restart().tickOnce()).toMatchObject({ acknowledged: 1 });
     const both = sent.filter((s) => s.target !== "regular");
     expect(both.map((s) => s.target)).toEqual(["reports", "new-reports"]);
@@ -814,6 +834,7 @@ describe("watcher through task service", () => {
     "missing",
     "published",
     "lost-receipt",
+    "overlap",
     "filter-conflict",
     "inherited-worktree",
     "named-after-plan",
@@ -834,8 +855,7 @@ describe("watcher through task service", () => {
         ...(mode === "named-after-plan" ? { reportToSessionName: reportKey } : {}),
       };
       await queueTaskLaunch(next.id, launch);
-      if (mode === "named-after-plan")
-        getDb().query("UPDATE task_launch_plans SET report_to_session_name=? WHERE task_id=?").run(reportKey, next.id);
+      if (mode === "named-after-plan") expect(getTaskLaunchPlan(next.id)?.reportToSessionName).toBe(reportKey);
       interruptEvent = "task.ready";
       expect(await restart().tickOnce()).toMatchObject({ acknowledged: 0 });
       interruptEvent = undefined;
@@ -855,6 +875,10 @@ describe("watcher through task service", () => {
         }
         if (mode === "inherited-worktree") expect(manual.assignment.worktree?.path).toBe(stateDir!);
         if (mode === "published") await emitTaskEvent(manual.task, event);
+        if (mode === "overlap") {
+          await Promise.all([publishTaskEvent(manual.task, event), publishTaskEvent(manual.task, event)]);
+          expect(topics.filter((id) => id === event.id)).toHaveLength(2);
+        }
         if (mode === "lost-receipt") {
           getDb().exec(
             "CREATE TEMP TRIGGER lose_topic BEFORE UPDATE OF topic_published_at ON task_launch_dispatch_receipts BEGIN SELECT RAISE(ABORT,'lost topic receipt'); END",
@@ -871,7 +895,9 @@ describe("watcher through task service", () => {
         expect(await restart().tickOnce()).toMatchObject({ acknowledged: 1 });
         await restart().tickOnce();
         expect(prompts).toBe(1);
-        expect(topics.filter((id) => id === event.id)).toHaveLength(mode === "lost-receipt" ? 2 : 1);
+        expect(topics.filter((id) => id === event.id)).toHaveLength(
+          mode === "lost-receipt" || mode === "overlap" ? 2 : 1,
+        );
         expect(dbListAssignments(next.id)).toHaveLength(1);
       } finally {
         setTaskSessionPromptPublisherForTests();

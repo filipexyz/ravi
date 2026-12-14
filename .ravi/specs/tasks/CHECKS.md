@@ -77,3 +77,8 @@
 
 - An open decision preserves the blocked task, assignment and absence of
   a replacement session. Naming a keyed recipient preserves plan equivalence.
+
+- Configure a report via task creation and a queued launch. Rename the
+  destination and verify a matching manual dispatch without SQL fixture edits.
+- Overlap two publishers before the first topic receipt. Verify two physical
+  handoffs of one ID, no further publication after receipt and one worker prompt.

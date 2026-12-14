@@ -24,6 +24,7 @@ import {
   findSessionByChatId,
   getOrCreateSession,
   getSessionByName,
+  getSession,
   resolveSession,
 } from "../router/sessions.js";
 import { assessSessionThreadIdentity } from "../router/thread-identity.js";
@@ -213,7 +214,9 @@ export function resolveTaskReportSession(
     return undefined;
   }
 
-  const session = resolveSession(target) ?? findSessionByChatId(target);
+  const session = target.startsWith("agent:")
+    ? getSession(target)
+    : (resolveSession(target) ?? findSessionByChatId(target));
   if (session) {
     return session;
   }
@@ -234,9 +237,9 @@ function resolveCreateTaskReportTarget(input: CreateTaskInput): CreateTaskInput 
 
   return {
     ...input,
-    reportToSessionName: resolveTaskReportToSessionName(input.reportToSessionName, {
+    reportToSessionName: resolveTaskReportSession(input.reportToSessionName, {
       callerSessionName: input.createdBySessionName,
-    }),
+    })?.sessionKey,
   };
 }
 
@@ -247,9 +250,9 @@ function resolveDispatchTaskReportTarget(input: DispatchTaskInput): DispatchTask
 
   return {
     ...input,
-    reportToSessionName: resolveTaskReportToSessionName(input.reportToSessionName, {
+    reportToSessionName: resolveTaskReportSession(input.reportToSessionName, {
       callerSessionName: input.assignedBySessionName,
-    }),
+    })?.sessionKey,
   };
 }
 

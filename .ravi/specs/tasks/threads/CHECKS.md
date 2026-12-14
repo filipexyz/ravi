@@ -23,3 +23,8 @@
   fall back to another agent and revalidate identity after dispatch preflight.
 - Verify active accepting/admitted/uncertain assignments cannot be replaced with a second
   executor, and publication retry after executor expiry preserves the frozen session key.
+
+- Dispatch through the public service, archive before consuming and during
+  capacity backoff separately. Check a durable hold before ACK, restart,
+  unarchive and race resume passes against duplicate delivery. Admit the
+  frozen envelope once without a second worker publication.

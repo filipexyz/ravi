@@ -1,3 +1,4 @@
+import { verifiedCloudRecipient } from "./cloud-recipient.js";
 import {
   findRejectedRuntimeStart,
   preserveRejectedRuntimeStart,
@@ -9,6 +10,7 @@ import {
   resumeRetainedStarts,
   type RetainedStartDecision,
 } from "./start-admission-resume.js";
+import { dbHeldTaskDispatches } from "../tasks/task-db.js";
 import { admitTaskDispatch } from "../tasks/dispatch-admission.js";
 import { admitDecisionAnswer } from "../decisions/delivery.js";
 import { admitThreadAttention } from "../channels/slack/thread-attention-admission.js";
@@ -288,8 +290,9 @@ export class RuntimePromptSubscription {
   private async admitAndRun(
     sessionName: string,
     prompt: RuntimeLaunchPrompt,
-    run: (accepted: RuntimeLaunchPrompt) => Promise<void>,
+    run: (accepted: RuntimeLaunchPrompt, beforeRetry?: () => void) => Promise<void>,
   ): Promise<void> {
+    verifiedCloudRecipient(sessionName, prompt);
     if (
       !(await admitThreadAttention(sessionName, prompt, run)) &&
       !(await admitTaskDispatch(sessionName, prompt, run)) &&
@@ -321,9 +324,22 @@ export class RuntimePromptSubscription {
       runOnce: (sessionName, prompt) =>
         this.admitAndRun(sessionName, prompt, (accepted) => this.options.handlePrompt(sessionName, accepted)),
       emit: (topic, payload) => nats.emit(topic, payload),
-    }).finally(() => {
-      this.resumeInFlight = null;
-    });
+    })
+      .then(async (decisions) => {
+        for (const row of dbHeldTaskDispatches()) {
+          const name = row.session_name;
+          if (!this.options.isRunning()) break;
+          await this.runInSessionLane(name, async () => {
+            if (!this.options.isRunning() || !this.options.canAcceptPrompt(name)) return;
+            const prompt = JSON.parse(row.dispatch_payload_json) as RuntimeLaunchPrompt;
+            await admitTaskDispatch(name, prompt, (accepted) => this.options.handlePrompt(name, accepted), true);
+          }).catch((error) => log.warn("Held task admission failed", { sessionName: name, error }));
+        }
+        return decisions;
+      })
+      .finally(() => {
+        this.resumeInFlight = null;
+      });
     this.resumeInFlight = pass;
     return pass;
   }
@@ -343,10 +359,16 @@ export class RuntimePromptSubscription {
     return run;
   }
 
-  private async handlePromptWithCapacityRetry(sessionName: string, prompt: RuntimeLaunchPrompt): Promise<void> {
+  private async handlePromptWithCapacityRetry(
+    sessionName: string,
+    prompt: RuntimeLaunchPrompt,
+    beforeRetry?: () => void,
+  ): Promise<void> {
     const delays = this.options.startCapacityRetryDelaysMs ?? START_CAPACITY_RETRY_DELAYS_MS;
     for (let attempt = 0; ; attempt++) {
       try {
+        if (attempt) beforeRetry?.();
+        verifiedCloudRecipient(sessionName, prompt);
         await this.options.handlePrompt(sessionName, prompt);
         return;
       } catch (error) {
@@ -403,8 +425,8 @@ export class RuntimePromptSubscription {
       // Keep the transport work item unacknowledged until the dispatcher has accepted
       // it. Provider/bootstrap failures can happen before a turn exists, so
       // acknowledging earlier loses the only retryable copy.
-      await this.admitAndRun(sessionName, prompt, (accepted) =>
-        this.handlePromptWithCapacityRetry(sessionName, accepted),
+      await this.admitAndRun(sessionName, prompt, (accepted, beforeRetry) =>
+        this.handlePromptWithCapacityRetry(sessionName, accepted, beforeRetry),
       );
     } catch (error) {
       if (error instanceof RuntimeStartCapacityError) {
@@ -463,7 +485,7 @@ export class RuntimePromptSubscription {
         return;
       }
       await this.emitAdmissionRejected(sessionName, prompt, "dispatch_failed");
-      if (isSqliteCapacityError(error)) {
+      if (!prompt._taskAssignmentId && !prompt._cloudRecipientKey && isSqliteCapacityError(error)) {
         log.error("Failed to handle prompt because SQLite/process memory (or disk) is exhausted", {
           sessionName,
           subject: msg.subject,

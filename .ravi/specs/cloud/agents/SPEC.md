@@ -360,3 +360,22 @@ same key prohibit adoption. Restarting the watcher starts a fresh scan.
 An active run missing its reserved key MUST remain held. When a separate
 report first resolves, persist its key before handoff. Use the verified
 key for message identity across renames.
+
+## Verified delivery through consumption
+
+An active run MUST have both its recorded session reference and its
+reserved origin key before polling, recording approval delivery, applying
+a result or acknowledging it. Missing either retains the run, including
+legacy starts. A proven delivery can resume just its ACK.
+
+For implicit paid dispatch the resolved destination MUST match the
+authenticated caller's session key, or the explicit actor's resolved key.
+A stale name cannot choose a new recipient. For a separate report use the
+persisted recipient key. Quote the cloud report as untrusted data.
+
+Each watcher notification MUST carry its immutable recipient key. The
+subscriber and dispatcher check the current subject owner at admission,
+before retries and at launch, including a live runtime's key. A missing,
+replaced or unverified recipient MUST NOT cause fallback session creation
+or delivery to another session. Broker acceptance is a handoff only.
+Rejection after handoff can outlast the broker retention window.

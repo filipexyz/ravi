@@ -1,3 +1,4 @@
+import { verifiedCloudRecipient } from "./cloud-recipient.js";
 import {
   isRuntimeSessionServing,
   RuntimeStartCapacityError,
@@ -1082,7 +1083,8 @@ export class RuntimeSessionDispatcher {
     // or debounce sees it (spec permissions/owner-claim). Everything else goes on untouched.
     if (this.takeOwnerClaim(sessionName, prompt)) return;
     const routerConfig = configStore.getConfig();
-    const sessionEntry = getSessionByName(sessionName);
+    const sessionEntry = verifiedCloudRecipient(sessionName, prompt) ?? getSessionByName(sessionName);
+    if (prompt._cloudRecipientKey) this.assertBoundRuntime(sessionName, prompt);
     assertThreadAttentionSession(prompt, sessionEntry);
     // Every prompt a producer publishes comes through here. A trigger's own
     // session runs that trigger's fires and nothing else, so no relay, task
@@ -1113,10 +1115,14 @@ export class RuntimeSessionDispatcher {
     const agentId = prompt._agentId ?? sessionEntry?.agentId ?? routerConfig.defaultAgent;
     const agent =
       routerConfig.agents[agentId] ??
-      (prompt._decisionDeliveryId || prompt._taskAssignmentId || isThreadAttentionPrompt(prompt)
+      (prompt._cloudRecipientKey ||
+      prompt._decisionDeliveryId ||
+      prompt._taskAssignmentId ||
+      isThreadAttentionPrompt(prompt)
         ? undefined
         : routerConfig.agents[routerConfig.defaultAgent]);
     if (!agent) {
+      if (prompt._cloudRecipientKey) throw new Error("Cloud recipient agent unavailable");
       if (prompt._decisionDeliveryId) throw new DecisionDispatchRejectedError();
       if (prompt._taskAssignmentId) throw new Error("Task assignment agent is unavailable");
       if (isThreadAttentionPrompt(prompt)) throw new Error("Thread attention agent is unavailable");
@@ -1136,6 +1142,7 @@ export class RuntimeSessionDispatcher {
     // Durable admission must not acknowledge a timer buffer, and cold starts
     // must prove capacity before any volatile debounce can accept their prompt.
     if (
+      !prompt._cloudRecipientKey &&
       !prompt._decisionDeliveryId &&
       !prompt._taskAssignmentId &&
       !isThreadAttentionPrompt(prompt) &&
@@ -1218,11 +1225,20 @@ export class RuntimeSessionDispatcher {
     }
   }
 
-  private assertThreadAttentionRuntime(
+  private assertBoundRuntime(
     sessionName: string,
     prompt: RuntimeLaunchPrompt,
     live = this.streamingSessions.get(sessionName),
   ): void {
+    const cloud = verifiedCloudRecipient(sessionName, prompt);
+    if (cloud) {
+      if (
+        live && !live.done
+          ? live.sessionKey !== cloud.sessionKey
+          : this.pendingStartSessions.has(sessionName) || this.startingSessions.has(sessionName)
+      )
+        throw new Error("Cloud recipient runtime identity unavailable");
+    }
     if (!isThreadAttentionPrompt(prompt)) return;
     assertThreadAttentionSession(prompt, getSessionByName(sessionName));
     if (!prompt._agentId || !configStore.getConfig().agents[prompt._agentId]) {
@@ -1254,7 +1270,7 @@ export class RuntimeSessionDispatcher {
     assertThreadAttentionSession(prompt, sessionEntry);
     const canonicalSessionKey = sessionEntry?.sessionKey ?? sessionKeyOverride;
     let existing = this.streamingSessions.get(sessionName);
-    this.assertThreadAttentionRuntime(sessionName, prompt, existing);
+    this.assertBoundRuntime(sessionName, prompt, existing);
     let daemonRestartMessages: RuntimeUserMessage[] | undefined;
     if (prompt._daemonRestartResume) {
       const needsColdStartStash =
@@ -1301,10 +1317,14 @@ export class RuntimeSessionDispatcher {
     const agentId = prompt._agentId ?? sessionEntry?.agentId ?? routerConfig.defaultAgent;
     const agent =
       routerConfig.agents[agentId] ??
-      (prompt._decisionDeliveryId || prompt._taskAssignmentId || isThreadAttentionPrompt(prompt)
+      (prompt._cloudRecipientKey ||
+      prompt._decisionDeliveryId ||
+      prompt._taskAssignmentId ||
+      isThreadAttentionPrompt(prompt)
         ? undefined
         : routerConfig.agents[routerConfig.defaultAgent]);
     if (!agent) {
+      if (prompt._cloudRecipientKey) throw new Error("Cloud recipient agent unavailable");
       if (prompt._decisionDeliveryId) throw new DecisionDispatchRejectedError();
       if (prompt._taskAssignmentId) throw new Error("Task assignment agent is unavailable");
       if (isThreadAttentionPrompt(prompt)) throw new Error("Thread attention agent is unavailable");
@@ -1351,10 +1371,10 @@ export class RuntimeSessionDispatcher {
       sessionEntry = canonicalSessionKey
         ? getSession(canonicalSessionKey)
         : (getSessionByName(sessionName) ?? getSession(sessionName));
-      if (isThreadAttentionPrompt(prompt)) {
-        sessionEntry = getSessionByName(sessionName);
+      if (prompt._cloudRecipientKey || isThreadAttentionPrompt(prompt)) {
+        sessionEntry = verifiedCloudRecipient(sessionName, prompt) ?? getSessionByName(sessionName);
         assertThreadAttentionSession(prompt, sessionEntry);
-        this.assertThreadAttentionRuntime(sessionName, prompt);
+        this.assertBoundRuntime(sessionName, prompt);
       }
       requestedProvider = resolveSelectedProvider();
     };
@@ -3417,7 +3437,7 @@ export class RuntimeSessionDispatcher {
     },
   ): Promise<void> {
     const { sessionEntry, agentId, daemonRestartMessages } = options;
-    this.assertThreadAttentionRuntime(sessionName, prompt, existing);
+    this.assertBoundRuntime(sessionName, prompt, existing);
     log.info("Streaming: pushing message to existing session", { sessionName, reason: "live_session_queue" });
     if (sessionEntry) {
       updateRuntimeSessionMetadata(sessionEntry.sessionKey, prompt);
@@ -3616,7 +3636,7 @@ export class RuntimeSessionDispatcher {
     barrier: DeliveryBarrier,
     sessionKey = sessionName,
   ): Promise<"accepted" | "fallback"> {
-    this.assertThreadAttentionRuntime(sessionName, prompt, existing);
+    this.assertBoundRuntime(sessionName, prompt, existing);
     if (!canUseNativeRuntimeSteer(existing, barrier, prompt)) {
       return "fallback";
     }

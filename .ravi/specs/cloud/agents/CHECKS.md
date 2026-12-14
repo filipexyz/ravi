@@ -102,3 +102,13 @@ owners:
   reply, then rename or replace its session and check message identity.
 - During a simulated idempotent worker retry, archive the recipient after
   attempt one. The guard must stop the second broker handoff.
+
+- With neither session nor key, completed and approval runs stay active
+  across ticks without a GET, transition, approval receipt, inform or ACK.
+- Reassign the implicit caller name before CLI dispatch. Reject before
+  preparing or starting a paid request.
+- Consume the serialized watcher approval and result after the session
+  disappears, the name changes owners or the owner changes at launch.
+  Refuse each and never bootstrap a replacement.
+- Create and rename a separate report destination through public services.
+  Retry using the saved key and the same message ID after a lost reply.

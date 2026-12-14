@@ -252,3 +252,12 @@ materialization in the admission transaction. Use resolved session keys to
 compare launch report recipients. On a visible document conflict, rebuild
 from the latest snapshot for up to three attempts. Exhaustion fails the
 write and leaves a journaled document effect pending.
+
+## Stable report references and topic receipts
+
+Creation, planning and assignment MUST persist an explicitly configured
+report recipient by session key. Resolve the display name for transport.
+The plan and manual assignment compare that identity even after a rename.
+A topic handoff can repeat the same event ID if publishers overlap before
+the receipt commits, as well as after a crash. Consumers must tolerate
+physical duplicates. The dispatch receipt does not prove worker execution.

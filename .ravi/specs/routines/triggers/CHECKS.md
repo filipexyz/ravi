@@ -159,3 +159,6 @@ A trigger with a valid filter, or with no filter, MUST behave exactly as before.
 
 - A failed pre-enqueue lookup must not terminate the topic subscription.
   A subsequent unrelated event still reaches the same debounce rule.
+
+- Fail a durable lookup, keep the subscription active, process a different
+  event and immediately replay the original ID after restoring storage.

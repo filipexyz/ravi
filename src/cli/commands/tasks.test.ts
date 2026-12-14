@@ -317,8 +317,9 @@ function buildMockTaskArtifacts(task: Record<string, unknown>) {
 
 mock.module("../decorators.js", () => noopDecorators);
 
+let dispatchContext: { sessionKey: string; sessionName: string } | undefined;
 mock.module("../context.js", () => ({
-  getContext: () => undefined,
+  getContext: () => dispatchContext,
   // Real hasContext checks RAVI_* envs; the contract helpers use it to throw
   // ContractError instead of process.exit, which is what tests need.
   hasContext: () => true,
@@ -2835,6 +2836,44 @@ describe("tasks agent-first contract", () => {
     }
     throw new Error("dispatch did not fail");
   }
+
+  it("refuses an implicit cloud destination whose name changed owners before dispatch", async () => {
+    const { createIsolatedRaviState, cleanupIsolatedRaviState } = await import("../../test/ravi-state.js");
+    const { getOrCreateSession, updateSessionName } = await import("../../router/sessions.js");
+    const dir = await createIsolatedRaviState("ravi-cloud-cli-");
+    const key = "agent:dev:caller";
+    try {
+      getOrCreateSession(key, "dev", dir, { name: "dev-session" });
+      dispatchContext = { sessionKey: key, sessionName: "dev-session" };
+      updateSessionName(key, "renamed-caller");
+      getOrCreateSession("agent:dev:other", "dev", dir, { name: "dev-session" });
+      const thrown = await dispatchError((commands) =>
+        commands.dispatch(
+          "task-cli-1",
+          "dev",
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          true,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          true,
+          undefined,
+          undefined,
+          false,
+        ),
+      );
+      expect(thrown.envelope().error.code).toBe("REPORT_TARGET_NOT_FOUND");
+      expect(thrown.envelope().error.message).toContain("Dispatching session changed");
+      expect(dispatchCalls).toHaveLength(0);
+    } finally {
+      dispatchContext = undefined;
+      await cleanupIsolatedRaviState(dir);
+    }
+  });
 
   it("refuses tasks dispatch --cloud to an unknown --report-to before the brake", async () => {
     const thrown = await dispatchError((commands) =>

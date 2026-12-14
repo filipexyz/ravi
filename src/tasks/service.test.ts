@@ -1082,7 +1082,7 @@ describe("task substrate contract", () => {
     });
     createdTaskIds.push(created.task.id);
 
-    expect(created.task.reportToSessionName).toBe("lead-session");
+    expect(created.task.reportToSessionName).toBe(reportTarget.sessionKey);
 
     const dispatched = await queueOrDispatchTask(created.task.id, {
       agentId: "main",
@@ -1096,8 +1096,8 @@ describe("task substrate contract", () => {
     if (dispatched.mode !== "dispatched") {
       throw new Error("Expected task to dispatch immediately");
     }
-    expect(dispatched.assignment.reportToSessionName).toBe("review-session");
-    expect(dispatched.task.reportToSessionName).toBe("lead-session");
+    expect(dispatched.assignment.reportToSessionName).toBe(dispatchTarget.sessionKey);
+    expect(dispatched.task.reportToSessionName).toBe(reportTarget.sessionKey);
   });
 
   it("fails explicit report target resolution with a caller-session suggestion", () => {

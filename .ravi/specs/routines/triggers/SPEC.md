@@ -173,3 +173,7 @@ action from running. The reservation cannot prove external completion.
 A previously reserved task event MUST be discarded before it can consume
 a bounded debounce slot. This lookup does not reserve the event. Retain
 the atomic reservation at flush so a restart before flush permits replay.
+
+If the durable lookup before debounce fails, the runner MUST remove the
+volatile suppression mark for that event. An immediate replay can then
+be admitted. Core NATS does not promise such a replay.

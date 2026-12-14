@@ -92,7 +92,7 @@ export async function publishTaskDispatch(
   guard?: () => void,
 ): Promise<boolean> {
   const row = receipt(assignment.id);
-  if (row.execution_status !== "pending") return false;
+  if (row.execution_status !== "pending" || hasHold(assignment.id)) return false;
   const payload = prepareTaskDispatch(task, assignment, prompt);
   const beforePublish = () => {
     guard?.();
@@ -104,6 +104,7 @@ export async function publishTaskDispatch(
       workerSuspended(current, assignment.id) ||
       active.task_id !== task.id ||
       active.execution_status !== "pending" ||
+      hasHold(assignment.id) ||
       active.status === "blocked" ||
       active.session_name !== assignment.sessionName ||
       active.agent_id !== assignment.agentId ||
@@ -127,55 +128,77 @@ export async function publishTaskDispatch(
   return true;
 }
 
+function hasHold(id: string) {
+  return !!getDb().query("SELECT 1 FROM task_dispatch_holds WHERE assignment_id=?").get(id);
+}
+
+class DispatchDeferred extends Error {}
+
 /** No lease expiry replays work: a crash after claim requires reconciliation. */
 export async function admitTaskDispatch(
   sessionName: string,
   prompt: RuntimeLaunchPrompt,
-  handle: (prompt: RuntimeLaunchPrompt) => Promise<void>,
+  handle: (prompt: RuntimeLaunchPrompt, beforeRetry: () => void) => Promise<void>,
+  resumeHold = false,
 ): Promise<boolean> {
   if (!prompt._taskAssignmentId) return false;
   // Initialize/migrate task storage before entering the claim transaction.
   if (!prompt.taskBarrierTaskId || !dbGetTask(prompt.taskBarrierTaskId)) throw new Error("Task dispatch has no task");
   const id = prompt._taskAssignmentId;
-  const expected = getDb()
-    .transaction(() => {
-      const row = receipt(id);
-      const task = dbGetTask(row.task_id)!;
-      if (row.session_name !== sessionName || !row.dispatch_payload_json)
-        throw new Error("Task dispatch target differs");
-      const frozen = JSON.parse(row.dispatch_payload_json) as RuntimeLaunchPrompt;
-      if (
-        prompt.prompt !== frozen.prompt ||
-        prompt.taskBarrierTaskId !== task.id ||
-        prompt._agentId !== row.agent_id ||
-        prompt._taskSessionKey !== frozen._taskSessionKey ||
-        JSON.stringify(prompt._thread) !== JSON.stringify(frozen._thread) ||
-        prompt.source ||
-        prompt._decisionDeliveryId
-      )
-        throw new Error("Task dispatch envelope differs");
-      if (row.status === "blocked" || workerSuspended(task, id)) return null;
-      if (row.execution_status !== "pending" && row.execution_status !== "refused") return null;
-      const session = resolveSession(sessionName);
-      if (session?.agentId !== row.agent_id) throw new Error("Task dispatch target differs");
-      const handoff = getDb()
-        .query("SELECT target_session_key,thread_id FROM thread_handoffs WHERE id=?")
-        .get(row.handoff_id) as { target_session_key: string; thread_id: string } | null;
-      if (handoff?.target_session_key !== session.sessionKey || handoff.thread_id !== task.threadId)
-        throw new Error("Task dispatch identity differs");
-      getDb().query("UPDATE task_assignments SET execution_status='accepting' WHERE id=?").run(id);
-      return frozen;
-    })
-    .immediate();
+  const claim = getDb().transaction((retry: boolean) => {
+    const row = receipt(id);
+    const task = dbGetTask(row.task_id)!;
+    if (row.session_name !== sessionName || !row.dispatch_payload_json) throw new Error("Task dispatch target differs");
+    const frozen = JSON.parse(row.dispatch_payload_json) as RuntimeLaunchPrompt;
+    if (
+      prompt.prompt !== frozen.prompt ||
+      prompt.taskBarrierTaskId !== task.id ||
+      prompt._agentId !== row.agent_id ||
+      prompt._taskSessionKey !== frozen._taskSessionKey ||
+      JSON.stringify(prompt._thread) !== JSON.stringify(frozen._thread) ||
+      prompt.source ||
+      prompt._decisionDeliveryId
+    )
+      throw new Error("Task dispatch envelope differs");
+    if (
+      retry
+        ? row.execution_status !== "accepting"
+        : (row.execution_status !== "pending" && row.execution_status !== "refused") || hasHold(id) !== resumeHold
+    )
+      return null;
+    const obsolete = task.status === "done" || task.status === "failed" || dbGetActiveAssignment(task.id)?.id !== id;
+    if (obsolete || row.status === "blocked" || workerSuspended(task, id)) {
+      // The original frozen envelope remains on this assignment. Never give a
+      // duplicate broker delivery or the capacity inbox a second retry owner.
+      if (!obsolete) getDb().query("INSERT OR IGNORE INTO task_dispatch_holds(assignment_id) VALUES (?)").run(id);
+      else getDb().query("DELETE FROM task_dispatch_holds WHERE assignment_id=?").run(id);
+      if (retry) getDb().query("UPDATE task_assignments SET execution_status='pending' WHERE id=?").run(id);
+      return null;
+    }
+    const session = resolveSession(sessionName);
+    if (session?.agentId !== row.agent_id) throw new Error("Task dispatch target differs");
+    const handoff = getDb()
+      .query("SELECT target_session_key,thread_id FROM thread_handoffs WHERE id=?")
+      .get(row.handoff_id) as { target_session_key: string; thread_id: string } | null;
+    if (handoff?.target_session_key !== session.sessionKey || handoff.thread_id !== task.threadId)
+      throw new Error("Task dispatch identity differs");
+    if (!retry) getDb().query("UPDATE task_assignments SET execution_status='accepting' WHERE id=?").run(id);
+    return frozen;
+  });
+  const expected = claim.immediate(false);
   if (!expected) return true;
   try {
-    await handle(expected);
+    await handle(expected, () => {
+      if (!claim.immediate(true)) throw new DispatchDeferred();
+    });
     getDb()
       .query(
         "UPDATE task_assignments SET execution_status='admitted',execution_admitted_at=? WHERE id=? AND execution_status='accepting'",
       )
       .run(Date.now(), id);
+    if (resumeHold) getDb().query("DELETE FROM task_dispatch_holds WHERE assignment_id=?").run(id);
   } catch (error) {
+    if (error instanceof DispatchDeferred) return true;
     getDb()
       .query("UPDATE task_assignments SET execution_status=? WHERE id=? AND execution_status='accepting'")
       .run(error instanceof RuntimeStartCapacityError ? "refused" : "uncertain", id);

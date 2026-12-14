@@ -94,3 +94,16 @@ Treat a registered active run without a stored origin key as unresolved.
 Do not derive the missing key from the current session name. Keep it on
 hold and seek independent evidence of the original registration. Preserve
 all runs sharing a conflicting key for operator investigation.
+
+A missing session name also requires independent reconciliation. Preserve
+the original row, message ID and any receipts. Do not use the current
+occupant of a reused name as evidence. For a notification rejected by a
+consumer, verify the original session and broker history before intervening.
+An expired broker message cannot be inferred to have run.
+
+A VM receipt is bound to the full task snapshot. Even a timestamp change
+can leave the original attempt unresolved. Preserve the original input,
+digest, host receipt and task history. Compare them with the provider and
+the operator before any replacement. Do not rewrite timestamps, clear a
+claim, or resubmit. The pilot has no automated reconciliation for a changed
+snapshot. Keep the executor offline until an operator can resolve it.

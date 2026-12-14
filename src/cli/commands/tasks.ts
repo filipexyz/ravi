@@ -265,6 +265,7 @@ function parseReportEvents(value?: string): TaskReportEvent[] | undefined {
 }
 
 function resolveDispatchActor(actorSessionName: string | undefined): {
+  sessionKey?: string;
   actor: string;
   agentId?: string;
   sessionName?: string;
@@ -274,6 +275,7 @@ function resolveDispatchActor(actorSessionName: string | undefined): {
     const ctx = getTaskActor();
     return {
       actor: ctx.actor ?? "cli",
+      sessionKey: getContext()?.sessionKey,
       ...(ctx.agentId ? { agentId: ctx.agentId } : {}),
       ...(ctx.sessionName ? { sessionName: ctx.sessionName } : {}),
     };
@@ -289,6 +291,7 @@ function resolveDispatchActor(actorSessionName: string | undefined): {
     actor: label,
     ...(session.agentId ? { agentId: session.agentId } : {}),
     sessionName: label,
+    sessionKey: session.sessionKey,
   };
 }
 
@@ -1984,6 +1987,11 @@ export class TaskCommands {
       let reportTo: ReturnType<typeof resolveTaskReportSession>;
       try {
         reportTo = resolveTaskReportSession(reportToSessionName, { callerSessionName: actor.sessionName });
+        if (!reportTo && (actor.sessionName || actor.sessionKey)) {
+          reportTo = resolveTaskReportSession(actor.sessionName ?? actor.sessionKey);
+          if (!actor.sessionKey || reportTo?.sessionKey !== actor.sessionKey)
+            throw new Error("Dispatching session changed. Pass an explicit --report-to destination.");
+        }
       } catch (error) {
         contractFail(
           "tasks dispatch",

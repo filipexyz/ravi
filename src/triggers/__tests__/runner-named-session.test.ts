@@ -568,6 +568,9 @@ it("keeps the subscription alive when one debounce lookup fails", async () => {
   } finally {
     getDb().exec("DROP TABLE temp.trigger_task_event_claims");
   }
+  emit(topic, { kind: "task.event", taskId: "task-1", event: { taskId: "task-1", id: 17, type: "task.dispatched" } });
+  await waitFor(() => dbGetTrigger(t.id)?.fireCount === 2, 2000);
+  expect(publishCalls).toHaveLength(2);
 });
 
 it("keeps a new dispatch ahead of a full batch of durable replays after restart", async () => {

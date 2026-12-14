@@ -650,6 +650,7 @@ export class TriggerRunner {
               try {
                 if (key && dbHasTriggerTaskEvent(trigger.id, key.taskId, key.id)) continue;
               } catch (error) {
+                this.recentEventFires.delete(dedupeKey);
                 log.error("Cannot check task event for trigger", { triggerId: trigger.id, ...key, error });
                 continue;
               }
