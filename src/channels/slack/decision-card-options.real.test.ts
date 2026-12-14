@@ -8,6 +8,7 @@ import { join } from "node:path";
 import {
   deferDecisionEdit,
   issuedDecisionEdit,
+  releaseDecisionEdit,
   reserveDecisionEdit,
   retryDecisionEdits,
 } from "./decision-edit-retry.js";
@@ -1647,6 +1648,42 @@ describe("one private decision in the thread, conversation and Home", () => {
     expect(JSON.stringify(edits)).not.toContain("actions");
     expect(states()[0]!.state).toBe("closed");
     expect(posts).toHaveLength(2);
+  });
+
+  it("N8 retires the verified disk generation despite a different process cache", () => {
+    const evidence = { id: "11111111-2222-4333-8444-555555555555", channel: "D123", ts: ROOT_TS };
+    const disk = reserveDecisionEdit(INSTANCE, INSTANCE, evidence)!;
+    const { dir, slot } = disk.reservation;
+    const parent = join(dir, slot);
+    renameSync(parent, parent + ".saved");
+    const cached = reserveDecisionEdit(INSTANCE, INSTANCE, { ...evidence, ts: "1713000105.123" })!;
+    expect(cached.reservation.slot).toBe(slot);
+    renameSync(parent, parent + ".cached");
+    renameSync(parent + ".saved", parent);
+    const verified = issuedDecisionEdit(INSTANCE, INSTANCE, disk.blockId, evidence.channel, evidence.ts)!;
+    expect(verified.name).toBe(disk.reservation.name);
+    deferDecisionEdit(verified);
+    const seen: string[] = [];
+    const tick = () =>
+      retryDecisionEdits(
+        scope,
+        () => true,
+        ({ ts }) => {
+          seen.push(ts);
+        },
+      );
+    tick();
+    tick();
+    expect(seen).toEqual([ROOT_TS]);
+    expect(existsSync(parent)).toBe(false);
+    renameSync(parent + ".cached", parent);
+    releaseDecisionEdit(verified);
+    expect(issuedDecisionEdit(INSTANCE, INSTANCE, cached.blockId, evidence.channel, "1713000105.123")).toBeDefined();
+    deferDecisionEdit(cached.reservation);
+    tick();
+    tick();
+    expect(seen).toEqual([ROOT_TS, "1713000105.123"]);
+    expect(existsSync(parent)).toBe(false);
   });
 
   it("reclaims an empty slot without touching a live verifier", () => {

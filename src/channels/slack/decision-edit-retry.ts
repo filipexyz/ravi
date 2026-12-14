@@ -154,7 +154,9 @@ function removeEmpty(dir: string) {
 export function releaseDecisionEdit(r: Slot) {
   const slots = cache.get(r.dir);
   const current = slots?.get(r.slot);
-  if (current && current.name !== r.name) return;
+  // Another process may have reused this slot. Remove only the exact
+  // generation on disk and never evict a different cached reservation.
+  const ownsCache = !current || current.name === r.name;
   try {
     removeEmpty(join(path(r), "pending"));
     removeEmpty(path(r));
@@ -165,14 +167,14 @@ export function releaseDecisionEdit(r: Slot) {
     if (code(error) !== "ENOENT") {
       // The observation is already committed. Retry only cleanup, even if the
       // pending marker was removed before the directory operation failed.
-      remember(r, "cleanup");
+      if (ownsCache) remember(r, "cleanup");
       logger.warn("Cannot release a private decision upgrade", {
         cause: error instanceof Error ? error.name : "unknown",
       });
       return;
     }
   }
-  slots?.delete(r.slot);
+  if (ownsCache) slots?.delete(r.slot);
   if (slots?.size === 0) cache.delete(r.dir);
 }
 
