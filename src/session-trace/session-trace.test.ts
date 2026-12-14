@@ -14,6 +14,7 @@ import {
 } from "./runtime-trace.js";
 import {
   getLatestSessionTurn,
+  getReviewEndEvent,
   listLatestSessionTurns,
   listRecentSessionNames,
   getSessionTraceBlob,
@@ -47,6 +48,25 @@ describe("session trace query", () => {
   afterEach(async () => {
     await cleanupIsolatedRaviState(stateDir);
     stateDir = null;
+  });
+
+  it("reads terminal review evidence for the bound request and lifetime only", () => {
+    const sessionKey = "agent:main:review-end";
+    for (const requestId of ["held", "sibling"]) {
+      recordSessionEvent({
+        sessionKey,
+        eventType: "review.start.ended",
+        eventGroup: "runtime",
+        timestamp: 101,
+        status: requestId === "held" ? "expired" : "obsolete",
+        payloadJson: { requestId },
+      });
+    }
+    expect(getReviewEndEvent(sessionKey, "held", 101)?.status).toBe("expired");
+    expect(getReviewEndEvent(sessionKey, "sibling", 100)?.status).toBe("obsolete");
+    expect(getReviewEndEvent(sessionKey, "held", 102)).toBeUndefined();
+    expect(getReviewEndEvent("another-child", "held", 100)).toBeUndefined();
+    expect(getReviewEndEvent(sessionKey, "missing", 100)).toBeUndefined();
   });
 
   it("retains the typed hold and category on a failed start without copying the raw pool response", () => {

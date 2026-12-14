@@ -115,6 +115,7 @@ import {
 import type { SlackThreadCardState } from "./thread-card.js";
 import {
   getLatestSessionTurn,
+  getReviewEndEvent,
   getSessionTurn,
   listLatestSessionTurns,
   listRecentSessionEventsByType,
@@ -476,10 +477,7 @@ function buildReviewLivenessPorts(
       return {
         lastActivityAt: row.last,
         startFailure:
-          reviewEndEvidence(
-            record.requestId,
-            listRecentSessionEventsByType(child, "review.start.ended", { limit: 1 })[0],
-          ) ??
+          reviewEndEvidence(record.requestId, getReviewEndEvent(child, record.requestId, record.createdAt)) ??
           (turn
             ? undefined
             : reviewStartFailure(listRecentSessionEventsByType(child, "runtime.start", { limit: 1 })[0])),

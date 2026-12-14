@@ -1,5 +1,5 @@
 import { describe, expect, it, mock } from "bun:test";
-import { reviewResumeDecision, type ReviewResumePorts } from "./review-resume.js";
+import { boundReview, sameReviewAttempt, reviewResumeDecision, type ReviewResumePorts } from "./review-resume.js";
 import { reviewThreadKey } from "./review-dispatch.js";
 
 const target = { repo: "o/r", pr: 1484, sha: "ddba6b8" + "a".repeat(33) };
@@ -20,6 +20,18 @@ function ports(over: Partial<ReviewResumePorts> = {}): ReviewResumePorts {
   };
 }
 describe("held review resume", () => {
+  it("coalesces only the persisted review with the same request, parent and child", () => {
+    expect(boundReview(start, ports())).toEqual(record);
+    expect(sameReviewAttempt(start, { ...start })).toBe(true);
+    for (const key of ["requestId", "parentSessionKey", "childSessionKey"] as const) {
+      const other = { ...start, [key]: "different" };
+      expect(sameReviewAttempt(start, other)).toBe(false);
+      expect(boundReview(other, ports())).toBeUndefined();
+    }
+    expect(
+      boundReview({ ...start, requestId: "manual" }, ports({ readThread: () => ({ ...record, requestId: "manual" }) })),
+    ).toBeUndefined();
+  });
   it("drops only the closed attempt and keeps a fresh request on the same PR", async () => {
     const read = mock(async () => null);
     expect(

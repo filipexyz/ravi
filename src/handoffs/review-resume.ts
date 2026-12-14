@@ -18,7 +18,7 @@ export interface HeldThreadStart {
 export type ReviewResumeDecision = "keep" | "obsolete" | "retry";
 
 /** Only the persisted runtime review can select a PR. Neither message text nor a session name is authority. */
-export function heldReviewState(start: HeldThreadStart, ports: ReviewResumePorts) {
+function boundThread(start: HeldThreadStart, ports: ReviewResumePorts) {
   const record = ports.readThread(start.requestId);
   if (
     !record ||
@@ -26,7 +26,27 @@ export function heldReviewState(start: HeldThreadStart, ports: ReviewResumePorts
     record.parentSessionKey !== start.parentSessionKey ||
     record.childSessionKey !== start.childSessionKey
   )
-    return "retry";
+    return;
+  return record;
+}
+
+export function boundReview(start: HeldThreadStart, ports: ReviewResumePorts) {
+  const record = boundThread(start, ports);
+  return record && isRuntimeReviewRecord(record, ports.requestIdForKey) ? record : undefined;
+}
+
+export function sameReviewAttempt(a: HeldThreadStart, b: HeldThreadStart | undefined): boolean {
+  return (
+    !!b &&
+    a.requestId === b.requestId &&
+    a.parentSessionKey === b.parentSessionKey &&
+    a.childSessionKey === b.childSessionKey
+  );
+}
+
+export function heldReviewState(start: HeldThreadStart, ports: ReviewResumePorts) {
+  const record = boundThread(start, ports);
+  if (!record) return "retry";
   if (!isRuntimeReviewRecord(record, ports.requestIdForKey)) return "keep";
   if (record.status === "closed" || record.status === "failed") return "obsolete";
   const target = reviewBriefTarget(record.initialPrompt ?? "");
