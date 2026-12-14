@@ -59,7 +59,15 @@ contract errors rethrow first, recognizable Console not-found failures map to
    `--execute` MAY remain as an unused compatibility no-op so existing scripts
    keep working. `pages create` and `pages publish` MUST dry-run (exit 3)
    until `--execute`. Public visibility on `ship`/`create`/`publish` is
-   allowed in the same call. `pages domains` MUST
+   allowed in the same call subject to the route's data requirements.
+   For each ship, check only the ids used by that route. Check explicit
+   `--uses` before any Console call and the merged kit list before upload.
+   Any `ravi.salas.*` id MUST require a route that requests a signed-in
+   Pages session (`private`, the default, or `protected_link`). Public,
+   password and any other mode without this guarantee MUST be refused.
+   `--members-best-effort` MAY override a public `ravi.bases.*` refusal only.
+   It MUST NOT override a Salas refusal, including on mixed routes.
+   `pages domains` MUST
    still default to dry-run and require `--execute` before credential, project
    or provider resolution. Its plan MUST contain only parsed identifiers,
    counts and presence metadata.
@@ -232,7 +240,7 @@ route.
 | Console site not found | `SITE_NOT_FOUND` + listing suggestedAction | 1 |
 | Console route not found | `ROUTE_NOT_FOUND` + listing suggestedAction | 1 |
 | braked write without `--execute` | `WRITE_REQUIRES_EXECUTE` + plan | 3 |
-| ship with `ravi.bases.*` (declared or kit-derived) on a public route | `LIVE_DATA_PUBLIC_ROUTE` | 2 |
+| ship on a public route with declared or kit-derived `ravi.salas.*`, or `ravi.bases.*` without the override | `LIVE_DATA_PUBLIC_ROUTE` | 2 |
 | page kit rejects the HTML (422) | `KIT_INVALID` + one issue per diagnostic | 2 |
 | page kit: only widgets with code and no passing audit | `KIT_WIDGET_UNAUDITED` + audit URL in `suggestedAction` | 2 |
 | Console without the page kit route | success + warning `KIT_UNAVAILABLE` | 0 |
