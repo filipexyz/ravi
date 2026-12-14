@@ -1,3 +1,4 @@
+import { activeQuotaWindow, beginQuotaEpisode, quotaEpisode } from "./credential-episode.js";
 import { RUNTIME_TREE_ENV } from "./runtime-tree.js";
 import {
   recordTurnPermissionDecisionTrace,
@@ -74,6 +75,7 @@ import { runtimeChannelsMatch, runtimeChatIdsOverlap, sourceMatchesChat } from "
 import { resolveSessionOutputTargetPreserving } from "./session-output-target.js";
 import { isObserverRuntimeSessionName } from "./session-pool.js";
 import {
+  readRuntimeCredentialSessionMetadata,
   isRuntimeCredentialSessionCompatible,
   resolveRuntimeCredentialAttemptBinding,
   serializeRuntimeCredentialAttemptBinding,
@@ -712,6 +714,17 @@ async function buildRuntimeStartRequestInternal(
       })
     : undefined;
   const effectiveModel = modelBroker?.model ?? model;
+  const previousSlot = readRuntimeCredentialSessionMetadata(storedRuntimeSessionParams);
+  const quotaOwner = { sessionKey: dbSessionKey, agentId: agent.id, runtimeProvider: runtimeProviderId, model };
+  const episode = modelBroker
+    ? null
+    : (quotaEpisode(quotaOwner) ??
+      (previousSlot?.runtimeProvider === runtimeProviderId &&
+      !previousSlot.modelBrokerId &&
+      activeQuotaWindow(previousSlot.credentialId)
+        ? beginQuotaEpisode(quotaOwner, previousSlot.credentialId)
+        : null));
+  if (episode) streamingSession.quotaEpisodeId = episode.episode;
   const credentialResolution = modelBroker
     ? {
         attemptBinding: buildRuntimeModelBrokerAttemptBinding(modelBroker, dbSessionKey),
@@ -721,6 +734,7 @@ async function buildRuntimeStartRequestInternal(
         managedPoolConfigured: true,
       }
     : await resolveRuntimeCredentialAttemptBinding({
+        ...(episode ? { recoveringQuota: true } : {}),
         runtimeProvider: runtimeProviderId,
         upstreamProvider,
         model,
@@ -729,7 +743,7 @@ async function buildRuntimeStartRequestInternal(
         sessionName,
         runId,
       });
-  if (!credentialResolution.attemptBinding && credentialResolution.managedPoolConfigured) {
+  if (!credentialResolution.attemptBinding && (episode || credentialResolution.managedPoolConfigured)) {
     const now = Date.now();
     throw new RuntimeCredentialUnavailableError({
       message: formatRuntimeCredentialResolutionFailure(runtimeProviderId, model, credentialResolution.rejected, {
@@ -737,13 +751,27 @@ async function buildRuntimeStartRequestInternal(
         agentId: agent.id,
       }),
       selection: {
+        ...(episode ? { recoveringQuota: true } : {}),
         runtimeProvider: runtimeProviderId,
         ...(upstreamProvider ? { upstreamProvider } : {}),
         ...(model ? { model } : {}),
         agentId: agent.id,
       },
       rejected: credentialResolution.rejected,
-      outage: describeRuntimeCredentialOutage(credentialResolution.rejected, getRuntimeCredentialHealth, now),
+      outage: {
+        ...describeRuntimeCredentialOutage(credentialResolution.rejected, getRuntimeCredentialHealth, now),
+        ...(episode
+          ? {
+              providerResetAt: credentialResolution.rejected
+                .flatMap(({ credentialId, reason }) => {
+                  if (reason !== "status:exhausted" && reason !== "status:cooldown") return [];
+                  const reset = activeQuotaWindow(credentialId, now)?.provider_reset;
+                  return reset && reset > now ? [reset] : [];
+                })
+                .sort((a, b) => a - b)[0],
+            }
+          : {}),
+      },
       now,
     });
   }
@@ -832,10 +860,9 @@ async function buildRuntimeStartRequestInternal(
     undefined,
     (skillId) => isSkillAuthorizedForAgent(agent.id, skillId, { capabilities: runtimeContext.capabilities }),
   );
-  const credentialCompatible = isRuntimeCredentialSessionCompatible(
-    storedRuntimeSessionParams,
-    credentialResolution.attemptBinding,
-  );
+  // Recovery never forks a parent or reuses a handle, even with matching compatibility keys.
+  const credentialCompatible =
+    !episode && isRuntimeCredentialSessionCompatible(storedRuntimeSessionParams, credentialResolution.attemptBinding);
   const canResumeCredentialSession = canResumeStoredSession && canResumeSkillSession && credentialCompatible;
   // Ordinary input is already in history. Bound input is saved only at yield,
   // so a matching earlier row belongs to a different delivery.
@@ -855,7 +882,7 @@ async function buildRuntimeStartRequestInternal(
   const { forkFromProviderSessionId, resumeProviderSessionId } = resolveRuntimeSessionContinuity({
     dbSessionKey,
     runtimeProviderId,
-    supportsSessionFork: runtimeCapabilities.supportsSessionFork,
+    supportsSessionFork: !episode && runtimeCapabilities.supportsSessionFork,
     supportsSessionResume: runtimeCapabilities.supportsSessionResume,
     storedProviderSessionId,
     canResumeStoredSession: canResumeCredentialSession,
@@ -1196,6 +1223,7 @@ async function buildRuntimeStartRequestInternal(
         input.deliverableMessages.length === 1 &&
         !firstMessage?.replay &&
         !firstMessage?.providerCapacityRetry &&
+        !firstMessage?.retainsInputCohort &&
         !turnPrompt._resumeStashedMessages &&
         !turnPrompt._daemonRestartResume
           ? resolvePersistedUserText(turnPrompt)
@@ -1395,7 +1423,10 @@ async function buildRuntimeStartRequestInternal(
       // message that comes back (a replay of an unfinished turn, a capacity retry) is not a new delivery.
       reopenThreadsForDeliveredInstructions(
         input.deliverableMessages
-          .filter((message) => message.replay !== true && message.providerCapacityRetry === undefined)
+          .filter(
+            (message) =>
+              !message.retainsInputCohort && message.replay !== true && message.providerCapacityRetry === undefined,
+          )
           .map((message) => message.launchPrompt),
       );
       const queuedTurnPrompt = findRuntimeTurnPrompt(input.deliverableMessages);

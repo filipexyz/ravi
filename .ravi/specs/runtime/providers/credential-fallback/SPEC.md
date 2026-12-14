@@ -479,6 +479,16 @@ The runtime host MUST NOT automatically re-run a turn after any provider tool st
 
 Provider overload and network transient failures SHOULD use normal retry/backoff policy, not credential exhaustion marking, unless provider data proves the credential/account is the constrained resource.
 
+### Account windows on live sessions
+
+A Claude subscription rejection for the five-hour or weekly window is an account quota failure. The host MUST distinguish it from shared capacity and ordinary HTTP throttling. A time in arbitrary prose, a healthy badge on another account or an incompatible session key alone grants no retry. A failed selection cannot fall through to process credentials during recovery.
+
+- The credential store records the observed account window separately from its own recheck time. A late success from an overlapping handle MUST NOT release the slot early. A window may retire an idle handle, never preempt an active turn, approval or process-bound work.
+- A managed local attempt can restart only after its failed terminal is durable and the host can prove the input stayed unchanged with no tool start or materialized output. Preserve the current input cohort and the original actor, destination, approval source and queued successors. A receipt of uncertain execution grants no replay.
+- Re-enter normal admission and selection. Only a healthy slot allowed by the same provider, upstream, model and work policy can serve the replacement. Never bypass profile isolation, authorization, explicit provider configuration or broker leases. Start a fresh provider session without resume or fork and use the existing bounded history recovery with its reset and visibility rules.
+- Scope the outage to the Ravi session, agent, provider and model. Claim one switch notice per generation for an eligible original conversation on replacement start. Use the existing credential wait and expiry deadline when selection fails. An observed failed child turn held for credentials uses its existing parent attention delivery and authority. Include the earliest known permitted provider reset in UTC, otherwise say the time is unknown. Do not repeat a failed-turn outcome for a held turn. A successful turn ends the episode. Rechecks do not extend the four-hour retention of the original request.
+- Automatic reviewer admission, its pre-first-turn hold, owner pause, request validation, head check and expiration remain governed by sessions/handoffs. An outage cannot choose a replacement reviewer.
+
 ### Transient capacity within one logical turn
 
 - Capacity retry MUST require structured HTTP `429`/`503`/`529` or an allowlisted provider capacity/rate-limit code. Quota, billing, authentication, ordinary `400`, assistant text and tool result bodies MUST NOT activate this path. A legacy native capacity sentence MAY be normalized only by its provider adapter at a real error-envelope boundary using an exact signature.

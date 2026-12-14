@@ -33,6 +33,8 @@ export interface RuntimeCredentialOutage {
   since?: number;
   /** Earliest time a rejected credential's usage window or cooldown ends. */
   nextRecheckAt?: number;
+  /** Only provider evidence, never a synthetic recheck. */
+  providerResetAt?: number;
 }
 
 export interface RejectedRuntimeCredential {
@@ -50,7 +52,7 @@ export interface RuntimeCredentialHealthView {
 /** The selection fields needed to ask the pool again later for the same request. */
 export type RuntimeCredentialWaitSelection = Pick<
   RuntimeCredentialSelectionRequest,
-  "runtimeProvider" | "upstreamProvider" | "model" | "agentId" | "taskProfile"
+  "runtimeProvider" | "upstreamProvider" | "model" | "agentId" | "taskProfile" | "recoveringQuota"
 >;
 
 const TIME_BOUND_KINDS = new Set<RuntimeCredentialOutageKind>(["usage_limit", "cooldown"]);

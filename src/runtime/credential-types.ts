@@ -166,6 +166,8 @@ export interface RuntimeCredentialLimitPressure {
 }
 
 export interface RuntimeCredentialSelectionRequest {
+  /** Host-only restriction during recovery. This can only narrow the pool. */
+  recoveringQuota?: boolean;
   runtimeProvider: RuntimeProviderId;
   upstreamProvider?: string;
   model?: string;

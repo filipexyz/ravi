@@ -960,7 +960,7 @@ describe("runtime session trace instrumentation", () => {
   });
 
   for (const child of [false, true]) {
-    for (const gate of ["compatible", "skill", "credential", "reset", "missing", "provider"] as const) {
+    for (const gate of ["compatible", "skill", "credential", "quota", "reset", "missing", "provider"] as const) {
       it(`cold start after idle eviction preserves context (${child ? "child" : "root"}, ${gate})`, async () => {
         const sessionKey = child ? `${SESSION_KEY}:thread:continuity` : SESSION_KEY;
         const sessionName = child ? "cold-child" : SESSION_NAME;
@@ -975,7 +975,7 @@ describe("runtime session trace instrumentation", () => {
         const params = {
           sessionId: "previous-provider-session",
           skillVisibility: gate === "skill" ? makeSkillVisibility("advertised") : makeRaviTaskSkillVisibility(),
-          ...(gate === "credential"
+          ...(gate === "credential" || gate === "quota"
             ? {
                 runtimeCredential: {
                   credentialId: "previous-account",
@@ -1009,6 +1009,35 @@ describe("runtime session trace instrumentation", () => {
           expect(live.has(sessionName)).toBe(false);
           expect(getSession(sessionKey)?.providerSessionId).toBe("previous-provider-session");
 
+          if (gate === "quota") {
+            seedRuntimeCredentialAttempt("previous-account");
+            recordRuntimeCredentialFailure("previous-account", {
+              runtimeProvider: PROVIDER,
+              kind: "quota_exhausted",
+              scope: "account",
+              confidence: "high",
+              retryableByCredential: true,
+              source: "sdk-error",
+              resetAt: Date.now() + 60_000,
+            });
+            createRuntimeCredential({
+              id: "peer",
+              label: "Peer",
+              runtimeProvider: PROVIDER,
+              agentAllowlist: [AGENT_ID],
+              modelAllowlist: [MODEL],
+              bindings: [
+                {
+                  sourceKind: "provider-profile",
+                  targetKind: "auth-profile",
+                  targetName: "profile",
+                  secretRef: "file:/fixture",
+                  sensitive: true,
+                  remoteForward: false,
+                },
+              ],
+            });
+          }
           if (gate === "reset") resetSession(sessionKey);
           if (gate === "missing") clearProviderSession(sessionKey);
           const prompt = { prompt: "pode implementar" };
@@ -1066,6 +1095,7 @@ describe("runtime session trace instrumentation", () => {
             expect(content).toContain("pode implementar");
             expect(content).not.toContain("NEVER IMPORT OTHER SESSION CONTEXT");
             expect(runtimeRequest.forkSession).toBeUndefined();
+            if (gate === "quota") expect(streaming.quotaEpisodeId).toBeTruthy();
             if (gate === "compatible") {
               expect(runtimeRequest.resume).toBe("previous-provider-session");
               expect(content).not.toContain("Runtime Context Recovery");
@@ -1089,6 +1119,7 @@ describe("runtime session trace instrumentation", () => {
                 reason: {
                   skill: "skill_visibility_changed",
                   credential: "credential_changed",
+                  quota: "credential_changed",
                   missing: "missing_provider_session",
                   provider: "provider_mismatch",
                 }[gate],
@@ -8321,6 +8352,48 @@ describe("runtime session trace instrumentation", () => {
     expect(stashedMessages.size).toBe(0);
     expect(restarts).toEqual([]);
   });
+
+  it.each(["safe", "tool", "mutated", "uncertain"] as const)(
+    "account quota restarts only the safe cohort (%s)",
+    async (mode) => {
+      const messages = ["original", "successor"].map((prompt) =>
+        createQueuedRuntimeUserMessage({ prompt, deliveryBarrier: "after_response", source, _agentId: AGENT_ID }),
+      );
+      const streaming = makeStreamingSession({
+        pendingMessages: messages,
+        currentTurnPendingIds: [messages[0]!.pendingId!],
+        currentRuntimeCredential: seedRuntimeCredentialAttempt("rcred_quota_recovery"),
+        toolEffectFence: mode === "uncertain" ? "provider_event_only" : "host_write_ahead",
+      });
+      seedAdapterTrace(streaming, "quota-turn");
+      streaming.currentTurnToolStarted = mode === "tool";
+      streaming.currentTurnInputMutated = mode === "mutated";
+      const stash = new Map<string, RuntimeUserMessage[]>();
+      const restarts: string[] = [];
+      await runTraceLoop(
+        streaming,
+        makeRuntimeSession([
+          { type: "turn.failed", error: "account exhausted", rawEvent: { status: 429, code: "insufficient_quota" } },
+        ]),
+        {
+          stashedMessages: stash,
+          restartStashedSession: async ({ reason }) => {
+            restarts.push(reason);
+          },
+        },
+      );
+      if (mode === "safe") {
+        expect(restarts).toEqual(["runtime_credential_quota_exhausted"]);
+        expect(stash.get(SESSION_NAME)?.map((m) => [m.message.content, m.retainsInputCohort])).toEqual([
+          ["original", true],
+          ["successor", undefined],
+        ]);
+      } else {
+        expect(restarts).not.toContain("runtime_credential_quota_exhausted");
+        expect(stash.get(SESSION_NAME)?.some((m) => m.message.content === "original") ?? false).toBe(false);
+      }
+    },
+  );
 
   it("stashes the current turn and restarts after authentication failure before tools", async () => {
     const queued = createQueuedRuntimeUserMessage({

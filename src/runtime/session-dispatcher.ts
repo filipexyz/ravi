@@ -1,3 +1,4 @@
+import { activeQuotaWindow, beginQuotaEpisode } from "./credential-episode.js";
 import {
   isRuntimeSessionServing,
   RuntimeStartCapacityError,
@@ -86,6 +87,7 @@ import { appHookContinuityOf } from "./compaction-epoch.js";
 import { resolveRuntimeContext, revokeAgentRuntimeContextsForSession } from "./context-registry.js";
 import type { RuntimeCrashRecoveryCoordinator } from "./crash-recovery.js";
 import { selectRuntimeCredential } from "./credential-pool.js";
+import { previewRuntimeCredentialResolution } from "./credential-resolver.js";
 import { refreshRuntimeCredentialPool } from "./credential-refresh.js";
 import type { RuntimeCredentialWaitSelection } from "./credential-unavailable.js";
 import {
@@ -370,6 +372,8 @@ export class RuntimeSessionDispatcher {
           // database. A provider hook registered later (OAuth refresh) would run
           // here once per held session per recheck; gate it before adding one.
           await refreshRuntimeCredentialPool({ ...selection, reason: "preselect" });
+          // A healthy badge does not prove that a start can bind the slot.
+          if (selection.recoveringQuota) return previewRuntimeCredentialResolution(selection).selected !== null;
           return selectRuntimeCredential(selection).credential !== null;
         }),
       // The failed start already gave its slot back, so the resume goes through
@@ -1829,8 +1833,34 @@ export class RuntimeSessionDispatcher {
       }
       const retireForRuntimeIdentityChange = (live: RuntimeHostStreamingSession): boolean => {
         if (this.streamingSessions.get(sessionName) !== live || live.done) return false;
-        if (live.agentId === agent.id && live.queryHandle.provider === requestedProvider) return false;
-        const restartReason = live.agentId !== agent.id ? "agent_change" : "provider_change";
+        let restartReason = live.agentId !== agent.id ? "agent_change" : "provider_change";
+        if (live.agentId === agent.id && live.queryHandle.provider === requestedProvider) {
+          // A sibling session can use up a shared account. Retire only a fully
+          // idle handle; active input, approvals and in-flight tools keep ownership.
+          const slot = live.currentRuntimeCredential;
+          if (
+            !slot ||
+            slot.authMethod === "model-broker" ||
+            !sessionEntry ||
+            !this.isReclaimableForStart(sessionName, live) ||
+            live.pendingAbort ||
+            turnHasOpenApprovalRequest(sessionName, live) ||
+            live.currentTurnPendingIds?.length ||
+            live.currentCrashRecoveryAttemptId ||
+            !activeQuotaWindow(slot.credentialId) ||
+            !beginQuotaEpisode(
+              {
+                sessionKey: sessionEntry.sessionKey,
+                agentId: agent.id,
+                runtimeProvider: requestedProvider,
+                model: live.currentModel,
+              },
+              slot.credentialId,
+            )
+          )
+            return false;
+          restartReason = "runtime_credential_limit";
+        }
         log.info("Streaming: restarting session after runtime identity change", {
           sessionName,
           reason: restartReason,
@@ -4835,6 +4865,12 @@ export function buildStashedRestartPrompt(messages: RuntimeUserMessage[]): Runti
     return null;
   }
 
+  // Retried work has its own envelope. A later sender must not choose its
+  // destination, approval source, agent or model. The actual stash stays intact.
+  if (messages[0]?.retainsInputCohort && messages.length > 1) {
+    const end = messages.findIndex((message) => !message.retainsInputCohort);
+    if (end > 0) messages = messages.slice(0, end);
+  }
   const launchPrompts = messages
     .map((message) => message.launchPrompt)
     .filter((prompt): prompt is RuntimeLaunchPrompt => Boolean(prompt));

@@ -97,7 +97,15 @@ export function classifyRuntimeCredentialFailure(
   const message = input.message?.trim();
   const text = `${providerCode ?? ""} ${providerType ?? ""} ${message ?? ""}`.toLowerCase();
   const retryAfterMs = parseRetryAfterMs(headers["retry-after"]);
-  const classified = classifyKind({ status, providerCode, providerType, text, provider: input.runtimeProvider });
+  const classified = classifyKind({
+    status,
+    providerCode,
+    providerType,
+    text,
+    provider: input.runtimeProvider,
+    rejectedWindow: input.limitType,
+    message,
+  });
   // Reset evidence, strongest first: the provider's structured limit event,
   // response headers, then the reset time written in the provider notice. The
   // notice is read only for limit failures, so an unrelated error that happens
@@ -176,6 +184,8 @@ function classifyKind(input: {
   providerType?: string;
   text: string;
   provider?: RuntimeProviderId;
+  rejectedWindow?: string;
+  message?: string;
 }): {
   kind: RuntimeCredentialFailureKind;
   confidence: RuntimeCredentialFailureConfidence;
@@ -208,6 +218,24 @@ function classifyKind(input: {
     text.includes("insufficient balance")
   ) {
     return { kind: "billing_blocked", confidence: "high", scope: "account" };
+  }
+  // An SDK rejection for a subscription window is not a short capacity spike.
+  // Only match the provider notice itself, not quoted examples in diagnostics.
+  if (
+    input.provider === "claude" &&
+    (input.status === undefined || input.status === 429) &&
+    (!code || TRANSIENT_RATE_LIMIT_CODES.has(code)) &&
+    !text.includes("shared capacity") &&
+    (input.rejectedWindow === "five_hour" ||
+      input.rejectedWindow === "seven_day" ||
+      /^(?:Claude provider error \((?:rate_limit(?:_error)?|http_429)\):\s*)?you['’]ve hit your 5-hour limit(?:\s*·\s*resets?\b|$)/i.test(
+        input.message ?? "",
+      ))
+  ) {
+    return { kind: "quota_exhausted", confidence: "high", scope: "account" };
+  }
+  if ((input.status === 429 || (code && TRANSIENT_RATE_LIMIT_CODES.has(code))) && text.includes("shared capacity")) {
+    return { kind: "rate_limited", confidence: "high", scope: "provider" };
   }
   if (
     code === "insufficient_quota" ||

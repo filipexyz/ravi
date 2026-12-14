@@ -1,3 +1,17 @@
+import { closeRouterDb } from "../router/router-db.js";
+import {
+  activeQuotaWindow,
+  acknowledgeQuotaParent,
+  beginQuotaEpisode,
+  claimQuotaSwitch,
+  finishQuotaEpisode,
+  heldQuotaNotice,
+  markQuotaHeld,
+  quotaEpisode,
+} from "./credential-episode.js";
+import { decideProviderCapacityRetry } from "./provider-capacity-retry.js";
+import { resolveRuntimeCredentialAttemptBinding } from "./credential-resolver.js";
+import { recordRuntimeCredentialSuccess } from "./credential-store.js";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { readClaudeRateLimitRejection } from "./claude-provider.js";
@@ -113,6 +127,18 @@ describe("classifier reset evidence", () => {
       ...input,
     });
 
+  it("requires provider evidence for a Claude window and keeps unrelated failures out", () => {
+    const message = "You've hit your 5-hour limit · resets 8:30pm (America/Sao_Paulo)";
+    expect(classify({ message }).kind).toBe("quota_exhausted");
+    expect(classify({ message: "rate limited", limitType: "five_hour", resetAt: SAO_PAULO_14H }).kind).toBe(
+      "quota_exhausted",
+    );
+    expect(classify({ message: "example: " + message }).kind).toBe("rate_limited");
+    expect(classify({ message, runtimeProvider: "other" }).kind).toBe("rate_limited");
+    expect(classify({ message, providerCode: "authentication_error" }).kind).toBe("auth_invalid");
+    expect(classify({ message: "shared capacity", limitType: "five_hour" }).scope).toBe("provider");
+  });
+
   it("takes the reset from the notice text when no event arrived", () => {
     const signal = classify({});
     expect(signal.kind).toBe("quota_exhausted");
@@ -174,6 +200,100 @@ describe("exhausted Claude credential recovers at the real reset", () => {
   afterEach(async () => {
     await cleanupIsolatedRaviState(stateDir);
     stateDir = null;
+  });
+
+  const observed = Date.parse("2026-12-14T21:22:00Z");
+  const reset = Date.parse("2026-12-14T23:30:00Z");
+  const owner = { sessionKey: "child", agentId: "example", runtimeProvider: "claude" as const, model: "opus" };
+  const exhausted = (id: string) => {
+    const signal = classifyRuntimeCredentialFailure({
+      runtimeProvider: "claude",
+      providerCode: "rate_limit",
+      credentialId: id,
+      now: observed,
+      message: "Claude provider error (rate_limit): You've hit your 5-hour limit · resets 8:30pm (America/Sao_Paulo)",
+    });
+    expect(signal).toMatchObject({ kind: "quota_exhausted", scope: "account", resetAt: reset });
+    expect(decideProviderCapacityRetry({ signal, now: observed }).action).toBe("not_capacity");
+    recordRuntimeCredentialFailure(id, signal, observed);
+  };
+
+  it("selects a healthy authorized peer only, keeps the outage through a restart and expires at the provider reset", async () => {
+    createRuntimeCredential(claudeCredential("primary"));
+    for (const [label, policy] of Object.entries({
+      owner: { agentAllowlist: ["other"] },
+      model: { modelDenylist: ["opus"] },
+      profile: { taskProfileAllowlist: ["different"] },
+      upstream: { upstreamProvider: "other" },
+      disabled: { enabled: false },
+      unknown: { status: "unknown" as const },
+      provider: { runtimeProvider: "other" },
+    }))
+      createRuntimeCredential({ ...claudeCredential(label), priority: 100, ...policy });
+    exhausted("primary");
+    recordRuntimeCredentialSuccess("primary", observed + 1);
+    expect(activeQuotaWindow("primary", observed + 1)?.provider_reset).toBe(reset);
+    const begin = beginQuotaEpisode(owner, "primary", "physical-1", observed)!;
+    const selection = {
+      ...owner,
+      recoveringQuota: true,
+      upstreamProvider: "anthropic",
+      now: observed + 5,
+      refreshPool: false,
+      env: { RAVI_TEST_CLAUDE_TOKEN: "fixture" },
+    };
+    expect((await resolveRuntimeCredentialAttemptBinding(selection)).selected).toBeNull();
+    createRuntimeCredential(claudeCredential("peer"));
+    expect((await resolveRuntimeCredentialAttemptBinding(selection)).selected?.id).toBe("peer");
+    expect(claimQuotaSwitch(begin.episode, "primary", observed)).toBe(false);
+    const claims = await Promise.all(
+      Array.from({ length: 8 }, async () => claimQuotaSwitch(begin.episode, "peer", observed + 10)),
+    );
+    expect(claims.filter(Boolean)).toHaveLength(1);
+    closeRouterDb();
+    expect(quotaEpisode(owner, observed + 20)?.episode).toBe(begin.episode);
+    expect(claimQuotaSwitch(begin.episode, "peer", observed + 20)).toBe(false);
+    expect(quotaEpisode({ ...owner, agentId: "other" }, observed)).toBeNull();
+    expect(quotaEpisode({ ...owner, model: "other" }, observed)).toBeNull();
+    exhausted("peer");
+    expect((await resolveRuntimeCredentialAttemptBinding(selection)).selected).toBeNull();
+    const next = beginQuotaEpisode(owner, "peer", "physical-2", observed + 30)!;
+    expect(next.episode).toBe(begin.episode);
+    markQuotaHeld(next.episode, reset);
+    expect(heldQuotaNotice(owner.sessionKey, "physical-1", observed + 31)).toBeUndefined();
+    expect(heldQuotaNotice(owner.sessionKey, "physical-2", observed + 31)?.text).toContain("23:30 UTC");
+    acknowledgeQuotaParent(next.episode);
+    closeRouterDb();
+    expect(heldQuotaNotice(owner.sessionKey, "physical-2", observed + 32)?.notified).toBe(true);
+    expect(activeQuotaWindow("peer", reset - 1)).toBeTruthy();
+    expect(activeQuotaWindow("peer", reset)).toBeNull();
+    await refreshRuntimeCredentialPool({ ...owner, upstreamProvider: "anthropic", reason: "preselect", now: reset });
+    expect((await resolveRuntimeCredentialAttemptBinding({ ...selection, now: reset })).selected).toBeTruthy();
+    finishQuotaEpisode(next.episode);
+    expect(quotaEpisode(owner, reset)).toBeNull();
+  });
+
+  it("keeps shared pressure on the capacity path and never presents the recheck as a reset", () => {
+    createRuntimeCredential(claudeCredential("primary"));
+    const shared = classifyRuntimeCredentialFailure({
+      runtimeProvider: "claude",
+      httpStatus: 429,
+      message: "shared capacity",
+    });
+    expect(decideProviderCapacityRetry({ signal: shared, now: observed }).action).toBe("retry");
+    recordRuntimeCredentialFailure("primary", shared, observed);
+    expect(beginQuotaEpisode(owner, "primary", "t", observed)).toBeNull();
+    const noTime = classifyRuntimeCredentialFailure({ runtimeProvider: "claude", providerCode: "quota_exhausted" });
+    recordRuntimeCredentialFailure("primary", noTime, observed);
+    const first = beginQuotaEpisode(owner, "primary", "t", observed)!;
+    markQuotaHeld(first.episode, undefined);
+    expect(heldQuotaNotice(owner.sessionKey, "t", observed)?.text).toContain("Sem horário confirmado");
+    expect(heldQuotaNotice(owner.sessionKey, "t", observed + 4 * HOUR)).toBeUndefined();
+    finishQuotaEpisode(first.episode);
+    const second = beginQuotaEpisode(owner, "primary", "new", observed + 100)!;
+    expect(second.episode).not.toBe(first.episode);
+    finishQuotaEpisode(first.episode);
+    expect(claimQuotaSwitch(second.episode, "peer", observed + 100)).toBe(true);
   });
 
   it("stays out of the pool until 14:00 and comes back by itself at 14:00", async () => {

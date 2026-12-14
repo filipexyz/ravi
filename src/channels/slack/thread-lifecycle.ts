@@ -1,3 +1,4 @@
+import { acknowledgeQuotaParent, heldQuotaNotice } from "../../runtime/credential-episode.js";
 import { slackThreadRuntimeLabel, reconcileQueuedRoots, rootIssueFor } from "./thread-root.js";
 import type { RootIssue } from "../../threads/root-outcome.js";
 export { slackThreadRuntimeLabel } from "./thread-root.js";
@@ -799,11 +800,19 @@ async function reconcileThreadTurnHealth(dependencies: SlackThreadLifecycleDepen
         finishThreadTurnNotice(requestId, claimId, true, dependencies.now?.() ?? Date.now());
         continue;
       }
+      // Same durable claim, parent authority and frozen payload as every
+      // other attention notice. A retained request is not a dead turn.
+      const quotaWait =
+        health.reason === "failed" ? heldQuotaNotice(record.childSessionKey, health.turnId, now) : undefined;
+      if (quotaWait?.notified) {
+        finishThreadTurnNotice(requestId, claimId, true, dependencies.now?.() ?? Date.now());
+        continue;
+      }
       const description = {
         no_signal: "Sem sinal do turno há pelo menos 15 minutos. Isso não comprova morte do provider.",
         no_reply: "O turno terminou sem resposta final nem silêncio intencional.",
         owner_lost: "O turno ficou sem dono válido: lease da tentativa ou do runtime expirado/encerrado.",
-        failed: failed?.text ?? "O turno registrou falha ou timeout.",
+        failed: quotaWait?.text ?? failed?.text ?? "O turno registrou falha ou timeout.",
       }[health.reason!];
       await publishChannelSessionPrompt(
         {
@@ -845,7 +854,8 @@ async function reconcileThreadTurnHealth(dependencies: SlackThreadLifecycleDepen
       // Before the claim is finished, so a failed hand-off fails the claim and the next pass retries both: the
       // parent notice is frozen under its message id and the thread job is keyed by the turn, so a retry sends
       // neither twice.
-      await publishThreadOutcome(record, health.turnId, health.reason!, failed, dependencies);
+      if (quotaWait) acknowledgeQuotaParent(quotaWait.episode);
+      else await publishThreadOutcome(record, health.turnId, health.reason!, failed, dependencies);
       finishThreadTurnNotice(requestId, claimId, true, dependencies.now?.() ?? Date.now());
     } catch (error) {
       failures++;

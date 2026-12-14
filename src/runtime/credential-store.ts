@@ -222,6 +222,16 @@ export function ensureRuntimeCredentialTables(): void {
     );
     CREATE INDEX IF NOT EXISTS idx_runtime_credential_attempts_credential ON runtime_credential_attempts(credential_id, started_at DESC);
 
+    CREATE TABLE IF NOT EXISTS runtime_credential_windows (
+      credential_id TEXT PRIMARY KEY REFERENCES runtime_credentials(id) ON DELETE CASCADE,
+      until_ms INTEGER NOT NULL, provider_reset INTEGER
+    );
+    CREATE TABLE IF NOT EXISTS runtime_credential_episodes (
+      session_key TEXT PRIMARY KEY, agent_id TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL,
+      episode TEXT NOT NULL, turn_id TEXT, first_slot TEXT NOT NULL,
+      expires_at INTEGER NOT NULL, switched INTEGER NOT NULL DEFAULT 0, held INTEGER NOT NULL DEFAULT 0,
+      provider_reset INTEGER, parent_notified INTEGER NOT NULL DEFAULT 0
+    );
     CREATE TABLE IF NOT EXISTS runtime_provider_health (
       id TEXT PRIMARY KEY,
       runtime_provider TEXT NOT NULL,
@@ -574,6 +584,7 @@ export function resetRuntimeCredentialHealth(id: string): RuntimeCredentialHealt
     (db) => {
       const existing = db.prepare("SELECT id FROM runtime_credentials WHERE id = ?").get(id);
       if (!existing) throw new Error(`Runtime credential not found: ${id}`);
+      db.run("DELETE FROM runtime_credential_windows WHERE credential_id=?", [id]);
       db.prepare(
         `
         UPDATE runtime_credentials
@@ -800,6 +811,11 @@ export function recordRuntimeCredentialSuccess(
     (db) => {
       const existing = db.prepare("SELECT id FROM runtime_credentials WHERE id = ?").get(credentialId);
       if (!existing) throw new Error(`Runtime credential not found: ${credentialId}`);
+      // A late success from a different handle cannot erase an active account limit.
+      if (
+        db.query("SELECT 1 FROM runtime_credential_windows WHERE credential_id=? AND until_ms>?").get(credentialId, now)
+      )
+        return;
       db.prepare(
         `
         UPDATE runtime_credentials
@@ -844,7 +860,7 @@ export function recordRuntimeCredentialFailure(
   const credential = getRuntimeCredential(credentialId);
   if (!credential) throw new Error(`Runtime credential not found: ${credentialId}`);
   const nextStatus = statusForFailure(credential, signal);
-  const cooldownUntil = cooldownUntilForFailure(signal, now);
+  const cooldownUntil = signal.scope === "provider" ? undefined : cooldownUntilForFailure(signal, now);
   const providerHealth = providerHealthForSignal(signal, now);
 
   executeWrite(
@@ -898,6 +914,23 @@ export function recordRuntimeCredentialFailure(
         now,
       );
 
+      db.run("DELETE FROM runtime_credential_windows WHERE credential_id=?", [credentialId]);
+      // Only a proven account/credential constraint permits an automatic slot change.
+      // The synthetic hourly recheck is never the provider's promised reset.
+      if (
+        signal.confidence === "high" &&
+        (signal.scope === "account" || signal.scope === "credential") &&
+        (signal.kind === "quota_exhausted" || signal.kind === "rate_limited") &&
+        cooldownUntil !== undefined &&
+        cooldownUntil > now &&
+        signal.retryableByCredential
+      ) {
+        db.run(
+          `INSERT OR REPLACE INTO runtime_credential_windows(credential_id,until_ms,provider_reset)
+                VALUES(?,?,?)`,
+          [credentialId, cooldownUntil, signal.resetAt ?? null],
+        );
+      }
       if (providerHealth) {
         db.prepare(
           `
@@ -1160,7 +1193,7 @@ function statusForFailure(
   signal: RuntimeCredentialFailureSignal,
 ): RuntimeCredentialStatus {
   if (!credential.enabled) return "disabled";
-  if (signal.kind === "rate_limited") return "cooldown";
+  if (signal.kind === "rate_limited" && signal.scope !== "provider") return "cooldown";
   if (signal.kind === "quota_exhausted" || signal.kind === "billing_blocked") return "exhausted";
   if (signal.kind === "auth_invalid") return credential.authMethod?.includes("oauth") ? "needs_reauth" : "invalid";
   if (signal.kind === "permission_denied")
