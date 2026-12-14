@@ -61,6 +61,10 @@ describe("--at time zone", () => {
     expect(parseDateTime("2026-12-15T02:00")).toBe(new Date("2026-12-15T02:00").getTime());
   });
 
+  it("does not validate --tz when an explicit offset makes it irrelevant", () => {
+    expect(parseDateTime("2026-12-15T02:00:00Z", "Mars/Olympus")).toBe(Date.parse("2026-12-15T02:00:00Z"));
+  });
+
   it("refuses an unknown timezone and an impossible time", () => {
     expect(() => parseDateTime("2026-12-15T02:00", "Mars/Olympus")).toThrow("Invalid timezone: Mars/Olympus");
     expect(() => parseDateTime("2026-13-45T02:00", "UTC")).toThrow("Invalid date/time format");

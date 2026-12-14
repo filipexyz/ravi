@@ -751,7 +751,7 @@ export class CronCommands {
     @Option({
       flags: "--at <datetime>",
       description:
-        "One-shot time (e.g., 2025-02-01T15:00). Without an offset it is read in --tz, or in this machine's timezone when --tz is absent; an explicit offset (Z, -03:00) always wins",
+        "One-shot time (e.g., 2025-02-01T15:00). Without an offset it is read in --tz, or, when --tz is absent, in the timezone of the process running the command (the gateway host for a gateway call); an explicit offset (Z, -03:00) always wins",
     })
     at?: string,
     @Option({
@@ -875,11 +875,10 @@ export class CronCommands {
           : undefined;
     if (ignoredTzReason) {
       const warning = `Warning: ${ignoredTzReason}`;
-      if (asJson) {
-        warnings.push(warning);
-      } else {
-        console.log(warning);
-      }
+      // Always part of the returned warnings: a gateway caller never sets the
+      // presentation flag, so only the local printing depends on it.
+      warnings.push(warning);
+      if (!asJson) console.log(warning);
     }
 
     // Use default timezone for cron if not specified

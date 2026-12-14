@@ -71608,7 +71608,7 @@ public enum RaviSchemas {
         "type": "string"
       },
       "at": {
-        "description": "One-shot time (e.g., 2025-02-01T15:00). Without an offset it is read in --tz, or in this machine's timezone when --tz is absent; an explicit offset (Z, -03:00) always wins",
+        "description": "One-shot time (e.g., 2025-02-01T15:00). Without an offset it is read in --tz, or, when --tz is absent, in the timezone of the process running the command (the gateway host for a gateway call); an explicit offset (Z, -03:00) always wins",
         "type": "string"
       },
       "cron": {

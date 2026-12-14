@@ -380,6 +380,39 @@ describe("CronCommands --json", () => {
     );
   });
 
+  it("returns the --tz warning to a gateway caller that sets no presentation flag, printing it once", async () => {
+    const run = async (at: string, tz: string) => {
+      const lines: string[] = [];
+      const originalLog = console.log;
+      console.log = (...args: unknown[]) => {
+        lines.push(args.map((arg) => String(arg)).join(" "));
+      };
+      try {
+        const result = (await new CronCommands().add(
+          "Tz gateway",
+          undefined,
+          undefined,
+          at,
+          tz,
+          undefined,
+          "echo ok",
+        )) as { warnings: string[] };
+        return { warnings: result.warnings, lines };
+      } finally {
+        console.log = originalLog;
+      }
+    };
+
+    for (const at of ["2026-12-15T02:00:00Z", "2026-12-15T02:00:00-03:00"]) {
+      const { warnings, lines } = await run(at, "America/Sao_Paulo");
+      expect(warnings.filter((w) => w.includes("explicit offset"))).toHaveLength(1);
+      expect(lines.filter((l) => l.includes("explicit offset"))).toHaveLength(1);
+    }
+    const control = await run("2026-12-15T02:00", "America/Sao_Paulo");
+    expect(control.warnings.join(" ")).not.toContain("--tz");
+    expect(control.lines.join(" ")).not.toContain("--tz");
+  });
+
   it("rejects shell jobs that also provide an agent message", async () => {
     await expect(
       new CronCommands().add("Bad", undefined, "30m", undefined, undefined, "hello", "echo no"),
