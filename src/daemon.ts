@@ -30,7 +30,8 @@ import { createGateway } from "./gateway.js";
 import { createRecordingOmniSender, OmniSender, OmniConsumer, createStubOmniConsumer } from "./omni/index.js";
 
 import { loadConfig } from "./utils/config.js";
-import { connectNats, closeNats } from "./nats.js";
+import { connectNats, closeNats, nats } from "./nats.js";
+import { startChatCreatedEvents } from "./chats/created-event.js";
 import { configStore } from "./config-store.js";
 import { logger } from "./utils/logger.js";
 import {
@@ -613,6 +614,7 @@ export async function startDaemon() {
   const natsUrl = process.env.NATS_URL || "nats://127.0.0.1:4222";
   log.info("Connecting to NATS...", { natsUrl: redactNatsUrl(natsUrl) });
   await connectNats(natsUrl, { explicit: true, role: "daemon" });
+  startChatCreatedEvents((topic, payload) => nats.emit(topic, payload));
   await checkNatsExposureAtBoot(natsUrl);
   setChannelBackendEgressRequesterForRuntime(createChannelBackendEgressRequester());
 

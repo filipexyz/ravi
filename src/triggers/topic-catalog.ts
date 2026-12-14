@@ -600,6 +600,33 @@ const TOPICS: readonly TriggerTopicCatalogEntry[] = [
     examples: ['ravi triggers add "Pending chat" --topic "ravi.chats.pending" --message "..."'],
   },
   {
+    id: "chats.created",
+    category: "approval",
+    pattern: "ravi.chats.created",
+    title: "Chat created",
+    description:
+      "A group, room or channel chat was created for the first time, on any channel, whatever its route or group policy. Not emitted for DMs or thread chats.",
+    payload: '{ type: "chat", chatId, channel, instanceId, platformChatId, chatType, title? }',
+    schema: {
+      version: 1,
+      fields: [
+        { path: "type", type: "string", required: true, description: 'Always "chat".' },
+        { path: "chatId", type: "string", required: true, description: "Canonical chat id (chat_<hex>)." },
+        { path: "channel", type: "string", required: true, description: "Channel type." },
+        { path: "instanceId", type: "string", required: true, description: "Channel account or instance id." },
+        { path: "platformChatId", type: "string", required: true, description: "The provider's id of the chat." },
+        { path: "chatType", type: "string", required: true, description: "group, room or channel." },
+        { path: "title", type: "string", description: "Group/chat title when known at creation." },
+      ],
+    },
+    examples: [
+      'ravi triggers add "New group" --topic "ravi.chats.created" --filter \'data.chatType == "group"\' --message "..."',
+    ],
+    notes: [
+      "Emitted once per chat, when the canonical chat row is first inserted; a repeated or concurrent upsert announces nothing. Unlike ravi.chats.pending it does not depend on the instance group policy.",
+    ],
+  },
+  {
     id: "instances.unregistered",
     category: "audit",
     pattern: "ravi.instances.unregistered",

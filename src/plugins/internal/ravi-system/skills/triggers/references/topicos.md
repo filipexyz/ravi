@@ -23,6 +23,7 @@ Aliases como `whatsapp.*.reaction`, `whatsapp.*.inbound` e `matrix.*.inbound` n�
 |---------|-----------|
 | `ravi.contacts.pending` | Novo contato/grupo pendente de aprovação |
 | `ravi.chats.pending` | Novo chat/grupo pendente de aprovação |
+| `ravi.chats.created` | Grupo, sala ou canal criado pela primeira vez (qualquer canal/política) |
 | `ravi.approval.request` | Pedido de aprovação cascading |
 | `ravi.approval.response` | Resposta de aprovação |
 
