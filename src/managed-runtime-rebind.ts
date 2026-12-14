@@ -784,21 +784,24 @@ export async function rebindManagedRuntimeProcesses(
       const { pm_id, pid, startedAt, createdAt } = runners[0]!;
       // Validate both members in the last PM2 sample, including the runner
       // receipt. A new registration with the same name is not the one we waited for.
-      const after = getProcesses();
-      const finalRunners = after.filter((p) => p.name === CHANNELS_PM2_PROCESS_NAME);
-      const runner = finalRunners[0];
-      if (
-        !verified(after) ||
-        finalRunners.length !== 1 ||
-        !runner ||
-        runner.pm_id !== pm_id ||
-        runner.pid !== pid ||
-        runner.startedAt !== startedAt ||
-        runner.createdAt !== createdAt ||
-        !managedRuntimeMatchesTarget([channels], after, serving, { stateDir })
-      )
-        return;
+      const pairStillVerified = (sample: Pm2Process[]) => {
+        const sampleRunners = sample.filter((p) => p.name === CHANNELS_PM2_PROCESS_NAME);
+        const runner = sampleRunners[0];
+        return (
+          verified(sample) &&
+          sampleRunners.length === 1 &&
+          !!runner &&
+          runner.pm_id === pm_id &&
+          runner.pid === pid &&
+          runner.startedAt === startedAt &&
+          runner.createdAt === createdAt &&
+          managedRuntimeMatchesTarget([channels], sample, serving, { stateDir })
+        );
+      };
+      if (!pairStillVerified(getProcesses())) return;
       if ((await save()) !== 0) return;
+      // A successful save does not show the verified pair is still online when it returns.
+      if (!pairStillVerified(getProcesses())) return;
       if (intakeIntent) completeChannelsUpgradeIntent(stateDir, intakeIntent);
       restored = true;
     } catch (error) {
@@ -866,7 +869,7 @@ export async function rebindManagedRuntimeProcesses(
         },
         deletePmId: (pmId) => deleteRegistration(pmId, pmId === predecessor?.pm_id),
         save,
-        beforePredecessorStop: () => stopIntake(),
+        beforePredecessorStop: () => stopIntake(removedPredecessors),
         pidAlive:
           dependencies.pidAlive ??
           ((pid) => {
@@ -893,7 +896,13 @@ export async function rebindManagedRuntimeProcesses(
         wait: dependencies.wait,
         readyTimeoutMs: dependencies.readyTimeoutMs,
       });
-      if (!result.ok || !result.readySuccessor) return false;
+      if (!result.ok) {
+        // A refused cutover can leave intake removed while a daemon still serves. Restore it
+        // only under a single verified owner; otherwise keep the recovery intent and report it.
+        await restoreIntake();
+        return false;
+      }
+      if (!result.readySuccessor) return false;
       readyDaemon = result.readySuccessor;
       if (!daemonStillReady(getProcesses())) return false;
     }

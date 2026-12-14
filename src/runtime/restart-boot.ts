@@ -818,7 +818,13 @@ export async function recoverDaemonRestart(input: {
     const taskId = options.snapshot?.metadata?.currentTaskBarrierTaskId;
     const snapshot = options.snapshot;
     const key = snapshot?.sessionKey ?? resolveRestartSessionKey(sessionName);
-    if (!plannedUpdate && !options.delayedNotice && (protectedApproval(key) || pendingQueueKeys().has(key))) {
+    // An earlier notice for this key still awaiting its ACK (for example after the same
+    // caller restarts again past the lease) holds a new ordinary notice until it settles.
+    if (
+      !plannedUpdate &&
+      !options.delayedNotice &&
+      (protectedApproval(key) || pendingQueueKeys().has(key) || pendingFor(key))
+    ) {
       const owner = getSession(key);
       delayedNotices.set(key, async () => {
         const live = getUnexpiredSession(key);

@@ -68,6 +68,7 @@ import {
   withAppPromptHooks,
 } from "../apps/hooks/prompt-preamble.js";
 import {
+  RESTART_RESUME_WINDOW_MS,
   dbConfirmRestartPublication,
   dbGetDaemonRestartSessionSnapshot,
   dbGetSetting,
@@ -600,6 +601,32 @@ export class RuntimeSessionDispatcher {
     for (const { message, start } of attempts.values()) {
       if (removed.has(message)) this.recordReviewEnd(sessionName, start, "expired");
     }
+    return expired;
+  }
+
+  /**
+   * A credential hold can outlive its wait: the name moves to another owner, the
+   * wait is cancelled, and the name later returns to the same owner. Any later
+   * admission enforces the original deadline of the current owner's held atoms
+   * before they reach a turn. Other stashed input keeps its own rules.
+   */
+  private expireCredentialHoldsAtAdmission(sessionName: string): RuntimeUserMessage[] {
+    if (isWorkPaused(sessionKeyForWork(sessionName))) return [];
+    const held = this.stashedMessages.get(sessionName);
+    if (!held?.length) return [];
+    const owner = currentQueueOwner(sessionName);
+    const cutoff = (this.options.now?.() ?? Date.now()) - RETAINED_REQUEST_TTL_MS;
+    const expired = held.filter(
+      (message) =>
+        message.credentialHeld &&
+        message.queuedAt !== undefined &&
+        message.queuedAt <= cutoff &&
+        matchesRestoredOwner(message, owner),
+    );
+    if (!expired.length) return [];
+    const kept = held.filter((message) => !expired.includes(message));
+    if (kept.length) this.stashedMessages.set(sessionName, kept);
+    else this.stashedMessages.delete(sessionName);
     return expired;
   }
 
@@ -2639,6 +2666,19 @@ export class RuntimeSessionDispatcher {
     }
     const admitted = this.restartQueues.get(restartResume);
     if (admitted) return { prompt, messages: admitted };
+    // First admission of a stored queue: a delivery that waited in transport past the
+    // one-hour window (inclusive, from the original stop) does not wake the session or
+    // take a receipt. An already admitted queue (above) keeps its admission.
+    if (!restartResume.noticeOnly) {
+      const stopped = dbGetDaemonRestartSessionSnapshot(restartResume.restartEpoch, sessionKey)?.stoppedAt;
+      if (stopped !== undefined && (this.options.now?.() ?? Date.now()) - stopped > RESTART_RESUME_WINDOW_MS) {
+        log.warn("Restart queue arrived after its window; keeping it stored", {
+          sessionName,
+          restartEpoch: restartResume.restartEpoch,
+        });
+        return null;
+      }
+    }
     const saved = restartResume.noticeOnly
       ? []
       : readRestartPendingMessages(restartResume.restartEpoch, sessionKey, restartResume.excludePendingIds).map(
@@ -2971,6 +3011,19 @@ export class RuntimeSessionDispatcher {
           const rebuilt = buildStashedRestartPrompt(remaining.filter((m) => matchesRestoredOwner(m, owner)));
           if (!rebuilt) return;
           // A restart replay keeps its admitted destination and restart contract.
+          prompt = restart ? { ...rebuilt, _agentId: prompt._agentId, _daemonRestartResume: restart } : rebuilt;
+        }
+      }
+      const staleHolds = this.expireCredentialHoldsAtAdmission(sessionName);
+      if (staleHolds.length) {
+        expired.push(...staleHolds);
+        if (prompt._resumeStashedMessages) {
+          // The resumed envelope may name expired atoms: rebuild it from what the owner still holds.
+          const owner = currentQueueOwner(sessionName);
+          const rebuilt = buildStashedRestartPrompt(
+            (this.stashedMessages.get(sessionName) ?? []).filter((m) => matchesRestoredOwner(m, owner)),
+          );
+          if (!rebuilt) return;
           prompt = restart ? { ...rebuilt, _agentId: prompt._agentId, _daemonRestartResume: restart } : rebuilt;
         }
       }

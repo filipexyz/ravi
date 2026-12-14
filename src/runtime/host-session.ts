@@ -83,6 +83,8 @@ export interface RuntimeUserMessage extends RuntimePromptMessage {
   /** Preserved when a provider change or credential wait moves the queue again. */
   restoredFor?: { sessionKey: string; agentId: string };
   queuedAt?: number;
+  /** Held for a runtime credential. Expires at `queuedAt` plus the retained-request TTL until consumed. */
+  credentialHeld?: true;
   /** Keep this supplement ahead of later arrivals through provider selection and restart. */
   retainedSupplement?: true;
   /** Trusted restart snapshot only. The transport never supplies queue atoms. */

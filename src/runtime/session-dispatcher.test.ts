@@ -236,6 +236,7 @@ function createDispatcher(
     backgroundTaskTtlMs?: number;
     turnInactivityMs?: number;
     publishBackgroundWake?: (sessionName: string, payload: Record<string, unknown>) => Promise<void>;
+    now?: () => number;
   } = {},
 ) {
   return new RuntimeSessionDispatcher({
@@ -4322,6 +4323,110 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       expect(dispatcher.stashedMessages.has(sessionName)).toBe(false);
       expect(existing.pendingMessages.some((message) => message.launchPrompt?._daemonRestartResume)).toBe(false);
       expect(woke).toBe(true);
+    } finally {
+      await cleanupIsolatedRaviState(stateDir);
+    }
+  });
+
+  for (const [label, late, hydrated] of [
+    ["exactly at", 0, true],
+    ["one millisecond after", 1, false],
+  ] as const) {
+    it(`admits a stored restart queue ${label} its one-hour window at first dispatcher admission`, async () => {
+      const stateDir = await createIsolatedRaviState("ravi-runtime-dispatcher-restart-window-");
+      try {
+        const stoppedAt = Date.now() - 2 * 60 * 60_000;
+        const sessionKey = "agent:main:test:restart-window";
+        const sessionName = "restart-window";
+        getOrCreateSession(sessionKey, "main", stateDir, { name: sessionName });
+        dbUpsertDaemonRestartEpoch({ restartEpoch: "epoch-window", reason: "test", createdAt: stoppedAt });
+        const successor = createQueuedRuntimeUserMessage({
+          prompt: "successor waiting in transport",
+          deliveryBarrier: "after_response",
+        });
+        dbRecordDaemonRestartSessionSnapshot({
+          restartEpoch: "epoch-window",
+          sessionKey,
+          sessionName,
+          activity: "queued",
+          nonIdle: true,
+          lastActivityAt: stoppedAt,
+          stoppedAt,
+          pendingMessages: [successor],
+          metadata: { crashRecoveryRestartResumeMode: "pending_only" },
+        });
+        const dispatcher = createDispatcher(10, 0, crashRecoveryStub, { now: () => stoppedAt + 60 * 60_000 + late });
+        const existing = createActiveSession({ sessionKey, agentId: "main", turnActive: false, pushMessage: () => {} });
+        dispatcher.streamingSessions.set(sessionName, existing);
+        const payload = buildDaemonRestartResumePrompt({
+          restartEpoch: "epoch-window",
+          reason: "test",
+          sessionKey,
+          mode: "pending_only",
+        });
+        if (!payload) throw new Error("pending-only payload unexpectedly missing");
+
+        await dispatcher.handlePromptImmediate(sessionName, { ...payload, _agentId: "main" });
+
+        expect(existing.pendingMessages.map((message) => message.pendingId)).toEqual(
+          hydrated ? [successor.pendingId] : [],
+        );
+        // Out of window, the stored input stays for a later explicit recovery.
+        expect(dbGetDaemonRestartSessionSnapshot("epoch-window", sessionKey)?.pendingMessageCount).toBe(1);
+      } finally {
+        await cleanupIsolatedRaviState(stateDir);
+      }
+    });
+  }
+
+  it("does not hydrate restart successors into a live runtime that belongs to another session key", async () => {
+    const stateDir = await createIsolatedRaviState("ravi-runtime-dispatcher-foreign-live-");
+    try {
+      const now = Date.now();
+      const sessionKey = "agent:main:test:restart-foreign-live";
+      const sessionName = "restart-foreign-live";
+      getOrCreateSession(sessionKey, "main", stateDir, { name: sessionName });
+      dbUpsertDaemonRestartEpoch({ restartEpoch: "epoch-foreign-live", reason: "test", createdAt: now });
+      const successor = createQueuedRuntimeUserMessage({
+        prompt: "durable successor for the reserved destination",
+        deliveryBarrier: "after_response",
+      });
+      dbRecordDaemonRestartSessionSnapshot({
+        restartEpoch: "epoch-foreign-live",
+        sessionKey,
+        sessionName,
+        activity: "queued",
+        nonIdle: true,
+        lastActivityAt: now,
+        stoppedAt: now,
+        pendingMessages: [successor],
+        metadata: { crashRecoveryRestartResumeMode: "pending_only" },
+      });
+      const dispatcher = createDispatcher();
+      let woke = false;
+      // The name is served by a live runtime captured for another session key.
+      const foreignLive = createActiveSession({
+        sessionKey: "agent:main:test:someone-else",
+        agentId: "main",
+        turnActive: false,
+        pushMessage: () => {
+          woke = true;
+        },
+      });
+      dispatcher.streamingSessions.set(sessionName, foreignLive);
+      const payload = buildDaemonRestartResumePrompt({
+        restartEpoch: "epoch-foreign-live",
+        reason: "test",
+        sessionKey,
+        mode: "pending_only",
+      });
+      if (!payload) throw new Error("pending-only payload unexpectedly missing");
+
+      await expect(dispatcher.handlePromptImmediate(sessionName, { ...payload, _agentId: "main" })).rejects.toThrow(
+        "Reserved restart destination is still occupied by another runtime",
+      );
+      expect(foreignLive.pendingMessages).toEqual([]);
+      expect(woke).toBe(false);
     } finally {
       await cleanupIsolatedRaviState(stateDir);
     }

@@ -159,9 +159,18 @@ export function holdStartForRuntimeCredential(
     if (message.pendingId) ids.add(message.pendingId);
   }
   if (!held.some(eligible)) return { held: false };
+  const now = Date.now();
   stashedMessages.set(
     sessionName,
-    held.map((message) => (owner && !message.restoredFor ? { ...message, restoredFor: owner } : message)),
+    held.map((message) => {
+      if (!eligible(message)) return message;
+      // The credential deadline travels with the atom, so any later admission can enforce it.
+      const marked =
+        message.credentialHeld && message.queuedAt !== undefined
+          ? message
+          : { ...message, credentialHeld: true as const, queuedAt: message.queuedAt ?? now };
+      return owner && !marked.restoredFor ? { ...marked, restoredFor: owner } : marked;
+    }),
   );
   options.holdForRuntimeCredential({ sessionName, selection });
   return { held: true };
