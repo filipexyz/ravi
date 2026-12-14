@@ -727,7 +727,9 @@ export async function rebindManagedRuntimeProcesses(
   };
   // After a partial cut, never roll back the state or touch the replacement
   // daemon. Only a single, verified owner can tell us which runner is compatible.
-  const restoreIntake = async () => {
+  // `predecessorOnly`: after a refused cutover, only the preserved predecessor may take the runner back.
+  // A successor that never proved ready must not receive intake.
+  const restoreIntake = async (restoreOptions: { predecessorOnly?: boolean } = {}) => {
     if (channels?.status !== "online" || !removedPredecessors.includes(CHANNELS_PM2_PROCESS_NAME)) return;
     let restored = false;
     try {
@@ -738,6 +740,13 @@ export async function rebindManagedRuntimeProcesses(
       const bundle = managedRuntimeBundlePath(owner);
       const serving = resolveManagedRuntimeTargetFromBundle(bundle);
       if (!serving || ![managedRuntimeBundlePath(predecessor), target.bundlePath].includes(serving.bundlePath)) return;
+      if (
+        restoreOptions.predecessorOnly &&
+        (!predecessor ||
+          owner.pm_id !== predecessor.pm_id ||
+          serving.bundlePath !== managedRuntimeBundlePath(predecessor))
+      )
+        return;
       const verified = (entries: Pm2Process[]) => {
         const active = entries.filter((p) => p.name === PM2_PROCESS_NAME);
         const live = active[0];
@@ -899,7 +908,7 @@ export async function rebindManagedRuntimeProcesses(
       if (!result.ok) {
         // A refused cutover can leave intake removed while a daemon still serves. Restore it
         // only under a single verified owner; otherwise keep the recovery intent and report it.
-        await restoreIntake();
+        await restoreIntake({ predecessorOnly: true });
         return false;
       }
       if (!result.readySuccessor) return false;

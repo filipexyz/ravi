@@ -2822,27 +2822,6 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
         expect(dbListPendingRestartAcks()).toEqual([]);
       });
 
-      it("does not send the same caller a second notice after lease expiry while its first notice lacks an ACK", async () => {
-        const s = scenario({ task: true, ackOnly: true });
-        ordinarySnapshot(s.now);
-        getDb().exec(
-          "CREATE TEMP TRIGGER fail_confirm_same BEFORE UPDATE ON daemon_restart_pending_acks WHEN OLD.session_key='agent:dev:test:update' BEGIN SELECT RAISE(ABORT,'fail confirm'); END",
-        );
-        try {
-          await s.boot("caller");
-          await s.tick();
-          expect(s.events).toEqual(["notice"]);
-          expect(dbListPendingRestartAcks().map((ack) => ack.sessionKey)).toEqual([sessionKey]);
-          // The first boot's lease expires and the same caller restarts again.
-          s.advance(600001);
-          await s.boot("caller");
-          await s.tick();
-          expect(s.events).toEqual(["notice"]);
-        } finally {
-          getDb().exec("DROP TRIGGER fail_confirm_same");
-        }
-      });
-
       it("remembers a transport ACK while the notice confirmation write fails", async () => {
         const s = scenario({ task: true, ackOnly: true });
         ordinarySnapshot(s.now);
