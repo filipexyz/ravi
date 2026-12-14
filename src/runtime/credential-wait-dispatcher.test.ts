@@ -380,7 +380,13 @@ describe("a session whose start finds the credential pool empty", () => {
     }
   });
 
-  for (const scenario of ["expiry", "redelivery", "follow-up"]) {
+  for (const scenario of [
+    "expiry",
+    "redelivery",
+    "redelivery with later closure",
+    "redelivery with moved head",
+    "follow-up",
+  ]) {
     it(`reconciles a held review on ${scenario} without losing ordinary messages`, async () => {
       const id = exhaustedClaudeCredential();
       const sha = "c".repeat(40);
@@ -394,6 +400,7 @@ describe("a session whose start finds the credential pool empty", () => {
       let now = Date.now();
       let closed = false;
       let reads = 0;
+      const redelivery = scenario.startsWith("redelivery");
       const dispatcher = heldDispatcher(
         {
           readThread: () => ({
@@ -407,11 +414,15 @@ describe("a session whose start finds the credential pool empty", () => {
           readPull: async () => {
             reads++;
             if (scenario === "follow-up" && reads === 1) throw new Error("read timed out");
-            if (scenario === "redelivery") {
-              closed = true;
+            if (redelivery && reads === 1) {
+              closed = scenario === "redelivery";
               const stash = dispatcher.stashedMessages.get("main")!;
               stash.push(createQueuedRuntimeUserMessage(review), createQueuedRuntimeUserMessage({ prompt: "sibling" }));
             }
+            // The next admission sees two copies. Only the last read observes cancellation.
+            if (reads === 3 && scenario === "redelivery with later closure") closed = true;
+            if (reads === 3 && scenario === "redelivery with moved head")
+              return { state: "open", headSha: "d".repeat(40) };
             return { state: "open", headSha: sha };
           },
         },
@@ -431,7 +442,7 @@ describe("a session whose start finds the credential pool empty", () => {
           return;
         }
         resetRuntimeCredentialHealth(id);
-        if (scenario === "redelivery") {
+        if (redelivery) {
           expect(await dispatcher.credentialWaiter.check("main")).toBe("waiting");
         } else {
           await dispatcher.handlePromptImmediate("main", { prompt: "sibling", source: SOURCE });
@@ -441,7 +452,9 @@ describe("a session whose start finds the credential pool empty", () => {
         expect(start).toHaveBeenCalledTimes(1);
         const resumed = start.mock.calls[0]![0].prompt;
         expect(resumed.prompt).toContain("sibling");
-        if (scenario === "redelivery") {
+        if (redelivery) {
+          expect(reads).toBe(scenario === "redelivery" ? 1 : 3);
+          expect(dispatcher.stashedMessages.get("main")?.map((item) => item.launchPrompt?.prompt)).toEqual(["sibling"]);
           expect(resumed.prompt).not.toContain("held review");
           expect(listRecentSessionEventsByType(SESSION_KEY, "review.start.ended")[0]).toMatchObject({
             status: "obsolete",

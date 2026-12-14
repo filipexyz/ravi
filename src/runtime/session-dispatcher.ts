@@ -343,7 +343,7 @@ export class RuntimeSessionDispatcher {
       expireHeldMessages: async (sessionName, input) => {
         await this.expireCredentialHeldMessages(sessionName, input);
         // A closed thread needs no pool slot or GitHub query, even during an extended outage.
-        await this.reconcileHeldReviews(sessionName, false);
+        await this.reconcileHeldReviews(sessionName);
       },
       ...(options.runtimeCredentialRecheckMs !== undefined ? { recheckMs: options.runtimeCredentialRecheckMs } : {}),
       ...(options.now ? { now: options.now } : {}),
@@ -351,22 +351,36 @@ export class RuntimeSessionDispatcher {
   }
 
   /** Filter individual bootstrap messages only. Sibling prompts can arrive during the remote read. */
-  private async reconcileHeldReviews(sessionName: string, beforeLaunch: boolean): Promise<boolean> {
+  private async reconcileHeldReviews(
+    sessionName: string,
+    launchBatch?: ReadonlySet<RuntimeUserMessage>,
+  ): Promise<boolean> {
     const ports = this.options.reviewResume;
     if (!ports) return true;
     const messages = this.stashedMessages.get(sessionName);
     if (!messages) return true;
-    for (const message of [...messages]) {
+    const snapshot = launchBatch ?? new Set(messages);
+    for (const message of snapshot) {
       const start = message.launchPrompt && ports.threadStart(message.launchPrompt);
-      if (!start) continue;
+      if (!start || !this.stashedMessages.get(sessionName)?.includes(message)) continue;
       const ownsSession = () => getSessionByName(sessionName)?.sessionKey === start.childSessionKey;
       if (!ownsSession()) return false;
-      const decision = beforeLaunch ? await reviewResumeDecision(start, ports) : heldReviewState(start, ports);
-      if (beforeLaunch && (decision === "retry" || !ownsSession())) return false;
+      const decision = launchBatch ? await reviewResumeDecision(start, ports) : heldReviewState(start, ports);
+      if (launchBatch && (decision === "retry" || !ownsSession())) return false;
       if (decision !== "obsolete") continue;
       const current = this.stashedMessages.get(sessionName);
       if (!current?.includes(message)) continue;
-      const remaining = current.filter((item) => item !== message);
+      // A later copy can see closure after the first copy passed its PR read.
+      // Cancel the whole bound attempt in this batch. New arrivals need their own check.
+      const remaining = current.filter((item) => {
+        if (!snapshot.has(item) || !item.launchPrompt) return true;
+        const other = ports.threadStart(item.launchPrompt);
+        return (
+          other?.requestId !== start.requestId ||
+          other.parentSessionKey !== start.parentSessionKey ||
+          other.childSessionKey !== start.childSessionKey
+        );
+      });
       if (remaining.length) this.stashedMessages.set(sessionName, remaining);
       else this.stashedMessages.delete(sessionName);
       this.recordReviewEnd(sessionName, start, "obsolete");
@@ -2139,7 +2153,7 @@ export class RuntimeSessionDispatcher {
         const snapshot = new Set(stash);
         let ready = false;
         try {
-          const checked = await this.reconcileHeldReviews(sessionName, true);
+          const checked = await this.reconcileHeldReviews(sessionName, snapshot);
           const current = this.stashedMessages.get(sessionName) ?? [];
           ready =
             checked && !current.some((m) => !snapshot.has(m) && m.launchPrompt && ports.threadStart(m.launchPrompt));
