@@ -41,7 +41,7 @@ import {
   type RuntimeHostStreamingSession,
   type RuntimeUserMessage,
 } from "./host-session.js";
-import { isThreadAttentionPrompt, type RuntimeLaunchPrompt } from "./message-types.js";
+import { bootstrapBinding, isThreadAttentionPrompt, type RuntimeLaunchPrompt } from "./message-types.js";
 import type { RuntimeSessionStartLane } from "./session-pool.js";
 import { shouldUseTurnScopedAuthorityForPrompt } from "./runtime-request-context.js";
 import { buildRuntimeStartRequest, resolveRuntimePromptSource } from "./runtime-request-builder.js";
@@ -342,7 +342,7 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
   const approvalSource = prompt._approvalSource;
 
   updateRuntimeSessionMetadata(dbSessionKey, prompt);
-  if (!resumeStashedMessages) {
+  if (!resumeStashedMessages && !prompt[bootstrapBinding]) {
     saveMessage(
       sessionName,
       "user",
@@ -574,6 +574,7 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
       );
       return;
     }
+    prompt[bootstrapBinding]?.validate?.();
     const runtimeSession = runtimeProvider.startSession(runtimeRequest);
     markRuntimeCredentialAttemptStarted(runtimeCredentialAttempt?.attemptId);
     streamingSession.currentRuntimeCredential = runtimeCredentialAttempt;

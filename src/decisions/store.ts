@@ -9,7 +9,7 @@ import {
   readStoredDecisionChoice,
   serializeDecisionChoice,
 } from "./question.js";
-import type { Decision, DecisionAsk, DecisionOrigin, DecisionScope } from "./types.js";
+import type { Decision, DecisionAttribution, DecisionAsk, DecisionOrigin, DecisionScope } from "./types.js";
 
 export interface DecisionRow {
   id: string;
@@ -241,6 +241,7 @@ export function answerDecisionRecord(
   actor?: string,
   scope: DecisionScope = ORIGIN_SCOPE,
   choiceId: string | null = null,
+  attribution?: DecisionAttribution,
 ): Decision {
   const answer = validateDecisionAnswer(raw);
   return decisionWrite((db) => {
@@ -261,10 +262,67 @@ export function answerDecisionRecord(
       id,
     );
     const decision = getDecision(id)!;
-    appendHistory(decision, "answered", actor);
+    appendHistory(decision, "answered", actor, { ...decision, attribution });
     if (old.origin.type === "thread") enqueueDelivery(decision, "answer");
     return decision;
   });
+}
+
+/** Read only the matching transition on an already authorized decision. Actor text is never proof. */
+function transitionSnapshot(decision: Decision, type: "answered" | "superseded") {
+  const row = getDb()
+    .query("SELECT snapshot_json FROM decision_history WHERE decision_id=? AND type=? ORDER BY id LIMIT 1")
+    .get(decision.id, type) as { snapshot_json: string } | null;
+  if (!row) return null;
+  try {
+    const recorded = JSON.parse(row.snapshot_json);
+    if (
+      recorded?.id !== decision.id ||
+      recorded.status !== type ||
+      recorded.answeredAt !== decision.answeredAt ||
+      recorded.revision !== decision.revision
+    )
+      return null;
+    return recorded;
+  } catch {
+    // no-cause: Unreadable history supplies no proof. Never display or infer its contents.
+    return null;
+  }
+}
+
+export function decisionAttribution(decision: Decision): DecisionAttribution | null {
+  if (decision.origin.type !== "thread" || decision.answeredAt === null) return null;
+  const attribution = transitionSnapshot(decision, "answered")?.attribution;
+  if (!attribution) return null;
+  const { kind, model, sourceExtent } = attribution;
+  if (kind === "operator") return { kind, model: null };
+  if (kind === "owner_card") return decision.sourceMessageId ? { kind, model: null } : null;
+  if (kind !== "ravi" && kind !== "ravi_recorded") return null;
+  if ((kind === "ravi_recorded") !== Boolean(decision.sourceMessageId)) return null;
+  const safeModel = decisionModelName(model);
+  if (kind === "ravi_recorded") {
+    if (sourceExtent !== "whole" && sourceExtent !== "excerpt") return null;
+    return { kind, model: safeModel, sourceExtent };
+  }
+  return { kind, model: safeModel };
+}
+
+type WaitRetirement = "closed" | "acknowledged" | "replaced";
+
+/** An old or unverifiable snapshot proves only that this unanswered wait ended. */
+export function decisionRetirement(decision: Decision): WaitRetirement | null {
+  if (decision.origin.type !== "thread" || decision.status !== "superseded" || decision.answeredAt !== null)
+    return null;
+  const snapshot = transitionSnapshot(decision, "superseded");
+  if (snapshot?.updatedAt !== decision.updatedAt) return "closed";
+  const kind = snapshot.retirement;
+  return kind === "acknowledged" || kind === "replaced" ? kind : "closed";
+}
+
+export function decisionModelName(value: unknown): string | null {
+  return typeof value === "string" && value.length <= 64 && /^[a-zA-Z0-9][a-zA-Z0-9_.-]*(?:\[1m\])?$/.test(value)
+    ? value
+    : null;
 }
 
 function appendHistory(
@@ -403,7 +461,12 @@ export function listDecisionsInForce(input: {
  * acknowledged it): the open question is superseded so it no longer blocks the thread, and its unsent question
  * notice is dropped. History keeps the question. A no-op when the decision is no longer open.
  */
-export function retireDecisionForWait(decisionId: string, reason: string, now = Date.now()): boolean {
+export function retireDecisionForWait(
+  decisionId: string,
+  reason: string,
+  now = Date.now(),
+  retirement: WaitRetirement = "closed",
+): boolean {
   return decisionWrite((db) => {
     const current = getDecision(decisionId);
     if (!current || current.status !== "open") return false;
@@ -418,7 +481,8 @@ export function retireDecisionForWait(decisionId: string, reason: string, now = 
       "UPDATE decision_deliveries SET status='superseded' WHERE decision_id=? AND kind='question' AND status IN ('pending','failed')",
       decisionId,
     );
-    appendHistory(getDecision(decisionId)!, "superseded", reason);
+    const retired = getDecision(decisionId)!;
+    appendHistory(retired, "superseded", reason, { ...retired, retirement });
     return true;
   });
 }

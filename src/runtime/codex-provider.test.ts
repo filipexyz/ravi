@@ -5078,6 +5078,14 @@ describe("Codex thread security (Knowledge parity)", () => {
       "apps",
       "in_app_local_automation",
       "computer_use",
+      "config_tools",
+      "defer_environment_context",
+      "guardian_audio_transcription",
+      "mcp_refresh_reason_telemetry",
+      "model_catalog_lookup",
+      "pets",
+      "pets_creation",
+      "tui_dots",
     ]) {
       expect(confined[`features.${feature}`], feature).toBe(false);
     }

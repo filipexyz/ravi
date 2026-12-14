@@ -49,7 +49,7 @@ function usage(message: string): CliExpectedError {
 }
 
 const HOW_TO_ASK =
-  "Pass the question itself: --ask '<one line, up to 280 characters>' [--options '<choice>; <choice>'] [--recommend '<what you recommend>']. The report stays the context the parent reads.";
+  "Pass the question itself: --ask '<one line, up to 280 characters>' [--options '<choice>; <choice>'] [--recommend '<exact text of one unique option>']. The report stays the context the parent reads.";
 
 /**
  * Resolves the question of a decision wait before anything is published, so a refused wait sends nothing and the
@@ -389,10 +389,27 @@ export function decisionWaitQuestion(input: DecisionQuestionInput & { choiceJson
 } {
   if (input.choiceJson !== undefined) {
     const choice = parseDecisionChoice(input.choiceJson);
+    const rec = choice.recommendation;
+    if (rec) {
+      if (!rec.optionId)
+        throw usage("Link recommendation.optionId to one option in --choice-json, or omit the recommendation.");
+      // A reason may be free prose. Only a literal match to a single different action is contradictory.
+      const matches = choice.options.filter((option) => option.label === rec.text || option.fullText === rec.text);
+      if (matches.length === 1 && matches[0]!.id !== rec.optionId)
+        throw usage(
+          "recommendation.text names a different option. Match recommendation.optionId or explain the reason.",
+        );
+    }
     return { text: formatDecisionChoice(choice), choice };
   }
   const question = resolveDecisionQuestion(input);
   const choice = decisionChoiceFromFlags(question, input);
+  if (question.options.length >= 2 && question.recommendation && !choice)
+    throw usage("An option cannot fit a button. Please omit --recommend or use --choice-json with valid short labels.");
+  if (choice && question.recommendation && !choice.recommendation?.optionId)
+    throw usage(
+      "Copy exactly one unique option into --recommend. Put the reason in --ask, use --choice-json with recommendation.optionId, or omit --recommend.",
+    );
   return { text: choice ? formatDecisionChoice(choice) : formatDecisionQuestion(question), choice };
 }
 

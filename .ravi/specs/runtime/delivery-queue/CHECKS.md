@@ -103,6 +103,8 @@
 - The idle-gap restart binds the notice to the chat of the session's last turn (`session-dispatcher.test.ts`, "binds the idle-gap restart notice to the chat of the session's last turn").
 - Neutralization is linear: ten hostile 64 KiB texts (prefix + spaces, tabs, zero-width or tag characters + `x`, repeated partial prefix, the phrase minus one letter repeated, each with and without a "d") take under 250 ms each (measured under 2 ms; the budget is for a loaded CI host), and a turn carrying one is delivered by the production generator in under 2 s; the backtracking pattern of `c843edf` fails it (`session-dispatcher.test.ts`, "neutralizes the runtime notice marker in linear time, whatever a contact sends").
 - Native steering neutralizes the marker in the text it sends the provider (`session-dispatcher.test.ts`, "neutralizes the runtime notice marker in the text it steers into the running turn").
+- In `delivery-queue.test.ts`, queue an `after_task` supplement before an exempt assignment to a dispatched task and before a human answer to a blocked task. Select only the eligible input, keep the supplement waiting, then complete the task and select the original supplement. Keep the same-surface interrupt and response ordering controls in `prompt-subscription.test.ts`.
+- Queue a same-surface successor behind a note carrier. Before provider acknowledgement both remain intact. Afterwards the successor may interrupt without inheriting notes.
 
 ## Work pauses
 

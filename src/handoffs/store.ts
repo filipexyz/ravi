@@ -140,7 +140,7 @@ export function openHandoff(input: {
       // A replaced decision wait retires its question, unless the new wait asks the same decision again.
       for (const old of previous)
         if (old.decisionId && old.decisionId !== (input.decisionId ?? null))
-          retireDecisionForWait(old.decisionId, `wait superseded by ${id}`, input.now);
+          retireDecisionForWait(old.decisionId, `wait superseded by ${id}`, input.now, "replaced");
       return { handoff: fromRow(row), superseded: previous };
     },
     { label: "handoff-open" },
@@ -199,7 +199,7 @@ export function acknowledgeHandoff(id: string, reason: string, now: number): Han
          WHERE id = ? AND status = 'open'`,
       ).run(now, reason, now, id);
       // An explicit acknowledgement without an answer retires the question so it stops blocking the thread.
-      if (row.decision_id) retireDecisionForWait(row.decision_id, `wait acknowledged: ${reason}`, now);
+      if (row.decision_id) retireDecisionForWait(row.decision_id, `wait acknowledged: ${reason}`, now, "acknowledged");
       return { ...fromRow(row), status: "acknowledged" as const, acknowledgedAt: now, ackReason: reason };
     },
     { label: "handoff-ack" },
