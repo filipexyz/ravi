@@ -1377,6 +1377,105 @@ describe("Slack thread lifecycle", () => {
     expect(last().threadCard?.activity).toEqual({ kind: "running", behind: 2 });
   });
 
+  it("reconciles a reopened root through a retained supplement, a credential hold and timed-out reads", async () => {
+    const fixture = seedPendingCreation();
+    let now = Date.now();
+    const jobs: ChannelOutboundJob[] = [];
+    const deps = {
+      publishPrompt: mock(async () => {}),
+      publishEvent: mock(async () => {}),
+      publishOutbound: mock(async (job: ChannelOutboundJob) => {
+        jobs.push(job);
+      }),
+      now: () => now,
+    };
+    await finalizeSlackThreadCreation(fixture.requestId, deps);
+    const record = getSlackThreadLifecycle(fixture.requestId)!;
+    const sessionKey = record.childSessionKey!;
+    const sessionName = record.childSessionName!;
+    await closeSlackThreadRecord(record, "feito", deps);
+    now += 1_000;
+    reopenSlackThreadLifecycle(record.requestId, now);
+    const edits = () => jobs.filter((job) => isCardEdit(job));
+    const last = () => cardOf(edits().at(-1)!);
+    const confirm = async () => {
+      const revision = last().threadCardRevision;
+      if (revision) await deliverCardEdit(revision, async () => "ok");
+    };
+    // The bootstrap turn of the reopened generation ran and finished; a supplement was saved before it ended.
+    const savedAt = now + 1_000;
+    upsertSessionTurn({
+      turnId: "turn-bootstrap",
+      sessionKey,
+      startedAt: now + 2_000,
+      updatedAt: now + 10_000,
+      status: "complete",
+      completedAt: now + 10_000,
+    });
+    now += 20_000;
+    let items: { eligibility: "eligible" | "claimed" | "closing" }[] = [{ eligibility: "eligible" }];
+    const retained = () => ({
+      items: items.map((item) => ({
+        sessionName,
+        sessionKey,
+        itemId: "supplement",
+        refusedAt: savedAt,
+        lane: "background" as const,
+        ...item,
+      })),
+      truncated: false,
+      coverage: { status: "ok" as const, error: null },
+    });
+    const idle = async () => ({ live: { ...emptyLive(), takenAt: now }, liveError: null });
+    const held = async () => ({
+      live: {
+        ...emptyLive(),
+        takenAt: now,
+        credentialHolds: [{ sessionName, since: now, provider: null, model: null }],
+      },
+      liveError: null,
+    });
+    const timedOut = async () => ({ live: null, liveError: "runtime host did not answer within 2000 ms" });
+    const refresh = (snapshot: typeof idle | typeof held | typeof timedOut) =>
+      refreshSlackThreadCards([sessionKey], false, deps, snapshot, retained);
+
+    // B9: the supplement is still owed after the bootstrap turn finished. Queued, never "Turno concluído".
+    await refresh(idle);
+    expect(last().threadCard?.activity).toEqual({ kind: "queued" });
+    await confirm();
+    // Consumed by its own resume: it leaves the card at once (a real phase change).
+    items = [{ eligibility: "claimed" }];
+    now += 30_000;
+    await refresh(idle);
+    expect(last().threadCard?.activity).toEqual({ kind: "idle" });
+    await confirm();
+    // A new message waits for a credential: shown at once.
+    items = [];
+    now += 30_000;
+    await refresh(held);
+    expect(last().threadCard?.activity).toEqual({ kind: "credential" });
+    await confirm();
+    // B10: the same hold read every 30 s for an hour, every other read timing out.
+    const shown: string[] = [];
+    const before = edits().length;
+    for (let step = 0; step < 120; step += 1) {
+      now += 30_000;
+      await refresh(step % 2 ? held : timedOut);
+      if (edits().length > before + shown.length) {
+        shown.push(last().threadCard?.activity?.kind ?? "none");
+        await confirm();
+      }
+    }
+    // Mutant: falling back to the finished turn on a timed-out read shows "idle" and edits every read.
+    expect(shown).not.toContain("idle");
+    expect(shown.length).toBeLessThanOrEqual(12);
+    // A superseded supplement never shows as queued either.
+    items = [{ eligibility: "closing" }];
+    now += THREAD_CARD_COALESCE_MS + 1_000;
+    await refresh(idle);
+    expect(last().threadCard?.activity).toEqual({ kind: "idle" });
+  });
+
   it("stops retrying an edit Slack refused 8 times, and postpones a due root it cannot project", async () => {
     const fixture = seedPendingCreation();
     await finalizeSlackThreadCreation(fixture.requestId, {

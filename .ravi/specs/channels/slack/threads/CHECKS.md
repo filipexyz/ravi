@@ -295,3 +295,9 @@ bun run build
       be claimed at 0, 2, 6 and 14 minutes over 15 minutes of 30-second sweeps,
       not every sweep, and MUST be delivered once the outbound recovers
       (`src/channels/slack/thread-lifecycle.test.ts`).
+- [ ] On a reopened root, a supplement saved before the bootstrap turn finished
+      MUST show Na fila until its resume claims it, and a superseded one MUST
+      NOT; a credential hold read every 30 seconds for an hour with every other
+      read timed out MUST never show the finished turn and MUST make at most
+      12 rewrites (`src/channels/slack/thread-lifecycle.test.ts`,
+      `src/channels/slack/thread-card.test.ts`).

@@ -327,7 +327,8 @@ subtitle, a short brief, then the requester and runtime.
 Classic blocks and the accessible message text MUST agree with the visible state.
 
 Use the core session queue projection and the current child binding. Show
-Na fila for a pending start or eligible saved refusal. A place MUST refer only
+Na fila for a pending start or eligible saved refusal, even one saved before the
+last turn finished: eligibility is the resume's, never the clock's. A place MUST refer only
 to a single initial request in a complete, unambiguous retained lane pass.
 Never infer a place from creation time, predict an ETA or estimate a percentage.
 Em andamento requires a live executing session and an unfinished physical turn
@@ -341,7 +342,9 @@ only on a phase transition (queued, starting, running, waiting, finished turn,
 failure, closed). Changes inside a phase (held-message count, a place gained,
 moved or lost, including by an order read that times out and comes back) are
 coalesced to at most one rewrite per thread every 5 minutes
-(`THREAD_CARD_COALESCE_MS`). Losing live data, or getting it back, is not a
+(`THREAD_CARD_COALESCE_MS`). Without live data the card never falls back to the
+previous turn's ending, which would hide a credential hold or a new start.
+Losing live data, or getting it back, is not a
 transition between activity phases and waits for the same window; a wait,
 decision, reopen or close is always a transition. A thread that was closed and reopened
 never shows a place: its retained item may be a follow-up, not the bootstrap.

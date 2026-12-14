@@ -38,7 +38,9 @@ export function threadCardActivity({
   if (queue.activity === "running" && (!turn?.completedAt || queue.activityDetail === "starting"))
     return { kind: "starting" };
   if (pendingStart) return { kind: "queued" };
-  if (saved?.eligible && (!turn || (saved.eligibleSince ?? 0) > (turn.completedAt ?? Infinity))) {
+  // The retained projection already drops items a resume consumed or superseded: an eligible item is still
+  // owed, even when it was saved before the last turn finished (a supplement deferred behind its bootstrap).
+  if (saved?.eligible) {
     // Position belongs to the retained pass in this lane, never to an in-memory start or a supplement.
     const ranked =
       completeOrder &&
@@ -51,12 +53,15 @@ export function threadCardActivity({
       (saved.position ?? 0) > 0;
     return ranked && saved.position ? { kind: "queued", position: saved.position } : { kind: "queued" };
   }
+  // Without live data a held credential or a new start is invisible: never fall back to the previous turn's
+  // ending, which would flap with the real state on every timed-out read. Unknown waits out the window.
+  if (queue.activity === "unknown") return { kind: attention ? "attention" : "unknown" };
   if (turn?.completedAt != null) {
     if (turn.status === "failed" || turn.status === "timeout") return { kind: "failed" };
     if (turn.status === "aborted" || turn.status === "interrupted") return { kind: "interrupted" };
     if (attention) return { kind: "attention" };
     if (turn.status === "complete") return { kind: "idle" };
   }
-  if (queue.activity === "unknown" || attention) return { kind: attention ? "attention" : "unknown" };
+  if (attention) return { kind: "attention" };
   return { kind: "starting" };
 }

@@ -479,6 +479,32 @@ describe("thread card activity (core projection)", () => {
       { kind: "interrupted" },
     ],
     ["no live data", base, queue({ activity: "unknown" }), { kind: "unknown" }],
+    // Review B9 (2026-12-14): a supplement saved before the bootstrap turn finished is still owed.
+    [
+      "retained supplement saved before the last turn finished",
+      { ...base, turn: { ...running, completedAt: 20, status: "complete" } },
+      queue({}, { saved: saved({ eligibleSince: 5, oldestSince: 5 }) }),
+      { kind: "queued" },
+    ],
+    // Review B10: without live data the previous turn's ending is never shown in place of the real state.
+    [
+      "no live data after a finished turn",
+      { ...base, turn: { ...running, completedAt: 20, status: "complete" } },
+      queue({ activity: "unknown" }),
+      { kind: "unknown" },
+    ],
+    [
+      "no live data after a failed turn",
+      { ...base, turn: { ...running, completedAt: 20, status: "failed" } },
+      queue({ activity: "unknown" }),
+      { kind: "unknown" },
+    ],
+    [
+      "credential hold after a finished turn",
+      { ...base, turn: { ...running, completedAt: 20, status: "complete" } },
+      queue({}, { noCredential: { since: 30, provider: null, model: null } }),
+      { kind: "credential" },
+    ],
   ] as const)("%s", (_name, observation, state, expected) => {
     expect(threadCardActivity({ ...observation, queue: state } as Parameters<typeof threadCardActivity>[0])).toEqual(
       expected as unknown as ReturnType<typeof threadCardActivity>,
