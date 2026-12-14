@@ -45,32 +45,6 @@ async function recover(excludeSessionKeys?: Set<string>) {
 }
 
 describe("background tasks lost in a daemon restart", () => {
-  it("checks the destination at delivery and never forwards to an unrelated parent or owner", async () => {
-    const send = boundTaskPublisher(sessionKey, "main", sessionName, publish);
-    await send(sessionName, {});
-    await expect(send("unrelated", {})).rejects.toThrow("destination changed");
-    await expect(boundTaskPublisher(sessionKey, "other", sessionName, publish)(sessionName, {})).rejects.toThrow(
-      "destination changed",
-    );
-    await expect(boundTaskPublisher("other-key", "main", sessionName, publish)(sessionName, {})).rejects.toThrow(
-      "destination changed",
-    );
-    expect(publish).toHaveBeenCalledTimes(1);
-  });
-
-  it("recovers a silent run once even if a prior run with its task id finished", async () => {
-    task("background_task.started", "again", bootStartedAt - 60000);
-    task("background_task.finished", "again", bootStartedAt - 50000);
-    task("background_task.started", "again", bootStartedAt - 40000);
-    task("background_task.overdue", "again", bootStartedAt - 10000);
-    await recover();
-    await recover();
-    expect(publish).toHaveBeenCalledTimes(1);
-    expect(publish.mock.calls[0]![1]).toMatchObject({
-      _backgroundTask: { kind: "native_task_lost", taskIds: ["again"] },
-    });
-  });
-
   it("wakes the session once for a task the previous process left open", async () => {
     task("background_task.started", "bjl2volve", bootStartedAt - 6 * 60_000);
     const outcome = await recover();
@@ -117,6 +91,32 @@ describe("background tasks lost in a daemon restart", () => {
     expect((await recover()).skipped).toEqual([{ sessionKey, reason: "publish_failed" }]);
     publish = mock(async () => {});
     expect((await recover()).woken).toEqual([sessionName]);
+  });
+
+  it("checks the destination at delivery and never forwards to an unrelated parent or owner", async () => {
+    const send = boundTaskPublisher(sessionKey, "main", sessionName, publish);
+    await send(sessionName, {});
+    await expect(send("unrelated", {})).rejects.toThrow("destination changed");
+    await expect(boundTaskPublisher(sessionKey, "other", sessionName, publish)(sessionName, {})).rejects.toThrow(
+      "destination changed",
+    );
+    await expect(boundTaskPublisher("other-key", "main", sessionName, publish)(sessionName, {})).rejects.toThrow(
+      "destination changed",
+    );
+    expect(publish).toHaveBeenCalledTimes(1);
+  });
+
+  it("recovers a silent run once even if a prior run with its task id finished", async () => {
+    task("background_task.started", "again", bootStartedAt - 60000);
+    task("background_task.finished", "again", bootStartedAt - 50000);
+    task("background_task.started", "again", bootStartedAt - 40000);
+    task("background_task.overdue", "again", bootStartedAt - 10000);
+    await recover();
+    await recover();
+    expect(publish).toHaveBeenCalledTimes(1);
+    expect(publish.mock.calls[0]![1]).toMatchObject({
+      _backgroundTask: { kind: "native_task_lost", taskIds: ["again"] },
+    });
   });
 
   it("groups several open tasks of one session into a single wake", async () => {

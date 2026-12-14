@@ -59,6 +59,7 @@ export function watchNativeTasks(input: {
   now?: () => number;
 }) {
   const pending = (input.holder.pendingBackgroundTasks ??= new Map());
+  const lastRun = new Map<string, { instanceId: string; runId?: string }>();
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
   const now = input.now ?? Date.now;
   const schedule = input.schedule ?? ((fn, ms) => setTimeout(fn, ms));
@@ -76,7 +77,11 @@ export function watchNativeTasks(input: {
       .digest("hex");
     const meta = { taskIds: [taskId], instanceId };
     if (signal.kind === "started") {
-      if (pending.get(taskId) === task) return;
+      // A resumed query can repeat a start with a fresh JS object. Run
+      // identifiers on this handle sort in registration order for a task.
+      const last = lastRun.get(taskId);
+      if (last?.instanceId === instanceId || (last?.runId && task.runId && task.runId <= last.runId)) return;
+      lastRun.set(taskId, { instanceId, runId: task.runId });
       cancel(taskId);
       pending.set(taskId, task);
       input.record(signal);

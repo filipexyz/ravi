@@ -553,6 +553,10 @@ describe("createClaudeRuntimeProvider", () => {
     try {
       await waitFor(() => queryCalls.length === 2);
       expect(queryCalls[1]?.options.resume).toBe("same-session");
+      const preTool = (queryCalls[0]!.options.hooks as { PreToolUse: { hooks: Array<() => Promise<unknown>> }[] })
+        .PreToolUse;
+      expect(await preTool[0]!.hooks[0]!()).toEqual({ continue: false });
+      expect(queryCalls[0]!.options.abortController).not.toBe(queryCalls[1]!.options.abortController);
       expect(queryCloseCalls).toBe(0);
       expect(signals).toHaveLength(1);
     } finally {

@@ -136,6 +136,30 @@ describe("provider background wake", () => {
     expect(h.holder.pendingBackgroundTasks?.size).toBe(0);
   });
 
+  it("never lets a replayed start in another query steal a live registration or re-arm its deadline", () => {
+    const h = harness();
+    h.start("same", 300000, "02");
+    const replay = new ClaudeBackgroundTasks(h.monitor.observe);
+    for (const run_id of ["02", "01"]) {
+      replay.observe(
+        { type: "provider.raw", rawEvent: { type: "system", subtype: "task_started", task_id: "same", run_id } },
+        false,
+        2000,
+      );
+      replay.observe(
+        {
+          type: "provider.raw",
+          rawEvent: { type: "system", subtype: "task_notification", task_id: "same", run_id, status: "stopped" },
+        },
+        true,
+      );
+    }
+    expect(h.records).toEqual(["started"]);
+    h.raw("task_notification", "same", { run_id: "02", status: "completed" });
+    expect(h.records).toEqual(["started", "finished"]);
+    expect(h.deliveries).toHaveLength(1);
+  });
+
   it("isolates equal task ids per session, cancels on close, ignores replay and a replaced owner", () => {
     const a = harness("a"),
       b = harness("b"),
