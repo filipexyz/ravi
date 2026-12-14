@@ -83,34 +83,38 @@ function describeStoreFailure(error: unknown): string {
 }
 
 /**
- * A lease write the store refused is not a lease someone else holds. When JetStream cannot write the leader
- * stream (13/12: a full disk left KV_ravi-leader answering every write with err_code 10077), no daemon can be
- * leader and every leader-only runner (cron, heartbeat, jobs, local watch) stays stopped. Say that, with the
- * store's reason, instead of reporting a held lease with an unknown holder.
+ * A lease write the store did not confirm is not a lease someone else holds. When JetStream cannot write the
+ * leader stream (13/12: a full disk left KV_ravi-leader answering every write with err_code 10077), no daemon
+ * could take the lease and every leader-only runner (cron, heartbeat, jobs, local watch) stayed stopped, while
+ * the log said "Leadership already held, currentLeader=unknown". This line says only what this daemon knows:
+ * it did not get the lease, why, and that it stays standby and retries. Whether another daemon leads is not
+ * known here (a timeout can lose only the ack), so the line does not claim it either way.
+ *
+ * The reason travels as the error's message: the error-level log projection keeps the error chain and drops
+ * other fields, so a `cause` field next to `error` would be overwritten by the generic diagnostic.
  */
 function reportStoreFailure(role: string, error: unknown): void {
   const description = describeStoreFailure(error);
   const now = Date.now();
   const previous = lastStoreFailure.get(role);
   if (previous && previous.description === description && now - previous.at < STORE_FAILURE_RELOG_MS) {
-    log.debug("Leader store still refuses the lease write", { role, daemonId, cause: description });
+    log.debug(`Leader store still does not confirm the ${role} lease write`, { role, daemonId, reason: description });
     return;
   }
   lastStoreFailure.set(role, { description, at: now });
-  log.error("Leader store refused the lease write; no daemon is leader and leader-only runners stay stopped", {
-    role,
-    daemonId,
-    cause: description,
-    error,
-  });
+  log.error(
+    `Daemon ${daemonId} did not take the ${role} lease: the leader store did not confirm the write. ` +
+      "It stays standby and retries; leader-only runners do not start on this daemon",
+    { error: new Error(`Lease write not confirmed: ${description}`, { cause: error }) },
+  );
 }
 
 /**
  * Try to acquire leadership for a role.
  *
  * Returns true if this daemon is now leader.
- * Returns false if another daemon already holds the lease, or if the store refused the lease write
- * (reported at error level with the store's reason).
+ * Returns false if another daemon already holds the lease, or if the store did not confirm the lease
+ * write (reported at error level with the store's reason; this daemon stays standby).
  */
 export async function tryAcquireLeadership(role: string): Promise<boolean> {
   const store = await ensureLeaderBucket();
@@ -158,6 +162,26 @@ export function startLeadershipRenewal(role: string): void {
 }
 
 /**
+ * One vacancy check: if the role's key is missing, try to take it. Returns true when this daemon became
+ * leader (renewal started and `onVacancy` ran). Lost races and store failures return false; the caller polls again.
+ */
+export async function pollLeadershipVacancyOnce(role: string, onVacancy: () => Promise<void>): Promise<boolean> {
+  const store = await ensureLeaderBucket();
+  // no-cause: a failed read counts as a missing key; the atomic create below decides and reports its own failure.
+  const entry = await store.get(role).catch(() => null);
+  // A key present means some daemon holds the lease; keep polling in case it dies.
+  if (entry) return false;
+  // Key is gone — leader's TTL expired (or leader cleanly released it). While a store failure for this role is
+  // already reported, do not repeat this line every poll.
+  if (lastStoreFailure.has(role)) log.debug("Leadership vacancy detected (key missing), attempting takeover", { role });
+  else log.info("Leadership vacancy detected (key missing), attempting takeover", { role });
+  if (!(await tryAcquireLeadership(role))) return false;
+  startLeadershipRenewal(role);
+  await onVacancy();
+  return true;
+}
+
+/**
  * Watch for leadership vacancy on a role by polling.
  *
  * NATS KV TTL expiry does NOT emit DEL/PURGE events — the key simply disappears.
@@ -174,23 +198,7 @@ export async function watchForLeadershipVacancy(role: string, onVacancy: () => P
       await new Promise((r) => setTimeout(r, RENEWAL_INTERVAL_MS));
 
       try {
-        const store = await ensureLeaderBucket();
-        const entry = await store.get(role).catch(() => null);
-
-        if (!entry) {
-          // Key is gone — leader's TTL expired (or leader cleanly released it)
-          // While the store refuses writes, the failure is already reported; do not repeat this every poll.
-          if (lastStoreFailure.has(role))
-            log.debug("Leadership vacancy detected (key missing), attempting takeover", { role });
-          else log.info("Leadership vacancy detected (key missing), attempting takeover", { role });
-          const won = await tryAcquireLeadership(role);
-          if (won) {
-            startLeadershipRenewal(role);
-            await onVacancy();
-            return; // Done polling — we're now leader
-          }
-          // Lost the race — another daemon won; continue polling in case it also dies
-        }
+        if (await pollLeadershipVacancyOnce(role, onVacancy)) return; // Done polling — we're now leader
       } catch (err) {
         log.warn("Leadership poll error, will retry", { role, error: err });
       }
