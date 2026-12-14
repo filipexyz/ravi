@@ -193,6 +193,39 @@ describe("RuntimeCredentialWaiter", () => {
     expect(h.waiter.has("s1")).toBe(false);
   });
 
+  for (const outcome of ["capacity_full", "review_deferred"] as const) {
+    it(`does not keep a ${outcome} wait for a new owner who took the name during the resume`, async () => {
+      let owner = "A";
+      const h = harness({
+        ownerKey: () => owner,
+        resume: async () => {
+          owner = "B";
+          return outcome;
+        },
+      });
+      h.setAvailable(true);
+      h.waiter.arm("s1", SELECTION);
+      const scheduled = h.timers.length;
+      expect(await h.waiter.check("s1")).toBe("resumed");
+      expect(h.waiter.has("s1")).toBe(false);
+      // No new recheck is scheduled for the old owner's wait.
+      expect(h.timers).toHaveLength(scheduled);
+    });
+
+    it(`keeps a ${outcome} wait with its start time while the same owner holds the name`, async () => {
+      const h = harness({ ownerKey: () => "A", resume: async () => outcome });
+      h.setAvailable(true);
+      h.waiter.arm("s1", SELECTION);
+      const since = h.waiter.snapshot()[0]?.since;
+      h.advance(60_000);
+      const scheduled = h.timers.length;
+      expect(await h.waiter.check("s1")).toBe("waiting");
+      expect(h.waiter.has("s1")).toBe(true);
+      expect(h.waiter.snapshot()[0]?.since).toBe(since);
+      expect(h.timers).toHaveLength(scheduled + 1);
+    });
+  }
+
   it("expires held messages past the deadline even when another start owns the session", async () => {
     const h = harness();
     h.holdAt([h.now()]);

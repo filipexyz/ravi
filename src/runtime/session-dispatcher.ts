@@ -2965,9 +2965,13 @@ export class RuntimeSessionDispatcher {
           return;
         }
         if (redelivery || (prompt._resumeStashedMessages && stash !== remaining)) {
-          const restart = buildStashedRestartPrompt(remaining);
-          if (!restart) return;
-          prompt = restart;
+          // Rebuild the envelope from the current owner's atoms only, as every other
+          // stash rebuild does. Another owner's atoms stay held for that owner.
+          const owner = currentQueueOwner(sessionName);
+          const rebuilt = buildStashedRestartPrompt(remaining.filter((m) => matchesRestoredOwner(m, owner)));
+          if (!rebuilt) return;
+          // A restart replay keeps its admitted destination and restart contract.
+          prompt = restart ? { ...rebuilt, _agentId: prompt._agentId, _daemonRestartResume: restart } : rebuilt;
         }
       }
       this.inFlightStartPrompts.set(sessionName, prompt);

@@ -600,6 +600,65 @@ describe("a session whose start finds the credential pool empty", () => {
     dispatcher.stopPoolReclaimer();
   });
 
+  it("expires only the current owner's held messages past the deadline and keeps another owner's held work silent", async () => {
+    const credentialId = exhaustedClaudeCredential();
+    let now = Date.now();
+    const dispatcher = new RuntimeSessionDispatcher({
+      instanceId: "test",
+      maxConcurrentSessions: 10,
+      interactiveReservedSessions: 0,
+      safeEmit: async (_topic, data) => {
+        runtimeEvents.push(data);
+      },
+      notifyRuntimeRecoveryExhausted: async () => {},
+      getConfigModel: () => "sonnet",
+      crashRecovery: crashRecoveryStub,
+      runtimeCredentialRecheckMs: 3_600_000,
+      now: () => now,
+    });
+    const expiryEvents: Array<Record<string, unknown>> = [];
+    (nats.emit as unknown as { mockImplementation: (fn: unknown) => void }).mockImplementation(
+      async (topic: string, data: Record<string, unknown>) => {
+        if (topic.endsWith(".response")) responses.push(data);
+        if (topic.endsWith(".runtime") && data.type === "dispatch.resume_expired") expiryEvents.push(data);
+      },
+    );
+    try {
+      await dispatcher.handlePromptImmediate("main", { prompt: "mine", source: SOURCE });
+      const held = dispatcher.stashedMessages.get("main")!;
+      expect(held).toHaveLength(1);
+      const ownReceipt = held[0]!.pendingId;
+      const queuedAt = held[0]!.queuedAt!;
+      const foreignSource = { ...SOURCE, chatId: "C0FOREIGN" };
+      // Synthetic atoms restored for another session key, and for another agent under the same key.
+      const foreign = {
+        ...createQueuedRuntimeUserMessage({ prompt: "foreign", source: foreignSource }),
+        queuedAt,
+        restoredFor: { sessionKey: "retired", agentId: "main" },
+      };
+      const otherAgent = {
+        ...createQueuedRuntimeUserMessage({ prompt: "other", source: foreignSource }),
+        queuedAt,
+        restoredFor: { sessionKey: SESSION_KEY, agentId: "other" },
+      };
+      held.push(foreign, otherAgent);
+
+      resetRuntimeCredentialHealth(credentialId);
+      now = queuedAt + 4 * 60 * 60_000 + 60_000;
+      const start = spyOn(dispatcher, "startStreamingSession").mockResolvedValue();
+      expect(await dispatcher.credentialWaiter.check("main")).toBe("released");
+
+      expect(start).not.toHaveBeenCalled();
+      expect(dispatcher.stashedMessages.get("main")).toEqual([foreign, otherAgent]);
+      expect(expiryEvents).toEqual([expect.objectContaining({ receipt: ownReceipt, cause: "credential" })]);
+      expect(responses.filter((r) => (r.target as { chatId?: string } | undefined)?.chatId === "C0FOREIGN")).toEqual(
+        [],
+      );
+    } finally {
+      dispatcher.stopPoolReclaimer();
+    }
+  });
+
   function heldDispatcher(
     bootstrapState?: () => "active" | "cancelled" | "retired",
     crashRecovery = crashRecoveryStub,
@@ -778,6 +837,85 @@ describe("a session whose start finds the credential pool empty", () => {
       expect(start).toHaveBeenCalledTimes(1);
       expect(start.mock.calls[0]![0].prompt.prompt).toBe("keep me");
       expect(dispatcher.stashedMessages.get("main")).toHaveLength(1);
+    } finally {
+      dispatcher.stopPoolReclaimer();
+    }
+  });
+
+  async function obsoleteReviewHold(sha: string) {
+    const id = exhaustedClaudeCredential();
+    const binding = {
+      requestId: reviewThreadKey({ repo: "o/r", pr: 1464, sha }),
+      childSessionKey: SESSION_KEY,
+      parentSessionKey: "parent",
+      eventType: "thread.created",
+    };
+    const dispatcher = reviewDispatcher({
+      readThread: () => ({
+        ...binding,
+        createdAt: 1,
+        status: "open",
+        initialPrompt: `Revisão independente: o/r #1464 @ ${sha.slice(0, 7)}\n- SHA a revisar: ${sha}`,
+      }),
+      requestIdForKey: (_, key) => key,
+      followedRepositories: () => new Set(["o/r"]),
+      // The pull request moved on: the held review is obsolete and leaves the stash.
+      readPull: async () => ({ state: "open", headSha: "f".repeat(40) }),
+    });
+    await dispatcher.handlePromptImmediate("main", {
+      prompt: "old review",
+      source: SOURCE,
+      _slackThreadLifecycle: binding,
+    });
+    expect(dispatcher.stashedMessages.get("main")).toHaveLength(1);
+    resetRuntimeCredentialHealth(id);
+    return dispatcher;
+  }
+
+  it("rebuilds the resumed start from the current owner's held atoms only after pruning a review", async () => {
+    const dispatcher = await obsoleteReviewHold("d".repeat(40));
+    try {
+      const foreignSource = { ...SOURCE, chatId: "C0FOREIGN" };
+      const foreign = {
+        ...createQueuedRuntimeUserMessage({ prompt: "foreign", source: foreignSource }),
+        restoredFor: { sessionKey: "retired", agentId: "main" },
+      };
+      dispatcher.stashedMessages
+        .get("main")!
+        .push(createQueuedRuntimeUserMessage({ prompt: "keep me", source: SOURCE }), foreign);
+      const start = spyOn(launcher, "startRuntimeSession").mockResolvedValue();
+      expect(await dispatcher.credentialWaiter.check("main")).toBe("resumed");
+      expect(start).toHaveBeenCalledTimes(1);
+      const launched = start.mock.calls[0]![0].prompt;
+      expect(launched.prompt).toBe("keep me");
+      expect(launched.source).toEqual(SOURCE);
+      expect(dispatcher.stashedMessages.get("main")?.map((m) => m.message.content)).toEqual(["keep me", "foreign"]);
+    } finally {
+      dispatcher.stopPoolReclaimer();
+    }
+  });
+
+  it("keeps a restart replay's destination and restart contract when a held review is pruned before launch", async () => {
+    const dispatcher = await obsoleteReviewHold("e".repeat(40));
+    try {
+      dispatcher.stashedMessages
+        .get("main")!
+        .push(createQueuedRuntimeUserMessage({ prompt: "keep me", source: SOURCE }));
+      const restart = { restartEpoch: "update_test", sessionKey: SESSION_KEY, destinationAgentId: "main" };
+      const start = spyOn(launcher, "startRuntimeSession").mockResolvedValue();
+      dispatcher.credentialWaiter.cancel("main");
+      await dispatcher.startStreamingSession("main", {
+        prompt: "resume",
+        _agentId: "main",
+        _resumeStashedMessages: true,
+        _daemonRestartResume: restart,
+      });
+      expect(start).toHaveBeenCalledTimes(1);
+      const launched = start.mock.calls[0]![0].prompt;
+      expect(launched.prompt).toBe("keep me");
+      expect(launched._agentId).toBe("main");
+      expect(launched._daemonRestartResume).toEqual(restart);
+      expect(launched._resumeStashedMessages).toBe(true);
     } finally {
       dispatcher.stopPoolReclaimer();
     }
