@@ -2479,6 +2479,202 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
     };
   }
 
+  it("schedules an exempt successor before aborting its old turn on stop redelivery", async () => {
+    const dir = await createIsolatedRaviState("ravi-successor-");
+    const dispatcher = createDispatcher();
+    try {
+      const { getDb } = await import("../router/router-db.js");
+      const { applyWorkControl, drainReleasedWork } = await import("./work-pause.js");
+      const { createQueuedRuntimeUserMessage } = await import("./delivery-queue.js");
+      const root = "agent:main:desk";
+      getOrCreateSession(root, "main", dir, { name: "desk" });
+      const stop = () => applyWorkControl(root, "owner", "stop", "!pause all", 100);
+      const old = createQueuedRuntimeUserMessage({ prompt: "old" });
+      const live = createActiveSession({
+        sessionKey: root,
+        agentId: "main",
+        turnActive: true,
+        currentTurnHandedOff: true,
+        pendingMessages: [old],
+        currentTurnPendingIds: [old.pendingId!],
+      });
+      dispatcher.streamingSessions.set("desk", live);
+      getDb().exec(
+        "CREATE TRIGGER fail_hold BEFORE INSERT ON work_pause_inputs BEGIN SELECT RAISE(ABORT,'hold failed'); END",
+      );
+      expect(() => dispatcher.stopPausedWork(stop().stopped!)).toThrow("hold failed");
+      getDb().exec("DROP TRIGGER fail_hold");
+      const actor = {
+        actorType: "contact" as const,
+        contactId: "owner",
+        accountId: "main",
+        instanceId: "main",
+        chatId: "D123",
+      };
+      const fresh: RuntimeLaunchPrompt = {
+        prompt: "fresh",
+        source: { ...actor, channel: "slack", sourceMessageId: "new" },
+        context: {
+          ...actor,
+          senderId: "U1",
+          messageId: "new",
+          channelId: "slack",
+          channelName: "Slack",
+          isGroup: false,
+          timestamp: 200,
+        },
+      };
+
+      live.pendingMessages.push(createQueuedRuntimeUserMessage(fresh));
+      dispatcher.stopPausedWork(stop().stopped!);
+      expect(live.abortController.signal.aborted).toBeTrue();
+      expect(dispatcher.stashedMessages.get("desk") ?? []).toHaveLength(0);
+      const runs: string[] = [];
+      const drain = () =>
+        drainReleasedWork(async (name, prompt) => {
+          runs.push(name + "/" + prompt.prompt);
+        });
+      await Promise.all([drain(), drain()]);
+      expect(runs).toEqual(["desk/fresh"]);
+      applyWorkControl(root, "owner", "resume", `!resume ${stop().id}`);
+      await drain();
+      expect(runs).toEqual(["desk/fresh"]);
+    } finally {
+      await cleanupIsolatedRaviState(dir);
+    }
+  });
+
+  it("runs an independent cron once when a scoped stop records the active dispatch and its blocked report", async () => {
+    const dir = await createIsolatedRaviState("ravi-cron-successor-");
+    try {
+      const { applyWorkControl, drainReleasedWork } = await import("./work-pause.js");
+      const { createQueuedRuntimeUserMessage } = await import("./delivery-queue.js");
+      const { dbCreateTask, dbDispatchTask } = await import("../tasks/task-db.js");
+      const { prepareTaskDispatch } = await import("../tasks/dispatch-admission.js");
+      const { getDb } = await import("../router/router-db.js");
+      const dispatcher = createDispatcher();
+      const root = "agent:main:requester",
+        key = "agent:main:shared";
+      getOrCreateSession(root, "main", dir, { name: "requester" });
+      getOrCreateSession(key, "main", dir, { name: "shared" });
+      const { task } = dbCreateTask({ title: "Scoped stop", instructions: "work" });
+      const { assignment } = dbDispatchTask(task.id, {
+        agentId: "main",
+        sessionName: "shared",
+        assignedBySessionName: "requester",
+      });
+      const active = createQueuedRuntimeUserMessage(prepareTaskDispatch(task, assignment, "work"));
+      const report = createQueuedRuntimeUserMessage({
+        prompt: "blocked",
+        _taskRuntime: { taskId: task.id, kind: "report" },
+        _taskReportAssignmentId: assignment.id,
+      });
+      const cron = createQueuedRuntimeUserMessage({
+        prompt: "independent",
+        _cron: true,
+        deliveryBarrier: "after_response",
+      });
+      const live = createActiveSession({
+        sessionKey: key,
+        agentId: "main",
+        turnActive: true,
+        currentTurnHandedOff: true,
+        pendingMessages: [active, report, cron],
+        currentTurnPendingIds: [active.pendingId!],
+      });
+      dispatcher.streamingSessions.set("shared", live);
+      const pause = applyWorkControl(root, "owner", "stop", "!pause all");
+      dispatcher.stopPausedWork(pause.stopped!);
+      expect(live.abortController.signal.aborted).toBeTrue();
+      const runs: RuntimeLaunchPrompt[] = [];
+      const drain = () =>
+        drainReleasedWork(async (_name, prompt) => {
+          runs.push(prompt);
+        });
+      await Promise.all([drain(), drain()]);
+      expect(runs).toMatchObject([{ prompt: "independent", _cron: true }]);
+      expect(
+        getDb()
+          .query("SELECT count(*) AS n FROM work_pause_inputs WHERE state='recorded' AND pause_id=?")
+          .get(pause.id!),
+      ).toEqual({ n: 2 });
+      applyWorkControl(root, "owner", "resume", `!resume ${pause.id}`);
+      await drain();
+      expect(runs).toHaveLength(1);
+    } finally {
+      await cleanupIsolatedRaviState(dir);
+    }
+  });
+
+  it("retries a partial stop without discarding or interrupting fresh root work", async () => {
+    const dir = await createIsolatedRaviState("ravi-pause-retry-");
+    const dispatcher = createDispatcher();
+    try {
+      const { getDb } = await import("../router/router-db.js");
+      const { applyWorkControl } = await import("./work-pause.js");
+      const { openHandoff } = await import("../handoffs/store.js");
+      const { createQueuedRuntimeUserMessage } = await import("./delivery-queue.js");
+      const root = "agent:main:desk",
+        child = "agent:main:secondary";
+      getOrCreateSession(root, "main", dir, { name: "desk" });
+      getOrCreateSession(child, "main", dir, { name: "secondary" });
+      openHandoff({ childSessionKey: child, parentSessionKey: root, kind: "instruction", now: 1 });
+      const stop = () => applyWorkControl(root, "owner", "stop", "!pause all", 100).stopped!;
+      const old = { prompt: "old" };
+      dispatcher.deferredAfterTaskStarts.set("desk", [old]);
+      dispatcher.deferredAfterTaskStarts.set("secondary", [old]);
+      getDb().exec(
+        "CREATE TRIGGER fail_hold BEFORE INSERT ON work_pause_inputs WHEN NEW.session_key='agent:main:secondary' BEGIN SELECT RAISE(ABORT,'hold failed'); END",
+      );
+      expect(() => dispatcher.stopPausedWork(stop())).toThrow("hold failed");
+      expect(dispatcher.deferredAfterTaskStarts.has("desk")).toBeFalse();
+      getDb().exec("DROP TRIGGER fail_hold");
+      const actor = {
+        actorType: "contact" as const,
+        contactId: "owner",
+        accountId: "main",
+        instanceId: "main",
+        chatId: "D123",
+      };
+      const fresh: RuntimeLaunchPrompt = {
+        prompt: "fresh",
+        source: { ...actor, channel: "slack", sourceMessageId: "new" },
+        context: {
+          ...actor,
+          senderId: "U1",
+          messageId: "new",
+          channelId: "slack",
+          channelName: "Slack",
+          isGroup: false,
+          timestamp: 200,
+        },
+      };
+      dispatcher.handlePromptWithDebounce("desk", old, 60000);
+      dispatcher.handlePromptWithDebounce("desk", fresh, 60000);
+      dispatcher.deferredAfterTaskStarts.set("desk", [old, fresh]);
+      const atom = createQueuedRuntimeUserMessage(fresh);
+      dispatcher.stashedMessages.set("desk", [createQueuedRuntimeUserMessage(old), atom]);
+      const live = createActiveSession({
+        agentId: "main",
+        sessionKey: root,
+        turnActive: true,
+        pendingMessages: [atom],
+        currentTurnPendingIds: [atom.pendingId!],
+      });
+      dispatcher.streamingSessions.set("desk", live);
+      dispatcher.stopPausedWork(stop());
+      expect(dispatcher.deferredAfterTaskStarts.has("secondary")).toBeFalse();
+      expect(dispatcher.deferredAfterTaskStarts.get("desk")).toEqual([fresh]);
+      expect(dispatcher.debounceStates.get("desk")?.messages).toEqual([fresh]);
+      expect(dispatcher.stashedMessages.get("desk")).toEqual([atom]);
+      expect(live.pendingMessages).toEqual([atom]);
+      expect(live.abortController.signal.aborted).toBeFalse();
+    } finally {
+      for (const state of dispatcher.debounceStates.values()) clearTimeout(state.timer);
+      await cleanupIsolatedRaviState(dir);
+    }
+  });
+
   it("defers abort until a completed dynamic tool result reaches the provider", async () => {
     const stateDir = await createIsolatedRaviState("ravi-runtime-dispatcher-tool-delivery-abort-");
     try {

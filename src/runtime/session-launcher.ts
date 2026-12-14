@@ -1,5 +1,7 @@
 import { getUnexpiredSession } from "../router/sessions.js";
 import { getSessionByName } from "../router/index.js";
+import { isCurrentTaskDispatch } from "../tasks/dispatch-validity.js";
+import { holdPausedAtom, holdPausedInput, scheduleWorkSuccessors } from "./work-pause.js";
 import { runWithContext } from "../cli/context.js";
 import { saveMessage } from "../db.js";
 import { nats } from "../nats.js";
@@ -434,6 +436,8 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
   // released when the runtime ends, so the jobs wrapper ends its tool calls.
   let runtimeTree: RuntimeTreeMark | null = null;
 
+  const launchAtom =
+    resumeStashedMessages || options.restartMessages ? undefined : createQueuedRuntimeUserMessage(prompt);
   const streamingSession: RuntimeHostStreamingSession = {
     sessionKey: dbSessionKey,
     agentId: agent.id,
@@ -443,7 +447,7 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     abortController,
     pushMessage: null,
     pendingWake: false,
-    pendingMessages: options.restartMessages ?? (resumeStashedMessages ? [] : [createQueuedRuntimeUserMessage(prompt)]),
+    pendingMessages: options.restartMessages ?? (launchAtom ? [launchAtom] : []),
     currentSource: resolvedSource,
     currentModel: model,
     currentEffort: runtimeResolution.options.effort,
@@ -585,6 +589,27 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
 
     if ((prompt._daemonRestartResume || resumeStashedMessages) && !ownsDestination())
       throw new Error("Restart destination changed during runtime preparation");
+    const staleTask = !isCurrentTaskDispatch(dbSessionKey, prompt);
+    if (
+      staleTask ||
+      (launchAtom
+        ? holdPausedAtom(dbSessionKey, launchAtom)
+        : holdPausedInput(dbSessionKey, prompt, { admitted: true }))
+    ) {
+      const pending = streamingSession.pendingMessages.filter(
+        (message) => message !== launchAtom && !holdPausedAtom(dbSessionKey, message),
+      );
+      scheduleWorkSuccessors(dbSessionKey, pending);
+      streamingSession.pendingMessages = [];
+      streamingSession.done = true;
+      if (streamingSessions.get(sessionName) === streamingSession) streamingSessions.delete(sessionName);
+      runtimeTree?.release("runtime_start_failed");
+      await abandonRuntimeStartAttempt(
+        runtimeCredentialAttempt,
+        staleTask ? "task assignment expired before start" : "work paused before start",
+      );
+      return;
+    }
     const runtimeSession = runtimeProvider.startSession(runtimeRequest);
     markRuntimeCredentialAttemptStarted(runtimeCredentialAttempt?.attemptId);
     streamingSession.currentRuntimeCredential = runtimeCredentialAttempt;
