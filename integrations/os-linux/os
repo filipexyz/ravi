@@ -74,7 +74,8 @@ case ${1:-} in
     if docker container inspect "$name" >/dev/null 2>&1; then die "Container $name already exists"; fi
     if [[ -S $socket ]]; then unlink "$socket"; fi
     printf 'SSH target socket: %s\n' "$socket"
-    docker run --name "$name" "${safe[@]}" "${mounts[@]}" --mount "type=bind,src=$root/run,dst=/run/os" \
+    # Forward terminal signals to Bun as a child instead of relying on PID 1 defaults.
+    docker run --init --name "$name" "${safe[@]}" "${mounts[@]}" --mount "type=bind,src=$root/run,dst=/run/os" \
       --mount "type=bind,src=$root/public.json,dst=/public.json,readonly" "$(image web)" ;;
   *) die 'Usage: os install SHA | identity | check-enrollment /file | serve [/dist]' ;;
 esac

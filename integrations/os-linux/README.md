@@ -13,13 +13,23 @@ git init -q ravi-os && cd ravi-os &&
 git fetch --depth=1 https://github.com/filipexyz/ravi.git "${SHA:?set SHA}" &&
 git checkout --detach FETCH_HEAD &&
 test "$(git rev-parse HEAD)" = "$SHA" &&
-integrations/os-linux/os install "$SHA" &&
-integrations/os-linux/os serve
+integrations/os-linux/os install "$SHA"
 ```
 
 The installer builds only committed paths, installs dependencies from the frozen lock and runs the packaged CLI's `bridge init`. It prints public enrollment material. Keep the state in `~/.local/share/ravi-os` private. Back it up as sensitive data. A second install refuses to replace it. A failed build leaves its printed staging directory for inspection. The commit pins source, not the upstream Bun image tag.
 
-In a second VPS terminal from the same checkout, run the checks below. Stop serving with Ctrl+C and start again with `integrations/os-linux/os serve`. Compare the ID before and after.
+## Start with or without the desktop
+
+Choose one foreground command in the checkout. For a package-only check use `integrations/os-linux/os serve`. To test the integrated desktop, point to the absolute path of a compatible, authorized static build **already on this VPS**. Do not transfer private files or place them inside the checkout.
+
+```bash
+UI=/absolute/path/to/dist
+integrations/os-linux/os serve "$UI"
+```
+
+The directory must contain index.html and only browser-public files. This mount is read-only and never enters either image. A build expecting a simulator API or a general gateway login is incompatible. No credentials belong in the browser.
+
+In a second VPS terminal from the same checkout, run the checks below. Stop serving with Ctrl+C and start again with the same command. Compare the ID before and after.
 
 ```bash
 integrations/os-linux/os identity
@@ -33,7 +43,7 @@ ssh -NT -o StrictHostKeyChecking=yes -o ForwardAgent=no -o ExitOnForwardFailure=
   -L 127.0.0.1:17413:/absolute/path/to/run/os.sock operator@vps
 ```
 
-Visit http://127.0.0.1:17413/installation for the ID and availability. Without a UI, the root returns HTTP 503 with `UI_REQUIRED`. To supply a trusted, licensed build, stop serving and run `integrations/os-linux/os serve /absolute/path/to/dist` instead. Supply only browser-public files in a dedicated directory readable by the container user (UID 1000 when invoked by root). The server loads index.html and simple alphanumeric, underscore or hyphen asset names with js, css, svg, png, webp or woff2 extensions at the root and in assets/. The client can GET /installation and compare runtimeId with the terminal. It must respect chat=false. The UI receives neither state nor a general gateway. Close both foreground processes to stop access. No boot service is installed.
+Visit http://127.0.0.1:17413/installation for the ID and availability. Without a UI, the root returns HTTP 503 with `UI_REQUIRED`. With a mounted build, check for `ui: true` and open http://127.0.0.1:17413/. The container user must be able to read the static files (UID 1000 when invoked by root). The server loads index.html and simple alphanumeric, underscore or hyphen asset names with js, css, svg, png, webp or woff2 extensions at the root and in assets/. The client can GET /installation and compare runtimeId with the terminal. It must respect chat=false. The UI receives neither state nor a general gateway. Close both foreground processes to stop access. No boot service is installed.
 
 ## Authorization boundary
 
