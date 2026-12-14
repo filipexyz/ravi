@@ -4675,11 +4675,16 @@ describe("SessionCommands attach hints", () => {
         headSha = partialSha;
         pull = { state: "open", head: { sha: partialSha } };
         const commands = new SessionCommands();
-        let sent = 0;
+        // Exercise the real first lifecycle and outbox. Only the second publication fails.
+        const queueFirst = commands["queueThread"].bind(commands);
+        let firstId: string | undefined;
         Object.assign(commands, {
-          queueThread: async () => {
-            if (++sent === 1)
-              return { payload: { requestId: "first-receipt", replayed: false, publishPending: false } };
+          queueThread: async (input: Parameters<typeof queueFirst>[0]) => {
+            if (!firstId) {
+              const queued = await queueFirst(input);
+              firstId = queued?.payload.requestId;
+              return queued;
+            }
             if (uncertain) throw new Error("lost acknowledgement");
             return null;
           },
@@ -4692,10 +4697,11 @@ describe("SessionCommands attach hints", () => {
           partialSha,
           "filipexyz/ravi#938",
         )) as Record<string, any>;
+        expect(firstId).toBeTruthy();
         expectReturnShape(sessionReportReturnSchema, partial);
         expect(partial.reviewDispatch).toMatchObject({
           status: "partial",
-          lenses: [{ lens: "security", requestId: "first-receipt" }],
+          lenses: [{ lens: "security", requestId: firstId }],
           pending: uncertain ? [] : ["correctness"],
           uncertain: uncertain ? ["correctness"] : [],
         });
