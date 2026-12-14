@@ -156,6 +156,8 @@ Lê e grava uma base pelos connectors `ravi.bases.*`, sempre através de uma vie
 2. Cada ship declara no `--uses` os ids que a própria rota chama. O host libera a união do `uses` de todas as rotas ativas: o ship de outra rota, com outra lista ou sem nenhuma, não tira o id de quem ainda o usa. Um id sai quando nenhuma rota ativa o declara mais (rota removida ou re-ship sem ele).
 3. Página de dados mora em rota `private` (padrão do ship) ou `protected_link`; nunca `public` nem `password`. (Só nelas o Pages pede login.)
 
+Salas exige login no Pages. Se a própria rota usa `ravi.salas.*`, publique com `private` (padrão) ou `protected_link`. Uma senha não identifica o membro. A exceção `--members-best-effort` só vale para Bases, mesmo quando a rota usa os dois.
+
 O ship cobra as regras 1 e 3: com `ravi.bases.*` no `--uses` e a rota `public`, ele recusa e não publica nada. Membros: tire o `--visibility` (private é o padrão). Gente de fora: snapshot, com os números no HTML e sem `ravi.bases.*` no `--uses`. `--members-best-effort` passa por cima de propósito, só quando todo leitor é membro da org já logado. Uma página pública estática pode morar no mesmo host das páginas de dados: o ship dela vai sem `ravi.bases.*` e não tira os ids das outras rotas (quem abre a rota pública não tem sessão de membro, então os ids do host não lhe dão dado nenhum).
 
 | ids (12, sempre completos no `--uses`) | |

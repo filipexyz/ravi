@@ -4091,6 +4091,7 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
   hashStoredContextKeys(db);
   db.exec("CREATE INDEX IF NOT EXISTS idx_contexts_agent ON contexts(agent_id)");
   db.exec("CREATE INDEX IF NOT EXISTS idx_contexts_session ON contexts(session_key)");
+  db.exec("CREATE INDEX IF NOT EXISTS idx_contexts_session_expiry ON contexts(session_key, expires_at, revoked_at)");
   db.exec("CREATE INDEX IF NOT EXISTS idx_contexts_agent_kind ON contexts(agent_id, kind, created_at DESC)");
   db.exec("CREATE INDEX IF NOT EXISTS idx_contexts_session_kind ON contexts(session_key, kind, created_at DESC)");
   db.exec("CREATE INDEX IF NOT EXISTS idx_contexts_created ON contexts(created_at DESC)");
@@ -11843,6 +11844,18 @@ export function dbListContexts(options: ListContextsOptions = {}): ContextRecord
   if (!options.includeInactive) {
     where.push("(revoked_at IS NULL OR revoked_at = 0 OR revoked_at > ?)");
     params.push(now);
+    if (options.sessionKey) {
+      // Seek three disjoint expiry ranges within this session. A global expiry list
+      // still leaves SQLite visiting every historical row of a long-lived session.
+      const select = `SELECT * FROM contexts INDEXED BY idx_contexts_session_expiry WHERE ${where.join(" AND ")}`;
+      const rows = getDb()
+        .prepare(`${select} AND expires_at IS NULL
+          UNION ALL ${select} AND expires_at = 0
+          UNION ALL ${select} AND expires_at > ?
+          ORDER BY created_at DESC`)
+        .all(...params, ...params, ...params, now) as ContextRow[];
+      return rows.map((row) => rowToContext(row));
+    }
     // Select expiry candidates first so creation-order sorting cannot scan all historical payloads.
     where.push(`context_id IN (
       SELECT context_id FROM contexts WHERE expires_at IS NULL

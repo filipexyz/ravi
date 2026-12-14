@@ -101,6 +101,8 @@ export interface ArgOptions {
 }
 
 export interface OptionOptions {
+  /** Kept by the local parser only. Remote invocations must reject this option. */
+  localOnly?: boolean;
   flags: string;
   description?: string;
   defaultValue?: unknown;
