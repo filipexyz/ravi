@@ -89,6 +89,7 @@ import {
   reconcileSlackThreadLifecycle,
   refreshSlackThreadCards,
   isThreadCardRefreshHint,
+  type SlackThreadLifecycleDependencies,
 } from "./channels/slack/thread-lifecycle.js";
 import { reconcileHandoffs } from "./handoffs/reconcile.js";
 import { sendSlackMedia } from "./channels/slack/media.js";
@@ -370,6 +371,12 @@ export interface GatewayOptions {
   omniSender: OmniSender;
   omniConsumer: OmniConsumer;
   emitEvent?: typeof nats.emit;
+  /** Slack thread card wiring (thread.create finalization and root card refresh); defaults to the live runtime. */
+  slackThreads?: {
+    dependencies?: SlackThreadLifecycleDependencies;
+    snapshot?: Parameters<typeof refreshSlackThreadCards>[3];
+    retained?: Parameters<typeof refreshSlackThreadCards>[4];
+  };
 }
 
 type PresenceTarget = {
@@ -512,6 +519,9 @@ export class Gateway {
   private cardSweep = false;
   private cardRefresh?: ReturnType<typeof setTimeout>;
   private cardBusy = false;
+  /** Runtime notifications for one root arrive in bursts: they are batched into one refresh after this delay. */
+  private cardRefreshDelayMs = 1500;
+  private readonly slackThreads: NonNullable<GatewayOptions["slackThreads"]>;
 
   private scheduleCardRefresh(name?: string): void {
     if (!this.running) return;
@@ -538,7 +548,13 @@ export class Gateway {
               const key = getSessionByName(session)?.sessionKey;
               return key ? [key] : [];
             });
-            await refreshSlackThreadCards(keys, sweep);
+            await refreshSlackThreadCards(
+              keys,
+              sweep,
+              this.slackThreads.dependencies,
+              this.slackThreads.snapshot,
+              this.slackThreads.retained,
+            );
           } catch (error) {
             log.warn("Slack card refresh failed", { error });
           }
@@ -548,7 +564,7 @@ export class Gateway {
           this.cardBusy = false;
           if (this.cardSweep || this.cardSessions.size) this.flushCardRefreshSoon();
         });
-    }, 1500);
+    }, this.cardRefreshDelayMs);
     this.cardRefresh.unref?.();
   }
 
@@ -562,6 +578,7 @@ export class Gateway {
     this.omniSender = options.omniSender;
     this.omniConsumer = options.omniConsumer;
     this.emitEvent = options.emitEvent ?? nats.emit;
+    this.slackThreads = options.slackThreads ?? {};
     if (options.logLevel) {
       logger.setLevel(options.logLevel);
     }
@@ -1504,7 +1521,7 @@ export class Gateway {
     this.conversationPostedAt.set(sessionName, Date.now());
 
     if (data.actionId === "thread.create") {
-      const opened = await handleSlackThreadCreationDelivery(data).catch((error) => {
+      const opened = await handleSlackThreadCreationDelivery(data, this.slackThreads.dependencies).catch((error) => {
         this.workDrain.recordFailure("thread-create-delivery-callback");
         log.warn("Failed to finalize Slack thread create delivery", {
           sessionName,
@@ -2509,29 +2526,30 @@ export class Gateway {
    * Keeps the legacy Claude topic for compatibility while new providers emit `.runtime`.
    */
   private subscribeToRuntimeEvents(): void {
-    this.subscribe(
-      "runtime",
-      ["ravi.session.*.claude", "ravi.session.*.runtime", "ravi.session.*.stream"],
-      async (event) => {
-        const sessionName = event.topic.split(".")[2];
-        const data = event.data as {
-          type?: string;
-          status?: string;
-          nativeEvent?: string;
-          _source?: PresenceTarget & { sourceMessageId?: string };
-        };
-
-        const eventType = event.topic.endsWith(".stream") ? "stream.chunk" : data.type;
-        if (
-          sessionName &&
-          (this.isPresenceStartEvent(eventType, data.nativeEvent) ||
-            this.isTerminalRuntimeEvent(eventType, data.status, data.nativeEvent) ||
-            isThreadCardRefreshHint(eventType, data.status))
-        )
-          this.scheduleCardRefresh(sessionName);
-        await this.handleRuntimePresenceEvent(sessionName, { ...data, type: eventType });
-      },
+    this.subscribe("runtime", ["ravi.session.*.claude", "ravi.session.*.runtime", "ravi.session.*.stream"], (event) =>
+      this.handleRuntimeTopicEvent(event),
     );
+  }
+
+  /** One event of a session's runtime topics: refresh the session's root card on a phase hint, then presence. */
+  private async handleRuntimeTopicEvent(event: { topic: string; data: unknown }): Promise<void> {
+    const sessionName = event.topic.split(".")[2];
+    const data = event.data as {
+      type?: string;
+      status?: string;
+      nativeEvent?: string;
+      _source?: PresenceTarget & { sourceMessageId?: string };
+    };
+
+    const eventType = event.topic.endsWith(".stream") ? "stream.chunk" : data.type;
+    if (
+      sessionName &&
+      (this.isPresenceStartEvent(eventType, data.nativeEvent) ||
+        this.isTerminalRuntimeEvent(eventType, data.status, data.nativeEvent) ||
+        isThreadCardRefreshHint(eventType, data.status))
+    )
+      this.scheduleCardRefresh(sessionName);
+    await this.handleRuntimePresenceEvent(sessionName, { ...data, type: eventType });
   }
 
   private subscribeToDeliveryObservations(): void {

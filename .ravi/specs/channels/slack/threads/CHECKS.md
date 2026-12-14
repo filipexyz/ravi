@@ -327,3 +327,9 @@ bun run build
 - [ ] An interruption, a queued status and `dispatch.queued` MUST schedule a
       card refresh; other runtime statuses MUST NOT (`isThreadCardRefreshHint`,
       `src/channels/slack/thread-lifecycle.test.ts`).
+- [ ] Through the real gateway, a root MUST be refreshed after its
+      `thread.create` delivery, on a start, terminal, `turn.interrupted`,
+      queued status or `dispatch.queued` of its session (not on a tool event),
+      and on the reconciliation tick; the refresh MUST run inside the work drain
+      and a drain MUST cancel a refresh still pending
+      (`src/channels/slack/thread-lifecycle.test.ts`, gateway wiring).

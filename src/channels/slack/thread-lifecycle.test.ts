@@ -113,6 +113,7 @@ import {
 import { decodeLiteralLineBreaks } from "./thread-text.js";
 import { reviewThreadKey } from "../../handoffs/review-dispatch.js";
 import { slackReviewThreadStart, slackThreadRequestIdForKey } from "./thread-request-identity.js";
+import { Gateway } from "../../gateway.js";
 
 let stateDir: string | null = null;
 
@@ -4907,6 +4908,192 @@ function seedPendingCreation(
   });
   return { requestId, threadTs };
 }
+
+/**
+ * Review B1 at 76bdbb0: the gateway is the only caller of refreshSlackThreadCards. These tests drive the real
+ * Gateway (runtime topic events, the thread.create delivery, the reconciliation tick, the work drain) and observe
+ * the root card edit the refresh publishes. Removing any scheduleCardRefresh call, or the refresh hint, fails them.
+ */
+describe("gateway wiring of the Slack root card refresh (review B1)", () => {
+  type GatewayInternals = {
+    running: boolean;
+    cardRefreshDelayMs: number;
+    handleRuntimeTopicEvent(event: { topic: string; data: unknown }): Promise<void>;
+    handleDeliveryObservationEvent(sessionName: string, data: Record<string, unknown>): Promise<void>;
+    runSlackThreadReconciliation(): Promise<void>;
+  };
+
+  const until = async (condition: () => boolean, ms = 3_000) => {
+    const deadline = Date.now() + ms;
+    while (!condition()) {
+      if (Date.now() > deadline) throw new Error("condition not reached");
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+  };
+
+  function harness(input: { snapshot?: () => Promise<{ live: SessionQueueLiveSnapshot; liveError: null }> } = {}) {
+    const jobs: ChannelOutboundJob[] = [];
+    const children: Array<{ name: string; key: string; createdAt: number }> = [];
+    let reads = 0;
+    const deps = {
+      publishPrompt: mock(async () => {}),
+      publishEvent: mock(async () => {}),
+      publishOutbound: mock(async (job: ChannelOutboundJob) => {
+        jobs.push(job);
+      }),
+    };
+    const snapshot =
+      input.snapshot ??
+      (async () => {
+        reads += 1;
+        return { live: { ...emptyLive(), takenAt: Date.now() }, liveError: null };
+      });
+    // Every child has a retained start in line: a refreshed root shows "Na fila" instead of the neutral start.
+    const retained = () => ({
+      items: children.map((child, index) => ({
+        sessionName: child.name,
+        sessionKey: child.key,
+        itemId: `item-${index}`,
+        eligibility: "eligible" as const,
+        refusedAt: child.createdAt,
+        lane: "background" as const,
+      })),
+      truncated: false,
+      coverage: { status: "ok" as const, error: null },
+    });
+    const gateway = new Gateway({
+      omniSender: { send: mock(async () => ({})), sendTyping: mock(async () => {}) } as never,
+      omniConsumer: {
+        getActiveTarget: () => undefined,
+        clearActiveTarget: () => {},
+        renewActiveTarget: async () => false,
+      } as never,
+      emitEvent: async () => {},
+      slackThreads: { dependencies: deps, snapshot, retained },
+    });
+    const g = gateway as unknown as GatewayInternals;
+    g.running = true;
+    g.cardRefreshDelayMs = 5;
+    const track = (requestId: string) => {
+      const record = getSlackThreadLifecycle(requestId)!;
+      children.push({ name: record.childSessionName!, key: record.childSessionKey!, createdAt: record.createdAt });
+      return record;
+    };
+    const edited = () => jobs.filter((job) => isCardEdit(job)).map((job) => cardOf(job));
+    return { gateway, g, deps, jobs, track, edited, reads: () => reads };
+  }
+
+  it("refreshes the root of a session on a start, a terminal, an interruption and both queue hints only", async () => {
+    const { g, deps, track, edited } = harness();
+    const events = [
+      ["prompt.received", undefined],
+      ["turn.complete", undefined],
+      ["turn.interrupted", undefined],
+      ["status", "queued"],
+      ["dispatch.queued", undefined],
+      ["tool.started", undefined],
+    ] as const;
+    const roots = [];
+    for (const [index] of events.entries()) {
+      const fixture = seedPendingCreation({
+        requestId: `slack-thread:hint-${index}`,
+        threadTs: `1713000000.00020${index}`,
+      });
+      await finalizeSlackThreadCreation(fixture.requestId, deps);
+      roots.push(track(fixture.requestId));
+    }
+    for (const [index, [type, status]] of events.entries()) {
+      await g.handleRuntimeTopicEvent({
+        topic: `ravi.session.${roots[index]!.childSessionName}.runtime`,
+        data: { type, ...(status ? { status } : {}) },
+      });
+    }
+    // Mutant: removing the refresh from the runtime handler (or the hint for interrupted/queued) leaves roots neutral.
+    await until(() => edited().length >= 5);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(
+      edited()
+        .map((card) => card.providerMessageId)
+        .sort(),
+    ).toEqual([
+      "1713000000.000200",
+      "1713000000.000201",
+      "1713000000.000202",
+      "1713000000.000203",
+      "1713000000.000204",
+    ]);
+    expect(edited().every((card) => card.threadCard?.activity?.kind === "queued")).toBe(true);
+  });
+
+  it("refreshes a root after its thread.create delivery and every root on the reconciliation tick", async () => {
+    const { g, deps, track, edited } = harness();
+    const created = seedPendingCreation({ requestId: "slack-thread:created", threadTs: "1713000000.000301" });
+    await g.handleDeliveryObservationEvent("ravi-parent", {
+      status: "delivered",
+      actionId: "thread.create",
+      requestId: created.requestId,
+    });
+    // The delivery finalized the thread through the gateway's own dependencies, then scheduled its refresh.
+    expect(getSlackThreadLifecycle(created.requestId)?.status).toBe("open");
+    track(created.requestId);
+    // Mutant: no scheduleCardRefresh after thread.create keeps the new root neutral.
+    await until(() => edited().some((card) => card.providerMessageId === "1713000000.000301"));
+    const quiet = seedPendingCreation({ requestId: "slack-thread:quiet", threadTs: "1713000000.000302" });
+    await finalizeSlackThreadCreation(quiet.requestId, deps);
+    track(quiet.requestId);
+    await g.runSlackThreadReconciliation();
+    // Mutant: no sweep on the reconciliation tick leaves a root with no runtime event neutral.
+    await until(() => edited().some((card) => card.providerMessageId === "1713000000.000302"));
+  });
+
+  it("runs the refresh inside the work drain and a drain cancels a refresh still pending", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let reads = 0;
+    const blocking = harness({
+      snapshot: async () => {
+        reads += 1;
+        await held;
+        return { live: { ...emptyLive(), takenAt: Date.now() }, liveError: null };
+      },
+    });
+    const fixture = seedPendingCreation({ requestId: "slack-thread:drain", threadTs: "1713000000.000401" });
+    await finalizeSlackThreadCreation(fixture.requestId, blocking.deps);
+    const root = blocking.track(fixture.requestId);
+    await blocking.g.handleRuntimeTopicEvent({
+      topic: `ravi.session.${root.childSessionName}.runtime`,
+      data: { type: "turn.complete" },
+    });
+    await until(() => reads === 1);
+    let drained = false;
+    const drain = blocking.gateway.requestDrain(2_000).then(() => {
+      drained = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    // Mutant: a refresh outside workDrain lets the drain finish while it still reads and publishes.
+    expect(drained).toBe(false);
+    release();
+    await drain;
+    expect(drained).toBe(true);
+
+    const pending = harness();
+    const other = seedPendingCreation({ requestId: "slack-thread:pending", threadTs: "1713000000.000402" });
+    await finalizeSlackThreadCreation(other.requestId, pending.deps);
+    const otherRoot = pending.track(other.requestId);
+    (pending.g as GatewayInternals).cardRefreshDelayMs = 40;
+    await pending.g.handleRuntimeTopicEvent({
+      topic: `ravi.session.${otherRoot.childSessionName}.runtime`,
+      data: { type: "turn.complete" },
+    });
+    await pending.gateway.requestDrain(2_000);
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    // Mutant: a drain that keeps the pending timer refreshes after the gateway stopped accepting work.
+    expect(pending.reads()).toBe(0);
+    expect(pending.edited()).toHaveLength(0);
+  });
+});
 
 describe("create-thread refusals for a chat outside Slack", () => {
   it("exposes the two typed codes and carries the next step, exit 1 (a refusal, not a usage error)", () => {

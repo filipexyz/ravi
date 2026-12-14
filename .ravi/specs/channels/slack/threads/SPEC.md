@@ -337,7 +337,10 @@ turn is distinct from a closed thread. Declared waits, private decisions,
 credential holds, interruption, failure and missing live data MUST remain distinct.
 
 A runtime notification invalidates the view. It MUST NOT supply state directly.
-Re-read on notifications and periodically in bounded batches. The root changes
+Re-read on notifications and periodically in bounded batches: the gateway
+refreshes a root after its `thread.create` delivery, on a start, terminal,
+interruption, queued status or `dispatch.queued` of its session, and sweeps all
+roots on each reconciliation tick, inside its work drain. The root changes
 only on a phase transition (queued, starting, running, waiting, finished turn,
 failure, closed). Changes inside a phase (held-message count, a place gained,
 moved or lost, including by an order read that times out and comes back) are
@@ -359,8 +362,10 @@ serialize edits for that root, honor Retry-After durably per account (a
 restarted runner waits for the same deadline) and re-claim an unconfirmed
 revision with backoff, giving up after 8 claims of it (a redelivered edit job
 is not a claim); an enqueue the outbound refuses keeps that backoff. A wait
-card is retried only by the wait rule, with the same backoff and without that
-cap; the sweep never selects or postpones it. Due roots come first in a sweep,
+card is claimed by the wait rule without that cap, and the sweep never selects
+or postpones it. The wait rule tries it again only when it was not shown (the
+outbound refused the enqueue or the claim failed); an accepted edit Slack never
+confirms is not re-sent until the wait changes (known gap, follow-up). Due roots come first in a sweep,
 and one skipped on a stale snapshot yields its slot for a minute; a sweep
 postpones only the revision it selected, never one claimed meanwhile. A close card
 is never sent once its thread reopened. This retry does not cover a waiting root: the activity refresh
