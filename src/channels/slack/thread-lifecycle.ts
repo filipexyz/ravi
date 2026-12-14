@@ -2861,10 +2861,15 @@ function storedClosedCardState(
 
 /**
  * Runtime events that change a root's phase without a provider start or terminal: an interruption ends the turn
- * (presence handles it on its own path) and a queued status puts it in line. Both schedule a card refresh.
+ * (presence handles it on its own path), a queued status puts it in line and the dispatcher's dispatch.queued holds
+ * a prompt behind a pending start. Each schedules a card refresh.
  */
 export function isThreadCardRefreshHint(eventType: string | undefined, status: string | undefined): boolean {
-  return eventType === "turn.interrupted" || (eventType === "status" && status === "queued");
+  return (
+    eventType === "turn.interrupted" ||
+    eventType === "dispatch.queued" ||
+    (eventType === "status" && status === "queued")
+  );
 }
 
 /**
@@ -3043,14 +3048,14 @@ export async function updateSlackThreadCard(
   // A known place is not its own phase: an order read that times out and comes back must not flap the root.
   const phase = activity?.kind;
   if (stillCurrent && !stillCurrent()) return true;
-  const revision = claimCardEdit(
-    fresh,
-    cardKey,
-    phase ?? cardKey,
-    now,
-    JSON.stringify(state),
-    state.status === "waiting",
-  );
+  let revision: ReturnType<typeof claimCardEdit>;
+  try {
+    revision = claimCardEdit(fresh, cardKey, phase ?? cardKey, now, JSON.stringify(state), state.status === "waiting");
+  } catch (error) {
+    // No revision and no job: not shown, so the wait rule restores its key and tries the unchanged wait again.
+    log.warn("Failed to claim Slack thread card edit", { requestId: record.requestId, error: errorMessage(error) });
+    return false;
+  }
   // A refused edit of this same projection still waiting out its backoff is not shown yet.
   if (!revision) return !isCardEditPending(record.requestId, cardKey);
   const job = buildChannelChatActionJob({

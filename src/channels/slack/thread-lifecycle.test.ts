@@ -1599,6 +1599,34 @@ describe("Slack thread lifecycle", () => {
     expect(jobs.filter((job) => isCardEdit(job))).toHaveLength(12);
   });
 
+  it("reports a wait card whose claim throws as not shown, so the wait rule retries it (CodeRabbit 4920731055)", async () => {
+    const fixture = seedPendingCreation();
+    const jobs: ChannelOutboundJob[] = [];
+    const deps = {
+      publishPrompt: mock(async () => {}),
+      publishEvent: mock(async () => {}),
+      publishOutbound: mock(async (job: ChannelOutboundJob) => {
+        jobs.push(job);
+      }),
+    };
+    await finalizeSlackThreadCreation(fixture.requestId, deps);
+    jobs.length = 0;
+    const wait = { status: "waiting" as const, waitingOn: "CI", note: "filipexyz/ravi#9105" };
+    // The claim's write fails before any revision or job exists.
+    getDb().run(`CREATE TEMP TRIGGER refuse_card_claim BEFORE INSERT ON slack_thread_card_updates
+      BEGIN SELECT RAISE(ABORT, 'card claim refused'); END`);
+    try {
+      // Mutant: a claim outside the guarded path rejects, and the wait rule keeps the wait recorded as shown.
+      expect(await updateSlackThreadCard(getSlackThreadLifecycle(fixture.requestId)!, wait, deps)).toBe(false);
+      expect(jobs).toHaveLength(0);
+    } finally {
+      getDb().run("DROP TRIGGER IF EXISTS refuse_card_claim");
+    }
+    // The database recovers: the unchanged wait is claimed and enqueued.
+    expect(await updateSlackThreadCard(getSlackThreadLifecycle(fixture.requestId)!, wait, deps)).toBe(true);
+    expect(jobs.filter((job) => isCardEdit(job))).toHaveLength(1);
+  });
+
   it("projects due roots before ordinary candidates in a sweep (round 9 N2b)", async () => {
     const a = seedPendingCreation({ requestId: "slack-thread:card-a", threadTs: "1713000000.000101" });
     const b = seedPendingCreation({ requestId: "slack-thread:card-b", threadTs: "1713000000.000102" });
@@ -1643,10 +1671,12 @@ describe("Slack thread lifecycle", () => {
     expect(edited).toEqual(["1713000000.000102", "1713000000.000101"]);
   });
 
-  it("schedules a card refresh on an interruption and on a queued status only (round 9 N2c)", () => {
+  it("schedules a card refresh on an interruption, a queued status and a held dispatch only (round 9 N2c)", () => {
     // Mutant: dropping turn.interrupted leaves an interrupted root showing its old phase.
     expect(isThreadCardRefreshHint("turn.interrupted", undefined)).toBe(true);
     expect(isThreadCardRefreshHint("status", "queued")).toBe(true);
+    // The dispatcher holds a prompt behind a pending start (CodeRabbit 4920731067).
+    expect(isThreadCardRefreshHint("dispatch.queued", undefined)).toBe(true);
     expect(isThreadCardRefreshHint("status", "running")).toBe(false);
     expect(isThreadCardRefreshHint("stream.chunk", undefined)).toBe(false);
     expect(isThreadCardRefreshHint(undefined, "queued")).toBe(false);
@@ -1884,8 +1914,9 @@ describe("Slack thread lifecycle", () => {
     await refresh(running);
     expect(last().threadCard?.activity).toEqual({ kind: "running", behind: 0 });
     const steady = edits().length;
-    // Timed-out and good reads alternate within a minute, then for the whole window.
-    for (let step = 0; step < 10; step += 1) {
+    // Timed-out and good reads alternate every 10 s up to just before the 5-minute window ends (290 s): a rewrite
+    // that starts after two minutes is caught. The boundary itself has its own test (five minutes without live reads).
+    for (let step = 0; step < 29; step += 1) {
       now += 10_000;
       await refresh(step % 2 ? running : timedOut);
     }
