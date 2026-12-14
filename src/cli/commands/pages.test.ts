@@ -2610,6 +2610,7 @@ describe("pages ship page kit", () => {
       body?: string;
       dir?: string;
       membersBestEffort?: boolean;
+      route?: string;
       theme?: string;
       uses?: string[];
       visibility?: string;
@@ -2623,7 +2624,7 @@ describe("pages ship page kit", () => {
       undefined,
       options.dir,
       options.visibility,
-      "/pedidos",
+      options.route ?? "/pedidos",
       undefined,
       options.uses,
       undefined,
@@ -2718,6 +2719,74 @@ describe("pages ship page kit", () => {
     const error = await expectCloudError(() => shipKit(command, { theme: "  " }));
     expect(error.code).toBe("PAYLOAD_INVALID");
     expect((client.me as ReturnType<typeof mock>).mock.calls.length).toBe(meCalls);
+  });
+
+  it("refuses declared Salas before Console calls and gives no Bases override advice", async () => {
+    stateDir = await createIsolatedRaviState("ravi-pages-ship-salas-");
+    const { client } = makeKitClient(kitThemed);
+    const command = new PagesCommands({ client, readCredentials: makeReadCredentials() });
+    const salas = "ravi.salas.agents.list";
+    for (const uses of [[salas], [`ravi.bases.views.query, ${salas}`, salas]]) {
+      const error = await expectContractError(
+        () => shipKit(command, { uses, visibility: "public", membersBestEffort: true }),
+        "LIVE_DATA_PUBLIC_ROUTE",
+        2,
+      );
+      expect(error.details).toMatchObject({ salasUses: [salas], visibility: "public", retryable: false });
+      expect(error.details).not.toHaveProperty("override");
+      const message = JSON.stringify(error.envelope().error);
+      expect(message).toContain("protected_link");
+      expect(message).not.toContain("--members-best-effort");
+    }
+    const invalid = await expectCloudError(() => shipKit(command, { uses: [salas], visibility: "password" }));
+    expect(invalid.code).toBe("PAYLOAD_INVALID");
+    expect(client.me).not.toHaveBeenCalled();
+    expect(client.requestJson).not.toHaveBeenCalled();
+    expect(client.createPageUploadSession).not.toHaveBeenCalled();
+  });
+
+  it("refuses kit-derived Salas before upload even when Bases has an override", async () => {
+    stateDir = await createIsolatedRaviState("ravi-pages-ship-kit-salas-");
+    const salas = "ravi.salas.agents.list";
+    const { client, finalizeBodies } = makeKitClient((body) => ({ ...kitThemed(body), uses: [salas] }));
+    const command = new PagesCommands({ client, readCredentials: makeReadCredentials() });
+    const uses = ["ravi.bases.views.query"];
+    const error = await expectContractError(
+      () => shipKit(command, { uses, visibility: "public", membersBestEffort: true }),
+      "LIVE_DATA_PUBLIC_ROUTE",
+      2,
+    );
+    expect(error.details.salasUses).toEqual([salas]);
+    expect(client.createPageUploadSession).not.toHaveBeenCalled();
+    expect(client.finalizeArtifactPublish).not.toHaveBeenCalled();
+    await captureConsole(() => shipKit(command, { uses, visibility: "protected_link" }));
+    expect(finalizeBodies[0]).toMatchObject({ publish: { uses: [...uses, salas], visibility: "protected_link" } });
+  });
+
+  it("keeps Salas declarations local to each route on the same host in both ship orders", async () => {
+    stateDir = await createIsolatedRaviState("ravi-pages-ship-salas-routes-");
+    const { client, finalizeBodies } = makeKitClient(kitUnchanged);
+    const command = new PagesCommands({ client, readCredentials: makeReadCredentials() });
+    const room = { route: "/room", uses: ["ravi.salas.agents.list"] };
+    const home = { route: "/", visibility: "public" };
+    for (const options of [room, home, { ...room, visibility: "protected_link" }, home]) {
+      await captureConsole(() => shipKit(command, { ...options, body: "<p>Test</p>" }));
+    }
+    const published = finalizeBodies.map((body) => body.publish);
+    for (const [index, visibility] of [
+      [0, "private"],
+      [2, "protected_link"],
+    ] as const) {
+      expect(published[index]).toMatchObject({
+        siteRef: "acme-proj",
+        route: { path: room.route, visibility },
+        uses: room.uses,
+      });
+    }
+    for (const index of [1, 3]) {
+      expect(published[index]).toMatchObject({ siteRef: "acme-proj", route: { path: "/", visibility: "public" } });
+      expect(published[index]).not.toHaveProperty("uses");
+    }
   });
 
   it("merges kit uses into --uses and re-runs the public live-data refusal before upload", async () => {
