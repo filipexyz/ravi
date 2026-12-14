@@ -684,6 +684,8 @@ export function closeSlackThreadLifecycle(input: {
    * With it, an active PR follow no longer blocks the close; any other active trigger still does.
    */
   handOffFollows?: (database: ReturnType<typeof getDb>) => string[];
+  /** Runs in the close transaction once the close went through (e.g. owe the closed card projection). */
+  afterClose?: (database: ReturnType<typeof getDb>, record: SlackThreadLifecycleRecord) => void;
 }): CloseSlackThreadLifecycleResult {
   const now = input.closedAt ?? Date.now();
   const returnResult = cleanOptional(input.returnResult);
@@ -780,8 +782,10 @@ export function closeSlackThreadLifecycle(input: {
           changed: false,
         };
       }
+      const closedRecord = selectSlackThreadLifecycle(database, existing.requestId);
+      input.afterClose?.(database, closedRecord);
       return {
-        record: selectSlackThreadLifecycle(database, existing.requestId),
+        record: closedRecord,
         changed: true,
         ...(handedOffTriggerIds.length ? { handedOffTriggerIds } : {}),
       };

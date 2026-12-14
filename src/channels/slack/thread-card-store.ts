@@ -6,46 +6,77 @@ import type { SlackThreadLifecycleRecord } from "./thread-lifecycle-store.js";
 type Revision = { requestId: string; id: string };
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 
-/** A lease on an edit, not a second queue. Only a successful chat.update acknowledges this revision. */
+/**
+ * Every root edit is a post in the person's DM that clears the native activity indicator (2026-12-04: one
+ * card edited 161 times in a morning). Within a phase the root is rewritten at most once per window; only a
+ * real phase change (queued, running, waiting, closed) bypasses it.
+ */
+export const THREAD_CARD_COALESCE_MS = 5 * 60_000;
+/**
+ * Losing live data is not a transition, and neither is getting it back: a change into or out of these
+ * phases waits for the window, so a flapping snapshot cannot spam the root.
+ */
+const NON_TRANSITION_PHASES = new Set(["unknown"]);
+const NON_TRANSITION_KEYS = new Set([...NON_TRANSITION_PHASES].map(digest));
+/** An edit Slack keeps refusing (deleted root, archived channel) stops being retried. */
+const MAX_ATTEMPTS = 8;
+
+type Row = {
+  revision: string;
+  state_key: string;
+  phase_key: string;
+  claimed_at: number;
+  retry_at: number | null;
+  attempts: number;
+};
+
+/**
+ * A lease on an edit, not a second queue. Only a successful chat.update acknowledges this revision.
+ * `state` is the projection this revision shows; a retry re-renders exactly it.
+ */
 export function claimCardEdit(
   record: SlackThreadLifecycleRecord,
   key: string,
   phase: string,
   now: number,
+  state?: string,
 ): Revision | null {
   const revision = { requestId: record.requestId, id: randomUUID() };
   const stateKey = digest(key);
   const phaseKey = digest(phase);
   const row = getDb()
-    .query("SELECT state_key,phase_key,claimed_at,retry_at,attempts FROM slack_thread_card_updates WHERE request_id=?")
-    .get(record.requestId) as {
-    state_key: string;
-    phase_key: string;
-    claimed_at: number;
-    retry_at: number | null;
-    attempts: number;
-  } | null;
+    .query(
+      "SELECT revision,state_key,phase_key,claimed_at,retry_at,attempts FROM slack_thread_card_updates WHERE request_id=?",
+    )
+    .get(record.requestId) as Row | null;
   // The newly posted root already shows the neutral start state.
   if (!row && phase === "starting" && !record.closeSequence && now - record.createdAt < 60_000) return null;
   const retry = row?.state_key === stateKey;
   if (retry && (row.retry_at === null || row.retry_at > now)) return null;
-  // Collapse bursts of position, held-count and progress changes. A real phase change bypasses this window.
-  if (!retry && row?.phase_key === phaseKey && now - row.claimed_at < 30_000) return null;
+  if (retry && row.attempts >= MAX_ATTEMPTS) {
+    setRetryAt(record.requestId, row.revision, null);
+    return null;
+  }
+  const transition =
+    row?.phase_key !== phaseKey &&
+    !NON_TRANSITION_PHASES.has(phase) &&
+    !(row && NON_TRANSITION_KEYS.has(row.phase_key));
+  if (!retry && row && !transition && now - row.claimed_at < THREAD_CARD_COALESCE_MS) return null;
   const attempts = retry ? row.attempts + 1 : 1;
   const retryAt = now + Math.min(3_600_000, 120_000 * 2 ** Math.min(attempts - 1, 5));
+  // Compare-and-set on the revision read above, fenced by the lifecycle generation.
   const result = executeWrite(
     getDb(),
     (db) =>
       db
         .query(`
-    INSERT INTO slack_thread_card_updates(request_id,revision,state_key,phase_key,claimed_at,retry_at,attempts)
-    SELECT request_id,?,?,?,?,?,? FROM slack_thread_lifecycle
+    INSERT INTO slack_thread_card_updates(request_id,revision,state_key,phase_key,claimed_at,retry_at,attempts,card_state)
+    SELECT request_id,?,?,?,?,?,?,? FROM slack_thread_lifecycle
       WHERE request_id=? AND close_sequence=? AND status=? AND updated_at=?
     ON CONFLICT(request_id) DO UPDATE SET revision=excluded.revision,state_key=excluded.state_key,
-      phase_key=excluded.phase_key,claimed_at=excluded.claimed_at,retry_at=excluded.retry_at,attempts=excluded.attempts
-    WHERE (slack_thread_card_updates.state_key<>excluded.state_key AND
-       (slack_thread_card_updates.phase_key<>excluded.phase_key OR slack_thread_card_updates.claimed_at<=?))
-       OR (slack_thread_card_updates.state_key=excluded.state_key AND slack_thread_card_updates.retry_at<=?)
+      phase_key=excluded.phase_key,claimed_at=excluded.claimed_at,retry_at=excluded.retry_at,attempts=excluded.attempts,
+      card_state=excluded.card_state
+    WHERE slack_thread_card_updates.revision=?
   `)
         .run(
           revision.id,
@@ -54,29 +85,82 @@ export function claimCardEdit(
           now,
           retryAt,
           attempts,
+          state ?? null,
           record.requestId,
           record.closeSequence,
           record.status,
           record.updatedAt,
-          now - 30_000,
-          now,
+          row?.revision ?? "",
         ),
     { label: "thread-card-claim" },
   );
   return result.changes ? revision : null;
 }
 
-/** A rejected enqueue did not reach Slack. Leave the latest revision due for the next reconciliation. */
-export function retryCardEdit(revision: Revision): void {
+function setRetryAt(requestId: string, revision: string, retryAt: number | null): void {
   executeWrite(
     getDb(),
     (db) =>
       db
         .query(
-          "UPDATE slack_thread_card_updates SET retry_at=0 WHERE request_id=? AND revision=? AND retry_at IS NOT NULL",
+          "UPDATE slack_thread_card_updates SET retry_at=? WHERE request_id=? AND revision=? AND retry_at IS NOT NULL",
         )
-        .run(revision.requestId, revision.id),
+        .run(retryAt, requestId, revision),
     { label: "thread-card-retry" },
+  );
+}
+
+/**
+ * Owe the closed projection in the transaction that closes the thread. A crash before the first edit
+ * leaves it due, so the next reconciliation shows the close instead of an open card forever.
+ */
+export function markCardDue(database: ReturnType<typeof getDb>, requestId: string, state: string): void {
+  database
+    .query(`
+    INSERT INTO slack_thread_card_updates(request_id,revision,state_key,phase_key,claimed_at,retry_at,attempts,card_state)
+    VALUES (?,?,'','',0,0,0,?)
+    ON CONFLICT(request_id) DO UPDATE SET revision=excluded.revision,state_key='',phase_key='',retry_at=0,
+      attempts=0,card_state=excluded.card_state
+  `)
+    .run(requestId, `due:${randomUUID()}`, state);
+}
+
+/** The projection the latest revision shows (or owes), as recorded when it was claimed. */
+export function readCardState(requestId: string): string | null {
+  const row = getDb().query("SELECT card_state FROM slack_thread_card_updates WHERE request_id=?").get(requestId) as {
+    card_state: string | null;
+  } | null;
+  return row?.card_state ?? null;
+}
+
+/** A rejected enqueue did not reach Slack. Leave the latest revision due for the next reconciliation. */
+export function retryCardEdit(revision: Revision): void {
+  setRetryAt(revision.requestId, revision.id, 0);
+}
+
+/** Slack asked to wait (Retry-After): the revision is not due before then. */
+export function deferCardEdit(revision: Revision, until: number): void {
+  executeWrite(
+    getDb(),
+    (db) =>
+      db
+        .query(
+          "UPDATE slack_thread_card_updates SET retry_at=MAX(retry_at,?) WHERE request_id=? AND revision=? AND retry_at IS NOT NULL",
+        )
+        .run(until, revision.requestId, revision.id),
+    { label: "thread-card-defer" },
+  );
+}
+
+/** A due root this pass could not project (binding changed, bridge): look again later, not every sweep. */
+export function postponeCardEdit(requestId: string, until: number): void {
+  executeWrite(
+    getDb(),
+    (db) =>
+      db
+        .query("UPDATE slack_thread_card_updates SET retry_at=? WHERE request_id=? AND retry_at<=?")
+        .run(until, requestId, until),
+    { label: "thread-card-postpone" },
   );
 }
 
@@ -86,6 +170,26 @@ export function dueCardRetries(now: number): string[] {
       .query("SELECT request_id FROM slack_thread_card_updates WHERE retry_at<=? ORDER BY retry_at LIMIT 20")
       .all(now) as { request_id: string }[]
   ).map((row) => row.request_id);
+}
+
+/** The earliest time Slack allows another call of this scope, durable across a runner restart. */
+export function readSlackRateLimit(scope: string): number {
+  const row = getDb().query("SELECT retry_until FROM slack_rate_limits WHERE scope=?").get(scope) as {
+    retry_until: number;
+  } | null;
+  return row?.retry_until ?? 0;
+}
+
+export function recordSlackRateLimit(scope: string, until: number): void {
+  executeWrite(
+    getDb(),
+    (db) =>
+      db
+        .query(`INSERT INTO slack_rate_limits(scope,retry_until) VALUES (?,?)
+          ON CONFLICT(scope) DO UPDATE SET retry_until=MAX(retry_until,excluded.retry_until)`)
+        .run(scope, until),
+    { label: "slack-rate-limit" },
+  );
 }
 
 const edits = new Map<string, Promise<unknown>>();

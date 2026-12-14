@@ -5,7 +5,14 @@ import {
   readRetainedStartsForQueue,
   requestSessionQueueLiveSnapshot,
 } from "../../runtime/session-queue-read.js";
-import { claimCardEdit, dueCardRetries, retryCardEdit } from "./thread-card-store.js";
+import {
+  claimCardEdit,
+  dueCardRetries,
+  markCardDue,
+  postponeCardEdit,
+  readCardState,
+  retryCardEdit,
+} from "./thread-card-store.js";
 import { threadAgentBeyondSnapshot } from "../../permissions/source/thread-agent.js";
 import { decisionHeadline } from "../../decisions/question.js";
 import { parsePullRequestRef, reviewGithubRead } from "../../handoffs/review-dispatch.js";
@@ -55,7 +62,6 @@ import {
   getAgent,
   getOrCreateSession,
   getSession,
-  getSessionByName,
   loadRouterConfig,
   updateSessionContext,
   updateSessionEffortOverride,
@@ -175,7 +181,6 @@ import {
 import {
   forgetThreadWaitCard,
   readThreadWait,
-  readThreadWaitsBatch,
   summarizeThreadWait,
   THREAD_WAIT_LABELS,
   THREAD_WAIT_RECHECK_EVENT_PREFIX,
@@ -1643,6 +1648,17 @@ export async function closeSlackThreadRecord(
     childSessionKey: existing.childSessionKey,
     requestId: existing.requestId,
     returnResult: effectiveResult,
+    // Owe the closed card with the close itself: a crash before the first edit still shows the close.
+    ...(existing.source === "action" && existing.providerThreadId && existing.initialPrompt
+      ? {
+          afterClose: (database, record) =>
+            markCardDue(
+              database,
+              record.requestId,
+              JSON.stringify(closedCardState(options.cardNote ?? record.closeResult ?? undefined)),
+            ),
+        }
+      : {}),
     closeContextId: getContext({ localOnly: true })?.contextId,
     // The PR follows this thread armed address the thread while it is open. They move to the durable
     // parent inside the close itself, so a close that is refused leaves them where they were.
@@ -1693,7 +1709,7 @@ export async function closeSlackThreadRecord(
       });
     await updateSlackThreadCard(
       closed.record,
-      { status: "closed", note: options.cardNote ?? closed.record.closeResult },
+      closedCardState(options.cardNote ?? closed.record.closeResult ?? undefined),
       dependencies,
     );
   }
@@ -2751,7 +2767,30 @@ export async function updateReopenedSlackThreadCard(
   await updateSlackThreadCard(record, { status: "reopened" }, dependencies);
 }
 
-/** Runtime notifications are hints. Read a single fresh snapshot for a batch, including after a missed event. */
+function closedCardState(note: string | undefined): { status: "closed"; note?: string } {
+  return note ? { status: "closed", note } : { status: "closed" };
+}
+
+/** The closed projection a revision recorded, or the bare close: never another flow's note. */
+function storedClosedCardState(
+  requestId: string,
+  closeResult: string | null | undefined,
+): { status: "closed"; note?: string } {
+  try {
+    const stored = JSON.parse(readCardState(requestId) ?? "null") as { status?: unknown; note?: unknown } | null;
+    if (stored?.status === "closed") return closedCardState(typeof stored.note === "string" ? stored.note : undefined);
+  } catch (error) {
+    // An unreadable projection falls back to the recorded close result.
+    log.warn("Unreadable Slack thread card projection", { requestId, error: errorMessage(error) });
+  }
+  return closedCardState(closeResult ?? undefined);
+}
+
+/**
+ * Runtime notifications are hints. Read a single fresh snapshot for a batch, including after a missed event.
+ * The card shows phases only (queued, starting, running, its own held messages, finished turn, failure);
+ * progress (operations, reports) stays inside the thread and never rewrites the root.
+ */
 export async function refreshSlackThreadCards(
   keys: readonly string[],
   sweep = false,
@@ -2767,36 +2806,37 @@ export async function refreshSlackThreadCards(
     const record = findSlackThreadLifecycleByChildSession(key);
     if (record?.status === "open") ids.add(record.requestId);
   }
+  // A due root this pass cannot project is looked at again later, not on every sweep.
+  const skip = (id: string) => {
+    if (retries.has(id)) postponeCardEdit(id, now() + 600_000);
+  };
   const candidates = [];
   for (const id of ids) {
     const record = getSlackThreadLifecycle(id);
-    if (!record || record.source !== "action" || !record.childSessionKey || !record.childSessionName) continue;
+    if (!record || record.source !== "action" || !record.childSessionKey || !record.childSessionName) {
+      if (record) skip(id);
+      continue;
+    }
     if (record.status === "closed") {
       if (!retries.has(id)) continue;
-      await updateSlackThreadCard(
-        record,
-        { status: "closed", note: record.closeResult ?? THREAD_AUTOCLOSE_CARD_NOTE },
-        dependencies,
-      );
+      await updateSlackThreadCard(record, storedClosedCardState(id, record.closeResult), dependencies);
       continue;
     }
     if (
       record.status !== "open" ||
       isBridgeSessionRef(record.childSessionKey) ||
-      isBridgeSessionRef(record.childSessionName)
-    )
+      isBridgeSessionRef(record.childSessionName) ||
+      getSession(record.childSessionKey)?.name !== record.childSessionName
+    ) {
+      skip(id);
       continue;
-    if (getSession(record.childSessionKey)?.name !== record.childSessionName) continue;
+    }
     candidates.push({ sessionName: record.childSessionName, key: record.childSessionKey, record, wait: null });
   }
   if (!candidates.length) return;
   const live = await snapshot();
   const saved = retained(now());
   const states = deriveQueueStatesForSessions(candidates, live, saved);
-  const waits = readThreadWaitsBatch(
-    now(),
-    (reply) => getSession(reply)?.sessionKey ?? getSessionByName(reply)?.sessionKey ?? null,
-  );
   const completeOrder =
     !!live.live &&
     !live.live.pendingStarts.length &&
@@ -2816,25 +2856,23 @@ export async function refreshSlackThreadCards(
         getSession(key)?.name !== sessionName
       )
         continue;
-      const wait = waits.get(key);
-      if (wait) {
-        await updateSlackThreadCard(
-          current,
-          { status: "waiting", waitingOn: THREAD_WAIT_LABELS[wait.kind], note: wait.ref ?? undefined },
-          dependencies,
-        );
-        continue;
-      }
+      // The wait rule is the only writer of a wait (reconcileThreadWaitRule). Re-read at the claim itself: a
+      // wait that starts while this batch publishes another root must not be overwritten by an open card.
+      const waiting = () =>
+        readThreadWait({
+          requestId: current.requestId,
+          childSessionKey: key,
+          childSessionName: sessionName,
+          now: now(),
+        });
+      if (waiting()) continue;
       const turn = getLatestSessionTurn(key, current.closeSequence ? current.updatedAt : current.createdAt);
       const evidence = turn
         ? (getDb()
-            .query(`
-        SELECT MAX(CASE WHEN event_type='adapter.request' THEN 1 ELSE 0 END) AS requested,
-          COUNT(CASE WHEN event_type='tool.end' AND status='complete' THEN 1 END) AS steps,
-          MAX(CASE WHEN event_type='tool.end' AND status='complete' THEN timestamp END) AS last_step
-        FROM session_events WHERE turn_id=? AND +session_key=?
-      `)
-            .get(turn.turnId, key) as { requested: number; steps: number; last_step: number | null })
+            .query(
+              "SELECT 1 AS requested FROM session_events WHERE turn_id=? AND +session_key=? AND event_type='adapter.request' LIMIT 1",
+            )
+            .get(turn.turnId, key) as { requested: number } | null)
         : null;
       const health = getThreadTurnHealth(current.requestId);
       const queue = states.get(sessionName)!;
@@ -2843,22 +2881,11 @@ export async function refreshSlackThreadCards(
       const activity = threadCardActivity({
         queue,
         completeOrder,
+        initial: !current.closeSequence,
         turn: turn ? { ...turn, requested: !!evidence?.requested } : null,
         attention: health?.state === "attention" && health.turnId === turn?.turnId,
       });
-      const reported = getThreadReturnWatch(current.requestId)?.lastReturnAt;
-      const reportIsLatest = turn && reported && reported >= turn.startedAt && reported >= (evidence?.last_step ?? 0);
-      const note = reportIsLatest
-        ? "Atualização enviada à coordenação"
-        : evidence?.steps
-          ? `${evidence.steps} ${evidence.steps === 1 ? "operação concluída" : "operações concluídas"} neste turno`
-          : undefined;
-      const progressAt = reportIsLatest ? reported : evidence?.last_step;
-      await updateSlackThreadCard(
-        current,
-        { status: "open", activity, note, ...(progressAt ? { progressAt } : {}) },
-        dependencies,
-      );
+      await updateSlackThreadCard(current, { status: "open", activity }, dependencies, () => !waiting());
     } catch (error) {
       log.warn("Failed to reconcile Slack thread card", { requestId: record.requestId, error: errorMessage(error) });
     }
@@ -2874,6 +2901,8 @@ export async function updateSlackThreadCard(
   record: SlackThreadLifecycleRecord,
   state: Omit<SlackThreadCardState, "updatedAt" | "requestedBy">,
   dependencies: SlackThreadLifecycleDependencies,
+  /** Re-checked synchronously right before the claim: false leaves the card to its other writer. */
+  stillCurrent?: () => boolean,
 ): Promise<boolean> {
   const publish = dependencies.publishOutbound;
   // Nothing to edit: a thread a person started has no Ravi card. Counts as shown.
@@ -2894,12 +2923,7 @@ export async function updateSlackThreadCard(
   const humanDecision = pending.some((decision) => decision.ownerType === "human");
   const activity = status === "open" && !pendingAnswer ? state.activity : undefined;
   const cardKey = threadCardStateKey({
-    ...(activity
-      ? {
-          activity: JSON.stringify(activity),
-          progress: JSON.stringify([note, state.progressAt ? Math.floor(state.progressAt / 60_000) : null]),
-        }
-      : {}),
+    ...(activity ? { activity: JSON.stringify(activity) } : {}),
     status,
     ...(!pending.length && status === "waiting" && state.waitingOn ? { waitingOn: state.waitingOn } : {}),
     ...(status === "waiting" && !pending.length && state.note?.trim() ? { waitRef: state.note.trim() } : {}),
@@ -2919,7 +2943,8 @@ export async function updateSlackThreadCard(
   )
     return false;
   const phase = activity?.kind === "queued" && activity.position ? "ranked" : activity?.kind;
-  const revision = claimCardEdit(fresh, cardKey, phase ?? cardKey, now);
+  if (stillCurrent && !stillCurrent()) return true;
+  const revision = claimCardEdit(fresh, cardKey, phase ?? cardKey, now, JSON.stringify(state));
   if (!revision) return true;
   const job = buildChannelChatActionJob({
     sessionName: record.parentSessionName,
@@ -2939,7 +2964,7 @@ export async function updateSlackThreadCard(
       threadCardRevision: revision,
       threadCard: {
         status,
-        ...(activity ? { activity, progressAt: state.progressAt } : {}),
+        ...(activity ? { activity } : {}),
         // The root may be shared. Only private presentations carry a human question and its controls.
         ...(!pending.length && status === "waiting" && state.waitingOn ? { waitingOn: state.waitingOn } : {}),
         ...(note?.trim() ? { note: note.trim() } : {}),

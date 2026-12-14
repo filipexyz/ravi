@@ -243,7 +243,7 @@ bun run build
 
 - `src/channels/slack/thread-lifecycle.test.ts` checks a human initiating context survives durable root delivery into the bootstrap runtime actor, with agent producer provenance retained and Bases attribution restored.
 - `owner_lost` MUST wait `THREAD_OWNER_LOST_GRACE_MS` after the loss and, for an earlier boot's attempt, after the current boot started; an attempt with a recovery claim MUST be `interrupted` and publish no notice (`thread-turn-health.test.ts`).
-- [ ] Three progress reports during the same wait MUST make zero card edits; a
+- [ ] Three progress reports of the same thread MUST make zero card edits; a
       change of visible state (a wait that starts or ends, close, reopen) MUST make
       exactly one; a failed edit MUST be retried on the next change
       (`src/channels/slack/thread-lifecycle.test.ts`).
@@ -255,10 +255,22 @@ bun run build
 - [ ] The WhatsApp sidecar MUST derive the message id of a text send with a `clientId` from that id and the sender (`messageIDForClient`), the same in every process, and keep a random id without one (`sidecars/whatsapp/message_id_test.go`).
 - [ ] Measure the complete UTF-8 text including title, separators and link. Check empty, one byte, the available result budget and 64,000 bytes, including both adjacent sizes. Results that fit MUST remain intact without a cut note. Otherwise keep the longest whole prefix after reserving the note. Exercise every cut position for one- through four-byte characters, different links and multibyte titles, including a surrogate pair at the title abbreviation boundary (`src/channels/slack/thread-lifecycle.test.ts`).
 
-
 - [ ] Verify neutral start, retained position with and without complete coverage,
-      real pickup with held messages, coalesced success counts, closure and
-      reversed edit delivery in `src/channels/slack/thread-lifecycle.test.ts`.
-- [ ] Check accessible text and classic fallback against the activity line in
-      `src/channels/slack/thread-card.test.ts` and the creation payload in
+      real pickup with held messages, ten finished operations with zero card
+      edits, closure, reversed edit delivery and no place after a reopen in
+      `src/channels/slack/thread-lifecycle.test.ts`.
+- [ ] A 60-minute running turn sampled every 30 seconds MUST make at most the
+      entry into running plus 12 root rewrites, also with a flapping live snapshot;
+      a 30-second window MUST fail it (`src/channels/slack/thread-lifecycle.test.ts`).
+- [ ] A close whose process dies before the first card edit MUST still show the
+      close on the next sweep, with and without a confirmed open revision; a
+      refused manual close without a result MUST retry the same card, never the
+      auto-close note; a wait that starts while a batch publishes another root
+      MUST NOT be overwritten (`src/channels/slack/thread-lifecycle.test.ts`).
+- [ ] After a 429, a restarted runner MUST make no chat.update before the
+      Retry-After deadline and deliver the newest revision once it passes
+      (`src/channels/slack/socket-mode.test.ts`).
+- [ ] Check accessible text, classic fallback, the subtext with nobody named,
+      the running cloud-run label and the core activity table in
+      `src/channels/slack/thread-card.test.ts`, and the creation payload in
       `src/channels/slack/socket-mode.test.ts`.

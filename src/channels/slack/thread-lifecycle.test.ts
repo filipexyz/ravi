@@ -1,4 +1,5 @@
-import { deliverCardEdit } from "./thread-card-store.js";
+import { claimCardEdit, deliverCardEdit, THREAD_CARD_COALESCE_MS } from "./thread-card-store.js";
+import { THREAD_AUTOCLOSE_CARD_NOTE } from "../../threads/autoclose.js";
 import { refreshSlackThreadCards } from "./thread-lifecycle.js";
 import type { SessionQueueLiveSnapshot } from "../../runtime/session-queue-state.js";
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
@@ -88,6 +89,7 @@ import {
   getSlackThreadLifecycle,
   markSlackThreadRootDelivered,
   parseSlackThreadOrigin,
+  reopenSlackThreadLifecycle,
 } from "./thread-lifecycle-store.js";
 import { decodeLiteralLineBreaks } from "./thread-text.js";
 import { reviewThreadKey } from "../../handoffs/review-dispatch.js";
@@ -681,12 +683,16 @@ describe("Slack thread lifecycle", () => {
     event("adapter.request");
     await tick();
     expect(last().threadCard?.activity).toEqual({ kind: "running", behind: 2 });
-    event("tool.end");
-    await tick();
+    // Progress never rewrites the root: ten operations over five minutes make no edit.
+    await deliverCardEdit(last().threadCardRevision!, async () => "ok");
+    const edits = jobs.length;
+    for (let step = 0; step < 10; step += 1) {
+      event("tool.end");
+      now += 30_000;
+      await tick();
+    }
+    expect(jobs).toHaveLength(edits);
     expect(last().threadCard?.note).toBeUndefined();
-    now += 31_000;
-    await tick();
-    expect(last().threadCard?.note).toContain("1 operação");
     expect(JSON.stringify(jobs)).not.toContain("private detail");
     const late = last().threadCardRevision!;
     await closeSlackThreadRecord(record, "feito", deps);
@@ -697,6 +703,159 @@ describe("Slack thread lifecycle", () => {
     await tick();
     expect(send).toHaveBeenCalledTimes(1);
     expect(last().threadCard?.status).toBe("closed");
+
+    // After a reopen the retained item may be a follow-up, not the bootstrap: no place.
+    now += 1_000;
+    reopenSlackThreadLifecycle(record.requestId, now);
+    live.sessions.length = 0;
+    truncated = false;
+    await tick();
+    expect(last().threadCard?.status).toBe("open");
+    expect(last().threadCard?.activity).toEqual({ kind: "queued" });
+  });
+
+  it("rewrites a running root at most once per window, whatever changes inside the phase", async () => {
+    const fixture = seedPendingCreation();
+    await finalizeSlackThreadCreation(fixture.requestId, {
+      publishPrompt: mock(async () => {}),
+      publishEvent: mock(async () => {}),
+      publishOutbound: mock(async () => {}),
+    });
+    const start = Date.now();
+    const run = async (shown: (step: number) => [key: string, phase: string]) => {
+      let claims = 0;
+      // A 60-minute turn sampled every 30 seconds.
+      for (let step = 0; step <= 120; step += 1) {
+        const [key, phase] = shown(step);
+        const revision = claimCardEdit(getSlackThreadLifecycle(fixture.requestId)!, key, phase, start + step * 30_000);
+        if (!revision) continue;
+        claims += 1;
+        await deliverCardEdit(revision, async () => "ok");
+      }
+      return claims;
+    };
+    expect(THREAD_CARD_COALESCE_MS).toBe(5 * 60_000);
+    // Held-message count changing every sample: the entry into running plus one rewrite per 5 minutes.
+    expect(await run((step) => [`running:${step % 3}`, "running"])).toBeLessThanOrEqual(1 + 12);
+    getDb().exec("DELETE FROM slack_thread_card_updates");
+    // A flapping live snapshot (running, unavailable, running) is not a stream of transitions.
+    expect(await run((step) => (step % 2 ? ["unknown", "unknown"] : ["running", "running"]))).toBeLessThanOrEqual(
+      1 + 12,
+    );
+  });
+
+  it.each([
+    ["after a confirmed open revision", true],
+    ["for a root with no revision yet", false],
+  ])("shows the close %s when the process dies before the first card edit", async (_name, confirmedOpen) => {
+    const fixture = seedPendingCreation();
+    const jobs: ChannelOutboundJob[] = [];
+    let now = Date.now() + 120_000;
+    const deps = {
+      publishPrompt: mock(async () => {}),
+      publishEvent: mock(async () => {}),
+      publishOutbound: mock(async (job: ChannelOutboundJob) => {
+        jobs.push(job);
+      }),
+      now: () => now,
+    };
+    await finalizeSlackThreadCreation(fixture.requestId, deps);
+    const record = getSlackThreadLifecycle(fixture.requestId)!;
+    if (confirmedOpen) {
+      const revision = claimCardEdit(record, "open", "open", now)!;
+      expect(await deliverCardEdit(revision, async () => "ok")).toBe("ok");
+    }
+    // The close commits, then the process dies before any card job is enqueued.
+    await closeSlackThreadRecord(record, "feito", { ...deps, publishOutbound: undefined });
+    expect(jobs.filter((job) => isCardEdit(job))).toHaveLength(0);
+    now += 1_000;
+    await refreshSlackThreadCards([], true, deps, emptySnapshot, emptyRetained);
+    const edit = jobs.filter((job) => isCardEdit(job)).at(-1);
+    expect(edit && cardOf(edit).threadCard).toMatchObject({ status: "closed", note: "feito" });
+  });
+
+  it("retries a manual close without a result with the same card, never another flow's note", async () => {
+    const fixture = seedPendingCreation();
+    const jobs: ChannelOutboundJob[] = [];
+    let now = Date.now() + 120_000;
+    let refuse = true;
+    const deps = {
+      publishPrompt: mock(async () => {}),
+      publishEvent: mock(async () => {}),
+      publishOutbound: mock(async (job: ChannelOutboundJob) => {
+        if (refuse && isCardEdit(job)) {
+          jobs.push(job);
+          throw new Error("outbound full");
+        }
+        jobs.push(job);
+      }),
+      now: () => now,
+    };
+    await finalizeSlackThreadCreation(fixture.requestId, deps);
+    await closeSlackThreadRecord(getSlackThreadLifecycle(fixture.requestId)!, undefined, deps);
+    const first = jobs.filter((job) => isCardEdit(job));
+    expect(first).toHaveLength(1);
+    refuse = false;
+    now += 1_000;
+    await refreshSlackThreadCards([], true, deps, emptySnapshot, emptyRetained);
+    const edits = jobs.filter((job) => isCardEdit(job));
+    expect(edits).toHaveLength(2);
+    const { updatedAt: _a, ...before } = cardOf(edits[0]!).threadCard!;
+    const { updatedAt: _b, ...after } = cardOf(edits[1]!).threadCard!;
+    expect(after).toEqual(before);
+    expect(JSON.stringify(after)).not.toContain(THREAD_AUTOCLOSE_CARD_NOTE);
+  });
+
+  it("does not overwrite a wait that starts while the batch publishes another root", async () => {
+    const { declareHandoff } = await import("../../handoffs/service.js");
+    const a = seedPendingCreation({ requestId: "slack-thread:card-a", threadTs: "1713000000.000101" });
+    const b = seedPendingCreation({ requestId: "slack-thread:card-b", threadTs: "1713000000.000102" });
+    const jobs: ChannelOutboundJob[] = [];
+    const now = Date.now() + 120_000;
+    let declared = false;
+    const deps = {
+      publishPrompt: mock(async () => {}),
+      publishEvent: mock(async () => {}),
+      publishOutbound: mock(async (job: ChannelOutboundJob) => {
+        jobs.push(job);
+        if (!declared && isCardEdit(job)) {
+          declared = true;
+          // The second root's wait starts while the first edit is being published.
+          await declareHandoff({
+            childSessionKey: getSlackThreadLifecycle(b.requestId)!.childSessionKey!,
+            parentSessionKey: getSession("ravi-parent")!.sessionKey,
+            kind: "review",
+            ref: "abc1234",
+            now,
+          });
+        }
+      }),
+      now: () => now,
+    };
+    await finalizeSlackThreadCreation(a.requestId, deps);
+    await finalizeSlackThreadCreation(b.requestId, deps);
+    jobs.length = 0;
+    const roots = [a, b].map((fixture) => getSlackThreadLifecycle(fixture.requestId)!);
+    await refreshSlackThreadCards(
+      roots.map((root) => root.childSessionKey!),
+      false,
+      deps,
+      async () => ({ live: { ...emptyLive(), takenAt: now }, liveError: null }),
+      () => ({
+        items: roots.map((root, index) => ({
+          sessionName: root.childSessionName!,
+          sessionKey: root.childSessionKey!,
+          itemId: `item-${index}`,
+          eligibility: "eligible" as const,
+          refusedAt: root.createdAt,
+          lane: "background" as const,
+        })),
+        truncated: false,
+        coverage: { status: "ok" as const, error: null },
+      }),
+    );
+    const edited = jobs.filter((job) => isCardEdit(job)).map((job) => cardOf(job).providerMessageId);
+    expect(edited).toEqual(["1713000000.000101"]);
   });
 
   it("rewrites the card only when its visible state changes", async () => {
@@ -3070,6 +3229,30 @@ describe("Slack thread orchestration", () => {
   });
 });
 
+function isCardEdit(job: ChannelOutboundJob): boolean {
+  const content = job.request.content;
+  return content.type === "chat_action" && content.actionId === "message.edit" && !!content.threadCard;
+}
+
+function cardOf(job: ChannelOutboundJob) {
+  const content = job.request.content;
+  if (content.type !== "chat_action" || content.actionId !== "message.edit") throw new Error("Expected card edit");
+  return content;
+}
+
+function emptyLive(): SessionQueueLiveSnapshot {
+  return {
+    takenAt: Date.now(),
+    pool: { active: 0, limit: 2, backgroundLimit: 1, interactiveReserved: 1, pendingStarts: 0 },
+    sessions: [],
+    pendingStarts: [],
+    credentialHolds: [],
+  };
+}
+
+const emptySnapshot = async () => ({ live: emptyLive(), liveError: null });
+const emptyRetained = () => ({ items: [], truncated: false, coverage: { status: "ok" as const, error: null } });
+
 function seedPendingCreation(
   input: {
     channelId?: string;
@@ -3079,6 +3262,7 @@ function seedPendingCreation(
     initiatorContextId?: string;
     initialPrompt?: string;
     requestId?: string;
+    threadTs?: string;
     origin?: Parameters<typeof createSlackThreadLifecycle>[0]["origin"];
     /** The session that asked, when it is not the parent (a WhatsApp DM session whose thread opened in Slack). */
     initiatorSessionKey?: string;
@@ -3102,7 +3286,7 @@ function seedPendingCreation(
     ...(input.teamId ? { rawProvenance: { source: "slack.socket_mode", teamId: input.teamId } } : {}),
   });
   const requestId = input.requestId ?? "slack-thread:req-1";
-  const threadTs = "1713000000.000100";
+  const threadTs = input.threadTs ?? "1713000000.000100";
   createSlackThreadLifecycle({
     requestId,
     parentSessionKey: "ravi-parent",

@@ -85,6 +85,7 @@ import { SlackApiError, type SlackWebApiClient } from "./client.js";
 import { processChannelPresenceRequest } from "../presence-consumer.js";
 import { postSlackMarkdown } from "./markdown-delivery.js";
 import { buildSlackThreadCard } from "./thread-card.js";
+import { claimCardEdit, dueCardRetries } from "./thread-card-store.js";
 import {
   acceptSlackInboundEnvelope,
   claimSlackInboundEnvelope,
@@ -1412,6 +1413,67 @@ describe("Slack Socket Mode routing", () => {
       text: buildSlackThreadCard("Investigate this branch", threadCard).text,
       blocks: buildSlackThreadCard("Investigate this branch", threadCard).blocks,
     });
+  });
+
+  it("keeps Slack's Retry-After for card edits across a runner restart", async () => {
+    const record = createSlackThreadLifecycle({
+      requestId: "slack-thread:card-429",
+      parentSessionKey: "parent",
+      parentSessionName: "parent",
+      accountId: "ravi-slack",
+      instanceId: "ravi-slack",
+      platformChatId: "C123",
+      initialPrompt: "Investigate this branch",
+    });
+    let now = Date.now();
+    const clock = spyOn(Date, "now").mockImplementation(() => now);
+    const edit = (revision: { requestId: string; id: string }) => ({
+      sessionName: "ravi-slack-channel",
+      idempotencyKey: `card-${revision.id}`,
+      target: { channel: "slack" as const, accountId: "ravi-slack", chatId: "C123" },
+      action: {
+        type: "chat_action" as const,
+        actionId: "message.edit" as const,
+        providerMessageId: "1713000000.000100",
+        text: "Investigate this branch",
+        threadCard: { status: "open" as const },
+        threadCardRevision: revision,
+      },
+    });
+    try {
+      const limited = mock(async () => {
+        throw new SlackApiError("chat.update", "ratelimited", "HTTP 429", 300_000);
+      });
+      const first = claimCardEdit(record, "a", "a", now)!;
+      await expect(
+        new SlackChatActionDelivery({ updateMessage: limited } as never, { accountId: "ravi-slack" }).executeChatAction(
+          edit(first),
+        ),
+      ).rejects.toThrow();
+      const deadline = now + 300_000;
+
+      // The runner restarts and a newer revision is due on the next sweep, before Slack's deadline.
+      now += 120_000;
+      const updateMessage = mock(async () => ({
+        channel: "C123",
+        ts: "1713000000.000100",
+        messageId: "1713000000.000100",
+        raw: { ok: true },
+      }));
+      const restarted = new SlackChatActionDelivery({ updateMessage } as never, { accountId: "ravi-slack" });
+      const newer = claimCardEdit(getSlackThreadLifecycle(record.requestId)!, "b", "b", now)!;
+      await expect(restarted.executeChatAction(edit(newer))).rejects.toThrow();
+      expect(updateMessage).not.toHaveBeenCalled();
+      expect(dueCardRetries(deadline - 1)).toEqual([]);
+      expect(dueCardRetries(deadline)).toEqual([record.requestId]);
+
+      now = deadline;
+      await restarted.executeChatAction(edit(newer));
+      expect(updateMessage).toHaveBeenCalledTimes(1);
+      expect(dueCardRetries(deadline + 3_600_000)).toEqual([]);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it("renders chat-action Markdown as a card on post and a markdown block on update", async () => {

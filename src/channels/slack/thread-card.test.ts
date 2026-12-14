@@ -2,6 +2,9 @@ import { describe, expect, it } from "bun:test";
 import { buildReviewerBrief, REVIEWER_ROLE_ANCHOR } from "../../handoffs/review-dispatch.js";
 import type { DecisionOwnerType } from "../../decisions/types.js";
 import { validateSlackBlockKitMessage } from "./block-kit.js";
+import { cloudRunCardBrief, cloudRunCardState } from "../../cloud-agents/chat-copy.js";
+import type { SessionQueueState } from "../../runtime/session-queue-state.js";
+import { threadCardActivity } from "../../threads/card-activity.js";
 import {
   buildSlackThreadCard,
   parseSlackDecisionAnswerValue,
@@ -386,5 +389,116 @@ describe("thread activity", () => {
       expect(fallbackTexts(card.fallbackBlocks)).toContain(fields.subtitle!);
       if (activity.kind !== "running") expect(card.text).not.toContain("Em andamento");
     }
+  });
+});
+
+describe("thread card activity (core projection)", () => {
+  const queue = (overrides: Partial<SessionQueueState> = {}, requests: Partial<SessionQueueState["requests"]> = {}) =>
+    ({
+      sessionName: "child",
+      state: "idle",
+      reason: null,
+      since: null,
+      activity: "idle",
+      activityDetail: null,
+      toolName: null,
+      activitySince: null,
+      activityUnknownReason: null,
+      waiting: null,
+      ...overrides,
+      requests: { saved: null, pendingStart: null, noCredential: null, behindOwnTurn: null, ...requests },
+    }) as SessionQueueState;
+  const saved = (overrides: Record<string, unknown> = {}) => ({
+    count: 1,
+    eligible: 1,
+    claimed: 0,
+    closing: 0,
+    lane: "background" as const,
+    oldestSince: 1,
+    eligibleSince: 1,
+    position: 3,
+    ahead: 2,
+    ...overrides,
+  });
+  const base = { completeOrder: true, initial: true, turn: null, attention: false };
+  const running = { startedAt: 10, completedAt: null, status: "running", requested: true };
+
+  it.each([
+    ["ranked initial request", base, queue({}, { saved: saved() }), { kind: "queued", position: 3 }],
+    [
+      "after a reopen a retained item has no place",
+      { ...base, initial: false },
+      queue({}, { saved: saved() }),
+      { kind: "queued" },
+    ],
+    ["incomplete order", { ...base, completeOrder: false }, queue({}, { saved: saved() }), { kind: "queued" }],
+    ["two retained requests", base, queue({}, { saved: saved({ count: 2 }) }), { kind: "queued" }],
+    ["unknown lane", base, queue({}, { saved: saved({ lane: null }) }), { kind: "queued" }],
+    [
+      "in-memory pending start",
+      base,
+      queue({}, { pendingStart: { lane: "background", since: 1 } }),
+      { kind: "queued" },
+    ],
+    [
+      "credential hold",
+      base,
+      queue({}, { noCredential: { since: 1, provider: null, model: null } }),
+      { kind: "credential" },
+    ],
+    ["reserved slot, no turn", base, queue({ activity: "running", activityDetail: "starting" }), { kind: "starting" }],
+    [
+      "turn without its adapter.request",
+      { ...base, turn: { ...running, requested: false } },
+      queue({ activity: "running", activityDetail: "turn" }),
+      { kind: "starting" },
+    ],
+    [
+      "verified pickup with held messages",
+      { ...base, turn: running },
+      queue({ activity: "running", activityDetail: "tool" }, { behindOwnTurn: { count: 2, since: 1 } }),
+      { kind: "running", behind: 2 },
+    ],
+    [
+      "running turn that needs attention",
+      { ...base, turn: running, attention: true },
+      queue({ activity: "running", activityDetail: "turn" }),
+      { kind: "attention" },
+    ],
+    [
+      "finished turn",
+      { ...base, turn: { ...running, completedAt: 20, status: "complete" } },
+      queue(),
+      { kind: "idle" },
+    ],
+    ["failed turn", { ...base, turn: { ...running, completedAt: 20, status: "failed" } }, queue(), { kind: "failed" }],
+    [
+      "interrupted turn",
+      { ...base, turn: { ...running, completedAt: 20, status: "interrupted" } },
+      queue(),
+      { kind: "interrupted" },
+    ],
+    ["no live data", base, queue({ activity: "unknown" }), { kind: "unknown" }],
+  ] as const)("%s", (_name, observation, state, expected) => {
+    expect(threadCardActivity({ ...observation, queue: state } as Parameters<typeof threadCardActivity>[0])).toEqual(
+      expected as unknown as ReturnType<typeof threadCardActivity>,
+    );
+  });
+
+  it("keeps a subtext when nobody is named and no runtime is set", () => {
+    const card = buildSlackThreadCard("Investigar", { status: "open", activity: { kind: "starting" } });
+    validateSlackBlockKitMessage(card);
+    expect(cardTexts(card.blocks).subtext).toBe("Thread do Ravi");
+  });
+
+  it("keeps a running cloud run green and a bare open thread neutral", () => {
+    const run = buildSlackThreadCard(
+      cloudRunCardBrief({ agentName: "agente", prompt: "faz" }),
+      cloudRunCardState({ runId: "r1", agentName: "agente", prompt: "faz", status: "running", personName: null }),
+    );
+    expect(cardTexts(run.blocks).subtext).toStartWith(":large_green_circle: *Em andamento*");
+    expect(cardTexts(buildSlackThreadCard("Investigar", { status: "open" }).blocks).subtext).toBe(
+      ":white_circle: *Aberta*",
+    );
   });
 });

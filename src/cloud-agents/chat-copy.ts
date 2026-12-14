@@ -321,6 +321,7 @@ export function cloudRunCardState(input: CloudRunCardInput): SlackThreadCardStat
   const summary = input.summary?.trim() ? `: ${oneLine(input.summary, 300)}` : "";
   return {
     status: CLOUD_RUN_ENDED.has(input.status) ? "closed" : "open",
+    ...(CLOUD_RUN_ENDED.has(input.status) ? {} : { running: true }),
     note: `${status.charAt(0).toUpperCase()}${status.slice(1)}${summary}`,
     ...(input.updatedAt !== undefined ? { updatedAt: input.updatedAt } : {}),
     ...(input.personName ? { requestedBy: oneLine(input.personName, 80) } : {}),

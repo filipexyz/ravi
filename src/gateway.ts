@@ -2501,7 +2501,6 @@ export class Gateway {
           sessionName &&
           (this.isPresenceStartEvent(eventType, data.nativeEvent) ||
             this.isTerminalRuntimeEvent(eventType, data.status, data.nativeEvent) ||
-            eventType === "tool.end" ||
             (eventType === "status" && data.status === "queued"))
         )
           this.scheduleCardRefresh(sessionName);

@@ -285,7 +285,7 @@ ravi sessions thread-configure <thread> [--provider <provider|clear>] [--model <
 
 A programmatic root MUST start neutral (Aguardando início). Opening a thread
 or reserving capacity does not prove execution. Show the title, the activity
-subtitle, a confirmed milestone or short brief, then the requester and runtime.
+subtitle, a short brief, then the requester and runtime.
 Classic blocks and the accessible message text MUST agree with the visible state.
 
 Use the core session queue projection and the current child binding. Show
@@ -298,13 +298,23 @@ turn is distinct from a closed thread. Declared waits, private decisions,
 credential holds, interruption, failure and missing live data MUST remain distinct.
 
 A runtime notification invalidates the view. It MUST NOT supply state directly.
-Re-read on notifications and periodically in bounded batches. Coalesce progress
-and position edits for 30 seconds within a phase. Losing a reliable rank,
-starting work, blocking and closing need not wait for this interval. Persist a
-revision per managed root, verify it before chat.update, serialize edits for that
-root, honor Retry-After and retry unconfirmed revisions with backoff. Only a
-successful update confirms the revision. No edit creates another thread reply.
-When Slack rejects the card block, retry with classic blocks.
+Re-read on notifications and periodically in bounded batches. The root changes
+only on a phase transition (queued, ranked, starting, running, waiting, finished
+turn, failure, closed). Changes inside a phase (held-message count, position)
+are coalesced to at most one rewrite per thread every 5 minutes
+(`THREAD_CARD_COALESCE_MS`). Losing live data, or getting it back, is not a
+transition and waits for the same window. A thread that was closed and reopened
+never shows a place: its retained item may be a follow-up, not the bootstrap.
+The wait rule is the only writer of a wait; the activity refresh re-reads the
+wait at the claim and leaves a waiting root alone. Persist a revision per
+managed root with the projection it shows, verify it before chat.update,
+serialize edits for that root, honor Retry-After durably per account (a
+restarted runner waits for the same deadline) and retry unconfirmed revisions
+with backoff, giving up after 8 attempts. Only a successful update confirms the
+revision. The close owes its card in the transaction that closes the thread, so
+a crash before the first edit still shows the close; a retry re-renders the
+recorded projection, never another flow's note. No edit creates another thread
+reply. When Slack rejects the card block, retry with classic blocks.
 
 Who asked is the contact who wrote the turn running `create-thread`, from the
 daemon's record of the turn; the operator's own turns (and the terminal) fall
@@ -312,10 +322,9 @@ back to the `permission-owner` contact; agents, routines and unknown turns
 name no one.
 
 When the summary leaves part of the message out, the whole message is posted
-as the first reply inside the thread. Show only confirmed successful operation
-counts and the latest report receipt with its time. Report bodies, tool payloads
-and credentials MUST stay off the shared root. A progress receipt,
-`close-thread` (closed, with the `--return` result) and a `thread-send` that
+as the first reply inside the thread. Progress (operations done, report
+receipts) stays inside the thread and never rewrites the root; report bodies,
+tool payloads and credentials MUST stay off the shared root. `close-thread` (closed, with the `--return` result) and a `thread-send` that
 reopens the thread update the card in place. The card shows only text that
 passed the outbound Knowledge guard, plus who asked. A thread a person started
 keeps their message as root; Ravi never edits it.
@@ -331,9 +340,13 @@ keeps their message as root; Ravi never edits it.
 - Responses from the child stay inside the Slack thread.
 - Programmatic creation posts exactly one Slack root and starts exactly one
   child turn.
-- A duplicate visible projection MUST NOT edit the root. Reports coalesce and
-  MUST NOT displace an active wait or a closing result. Late retries MUST NOT
-  replace a newer revision, including after a restart.
+- The programmatic root is a status card; it is rewritten only when its visible
+  phase changes (`src/threads/card-state.ts`, `src/channels/slack/thread-card-store.ts`).
+  A progress report or a finished operation alone MUST NOT rewrite it: every edit
+  is a post in the person's DM that clears the native activity indicator
+  (2026-12-04: one card edited 161 times in a morning). A duplicate visible
+  projection MUST NOT edit the root. Late retries MUST NOT replace a newer
+  revision, including after a restart.
 - The selected model is visible on the child session before the child turn.
 - Internal close is durable and an optional parent return is delivered once.
 

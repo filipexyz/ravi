@@ -9,6 +9,11 @@ export type ThreadCardActivity =
 export interface ThreadCardObservation {
   queue: SessionQueueState;
   completeOrder: boolean;
+  /**
+   * The thread was never closed and reopened: a retained item can only be its bootstrap. After a reopen a
+   * retained message may be a follow-up, so it never gets a place.
+   */
+  initial: boolean;
   turn: { startedAt: number; completedAt: number | null; status: string; requested: boolean } | null;
   attention: boolean;
 }
@@ -17,6 +22,7 @@ export interface ThreadCardObservation {
 export function threadCardActivity({
   queue,
   completeOrder,
+  initial,
   turn,
   attention,
 }: ThreadCardObservation): ThreadCardActivity {
@@ -36,6 +42,7 @@ export function threadCardActivity({
     // Position belongs to the retained pass in this lane, never to an in-memory start or a supplement.
     const ranked =
       completeOrder &&
+      initial &&
       !turn &&
       queue.activity === "idle" &&
       saved.count === 1 &&

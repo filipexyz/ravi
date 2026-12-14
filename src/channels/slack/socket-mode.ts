@@ -187,7 +187,7 @@ import {
 import { getSlackThreadLifecycle, listSlackThreadLifecyclesByParent } from "./thread-lifecycle-store.js";
 import { SLACK_LINK_OPEN_ACTION_ID } from "./link-open.js";
 import { OpsHomeRefresher } from "./ops-home-refresher.js";
-import { deliverCardEdit } from "./thread-card-store.js";
+import { deferCardEdit, deliverCardEdit, readSlackRateLimit, recordSlackRateLimit } from "./thread-card-store.js";
 import { buildSlackThreadCard, isSlackInvalidBlocksError, type SlackThreadCardMessage } from "./thread-card.js";
 import { interceptCloudChatMessage } from "../../cloud-agents/chat-routing.js";
 import {
@@ -579,14 +579,28 @@ export class SlackTextDelivery implements NativeTextDelivery {
 export class SlackChatActionDelivery implements NativeChatActionDelivery {
   private cardRetryAfter = 0;
 
-  private async updateCard<T>(send: () => Promise<T>): Promise<T> {
-    const remaining = this.cardRetryAfter - Date.now();
-    if (remaining > 0) throw new SlackApiError("chat.update", "ratelimited", "HTTP 429", remaining);
+  /** Retry-After is per account and method, and survives a runner restart (thread-card-store.ts). */
+  private cardRateScope(): string {
+    return `slack:${this.scope?.accountId ?? "default"}:chat.update`;
+  }
+
+  private async updateCard<T>(send: () => Promise<T>, revision: { requestId: string; id: string }): Promise<T> {
+    const scope = this.cardRateScope();
+    const until = Math.max(this.cardRetryAfter, readSlackRateLimit(scope));
+    const remaining = until - Date.now();
+    if (remaining > 0) {
+      deferCardEdit(revision, until);
+      throw new SlackApiError("chat.update", "ratelimited", "HTTP 429", remaining);
+    }
     try {
       return await send();
     } catch (error) {
-      if (error instanceof SlackApiError && error.slackError === "ratelimited")
-        this.cardRetryAfter = Math.max(this.cardRetryAfter, Date.now() + Math.max(1000, error.retryAfterMs ?? 60_000));
+      if (error instanceof SlackApiError && error.slackError === "ratelimited") {
+        const next = Date.now() + Math.max(1000, error.retryAfterMs ?? 60_000);
+        this.cardRetryAfter = Math.max(this.cardRetryAfter, next);
+        recordSlackRateLimit(scope, next);
+        deferCardEdit(revision, next);
+      }
       throw error;
     }
   }
@@ -655,9 +669,8 @@ export class SlackChatActionDelivery implements NativeChatActionDelivery {
               this.webClient.updateMessage({ channel, ts, text: card.text, blocks }),
             )
           : updateSlackMarkdown(this.webClient, { channel, ts, markdown: action.text });
-      const result = action.threadCardRevision
-        ? await deliverCardEdit(action.threadCardRevision, () => this.updateCard(send))
-        : await send();
+      const revision = action.threadCardRevision;
+      const result = revision ? await deliverCardEdit(revision, () => this.updateCard(send, revision)) : await send();
       if (!result) return { provider: "slack", platformMessageId: ts, raw: { superseded: true } };
       return {
         provider: "slack",

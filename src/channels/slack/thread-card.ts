@@ -4,8 +4,8 @@
  *
  * The thread's initial message is the child session's whole brief. Posted as
  * plain text it fills the channel, so the root is a Slack `card` block
- * instead. On live cards the subtitle is the measured state, the body shows
- * the latest confirmed milestone or a short brief, and the footer holds metadata. Slack rejecting `card` falls back to the
+ * instead. On live cards the subtitle is the measured phase, the body a short
+ * brief, and the footer holds metadata. Slack rejecting `card` falls back to the
  * same content as classic blocks. When the summary leaves part of the brief
  * out, the full brief goes as the first reply inside the thread. Report, close and reopen re-render the
  * card in place (`chat.update`) with the new status and the latest progress or
@@ -43,7 +43,8 @@ export const SLACK_DECISION_ANSWER_MAX_BUTTONS = DECISION_CARD_MAX_DECISIONS;
 export interface SlackThreadCardState {
   readonly status: SlackThreadCardStatus;
   readonly activity?: ThreadCardActivity;
-  readonly progressAt?: number;
+  /** An open card without activity that is known to run (a cloud run): green, not the neutral "Aberta". */
+  readonly running?: boolean;
   /** Latest progress (open, reopened) or the close result (closed). */
   readonly note?: string;
   /** When the card last changed, in ms; shown as Slack-localized time. */
@@ -138,7 +139,13 @@ export function buildSlackThreadCard(rawBrief: string, state: SlackThreadCardSta
   const activity = state.status === "open" && state.activity ? activityLine(state.activity) : null;
   const status = activity
     ? []
-    : [waitingOn ? `:large_yellow_circle: *Aguardando ${escapeSlackText(waitingOn)}*` : STATUS_LABELS[state.status]];
+    : [
+        waitingOn
+          ? `:large_yellow_circle: *Aguardando ${escapeSlackText(waitingOn)}*`
+          : state.status === "open" && state.running
+            ? ":large_green_circle: *Em andamento*"
+            : STATUS_LABELS[state.status],
+      ];
   const requestedBy = state.requestedBy?.trim();
   const runtime = state.runtime?.trim();
   if (runtime && !activity) status.push(`runtime ${escapeSlackText(runtime)}`);
@@ -146,17 +153,11 @@ export function buildSlackThreadCard(rawBrief: string, state: SlackThreadCardSta
   if (state.updatedAt !== undefined && !activity) status.push(slackLocalTime(state.updatedAt));
   if (truncated) status.push("instruções completas na thread");
   if (activity && runtime) status.push(escapedWithin(runtime, 90));
-  const statusLine = joinWithin(status, SUBTEXT_MAX_LENGTH).slice(0, SUBTEXT_MAX_LENGTH);
+  // The card block keeps a subtext even when nobody is named and no runtime is set.
+  const statusLine = joinWithin(status, SUBTEXT_MAX_LENGTH).slice(0, SUBTEXT_MAX_LENGTH) || "Thread do Ravi";
   const subtitle = activity ? `${activity[0]} *${activity[1]}*` : noteText ? `${noteLabel}${noteText.text}` : undefined;
   const progress = activity && noteText ? `${noteLabel}${noteText.text}` : undefined;
-  const time = state.progressAt
-    ? ` · <!date^${Math.floor(state.progressAt / 1000)}^{time}|${new Date(state.progressAt).toISOString().slice(11, 16)} UTC>`
-    : "";
-  const detail = progress
-    ? progress.length + time.length <= BODY_MAX_LENGTH
-      ? progress + time
-      : progress
-    : summary?.text;
+  const detail = progress ?? summary?.text;
 
   const card: SlackBlockKitBlock = {
     type: "card",
@@ -164,16 +165,14 @@ export function buildSlackThreadCard(rawBrief: string, state: SlackThreadCardSta
     title: { type: "mrkdwn", text: escapedWithin(title, TITLE_MAX_LENGTH), verbatim: false },
     ...(subtitle ? { subtitle: { type: "mrkdwn", text: subtitle, verbatim: false } } : {}),
     ...(detail ? { body: { type: "mrkdwn", text: detail, verbatim: false } } : {}),
-    ...(statusLine ? { subtext: { type: "mrkdwn", text: statusLine, verbatim: false } } : {}),
+    subtext: { type: "mrkdwn", text: statusLine, verbatim: false },
   };
 
   const fallbackBlocks: SlackBlockKitBlock[] = [
     { type: "header", block_id: "ravi_thread_title", text: { type: "plain_text", text: title, emoji: true } },
     ...(subtitle ? [{ type: "section", block_id: "ravi_thread_note", text: { type: "mrkdwn", text: subtitle } }] : []),
     ...(detail ? [{ type: "section", block_id: "ravi_thread_summary", text: { type: "mrkdwn", text: detail } }] : []),
-    ...(statusLine
-      ? [{ type: "context", block_id: "ravi_thread_status", elements: [{ type: "mrkdwn", text: statusLine }] }]
-      : []),
+    { type: "context", block_id: "ravi_thread_status", elements: [{ type: "mrkdwn", text: statusLine }] },
   ];
 
   // The only control on a card is Responder, for the decisions a person owns. Closing and stopping a thread
