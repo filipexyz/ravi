@@ -23,7 +23,7 @@
  * - a turn that was itself a restart resume gets a notice instead, so a turn
  *   that brings the daemon down cannot loop.
  */
-import { isWorkPaused } from "./work-pause.js";
+import { isRestartWorkPaused } from "./work-pause.js";
 import { getSession } from "../router/sessions.js";
 import { logger } from "../utils/logger.js";
 import {
@@ -420,7 +420,7 @@ export async function recoverOrphanedRestartTurns(
 
   for (const { attempt, plan, sessionName } of plans) {
     try {
-      if (isWorkPaused(attempt.sessionKey)) {
+      if (isRestartWorkPaused(attempt.sessionKey, attempt.taskBarrierTaskId)) {
         outcome.skipped.push({ sessionKey: attempt.sessionKey, attemptId: attempt.attemptId, reason: "work_paused" });
         continue;
       }

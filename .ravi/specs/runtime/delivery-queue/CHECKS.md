@@ -118,3 +118,5 @@ Run the focused work-pause, delivery-queue and start-admission-resume tests in C
 - Recover a scheduled retry and a consumed attempt twice. Advance a controlled clock to the retry time and beyond expiry in separate cases. Expect one new attempt and zero expired attempts.
 - Complete an admitted task while its prompt transform awaits. Require zero handoffs. Exercise channel-free dedicated, shared, independent and later assignments.
 - Exercise a native quote with no normalized reply id and require no control marker.
+- Pause again from the dispatcher during restored backoff. Drain twice, then check the original eligibility time and expiry. In a shared executor stop one handed-off assignment and a blocked report with a cron behind them. Only the cron runs, once.
+- Recover an orphaned task on a shared executor before and after release. Check the independent task is eligible and the paused orphan only publishes once across subsequent recovery passes.

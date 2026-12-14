@@ -2151,7 +2151,7 @@ function surfacePrompt(prompt: string, channel: string, canonicalChatId: string,
 }
 
 it.each([false, true])(
-  "keeps only the scheduled next attempt through repeated paused boots, expired=%s",
+  "keeps only the scheduled next attempt through repeated paused boots and a live stop during backoff, expired=%s",
   async (expired) => {
     const { createIsolatedRaviState, cleanupIsolatedRaviState } = await import("../test/ravi-state.js");
     const dir = await createIsolatedRaviState("ravi-paused-retry-");
@@ -2200,7 +2200,50 @@ it.each([false, true])(
       expect(boot()).toBeTrue();
       await drain();
       expect(pending.map((m) => m.pendingId)).toEqual([atom.pendingId]);
-      let now = expired ? 31000 : 8000;
+      applyWorkControl(key, "owner", "resume", `!resume ${pause.id}`);
+      const { RuntimeSessionDispatcher } = await import("./session-dispatcher.js");
+      const dispatcher = new RuntimeSessionDispatcher({
+        instanceId: "test",
+        maxConcurrentSessions: 10,
+        interactiveReservedSessions: 0,
+        safeEmit: async () => {},
+        notifyRuntimeRecoveryExhausted: async () => {},
+        getConfigModel: () => "test-model",
+        crashRecovery: { acceptingDeliveries: true } as unknown as RuntimeCrashRecoveryCoordinator,
+      });
+      const live = makeStreamingSession({
+        sessionKey: key,
+        pendingMessages: pending.splice(0),
+        currentTurnHandedOff: true,
+      });
+      dispatcher.streamingSessions.set("retry", live);
+      let secondId: string | undefined;
+      const interrupted = createRuntimeMessageGenerator({
+        sessionName: "retry",
+        session: live,
+        stashedMessages: dispatcher.stashedMessages,
+        capacityRetryRuntime: {
+          now: () => 8000,
+          wait: async (ms, signal) => {
+            expect(ms).toBe(5000);
+            const second = applyWorkControl(key, "owner", "stop-again", "!pause", 8000);
+            secondId = second.id;
+            dispatcher.stopPausedWork(second.stopped!);
+            if (!signal.aborted) throw new Error("live retry was not interrupted");
+          },
+        },
+      });
+      expect((await interrupted.next()).done).toBeTrue();
+      expect(secondId).toBeTruthy();
+      expect(live.abortController.signal.aborted).toBeTrue();
+      await drain();
+      expect(pending).toHaveLength(0);
+      applyWorkControl(key, "owner", "release-again", `!resume ${secondId}`, 9000);
+      await Promise.all([drain(), drain()]);
+      expect(pending.map((m) => m.pendingId)).toEqual([atom.pendingId]);
+      expect(pending[0]?.providerCapacityRetry).toEqual(atom.providerCapacityRetry);
+      expect(pending[0]?.clientMessageId).toBe("consumed");
+      let now = expired ? 31000 : 9000;
       const waits: number[] = [];
       const session = makeStreamingSession({ sessionKey: key, pendingMessages: pending });
       let exhausted = 0;
@@ -2223,15 +2266,15 @@ it.each([false, true])(
       const result = await generator.next();
       expect(result.done).toBe(expired);
       expect(exhausted).toBe(expired ? 1 : 0);
-      expect(waits).toEqual(expired ? [] : [5000]);
+      expect(waits).toEqual(expired ? [] : [4000]);
       if (!expired) {
+        expect(now).toBe(13000);
         expect(result.value?.clientMessageId).not.toBe("consumed");
         expect(pending[0]?.providerCapacityRetry).toEqual({ startedAt: 1000, retries: 2 });
       }
       session.done = true;
       session.onTurnComplete?.();
       await generator.return(undefined);
-      applyWorkControl(key, "owner", "resume", `!resume ${pause.id}`);
       await drain();
       expect(pending).toHaveLength(1);
     } finally {

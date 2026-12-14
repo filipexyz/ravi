@@ -1,5 +1,5 @@
 import { isCurrentTaskDispatch } from "../tasks/dispatch-validity.js";
-import { holdPausedInput, scheduleWorkSuccessors } from "./work-pause.js";
+import { holdPausedAtom, holdPausedInput, scheduleWorkSuccessors } from "./work-pause.js";
 import { runWithContext } from "../cli/context.js";
 import { saveMessage } from "../db.js";
 import { nats } from "../nats.js";
@@ -554,15 +554,14 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     const { runtimeRequest, toolContext } = builtRuntimeRequest;
 
     const staleTask = !isCurrentTaskDispatch(dbSessionKey, prompt);
-    if (staleTask || holdPausedInput(dbSessionKey, prompt, { admitted: true, receipt: launchAtom?.pendingId })) {
+    if (
+      staleTask ||
+      (launchAtom
+        ? holdPausedAtom(dbSessionKey, launchAtom)
+        : holdPausedInput(dbSessionKey, prompt, { admitted: true }))
+    ) {
       const pending = streamingSession.pendingMessages.filter(
-        (message) =>
-          message !== launchAtom &&
-          !holdPausedInput(dbSessionKey, message.launchPrompt ?? { prompt: message.message.content }, {
-            receipt: message.pendingId,
-            admitted: true,
-            attempted: !!message.replay || !!message.yieldedRequest,
-          }),
+        (message) => message !== launchAtom && !holdPausedAtom(dbSessionKey, message),
       );
       scheduleWorkSuccessors(dbSessionKey, pending);
       streamingSession.pendingMessages = [];

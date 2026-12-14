@@ -428,3 +428,7 @@ A pause is a durable admission decision. A prompt asking a worker to stop, a goa
 - Before releasing an interrupted slot, transfer exempt unstarted successors to the durable dispatcher. They MUST progress without another inbound. Already handed-off inputs retain only a receipt.
 - A scheduled provider capacity retry is the next logical attempt. Preserve its pending identity, cohort, original delay, spent budget and expiry across recovery. A previous physical client id cannot authorize replay. Consume the schedule once, with a fresh physical id. An elapsed deadline permits no handoff.
 - Classify quotes using normalized reply context, including a native quote without a separate reply id.
+- During live backoff and asynchronous preparation a second pause MUST preserve the same retry schedule as restart recovery. Only the physical handoff consumes it. This applies to the live queue, stashed atoms and pending starts.
+- An eligible unattempted successor transferred from a stopped worker MUST remain dispatchable, including an independent automation or report. Only blocked notices and attempted work become records.
+- Orphan recovery MUST check the recorded task and executor against paused assignments before claiming the attempt. Recheck on receipt of a continuation. A later recovery pass can claim the attempt once after release.
+- Loss of the original surface or verified owner leaves the hold in force. A different instance, conversation or replacement owner MUST NOT release it. This contract provides no administrative override.

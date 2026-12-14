@@ -2529,6 +2529,68 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
     }
   });
 
+  it("runs an independent cron once when a scoped stop records the active dispatch and its blocked report", async () => {
+    const dir = await createIsolatedRaviState("ravi-cron-successor-");
+    try {
+      const { applyWorkControl, drainReleasedWork } = await import("./work-pause.js");
+      const { createQueuedRuntimeUserMessage } = await import("./delivery-queue.js");
+      const { dbCreateTask, dbDispatchTask } = await import("../tasks/task-db.js");
+      const { prepareTaskDispatch } = await import("../tasks/dispatch-admission.js");
+      const { getDb } = await import("../router/router-db.js");
+      const dispatcher = createDispatcher();
+      const root = "agent:main:requester",
+        key = "agent:main:shared";
+      getOrCreateSession(root, "main", dir, { name: "requester" });
+      getOrCreateSession(key, "main", dir, { name: "shared" });
+      const { task } = dbCreateTask({ title: "Scoped stop", instructions: "work" });
+      const { assignment } = dbDispatchTask(task.id, {
+        agentId: "main",
+        sessionName: "shared",
+        assignedBySessionName: "requester",
+      });
+      const active = createQueuedRuntimeUserMessage(prepareTaskDispatch(task, assignment, "work"));
+      const report = createQueuedRuntimeUserMessage({
+        prompt: "blocked",
+        _taskRuntime: { taskId: task.id, kind: "report" },
+        _taskReportAssignmentId: assignment.id,
+      });
+      const cron = createQueuedRuntimeUserMessage({
+        prompt: "independent",
+        _cron: true,
+        deliveryBarrier: "after_response",
+      });
+      const live = createActiveSession({
+        sessionKey: key,
+        agentId: "main",
+        turnActive: true,
+        currentTurnHandedOff: true,
+        pendingMessages: [active, report, cron],
+        currentTurnPendingIds: [active.pendingId!],
+      });
+      dispatcher.streamingSessions.set("shared", live);
+      const pause = applyWorkControl(root, "owner", "stop", "!pause all");
+      dispatcher.stopPausedWork(pause.stopped!);
+      expect(live.abortController.signal.aborted).toBeTrue();
+      const runs: RuntimeLaunchPrompt[] = [];
+      const drain = () =>
+        drainReleasedWork(async (_name, prompt) => {
+          runs.push(prompt);
+        });
+      await Promise.all([drain(), drain()]);
+      expect(runs).toMatchObject([{ prompt: "independent", _cron: true }]);
+      expect(
+        getDb()
+          .query("SELECT count(*) AS n FROM work_pause_inputs WHERE state='recorded' AND pause_id=?")
+          .get(pause.id!),
+      ).toEqual({ n: 2 });
+      applyWorkControl(root, "owner", "resume", `!resume ${pause.id}`);
+      await drain();
+      expect(runs).toHaveLength(1);
+    } finally {
+      await cleanupIsolatedRaviState(dir);
+    }
+  });
+
   it("retries a partial stop without discarding or interrupting fresh root work", async () => {
     const dir = await createIsolatedRaviState("ravi-pause-retry-");
     const dispatcher = createDispatcher();

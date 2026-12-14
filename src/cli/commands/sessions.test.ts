@@ -75,6 +75,7 @@ const agentChatActionCounts = new Map<string, { ownMessageCount: number; ownText
 let stickerCatalog: Array<Record<string, unknown>> = [];
 const publishedOutboundJobs: Array<Record<string, unknown>> = [];
 let rejectReviewPublication: string | undefined;
+let duringReviewReport: (() => void) | undefined;
 const savedOutboundJobs = new Map<
   string,
   { status: "pending" | "published" | "suppressed"; job: Record<string, unknown> }
@@ -395,6 +396,7 @@ mock.module("../../channels/slack/thread-lifecycle.js", () => ({
   },
   reportSlackThreadProgress: async (session: Record<string, unknown>, message: string) => {
     reportedSlackThreads.push({ session, message });
+    duringReviewReport?.();
     if (reportSlackThreadError !== null) throw reportSlackThreadError;
     return {
       messageId: "slack-thread-report:slack-thread:req-1:m1",
@@ -4842,6 +4844,56 @@ describe("SessionCommands attach hints", () => {
         expect(storedSlackThreadRequests.size).toBe(before);
         expect(publishedOutboundJobs.length).toBe(calls);
         const firstRow = storedSlackThreadRequests.get(firstId)!;
+        const secondRow = storedSlackThreadRequests.get(secondId)!;
+        storedSlackThreadRequests.delete(secondId);
+        setReviewGithubReadForTest(async (endpoint) => {
+          if (endpoint.includes("check-runs")) throw new Error("gate unavailable");
+          return readGithub(endpoint);
+        });
+        try {
+          const unavailable = await repeat();
+          expect(unavailable.handoff.status).toBe("open");
+          expect(unavailable.reviewDispatch).toMatchObject({
+            status: "partial",
+            lenses: [{ lens: "security", requestId: firstId }],
+            pending: ["correctness"],
+            uncertain: [],
+          });
+        } finally {
+          storedSlackThreadRequests.set(secondId, secondRow);
+          setReviewGithubReadForTest(readGithub);
+        }
+        // Close the first lens while awaiting evidence to repair the second,
+        // then independently fail it between the report and the wait write.
+        for (const window of ["repair", "report"]) {
+          if (window === "repair") {
+            savedOutboundJobs.delete(missing);
+            setReviewGithubReadForTest(async (endpoint) => {
+              const data = await readGithub(endpoint);
+              if (endpoint.includes("check-runs")) firstRow.status = "closed";
+              return data;
+            });
+          } else {
+            duringReviewReport = () => {
+              firstRow.status = "failed";
+            };
+          }
+          try {
+            const changed = await repeat();
+            expect(savedOutboundJobs.has(missing)).toBeTrue();
+            expect(changed.handoff.status).toBe("open");
+            expect(changed.reviewDispatch).toMatchObject({
+              status: "partial",
+              lenses: [{ lens: "correctness", requestId: secondId }],
+              pending: ["security"],
+              uncertain: [],
+            });
+          } finally {
+            firstRow.status = "queued";
+            duringReviewReport = undefined;
+            setReviewGithubReadForTest(readGithub);
+          }
+        }
         for (const status of ["closed", "failed"]) {
           firstRow.status = status;
           const partial = await repeat();

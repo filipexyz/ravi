@@ -1,5 +1,5 @@
 import { isCurrentTaskDispatch } from "../tasks/dispatch-validity.js";
-import { holdPausedInput } from "./work-pause.js";
+import { holdPausedAtom } from "./work-pause.js";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { type ApprovalRequestType, openApprovalRequestTypesForCaller } from "../approval/store.js";
@@ -159,12 +159,20 @@ export function hasIsolatedRuntimeTurnEnvelope(
   prompt:
     | Pick<
         RuntimeLaunchPrompt,
-        "_channelBackend" | "_turnOrigin" | "_cronRunId" | "_triggerAuthority" | "_observationNotice"
+        | "_channelBackend"
+        | "_turnOrigin"
+        | "_cronRunId"
+        | "_triggerAuthority"
+        | "_observationNotice"
+        | "_taskAssigneeInput"
+        | "_taskAssignmentId"
       >
     | null
     | undefined,
 ): boolean {
   return (
+    prompt?._taskAssigneeInput !== undefined ||
+    prompt?._taskAssignmentId !== undefined ||
     prompt?._channelBackend !== undefined ||
     prompt?._turnOrigin !== undefined ||
     prompt?._cronRunId !== undefined ||
@@ -1049,12 +1057,7 @@ export async function* createRuntimeMessageGenerator({
   while (!session.done) {
     session.pendingMessages = session.pendingMessages.filter(
       (message) =>
-        isCurrentTaskDispatch(session.sessionKey, message.launchPrompt) &&
-        !holdPausedInput(session.sessionKey, message.launchPrompt ?? { prompt: message.message.content }, {
-          receipt: message.pendingId,
-          admitted: true,
-          attempted: !!message.replay || !!message.yieldedRequest,
-        }),
+        isCurrentTaskDispatch(session.sessionKey, message.launchPrompt) && !holdPausedAtom(session.sessionKey, message),
     );
     const deliverable = getDeliverableRuntimeMessages(sessionName, session);
 
@@ -1091,6 +1094,7 @@ export async function* createRuntimeMessageGenerator({
       session.currentTraceRequestBlobSha256 = undefined;
       session.currentTraceTurnTerminalRecorded = false;
       session.currentTraceStatusRecorded = undefined;
+      session.currentTurnHandedOff = false;
       session.currentTurnPendingIds = [...yieldedIds];
       session.currentTurnSuperseded = false;
       session.currentTurnYieldContinuationId = undefined;
@@ -1312,13 +1316,6 @@ export async function* createRuntimeMessageGenerator({
           session.currentTurnSuperseded = false;
           continue;
         }
-        for (const message of deliverable) {
-          if (message.providerCapacityRetry) {
-            const { startedAt, retries } = message.providerCapacityRetry;
-            message.providerCapacityRetry = { startedAt, retries };
-          }
-          message.replay = false;
-        }
       }
       session.pendingCapacityRetry = undefined;
       session.capacityRetrySnapshotSaved = false;
@@ -1327,11 +1324,7 @@ export async function* createRuntimeMessageGenerator({
         deliverable.filter(
           (message) =>
             !isCurrentTaskDispatch(session.sessionKey, message.launchPrompt) ||
-            holdPausedInput(session.sessionKey, message.launchPrompt ?? { prompt: message.message.content }, {
-              receipt: message.pendingId,
-              admitted: true,
-              attempted: !!message.replay,
-            }),
+            holdPausedAtom(session.sessionKey, message),
         ),
       );
       if (session.done || held.size) {
@@ -1342,6 +1335,15 @@ export async function* createRuntimeMessageGenerator({
         session.turnActive = false;
         session.onTurnComplete = null;
         return;
+      }
+      if (restoredRetry) {
+        for (const message of deliverable) {
+          if (message.providerCapacityRetry) {
+            const { startedAt, retries } = message.providerCapacityRetry;
+            message.providerCapacityRetry = { startedAt, retries };
+          }
+          message.replay = false;
+        }
       }
       settlePromptTransform(sessionName, promptTransform, "commit");
       // Not consumed here: the adapter can still fail before it sends the prompt. The host consumes it on the

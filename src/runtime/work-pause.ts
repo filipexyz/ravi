@@ -155,13 +155,35 @@ export function applyWorkControl(
     .immediate();
 }
 
+// Restart attempts retain the task barrier even when the original prompt is gone.
+// Match the frozen executor and task, never every task on this worker.
+function taskPause(key: string, taskId: string): Pause | null {
+  const db = getDb();
+  if (!db.query("SELECT 1 FROM work_pause_assignments WHERE executor_key=? LIMIT 1").get(key)) return null;
+  return db
+    .query(`SELECT p.* FROM work_pause_assignments w
+    JOIN work_pauses p ON p.id=w.pause_id JOIN task_assignments a ON a.id=w.assignment_id
+    WHERE w.executor_key=? AND a.task_id=? AND p.ended IS NULL LIMIT 1`)
+    .get(key, taskId) as Pause | null;
+}
+
+export function isRestartWorkPaused(key: string, taskId: string | null): boolean {
+  return isWorkPaused(key) || (!!taskId && !!taskPause(key, taskId));
+}
+
 export function blockingPause(key: string, prompt: RuntimeLaunchPrompt): Pause | null {
-  const assignment = prompt._taskAssignmentId ?? (prompt._taskRuntime ? prompt._taskReportAssignmentId : undefined);
+  const assignment =
+    prompt._taskAssignmentId ??
+    prompt._taskAssigneeInput?.assignmentId ??
+    (prompt._taskRuntime ? prompt._taskReportAssignmentId : undefined);
   if (assignment) {
     const scope = getDb()
       .query(`SELECT p.* FROM work_pause_assignments a JOIN work_pauses p ON p.id=a.pause_id
       WHERE a.assignment_id=? AND p.ended IS NULL LIMIT 1`)
       .get(assignment) as Pause | null;
+    if (scope) return scope;
+  } else if (prompt.taskBarrierTaskId) {
+    const scope = taskPause(key, prompt.taskBarrierTaskId);
     if (scope) return scope;
   }
   const origin = prompt._turnOrigin;
@@ -203,6 +225,7 @@ export function blockingPause(key: string, prompt: RuntimeLaunchPrompt): Pause |
     prompt.context.timestamp > pause.since &&
     !prompt._decisionDeliveryId &&
     !prompt._taskAssignmentId &&
+    !prompt._taskAssigneeInput &&
     !prompt._turnOrigin &&
     !prompt._slackThreadLifecycle &&
     classifyTurnProvenance({ prompt }).origin === "human"
@@ -238,7 +261,6 @@ function storeInput(
 ): void {
   const origin = prompt._turnOrigin;
   const notice =
-    opts.attempted ||
     prompt._daemonRestartResume ||
     prompt._resumeStashedMessages ||
     prompt._trigger ||
@@ -249,6 +271,7 @@ function storeInput(
     prompt._observationNotice ||
     prompt._jobOutcome ||
     prompt._mcpCall ||
+    prompt._taskAssigneeInput?.kind === "checkpoint" ||
     prompt._taskRuntime ||
     prompt._backgroundTask ||
     (prompt._slackThreadLifecycle &&
@@ -271,14 +294,33 @@ function storeInput(
   getDb()
     .query(`INSERT OR IGNORE INTO work_pause_inputs(receipt,pause_id,session_key,payload,state,admitted,session_created_at)
     VALUES(?,?,?,?,?,?,(SELECT created_at FROM sessions WHERE session_key=?))`)
-    .run(receipt, pauseId, key, payload, notice ? "recorded" : "waiting", opts.admitted ? 1 : 0, key);
+    .run(
+      receipt,
+      pauseId,
+      key,
+      payload,
+      opts.attempted || (pauseId !== null && notice) ? "recorded" : "waiting",
+      opts.admitted ? 1 : 0,
+      key,
+    );
 }
 
 // A retry schedule represents the next logical attempt. The previous client id
 // only groups its inputs and is replaced by the generator at provider handoff.
-function transferAtom(key: string, atom: RuntimeUserMessage, attempted: boolean, fallback?: string): void {
+export function holdPausedAtom(key: string, atom: RuntimeUserMessage, attempted = false): boolean {
+  return transferAtom(key, atom, attempted, "blocked");
+}
+
+function transferAtom(
+  key: string,
+  atom: RuntimeUserMessage,
+  attempted: boolean,
+  mode: "blocked" | "all",
+  fallback?: string,
+): boolean {
   const prompt = atom.launchPrompt ?? { prompt: atom.message.content };
   const pause = blockingPause(key, prompt);
+  if (!pause && mode === "blocked") return false;
   const retry =
     atom.pendingId &&
     !atom.replay &&
@@ -291,6 +333,7 @@ function transferAtom(key: string, atom: RuntimeUserMessage, attempted: boolean,
     attempted: !retry && (attempted || !!atom.replay || !!atom.yieldedRequest),
     receipt: atom.pendingId ?? fallback,
   });
+  return true;
 }
 
 // Transfer before releasing the slot. No later user prompt is needed to pick up
@@ -303,7 +346,7 @@ export function scheduleWorkSuccessors(
   if (!messages.length) return;
   getDb()
     .transaction(() => {
-      for (const atom of messages) transferAtom(key, atom, !!atom.pendingId && handedOff.has(atom.pendingId));
+      for (const atom of messages) transferAtom(key, atom, !!atom.pendingId && handedOff.has(atom.pendingId), "all");
     })
     .immediate();
 }
@@ -338,6 +381,7 @@ export function reconcilePausedSnapshot(
           key,
           atom,
           inCurrent ? handedOff !== false : !!atom.clientMessageId,
+          "all",
           JSON.stringify([epoch, index]),
         );
       }

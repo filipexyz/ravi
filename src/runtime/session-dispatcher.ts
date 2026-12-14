@@ -20,6 +20,7 @@ import {
   scheduleWorkSuccessors,
   hasPausedWork,
   holdPausedInput,
+  holdPausedAtom,
   sessionKeyForWork,
   isWorkPaused,
 } from "./work-pause.js";
@@ -1109,7 +1110,8 @@ export class RuntimeSessionDispatcher {
     const refusedKey = targetKeys.find((key) => key && !triggerOwnSessionAdmitsPrompt(key, prompt));
     if (refusedKey) {
       if (prompt._decisionDeliveryId) throw new DecisionDispatchRejectedError();
-      if (prompt._taskAssignmentId) throw new Error("Task assignment session runs a trigger's fires only");
+      if (prompt._taskAssignmentId || prompt._taskAssigneeInput)
+        throw new Error("Task assignment session runs a trigger's fires only");
       if (isThreadAttentionPrompt(prompt)) throw new Error("Thread attention session runs a trigger's fires only");
       reportRuntimePromptIntakeFailure({
         sessionName,
@@ -1125,12 +1127,16 @@ export class RuntimeSessionDispatcher {
     const agentId = prompt._agentId ?? sessionEntry?.agentId ?? routerConfig.defaultAgent;
     const agent =
       routerConfig.agents[agentId] ??
-      (prompt._decisionDeliveryId || prompt._taskAssignmentId || isThreadAttentionPrompt(prompt)
+      (prompt._decisionDeliveryId ||
+      prompt._taskAssignmentId ||
+      prompt._taskAssigneeInput ||
+      isThreadAttentionPrompt(prompt)
         ? undefined
         : routerConfig.agents[routerConfig.defaultAgent]);
     if (!agent) {
       if (prompt._decisionDeliveryId) throw new DecisionDispatchRejectedError();
-      if (prompt._taskAssignmentId) throw new Error("Task assignment agent is unavailable");
+      if (prompt._taskAssignmentId || prompt._taskAssigneeInput)
+        throw new Error("Task assignment agent is unavailable");
       if (isThreadAttentionPrompt(prompt)) throw new Error("Thread attention agent is unavailable");
       this.reportPromptIntakeFailure(sessionName, prompt, agentId);
       return;
@@ -1150,6 +1156,7 @@ export class RuntimeSessionDispatcher {
     if (
       !prompt._decisionDeliveryId &&
       !prompt._taskAssignmentId &&
+      !prompt._taskAssigneeInput &&
       !isThreadAttentionPrompt(prompt) &&
       debounceMs &&
       debounceMs > 0 &&
@@ -1182,14 +1189,7 @@ export class RuntimeSessionDispatcher {
       }
       const stash = this.stashedMessages.get(name);
       if (stash) {
-        const remaining = stash.filter(
-          (message) =>
-            !holdPausedInput(key, message.launchPrompt ?? { prompt: message.message.content }, {
-              admitted: true,
-              receipt: message.pendingId,
-              attempted: !!message.clientMessageId || !!message.yieldedRequest || !!message.replay,
-            }),
-        );
+        const remaining = stash.filter((message) => !holdPausedAtom(key, message, !!message.clientMessageId));
         if (remaining.length) this.stashedMessages.set(name, remaining);
         else this.stashedMessages.delete(name);
       }
@@ -1201,11 +1201,7 @@ export class RuntimeSessionDispatcher {
       const remaining = live.pendingMessages.filter((message) => {
         const attempted = !!message.pendingId && current.has(message.pendingId);
         if (attempted && awaitingApproval) return true;
-        const held = holdPausedInput(key, message.launchPrompt ?? { prompt: message.message.content }, {
-          admitted: true,
-          attempted: (attempted && live.currentTurnHandedOff !== false) || !!message.replay || !!message.yieldedRequest,
-          receipt: message.pendingId,
-        });
+        const held = holdPausedAtom(key, message, attempted && live.currentTurnHandedOff !== false);
         if (attempted && held) stopsCurrent = true;
         return !held;
       });
@@ -1369,12 +1365,16 @@ export class RuntimeSessionDispatcher {
     const agentId = prompt._agentId ?? sessionEntry?.agentId ?? routerConfig.defaultAgent;
     const agent =
       routerConfig.agents[agentId] ??
-      (prompt._decisionDeliveryId || prompt._taskAssignmentId || isThreadAttentionPrompt(prompt)
+      (prompt._decisionDeliveryId ||
+      prompt._taskAssignmentId ||
+      prompt._taskAssigneeInput ||
+      isThreadAttentionPrompt(prompt)
         ? undefined
         : routerConfig.agents[routerConfig.defaultAgent]);
     if (!agent) {
       if (prompt._decisionDeliveryId) throw new DecisionDispatchRejectedError();
-      if (prompt._taskAssignmentId) throw new Error("Task assignment agent is unavailable");
+      if (prompt._taskAssignmentId || prompt._taskAssigneeInput)
+        throw new Error("Task assignment agent is unavailable");
       if (isThreadAttentionPrompt(prompt)) throw new Error("Thread attention agent is unavailable");
       this.reportPromptIntakeFailure(sessionName, prompt, agentId);
       return;

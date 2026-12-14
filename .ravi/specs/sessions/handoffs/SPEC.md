@@ -151,3 +151,5 @@ A partial review dispatch preserves accepted lens request IDs on failure or paus
 Persist the child binding under the current creation claim before publishing the first prompt. Recheck eligibility at the return claim, including direct external returns. Keep the receipt pending while paused.
 
 A queued review identity alone does not confirm publication. Check durable outbox acceptance or subsequent delivery for each required lens. Reconcile a missing publication under the same key and current authorization. A suppressed, failed, closed or uncertain lens keeps the wait open. Preserve all confirmed request ids in partial responses.
+
+Validate both review identities and durable receipts in one snapshot after asynchronous repair and again inside the wait write transaction. A lens that becomes terminal in either interval MUST keep the wait open. A failed gate read MUST preserve confirmed request IDs and identify the missing lens in a partial result.

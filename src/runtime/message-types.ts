@@ -315,6 +315,8 @@ export interface PromptMessage {
   _decisionDeliveryId?: string;
   /** Durable task dispatch admission, keyed by the execution assignment. */
   _taskAssignmentId?: string;
+  /** A follow-up for an existing assignment. Never an execution claim. */
+  _taskAssigneeInput?: { assignmentId: string; kind: "checkpoint" | "comment" };
   /** Frozen assignment session identity, rechecked at runtime launch. */
   _taskSessionKey?: string;
   /** Canonical waiting session, rechecked after asynchronous dispatch preflight. */

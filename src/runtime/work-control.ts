@@ -32,6 +32,7 @@ export function consumeWorkControl(
     prompt._slackThreadLifecycle ||
     prompt._decisionDeliveryId ||
     prompt._taskAssignmentId ||
+    prompt._taskAssigneeInput ||
     prompt.commands?.length ||
     classifyTurnProvenance({ prompt }).origin !== "human"
   )

@@ -237,6 +237,7 @@ import { assessSessionThreadIdentity } from "../../router/thread-identity.js";
 import { listStickers, stickerAllowedForAgent, stickerAllowedOnChannel } from "../../stickers/catalog.js";
 import { revokeAgentRuntimeContextsForSession } from "../../runtime/context-registry.js";
 import {
+  getDb,
   dbFindAgentChatMessageByRef,
   dbFindChat,
   dbFindChatByRef,
@@ -4271,6 +4272,84 @@ function failSessionNotFound(op: string, _ref: string, asJson?: boolean): never 
     },
     diagnostic: errorDiagnostic("Session not found, or not visible to this context.", { operation: op }),
   });
+}
+
+type ReviewDispatchResult =
+  | {
+      status: "dispatched";
+      requestId: string;
+      replayed: boolean;
+      provider: string;
+      model: string;
+      publishPending: boolean;
+      gate: { name: string; checkRunId: number | null; completedAt: string | null };
+      lenses?: Array<{
+        lens: ReviewLens;
+        requestId: string;
+        replayed: boolean;
+        provider: string;
+        model: string;
+        publishPending: boolean;
+      }>;
+      riskReasons?: string[];
+      runtimeNote?: string;
+    }
+  | {
+      status: "partial";
+      reason: string;
+      lenses: Array<{ lens: ReviewLens; requestId: string }>;
+      pending: ReviewLens[];
+      uncertain: ReviewLens[];
+    }
+  | { status: "skipped"; reason: string };
+
+type ReviewRow = NonNullable<ReturnType<typeof getSlackThreadLifecycle>>;
+// A queued lifecycle reserves an identity before the outbox accepts the root card.
+const reviewRootReceipt = (row: ReviewRow) => {
+  if (row.status !== "queued" || row.providerThreadId) return "delivered";
+  const job = buildChannelChatActionJob({
+    requestId: row.requestId,
+    sessionName: row.parentSessionName,
+    target: {
+      channel: "slack",
+      accountId: row.accountId,
+      instanceId: row.instanceId,
+      chatId: row.platformChatId,
+      canonicalChatId: row.rootCanonicalChatId,
+    },
+    content: { type: "chat_action", actionId: "thread.create", text: row.initialPrompt ?? "" },
+  });
+  return getChannelOutboundPublishJob(job.request.idempotencyKey)?.status;
+};
+
+// The caller owns the SQLite snapshot. A receipt observed before repairing another
+// lens cannot certify that the first reviewer is still active.
+function currentReviewPair(candidate: ReviewDispatchResult): ReviewDispatchResult {
+  if (candidate.status === "skipped" || !candidate.lenses) return candidate;
+  const uncertain = candidate.status === "partial" ? [...candidate.uncertain] : [];
+  const lenses: Array<{ lens: ReviewLens; requestId: string }> = [];
+  for (const { lens, requestId } of candidate.lenses) {
+    try {
+      const row = getSlackThreadLifecycle(requestId);
+      if (!row || !replayedReviewDecision(row.status).usable) continue;
+      const receipt = reviewRootReceipt(row);
+      if (receipt && receipt !== "suppressed") lenses.push({ lens, requestId });
+    } catch (error) {
+      logger.child("cli:sessions").warn("Cannot verify review receipt", { lens, error });
+      uncertain.push(lens);
+    }
+  }
+  const pending = REVIEW_LENSES.filter(
+    (lens) => !lenses.some((sent) => sent.lens === lens) && !uncertain.includes(lens),
+  );
+  if (!pending.length && !uncertain.length) return candidate;
+  return {
+    status: "partial",
+    reason: candidate.status === "partial" ? candidate.reason : "review pair changed before handoff",
+    lenses,
+    pending,
+    uncertain,
+  };
 }
 
 @Group({
@@ -9836,8 +9915,9 @@ export class SessionCommands {
     // A review of a PR whose head is this SHA, with its gate green, is opened by the runtime itself. It runs
     // before the report so the parent reads that it was dispatched and does not dispatch a second one. It never
     // fails the report: a review it could not open stays an ordinary wait on the parent.
-    const reviewDispatch =
+    const candidate =
       reviewTarget && awaitingKind === "review" ? await this.dispatchReview(session, reviewTarget, message) : undefined;
+    let reviewDispatch = candidate ? getDb().transaction(() => currentReviewPair(candidate))() : undefined;
     // A PR that already ended before this wait existed sent its merged/closed event to nobody: read it once
     // and record the wait already closed. A failed read leaves the wait open, as before.
     const prClosure =
@@ -9909,8 +9989,15 @@ export class SessionCommands {
         handoff = await retireDecisionIfWaitFails(wait.decisionId, () =>
           declareHandoff({
             ...wait,
-            ...(reviewDispatch?.status === "dispatched"
-              ? { closedReason: `review dispatched: ${reviewDispatch.requestId}` }
+            ...(candidate?.status === "dispatched"
+              ? {
+                  closedReason: () => {
+                    reviewDispatch = currentReviewPair(candidate);
+                    return reviewDispatch.status === "dispatched"
+                      ? `review dispatched: ${reviewDispatch.requestId}`
+                      : null;
+                  },
+                }
               : prClosure
                 ? { closedReason: prClosure.merged ? "PR merged" : "PR closed" }
                 : {}),
@@ -9959,35 +10046,7 @@ export class SessionCommands {
     session: SessionEntry,
     target: ReviewTarget,
     note: string,
-  ): Promise<
-    | {
-        status: "dispatched";
-        requestId: string;
-        replayed: boolean;
-        provider: string;
-        model: string;
-        publishPending: boolean;
-        gate: { name: string; checkRunId: number | null; completedAt: string | null };
-        lenses?: Array<{
-          lens: ReviewLens;
-          requestId: string;
-          replayed: boolean;
-          provider: string;
-          model: string;
-          publishPending: boolean;
-        }>;
-        riskReasons?: string[];
-        runtimeNote?: string;
-      }
-    | {
-        status: "partial";
-        reason: string;
-        lenses: Array<{ lens: ReviewLens; requestId: string }>;
-        pending: ReviewLens[];
-        uncertain: ReviewLens[];
-      }
-    | { status: "skipped"; reason: string }
-  > {
+  ): Promise<ReviewDispatchResult> {
     if (isWorkPaused(session.sessionKey)) return { status: "skipped", reason: "work paused" };
     if (!reviewAutoDispatchEnabled()) return { status: "skipped", reason: "auto-dispatch is off" };
     // Opening the reviewer is a thread creation: the caller needs that authority, not only the right to report.
@@ -10022,28 +10081,10 @@ export class SessionCommands {
               ),
             ) ?? row)
           : row;
-      type ReviewRow = NonNullable<ReturnType<typeof getSlackThreadLifecycle>>;
-      // A queued lifecycle reserves an identity before the outbox accepts the root card.
-      const rootReceipt = (row: ReviewRow) => {
-        if (row.status !== "queued" || row.providerThreadId) return "delivered";
-        const job = buildChannelChatActionJob({
-          requestId: row.requestId,
-          sessionName: row.parentSessionName,
-          target: {
-            channel: "slack",
-            accountId: row.accountId,
-            instanceId: row.instanceId,
-            chatId: row.platformChatId,
-            canonicalChatId: row.rootCanonicalChatId,
-          },
-          content: { type: "chat_action", actionId: "thread.create", text: row.initialPrompt ?? "" },
-        });
-        return getChannelOutboundPublishJob(job.request.idempotencyKey)?.status;
-      };
       const reconcileRoot = async (row: ReviewRow, originalKey: string) => {
         const replay = replayedReviewDecision(row.status);
         if (!replay.usable) return replay;
-        const receipt = rootReceipt(row);
+        const receipt = reviewRootReceipt(row);
         if (receipt === "suppressed") return { usable: false as const, reason: "review publication was suppressed" };
         if (receipt) return replay;
         // Recover through the authorized creation path and original stable key.
@@ -10067,7 +10108,7 @@ export class SessionCommands {
           isWorkPaused(current.parentSessionKey)
         )
           return { usable: false as const, reason: "review changed or paused during reconciliation" };
-        if (!rootReceipt(current)) {
+        if (!reviewRootReceipt(current)) {
           await this.queueThread({
             message: row.initialPrompt,
             model: row.modelOverride,
@@ -10082,7 +10123,7 @@ export class SessionCommands {
           });
         }
         const saved = getSlackThreadLifecycle(row.requestId);
-        const accepted = saved && rootReceipt(saved);
+        const accepted = saved && reviewRootReceipt(saved);
         return saved && accepted && accepted !== "suppressed"
           ? replayedReviewDecision(saved.status)
           : { usable: false as const, reason: "review root not accepted by outbox" };
@@ -10175,7 +10216,12 @@ export class SessionCommands {
           })),
         };
       }
-      const evidence = await readReviewEvidence(target, reviewGithubRead());
+      let evidence: Awaited<ReturnType<typeof readReviewEvidence>>;
+      try {
+        evidence = await readReviewEvidence(target, reviewGithubRead());
+      } catch (error) {
+        return incomplete(error instanceof Error ? error.message : String(error));
+      }
       const decision = decideReviewDispatch(target, evidence);
       if (!decision.dispatch) return incomplete(decision.reason);
       const gate = evidence.gate!;

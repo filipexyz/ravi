@@ -132,7 +132,9 @@ function isBoundToSessionName(prompt: RuntimeLaunchPrompt): boolean {
     _decisionDeliveryId?: unknown;
     _slackThreadLifecycle?: unknown;
   };
-  return Boolean(bound._taskAssignmentId || bound._decisionDeliveryId || bound._slackThreadLifecycle);
+  return Boolean(
+    bound._taskAssignmentId || bound._taskAssigneeInput || bound._decisionDeliveryId || bound._slackThreadLifecycle,
+  );
 }
 
 /**
