@@ -1,4 +1,6 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
+import type { RuntimeLaunchPrompt } from "../runtime/message-types.js";
+import type { RuntimeHostStreamingSession } from "../runtime/host-session.js";
 import { readFileSync, writeFileSync } from "node:fs";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 
@@ -282,6 +284,108 @@ describe("checkpoint reminder for a work session that expired", () => {
     const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
     writeFileSync(manifestPath, JSON.stringify({ ...manifest, observer: { enabled: false } }));
     invalidateTaskProfileCatalogCache();
+  });
+
+  it("retains only the paused assignment's comment and records its checkpoint on a shared worker", async () => {
+    const { commentTask } = await import("./service.js");
+    const { prepareTaskDispatch, admitTaskDispatch } = await import("./dispatch-admission.js");
+    const { applyWorkControl, drainReleasedWork } = await import("../runtime/work-pause.js");
+    const { createRuntimeMessageGenerator, createQueuedRuntimeUserMessage } = await import(
+      "../runtime/delivery-queue.js"
+    );
+    const key = "agent:worker:shared",
+      sessionName = "shared";
+    dbCreateAgent({ id: "worker", cwd: stateDir! });
+    getOrCreateSession(key, "worker", stateDir!, { name: sessionName });
+    const assign = async (name: string) => {
+      const parent = "agent:main:" + name;
+      getOrCreateSession(parent, "main", stateDir!, { name });
+      const { task } = createTask({
+        title: name,
+        instructions: "work",
+        createdBy: "test",
+        checkpointIntervalMs: 5000,
+        profileId: "checkpoint-reminder",
+      });
+      createdTaskIds.push(task.id);
+      const { assignment } = dbDispatchTask(task.id, { agentId: "worker", sessionName, assignedBySessionName: name });
+      const frozen = prepareTaskDispatch(task, assignment, "work");
+      await admitTaskDispatch(sessionName, frozen, async () => {});
+      const accepted = dbMarkTaskAcceptedForSession(sessionName, task.id)!;
+      return { parent, task, assignment: accepted.assignment };
+    };
+    const held = await assign("requester"),
+      other = await assign("independent");
+    const pause = applyWorkControl(held.parent, "owner", "stop", "!pause all");
+    const runner = new TaskCheckpointRunner();
+    await runner.start();
+    try {
+      expect(
+        await runner.sweep(Math.max(held.assignment.checkpointDueAt!, other.assignment.checkpointDueAt!) + 1),
+      ).toBe(2);
+    } finally {
+      await runner.stop();
+    }
+    for (const { task } of [held, other]) {
+      await commentTask(task.id, { body: "Continue " + task.id, author: "test", authorSessionName: "independent" });
+    }
+    const prompts = publishCalls
+      .filter((c) => c.sessionName === sessionName)
+      .map((c) => c.payload as unknown as RuntimeLaunchPrompt);
+    expect(prompts).toHaveLength(4);
+    const handoffs: string[] = [];
+    const deliver = async (inputs: RuntimeLaunchPrompt[]) => {
+      const session: RuntimeHostStreamingSession = {
+        sessionKey: key,
+        agentId: "worker",
+        queryHandle: { provider: "codex", events: (async function* () {})(), interrupt: async () => {} },
+        starting: false,
+        abortController: new AbortController(),
+        pushMessage: null,
+        pendingWake: false,
+        pendingMessages: inputs.map(createQueuedRuntimeUserMessage),
+        currentModel: "test",
+        toolRunning: false,
+        lastActivity: Date.now(),
+        done: false,
+        interrupted: false,
+        turnActive: false,
+        compacting: false,
+        onTurnComplete: null,
+        currentToolSafety: null,
+        pendingAbort: false,
+      };
+      const generator = createRuntimeMessageGenerator({ sessionName, session, stashedMessages: new Map() });
+      const result = await generator.next();
+      expect(result.done).toBeFalse();
+      const chosen = session.pendingMessages.find((m) => session.currentTurnPendingIds?.includes(m.pendingId!))!
+        .launchPrompt!;
+      expect(chosen._taskAssignmentId).toBeUndefined();
+      handoffs.push(chosen._taskAssigneeInput!.assignmentId + "/" + chosen._taskAssigneeInput!.kind);
+      session.done = true;
+      session.onTurnComplete?.();
+      await generator.return(undefined);
+    };
+    for (const kind of ["checkpoint", "comment"]) {
+      const pair = prompts.filter((p) => p._taskAssigneeInput?.kind === kind);
+      expect(pair).toHaveLength(2);
+      await deliver(pair);
+    }
+    expect(handoffs).toEqual([other.assignment.id + "/checkpoint", other.assignment.id + "/comment"]);
+    const drain = () =>
+      drainReleasedWork(async (_name, prompt) => {
+        await deliver([prompt]);
+      });
+    await drain();
+    expect(handoffs).toHaveLength(2);
+    applyWorkControl(held.parent, "owner", "release", `!resume ${pause.id}`);
+    await Promise.all([drain(), drain()]);
+    expect(handoffs).toEqual([
+      other.assignment.id + "/checkpoint",
+      other.assignment.id + "/comment",
+      held.assignment.id + "/comment",
+    ]);
+    expect(dbGetActiveAssignment(held.task.id)?.executionStatus).toBe("admitted");
   });
 
   it("recreates the session for the assignee instead of the default agent", async () => {

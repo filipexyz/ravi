@@ -124,7 +124,6 @@ function dnsHostLabel(value: string | null | undefined): string | null {
   return slug;
 }
 
-/** `--uses` ids under this prefix call live Ravi Bases data through Pages connectors. */
 /**
  * How long the CLI waits on the gateway for an upload (`ship`, `publish`). A ship makes several Console calls in a
  * row, each allowed up to 30 s, so the gateway's 30 s default gave up while the upload was still going: the page went
@@ -134,6 +133,7 @@ export const PAGES_UPLOAD_REMOTE_TIMEOUT_MS = 180_000;
 // Lives here, not in the command module: every export of src/cli/commands is registered as a command class.
 
 export const RAVI_BASES_USE_PREFIX = "ravi.bases.";
+const RAVI_SALAS_USE_PREFIX = "ravi.salas.";
 
 export const SHIP_MEMBERS_BEST_EFFORT_FLAG = "--members-best-effort";
 
@@ -153,22 +153,30 @@ export const SHIP_LIVE_DATA_OVERRIDE_WARNING = `${SHIP_MEMBERS_BEST_EFFORT_FLAG}
 
 export type ShipLiveDataCheck =
   | { status: "ok" }
+  | { status: "refused"; connector: "salas"; visibility: string }
   | { status: "refused"; basesUses: string[] }
   | { status: "overridden"; basesUses: string[]; warning: string };
 
 /**
- * Pages connectors serve `ravi.bases.*` only to a Pages session, which a
- * public route never asks for. Ship always sends the route visibility, so a
- * password route can only come from `public` on a host whose default is
- * `password`, and this public check already covers it.
+ * Check this route's declarations, never the union of uses on the host.
+ * Only private and protected_link require Pages sign-in. Public can also
+ * inherit a host password, which does not establish a member session.
  */
 export function checkShipLiveData(input: {
   membersBestEffort?: boolean;
   uses?: readonly string[];
   visibility: string;
 }): ShipLiveDataCheck {
-  const basesUses = (input.uses ?? []).filter((id) => id.startsWith(RAVI_BASES_USE_PREFIX));
-  if (basesUses.length === 0 || input.visibility !== "public") return { status: "ok" };
+  const { visibility, uses = [] } = input;
+  if (visibility === "private" || visibility === "protected_link") return { status: "ok" };
+
+  // Salas always requires sign-in, including when the same route also uses Bases.
+  if (uses.some((id) => id.startsWith(RAVI_SALAS_USE_PREFIX))) {
+    return { status: "refused", connector: "salas", visibility };
+  }
+
+  const basesUses = uses.filter((id) => id.startsWith(RAVI_BASES_USE_PREFIX));
+  if (basesUses.length === 0 || visibility !== "public") return { status: "ok" };
   if (input.membersBestEffort === true) {
     return { status: "overridden", basesUses, warning: SHIP_LIVE_DATA_OVERRIDE_WARNING };
   }

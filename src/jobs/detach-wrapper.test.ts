@@ -206,6 +206,17 @@ describe("detach wrapper: detach path", () => {
     expect(dbGetJob(id!)?.notifiedAt).toBeGreaterThan(0);
   }, 20_000);
 
+  it("passes the reserved job id to the command before it detaches", async () => {
+    const result = runWrapper(scriptPathFor(300), 'echo "$RAVI_DETACHED_JOB_ID"; sleep 1.5', {
+      detachAfterMs: 300,
+      env: { RAVI_DETACHED_JOB_ID: "job_outer" },
+    });
+    const id = detachedJobId(result.stdout);
+    expect(id).toBeTruthy();
+    const job = trackJob(await waitForJob(id!, (row) => row.status === "succeeded"));
+    expect(readFileSync(job.logPath, "utf8").trim()).toBe(id!);
+  }, 20_000);
+
   it("reports a failed command as failed with its exit code", async () => {
     const scriptPath = scriptPathFor(300);
     const result = runWrapper(scriptPath, "sleep 0.8; printf boom; exit 9", { detachAfterMs: 300 });

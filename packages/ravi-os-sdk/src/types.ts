@@ -23189,6 +23189,15 @@ export type SessionsReportReturn = ({
     runtimeNote?: string;
     status: "dispatched";
   }) | ({
+    lenses: Array<{
+      lens: "security" | "correctness";
+      requestId: string;
+    }>;
+    pending: Array<"security" | "correctness">;
+    reason: string;
+    status: "partial";
+    uncertain: Array<"security" | "correctness">;
+  }) | ({
     reason: string;
     status: "skipped";
   });

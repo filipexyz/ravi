@@ -383,3 +383,8 @@ test identity and platform evidence, not only totals.
   through the real CLI with `describeSessionQueueState`; the same child with 27 saved and 2 claimed gives different
   stdout for ref `27` and ref `2`. Mutants killed: ref dropped from the wait when the text holds it whole, ref dropped
   when the text holds it as a count.
+
+## Detached job outcomes
+
+- `bun test src/jobs/continuation.test.ts` sends a refused poll through the gateway with two jobs in one turn. Both exit zero. Only the poller fails, even if delivery of the publisher's outcome fails. Missing, unknown, foreign and terminal ids leave jobs unchanged.
+- `bun test src/jobs/detach-wrapper.test.ts -t "passes the reserved"` checks that the command inherits its own future handle before the detach threshold.

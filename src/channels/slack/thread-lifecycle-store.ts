@@ -1,3 +1,4 @@
+import { THREAD_WORK_ELIGIBLE_SQL } from "./thread-work-eligibility.js";
 import { runThreadMutation } from "../../threads/schema-fence.js";
 import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 import { CliExpectedError } from "../../cli/expected-error.js";
@@ -493,6 +494,35 @@ export function releaseSlackThreadCreationClaim(input: {
   );
 }
 
+// Publish only after the child is visible to the same snapshot that stops its initiator.
+// Keep the claim and publication receipt separate. A retry reuses the materialized child.
+export function bindSlackThreadCreation(input: {
+  requestId: string;
+  claimId: string;
+  childSessionKey: string;
+  childSessionName: string;
+  threadCanonicalChatId: string;
+}): boolean {
+  return executeWrite(
+    getDb(),
+    (db) =>
+      runThreadMutation(
+        db,
+        `
+   UPDATE slack_thread_lifecycle AS t SET child_session_key=?, child_session_name=?, thread_canonical_chat_id=?
+   WHERE request_id=? AND creation_claim_id=? AND status='starting' AND prompt_published_at IS NULL
+     AND (child_session_key IS NULL OR child_session_key=?) AND ${THREAD_WORK_ELIGIBLE_SQL}`,
+        input.childSessionKey,
+        input.childSessionName,
+        input.threadCanonicalChatId,
+        input.requestId,
+        input.claimId,
+        input.childSessionKey,
+      ).changes === 1,
+    { label: "slack_thread_lifecycle_bind_creation" },
+  );
+}
+
 export function completeSlackThreadCreation(input: {
   requestId: string;
   claimId: string;
@@ -551,8 +581,9 @@ export function listLiveReviewThreadLifecycles(input: { limit?: number } = {}): 
     .prepare(
       `
       SELECT *
-      FROM slack_thread_lifecycle
+      FROM slack_thread_lifecycle AS t
       WHERE status IN ('root_delivered', 'starting', 'open')
+        AND ${THREAD_WORK_ELIGIBLE_SQL}
         AND (initial_prompt LIKE ? OR initial_prompt LIKE ?)
       ORDER BY created_at ASC
       LIMIT ?
@@ -595,10 +626,11 @@ export function listPendingSlackThreadCreations(
     .prepare(
       `
       SELECT *
-      FROM slack_thread_lifecycle
+      FROM slack_thread_lifecycle AS t
       WHERE source = 'action'
         AND provider_thread_id IS NOT NULL
         AND prompt_published_at IS NULL
+        AND ${THREAD_WORK_ELIGIBLE_SQL}
         AND (
           status = 'root_delivered'
           OR (status = 'starting' AND COALESCE(creation_claim_expires_at, 0) <= ?)
@@ -810,11 +842,12 @@ export function claimSlackThreadParentReturn(input: {
       const updated = runThreadMutation(
         database,
         `
-          UPDATE slack_thread_lifecycle
+          UPDATE slack_thread_lifecycle AS t
           SET parent_notification_claim_id = ?,
               parent_notification_claim_expires_at = ?,
               updated_at = ?
           WHERE request_id = ?
+            AND ${THREAD_WORK_ELIGIBLE_SQL}
             AND parent_return_requested = 1
             AND parent_notified_at IS NULL
             AND (
@@ -909,8 +942,9 @@ export function listPendingSlackThreadParentReturns(
     .prepare(
       `
       SELECT *
-      FROM slack_thread_lifecycle
+      FROM slack_thread_lifecycle AS t
       WHERE parent_return_requested = 1
+        AND ${THREAD_WORK_ELIGIBLE_SQL}
         AND parent_notified_at IS NULL
         AND (
           parent_notification_claim_id IS NULL

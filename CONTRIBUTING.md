@@ -135,7 +135,9 @@ Ordinary `bun test` runs offline unless the fixture selects a broker. Source cod
 
 ## Test and check
 
-The standard Bun test preload also applies to authors. Even one inherited turn marker, including an empty one, stops the run before test modules load. Never clear markers to retry. If no independent isolated runner is available, use the sanctioned publication path and verify focused checks and the gate in PR CI.
+If you see `REVIEW_CONTEXT_REFUSED`, switch to static review. The preload writes the diagnostic to stderr and exits the entire test process with status 1. A thrown preload exception alone can leave later files running. For changes here, verify in disposable CI that shard 4 observes zero module and test-body events on refusal and all expected events in the isolated controls for one and two files.
+
+This also applies to authors. Even one inherited turn marker, including an empty one, stops the run before test modules load. Never clear markers to retry. If no independent isolated runner is available, use the sanctioned publication path and verify focused checks and the gate in PR CI.
 
 ```bash
 bun run test          # the suite CI runs

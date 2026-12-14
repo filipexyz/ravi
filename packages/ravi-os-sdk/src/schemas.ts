@@ -119915,6 +119915,69 @@ export const SessionsReportReturnSchema = {
             {
               "additionalProperties": false,
               "properties": {
+                "lenses": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "lens": {
+                        "enum": [
+                          "security",
+                          "correctness"
+                        ],
+                        "type": "string"
+                      },
+                      "requestId": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "lens",
+                      "requestId"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "pending": {
+                  "items": {
+                    "enum": [
+                      "security",
+                      "correctness"
+                    ],
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "reason": {
+                  "type": "string"
+                },
+                "status": {
+                  "const": "partial",
+                  "type": "string"
+                },
+                "uncertain": {
+                  "items": {
+                    "enum": [
+                      "security",
+                      "correctness"
+                    ],
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "status",
+                "reason",
+                "lenses",
+                "pending",
+                "uncertain"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
                 "reason": {
                   "type": "string"
                 },
