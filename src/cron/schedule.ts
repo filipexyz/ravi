@@ -126,7 +126,7 @@ export function hasExplicitOffset(dateTime: string): boolean {
   return /(?:Z|[+-]\d{2}(?::?\d{2})?)$/i.test(dateTime.trim());
 }
 
-const WALL_CLOCK = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?$/;
+const WALL_CLOCK = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?$/;
 
 /** Offset (ms, east of UTC positive) that `timeZone` has at the instant `epoch`. */
 function zoneOffsetMs(epoch: number, timeZone: string): number {
@@ -159,19 +159,24 @@ function wallClockToEpoch(dateTime: string, timeZone: string): number {
     throw new Error(`Invalid date/time format: ${dateTime}`);
   }
   const fields = match.slice(1, 7).map((value) => Number(value ?? 0));
-  const ms = Number((match[7] ?? "0").padEnd(3, "0"));
-  const wallAsUtc = Date.UTC(fields[0], fields[1] - 1, fields[2], fields[3], fields[4], fields[5], ms);
-  const roundTrip = new Date(wallAsUtc);
+  // More than three fractional digits are truncated to milliseconds, like Date does.
+  const ms = Number((match[7] ?? "0").slice(0, 3).padEnd(3, "0"));
+  const [year, month, day, hour, minute, second] = fields;
+  // The calendar date must exist ("2026-02-30" and years below 100 do not round-trip).
+  const date = new Date(Date.UTC(year, month - 1, day));
+  const endOfDay = hour === 24 && minute === 0 && second === 0 && ms === 0;
   if (
-    roundTrip.getUTCFullYear() !== fields[0] ||
-    roundTrip.getUTCMonth() !== fields[1] - 1 ||
-    roundTrip.getUTCDate() !== fields[2] ||
-    roundTrip.getUTCHours() !== fields[3] ||
-    roundTrip.getUTCMinutes() !== fields[4] ||
-    roundTrip.getUTCSeconds() !== fields[5]
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() !== month - 1 ||
+    date.getUTCDate() !== day ||
+    !(hour < 24 || endOfDay) ||
+    minute > 59 ||
+    second > 59
   ) {
     throw new Error(`Invalid date/time format: ${dateTime}`);
   }
+  // "T24:00" is ISO end of day: Date.UTC rolls it to 00:00 of the next day.
+  const wallAsUtc = Date.UTC(year, month - 1, day, hour, minute, second, ms);
   try {
     const first = wallAsUtc - zoneOffsetMs(wallAsUtc, timeZone);
     return wallAsUtc - zoneOffsetMs(first, timeZone);

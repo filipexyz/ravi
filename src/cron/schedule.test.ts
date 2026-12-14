@@ -65,6 +65,20 @@ describe("--at time zone", () => {
     expect(parseDateTime("2026-12-15T02:00:00Z", "Mars/Olympus")).toBe(Date.parse("2026-12-15T02:00:00Z"));
   });
 
+  it("reads local midnight, ISO end of day and long fractions", () => {
+    expect(parseDateTime("2026-12-15T00:00", "UTC")).toBe(Date.parse("2026-12-15T00:00:00Z"));
+    expect(parseDateTime("2026-12-15T21:00", "America/Sao_Paulo")).toBe(Date.parse("2026-12-16T00:00:00Z"));
+    expect(parseDateTime("2026-12-15T00:00", "America/Sao_Paulo")).toBe(Date.parse("2026-12-15T03:00:00Z"));
+    expect(parseDateTime("2026-12-15T24:00", "UTC")).toBe(Date.parse("2026-12-16T00:00:00Z"));
+    expect(parseDateTime("2026-12-31T24:00", "UTC")).toBe(Date.parse("2027-01-01T00:00:00Z"));
+    expect(parseDateTime("2026-12-15T02:00:00.123456", "UTC")).toBe(Date.parse("2026-12-15T02:00:00.123Z"));
+    expect(() => parseDateTime("2026-12-15T24:01", "UTC")).toThrow("Invalid date/time format");
+    expect(() => parseDateTime("2026-12-15T24:00:00.5", "UTC")).toThrow("Invalid date/time format");
+    expect(() => parseDateTime("2026-12-15T02:60", "UTC")).toThrow("Invalid date/time format");
+    expect(() => parseDateTime("2026-02-30T02:00", "UTC")).toThrow("Invalid date/time format");
+    expect(() => parseDateTime("0026-12-15T02:00", "UTC")).toThrow("Invalid date/time format");
+  });
+
   it("refuses an unknown timezone and an impossible time", () => {
     expect(() => parseDateTime("2026-12-15T02:00", "Mars/Olympus")).toThrow("Invalid timezone: Mars/Olympus");
     expect(() => parseDateTime("2026-13-45T02:00", "UTC")).toThrow("Invalid date/time format");

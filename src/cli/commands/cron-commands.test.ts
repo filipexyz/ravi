@@ -378,6 +378,29 @@ describe("CronCommands --json", () => {
     expect(((await add(undefined, "30m")) as { warnings: string[] }).warnings.join(" ")).toContain(
       "only used with --cron and --at",
     );
+
+    const cronWithTz = (await captureJson(() =>
+      new CronCommands().add(
+        "Tz cron",
+        "0 9 * * *",
+        undefined,
+        undefined,
+        "America/Sao_Paulo",
+        undefined,
+        "echo ok",
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        true,
+      ),
+    )) as { warnings: string[] };
+    expect(cronWithTz.warnings.join(" ")).not.toContain("--tz");
   });
 
   it("returns the --tz warning to a gateway caller that sets no presentation flag, printing it once", async () => {
