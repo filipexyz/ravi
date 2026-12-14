@@ -66,6 +66,8 @@ import {
   type SlackAutomaticTerminalManifestInput,
 } from "./slack/automatic-terminal-manifest.js";
 import { renderSlackBackendOutput } from "./slack/driver.js";
+import { renderChannelBackendSafeError } from "./backend-text-sinks.js";
+import { parseProviderResetTextEpochMs } from "../runtime/credential-reset-time.js";
 
 let stateDir: string | null = null;
 let unregisterOutput: (() => void) | undefined;
@@ -1386,6 +1388,25 @@ describe("channel runtime event projection", () => {
       reason: "usage_limit",
       retryAt: Date.UTC(2026, 11, 2, 20, 0, 0),
     });
+    // Codex writes its usage limit as text only (no status, no "provider error (...)"); it used to
+    // fall to INTERNAL and the owner read "erro interno" (ravi-salas, 14/12/2026 17:02:53Z).
+    const codexAt = Date.parse("2026-12-14T17:02:53.000Z");
+    const codexText =
+      "You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 20th, 2026 10:16 AM.";
+    const codexReset = parseProviderResetTextEpochMs(codexText, codexAt);
+    expect(codexReset).toBeGreaterThan(codexAt + 5 * 24 * 60 * 60_000);
+    const codexFailure = classifyChannelRuntimeFailure(codexText, true, codexAt);
+    expect(codexFailure).toEqual({
+      code: "UNAVAILABLE",
+      category: "availability",
+      retryable: false,
+      reason: "usage_limit",
+      retryAt: codexReset,
+    });
+    const codexSentence = renderChannelBackendSafeError({ ...codexFailure, correlationId: "corr_codex" }, codexAt);
+    expect(codexSentence).toContain("limite de uso do serviço de IA");
+    expect(codexSentence).toContain("cerca de");
+    expect(codexSentence).not.toContain("erro interno");
     expect(classifyChannelRuntimeFailure("TypeError: Cannot read properties of undefined", true)).toEqual({
       code: "INTERNAL",
       category: "internal",
