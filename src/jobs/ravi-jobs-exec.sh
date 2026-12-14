@@ -685,7 +685,11 @@ export RAVI_JOBS_DETACH_ELAPSED_MS=$detach_after_ms
 threshold=$(printf '%d.%03d' $((detach_after_ms / 1000)) $((detach_after_ms % 1000)))
 
 state_root=${RAVI_STATE_DIR:-${HOME:-/tmp}/.ravi}
-run_dir=$state_root/jobs/runs/run_$$_$(date +%s)
+run_started=$(date +%s)
+run_dir=$state_root/jobs/runs/run_$$_${run_started}
+# O comando já nasceu quando o wrapper decide destacar. Reserve o id agora,
+# mas publique o arquivo job_id só depois de ganhar a disputa por fate.
+job_id=job_${run_started}_$$
 if ! mkdir -p "$run_dir" 2>/dev/null; then
   # Sem lugar para registrar o estado, o wrapper não tem como ser honesto.
   exec sh -c "$command_text"
@@ -731,7 +735,7 @@ start_timer() {
 }
 
 start_timer
-start_runner >>"$log" 2>&1 &
+RAVI_DETACHED_JOB_ID="$job_id" start_runner >>"$log" 2>&1 &
 child_pid=$!
 
 # `wait` volta na hora quando o comando termina e também quando o timer interrompe.
@@ -789,7 +793,6 @@ if ! mkdir "$run_dir/fate" 2>/dev/null; then
   exit "$status"
 fi
 : >"$detach_file" 2>/dev/null || true
-job_id=job_$(date +%s)_$$
 printf '%s\n' "$job_id" >"$job_file" 2>/dev/null || true
 
 # Pid do runner (ver o bloco interno). Sem ele, cai no `$!` do subshell: melhor

@@ -98,8 +98,10 @@ Passou de ~25 s, a saída traz `[detached] job <id>` e o caminho do log. **Não 
 ```bash
 ravi jobs tail <job>      # acompanha o log
 ravi jobs show <job>      # estado e desfecho
-ravi jobs wait <job>      # espera terminar
+ravi jobs wait <job> --timeout 15000 --json  # espera limitada em ms
 ravi jobs kill <job>      # para
 ```
 
-Depois que o turno acaba, o job só chama uma lista curta de leituras (`contacts find`, `daemon status`, `self whoami`) e o próprio job, por até 2 h; qualquer outro comando fecha o job como `failed` com o motivo. Um script que lê erro de consulta como "zero resultados" gera falso alerta: erro de consulta é "medição falhou".
+Prefira o aviso automático. Para conferir durante o turno, use uma espera limitada e leia o campo `status`. Um erro da consulta, JSON inválido ou campo ausente encerra a espera. Só repita a consulta se ela confirmou `pending` ou `running`, dentro de um prazo total. Evite `until` com `grep` e `2>/dev/null`, que pode repetir uma recusa até o prazo do job.
+
+Depois que o turno acaba, a continuação aceita por até 2 h as leituras `contacts find`, `daemon status`, `self whoami` e `jobs finish|tail|show|wait` dos ids que a seguram. Uma recusa atribuída ao job pode deixá-lo `failed` mesmo com exit 0. O exit descreve o processo. A entrega do aviso é separada. Confira o efeito na origem antes de repetir uma publicação.

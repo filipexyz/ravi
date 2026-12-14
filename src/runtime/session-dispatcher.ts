@@ -15,8 +15,17 @@ import {
 import { configStore } from "../config-store.js";
 import { interceptOwnerClaimPrompt } from "./owner-claim-intake.js";
 import { DecisionDispatchRejectedError } from "../decisions/model.js";
+import { turnHasOpenApprovalRequest } from "./delivery-queue.js";
+import {
+  scheduleWorkSuccessors,
+  hasPausedWork,
+  holdPausedInput,
+  holdPausedAtom,
+  sessionKeyForWork,
+  isWorkPaused,
+} from "./work-pause.js";
 import { isThreadAttentionPrompt, assertThreadAttentionSession } from "./message-types.js";
-import { projectChannelRuntimeEvent } from "../channels/runtime-events.js";
+import { terminalizePendingChannelMessages } from "./pending-channel-turns.js";
 import { saveMessage } from "../db.js";
 import {
   DEFAULT_DELIVERY_BARRIER,
@@ -320,6 +329,7 @@ export class RuntimeSessionDispatcher {
       // normal admission (no retained slot): a full pool refuses it and the
       // hold keeps waiting instead of starting above maxConcurrentSessions.
       resume: async (sessionName) => {
+        if (isWorkPaused(sessionKeyForWork(sessionName))) return "capacity_full";
         try {
           await this.restartStashedSession(sessionName, "runtime_credential_available", {
             retainReleasedSlot: false,
@@ -376,6 +386,7 @@ export class RuntimeSessionDispatcher {
     sessionName: string,
     input: { cutoff: number; holdSince: number },
   ): Promise<void> {
+    if (isWorkPaused(sessionKeyForWork(sessionName))) return;
     const held = this.stashedMessages.get(sessionName);
     if (!held || held.length === 0) return;
     const expired = held.filter((message) => (message.queuedAt ?? input.holdSince) < input.cutoff);
@@ -563,6 +574,7 @@ export class RuntimeSessionDispatcher {
           currentToolName: session.currentToolName ?? null,
           currentTaskBarrierTaskId: session.currentTaskBarrierTaskId ?? null,
           currentTurnPendingIds: session.currentTurnPendingIds ?? [],
+          currentTurnHandedOff: session.currentTurnHandedOff,
           currentTurnSuperseded: Boolean(session.currentTurnSuperseded),
           [CRASH_RECOVERY_RESTART_RESUME_MODE_METADATA_KEY]: restartResumeMode,
           [DAEMON_RESTART_INTERRUPTED_ATTEMPT_METADATA_KEY]: interruptedAttemptId,
@@ -1081,6 +1093,7 @@ export class RuntimeSessionDispatcher {
     // An owner claim code a person sends in a direct message is read here, before any agent
     // or debounce sees it (spec permissions/owner-claim). Everything else goes on untouched.
     if (this.takeOwnerClaim(sessionName, prompt)) return;
+    if (holdPausedInput(sessionKeyForWork(sessionName), prompt, { admitted: true })) return;
     const routerConfig = configStore.getConfig();
     const sessionEntry = getSessionByName(sessionName);
     assertThreadAttentionSession(prompt, sessionEntry);
@@ -1097,7 +1110,8 @@ export class RuntimeSessionDispatcher {
     const refusedKey = targetKeys.find((key) => key && !triggerOwnSessionAdmitsPrompt(key, prompt));
     if (refusedKey) {
       if (prompt._decisionDeliveryId) throw new DecisionDispatchRejectedError();
-      if (prompt._taskAssignmentId) throw new Error("Task assignment session runs a trigger's fires only");
+      if (prompt._taskAssignmentId || prompt._taskAssigneeInput)
+        throw new Error("Task assignment session runs a trigger's fires only");
       if (isThreadAttentionPrompt(prompt)) throw new Error("Thread attention session runs a trigger's fires only");
       reportRuntimePromptIntakeFailure({
         sessionName,
@@ -1113,12 +1127,16 @@ export class RuntimeSessionDispatcher {
     const agentId = prompt._agentId ?? sessionEntry?.agentId ?? routerConfig.defaultAgent;
     const agent =
       routerConfig.agents[agentId] ??
-      (prompt._decisionDeliveryId || prompt._taskAssignmentId || isThreadAttentionPrompt(prompt)
+      (prompt._decisionDeliveryId ||
+      prompt._taskAssignmentId ||
+      prompt._taskAssigneeInput ||
+      isThreadAttentionPrompt(prompt)
         ? undefined
         : routerConfig.agents[routerConfig.defaultAgent]);
     if (!agent) {
       if (prompt._decisionDeliveryId) throw new DecisionDispatchRejectedError();
-      if (prompt._taskAssignmentId) throw new Error("Task assignment agent is unavailable");
+      if (prompt._taskAssignmentId || prompt._taskAssigneeInput)
+        throw new Error("Task assignment agent is unavailable");
       if (isThreadAttentionPrompt(prompt)) throw new Error("Thread attention agent is unavailable");
       this.reportPromptIntakeFailure(sessionName, prompt, agentId);
       return;
@@ -1138,6 +1156,7 @@ export class RuntimeSessionDispatcher {
     if (
       !prompt._decisionDeliveryId &&
       !prompt._taskAssignmentId &&
+      !prompt._taskAssigneeInput &&
       !isThreadAttentionPrompt(prompt) &&
       debounceMs &&
       debounceMs > 0 &&
@@ -1148,6 +1167,50 @@ export class RuntimeSessionDispatcher {
     }
 
     await this.handlePromptImmediate(sessionName, prompt);
+  }
+
+  stopPausedWork(keys: string[]): void {
+    for (const key of keys) {
+      if (!hasPausedWork(key)) continue;
+      const name = getSession(key)?.name ?? key;
+      const debounce = this.debounceStates.get(name);
+      if (debounce) {
+        debounce.messages = debounce.messages.filter((prompt) => !holdPausedInput(key, prompt, { admitted: true }));
+        if (!debounce.messages.length) {
+          clearTimeout(debounce.timer);
+          this.debounceStates.delete(name);
+        }
+      }
+      const deferred = this.deferredAfterTaskStarts.get(name);
+      if (deferred) {
+        const remaining = deferred.filter((prompt) => !holdPausedInput(key, prompt, { admitted: true }));
+        if (remaining.length) this.deferredAfterTaskStarts.set(name, remaining);
+        else this.deferredAfterTaskStarts.delete(name);
+      }
+      const stash = this.stashedMessages.get(name);
+      if (stash) {
+        const remaining = stash.filter((message) => !holdPausedAtom(key, message, !!message.clientMessageId));
+        if (remaining.length) this.stashedMessages.set(name, remaining);
+        else this.stashedMessages.delete(name);
+      }
+      const live = this.streamingSessions.get(name);
+      if (!live || live.done || live.starting) continue;
+      const awaitingApproval = turnHasOpenApprovalRequest(name, live);
+      const current = new Set(live.currentTurnPendingIds);
+      let stopsCurrent = false;
+      const remaining = live.pendingMessages.filter((message) => {
+        const attempted = !!message.pendingId && current.has(message.pendingId);
+        if (attempted && awaitingApproval) return true;
+        const held = holdPausedAtom(key, message, attempted && live.currentTurnHandedOff !== false);
+        if (attempted && held) stopsCurrent = true;
+        return !held;
+      });
+      if (live.turnActive && !awaitingApproval && stopsCurrent) {
+        scheduleWorkSuccessors(key, remaining, live.currentTurnHandedOff !== false ? current : undefined);
+        live.pendingMessages = [];
+        this.abortSession({ sessionKey: key, sessionName: name }, { reason: "user_interrupt", source: "work_pause" });
+      } else live.pendingMessages = remaining;
+    }
   }
 
   private takeOwnerClaim(sessionName: string, prompt: RuntimeLaunchPrompt): boolean {
@@ -1242,6 +1305,7 @@ export class RuntimeSessionDispatcher {
     prompt: RuntimeLaunchPrompt,
     sessionKeyOverride?: string,
   ): Promise<void> {
+    if (holdPausedInput(sessionKeyOverride ?? sessionKeyForWork(sessionName), prompt, { admitted: true })) return;
     const heldBeforeAdmission = this.heldSkipTurnMessages.get(sessionName);
     const bootstrapBeforeAdmission = this.deferredBootstraps.get(sessionName);
     if (!prompt._resumeStashedMessages) {
@@ -1301,12 +1365,16 @@ export class RuntimeSessionDispatcher {
     const agentId = prompt._agentId ?? sessionEntry?.agentId ?? routerConfig.defaultAgent;
     const agent =
       routerConfig.agents[agentId] ??
-      (prompt._decisionDeliveryId || prompt._taskAssignmentId || isThreadAttentionPrompt(prompt)
+      (prompt._decisionDeliveryId ||
+      prompt._taskAssignmentId ||
+      prompt._taskAssigneeInput ||
+      isThreadAttentionPrompt(prompt)
         ? undefined
         : routerConfig.agents[routerConfig.defaultAgent]);
     if (!agent) {
       if (prompt._decisionDeliveryId) throw new DecisionDispatchRejectedError();
-      if (prompt._taskAssignmentId) throw new Error("Task assignment agent is unavailable");
+      if (prompt._taskAssignmentId || prompt._taskAssigneeInput)
+        throw new Error("Task assignment agent is unavailable");
       if (isThreadAttentionPrompt(prompt)) throw new Error("Thread attention agent is unavailable");
       this.reportPromptIntakeFailure(sessionName, prompt, agentId);
       return;
@@ -1431,6 +1499,7 @@ export class RuntimeSessionDispatcher {
     if (modelBrokerPlan && prompt._modelBrokerTurnId !== modelBrokerTurnId) {
       prompt = { ...prompt, _modelBrokerTurnId: modelBrokerTurnId };
     }
+    if (holdPausedInput(canonicalSessionKey ?? sessionName, prompt, { admitted: true })) return;
     // Preflight can yield while explicit provider configuration changes.
     // The broker lease and observation override retain their higher priority.
     refreshProviderSelection();
@@ -2104,6 +2173,7 @@ export class RuntimeSessionDispatcher {
       if (!reserved) {
         return;
       }
+      if (holdPausedInput(sessionKeyForWork(sessionName), prompt, { admitted: true })) return;
       this.pendingStartSessions.delete(sessionName);
       this.startingSessions.add(sessionName);
       this.inFlightStartPrompts.set(sessionName, prompt);
@@ -3617,6 +3687,7 @@ export class RuntimeSessionDispatcher {
     sessionKey = sessionName,
   ): Promise<"accepted" | "fallback"> {
     this.assertThreadAttentionRuntime(sessionName, prompt, existing);
+    if (holdPausedInput(existing.sessionKey, prompt, { admitted: true })) return "accepted";
     if (!canUseNativeRuntimeSteer(existing, barrier, prompt)) {
       return "fallback";
     }
@@ -4284,25 +4355,6 @@ function cancelYieldedRuntimeWork(
   }
   session.currentTurnYieldContinuationId = undefined;
   void terminalizePendingChannelMessages(sessionName, cancelled);
-}
-
-async function terminalizePendingChannelMessages(sessionName: string, messages: RuntimeUserMessage[]): Promise<void> {
-  for (const message of messages) {
-    const metadata = message.launchPrompt?._channelBackend;
-    if (!metadata) continue;
-    try {
-      await projectChannelRuntimeEvent({
-        metadata,
-        event: { type: "turn.interrupted" },
-      });
-    } catch (error) {
-      log.warn("Failed to terminalize pending channel turn", {
-        sessionName,
-        turnId: metadata.binding.turnId,
-        error,
-      });
-    }
-  }
 }
 
 function cloneRuntimeMessageTarget(target: RuntimeMessageTarget): RuntimeMessageTarget {
