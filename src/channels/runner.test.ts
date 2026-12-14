@@ -223,6 +223,7 @@ describe("channel runner native delivery registry", () => {
           id: "slack-a",
           accountId: "slack-a",
           instanceId: "slack-a",
+          canonicalInstanceId: "slack-a",
           connection: "connection-a",
           delivery,
           actions,

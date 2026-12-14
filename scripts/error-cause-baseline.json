@@ -2180,13 +2180,6 @@
       "count": 1
     },
     {
-      "id": "src/gateway.ts:fef810b49e7e230ff287054f",
-      "file": "src/gateway.ts",
-      "boundary": "gateway.ts",
-      "rule": "surface-bypasses-constructor",
-      "count": 1
-    },
-    {
       "id": "src/hooks-runtime/db.ts:3c08a152288c09ea27823b56",
       "file": "src/hooks-runtime/db.ts",
       "boundary": "hooks-runtime",
@@ -5555,7 +5548,7 @@
     }
   ],
   "totals": {
-    "violations": 833,
+    "violations": 832,
     "byDirectory": {
       "src/access": 2,
       "src/adapters": 2,
@@ -5578,7 +5571,7 @@
       "src/cloud-agents": 30,
       "src/cloud-auth": 11,
       "src/console-scope": 5,
-      "src": 37,
+      "src": 36,
       "src/costs": 2,
       "src/crm": 1,
       "src/cron": 4,

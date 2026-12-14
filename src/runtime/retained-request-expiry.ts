@@ -11,7 +11,7 @@
 
 import { logger } from "../utils/logger.js";
 import type { RuntimeLaunchPrompt } from "./message-types.js";
-import { classifyTurnProvenance } from "./turn-provenance.js";
+import { failureNoticeSource } from "./failure-notice.js";
 
 const log = logger.child("runtime:retained-request");
 
@@ -47,7 +47,7 @@ export async function notifyRetainedRequestExpired(
     timestamp: new Date().toISOString(),
   }).catch((error) => log.warn("Failed to emit retained request expiry event", { sessionName, error }));
   // Only a person waits for this; automation turns have no one to tell.
-  if (!prompt.source || classifyTurnProvenance({ prompt }).background === true) return { notified: false };
+  if (!failureNoticeSource(prompt)) return { notified: false };
   try {
     await emit(`ravi.session.${sessionName}.response`, {
       response: formatRetainedRequestExpiredNotice(receipt, cause),

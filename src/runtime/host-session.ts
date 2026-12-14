@@ -220,6 +220,8 @@ export interface RuntimeHostStreamingSession {
    * compaction observability is unaffected.
    */
   currentTurnProvenance?: TurnProvenance;
+  /** Origin before resolving any session default. Null for an internal turn. */
+  failureNoticeSource?: RuntimeMessageTarget | null;
   /** Observation delivery that caused the current turn, when this is an observer session. */
   currentObservation?: ObservationPromptMetadata;
   /**

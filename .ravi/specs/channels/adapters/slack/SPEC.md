@@ -204,6 +204,9 @@ The adapter MUST:
 - derive a canonical Slack instance reference and its deterministic aliases from
   explicit `RouterConfig`/`ConfigStore` configuration for the same instance, preferring
   the configured instance UUID as canonical when a slug↔UUID mapping exists;
+- keep the connection name as the account and use the canonical instance for native
+  backend text jobs and their receipts, matching the inbound chat and thread.
+  Recovery MUST NOT equate different accounts or ignore an instance mismatch;
 - resolve identities only against the canonical reference, aliases explicitly mapped to
   that same instance, and finally the exact empty legacy scope;
 - treat the empty `instance_id` scope as an exact equality only, never as a wildcard, and

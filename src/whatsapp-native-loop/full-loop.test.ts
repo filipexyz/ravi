@@ -15,6 +15,8 @@ import {
 } from "../router/router-db.js";
 import { listSessions } from "../router/sessions.js";
 import { tinyWebp } from "../test/webp.js";
+import { FULL_LOOP_PROVIDER_ID } from "./test-agent-provider.js";
+import { createFailureNotice, publishFailureNotice } from "../runtime/failure-notice.js";
 import { DEFAULT_LINE, FullLoop, startTestNats, type LineConfig, type TestNats } from "./harness.js";
 
 /**
@@ -238,6 +240,33 @@ describe("owner DM on an active native line (DMs closed, one open route for the 
     expect(answers).toHaveLength(1);
     expect(answers[0]!.op).toBe("sendText");
     expect(answers[0]!.args.to).toBe(OWNER);
+  });
+
+  it("B4 clears only this line's incident on the real DM delivery receipt, then admits a new outage", async () => {
+    const target = { channel: "whatsapp", accountId: LINE, instanceId: LINE, chatId: OWNER };
+    const incident = (address: typeof target & { threadId?: string }) =>
+      createFailureNotice(address, FULL_LOOP_PROVIDER_ID, "HTTP 503 Service unavailable");
+    const others = [
+      { ...target, instanceId: "different" },
+      { ...target, accountId: "different" },
+      { ...target, threadId: "different" },
+    ];
+    const reserve = (address: typeof target, id: string) => publishFailureNotice(incident(address), async () => {}, id);
+    const pending = () =>
+      getDb().query("SELECT emit_id FROM runtime_failure_notices WHERE emit_id=?").get("loop-incident");
+    expect(await reserve(target, "loop-incident")).toBe(true);
+    for (const [index, other] of others.entries()) expect(await reserve(other, "loop-other-" + index)).toBe(true);
+    expect(await reserve(target, "loop-repeat")).toBe(false);
+    const marker = "m-recovery-dm";
+    expect((await sendDm(loop(), marker)).ack.status).toBe("accepted");
+    await waitForPrompt(loop(), marker);
+    const sent = () => loop().server.sent.filter((message) => String(message.args.text ?? "").includes(marker));
+    await loop().server.waitFor("the actual answer before checking recovery", () => sent().length > 0);
+    await until("the outbound consumer receipt to release the original DM incident", () => !pending());
+    expect(sent()).toHaveLength(1);
+    expect(sent()[0]!.args.to).toBe(OWNER);
+    expect(await reserve(target, "loop-new")).toBe(true);
+    for (const [index, other] of others.entries()) expect(await reserve(other, "loop-again-" + index)).toBe(false);
   });
 
   it("the turn's events project: no missing sink for the answer (turn.complete) nor for the working state (status)", async () => {

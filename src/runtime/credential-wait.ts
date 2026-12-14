@@ -26,9 +26,6 @@ import { RETAINED_REQUEST_TTL_MS } from "./retained-request-expiry.js";
 const log = logger.child("runtime:credential-wait");
 
 export const RUNTIME_CREDENTIAL_WAIT_RECHECK_MS = 60_000;
-/** A resumed start that fails again does not tell the chat again within this window. */
-export const RUNTIME_CREDENTIAL_WAIT_NOTICE_WINDOW_MS = 30 * 60_000;
-
 export interface RuntimeCredentialWaitDeps {
   ownerKey?(sessionName: string): string | undefined;
   /** True while the session still holds messages to run. */
@@ -51,7 +48,6 @@ export interface RuntimeCredentialWaitDeps {
   /** Default RETAINED_REQUEST_TTL_MS. */
   ttlMs?: number;
   recheckMs?: number;
-  noticeWindowMs?: number;
   now?: () => number;
   setTimer?: (callback: () => void, ms: number) => unknown;
   clearTimer?: (timer: unknown) => void;
@@ -73,32 +69,22 @@ export interface RuntimeCredentialWaitSnapshot {
 
 export class RuntimeCredentialWaiter {
   private readonly waits = new Map<string, CredentialWaitState>();
-  private readonly lastNoticeAt = new Map<string, number>();
   private stopped = false;
 
   constructor(private readonly deps: RuntimeCredentialWaitDeps) {}
 
-  /**
-   * Hold the session until a credential is usable. Returns whether the chat
-   * should be told: always for a new message from someone (`userPrompt`), and
-   * for a resumed start only when the chat was not told recently.
-   */
-  arm(sessionName: string, selection: RuntimeCredentialWaitSelection, input: { userPrompt: boolean }): boolean {
+  /** Schedule recovery independently of whether any conversation needs a notice. */
+  arm(sessionName: string, selection: RuntimeCredentialWaitSelection): void {
+    if (this.stopped) return;
     const now = this.now();
+    // A new owner of the name never inherits the previous owner's wait.
     const ownerKey = this.deps.ownerKey?.(sessionName);
-    const noticeKey = JSON.stringify([sessionName, ownerKey]);
     if (this.waits.get(sessionName)?.ownerKey !== ownerKey) this.cancel(sessionName);
-    const notify =
-      input.userPrompt ||
-      this.lastNoticeAt.get(noticeKey) === undefined ||
-      now - this.lastNoticeAt.get(noticeKey)! >= this.noticeWindowMs();
-    if (notify) this.lastNoticeAt.set(noticeKey, now);
-    if (this.stopped) return notify;
 
     const existing = this.waits.get(sessionName);
     if (existing) {
       existing.selection = selection;
-      return notify;
+      return;
     }
     const state: CredentialWaitState = { ownerKey, selection, since: now, checking: false };
     this.waits.set(sessionName, state);
@@ -108,7 +94,6 @@ export class RuntimeCredentialWaiter {
       runtimeProvider: selection.runtimeProvider,
       model: selection.model,
     });
-    return notify;
   }
 
   has(sessionName: string): boolean {
@@ -223,10 +208,6 @@ export class RuntimeCredentialWaiter {
 
   private now(): number {
     return this.deps.now?.() ?? Date.now();
-  }
-
-  private noticeWindowMs(): number {
-    return this.deps.noticeWindowMs ?? RUNTIME_CREDENTIAL_WAIT_NOTICE_WINDOW_MS;
   }
 
   private setTimer(callback: () => void, ms: number): unknown {

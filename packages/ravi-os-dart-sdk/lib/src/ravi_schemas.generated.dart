@@ -124997,6 +124997,16 @@ class RaviSchemas {
         "requestId": {
           "type": "string"
         },
+        "rootIssue": {
+          "enum": [
+            "refused",
+            "suppressed",
+            "unconfirmed",
+            "retrying",
+            "conflict"
+          ],
+          "type": "string"
+        },
         "runtime": {
           "additionalProperties": false,
           "properties": {
@@ -125937,6 +125947,16 @@ class RaviSchemas {
           "type": "object"
         },
         "requestId": {
+          "type": "string"
+        },
+        "rootIssue": {
+          "enum": [
+            "refused",
+            "suppressed",
+            "unconfirmed",
+            "retrying",
+            "conflict"
+          ],
           "type": "string"
         },
         "runtime": {
@@ -126928,6 +126948,16 @@ class RaviSchemas {
             "type": "object"
           },
           "requestId": {
+            "type": "string"
+          },
+          "rootIssue": {
+            "enum": [
+              "refused",
+              "suppressed",
+              "unconfirmed",
+              "retrying",
+              "conflict"
+            ],
             "type": "string"
           },
           "runtime": {

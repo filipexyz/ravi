@@ -142,7 +142,9 @@ describe("public runtime failures", () => {
       now: NOW,
     });
     const formatted = formatUserFacingTurnFailure(error);
-    expect(formatted).toBe(notice("Atingi o limite de uso do serviço de IA. Volto a responder em cerca de 2 horas."));
+    expect(formatted).toBe(
+      notice("Atingi o limite de uso do serviço de IA. O limite deve ser renovado em cerca de 2 horas."),
+    );
     expect(formatted).not.toContain("claude-oauth-luis");
 
     const unknownReset = new RuntimeCredentialUnavailableError({
@@ -157,15 +159,15 @@ describe("public runtime failures", () => {
   it.each([
     [
       "Claude provider error (rate_limit): You're out of extra usage · resets Dec 3 at 6am (America/Sao_Paulo)",
-      "Atingi o limite de uso do serviço de IA. Volto a responder em cerca de 18 horas.",
+      "Atingi o limite de uso do serviço de IA. O limite deve ser renovado em cerca de 18 horas.",
     ],
     [
       "Claude provider error (rate_limit): You've hit your session limit · resets 5pm (America/Sao_Paulo)",
-      "Atingi o limite de uso do serviço de IA. Volto a responder em cerca de 5 horas.",
+      "Atingi o limite de uso do serviço de IA. O limite deve ser renovado em cerca de 5 horas.",
     ],
     [
       "You're out of extra usage · resets Dec 3 at 6am (America/Sao_Paulo)",
-      "Atingi o limite de uso do serviço de IA. Volto a responder em cerca de 18 horas.",
+      "Atingi o limite de uso do serviço de IA. O limite deve ser renovado em cerca de 18 horas.",
     ],
     ["Claude provider error (http_429): You're out of extra usage", S.usageLimit],
     ["Usage limit reached. Try again after 14:30.", S.usageLimit],

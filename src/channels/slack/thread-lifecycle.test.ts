@@ -1,3 +1,4 @@
+import { acceptSlackThreadRoot } from "./thread-root.js";
 import { peekLocalInboxItem, recordLocalInboxSystemEvent } from "../../inbox/local-db.js";
 import { RuntimePromptSubscription } from "../../runtime/prompt-subscription.js";
 import { preserveRejectedRuntimeStart } from "../../runtime/start-admission-inbox.js";
@@ -19,7 +20,7 @@ import { classifyRuntimeSessionStartLane } from "../../runtime/session-pool.js";
 import { classifyTurnProvenance } from "../../runtime/turn-provenance.js";
 import { bootstrapBinding, type RuntimeLaunchPrompt } from "../../runtime/message-types.js";
 import type { PublishSessionPromptOptions } from "../../omni/session-stream.js";
-import type { ChannelOutboundJob } from "../outbound-stream.js";
+import { channelOutboundRequestFingerprint, type ChannelOutboundJob } from "../outbound-stream.js";
 import { deleteSession, getOrCreateSession, getSession, listSessionSubscriptions } from "../../router/index.js";
 import { dbCreateTrigger, dbGetTrigger, dbListTriggers, dbUpdateTrigger } from "../../triggers/triggers-db.js";
 import { dbDeleteTrigger } from "../../triggers/triggers-db.js";
@@ -41,6 +42,7 @@ import {
   pruneExpiredChannelOutboundReceipts,
   recordChannelOutboundFinalFailure,
   recordChannelOutboundSent,
+  releaseChannelOutboundReceiptClaimAsFinal,
 } from "../outbound-receipts.js";
 import {
   decideThreadCompletionDelivery,
@@ -1472,6 +1474,8 @@ describe("Slack thread asked for from a WhatsApp DM", () => {
 
     const report = parentPrompts.find((entry) => entry.payload._slackThreadLifecycle?.eventType === "thread.report");
     const closed = parentPrompts.find((entry) => entry.payload._slackThreadLifecycle?.eventType === "thread.closed");
+    expect(report?.payload).toMatchObject({ _suppressFailureNotice: true });
+    expect(closed?.payload).toMatchObject({ _suppressFailureNotice: true });
     expect(report?.payload.source).toMatchObject({ channel: "slack", chatId: "C123" });
     expect(closed?.payload.source).toEqual({
       channel: "whatsapp",
@@ -2498,6 +2502,48 @@ describe("Slack thread orchestration", () => {
       ].join("\n"),
     );
     expect(findSlackThreadLifecycleByChildSession(child.sessionKey)?.status).toBe("closed");
+  });
+
+  it("settles a refused root once and shows the parent a safe reason without a child", async () => {
+    getOrCreateSession("ravi-parent", "ravi", "/tmp/ravi", { name: "ravi-parent", chatType: "channel" });
+    const parent = getSession("ravi-parent")!;
+    const { idempotencyKey, lifecycle, job } = acceptSlackThreadRoot({
+      parentSessionKey: parent.sessionKey,
+      parentSessionName: "ravi-parent",
+      accountId: "ravi-slack",
+      instanceId: "slack-instance-1",
+      platformChatId: "C123",
+      initialPrompt: "Check the branch",
+    });
+    expect(listSlackThreadsForSession(parent).openTotal).toBe(1);
+    // The runner that holds the claim records the refusal, as the consumer does.
+    const claim = {
+      idempotencyKey,
+      requestFingerprint: channelOutboundRequestFingerprint(job!),
+      owner: "runner",
+      jobId: job!.jobId,
+      requestId: lifecycle.requestId,
+      provider: "slack",
+      sessionName: "ravi-parent",
+    };
+    expect(claimChannelOutboundReceipt(claim).status).toBe("acquired");
+    releaseChannelOutboundReceiptClaimAsFinal({ ...claim, error: "private diagnostic" });
+    const deps = { publishPrompt: mock(async () => {}), publishEvent: mock(async () => {}) };
+    for (let tick = 0; tick < 2; tick++) {
+      expect((await reconcileSlackThreadLifecycle(deps)).creations).toBe(0);
+      const page = listSlackThreadsForSession(parent, { state: "all" });
+      expect(page.openTotal).toBe(0);
+      expect(page.threads).toHaveLength(1);
+      expect(page.threads[0]).toMatchObject({
+        requestId: lifecycle.requestId,
+        status: "failed",
+        rootIssue: "refused",
+        childSessionKey: null,
+        slackThreadTs: null,
+      });
+      expect(JSON.stringify(page)).not.toContain("private diagnostic");
+    }
+    expect(deps.publishPrompt).not.toHaveBeenCalled();
   });
 
   it("lists a parent's threads from the parent or a child, open by default", async () => {

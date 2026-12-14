@@ -154,10 +154,11 @@ import {
   RUNTIME_RECOVERY_RESTART_LIMITS,
   STUCK_SESSION_RECLAIM_REASON,
 } from "./recovery-classification.js";
+import { createFailureNotice, failureNoticeSource, publishFailureNotice } from "./failure-notice.js";
 import { formatUserFacingTurnFailure } from "./public-failure.js";
 import { PERSON_FAILURE_SENTENCES } from "./person-failure-sentence.js";
 import { isScheduledProviderCapacityRetry } from "./provider-capacity-retry.js";
-import { isUserFacingPromptSource, reportRuntimePromptIntakeFailure } from "./intake-failure.js";
+import { reportRuntimePromptIntakeFailure } from "./intake-failure.js";
 import {
   startRuntimeSession,
   updateRuntimeSessionMetadata,
@@ -331,6 +332,8 @@ export class RuntimeSessionDispatcher {
     RuntimeUserMessage[]
   >();
   private readonly blockedAfterTask = new Set<string>();
+  /** Restart envelopes whose admission was refused (withdrawn or reassigned) before launch. */
+  private readonly refusedRestarts = new WeakSet<NonNullable<RuntimeLaunchPrompt["_daemonRestartResume"]>>();
   readonly deferredAfterTaskStarts = new Map<string, DeferredAfterTaskStart[]>();
   private readonly releasingTaskStarts = new Set<string>();
   readonly pendingStarts: PendingRuntimeSessionStart[] = [];
@@ -1318,6 +1321,12 @@ export class RuntimeSessionDispatcher {
   }
 
   async handlePrompt(sessionName: string, prompt: RuntimeLaunchPrompt, supplement?: string): Promise<void> {
+    // Only the dispatcher can attest inheritance. Clear producer claims before
+    // debounce or intake. Trusted queued retries keep their original classification.
+    if (prompt._inheritedTaskBarrierTaskId !== undefined) {
+      prompt = { ...prompt };
+      delete prompt._inheritedTaskBarrierTaskId;
+    }
     if (supplement)
       prompt = {
         ...prompt,
@@ -1620,15 +1629,16 @@ export class RuntimeSessionDispatcher {
           else this.stashedMessages.delete(sessionName);
         }
       };
-      let result: Awaited<ReturnType<typeof this.startStreamingSession>>;
+      const restart = prompt._daemonRestartResume;
+      if (restart) this.refusedRestarts.delete(restart);
       try {
-        result = await this.startStreamingSession(sessionName, prompt, { retainReleasedSlot });
+        await this.startStreamingSession(sessionName, prompt, { retainReleasedSlot });
       } catch (error) {
         unstage();
         throw error;
       }
       // A withdrawn or reassigned restart leaves its atoms with the transport.
-      if (result === "restart_refused") unstage();
+      if (restart && this.refusedRestarts.has(restart)) unstage();
     };
     if (!prompt._resumeStashedMessages) {
       const input =
@@ -1650,7 +1660,11 @@ export class RuntimeSessionDispatcher {
         sessionName,
         taskBarrierTaskId: inheritedTaskBarrierTaskId,
       });
-      prompt = { ...prompt, taskBarrierTaskId: inheritedTaskBarrierTaskId };
+      prompt = {
+        ...prompt,
+        taskBarrierTaskId: inheritedTaskBarrierTaskId,
+        _inheritedTaskBarrierTaskId: inheritedTaskBarrierTaskId,
+      };
     }
     if (classifyRuntimeSessionStartLane(sessionName, prompt) === "interactive") {
       this.dropQueuedObserverPendingStarts();
@@ -2769,7 +2783,7 @@ export class RuntimeSessionDispatcher {
     sessionName: string,
     prompt: RuntimeLaunchPrompt,
     options: { retainReleasedSlot?: boolean } = {},
-  ): Promise<"restart_refused" | undefined> {
+  ): Promise<void> {
     const restart = prompt._daemonRestartResume;
     const stashOwner = prompt._resumeStashedMessages && !restart ? queueOwnerKey(sessionName) : undefined;
     if (restart) this.assertRestartRuntime(sessionName, prompt);
@@ -2784,12 +2798,12 @@ export class RuntimeSessionDispatcher {
       if (stashOwner && stashOwner !== queueOwnerKey(sessionName)) return;
       // reserveRuntimeSessionStart acquired the slot. Withdrawal or a new
       // owner during the await must return it through the same finally.
-      if (restart && !restartDestinationMatches(sessionName, prompt)) return "restart_refused";
+      if (restart && !restartDestinationMatches(sessionName, prompt)) return void this.refusedRestarts.add(restart);
       if (holdPausedInput(sessionKeyForWork(sessionName), prompt, { admitted: true })) return;
       if (restart) {
         const live = this.streamingSessions.get(sessionName);
         if (live && !live.done) throw new Error("Restart destination already has a runtime");
-        if (!this.confirmRestart(sessionName, prompt)) return "restart_refused";
+        if (!this.confirmRestart(sessionName, prompt)) return void this.refusedRestarts.add(restart);
       }
       prompt[bootstrapBinding]?.validate?.();
       this.pendingStartSessions.delete(sessionName);
@@ -2805,11 +2819,11 @@ export class RuntimeSessionDispatcher {
         restartNotices: this.restartNotices,
         safeEmit: this.options.safeEmit,
         drainPendingStarts: () => this.drainPendingStarts(),
-        restartStashedSession: ({ sessionName: stashedSessionName, reason, cutSource, cutToolName }) =>
-          this.restartStashedSession(stashedSessionName, reason, { cutSource, cutToolName }),
+        restartStashedSession: ({ sessionName: stashedSessionName, reason, ...cut }) =>
+          this.restartStashedSession(stashedSessionName, reason, cut),
         onToolBarrierReleased: (releasedSessionName) => this.releaseQueuedPromptsAfterTool(releasedSessionName),
-        holdForRuntimeCredential: ({ sessionName: heldSessionName, selection, userPrompt }) =>
-          this.credentialWaiter.arm(heldSessionName, selection, { userPrompt }),
+        holdForRuntimeCredential: ({ sessionName: heldSessionName, selection }) =>
+          this.credentialWaiter.arm(heldSessionName, selection),
         crashRecovery: this.options.crashRecovery,
       });
     } finally {
@@ -3161,7 +3175,12 @@ export class RuntimeSessionDispatcher {
   private async restartStashedSession(
     sessionName: string,
     reason: string,
-    options: { retainReleasedSlot?: boolean; cutSource?: RuntimeLaunchPrompt["source"]; cutToolName?: string } = {},
+    options: {
+      retainReleasedSlot?: boolean;
+      cutProvider?: RuntimeProviderId;
+      cutSource?: RuntimeLaunchPrompt["source"];
+      cutToolName?: string;
+    } = {},
   ): Promise<void> {
     const current = this.stashedMessages.get(sessionName)?.filter(isCurrentBootstrapInput);
     if (current) this.stashedMessages.set(sessionName, current);
@@ -3225,23 +3244,29 @@ export class RuntimeSessionDispatcher {
           log.warn("Failed to emit suppressed runtime restart event", { sessionName, reason, error });
         });
 
-      // This is an infrastructure failure, not an agent response. Keep the
-      // stashed turn available for an explicit retry and never publish the
-      // technical failure onto the session's user-facing response subject;
-      // a chat user only gets a generic notice so the turn doesn't look hung.
-      if (prompt.source && isUserFacingPromptSource(prompt.source)) {
-        await nats
-          .emit(`ravi.session.${sessionName}.response`, {
+      // A failed automatic attempt is silent. Exhaustion changes what the person must do.
+      // Consult each original input, never the synthetic restart envelope or the last attachment.
+      for (const { launchPrompt } of stashed) {
+        if (!launchPrompt) continue;
+        const target = failureNoticeSource(launchPrompt);
+        if (!target) continue;
+        const notice = createFailureNotice(
+          target,
+          options.cutProvider ?? launchPrompt._runtimeProviderId ?? null,
+          RUNTIME_RECOVERY_EXHAUSTED_USER_MESSAGE,
+        );
+        await publishFailureNotice(notice, async (emitId) =>
+          nats.emit(`ravi.session.${sessionName}.response`, {
             response: formatUserFacingTurnFailure(RUNTIME_RECOVERY_EXHAUSTED_USER_MESSAGE),
-            target: prompt.source,
-            _emitId: Math.random().toString(36).slice(2, 8),
+            target,
+            _emitId: emitId,
             _instanceId: this.options.instanceId,
             _pid: process.pid,
             _v: 2,
-          })
-          .catch((error) => {
-            log.warn("Failed to emit exhausted runtime recovery notice", { sessionName, reason, error });
-          });
+          }),
+        ).catch((error) => {
+          log.warn("Failed to emit exhausted runtime recovery notice", { sessionName, reason, error });
+        });
       }
       log.error("Runtime recovery exhausted; stopped automatic restarts", {
         sessionName,
@@ -3525,6 +3550,7 @@ export class RuntimeSessionDispatcher {
           // A suppressed restart (limit reached) or a failed one must still
           // hand the slot to other waiting starts; draining is idempotent.
           void this.restartStashedSession(sessionName, STUCK_SESSION_RECLAIM_REASON, {
+            cutProvider: session.queryHandle.provider,
             cutSource: session.currentSource,
             cutToolName: session.currentToolName,
           })

@@ -1,3 +1,4 @@
+import { ROOT_ISSUES, describeRootIssue } from "../threads/root-outcome.js";
 /**
  * Fatia 2 of the agent-turn text: the reads agents call most after the thread and job commands (turn audit of
  * 04–05/12: sessions threads, sessions read, apps run, sessions trace, self whoami, skills, daemon status and logs,
@@ -209,6 +210,8 @@ function threadLines(threads: Rec[]): string[] {
   for (const thread of threads) {
     const name = tok(raw(thread.childSessionName) ?? raw(thread.requestId)!, 120);
     const parts = [name, tok(thread.status, 20)];
+    const issue = ROOT_ISSUES.find((value) => value === thread.rootIssue);
+    if (issue) parts.push(describeRootIssue(issue));
     if (str(thread.title)) parts.push(q(thread.title, 100));
     const runtime = runtimeOf(thread.runtime);
     if (runtime) parts.push(runtime);
