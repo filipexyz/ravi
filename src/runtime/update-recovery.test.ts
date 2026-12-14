@@ -158,6 +158,10 @@ describe("forward update checkpoint", () => {
     ]) {
       expect(plannedUpdatePredecessor({ ...record, ...change }, record.restartEpoch, Date.now())).toBeUndefined();
     }
+    // The one-hour window is inclusive and closes one millisecond later.
+    const now = record.createdAt + 3_600_000;
+    expect(plannedUpdatePredecessor(record, record.restartEpoch, now)).toBe(pid);
+    expect(plannedUpdatePredecessor(record, record.restartEpoch, now + 1)).toBeUndefined();
     const path = join(state, "restart-reason.txt");
     writeFileSync(path, "manual restart");
     const blocked = planUpdateRestart(state, pid);

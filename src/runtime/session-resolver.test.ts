@@ -4,6 +4,7 @@ import { writeFileSync } from "node:fs";
 import {
   getOrCreateSession,
   getSession,
+  setSessionEphemeral,
   updateProviderSession,
   updateSessionRuntimeProviderOverride,
 } from "../router/sessions.js";
@@ -11,7 +12,7 @@ import { dbSetSetting } from "../router/router-db.js";
 import { RUNTIME_DEFAULT_PROVIDER_SETTING } from "./runtime-defaults.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { configStore } from "../config-store.js";
-import { resolveRuntimeSession } from "./session-resolver.js";
+import { resolveRuntimeSession, restartDestinationMatches } from "./session-resolver.js";
 import { registerRuntimeProvider, unregisterRuntimeProvider } from "./provider-registry.js";
 import type { RuntimeCapabilities, SessionRuntimeProvider } from "./types.js";
 
@@ -317,5 +318,41 @@ describe("runtime session resolver", () => {
       staleCleared: true,
     });
     expect(getSession(SESSION_KEY)?.providerSessionId).toBeUndefined();
+  });
+});
+
+describe("restart destination", () => {
+  beforeEach(async () => {
+    stateDir = await createIsolatedRaviState("ravi-restart-destination-");
+    configStore.refresh();
+  });
+
+  afterEach(async () => {
+    await cleanupIsolatedRaviState(stateDir);
+    stateDir = null;
+  });
+
+  const resume = {
+    prompt: "continue",
+    _daemonRestartResume: { restartEpoch: "update_test", sessionKey: SESSION_KEY, destinationAgentId: "main" },
+  };
+
+  it("admits a replay only while the live row and the routing snapshot both name its executor", () => {
+    const cwd = stateDir ?? "/tmp";
+    const owned = getOrCreateSession(SESSION_KEY, "main", cwd, { name: SESSION_NAME });
+    expect(restartDestinationMatches(SESSION_NAME, resume)).toBe(true);
+    // A snapshot taken before an await that already names another agent refuses the replay.
+    expect(restartDestinationMatches(SESSION_NAME, resume, { ...owned, agentId: "dev" })).toBe(false);
+    getOrCreateSession(SESSION_KEY, "dev", cwd);
+    // The live row moved to another agent: a stale snapshot naming the executor is not enough.
+    expect(restartDestinationMatches(SESSION_NAME, resume, owned)).toBe(false);
+    expect(restartDestinationMatches(SESSION_NAME, resume)).toBe(false);
+  });
+
+  it("refuses a replay into an expired ephemeral session, even from a snapshot taken before expiry", () => {
+    const owned = getOrCreateSession(SESSION_KEY, "main", stateDir ?? "/tmp", { name: SESSION_NAME });
+    setSessionEphemeral(SESSION_KEY, -1);
+    expect(restartDestinationMatches(SESSION_NAME, resume, owned)).toBe(false);
+    expect(restartDestinationMatches(SESSION_NAME, resume)).toBe(false);
   });
 });
