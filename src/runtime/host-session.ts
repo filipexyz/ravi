@@ -231,6 +231,8 @@ export interface RuntimeHostStreamingSession {
   traceRunId?: string;
   /** Pending message ids yielded to the currently active provider turn. */
   currentTurnPendingIds?: string[];
+  /** Set synchronously at the actual provider handoff, after asynchronous preparation. */
+  currentTurnHandedOff?: boolean;
   /**
    * `_correlationId`s of the prompts this physical turn consumed. Runtime events carry
    * them as `_correlationIds`, so a waiter knows which turn is its own.

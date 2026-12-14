@@ -170,6 +170,7 @@ export interface ReviewLivenessPorts<R extends ReviewThreadRecord = ReviewThread
   now: () => number;
   minutes: number;
   listLive: () => R[];
+  paused?: (record: R) => boolean;
   readEvidence: (record: R) => ReviewEvidence;
   /** The author's model, from the session that asked for the review. */
   authorRuntime: (record: R) => { provider: string | null; model: string | null } | null;
@@ -207,7 +208,7 @@ async function stopReplaced<R extends ReviewThreadRecord>(ports: ReviewLivenessP
   } catch (error) {
     const count = (stopFailures.get(record.requestId) ?? 0) + 1;
     stopFailures.set(record.requestId, count);
-    if (count === REVIEW_STOP_FAILURES_BEFORE_NOTICE) {
+    if (count === REVIEW_STOP_FAILURES_BEFORE_NOTICE && !ports.paused?.(record)) {
       await ports.notifyParent(
         record,
         `A revisão ${reviewIdentity(record.initialPrompt) ?? record.requestId} não responde e não consegui interromper o turno dela em ${count} tentativas seguidas (${error instanceof Error ? error.message : String(error)}). Não abri outra para não rodar duas; decida: interrompa a thread à mão ou despache outra revisão.`,
@@ -266,6 +267,7 @@ export async function reconcileReviewLiveness<R extends ReviewThreadRecord>(
 
   for (const { record, kind, liveness } of judged) {
     try {
+      if (ports.paused?.(record)) continue;
       const provider = record.providerOverride ?? null;
       if (liveness.state === "concluded") {
         if (provider && provider !== "claude") ports.recordHealth(provider, true, kind, now);
@@ -276,10 +278,12 @@ export async function reconcileReviewLiveness<R extends ReviewThreadRecord>(
       // The replaced reviewer stops first: a thread closed while its turn still runs would work beside its replacement.
       // A stop that fails leaves everything as it is for the next tick; nothing is reopened beside a live turn.
       await stopReplaced(ports, record);
+      if (ports.paused?.(record)) continue;
 
       const from = `${provider ?? "claude"}/${record.modelOverride ?? "default"}`;
       if (kind === "smoke") {
         await ports.retire(record, liveness.cause);
+        if (ports.paused?.(record)) continue;
         await ports.notifyParent(
           record,
           `O smoke de ${from} falhou: ${liveness.cause}. ${provider ?? "esse provider"} não será usado como revisor até um smoke ou uma revisão dele concluir.`,
@@ -328,7 +332,9 @@ export async function reconcileReviewLiveness<R extends ReviewThreadRecord>(
           result.failures++;
         }
       }
+      if (ports.paused?.(record)) continue;
       await ports.retire(record, liveness.cause);
+      if (ports.paused?.(record)) continue;
       await ports.notifyParent(
         record,
         `A revisão ${identity ?? record.requestId} em ${from} não concluiu: ${liveness.cause}. ${outcome}`,

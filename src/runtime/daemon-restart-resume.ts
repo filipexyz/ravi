@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import type { DaemonRestartDeliveryKind, DaemonRestartSessionSnapshotRecord } from "../router/router-db.js";
+import { reconcilePausedSnapshot } from "./work-pause.js";
+import { dbGetDaemonRestartPendingMessages } from "../router/router-db.js";
 import { logger } from "../utils/logger.js";
 import type { RuntimeTurnAuthorityEnvelope } from "./delivery-queue.js";
 import type { MessageTarget, RuntimeLaunchPrompt } from "./message-types.js";
@@ -429,6 +431,7 @@ function restartPublicationId(kind: "loop-notice" | "pending", epoch: string, se
 export type DaemonRestartSessionEventOutcome =
   | { status: "already_delivered" }
   | { status: "skipped_terminal_task" }
+  | { status: "paused" }
   | {
       status: "delivered" | "failed" | "partial";
       deliveryKind: DaemonRestartDeliveryKind;
@@ -493,6 +496,22 @@ async function deliverRestartEventOnce(
     });
     return { status: "skipped_terminal_task" };
   }
+
+  // A mixed snapshot cannot be represented by one continuation. Transfer ownership once,
+  // without claiming a channel delivery or synthesizing a new turn for an interrupted attempt.
+  if (
+    reconcilePausedSnapshot(
+      restartEpoch,
+      sessionKey,
+      () =>
+        input.snapshotEligible === false || !snapshot?.pendingMessageCount
+          ? []
+          : dbGetDaemonRestartPendingMessages(restartEpoch, sessionKey),
+      snapshot?.metadata?.currentTurnPendingIds,
+      snapshot?.metadata?.currentTurnHandedOff,
+    )
+  )
+    return { status: "paused" };
 
   let decision = resolveCrashRecoveryRestartResumeDecision({
     metadata: snapshot?.metadata,

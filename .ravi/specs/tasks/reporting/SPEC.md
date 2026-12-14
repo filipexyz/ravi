@@ -140,3 +140,9 @@ Other observers MAY still own task status synchronization when a rule delegates 
 - Assignment report settings are ignored.
 - Checkpoint reminders are confused with terminal report delivery.
 - Observer status sync mutates a task without adequate permission or provenance.
+
+## Work pauses
+
+Terminal reports and stall notices MUST carry the assignment's source session identity from its persisted handoff when available. If that source is paused, preserve the result without waking an otherwise active recipient. Releasing the pause must not replay those notifications.
+
+A report carries its original assignment identity alongside its executor key. A scoped pause continues to cover terminal and stalled reports after the live assignment edge is retired. Independent work sharing the same executor stays eligible.

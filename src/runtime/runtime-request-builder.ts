@@ -33,6 +33,7 @@ import { isSessionRelayTurn } from "./turn-origin.js";
 import { buildTurnReplyTarget } from "./turn-reply-target.js";
 import { triggerAuthorityLendsOwner } from "../triggers/authority.js";
 import { resolveAgentSkills } from "./allowed-skills.js";
+import { terminalizePendingChannelMessages } from "./pending-channel-turns.js";
 import type { RuntimeCrashRecoveryCoordinator } from "./crash-recovery.js";
 import {
   createRuntimeMessageGenerator,
@@ -1383,6 +1384,7 @@ async function buildRuntimeStartRequestInternal(
         }
       }
     },
+    onSteeringFold: (older) => terminalizePendingChannelMessages(sessionName, older),
     beforeTurnStart: (input) => {
       stopActiveContextLease?.();
       stopActiveContextLease = undefined;

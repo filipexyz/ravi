@@ -24,6 +24,7 @@
  *   that brings the daemon down cannot loop.
  */
 import { isSessionPromptPublishTimeoutError } from "../omni/session-stream.js";
+import { isRestartWorkPaused } from "./work-pause.js";
 import { getSession } from "../router/sessions.js";
 import { logger } from "../utils/logger.js";
 import {
@@ -425,6 +426,10 @@ export async function recoverOrphanedRestartTurns(
 
   for (const { attempt, plan, sessionName } of plans) {
     try {
+      if (isRestartWorkPaused(attempt.sessionKey, attempt.taskBarrierTaskId)) {
+        outcome.skipped.push({ sessionKey: attempt.sessionKey, attemptId: attempt.attemptId, reason: "work_paused" });
+        continue;
+      }
       deps.recordCandidate({
         recoveryRunId,
         attempt,

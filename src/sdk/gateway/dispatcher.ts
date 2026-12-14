@@ -67,6 +67,8 @@ export interface DispatchOptions {
   contextRecord?: ContextRecord | null;
   /** Caller working directory for relative file arguments (from `x-ravi-cwd`). */
   cwd?: string;
+  /** Correlates a refused call with the originating wrapper only. */
+  callerJobId?: string;
   /**
    * What the caller declared about its own CLI process, already read and bounded by the gateway. It is copied to the
    * audit event under its own name and read by nothing else: not by authorization, not by `durationMs`.
@@ -209,6 +211,7 @@ async function dispatchCommand(
       command: cmd.command,
       access: cmd.access,
       input: validation.inputForAudit,
+      callerJobId: opts.callerJobId,
       source: "gateway",
       scope: cmd.scope,
     }),
