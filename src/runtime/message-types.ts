@@ -1,3 +1,4 @@
+import type { RuntimeUserMessage } from "./host-session.js";
 import type { CronRunAuthority } from "../cron/authority.js";
 import type { DeliveryBarrier, DeliveryBarrierSource } from "../delivery-barriers.js";
 import type { TriggerRunAuthority } from "../triggers/authority.js";
@@ -215,8 +216,43 @@ export type RuntimeTurnOriginMetadata =
   | ChannelTurnOriginMetadata
   | SignalTurnOriginMetadata;
 
+/** Only the local resume coordinator can attach this queue constraint. Never read it from transport JSON. */
+export const retainedSupplement = Symbol("retainedSupplement");
+
+/** Kept off the wire. Validate the original envelope, before host decoration. */
+export const bootstrapBinding = Symbol("bootstrapBinding");
+
+/** Notes attached by the host. Never read their provenance from a wire field. */
+export const boundNotes = Symbol("boundNotes");
+export const heldNoteId = Symbol("heldNoteId");
+
+export interface BootstrapInput {
+  original: RuntimeLaunchPrompt;
+  receipt?: string;
+  dependency?: string;
+}
+
+export class CancelledBootstrapInput extends Error {
+  constructor(
+    message: string,
+    readonly reason:
+      | "bootstrap_cancelled_before_yield"
+      | "restart_input_already_delivered" = "bootstrap_cancelled_before_yield",
+  ) {
+    super(message);
+  }
+}
+
 /** Prompt message structure */
 export interface PromptMessage {
+  [retainedSupplement]?: true;
+  [heldNoteId]?: string;
+  [boundNotes]?: {
+    notes: RuntimeLaunchPrompt[];
+    parts: (string | null)[];
+    refresh: (message: RuntimeUserMessage) => boolean;
+  };
+  [bootstrapBinding]?: BootstrapInput & { validate?: () => void; onRestartYield?: () => void };
   /** Exact command from a direct, human-authored inbound. Never inferred from rendered text. */
   _workControl?: string;
   /** Assigned by the local consumer after admission. Never read from a transport body. */
@@ -244,6 +280,17 @@ export interface PromptMessage {
   deliveryBarrierSource?: DeliveryBarrierSource;
   /** Task ID exempted from after_task blocking (used by task dispatch to avoid self-deadlock) */
   taskBarrierTaskId?: string;
+  /** A session binding inherited after intake is not the producer of this message. */
+  _inheritedTaskBarrierTaskId?: string;
+  /** The producer has no chat audience for errors. Cannot grant notice eligibility. */
+  _suppressFailureNotice?: boolean;
+  /**
+   * Set only by the cloud delivery runner on a result it informs a session about. The source stays
+   * `actorType: "system"` (no notice audience, a person's pending input goes first), but start admission
+   * and the Slack thread rules keep treating the result as they did before: interactive, and not work
+   * the parent ordered.
+   */
+  _cloudDeliveryItemId?: string;
   source?: MessageTarget;
   context?: MessageContext;
   /** Approval routing: channel to send approval requests when agent has no direct channel */

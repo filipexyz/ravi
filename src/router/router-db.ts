@@ -1532,6 +1532,27 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
 
   // Initialize schema
   db.exec(`
+    CREATE TABLE IF NOT EXISTS runtime_failure_notices (
+      scope TEXT NOT NULL,
+      state TEXT NOT NULL,
+      emit_id TEXT NOT NULL UNIQUE,
+      delivered INTEGER NOT NULL DEFAULT 0,
+      expires_at INTEGER NOT NULL,
+      PRIMARY KEY (scope, state)
+    );
+    CREATE INDEX IF NOT EXISTS idx_runtime_failure_notices_expiry ON runtime_failure_notices(expires_at);
+    CREATE TABLE IF NOT EXISTS runtime_failure_replies (
+      reply_id TEXT NOT NULL,
+      notice_id TEXT NOT NULL REFERENCES runtime_failure_notices(emit_id) ON DELETE CASCADE,
+      destination TEXT NOT NULL,
+      completed INTEGER NOT NULL,
+      delivered INTEGER NOT NULL DEFAULT 0,
+      expires_at INTEGER NOT NULL,
+      PRIMARY KEY (reply_id, notice_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_runtime_failure_replies_notice ON runtime_failure_replies(notice_id);
+    CREATE INDEX IF NOT EXISTS idx_runtime_failure_replies_expiry ON runtime_failure_replies(expires_at);
+
     CREATE TABLE IF NOT EXISTS runtime_model_presets (
       id TEXT PRIMARY KEY,
       provider TEXT NOT NULL,
@@ -3911,6 +3932,8 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
   ensureColumn(db, "slack_thread_lifecycle", "child_agent_id", "TEXT");
   // Additive and nullable: the chosen agent's grants approved with the request (JSON), the most a delayed child holds.
   ensureColumn(db, "slack_thread_lifecycle", "child_agent_ceiling", "TEXT");
+  // Additive and nullable: the parent name a root job was staged under, frozen at accept (a rename never touches it).
+  ensureColumn(db, "slack_thread_lifecycle", "root_session_name", "TEXT");
   ensureColumn(db, "triggers", "filter_reject_count", "INTEGER DEFAULT 0");
   migrateTriggerDebounce(db);
   ensureColumn(db, "triggers", "last_filter_reject_at", "INTEGER");
@@ -7753,11 +7776,17 @@ export function dbListEligibleDaemonRestartSessionSnapshots(input: {
         AND snapshots.non_idle = 1
         AND snapshots.stopped_at >= ?
         AND (live_sessions.ephemeral = 0 OR live_sessions.expires_at IS NULL OR live_sessions.expires_at > ?)
-        AND NOT EXISTS (
-          SELECT 1
-          FROM daemon_restart_resume_deliveries delivered
-          WHERE delivered.restart_epoch = snapshots.restart_epoch
-            AND delivered.session_key = snapshots.session_key
+        AND (
+          NOT EXISTS (
+            SELECT 1
+            FROM daemon_restart_resume_deliveries delivered
+            WHERE delivered.restart_epoch = snapshots.restart_epoch
+              AND delivered.session_key = snapshots.session_key
+          )
+          OR (
+            json_extract(snapshots.metadata_json, '$.loopNoticePendingFor') = json_extract(snapshots.metadata_json, '$.crashRecoveryAttemptId')
+            AND json_extract(snapshots.metadata_json, '$.loopNoticeDeliveredFor') IS NOT json_extract(snapshots.metadata_json, '$.loopNoticePendingFor')
+          )
         )
       ORDER BY snapshots.stopped_at ASC, snapshots.session_name ASC
     `,
@@ -7817,9 +7846,29 @@ export function dbMarkDaemonRestartResumeDelivered(input: {
   sessionName?: string | null;
   deliveryKind: DaemonRestartDeliveryKind;
   decisionReason?: string | null;
+  separateNoticeAttemptId?: string;
+  pendingNoticeAttemptId?: string;
   deliveredAt?: number;
 }): boolean {
   const deliveredAt = input.deliveredAt ?? Date.now();
+  // Keep the session delivery slot free until its pending queue is published.
+  if (input.separateNoticeAttemptId) {
+    const attemptId = input.separateNoticeAttemptId;
+    return executeWrite(
+      getDb(),
+      (database) =>
+        database
+          .prepare(`
+      UPDATE daemon_restart_session_snapshots
+         SET metadata_json = json_set(json_remove(metadata_json, '$.loopNoticePendingFor'), '$.loopNoticeDeliveredFor', ?), updated_at = ?
+       WHERE restart_epoch = ? AND session_key = ?
+         AND json_extract(metadata_json, '$.crashRecoveryAttemptId') = ?
+         AND json_extract(metadata_json, '$.loopNoticeDeliveredFor') IS NOT ?
+    `)
+          .run(attemptId, deliveredAt, input.restartEpoch, input.sessionKey, attemptId, attemptId).changes > 0,
+      { label: "daemon_restart_loop_notice_delivered" },
+    );
+  }
   return executeWrite(
     getDb(),
     (database) => {
@@ -7840,6 +7889,19 @@ export function dbMarkDaemonRestartResumeDelivered(input: {
           input.decisionReason ?? null,
           deliveredAt,
         );
+      // Commit the outstanding notice and the successful queue receipt together.
+      const attemptId = input.pendingNoticeAttemptId;
+      if (result.changes && attemptId && input.deliveryKind === "resume" && input.decisionReason === "pending_only") {
+        database
+          .prepare(`
+          UPDATE daemon_restart_session_snapshots
+             SET metadata_json = json_set(metadata_json, '$.loopNoticePendingFor', ?), updated_at = ?
+           WHERE restart_epoch = ? AND session_key = ?
+             AND json_extract(metadata_json, '$.crashRecoveryAttemptId') = ?
+             AND json_extract(metadata_json, '$.loopNoticeDeliveredFor') IS NOT ?
+        `)
+          .run(attemptId, deliveredAt, input.restartEpoch, input.sessionKey, attemptId, attemptId);
+      }
       return result.changes > 0;
     },
     { label: "daemon_restart_resume_delivered" },

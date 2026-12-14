@@ -43,7 +43,7 @@ When the output policy is unavailable, restore read access to the knowledge stor
 Check `presentationSummary.counts` in `ravi decisions show <id> --json` for the affected revision.
 
 - While a private post is `pending`, the adapter retries automatically. If every policy read fails, each surface makes five attempts at roughly 0, 1, 3, 7 and 15 minutes from its first attempt. Scheduling can add delay.
-- A `failed` presentation is terminal for that revision and surface. Restoring access does not restart it. `ravi decisions retry` acts on thread deliveries and cannot reopen a failed private card.
+- A `failed` initial post is terminal for that revision and surface. Restoring access does not restart it. `ravi decisions retry` acts on thread deliveries and cannot reopen a failed private card.
 
 Once access returns, check that the decision is still open. Use an authorized identity and do not repost the question. If you must answer the revision you reviewed, use Home or a structured CLI choice.
 
@@ -63,3 +63,7 @@ On replay, check delivery and asked history against the currently open revision.
 A private send or edit failure can leave the component in `WORK_DRAIN_UNPROVEN` even before the deadline. A timeout also blocks proof. Inspect the stopped component and saved receipts before replacing a runner. A late receipt alone cannot clear a failed drain. Timeout alone does not request automatic replacement. Use the supervised channels restart procedure only after checking the predecessor and its outstanding work. A post reply with no explicit acknowledgement, even HTTP 200 with a bare error name, can be uncertain. Never reset an uncertain post to pending.
 
 For rollback keep dispatch paused until both the outbox and already published jobs are covered by the privacy checks. Preserve the presentation ledger and receipts. Do not resume an older public sender with outstanding human notices.
+
+## Optional Slack DM upgrades
+
+A capacity warning reports 200 occupied reservations for one account and connection instance. Closure still runs. Restore access to the state directory and router, then allow reconciliation to drain confirmed edits and reclaim empty slots. Preserve verification records while a delayed update is possible. Do not delete pending entries to free space. Unconfirmed reservations can persist indefinitely, including after a crash between issuance and sending. A memory-only confirmation is lost on restart. If a scope remains full, investigate missing edit events and unresolved requests before any manual cleanup. A confirmation can rearm a transiently exhausted close once. A closed editing window remains terminal.

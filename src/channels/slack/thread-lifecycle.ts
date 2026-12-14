@@ -1,3 +1,7 @@
+import { slackThreadRuntimeLabel, reconcileQueuedRoots, rootIssueFor } from "./thread-root.js";
+import type { RootIssue } from "../../threads/root-outcome.js";
+export { slackThreadRuntimeLabel } from "./thread-root.js";
+import { threadInitialInstruction } from "./thread-bootstrap-state.js";
 import { isWorkPaused, isPendingWorkPaused } from "../../runtime/work-pause.js";
 import { threadAgentBeyondSnapshot } from "../../permissions/source/thread-agent.js";
 import { decisionHeadline } from "../../decisions/question.js";
@@ -409,6 +413,7 @@ export async function reconcileSlackThreadLifecycle(
   let parentReturns = 0;
   let failures = 0;
 
+  failures += reconcileQueuedRoots(dependencies.now?.() ?? Date.now());
   for (const record of listPendingSlackThreadCreations()) {
     try {
       const result = await finalizeSlackThreadCreation(record.requestId, dependencies);
@@ -573,6 +578,7 @@ function buildReviewLivenessPorts(
             source: buildSlackThreadParentSource(record, record.providerThreadId),
             deliveryBarrier: "after_response",
             deliveryBarrierSource: "default",
+            _suppressFailureNotice: true,
             _slackThreadLifecycle: {
               eventId: messageId,
               eventType: "thread.review_liveness",
@@ -765,6 +771,7 @@ async function reconcileThreadTurnHealth(dependencies: SlackThreadLifecycleDepen
             source: buildSlackThreadParentSource(record, record.providerThreadId),
             deliveryBarrier: "after_response",
             deliveryBarrierSource: "default",
+            _suppressFailureNotice: true,
             _slackThreadLifecycle: {
               eventId: messageId,
               eventType: "thread.attention",
@@ -1109,6 +1116,7 @@ async function reconcileThreadStall(
           // Never interrupt: the thread is idle by definition; if a turn started meanwhile, wait for it.
           deliveryBarrier: "after_response",
           deliveryBarrierSource: "default",
+          _suppressFailureNotice: true,
           _slackThreadLifecycle: {
             eventId,
             eventType: "thread.stall_nudge",
@@ -1171,6 +1179,7 @@ async function reconcileThreadStall(
           source: buildSlackThreadParentSource(record, providerThreadId),
           deliveryBarrier: "after_response",
           deliveryBarrierSource: "default",
+          _suppressFailureNotice: true,
           _slackThreadLifecycle: {
             eventId,
             eventType: "thread.stalled",
@@ -1256,6 +1265,7 @@ async function reconcileThreadWait(
             context: buildSlackThreadMessageContext(record, record.threadCanonicalChatId, child.agentId),
             deliveryBarrier: "after_response",
             deliveryBarrierSource: "default",
+            _suppressFailureNotice: true,
             _slackThreadLifecycle: {
               eventId,
               eventType: kind === "recheck" ? "thread.wait_recheck" : "thread.wait_conflict",
@@ -1295,6 +1305,7 @@ async function reconcileThreadWait(
               source: buildSlackThreadParentSource(record, providerThreadId),
               deliveryBarrier: "after_response",
               deliveryBarrierSource: "default",
+              _suppressFailureNotice: true,
               _slackThreadLifecycle: {
                 eventId,
                 eventType: `thread.wait_${kind}`,
@@ -1403,6 +1414,7 @@ async function reconcileThreadParentReturn(
           // Never interrupt: the follow-up waits for the thread to be idle.
           deliveryBarrier: "after_response",
           deliveryBarrierSource: "default",
+          _suppressFailureNotice: true,
           _slackThreadLifecycle: {
             eventId,
             eventType: "thread.return_nudge",
@@ -1470,6 +1482,7 @@ async function reconcileThreadParentReturn(
           source: buildSlackThreadParentSource(record, providerThreadId),
           deliveryBarrier: "after_response",
           deliveryBarrierSource: "default",
+          _suppressFailureNotice: true,
           _slackThreadLifecycle: {
             eventId,
             eventType: "thread.unreturned",
@@ -2086,6 +2099,7 @@ export async function deliverSlackThreadParentReturn(
           source: buildSlackThreadCompletionSource(record, record.providerThreadId),
           deliveryBarrier: "after_response",
           deliveryBarrierSource: "default",
+          _suppressFailureNotice: true,
           _slackThreadLifecycle: {
             eventId: record.parentEventId,
             eventType: "thread.closed",
@@ -2138,6 +2152,7 @@ export interface SlackThreadRuntimeSummary {
 }
 
 export interface SlackThreadSummary {
+  rootIssue?: RootIssue;
   turnHealth: ThreadTurnHealth | null;
   requestId: string;
   title: string | null;
@@ -2223,7 +2238,9 @@ export function slackThreadLink(record: SlackThreadLifecycleRecord): string | un
 }
 
 export function summarizeSlackThread(record: SlackThreadLifecycleRecord): SlackThreadSummary {
+  const rootIssue = rootIssueFor(record, Date.now());
   return {
+    ...(rootIssue ? { rootIssue } : {}),
     turnHealth: getThreadTurnHealth(record.requestId),
     requestId: record.requestId,
     title: slackThreadTitle(record) ?? null,
@@ -2301,19 +2318,6 @@ export function summarizeSlackThreadRuntime(record: SlackThreadLifecycleRecord):
     thinkingSource: resolved.thinking.source ?? null,
     requested,
   };
-}
-
-/** Compact label for a thread's requested runtime shape; undefined when nothing was pinned. */
-export function slackThreadRuntimeLabel(input: {
-  providerOverride?: string;
-  modelOverride?: string;
-  effortOverride?: string;
-  thinkingLevel?: string;
-}): string | undefined {
-  const parts = [input.providerOverride, input.modelOverride, input.effortOverride, input.thinkingLevel]
-    .map((value) => value?.trim())
-    .filter((value): value is string => Boolean(value));
-  return parts.length > 0 ? parts.join(" · ") : undefined;
 }
 
 /** Threads owned by the channel-root session of `session` (itself, or the parent of a thread child). */
@@ -2579,6 +2583,7 @@ export async function reportSlackThreadProgress(
         source: buildSlackThreadParentSource(record, record.providerThreadId),
         deliveryBarrier: "after_response",
         deliveryBarrierSource: "default",
+        _suppressFailureNotice: true,
         _slackThreadLifecycle: {
           eventId: messageId,
           eventType: "thread.report",
@@ -2713,6 +2718,7 @@ export async function sendSlackThreadMessage(
       context: buildSlackThreadMessageContext(record, found.threadCanonicalChatId, child.agentId),
       deliveryBarrier,
       deliveryBarrierSource,
+      _suppressFailureNotice: true,
       _slackThreadLifecycle: {
         eventId: messageId,
         eventType: "thread.message",
@@ -2999,7 +3005,7 @@ function buildSlackThreadInitialPrompt(
       initiatingProvenance.origin === "human",
   );
   return {
-    prompt: `[System] Execute: [from: ${record.parentSessionName}] ${record.initialPrompt}`,
+    prompt: threadInitialInstruction(record),
     source: buildSlackThreadChildSource(record, materialized.threadCanonicalChatId, materialized.agentId),
     context: buildSlackThreadMessageContext(record, materialized.threadCanonicalChatId, materialized.agentId),
     deliveryBarrier: "after_tool",
@@ -3007,6 +3013,7 @@ function buildSlackThreadInitialPrompt(
     // Use the persisted initiating turn, not its display name or Slack target.
     // This changes admission only; the child remains an agent bootstrap turn.
     _interactiveStart: interactiveStart,
+    _suppressFailureNotice: true,
     _slackThreadLifecycle: {
       eventType: "thread.created",
       source: "ravi.chat_action",
@@ -3259,6 +3266,7 @@ export function createSlackThreadHandoffParentNotifier(
             source: buildSlackThreadParentSource(record, record.providerThreadId),
             deliveryBarrier: "after_response",
             deliveryBarrierSource: "default",
+            _suppressFailureNotice: true,
             _slackThreadLifecycle: {
               eventId: messageId,
               eventType: "thread.handoff_reminder",

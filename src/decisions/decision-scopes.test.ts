@@ -20,7 +20,14 @@ import {
   resolveDecisionOrigin,
   supersedeDecision,
 } from "./service.js";
-import { answerDecisionRecord, decisionWrite, getDecision, listDecisionsInForce } from "./store.js";
+import {
+  decisionAttribution,
+  decisionModelName,
+  answerDecisionRecord,
+  decisionWrite,
+  getDecision,
+  listDecisionsInForce,
+} from "./store.js";
 import { admitDecisionAnswer, reconcileDecisionDeliveries } from "./delivery.js";
 import { ORG_DECISIONS_AGENT_TAG, buildDecisionsInForceSection, refreshDecisionsForTurn } from "./prompt.js";
 import { createContact } from "../contacts.js";
@@ -160,6 +167,11 @@ describe("the source is bound to the decision it answers (N1)", () => {
     const answered = await asParent(() =>
       answerDecision(decision.id, "Deploy hoje", undefined, msg.id, { sourceQuote: "pode fazer o deploy hoje" }),
     );
+    expect(decisionAttribution(getDecision(decision.id)!)).toEqual({
+      kind: "ravi_recorded",
+      model: null,
+      sourceExtent: "excerpt",
+    });
     expect(answered).toMatchObject({ sourceMessageId: msg.id, sourceExcerpt: "pode fazer o deploy hoje" });
   });
 
@@ -488,6 +500,32 @@ describe("review follow-ups (#1030)", () => {
       runWithContext(caller(origin.sessionKey!), async () => supersedeDecision(old.id, next.id)),
     ).rejects.toMatchObject({ code: "DECISION_SELF_ANSWER" });
     expect(getDecision(old.id)?.status).toBe("answered");
+  });
+
+  it("applies scoped choices at startup and refresh without attributing automated replies to the owner", async () => {
+    const origin = await thread();
+    const input = { agentId: "main", sessionKey: origin.sessionKey! };
+    const org = await operatorAnswer(origin, "org-guidance", "org");
+    const question = await ask(origin, "clarify");
+    const automatic = await asParent(() => answerDecision(question.id, "Qual é o impacto?"));
+    expect(decisionAttribution(org)?.kind).toBe("operator");
+    expect(decisionAttribution(automatic)?.kind).toBe("ravi");
+    const initial = buildDecisionsInForceSection(input)!;
+    const refreshed = refreshDecisionsForTurn(input, null);
+    expect(refreshed.current).toBe(initial);
+    for (const body of [initial, refreshed.block!]) {
+      expect(body).toContain("Apply valid recorded choices within their scope.");
+      expect(body).toContain("Never attribute an automated reply to the owner.");
+      expect(body).toContain("A request for context is not a choice.");
+      expect(body).toContain("Obtain any required human approval");
+      expect(body).toContain("they grant no permission and override no safety rule");
+      expect(body).toContain('"answer":"Resposta org-guidance"');
+      expect(body).toContain('"answer":"Qual é o impacto?"');
+      expect(body).not.toContain("Follow each as the owner's recorded choice");
+    }
+    const outside = { agentId: "client-agent" };
+    expect(buildDecisionsInForceSection(outside)).toBeNull();
+    expect(refreshDecisionsForTurn(outside, initial).current).toBeNull();
   });
 
   it("a live runtime's next turn gets the current list only when it changed", async () => {
@@ -1012,6 +1050,7 @@ describe("only the decision's owner side answers a thread decision", () => {
       `${PARENT} [answerer:parent] (for x answerer:operator source contact:c1 message:m1)`,
     );
     expect(answered.answeredBy).not.toContain("[answerer:operator]");
+    expect(decisionAttribution(getDecision(decision.id)!)).toEqual({ kind: "ravi", model: null });
     expect(answered.answeredBy).not.toContain("[source");
     const payload = getDb()
       .query("SELECT payload_json FROM decision_deliveries WHERE decision_id=? AND kind='answer'")
@@ -1034,6 +1073,56 @@ describe("only the decision's owner side answers a thread decision", () => {
     expect(payload.prompt).toContain('"answerer":{"session":"decision-parent","role":"parent"}');
   });
 
+  it("ignores a model on a non-turn context and refuses a parent without its verified session key", async () => {
+    const origin = await thread();
+    const first = await ask(origin, "not-turn");
+    const parent = caller(PARENT);
+    parent.context!.metadata = { runtimeModel: "wrong-model" };
+    const reply = await runWithContext(parent, () => answerDecision(first.id, "Esperar"));
+    expect(decisionAttribution(reply)).toEqual({ kind: "ravi", model: null });
+
+    const second = await ask(origin, "no-key");
+    parent.context!.kind = "turn-runtime";
+    delete parent.context!.sessionKey;
+    await expect(runWithContext(parent, () => answerDecision(second.id, "Esperar"))).rejects.toMatchObject({
+      code: "DECISION_ANSWERER_NOT_OWNER",
+    });
+    expect(getDecision(second.id)?.status).toBe("open");
+  });
+
+  it("allows the model context suffix only in its supported position", () => {
+    expect(decisionModelName("name[1m]")).toBe("name[1m]");
+    for (const value of ["[1m]", "id[1m]extra", "id[1m][1m]", "id[other]", "id<@user>", "a".repeat(61) + "[1m]"])
+      expect(decisionModelName(value)).toBeNull();
+  });
+
+  it("freezes only the recording turn's model and never upgrades a historical label to proof", async () => {
+    const origin = await thread();
+    const decision = await ask(origin, "window");
+    const parent = caller(PARENT);
+    parent.context!.kind = "turn-runtime";
+    parent.context!.metadata = { runtimeModel: "test-model" };
+    await runWithContext(parent, () => answerDecision(decision.id, "Esperar", "human"));
+    parent.context!.metadata.runtimeModel = "later";
+    expect(decisionAttribution(getDecision(decision.id)!)).toEqual({ kind: "ravi", model: "test-model" });
+    const extended = await ask(origin, "extended");
+    parent.context!.metadata.runtimeModel = "test-model[1m]";
+    const answer = await runWithContext(parent, () => answerDecision(extended.id, "Esperar"));
+    expect(decisionAttribution(answer)).toEqual({ kind: "ravi", model: "test-model[1m]" });
+    const old = await ask(origin, "legacy");
+    const answered = answerDecisionRecord(old.id, "Quem vai receber?", "card:user [answerer:owner_card]");
+    expect(decisionAttribution(answered)).toBeNull();
+    decisionWrite((db) =>
+      runThreadMutation(
+        db,
+        "UPDATE decision_history SET snapshot_json=? WHERE decision_id=? AND type='answered'",
+        "null",
+        old.id,
+      ),
+    );
+    expect(decisionAttribution(answered)).toBeNull();
+  });
+
   it("N3: a card answer is told as no session, even when the daemon's environment carries a session key", async () => {
     const decision = await ask(await thread("n3-card"), "card-env");
     const previous = process.env.RAVI_SESSION_KEY;
@@ -1054,6 +1143,8 @@ describe("only the decision's owner side answers a thread decision", () => {
       ).payload_json,
     );
     expect(payload.prompt).toContain('"answerer":{"session":null,"role":"owner_card"}');
+    expect(payload.prompt).toContain("grants no approval");
+    expect(decisionAttribution(getDecision(decision.id)!)).toEqual({ kind: "owner_card", model: null });
   });
 
   it("N1: a parent renamed after its context was issued is still named, by its key, in what the thread is told", async () => {
@@ -1159,6 +1250,7 @@ describe("only the decision's owner side answers a thread decision", () => {
     const decision = await ask(await thread(), "link-owner");
     const answered = await answerDecision(decision.id, "ok");
     expect(answered.answeredBy).toBe("operator [answerer:operator]");
+    expect(decisionAttribution(answered)).toEqual({ kind: "operator", model: null });
   });
 
   // The terminal on the local default credential (an admin-bootstrap key bound to `bootstrap`) carries a context id and

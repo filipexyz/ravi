@@ -74,11 +74,10 @@ let agentMessageByRef: Record<string, unknown> | null = null;
 const agentChatActionCounts = new Map<string, { ownMessageCount: number; ownTextMessageCount: number }>();
 let stickerCatalog: Array<Record<string, unknown>> = [];
 const publishedOutboundJobs: Array<Record<string, unknown>> = [];
-let rejectReviewPublication: string | undefined;
 let duringReviewReport: (() => void) | undefined;
 const savedOutboundJobs = new Map<
   string,
-  { status: "pending" | "published" | "suppressed"; job: Record<string, unknown> }
+  { status: "pending" | "published" | "suppressed"; jobId: string; job: Record<string, unknown> }
 >();
 const createdSlackThreadLifecycles: Array<Record<string, unknown>> = [];
 /** The lifecycle table as the real store keeps it: the first insert for a request id wins, repeats change nothing. */
@@ -262,13 +261,16 @@ mock.module("../../omni/session-stream.js", () => ({
 }));
 
 mock.module("../../channels/outbound-publish-outbox.js", () => ({
+  ensureChannelOutboundPublishOutboxSchema: () => {},
+  saveChannelOutboundPublishJob: (job: any) => {
+    savedOutboundJobs.set(job.request.idempotencyKey, { status: "pending", jobId: job.jobId, job });
+  },
   // The outbox keeps the first job it accepts for a key and answers a repeat from it.
   getChannelOutboundPublishJob: (idempotencyKey: string) => savedOutboundJobs.get(idempotencyKey) ?? null,
   publishChannelOutboundJobDurably: mock(async (job: Record<string, unknown>) => {
     publishedOutboundJobs.push(job);
     const key = (job as any).request.idempotencyKey as string;
-    if (rejectReviewPublication && key === rejectReviewPublication) throw new Error("outbox unavailable");
-    if (!savedOutboundJobs.has(key)) savedOutboundJobs.set(key, { status: "pending", job });
+    if (!savedOutboundJobs.has(key)) savedOutboundJobs.set(key, { status: "pending", jobId: String(job.jobId), job });
     return {
       ok: true,
       publishedNow: true,
@@ -281,17 +283,19 @@ mock.module("../../channels/outbound-publish-outbox.js", () => ({
 }));
 
 mock.module("../../channels/slack/thread-lifecycle-store.js", () => ({
-  createSlackThreadLifecycle: (input: Record<string, unknown>) => {
+  createSlackThreadLifecycle: (input: Record<string, unknown>, stageRoot?: (record: unknown) => void) => {
     createdSlackThreadLifecycles.push(input);
     const stored = storedSlackThreadRequests.get(String(input.requestId));
     if (stored) return stored;
     const record = {
       ...input,
       status: "queued",
+      createdAt: Date.now(),
       closeSequence: 0,
       parentReturnRequested: false,
     };
     storedSlackThreadRequests.set(String(input.requestId), record);
+    stageRoot?.(record);
     return record;
   },
   getSlackThreadLifecycle: (requestId: string) => {
@@ -3618,6 +3622,21 @@ describe("SessionCommands attach hints", () => {
       expect((publishedOutboundJobs[1] as any).request.origin.sessionName).toBe("dev-main");
     });
 
+    it("never rebuilds a missing root job when an old key is repeated", async () => {
+      seedWhatsAppTurnInSlackAttachedSession("dm");
+      const first = await create("Resumo", { key: "missing" });
+      savedOutboundJobs.clear();
+      const second = await create("Resumo", { key: "missing" });
+      expect(second).toMatchObject({
+        replayed: true,
+        requestId: first.requestId,
+        publishedNow: false,
+        publishPending: false,
+      });
+      expect(publishedOutboundJobs).toHaveLength(1);
+      expect(savedOutboundJobs.size).toBe(0);
+    });
+
     it("returns the request a key created even after its thread ended, with nothing to publish", async () => {
       seedWhatsAppTurnInSlackAttachedSession("dm");
       const first = await create("Resumo da semana", { key: "weekly-summary" });
@@ -4268,7 +4287,7 @@ describe("SessionCommands attach hints", () => {
       ],
       recommendation: { text: "Sim", optionId: "sim" },
     });
-    const reportFlags = (kind: string, askText?: string) =>
+    const reportFlags = (kind: string, askText?: string, json = choiceJson) =>
       new SessionCommands().report(
         "pronta",
         undefined,
@@ -4279,8 +4298,20 @@ describe("SessionCommands attach hints", () => {
         askText,
         undefined,
         undefined,
-        choiceJson,
+        json,
       );
+    const opposite = JSON.stringify({
+      question: "Quando enviar?",
+      options: [
+        { id: "hoje", label: "Enviar hoje" },
+        { id: "amanha", label: "Manter amanhã" },
+      ],
+      recommendation: { text: "Manter amanhã", optionId: "hoje" },
+    });
+    await expect(reportFlags("decision", undefined, opposite)).rejects.toMatchObject({
+      code: "DECISION_QUESTION_INVALID",
+    });
+    expect(settledWaitCalls.length).toBe(callsBefore);
     await expect(reportFlags("merge")).rejects.toMatchObject({ code: "USAGE_ERROR" });
     await expect(reportFlags("decision", "Mergeio?")).rejects.toMatchObject({ code: "USAGE_ERROR" });
     // The wait's note is the question the choice generates.
@@ -4818,7 +4849,9 @@ describe("SessionCommands attach hints", () => {
       expect(createdSlackThreadLifecycles.length).toBe(lifecyclesBeforeHigh + 2);
       setReviewGithubReadForTest(readGithub);
 
-      // Simulate a crash after the second lifecycle insert but before its outbox save.
+      // The second root's staged job is gone (staging is atomic with the lifecycle insert, so only retention or loss
+      // removes it). A replay never rebuilds it: absence may hide an actual send. The lens stays pending until the
+      // outbox holds the job again.
       {
         const [firstId, secondId] = high.reviewDispatch.lenses.map((l: { requestId: string }) => l.requestId);
         const missing = [...savedOutboundJobs.keys()].find((key) => key.startsWith(secondId + ":"))!;
@@ -4827,19 +4860,22 @@ describe("SessionCommands attach hints", () => {
           new SessionCommands().report("Retry", undefined, true, "review", highSha, "filipexyz/ravi#938") as Promise<
             Record<string, any>
           >;
+        const staged = savedOutboundJobs.get(missing)!;
         savedOutboundJobs.delete(missing);
         const before = storedSlackThreadRequests.size;
-        rejectReviewPublication = missing;
         try {
           const pending = await repeat();
           expect(pending.handoff.status).toBe("open");
           expect(pending.reviewDispatch).toMatchObject({
             status: "partial",
+            reason: "review root not accepted by outbox",
             lenses: [{ lens: "security", requestId: firstId }],
-            uncertain: ["correctness"],
+            pending: ["correctness"],
+            uncertain: [],
           });
+          expect(savedOutboundJobs.has(missing)).toBeFalse();
         } finally {
-          rejectReviewPublication = undefined;
+          savedOutboundJobs.set(missing, staged);
         }
         const repaired = await repeat();
         expect(repaired.reviewDispatch.status).toBe("dispatched");
@@ -4869,36 +4905,26 @@ describe("SessionCommands attach hints", () => {
           storedSlackThreadRequests.set(secondId, secondRow);
           setReviewGithubReadForTest(readGithub);
         }
-        // Close the first lens while awaiting evidence to repair the second,
-        // then independently fail it between the report and the wait write.
-        for (const window of ["repair", "report"]) {
-          if (window === "repair") {
-            savedOutboundJobs.delete(missing);
-            setReviewGithubReadForTest(async (endpoint) => {
-              const data = await readGithub(endpoint);
-              if (endpoint.includes("check-runs")) firstRow.status = "closed";
-              return data;
-            });
-          } else {
-            duringReviewReport = () => {
-              firstRow.status = "failed";
-            };
-          }
-          try {
-            const changed = await repeat();
-            expect(savedOutboundJobs.has(missing)).toBeTrue();
-            expect(changed.handoff.status).toBe("open");
-            expect(changed.reviewDispatch).toMatchObject({
-              status: "partial",
-              lenses: [{ lens: "correctness", requestId: secondId }],
-              pending: ["security"],
-              uncertain: [],
-            });
-          } finally {
-            firstRow.status = "queued";
-            duringReviewReport = undefined;
-            setReviewGithubReadForTest(readGithub);
-          }
+        // Fail the first lens between the report and the wait write. (There is no repair window to race: a lens
+        // whose staged job is gone is never rebuilt, so no evidence is read to repair it; a closed first lens is
+        // covered by the loop below.)
+        duringReviewReport = () => {
+          firstRow.status = "failed";
+        };
+        try {
+          const changed = await repeat();
+          expect(savedOutboundJobs.has(missing)).toBeTrue();
+          expect(changed.handoff.status).toBe("open");
+          expect(changed.reviewDispatch).toMatchObject({
+            status: "partial",
+            lenses: [{ lens: "correctness", requestId: secondId }],
+            pending: ["security"],
+            uncertain: [],
+          });
+        } finally {
+          firstRow.status = "queued";
+          duringReviewReport = undefined;
+          setReviewGithubReadForTest(readGithub);
         }
         for (const status of ["closed", "failed"]) {
           firstRow.status = status;

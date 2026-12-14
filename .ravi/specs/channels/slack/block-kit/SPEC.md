@@ -235,10 +235,11 @@ aba Home do app e ve o estado do Ravi em vez da Home padrao:
   e o tempo de espera; uma decisao com opcoes MUST ter um botao por opcao permitida (a
   recomendada com `primary`) e *Outra resposta…*; sem opcoes, so
   *Responder…*. Uma decisao de tarefa (sem cartao) MUST aparecer sem botao,
-  dizendo que e de uma tarefa e como responder por ela. Depois, as ultimas 15
-  que o dono respondeu PESSOALMENTE (a fonte registrada e a mensagem dele ou o
-  clique dele no cartao; resposta registrada por uma sessao sem a palavra
-  dele nao entra) e as ultimas 5 substituidas. Uma decisao cuja thread e de
+  dizendo que e de uma tarefa e como responder por ela. Em “Suas respostas”,
+  mostrar as 15 respostas pessoais mais recentes do dono. A fonte registrada
+  deve ser uma mensagem dele ou um clique verificado dele no cartão. Respostas
+  autônomas do Ravi ficam fora da lista. Em seguida, mostrar as 5 decisões
+  substituídas mais recentes. Uma decisao cuja thread e de
   outra conta ou instancia do Slack (outro workspace) MUST NOT aparecer: as
   abertas sao so contadas ("responda por la"). O recorte por workspace MUST
   vir na leitura, ANTES de qualquer limite: decisoes de outro workspace nunca
