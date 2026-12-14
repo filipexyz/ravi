@@ -36,7 +36,8 @@ let the binding refresh (the link watcher revalidates it) or run `ravi link` aga
 at its next scheduled time, or at the next 5-minute retry if it was already due; a one-shot that
 came due meanwhile runs late.
 
-A contact that was never bound to the operator stays in this state for good: convert the
+A contact that was never bound to the operator, or whose link was revoked or removed (the
+binding cache is deleted, which reads as missing), stays in this state for good: convert the
 job to an agent prompt or recreate it from the operator's own authenticated turn. Do not
 change its owner in the DB.
 

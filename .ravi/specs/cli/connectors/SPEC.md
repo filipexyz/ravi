@@ -391,7 +391,10 @@ MUST revalidate the human caller chain and contact before each protected call.
     `CRON_SHELL_NOT_OPERATOR` (exit 3, policy) with no write, suggesting an
     agent job (`--message`, which acts as its creator) or the operator
     creating it. The runner MUST NOT spawn a shell job whose owner does not
-    act as the operator: it records `lastStatus: error` with that reason.
+    act as the operator, and it records no run and no `lastStatus` for it: past
+    outcomes stay as they were. What happens to the job depends on the proof, see
+    "Reconcile shell ownership" in the cron SPEC (shown not to be the operator:
+    disabled and the operator is told once; not proven: held, not disabled).
 13c. A shell job whose owner acts as the operator MUST run with a
     short-lived root context in `RAVI_CONTEXT_KEY` (kind `cron-shell`), so
     `ravi ...` in its command reaches the installed daemon's gateway and acts
@@ -414,9 +417,10 @@ MUST revalidate the human caller chain and contact before each protected call.
       never reaches this point. When the owner is shown not to be the operator
       the runner refuses it with `CRON_SHELL_NOT_OPERATOR`, disables it, runs no
       command and schedules no retry (13b); when that could not be shown (no
-      readable login or binding) it runs no command and does not disable the
-      job, which is asked again after 5 minutes (`CRON_SHELL_OWNER_UNPROVEN`,
-      cron SPEC);
+      readable login or binding) it runs no command, does not disable the job
+      and records no run (`CRON_SHELL_OWNER_UNPROVEN`, cron SPEC). Only a due,
+      enabled job is pushed back 5 minutes; a job whose next run is in the
+      future keeps that time, and one with no next run stays unscheduled;
     - the context records the daemon process that issued it (`pid`, `host`).
       When a daemon starts, before its gateway accepts any request, it
       revokes (`cron_shell_daemon_restart`) every live `cron-shell` context
