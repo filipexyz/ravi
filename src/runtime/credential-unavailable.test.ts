@@ -13,6 +13,22 @@ import {
 const NOW = Date.UTC(2026, 11, 1, 14, 16, 44);
 const MIN = 60_000;
 
+it("keeps agent restrictions and quota independent of model restrictions and disabled entries", () => {
+  for (const reason of ["agent_not_allowed", "status:exhausted", "model_not_allowed", "disabled"]) {
+    const rejected = [{ credentialId: "fixture", label: "private-label", reason }];
+    const failure = new RuntimeCredentialUnavailableError({
+      message: "unavailable",
+      selection: { runtimeProvider: "claude", agentId: "reviewer" },
+      rejected,
+      outage: describeRuntimeCredentialOutage(rejected, () => null, NOW),
+      now: NOW,
+    });
+    expect(failure.agentRestricted).toBe(reason === "agent_not_allowed");
+    expect(failure.quotaExhausted).toBe(reason === "status:exhausted");
+    expect(JSON.stringify(failure)).not.toContain("private-label");
+  }
+});
+
 describe("describeRuntimeCredentialOutage", () => {
   it("names the usage limit, the moment the last credential failed and the earliest reset (01/12 case)", () => {
     const health = new Map([

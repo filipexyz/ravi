@@ -89,3 +89,16 @@
   Mutants: `failed` counted as live, and the old `status != 'closed'` clause. Each fails a test.
 
 - `src/handoffs/review-dispatch.test.ts` checks all lenses, the unique policy, trusted tools with a separate target and full SHA, and external repositories. `src/handoffs/review-liveness.test.ts` checks static-only fallback for pre-policy briefs.
+
+## Credential holds before the first review turn
+
+- `src/handoffs/review-liveness.test.ts` covers two failed lenses, a replacement without a turn, expiry, redacted failure evidence and repeated ticks.
+- `src/handoffs/review-resume.test.ts` covers closed threads, a current review, a changed full head, PR closure, an unavailable read, an unfollowed repository, ownership and closure during the read.
+- `src/runtime/credential-wait-dispatcher.test.ts` checks persistence of the hold and failure class, retry after a transient PR read failure and preservation of a sibling message. It injects a redelivery during a PR read, then closes the thread or moves the head on the next admission. The copies share one read. Only the sibling may launch.
+- The same dispatcher test exercises both reviewer models with one healthy parent-only OAuth credential, five exhausted and six disabled. Only restored quota on an eligible reviewer credential releases the request. The liveness test checks each cause separately and together.
+- `src/runtime/credential-wait-dispatcher.test.ts` checks deadline equality and crossing during the PR read on both timer and ordinary input, distinct copy ages, and a redelivery as the main prompt. The message generator verifies the delivered content with and without a surviving sibling.
+- `src/channels/slack/thread-lifecycle.test.ts` checks the queued bootstrap emitted by the channel and rejects copied lifecycle metadata on relays, returns and prompts without an origin. `src/runtime/credential-wait-dispatcher.test.ts` checks that an inconclusive read on direct redelivery records `review.start.deferred` with `verification_pending`.
+- `src/session-trace/session-trace.test.ts` checks request-scoped terminal evidence across sibling events and creation times. `src/handoffs/review-resume.test.ts` checks identity mismatches and manual lookalikes.
+- `src/handoffs/review-liveness.test.ts` crosses a confirmed `no_slot` with each start failure at the decision level (the adapter supplies `waitingForSlot` only after the first liveness window): capacity alone and a generic start failure stay `ok`, a credential hold stays `waiting`, a denial without a hold and `obsolete`/`expired` ends stay `terminal`. It also checks that a peer of the same SHA and lens in `waiting` blocks the fallback of a silent sibling, and that a later held retry cannot extend an expired request.
+- `src/runtime/credential-wait-dispatcher.test.ts` holds the review attempt as a liveness pass would: the credential recheck waits without a PR read or launch, then resumes once and releases the attempt.
+- `src/channels/slack/thread-lifecycle.test.ts` records `response.emitted` and `delivery.delivered` inside the quiet window without a turn or start failure: the reviewer is still replaced after 8 minutes.

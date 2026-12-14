@@ -463,6 +463,9 @@ function projectFailureEventPayload(input: RecordSessionEventInput): Record<stri
     "recoverable",
     "suppressedRecoverable",
     "credentialRetry",
+    "credentialHold",
+    "credentialAgentRestricted",
+    "credentialQuotaExhausted",
     "resumeStashedMessages",
     "userResponseSuppressed",
     "is_error",
@@ -894,6 +897,21 @@ export function listRecentSessionEventsByType(
     .prepare("SELECT * FROM session_events WHERE session_key = ? AND event_type = ? ORDER BY id DESC LIMIT ?")
     .all(sessionKey, eventType, limit) as SessionEventRow[];
   return rows.map(rowToSessionEvent);
+}
+
+/** A later event for another request in this session cannot hide a terminal review decision. */
+export function getReviewEndEvent(
+  sessionKey: string,
+  requestId: string,
+  createdAt: number,
+): SessionEventRecord | undefined {
+  const row = getDb()
+    .prepare(`SELECT * FROM session_events
+    WHERE session_key = ? AND event_type = 'review.start.ended' AND timestamp >= ?
+      AND status IN ('expired','obsolete') AND json_extract(payload_json, '$.requestId') = ?
+    ORDER BY id DESC LIMIT 1`)
+    .get(sessionKey, createdAt, requestId) as SessionEventRow | null;
+  return row ? rowToSessionEvent(row) : undefined;
 }
 
 export function listSessionEventsByContactId(

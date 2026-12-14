@@ -38,10 +38,11 @@ export interface RuntimeCredentialWaitDeps {
    * "capacity_full" means the runtime pool had no slot: nothing started and the
    * held messages stay, so the wait goes on.
    */
-  resume(sessionName: string): Promise<"started" | "capacity_full">;
+  resume(sessionName: string): Promise<"started" | "capacity_full" | "review_deferred">;
   /**
-   * Drop the held messages queued before `cutoff` (a message without a queue
-   * time counts from `holdSince`) and tell whoever sent them.
+   * Drop the held messages queued at or before `cutoff` (a message without a
+   * queue time counts from `holdSince`) and tell whoever sent them. Nothing
+   * expires while the owner pause holds the session.
    */
   expireHeldMessages(sessionName: string, input: { cutoff: number; holdSince: number }): Promise<void>;
   /** Default RETAINED_REQUEST_TTL_MS. */
@@ -162,18 +163,18 @@ export class RuntimeCredentialWaiter {
       runtimeProvider: state.selection.runtimeProvider,
       waitedMs: this.now() - state.since,
     });
-    let outcome: "started" | "capacity_full";
+    let outcome: "started" | "capacity_full" | "review_deferred";
     try {
       outcome = await this.deps.resume(sessionName);
     } catch (error) {
       log.warn("Resuming a session held for a runtime credential failed", { sessionName, error });
       return "resumed";
     }
-    if (outcome === "capacity_full" && !this.stopped && !this.waits.has(sessionName)) {
-      // No runtime slot: keep holding with the same start time and ask again later.
+    if (outcome !== "started" && !this.stopped && !this.waits.has(sessionName)) {
+      // No slot or no trustworthy review state: keep holding with the same start time and ask again later.
       this.waits.set(sessionName, state);
       this.schedule(sessionName, state);
-      log.info("Runtime pool full; credential-held session keeps waiting", { sessionName });
+      log.info("Credential-held session keeps waiting", { sessionName, outcome });
       return "waiting";
     }
     return "resumed";
