@@ -1,3 +1,4 @@
+import { threadInitialInstruction } from "./thread-bootstrap-state.js";
 import { isWorkPaused, isPendingWorkPaused } from "../../runtime/work-pause.js";
 import { threadAgentBeyondSnapshot } from "../../permissions/source/thread-agent.js";
 import { decisionHeadline } from "../../decisions/question.js";
@@ -3010,7 +3011,7 @@ function buildSlackThreadInitialPrompt(
       initiatingProvenance.origin === "human",
   );
   return {
-    prompt: `[System] Execute: [from: ${record.parentSessionName}] ${record.initialPrompt}`,
+    prompt: threadInitialInstruction(record),
     source: buildSlackThreadChildSource(record, materialized.threadCanonicalChatId, materialized.agentId),
     context: buildSlackThreadMessageContext(record, materialized.threadCanonicalChatId, materialized.agentId),
     deliveryBarrier: "after_tool",

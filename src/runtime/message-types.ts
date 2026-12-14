@@ -1,3 +1,4 @@
+import type { RuntimeUserMessage } from "./host-session.js";
 import type { CronRunAuthority } from "../cron/authority.js";
 import type { DeliveryBarrier, DeliveryBarrierSource } from "../delivery-barriers.js";
 import type { TriggerRunAuthority } from "../triggers/authority.js";
@@ -215,8 +216,43 @@ export type RuntimeTurnOriginMetadata =
   | ChannelTurnOriginMetadata
   | SignalTurnOriginMetadata;
 
+/** Only the local resume coordinator can attach this queue constraint. Never read it from transport JSON. */
+export const retainedSupplement = Symbol("retainedSupplement");
+
+/** Kept off the wire. Validate the original envelope, before host decoration. */
+export const bootstrapBinding = Symbol("bootstrapBinding");
+
+/** Notes attached by the host. Never read their provenance from a wire field. */
+export const boundNotes = Symbol("boundNotes");
+export const heldNoteId = Symbol("heldNoteId");
+
+export interface BootstrapInput {
+  original: RuntimeLaunchPrompt;
+  receipt?: string;
+  dependency?: string;
+}
+
+export class CancelledBootstrapInput extends Error {
+  constructor(
+    message: string,
+    readonly reason:
+      | "bootstrap_cancelled_before_yield"
+      | "restart_input_already_delivered" = "bootstrap_cancelled_before_yield",
+  ) {
+    super(message);
+  }
+}
+
 /** Prompt message structure */
 export interface PromptMessage {
+  [retainedSupplement]?: true;
+  [heldNoteId]?: string;
+  [boundNotes]?: {
+    notes: RuntimeLaunchPrompt[];
+    parts: (string | null)[];
+    refresh: (message: RuntimeUserMessage) => boolean;
+  };
+  [bootstrapBinding]?: BootstrapInput & { validate?: () => void; onRestartYield?: () => void };
   /** Exact command from a direct, human-authored inbound. Never inferred from rendered text. */
   _workControl?: string;
   /** Assigned by the local consumer after admission. Never read from a transport body. */

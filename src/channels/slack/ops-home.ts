@@ -320,9 +320,7 @@ function decisionsBlocks(
     block_id: "ravi_ops_decisions_answered_title",
     text: {
       type: "plain_text",
-      text: decisions.answered.length
-        ? `✅ Decididas por você (últimas ${decisions.answered.length})`
-        : "✅ Decididas por você",
+      text: decisions.answered.length ? `Suas respostas (últimas ${decisions.answered.length})` : "Suas respostas",
       emoji: true,
     },
   });

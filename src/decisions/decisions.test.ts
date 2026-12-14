@@ -336,6 +336,35 @@ describe("generic decisions and managed threads", () => {
     expect(decisionDeliveries(decision.id).find((d) => d.kind === "answer")?.status).toBe("delivered");
   });
 
+  it("retries a pending bootstrap in the decision ledger and admits the frozen answer once after release", async () => {
+    const origin = await thread();
+    const { decision } = await askDecision(origin, { key: "bootstrap", ask: "Question" });
+    await answerDecision(decision.id, "Outcome");
+    const published: RuntimeLaunchPrompt[] = [];
+    const name = getSession(origin.sessionKey!)!.name!;
+    for (let i = 0; i < 3; i++) {
+      await reconcileDecisionDeliveries(deps(published), decision.id);
+      await expect(
+        admitDecisionAnswer(name, published[i]!, async () => {
+          throw new DecisionDispatchRejectedError("DECISION_BOOTSTRAP_PENDING");
+        }),
+      ).rejects.toBeInstanceOf(DecisionDispatchRejectedError);
+      expect(decisionDeliveries(decision.id).find((d) => d.kind === "answer")).toMatchObject({
+        status: "failed",
+        lastError: "DECISION_BOOTSTRAP_PENDING",
+      });
+      resetFailedDecisionDeliveries(decision.id);
+    }
+    await reconcileDecisionDeliveries(deps(published), decision.id);
+    const ran: RuntimeLaunchPrompt[] = [];
+    for (const answer of published)
+      await admitDecisionAnswer(name, answer, async (prompt) => {
+        ran.push(prompt);
+      });
+    expect(ran).toEqual([published[0]!]);
+    expect(decisionDeliveries(decision.id).find((d) => d.kind === "answer")?.status).toBe("delivered");
+  });
+
   it("keeps capacity refusal in the durable decision retry path without ambiguous admission", async () => {
     const origin = await thread();
     const { decision } = await askDecision(origin, { key: "capacity", ask: "Question" });
