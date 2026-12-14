@@ -211,7 +211,7 @@ function choiceBlocks(
       .filter(Boolean)
       .join(" · ");
     return {
-      text: { type: "plain_text", text: long ? "Opção " + number : effect, emoji: false },
+      text: { type: "plain_text", text: long ? number + ". " + option.label : effect, emoji: false },
       value: (decisionOptionNeedsConfirmation(option) ? "c:" : "n:") + option.id,
       ...(description ? { description: { type: "plain_text", text: description, emoji: false } } : {}),
     };
@@ -545,10 +545,13 @@ export async function openSlackDecisionAnswerFormFromHome(input: {
           privateReceipt ? "private" : "home",
         )
       : null;
-    if (privateReceipt && "answered" in click && click.answered) {
+    if (privateReceipt && "receiptStatus" in click && click.receiptStatus) {
       await input.client.viewsOpen({
         triggerId: click.triggerId,
-        view: noticeView("Esta decisão já foi respondida.", "Status da decisão"),
+        view: noticeView(
+          (click.answered ? "Esta decisão já foi respondida.\n" : "") + click.receiptStatus,
+          "Status da decisão",
+        ),
       });
       return;
     }

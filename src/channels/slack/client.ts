@@ -34,6 +34,7 @@ export interface SlackPostEphemeralInput extends SlackPostMessageInput {
 }
 
 export interface SlackUpdateMessageInput {
+  readonly signal?: AbortSignal;
   readonly channel: string;
   readonly ts: string;
   readonly text: string;
@@ -470,7 +471,9 @@ export class SlackWebApiClient {
       body.blocks = JSON.stringify(input.blocks);
     }
 
-    const response = await this.apiRequest<SlackPostMessageResponse>("chat.update", this.botToken, body);
+    const response = await this.apiRequest<SlackPostMessageResponse>("chat.update", this.botToken, body, {
+      signal: input.signal,
+    });
     if (!response.channel || !response.ts) {
       throw new Error("Slack chat.update did not return channel and ts");
     }

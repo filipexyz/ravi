@@ -9,6 +9,7 @@ import {
   peekLocalInboxItem,
   readLocalInboxItem,
 } from "../../inbox/local-db.js";
+import { buildChannelTurnOrigin } from "../../runtime/turn-origin.js";
 import { preserveRejectedRuntimeStart } from "../../runtime/start-admission-inbox.js";
 import {
   RETAINED_START_TTL_MS,
@@ -76,6 +77,48 @@ async function contractError(run: () => Promise<unknown> | unknown) {
 }
 
 describe("ravi sessions retained", () => {
+  it.each([false, true])("rejects a forced expired bootstrap before publication, archived=%s", async (archived) => {
+    const item = preserveRejectedRuntimeStart({
+      key: "first",
+      sessionName: "child",
+      prompt: {
+        prompt: "first",
+        _turnOrigin: buildChannelTurnOrigin("session.bootstrap", { type: "agent", id: "owner" }, "ctx"),
+      },
+    }).item;
+    getDb().prepare("UPDATE inbox_items SET occurred_at=1 WHERE id=?").run(item.id);
+    if (archived) markLocalInboxItem(item.id, "archived", { eventType: "resume_expired" });
+    const { cmd, published } = command();
+    expect(codeOf(await contractError(() => cmd.resume(item.id, true, true, true)))).toBe("RETAINED_BOOTSTRAP_EXPIRED");
+    expect(published).toEqual([]);
+    expect(listLocalInboxEvents(item.id).some((e) => e.eventType === "resume_requeue_claimed")).toBe(false);
+  });
+
+  it("shows deferred dependents and preserves their snooze when inspected", () => {
+    const root = preserveRejectedRuntimeStart({
+      key: "first",
+      sessionName: "child",
+      prompt: {
+        prompt: "first",
+        _turnOrigin: buildChannelTurnOrigin("session.bootstrap", { type: "agent", id: "owner" }, "ctx"),
+      },
+    }).item;
+    const saved = preserveRejectedRuntimeStart({
+      key: "second",
+      sessionName: "child",
+      waitingForBootstrap: root.id,
+      prompt: { prompt: "second" },
+    }).item;
+    expect(
+      command()
+        .cmd.list(true)
+        .items.find((i) => i.itemId === saved.id)?.plan,
+    ).toBe("deferred");
+    const snoozedUntil = Date.now() + 30000;
+    markLocalInboxItem(saved.id, "snoozed", { snoozedUntil });
+    expect(readLocalInboxItem(saved.id).item).toMatchObject({ status: "snoozed", snoozedUntil });
+  });
+
   it("lists saved refusals oldest first with what the daemon will do", () => {
     const old = save("a", "velho");
     getDb()
@@ -119,6 +162,22 @@ describe("ravi sessions retained", () => {
     expect(result).toMatchObject({ ok: true, itemId: item.id, sessionName: "a" });
     expect(published).toEqual([{ sessionName: "a", prompt: "pedido" }]);
     expect(listLocalInboxItems({ sourceDomain: "system" })).toHaveLength(0);
+  });
+
+  it("never detaches a dependent by manual requeue, including force", async () => {
+    const item = preserveRejectedRuntimeStart({
+      key: "dependent",
+      sessionName: "s",
+      prompt: { prompt: "follow" },
+      waitingForBootstrap: "first",
+    }).item;
+    const { cmd, published } = command();
+    for (const force of [false, true])
+      expect(codeOf(await contractError(() => cmd.resume(item.id, force, true, true)))).toBe(
+        "RETAINED_START_DEPENDENT",
+      );
+    expect(published).toEqual([]);
+    expect(peekLocalInboxItem(item.id)?.status).toBe("open");
   });
 
   it("refuses an expired request without --force", async () => {

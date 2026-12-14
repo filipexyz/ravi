@@ -323,17 +323,24 @@ export function decisionBlocks(
       ...options.flatMap((option, at) => (option.contentWithheld ? [] : [shownLabel(option.label, at)])),
       SLACK_DECISION_OTHER_ANSWER_LABEL,
     ]);
-    const noDirectButtons = decision.questionWithheld || lookAlike || options.every((option) => option.contentWithheld);
+    const numbered =
+      presentation &&
+      options.some((o, at) => !o.contentWithheld && shownLabel(o.label, at).length > SLACK_BUTTON_VISIBLE_CHARS);
+    const captions = options.map((o, at) => (numbered ? shortAction(o.label) : shownLabel(o.label, at)));
+    const visible = captions.filter((_, at) => !options[at]!.contentWithheld);
+    const noDirectButtons =
+      decision.questionWithheld ||
+      lookAlike ||
+      !visible.length ||
+      visible.includes("") ||
+      slackButtonsLookAlike([...visible, SLACK_DECISION_OTHER_ANSWER_LABEL]);
     const formLabel =
       presentation && options.every((o) => o.contentWithheld)
         ? "Responder"
         : noDirectButtons
           ? "Escolher…"
           : SLACK_DECISION_OTHER_ANSWER_LABEL;
-    // If any private label would be clipped, give the list and the controls matching numbers.
-    const numbered =
-      presentation && options.some((o, at) => shownLabel(o.label, at).length > SLACK_BUTTON_VISIBLE_CHARS);
-    const buttonLabel = (label: string, at: number) => (numbered ? "Opção " + (at + 1) : shownLabel(label, at));
+    const buttonLabel = (at: number) => (numbered ? `${at + 1}. ${captions[at]}` : captions[at]!);
     // A full text that says more than its label, and a button text (with its number) long enough for the client to
     // abbreviate, are written out whole here: the person sees every option's effect before the click, whatever the button shows.
     const details = options.flatMap((option, at) => {
@@ -351,53 +358,76 @@ export function decisionBlocks(
       return [prefix + option.fullText];
     });
     // Spread the complete effects across sections without cutting a line.
-    packSlackSectionLines(details).forEach((text, part) => {
-      blocks.push({
-        type: "section",
-        block_id: part === 0 ? `ravi_decision_details_${index + 1}` : `ravi_decision_details_${index + 1}_${part + 1}`,
-        text: { type: "plain_text", text, emoji: false },
+    const paired = !!presentation && !noDirectButtons && details.length > 0;
+    if (!paired)
+      packSlackSectionLines(details).forEach((text, part) => {
+        blocks.push({
+          type: "section",
+          block_id:
+            part === 0 ? `ravi_decision_details_${index + 1}` : `ravi_decision_details_${index + 1}_${part + 1}`,
+          text: { type: "plain_text", text, emoji: false },
+        });
       });
-    });
+    const elements = [
+      // An option whose text the outbound guard changed here gets no button: the click would record text the person
+      // did not see. The private form also omits this effect. The action id keeps the option's
+      // position among all options, so the other buttons still name theirs.
+      ...options.flatMap((option, optionIndex) =>
+        noDirectButtons || option.contentWithheld
+          ? []
+          : [
+              {
+                type: "button",
+                action_id: presentation
+                  ? `ravi_private_decision_${optionIndex + 1}`
+                  : slackDecisionOptionActionId(index, optionIndex),
+                text: { type: "plain_text", text: buttonLabel(optionIndex), emoji: false },
+                // Risk outranks the recommendation: a recommended irreversible option is still red.
+                ...((presentation ? option.risk === "irreversible" : option.needsConfirmation)
+                  ? { style: "danger" }
+                  : option.recommended
+                    ? { style: "primary" }
+                    : {}),
+                value: presentation
+                  ? `${presentation}:${option.id}`
+                  : encodeSlackDecisionOptionValue({
+                      id: decision.id,
+                      revision: decision.revision,
+                      optionId: option.id,
+                    }),
+              },
+            ],
+      ),
+      {
+        type: "button",
+        action_id: presentation ? "ravi_private_decision" : slackDecisionAnswerActionId(index),
+        text: { type: "plain_text", text: formLabel, emoji: false },
+        value: presentation ?? encodeSlackDecisionAnswerValue(decision),
+      },
+    ];
+    if (paired) {
+      let position = 0;
+      options.forEach((option, at) => {
+        if (option.contentWithheld) return;
+        const prefix = numbered || repeated.has(option.label) ? `${at + 1}. ` : "";
+        if (numbered || option.fullText !== option.label || option.recommended) {
+          blocks.push({
+            type: "section",
+            block_id: `ravi_decision_effect_${at + 1}`,
+            text: {
+              type: "plain_text",
+              text: prefix + option.fullText + (option.recommended ? " · Recomendada" : ""),
+              emoji: false,
+            },
+          });
+        }
+        blocks.push({ type: "actions", block_id: `ravi_decision_action_${at + 1}`, elements: [elements[position++]!] });
+      });
+    }
     blocks.push({
       type: "actions",
       block_id: `ravi_decision_options_${index + 1}`,
-      elements: [
-        // An option whose text the outbound guard changed here gets no button: the click would record text the person
-        // did not see. The private form also omits this effect. The action id keeps the option's
-        // position among all options, so the other buttons still name theirs.
-        ...options.flatMap((option, optionIndex) =>
-          noDirectButtons || option.contentWithheld
-            ? []
-            : [
-                {
-                  type: "button",
-                  action_id: presentation
-                    ? `ravi_private_decision_${optionIndex + 1}`
-                    : slackDecisionOptionActionId(index, optionIndex),
-                  text: { type: "plain_text", text: buttonLabel(option.label, optionIndex), emoji: false },
-                  // Risk outranks the recommendation: a recommended irreversible option is still red.
-                  ...((presentation ? option.risk === "irreversible" : option.needsConfirmation)
-                    ? { style: "danger" }
-                    : option.recommended
-                      ? { style: "primary" }
-                      : {}),
-                  value: presentation
-                    ? `${presentation}:${option.id}`
-                    : encodeSlackDecisionOptionValue({
-                        id: decision.id,
-                        revision: decision.revision,
-                        optionId: option.id,
-                      }),
-                },
-              ],
-        ),
-        {
-          type: "button",
-          action_id: presentation ? "ravi_private_decision" : slackDecisionAnswerActionId(index),
-          text: { type: "plain_text", text: formLabel, emoji: false },
-          value: presentation ?? encodeSlackDecisionAnswerValue(decision),
-        },
-      ],
+      elements: paired ? elements.slice(-1) : elements,
     });
     const notes = [
       ...(decision.questionWithheld
@@ -419,7 +449,7 @@ export function decisionBlocks(
           (option) =>
             `${option.label}: ${RISK_NOTES[option.risk === "irreversible" ? "irreversible" : "unknown"]}, pede confirmação`,
         ),
-      ...options.filter((option) => option.recommended).map((option) => `Recomendada: ${option.label}`),
+      ...options.filter((option) => !paired && option.recommended).map((option) => `Recomendada: ${option.label}`),
     ];
     if (notes.length)
       blocks.push({
@@ -440,6 +470,14 @@ export const SLACK_DECISION_OTHER_ANSWER_LABEL = "Outra resposta…";
  * reference says the client may abbreviate the label from about 30. No visible width is guaranteed.
  */
 export const SLACK_BUTTON_VISIBLE_CHARS = 30;
+
+/** Leave room for "6. " and an ellipsis. Never split a word or invent a verb from the effect. */
+function shortAction(label: string): string {
+  const limit = SLACK_BUTTON_VISIBLE_CHARS - 3;
+  if (label.length <= limit) return label;
+  const space = label.lastIndexOf(" ", limit - 1);
+  return space > 0 ? label.slice(0, space) + "…" : "";
+}
 
 /**
  * Whether two of these button texts may read the same: compared in canonical Unicode form (NFC), whitespace collapsed,

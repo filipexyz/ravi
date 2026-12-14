@@ -38,7 +38,7 @@ function queueWithoutRuntime(dispatcher: RuntimeSessionDispatcher, kind: Kind, s
   } else if (kind === "inFlightStart") {
     internals.inFlightStartPrompts.set(sessionName, prompt);
   } else {
-    internals.deferredAfterTaskStarts.set(sessionName, [prompt]);
+    internals.deferredAfterTaskStarts.set(sessionName, [{ prompt }]);
   }
 }
 
