@@ -2208,9 +2208,22 @@ export class RuntimeSessionDispatcher {
             persistQueuedPrompt(sessionName, prompt, getSessionByName(sessionName), prompt._agentId);
             stashPromptForStartingSession(sessionName, prompt, this.stashedMessages);
           }
+          // The timer records review_deferred itself. A direct arrival can reach the
+          // same wait without ever failing credential selection.
           if (options.credentialResume) throw new ReviewResumeDeferred();
+          const session = getSessionByName(sessionName);
+          if (session) {
+            recordRuntimeTraceEvent({
+              sessionKey: session.sessionKey,
+              sessionName,
+              eventType: "review.start.deferred",
+              eventGroup: "runtime",
+              status: "verification_pending",
+            });
+          } else {
+            log.info("Waiting for review verification", { sessionName, outcome: "review_deferred" });
+          }
           if (!this.credentialWaiter.has(sessionName)) {
-            const session = getSessionByName(sessionName);
             const provider = resolveRequestedRuntimeProvider({
               sessionProviderOverride: session?.runtimeProviderOverride,
               lastUsedProvider: session?.runtimeProvider,

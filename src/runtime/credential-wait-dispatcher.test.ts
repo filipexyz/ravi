@@ -651,6 +651,8 @@ describe("a session whose start finds the credential pool empty", () => {
             throw new Error("read failed");
           };
         await f.send();
+        const deferred = listRecentSessionEventsByType(SESSION_KEY, "review.start.deferred");
+        expect(deferred.map((event) => event.status)).toEqual(scenario === "unread" ? ["verification_pending"] : []);
         if (scenario === "unread") {
           expect(f.start).not.toHaveBeenCalled();
           expect(f.dispatcher.stashedMessages.get("main")).toEqual([f.first]);

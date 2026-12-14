@@ -11,7 +11,9 @@ import { markThreadParentReturn } from "./thread-parent-return.js";
 import { admitThreadAttention } from "./thread-attention-admission.js";
 import { classifyRuntimeSessionStartLane } from "../../runtime/session-pool.js";
 import { classifyTurnProvenance } from "../../runtime/turn-provenance.js";
+import { createQueuedRuntimeUserMessage } from "../../runtime/delivery-queue.js";
 import type { RuntimeLaunchPrompt } from "../../runtime/message-types.js";
+import { buildChannelTurnOrigin, buildSessionRelayTurnOrigin } from "../../runtime/turn-origin.js";
 import type { PublishSessionPromptOptions } from "../../omni/session-stream.js";
 import type { ChannelOutboundJob } from "../outbound-stream.js";
 import { deleteSession, getOrCreateSession, getSession, listSessionSubscriptions } from "../../router/index.js";
@@ -88,7 +90,7 @@ import {
 } from "./thread-lifecycle-store.js";
 import { decodeLiteralLineBreaks } from "./thread-text.js";
 import { reviewThreadKey } from "../../handoffs/review-dispatch.js";
-import { slackThreadRequestIdForKey } from "./thread-request-identity.js";
+import { slackReviewThreadStart, slackThreadRequestIdForKey } from "./thread-request-identity.js";
 import { resetThreadCardStatesForTests } from "../../threads/card-state.js";
 
 let stateDir: string | null = null;
@@ -104,6 +106,33 @@ afterEach(async () => {
 });
 
 describe("Slack thread lifecycle", () => {
+  it("only considers a channel bootstrap for held review admission, even with copied lifecycle metadata", async () => {
+    const fixture = seedPendingCreation({});
+    const prompts: RuntimeLaunchPrompt[] = [];
+    await finalizeSlackThreadCreation(fixture.requestId, {
+      publishPrompt: mock(async (_session: string, payload: Record<string, unknown>) => {
+        prompts.push(payload as unknown as RuntimeLaunchPrompt);
+      }),
+      publishEvent: mock(async () => {}),
+    });
+    expect(prompts).toHaveLength(1);
+    const queued = createQueuedRuntimeUserMessage(prompts[0]!).launchPrompt!;
+    expect(slackReviewThreadStart(queued)).toMatchObject({ requestId: fixture.requestId });
+    for (const origin of [
+      undefined,
+      buildSessionRelayTurnOrigin("execute", { agentId: "main" }),
+      buildChannelTurnOrigin("session.return", { type: "agent", id: "main" }),
+    ]) {
+      expect(slackReviewThreadStart({ ...queued, _turnOrigin: origin })).toBeUndefined();
+    }
+    expect(
+      slackReviewThreadStart({
+        ...queued,
+        _slackThreadLifecycle: { ...queued._slackThreadLifecycle!, eventType: "thread.returned" },
+      }),
+    ).toBeUndefined();
+  });
+
   it("preserves the verified human requester through durable thread bootstrap into Bases authority", async () => {
     const agent = { id: "ravi", cwd: "/tmp/ravi" };
     dbCreateAgent(agent);
