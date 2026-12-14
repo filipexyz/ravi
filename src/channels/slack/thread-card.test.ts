@@ -499,6 +499,13 @@ describe("thread card activity (core projection)", () => {
       queue({ activity: "unknown" }),
       { kind: "unknown" },
     ],
+    // Review B11: an open turn without live data stays unknown even with an eligible supplement.
+    [
+      "open turn without live data and an eligible supplement",
+      { ...base, turn: running },
+      queue({ activity: "unknown" }, { saved: saved({ eligibleSince: 5 }) }),
+      { kind: "unknown" },
+    ],
     [
       "credential hold after a finished turn",
       { ...base, turn: { ...running, completedAt: 20, status: "complete" } },

@@ -344,6 +344,8 @@ moved or lost, including by an order read that times out and comes back) are
 coalesced to at most one rewrite per thread every 5 minutes
 (`THREAD_CARD_COALESCE_MS`). Without live data the card never falls back to the
 previous turn's ending, which would hide a credential hold or a new start.
+Nor does it show Na fila over an open turn whose live read failed: a retained
+item behind a running turn would flap the card with each timed-out read.
 Losing live data, or getting it back, is not a
 transition between activity phases and waits for the same window; a wait,
 decision, reopen or close is always a transition. A thread that was closed and reopened

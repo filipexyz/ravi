@@ -308,3 +308,8 @@ bun run build
       unavailable data and one back to the failure; a supplement the real resume
       classifier still owes after its sibling's turn MUST show Na fila
       (`src/channels/slack/thread-lifecycle.test.ts`).
+- [ ] With an open turn and a supplement the real resume classifier still owes,
+      timed-out and good reads alternating for the whole window MUST make no
+      edit; when the turn ends the root MUST show Na fila at once, keep it on a
+      timed-out read, and leave it when the supplement's resume claims it
+      (`src/channels/slack/thread-lifecycle.test.ts`).

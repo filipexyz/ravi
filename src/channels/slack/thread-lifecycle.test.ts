@@ -1669,6 +1669,125 @@ describe("Slack thread lifecycle", () => {
     expect(last().threadCard?.activity).toEqual({ kind: "idle" });
   });
 
+  it("keeps a running root steady through timed-out reads while the real classifier owes a supplement (review B11)", async () => {
+    const fixture = seedPendingCreation();
+    const t0 = Date.now();
+    let now = t0 + 10_000;
+    const jobs: ChannelOutboundJob[] = [];
+    const deps = {
+      publishPrompt: mock(async () => {}),
+      publishEvent: mock(async () => {}),
+      publishOutbound: mock(async (job: ChannelOutboundJob) => {
+        jobs.push(job);
+      }),
+      now: () => now,
+    };
+    await finalizeSlackThreadCreation(fixture.requestId, deps);
+    const record = getSlackThreadLifecycle(fixture.requestId)!;
+    const sessionName = record.childSessionName!;
+    const sessionKey = record.childSessionKey!;
+    const capacity = {
+      lane: "background" as const,
+      reason: "background_limit",
+      active: 8,
+      reserved: 0,
+      max: 12,
+      backgroundLimit: 8,
+      queuePosition: null,
+      occupants: [],
+      largestConsumer: null,
+    };
+    const save = (prompt: string, occurredAt: number) => {
+      const { item } = preserveRejectedRuntimeStart({
+        key: `runtime-start:${sessionName}:${prompt}`,
+        sessionName,
+        prompt: { prompt },
+        capacity,
+      });
+      getDb().prepare("UPDATE inbox_items SET occurred_at = ? WHERE id = ?").run(occurredAt, item.id);
+      return item;
+    };
+    // A's resume was claimed and its turn is running; B, saved before that claim, is still owed by the classifier.
+    const first = save("primeiro", t0 - 120_000);
+    const second = save("segundo", t0 - 60_000);
+    expect(claimRetainedStart(first.id, ["open"], "resume_claimed")).toBe(true);
+    upsertSessionTurn({
+      turnId: "turn-a",
+      sessionKey,
+      startedAt: t0 + 1_000,
+      updatedAt: t0 + 1_000,
+      status: "running",
+    });
+    recordSessionEvent({
+      turnId: "turn-a",
+      sessionKey,
+      eventType: "adapter.request",
+      eventGroup: "runtime",
+      timestamp: t0 + 1_000,
+      status: "complete",
+    });
+    const running = async () => ({
+      live: {
+        ...emptyLive(),
+        takenAt: now,
+        sessions: [
+          {
+            sessionName,
+            busy: true,
+            activity: "turn" as const,
+            toolName: null,
+            toolSince: null,
+            heldMessages: 0,
+            heldSince: null,
+            lastActivity: now,
+          },
+        ],
+      },
+      liveError: null,
+    });
+    const idle = async () => ({ live: { ...emptyLive(), takenAt: now }, liveError: null });
+    const timedOut = async () => ({ live: null, liveError: "runtime host did not answer within 2000 ms" });
+    const edits = () => jobs.filter((job) => isCardEdit(job));
+    const last = () => cardOf(edits().at(-1)!);
+    // Default retained reader: B's eligibility is classifyRetainedStart's.
+    const refresh = async (snapshot: typeof running | typeof idle | typeof timedOut) => {
+      await refreshSlackThreadCards([sessionKey], false, deps, snapshot);
+      const revision = last().threadCardRevision;
+      if (revision) await deliverCardEdit(revision, async () => "ok");
+    };
+    await refresh(running);
+    expect(last().threadCard?.activity).toEqual({ kind: "running", behind: 0 });
+    const steady = edits().length;
+    // Timed-out and good reads alternate within a minute, then for the whole window.
+    for (let step = 0; step < 10; step += 1) {
+      now += 10_000;
+      await refresh(step % 2 ? running : timedOut);
+    }
+    // Mutant: an eligible supplement checked before the unknown open turn shows "Na fila" and back (2 edits per pair).
+    expect(edits().length).toBe(steady);
+    // A real change is never held by the window: A finishes and B, still owed, shows at once.
+    upsertSessionTurn({
+      turnId: "turn-a",
+      sessionKey,
+      startedAt: t0 + 1_000,
+      updatedAt: now,
+      status: "complete",
+      completedAt: now,
+    });
+    now += 1_000;
+    await refresh(idle);
+    expect(last().threadCard?.activity).toEqual({ kind: "queued" });
+    // A timed-out read after the turn ended keeps B queued (local retained list), no flap to the ending.
+    now += 10_000;
+    await refresh(timedOut);
+    expect(last().threadCard?.activity).toEqual({ kind: "queued" });
+    // Its own resume claims it: it leaves the card.
+    expect(claimRetainedStart(second.id, ["open"], "resume_claimed")).toBe(true);
+    now += 1_000;
+    await refresh(idle);
+    expect(last().threadCard?.activity).toEqual({ kind: "idle" });
+  });
+
   it("stops retrying an edit Slack refused 8 times, and postpones a due root it cannot project", async () => {
     const fixture = seedPendingCreation();
     await finalizeSlackThreadCreation(fixture.requestId, {

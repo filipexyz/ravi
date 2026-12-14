@@ -38,6 +38,11 @@ export function threadCardActivity({
   if (queue.activity === "running" && (!turn?.completedAt || queue.activityDetail === "starting"))
     return { kind: "starting" };
   if (pendingStart) return { kind: "queued" };
+  // An open turn whose live read failed is not known to have stopped: a retained item must not turn it into
+  // "Na fila" for one read and back to running on the next (review B11). Unknown waits out the window.
+  if (queue.activity === "unknown" && turn && turn.completedAt === null) {
+    return { kind: attention ? "attention" : "unknown" };
+  }
   // The retained projection already drops items a resume consumed or superseded: an eligible item is still
   // owed, even when it was saved before the last turn finished (a supplement deferred behind its bootstrap).
   if (saved?.eligible) {
