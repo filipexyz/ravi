@@ -114,6 +114,48 @@ describe("channel-independent task threads", () => {
     );
   });
 
+  it("freezes a channel-free assignment tree without pausing a shared executor, sibling or future assignment", async () => {
+    const { applyWorkControl, isWorkPaused, holdPausedInput, drainReleasedWork } = await import(
+      "../runtime/work-pause.js"
+    );
+    const root = "agent:main:requester";
+    getOrCreateSession(root, "main", stateDir, { name: "requester" });
+    getOrCreateSession("independent", "main", stateDir, { name: "other" });
+    const assign = (sessionName: string, parent = "requester", shared = false) => {
+      const { task } = dbCreateTask({ title: sessionName, instructions: "work" });
+      const key = shared ? "shared-executor" : `agent:worker:thread:${task.threadId}`;
+      getOrCreateSession(key, "worker", stateDir, { name: sessionName });
+      const { assignment } = dbDispatchTask(task.id, { agentId: "worker", sessionName, assignedBySessionName: parent });
+      return { key, task, prompt: prepareTaskDispatch(task, assignment, sessionName) };
+    };
+    const dedicated = assign("dedicated");
+    const shared = assign("shared", "requester", true);
+    const sibling = assign("sibling", "other");
+    const pause = applyWorkControl(root, "owner", "stop", "!pause all");
+    const future = assign("future");
+    expect(pause.stopped).toContain(shared.key);
+    expect(isWorkPaused(dedicated.key)).toBeTrue();
+    expect(holdPausedInput(dedicated.key, dedicated.prompt)).toBeTrue();
+    expect(holdPausedInput(shared.key, shared.prompt)).toBeTrue();
+    expect(holdPausedInput(shared.key, { prompt: "independent" })).toBeFalse();
+    for (const independent of [sibling, future]) {
+      expect(isWorkPaused(independent.key)).toBeFalse();
+      expect(holdPausedInput(independent.key, independent.prompt)).toBeFalse();
+    }
+    expect(isWorkPaused(shared.key)).toBeFalse();
+    expect(count("slack_thread_lifecycle")).toBe(0);
+    const calls: string[] = [];
+    const drain = () =>
+      drainReleasedWork(async (name) => {
+        calls.push(name);
+      });
+    await drain();
+    expect(calls).toEqual([]);
+    applyWorkControl(root, "owner", "resume", `!resume ${pause.id}`);
+    await Promise.all([drain(), drain()]);
+    expect(calls.sort()).toEqual(["dedicated", "shared"]);
+  });
+
   it("preserves an existing executor key across expiry and publication retry", async () => {
     getOrCreateSession("legacy-executor-key", "worker", stateDir, { name: "legacy-worker" });
     const { task } = createTask({ title: "Keep identity", instructions: "Work", profileId: "default" });
@@ -216,6 +258,67 @@ describe("channel-independent task threads", () => {
     });
     expect(calls).toBe(1);
   });
+
+  it("records terminal and stall reports from a paused task without waking the receiving session", async () => {
+    const { applyWorkControl, holdPausedInput, drainReleasedWork } = await import("../runtime/work-pause.js");
+    const { reportTaskEvent, reportTaskStall } = await import("./service.js");
+    const { task, prompt } = fixture();
+    const receiver = "agent:main:receiver";
+    getOrCreateSession(receiver, "main", stateDir, { name: "receiver" });
+    const key = prompt._taskSessionKey!;
+    const pause = applyWorkControl(key, "owner", "pause", "!pause");
+    const event = { id: 1, taskId: task.id, createdAt: 1, sessionName: "offline-work" };
+    await reportTaskStall({ ...task, reportToSessionName: "receiver" }, { ...event, type: "task.stalled" });
+    dbCompleteTask(task.id, { message: "done" });
+    await reportTaskEvent({ ...dbGetTask(task.id)!, reportToSessionName: "receiver" }, { ...event, type: "task.done" });
+    expect(published).toHaveLength(2);
+    for (const payload of published) {
+      expect(payload._taskReportSourceSessionKey).toBe(key);
+      expect(holdPausedInput(receiver, payload)).toBeTrue();
+    }
+    expect(count("work_pause_inputs")).toBe(2);
+    applyWorkControl(key, "owner", "release", `!resume ${pause.id}`);
+    let wakes = 0;
+    await drainReleasedWork(async () => {
+      wakes++;
+    });
+    expect(wakes).toBe(0);
+  });
+
+  it.each(["active", "terminal", "superseded"])(
+    "revalidates late-held assignments without acquiring a second claim, %s",
+    async (state) => {
+      const { applyWorkControl, holdPausedInput, drainReleasedWork } = await import("../runtime/work-pause.js");
+      const { prompt, task, assignment } = fixture();
+      const key = prompt._taskSessionKey!;
+      let id = "";
+      await admitTaskDispatch("offline-work", prompt, async (accepted) => {
+        id = applyWorkControl(key, "owner", "late", "!pause").id!;
+        holdPausedInput(key, accepted, { admitted: true });
+      });
+      expect(execution(assignment.id)).toEqual({ execution_status: "admitted" });
+      if (state === "terminal") dbCompleteTask(task.id, { message: "done while held" });
+      if (state === "superseded")
+        getDb().query("UPDATE task_assignments SET status='superseded' WHERE id=?").run(assignment.id);
+      applyWorkControl(key, "owner", "release", `!resume ${id}`);
+      const runs: RuntimeLaunchPrompt[] = [];
+      const drain = () =>
+        drainReleasedWork(async (name, accepted, admitted) => {
+          expect(admitted).toBeTrue();
+          await admitTaskDispatch(
+            name,
+            accepted,
+            async (frozen) => {
+              runs.push(frozen);
+            },
+            "resume_admitted",
+          );
+        });
+      await Promise.all([drain(), drain()]);
+      expect(runs).toEqual(state === "active" ? [prompt] : []);
+      expect(execution(assignment.id)).toEqual({ execution_status: "admitted" });
+    },
+  );
 
   it("retains a capacity-refused task across restart and admits only its explicit transport resumption", async () => {
     const { prompt, assignment, task } = fixture();

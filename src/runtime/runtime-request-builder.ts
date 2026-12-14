@@ -34,6 +34,7 @@ import { isSessionRelayTurn } from "./turn-origin.js";
 import { buildTurnReplyTarget } from "./turn-reply-target.js";
 import { triggerAuthorityLendsOwner } from "../triggers/authority.js";
 import { resolveAgentSkills } from "./allowed-skills.js";
+import { terminalizePendingChannelMessages } from "./pending-channel-turns.js";
 import type { RuntimeCrashRecoveryCoordinator } from "./crash-recovery.js";
 import {
   createRuntimeMessageGenerator,
@@ -1181,6 +1182,17 @@ async function buildRuntimeStartRequestInternal(
       effortSource: currentTurnRuntimeResolution.sources.effort,
       thinkingSource: currentTurnRuntimeResolution.sources.thinking,
       prompt: input.combinedPrompt,
+      // Bind the journal text before inbox, recovery and signals change the provider prompt.
+      journalText:
+        turnPrompt?.source?.sourceMessageId &&
+        runtimeContext.metadata?.directHumanTurn === true &&
+        input.deliverableMessages.length === 1 &&
+        !firstMessage?.replay &&
+        !firstMessage?.providerCapacityRetry &&
+        !turnPrompt._resumeStashedMessages &&
+        !turnPrompt._daemonRestartResume
+          ? resolvePersistedUserText(turnPrompt)
+          : undefined,
       systemPrompt: systemPromptAppend,
       systemPromptSectionMetadata,
       cwd: sessionCwd,
@@ -1323,6 +1335,7 @@ async function buildRuntimeStartRequestInternal(
     restartNotices: options.restartNotices,
     onCapacityRetryExhausted: options.onCapacityRetryExhausted,
     onCapacityRetryCancelled: options.onCapacityRetryCancelled,
+    onSteeringFold: (older) => terminalizePendingChannelMessages(sessionName, older),
     beforeTurnStart: (input) => {
       stopActiveContextLease?.();
       stopActiveContextLease = undefined;

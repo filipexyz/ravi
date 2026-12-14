@@ -881,6 +881,132 @@ describe("Slack thread lifecycle", () => {
     });
   });
 
+  it("filters paused creations before the page limit", async () => {
+    const { listPendingSlackThreadCreations } = await import("./thread-lifecycle-store.js");
+    const { applyWorkControl } = await import("../../runtime/work-pause.js");
+    const first = seedPendingCreation({ requestId: "paused-one", channelId: "CPAUSE" });
+    const pause = applyWorkControl("ravi-parent", "owner", "hold-creation", "!pause all", Date.now());
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const next = seedPendingCreation({ requestId: "awake-two", channelId: "CNEW" });
+    expect(listPendingSlackThreadCreations({ limit: 1 }).map((r) => r.requestId)).toEqual([next.requestId]);
+    applyWorkControl("ravi-parent", "owner", "release-creation", `!resume ${pause.id}`);
+    expect(listPendingSlackThreadCreations({ limit: 1 }).map((r) => r.requestId)).toEqual([first.requestId]);
+  });
+
+  it.each(["agent:ops:whatsapp:dm", "ravi-parent:thread:author"])(
+    "holds only the initiating tree on a shared surface (%s)",
+    async (initiatorSessionKey) => {
+      const { applyWorkControl, isWorkPaused } = await import("../../runtime/work-pause.js");
+      const { listPendingSlackThreadCreations } = await import("./thread-lifecycle-store.js");
+      const pending = seedPendingCreation({ initiatorSessionKey, requestId: "owned", channelId: "OWN" });
+      const sibling = seedPendingCreation({
+        initiatorSessionKey: "someone-else",
+        requestId: "sibling",
+        channelId: "OTHER",
+      });
+      const db = getDb();
+      const { runThreadMutation } = await import("../../threads/schema-fence.js");
+      runThreadMutation(
+        db,
+        "UPDATE slack_thread_lifecycle SET child_session_key='sibling-child' WHERE request_id=?",
+        sibling.requestId,
+      );
+      const pause = applyWorkControl(initiatorSessionKey, "owner", "pause", "!pause all");
+      expect(listPendingSlackThreadCreations().map((r) => r.requestId)).toEqual([sibling.requestId]);
+      expect((await finalizeSlackThreadCreation(pending.requestId)).status).toBe("ignored");
+      expect(isWorkPaused("sibling-child")).toBeFalse();
+      applyWorkControl(initiatorSessionKey, "owner", "resume", `!resume ${pause.id}`);
+      runThreadMutation(
+        db,
+        "UPDATE slack_thread_lifecycle SET child_session_key='owned-child' WHERE request_id=?",
+        pending.requestId,
+      );
+      applyWorkControl(initiatorSessionKey, "owner", "another", "!pause all");
+      expect(isWorkPaused("owned-child")).toBeTrue();
+      expect(isWorkPaused("sibling-child")).toBeFalse();
+    },
+  );
+
+  it("keeps return, health and review scans moving past full paused pages without marking delivery", async () => {
+    const { runThreadMutation } = await import("../../threads/schema-fence.js");
+    const { applyWorkControl } = await import("../../runtime/work-pause.js");
+    const { listLiveReviewThreadLifecycles, listPendingSlackThreadParentReturns } = await import(
+      "./thread-lifecycle-store.js"
+    );
+    const { listThreadTurnHealthCandidates } = await import("./thread-turn-health-store.js");
+    seedPendingCreation({ requestId: "template" });
+    const db = getDb();
+    db.transaction(() => {
+      for (let i = 0; i <= 200; i++) {
+        const id = "batch-" + String(i).padStart(3, "0");
+        const init = i < 200 ? "paused-author" : "awake";
+        runThreadMutation(
+          db,
+          `INSERT INTO slack_thread_lifecycle
+        (request_id,source,status,parent_session_key,parent_session_name,initiator_session_key,initiator_session_name,
+        account_id,instance_id,platform_chat_id,root_canonical_chat_id,initial_prompt,created_at,updated_at,
+        child_session_key,child_session_name,parent_return_requested)
+        SELECT ?,source,'open',parent_session_key,parent_session_name,?,?,account_id,instance_id,platform_chat_id,
+        root_canonical_chat_id,'Revisão independente: case',?,?,?,?,1 FROM slack_thread_lifecycle WHERE request_id='template'`,
+          id,
+          init,
+          init,
+          i + 1,
+          i + 1,
+          "child" + i,
+          "child" + i,
+        );
+      }
+    })();
+    const returns = () => listPendingSlackThreadParentReturns().map((r) => r.requestId);
+    const reviews = () => listLiveReviewThreadLifecycles().map((r) => r.requestId);
+    expect(returns()).toHaveLength(100);
+    expect(listThreadTurnHealthCandidates()).toHaveLength(100);
+    expect(reviews()).toHaveLength(200);
+    const pause = applyWorkControl("paused-author", "owner", "hold", "!pause all");
+    for (const scan of [returns, listThreadTurnHealthCandidates, reviews]) {
+      expect(scan()).toEqual(["batch-200"]);
+      expect(scan()).toEqual(["batch-200"]);
+    }
+    applyWorkControl("paused-author", "owner", "release", `!resume ${pause.id}`);
+    expect(returns()[0]).toBe("batch-000");
+  });
+
+  it("captures a materialized child when its initiator pauses inside bootstrap publication", async () => {
+    const { applyWorkControl, holdPausedInput, drainReleasedWork, isWorkPaused } = await import(
+      "../../runtime/work-pause.js"
+    );
+    const initiatorSessionKey = "external-initiator";
+    const fixture = seedPendingCreation({ initiatorSessionKey });
+    let pauseId: string | undefined;
+    let target: string | undefined;
+    const result = await finalizeSlackThreadCreation(fixture.requestId, {
+      publishPrompt: async (_name, payload) => {
+        const row = getSlackThreadLifecycle(fixture.requestId)!;
+        target = row.childSessionKey;
+        expect(target).toBeTruthy();
+        expect(row.promptPublishedAt).toBeUndefined();
+        pauseId = applyWorkControl(initiatorSessionKey, "owner", "stop", "!pause all").id;
+        expect(isWorkPaused(target)).toBeTrue();
+        expect(
+          holdPausedInput(target!, payload as unknown as import("../../runtime/message-types.js").RuntimeLaunchPrompt),
+        ).toBeTrue();
+      },
+      publishEvent: async () => {},
+    });
+    expect(result.status).toBe("opened");
+    const delivered: string[] = [];
+    const drain = () =>
+      drainReleasedWork(async (_name, _payload, _admitted, key) => {
+        delivered.push(key);
+      });
+    await drain();
+    expect(delivered).toHaveLength(0);
+    applyWorkControl(initiatorSessionKey, "owner", "release", `!resume ${pauseId}`);
+    await Promise.all([drain(), drain()]);
+    expect(delivered).toEqual([target!]);
+  });
+
   it("rejects completion from an expired creation claim", () => {
     const fixture = seedPendingCreation();
     expect(
@@ -1696,6 +1822,29 @@ describe("Slack thread asked for from a WhatsApp DM", () => {
 
     expect(completionItems()).toHaveLength(1);
     expect(completionItems()[0]!.state).toBe("delivered");
+  });
+
+  it("does not claim a direct completion to a paused external chat, even on a repeat close", async () => {
+    const { applyWorkControl } = await import("../../runtime/work-pause.js");
+    const { child, jobs, dependencies } = await threadAskedByAnotherSession();
+    const pause = applyWorkControl("luis-dm", "owner", "stop", "!pause");
+    const id = "slack-thread:req-1";
+    await closeSlackThread(child, "done", dependencies);
+    const pending = getSlackThreadLifecycle(id)!;
+    expect(pending.parentReturnRequested).toBeTrue();
+    expect(pending.parentEventId).toBeTruthy();
+    await expect(closeSlackThread(child, "done", dependencies)).rejects.toMatchObject({
+      code: "THREAD_PARENT_RETURN_PENDING",
+    });
+    expect(getSlackThreadLifecycle(id)?.parentEventId).toBe(pending.parentEventId);
+    expect(await deliverSlackThreadParentReturn(id, dependencies)).toBeFalse();
+    const completions = () => jobs.filter((job) => textOf(job).includes("slack-thread-completion:"));
+    expect(completions()).toHaveLength(0);
+    expect(getSlackThreadLifecycle(id)?.parentNotifiedAt).toBeUndefined();
+    applyWorkControl("luis-dm", "owner", "release", `!resume ${pause.id}`);
+    expect(await deliverSlackThreadParentReturn(id, dependencies)).toBeTrue();
+    expect(await deliverSlackThreadParentReturn(id, dependencies)).toBeFalse();
+    expect(completions()).toHaveLength(1);
   });
 
   it("retries a completion with the text it first prepared, even after the Slack link got recorded", async () => {
@@ -2643,6 +2792,38 @@ describe("Slack thread orchestration", () => {
     // Without a deadline the publish keeps its fixed attempts.
     await sendSlackThreadMessage({ parentSession: parent, ref: child.name!, message: "Another" }, lostAckDependencies);
     expect(seen[1]?.deadlineAt).toBeUndefined();
+  });
+
+  it("retains a public thread-send once, even when its transport redelivers", async () => {
+    const fixture = seedPendingCreation();
+    const { prompts, dependencies } = capture();
+    await finalizeSlackThreadCreation(fixture.requestId, dependencies);
+    const parent = getSession("ravi-parent")!;
+    const child = getSession(`ravi-parent:thread:${fixture.threadTs}`)!;
+    const { applyWorkControl, holdPausedInput, drainReleasedWork } = await import("../../runtime/work-pause.js");
+    const pause = applyWorkControl(child.sessionKey, "owner", "stop", "!pause");
+    prompts.length = 0;
+    await sendSlackThreadMessage(
+      { parentSession: parent, ref: child.name!, message: "Finish the queued work" },
+      dependencies,
+    );
+    const payload = prompts[0]!.payload as unknown as import("../../runtime/message-types.js").RuntimeLaunchPrompt;
+    for (let n = 0; n < 2; n++)
+      expect(holdPausedInput(child.sessionKey, payload, { receipt: "runtime-start:send" })).toBeTrue();
+    const calls: string[] = [];
+    const drain = () =>
+      drainReleasedWork(async (_name, prompt) => {
+        calls.push(prompt.prompt);
+      });
+    await drain();
+    expect(calls).toHaveLength(0);
+    const senderHold = applyWorkControl(parent.sessionKey, "owner", "sender-stop", "!pause");
+    applyWorkControl(child.sessionKey, "owner", "resume", `!resume ${pause.id}`);
+    await Promise.all([drain(), drain()]);
+    expect(calls).toHaveLength(0);
+    applyWorkControl(parent.sessionKey, "owner", "sender-release", `!resume ${senderHold.id}`);
+    await Promise.all([drain(), drain()]);
+    expect(calls).toEqual([payload.prompt]);
   });
 
   it("makes a repeated thread-send safe: the same key or the same content collapses to one queued instruction", async () => {

@@ -154,3 +154,5 @@ CLI semantics:
 - A chat/list target with no attached session records a skipped run instead of creating a route.
 - `ravi sessions followups list --json` returns pagination-ready machine-readable state.
 - The runner is best-effort and must not prevent daemon startup if a cadence fails.
+
+A run targeting a session under a human work pause (runtime/delivery-queue) MUST stay unleased until release. Changing the pause MUST NOT enable a disabled cadence or change its owner.

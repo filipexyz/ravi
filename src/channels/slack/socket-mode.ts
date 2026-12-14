@@ -18,6 +18,7 @@ import {
   type PlatformIdentity,
 } from "../../contacts.js";
 import { publish } from "../../nats.js";
+import { workControl } from "../../runtime/work-pause.js";
 import { publishSessionPrompt } from "../../omni/session-stream.js";
 import {
   attachChatToSession,
@@ -923,6 +924,17 @@ export class SlackPresenceStack implements NativePresenceDelivery {
       reason: "no_presence_delivery",
     };
   }
+}
+
+// File processing may fail or skip a file. Its caption still isn't a standalone command.
+export function slackWorkControl(
+  message: Pick<SlackNormalizedMessage, "text" | "senderKind" | "files">,
+  isGroup: boolean,
+  invocation: boolean,
+) {
+  return !invocation && !isGroup && message.senderKind === "user" && !message.files.length
+    ? workControl(message.text)
+    : {};
 }
 
 export class SlackSocketModeService {
@@ -3724,6 +3736,7 @@ export class SlackSocketModeService {
           name: sessionName,
         },
         prompt: {
+          ...slackWorkControl(message, isGroup, Boolean(invocation)),
           prompt: formatSlackPrompt(
             { ...message, text: commandExpansion.content ?? promptText },
             processedFiles,

@@ -1,3 +1,4 @@
+import { blockingPause } from "./work-pause.js";
 import { fireAppToolAfterHooks } from "../apps/hooks/tool-after.js";
 import { syncRuntimeSessionGoal } from "./session-goals.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -4935,7 +4936,12 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
                 capacityDecision.delayMs,
                 streaming,
                 options.capacityRetryRuntime?.wait,
-              )) && ownsRuntimeSlot();
+              )) &&
+              ownsRuntimeSlot() &&
+              ownMessages.every(
+                (message) =>
+                  !blockingPause(streaming.sessionKey, message.launchPrompt ?? { prompt: message.message.content }),
+              );
             const budgetExpired =
               (options.capacityRetryRuntime?.now?.() ?? Date.now()) - capacityDecision.state.startedAt >=
               PROVIDER_CAPACITY_MAX_ELAPSED_MS;
