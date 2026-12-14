@@ -1331,7 +1331,14 @@ export class RuntimeSessionDispatcher {
       }
       const deferred = this.deferredAfterTaskStarts.get(name);
       if (deferred) {
-        const remaining = deferred.filter((prompt) => !holdPausedInput(key, prompt, { admitted: true }));
+        // A restart entry carries its own atoms. Hold them as the stash does, never the wake alone.
+        const remaining = deferred.flatMap((start) => {
+          if (!start.restartMessages) return holdPausedInput(key, start.prompt, { admitted: true }) ? [] : [start];
+          const kept = start.restartMessages.filter(
+            (message) => !holdPausedAtom(key, message, !!message.clientMessageId),
+          );
+          return kept.length ? [{ ...start, restartMessages: kept }] : [];
+        });
         if (remaining.length) this.deferredAfterTaskStarts.set(name, remaining);
         else this.deferredAfterTaskStarts.delete(name);
       }

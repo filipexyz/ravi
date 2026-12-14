@@ -2633,8 +2633,8 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       openHandoff({ childSessionKey: child, parentSessionKey: root, kind: "instruction", now: 1 });
       const stop = () => applyWorkControl(root, "owner", "stop", "!pause all", 100).stopped!;
       const old = { prompt: "old" };
-      dispatcher.deferredAfterTaskStarts.set("desk", [old]);
-      dispatcher.deferredAfterTaskStarts.set("secondary", [old]);
+      dispatcher.deferredAfterTaskStarts.set("desk", [{ prompt: old }]);
+      dispatcher.deferredAfterTaskStarts.set("secondary", [{ prompt: old }]);
       getDb().exec(
         "CREATE TRIGGER fail_hold BEFORE INSERT ON work_pause_inputs WHEN NEW.session_key='agent:main:secondary' BEGIN SELECT RAISE(ABORT,'hold failed'); END",
       );
@@ -2663,7 +2663,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       };
       dispatcher.handlePromptWithDebounce("desk", old, 60000);
       dispatcher.handlePromptWithDebounce("desk", fresh, 60000);
-      dispatcher.deferredAfterTaskStarts.set("desk", [old, fresh]);
+      dispatcher.deferredAfterTaskStarts.set("desk", [{ prompt: old }, { prompt: fresh }]);
       const atom = createQueuedRuntimeUserMessage(fresh);
       dispatcher.stashedMessages.set("desk", [createQueuedRuntimeUserMessage(old), atom]);
       const live = createActiveSession({
@@ -2676,7 +2676,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       dispatcher.streamingSessions.set("desk", live);
       dispatcher.stopPausedWork(stop());
       expect(dispatcher.deferredAfterTaskStarts.has("secondary")).toBeFalse();
-      expect(dispatcher.deferredAfterTaskStarts.get("desk")).toEqual([fresh]);
+      expect(dispatcher.deferredAfterTaskStarts.get("desk")).toEqual([{ prompt: fresh }]);
       expect(dispatcher.debounceStates.get("desk")?.messages).toEqual([fresh]);
       expect(dispatcher.stashedMessages.get("desk")).toEqual([atom]);
       expect(live.pendingMessages).toEqual([atom]);
