@@ -310,8 +310,9 @@ bun run build
       (`src/channels/slack/thread-lifecycle.test.ts`).
 - [ ] With an open turn and a supplement the real resume classifier still owes,
       timed-out and good reads alternating for the whole window MUST make no
-      edit; when the turn ends the root MUST show Na fila at once, keep it on a
-      timed-out read, and leave it when the supplement's resume claims it
+      edit; when the turn ends a live read MUST show Na fila at once, a timed-out
+      read MUST leave the card unchanged, and the root MUST leave Na fila when
+      the supplement's resume claims it
       (`src/channels/slack/thread-lifecycle.test.ts`).
 - [ ] A wait card the wait rule claims while the sweep awaits its snapshot MUST
       keep its own 2-minute retry; the sweep postpones only the revision it
@@ -341,3 +342,11 @@ bun run build
       alternation for an hour MUST rewrite at most 12 times, only between the
       live phase and unknown (`src/channels/slack/thread-lifecycle.test.ts`,
       review B12).
+- [ ] Losing and getting back the live read, with nothing else changing, MUST
+      never project a concrete phase: across turn health (attention or normal),
+      retained item (eligible or absent) and turn (none, open, finished,
+      failed), a read without live data MUST project unknown and a live read its
+      live phase (`src/channels/slack/thread-card.test.ts`); a finished turn
+      needing attention with an owed supplement MUST make no edit through 290 s
+      of alternating reads (`src/channels/slack/thread-lifecycle.test.ts`,
+      round 13 B1).

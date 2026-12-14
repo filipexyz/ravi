@@ -531,6 +531,56 @@ describe("thread card activity (core projection)", () => {
     );
   });
 
+  /**
+   * Round 13 B1: losing and getting back the live read, with nothing else changing, never yields a concrete phase.
+   * Every combination of turn health (attention or normal), retained item (eligible or absent) and turn (none,
+   * open, finished, failed) projects its live phase on a live read and "unknown" without one, whatever the health.
+   */
+  describe("live read lost or present, across health, retained item and turn (round 13 B1)", () => {
+    const turns = {
+      none: null,
+      open: running,
+      finished: { ...running, completedAt: 20, status: "complete" },
+      failed: { ...running, completedAt: 20, status: "failed" },
+    } as const;
+    const live = (turn: keyof typeof turns) =>
+      turn === "open" ? { activity: "running", activityDetail: "turn" } : { activity: "idle" };
+    // The live phase, by the documented precedence: a running turn, then the queue, then the turn's ending/health.
+    const expectedLive = (turn: keyof typeof turns, attention: boolean, eligible: boolean): string => {
+      if (turn === "open") return attention ? "attention" : "running";
+      if (eligible) return "queued";
+      if (turn === "failed") return "failed";
+      if (attention) return "attention";
+      return turn === "finished" ? "idle" : "starting";
+    };
+    const cases = (Object.keys(turns) as (keyof typeof turns)[]).flatMap((turn) =>
+      [false, true].flatMap((attention) =>
+        [false, true].map(
+          (eligible) =>
+            [
+              `${turn} turn, ${attention ? "attention" : "normal"}, ${eligible ? "eligible item" : "no item"}`,
+              turn,
+              attention,
+              eligible,
+            ] as const,
+        ),
+      ),
+    );
+    it.each(cases)("%s", (_name, turn, attention, eligible) => {
+      const requests = eligible ? { saved: saved({ count: 2 }) } : {};
+      const observe = (overrides: Record<string, unknown>): string =>
+        threadCardActivity({
+          ...base,
+          turn: turns[turn],
+          attention,
+          queue: queue(overrides, requests),
+        } as Parameters<typeof threadCardActivity>[0]).kind;
+      expect(observe(live(turn))).toBe(expectedLive(turn, attention, eligible));
+      // Mutant: deciding "attention" (or "Na fila", or the ending) without live data flaps with the live phase.
+      expect(observe({ activity: "unknown" })).toBe("unknown");
+    });
+  });
+
   it("keeps a subtext when nobody is named and no runtime is set", () => {
     const card = buildSlackThreadCard("Investigar", { status: "open", activity: { kind: "starting" } });
     validateSlackBlockKitMessage(card);

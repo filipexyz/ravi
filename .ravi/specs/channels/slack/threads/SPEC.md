@@ -326,7 +326,7 @@ or reserving capacity does not prove execution. Show the title, the activity
 subtitle, a short brief, then the requester and runtime.
 Classic blocks and the accessible message text MUST agree with the visible state.
 
-Use the core session queue projection and the current child binding. Show
+Use the core session queue projection and the current child binding. On a live read, show
 Na fila for a pending start or eligible saved refusal, even one saved before the
 last turn finished: eligibility is the resume's, never the clock's. A place MUST refer only
 to a single initial request in a complete, unambiguous retained lane pass.
@@ -349,7 +349,7 @@ coalesced to at most one rewrite per thread every 5 minutes
 the running turn, a held credential and a new start are invisible, so the
 local retained list and the stored turns alone show neither Na fila (over an
 open turn or over a credential hold) nor the previous turn's ending. A read
-without live data projects unknown.
+without live data projects unknown, whatever the turn health.
 Losing live data, or getting it back, is not a
 transition between activity phases and waits for the same window; a wait,
 decision, reopen or close is always a transition. A thread that was closed and reopened

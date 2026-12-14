@@ -7,6 +7,7 @@ import {
 } from "./thread-card-store.js";
 import { THREAD_AUTOCLOSE_CARD_NOTE } from "../../threads/autoclose.js";
 import { isThreadCardRefreshHint, refreshSlackThreadCards } from "./thread-lifecycle.js";
+import { saveThreadTurnHealth } from "./thread-turn-health-store.js";
 import type { SessionQueueLiveSnapshot } from "../../runtime/session-queue-state.js";
 import { acceptSlackThreadRoot } from "./thread-root.js";
 import { peekLocalInboxItem, recordLocalInboxSystemEvent } from "../../inbox/local-db.js";
@@ -1963,7 +1964,13 @@ describe("Slack thread lifecycle", () => {
       name: string;
       kind: string;
       /** Saves the retained items and turns for this state; returns the live read of the steady state. */
-      setup: (ctx: { sessionName: string; sessionKey: string; t0: number; now: () => number }) => () => Live;
+      setup: (ctx: {
+        requestId: string;
+        sessionName: string;
+        sessionKey: string;
+        t0: number;
+        now: () => number;
+      }) => () => Live;
       /** A real change read live, and the phase it must show at once. */
       change: {
         apply: (ctx: { sessionName: string; sessionKey: string; t0: number; now: () => number }) => () => Live;
@@ -2087,7 +2094,52 @@ describe("Slack thread lifecycle", () => {
           kind: "queued",
         },
       },
+      {
+        // Round 13 B1: a finished turn that needs attention and an owed supplement. Read live: "Na fila" (the
+        // supplement comes first). Mutant: "attention" on a timed-out read edits on every read.
+        name: "finished turn needing attention with an owed supplement (round 13 B1)",
+        kind: "queued",
+        setup: ({ requestId, sessionName, sessionKey, t0, now }) => {
+          const first = save(sessionName, "primeiro", t0 - 120_000);
+          supplement = save(sessionName, "segundo", t0 - 60_000).id;
+          expect(claimRetainedStart(first.id, ["open"], "resume_claimed")).toBe(true);
+          upsertSessionTurn({
+            turnId: "turn-a",
+            sessionKey,
+            startedAt: t0 + 1_000,
+            updatedAt: t0 + 5_000,
+            status: "failed",
+            completedAt: t0 + 5_000,
+          });
+          recordSessionEvent({
+            turnId: "turn-a",
+            sessionKey,
+            eventType: "adapter.request",
+            eventGroup: "runtime",
+            timestamp: t0 + 1_000,
+            status: "complete",
+          });
+          saveThreadTurnHealth(requestId, {
+            turnId: "turn-a",
+            state: "attention",
+            reason: "failed",
+            since: t0 + 5_000,
+            lastSignalAt: null,
+            checkedAt: t0 + 5_000,
+          });
+          return idleRead(now);
+        },
+        // Its own resume claims the supplement: read live, the failure of the finished turn shows at once.
+        change: {
+          apply: ({ now }) => {
+            expect(claimRetainedStart(supplement, ["open"], "resume_claimed")).toBe(true);
+            return idleRead(now);
+          },
+          kind: "failed",
+        },
+      },
     ];
+    let supplement = "";
 
     it.each(rows.map((row) => [row.name, row] as const))("%s", async (_name, row) => {
       const fixture = seedPendingCreation();
@@ -2119,7 +2171,7 @@ describe("Slack thread lifecycle", () => {
         }
       };
 
-      const steady = row.setup({ sessionName, sessionKey, t0, now });
+      const steady = row.setup({ requestId: fixture.requestId, sessionName, sessionKey, t0, now });
       await refresh(steady);
       expect(edits().map(kindOf)).toEqual([row.kind]);
       // Inside the window: good and timed-out reads alternate every 10 s up to 290 s. Mutant: deriving "Na fila" from
