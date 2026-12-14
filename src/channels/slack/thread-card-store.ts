@@ -18,6 +18,22 @@ export const THREAD_CARD_COALESCE_MS = 5 * 60_000;
  */
 const NON_TRANSITION_PHASES = new Set(["unknown"]);
 const NON_TRANSITION_KEYS = new Set([...NON_TRANSITION_PHASES].map(digest));
+/**
+ * The activity phases (ThreadCardActivity kinds, plus "ranked"). Only these wait out the window after an
+ * unavailable snapshot; a wait, a decision, a reopen or a close is always a transition and always rewrites.
+ */
+const ACTIVITY_PHASES = new Set([
+  "queued",
+  "ranked",
+  "starting",
+  "running",
+  "credential",
+  "idle",
+  "interrupted",
+  "failed",
+  "attention",
+  "unknown",
+]);
 /** An edit Slack keeps refusing (deleted root, archived channel) stops being retried. */
 const MAX_ATTEMPTS = 8;
 
@@ -59,8 +75,8 @@ export function claimCardEdit(
   }
   const transition =
     row?.phase_key !== phaseKey &&
-    !NON_TRANSITION_PHASES.has(phase) &&
-    !(row && NON_TRANSITION_KEYS.has(row.phase_key));
+    (!ACTIVITY_PHASES.has(phase) ||
+      (!NON_TRANSITION_PHASES.has(phase) && !(row && NON_TRANSITION_KEYS.has(row.phase_key))));
   if (!retry && row && !transition && now - row.claimed_at < THREAD_CARD_COALESCE_MS) return null;
   const attempts = retry ? row.attempts + 1 : 1;
   const retryAt = now + Math.min(3_600_000, 120_000 * 2 ** Math.min(attempts - 1, 5));

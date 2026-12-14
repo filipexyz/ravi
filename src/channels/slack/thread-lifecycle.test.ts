@@ -744,6 +744,44 @@ describe("Slack thread lifecycle", () => {
     );
   });
 
+  it("shows a wait at once even right after the card showed unavailable live data", async () => {
+    const fixture = seedPendingCreation();
+    const jobs: ChannelOutboundJob[] = [];
+    let now = Date.now() + 120_000;
+    const deps = {
+      publishPrompt: mock(async () => {}),
+      publishEvent: mock(async () => {}),
+      publishOutbound: mock(async (job: ChannelOutboundJob) => {
+        jobs.push(job);
+      }),
+      now: () => now,
+    };
+    await finalizeSlackThreadCreation(fixture.requestId, deps);
+    const record = getSlackThreadLifecycle(fixture.requestId)!;
+    await refreshSlackThreadCards(
+      [record.childSessionKey!],
+      false,
+      deps,
+      async () => ({ live: null, liveError: "timeout" }),
+      emptyRetained,
+    );
+    const unknown = jobs.filter((job) => isCardEdit(job)).at(-1)!;
+    expect(cardOf(unknown).threadCard?.activity).toEqual({ kind: "unknown" });
+    await deliverCardEdit(cardOf(unknown).threadCardRevision!, async () => "ok");
+    // A minute later a wait starts: a real transition is never swallowed by the window.
+    now += 60_000;
+    expect(
+      await updateSlackThreadCard(
+        getSlackThreadLifecycle(fixture.requestId)!,
+        { status: "waiting", waitingOn: "revisão", note: "abc1234" },
+        deps,
+      ),
+    ).toBe(true);
+    const wait = jobs.filter((job) => isCardEdit(job)).at(-1)!;
+    expect(wait).not.toBe(unknown);
+    expect(cardOf(wait).threadCard).toMatchObject({ status: "waiting", waitingOn: "revisão" });
+  });
+
   it.each([
     ["after a confirmed open revision", true],
     ["for a root with no revision yet", false],

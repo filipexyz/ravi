@@ -303,7 +303,8 @@ only on a phase transition (queued, ranked, starting, running, waiting, finished
 turn, failure, closed). Changes inside a phase (held-message count, position)
 are coalesced to at most one rewrite per thread every 5 minutes
 (`THREAD_CARD_COALESCE_MS`). Losing live data, or getting it back, is not a
-transition and waits for the same window. A thread that was closed and reopened
+transition between activity phases and waits for the same window; a wait,
+decision, reopen or close is always a transition. A thread that was closed and reopened
 never shows a place: its retained item may be a follow-up, not the bootstrap.
 The wait rule is the only writer of a wait; the activity refresh re-reads the
 wait at the claim and leaves a waiting root alone. Persist a revision per

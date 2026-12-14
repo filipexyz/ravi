@@ -7,9 +7,9 @@
  * instead. On live cards the subtitle is the measured phase, the body a short
  * brief, and the footer holds metadata. Slack rejecting `card` falls back to the
  * same content as classic blocks. When the summary leaves part of the brief
- * out, the full brief goes as the first reply inside the thread. Report, close and reopen re-render the
- * card in place (`chat.update`) with the new status and the latest progress or
- * result.
+ * out, the full brief goes as the first reply inside the thread. Phase changes, waits, close and reopen
+ * re-render the card in place (`chat.update`); a report or other progress never does (it stays in the
+ * thread).
  *
  * Everything shown comes from text that passes the outbound Knowledge guard:
  * the brief (`text`), the card note (`threadCard.note`) and each decision's
