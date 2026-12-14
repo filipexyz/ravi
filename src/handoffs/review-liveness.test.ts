@@ -501,6 +501,21 @@ describe("review liveness reconciliation (full cycle with a fake provider)", () 
     expect(w.log.notices[0]).toContain("smoke");
   });
 
+  it("a pause while the stop is in flight prevents both replacement and retirement", async () => {
+    const dead = record();
+    const w = world([dead], { [dead.requestId]: evidence() });
+    let paused = false;
+    w.ports.paused = () => paused;
+    const stop = w.ports.stop;
+    w.ports.stop = async (row) => {
+      await stop(row);
+      paused = true;
+    };
+    await reconcileReviewLiveness(w.ports);
+    expect(w.log.order).toEqual([`stop:${dead.requestId}`]);
+    expect(w.log.notices).toHaveLength(0);
+  });
+
   it("the replaced reviewer is stopped first, then the fallback opens, then the old thread closes: never two running", async () => {
     const dead = record();
     const w = world([dead], { [dead.requestId]: evidence() });

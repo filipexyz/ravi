@@ -96,7 +96,7 @@ export function openHandoff(input: {
   callerContextId?: string | null;
   decisionId?: string | null;
   /** Record the wait already handled (for example a review the runtime dispatched itself). */
-  closedReason?: string | null;
+  closedReason?: string | null | (() => string | null);
   now: number;
 }): { handoff: Handoff; superseded: Handoff[] } {
   const id = input.id ?? newHandoffId();
@@ -105,6 +105,8 @@ export function openHandoff(input: {
   return executeWrite(
     getDb(),
     (db) => {
+      // Evaluate changing evidence after BEGIN IMMEDIATE, in the transaction that records the wait.
+      const closedReason = typeof input.closedReason === "function" ? input.closedReason() : input.closedReason;
       const previous = (
         db
           .prepare("SELECT * FROM session_handoffs WHERE child_session_key = ? AND status = 'open'")
@@ -127,10 +129,10 @@ export function openHandoff(input: {
         ref,
         note,
         input.callerContextId ?? null,
-        input.closedReason ? "acknowledged" : "open",
+        closedReason ? "acknowledged" : "open",
         input.now,
-        input.closedReason ? input.now : null,
-        input.closedReason ?? null,
+        closedReason ? input.now : null,
+        closedReason ?? null,
         input.now,
         input.decisionId ?? null,
       );

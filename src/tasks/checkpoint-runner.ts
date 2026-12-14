@@ -243,7 +243,7 @@ export class TaskCheckpointRunner {
           }
 
           reminders += 1;
-          await publishTaskAssigneePrompt(missed.task, target, {
+          await publishTaskAssigneePrompt(missed.task, target, "checkpoint", {
             prompt: buildTaskCheckpointReminderPrompt(missed.task, {
               ...missed.assignment,
               checkpointOverdueCount: missed.assignment.checkpointOverdueCount ?? missed.missedCount,

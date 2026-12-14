@@ -1,3 +1,4 @@
+import { redactSecretsInText } from "../cli/redaction.js";
 import { createHash } from "node:crypto";
 import {
   errorDiagnostic,
@@ -294,6 +295,20 @@ export function redactJson(value: unknown): RedactionResult<JsonValue> {
 
 export function stableStringifyJson(value: unknown): string {
   return JSON.stringify(toJsonValue(value));
+}
+
+// Do not bind or return something the host would need to redact. Diagnostic
+// normalization also removes ordinary bracketed message headers, so use the
+// text redactors here and reject credential assignments even outside JSON.
+export function safeJournalField(value: string): boolean {
+  const assignment =
+    /\b(?:password|passwd|api[_-]?key|token|secret|authorization|cookie|credential|context[_-]?key)["']?\s*[:=]|-----BEGIN [A-Z ]*PRIVATE KEY-----|:\/\/[^\s/]+:[^\s/]+@/i;
+  return (
+    !value.includes("rctx_") &&
+    !assignment.test(value) &&
+    !redactText(value).redacted &&
+    redactSecretsInText(value) === value
+  );
 }
 
 export function sha256Text(value: string): string {

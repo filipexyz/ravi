@@ -209,7 +209,7 @@ export function resolveRuntimeSessionIdentity(options: {
     throw new DecisionError("DECISION_ORIGIN_MISMATCH", "The waiting session changed before runtime launch.");
   }
   if (
-    options.prompt._taskAssignmentId &&
+    (options.prompt._taskAssignmentId || options.prompt._taskAssigneeInput) &&
     (!sessionEntry ||
       sessionEntry.sessionKey !== options.prompt._taskSessionKey ||
       sessionEntry.agentId !== options.prompt._agentId)
@@ -232,13 +232,17 @@ export function resolveRuntimeSessionIdentity(options: {
     routerConfig.defaultAgent;
   const agent =
     routerConfig.agents[agentId] ??
-    (options.prompt._decisionDeliveryId || options.prompt._taskAssignmentId || isThreadAttentionPrompt(options.prompt)
+    (options.prompt._decisionDeliveryId ||
+    options.prompt._taskAssignmentId ||
+    options.prompt._taskAssigneeInput ||
+    isThreadAttentionPrompt(options.prompt)
       ? undefined
       : routerConfig.agents[routerConfig.defaultAgent]);
 
   if (!agent) {
     if (options.prompt._decisionDeliveryId) throw new DecisionDispatchRejectedError();
-    if (options.prompt._taskAssignmentId) throw new Error("Task assignment agent is unavailable");
+    if (options.prompt._taskAssignmentId || options.prompt._taskAssigneeInput)
+      throw new Error("Task assignment agent is unavailable");
     if (isThreadAttentionPrompt(options.prompt)) throw new Error("Thread attention agent is unavailable");
     log.error("No agent found", { sessionName: options.sessionName, agentId });
     return null;

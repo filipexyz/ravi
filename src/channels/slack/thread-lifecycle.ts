@@ -1,3 +1,4 @@
+import { isWorkPaused, isPendingWorkPaused } from "../../runtime/work-pause.js";
 import { threadAgentBeyondSnapshot } from "../../permissions/source/thread-agent.js";
 import { decisionHeadline } from "../../decisions/question.js";
 import { parsePullRequestRef, reviewGithubRead } from "../../handoffs/review-dispatch.js";
@@ -87,6 +88,7 @@ import {
 import { type HandoffPullTarget, isPlainShaWait, prKey } from "../../handoffs/pr-lifecycle.js";
 import { acknowledgeChildHandoffs, sessionDisplayName } from "../../handoffs/service.js";
 import {
+  bindSlackThreadCreation,
   claimSlackThreadCreation,
   claimSlackThreadParentReturn,
   closeSlackThreadLifecycle,
@@ -303,16 +305,37 @@ export async function handleSlackThreadCreationDelivery(
   return finalizeSlackThreadCreation(requestId, dependencies);
 }
 
+function threadWorkPaused(record: SlackThreadLifecycleRecord): boolean {
+  return (
+    isWorkPaused(record.childSessionKey) ||
+    isPendingWorkPaused(record.parentSessionKey, record.createdAt) ||
+    (!!record.initiatorSessionKey && isPendingWorkPaused(record.initiatorSessionKey, record.createdAt))
+  );
+}
+
 export async function finalizeSlackThreadCreation(
   requestId: string,
   dependencies: SlackThreadLifecycleDependencies = DEFAULT_DEPENDENCIES,
 ): Promise<FinalizeSlackThreadCreationResult> {
+  const pending = getSlackThreadLifecycle(requestId);
+  if (pending && threadWorkPaused(pending)) return { status: "ignored", requestId };
   const claimId = randomUUID();
   const record = claimSlackThreadCreation({ requestId, claimId });
   if (!record) return { status: "ignored", requestId };
 
   try {
     const materialized = materializeSlackThreadChild(record);
+    const binding = {
+      requestId: record.requestId,
+      claimId,
+      childSessionKey: materialized.childSessionKey,
+      childSessionName: materialized.childSessionName,
+      threadCanonicalChatId: materialized.threadCanonicalChatId,
+    };
+    if (!bindSlackThreadCreation(binding)) {
+      releaseSlackThreadCreationClaim({ requestId, claimId, failureReason: "Creation deferred before bootstrap" });
+      return { status: "ignored", requestId };
+    }
     // An automation run's thread starts with the run's own launch (its job's or trigger's
     // authority envelope), never the agent's bootstrap turn. Handed back until its publish is
     // confirmed (a retried creation still starts the run; the stable message id keeps it to one).
@@ -356,13 +379,7 @@ export async function finalizeSlackThreadCreation(
         },
         dependencies.publishPrompt,
       );
-    const completed = completeSlackThreadCreation({
-      requestId: record.requestId,
-      claimId,
-      childSessionKey: materialized.childSessionKey,
-      childSessionName: materialized.childSessionName,
-      threadCanonicalChatId: materialized.threadCanonicalChatId,
-    });
+    const completed = completeSlackThreadCreation(binding);
     await dependencies
       .publishEvent(SLACK_THREAD_CREATED_TOPIC, buildSlackThreadCreatedEvent(completed, materialized.agentId))
       .catch((error) => {
@@ -415,6 +432,7 @@ export async function reconcileSlackThreadLifecycle(
   }
 
   for (const record of listPendingSlackThreadParentReturns()) {
+    if (threadWorkPaused(record)) continue;
     try {
       const delivered = await deliverSlackThreadParentReturn(record.requestId, dependencies);
       if (delivered) parentReturns++;
@@ -458,10 +476,13 @@ export async function buildReviewLivenessPorts(
   const minutes = readReviewLivenessMinutes();
   // A title alone does not make a manually opened thread a runtime review.
   const listLive = () =>
-    listLiveReviewThreadLifecycles().filter(
-      (record) =>
-        reviewThreadKind(record.initialPrompt) === "smoke" || isRuntimeReviewRecord(record, slackThreadRequestIdForKey),
-    );
+    listLiveReviewThreadLifecycles()
+      .filter((record) => !threadWorkPaused(record))
+      .filter(
+        (record) =>
+          reviewThreadKind(record.initialPrompt) === "smoke" ||
+          isRuntimeReviewRecord(record, slackThreadRequestIdForKey),
+      );
   const records = listLive();
   // At most one host request per pass, only when a first turn could be overdue. Refresh the rows after I/O:
   // a turn, verdict or close may have arrived while the host answered.
@@ -482,6 +503,7 @@ export async function buildReviewLivenessPorts(
   return {
     now: () => checkedAt,
     minutes,
+    paused: (record) => threadWorkPaused(record),
     listLive: queue ? listLive : () => records,
     readEvidence: (record) => {
       const child = record.childSessionKey;
@@ -691,7 +713,7 @@ async function reconcileThreadTurnHealth(dependencies: SlackThreadLifecycleDepen
     const now = dependencies.now?.() ?? Date.now();
     try {
       const record = getSlackThreadLifecycle(requestId);
-      if (!record) continue;
+      if (!record || threadWorkPaused(record)) continue;
       saveThreadTurnHealth(requestId, observeThreadTurn(record, now));
       // A thread that delivered and waits on nothing closes before the rules that chase open threads look at it.
       try {
