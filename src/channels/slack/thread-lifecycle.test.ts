@@ -1526,6 +1526,51 @@ describe("Slack thread lifecycle", () => {
     expect(isCardEditPending(fixture.requestId, "wait")).toBe(true);
   });
 
+  it("never postpones a wait revision the wait rule claims while the sweep awaits its snapshot (CodeRabbit 4920076913)", async () => {
+    const fixture = seedPendingCreation();
+    let now = Date.now();
+    const deps = {
+      publishPrompt: mock(async () => {}),
+      publishEvent: mock(async () => {}),
+      publishOutbound: mock(async () => {}),
+      now: () => now,
+    };
+    await finalizeSlackThreadCreation(fixture.requestId, deps);
+    const record = getSlackThreadLifecycle(fixture.requestId)!;
+    // An activity revision is due: the sweep selects it.
+    expect(claimCardEdit(record, "owed", "running", now)).not.toBeNull();
+    now += 120_000;
+    expect(dueCardRetries(now)).toContain(fixture.requestId);
+    const waitState = JSON.stringify({ status: "waiting", waitingOn: "CI", note: "filipexyz/ravi#9103" });
+    let waitClaimedAt = 0;
+    await refreshSlackThreadCards(
+      [],
+      true,
+      deps,
+      async () => {
+        // While the sweep awaits its snapshot, a wait starts and the wait rule claims its card.
+        dbCreateTrigger({
+          name: "gh-follow:filipexyz/ravi#9103",
+          topic: "ravi.watch.github.>",
+          message: "follow",
+          replySession: record.childSessionName!,
+        });
+        waitClaimedAt = now;
+        expect(
+          claimCardEdit(getSlackThreadLifecycle(fixture.requestId)!, "wait", "wait", now, waitState, true),
+        ).not.toBeNull();
+        return { live: { ...emptyLive(), takenAt: now }, liveError: null };
+      },
+      emptyRetained,
+    );
+    const row = getDb()
+      .query("SELECT retry_at FROM slack_thread_card_updates WHERE request_id=?")
+      .get(fixture.requestId) as { retry_at: number };
+    // Mutant: postponing by request id moves the wait rule's retry from 2 to 10 minutes.
+    expect(row.retry_at).toBe(waitClaimedAt + 120_000);
+    expect(isCardEditPending(fixture.requestId, "wait")).toBe(true);
+  });
+
   it("lets a due root skipped on a stale batch yield its slot for a minute (CodeRabbit 4919927142)", async () => {
     const fixture = seedPendingCreation();
     let now = Date.now();

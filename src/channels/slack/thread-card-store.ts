@@ -176,27 +176,37 @@ export function deferCardEdit(revision: Revision, until: number): void {
 }
 
 /** A due root this pass could not project (binding changed, bridge): look again later, not every sweep. */
-export function postponeCardEdit(requestId: string, until: number): void {
+/**
+ * A due root this pass could not project (binding changed, bridge, stale batch): look again later, not every
+ * sweep. Fenced by the revision the sweep selected, so a revision claimed meanwhile (a wait the wait rule just
+ * took over, a close) keeps its own deadline.
+ */
+export function postponeCardEdit(requestId: string, revision: string, until: number): void {
   executeWrite(
     getDb(),
     (db) =>
       db
-        .query("UPDATE slack_thread_card_updates SET retry_at=? WHERE request_id=? AND retry_at<=?")
-        .run(until, requestId, until),
+        .query("UPDATE slack_thread_card_updates SET retry_at=? WHERE request_id=? AND revision=? AND retry_at<=?")
+        .run(until, requestId, revision, until),
     { label: "thread-card-postpone" },
   );
 }
 
-export function dueCardRetries(now: number): string[] {
-  return (
+/** The due revisions, by root: the sweep postpones only the revision it selected. */
+export function dueCardRevisions(now: number): Map<string, string> {
+  return new Map(
     (
       getDb()
         // A wait card belongs to the wait rule, which retries it itself: the sweep never selects nor postpones it.
-        .query(`SELECT request_id FROM slack_thread_card_updates WHERE retry_at<=?
-        AND COALESCE(json_extract(card_state,'$.status'),'')<>'waiting' ORDER BY retry_at LIMIT 20`)
-        .all(now) as { request_id: string }[]
-    ).map((row) => row.request_id)
+        .query(`SELECT request_id, revision FROM slack_thread_card_updates WHERE retry_at<=?
+          AND COALESCE(json_extract(card_state,'$.status'),'')<>'waiting' ORDER BY retry_at LIMIT 20`)
+        .all(now) as { request_id: string; revision: string }[]
+    ).map((row) => [row.request_id, row.revision]),
   );
+}
+
+export function dueCardRetries(now: number): string[] {
+  return [...dueCardRevisions(now).keys()];
 }
 
 /** The earliest time Slack allows another call of this scope, durable across a runner restart. */

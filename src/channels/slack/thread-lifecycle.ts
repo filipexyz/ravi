@@ -3,7 +3,7 @@ import { threadCardActivity } from "../../threads/card-activity.js";
 import { deriveQueueStatesForSessions } from "../../runtime/session-queue-read.js";
 import {
   claimCardEdit,
-  dueCardRetries,
+  dueCardRevisions,
   isCardEditPending,
   markCardDue,
   postponeCardEdit,
@@ -2873,7 +2873,8 @@ export async function refreshSlackThreadCards(
 ): Promise<void> {
   if (!dependencies.publishOutbound) return;
   const now = () => dependencies.now?.() ?? Date.now();
-  const retries = new Set(sweep ? dueCardRetries(now()) : []);
+  const due = sweep ? dueCardRevisions(now()) : new Map<string, string>();
+  const retries = new Set(due.keys());
   // Due roots first: an ordinary refresh never takes the batch from an owed edit.
   const ids = new Set(sweep ? [...retries, ...listThreadTurnHealthCandidates()] : []);
   for (const key of keys) {
@@ -2882,7 +2883,8 @@ export async function refreshSlackThreadCards(
   }
   // A due root this pass cannot project is looked at again later, not on every sweep.
   const skip = (id: string) => {
-    if (retries.has(id)) postponeCardEdit(id, now() + 600_000);
+    const revision = due.get(id);
+    if (revision) postponeCardEdit(id, revision, now() + 600_000);
   };
   const candidates = [];
   for (const id of ids) {
@@ -2962,7 +2964,8 @@ export async function refreshSlackThreadCards(
       // Discard a batch overtaken by a new physical turn or delayed by outbound backpressure.
       if (live.live && (now() - live.live.takenAt > 10_000 || (turn?.startedAt ?? 0) > live.live.takenAt)) {
         // A due root skipped on a stale batch yields its slot for a minute instead of refilling every sweep.
-        if (retries.has(current.requestId)) postponeCardEdit(current.requestId, now() + 60_000);
+        const revision = due.get(current.requestId);
+        if (revision) postponeCardEdit(current.requestId, revision, now() + 60_000);
         continue;
       }
       const activity = threadCardActivity({

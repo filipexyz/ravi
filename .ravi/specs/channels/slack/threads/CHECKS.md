@@ -313,3 +313,6 @@ bun run build
       edit; when the turn ends the root MUST show Na fila at once, keep it on a
       timed-out read, and leave it when the supplement's resume claims it
       (`src/channels/slack/thread-lifecycle.test.ts`).
+- [ ] A wait card the wait rule claims while the sweep awaits its snapshot MUST
+      keep its own 2-minute retry; the sweep postpones only the revision it
+      selected (`src/channels/slack/thread-lifecycle.test.ts`).
