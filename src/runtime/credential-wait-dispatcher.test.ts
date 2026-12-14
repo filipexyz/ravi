@@ -639,6 +639,7 @@ describe("a session whose start finds the credential pool empty", () => {
     "crash",
     "tool",
     "background",
+    "tool result",
     "unmanaged",
     "broker",
     "no window",
@@ -670,6 +671,7 @@ describe("a session whose start finds the credential pool empty", () => {
       onTurnComplete: null,
       lastActivity: Date.now(),
       toolRunning: mode === "tool",
+      toolResultDeliveryPending: mode === "tool result",
       pendingAbort: mode === "abort",
       currentTurnPendingIds: mode === "pending ids" ? ["pending"] : [],
       currentCrashRecoveryAttemptId: mode === "crash" ? "in-flight" : undefined,
@@ -733,19 +735,38 @@ describe("a session whose start finds the credential pool empty", () => {
         expect(live.abortController.signal.aborted).toBe(true);
         expect(dispatcher.streamingSessions.has(name)).toBe(false);
         expect(start).toHaveBeenCalledTimes(1);
-        expect(start.mock.calls[0]?.[1]).toMatchObject({ prompt: prompt.prompt, source: SOURCE });
+        const restart = start.mock.calls[0]?.[1];
+        expect(restart).toMatchObject({ source: SOURCE, deliveryBarrier: "after_response" });
+        expect(restart?.prompt.split("\n").at(-1)).toBe(prompt.prompt);
         expect(quotaEpisode(quotaOwner)?.first_slot).toBe(id);
       } else {
         if (mode.endsWith("during preflight")) expect(plan).toHaveBeenCalledTimes(1);
         if (mode === "no window") expect(plan).not.toHaveBeenCalled();
+        if (
+          [
+            "approval",
+            "approval during preflight",
+            "pending ids",
+            "abort",
+            "crash",
+            "background",
+            "tool result",
+          ].includes(mode)
+        ) {
+          // Run the delayed recovery decision against the same live state.
+          await dispatcher["recoverIdleGapSession"](name, live, SESSION_KEY);
+        }
         expect(dispatcher.streamingSessions.get(name)).toBe(live);
         expect(live.abortController.signal.aborted).toBe(false);
         expect(interrupt).not.toHaveBeenCalled();
         expect(start).not.toHaveBeenCalled();
-        expect(live.pendingMessages.map((m) => m.message.content)).toEqual([prompt.prompt]);
+        expect(live.pendingMessages.map((m) => String(m.message.content).split("\n").at(-1))).toEqual([prompt.prompt]);
         expect(quotaEpisode(quotaOwner)).toBeNull();
       }
     } finally {
+      // A queued idle fixture has no consumer. Never let its recovery timer
+      // launch a new provider against the next test's isolated database.
+      if (live.idleGapRecoveryTimer) clearTimeout(live.idleGapRecoveryTimer);
       dispatcher.stopPoolReclaimer();
     }
   });
@@ -758,7 +779,9 @@ describe("a session whose start finds the credential pool empty", () => {
       expect(heldQuotaNotice(SESSION_KEY, "first-turn")).toBeUndefined();
       await dispatcher.handlePromptImmediate("main", { prompt: "kept", source: SOURCE });
       expect(dispatcher.credentialWaiter.has("main")).toBe(true);
-      expect(dispatcher.stashedMessages.get("main")?.map((m) => m.message.content)).toEqual(["kept"]);
+      expect(dispatcher.stashedMessages.get("main")?.map((m) => String(m.message.content).split("\n").at(-1))).toEqual([
+        "kept",
+      ]);
       expect(quotaEpisode(quotaOwner)).toMatchObject({ episode: episode.episode, held: 1, provider_reset: reset });
       expect(heldQuotaNotice(SESSION_KEY, "first-turn")?.text).toContain(
         new Date(reset).toISOString().slice(0, 16).replace("T", " ") + " UTC",

@@ -4060,6 +4060,22 @@ export class RuntimeSessionDispatcher {
       return;
     }
 
+    // An idle-gap callback can follow the protected queue path above. A
+    // missing consumer cannot authorize retiring work pinned to this handle.
+    const slot = current.currentRuntimeCredential;
+    if (
+      slot &&
+      slot.authMethod !== "model-broker" &&
+      activeQuotaWindow(slot.credentialId) &&
+      (current.pendingAbort ||
+        current.currentTurnPendingIds?.length ||
+        current.currentCrashRecoveryAttemptId ||
+        current.toolResultDeliveryPending ||
+        hasProcessBoundBackgroundWork(current) ||
+        turnHasOpenApprovalRequest(sessionName, current))
+    )
+      return;
+
     const restartPrompt = buildStashedRestartPrompt(current.pendingMessages);
     if (!restartPrompt) {
       return;
