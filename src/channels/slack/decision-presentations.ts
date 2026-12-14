@@ -3,7 +3,7 @@ import { isSlackHumanUserId, listOwnedPlatformIdentities } from "../../contacts.
 import { decisionCardDecisions } from "../../decisions/card-view.js";
 import { isInstallationOwner } from "../../decisions/org-tag.js";
 import { resolveDecisionThread } from "../../decisions/service.js";
-import { decisionAttribution, getDecision } from "../../decisions/store.js";
+import { decisionAttribution, decisionRetirement, getDecision } from "../../decisions/store.js";
 import type { Decision } from "../../decisions/types.js";
 import { type EgressGuardContext, guardEgressText, readChatEgressPolicy } from "../../knowledge/egress/guard.js";
 import type { OwnerHomeDecisions } from "../../ops/owner-home.js";
@@ -31,7 +31,7 @@ interface Presentation {
   conversation: string | null;
   message_id: string | null;
   editable: number;
-  /** Null when even the question was withheld. Never persist the rendered content. */
+  /** Only editable DMs store this list. Null there means the question was withheld. */
   visible_option_ids: string | null;
   attempts: number;
   account_id: string | null;
@@ -192,13 +192,26 @@ function retiredRevision(decision: Decision, row: Presentation) {
 function privateStatus(decision: Decision): string {
   const when =
     new Date(decision.answeredAt ?? decision.updatedAt).toISOString().slice(0, 16).replace("T", " ") + " UTC";
-  if (decision.status === "superseded") return "Substituída sem resposta\n" + when;
+  const retired = decisionRetirement(decision);
+  if (retired) {
+    const status = {
+      acknowledged: "Reconhecida sem resposta",
+      closed: "Encerrada sem resposta",
+      replaced: "Substituída sem resposta",
+    };
+    return status[retired] + "\n" + when;
+  }
   const attribution = decisionAttribution(decision);
   const model = attribution?.model ? " (" + attribution.model + ")" : "";
   const who = {
     owner_card: "Você respondeu pelo cartão",
     ravi: "Ravi" + model + " respondeu por conta própria",
-    ravi_recorded: "Ravi" + model + " registrou sua resposta por mensagem",
+    ravi_recorded:
+      "Ravi" +
+      model +
+      (attribution?.sourceExtent === "whole"
+        ? " registrou sua mensagem completa"
+        : " registrou um trecho da sua mensagem"),
     operator: "Resposta do operador local",
   };
   return (attribution ? who[attribution.kind] : "Autoria não registrada") + "\n" + when;
@@ -520,6 +533,9 @@ export function privateDecisionClick(envelope: SlackSocketEnvelope, scope: Scope
   if (current && (row.state !== "sent" || !verified)) return null;
   const showReceipt =
     (answered || retiredRevision(d, row)) && verified && (row.state === "sent" || row.state === "closed");
+  // A stale tap can outlive both the original policy and the DM edit. Check the saved conversation again.
+  if (showReceipt && ((row.editable && !row.visible_option_ids) || !visibleDecisionContent(d, row.conversation)))
+    return { unavailable: true as const, triggerId: payload.trigger_id };
   return {
     answered: answered && showReceipt,
     receiptStatus: showReceipt ? privateStatus(d) : null,

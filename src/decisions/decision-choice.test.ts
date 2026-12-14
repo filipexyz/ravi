@@ -551,6 +551,28 @@ describe("a decision wait's question", () => {
     }
   });
 
+  it("refuses a literal recommendation for the other action only on new waits", () => {
+    const input = (text: string) =>
+      JSON.stringify({
+        question: "Quando enviar?",
+        options: [
+          { id: "hoje", label: "Enviar hoje" },
+          { id: "amanha", label: "Manter amanhã", fullText: "Manter amanhã às 9h" },
+        ],
+        recommendation: { text, optionId: "hoje" },
+      });
+    for (const text of ["Manter amanhã", "Manter amanhã às 9h"]) {
+      expect(() => decisionWaitQuestion({ report: "x", choiceJson: input(text) })).toThrow("recommendation.text");
+      const historic = parseDecisionChoice(input(text));
+      expect(readStoredDecisionChoice(serializeDecisionChoice(historic))).toEqual(historic);
+    }
+    for (const text of ["Enviar hoje", "Manter amanhã atrasaria a entrega"]) {
+      const wait = decisionWaitQuestion({ report: "x", choiceJson: input(text) });
+      expect(wait.choice?.recommendation).toEqual({ text, optionId: "hoje" });
+      expect(wait.text.endsWith("Recomendação: " + text)).toBe(true);
+    }
+  });
+
   it("--options: a long choice is cut at a whole grapheme on the button and kept whole", () => {
     const cut = (prefix: string, tail: string) => {
       const full = `${prefix}${tail}`;
@@ -584,6 +606,9 @@ describe("a decision wait's question", () => {
     expect(decisionWaitQuestion({ report: "x", ask: "Faço?", options: [`${seventy}b`, "sim"] }).choice).toBeNull();
     const wide = `a${"\u0301".repeat(70)}`;
     expect(wide.length).toBe(71);
+    expect(() => decisionWaitQuestion({ report: "x", ask: "Faço?", options: [wide, "sim"], recommend: "sim" })).toThrow(
+      "omit --recommend or use --choice-json",
+    );
     expect(decisionWaitQuestion({ report: "x", ask: "Faço?", options: [wide, "sim"] })).toEqual({
       text: `Faço?\nOpções:\n- ${wide}\n- sim`,
       choice: null,

@@ -26,6 +26,8 @@ export interface DecisionScope {
 export interface DecisionAttribution {
   kind: "owner_card" | "ravi" | "ravi_recorded" | "operator";
   model: string | null;
+  /** Only for a verified message relayed by the parent. */
+  sourceExtent?: "whole" | "excerpt";
 }
 
 export interface Decision {

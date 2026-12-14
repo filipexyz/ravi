@@ -9666,13 +9666,14 @@ export class SessionCommands {
     optionsText?: string,
     @Option({
       flags: "--recommend <recommendation>",
-      description: "With --awaiting decision and --ask: what this thread recommends",
+      description:
+        "With --awaiting decision and --ask, copy the exact text of one unique option when there are two or more choices. If a label cannot fit, omit --recommend or use --choice-json with short labels.",
     })
     recommend?: string,
     @Option({
       flags: "--choice-json <json>",
       description:
-        'With --awaiting decision, instead of --ask/--options/--recommend: the structured choice (same rules as decisions ask --choice-json, except that a decision a report opens records risk "none" as "unknown": the owner always confirms). Example: {"kind":"single","question":"Faço o deploy hoje?","options":[{"id":"hoje","label":"Sim, hoje","fullText":"Sim, hoje às 22h","risk":"irreversible"},{"id":"esperar","label":"Esperar","risk":"none"}],"recommendation":{"text":"Esperar a revisão","optionId":"esperar"}}',
+        'With --awaiting decision, use instead of --ask/--options/--recommend. A recommendation requires optionId. Its text may explain the choice but cannot name a different option verbatim. Risk "none" becomes "unknown" so the owner always confirms. Example: {"kind":"single","question":"Faço o deploy hoje?","options":[{"id":"hoje","label":"Sim, hoje","fullText":"Sim, hoje às 22h","risk":"irreversible"},{"id":"esperar","label":"Esperar","risk":"none"}],"recommendation":{"text":"Esperar a revisão","optionId":"esperar"}}',
     })
     choiceJson?: string,
   ) {

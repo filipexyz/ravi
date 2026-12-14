@@ -833,7 +833,14 @@ export async function answerDecision(
         : null;
     const kind =
       role === "owner_card" ? "owner_card" : role === "operator" ? "operator" : source ? "ravi_recorded" : "ravi";
-    const answered = answerDecisionRecord(id, text, provenance, scope, chosen?.option.id ?? null, { kind, model });
+    // Compare with the full verified message before the stored citation is truncated.
+    const answered = answerDecisionRecord(id, text, provenance, scope, chosen?.option.id ?? null, {
+      kind,
+      model,
+      ...(kind === "ravi_recorded" && source
+        ? { sourceExtent: normalizeForQuote(source.text) === normalizeForQuote(text) ? "whole" : "excerpt" }
+        : {}),
+    });
     finish();
     const { record, chat } = requireDecisionThread(current.origin);
     const deliveryId = `decision:${id}:answer:${answered.revision}`;
