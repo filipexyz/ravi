@@ -1,0 +1,158 @@
+import { describe, expect, it } from "bun:test";
+import {
+  backgroundWakeMessageId,
+  publishBackgroundWake,
+  type BackgroundWakeMeta,
+  type BackgroundWorkHolder,
+} from "./background-work.js";
+import { ClaudeBackgroundTasks } from "./claude-background-tasks.js";
+import { watchNativeTasks } from "./native-task-watch.js";
+import { classifyTurnProvenance } from "./turn-provenance.js";
+
+function harness(sessionName = "thread") {
+  const holder: BackgroundWorkHolder = {};
+  const deliveries: { target: string; prompt: string; meta: BackgroundWakeMeta }[] = [];
+  const records: string[] = [];
+  const timers: { fire: () => void; delay: number }[] = [];
+  let current = true;
+  let active = true;
+  const monitor = watchNativeTasks({
+    holder,
+    sessionName,
+    sessionKey: "key-" + sessionName,
+    now: () => 1000,
+    current: () => current,
+    active: () => active,
+    parent: (key) => (key === "key-" + sessionName ? "parent" : undefined),
+    schedule: (fire, delay) => {
+      timers.push({ fire, delay });
+      return setTimeout(() => {}, 10_000_000);
+    },
+    record: (observation) => records.push(observation.kind),
+    wake: (target, prompt, meta) => deliveries.push({ target, prompt, meta }),
+  });
+  const stream = new ClaudeBackgroundTasks(monitor.observe);
+  function raw(subtype: string, id: string, extra: Record<string, unknown> = {}, detached = true) {
+    stream.observe(
+      { type: "provider.raw", rawEvent: { type: "system", subtype, task_id: id, ...extra } },
+      detached,
+      1000,
+    );
+  }
+  function start(id: string, timeout: number, run = id) {
+    stream.observe(
+      { type: "tool.started", toolUse: { id: "tool-" + run, name: "Monitor", input: { timeout_ms: timeout } } },
+      false,
+      1000,
+    );
+    raw("task_started", id, { tool_use_id: "tool-" + run, run_id: run }, false);
+  }
+  return {
+    holder,
+    deliveries,
+    records,
+    timers,
+    monitor,
+    stream,
+    raw,
+    start,
+    idle: () => {
+      active = false;
+    },
+    replace: () => {
+      current = false;
+    },
+  };
+}
+
+describe("provider background wake", () => {
+  it("ten-minute monitor settles before its deadline even with an open stream", () => {
+    const h = harness();
+    h.start("first", 600000);
+    h.idle();
+    h.raw("task_updated", "first", { patch: { status: "running" } });
+    h.raw("background_tasks_changed", "first", { tasks: [] });
+    expect(h.deliveries).toHaveLength(0);
+    expect(h.timers[0]?.delay).toBe(600000);
+    h.raw("task_updated", "first", { patch: { status: "completed" } });
+    h.timers[0]!.fire(); // The deadline races the rich notification.
+    h.raw("task_notification", "first", { status: "completed", summary: "done", output_file: "file" });
+    h.raw("task_notification", "first", { status: "completed" });
+    h.timers[0]!.fire();
+    expect(h.records).toEqual(["started", "finished"]);
+    expect(h.deliveries).toHaveLength(1);
+    expect(h.deliveries[0]!.prompt).toContain("done");
+    expect(h.holder.pendingBackgroundTasks?.size).toBe(0);
+  });
+
+  it("five-minute silence warns child and parent once, a late result is separate and queued after the active turn", async () => {
+    const h = harness();
+    h.start("second", 300000);
+    h.start("second", 300000);
+    h.raw("task_notification", "second", { status: "unknown" });
+    expect(h.timers.map((t) => t.delay)).toEqual([300000]);
+    h.timers[0]!.fire();
+    h.timers[0]!.fire();
+    expect(h.deliveries.map((d) => d.target)).toEqual(["thread", "parent"]);
+    expect(h.holder.pendingBackgroundTasks?.size).toBe(1);
+    for (const d of h.deliveries) expect(d.prompt).toContain("sem confirmação");
+    await Promise.all([1, 2].map(async () => h.raw("task_notification", "second", { status: "stopped" })));
+    expect(h.records).toEqual(["started", "overdue", "finished"]);
+    expect(h.deliveries[2]!.prompt).toContain("stopped");
+    const ids = new Set<string>();
+    for (const { target, prompt, meta } of h.deliveries) {
+      const messageId = backgroundWakeMessageId(target, meta);
+      await publishBackgroundWake(
+        target,
+        prompt,
+        meta,
+        async (_, payload, options) => {
+          expect(payload.deliveryBarrier).toBe("after_response");
+          expect(payload).not.toHaveProperty("source");
+          expect(classifyTurnProvenance({ prompt: payload }).origin).toBe("background");
+          ids.add(options!.messageId!);
+        },
+        { messageId },
+      );
+    }
+    expect(ids.size).toBe(3);
+  });
+
+  it("terminal patch alone settles once, foreign runs and stale timers cannot settle a new run", () => {
+    const h = harness();
+    h.start("a", 500, "1");
+    h.start("b", 400);
+    h.raw("task_updated", "a", { patch: { status: "failed" } });
+    h.stream.flushPatches();
+    h.start("a", 500, "2");
+    h.raw("task_notification", "a", { run_id: "1", status: "completed" });
+    h.timers[0]!.fire();
+    expect(h.deliveries.map((d) => d.meta.taskIds)).toEqual([["a"]]);
+    expect(h.holder.pendingBackgroundTasks?.size).toBe(2);
+    h.raw("task_notification", "a", { run_id: "2", status: "completed" });
+    h.raw("task_notification", "b", { status: "completed" }, false);
+    expect(h.deliveries).toHaveLength(2);
+    expect(h.deliveries[0]!.meta.instanceId).not.toBe(h.deliveries[1]!.meta.instanceId);
+    expect(h.holder.pendingBackgroundTasks?.size).toBe(0);
+  });
+
+  it("isolates equal task ids per session, cancels on close, ignores replay and a replaced owner", () => {
+    const a = harness("a"),
+      b = harness("b"),
+      c = harness("c");
+    for (const h of [a, b, c]) h.start("same", 500);
+    a.timers[0]!.fire();
+    b.timers[0]!.fire();
+    expect(a.deliveries[1]!.meta.instanceId).not.toBe(b.deliveries[1]!.meta.instanceId);
+    b.monitor.close();
+    c.replace();
+    c.timers[0]!.fire();
+    for (const h of [a, b, c]) h.raw("task_notification", "same", { status: "completed" });
+    expect(a.deliveries).toHaveLength(3);
+    expect(b.deliveries).toHaveLength(2);
+    expect(c.deliveries).toHaveLength(0);
+    const resumed = harness("a");
+    resumed.raw("task_notification", "same", { status: "stopped" }, false);
+    expect(resumed.records).toEqual([]);
+  });
+});

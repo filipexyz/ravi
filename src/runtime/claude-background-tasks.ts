@@ -1,0 +1,109 @@
+import type {
+  NativeBackgroundTask,
+  NativeBackgroundTaskObservation,
+  NativeBackgroundTaskStatus,
+} from "./background-work.js";
+import type { RuntimeEvent } from "./types.js";
+
+/** One query owns exactly the tasks it saw start. Never adopt a replay on resume. */
+export class ClaudeBackgroundTasks {
+  private readonly timeouts = new Map<string, number>();
+  private readonly open = new Map<string, NativeBackgroundTask>();
+  private readonly seen = new Set<string>();
+  private readonly patches = new Map<
+    string,
+    { timer: ReturnType<typeof setTimeout>; status: NativeBackgroundTaskStatus }
+  >();
+
+  constructor(private readonly emit: (signal: NativeBackgroundTaskObservation) => void) {}
+
+  get pending() {
+    return this.open.size > 0;
+  }
+
+  observe(event: RuntimeEvent, detached: boolean, now = Date.now()): void {
+    if (!detached && event.type === "tool.started") {
+      const { id, name, input } = event.toolUse;
+      const args = input as Record<string, unknown> | undefined;
+      const timeout = name === "Monitor" ? args?.timeout_ms : name === "Bash" ? args?.timeout : undefined;
+      if (typeof timeout === "number" && Number.isSafeInteger(timeout) && timeout > 0 && timeout <= 2_147_483_647) {
+        this.timeouts.set(id, timeout);
+      }
+      return;
+    }
+    if (event.type !== "provider.raw") return;
+    const raw = event.rawEvent;
+    if (raw.type !== "system" || typeof raw.task_id !== "string" || !raw.task_id) return;
+    const taskId = raw.task_id;
+    const runId = typeof raw.run_id === "string" ? raw.run_id : undefined;
+    const toolUseId = typeof raw.tool_use_id === "string" ? raw.tool_use_id : undefined;
+    if (
+      !detached &&
+      raw.subtype === "task_started" &&
+      !raw.skip_transcript &&
+      (!raw.ambient || (toolUseId && this.timeouts.has(toolUseId)))
+    ) {
+      const instance = JSON.stringify([taskId, runId ?? toolUseId]);
+      if (this.seen.has(instance) || this.open.has(taskId)) return;
+      this.seen.add(instance);
+      const timeout = toolUseId && this.timeouts.get(toolUseId);
+      const task: NativeBackgroundTask = {
+        taskId,
+        runId,
+        toolUseId,
+        startedAt: now,
+        ...(timeout ? { deadlineAt: now + timeout } : {}),
+        ...(typeof raw.description === "string" ? { description: raw.description } : {}),
+        ...(typeof raw.task_type === "string" ? { taskType: raw.task_type } : {}),
+      };
+      this.open.set(taskId, task);
+      this.emit({ kind: "started", task });
+      return;
+    }
+    const task = this.open.get(taskId);
+    if (
+      !task ||
+      (runId && task.runId && runId !== task.runId) ||
+      (toolUseId && task.toolUseId && toolUseId !== task.toolUseId)
+    )
+      return;
+    if (raw.subtype === "task_notification") {
+      const status = raw.status;
+      if (status !== "completed" && status !== "failed" && status !== "stopped" && status !== "killed") return;
+      this.finish(task, status, detached, raw);
+    } else if (raw.subtype === "task_updated") {
+      const status = (raw.patch as { status?: unknown } | undefined)?.status;
+      if ((status !== "completed" && status !== "failed" && status !== "killed") || this.patches.has(taskId)) return;
+      // Prefer the rich notification. A terminal patch is itself proof even if
+      // the notification never arrives. A missing level snapshot is not.
+      this.emit({ kind: "settling", task });
+      const timer = setTimeout(() => this.finish(task, status, detached), 250);
+      timer.unref?.();
+      this.patches.set(taskId, { timer, status });
+    }
+  }
+
+  private finish(
+    task: NativeBackgroundTask,
+    status: NativeBackgroundTaskStatus,
+    detached: boolean,
+    raw?: Record<string, unknown>,
+  ) {
+    if (this.open.get(task.taskId) !== task) return;
+    this.open.delete(task.taskId);
+    clearTimeout(this.patches.get(task.taskId)?.timer);
+    this.patches.delete(task.taskId);
+    this.emit({
+      kind: "finished",
+      task,
+      status,
+      detached,
+      ...(typeof raw?.summary === "string" ? { summary: raw.summary } : {}),
+      ...(typeof raw?.output_file === "string" ? { outputFile: raw.output_file } : {}),
+    });
+  }
+
+  flushPatches() {
+    for (const [id, { status }] of this.patches) this.finish(this.open.get(id)!, status, true);
+  }
+}

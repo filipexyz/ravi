@@ -74,6 +74,8 @@
 
 ## Background Tasks Across Restarts
 
+- `native-task-watch.test.ts` checks 600 s and 300 s declarations, duplicate starts, a terminal patch racing the deadline, silence, late completion, overlapping tasks, replaced handles and equal ids in different sessions. Removing the pending identity check, clearing on silence, or dropping the parent notice must fail.
+- `delivery-queue.test.ts` checks both task wakes behind an active turn, one successor and an empty queue on return to idle. `background-work.test.ts` covers publish retry and the separate jobs runner. `restart-background-tasks.test.ts` covers a later run after a finished one with the same id, including a prior deadline notice.
 - A task left open by the previous process wakes its session once at boot, with `background_task.lost` recorded; the next boot does not repeat it (`restart-background-tasks.test.ts`).
 - Finished tasks, tasks started by the current boot and tasks older than the background task TTL are not reported; a session the restart already wakes is skipped; a failed publish leaves the task for the next boot.
 

@@ -2,6 +2,7 @@
 
 ## Required Tests
 
+- In `claude-provider.test.ts`, hold a Monitor stream open across the next prompt. The prompt resumes the same session before the hold releases. Exactly one detached terminal signal crosses the boundary, and neither the autonomous answer nor an extra result reaches the host. Keep the leading-notification and spontaneous-turn tests green. These are SDK doubles, not an external process probe.
 - SSH and NATS spawn factories strip both SDK encodings of local plugin paths
   and setting sources, preserving following model/effort/output arguments;
   verify with `bun test src/remote-spawn.test.ts src/remote-spawn-nats.test.ts`.

@@ -42,7 +42,7 @@ mock.module("@anthropic-ai/claude-agent-sdk", () => ({
           await queryGate;
         }
         for (const message of messages) {
-          yield message;
+          yield await message;
         }
       },
     };
@@ -513,6 +513,59 @@ describe("createClaudeRuntimeProvider", () => {
     expect(findEventsByType(events, "turn.complete")).toEqual([
       expect.objectContaining({ providerSessionId: "claude-session-recovered" }),
     ]);
+  });
+
+  it("releases the prompt queue before a Monitor exits and forwards only its terminal signal", async () => {
+    let finish!: (msg: unknown) => void;
+    const gate = new Promise((resolve) => {
+      finish = resolve;
+    });
+    const result = { type: "result", subtype: "success", session_id: "same-session", usage: zeroUsage };
+    nextMessages = [
+      {
+        type: "assistant",
+        message: { content: [{ type: "tool_use", id: "tool", name: "Monitor", input: { timeout_ms: 300000 } }] },
+      },
+      { type: "system", subtype: "task_started", tool_use_id: "tool", task_id: "a" },
+      result,
+      gate,
+      { type: "assistant", message: { content: [{ type: "text", text: "spurious" }] } },
+      result,
+    ];
+    const session = createClaudeRuntimeProvider().startSession(
+      makeStartRequest(
+        (async function* () {
+          for (const content of ["start", "queued"]) {
+            yield {
+              type: "user" as const,
+              message: { role: "user" as const, content },
+              session_id: "",
+              parent_tool_use_id: null,
+            };
+            nextMessages = [{ type: "assistant", message: { content: [{ type: "text", text: "reply" }] } }, result];
+          }
+        })(),
+      ),
+    );
+    const signals: unknown[] = [];
+    session.observeBackgroundTasks!((signal) => signals.push(signal));
+    const events = collectEvents(session.events);
+    try {
+      await waitFor(() => queryCalls.length === 2);
+      expect(queryCalls[1]?.options.resume).toBe("same-session");
+      expect(queryCloseCalls).toBe(0);
+      expect(signals).toHaveLength(1);
+    } finally {
+      finish({ type: "system", subtype: "task_notification", task_id: "a", status: "completed", summary: "ok" });
+    }
+    await waitFor(() => signals.length === 2);
+    expect(signals[1]).toMatchObject({ kind: "finished", detached: true, status: "completed", summary: "ok" });
+    const output = await events;
+    expect(findEventsByType(output, "turn.complete")).toHaveLength(2);
+    expect(findEventsByType(output, "assistant.message").map((event) => event.text)).toEqual(["reply"]);
+    expect(queryCloseCalls).toBe(1);
+    await session.close?.();
+    expect(queryCloseCalls).toBe(1);
   });
 
   it("drops the turn Claude Code starts by itself after the prompt's result and runs the next prompt", async () => {

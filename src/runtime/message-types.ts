@@ -320,7 +320,7 @@ export interface PromptMessage {
    * A wake the runtime itself sends when a native background task of the session finished or was lost
    * (`publishBackgroundWake`). No person wrote it: its turn is `background`, never `unknown`.
    */
-  _backgroundTask?: { kind: "native_task_finished" | "native_task_lost"; taskIds: string[] };
+  _backgroundTask?: import("./background-work.js").BackgroundWakeMeta;
   /**
    * The wake the jobs runner sends when a detached job of the session ended (`defaultNotifySession`). No person
    * wrote it: its turn is `background`, never `unknown`.

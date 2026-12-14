@@ -756,6 +756,10 @@ export interface RuntimeProviderLimitRejection {
 }
 
 export interface RuntimeSessionHandle {
+  /** Out-of-turn task signals never count as progress of the next turn. */
+  observeBackgroundTasks?(
+    listener: (signal: import("./background-work.js").NativeBackgroundTaskObservation) => void,
+  ): void;
   provider: RuntimeProviderId;
   events: AsyncIterable<RuntimeEvent>;
   skillVisibility?: RuntimeSkillVisibilitySnapshot;

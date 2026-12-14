@@ -1,3 +1,5 @@
+import { publishBackgroundWake } from "./background-work.js";
+import { buildLiveSessionQueueEntry } from "./session-queue-snapshot.js";
 import { dbBlockTask, dbCompleteTask, dbCreateTask, dbDispatchTask } from "../tasks/task-db.js";
 import { createIsolatedRaviState, cleanupIsolatedRaviState } from "../test/ravi-state.js";
 import { describe, expect, it } from "bun:test";
@@ -58,6 +60,41 @@ function makeStreamingSession(overrides: Partial<RuntimeHostStreamingSession> = 
     ...overrides,
   };
 }
+
+describe("native task delivery behind a turn", () => {
+  for (const kind of ["native_task_finished", "native_task_overdue"] as const) {
+    it(`delivers ${kind} once without interrupting or retaining the previous input`, async () => {
+      const session = makeStreamingSession({
+        pendingMessages: [createQueuedRuntimeUserMessage({ prompt: "original" })],
+      });
+      const sessionName = "native-task-queue";
+      const generator = createRuntimeMessageGenerator({ sessionName, session, stashedMessages: new Map() });
+      expect((await generator.next()).value).toMatchObject({ message: { content: "original" } });
+      await publishBackgroundWake(sessionName, "notice", { kind, taskIds: ["a"] }, async (name, payload) => {
+        const notice = createQueuedRuntimeUserMessage({ ...payload, prompt: String(payload.prompt) });
+        expect(
+          shouldInterruptRuntimeForIncoming(name, session, getRuntimePromptDeliveryBarrier(notice.launchPrompt!))
+            .interrupt,
+        ).toBe(false);
+        session.pendingMessages.push(notice);
+      });
+      expect(buildLiveSessionQueueEntry(sessionName, session).heldMessages).toBe(1);
+      session.turnActive = false;
+      session.onTurnComplete?.();
+      expect((await generator.next()).value).toMatchObject({ message: { content: "notice" } });
+      expect(buildLiveSessionQueueEntry(sessionName, session).heldMessages).toBe(0);
+      session.turnActive = false;
+      session.onTurnComplete?.();
+      const waiting = generator.next();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(session.pendingMessages).toHaveLength(0);
+      expect(session.pushMessage).toBeFunction();
+      session.done = true;
+      session.pushMessage?.(null);
+      await waiting;
+    });
+  }
+});
 
 describe("runtime turn authority cleanup", () => {
   for (const boundary of ["complete", "preparation-failure", "return"] as const) {

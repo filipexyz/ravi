@@ -281,6 +281,7 @@ export function findThreadBackgroundTask(
       AND NOT EXISTS (
         SELECT 1 FROM session_events e
         WHERE e.session_key = s.session_key
+          AND e.timestamp >= s.timestamp
           AND e.event_type IN ('background_task.finished', '${BACKGROUND_TASK_LOST_EVENT}')
           AND json_extract(e.payload_json, '$.taskId') = json_extract(s.payload_json, '$.taskId')
       )
@@ -340,6 +341,7 @@ function readOpenBackgroundTasks(since: number): { session_key: string; task_id:
       AND NOT EXISTS (
         SELECT 1 FROM session_events e
         WHERE e.session_key = s.session_key
+          AND e.timestamp >= s.timestamp
           AND e.event_type IN ('background_task.finished', '${BACKGROUND_TASK_LOST_EVENT}')
           AND json_extract(e.payload_json, '$.taskId') = json_extract(s.payload_json, '$.taskId')
       )
