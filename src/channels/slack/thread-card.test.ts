@@ -497,6 +497,17 @@ describe("thread card activity (core projection)", () => {
       cloudRunCardState({ runId: "r1", agentName: "agente", prompt: "faz", status: "running", personName: null }),
     );
     expect(cardTexts(run.blocks).subtext).toStartWith(":large_green_circle: *Em andamento*");
+    const approval = buildSlackThreadCard(
+      cloudRunCardBrief({ agentName: "agente", prompt: "faz" }),
+      cloudRunCardState({
+        runId: "r1",
+        agentName: "agente",
+        prompt: "faz",
+        status: "waiting_approval",
+        personName: null,
+      }),
+    );
+    expect(cardTexts(approval.blocks).subtext).toStartWith(":white_circle: *Aberta*");
     expect(cardTexts(buildSlackThreadCard("Investigar", { status: "open" }).blocks).subtext).toBe(
       ":white_circle: *Aberta*",
     );

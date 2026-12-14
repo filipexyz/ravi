@@ -2881,7 +2881,11 @@ export async function refreshSlackThreadCards(
           childSessionName: sessionName,
           now: now(),
         });
-      if (waiting()) continue;
+      // The wait rule owns this root now: a due revision waits 10 minutes instead of filling every sweep.
+      if (waiting()) {
+        skip(current.requestId);
+        continue;
+      }
       const turn = getLatestSessionTurn(key, current.closeSequence ? current.updatedAt : current.createdAt);
       const evidence = turn
         ? (getDb()

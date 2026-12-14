@@ -265,9 +265,14 @@ bun run build
       real pickup with held messages, ten finished operations with zero card
       edits, closure, reversed edit delivery and no place after a reopen in
       `src/channels/slack/thread-lifecycle.test.ts`.
-- [ ] A 60-minute running turn sampled every 30 seconds MUST make at most the
-      entry into running plus 12 root rewrites, also with a flapping live snapshot;
-      a 30-second window MUST fail it; a wait right after an unavailable-data
+- [ ] Refreshing a running root every 30 seconds for 60 minutes while its held
+      message count changes, and a ranked root while its place moves, MUST make
+      at most the first edit plus 12 root rewrites through
+      `refreshSlackThreadCards` (a phase that includes the held count or the
+      place MUST fail it); claims sampled the same way with a flapping live
+      snapshot MUST stay within the same bound, and a 30-second window MUST fail
+      them; an edit refused 8 times MUST leave the due list, and a due root that
+      no longer projects MUST wait 10 minutes; a wait right after an unavailable-data
       card MUST still rewrite the root at once; a start still pending ten minutes
       after creation MUST NOT re-send the posted neutral card
       (`src/channels/slack/thread-lifecycle.test.ts`).

@@ -1,4 +1,10 @@
-import { claimCardEdit, deliverCardEdit, THREAD_CARD_COALESCE_MS } from "./thread-card-store.js";
+import {
+  claimCardEdit,
+  deliverCardEdit,
+  dueCardRetries,
+  retryCardEdit,
+  THREAD_CARD_COALESCE_MS,
+} from "./thread-card-store.js";
 import { THREAD_AUTOCLOSE_CARD_NOTE } from "../../threads/autoclose.js";
 import { refreshSlackThreadCards } from "./thread-lifecycle.js";
 import type { SessionQueueLiveSnapshot } from "../../runtime/session-queue-state.js";
@@ -885,6 +891,185 @@ describe("Slack thread lifecycle", () => {
     expect(await run((step) => (step % 2 ? ["unknown", "unknown"] : ["running", "running"]))).toBeLessThanOrEqual(
       1 + 12,
     );
+  });
+
+  it("keeps a running root to one rewrite per window when held messages change, through the refresh path", async () => {
+    const fixture = seedPendingCreation();
+    let now = Date.now();
+    const jobs: ChannelOutboundJob[] = [];
+    const deps = {
+      publishPrompt: mock(async () => {}),
+      publishEvent: mock(async () => {}),
+      publishOutbound: mock(async (job: ChannelOutboundJob) => {
+        jobs.push(job);
+      }),
+      now: () => now,
+    };
+    await finalizeSlackThreadCreation(fixture.requestId, deps);
+    const record = getSlackThreadLifecycle(fixture.requestId)!;
+    const sessionKey = record.childSessionKey!;
+    const sessionName = record.childSessionName!;
+    const turnId = "turn-window";
+    upsertSessionTurn({ turnId, sessionKey, startedAt: now, updatedAt: now, status: "running" });
+    recordSessionEvent({
+      turnId,
+      sessionKey,
+      eventType: "adapter.request",
+      eventGroup: "runtime",
+      timestamp: now,
+      status: "complete",
+      payloadJson: {},
+    });
+    const edits = () => jobs.filter((job) => isCardEdit(job));
+    const behind = new Set<number>();
+    // A 60-minute running turn sampled every 30 seconds, its held-message count changing on every sample.
+    for (let step = 0; step <= 120; step += 1) {
+      const held = step % 3;
+      await refreshSlackThreadCards(
+        [sessionKey],
+        false,
+        deps,
+        async () => ({
+          live: {
+            ...emptyLive(),
+            takenAt: now,
+            sessions: [
+              {
+                sessionName,
+                busy: true,
+                activity: "turn",
+                toolName: null,
+                toolSince: null,
+                heldMessages: held,
+                heldSince: held ? now : null,
+                lastActivity: now,
+              },
+            ],
+          },
+          liveError: null,
+        }),
+        emptyRetained,
+      );
+      const last = edits().at(-1);
+      if (last && cardOf(last).threadCardRevision) {
+        await deliverCardEdit(cardOf(last).threadCardRevision!, async () => "ok");
+        const activity = cardOf(last).threadCard?.activity;
+        if (activity?.kind === "running") behind.add(activity.behind);
+      }
+      now += 30_000;
+    }
+    // Mutant (2026-12-14 review B1): phase `running:${behind}` makes every sample a transition (~80 edits).
+    expect(edits().every((job) => cardOf(job).threadCard?.activity?.kind === "running")).toBe(true);
+    expect(edits().length).toBeGreaterThanOrEqual(2);
+    expect(edits().length).toBeLessThanOrEqual(1 + 12);
+    expect(behind.size).toBeGreaterThan(1);
+  });
+
+  it("keeps a ranked root to one rewrite per window when its place moves, through the refresh path", async () => {
+    const fixture = seedPendingCreation();
+    let now = Date.now();
+    const jobs: ChannelOutboundJob[] = [];
+    const deps = {
+      publishPrompt: mock(async () => {}),
+      publishEvent: mock(async () => {}),
+      publishOutbound: mock(async (job: ChannelOutboundJob) => {
+        jobs.push(job);
+      }),
+      now: () => now,
+    };
+    await finalizeSlackThreadCreation(fixture.requestId, deps);
+    const record = getSlackThreadLifecycle(fixture.requestId)!;
+    const sessionKey = record.childSessionKey!;
+    const sessionName = record.childSessionName!;
+    const edits = () => jobs.filter((job) => isCardEdit(job));
+    const places = new Set<number>();
+    for (let step = 0; step <= 120; step += 1) {
+      const ahead = step % 3;
+      const items = [
+        ...Array.from({ length: ahead }, (_, index) => ({
+          sessionName: `other-${index}`,
+          sessionKey: `other-key-${index}`,
+          itemId: `other-${index}`,
+          eligibility: "eligible" as const,
+          refusedAt: record.createdAt - 1_000,
+          lane: "background" as const,
+        })),
+        {
+          sessionName,
+          sessionKey,
+          itemId: "own",
+          eligibility: "eligible" as const,
+          refusedAt: record.createdAt,
+          lane: "background" as const,
+        },
+      ];
+      await refreshSlackThreadCards(
+        [sessionKey],
+        false,
+        deps,
+        async () => ({ live: { ...emptyLive(), takenAt: now }, liveError: null }),
+        () => ({ items, truncated: false, coverage: { status: "ok" as const, error: null } }),
+      );
+      const last = edits().at(-1);
+      if (last && cardOf(last).threadCardRevision) {
+        await deliverCardEdit(cardOf(last).threadCardRevision!, async () => "ok");
+        const activity = cardOf(last).threadCard?.activity;
+        if (activity?.kind === "queued" && activity.position) places.add(activity.position);
+      }
+      now += 30_000;
+    }
+    // Mutant: phase = card key for a ranked root makes every move of the place a transition.
+    expect(edits().every((job) => cardOf(job).threadCard?.activity?.kind === "queued")).toBe(true);
+    expect(edits().length).toBeGreaterThanOrEqual(2);
+    expect(edits().length).toBeLessThanOrEqual(1 + 12);
+    expect(places.size).toBeGreaterThan(1);
+  });
+
+  it("stops retrying an edit Slack refused 8 times, and postpones a due root it cannot project", async () => {
+    const fixture = seedPendingCreation();
+    await finalizeSlackThreadCreation(fixture.requestId, {
+      publishPrompt: mock(async () => {}),
+      publishEvent: mock(async () => {}),
+      publishOutbound: mock(async () => {}),
+    });
+    const record = getSlackThreadLifecycle(fixture.requestId)!;
+    let now = Date.now();
+    let claims = 0;
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      const revision = claimCardEdit(getSlackThreadLifecycle(fixture.requestId)!, "same", "running", now);
+      if (revision) {
+        claims += 1;
+        // The consumer could not deliver it: left due for the next reconciliation.
+        retryCardEdit(revision);
+      }
+      now += 3_600_000;
+    }
+    expect(claims).toBe(8);
+    expect(dueCardRetries(now)).not.toContain(record.requestId);
+
+    // A due root whose binding no longer projects leaves the due list for 10 minutes, not every sweep.
+    getDb().exec("DELETE FROM slack_thread_card_updates");
+    const revision = claimCardEdit(getSlackThreadLifecycle(fixture.requestId)!, "due", "running", now)!;
+    retryCardEdit(revision);
+    expect(dueCardRetries(now)).toContain(record.requestId);
+    getDb()
+      .query("UPDATE slack_thread_lifecycle SET child_session_name=? WHERE request_id=?")
+      .run("renamed", record.requestId);
+    const sweepAt = now;
+    await refreshSlackThreadCards(
+      [],
+      true,
+      {
+        publishPrompt: mock(async () => {}),
+        publishEvent: mock(async () => {}),
+        publishOutbound: mock(async () => {}),
+        now: () => sweepAt,
+      },
+      async () => ({ live: emptyLive(), liveError: null }),
+      emptyRetained,
+    );
+    expect(dueCardRetries(sweepAt)).not.toContain(record.requestId);
+    expect(dueCardRetries(sweepAt + 600_000)).toContain(record.requestId);
   });
 
   it("never re-sends the posted neutral start, however long the start takes", async () => {
