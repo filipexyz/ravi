@@ -99,7 +99,10 @@ export class RaviBot {
       getStreamingSessionCount: () => this.streamingSessions.size,
       getRuntimeSessionPoolSnapshot: () => this.sessionDispatcher.getRuntimeSessionPoolSnapshot(),
       markConsumerReady: () => this.markConsumerReady(),
-      handlePrompt: (sessionName, prompt) => this.handlePrompt(sessionName, prompt),
+      stopPausedWork: (keys) => this.sessionDispatcher.stopPausedWork(keys),
+      // Preserve the exact admitted task envelope. Only the runtime copy carries transport metadata.
+      handlePrompt: (sessionName, prompt, receipt) =>
+        this.handlePrompt(sessionName, receipt ? { ...prompt, _workReceipt: receipt } : prompt),
     });
   }
 

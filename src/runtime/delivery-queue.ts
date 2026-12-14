@@ -1,3 +1,5 @@
+import { isCurrentTaskDispatch } from "../tasks/dispatch-validity.js";
+import { holdPausedAtom } from "./work-pause.js";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { type ApprovalRequestType, openApprovalRequestTypesForCaller } from "../approval/store.js";
@@ -81,7 +83,14 @@ export function createQueuedRuntimeUserMessage(prompt: RuntimePromptDeliveryMess
     taskBarrierTaskId: prompt.taskBarrierTaskId,
     commands: prompt.commands,
     launchPrompt: cloneRuntimeLaunchPrompt(prompt),
-    pendingId: Math.random().toString(36).slice(2, 10),
+    pendingId: prompt._workRetry?.pendingId ?? Math.random().toString(36).slice(2, 10),
+    ...(prompt._workRetry
+      ? {
+          providerCapacityRetry: { ...prompt._workRetry.state },
+          clientMessageId: prompt._workRetry.clientMessageId,
+          replay: false,
+        }
+      : {}),
     queuedAt: Date.now(),
   };
 }
@@ -150,12 +159,20 @@ export function hasIsolatedRuntimeTurnEnvelope(
   prompt:
     | Pick<
         RuntimeLaunchPrompt,
-        "_channelBackend" | "_turnOrigin" | "_cronRunId" | "_triggerAuthority" | "_observationNotice"
+        | "_channelBackend"
+        | "_turnOrigin"
+        | "_cronRunId"
+        | "_triggerAuthority"
+        | "_observationNotice"
+        | "_taskAssigneeInput"
+        | "_taskAssignmentId"
       >
     | null
     | undefined,
 ): boolean {
   return (
+    prompt?._taskAssigneeInput !== undefined ||
+    prompt?._taskAssignmentId !== undefined ||
     prompt?._channelBackend !== undefined ||
     prompt?._turnOrigin !== undefined ||
     prompt?._cronRunId !== undefined ||
@@ -294,6 +311,7 @@ export function prepareRuntimeInterruptSuccessor(
 function cloneRuntimeLaunchPrompt(prompt: RuntimePromptDeliveryMessage): RuntimeLaunchPrompt {
   return {
     ...prompt,
+    _workRetry: undefined,
     source: prompt.source ? { ...prompt.source } : undefined,
     context: prompt.context ? { ...prompt.context } : undefined,
     _approvalSource: prompt._approvalSource ? { ...prompt._approvalSource } : undefined,
@@ -792,7 +810,7 @@ export function shouldInterruptRuntimeForIncoming(
   return { interrupt: true, reason: "response" };
 }
 
-function turnHasOpenApprovalRequest(sessionName: string, session: RuntimeHostStreamingSession): boolean {
+export function turnHasOpenApprovalRequest(sessionName: string, session: RuntimeHostStreamingSession): boolean {
   return turnOpenApprovalRequestTypes(sessionName, session).length > 0;
 }
 
@@ -1037,6 +1055,10 @@ export async function* createRuntimeMessageGenerator({
   }
 
   while (!session.done) {
+    session.pendingMessages = session.pendingMessages.filter(
+      (message) =>
+        isCurrentTaskDispatch(session.sessionKey, message.launchPrompt) && !holdPausedAtom(session.sessionKey, message),
+    );
     const deliverable = getDeliverableRuntimeMessages(sessionName, session);
 
     if (deliverable.length === 0) {
@@ -1072,6 +1094,7 @@ export async function* createRuntimeMessageGenerator({
       session.currentTraceRequestBlobSha256 = undefined;
       session.currentTraceTurnTerminalRecorded = false;
       session.currentTraceStatusRecorded = undefined;
+      session.currentTurnHandedOff = false;
       session.currentTurnPendingIds = [...yieldedIds];
       session.currentTurnSuperseded = false;
       session.currentTurnYieldContinuationId = undefined;
@@ -1148,6 +1171,7 @@ export async function* createRuntimeMessageGenerator({
     for (const message of deliverable) {
       message.clientMessageId = clientMessageId;
     }
+    session.currentTurnHandedOff = false;
     session.currentTurnPendingIds = [...yieldedIds];
     session.currentTurnCorrelationIds = collectCorrelationIds(deliverable);
     session.currentTurnSuperseded = false;
@@ -1292,6 +1316,27 @@ export async function* createRuntimeMessageGenerator({
           session.currentTurnSuperseded = false;
           continue;
         }
+      }
+      session.pendingCapacityRetry = undefined;
+      session.capacityRetrySnapshotSaved = false;
+      // The transform, durable trace and restored capacity wait all yield. Recheck every atom at handoff.
+      const held = new Set(
+        deliverable.filter(
+          (message) =>
+            !isCurrentTaskDispatch(session.sessionKey, message.launchPrompt) ||
+            holdPausedAtom(session.sessionKey, message),
+        ),
+      );
+      if (session.done || held.size) {
+        // The durable row is the sole owner. A mixed cohort's unblocked atoms still belong to the queue.
+        session.pendingMessages = session.pendingMessages.filter((message) => !held.has(message));
+        settlePromptTransform(sessionName, promptTransform, "release", "work paused");
+        endTurn();
+        session.turnActive = false;
+        session.onTurnComplete = null;
+        return;
+      }
+      if (restoredRetry) {
         for (const message of deliverable) {
           if (message.providerCapacityRetry) {
             const { startedAt, retries } = message.providerCapacityRetry;
@@ -1300,8 +1345,6 @@ export async function* createRuntimeMessageGenerator({
           message.replay = false;
         }
       }
-      session.pendingCapacityRetry = undefined;
-      session.capacityRetrySnapshotSaved = false;
       settlePromptTransform(sessionName, promptTransform, "commit");
       // Not consumed here: the adapter can still fail before it sends the prompt. The host consumes it on the
       // provider's first event for this turn (`acknowledgeRuntimeRestartNotice`); a turn that fails to prepare,
@@ -1309,6 +1352,7 @@ export async function* createRuntimeMessageGenerator({
       session.restartNoticeInFlight = restartNotice
         ? { notices: restartNotices, sessionName, notice: restartNotice }
         : undefined;
+      session.currentTurnHandedOff = true;
       yield {
         type: "user" as const,
         message: { role: "user" as const, content: promptContent },

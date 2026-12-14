@@ -1,3 +1,4 @@
+import { isWorkPaused } from "../runtime/work-pause.js";
 import { logger } from "../utils/logger.js";
 import { parsePullRequestHandoffRef } from "./review-dispatch.js";
 import {
@@ -252,7 +253,8 @@ async function reconcileOnce(options: {
   let expired = 0;
   let failures = 0;
 
-  let all = listHandoffs();
+  const awake = (h: Handoff) => !isWorkPaused(h.childSessionKey) && !isWorkPaused(h.parentSessionKey);
+  let all = listHandoffs().filter(awake);
   // A wait whose PR already ended is owed nothing: close it before anyone is reminded of it.
   let prClosed = 0;
   if (ports.readPullRequestState) {
@@ -267,6 +269,7 @@ async function reconcileOnce(options: {
     const closedIds = new Set(result.closed.map((h) => h.id));
     all = all.filter((h) => !closedIds.has(h.id));
   }
+  all = all.filter(awake);
   const plan = planHandoffActions(all, now);
 
   for (const handoff of plan.expire) {
@@ -279,7 +282,8 @@ async function reconcileOnce(options: {
   const open = all.filter((h) => !expiredIds.has(h.id));
 
   // A reminder whose record write failed earlier: the parent has it. Record it now, never send it again.
-  const openIds = new Set(open.map((h) => h.id));
+  // A pause only suppresses delivery. Retain the confirmed-send exclusion until the wait closes.
+  const openIds = new Set(listHandoffs().map((h) => h.id));
   /** Receipts written by this retry: the plan was read before them, so they are excluded explicitly. */
   const receiptsRecordedNow = new Set<string>();
   for (const id of [...remindedUnrecorded]) {
@@ -287,6 +291,7 @@ async function reconcileOnce(options: {
       remindedUnrecorded.delete(id);
       continue;
     }
+    if (!open.some((h) => h.id === id)) continue;
     try {
       const recorded = claimParentNudge(id, now);
       remindedUnrecorded.delete(id);
@@ -317,7 +322,8 @@ async function reconcileOnce(options: {
   }
   for (const [parentSessionKey, due] of nudgeByParent) {
     if (!ports.notifyParent) break;
-    const siblings = handoffsForReminder(open, parentSessionKey, due, now);
+    if (!due.every(awake)) continue;
+    const siblings = handoffsForReminder(open.filter(awake), parentSessionKey, due, now);
     const described = handoffsNewToParent(due, siblings);
     let delivered: boolean;
     try {
@@ -377,7 +383,7 @@ async function reconcileOnce(options: {
         !remindedUnrecorded.has(h.id) &&
         !receiptsRecordedNow.has(h.id),
     );
-    if (due.length === 0) continue;
+    if (due.length === 0 || !due.every(awake)) continue;
     // Claim before delivering: a delivery that is slow, or a crash right after it, must not send the notice
     // twice. A delivery that did not happen releases the claim, so the next tick tries again.
     const claimed = new Set(

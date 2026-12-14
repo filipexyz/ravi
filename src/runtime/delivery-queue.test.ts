@@ -2149,3 +2149,207 @@ function surfacePrompt(prompt: string, channel: string, canonicalChatId: string,
     },
   };
 }
+
+it.each([false, true])(
+  "keeps only the scheduled next attempt through repeated paused boots and a live stop during backoff, expired=%s",
+  async (expired) => {
+    const { createIsolatedRaviState, cleanupIsolatedRaviState } = await import("../test/ravi-state.js");
+    const dir = await createIsolatedRaviState("ravi-paused-retry-");
+    try {
+      const { getOrCreateSession } = await import("../router/sessions.js");
+      const { applyWorkControl, reconcilePausedSnapshot, drainReleasedWork } = await import("./work-pause.js");
+      const key = "agent:main:retry";
+      getOrCreateSession(key, "main", dir, { name: "retry" });
+      const pause = applyWorkControl(key, "owner", "stop", "!pause all", 100);
+      const actor = {
+        actorType: "contact" as const,
+        contactId: "owner",
+        accountId: "main",
+        instanceId: "main",
+        chatId: "D123",
+      };
+      const fresh: import("./message-types.js").RuntimeLaunchPrompt = {
+        prompt: "fresh",
+        source: { ...actor, channel: "slack", sourceMessageId: "new" },
+        context: {
+          ...actor,
+          senderId: "U1",
+          messageId: "new",
+          channelId: "slack",
+          channelName: "Slack",
+          isGroup: false,
+          timestamp: 200,
+        },
+      };
+
+      const atom = createQueuedRuntimeUserMessage(fresh);
+      atom.clientMessageId = "consumed";
+      atom.providerCapacityRetry = { startedAt: 1000, retries: 2, notBefore: 13000 };
+      const spent = createQueuedRuntimeUserMessage({ ...fresh, prompt: "spent" });
+      spent.clientMessageId = "old";
+      spent.providerCapacityRetry = { startedAt: 1000, retries: 1 };
+      const boot = () =>
+        reconcilePausedSnapshot("epoch", key, () => [atom, spent], [atom.pendingId, spent.pendingId], true);
+      expect(boot()).toBeTrue();
+      const pending: RuntimeUserMessage[] = [];
+      const drain = () =>
+        drainReleasedWork(async (_name, prompt) => {
+          pending.push(createQueuedRuntimeUserMessage(prompt));
+        });
+      await drain();
+      expect(boot()).toBeTrue();
+      await drain();
+      expect(pending.map((m) => m.pendingId)).toEqual([atom.pendingId]);
+      applyWorkControl(key, "owner", "resume", `!resume ${pause.id}`);
+      const { RuntimeSessionDispatcher } = await import("./session-dispatcher.js");
+      const dispatcher = new RuntimeSessionDispatcher({
+        instanceId: "test",
+        maxConcurrentSessions: 10,
+        interactiveReservedSessions: 0,
+        safeEmit: async () => {},
+        notifyRuntimeRecoveryExhausted: async () => {},
+        getConfigModel: () => "test-model",
+        crashRecovery: { acceptingDeliveries: true } as unknown as RuntimeCrashRecoveryCoordinator,
+      });
+      const live = makeStreamingSession({
+        sessionKey: key,
+        pendingMessages: pending.splice(0),
+        currentTurnHandedOff: true,
+      });
+      dispatcher.streamingSessions.set("retry", live);
+      let secondId: string | undefined;
+      const interrupted = createRuntimeMessageGenerator({
+        sessionName: "retry",
+        session: live,
+        stashedMessages: dispatcher.stashedMessages,
+        capacityRetryRuntime: {
+          now: () => 8000,
+          wait: async (ms, signal) => {
+            expect(ms).toBe(5000);
+            const second = applyWorkControl(key, "owner", "stop-again", "!pause", 8000);
+            secondId = second.id;
+            dispatcher.stopPausedWork(second.stopped!);
+            if (!signal.aborted) throw new Error("live retry was not interrupted");
+          },
+        },
+      });
+      expect((await interrupted.next()).done).toBeTrue();
+      expect(secondId).toBeTruthy();
+      expect(live.abortController.signal.aborted).toBeTrue();
+      await drain();
+      expect(pending).toHaveLength(0);
+      applyWorkControl(key, "owner", "release-again", `!resume ${secondId}`, 9000);
+      await Promise.all([drain(), drain()]);
+      expect(pending.map((m) => m.pendingId)).toEqual([atom.pendingId]);
+      expect(pending[0]?.providerCapacityRetry).toEqual(atom.providerCapacityRetry);
+      expect(pending[0]?.clientMessageId).toBe("consumed");
+      let now = expired ? 31000 : 9000;
+      const waits: number[] = [];
+      const session = makeStreamingSession({ sessionKey: key, pendingMessages: pending });
+      let exhausted = 0;
+      const generator = createRuntimeMessageGenerator({
+        sessionName: "retry",
+        session,
+        stashedMessages: new Map(),
+        capacityRetryRuntime: {
+          now: () => now,
+          wait: async (ms) => {
+            waits.push(ms);
+            now += ms;
+          },
+        },
+        onCapacityRetryExhausted: () => {
+          exhausted++;
+          session.done = true;
+        },
+      });
+      const result = await generator.next();
+      expect(result.done).toBe(expired);
+      expect(exhausted).toBe(expired ? 1 : 0);
+      expect(waits).toEqual(expired ? [] : [4000]);
+      if (!expired) {
+        expect(now).toBe(13000);
+        expect(result.value?.clientMessageId).not.toBe("consumed");
+        expect(pending[0]?.providerCapacityRetry).toEqual({ startedAt: 1000, retries: 2 });
+      }
+      session.done = true;
+      session.onTurnComplete?.();
+      await generator.return(undefined);
+      await drain();
+      expect(pending).toHaveLength(1);
+    } finally {
+      await cleanupIsolatedRaviState(dir);
+    }
+  },
+);
+
+it("drops a resumed task completed inside asynchronous delivery preparation", async () => {
+  const { createIsolatedRaviState, cleanupIsolatedRaviState } = await import("../test/ravi-state.js");
+  const dir = await createIsolatedRaviState("ravi-paused-task-");
+  try {
+    const { getOrCreateSession } = await import("../router/sessions.js");
+    const { dbCreateTask, dbDispatchTask, dbCompleteTask } = await import("../tasks/task-db.js");
+    const { prepareTaskDispatch, admitTaskDispatch } = await import("../tasks/dispatch-admission.js");
+    const { task } = dbCreateTask({ title: "Late completion", instructions: "compute" });
+    const key = `agent:main:thread:${task.threadId}`;
+    getOrCreateSession(key, "main", dir, { name: "compute" });
+    const { assignment } = dbDispatchTask(task.id, { agentId: "main", sessionName: "compute" });
+    const prompt = prepareTaskDispatch(task, assignment, "compute");
+    await admitTaskDispatch("compute", prompt, async () => {});
+    let prepared = 0;
+    await admitTaskDispatch(
+      "compute",
+      prompt,
+      async (frozen) => {
+        const session = makeStreamingSession({
+          sessionKey: key,
+          pendingMessages: [createQueuedRuntimeUserMessage(frozen)],
+        });
+        const generator = createRuntimeMessageGenerator({
+          sessionName: "compute",
+          session,
+          stashedMessages: new Map(),
+          transformTurnPrompt: async ({ combinedPrompt }) => {
+            await Promise.resolve();
+            dbCompleteTask(task.id, { message: "already completed" });
+            prepared++;
+            return combinedPrompt;
+          },
+        });
+        expect((await generator.next()).done).toBeTrue();
+        expect(session.currentTurnHandedOff).not.toBeTrue();
+        expect(session.pendingMessages).toHaveLength(0);
+      },
+      "resume_admitted",
+    );
+    expect(prepared).toBe(1);
+  } finally {
+    await cleanupIsolatedRaviState(dir);
+  }
+});
+
+it("a pause during asynchronous turn preparation stops the provider handoff", async () => {
+  const { applyWorkControl } = await import("./work-pause.js");
+  const session = makeStreamingSession({
+    sessionKey: "agent:test:pause-race",
+    pendingMessages: [createQueuedRuntimeUserMessage({ prompt: "queued" })],
+  });
+  let released = 0;
+  const generator = createRuntimeMessageGenerator({
+    sessionName: "pause-race",
+    session,
+    stashedMessages: new Map(),
+    afterTurnEnd: () => {
+      released++;
+    },
+    transformTurnPrompt: async ({ combinedPrompt }) => {
+      await Promise.resolve();
+      applyWorkControl(session.sessionKey, "owner", "race", "!pause");
+      return combinedPrompt;
+    },
+  });
+  expect((await generator.next()).done).toBeTrue();
+  expect(released).toBe(1);
+  expect(session.turnActive).toBeFalse();
+  expect(session.pendingMessages).toHaveLength(0);
+});

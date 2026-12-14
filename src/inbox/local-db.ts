@@ -432,6 +432,7 @@ export function listLocalInboxItemsBySourceType(input: {
   sourceType: string;
   statuses: readonly LocalInboxStatus[];
   limit?: number;
+  afterId?: string;
 }): LocalInboxItem[] {
   ensureLocalInboxSchema();
   if (input.statuses.length === 0) return [];
@@ -440,10 +441,19 @@ export function listLocalInboxItemsBySourceType(input: {
     .prepare(
       `SELECT * FROM inbox_items
         WHERE source_domain = ? AND source_type = ? AND status IN (${input.statuses.map(() => "?").join(",")})
+        AND (? IS NULL OR (COALESCE(occurred_at, created_at),rowid) >
+           (SELECT COALESCE(occurred_at,created_at),rowid FROM inbox_items WHERE id=?))
         ORDER BY COALESCE(occurred_at, created_at) ASC, rowid ASC
         LIMIT ?`,
     )
-    .all(input.sourceDomain, input.sourceType, ...input.statuses, limit) as LocalInboxItemRow[];
+    .all(
+      input.sourceDomain,
+      input.sourceType,
+      ...input.statuses,
+      input.afterId ?? null,
+      input.afterId ?? null,
+      limit,
+    ) as LocalInboxItemRow[];
   return rows.map(rowToItem);
 }
 
