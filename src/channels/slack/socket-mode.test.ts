@@ -910,6 +910,7 @@ describe("Slack Socket Mode routing", () => {
     const runtime = runtimes[0]!;
     expect(runtime.accountId).toBe(slug);
     expect(runtime.instanceId).toBe(slug);
+    expect(runtime.canonicalInstanceId).toBe(uuid);
     expect(
       runtime.delivery.supports({
         channel: "slack",

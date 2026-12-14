@@ -39,9 +39,11 @@ import { unlink } from "node:fs/promises";
 import { nats, flushNats as flushNatsConnection } from "./nats.js";
 import type { ResponseContentPart, ResponseMediaAttachment, ResponseMessage } from "./runtime/message-types.js";
 import { configStore } from "./config-store.js";
+import { observeFailureNoticeDelivery } from "./runtime/failure-notice.js";
 import { recordDeliveryTrace, recordPresenceTrace, recordResponseEmittedTrace } from "./session-trace/channel-trace.js";
 import { listRecentSessionEventsByType } from "./session-trace/session-trace-db.js";
 import { logger } from "./utils/logger.js";
+import { errorDiagnostic } from "./utils/error-diagnostic.js";
 import { reportErrorDiagnostic } from "./utils/error-reporting.js";
 import type { OmniSender } from "./omni/sender.js";
 import type { OmniConsumer } from "./omni/consumer.js";
@@ -60,7 +62,11 @@ import {
   describeNativeMediaPublish,
   enqueueNativeMedia,
 } from "./channels/outbound-media-router.js";
-import { getChannelOutboundPublishJob, publishChannelOutboundJobDurably } from "./channels/outbound-publish-outbox.js";
+import {
+  ChannelOutboundPublishHandoffError,
+  getChannelOutboundPublishJob,
+  publishChannelOutboundJobDurably,
+} from "./channels/outbound-publish-outbox.js";
 import { warnIfNativeOutboundUndeliverable } from "./channels/native-readiness.js";
 import { buildChannelChatActionJob, buildChannelOutboundJobFromResponse } from "./channels/outbound-stream.js";
 import { subjectForChannelPresence } from "./channels/presence-consumer.js";
@@ -151,6 +157,19 @@ const QUIET_DELIVERY_REASONS = new Set([
   "knowledge_egress",
 ]);
 
+/** Keep diagnostics on the delivery trace. A lost acknowledgement can follow a committed job. */
+function nativeTextHandoffFailure(error: unknown) {
+  const handoffDisposition =
+    error instanceof ChannelOutboundPublishHandoffError ? error.evidence.disposition : "unknown";
+  return {
+    status: handoffDisposition === "finished_pre_save_missing" ? "failed" : "unknown",
+    handoffDisposition,
+    reason: "local_outbox_error",
+    error: errorDiagnostic(error, { operation: "native_text_handoff" }).cause,
+    retryable: false,
+  } as const;
+}
+
 export function logUndeliveredResponse(delivery: Record<string, unknown>): void {
   const target = delivery.target as { channel?: string } | undefined;
   const fields = {
@@ -168,6 +187,8 @@ export function logUndeliveredResponse(delivery: Record<string, unknown>): void 
   if (typeof delivery.reason === "string" && QUIET_DELIVERY_REASONS.has(delivery.reason)) return;
   if (delivery.status === "dropped") {
     log.warn("Response dropped", fields);
+  } else if (delivery.status === "unknown") {
+    log.warn("Response delivery unconfirmed", fields);
   } else if (delivery.status === "failed") {
     log.warn("Response delivery failed", fields);
   }
@@ -1847,7 +1868,7 @@ export class Gateway {
    * publishing/sending text. Native output enters the durable outbox and reports
    * queued, policy-suppressed or failed publication separately; queued is not
    * provider acceptance. A deferred publication reports its retry time, while
-   * a thrown local-outbox error is reported as nonretryable.
+   * only proven absence before persistence establishes a failed handoff.
    * Other transports send through Omni and schedule TTS after delivery telemetry.
    * Drops and caught failures are observations, not a successful-send return value.
    */
@@ -1867,7 +1888,7 @@ export class Gateway {
     const builtPart = this.buildTextPartResponse(response, text, partIndex, totalParts);
     const partResponse = text === unguardedText ? builtPart : { ...builtPart, response: text, error: undefined };
     const emitDelivery = (data: Record<string, unknown>) => {
-      if (data.status === "failed" && (data.reason === "local_outbox_error" || data.reason === "queue_error")) {
+      if (data.reason === "local_outbox_error" || (data.status === "failed" && data.reason === "queue_error")) {
         this.workDrain.recordFailure("response-native-outbox");
       } else if (data.status === "failed" && data.reason === "send_error") {
         this.workDrain.recordFailure("response-text-send");
@@ -1926,13 +1947,10 @@ export class Gateway {
         }
       } catch (error) {
         await emitDelivery({
-          status: "failed",
-          reason: "local_outbox_error",
+          ...nativeTextHandoffFailure(error),
           jobId: built.job.jobId,
           target,
           textLen: text.length,
-          error: error instanceof Error ? error.message : String(error),
-          retryable: false,
         });
       }
       return;
@@ -2517,6 +2535,7 @@ export class Gateway {
         event.data && typeof event.data === "object" && !Array.isArray(event.data)
           ? (event.data as Record<string, unknown>)
           : {};
+      observeFailureNoticeDelivery(data);
       await this.handleDeliveryObservationEvent(sessionName, data);
     });
   }

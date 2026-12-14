@@ -1,3 +1,4 @@
+import { createFailureNotice, publishFailureNotice, observeFailureNoticeDelivery } from "../runtime/failure-notice.js";
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { Database } from "bun:sqlite";
 import { getHistory } from "../db.js";
@@ -157,6 +158,154 @@ describe("channel runtime event projection", () => {
     });
   });
 
+  it("keeps a failed terminal and runtime notifications when another owner has already warned the conversation", async () => {
+    const metadata = await acceptedMetadata();
+    const outputs: ChannelOutputEnvelope[] = [];
+    const sinks = new ChannelRuntimeEventSinkRegistry();
+    const events: KnownChannelRuntimeEvent[] = [];
+    sinks.register(metadata.target, {
+      async emit(event) {
+        events.push(event);
+      },
+    });
+    unregisterOutput = channelOutputSinks.register(metadata.target, {
+      async emit(output) {
+        outputs.push(output);
+      },
+    });
+    const error = "HTTP 503 Service unavailable";
+    const failureNotice = createFailureNotice({ channel: "custom", accountId: "a", chatId: "c" }, "test", error);
+    await publishFailureNotice(failureNotice, async () => {});
+    await projectChannelRuntimeEvent({
+      metadata,
+      sinks,
+      failureNotice,
+      event: { type: "turn.failed", error, recoverable: false },
+    });
+    expect(outputs).toHaveLength(0);
+    expect(events.map((e) => e.kind)).toEqual(["turn.state_changed", "turn.terminal_output"]);
+    expect(dbGetChannelBackendRuntimeState(metadata.binding.turnId)?.state).toBe("failed");
+  });
+
+  it("commits the failed terminal and manifest without handing off a source-less notice", async () => {
+    const metadata = await acceptedMetadata();
+    const send = mock(async () => {});
+    unregisterOutput = channelOutputSinks.register(metadata.target, { emit: send });
+    const events: KnownChannelRuntimeEvent[] = [];
+    const error = "HTTP 503 Service unavailable";
+    await projectChannelRuntimeEvent({
+      metadata,
+      sinks: runtimeSinks(metadata, events),
+      event: { type: "turn.failed", error, recoverable: false },
+      failureNotice: createFailureNotice(undefined, "test", error),
+      prepareTerminalManifest: ({ output }) =>
+        prepareSlackAutomaticTerminalManifest({
+          ...terminalManifestInput(metadata, renderSlackBackendOutput(output!)),
+          kind: "safe_error",
+        }),
+    });
+    expect(send).not.toHaveBeenCalled();
+    expect(events.map((event) => event.kind)).toEqual(["turn.state_changed", "turn.terminal_output"]);
+    expect(dbGetChannelBackendRuntimeState(metadata.binding.turnId)?.state).toBe("failed");
+    expect(terminalDatabaseCounts(metadata)).toEqual({ assistants: 0, manifests: 1 });
+  });
+
+  it.each(["delivered", "failed", "silent"] as const)(
+    "requires visible native text delivery before recovery (%s)",
+    async (outcome) => {
+      const metadata = await acceptedMetadata();
+      const target = streamingSession(metadata, runtimeHandle([])).currentSource!;
+      const notice = createFailureNotice(target, "test-provider", "HTTP 503 Service unavailable");
+      expect(await publishFailureNotice(notice, async () => {}, "first")).toBe(true);
+      observeFailureNoticeDelivery({ emitId: "first", status: "delivered", target });
+      const outputIds: string[] = [];
+      const emit = spyOn(nats, "emit").mockImplementation(async () => {});
+      unregisterRuntimeEvents = channelRuntimeEventSinks.register(metadata.target, { async emit() {} });
+      unregisterOutput = channelOutputSinks.register(metadata.target, {
+        async emit(output) {
+          outputIds.push(output.outputId);
+        },
+      });
+      try {
+        await runAcceptedHostRuntime(
+          metadata,
+          [
+            { type: "assistant.message", text: outcome === "silent" ? "@@SILENT@@" : "Answer" },
+            { type: "turn.complete", usage: { inputTokens: 1, outputTokens: 1 } },
+          ],
+          (streaming) => {
+            streaming.failureNoticeSource = target;
+          },
+        );
+        expect(outputIds).toHaveLength(outcome === "silent" ? 0 : 1);
+        expect(await publishFailureNotice(notice, async () => {}, "pending")).toBe(false);
+        if (outcome !== "silent")
+          observeFailureNoticeDelivery({ emitId: outputIds[0], target, status: outcome, contentType: "text" });
+        expect(await publishFailureNotice(notice, async () => {}, "next")).toBe(outcome === "delivered");
+        if (outcome === "delivered") {
+          observeFailureNoticeDelivery({ emitId: outputIds[0], target, status: "delivered", contentType: "text" });
+          expect(await publishFailureNotice(notice, async () => {}, "late")).toBe(false);
+        }
+      } finally {
+        emit.mockRestore();
+      }
+    },
+  );
+
+  it.each(["unknown", "finished_pre_save_missing"] as const)(
+    "distinguishes a lost confirmation from a proven missing handoff (%s)",
+    async (disposition) => {
+      const metadata = await acceptedMetadata("custom");
+      const error = "HTTP 503 Service unavailable";
+      const target = streamingSession(metadata, runtimeHandle([])).currentSource!;
+      const notice = createFailureNotice(target, "test-provider", error);
+      const db = getDb();
+      db.run("CREATE TABLE test_saved_output(id TEXT PRIMARY KEY)");
+      unregisterOutput = channelOutputSinks.register(metadata.target, {
+        handoffCapability: CHANNEL_OUTPUT_HANDOFF_CAPABILITY,
+        async emit(output) {
+          const common = {
+            capability: CHANNEL_OUTPUT_HANDOFF_CAPABILITY,
+            schemaVersion: 1,
+            identity: createChannelOutputHandoffIdentity(output),
+            idempotencyKey: output.outputId,
+            requestFingerprint: "a".repeat(64),
+          } as const;
+          if (disposition === "unknown") {
+            db.run("INSERT INTO test_saved_output VALUES(?)", [output.outputId]);
+            throw new ChannelOutputHandoffError({
+              ...common,
+              disposition,
+              operationFinished: false,
+              code: "TRANSPORT_FAILED",
+            });
+          }
+          throw new ChannelOutputHandoffError({ ...common, disposition, operationFinished: true, code: "SQLITE_BUSY" });
+        },
+      });
+      await expect(
+        projectChannelRuntimeEvent({
+          metadata,
+          sinks: runtimeSinks(metadata, []),
+          failureNotice: notice,
+          terminalRecovery: { mayRecover: () => true },
+          event: { type: "turn.failed", error, recoverable: false },
+        }),
+      ).rejects.toThrow(disposition === "unknown" ? "outcome_unknown" : "retry_exhausted");
+      expect(dbGetChannelBackendRuntimeState(metadata.binding.turnId)?.state).toBe("failed");
+      closeRouterDb();
+      const saved = getDb().query("SELECT id FROM test_saved_output").all() as { id: string }[];
+      expect(saved).toHaveLength(disposition === "unknown" ? 1 : 0);
+      const second = mock(async () => {});
+      expect(await publishFailureNotice(notice, second, "second-terminal")).toBe(disposition !== "unknown");
+      if (disposition === "unknown") {
+        observeFailureNoticeDelivery({ emitId: saved[0]!.id, target, status: "delivered" });
+        expect(await publishFailureNotice(notice, second, "third-terminal")).toBe(false);
+        expect(second).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it("commits failure before the first bootstrap notification can retire its owner", async () => {
     const metadata = await acceptedMetadata();
     const events: KnownChannelRuntimeEvent[] = [];
@@ -187,6 +336,7 @@ describe("channel runtime event projection", () => {
       event: { type: "turn.failed", error: "synthetic private failure", recoverable: false },
       occurredAt: 1793810000000,
       sinks,
+      terminalRecovery: { mayRecover: () => owns },
       beforeRecordEvent: () => owns,
     });
 
