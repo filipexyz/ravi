@@ -38,11 +38,11 @@ export function threadCardActivity({
   if (queue.activity === "running" && (!turn?.completedAt || queue.activityDetail === "starting"))
     return { kind: "starting" };
   if (pendingStart) return { kind: "queued" };
-  // An open turn whose live read failed is not known to have stopped: a retained item must not turn it into
-  // "Na fila" for one read and back to running on the next (review B11). Unknown waits out the window.
-  if (queue.activity === "unknown" && turn && turn.completedAt === null) {
-    return { kind: attention ? "attention" : "unknown" };
-  }
+  // Without live data the running turn, a held credential and a new start are invisible. The local retained list
+  // and the stored turns alone never decide a concrete phase: "Na fila" over an open turn (review B11) or over a
+  // credential hold (review B12), or the previous turn's ending (review B10), would flap with the real state on
+  // every timed-out read. Unknown is not a transition: the card keeps its last phase for the window.
+  if (queue.activity === "unknown") return { kind: attention ? "attention" : "unknown" };
   // The retained projection already drops items a resume consumed or superseded: an eligible item is still
   // owed, even when it was saved before the last turn finished (a supplement deferred behind its bootstrap).
   if (saved?.eligible) {
@@ -58,9 +58,6 @@ export function threadCardActivity({
       (saved.position ?? 0) > 0;
     return ranked && saved.position ? { kind: "queued", position: saved.position } : { kind: "queued" };
   }
-  // Without live data a held credential or a new start is invisible: never fall back to the previous turn's
-  // ending, which would flap with the real state on every timed-out read. Unknown waits out the window.
-  if (queue.activity === "unknown") return { kind: attention ? "attention" : "unknown" };
   if (turn?.completedAt != null) {
     if (turn.status === "failed" || turn.status === "timeout") return { kind: "failed" };
     if (turn.status === "aborted" || turn.status === "interrupted") return { kind: "interrupted" };

@@ -506,6 +506,19 @@ describe("thread card activity (core projection)", () => {
       queue({ activity: "unknown" }, { saved: saved({ eligibleSince: 5 }) }),
       { kind: "unknown" },
     ],
+    // Review B12: without live data the local retained list alone never shows "Na fila" (it would hide a hold).
+    [
+      "no live data with an eligible retained item and no turn",
+      base,
+      queue({ activity: "unknown" }, { saved: saved({ count: 2 }) }),
+      { kind: "unknown" },
+    ],
+    [
+      "no live data with an eligible retained item after a finished turn",
+      { ...base, turn: { ...running, completedAt: 20, status: "complete" } },
+      queue({ activity: "unknown" }, { saved: saved({ eligibleSince: 5 }) }),
+      { kind: "unknown" },
+    ],
     [
       "credential hold after a finished turn",
       { ...base, turn: { ...running, completedAt: 20, status: "complete" } },

@@ -333,3 +333,11 @@ bun run build
       and on the reconciliation tick; the refresh MUST run inside the work drain
       and a drain MUST cancel a refresh still pending
       (`src/channels/slack/thread-lifecycle.test.ts`, gateway wiring).
+- [ ] For a stable queue, a credential wait before the first turn (A held, B
+      saved with `waitingForBootstrap`) and an open turn, read through
+      `refreshSlackThreadCards` with the real retained reader and every edit
+      confirmed: good and timed-out reads alternating every 10 s MUST NOT edit
+      within 5 minutes; a real change read live MUST show at once; the same
+      alternation for an hour MUST rewrite at most 12 times, only between the
+      live phase and unknown (`src/channels/slack/thread-lifecycle.test.ts`,
+      review B12).

@@ -1301,10 +1301,14 @@ describe("Slack thread lifecycle", () => {
       }
       now += 30_000;
     }
-    // Mutant: a known place as its own phase ("ranked") makes every read a transition (121 edits).
-    expect(edits().every((job) => cardOf(job).threadCard?.activity?.kind === "queued")).toBe(true);
+    // Mutant: a known place as its own phase ("ranked") makes every read a transition (121 edits). Since review
+    // B12 a timed-out read is "unknown" (never "Na fila" from the local list alone), shown at most once per window.
+    expect(edits().every((job) => ["queued", "unknown"].includes(cardOf(job).threadCard?.activity?.kind ?? ""))).toBe(
+      true,
+    );
     expect(edits().length).toBeLessThanOrEqual(1 + 12);
-    expect(shown.size).toBe(2);
+    expect([...shown].some((activity) => JSON.parse(activity).kind === "queued")).toBe(true);
+    expect(shown.size).toBeLessThanOrEqual(2);
   });
 
   it("keeps a reopened root running when a message arrives during the turn (anchor is the reopen, not updated_at)", async () => {
@@ -1944,6 +1948,202 @@ describe("Slack thread lifecycle", () => {
     now += 1_000;
     await refresh(idle);
     expect(last().threadCard?.activity).toEqual({ kind: "idle" });
+  });
+
+  /**
+   * Review B12 at 26ca5c8, generalized: a timed-out live read never decides a concrete phase. For each steady
+   * state (a stable queue, a credential wait before the first turn, an open turn), through refreshSlackThreadCards
+   * with the real retained reader and every edit confirmed: good and timed-out reads alternating every 10 s stay
+   * silent for the whole 5-minute window; a real change read live shows at once; and over the next hour the same
+   * alternation rewrites at most 12 times, only between the live phase and "unknown".
+   */
+  describe("timed-out reads against each steady state (review B12)", () => {
+    type Live = { live: SessionQueueLiveSnapshot | null; liveError: string | null };
+    type Row = {
+      name: string;
+      kind: string;
+      /** Saves the retained items and turns for this state; returns the live read of the steady state. */
+      setup: (ctx: { sessionName: string; sessionKey: string; t0: number; now: () => number }) => () => Live;
+      /** A real change read live, and the phase it must show at once. */
+      change: {
+        apply: (ctx: { sessionName: string; sessionKey: string; t0: number; now: () => number }) => () => Live;
+        kind: string;
+      };
+    };
+    const capacity = {
+      lane: "background" as const,
+      reason: "background_limit",
+      active: 8,
+      reserved: 0,
+      max: 12,
+      backgroundLimit: 8,
+      queuePosition: null,
+      occupants: [],
+      largestConsumer: null,
+    };
+    const save = (sessionName: string, prompt: string, occurredAt: number, waitingForBootstrap?: string) => {
+      const { item } = preserveRejectedRuntimeStart({
+        key: `runtime-start:${sessionName}:${prompt}`,
+        sessionName,
+        prompt: { prompt },
+        capacity,
+        ...(waitingForBootstrap ? { waitingForBootstrap } : {}),
+      });
+      getDb().prepare("UPDATE inbox_items SET occurred_at = ? WHERE id = ?").run(occurredAt, item.id);
+      return item;
+    };
+    const idleRead = (now: () => number) => (): Live => ({ live: { ...emptyLive(), takenAt: now() }, liveError: null });
+    const holdRead = (sessionName: string, now: () => number) => (): Live => ({
+      live: {
+        ...emptyLive(),
+        takenAt: now(),
+        credentialHolds: [{ sessionName, since: now(), provider: null, model: null }],
+      },
+      liveError: null,
+    });
+    const runningRead = (sessionName: string, now: () => number) => (): Live => ({
+      live: {
+        ...emptyLive(),
+        takenAt: now(),
+        sessions: [
+          {
+            sessionName,
+            busy: true,
+            activity: "turn" as const,
+            toolName: null,
+            toolSince: null,
+            heldMessages: 0,
+            heldSince: null,
+            lastActivity: now(),
+          },
+        ],
+      },
+      liveError: null,
+    });
+    const timedOut = (): Live => ({ live: null, liveError: "runtime host did not answer within 2000 ms" });
+
+    const rows: Row[] = [
+      {
+        name: "credential wait before the first turn: A held, B saved with waitingForBootstrap (the review case)",
+        kind: "credential",
+        setup: ({ sessionName, t0, now }) => {
+          save(sessionName, "primeiro", t0 - 120_000);
+          save(sessionName, "segundo", t0 - 60_000, "receipt-a");
+          return holdRead(sessionName, now);
+        },
+        // The credential comes back: read live, A and B are still owed.
+        change: { apply: ({ now }) => idleRead(now), kind: "queued" },
+      },
+      {
+        name: "stable queue before the first turn",
+        kind: "queued",
+        setup: ({ sessionName, t0, now }) => {
+          save(sessionName, "primeiro", t0 - 120_000);
+          save(sessionName, "segundo", t0 - 60_000, "receipt-a");
+          return idleRead(now);
+        },
+        change: {
+          apply: ({ sessionName, now }) => holdRead(sessionName, now),
+          kind: "credential",
+        },
+      },
+      {
+        name: "open turn with an owed supplement",
+        kind: "running",
+        setup: ({ sessionName, sessionKey, t0, now }) => {
+          const first = save(sessionName, "primeiro", t0 - 120_000);
+          save(sessionName, "segundo", t0 - 60_000);
+          expect(claimRetainedStart(first.id, ["open"], "resume_claimed")).toBe(true);
+          upsertSessionTurn({
+            turnId: "turn-a",
+            sessionKey,
+            startedAt: t0 + 1_000,
+            updatedAt: t0 + 1_000,
+            status: "running",
+          });
+          recordSessionEvent({
+            turnId: "turn-a",
+            sessionKey,
+            eventType: "adapter.request",
+            eventGroup: "runtime",
+            timestamp: t0 + 1_000,
+            status: "complete",
+          });
+          return runningRead(sessionName, now);
+        },
+        // The turn ends and B, still owed, shows at once (B9).
+        change: {
+          apply: ({ sessionKey, t0, now }) => {
+            upsertSessionTurn({
+              turnId: "turn-a",
+              sessionKey,
+              startedAt: t0 + 1_000,
+              updatedAt: now(),
+              status: "complete",
+              completedAt: now(),
+            });
+            return idleRead(now);
+          },
+          kind: "queued",
+        },
+      },
+    ];
+
+    it.each(rows.map((row) => [row.name, row] as const))("%s", async (_name, row) => {
+      const fixture = seedPendingCreation();
+      const t0 = Date.now();
+      let at = t0 + 10_000;
+      const now = () => at;
+      const jobs: ChannelOutboundJob[] = [];
+      const deps = {
+        publishPrompt: mock(async () => {}),
+        publishEvent: mock(async () => {}),
+        publishOutbound: mock(async (job: ChannelOutboundJob) => {
+          jobs.push(job);
+        }),
+        now,
+      };
+      await finalizeSlackThreadCreation(fixture.requestId, deps);
+      const record = getSlackThreadLifecycle(fixture.requestId)!;
+      const sessionName = record.childSessionName!;
+      const sessionKey = record.childSessionKey!;
+      const edits = () => jobs.filter((job) => isCardEdit(job));
+      const kindOf = (job: ChannelOutboundJob): string => cardOf(job).threadCard?.activity?.kind ?? "none";
+      // Default retained reader: eligibility is classifyRetainedStart's. Every edit is confirmed.
+      const refresh = async (read: () => Live) => {
+        const before = edits().length;
+        await refreshSlackThreadCards([sessionKey], false, deps, async () => read() as never);
+        if (edits().length > before) {
+          const revision = cardOf(edits().at(-1)!).threadCardRevision;
+          if (revision) await deliverCardEdit(revision, async () => "ok");
+        }
+      };
+
+      const steady = row.setup({ sessionName, sessionKey, t0, now });
+      await refresh(steady);
+      expect(edits().map(kindOf)).toEqual([row.kind]);
+      // Inside the window: good and timed-out reads alternate every 10 s up to 290 s. Mutant: deriving "Na fila" from
+      // the local retained list on a timed-out read edits on every read (B12), or over an open turn (B11).
+      for (let step = 0; step < 29; step += 1) {
+        at += 10_000;
+        await refresh(step % 2 ? steady : timedOut);
+      }
+      expect(edits().map(kindOf)).toEqual([row.kind]);
+      // A real change, read live, is never held by the window.
+      at += 5_000;
+      const changed = row.change.apply({ sessionName, sessionKey, t0, now });
+      await refresh(changed);
+      expect(edits().map(kindOf)).toEqual([row.kind, row.change.kind]);
+      // Outside the window: the same alternation for an hour rewrites at most 12 times, only to "unknown" and back.
+      const settled = edits().length;
+      for (let step = 0; step < 120; step += 1) {
+        at += 30_000;
+        await refresh(step % 2 ? changed : timedOut);
+      }
+      const later = edits().slice(settled).map(kindOf);
+      expect(later.length).toBeLessThanOrEqual(12);
+      expect(later.every((kind) => kind === row.change.kind || kind === "unknown")).toBe(true);
+    });
   });
 
   it("stops retrying an edit Slack refused 8 times, and postpones a due root it cannot project", async () => {
@@ -4921,6 +5121,8 @@ describe("gateway wiring of the Slack root card refresh (review B1)", () => {
     handleRuntimeTopicEvent(event: { topic: string; data: unknown }): Promise<void>;
     handleDeliveryObservationEvent(sessionName: string, data: Record<string, unknown>): Promise<void>;
     runSlackThreadReconciliation(): Promise<void>;
+    cardBusy: boolean;
+    cardRefresh?: ReturnType<typeof setTimeout>;
   };
 
   const until = async (condition: () => boolean, ms = 3_000) => {
@@ -5010,7 +5212,8 @@ describe("gateway wiring of the Slack root card refresh (review B1)", () => {
     }
     // Mutant: removing the refresh from the runtime handler (or the hint for interrupted/queued) leaves roots neutral.
     await until(() => edited().length >= 5);
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    // Deterministic, not a sleep: every scheduled refresh has run and none is pending (round 12 N9).
+    await until(() => !g.cardBusy && g.cardRefresh === undefined);
     expect(
       edited()
         .map((card) => card.providerMessageId)
@@ -5089,7 +5292,9 @@ describe("gateway wiring of the Slack root card refresh (review B1)", () => {
     });
     await pending.gateway.requestDrain(2_000);
     await new Promise((resolve) => setTimeout(resolve, 80));
-    // Mutant: a drain that keeps the pending timer refreshes after the gateway stopped accepting work.
+    // The observable result: nothing is read or edited after the drain. Two guards give it (the drain clears the
+    // pending timer and the timer callback returns once the gateway stopped running); removing only one of them
+    // keeps this green, so this checks the result, not which guard produces it (round 12 N8).
     expect(pending.reads()).toBe(0);
     expect(pending.edited()).toHaveLength(0);
   });
