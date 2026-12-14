@@ -1,3 +1,4 @@
+import { tryEnterReviewAttempt } from "./review-attempt.js";
 import {
   briefLens,
   REVIEW_EXECUTION_POLICY,
@@ -107,7 +108,9 @@ export interface ReviewEvidence {
    */
   lastActivityAt: number | null;
   /** The latest turn of the child session, when it ever had one. */
-  turn: { status: string; completedAt: number | null } | null;
+  turn: { startedAt: number; status: string; completedAt: number | null } | null;
+  /** Positive capacity evidence for this session, never inferred from a missing turn alone. */
+  waitingForSlot: boolean;
   /** The reviewer reported a verdict: a handoff of its own exists. */
   hasVerdict: boolean;
 }
@@ -153,9 +156,11 @@ export function decideReviewLiveness(input: {
         cause: `the reviewer's turn ended ${turn.status} without a verdict and nothing resumed it in ${REVIEW_INTERRUPTED_GRACE_MS / 60_000} min`,
       };
   }
+  // Only the first admission can protect this attempt. A queued successor cannot hide a dead or silent turn.
+  if (!turn && evidence.waitingForSlot) return { state: "ok" };
   const worked = evidence.lastActivityAt !== null;
   const quietMinutes = worked ? Math.max(input.minutes, REVIEW_ACTIVE_QUIET_MIN_MINUTES) : input.minutes;
-  const quietSince = Math.max(input.createdAt, evidence.lastActivityAt ?? 0);
+  const quietSince = Math.max(input.createdAt, turn?.startedAt ?? 0, evidence.lastActivityAt ?? 0);
   if (input.now - quietSince >= quietMinutes * 60_000)
     return {
       state: "stalled",
@@ -251,10 +256,8 @@ export async function reconcileReviewLiveness<R extends ReviewThreadRecord>(
   const result: ReviewLivenessResult = { fallbacks: 0, notified: 0, failures: 0 };
   const now = ports.now();
   const records = ports.listLive();
-  const judged = records.flatMap((record) => {
-    const kind = reviewThreadKind(record.initialPrompt);
-    if (!kind) return [];
-    const liveness = decideReviewLiveness({
+  const judge = (record: R, kind: ReviewThreadKind) =>
+    decideReviewLiveness({
       now,
       createdAt: record.createdAt,
       closed: record.status === "closed",
@@ -262,12 +265,18 @@ export async function reconcileReviewLiveness<R extends ReviewThreadRecord>(
       kind,
       evidence: ports.readEvidence(record),
     });
-    return [{ record, kind, liveness }];
+  const judged = records.flatMap((record) => {
+    const kind = reviewThreadKind(record.initialPrompt);
+    return kind ? [{ record, kind, liveness: judge(record, kind) }] : [];
   });
 
-  for (const { record, kind, liveness } of judged) {
+  for (const { record, kind, liveness: initial } of judged) {
+    // A bootstrap already inside dispatch wins this pass. Never replace based on a stale pre-launch read.
+    const leave = tryEnterReviewAttempt(record.requestId);
+    if (!leave) continue;
     try {
       if (ports.paused?.(record)) continue;
+      const liveness = initial.state === "failed" || initial.state === "stalled" ? judge(record, kind) : initial;
       const provider = record.providerOverride ?? null;
       if (liveness.state === "concluded") {
         if (provider && provider !== "claude") ports.recordHealth(provider, true, kind, now);
@@ -304,11 +313,16 @@ export async function reconcileReviewLiveness<R extends ReviewThreadRecord>(
       const author = ports.authorRuntime(record);
       const runtime = author ? pickFallbackReviewerRuntime(author, lens === "single" ? null : lens) : null;
       let outcome: string;
+      let retire = true;
       if (isFallbackReviewPrompt(record.initialPrompt)) {
         outcome =
           "esta já era a revisão de fallback: não abro uma terceira; é decisão sua (revisão por mão ou nova tentativa).";
       } else if (peerAlive || ports.fallbackExists(record)) {
         outcome = "já existe outra revisão deste SHA e lente em andamento; não abro duas ao mesmo tempo.";
+      } else if (!record.initiatorSessionKey) {
+        // Without the requesting session a reopening can never succeed: retire now and tell the parent once,
+        // instead of keeping the original and repeating the same notice every pass.
+        outcome = "não há sessão que pediu esta revisão para reabri-la; despache à mão.";
       } else if (!runtime) {
         outcome = "não sei o modelo do autor, então não escolho outro revisor sozinho; despache à mão.";
       } else {
@@ -328,12 +342,13 @@ export async function reconcileReviewLiveness<R extends ReviewThreadRecord>(
           result.fallbacks++;
           outcome = `reaberta no mesmo SHA em ${to} (thread ${opened.requestId}).`;
         } else {
-          outcome = `tentei reabrir em ${to} e não consegui; despache à mão.`;
+          retire = false;
+          outcome = `tentei reabrir em ${to} e não consegui. Mantive a original para a próxima tentativa.`;
           result.failures++;
         }
       }
       if (ports.paused?.(record)) continue;
-      await ports.retire(record, liveness.cause);
+      if (retire) await ports.retire(record, liveness.cause);
       if (ports.paused?.(record)) continue;
       await ports.notifyParent(
         record,
@@ -347,6 +362,8 @@ export async function reconcileReviewLiveness<R extends ReviewThreadRecord>(
         requestId: record.requestId,
         error: error instanceof Error ? error.message : String(error),
       });
+    } finally {
+      leave();
     }
   }
   return result;

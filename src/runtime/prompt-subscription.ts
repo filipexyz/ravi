@@ -21,6 +21,7 @@ import {
 } from "./start-admission-resume.js";
 import { admitTaskDispatch } from "../tasks/dispatch-admission.js";
 import { admitDecisionAnswer } from "../decisions/delivery.js";
+import { admitReviewBootstrap } from "../channels/slack/thread-review-admission.js";
 import { admitThreadAttention } from "../channels/slack/thread-attention-admission.js";
 import {
   completeWorkStop,
@@ -368,14 +369,17 @@ export class RuntimePromptSubscription {
     sessionName: string,
     prompt: RuntimeLaunchPrompt,
     run: (accepted: RuntimeLaunchPrompt) => Promise<void>,
-  ): Promise<void> {
+  ): Promise<"accepted" | "superseded"> {
     if (
       !(await admitThreadAttention(sessionName, prompt, run)) &&
       !(await admitTaskDispatch(sessionName, prompt, run)) &&
       !(await admitDecisionAnswer(sessionName, prompt, run))
     ) {
-      await run(prompt);
+      const admission = await admitReviewBootstrap(sessionName, prompt, run);
+      if (admission === "superseded") return admission;
+      if (!admission) await run(prompt);
     }
+    return "accepted";
   }
 
   private startRetainedStartResume(): void {
@@ -423,7 +427,7 @@ export class RuntimePromptSubscription {
         if (!root.admitted || firstBootstrapDependent(root.receipt)?.id !== item.id) return "deferred";
       },
       runOnce: async (sessionName, prompt, item) => {
-        await this.admitAndRun(sessionName, prompt, (accepted) => {
+        const admission = await this.admitAndRun(sessionName, prompt, (accepted) => {
           if (typeof item.metadata.waitingForBootstrap === "string")
             return this.options.handlePrompt(
               sessionName,
@@ -442,6 +446,7 @@ export class RuntimePromptSubscription {
           }
           return this.options.handlePrompt(sessionName, accepted);
         });
+        if (admission === "superseded") return admission;
         // The launcher can handle a preparation failure internally. A resolved promise alone
         // must not release a dependent when the host never established a runtime.
         if (isBootstrap(prompt) && this.options.bootstrapRunId) {
