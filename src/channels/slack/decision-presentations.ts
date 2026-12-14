@@ -3,7 +3,7 @@ import { isSlackHumanUserId, listOwnedPlatformIdentities } from "../../contacts.
 import { decisionCardDecisions } from "../../decisions/card-view.js";
 import { isInstallationOwner } from "../../decisions/org-tag.js";
 import { resolveDecisionThread } from "../../decisions/service.js";
-import { getDecision } from "../../decisions/store.js";
+import { decisionAttribution, decisionRetirement, getDecision } from "../../decisions/store.js";
 import type { Decision } from "../../decisions/types.js";
 import { type EgressGuardContext, guardEgressText, readChatEgressPolicy } from "../../knowledge/egress/guard.js";
 import type { OwnerHomeDecisions } from "../../ops/owner-home.js";
@@ -42,7 +42,7 @@ interface Presentation {
   editable: number;
   /** 0 settled, 1 ready, 2 in flight, 3 outcome unknown, 4 safety edit claimed, 5 edits refused. Only 1 sends controls. */
   refresh_pending: number;
-  /** Null when even the question was withheld. Never persist the rendered content. */
+  /** Only editable DMs store this list. Null there means the question was withheld. Never persist the rendered content. */
   visible_option_ids: string | null;
   attempts: number;
   account_id: string | null;
@@ -197,6 +197,39 @@ export function privateDecisionBlocks(decision: Decision, id: string, channel: s
 
 function answeredRevision(decision: Decision, row: Presentation) {
   return decision.status === "answered" && decision.revision === row.revision + 1;
+}
+
+function retiredRevision(decision: Decision, row: Presentation) {
+  return decision.status === "superseded" && decision.answeredAt === null && decision.revision === row.revision;
+}
+
+/** Only for the verified recipient of the matching private receipt. No free answer or actor labels. */
+function privateStatus(decision: Decision): string {
+  const when =
+    new Date(decision.answeredAt ?? decision.updatedAt).toISOString().slice(0, 16).replace("T", " ") + " UTC";
+  const retired = decisionRetirement(decision);
+  if (retired) {
+    const status = {
+      acknowledged: "Reconhecida sem resposta",
+      closed: "Encerrada sem resposta",
+      replaced: "Substituída sem resposta",
+    };
+    return status[retired] + "\n" + when;
+  }
+  const attribution = decisionAttribution(decision);
+  const model = attribution?.model ? " (" + attribution.model + ")" : "";
+  const who = {
+    owner_card: "Você respondeu pelo cartão",
+    ravi: "Ravi" + model + " respondeu por conta própria",
+    ravi_recorded:
+      "Ravi" +
+      model +
+      (attribution?.sourceExtent === "whole"
+        ? " registrou sua mensagem completa"
+        : " registrou um trecho da sua mensagem"),
+    operator: "Resposta do operador local",
+  };
+  return (attribution ? who[attribution.kind] : "Autoria não registrada") + "\n" + when;
 }
 
 function verifiedReceipt(decision: Decision, row: Presentation, scope: Scope) {
@@ -421,13 +454,20 @@ async function refreshOpenReceipt(decision: Decision, row: Presentation, scope: 
 function receiptBlocks(decision: Decision, row: Presentation, scope: Scope, status: string) {
   const plain = (text: string) => ({ type: "plain_text" as const, text, emoji: false });
   const neutral = [{ type: "section" as const, text: plain(status) }];
-  if (!answeredRevision(decision, row) || row.surface !== "origin" || !row.visible_option_ids || !row.conversation)
+  if (
+    !(answeredRevision(decision, row) || retiredRevision(decision, row)) ||
+    row.surface !== "origin" ||
+    !row.visible_option_ids ||
+    !row.conversation
+  )
     return neutral;
   const binding = verifiedReceipt(decision, row, scope);
   if (!binding) return neutral;
   const content = visibleDecisionContent(decision, row.conversation, originLink(binding));
   const view = guardedDecision(decision, content);
   if (view.questionWithheld) return neutral;
+  const summary = privateStatus(decision);
+  if (retiredRevision(decision, row)) return [{ type: "section" as const, text: plain(summary) }];
   const shown: unknown = JSON.parse(row.visible_option_ids);
   const selected = view.options?.find((o) => o.id === decision.answerChoiceId);
   const choice =
@@ -437,7 +477,7 @@ function receiptBlocks(decision: Decision, row: Presentation, scope: Scope, stat
   return [
     { type: "section" as const, text: plain(view.question) },
     ...(content?.link ? [originBlock(content.link)] : []),
-    { type: "context" as const, elements: [plain(choice ? status + " · " + choice : status)] },
+    { type: "context" as const, elements: [plain(choice ? status + " · " + choice : status), plain(summary)] },
   ];
 }
 
@@ -821,9 +861,14 @@ export function privateDecisionClick(envelope: SlackSocketEnvelope, scope: Scope
   const target = recipient(d, record, scope);
   const verified = matchesAction && target?.user === row.recipient && (!row.editable || target.dm);
   if (current && (row.state !== "sent" || !verified)) return null;
-  const showReceipt = answered && verified && (row.state === "sent" || row.state === "closed");
+  const showReceipt =
+    (answered || retiredRevision(d, row)) && verified && (row.state === "sent" || row.state === "closed");
+  // A stale tap can outlive both the original policy and the DM edit. Check the saved conversation again.
+  if (showReceipt && ((row.editable && !row.visible_option_ids) || !visibleDecisionContent(d, row.conversation)))
+    return { unavailable: true as const, triggerId: payload.trigger_id };
   return {
-    answered: showReceipt,
+    answered: answered && showReceipt,
+    receiptStatus: showReceipt ? privateStatus(d) : null,
     userId: row.recipient,
     triggerId: payload.trigger_id,
     decisionId: d.id,

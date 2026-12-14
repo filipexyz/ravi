@@ -18,14 +18,20 @@ import { sleep } from "bun";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
 import { runWithContext, type ToolContext } from "../../cli/context.js";
-import { dbSetSetting, dbUpsertChat, dbUpsertChatParticipant, getDb } from "../../router/router-db.js";
+import {
+  dbSetSetting,
+  dbUpsertChat,
+  dbUpsertChatMessage,
+  dbUpsertChatParticipant,
+  getDb,
+} from "../../router/router-db.js";
 import { getOrCreateSession, getSession } from "../../router/index.js";
 import { createSlackThreadLifecycle, markSlackThreadRootDelivered } from "./thread-lifecycle-store.js";
 import { finalizeSlackThreadCreation } from "./thread-lifecycle.js";
 import { createContact, linkContactIdentity, upsertAgentPlatformIdentity } from "../../contacts.js";
-import { askDecision, decisionHistory, resolveDecisionOrigin } from "../../decisions/service.js";
+import { answerDecision, askDecision, decisionHistory, resolveDecisionOrigin } from "../../decisions/service.js";
 import { findDecisionCardClick, getDecision, recordDecisionCardClick } from "../../decisions/store.js";
-import { formatDecisionChoice, type DecisionChoice } from "../../decisions/question.js";
+import { decisionWaitQuestion, formatDecisionChoice, type DecisionChoice } from "../../decisions/question.js";
 import type { Decision, DecisionOrigin } from "../../decisions/types.js";
 import { setApprovalGrantorRouterConfigForTest } from "./grantors.js";
 import { runThreadMutation } from "../../threads/schema-fence.js";
@@ -43,6 +49,7 @@ import { SlackSocketModeService } from "./socket-mode.js";
 import { SlackGatewayModeService } from "./gateway-mode.js";
 import { privateDecisionClick, privateDecisionBlocks, reconcilePrivateDecisions } from "./decision-presentations.js";
 import { answerDecisionRecord, askDecisionRecord, findDecisionCardForm } from "../../decisions/store.js";
+import { acknowledgeHandoff, acknowledgeHandoffsForChild, openHandoff } from "../../handoffs/store.js";
 import { handleSlackDecisionAnswerSubmission, openSlackDecisionAnswerFormFromHome } from "./decision-answer.js";
 import { decisionDeliveries, reconcileDecisionDeliveries } from "../../decisions/delivery.js";
 import { guardChannelOutboundJob } from "../outbound-consumer.js";
@@ -141,7 +148,12 @@ async function thread(channel = "C123"): Promise<DecisionOrigin> {
     publishPrompt: async () => {},
     publishEvent: async () => {},
   });
-  return resolveDecisionOrigin(undefined, result.childSessionName!);
+  expect(result.status).toBe("opened");
+  expect(result.childSessionName).toBeTruthy();
+  expect(result.childSessionKey).toBeTruthy();
+  const origin = resolveDecisionOrigin(undefined, result.childSessionName);
+  expect(origin).toMatchObject({ type: "thread", id: REQUEST, sessionKey: result.childSessionKey });
+  return origin;
 }
 
 async function ask(
@@ -2638,7 +2650,12 @@ describe("one private decision in the thread, conversation and Home", () => {
       expect(JSON.stringify(edits)).toContain(CHOICE.question);
       expect(JSON.stringify(edits)).toContain("Decisão respondida · Sonnet");
       expect(JSON.stringify(edits)).not.toContain("Opus");
-      expect(JSON.stringify(await open("thread"))).toContain("Esta decisão já foi respondida.");
+      expect(JSON.stringify(edits)).toContain("Você respondeu pelo cartão");
+      expect(JSON.stringify(edits)).toContain(" UTC");
+      const receipt = JSON.stringify(await open("thread"));
+      expect(receipt).toContain("Esta decisão já foi respondida.");
+      expect(receipt).toContain("Você respondeu pelo cartão");
+      expect(JSON.stringify(await open("origin"))).toContain("Você respondeu pelo cartão");
       expect(await open("thread", "UOTHER01")).toBeUndefined();
       expect(await open("thread", "UOWNERA1", ROOT_TS)).toBeUndefined();
       for (const surface of ["thread", "origin", "home"]) expect((await open(surface))?.callback_id).toBeUndefined();
@@ -2773,12 +2790,21 @@ describe("one private decision in the thread, conversation and Home", () => {
         "opaque",
         "D123",
       )!.blocks;
-    const similar = blocks("Reunião de acompanhamento da equipe à tarde");
+    const afternoon = "Reunião de acompanhamento da equipe à tarde";
+    const similar = blocks(afternoon);
     expect(JSON.stringify(similar).split(first)).toHaveLength(2);
+    for (const label of [first, afternoon])
+      expect(JSON.stringify(similar).split(label + " com convidados")).toHaveLength(2);
+    expect(similar.filter((block) => block.type === "actions")).toMatchObject([
+      { elements: [{ action_id: "ravi_private_decision", value: "opaque" }] },
+    ]);
+    expect(JSON.stringify(similar)).not.toContain("ravi_private_decision_");
     expect(JSON.stringify(similar)).toContain("Escolher…");
     expect(JSON.stringify(similar)).not.toContain("Outra resposta…");
     const distinct = blocks("Demonstração em outro horário");
-    expect(JSON.stringify(distinct)).toContain("Opção 1");
+    expect(JSON.stringify(distinct)).not.toContain("Opção 1");
+    expect(JSON.stringify(distinct)).toContain("1. Reunião de acompanhamento…");
+    expect(JSON.stringify(distinct)).toContain("2. Demonstração em outro…");
     expect(JSON.stringify(distinct)).toContain("1. " + first + " com convidados");
     expect(JSON.stringify(distinct).split(first)).toHaveLength(2);
   });
@@ -2791,6 +2817,65 @@ describe("one private decision in the thread, conversation and Home", () => {
     expect(JSON.stringify(edits)).toContain(CHOICE.question);
     expect(JSON.stringify(edits)).not.toContain("Sonnet");
   });
+  function retireWait(decision: Decision, mode: "closed" | "acknowledged" | "replaced") {
+    const keys = { childSessionKey: decision.origin.sessionKey!, parentSessionKey: PARENT };
+    const now = Date.now();
+    const { handoff } = openHandoff({ ...keys, kind: "decision", decisionId: decision.id, now });
+    if (mode === "replaced") openHandoff({ ...keys, kind: "instruction", now });
+    else if (mode === "acknowledged") acknowledgeHandoff(handoff.id, "private reason", now);
+    else acknowledgeHandoffsForChild(keys.childSessionKey, "private reason", now);
+    expect(getDecision(decision.id)).toMatchObject({
+      status: "superseded",
+      answeredAt: null,
+      revision: decision.revision,
+      updatedAt: now,
+    });
+  }
+
+  for (const [mode, message] of [
+    ["closed", "Encerrada sem resposta"],
+    ["acknowledged", "Reconhecida sem resposta"],
+    ["replaced", "Substituída sem resposta"],
+  ] as const) {
+    it("replaces a retired private question with a dated notice, never an answer: " + mode, async () => {
+      const sample = await fixture("D123");
+      await reconcilePrivateDecisions(scope, sample.client);
+      const open = openPresentation(sample);
+      retireWait(sample.decision, mode);
+      await reconcilePrivateDecisions(scope, sample.client);
+      for (const result of [sample.edits, await open("thread"), await open("origin")]) {
+        const shown = JSON.stringify(result);
+        expect(shown).toContain(message);
+        expect(shown).toContain(" UTC");
+        expect(shown).not.toContain("actions");
+        expect(shown).not.toContain("respondeu");
+        expect(shown).not.toContain("private reason");
+        expect(shown).not.toContain(CHOICE.question);
+      }
+    });
+  }
+
+  for (const [kind, label] of [
+    ["operator", "Resposta do operador local"],
+    ["legacy", "Autoria não registrada"],
+  ] as const) {
+    it("shows the verified receipt label for " + kind + " on edit and tap", async () => {
+      const sample = await fixture("D123");
+      await reconcilePrivateDecisions(scope, sample.client);
+      const open = openPresentation(sample);
+      if (kind === "operator") await answerDecision(sample.decision.id, "private answer");
+      else answerDecisionRecord(sample.decision.id, "private answer", "operator [answerer:operator]");
+      await reconcilePrivateDecisions(scope, sample.client);
+      for (const receipt of [sample.edits, await open("thread"), await open("origin")]) {
+        const rendered = JSON.stringify(receipt);
+        expect(rendered).toContain(label);
+        expect(rendered).toContain(" UTC");
+        expect(rendered).not.toContain("private answer");
+        expect(rendered).not.toContain("Ravi");
+      }
+    });
+  }
+
   it("keeps previously withheld options out of a receipt even after a guard expires", async () => {
     const { decision, client, edits } = await fixture("D123");
     await reconcilePrivateDecisions(scope, client);
@@ -3096,6 +3181,114 @@ describe("one private decision in the thread, conversation and Home", () => {
     expect(findDecisionCardForm(decision.id, "V-origin")?.visibleOptionIds).toEqual(["sonnet", "opus"]);
   });
 
+  for (const partial of [true, false]) {
+    it("distinguishes an excerpt from a whole owner message on receipts, partial=" + partial, async () => {
+      const sample = await fixture("D123");
+      await reconcilePrivateDecisions(scope, sample.client);
+      const answer = "Enviar hoje";
+      const source = dbUpsertChatMessage({
+        chatId: dbUpsertChat({ channel: "slack", instanceId: INSTANCE, platformChatId: "D123", chatType: "dm" }).id,
+        channel: "slack",
+        instanceId: INSTANCE,
+        providerMessageId: "message-1",
+        rawChatId: "D123",
+        actorType: "contact",
+        contactId: OWNER,
+        content: { text: partial ? answer + " somente depois da revisão" : answer },
+      }).message;
+      await runWithContext(caller(PARENT), () =>
+        answerDecision(sample.decision.id, answer, undefined, source.id, { sourceQuote: answer }),
+      );
+      await reconcilePrivateDecisions(scope, sample.client);
+      const open = openPresentation(sample);
+      for (const receipt of [sample.edits, await open("thread"), await open("origin")]) {
+        const rendered = JSON.stringify(receipt);
+        expect(rendered).toContain(
+          partial ? "Ravi registrou um trecho da sua mensagem" : "Ravi registrou sua mensagem completa",
+        );
+        expect(rendered).not.toContain(answer);
+        expect(rendered).not.toContain("somente depois");
+      }
+    });
+  }
+
+  for (const state of ["answered", "retired"]) {
+    it("rechecks policy on each verified tap of the " + state + " receipt", async () => {
+      const choice = { ...CHOICE, question: "Revisar https://acme.ravi.page/protegida?" };
+      const decision = await ask(await thread("D123"), "policy-receipt", choice);
+      const sample = await fixture("D123", decision);
+      getKnowledgeDb();
+      await reconcilePrivateDecisions(scope, sample.client);
+      const open = openPresentation(sample);
+      if (state === "answered") {
+        answerDecisionRecord(decision.id, "private answer", undefined, undefined, null, {
+          kind: "ravi",
+          model: "fixture-model",
+        });
+      } else {
+        retireWait(decision, "replaced");
+      }
+      await reconcilePrivateDecisions(scope, sample.client);
+      const detail =
+        state === "answered" ? "Ravi (fixture-model) respondeu por conta própria" : "Substituída sem resposta";
+      expect(JSON.stringify(sample.edits)).toContain(detail);
+      for (const surface of ["thread", "origin"]) {
+        const shown = JSON.stringify(await open(surface));
+        expect(shown).toContain(detail);
+        expect(shown).toContain(" UTC");
+        expect(shown).not.toContain("private answer");
+      }
+      async function expectNeutral() {
+        for (const surface of ["thread", "origin"]) {
+          const notice = await open(surface);
+          const shown = JSON.stringify(notice);
+          expect(shown).toContain("indisponível");
+          expect(shown).not.toMatch(
+            /fixture-model|respondeu|respondida|sem resposta|UTC|private answer|ravi[.]page|Opus/,
+          );
+          expect(notice?.submit).toBeUndefined();
+          expect(findDecisionCardForm(decision.id, "V-" + surface)).toBeNull();
+        }
+      }
+      guardOrigin();
+      await expectNeutral();
+      const restore = hidePolicyTable();
+      try {
+        await expectNeutral();
+      } finally {
+        restore();
+      }
+      getKnowledgeDb().query("DELETE FROM knowledge_guarded_sessions WHERE session_name=?").run(PARENT);
+      expect(JSON.stringify(await open("thread"))).toContain(detail);
+    });
+  }
+
+  it("keeps the recommended action consistent in the wait, private card and confirmation form", async () => {
+    const wait = decisionWaitQuestion({
+      report: "context",
+      choiceJson: JSON.stringify({
+        question: "Quando enviar?",
+        options: [
+          { id: "hoje", label: "Enviar hoje" },
+          { id: "amanha", label: "Manter amanhã" },
+        ],
+        recommendation: { text: "Enviar hoje", optionId: "hoje" },
+      }),
+    });
+    expect(wait.text).toBe("Quando enviar?\nOpções:\n- Enviar hoje\n- Manter amanhã\nRecomendação: Enviar hoje");
+    const decision = await ask(await thread("D123"), "consistent", wait.choice!);
+    const sample = await fixture("D123", decision);
+    await reconcilePrivateDecisions(scope, sample.client);
+    expect(JSON.stringify(sample.posts)).toContain("Recomendada: Enviar hoje");
+    const modal = await openPresentation(sample)("thread");
+    expect(JSON.stringify(modal)).toContain("Recomendação: Enviar hoje");
+    const blocks = modal!.blocks as Array<Record<string, any>>;
+    const radio = blocks.find((block) => block.block_id === "ravi_decision_answer_choice")!.element;
+    expect(radio.initial_option.value).toBe("c:hoje");
+    expect(radio.options[0].description.text).toContain("Recomendada");
+    expect(radio.options[1].description.text).not.toContain("Recomendada");
+  });
+
   it("removes DM controls without repeating the question or effect on policy read failure", async () => {
     const { decision, client, edits, posts } = await fixture("D123");
     await reconcilePrivateDecisions(scope, client);
@@ -3178,7 +3371,8 @@ describe("one private decision in the thread, conversation and Home", () => {
       expect(rendered).not.toContain("Efeito com rótulo restrito");
       expect(rendered).not.toContain("Recomendação da opção retida");
       expect(rendered).toContain("2. " + fullText);
-      expect(rendered).toContain("Opção 2");
+      expect(rendered).toContain("2. Publicar na primeira");
+      expect(rendered).not.toContain("Opção 2");
       expect(rendered).not.toContain("Opção 1");
     }
     expect(JSON.stringify(modal)).toContain('"initial_option"');

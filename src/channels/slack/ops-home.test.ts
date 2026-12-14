@@ -211,7 +211,7 @@ describe("owner operations Home", () => {
     const text = allText(view);
     expect(text).toContain("Precisa de você (1)");
     expect(text).toContain("<slack://channel?team=T1&id=D1&thread_ts=1.2|Correção · indicador> · esperando há 3 h");
-    expect(text).toContain("Decididas por você (últimas 1)");
+    expect(text).toContain("Suas respostas (últimas 1)");
     expect(text).toContain("Fecho a #1442?\\n→ sim");
   });
 
