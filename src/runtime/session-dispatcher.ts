@@ -16,7 +16,7 @@ import { configStore } from "../config-store.js";
 import { interceptOwnerClaimPrompt } from "./owner-claim-intake.js";
 import { DecisionDispatchRejectedError } from "../decisions/model.js";
 import { isThreadAttentionPrompt, assertThreadAttentionSession } from "./message-types.js";
-import { projectChannelRuntimeEvent } from "../channels/runtime-events.js";
+import { terminalizePendingChannelMessages } from "./pending-channel-turns.js";
 import { saveMessage } from "../db.js";
 import {
   DEFAULT_DELIVERY_BARRIER,
@@ -4284,25 +4284,6 @@ function cancelYieldedRuntimeWork(
   }
   session.currentTurnYieldContinuationId = undefined;
   void terminalizePendingChannelMessages(sessionName, cancelled);
-}
-
-async function terminalizePendingChannelMessages(sessionName: string, messages: RuntimeUserMessage[]): Promise<void> {
-  for (const message of messages) {
-    const metadata = message.launchPrompt?._channelBackend;
-    if (!metadata) continue;
-    try {
-      await projectChannelRuntimeEvent({
-        metadata,
-        event: { type: "turn.interrupted" },
-      });
-    } catch (error) {
-      log.warn("Failed to terminalize pending channel turn", {
-        sessionName,
-        turnId: metadata.binding.turnId,
-        error,
-      });
-    }
-  }
 }
 
 function cloneRuntimeMessageTarget(target: RuntimeMessageTarget): RuntimeMessageTarget {
