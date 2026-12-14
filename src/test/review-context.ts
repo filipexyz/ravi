@@ -42,9 +42,7 @@ export const RAVI_RUNTIME_CONTEXT_ENV_KEYS = [
   "RAVI_TURN_SCOPED_AUTHORITY",
 ] as const;
 
-/** Refuse inherited turn authority by name alone, even when a marker is empty. */
-export function assertNoReviewContext(env: Readonly<Record<string, string | undefined>>): void {
-  if (RAVI_RUNTIME_CONTEXT_ENV_KEYS.some((key) => Object.hasOwn(env, key))) {
-    throw new Error("REVIEW_CONTEXT_REFUSED: use static review. An isolated service does not isolate the reviewer.");
-  }
+/** Detect inherited turn authority by name alone, even when a marker is empty. */
+export function hasReviewContext(env: Readonly<Record<string, string | undefined>>): boolean {
+  return RAVI_RUNTIME_CONTEXT_ENV_KEYS.some((key) => Object.hasOwn(env, key));
 }

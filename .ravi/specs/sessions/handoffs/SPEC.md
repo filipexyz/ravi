@@ -141,3 +141,16 @@ Pattern: a backlog nobody could see. On 11/12 the `main` session had 134 open wa
   - The runtime-review identity (`isRuntimeReviewRecord`) can be forged with `create-thread --idempotency-key review:<repo>#<n>@<sha>`. The thread audit only reads, so it adds no authority to a forged identity.
   - `src/threads/wait-reconcile.ts` reads the PR a thread wait names without this follow check (security N4). This predates #1435 and is not covered here.
   - The audit reports existing mismatches as `target-conflict`. A new runtime review merge wait is refused before delivery if its target differs from the brief.
+
+A human work pause (runtime/delivery-queue) on either end suspends reminder and escalation eligibility. Exclude these waits from sibling lists too. Preserve the original wait and its receipts. The 15 and 45 minute clocks cannot authorize a wake. Review dispatch and automatic replacement MUST respect the pause, including after asynchronous evidence reads.
+
+The initiating session and the conversation hosting a thread can differ. Include the persisted initiator in work ancestry and apply the creation boundary even before a child key exists. Sharing a host does not make two initiators descendants of one another. Creation, return, turn health and review replacement MUST exclude paused work before applying their page limits. Recheck the same relationships before acting.
+A partial review dispatch preserves accepted lens request IDs on failure or pause. Report a confirmed missing lens separately from a publication of uncertain outcome. Keep the handoff open until reconciliation confirms all required lenses or the PR closes.
+
+## Acceptance across a pause
+
+Persist the child binding under the current creation claim before publishing the first prompt. Recheck eligibility at the return claim, including direct external returns. Keep the receipt pending while paused.
+
+A queued review identity alone does not confirm publication. Check durable outbox acceptance or subsequent delivery for each required lens. Reconcile a missing publication under the same key and current authorization. A suppressed, failed, closed or uncertain lens keeps the wait open. Preserve all confirmed request ids in partial responses.
+
+Validate both review identities and durable receipts in one snapshot after asynchronous repair and again inside the wait write transaction. A lens that becomes terminal in either interval MUST keep the wait open. A failed gate read MUST preserve confirmed request IDs and identify the missing lens in a partial result.

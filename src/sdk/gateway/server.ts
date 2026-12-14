@@ -16,6 +16,7 @@ import { emitJson } from "../openapi/emit.js";
 import { buildRouteTable, buildMetaPayload, type RouteTable, API_PREFIX } from "./route-table.js";
 import { resolveAuth, type AuthFailureReason, type GatewayAuthConfig } from "./auth.js";
 import { currentConsoleInvocation } from "./console-context.js";
+import { DETACHED_JOB_HEADER, detachedJobId } from "../../cli/caller-job.js";
 import { CALLER_CWD_HEADER, parseCallerCwd } from "../../cli/caller-cwd.js";
 import { parseCallerDeclaredProcessCost, type CliProcessCost } from "../../cli/audit.js";
 import { dispatch } from "./dispatcher.js";
@@ -270,6 +271,7 @@ async function processGatewayRequest(request: Request, url: URL, ctx: GatewayHan
     allowSuperadmin: ctx.allowSuperadmin,
     contextRecord: resolved.contextRecord,
     cwd: headerCwd.cwd,
+    callerJobId: resolved.authenticated ? detachedJobId(request.headers.get(DETACHED_JOB_HEADER)) : undefined,
     // Only a caller the gateway knows may leave its declaration in the audit event. A value it refuses is dropped
     // without an error: the request runs the same with or without these headers.
     ...(resolved.authenticated ? callerDeclaredProcessCostOption(request.headers) : {}),

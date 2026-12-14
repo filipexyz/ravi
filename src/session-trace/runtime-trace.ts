@@ -13,7 +13,13 @@ import type {
 } from "../runtime/types.js";
 import { hostRuntimeControlSummary } from "../runtime/runtime-control-errors.js";
 import { logger } from "../utils/logger.js";
-import { recordSessionBlob, recordSessionEvent, sha256Text, upsertSessionTurn } from "./session-trace-db.js";
+import {
+  safeJournalField,
+  recordSessionBlob,
+  recordSessionEvent,
+  sha256Text,
+  upsertSessionTurn,
+} from "./session-trace-db.js";
 import type { SessionTurnOutputState } from "./types.js";
 
 const log = logger.child("session-trace:runtime");
@@ -62,6 +68,8 @@ export interface RuntimeTraceAdapterRequestInput extends RuntimeTraceIdentity {
   fork: boolean;
   providerSessionIdBefore?: string | null;
   contextId?: string | null;
+  /** Single direct inbound only. Never store another copy of its text. */
+  journalText?: string;
   source?: RuntimeMessageTarget | null;
   deliveryBarrier?: DeliveryBarrier | null;
   deliveryBarrierSource?: DeliveryBarrierSource | null;
@@ -277,6 +285,9 @@ export function recordAdapterRequestTrace(input: RuntimeTraceAdapterRequestInput
       fork: input.fork,
       provider_session_id_before: input.providerSessionIdBefore ?? null,
       context_id: input.contextId ?? null,
+      ...(input.journalText && input.queuedMessageCount === 1 && safeJournalField(input.journalText)
+        ? { journal_sha256: sha256Text(input.journalText) }
+        : {}),
       source: input.source ?? null,
       delivery_barrier: input.deliveryBarrier ?? null,
       delivery_barrier_source: input.deliveryBarrierSource ?? null,

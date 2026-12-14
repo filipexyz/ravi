@@ -1,3 +1,5 @@
+import { reserveDecisionEdit } from "./decision-edit-retry.js";
+import * as presentations from "./decision-presentations.js";
 import { SLACK_LINK_OPEN_ACTION_ID } from "./link-open.js";
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { spawn } from "node:child_process";
@@ -1952,7 +1954,7 @@ describe("Slack Socket Mode routing", () => {
           channel: "C123",
           channel_type: "channel",
           user: "U123",
-          text: "durable?",
+          text: "!pause all",
           ts: "1713000000.000200",
         },
       },
@@ -2009,6 +2011,8 @@ describe("Slack Socket Mode routing", () => {
       failed: 0,
     });
     expect(published).toHaveLength(1);
+    // Replaying a group message after a failed publish must never authorize a work control.
+    expect(published[0]?._workControl).toBeUndefined();
     expect(getSlackInboundEnvelope("slack-instance-1", "env-durable-a")).toMatchObject({
       state: "processed",
     });
@@ -4381,6 +4385,7 @@ describe("Slack Socket Mode foreign bot intake", () => {
     }>;
     routingPolicy?: Partial<SlackRoutingPolicy>;
     config?: RouterConfig;
+    getRouterConfig?: () => RouterConfig;
     now?: () => number;
     authTestFailureRetryMs?: number;
     authTestTimeoutMs?: number;
@@ -4392,7 +4397,7 @@ describe("Slack Socket Mode foreign bot intake", () => {
       routeAccountId: SLUG,
       instanceId: SLUG,
       routingPolicy: input.routingPolicy,
-      getRouterConfig: () => input.config ?? botRouterConfig(),
+      getRouterConfig: input.getRouterConfig ?? (() => input.config ?? botRouterConfig()),
       publishPrompt: async (sessionName, payload) => {
         input.published.push({ sessionName, payload });
       },
@@ -5015,6 +5020,106 @@ describe("Slack Socket Mode foreign bot intake", () => {
         ),
       ).toBe("ignored");
       expect(published).toHaveLength(0);
+    }
+  });
+
+  for (const failure of ["none", "config", "write"] as const)
+    it("acknowledges private edits after best-effort observation, failure: " + failure, async () => {
+      const published: Array<{ sessionName: string; payload: Record<string, unknown> }> = [];
+      const authTest = mock(async () => ({ ok: true }));
+      const order: string[] = [];
+      const service = makeBotService({
+        published,
+        authTest,
+        getRouterConfig: () => {
+          order.push("config");
+          if (failure === "config") throw new Error("configuration unavailable");
+          return botRouterConfig();
+        },
+      });
+      const observe = spyOn(presentations, "observeDecisionRefresh").mockImplementation(() => {
+        order.push("write");
+        if (failure === "write") throw new Error("storage unavailable");
+      });
+      const id = "11111111-2222-4333-8444-555555555555";
+      const ts = "1713000105.000100";
+      const marker = reserveDecisionEdit(SLUG, SLUG, { id, channel: "D123", ts })!.blockId;
+      try {
+        for (const [envelope_id, channel, block_id] of [
+          ["other", "C123", marker],
+          ["ordinary", "D123", "text"],
+          ["marked", "D123", marker],
+        ] as const) {
+          const event = {
+            type: "message",
+            subtype: "message_changed",
+            channel,
+            message: { ts, blocks: [{}, { block_id }] },
+          };
+          const status = await service.handleEnvelope(
+            { envelope_id, type: "events_api", payload: { event } },
+            (ack) => {
+              order.push(ack);
+            },
+          );
+          expect(status).toBe("ignored");
+        }
+        expect(order).toEqual(["other", "ordinary", "config", ...(failure === "config" ? [] : ["write"]), "marked"]);
+        if (failure !== "config")
+          expect(observe).toHaveBeenCalledWith(
+            { id, channel: "D123", ts },
+            expect.objectContaining({ accountId: SLUG, instanceAliases: expect.arrayContaining([SLUG]) }),
+          );
+        expect(authTest).not.toHaveBeenCalled();
+        expect(published).toHaveLength(0);
+      } finally {
+        observe.mockRestore();
+      }
+    });
+
+  it("excludes foreign authors from private edit retries without fetching identity on the ACK path", async () => {
+    const authTest = mock(async () => ({ ok: true, bot_id: "BLOCAL", user_id: "ULOCAL", team_id: "T1" }));
+    const getRouterConfig = mock(() => botRouterConfig());
+    const service = makeBotService({ published: [], authTest, getRouterConfig });
+    service.warmLocalBotIdentity();
+    await flushBackgroundWork();
+    const observe = spyOn(presentations, "observeDecisionRefresh").mockImplementation(() => {});
+    const marker = reserveDecisionEdit(SLUG, SLUG, {
+      id: "11111111-2222-4333-8444-555555555555",
+      channel: "D123",
+      ts: "1713000105.000100",
+    })!.blockId;
+    const acks: string[] = [];
+    try {
+      for (const [user, bot_id] of [
+        ["UOTHER", "BLOCAL"],
+        ["ULOCAL", "BOTHER"],
+        ["ULOCAL", "BLOCAL"],
+      ] as const) {
+        const event = {
+          type: "message",
+          subtype: "message_changed",
+          channel: "D123",
+          message: {
+            ts: "1713000105.000100",
+            user,
+            bot_id,
+            blocks: [{}, { block_id: marker }],
+          },
+        };
+        await service.handleEnvelope({ envelope_id: user + bot_id, type: "events_api", payload: { event } }, (id) => {
+          acks.push(id);
+        });
+        const expected = user === "ULOCAL" && bot_id === "BLOCAL" ? 1 : 0;
+        expect(getRouterConfig).toHaveBeenCalledTimes(expected);
+        expect(observe).toHaveBeenCalledTimes(expected);
+      }
+      expect(acks).toEqual(["UOTHERBLOCAL", "ULOCALBOTHER", "ULOCALBLOCAL"]);
+      expect(getRouterConfig).toHaveBeenCalledTimes(1);
+      expect(observe).toHaveBeenCalledTimes(1);
+      expect(authTest).toHaveBeenCalledTimes(1);
+    } finally {
+      observe.mockRestore();
     }
   });
 
@@ -9331,4 +9436,11 @@ describe("Responder on a decision card", () => {
       }),
     ]);
   });
+});
+
+it("never turns a caption into a work control when no file could be processed", async () => {
+  const { slackWorkControl } = await import("./socket-mode.js");
+  const message = { text: "!pause", senderKind: "user" as const, files: [{ id: "unavailable" }] };
+  expect(slackWorkControl(message, false, false)).toEqual({});
+  expect(slackWorkControl({ ...message, files: [] }, false, false)).toEqual({ _workControl: "!pause" });
 });

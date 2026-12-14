@@ -23,6 +23,7 @@ import { resolveCommandSkillGate, type SkillGateMetadata } from "./skill-gates.j
 import {
   ContractError,
   binaryResponseToContractError,
+  cliOnlyOptionError,
   contractFailureOutcome,
   mapExecutionErrorToContractError,
   permissionDeniedToContractError,
@@ -136,7 +137,7 @@ export function extractTools(classes: CommandClass[]): ExportedTool[] {
           command: cmdMeta.name,
           method: cmdMeta.method,
           args: argsMeta,
-          options: optionsMeta,
+          options: optionsMeta.filter((option) => !option.localOnly),
           scope: effectiveScope,
           ...(skillGate ? { skillGate } : {}),
           ...(access ? { access } : {}),
@@ -322,7 +323,13 @@ function buildHandler(
         const optAtIndex = options.find((o) => o.index === i);
         if (optAtIndex) {
           const optName = extractOptionName(optAtIndex.flags);
-          finalArgs.push(toolArgs[optName]);
+          // Keep the original method slot even when the option is absent from the tool schema.
+          if (optAtIndex.localOnly) {
+            if (optName in toolArgs) throw cliOnlyOptionError(commandOperation(group, command));
+            finalArgs.push(undefined);
+          } else {
+            finalArgs.push(toolArgs[optName]);
+          }
         }
       }
 

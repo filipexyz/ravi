@@ -99,6 +99,9 @@ Runtime context keys are opaque credentials that connect provider turns, Ravi to
 - Listing active contexts MUST select expiry candidates through the expiry
   index before loading historical context payloads. Retained expired history
   MUST NOT require a full payload scan on each global active-context lookup.
+  An active lookup scoped to a session MUST seek expiry ranges within that
+  session, without enumerating global candidates or reading expired payloads
+  from the session's history.
   Both expiry and revocation remain active only when absent, zero, or strictly
   later than the lookup timestamp. Agent, session and kind filters, descending
   creation order, and explicit `includeInactive` inspection MUST be preserved.

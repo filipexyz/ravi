@@ -256,13 +256,17 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   `CONFINED_CODEX_FEATURES_OFF`: goals, memories, subagents and agent
   messages, plugins, apps, installed dependencies, local automations,
   artifacts, browser and computer use, image generation, the guardian
-  reviewer), reviewed against the full feature list of Codex 0.174. Before a
+  reviewer, live settings, deferred environment details, local audio,
+  refresh telemetry, model lookup, pets and Dot conversations), reviewed
+  against the full feature list of Codex 0.177.4. Before a
   confined turn opens its thread, the provider reads the running Codex's
   features (`experimentalFeature/list`): a feature outside the review, or a
   list that cannot be read in full (a page without its list, an item without
   a name, a cursor that is not text or is empty, or pages left after the last one read), refuses the turn with a Portuguese sentence (fail
   closed), so an upgraded Codex never hands a confined person an unreviewed
-  feature. The check is by feature name: a native tool Codex adds without a
+  feature. The refusal MUST distinguish unknown names from an incomplete
+  inventory. The review version is provenance only and MUST NOT be offered
+  as a version to install or restore. The check is by feature name: a native tool Codex adds without a
   feature switch, or a changed behavior of a kept feature, is not caught by
   it (residual risk; the fresh thread and the confined config still apply). A
   person narrowed to chat grants that include break-glass

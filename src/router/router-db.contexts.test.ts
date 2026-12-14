@@ -114,11 +114,34 @@ describe("context metadata and transactional revocation persistence", () => {
       );
 
       expect(dbListContexts()).toEqual([...active].reverse());
+      expect(dbListContexts({ sessionKey: SESSION_KEY })).toEqual([...active].reverse());
       expect(active).toHaveLength(9);
       expect(dbListContexts({ includeInactive: true })).toEqual([...records].reverse());
       for (const record of records) expect(dbGetContext(record.contextId)).toEqual(record);
     } finally {
       clock.mockRestore();
+    }
+  });
+
+  it("seeks each active expiry range inside the requested session without a global candidate list", () => {
+    const db = getDb();
+    const prepare = spyOn(db, "prepare");
+    let sql: string;
+    try {
+      dbListContexts({ sessionKey: SESSION_KEY, includeInactive: false });
+      sql = prepare.mock.calls.find(([query]) => query.includes("FROM contexts"))![0];
+    } finally {
+      prepare.mockRestore();
+    }
+    const now = Date.now();
+    const params = [SESSION_KEY, now];
+    const plan = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params, ...params, ...params, now) as {
+      detail: string;
+    }[];
+    const accesses = plan.map((row) => row.detail).filter((detail) => /(?:SCAN|SEARCH) contexts/.test(detail));
+    expect(accesses).toHaveLength(3);
+    for (const access of accesses) {
+      expect(access).toMatch(/SEARCH contexts USING INDEX idx_contexts_session_expiry .*session_key=.*expires_at[=>]/);
     }
   });
 

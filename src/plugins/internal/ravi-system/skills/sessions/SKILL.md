@@ -478,3 +478,14 @@ tokens ou provider session ids em documentacao compartilhada.
 - **Source automático**: Todos os comandos de comunicação incluem source (channel/chatId) automaticamente — o agent sabe onde responder.
 - **`send` vs `inform`**: `send` é a opção mais geral e pode esperar resposta com `-w`; `inform` é fogo-e-esqueça explícito para contexto.
 - **Isolamento de contexto**: `sessions read` deve recuperar apenas a sessão atual. Nunca use histórico de outro grupo/DM como fallback para responder uma sessão fria.
+
+### Pausa de trabalho pelo responsável
+
+Em mensagem direta, inclusive na thread do DM, o responsável verificado envia o comando sozinho.
+
+- `!pause` pausa a sessão atual.
+- `!pause all` pausa a automação da conversa e as frentes que já estavam abertas. Novos pedidos diretos na conversa principal continuam disponíveis.
+- `!paused` consulta a pausa e recupera o código.
+- `!resume <código>` encerra essa pausa uma vez. Só funciona na conversa de origem, com a mesma pessoa. Uma pausa separada na filha continua valendo.
+
+Uma instrução ao agente, um relatório de espera ou um CI verde não mudam a pausa. O runtime guarda resultados sem repetir ações que já começaram. Antes de continuar uma ação interrompida, confira na origem o que chegou a acontecer. Aprovações pendentes continuam exigindo resposta.

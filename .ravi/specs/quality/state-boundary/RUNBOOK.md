@@ -72,6 +72,12 @@ If a rollout unexpectedly refuses a legitimate runtime, restore the exact previo
 
 No package installation, environment mutation, daemon restart or live-state repair is part of this PR's development work.
 
+## Test preload refusal
+
+On `REVIEW_CONTEXT_REFUSED`, stop and use static evidence. Never remove inherited markers or repeat the run on the host. A private state directory or broker does not isolate the caller. On older versions even a failed run may have evaluated later files. Preserve the existing output privately and check for later module or test activity without rerunning it.
+
+For preload changes, review statically and verify the exact PR head in disposable CI. Check shard 4 for both file selections in `src/test/state-isolation.test.ts` and the positive controls in CHECKS.md. Any entry event on refusal, missing control event or missing CI evidence leaves the boundary unverified.
+
 ## Publication
 
 Use an independent isolated runner for focused tests and the spec/coverage gate.
