@@ -1,5 +1,6 @@
-// A canonical chat is created in exactly one place (`upsertChat` in the router
-// database). Whoever needs to know that a chat exists for the first time
+// Group, room and channel chats are created in `upsertChat` (the router
+// database); `ensureActorAgentChat` also inserts, but only DMs, which are never
+// announced. Whoever needs to know that a chat exists for the first time
 // registers here; the channel adapters stay out of it, so the event does not
 // depend on the channel, the route or the group policy of the instance.
 

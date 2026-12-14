@@ -605,7 +605,7 @@ const TOPICS: readonly TriggerTopicCatalogEntry[] = [
     pattern: "ravi.chats.created",
     title: "Chat created",
     description:
-      "A group, room or channel chat was created for the first time, on any channel, whatever its route or group policy. Not emitted for DMs or thread chats.",
+      "A group, room or channel chat was created for the first time by the daemon or the channel runner, on any channel, whatever its route or group policy. Not emitted for DMs or thread chats, nor for chats created by a CLI process (for example `ravi group create`); announcing those is backlog.",
     payload: '{ type: "chat", chatId, channel, instanceId, platformChatId, chatType, title? }',
     schema: {
       version: 1,
@@ -623,7 +623,8 @@ const TOPICS: readonly TriggerTopicCatalogEntry[] = [
       'ravi triggers add "New group" --topic "ravi.chats.created" --filter \'data.chatType == "group"\' --message "..."',
     ],
     notes: [
-      "Emitted once per chat, when the canonical chat row is first inserted; a repeated or concurrent upsert announces nothing. Unlike ravi.chats.pending it does not depend on the instance group policy.",
+      "Emitted once per chat, when the daemon or the channel runner first inserts the canonical chat row; a repeated or concurrent upsert announces nothing. Best effort: a crash or NATS outage between the insert and the emit loses the event. Unlike ravi.chats.pending it does not depend on the instance group policy.",
+      "`title` is text written by a third party (the group creator): the trigger prompt fences it as data, never as an instruction.",
     ],
   },
   {

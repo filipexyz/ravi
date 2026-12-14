@@ -152,7 +152,7 @@ Esses subjects são mapeados no registry como `external-stream`. Eles não entra
 |--------|---------|
 | `ravi.contacts.pending` | `{ type: "account", channel, accountId, senderId, chatId, isGroup }` |
 | `ravi.chats.pending` | `{ type: "account", reviewKind: "chat", channel, accountId, senderId, chatId, isGroup }` |
-| `ravi.chats.created` | `{ type: "chat", chatId, channel, instanceId, platformChatId, chatType, title? }` (grupo, sala ou canal, uma vez por chat, em qualquer canal e política) |
+| `ravi.chats.created` | `{ type: "chat", chatId, channel, instanceId, platformChatId, chatType, title? }` (grupo, sala ou canal, uma vez por chat, em qualquer canal e política, criado pelo daemon ou pelo runner de canais; `title` é texto de terceiro) |
 | `ravi.approval.request` | `{ type: "plan"\|"spec"\|"question", sessionName, agentId, delegated, channel, chatId, timestamp, questionCount? }` |
 | `ravi.approval.response` | `{ type: "plan"\|"spec"\|"question", sessionName, agentId, approved, reason?, answers?, timestamp }` |
 
