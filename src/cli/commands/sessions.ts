@@ -1,3 +1,5 @@
+import { acceptSlackThreadRoot } from "../../channels/slack/thread-root.js";
+import { ROOT_ISSUES, describeRootIssue } from "../../threads/root-outcome.js";
 import { isWorkPaused } from "../../runtime/work-pause.js";
 import { threadAgentWithinCaller } from "../../permissions/source/thread-agent.js";
 import { isOwnersDirectChat, resolveConnectorTurn } from "../../link/connector-turn.js";
@@ -180,7 +182,6 @@ import {
 import { resolveRouteSeededSlackChat } from "../../channels/slack/route-seeded-chat.js";
 import { buildThreadFromContext, THREAD_SEND_DEDUPE_WINDOW_SECONDS } from "../../sessions/thread-reuse.js";
 import {
-  createSlackThreadLifecycle,
   findRecentSlackThreadRequest,
   findSlackThreadLifecycleByChildSession,
   findSlackThreadLifecycleByChildRef,
@@ -204,7 +205,6 @@ import {
   sendSlackThreadMessage,
   slackThreadError,
   slackThreadParentSessionKey,
-  slackThreadRuntimeLabel,
   slackThreadTitle,
   splitSlackThreadPlatformChatId,
   summarizeSlackThread,
@@ -893,6 +893,7 @@ const slackThreadSummarySchema = z
     childSessionKey: z.string().nullable(),
     childSessionName: z.string().nullable(),
     childSessionMissing: z.boolean(),
+    rootIssue: z.enum(ROOT_ISSUES).optional(),
     openDecisionCount: z.number(),
     pendingAnswerCount: z.number(),
     uncertainAnswerCount: z.number(),
@@ -9074,7 +9075,11 @@ export class SessionCommands {
 
     // For a request that already exists this changes nothing and returns what was stored, so the job and the
     // answer below describe what was accepted the first time, not what this repeat carried.
-    const lifecycle = createSlackThreadLifecycle({
+    const {
+      lifecycle,
+      idempotencyKey: rootKey,
+      job,
+    } = acceptSlackThreadRoot({
       requestId,
       parentSessionKey: creationTarget.parentSession.sessionKey,
       parentSessionName: sessionActionRef(creationTarget.parentSession),
@@ -9100,39 +9105,7 @@ export class SessionCommands {
     // row is another message or runtime, this call asked for what the key already refused, so it gets the same
     // refusal as a retry that arrives later, not the success of a thread that is not the one it asked for.
     if (explicitKey && !replayed && !matchesKey(lifecycle)) throw keyReused();
-    const requestedRuntimeLabel = slackThreadRuntimeLabel({
-      ...(lifecycle.providerOverride ? { providerOverride: lifecycle.providerOverride } : {}),
-      ...(lifecycle.modelOverride ? { modelOverride: lifecycle.modelOverride } : {}),
-      ...(lifecycle.effortOverride ? { effortOverride: lifecycle.effortOverride } : {}),
-      ...(lifecycle.thinkingLevel ? { thinkingLevel: lifecycle.thinkingLevel } : {}),
-    });
-    const job = buildChannelChatActionJob({
-      sessionName: sessionActionRef(creationTarget.parentSession),
-      requestId: lifecycle.requestId,
-      target: {
-        channel: "slack",
-        accountId: lifecycle.accountId,
-        instanceId: lifecycle.instanceId,
-        chatId: lifecycle.platformChatId,
-        canonicalChatId: lifecycle.rootCanonicalChatId,
-      },
-      content: {
-        type: "chat_action",
-        actionId: "thread.create",
-        text: lifecycle.initialPrompt ?? initialMessage,
-        ...(lifecycle.requestedBy ? { requestedBy: lifecycle.requestedBy } : {}),
-        ...(requestedRuntimeLabel ? { runtime: requestedRuntimeLabel } : {}),
-      },
-    });
-    // The outbox keys the job by the request id, so publishing a request it already holds sends nothing new. What it
-    // holds is what it accepted, whatever the parent is called now: its fingerprint includes the parent's name, so a
-    // job rebuilt after a rename would conflict with the saved one. A repeat of a thread whose root card is already
-    // out (status past `queued`), or whose saved job was suppressed, has nothing left to publish.
-    const savedJob = replayed ? getChannelOutboundPublishJob(job.request.idempotencyKey) : null;
-    const published =
-      replayed && (lifecycle.status !== "queued" || savedJob?.status === "suppressed")
-        ? null
-        : await publishChannelOutboundJobDurably(savedJob && savedJob.status !== "suppressed" ? savedJob.job : job);
+    const published = job ? await publishChannelOutboundJobDurably(job) : null;
     // `satisfies` ties this literal to the declared return schema: a key added here and not declared there is a
     // compile error, not a 500 (or a field the gateway silently drops) after the thread already exists.
     const payload = {
@@ -9142,7 +9115,7 @@ export class SessionCommands {
       executionMode: "durable",
       requestId: lifecycle.requestId,
       title: slackThreadTitle({ initialPrompt: lifecycle.initialPrompt }) ?? null,
-      idempotencyKey: job.request.idempotencyKey,
+      idempotencyKey: rootKey,
       publishedNow: published?.ok === true && published.publishedNow,
       publishPending: published !== null && !published.ok,
       ...(published && !published.ok ? { nextAttemptAt: published.nextAttemptAt } : {}),
@@ -9660,6 +9633,7 @@ export class SessionCommands {
         const name = thread.childSessionName ?? thread.requestId;
         const title = thread.title ? ` — ${thread.title}` : "";
         const pending = thread.parentReturn.pending ? " (return pending)" : "";
+        const root = thread.rootIssue ? `; ${describeRootIssue(thread.rootIssue)}` : "";
         const health = thread.turnHealth ? `; ${thread.turnHealth.reason ?? thread.turnHealth.state}` : "";
         const missing = thread.childSessionMissing ? " (session missing)" : "";
         const decisions = thread.openDecisionCount ? ` (${thread.openDecisionCount} decisions pending)` : "";
@@ -9678,7 +9652,7 @@ export class SessionCommands {
         const queued = (thread as { queue?: { text: string } }).queue;
         const queue = queued ? ` [${queued.text}]` : "";
         console.log(
-          `  [${thread.status}${health}] ${name}${title}${pending}${missing}${decisions}${answers}${uncertain}${wait}${runtime ? ` (${runtime})` : ""}${queue}`,
+          `  [${thread.status}${root}${health}] ${name}${title}${pending}${missing}${decisions}${answers}${uncertain}${wait}${runtime ? ` (${runtime})` : ""}${queue}`,
         );
       }
       if (offset + listed.threads.length < listed.total)

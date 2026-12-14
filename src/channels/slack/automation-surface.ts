@@ -17,14 +17,14 @@ import {
   type ChildRunSurfaceAdapter,
 } from "../../automation/child-runs.js";
 import { nativeChannelCredentialConfigured } from "../account-resolution.js";
-import { buildChannelChatActionJob } from "../outbound-stream.js";
+import { acceptSlackThreadRoot } from "./thread-root.js";
 import { publishChannelOutboundJobDurably } from "../outbound-publish-outbox.js";
 import { loadRouterConfig } from "../../router/index.js";
 import { dbFindChat, dbGetChat, dbUpsertChat } from "../../router/router-db.js";
 import { getSession, listSessionSubscriptions } from "../../router/sessions.js";
 import type { SessionEntry } from "../../router/types.js";
 import { logger } from "../../utils/logger.js";
-import { createSlackThreadLifecycle, getSlackThreadLifecycle } from "./thread-lifecycle-store.js";
+import { getSlackThreadLifecycle } from "./thread-lifecycle-store.js";
 import {
   closeSlackThreadRecord,
   slackThreadParentSessionKey,
@@ -81,7 +81,7 @@ export const slackAutomationSurface: ChildRunSurfaceAdapter = {
       });
     const rootName = target.rootSession.name ?? target.rootSession.sessionKey;
     const requestedBy = `${run.originKind} ${run.originName}`;
-    const lifecycle = createSlackThreadLifecycle({
+    const { job } = acceptSlackThreadRoot({
       requestId: run.surfaceRef,
       parentSessionKey: target.rootSession.sessionKey,
       parentSessionName: rootName,
@@ -92,20 +92,7 @@ export const slackAutomationSurface: ChildRunSurfaceAdapter = {
       initialPrompt: title,
       requestedBy,
     });
-    await publishChannelOutboundJobDurably(
-      buildChannelChatActionJob({
-        sessionName: rootName,
-        requestId: lifecycle.requestId,
-        target: {
-          channel: "slack",
-          accountId: lifecycle.accountId,
-          instanceId: lifecycle.instanceId,
-          chatId: lifecycle.platformChatId,
-          canonicalChatId: lifecycle.rootCanonicalChatId,
-        },
-        content: { type: "chat_action", actionId: "thread.create", text: title, requestedBy },
-      }),
-    );
+    if (job) await publishChannelOutboundJobDurably(job);
   },
   async closeSurface(run: AutomationChildRun) {
     if (!run.surfaceRef) return true;
