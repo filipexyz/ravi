@@ -7594,6 +7594,7 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
         const cloud = live.pendingMessages[0]!;
         expect(cloud.deliveryBarrier).toBe("after_response");
         expect(cloud.launchPrompt?.source).toMatchObject({ ...chat, actorType: "system" });
+        expect(cloud.launchPrompt?._cloudDeliveryItemId).toBe("cloud-delivery:result");
         expect(failureNoticeSource(cloud.launchPrompt!)).toBeUndefined();
         await dispatcher.handlePrompt(sessionName, {
           prompt: "follow-up",
@@ -7615,6 +7616,78 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
         dispatcher.stopPoolReclaimer();
       }
     });
+  });
+
+  // The last interactive slot: a person may be waiting on the result, so it starts there, as before cloud
+  // results were marked system. The same inform without the runner's marker stays on the background lane.
+  it.each([
+    ["a real cloud result", true],
+    ["a plain system inform", false],
+  ] as const)("admits %s into the last interactive slot only when the runner marked it", async (_label, marked) => {
+    const stateDir = await createIsolatedRaviState("ravi-cloud-last-slot-");
+    const sessionName = "cloud-last-slot";
+    try {
+      getOrCreateSession("agent:main:cloud-last-slot", "main", stateDir, { name: sessionName });
+      const dispatcher = createDispatcher(2, 1);
+      // One serving session that cannot be reclaimed: only the reserved interactive slot is left.
+      dispatcher.streamingSessions.set("busy", createTaskBoundSession({ sessionKey: "busy-key" }));
+      // Run the real admission, then stop before the provider: record what it decided for this start.
+      const admissions: Array<{ prompt: RuntimeLaunchPrompt; lane: string; outcome: string }> = [];
+      const internals = dispatcher as unknown as {
+        reserveRuntimeSessionStart: (name: string, prompt: RuntimeLaunchPrompt) => Promise<boolean>;
+      };
+      const reserve = internals.reserveRuntimeSessionStart.bind(dispatcher);
+      internals.reserveRuntimeSessionStart = async (name, prompt) => {
+        const lane = classifyRuntimeSessionStartLane(name, prompt);
+        try {
+          admissions.push({ prompt, lane, outcome: (await reserve(name, prompt)) ? "reserved" : "dropped" });
+        } catch (error) {
+          admissions.push({ prompt, lane, outcome: (error as { name?: string }).name ?? "error" });
+          throw error;
+        }
+        return false;
+      };
+      const chat = { channel: "custom", accountId: "a", chatId: "c" };
+      const fake = createFakeCloudConsole({ runs: [fakeCloudRun({ status: "completed" })] });
+      const runner = new CloudDeliveryRunner({
+        openSession: fakeCloudSessionOpener(fake),
+        resolveSessionChat: () => chat,
+        resolveSessionName: (name) => name,
+      });
+      dbRecordCloudDeliveryItem({
+        itemId: "result",
+        eventType: "cloud_agents.run.result",
+        runId: "run_1",
+        sessionName,
+        payload: { status: "completed", result: "result from cloud" },
+      });
+      const admitted: Array<Promise<void>> = [];
+      const publish = spyOn(sessionStream, "publishSessionPrompt").mockImplementation(async (name, payload) => {
+        const prompt = JSON.parse(JSON.stringify(payload)) as RuntimeLaunchPrompt;
+        if (!marked) delete prompt._cloudDeliveryItemId;
+        expect(prompt.source).toMatchObject({ ...chat, actorType: "system" });
+        // A refused start rejects to the caller (the subscription keeps the delivery); collect it here.
+        admitted.push(dispatcher.handlePromptImmediate(name, prompt).catch(() => undefined));
+      });
+      try {
+        expect(await runner.tickOnce()).toMatchObject({ done: 1 });
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(admissions).toHaveLength(1);
+        if (marked) {
+          expect(admissions[0]).toMatchObject({ lane: "interactive", outcome: "reserved" });
+          expect(admissions[0]!.prompt._cloudDeliveryItemId).toBe("cloud-delivery:result");
+        } else {
+          expect(admissions[0]).toMatchObject({ lane: "background", outcome: "RuntimeStartCapacityError" });
+        }
+      } finally {
+        publish.mockRestore();
+        dispatcher.shutdownAll();
+        dispatcher.stopPoolReclaimer();
+        await Promise.race([Promise.allSettled(admitted), new Promise((resolve) => setTimeout(resolve, 1_000))]);
+      }
+    } finally {
+      await cleanupIsolatedRaviState(stateDir);
+    }
   });
 
   it("queues an inform on the running task turn with the task binding instead of restarting", async () => {

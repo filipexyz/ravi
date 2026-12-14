@@ -238,6 +238,13 @@ export interface PromptMessage {
   _inheritedTaskBarrierTaskId?: string;
   /** The producer has no chat audience for errors. Cannot grant notice eligibility. */
   _suppressFailureNotice?: boolean;
+  /**
+   * Set only by the cloud delivery runner on a result it informs a session about. The source stays
+   * `actorType: "system"` (no notice audience, a person's pending input goes first), but start admission
+   * and the Slack thread rules keep treating the result as they did before: interactive, and not work
+   * the parent ordered.
+   */
+  _cloudDeliveryItemId?: string;
   source?: MessageTarget;
   context?: MessageContext;
   /** Approval routing: channel to send approval requests when agent has no direct channel */

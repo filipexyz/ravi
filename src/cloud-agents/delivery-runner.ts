@@ -558,6 +558,7 @@ async function defaultInformSession(
       prompt,
       deliveryBarrier: "after_response",
       deliveryBarrierSource: "default",
+      _cloudDeliveryItemId: messageId,
       ...(source ? { source } : {}),
     },
     { messageId },
