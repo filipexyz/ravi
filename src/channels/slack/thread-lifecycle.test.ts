@@ -96,7 +96,6 @@ import {
   getSlackThreadLifecycle,
   markSlackThreadRootDelivered,
   parseSlackThreadOrigin,
-  reopenSlackThreadLifecycle,
 } from "./thread-lifecycle-store.js";
 import { decodeLiteralLineBreaks } from "./thread-text.js";
 import { reviewThreadKey } from "../../handoffs/review-dispatch.js";
