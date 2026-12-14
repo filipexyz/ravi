@@ -1243,7 +1243,7 @@ describe("CronRunner shell jobs and personal connectors", () => {
       shellCommand: `echo ran > '${out}'`,
       ownerPrincipal: "contact:c_luis",
     });
-    dbUpdateJobState(job.id, { nextRunAt: Date.now() - 1_000 });
+    dbUpdateJobState(job.id, { lastRunAt: 123, lastStatus: "ok", nextRunAt: Date.now() - 1_000 });
     const runner = new CronRunner();
     const before = Date.now();
     await runner.start();
@@ -1251,7 +1251,7 @@ describe("CronRunner shell jobs and personal connectors", () => {
       const held = dbGetCronJob(job.id)!;
       expect(held.enabled).toBe(true);
       expect(held.nextRunAt!).toBeGreaterThanOrEqual(before + 5 * 60_000);
-      expect(held.lastRunAt).toBeUndefined();
+      expect(held.lastRunAt).toBe(123);
       expect(existsSync(out)).toBe(false);
       // The owner is shown to be the operator: the same job now runs.
       activateLogin("user_luis");
