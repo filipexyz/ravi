@@ -3,7 +3,7 @@ import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { extname } from "node:path";
 
 const { runtimeId, success } = JSON.parse(readFileSync("/public.json", "utf8"));
-if (success !== true || typeof runtimeId !== "string" || !/^[a-f0-9-]{36}$/.test(runtimeId)) {
+if (success !== true || typeof runtimeId !== "string" || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(runtimeId)) {
   throw new Error("Missing runtime identity");
 }
 const headers = {
@@ -51,7 +51,7 @@ Bun.serve({
     const path = new URL(request.url).pathname;
     if (request.method !== "GET") return error(403, "NO_HUMAN_ACCESS");
     if (path === "/installation") {
-      return Response.json({runtimeId, ui: files.has("/"), chat: false}, { headers });
+      return Response.json({ runtimeId, ui: files.has("/"), chat: false }, { headers });
     }
     if (path === "/" && !files.has("/")) return error(503, "UI_REQUIRED");
     const file = files.get(path);

@@ -11,7 +11,7 @@ root="$HOME/.local/share/ravi-os"
 uid=$(id -u)
 gid=$(id -g)
 if ((uid == 0)); then uid=1000; gid=1000; fi
-safe=(--rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges
+safe=(--rm --pull never --network none --read-only --cap-drop ALL --security-opt no-new-privileges
       --user "$uid:$gid" --tmpfs /tmp:rw,nodev,nosuid,noexec,size=64m --memory 768m --cpus 1 --pids-limit 128)
 build_image() {
   git archive "$sha" package.json bun.lock tsconfig.json src packages bin/ravi integrations/os-linux |
@@ -40,7 +40,7 @@ case ${1:-} in
     build_image web
     identity > "$root/public.json"
     printf '%s\n' "$sha" > "$root/revision"
-    chmod 0644 "$root/public.json"
+    if ((EUID == 0)); then chown "$uid:$gid" "$root/public.json"; fi
     mv -Tn "$root" "$final"
     [[ ! -e $root ]] || die 'Concurrent installation preserved'
     cat "$final/public.json"
@@ -61,6 +61,7 @@ case ${1:-} in
     exec docker run "${safe[@]}" --mount "type=bind,src=$root/state,dst=/state" \
       --mount "type=bind,src=$2,dst=/review.json,readonly" "$(image identity)" enroll /review.json --json ;;
   serve)
+    [[ $(identity) == "$(cat "$root/public.json")" ]] || die 'Identity changed'
     mounts=()
     if [[ $# == 2 ]]; then
       [[ $2 == /* && $2 != *,* && -d $2 && ! -L $2 && -f $2/index.html ]] || die 'Pass an absolute trusted dist directory'
@@ -69,9 +70,11 @@ case ${1:-} in
     exec 9>"$root/serve.lock"
     flock -n 9 || die 'Already serving'
     socket="$root/run/os.sock"
+    name="ravi-os-$(stat -c '%d-%i' "$root")"
+    if docker container inspect "$name" >/dev/null 2>&1; then die "Container $name already exists"; fi
     if [[ -S $socket ]]; then unlink "$socket"; fi
     printf 'SSH target socket: %s\n' "$socket"
-    docker run "${safe[@]}" "${mounts[@]}" --mount "type=bind,src=$root/run,dst=/run/os" \
+    docker run --name "$name" "${safe[@]}" "${mounts[@]}" --mount "type=bind,src=$root/run,dst=/run/os" \
       --mount "type=bind,src=$root/public.json,dst=/public.json,readonly" "$(image web)" ;;
   *) die 'Usage: os install SHA | identity | check-enrollment /file | serve [/dist]' ;;
 esac
