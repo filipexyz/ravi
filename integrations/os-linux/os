@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# Operator terminal only. Build context is the committed public tree, never the working directory.
+set -euo pipefail
+umask 077
+die() { printf '%s\n' "$*" >&2; exit 1; }
+[[ $(uname -s) == Linux ]] || die 'Linux required'
+[[ -z ${RAVI_CONTEXT_KEY+x} && -z ${RAVI_AUTOMATION_PRINCIPAL+x} ]] || die 'Use an independent operator terminal'
+cd "$(dirname "$0")/../.."
+root="$HOME/.local/share/ravi-os"
+[[ $root == /* && $root != *[:,]* ]] || die 'Unsupported home directory'
+uid=$(id -u)
+gid=$(id -g)
+if ((uid == 0)); then uid=1000; gid=1000; fi
+safe=(--rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges
+      --user "$uid:$gid" --tmpfs /tmp:rw,nodev,nosuid,noexec,size=64m --memory 768m --cpus 1 --pids-limit 128)
+build_image() {
+  git archive "$sha" package.json bun.lock tsconfig.json src packages bin/ravi integrations/os-linux |
+    docker build --target "$1" --iidfile "$root/$1.image" -f integrations/os-linux/Dockerfile -
+}
+image() {
+  local id
+  id=$(cat "$root/$1.image")
+  [[ $id =~ ^sha256:[a-f0-9]{64}$ ]] || die 'Missing image ID'
+  printf '%s' "$id"
+}
+identity() {
+  docker run "${safe[@]}" --mount "type=bind,src=$root/state,dst=/state" "$(image identity)" init --json
+}
+case ${1:-} in
+  install)
+    sha=$(git rev-parse HEAD)
+    [[ $# == 2 && $sha == "$2" ]] || die 'Pass the full checked-out commit SHA'
+    mkdir -p "$(dirname "$root")"
+    [[ ! -e $root && ! -L $root ]] || die 'Existing installation preserved. Use identity or serve.'
+    final=$root
+    root=$(mktemp -d "$final.install.XXXXXXXX")
+    printf 'Staging directory: %s\n' "$root"
+    install -d -m 700 -o "$uid" -g "$gid" "$root/state" "$root/run"
+    build_image identity
+    build_image web
+    identity > "$root/public.json"
+    printf '%s\n' "$sha" > "$root/revision"
+    chmod 0644 "$root/public.json"
+    mv -Tn "$root" "$final"
+    [[ ! -e $root ]] || die 'Concurrent installation preserved'
+    cat "$final/public.json"
+    echo 'Installed. Human access and chat remain disabled.'
+    exit 0 ;;
+esac
+[[ -d $root && ! -L $root && -O $root && $(stat -c %a "$root") == 700 && -s $root/revision ]] ||
+  die 'Missing, incomplete or unsafe installation'
+[[ -f $root/state/human-bridge/identity.json ]] || die 'Identity missing. Restore state before continuing.'
+case ${1:-} in
+  identity)
+    result=$(identity)
+    [[ "$result" == "$(cat "$root/public.json")" ]] || die 'Identity changed'
+    printf '%s\n' "$result" ;;
+  check-enrollment)
+    [[ $# == 2 && $2 == /* && -f $2 && ! -L $2 && $2 != *,* ]] || die 'Pass an absolute enrollment file path'
+    # Canonical dry run, intentionally no --execute. The operator compares pins out of band.
+    exec docker run "${safe[@]}" --mount "type=bind,src=$root/state,dst=/state" \
+      --mount "type=bind,src=$2,dst=/review.json,readonly" "$(image identity)" enroll /review.json --json ;;
+  serve)
+    mounts=()
+    if [[ $# == 2 ]]; then
+      [[ $2 == /* && $2 != *,* && -d $2 && ! -L $2 && -f $2/index.html ]] || die 'Pass an absolute trusted dist directory'
+      mounts+=(--mount "type=bind,src=$2,dst=/web,readonly")
+    elif [[ $# != 1 ]]; then die 'Expected zero or one UI directory'; fi
+    exec 9>"$root/serve.lock"
+    flock -n 9 || die 'Already serving'
+    socket="$root/run/os.sock"
+    if [[ -S $socket ]]; then unlink "$socket"; fi
+    printf 'SSH target socket: %s\n' "$socket"
+    docker run "${safe[@]}" "${mounts[@]}" --mount "type=bind,src=$root/run,dst=/run/os" \
+      --mount "type=bind,src=$root/public.json,dst=/public.json,readonly" "$(image web)" ;;
+  *) die 'Usage: os install SHA | identity | check-enrollment /file | serve [/dist]' ;;
+esac
