@@ -13,7 +13,11 @@ import {
   getChannelOutboundPublishJob,
   saveChannelOutboundPublishJob,
 } from "../outbound-publish-outbox.js";
-import { getChannelOutboundFinalFailure, getChannelOutboundReceipt } from "../outbound-receipts.js";
+import {
+  getChannelOutboundFinalFailure,
+  getChannelOutboundReceipt,
+  type ChannelOutboundReceipt,
+} from "../outbound-receipts.js";
 import {
   createSlackThreadLifecycle,
   getSlackThreadLifecycle,
@@ -37,10 +41,10 @@ export function slackThreadRuntimeLabel(input: {
 
 const log = logger.child("channels:slack:thread-root");
 
-function slackRootJob(record: SlackThreadLifecycleRecord) {
+function slackRootJob(record: SlackThreadLifecycleRecord, sessionName = record.parentSessionName) {
   const runtime = slackThreadRuntimeLabel(record);
   return buildChannelChatActionJob({
-    sessionName: record.parentSessionName,
+    sessionName,
     requestId: record.requestId,
     target: {
       channel: "slack",
@@ -59,6 +63,43 @@ function slackRootJob(record: SlackThreadLifecycleRecord) {
   });
 }
 
+/**
+ * The root job as it was staged. The idempotency key never includes the name, so it is found after a rename; the name
+ * comes from the frozen column. Rows accepted before that column existed fall back to the evidence staged for this
+ * exact request (the outbox job, then the receipt). That evidence is bound by request id, job id, provider and,
+ * through the fingerprint below, destination and content; the session itself can only be bound by the frozen name.
+ */
+function stagedRootJob(record: SlackThreadLifecycleRecord) {
+  if (record.rootSessionName) return slackRootJob(record, record.rootSessionName);
+  const key = slackRootJob(record).request.idempotencyKey;
+  const saved = getChannelOutboundPublishJob(key);
+  const savedName =
+    saved && saved.jobId === record.requestId && saved.status !== "suppressed" && saved.job.jobId === record.requestId
+      ? saved.job.request.origin?.sessionName
+      : undefined;
+  const receipt = savedName ? null : getChannelOutboundReceipt(key);
+  const receiptName =
+    receipt && receipt.requestId === record.requestId && receipt.jobId === record.requestId
+      ? receipt.sessionName
+      : undefined;
+  return slackRootJob(record, savedName?.trim() || receiptName?.trim() || record.parentSessionName);
+}
+
+/**
+ * A refusal settles the request only when the owner that recorded it still held the claim: release and refusal are
+ * written in one transaction with the same instant (`releaseChannelOutboundReceiptClaimAsFinal`). A refusal from a
+ * runner whose claim was taken over leaves another owner's claim in place; that attempt can still confirm delivery.
+ */
+function refusalSettled(receipt: ChannelOutboundReceipt | null, failedAt: number): boolean {
+  return (
+    !!receipt &&
+    receipt.state === "claimed" &&
+    receipt.lastErrorPhase === "send" &&
+    receipt.lastErrorAt === failedAt &&
+    receipt.claimExpiresAt === failedAt
+  );
+}
+
 /** Only the winning insert stages the root. No network I/O inside the lifecycle transaction.
  * Schema setup precedes BEGIN IMMEDIATE. The outbox's nested Bun transaction uses a savepoint. */
 export function acceptSlackThreadRoot(input: CreateSlackThreadLifecycleInput) {
@@ -66,7 +107,7 @@ export function acceptSlackThreadRoot(input: CreateSlackThreadLifecycleInput) {
   const lifecycle = createSlackThreadLifecycle(input, (record) => {
     saveChannelOutboundPublishJob(slackRootJob(record));
   });
-  const expected = slackRootJob(lifecycle);
+  const expected = stagedRootJob(lifecycle);
   const idempotencyKey = expected.request.idempotencyKey;
   const saved = lifecycle.status === "queued" ? getChannelOutboundPublishJob(idempotencyKey) : null;
   // Absence may mean retention discarded evidence of an actual send. Never rebuild a missing job on replay.
@@ -85,7 +126,7 @@ function observe(record: SlackThreadLifecycleRecord, now: number): RootOutcome {
   const ageMs = now - record.createdAt;
   // Beyond the delivery window, missing evidence may just be retention. Do not reopen historical work.
   if (ageMs > CHANNEL_OUTBOUND_MAX_AGE_MS) return { state: "waiting", issue: "unconfirmed" };
-  const expected = slackRootJob(record);
+  const expected = stagedRootJob(record);
   const key = expected.request.idempotencyKey;
   const saved = getChannelOutboundPublishJob(key);
   const receipt = getChannelOutboundReceipt(key);
@@ -99,7 +140,7 @@ function observe(record: SlackThreadLifecycleRecord, now: number): RootOutcome {
     (!!receipt &&
       (receipt.requestId !== record.requestId ||
         receipt.jobId !== record.requestId ||
-        receipt.sessionName !== record.parentSessionName ||
+        receipt.sessionName !== expected.request.origin.sessionName ||
         receipt.provider !== "slack" ||
         receipt.requestFingerprint !== fingerprint));
   const sent = receipt && (receipt.state === "sent" || receipt.state === "persisted" || receipt.state === "complete");
@@ -108,7 +149,7 @@ function observe(record: SlackThreadLifecycleRecord, now: number): RootOutcome {
     ageMs,
     conflict: mismatch || (!!sent && (!messageId || !isSlackMessageTs(messageId))),
     pending: saved?.status === "pending",
-    refused: !!getChannelOutboundFinalFailure(key),
+    refused: refusalSettled(receipt, getChannelOutboundFinalFailure(key)?.failedAt ?? Number.NaN),
     suppressed: saved?.status === "suppressed" || receipt?.state === "suppressed",
     ...(messageId ? { delivery: { messageId, canonicalId: receipt?.canonicalMessageId } } : {}),
   });

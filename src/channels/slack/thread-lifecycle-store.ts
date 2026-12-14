@@ -21,6 +21,8 @@ export interface SlackThreadLifecycleRecord {
   status: SlackThreadLifecycleStatus;
   parentSessionKey: string;
   parentSessionName: string;
+  /** Parent name frozen when the root was accepted; a rename of the parent never changes it. Absent on older rows. */
+  rootSessionName?: string;
   initiatorSessionKey?: string;
   initiatorSessionName?: string;
   childSessionKey?: string;
@@ -83,6 +85,7 @@ interface SlackThreadLifecycleRow {
   status: SlackThreadLifecycleStatus;
   parent_session_key: string;
   parent_session_name: string;
+  root_session_name?: string | null;
   initiator_session_key: string | null;
   initiator_session_name: string | null;
   child_session_key: string | null;
@@ -200,9 +203,9 @@ export function createSlackThreadLifecycle(
             initiator_session_key, initiator_session_name, account_id, instance_id,
             platform_chat_id, root_canonical_chat_id, initial_prompt, requested_by, model_override,
             provider_override, effort_override, thinking_level, initiator_context_id, origin_json,
-            workspace_instructions, child_agent_id, child_agent_ceiling, created_at, updated_at
+            workspace_instructions, child_agent_id, child_agent_ceiling, root_session_name, created_at, updated_at
           )
-          VALUES (?, 'action', 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          VALUES (?, 'action', 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(request_id) DO NOTHING
         `,
         requestId,
@@ -228,6 +231,8 @@ export function createSlackThreadLifecycle(
         cleanOptional(input.childAgentId)
           ? JSON.stringify(input.childAgentCeiling ?? threadAgentCeilingSnapshot(cleanOptional(input.childAgentId)!))
           : null,
+        // The name the root job is staged under. Renames update parent_session_name only, so verification survives them.
+        requireText(input.parentSessionName, "parentSessionName"),
         now,
         now,
       );
@@ -1152,6 +1157,7 @@ function rowToSlackThreadLifecycle(row: SlackThreadLifecycleRow): SlackThreadLif
     status: row.status,
     parentSessionKey: row.parent_session_key,
     parentSessionName: row.parent_session_name,
+    ...(row.root_session_name ? { rootSessionName: row.root_session_name } : {}),
     ...(row.initiator_session_key ? { initiatorSessionKey: row.initiator_session_key } : {}),
     ...(row.initiator_session_name ? { initiatorSessionName: row.initiator_session_name } : {}),
     ...(row.child_session_key ? { childSessionKey: row.child_session_key } : {}),

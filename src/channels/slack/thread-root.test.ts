@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import { closeRouterDb, getDb } from "../../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
 import { getOrCreateSession } from "../../router/index.js";
+import { renameSessionName } from "../../router/sessions.js";
+import { runThreadMutation } from "../../threads/schema-fence.js";
 import { dbUpsertChat } from "../../router/router-db.js";
 import { reconcileSlackThreadLifecycle } from "./thread-lifecycle.js";
 import { READ_RENDERERS } from "../../cli/agent-text-reads.js";
@@ -202,6 +204,104 @@ describe("pre-root requests", () => {
       principal: { type: "agent", id: "ravi" },
     });
     expect(getSlackThreadLifecycle("bootstrap")?.status).toBe("open");
+  });
+  it("keeps the staged root verifiable after the parent is renamed, for new and older rows", () => {
+    getOrCreateSession("ravi-parent", "ravi", "/tmp/ravi", { name: "ravi-parent", chatType: "channel" });
+    const input = { ...request("renamed"), parentSessionKey: "ravi-parent", parentSessionName: "ravi-parent" };
+    const first = acceptSlackThreadRoot(input);
+    const legacy = acceptSlackThreadRoot({ ...input, requestId: "renamed-legacy" });
+    // A row accepted before the frozen column existed.
+    getDb()
+      .transaction(() =>
+        runThreadMutation(
+          getDb(),
+          "UPDATE slack_thread_lifecycle SET root_session_name = NULL WHERE request_id = ?",
+          "renamed-legacy",
+        ),
+      )
+      .immediate();
+    renameSessionName("ravi-parent", "parent-renamed");
+    const stored = getSlackThreadLifecycle("renamed")!;
+    expect(stored).toMatchObject({ parentSessionName: "parent-renamed", rootSessionName: "ravi-parent" });
+    // A replay through the renamed parent still offers the pending job it staged.
+    expect(acceptSlackThreadRoot({ ...input, parentSessionName: "parent-renamed" }).job).toEqual(first.job);
+    expect(
+      acceptSlackThreadRoot({ ...input, requestId: "renamed-legacy", parentSessionName: "parent-renamed" }).job,
+    ).toEqual(legacy.job);
+    recordChannelOutboundSent({ ...claim(first), platformMessageId: "1713000000.000200", sentAt: Date.now() });
+    recordChannelOutboundSent({ ...claim(legacy), platformMessageId: "1713000000.000201", sentAt: Date.now() });
+    expect(reconcileQueuedRoots(Date.now())).toBe(0);
+    expect(getSlackThreadLifecycle("renamed")).toMatchObject({
+      status: "root_delivered",
+      providerThreadId: "1713000000.000200",
+    });
+    expect(getSlackThreadLifecycle("renamed-legacy")?.providerThreadId).toBe("1713000000.000201");
+    // A receipt written under another session is still divergent evidence.
+    const other = acceptSlackThreadRoot({ ...input, requestId: "renamed-other" });
+    renameSessionName("ravi-parent", "parent-again");
+    recordChannelOutboundSent({
+      ...claim(other),
+      platformMessageId: "1713000000.000202",
+      sentAt: Date.now(),
+    });
+    getDb()
+      .prepare("UPDATE channel_outbound_receipts SET session_name = 'another-session' WHERE idempotency_key = ?")
+      .run(other.idempotencyKey);
+    expect(reconcileQueuedRoots(Date.now())).toBe(0);
+    expect(getSlackThreadLifecycle("renamed-other")?.status).toBe("queued");
+    expect(rootIssueFor(getSlackThreadLifecycle("renamed-other")!, Date.now())).toBe("conflict");
+  });
+  it("never settles a refusal from a runner whose claim was taken over, in either arrival order", () => {
+    const now = Date.now();
+    const takeover = (id: string) => {
+      const root = acceptSlackThreadRoot(request(id));
+      const base = {
+        idempotencyKey: root.idempotencyKey,
+        requestFingerprint: channelOutboundRequestFingerprint(root.job!),
+        jobId: root.job!.jobId,
+        requestId: id,
+        provider: "slack",
+        sessionName: "parent",
+      };
+      expect(claimChannelOutboundReceipt({ ...base, owner: "stale", now: now - 120_000, leaseMs: 1_000 }).status).toBe(
+        "acquired",
+      );
+      expect(claimChannelOutboundReceipt({ ...base, owner: "current", now, leaseMs: 60_000 }).status).toBe("acquired");
+      return { root, base };
+    };
+    // Refusal of the stale owner first, then the current owner confirms delivery.
+    const late = takeover("late-refusal");
+    releaseChannelOutboundReceiptClaimAsFinal({
+      ...late.base,
+      owner: "stale",
+      error: "stale refusal",
+      releasedAt: now,
+    });
+    expect(reconcileQueuedRoots(now + 301_000)).toBe(0);
+    expect(getSlackThreadLifecycle("late-refusal")?.status).toBe("queued");
+    expect(rootIssueFor(getSlackThreadLifecycle("late-refusal")!, now + 301_000)).not.toBe("refused");
+    recordChannelOutboundSent({ ...late.base, owner: "current", platformMessageId: "1713000000.000300", sentAt: now });
+    expect(reconcileQueuedRoots(now + 301_000)).toBe(0);
+    expect(getSlackThreadLifecycle("late-refusal")).toMatchObject({
+      status: "root_delivered",
+      providerThreadId: "1713000000.000300",
+    });
+    // Delivery first, then the stale refusal: the sent receipt wins.
+    const early = takeover("early-send");
+    recordChannelOutboundSent({ ...early.base, owner: "current", platformMessageId: "1713000000.000301", sentAt: now });
+    releaseChannelOutboundReceiptClaimAsFinal({
+      ...early.base,
+      owner: "stale",
+      error: "stale refusal",
+      releasedAt: now,
+    });
+    expect(reconcileQueuedRoots(now + 301_000)).toBe(0);
+    expect(getSlackThreadLifecycle("early-send")?.providerThreadId).toBe("1713000000.000301");
+    // The owner that holds the claim refusing still settles the request.
+    const owned = takeover("owned-refusal");
+    releaseChannelOutboundReceiptClaimAsFinal({ ...owned.base, owner: "current", error: "refused", releasedAt: now });
+    expect(reconcileQueuedRoots(now + 301_000)).toBe(0);
+    expect(getSlackThreadLifecycle("owned-refusal")).toMatchObject({ status: "failed", failureReason: "root_refused" });
   });
   it("shows the issue next to the status and drops it when the root arrives", () => {
     const render = READ_RENDERERS["sessions threads"]!;

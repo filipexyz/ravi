@@ -67,9 +67,25 @@ When a user replies in a Slack thread, Ravi MUST create or reuse a dedicated chi
   sent receipt with a valid platform message id may restore the root. Normal
   child creation then uses the recorded caller context, grants and stable
   bootstrap id. A display name or a delivery event MUST NOT grant authority.
-  Final refusal or suppression ends creation as failed. A competing transition
-  or incompatible evidence MUST NOT be overwritten. Pre-root requests MUST NOT
-  cause a reviewer replacement for presumed provider inactivity.
+  Final refusal or suppression ends creation as failed. A refusal settles the
+  request only when the runner that recorded it still held the claim (release
+  and refusal written together at the same instant); a refusal from a runner
+  whose claim was taken over leaves the request queued, because the current
+  owner can still confirm delivery, and a sent receipt always wins over it.
+  A competing transition or incompatible evidence MUST NOT be overwritten.
+  Pre-root requests MUST NOT cause a reviewer replacement for presumed provider
+  inactivity.
+- The parent name the root job was staged under is frozen at acceptance
+  (`root_session_name`); renaming the parent changes only the displayed parent
+  name, so a repeat still offers the saved job and an exact receipt still
+  restores the root. Rows accepted before that column existed use the evidence
+  staged for the same request id (the outbox job, then the receipt); a receipt
+  for another session or destination stays a conflict.
+- LIMIT: the reconciler never publishes, but the outbound transport may call
+  Slack again for the same request after a send whose receipt was lost (same
+  `clientMsgId`); this change does not prove a single remote post in that
+  case. Suppression and orphan refusals are verified by request key and request
+  id only, not by session or content.
 - A broker acknowledgement, a claim, elapsed time or missing history MUST NOT
   authorize a send, bootstrap or inferred failure. In `sessions threads`,
   optional `rootIssue` distinguishes `refused`, `suppressed`, `conflict`,
