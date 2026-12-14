@@ -301,3 +301,10 @@ bun run build
       read timed out MUST never show the finished turn and MUST make at most
       12 rewrites (`src/channels/slack/thread-lifecycle.test.ts`,
       `src/channels/slack/thread-card.test.ts`).
+- [ ] A queued close edit MUST NOT be sent once its thread reopened; a wait card
+      MUST stay out of the due list and keep being claimed past 8 attempts; a
+      due root skipped on a stale snapshot MUST leave the due list for a minute;
+      five minutes of timed-out reads after a failed turn MUST make one edit to
+      unavailable data and one back to the failure; a supplement the real resume
+      classifier still owes after its sibling's turn MUST show Na fila
+      (`src/channels/slack/thread-lifecycle.test.ts`).

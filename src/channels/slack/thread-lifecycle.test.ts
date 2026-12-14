@@ -1,4 +1,10 @@
-import { claimCardEdit, deliverCardEdit, dueCardRetries, THREAD_CARD_COALESCE_MS } from "./thread-card-store.js";
+import {
+  claimCardEdit,
+  deliverCardEdit,
+  dueCardRetries,
+  isCardEditPending,
+  THREAD_CARD_COALESCE_MS,
+} from "./thread-card-store.js";
 import { THREAD_AUTOCLOSE_CARD_NOTE } from "../../threads/autoclose.js";
 import { refreshSlackThreadCards } from "./thread-lifecycle.js";
 import type { SessionQueueLiveSnapshot } from "../../runtime/session-queue-state.js";
@@ -1473,6 +1479,193 @@ describe("Slack thread lifecycle", () => {
     items = [{ eligibility: "closing" }];
     now += THREAD_CARD_COALESCE_MS + 1_000;
     await refresh(idle);
+    expect(last().threadCard?.activity).toEqual({ kind: "idle" });
+  });
+
+  it("never sends a close card once its thread reopened (CodeRabbit 4919927119)", async () => {
+    const fixture = seedPendingCreation();
+    const jobs: ChannelOutboundJob[] = [];
+    const deps = {
+      publishPrompt: mock(async () => {}),
+      publishEvent: mock(async () => {}),
+      publishOutbound: mock(async (job: ChannelOutboundJob) => {
+        jobs.push(job);
+      }),
+    };
+    await finalizeSlackThreadCreation(fixture.requestId, deps);
+    await closeSlackThreadRecord(getSlackThreadLifecycle(fixture.requestId)!, "feito", deps);
+    const close = cardOf(jobs.filter((job) => isCardEdit(job)).at(-1)!);
+    expect(close.threadCard?.status).toBe("closed");
+    // The reopen commits before its own card is claimed: the queued close edit reaches the consumer in that gap.
+    reopenSlackThreadLifecycle(fixture.requestId);
+    const send = mock(async () => "sent");
+    // Mutant: a delivery check that reads only the revision sends the closed card to an open thread.
+    expect(await deliverCardEdit(close.threadCardRevision!, send)).toBeNull();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("keeps a wait card out of the sweep and retries it past the 8-claim cap (CodeRabbit 4919927129, 4919927152)", async () => {
+    const fixture = seedPendingCreation();
+    await finalizeSlackThreadCreation(fixture.requestId, {
+      publishPrompt: mock(async () => {}),
+      publishEvent: mock(async () => {}),
+      publishOutbound: mock(async () => {}),
+    });
+    const waitState = JSON.stringify({ status: "waiting", waitingOn: "CI", note: "filipexyz/ravi#9102" });
+    let now = Date.now();
+    let claims = 0;
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      const revision = claimCardEdit(getSlackThreadLifecycle(fixture.requestId)!, "wait", "wait", now, waitState, true);
+      if (revision) claims += 1;
+      // Never in the sweep's due list: the sweep can neither take nor postpone the wait rule's retry.
+      expect(dueCardRetries(now + 7_200_000)).not.toContain(fixture.requestId);
+      now += 3_600_000;
+    }
+    // Mutant: the cap applied to waits stops at 8 and reports the never-shown card as shown.
+    expect(claims).toBe(12);
+    expect(isCardEditPending(fixture.requestId, "wait")).toBe(true);
+  });
+
+  it("lets a due root skipped on a stale batch yield its slot for a minute (CodeRabbit 4919927142)", async () => {
+    const fixture = seedPendingCreation();
+    let now = Date.now();
+    const deps = {
+      publishPrompt: mock(async () => {}),
+      publishEvent: mock(async () => {}),
+      publishOutbound: mock(async () => {}),
+      now: () => now,
+    };
+    await finalizeSlackThreadCreation(fixture.requestId, deps);
+    expect(claimCardEdit(getSlackThreadLifecycle(fixture.requestId)!, "owed", "running", now)).not.toBeNull();
+    now += 120_000;
+    expect(dueCardRetries(now)).toContain(fixture.requestId);
+    // The snapshot was taken 20 s ago: the root is not projected from it.
+    await refreshSlackThreadCards(
+      [],
+      true,
+      deps,
+      async () => ({ live: { ...emptyLive(), takenAt: now - 20_000 }, liveError: null }),
+      emptyRetained,
+    );
+    // Mutant: a skip without postponing leaves it at the head of the due list for every sweep.
+    expect(dueCardRetries(now)).not.toContain(fixture.requestId);
+    expect(dueCardRetries(now + 60_000)).toContain(fixture.requestId);
+  });
+
+  it("shows unavailable data once after five minutes without live reads, then the failure again (round 8 N1)", async () => {
+    const fixture = seedPendingCreation();
+    let now = Date.now();
+    const jobs: ChannelOutboundJob[] = [];
+    const deps = {
+      publishPrompt: mock(async () => {}),
+      publishEvent: mock(async () => {}),
+      publishOutbound: mock(async (job: ChannelOutboundJob) => {
+        jobs.push(job);
+      }),
+      now: () => now,
+    };
+    await finalizeSlackThreadCreation(fixture.requestId, deps);
+    const record = getSlackThreadLifecycle(fixture.requestId)!;
+    const sessionKey = record.childSessionKey!;
+    upsertSessionTurn({
+      turnId: "turn-failed",
+      sessionKey,
+      startedAt: now,
+      updatedAt: now + 1_000,
+      status: "failed",
+      completedAt: now + 1_000,
+    });
+    now += 2_000;
+    const edits = () => jobs.filter((job) => isCardEdit(job));
+    const kinds = () => edits().map((job) => cardOf(job).threadCard?.activity?.kind);
+    const refresh = async (live: boolean) => {
+      await refreshSlackThreadCards(
+        [sessionKey],
+        false,
+        deps,
+        async () =>
+          live
+            ? { live: { ...emptyLive(), takenAt: now }, liveError: null }
+            : { live: null, liveError: "runtime host did not answer within 2000 ms" },
+        emptyRetained,
+      );
+      const revision = cardOf(edits().at(-1)!).threadCardRevision;
+      if (revision) await deliverCardEdit(revision, async () => "ok");
+    };
+    await refresh(true);
+    expect(kinds()).toEqual(["failed"]);
+    // Six minutes of timed-out reads: one edit, once the window passes, never one per read.
+    for (let step = 0; step < 12; step += 1) {
+      now += 30_000;
+      await refresh(false);
+    }
+    expect(kinds()).toEqual(["failed", "unknown"]);
+    // Live data back after the window: the durable failure again, one edit.
+    now += THREAD_CARD_COALESCE_MS;
+    await refresh(true);
+    await refresh(true);
+    expect(kinds()).toEqual(["failed", "unknown", "failed"]);
+  });
+
+  it("queues a supplement the real resume classifier still owes after its sibling's turn ended (round 8 N2)", async () => {
+    const fixture = seedPendingCreation();
+    const t0 = Date.now();
+    const now = t0 + 10_000;
+    const jobs: ChannelOutboundJob[] = [];
+    const deps = {
+      publishPrompt: mock(async () => {}),
+      publishEvent: mock(async () => {}),
+      publishOutbound: mock(async (job: ChannelOutboundJob) => {
+        jobs.push(job);
+      }),
+      now: () => now,
+    };
+    await finalizeSlackThreadCreation(fixture.requestId, deps);
+    const record = getSlackThreadLifecycle(fixture.requestId)!;
+    const sessionName = record.childSessionName!;
+    const capacity = {
+      lane: "background" as const,
+      reason: "background_limit" as const,
+      active: 8,
+      reserved: 0,
+      max: 12,
+      backgroundLimit: 8,
+      queuePosition: null,
+      occupants: [],
+      largestConsumer: null,
+    };
+    const save = (prompt: string, occurredAt: number) => {
+      const { item } = preserveRejectedRuntimeStart({
+        key: `runtime-start:${sessionName}:${prompt}`,
+        sessionName,
+        prompt: { prompt },
+        capacity,
+      });
+      getDb().prepare("UPDATE inbox_items SET occurred_at = ? WHERE id = ?").run(occurredAt, item.id);
+      return item;
+    };
+    // A and B were both refused for capacity; A's resume was claimed, its turn started after the claim and ended.
+    const first = save("primeiro", t0 - 120_000);
+    const second = save("segundo", t0 - 60_000);
+    expect(claimRetainedStart(first.id, ["open"], "resume_claimed")).toBe(true);
+    // A's resumed turn starts after the claim, so it does not supersede B (firstSiblingResumeClaimAfter).
+    upsertSessionTurn({
+      turnId: "turn-first",
+      sessionKey: record.childSessionKey!,
+      startedAt: t0 + 1_000,
+      updatedAt: t0 + 5_000,
+      status: "complete",
+      completedAt: t0 + 5_000,
+    });
+    const last = () => cardOf(jobs.filter((job) => isCardEdit(job)).at(-1)!);
+    const idle = async () => ({ live: { ...emptyLive(), takenAt: now }, liveError: null });
+    // Default retained reader: eligibility comes from classifyRetainedStart, not from the test.
+    await refreshSlackThreadCards([record.childSessionKey!], false, deps, idle);
+    expect(last().threadCard?.activity).toEqual({ kind: "queued" });
+    await deliverCardEdit(last().threadCardRevision!, async () => "ok");
+    // Its own resume claims it: it leaves the card.
+    expect(claimRetainedStart(second.id, ["open"], "resume_claimed")).toBe(true);
+    await refreshSlackThreadCards([record.childSessionKey!], false, deps, idle);
     expect(last().threadCard?.activity).toEqual({ kind: "idle" });
   });
 

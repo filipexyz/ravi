@@ -2874,7 +2874,8 @@ export async function refreshSlackThreadCards(
   if (!dependencies.publishOutbound) return;
   const now = () => dependencies.now?.() ?? Date.now();
   const retries = new Set(sweep ? dueCardRetries(now()) : []);
-  const ids = new Set(sweep ? [...listThreadTurnHealthCandidates(), ...retries] : []);
+  // Due roots first: an ordinary refresh never takes the batch from an owed edit.
+  const ids = new Set(sweep ? [...retries, ...listThreadTurnHealthCandidates()] : []);
   for (const key of keys) {
     const record = findSlackThreadLifecycleByChildSession(key);
     if (record?.status === "open") ids.add(record.requestId);
@@ -2959,7 +2960,11 @@ export async function refreshSlackThreadCards(
       const health = getThreadTurnHealth(current.requestId);
       const queue = states.get(sessionName)!;
       // Discard a batch overtaken by a new physical turn or delayed by outbound backpressure.
-      if (live.live && (now() - live.live.takenAt > 10_000 || (turn?.startedAt ?? 0) > live.live.takenAt)) continue;
+      if (live.live && (now() - live.live.takenAt > 10_000 || (turn?.startedAt ?? 0) > live.live.takenAt)) {
+        // A due root skipped on a stale batch yields its slot for a minute instead of refilling every sweep.
+        if (retries.has(current.requestId)) postponeCardEdit(current.requestId, now() + 60_000);
+        continue;
+      }
       const activity = threadCardActivity({
         queue,
         completeOrder,
@@ -3027,7 +3032,14 @@ export async function updateSlackThreadCard(
   // A known place is not its own phase: an order read that times out and comes back must not flap the root.
   const phase = activity?.kind;
   if (stillCurrent && !stillCurrent()) return true;
-  const revision = claimCardEdit(fresh, cardKey, phase ?? cardKey, now, JSON.stringify(state));
+  const revision = claimCardEdit(
+    fresh,
+    cardKey,
+    phase ?? cardKey,
+    now,
+    JSON.stringify(state),
+    state.status === "waiting",
+  );
   // A refused edit of this same projection still waiting out its backoff is not shown yet.
   if (!revision) return !isCardEditPending(record.requestId, cardKey);
   const job = buildChannelChatActionJob({

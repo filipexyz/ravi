@@ -356,7 +356,11 @@ managed root with the projection it shows, verify it before chat.update,
 serialize edits for that root, honor Retry-After durably per account (a
 restarted runner waits for the same deadline) and re-claim an unconfirmed
 revision with backoff, giving up after 8 claims of it (a redelivered edit job
-is not a claim); an enqueue the outbound refuses keeps that backoff. This retry does not cover a waiting root: the activity refresh
+is not a claim); an enqueue the outbound refuses keeps that backoff. A wait
+card is retried only by the wait rule, with the same backoff and without that
+cap; the sweep never selects or postpones it. Due roots come first in a sweep,
+and one skipped on a stale snapshot yields its slot for a minute. A close card
+is never sent once its thread reopened. This retry does not cover a waiting root: the activity refresh
 leaves it to the wait rule. Only a successful update confirms the revision. The close owes its card in the transaction that closes the thread, so
 a crash before the first edit still shows the close; a retry re-renders the
 recorded projection, never another flow's note. No edit creates another thread

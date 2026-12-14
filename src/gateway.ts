@@ -2525,6 +2525,8 @@ export class Gateway {
           sessionName &&
           (this.isPresenceStartEvent(eventType, data.nativeEvent) ||
             this.isTerminalRuntimeEvent(eventType, data.status, data.nativeEvent) ||
+            // An interruption ends the turn without a provider terminal; presence handles it on its own path.
+            eventType === "turn.interrupted" ||
             (eventType === "status" && data.status === "queued"))
         )
           this.scheduleCardRefresh(sessionName);

@@ -55,6 +55,8 @@ export function claimCardEdit(
   phase: string,
   now: number,
   state?: string,
+  /** The wait rule retries a wait card on its own policy: the 8-claim cap is for the other writers. */
+  uncapped = false,
 ): Revision | null {
   const revision = { requestId: record.requestId, id: randomUUID() };
   const stateKey = digest(key);
@@ -69,7 +71,7 @@ export function claimCardEdit(
   if (!row && phase === "starting" && !record.closeSequence) return null;
   const retry = row?.state_key === stateKey;
   if (retry && (row.retry_at === null || row.retry_at > now)) return null;
-  if (retry && row.attempts >= MAX_ATTEMPTS) {
+  if (retry && !uncapped && row.attempts >= MAX_ATTEMPTS) {
     setRetryAt(record.requestId, row.revision, null);
     return null;
   }
@@ -187,10 +189,14 @@ export function postponeCardEdit(requestId: string, until: number): void {
 
 export function dueCardRetries(now: number): string[] {
   return (
-    getDb()
-      .query("SELECT request_id FROM slack_thread_card_updates WHERE retry_at<=? ORDER BY retry_at LIMIT 20")
-      .all(now) as { request_id: string }[]
-  ).map((row) => row.request_id);
+    (
+      getDb()
+        // A wait card belongs to the wait rule, which retries it itself: the sweep never selects nor postpones it.
+        .query(`SELECT request_id FROM slack_thread_card_updates WHERE retry_at<=?
+        AND COALESCE(json_extract(card_state,'$.status'),'')<>'waiting' ORDER BY retry_at LIMIT 20`)
+        .all(now) as { request_id: string }[]
+    ).map((row) => row.request_id)
+  );
 }
 
 /** The earliest time Slack allows another call of this scope, durable across a runner restart. */
@@ -222,7 +228,10 @@ export async function deliverCardEdit<T>(revision: Revision, send: () => Promise
     if (previous) await Promise.allSettled([previous]);
     if (
       !getDb()
-        .query("SELECT 1 FROM slack_thread_card_updates WHERE request_id=? AND revision=? AND retry_at IS NOT NULL")
+        // A closed card never goes out once its thread reopened: the reopen's own revision replaces it.
+        .query(`SELECT 1 FROM slack_thread_card_updates u LEFT JOIN slack_thread_lifecycle l ON l.request_id=u.request_id
+          WHERE u.request_id=? AND u.revision=? AND u.retry_at IS NOT NULL
+            AND NOT (COALESCE(json_extract(u.card_state,'$.status'),'')='closed' AND COALESCE(l.status,'closed')<>'closed')`)
         .get(requestId, id)
     )
       return null;
