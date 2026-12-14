@@ -660,7 +660,7 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
         ...(credentialHold
           ? {
               credentialHold: credentialHold.held,
-              credentialOutage: isRuntimeCredentialUnavailableError(err) ? err.outage : null,
+              credentialFailureKind: isRuntimeCredentialUnavailableError(err) ? err.outage.kind : undefined,
               userNotified: credentialHold.notify,
             }
           : {}),

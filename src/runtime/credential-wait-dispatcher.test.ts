@@ -1,4 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
+import { listRecentSessionEventsByType } from "../session-trace/session-trace-db.js";
+import { reviewStartFailure } from "../handoffs/review-liveness.js";
+import { reviewThreadKey } from "../handoffs/review-dispatch.js";
+import * as launcher from "./session-launcher.js";
+import type { ReviewResumePorts } from "../handoffs/review-resume.js";
 import { writeCachedActorBinding } from "../cloud-auth/actor-bindings.js";
 import { configStore } from "../config-store.js";
 import { createContact } from "../contacts.js";
@@ -102,6 +107,9 @@ describe("a session whose start finds the credential pool empty", () => {
     await dispatcher.handlePromptImmediate("main", { prompt: "continua", source: SOURCE });
 
     // The chat learns the kind of outage and that the message waits, not the label.
+    const failure = listRecentSessionEventsByType(SESSION_KEY, "runtime.start", { limit: 1 })[0];
+    expect(failure?.payloadJson).toMatchObject({ credentialHold: true, credentialFailureKind: "usage_limit" });
+    expect(reviewStartFailure(failure)?.reason).toBe("held");
     expect(responses).toHaveLength(1);
     const notice = String(responses[0]!.response);
     // Portuguese, the reason and when it comes back (the reset is 3 days away), never the label.
@@ -206,8 +214,13 @@ describe("a session whose start finds the credential pool empty", () => {
     dispatcher.stopPoolReclaimer();
   });
 
-  function heldDispatcher() {
+  function heldDispatcher(reviewResume?: ReviewResumePorts) {
     return new RuntimeSessionDispatcher({
+      reviewResume: reviewResume && {
+        ...reviewResume,
+        threadStart: (prompt) =>
+          prompt._slackThreadLifecycle?.eventType === "thread.created" ? prompt._slackThreadLifecycle : undefined,
+      },
       instanceId: "test",
       maxConcurrentSessions: 10,
       interactiveReservedSessions: 0,
@@ -218,6 +231,94 @@ describe("a session whose start finds the credential pool empty", () => {
       getConfigModel: () => "sonnet",
       crashRecovery: crashRecoveryStub,
       runtimeCredentialRecheckMs: 3_600_000,
+    });
+  }
+
+  it("reconciles the existing review hold before launch, retains it on read failure and preserves a sibling prompt", async () => {
+    const id = exhaustedClaudeCredential();
+    const sha = "a".repeat(40);
+    const requestId = reviewThreadKey({ repo: "o/r", pr: 1484, sha });
+    const binding = {
+      requestId,
+      childSessionKey: SESSION_KEY,
+      parentSessionKey: "parent",
+      eventType: "thread.created",
+    };
+    let attempts = 0;
+    const dispatcher = heldDispatcher({
+      readThread: () => ({
+        ...binding,
+        createdAt: 1,
+        status: "open",
+        initialPrompt: `Revisão independente: o/r #1484 @ aaaaaaa\n- SHA a revisar: ${sha}`,
+      }),
+      requestIdForKey: (_, key) => key,
+      followedRepositories: () => new Set(["o/r"]),
+      readPull: async () => {
+        if (++attempts === 1) throw new Error("temporary failure");
+        return { state: "open", headSha: "b".repeat(40) };
+      },
+    });
+    try {
+      await dispatcher.handlePromptImmediate("main", {
+        prompt: "old review",
+        source: SOURCE,
+        _slackThreadLifecycle: binding,
+      });
+      const start = spyOn(launcher, "startRuntimeSession").mockResolvedValue();
+      resetRuntimeCredentialHealth(id);
+      expect(await dispatcher.credentialWaiter.check("main")).toBe("waiting");
+      expect(start).not.toHaveBeenCalled();
+      expect(dispatcher.stashedMessages.get("main")).toHaveLength(1);
+      dispatcher.stashedMessages.get("main")!.push(createQueuedRuntimeUserMessage({ prompt: "keep me" }));
+      expect(await dispatcher.credentialWaiter.check("main")).toBe("resumed");
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(start.mock.calls[0]![0].prompt.prompt).toBe("keep me");
+      expect(dispatcher.stashedMessages.get("main")).toHaveLength(1);
+    } finally {
+      dispatcher.stopPoolReclaimer();
+    }
+  });
+
+  for (const status of ["closed", "open"]) {
+    it(`checks a ${status} review already held before credentials return`, async () => {
+      const id = exhaustedClaudeCredential();
+      const sha = "d".repeat(40);
+      const binding = {
+        requestId: reviewThreadKey({ repo: "o/r", pr: 1484, sha }),
+        parentSessionKey: "parent",
+        childSessionKey: SESSION_KEY,
+        eventType: "thread.created",
+      };
+      const readPull = mock(async () => ({ state: "open" as const, headSha: sha }));
+      const dispatcher = heldDispatcher({
+        readThread: () => ({
+          ...binding,
+          status,
+          createdAt: 1,
+          initialPrompt: `Revisão independente: o/r #1484 @ ddddddd\n- SHA a revisar: ${sha}`,
+        }),
+        requestIdForKey: (_, key) => key,
+        followedRepositories: () => new Set(["o/r"]),
+        readPull,
+      });
+      try {
+        await dispatcher.handlePromptImmediate("main", {
+          prompt: "review",
+          source: SOURCE,
+          _slackThreadLifecycle: binding,
+        });
+        const start = spyOn(launcher, "startRuntimeSession").mockResolvedValue();
+        expect(await dispatcher.credentialWaiter.check("main")).toBe(status === "closed" ? "released" : "waiting");
+        expect(readPull).not.toHaveBeenCalled();
+        resetRuntimeCredentialHealth(id);
+        expect(await dispatcher.credentialWaiter.check("main")).toBe(status === "closed" ? "released" : "resumed");
+        expect(start).toHaveBeenCalledTimes(status === "closed" ? 0 : 1);
+        expect(readPull).toHaveBeenCalledTimes(status === "closed" ? 0 : 1);
+        if (status === "closed") expect(dispatcher.stashedMessages.has("main")).toBe(false);
+      } finally {
+        dispatcher.stopPoolReclaimer();
+      }
     });
   }
 

@@ -8,6 +8,7 @@ import {
   reconcileReviewLiveness,
   reviewFallbackKey,
   reviewIdentity,
+  reviewStartFailure,
   reviewThreadKind,
   type ReviewEvidence,
   type ReviewThreadRecord,
@@ -596,5 +597,62 @@ describe("which threads are the runtime's own reviews", () => {
       requestedBy: "Luís",
     });
     expect(fallbackOrigin({})).toEqual({});
+  });
+});
+
+describe("review launch failure before a provider turn (#1484)", () => {
+  it("recognizes the observed failure without exposing diagnostics and lets a newer start supersede it", () => {
+    const failed = {
+      timestamp: NOW,
+      status: "failed",
+      error: "No managed runtime credential could be resolved for provider private-label",
+    };
+    expect(reviewStartFailure(failed)).toEqual({ at: NOW, reason: "held" });
+    expect(reviewStartFailure({ ...failed, payloadJson: { credentialHold: false } })).toEqual({
+      at: NOW,
+      reason: "credential",
+    });
+    expect(reviewStartFailure({ ...failed, status: "starting" })).toBeUndefined();
+    expect(reviewStartFailure({ ...failed, error: "unrelated" })).toEqual({ at: NOW, reason: "start" });
+  });
+  it("keeps both credential holds past two 15-minute windows without replacing them or counting the error delivery", async () => {
+    const security = record({ initialPrompt: prompt("SEGURANÇA"), providerOverride: "claude", modelOverride: "opus" });
+    const correctness = record({
+      initialPrompt: prompt("CORREÇÃO E SPEC"),
+      providerOverride: "claude",
+      modelOverride: "sonnet",
+    });
+    const failed = evidence({ lastActivityAt: NOW - 100, startFailure: { at: NOW - 500, reason: "held" } });
+    const w = world([security, correctness], { [security.requestId]: failed, [correctness.requestId]: failed });
+    for (const minutes of [0, 15.5, 31]) {
+      w.ports.now = () => NOW + minutes * MIN;
+      await reconcileReviewLiveness(w.ports);
+    }
+    expect(w.log.order).toEqual([]);
+    expect(w.log.notices).toHaveLength(2);
+    expect(w.log.notices.every((n) => n.includes("runtime.start sem credencial"))).toBe(true);
+    w.ports.now = () => NOW + 241 * MIN;
+    await reconcileReviewLiveness(w.ports);
+    expect(w.log.retired).toHaveLength(2);
+    expect(w.log.opened).toHaveLength(0);
+  });
+
+  it("a replacement with no turn reports the credential block and never opens another reviewer", async () => {
+    const original = record();
+    const records = [original];
+    const ev: Record<string, ReviewEvidence> = { [original.requestId]: evidence() };
+    const w = world(records, ev);
+    await reconcileReviewLiveness(w.ports);
+    const replacement = records[1]!;
+    ev[replacement.requestId] = evidence({ startFailure: { at: NOW + 20, reason: "held" } });
+    w.ports.now = () => NOW + 16 * MIN;
+    await reconcileReviewLiveness(w.ports);
+    expect(w.log.notices.at(-1)).toContain("sem credencial");
+    expect(w.log.retired).toHaveLength(1);
+    ev[replacement.requestId] = evidence({ startFailure: { at: NOW + 17 * MIN, reason: "obsolete" } });
+    w.ports.now = () => NOW + 18 * MIN;
+    await reconcileReviewLiveness(w.ports);
+    expect(w.log.retired).toHaveLength(2);
+    expect(w.log.opened).toHaveLength(1);
   });
 });

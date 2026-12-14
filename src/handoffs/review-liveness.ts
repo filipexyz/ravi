@@ -1,3 +1,4 @@
+import { RETAINED_REQUEST_TTL_MS } from "../runtime/retained-request-expiry.js";
 import {
   briefLens,
   REVIEW_EXECUTION_POLICY,
@@ -110,11 +111,32 @@ export interface ReviewEvidence {
   turn: { status: string; completedAt: number | null } | null;
   /** The reviewer reported a verdict: a handoff of its own exists. */
   hasVerdict: boolean;
+  /** Latest launch only, scoped to this attempt. No raw error or credential identifier. */
+  startFailure?: { at: number; reason: "held" | "credential" | "start" | "obsolete" };
+}
+
+export function reviewStartFailure(event?: {
+  timestamp: number;
+  status: string | null;
+  payloadJson?: unknown;
+  error?: string | null;
+}): ReviewEvidence["startFailure"] {
+  if (!event) return;
+  if (event.status === "obsolete") return { at: event.timestamp, reason: "obsolete" };
+  if (event.status !== "failed") return;
+  const payload = event.payloadJson as { credentialHold?: unknown } | null;
+  // An existing credential wait may predate the trace field. Guard its resume without discarding a live request.
+  const held = payload?.credentialHold ?? event.error?.startsWith("No managed runtime credential could be resolved");
+  return {
+    at: event.timestamp,
+    reason: held === true ? "held" : payload?.credentialHold === false ? "credential" : "start",
+  };
 }
 
 export type ReviewLivenessState =
   | { state: "ok" }
   | { state: "concluded" }
+  | { state: "waiting" | "terminal"; cause: string }
   | { state: "stalled"; cause: string }
   | { state: "failed"; cause: string };
 
@@ -144,6 +166,18 @@ export function decideReviewLiveness(input: {
     input.kind === "smoke" ? input.closed || evidence.turn?.status === "complete" : input.closed || evidence.hasVerdict;
   if (finished) return { state: "concluded" };
   const turn = evidence.turn;
+  const failure = evidence.startFailure;
+  if (input.kind === "review" && !turn && failure && failure.at >= input.createdAt) {
+    if (failure.reason === "obsolete")
+      return { state: "terminal", cause: "pedido de revisão superado antes da retomada" };
+    if (failure.reason === "held" && input.now - failure.at < RETAINED_REQUEST_TTL_MS) {
+      return { state: "waiting", cause: "runtime.start sem credencial disponível antes do primeiro turno" };
+    }
+    if (failure.reason !== "start") {
+      return { state: "terminal", cause: "runtime.start sem credencial disponível e sem espera válida" };
+    }
+    return { state: "failed", cause: "runtime.start falhou antes do primeiro turno" };
+  }
   if (turn && turn.completedAt !== null) {
     if (DEAD_TURN_STATUSES.has(turn.status))
       return { state: "failed", cause: `the reviewer's turn ended ${turn.status} without a verdict` };
@@ -184,8 +218,8 @@ export interface ReviewLivenessPorts<R extends ReviewThreadRecord = ReviewThread
   /** Interrupt the replaced reviewer's running turn, so it never runs beside its replacement. Throws when it cannot. */
   stop: (record: R) => Promise<void>;
   /** Stop the replaced reviewer: closes a started thread, fails one that never started. */
-  retire: (record: R, reason: string) => Promise<void>;
-  notifyParent: (record: R, text: string) => Promise<void>;
+  retire: (record: R, reason: string, outcome?: "terminal") => Promise<void>;
+  notifyParent: (record: R, text: string, outcome?: "waiting" | "terminal") => Promise<void>;
   recordHealth: (provider: string, ok: boolean, source: string, now: number) => void;
   warn?: (message: string, data: Record<string, unknown>) => void;
 }
@@ -198,6 +232,8 @@ export interface ReviewLivenessResult {
 
 /** Ticks in a row a reviewer's turn could not be interrupted, per thread; the parent hears of it once. */
 const stopFailures = new Map<string, number>();
+// A blocked reviewer stays live. Report once per outage, not on every lifecycle tick.
+const waitingNotices = new Set<string>();
 export const REVIEW_STOP_FAILURES_BEFORE_NOTICE = 3;
 
 async function stopReplaced<R extends ReviewThreadRecord>(ports: ReviewLivenessPorts<R>, record: R): Promise<void> {
@@ -264,6 +300,10 @@ export async function reconcileReviewLiveness<R extends ReviewThreadRecord>(
     return [{ record, kind, liveness }];
   });
 
+  const waiting = new Set(
+    judged.filter((item) => item.liveness.state === "waiting").map((item) => item.record.requestId),
+  );
+  for (const id of waitingNotices) if (!waiting.has(id)) waitingNotices.delete(id);
   for (const { record, kind, liveness } of judged) {
     try {
       const provider = record.providerOverride ?? null;
@@ -272,6 +312,28 @@ export async function reconcileReviewLiveness<R extends ReviewThreadRecord>(
         continue;
       }
       if (liveness.state === "ok") continue;
+      if (liveness.state === "waiting") {
+        if (!waitingNotices.has(record.requestId)) {
+          await ports.notifyParent(
+            record,
+            `A revisão ${reviewIdentity(record.initialPrompt) ?? record.requestId} aguarda acesso. ${liveness.cause}. A retomada depende da fila e da validade da revisão. Nenhuma substituição foi aberta.`,
+            "waiting",
+          );
+          waitingNotices.add(record.requestId);
+          result.notified++;
+        }
+        continue;
+      }
+      if (liveness.state === "terminal") {
+        await ports.retire(record, liveness.cause, "terminal");
+        await ports.notifyParent(
+          record,
+          `A revisão ${reviewIdentity(record.initialPrompt) ?? record.requestId} terminou sem parecer. ${liveness.cause}. Nenhuma substituição foi aberta.`,
+          "terminal",
+        );
+        result.notified++;
+        continue;
+      }
       if (provider && provider !== "claude") ports.recordHealth(provider, false, `${kind}: ${liveness.cause}`, now);
       // The replaced reviewer stops first: a thread closed while its turn still runs would work beside its replacement.
       // A stop that fails leaves everything as it is for the next tick; nothing is reopened beside a live turn.
@@ -295,7 +357,7 @@ export async function reconcileReviewLiveness<R extends ReviewThreadRecord>(
           other.record.requestId !== record.requestId &&
           other.kind === "review" &&
           reviewIdentity(other.record.initialPrompt) === identity &&
-          (other.liveness.state === "ok" || other.liveness.state === "concluded"),
+          (other.liveness.state === "ok" || other.liveness.state === "waiting" || other.liveness.state === "concluded"),
       );
       const author = ports.authorRuntime(record);
       const runtime = author ? pickFallbackReviewerRuntime(author, lens === "single" ? null : lens) : null;

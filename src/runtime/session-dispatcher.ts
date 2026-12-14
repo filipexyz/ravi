@@ -58,6 +58,12 @@ import type { RuntimeCrashRecoveryCoordinator } from "./crash-recovery.js";
 import { selectRuntimeCredential } from "./credential-pool.js";
 import { refreshRuntimeCredentialPool } from "./credential-refresh.js";
 import type { RuntimeCredentialWaitSelection } from "./credential-unavailable.js";
+import {
+  heldReviewState,
+  reviewResumeDecision,
+  type ReviewResumePorts,
+  type HeldThreadStart,
+} from "../handoffs/review-resume.js";
 import { RuntimeCredentialWaiter } from "./credential-wait.js";
 import { notifyRetainedRequestExpired } from "./retained-request-expiry.js";
 import { hasRuntimeTurnAttemptInputMutation, type RuntimeTurnAttemptTerminalStatus } from "./crash-recovery-store.js";
@@ -223,6 +229,7 @@ export interface RuntimeSessionDispatcherOptions {
   /** Test seam: ask the credential pool whether a held session can start again. */
   isRuntimeCredentialAvailable?: (selection: RuntimeCredentialWaitSelection) => Promise<boolean>;
   runtimeCredentialRecheckMs?: number;
+  reviewResume?: ReviewResumePorts & { threadStart(prompt: RuntimeLaunchPrompt): HeldThreadStart | undefined };
   /** Test seam: the clock of the credential hold (deadline of held messages). */
   now?: () => number;
   pendingStartTimeoutMs?: number;
@@ -243,6 +250,8 @@ export interface RuntimeAbortProvenance {
   correlationId?: string;
   request?: unknown;
 }
+
+class ReviewResumeDeferred extends Error {}
 
 const STATELESS_OBSERVATION_POLL_MS = 500;
 const STATELESS_OBSERVATION_MAX_WAIT_MS = 10 * 60_000;
@@ -326,14 +335,50 @@ export class RuntimeSessionDispatcher {
           });
           return "started";
         } catch (error) {
+          if (error instanceof ReviewResumeDeferred) return "review_deferred";
           if (error instanceof RuntimeStartCapacityError) return "capacity_full";
           throw error;
         }
       },
-      expireHeldMessages: (sessionName, input) => this.expireCredentialHeldMessages(sessionName, input),
+      expireHeldMessages: async (sessionName, input) => {
+        await this.expireCredentialHeldMessages(sessionName, input);
+        // A closed thread needs no pool slot or GitHub query, even during an extended outage.
+        await this.reconcileHeldReviews(sessionName, false);
+      },
       ...(options.runtimeCredentialRecheckMs !== undefined ? { recheckMs: options.runtimeCredentialRecheckMs } : {}),
       ...(options.now ? { now: options.now } : {}),
     });
+  }
+
+  /** Filter individual bootstrap messages only. Sibling prompts can arrive during the remote read. */
+  private async reconcileHeldReviews(sessionName: string, beforeLaunch: boolean): Promise<boolean> {
+    const ports = this.options.reviewResume;
+    if (!ports) return true;
+    const messages = this.stashedMessages.get(sessionName);
+    if (!messages) return true;
+    for (const message of [...messages]) {
+      const start = message.launchPrompt && ports.threadStart(message.launchPrompt);
+      if (!start) continue;
+      const ownsSession = () => getSessionByName(sessionName)?.sessionKey === start.childSessionKey;
+      if (!ownsSession()) return false;
+      const decision = beforeLaunch ? await reviewResumeDecision(start, ports) : heldReviewState(start, ports);
+      if (beforeLaunch && (decision === "retry" || !ownsSession())) return false;
+      if (decision !== "obsolete") continue;
+      const current = this.stashedMessages.get(sessionName);
+      if (!current?.includes(message)) continue;
+      const remaining = current.filter((item) => item !== message);
+      if (remaining.length) this.stashedMessages.set(sessionName, remaining);
+      else this.stashedMessages.delete(sessionName);
+      recordRuntimeTraceEvent({
+        sessionKey: start.childSessionKey,
+        sessionName,
+        eventType: "runtime.start",
+        eventGroup: "runtime",
+        status: "obsolete",
+        payloadJson: { reason: "review_obsolete" },
+      });
+    }
+    return true;
   }
 
   private pendingStartTimeoutMs(): number {
@@ -2095,7 +2140,7 @@ export class RuntimeSessionDispatcher {
   async startStreamingSession(
     sessionName: string,
     prompt: RuntimeLaunchPrompt,
-    options: { retainReleasedSlot?: boolean } = {},
+    options: { retainReleasedSlot?: boolean; credentialResume?: boolean } = {},
   ): Promise<void> {
     this.pendingStartSessions.add(sessionName);
     let reserved = false;
@@ -2106,6 +2151,42 @@ export class RuntimeSessionDispatcher {
       }
       this.pendingStartSessions.delete(sessionName);
       this.startingSessions.add(sessionName);
+      const stash = this.stashedMessages.get(sessionName);
+      const ports = this.options.reviewResume;
+      if (ports && stash?.some((m) => m.launchPrompt && ports.threadStart(m.launchPrompt))) {
+        // While this slot is reserved, new arrivals join the stash. Check here, not just on the timer:
+        // a fresh prompt or a daemon restart can also cause the launcher to drain held work.
+        let ready = false;
+        try {
+          ready = await this.reconcileHeldReviews(sessionName, true);
+        } catch (error) {
+          log.warn("Could not verify held review before launch", { sessionName, error });
+        }
+        if (!ready) {
+          if (!prompt._resumeStashedMessages) stashPromptForStartingSession(sessionName, prompt, this.stashedMessages);
+          if (options.credentialResume) throw new ReviewResumeDeferred();
+          if (!this.credentialWaiter.has(sessionName)) {
+            const session = getSessionByName(sessionName);
+            const provider = resolveRequestedRuntimeProvider({
+              sessionProviderOverride: session?.runtimeProviderOverride,
+              lastUsedProvider: session?.runtimeProvider,
+              restartSnapshotProvider: prompt._daemonRestartResume?.runtimeProvider,
+              agent: configStore.getConfig().agents[session?.agentId ?? prompt._agentId ?? ""] ?? {},
+            }).value;
+            this.credentialWaiter.arm(
+              sessionName,
+              { runtimeProvider: provider, agentId: session?.agentId, model: session?.modelOverride ?? undefined },
+              { userPrompt: false },
+            );
+          }
+          return;
+        }
+        if (prompt._resumeStashedMessages && stash !== this.stashedMessages.get(sessionName)) {
+          const remaining = buildStashedRestartPrompt(this.stashedMessages.get(sessionName) ?? []);
+          if (!remaining) return;
+          prompt = remaining;
+        }
+      }
       this.inFlightStartPrompts.set(sessionName, prompt);
       await startRuntimeSession({
         sessionName,
@@ -2684,6 +2765,7 @@ export class RuntimeSessionDispatcher {
     });
     await this.startStreamingSession(sessionName, prompt, {
       retainReleasedSlot: options.retainReleasedSlot ?? true,
+      ...(reason === "runtime_credential_available" && this.options.reviewResume ? { credentialResume: true } : {}),
     });
   }
 

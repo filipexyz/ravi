@@ -88,3 +88,9 @@
   Mutants: `failed` counted as live, and the old `status != 'closed'` clause. Each fails a test.
 
 - `src/handoffs/review-dispatch.test.ts` checks all lenses, the unique policy, trusted tools with a separate target and full SHA, and external repositories. `src/handoffs/review-liveness.test.ts` checks static-only fallback for pre-policy briefs.
+
+## Credential holds before the first review turn
+
+- `src/handoffs/review-liveness.test.ts` covers two failed lenses, a replacement without a turn, expiry, redacted failure evidence and repeated ticks.
+- `src/handoffs/review-resume.test.ts` covers closed threads, a current review, a changed full head, PR closure, an unavailable read, an unfollowed repository, ownership and closure during the read.
+- `src/runtime/credential-wait-dispatcher.test.ts` checks persistence of the hold and failure class, retry after a transient PR read failure and preservation of a sibling message.
