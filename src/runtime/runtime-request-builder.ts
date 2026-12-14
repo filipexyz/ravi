@@ -739,6 +739,7 @@ async function buildRuntimeStartRequestInternal(
         ...(model ? { model } : {}),
         agentId: agent.id,
       },
+      rejected: credentialResolution.rejected,
       outage: describeRuntimeCredentialOutage(credentialResolution.rejected, getRuntimeCredentialHealth, now),
       now,
     });

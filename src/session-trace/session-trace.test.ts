@@ -60,12 +60,19 @@ describe("session trace query", () => {
         error: "no eligible credential",
         payloadJson: {
           credentialHold,
-          credentialFailureKind: "usage_limit",
+          credentialFailureKind: "unavailable",
+          credentialAgentRestricted: true,
+          credentialQuotaExhausted: true,
           credentialOutage: { pool: "private-pool-detail" },
         },
       });
       const payload = listRecentSessionEventsByType(sessionKey, "runtime.start", { limit: 1 })[0]?.payloadJson;
-      expect(payload).toMatchObject({ credentialHold, credentialFailureKind: "usage_limit" });
+      expect(payload).toMatchObject({
+        credentialHold,
+        credentialFailureKind: "unavailable",
+        credentialAgentRestricted: true,
+        credentialQuotaExhausted: true,
+      });
       expect(JSON.stringify(payload)).not.toContain("private-pool-detail");
     }
   });

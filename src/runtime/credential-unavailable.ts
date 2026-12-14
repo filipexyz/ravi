@@ -166,6 +166,9 @@ export class RuntimeCredentialUnavailableError extends Error {
   override readonly name = "RuntimeCredentialUnavailableError";
   readonly selection: RuntimeCredentialWaitSelection;
   readonly outage: RuntimeCredentialOutage;
+  /** Independent facts. A mixed pool has no single outage kind. Never retain labels or account identifiers here. */
+  readonly agentRestricted: boolean;
+  readonly quotaExhausted: boolean;
   /** Safe for chat: see {@link formatRuntimeCredentialOutageMessage}. */
   readonly publicMessage: string;
 
@@ -173,11 +176,15 @@ export class RuntimeCredentialUnavailableError extends Error {
     message: string;
     selection: RuntimeCredentialWaitSelection;
     outage: RuntimeCredentialOutage;
+    rejected?: readonly Pick<RejectedRuntimeCredential, "reason">[];
     now: number;
   }) {
     super(input.message);
     this.selection = input.selection;
     this.outage = input.outage;
+    this.agentRestricted = input.rejected?.some(({ reason }) => reason === "agent_not_allowed") ?? false;
+    this.quotaExhausted =
+      input.outage.kind === "usage_limit" || !!input.rejected?.some(({ reason }) => reason === "status:exhausted");
     this.publicMessage = formatRuntimeCredentialOutageMessage(input.outage, input.now);
   }
 }

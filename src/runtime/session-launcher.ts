@@ -657,10 +657,12 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
       payloadJson: {
         provider: runtimeProviderId,
         recoverable: false,
-        ...(credentialHold
+        ...(credentialHold && isRuntimeCredentialUnavailableError(err)
           ? {
               credentialHold: credentialHold.held,
-              credentialFailureKind: isRuntimeCredentialUnavailableError(err) ? err.outage.kind : undefined,
+              credentialFailureKind: err.outage.kind,
+              credentialAgentRestricted: err.agentRestricted,
+              credentialQuotaExhausted: err.quotaExhausted,
               userNotified: credentialHold.notify,
             }
           : {}),

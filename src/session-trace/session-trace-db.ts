@@ -464,6 +464,8 @@ function projectFailureEventPayload(input: RecordSessionEventInput): Record<stri
     "suppressedRecoverable",
     "credentialRetry",
     "credentialHold",
+    "credentialAgentRestricted",
+    "credentialQuotaExhausted",
     "resumeStashedMessages",
     "userResponseSuppressed",
     "is_error",

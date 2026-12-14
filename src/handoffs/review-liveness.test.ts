@@ -615,6 +615,32 @@ describe("review launch failure before a provider turn (#1484)", () => {
     expect(reviewStartFailure({ ...failed, status: "starting" })).toBeUndefined();
     expect(reviewStartFailure({ ...failed, error: "unrelated" })).toEqual({ at: NOW, reason: "start" });
   });
+  it("distinguishes agent scope from a quota limit even when both affect the same pool", () => {
+    for (const agentRestricted of [true, false])
+      for (const quotaExhausted of [true, false]) {
+        const startFailure = reviewStartFailure({
+          timestamp: NOW,
+          status: "failed",
+          payloadJson: {
+            credentialHold: true,
+            credentialAgentRestricted: agentRestricted,
+            credentialQuotaExhausted: quotaExhausted,
+          },
+        });
+        const result = decideReviewLiveness({
+          now: NOW,
+          createdAt: NOW - 50,
+          closed: false,
+          minutes: 8,
+          kind: "review",
+          evidence: evidence({ startFailure }),
+        });
+        expect(result.state).toBe("waiting");
+        if (result.state !== "waiting") throw new Error("Expected a held review");
+        expect(result.cause.includes("restrição de acesso")).toBe(agentRestricted);
+        expect(result.cause.includes("cota esgotada")).toBe(quotaExhausted);
+      }
+  });
   it("keeps both credential holds past two 15-minute windows without replacing them or counting the error delivery", async () => {
     const security = record({ initialPrompt: prompt("SEGURANÇA"), providerOverride: "claude", modelOverride: "opus" });
     const correctness = record({

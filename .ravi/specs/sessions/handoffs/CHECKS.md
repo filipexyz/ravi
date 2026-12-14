@@ -94,3 +94,4 @@
 - `src/handoffs/review-liveness.test.ts` covers two failed lenses, a replacement without a turn, expiry, redacted failure evidence and repeated ticks.
 - `src/handoffs/review-resume.test.ts` covers closed threads, a current review, a changed full head, PR closure, an unavailable read, an unfollowed repository, ownership and closure during the read.
 - `src/runtime/credential-wait-dispatcher.test.ts` checks persistence of the hold and failure class, retry after a transient PR read failure and preservation of a sibling message.
+- The same dispatcher test exercises both reviewer models with one healthy parent-only OAuth credential, five exhausted and six disabled. Only restored quota on an eligible reviewer credential releases the request. The liveness test checks each cause separately and together.

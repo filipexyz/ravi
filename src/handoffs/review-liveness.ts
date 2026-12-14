@@ -112,7 +112,12 @@ export interface ReviewEvidence {
   /** The reviewer reported a verdict: a handoff of its own exists. */
   hasVerdict: boolean;
   /** Latest launch only, scoped to this attempt. No raw error or credential identifier. */
-  startFailure?: { at: number; reason: "held" | "credential" | "start" | "obsolete" };
+  startFailure?: {
+    at: number;
+    reason: "held" | "credential" | "start" | "obsolete";
+    agentRestricted?: boolean;
+    quotaExhausted?: boolean;
+  };
 }
 
 export function reviewStartFailure(event?: {
@@ -124,11 +129,15 @@ export function reviewStartFailure(event?: {
   if (!event) return;
   if (event.status === "obsolete") return { at: event.timestamp, reason: "obsolete" };
   if (event.status !== "failed") return;
-  const payload = event.payloadJson as { credentialHold?: unknown } | null;
+  const payload = event.payloadJson as Record<string, unknown> | null;
   // An existing credential wait may predate the trace field. Guard its resume without discarding a live request.
   const held = payload?.credentialHold ?? event.error?.startsWith("No managed runtime credential could be resolved");
   return {
     at: event.timestamp,
+    ...(payload?.credentialAgentRestricted === true ? { agentRestricted: true } : {}),
+    ...(payload?.credentialQuotaExhausted === true || payload?.credentialFailureKind === "usage_limit"
+      ? { quotaExhausted: true }
+      : {}),
     reason: held === true ? "held" : payload?.credentialHold === false ? "credential" : "start",
   };
 }
@@ -170,11 +179,15 @@ export function decideReviewLiveness(input: {
   if (input.kind === "review" && !turn && failure && failure.at >= input.createdAt) {
     if (failure.reason === "obsolete")
       return { state: "terminal", cause: "pedido de revisão superado antes da retomada" };
-    if (failure.reason === "held" && input.now - failure.at < RETAINED_REQUEST_TTL_MS) {
-      return { state: "waiting", cause: "runtime.start sem credencial disponível antes do primeiro turno" };
-    }
     if (failure.reason !== "start") {
-      return { state: "terminal", cause: "runtime.start sem credencial disponível e sem espera válida" };
+      const waiting = failure.reason === "held" && input.now - failure.at < RETAINED_REQUEST_TTL_MS;
+      const causes = [
+        "runtime.start sem credencial disponível antes do primeiro turno",
+        ...(failure.agentRestricted ? ["Há restrição de acesso para o agente original"] : []),
+        ...(failure.quotaExhausted ? ["Há perfis com cota esgotada"] : []),
+        ...(waiting ? [] : ["Sem espera válida"]),
+      ];
+      return { state: waiting ? "waiting" : "terminal", cause: causes.join(". ") };
     }
     return { state: "failed", cause: "runtime.start falhou antes do primeiro turno" };
   }

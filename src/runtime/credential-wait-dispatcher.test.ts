@@ -16,7 +16,8 @@ import {
   recordRuntimeCredentialFailure,
   resetRuntimeCredentialHealth,
 } from "./credential-store.js";
-import { inspectRuntimeCredentialPools } from "./credential-pool.js";
+import { dbCreateAgent } from "../router/router-db.js";
+import { inspectRuntimeCredentialPools, selectRuntimeCredential } from "./credential-pool.js";
 import { RuntimeCredentialUnavailableError } from "./credential-unavailable.js";
 import { createQueuedRuntimeUserMessage } from "./delivery-queue.js";
 import { getRuntimeLiveState } from "./live-state.js";
@@ -231,6 +232,103 @@ describe("a session whose start finds the credential pool empty", () => {
       getConfigModel: () => "sonnet",
       crashRecovery: crashRecoveryStub,
       runtimeCredentialRecheckMs: 3_600_000,
+    });
+  }
+
+  for (const model of ["opus", "sonnet"]) {
+    it(`holds ${model} when only main has access and resumes once for the original reviewer (#1484, #1486)`, async () => {
+      const key = "agent:reviewer:held";
+      const name = "held-review";
+      const reviewer = { id: "reviewer", cwd: stateDir!, provider: "claude", model };
+      dbCreateAgent(reviewer);
+      const config = configStore.getConfig();
+      spyOn(configStore, "getConfig").mockReturnValue({ ...config, agents: { ...config.agents, reviewer } });
+      getOrCreateSession(key, reviewer.id, reviewer.cwd, { name, modelOverride: model });
+      // Only fixture bindings. No secret is resolved and the launch after recovery is intercepted.
+      for (let n = 0; n < 12; n++) {
+        const envName = `RAVI_TEST_SCOPE_${n}`;
+        createRuntimeCredential({
+          id: `rcred_scope_${n}`,
+          label: `fixture-scope-${n}`,
+          runtimeProvider: "claude",
+          authMethod: "oauth",
+          agentAllowlist: [n === 0 ? "main" : "reviewer"],
+          enabled: n < 6,
+          status: n === 0 ? "healthy" : n < 6 ? "exhausted" : "disabled",
+          bindings: [
+            {
+              sourceKind: "env",
+              targetKind: "env",
+              targetName: "CLAUDE_CODE_OAUTH_TOKEN",
+              secretRef: `env:${envName}`,
+              sourceHint: envName,
+              sensitive: true,
+              remoteForward: false,
+            },
+          ],
+        });
+      }
+      const request = { runtimeProvider: "claude", model, agentId: reviewer.id };
+      expect(selectRuntimeCredential({ ...request, agentId: "main" }).credential?.id).toBe("rcred_scope_0");
+      const denied = selectRuntimeCredential(request);
+      expect(denied.credential).toBeNull();
+      expect(denied.rejected.filter((r) => r.reason === "agent_not_allowed").map((r) => r.credentialId)).toEqual([
+        "rcred_scope_0",
+      ]);
+      expect(denied.rejected.filter((r) => r.reason === "status:exhausted")).toHaveLength(5);
+      expect(denied.rejected.filter((r) => r.reason === "disabled")).toHaveLength(6);
+      const sha = "b".repeat(40);
+      const target = { repo: "o/r", pr: 1484, sha };
+      const binding = {
+        requestId: reviewThreadKey(target),
+        childSessionKey: key,
+        parentSessionKey: SESSION_KEY,
+        eventType: "thread.created",
+      };
+      const readPull = mock(async () => ({ state: "open" as const, headSha: sha }));
+      const dispatcher = heldDispatcher({
+        readThread: () => ({
+          ...binding,
+          createdAt: 1,
+          status: "open",
+          initialPrompt: `Revisão independente: o/r #1484 @ bbbbbbb\n- SHA a revisar: ${sha}`,
+        }),
+        requestIdForKey: (_, k) => k,
+        followedRepositories: () => new Set(["o/r"]),
+        readPull,
+      });
+      try {
+        await dispatcher.handlePromptImmediate(name, {
+          prompt: "review once",
+          _agentId: reviewer.id,
+          _slackThreadLifecycle: binding,
+        });
+        expect(dispatcher.credentialWaiter.snapshot()[0]?.selection).toMatchObject(request);
+        const event = listRecentSessionEventsByType(key, "runtime.start", { limit: 1 })[0];
+        expect(reviewStartFailure(event)).toMatchObject({
+          reason: "held",
+          agentRestricted: true,
+          quotaExhausted: true,
+        });
+        const start = spyOn(launcher, "startRuntimeSession").mockResolvedValue();
+        for (let tick = 0; tick < 2; tick++) expect(await dispatcher.credentialWaiter.check(name)).toBe("waiting");
+        expect(start).not.toHaveBeenCalled();
+        expect(readPull).not.toHaveBeenCalled();
+        expect(dispatcher.stashedMessages.get(name)).toHaveLength(1);
+        // Only the fixture's quota changes. The allowlist on every entry is unchanged.
+        resetRuntimeCredentialHealth("rcred_scope_1");
+        expect(selectRuntimeCredential(request).credential?.id).toBe("rcred_scope_1");
+        expect(await dispatcher.credentialWaiter.check(name)).toBe("resumed");
+        expect(await dispatcher.credentialWaiter.check(name)).toBe("released");
+        expect(readPull).toHaveBeenCalledTimes(1);
+        expect(start).toHaveBeenCalledTimes(1);
+        expect(start.mock.calls[0]?.[0]).toMatchObject({
+          sessionName: name,
+          prompt: { _agentId: "reviewer", _resumeStashedMessages: true },
+        });
+      } finally {
+        dispatcher.stopPoolReclaimer();
+      }
     });
   }
 
