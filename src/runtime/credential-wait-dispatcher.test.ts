@@ -344,7 +344,7 @@ describe("a session whose start finds the credential pool empty", () => {
         markConsumerReady: () => {},
         bootstrapState,
         bootstrapRunId: () => session.traceRunId,
-        handlePrompt: (name, prompt, dependency) => dispatcher.handlePrompt(name, prompt, dependency),
+        handlePrompt: (name, prompt, _receipt, dependency) => dispatcher.handlePrompt(name, prompt, dependency),
       });
       const retained = !mode.includes("live");
       const prepared: string[] = [];
@@ -476,7 +476,7 @@ describe("a session whose start finds the credential pool empty", () => {
       getStreamingSessionCount: () => 0,
       markConsumerReady: () => {},
       bootstrapState,
-      handlePrompt: (name, prompt, dependency) => dispatcher.handlePrompt(name, prompt, dependency),
+      handlePrompt: (name, prompt, _receipt, dependency) => dispatcher.handlePrompt(name, prompt, dependency),
     });
   }
 
