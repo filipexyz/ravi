@@ -358,6 +358,12 @@ bun run build
       of alternating reads (`src/channels/slack/thread-lifecycle.test.ts`,
       round 13 B1).
 
+- [ ] A quota-held failed turn (#1499) MUST send its single notice to the
+      parent while the root card shows the live credential wait; interleaved
+      health ticks and card refreshes with reads timing out every other time
+      for 290 s MUST make no further card edit and no second notice
+      (`src/channels/slack/thread-lifecycle.test.ts`).
+
 ## Quota attention receipts
 
 In `thread-lifecycle.test.ts`, publish a no-signal occurrence without consumer admission, then fail and hold that same turn. Reconciliation MUST retry the identical frozen envelope, preserve a false quota receipt and admit it only once. Without a prior occurrence, the held notice must carry the reset and mark the episode notified. A restart decision in progress consumes no claim during grace.

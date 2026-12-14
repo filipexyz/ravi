@@ -363,6 +363,110 @@ describe("Slack thread lifecycle", () => {
     },
   );
 
+  it("a quota-held failed turn sends its single notice while the root card shows the credential wait (#1499 x #1479)", async () => {
+    dbCreateAgent({ id: "ravi", cwd: "/tmp/ravi" });
+    const fixture = seedPendingCreation();
+    const jobs: ChannelOutboundJob[] = [];
+    let now = Date.now();
+    const deps = {
+      publishPrompt: mock(async () => {}),
+      publishEvent: mock(async () => {}),
+      publishOutbound: mock(async (job: ChannelOutboundJob) => {
+        jobs.push(job);
+      }),
+      now: () => now,
+    };
+    await finalizeSlackThreadCreation(fixture.requestId, deps);
+    const record = getSlackThreadLifecycle(fixture.requestId)!;
+    const child = getSession(record.childSessionKey!)!;
+    const turnId = "quota-card-turn";
+    const startedAt = now - 20 * 60_000;
+    const context = createRuntimeContext({
+      kind: "turn-runtime",
+      agentId: child.agentId,
+      sessionKey: child.sessionKey,
+      sessionName: child.name,
+      capabilities: [],
+    });
+    upsertSessionTurn({ turnId, sessionKey: child.sessionKey, startedAt, updatedAt: startedAt, status: "running" });
+    recordSessionEvent({
+      sessionKey: child.sessionKey,
+      turnId,
+      eventType: "adapter.request",
+      eventGroup: "runtime",
+      timestamp: startedAt,
+      payloadJson: { context_id: context.contextId },
+    });
+    // The turn fails on the account quota and the episode holds the request (#1499).
+    recordTerminalTurnTrace({
+      sessionKey: child.sessionKey,
+      sessionName: child.name,
+      turnId,
+      status: "failed",
+      eventType: "turn.failed",
+      completedAt: now - 100,
+    });
+    ensureRuntimeCredentialTables();
+    getDb().run(
+      `INSERT INTO runtime_credential_episodes
+       (session_key,agent_id,provider,model,episode,turn_id,first_slot,expires_at,provider_reset,held)
+       VALUES (?,?,'claude','opus','card-fixture',?,'slot',?,?,0)`,
+      [child.sessionKey, child.agentId, turnId, now + 3_600_000, now + 600_000],
+    );
+    const sent: RuntimeLaunchPrompt[] = [];
+    const publishPrompt = mock(async (_name: string, payload: Record<string, unknown>) => {
+      sent.push(payload as unknown as RuntimeLaunchPrompt);
+    });
+    const tick = () => reconcileSlackThreadLifecycle({ ...deps, publishPrompt });
+    expect((await tick()).failures).toBe(0);
+    markQuotaHeld("card-fixture", now + 600_000);
+    expect((await tick()).failures).toBe(0);
+    await tick();
+    // The single quota notice reached the parent and its consumer admitted it.
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.prompt).toContain("Pedido guardado.");
+    const handle = mock(async () => {});
+    await admitThreadAttention(record.parentSessionName, sent[0]!, handle);
+    for (const job of jobs.filter((candidate) => isCardEdit(candidate))) {
+      const revision = cardOf(job).threadCardRevision;
+      if (revision) await deliverCardEdit(revision, async () => "ok");
+    }
+    jobs.length = 0;
+
+    // The root card reads the live credential hold: "Aguardando credencial", ahead of the turn's attention.
+    const held = async () => ({
+      live: {
+        ...emptyLive(),
+        takenAt: now,
+        credentialHolds: [{ sessionName: child.name!, since: now, provider: null, model: null }],
+      },
+      liveError: null,
+    });
+    const timedOut = async () => ({ live: null, liveError: "runtime host did not answer within 2000 ms" });
+    const edits = () => jobs.filter((job) => isCardEdit(job));
+    const refresh = async (snapshot: typeof held | typeof timedOut) => {
+      const before = edits().length;
+      await refreshSlackThreadCards([child.sessionKey], false, deps, snapshot, emptyRetained);
+      if (edits().length > before) {
+        const revision = cardOf(edits().at(-1)!).threadCardRevision;
+        expect(revision).toBeTruthy();
+        expect(await deliverCardEdit(revision!, async () => "ok")).toBe("ok");
+      }
+    };
+    await refresh(held);
+    expect(edits().map((job) => cardOf(job).threadCard?.activity?.kind)).toEqual(["credential"]);
+    // Ticks and card refreshes interleave for 290 s with reads timing out every other time: the card makes no
+    // further edit (no "attention" or failure without live data) and the parent gets no second notice.
+    for (let step = 0; step < 29; step += 1) {
+      now += 10_000;
+      await refresh(step % 2 ? held : timedOut);
+      if (step % 3 === 0) expect((await tick()).failures).toBe(0);
+    }
+    expect(edits().map((job) => cardOf(job).threadCard?.activity?.kind)).toEqual(["credential"]);
+    expect(sent).toHaveLength(1);
+    expect(handle).toHaveBeenCalledTimes(1);
+  });
+
   it("a thread that reported and was then woken by a silent job notice closes by itself", async () => {
     dbCreateAgent({ id: "ravi", cwd: "/tmp/ravi" });
     const fixture = seedPendingCreation();
