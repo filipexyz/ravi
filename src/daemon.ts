@@ -118,6 +118,7 @@ import {
 import { createStoreLostBackgroundTaskDeps, recoverLostBackgroundTasks } from "./runtime/restart-background-tasks.js";
 import {
   buildOrphanedRestartTurnInput,
+  classifyOrphanedRestartPublishFailure,
   createLedgerOrphanedRestartTurnDeps,
   hasOrphanedRestartTurns,
   resolveOrphanedTurnSessionNameFromStore,
@@ -738,7 +739,9 @@ export async function startDaemon() {
     await startCalendarAssistantRunner();
     log.info("Meeting assistant runner started (leader)");
   } else {
-    log.info("Not leader — heartbeat, cron, and task checkpoint runners skipped (another daemon is running them)");
+    log.info(
+      "Not leader — heartbeat, cron, and task checkpoint runners not started on this daemon; polling for the lease",
+    );
     watchForLeadershipVacancy("runners", async () => {
       log.info("Leadership vacancy detected — starting heartbeat, cron, and task checkpoint runners");
       await startHeartbeatRunner();
@@ -1181,7 +1184,7 @@ async function recoverOrphanedRestartTurnsNow(restartInfo: RestartReasonInfo): P
 async function deliverOrphanedRestartTurn(
   restartInfo: RestartReasonInfo,
   input: Parameters<OrphanedRestartTurnDeps["deliver"]>[0],
-): Promise<boolean> {
+): Promise<boolean | "uncertain"> {
   const { verdict, sessionName } = input;
   const attempt = verdict.attempt;
   const payload = buildOrphanedRestartTurnInput({
@@ -1220,7 +1223,7 @@ async function deliverOrphanedRestartTurn(
     await publishSessionPrompt(sessionName, payload);
   } catch (error) {
     log.error("Failed to publish orphaned turn restart event", { ...context, error });
-    return false;
+    return classifyOrphanedRestartPublishFailure(error);
   }
   return true;
 }
@@ -1254,18 +1257,24 @@ async function publishRestartResumeEvent(
     resumedSessionNames?: string[];
   } = { kind: "active" },
 ): Promise<boolean> {
+  const snapshot = options.snapshot;
   const outcome = await deliverDaemonRestartSessionEvent(
     {
       restartEpoch: restartInfo.restartEpoch,
       reason: restartInfo.reason,
       sessionName,
-      sessionKey: options.snapshot?.sessionKey ?? resolveRestartSessionKey(sessionName),
+      sessionKey: snapshot?.sessionKey ?? resolveRestartSessionKey(sessionName),
       kind: options.kind,
-      snapshot: options.snapshot,
+      snapshot,
       snapshotEligible: options.snapshotEligible,
       resumedSessionNames: options.resumedSessionNames,
     },
     {
+      reloadEligible: () =>
+        dbListEligibleDaemonRestartSessionSnapshots({
+          restartEpoch: restartInfo.restartEpoch,
+          windowMs: RESTART_RESUME_WINDOW_MS,
+        }).find((row) => row.sessionKey === snapshot?.sessionKey),
       hasDelivery: dbHasDaemonRestartResumeDelivery,
       markDelivered: dbMarkDaemonRestartResumeDelivered,
       publish: publishSessionPrompt,

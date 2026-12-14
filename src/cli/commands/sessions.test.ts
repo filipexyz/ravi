@@ -4287,7 +4287,7 @@ describe("SessionCommands attach hints", () => {
       ],
       recommendation: { text: "Sim", optionId: "sim" },
     });
-    const reportFlags = (kind: string, askText?: string) =>
+    const reportFlags = (kind: string, askText?: string, json = choiceJson) =>
       new SessionCommands().report(
         "pronta",
         undefined,
@@ -4298,8 +4298,20 @@ describe("SessionCommands attach hints", () => {
         askText,
         undefined,
         undefined,
-        choiceJson,
+        json,
       );
+    const opposite = JSON.stringify({
+      question: "Quando enviar?",
+      options: [
+        { id: "hoje", label: "Enviar hoje" },
+        { id: "amanha", label: "Manter amanhã" },
+      ],
+      recommendation: { text: "Manter amanhã", optionId: "hoje" },
+    });
+    await expect(reportFlags("decision", undefined, opposite)).rejects.toMatchObject({
+      code: "DECISION_QUESTION_INVALID",
+    });
+    expect(settledWaitCalls.length).toBe(callsBefore);
     await expect(reportFlags("merge")).rejects.toMatchObject({ code: "USAGE_ERROR" });
     await expect(reportFlags("decision", "Mergeio?")).rejects.toMatchObject({ code: "USAGE_ERROR" });
     // The wait's note is the question the choice generates.

@@ -12,7 +12,13 @@ import {
   parseDecisionScope,
   sameDecisionScope,
 } from "../../decisions/model.js";
-import { validateDecisionAsk, validateDecisionAnswer } from "../../decisions/store.js";
+import {
+  decisionAttribution,
+  decisionRetirement,
+  validateDecisionAsk,
+  validateDecisionAnswer,
+} from "../../decisions/store.js";
+import type { Decision } from "../../decisions/types.js";
 import { formatDecisionChoice, parseDecisionChoice } from "../../decisions/question.js";
 import {
   resolveDecisionOrigin,
@@ -132,6 +138,28 @@ function parseSince(raw: string): number {
       2,
     );
   return at;
+}
+
+function decisionReceipt(decision: Decision): string {
+  if (decision.answeredAt === null) {
+    const retired = decisionRetirement(decision);
+    if (!retired) return "Waiting for an explicit answer.";
+    const status = { closed: "Closed", acknowledged: "Acknowledged", replaced: "Superseded" };
+    return status[retired] + " without an answer · " + new Date(decision.updatedAt).toISOString();
+  }
+  if (decision.origin.type === "task") return decision.answer ?? "";
+  const actor = decisionAttribution(decision);
+  const by = actor
+    ? {
+        owner_card: "Verified owner on card",
+        ravi: "Ravi",
+        ravi_recorded:
+          actor.sourceExtent === "whole" ? "Owner message recorded by Ravi" : "Owner message excerpt recorded by Ravi",
+        operator: "Local operator",
+      }[actor.kind]
+    : "Unverified author";
+  const model = actor?.model ? " (" + actor.model + ")" : "";
+  return by + model + " · " + new Date(decision.answeredAt).toISOString() + "\n" + decision.answer;
 }
 
 function output<T>(value: T, asJson: boolean | undefined, text: string): T {
@@ -330,6 +358,7 @@ export class DecisionsCommands {
   ) {
     return run(() => {
       const decision = requireVisibleDecision(id);
+      const receipt = asJson ? "" : decisionReceipt(decision);
       return output(
         {
           decision,
@@ -338,9 +367,7 @@ export class DecisionsCommands {
           presentationSummary: decisionPresentationSummary(decision),
         },
         asJson,
-        `${id} [${decision.status}] ${decision.ask}\n${decision.answer ?? "Waiting for an explicit answer."}\n${decisionDeliveries(
-          id,
-        )
+        `${id} [${decision.status}] ${decision.ask}\n${receipt}\n${decisionDeliveries(id)
           .map((d) => `${d.kind}: ${d.status}`)
           .join("\n")}`,
       );
