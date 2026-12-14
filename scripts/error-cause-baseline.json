@@ -5548,7 +5548,7 @@
     }
   ],
   "totals": {
-    "violations": 832,
+    "violations": 830,
     "byDirectory": {
       "src/access": 2,
       "src/adapters": 2,
