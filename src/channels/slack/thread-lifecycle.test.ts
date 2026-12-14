@@ -1474,6 +1474,8 @@ describe("Slack thread asked for from a WhatsApp DM", () => {
 
     const report = parentPrompts.find((entry) => entry.payload._slackThreadLifecycle?.eventType === "thread.report");
     const closed = parentPrompts.find((entry) => entry.payload._slackThreadLifecycle?.eventType === "thread.closed");
+    expect(report?.payload).toMatchObject({ _suppressFailureNotice: true });
+    expect(closed?.payload).toMatchObject({ _suppressFailureNotice: true });
     expect(report?.payload.source).toMatchObject({ channel: "slack", chatId: "C123" });
     expect(closed?.payload.source).toEqual({
       channel: "whatsapp",

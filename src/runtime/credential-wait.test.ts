@@ -55,7 +55,7 @@ function harness(overrides: Partial<RuntimeCredentialWaitDeps> = {}) {
 describe("RuntimeCredentialWaiter", () => {
   it("keeps waiting while the pool is empty and resumes the held session once a credential is usable", async () => {
     const h = harness();
-    h.waiter.arm("s1", SELECTION, { userPrompt: true });
+    h.waiter.arm("s1", SELECTION);
     expect(h.timers).toHaveLength(1);
     expect(h.timers[0]!.ms).toBe(60_000);
 
@@ -71,14 +71,14 @@ describe("RuntimeCredentialWaiter", () => {
 
   it("releases the wait when nothing is held any more or another start owns the session", async () => {
     const h = harness();
-    h.waiter.arm("s1", SELECTION, { userPrompt: true });
+    h.waiter.arm("s1", SELECTION);
     h.setBusy(true);
     h.setAvailable(true);
     expect(await h.waiter.check("s1")).toBe("released");
     expect(h.resumed).toEqual([]);
 
     h.setBusy(false);
-    h.waiter.arm("s2", SELECTION, { userPrompt: true });
+    h.waiter.arm("s2", SELECTION);
     h.setHeld(false);
     expect(await h.waiter.check("s2")).toBe("released");
     expect(h.resumed).toEqual([]);
@@ -92,22 +92,11 @@ describe("RuntimeCredentialWaiter", () => {
         return false;
       },
     });
-    h.waiter.arm("s1", SELECTION, { userPrompt: true });
-    h.waiter.arm("s1", { ...SELECTION, model: "opus" }, { userPrompt: true });
+    h.waiter.arm("s1", SELECTION);
+    h.waiter.arm("s1", { ...SELECTION, model: "opus" });
     expect(h.timers).toHaveLength(1);
     await h.waiter.check("s1");
     expect(seen).toEqual([{ ...SELECTION, model: "opus" }]);
-  });
-
-  it("tells the chat for every new message but only once per window for its own resumes", () => {
-    const h = harness();
-    expect(h.waiter.arm("s1", SELECTION, { userPrompt: false })).toBe(true);
-    expect(h.waiter.arm("s1", SELECTION, { userPrompt: false })).toBe(false);
-    expect(h.waiter.arm("s1", SELECTION, { userPrompt: true })).toBe(true);
-    h.advance(29 * 60_000);
-    expect(h.waiter.arm("s1", SELECTION, { userPrompt: false })).toBe(false);
-    h.advance(2 * 60_000);
-    expect(h.waiter.arm("s1", SELECTION, { userPrompt: false })).toBe(true);
   });
 
   it("survives a failing pool read and stops scheduling after stop()", async () => {
@@ -118,20 +107,20 @@ describe("RuntimeCredentialWaiter", () => {
         throw new Error("database is locked");
       },
     });
-    h.waiter.arm("s1", SELECTION, { userPrompt: true });
+    h.waiter.arm("s1", SELECTION);
     expect(await h.waiter.check("s1")).toBe("waiting");
     expect(calls).toBe(1);
     h.waiter.stop();
     expect(h.timers.at(-1)!.cleared).toBe(true);
     expect(h.waiter.has("s1")).toBe(false);
-    h.waiter.arm("s3", SELECTION, { userPrompt: true });
+    h.waiter.arm("s3", SELECTION);
     expect(h.waiter.has("s3")).toBe(false);
   });
 
   it("keeps a held message up to the 4 h deadline", async () => {
     const h = harness();
     h.holdAt([h.now()]);
-    h.waiter.arm("s1", SELECTION, { userPrompt: true });
+    h.waiter.arm("s1", SELECTION);
     h.advance(4 * 60 * 60_000 - 1);
     expect(await h.waiter.check("s1")).toBe("waiting");
     expect(h.heldAt()).toEqual([1_000_000]);
@@ -147,7 +136,7 @@ describe("RuntimeCredentialWaiter", () => {
     });
     const armedAt = h.now();
     h.holdAt([armedAt]);
-    h.waiter.arm("s1", SELECTION, { userPrompt: true });
+    h.waiter.arm("s1", SELECTION);
     h.advance(4 * 60 * 60_000 + 1);
     expect(await h.waiter.check("s1")).toBe("released");
     expect(h.heldAt()).toEqual([]);
@@ -160,7 +149,7 @@ describe("RuntimeCredentialWaiter", () => {
     const h = harness();
     const start = h.now();
     h.holdAt([start, start + 3 * 60 * 60_000]);
-    h.waiter.arm("s1", SELECTION, { userPrompt: true });
+    h.waiter.arm("s1", SELECTION);
     h.advance(4 * 60 * 60_000 + 60_000);
     expect(await h.waiter.check("s1")).toBe("waiting");
     expect(h.heldAt()).toEqual([start + 3 * 60 * 60_000]);
@@ -180,7 +169,7 @@ describe("RuntimeCredentialWaiter", () => {
         return "started";
       },
     });
-    h.waiter.arm("s1", SELECTION, { userPrompt: true });
+    h.waiter.arm("s1", SELECTION);
     expect(await h.waiter.check("s1")).toBe("released");
     expect(resumed).toEqual([]);
     expect(h.waiter.has("s1")).toBe(false);
@@ -195,7 +184,7 @@ describe("RuntimeCredentialWaiter", () => {
       },
     });
     h.setAvailable(true);
-    h.waiter.arm("s1", SELECTION, { userPrompt: true });
+    h.waiter.arm("s1", SELECTION);
     expect(await h.waiter.check("s1")).toBe("waiting");
     expect(h.waiter.has("s1")).toBe(true);
     expect(h.timers.filter((timer) => !timer.cleared).length).toBeGreaterThan(0);
@@ -207,7 +196,7 @@ describe("RuntimeCredentialWaiter", () => {
   it("expires held messages past the deadline even when another start owns the session", async () => {
     const h = harness();
     h.holdAt([h.now()]);
-    h.waiter.arm("s1", SELECTION, { userPrompt: true });
+    h.waiter.arm("s1", SELECTION);
     h.setBusy(true);
     h.advance(4 * 60 * 60_000 + 1);
     expect(await h.waiter.check("s1")).toBe("released");
@@ -216,7 +205,7 @@ describe("RuntimeCredentialWaiter", () => {
 
   it("runs the recheck from its own timer", async () => {
     const h = harness();
-    h.waiter.arm("s1", SELECTION, { userPrompt: true });
+    h.waiter.arm("s1", SELECTION);
     h.setAvailable(true);
     h.timers[0]!.callback();
     await new Promise((resolve) => setTimeout(resolve, 0));

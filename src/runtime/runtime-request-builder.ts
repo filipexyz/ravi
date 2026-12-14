@@ -28,6 +28,7 @@ import {
 } from "../session-trace/runtime-trace.js";
 import { describeTurnActingFor } from "./turn-acting-for.js";
 import type { TaskRuntimeResolution } from "../tasks/types.js";
+import { failureNoticeSource } from "./failure-notice.js";
 import { classifyTurnProvenance } from "./turn-provenance.js";
 import { isSessionRelayTurn } from "./turn-origin.js";
 import { buildTurnReplyTarget } from "./turn-reply-target.js";
@@ -1453,6 +1454,7 @@ async function buildRuntimeStartRequestInternal(
       streamingSession.currentChannelBackend = turnPrompt._channelBackend;
       streamingSession.currentTurnAuthority = pickRuntimeTurnAuthorityEnvelope(turnPrompt);
       streamingSession.currentObservation = turnPrompt._observation;
+      streamingSession.failureNoticeSource = failureNoticeSource(turnPrompt) ?? null;
       streamingSession.currentTurnProvenance = classifyTurnProvenance({
         prompt: turnPrompt,
         source: turnSource,

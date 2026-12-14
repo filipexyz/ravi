@@ -271,6 +271,13 @@ export class ChannelOutputSinkRegistry {
     };
   }
 
+  /** An untyped local sink has only its original post-commit send. An absent
+   * local sink routes to the remote protocol, which verifies its own evidence. */
+  isSingleAttemptSink(target: Pick<ExternalChannelIdentity, "channelKind" | "connectionId">): boolean {
+    const sink = this.sinks.get(sinkKey(target.channelKind, target.connectionId));
+    return sink !== undefined && sink.handoffCapability !== CHANNEL_OUTPUT_HANDOFF_CAPABILITY;
+  }
+
   async emit(
     input: ChannelOutputEnvelope,
     context?: ChannelOutputEmissionContext,

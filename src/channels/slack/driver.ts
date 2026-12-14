@@ -89,7 +89,7 @@ export function createSlackNativeChannelDriver(
         provider: descriptor.provider,
         connectionId: native.accountId,
         accountId: native.accountId,
-        ...(native.instanceId !== undefined ? { instanceId: native.instanceId } : {}),
+        instanceId: native.canonicalInstanceId,
         decodeDestination: (conversationId) => {
           const target = decodeSlackBackendConversationId(conversationId);
           return { chatId: target.channelId, ...(target.threadTs ? { threadId: target.threadTs } : {}) };
