@@ -784,11 +784,9 @@ describe("channel outbound publish outbox coalescing", () => {
     });
   }
 
-  it("upgrades an old notice, rolls back failed supersession and moves a whole group twice", () => {
+  it("rolls back failed supersession and moves a whole group twice", () => {
     const db = getDb();
     db.exec(`
-      DROP INDEX idx_runtime_failure_notices_delivery;
-      ALTER TABLE runtime_failure_notices DROP COLUMN coalesced_into;
       INSERT INTO runtime_failure_notices(scope,state,emit_id,expires_at) VALUES
         ('one','wait','a',5000), ('two','wait','b',5000), ('three','wait','c',5000);
     `);

@@ -34,4 +34,4 @@
   permanent fingerprint conflict and strict non-authorizing generic confirmation.
 
 - [ ] In `src/channels/outbound-publish-outbox.test.ts`, abort the reservation update and check that the outbox insert rolls back. Check exact emission matching, expiry, delivered state and replay with a fixed clock.
-- [ ] Save a media job with the exact pending text notice ID and verify no lease extension. Exercise legacy notice schema upgrade, injected link failure with full rollback, a second supersession, and a stale representative in `src/channels/outbound-publish-outbox.test.ts`.
+- [ ] Save a media job with the exact pending text notice ID and verify no lease extension. Exercise legacy notice schema upgrade with preserved reply links in `src/router/channel-sent-messages.test.ts`. Check injected link failure with full rollback, a second supersession, and a stale representative in `src/channels/outbound-publish-outbox.test.ts`.
