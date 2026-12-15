@@ -1031,9 +1031,30 @@ describe("admission follows execution identity through asynchronous boundaries",
     await dispatcher.handlePrompt(name, { prompt: "continue", source: person });
     await dispatcher.handlePrompt(name, { prompt: "another turn", source: person });
     expect(starts).toHaveBeenCalledTimes(2);
-    expect(starts.mock.calls[0]![1].prompt).toContain("human note");
-    expect(starts.mock.calls[1]![1].prompt).not.toContain("human note");
-    expect(JSON.stringify(starts.mock.calls)).not.toContain("obsolete outcome");
+    const { createRuntimeMessageGenerator } = await import("../runtime/delivery-queue.js");
+    // The persisted user text excludes held notes. Check the actual adapter inputs.
+    for (const [index, [, prompt]] of starts.mock.calls.entries()) {
+      const live = busyRunSession({
+        sessionKey: run.childSessionKey,
+        pendingMessages: [createQueuedRuntimeUserMessage(prompt)],
+        turnActive: false,
+      });
+      const generator = createRuntimeMessageGenerator({
+        sessionName: name,
+        session: live,
+        stashedMessages: dispatcher.stashedMessages,
+        traceTurnStart: async () => undefined,
+      });
+      const pull = await generator.next();
+      expect(pull.done).toBe(false);
+      const content = JSON.stringify(pull.value);
+      expect(content).toContain(index === 0 ? "continue" : "another turn");
+      expect(content.match(/human note/g) ?? []).toHaveLength(index === 0 ? 1 : 0);
+      expect(content).not.toContain("obsolete outcome");
+      live.done = true;
+      live.onTurnComplete?.();
+      expect((await generator.next()).done).toBe(true);
+    }
   });
 
   for (const stage of ["planning", "live", "pruned"] as const) {
