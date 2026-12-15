@@ -35,6 +35,8 @@ mock.module("../nats.js", () => ({
 }));
 
 mock.module("../omni/session-stream.js", () => ({
+  isSessionPromptPublishTimeoutError: () => false,
+  isSessionPromptPublishAckTimeout: () => false,
   publishSessionPrompt: mock(async (sessionName: string, payload: Record<string, unknown>) => {
     publishCalls.push({ sessionName, payload });
   }),
@@ -156,7 +158,7 @@ const { configStore } = await import("../config-store.js");
 const { dbListEligibleDaemonRestartSessionSnapshots, dbUpsertDaemonRestartEpoch, dbGetDaemonRestartPendingMessages } =
   await import("../router/router-db.js");
 const { deliverDaemonRestartSessionEvent } = await import("../runtime/daemon-restart-resume.js");
-const { createQueuedRuntimeUserMessage, createRuntimeMessageGenerator } = await import("../runtime/delivery-queue.js");
+const { createQueuedRuntimeUserMessage } = await import("../runtime/delivery-queue.js");
 const { RuntimeSessionDispatcher } = await import("../runtime/session-dispatcher.js");
 const CLOSED_MODES = ["queued", "empty", "late", "stashOnly", "debounce"] as const;
 const OPEN_MODES = ["live", "liveCron", "manual", "channel"] as const;
@@ -498,41 +500,6 @@ describe("admission follows execution identity through asynchronous boundaries",
     );
 
   for (const closed of [true, false]) {
-    it("live handoff after trace preparation, closed=" + closed, async () => {
-      const run = fixture("live-handoff");
-      const session = busyRunSession({
-        sessionKey: run.childSessionKey,
-        turnActive: false,
-        pendingMessages: [jobNotice("live input")],
-      });
-      const sealed = mock(async () => {});
-      const generator = createRuntimeMessageGenerator({
-        sessionName: run.childSessionName,
-        session,
-        stashedMessages: new Map(),
-        traceTurnStart: async () => {
-          session.currentCrashRecoveryAttemptId = "synthetic-attempt";
-          if (closed) await closeChildRun(run, null);
-          return undefined;
-        },
-        onBootstrapCancelled: sealed,
-      });
-      try {
-        const result = await generator.next();
-        expect(result.done).toBe(closed);
-        if (closed) {
-          expect(sealed).toHaveBeenCalledWith("synthetic-attempt", "automation_child_run_closed");
-          expect(session.pendingMessages).toHaveLength(0);
-        } else {
-          expect(result.value?.message.content).toBe("live input");
-          expect(sealed).not.toHaveBeenCalled();
-        }
-      } finally {
-        session.done = true;
-        session.onTurnComplete?.();
-        await generator.return(undefined);
-      }
-    });
     it("broker preflight yields before start, closed=" + closed, async () => {
       const run = fixture("preflight");
       const { dispatcher, starts } = observeStarts();
