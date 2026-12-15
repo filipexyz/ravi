@@ -763,7 +763,7 @@ describe("admission follows execution identity through asynchronous boundaries",
     expect(dispatcher.heldSkipTurnMessages.get(run.childSessionName)).toEqual(["note"]);
   });
 
-  async function mixedContactWake(id: string, afterTask = false) {
+  async function mixedContactWake(id: string, afterTask = false, delays = [1]) {
     const run = fixture(id, true);
     const dispatcher = createDispatcher();
     const name = run.childSessionName;
@@ -793,7 +793,8 @@ describe("admission follows execution identity through asynchronous boundaries",
       getStreamingSessionCount: () => 0,
       markConsumerReady: () => {},
       handlePrompt: (target, prompt) => dispatcher.handlePrompt(target, prompt),
-      startCapacityRetryDelaysMs: [1],
+      startCapacityRetryDelaysMs: delays,
+      retainedStartResumeIntervalMs: 0,
     });
     const dispatch = (payload: Parameters<typeof dispatcher.handlePrompt>[1] = wake, seq = 1) =>
       (
@@ -812,7 +813,7 @@ describe("admission follows execution identity through asynchronous boundaries",
         working: () => {},
       });
     const ids = () => dispatcher.stashedMessages.get(name)?.map((m) => m.pendingId) ?? [];
-    return { run, dispatcher, name, contact, wake, dispatch, events, ids };
+    return { run, dispatcher, name, contact, wake, dispatch, events, ids, subscription };
   }
 
   it("mixed restart closing in broker planning transfers the contact before ACK, even on redelivery", async () => {
@@ -844,12 +845,14 @@ describe("admission follows execution identity through asynchronous boundaries",
     expect(getChildRun(run.id)?.status).toBe("closed");
   });
 
-  for (const capacity of [false, true]) {
+  for (const capacity of [false, true, "inbox"] as const) {
     it(
       "failed contact successor retains cold and new contacts in order through retry, capacity=" + capacity,
       async () => {
-        const { run, dispatcher, name, contact, dispatch, events, ids } = await mixedContactWake(
+        const { run, dispatcher, name, contact, dispatch, events, ids, subscription } = await mixedContactWake(
           "failed-successor-" + capacity,
+          false,
+          capacity === "inbox" ? [] : [1],
         );
         const { RuntimeStartCapacityError } = await import("../runtime/start-admission.js");
         const failure = capacity
@@ -890,7 +893,15 @@ describe("admission follows execution identity through asynchronous boundaries",
         await dispatch();
         const retained = ids();
         if (!capacity) await dispatch();
-        expect(events).toEqual(capacity ? ["failure", "accepted", "ack"] : ["failure", "nak", "accepted", "ack"]);
+        if (capacity === "inbox") {
+          expect(events).toEqual(["failure", "ack"]);
+          expect(launches).toHaveBeenCalledTimes(2);
+          expect((await subscription.resumeRetainedStarts()).map((d) => d.outcome)).toEqual(["resumed"]);
+          expect(await subscription.resumeRetainedStarts()).toEqual([]);
+          expect(events).toEqual(["failure", "ack", "accepted"]);
+        } else {
+          expect(events).toEqual(capacity ? ["failure", "accepted", "ack"] : ["failure", "nak", "accepted", "ack"]);
+        }
         expect(launches).toHaveBeenCalledTimes(3);
         for (const [, prompt] of launches.mock.calls.slice(1)) {
           expect(prompt.source?.contactId).toBe(person.contactId);
@@ -937,7 +948,7 @@ describe("admission follows execution identity through asynchronous boundaries",
     expect(events).toEqual(["nak", "ack"]);
     expect(starts).toHaveBeenCalledTimes(3);
     const second = live.pendingMessages[0]!;
-    expect(second.pendingId).toBeTruthy();
+    if (!contact.pendingId || !second.pendingId) throw new Error("Both test contacts need pending IDs");
     const { createRuntimeMessageGenerator } = await import("../runtime/delivery-queue.js");
     const generator = createRuntimeMessageGenerator({
       sessionName: name,

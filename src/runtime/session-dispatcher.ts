@@ -27,6 +27,8 @@ import {
 import { configStore } from "../config-store.js";
 import {
   acceptsRunInput,
+  bindRestartContact,
+  restartContactConsumed,
   hasClosedRunContacts,
   humanInput,
   runAtKey,
@@ -35,6 +37,7 @@ import {
 import { interceptOwnerClaimPrompt } from "./owner-claim-intake.js";
 import { DecisionDispatchRejectedError } from "../decisions/model.js";
 import {
+  restartContact,
   bootstrapBinding,
   boundNotes,
   heldNoteId,
@@ -243,6 +246,7 @@ function refreshDeferredRestart(key: string, original: RuntimeLaunchPrompt, mess
   const eligible = messages.filter(
     (message) =>
       isCurrentBootstrapInput(message) &&
+      !restartContactConsumed(message, key) &&
       (wake !== original ? humanInput(message.launchPrompt) : acceptsRunInput(key, message.launchPrompt)),
   );
   for (const message of eligible) message.refreshBoundNotes?.(message);
@@ -399,6 +403,7 @@ export class RuntimeSessionDispatcher {
   private readonly releasingTaskStarts = new Set<string>();
   readonly pendingStarts: PendingRuntimeSessionStart[] = [];
   readonly startReservations = new Set<string>();
+  private readonly contactRetries = new WeakMap<RuntimeUserMessage[], { key: string; runId: string }>();
   readonly stashedMessages = new Map<string, RuntimeUserMessage[]>();
   /** Notices of admitted restarts that cut a turn, per session, until the cut surface gets a turn. */
   readonly restartNotices: RuntimeRestartNotices = new Map();
@@ -1711,7 +1716,12 @@ export class RuntimeSessionDispatcher {
     // paths append the actual atoms when waking the adapter. A replacement
     // start takes them here, after planning, just like a cold start.
     const startForPrompt = async (retainReleasedSlot: boolean) => {
-      if (!acceptsRunInput(sessionKeyForWork(sessionName), prompt)) return resumeContactAfterClose();
+      if (!acceptsRunInput(sessionKeyForWork(sessionName), prompt)) {
+        // A stale replacement cannot inherit the released slot. A contact
+        // re-enters planning and reserves normally, like any other arrival.
+        if (retainReleasedSlot) this.drainPendingStarts();
+        return resumeContactAfterClose();
+      }
       const coldInputs = daemonRestartMessages;
       if (!coldInputs) return this.startStreamingSession(sessionName, prompt, { retainReleasedSlot });
       const previousLength = this.stashedMessages.get(sessionName)?.length ?? 0;
@@ -2709,6 +2719,13 @@ export class RuntimeSessionDispatcher {
       return metadata.turnActive !== true;
     });
     const candidates = [...pendingMessages];
+    const run = pendingMessages.length ? runAtKey(sessionKey) : null;
+    if (run && run.surface !== "headless") {
+      for (const atom of pendingMessages) {
+        if (!atom.launchPrompt?.[bootstrapBinding]?.dependency)
+          bindRestartContact(atom, sessionKey, restartResume.restartEpoch);
+      }
+    }
     // A credential hold restores the first input itself. Otherwise a valid
     // generation owns exactly one wake, never another copy of the first input.
     if (!restartResume.pendingOnly && !heldFirst && !alreadyContinuing && (dependency || !rejected)) {
@@ -2727,6 +2744,10 @@ export class RuntimeSessionDispatcher {
     const deferred = this.deferredAfterTaskStarts.get(sessionName);
     const restored = candidates.filter((message) => {
       if (!message.pendingId) return true;
+      if (restartContactConsumed(message, sessionKey)) {
+        alreadyDelivered++;
+        return false;
+      }
       const sameInput = (other: RuntimeUserMessage) => other.pendingId === message.pendingId;
       // An accepted task wait owns even ordinary successors for this epoch.
       // An ordinary stash alone is not proof that a consumer will drain it.
@@ -2982,14 +3003,77 @@ export class RuntimeSessionDispatcher {
             // The producer rolls back staged atoms by object identity. Transfer
             // ownership before starting the contact, retaining pending IDs so a
             // transport retry deduplicates without moving it behind later input.
-            this.stashedMessages.set(
+            const queue = contacts.map((message) => ({ ...message }));
+            this.stashedMessages.set(sessionName, queue);
+            await this.startContactSuccessor(
               sessionName,
-              contacts.map((message) => ({ ...message })),
+              successor,
+              queue,
+              prompt._daemonRestartResume ? undefined : { key: launchKey, runId: run.id },
             );
-            await this.startStreamingSession(sessionName, successor);
           }
         }
       }
+    }
+  }
+
+  // An ordinary job cannot re-enter a closed run on transport retry. Its
+  // already accepted contacts need a retry owner independent of that job.
+  // Tie ownership to this exact queue so draining or replacing it cancels
+  // the retry without keeping any discarded messages alive.
+  private async startContactSuccessor(
+    name: string,
+    prompt: RuntimeLaunchPrompt,
+    queue: RuntimeUserMessage[],
+    owner?: { key: string; runId: string },
+  ) {
+    try {
+      await this.startStreamingSession(name, prompt);
+    } catch (error) {
+      if (owner && this.stashedMessages.get(name) === queue) this.contactRetries.set(queue, owner);
+      throw error;
+    }
+  }
+
+  private retryContactSuccessors() {
+    if (!this.options.crashRecovery.acceptingDeliveries) return;
+    for (const [name, queue] of this.stashedMessages) {
+      const owner = this.contactRetries.get(queue);
+      if (!owner) continue;
+      const { key, runId } = owner;
+      const run = runAtKey(key);
+      if (
+        sessionKeyForWork(name) !== key ||
+        run?.id !== runId ||
+        run.status !== "closed" ||
+        run.surface === "headless"
+      ) {
+        this.contactRetries.delete(queue);
+        continue;
+      }
+      if (
+        this.streamingSessions.has(name) ||
+        this.pendingStartSessions.has(name) ||
+        this.startingSessions.has(name) ||
+        this.startReservations.has(name) ||
+        this.credentialWaiter.has(name) ||
+        isWorkPaused(key)
+      )
+        continue;
+      const contacts = queue.filter(
+        (m) => humanInput(m.launchPrompt) && isCurrentBootstrapInput(m) && !restartContactConsumed(m, key),
+      );
+      const prompt = buildStashedRestartPrompt(contacts);
+      if (!prompt || !humanInput(prompt)) {
+        this.contactRetries.delete(queue);
+        continue;
+      }
+      if (!this.hasRuntimeSessionPoolSlotForStart(name, prompt)) continue;
+      this.contactRetries.delete(queue);
+      this.stashedMessages.set(name, contacts);
+      void this.startContactSuccessor(name, prompt, contacts, owner).catch((error) => {
+        log.warn("Contact start retry failed", { sessionName: name, error });
+      });
     }
   }
 
@@ -3743,6 +3827,7 @@ export class RuntimeSessionDispatcher {
     idleEvicted.push(...observerReclaimed);
     const orphanTasks = this.auditOrphanTaskSessions();
     const timedOutStarts = this.failExpiredPendingStarts(now);
+    this.retryContactSuccessors();
     return { idleEvicted, stuckReleased, orphanTasks, timedOutStarts };
   }
 
@@ -5233,6 +5318,7 @@ function inferTaskIdFromDedicatedTaskSessionName(sessionName: string): string | 
 function cloneRuntimeUserMessage(message: RuntimeUserMessage): RuntimeUserMessage {
   const cloned = JSON.parse(JSON.stringify(message)) as RuntimeUserMessage;
   // JSON isolates mutable transport data but omits host-only callbacks and symbols.
+  if (message[restartContact]) cloned[restartContact] = message[restartContact];
   if (message.refreshBoundNotes) cloned.refreshBoundNotes = message.refreshBoundNotes;
   if (cloned.launchPrompt && message.launchPrompt) {
     const binding = message.launchPrompt[bootstrapBinding];

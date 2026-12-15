@@ -1,4 +1,4 @@
-import { acceptsRunInput } from "../automation/run-admission.js";
+import { acceptsRunInput, commitRestartContacts, restartContactConsumed } from "../automation/run-admission.js";
 import { transferBootstrapNotes } from "./start-admission-inbox.js";
 import { getSessionByName } from "../router/sessions.js";
 import { saveMessage } from "../db.js";
@@ -22,6 +22,7 @@ import {
   type RuntimeUserMessage,
 } from "./host-session.js";
 import {
+  restartContact,
   bootstrapBinding,
   boundNotes,
   heldNoteId,
@@ -419,6 +420,8 @@ function steeringActorIdentity(metadata: MessageActorMetadata) {
 }
 
 function channelSteeringCompatibilityKey(message: RuntimeUserMessage): string | null {
+  // A folded steering input would lose the restored atom's receipt identity.
+  if (message[restartContact]) return null;
   const prompt = message.launchPrompt;
   const backend = prompt?._channelBackend;
   const source = prompt?.source;
@@ -564,6 +567,7 @@ function foldQueuedHumanSteering(session: RuntimeHostStreamingSession, first: Ru
 }
 
 function freshHumanSteeringKey(message: RuntimeUserMessage): string | null {
+  if (message[restartContact]) return null;
   const prompt = message.launchPrompt;
   if (
     !prompt ||
@@ -1231,7 +1235,9 @@ export async function* createRuntimeMessageGenerator({
   }
 
   const keepCurrentInput = (message: RuntimeUserMessage): boolean => {
-    const reason = bootstrapInputRejection(message);
+    const reason = restartContactConsumed(message, session.sessionKey ?? sessionName)
+      ? "restart_input_already_delivered"
+      : bootstrapInputRejection(message);
     if (!reason) return true;
     const binding = message.launchPrompt?.[bootstrapBinding];
     recordRuntimeTraceEvent({
@@ -1259,7 +1265,9 @@ export async function* createRuntimeMessageGenerator({
         !holdPausedAtom(session.sessionKey, message),
     );
     // Prune before priority, task barriers and opening a thread in beforeTurnStart.
-    if (session.pendingMessages.some((message) => message.launchPrompt?.[bootstrapBinding])) {
+    if (
+      session.pendingMessages.some((message) => message[restartContact] || message.launchPrompt?.[bootstrapBinding])
+    ) {
       session.pendingMessages = session.pendingMessages.filter(keepCurrentInput);
     }
     const deliverable = getDeliverableRuntimeMessages(sessionName, session);
@@ -1580,15 +1588,24 @@ export async function* createRuntimeMessageGenerator({
       // Preparation may have yielded to closure or abandonment. The host must
       // seal the unused attempt before a successor can take its place.
       let cancelled: CancelledBootstrapInput["reason"] | undefined;
-      for (const message of deliverable) {
-        cancelled = bootstrapInputRejection(message);
-        if (cancelled) break;
+      const staleContacts = deliverable.filter((m) => restartContactConsumed(m, session.sessionKey ?? sessionName));
+      if (staleContacts.length) {
+        // A concurrent handoff invalidates only that restored atom. Rebuild
+        // the turn for any unrelated messages that arrived alongside it.
+        session.pendingMessages = session.pendingMessages.filter((m) => !staleContacts.includes(m));
+        session.pendingCapacityRetry = undefined;
+        cancelled = "restart_input_already_delivered";
+      } else {
+        for (const message of deliverable) {
+          cancelled = bootstrapInputRejection(message);
+          if (cancelled) break;
+        }
       }
       const notesChanged = !cancelled && deliverable.some((message) => message.refreshBoundNotes?.(message));
       if (cancelled || notesChanged) {
         // An invalid supplement is terminal. A changed note set leaves the
         // carrier queued for fresh preparation, never yield the stale attempt.
-        if (cancelled) discardRetryCohort();
+        if (cancelled && !staleContacts.length) discardRetryCohort();
         settlePromptTransform(sessionName, promptTransform, "release", cancelled ?? "notes changed");
         if (session.currentCrashRecoveryAttemptId) {
           if (!onBootstrapCancelled) return;
@@ -1670,6 +1687,7 @@ export async function* createRuntimeMessageGenerator({
         }
         if (binding) saveInput(message.launchPrompt!, message.pendingId);
       }
+      commitRestartContacts(deliverable, session.sessionKey ?? sessionName);
       session.currentTurnHandedOff = true;
       yield output;
       await turnCompleted;

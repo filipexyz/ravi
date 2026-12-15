@@ -10,6 +10,7 @@ import type { RuntimeCredentialAttemptBinding } from "./credential-types.js";
 import type { ProviderCapacityRetryState } from "./provider-capacity-retry.js";
 import type { SkillGatePersistedListener } from "./skill-gate.js";
 import type {
+  restartContact,
   BootstrapInput,
   ChannelBackendPromptMetadata,
   MessageActorMetadata,
@@ -83,6 +84,8 @@ export interface RuntimeUserMessage extends RuntimePromptMessage {
   retainedSupplement?: true;
   /** Trusted restart snapshot only. The transport never supplies queue atoms. */
   bootstrapInput?: BootstrapInput;
+  /** Scoped to a single restored contact. Excluded from transport and snapshot JSON. */
+  [restartContact]?: { key: string; epoch: string; path: string; handedOff: boolean };
   /** The note texts are already in this atom. Keep their own history attribution through restart. */
   boundNotes?: (RuntimeLaunchPrompt & { inboxId?: string; rootReceipt?: string })[];
   /** Ordered composition before decoration. Each null consumes one bound note, the final string is the carrier. */

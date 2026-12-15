@@ -1,5 +1,7 @@
 import { dbGetDaemonRestartPendingMessages, dbGetDaemonRestartSessionSnapshot, getDb } from "../router/router-db.js";
-import type { RuntimeLaunchPrompt } from "../runtime/message-types.js";
+import { createHash } from "node:crypto";
+import type { RuntimeUserMessage } from "../runtime/host-session.js";
+import { restartContact, type RuntimeLaunchPrompt } from "../runtime/message-types.js";
 import { classifyTurnProvenance } from "../runtime/turn-provenance.js";
 
 type Run = { id: string; status: string; surface: string };
@@ -51,6 +53,53 @@ export function hasClosedRunContacts(key: string, epoch: string, expected?: unkn
   return dbGetDaemonRestartPendingMessages(epoch, key).some((atom) =>
     humanInput((atom as { launchPrompt?: RuntimeLaunchPrompt } | null)?.launchPrompt),
   );
+}
+
+// A transport redelivery can arrive after an unrelated start drained the
+// contact and its pending ID left the live queue. Keep that fact with the
+// snapshot. The same ID in a later epoch is independent. Only the host attaches
+// this marker, never a producer or the serialized snapshot.
+export function bindRestartContact(message: RuntimeUserMessage, key: string, epoch: string) {
+  if (!message.pendingId || !humanInput(message.launchPrompt)) return;
+  message[restartContact] = {
+    key,
+    epoch,
+    path: "$.contactHandoffs.p" + createHash("sha256").update(message.pendingId).digest("hex"),
+    handedOff: false,
+  };
+}
+
+export function restartContactConsumed(message: RuntimeUserMessage, key: string): boolean {
+  const marker = message[restartContact];
+  if (!marker) return false;
+  if (marker.key !== key) return true;
+  // A provider retry of the very same atom retains its own delivery identity.
+  if (marker.handedOff) return false;
+  return !getDb()
+    .query(`SELECT 1 FROM daemon_restart_session_snapshots
+    WHERE restart_epoch = ? AND session_key = ? AND json_extract(metadata_json, ?) IS NULL`)
+    .get(marker.epoch, key, marker.path);
+}
+
+// Only called after all yielding preparation and final vetoes, immediately
+// before handing the cohort to the adapter. Commit the entire cohort or none.
+export function commitRestartContacts(messages: RuntimeUserMessage[], key: string) {
+  const markers = messages.flatMap((message) => {
+    const marker = message[restartContact];
+    return marker && !marker.handedOff ? [marker] : [];
+  });
+  if (!markers.length) return;
+  const db = getDb();
+  db.transaction(() => {
+    const claim = db.query(`UPDATE daemon_restart_session_snapshots
+      SET metadata_json = json_set(COALESCE(metadata_json, '{}'), ?, 1)
+      WHERE restart_epoch = ? AND session_key = ? AND json_extract(metadata_json, ?) IS NULL`);
+    for (const marker of markers) {
+      if (key !== marker.key || !claim.run(marker.path, marker.epoch, key, marker.path).changes)
+        throw new Error("Restored contact no longer available for handoff");
+    }
+  }).immediate();
+  for (const marker of markers) marker.handedOff = true;
 }
 
 export function acceptsRunInput(key: string, prompt?: Partial<RuntimeLaunchPrompt>): boolean {
