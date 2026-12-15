@@ -1,4 +1,3 @@
-import { acceptsRunInput, humanInput, runAtKey, restartRunAllowed } from "../automation/run-admission.js";
 import { activeQuotaWindow, beginQuotaEpisode } from "./credential-episode.js";
 import {
   isRuntimeSessionServing,
@@ -26,6 +25,7 @@ import {
   type BootstrapState,
 } from "./start-admission-inbox.js";
 import { configStore } from "../config-store.js";
+import { acceptsRunInput, humanInput, runAtKey, restartRunAllowed } from "../automation/run-admission.js";
 import { interceptOwnerClaimPrompt } from "./owner-claim-intake.js";
 import { DecisionDispatchRejectedError } from "../decisions/model.js";
 import {
@@ -692,8 +692,6 @@ export class RuntimeSessionDispatcher {
     };
 
     for (const [sessionName, session] of this.streamingSessions) {
-      if (session.sessionKey && runAtKey(session.sessionKey) && sessionKeyForWork(sessionName) !== session.sessionKey)
-        continue;
       if (shouldSkipDaemonRestartTaskSessionSnapshot(sessionName, session)) {
         log.info("Skipping daemon restart snapshot for terminal task session", {
           sessionName,
@@ -701,6 +699,8 @@ export class RuntimeSessionDispatcher {
         });
         continue;
       }
+      if (session.sessionKey && runAtKey(session.sessionKey) && sessionKeyForWork(sessionName) !== session.sessionKey)
+        continue;
       const terminalTurnConsumed = session.currentCrashRecoveryTerminal !== undefined;
       const scheduledCapacityMessages = getScheduledCapacityRestartMessages(session, this.options.crashRecovery);
       const pendingMessages = (
@@ -1312,10 +1312,6 @@ export class RuntimeSessionDispatcher {
         if (this.deferredAfterTaskStarts.get(sessionName) !== queued) return;
         if (start !== first && dbHasActiveTaskForSession(sessionName, start.prompt.taskBarrierTaskId)) return;
         let { prompt, restartMessages } = start;
-        if (!acceptsRunInput(sessionKeyForWork(sessionName), prompt)) {
-          queued.shift();
-          continue;
-        }
         if (restartMessages) {
           restartMessages = restartMessages.filter(
             (message) =>
@@ -1333,6 +1329,10 @@ export class RuntimeSessionDispatcher {
             _daemonRestartResume: prompt._daemonRestartResume,
             _modelBrokerTurnId: prompt._modelBrokerTurnId,
           };
+        }
+        if (!acceptsRunInput(sessionKeyForWork(sessionName), prompt)) {
+          queued.shift();
+          continue;
         }
         if (
           launch &&
@@ -2728,6 +2728,8 @@ export class RuntimeSessionDispatcher {
     const agentId = prompt._agentId ?? sessionEntry?.agentId ?? configStore.getConfig().defaultAgent;
     const combined = agentId && appPromptHooksOn(agentId) ? fenceRestoredMessages(restored) : restored;
     const restartPrompt = buildStashedRestartPrompt(combined);
+    if (restartPrompt && prompt._automationChildRunId)
+      restartPrompt._automationChildRunId = prompt._automationChildRunId;
     if (!restartPrompt) {
       return null;
     }
@@ -2742,7 +2744,6 @@ export class RuntimeSessionDispatcher {
     return {
       prompt: {
         ...restartPrompt,
-        ...(prompt._automationChildRunId ? { _automationChildRunId: prompt._automationChildRunId } : {}),
         _daemonRestartResume: restartResume,
       },
       messages: combined.map(cloneRuntimeUserMessage),
@@ -2754,13 +2755,13 @@ export class RuntimeSessionDispatcher {
     prompt: RuntimeLaunchPrompt,
     options: { retainReleasedSlot?: boolean; credentialResume?: boolean } = {},
   ): Promise<void> {
-    if (!acceptsRunInput(sessionKeyForWork(sessionName), prompt)) return;
     this.pendingStartSessions.add(sessionName);
     let reserved = false;
     const expired: RuntimeUserMessage[] = [];
     const leaveReviewAttempts: Array<() => void> = [];
     try {
       prompt[bootstrapBinding]?.validate?.();
+      if (!acceptsRunInput(sessionKeyForWork(sessionName), prompt)) return;
       reserved = await this.reserveRuntimeSessionStart(sessionName, prompt, options);
       if (!reserved) {
         return;
@@ -3232,16 +3233,21 @@ export class RuntimeSessionDispatcher {
       cutToolName?: string;
     } = {},
   ): Promise<void> {
-    const currentInput = (message: RuntimeUserMessage) =>
-      isCurrentBootstrapInput(message) && acceptsRunInput(sessionKeyForWork(sessionName), message.launchPrompt);
-    const stashed = this.stashedMessages.get(sessionName)?.filter(currentInput);
+    const stashed = this.stashedMessages.get(sessionName)?.filter(isCurrentBootstrapInput);
     if (stashed) this.stashedMessages.set(sessionName, stashed);
     if (!stashed || stashed.length === 0) {
       this.stashedMessages.delete(sessionName);
       return;
     }
 
-    let prompt = buildStashedRestartPrompt(stashed);
+    const admitted = (message: RuntimeUserMessage) =>
+      acceptsRunInput(sessionKeyForWork(sessionName), message.launchPrompt);
+    const eligible = stashed.filter(admitted);
+    if (eligible.length !== stashed.length) {
+      if (eligible.length) this.stashedMessages.set(sessionName, eligible);
+      else this.stashedMessages.delete(sessionName);
+    }
+    let prompt = buildStashedRestartPrompt(eligible);
     if (!prompt) {
       return;
     }
@@ -3413,8 +3419,9 @@ export class RuntimeSessionDispatcher {
 
       // Rebuild from the freshest stash: a prompt may have queued while we
       // slept, and the restart must not replay the stale pre-backoff prompt.
-      const refreshedStash = this.stashedMessages.get(sessionName)?.filter(currentInput) ?? [];
-      const refreshedPrompt = refreshedStash.length > 0 ? buildStashedRestartPrompt(refreshedStash) : null;
+      const refreshedStash = this.stashedMessages.get(sessionName) ?? [];
+      const refreshedPrompt =
+        refreshedStash.length > 0 ? buildStashedRestartPrompt(refreshedStash.filter(admitted)) : null;
       if (!refreshedPrompt) {
         return;
       }

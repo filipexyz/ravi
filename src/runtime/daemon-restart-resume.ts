@@ -580,12 +580,11 @@ async function deliverRestartEventOnce(
       runtimeProvider,
       resumedSessionNames: input.resumedSessionNames,
     });
+    if (runId) notice._automationChildRunId = runId;
     const messageId = restartPublicationId("loop-notice", restartEpoch, sessionKey, loopNoticeAttemptId);
     const noticeContext = { ...logContext, loopNoticeAttemptId };
     try {
-      const envelope = withRestartTurnAuthority(notice, authority, source);
-      if (runId) envelope._automationChildRunId = runId;
-      await deps.publish(sessionName, envelope, { messageId });
+      await deps.publish(sessionName, withRestartTurnAuthority(notice, authority, source), { messageId });
       noticeDelivered = true;
     } catch (error) {
       noticePending = true;

@@ -1,4 +1,3 @@
-import { acceptsRunInput } from "../automation/run-admission.js";
 import { claimQuotaSwitch, markQuotaHeld } from "./credential-episode.js";
 import { isCurrentTaskDispatch } from "../tasks/dispatch-validity.js";
 import { holdPausedAtom, holdPausedInput, scheduleWorkSuccessors, sessionKeyForWork } from "./work-pause.js";
@@ -43,6 +42,7 @@ import {
   type RuntimeHostStreamingSession,
   type RuntimeUserMessage,
 } from "./host-session.js";
+import { acceptsRunInput } from "../automation/run-admission.js";
 import { bootstrapBinding, isThreadAttentionPrompt, type RuntimeLaunchPrompt } from "./message-types.js";
 import type { RuntimeSessionStartLane } from "./session-pool.js";
 import { shouldUseTurnScopedAuthorityForPrompt } from "./runtime-request-context.js";
@@ -282,13 +282,13 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
   }
   let resolvedSession;
   try {
-    // A broker cache miss can yield after identity resolution. An attention
-    // receipt still belongs to the exact parent and executor captured upstream.
     if (!acceptsRunInput(sessionIdentity.dbSessionKey, prompt)) {
       if (modelBrokerPlanClaim)
         await abandonClaimedRuntimeModelBrokerPlan(modelBrokerPlanClaim, "provider_resolution_failed");
       return;
     }
+    // A broker cache miss can yield after identity resolution. An attention
+    // receipt still belongs to the exact parent and executor captured upstream.
     if (isThreadAttentionPrompt(prompt)) resolveRuntimeSessionIdentity({ sessionName, prompt });
     resolvedSession = resolveRuntimeSession({
       sessionName,
@@ -547,8 +547,8 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     runtimeCredentialAttempt = builtRuntimeRequest.runtimeCredentialAttempt;
     const { runtimeRequest, toolContext } = builtRuntimeRequest;
 
-    const staleRun = !acceptsRunInput(dbSessionKey, prompt);
     const staleTask = !isCurrentTaskDispatch(dbSessionKey, prompt);
+    const staleRun = !acceptsRunInput(dbSessionKey, prompt);
     if (
       staleRun ||
       staleTask ||
