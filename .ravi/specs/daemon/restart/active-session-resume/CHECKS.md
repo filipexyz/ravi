@@ -56,3 +56,5 @@
 - Pause or recapture a restored contact before adapter pull, complete delivery, then repeat the original wake. Require one handoff under the original ID. Abort a receipt update and require transform release without commit.
 - Return from the successor without installing a consumer for both ordinary and restart producers. Drive two reclamation passes and verify one independent retry.
 - Compare inherited and explicit tasks during cleanup and capture. Close between capture and delivery of an interrupted turn with no pending input and compare human and producer outcomes.
+- Pause before publication or after restoration of a contact with an inherited task. Close the producer after capture. Drain through dispatcher intake, pull the original ID and binding once, complete the turn and repeat both drain and transport delivery. Verify no producer work, duplicate launch or pending copy.
+- Change both task fields during release. Require a recorded refusal without handoff, second attempt or producer restart. Reject explicit tasks and external inheritance claims even with a serialized receipt field.

@@ -28,6 +28,7 @@ import { configStore } from "../config-store.js";
 import {
   acceptsRunInput,
   bindRestartContact,
+  matchesReleasedContact,
   restartContactConsumed,
   hasClosedRunContacts,
   interruptedContactAtClose,
@@ -51,6 +52,7 @@ import {
 import { turnHasOpenApprovalRequest } from "./delivery-queue.js";
 import {
   scheduleWorkSuccessors,
+  ReleasedContactRejected,
   hasPausedWork,
   holdPausedInput,
   holdPausedAtom,
@@ -294,6 +296,7 @@ function admitAutomationInput(
     expectedRunId: prompt?._automationChildRunId,
     reason: !run ? "missing_or_reassigned" : run.status === "closed" ? "closed" : "identity_mismatch",
   });
+  if (stage !== "restore" && prompt?.[restartContact]) throw new ReleasedContactRejected("Contact admission refused");
   return false;
 }
 
@@ -1445,9 +1448,10 @@ export class RuntimeSessionDispatcher {
 
   async handlePrompt(sessionName: string, prompt: RuntimeLaunchPrompt, supplement?: string): Promise<void> {
     const key = sessionKeyForWork(sessionName);
-    // Only the dispatcher can attest inheritance. Clear producer claims before
-    // debounce or intake. Trusted queued retries keep their original classification.
-    if (prompt._inheritedTaskBarrierTaskId !== undefined) {
+    // A host receipt survives pause. No wire field can attest inheritance.
+    if (prompt[restartContact]) {
+      if (!matchesReleasedContact(key, prompt)) throw new ReleasedContactRejected("Stale released contact");
+    } else if (prompt._inheritedTaskBarrierTaskId !== undefined) {
       prompt = { ...prompt };
       delete prompt._inheritedTaskBarrierTaskId;
     }
@@ -1537,6 +1541,7 @@ export class RuntimeSessionDispatcher {
       !prompt._daemonRestartResume &&
       !isBootstrap(prompt) &&
       !prompt[retainedSupplement] &&
+      !prompt[restartContact] &&
       !prompt[bootstrapBinding] &&
       !isThreadAttentionPrompt(prompt) &&
       debounceMs &&

@@ -1101,6 +1101,51 @@ describe("admission follows execution identity through asynchronous boundaries",
     );
   }
 
+  it("records a refused release without accepting it or consuming the original contact", async () => {
+    const { run, dispatcher, dispatch, contact, snapshot } = await mixedContactWake(
+      "changed-task",
+      false,
+      [1],
+      true,
+      true,
+    );
+    const { applyWorkControl, drainReleasedWork } = await import("../runtime/work-pause.js");
+    const { bindRestartContact, restartContactConsumed } = await import("../automation/run-admission.js");
+    const { getDb } = await import("../router/router-db.js");
+    const key = run.childSessionKey;
+    const starts = spyOn(dispatcher, "startStreamingSession").mockResolvedValue(undefined);
+    await closeChildRun(run, null);
+    await dispatch();
+    const pause = applyWorkControl(key, "owner", "pause", "!pause");
+    dispatcher.stopPausedWork([key]);
+    applyWorkControl(key, "owner", "resume", "!resume " + pause.id);
+    starts.mockClear();
+    let attempts = 0;
+    const release = () =>
+      drainReleasedWork(async (name, prompt) => {
+        attempts++;
+        await dispatcher.handlePrompt(name, {
+          ...prompt,
+          taskBarrierTaskId: "other-task",
+          _inheritedTaskBarrierTaskId: "other-task",
+        });
+      });
+    await release();
+    await release();
+    expect(attempts).toBe(1);
+    expect(starts).not.toHaveBeenCalled();
+    expect(
+      getDb()
+        .query(
+          "SELECT state FROM work_pause_inputs WHERE session_key=? AND json_extract(payload,'$.savedRestartContact.pendingId')=?",
+        )
+        .all(key, contact.pendingId!),
+    ).toEqual([{ state: "recorded" }]);
+    bindRestartContact(contact, key, snapshot.restartEpoch);
+    expect(restartContactConsumed(contact, key)).toBe(false);
+    expect(getChildRun(run.id)?.status).toBe("closed");
+  });
+
   it("rejects explicit tasks and wire claims of inherited contact status after close", async () => {
     const run = fixture("wire-inheritance", true);
     await closeChildRun(run, null);

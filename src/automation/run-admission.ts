@@ -82,7 +82,29 @@ export function restartContactMarker(key: string, epoch: string, pendingId: stri
   };
 }
 
-export function restartContactConsumed(message: RuntimeUserMessage, key: string): boolean {
+// A pause releases a host-owned contact through ordinary dispatcher intake.
+// Verify the binding against the original snapshot before trusting it again.
+export function matchesReleasedContact(key: string, prompt: RuntimeLaunchPrompt): boolean {
+  const marker = prompt[restartContact];
+  if (!marker || marker.handedOff || restartContactConsumed(prompt, key) || !humanInput(prompt)) return false;
+  if (prompt._workRetry && prompt._workRetry.pendingId !== marker.pendingId) return false;
+  const expected = dbGetDaemonRestartSessionSnapshot(marker.epoch, key)?.metadata?.automationChildRunId;
+  if (expected !== undefined && expected !== runAtKey(key)?.id) return false;
+  return dbGetDaemonRestartPendingMessages(marker.epoch, key).some((raw) => {
+    const atom = raw as RuntimeUserMessage | null;
+    const saved = atom?.launchPrompt;
+    return (
+      atom?.pendingId === marker.pendingId &&
+      !!saved &&
+      humanInput(saved) &&
+      saved.source?.contactId === prompt.source?.contactId &&
+      saved.taskBarrierTaskId === prompt.taskBarrierTaskId &&
+      saved._inheritedTaskBarrierTaskId === prompt._inheritedTaskBarrierTaskId
+    );
+  });
+}
+
+export function restartContactConsumed(message: Pick<RuntimeUserMessage, typeof restartContact>, key: string): boolean {
   const marker = message[restartContact];
   if (!marker) return false;
   if (marker.key !== key) return true;

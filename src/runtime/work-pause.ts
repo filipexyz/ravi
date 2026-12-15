@@ -403,6 +403,10 @@ export function reconcilePausedSnapshot(
     .immediate();
 }
 
+// A terminal refusal is retained for inspection. Capacity and uncertain
+// failures keep their existing retry and claim semantics.
+export class ReleasedContactRejected extends Error {}
+
 type HeldInput = {
   cursor: number;
   receipt: string;
@@ -446,6 +450,12 @@ export async function drainReleasedWork(
       try {
         await run(row.name ?? row.session_key, prompt, !!row.admitted, row.session_key);
       } catch (error) {
+        if (savedRestartContact && error instanceof ReleasedContactRejected) {
+          db.query("UPDATE work_pause_inputs SET state='recorded' WHERE receipt=? AND state='claimed'").run(
+            row.receipt,
+          );
+          continue;
+        }
         if (!(error instanceof RuntimeStartCapacityError)) throw error;
         db.query("UPDATE work_pause_inputs SET state='waiting' WHERE receipt=? AND state='claimed'").run(row.receipt);
         continue;
