@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, spyOn } from "bun:test";
+import { afterEach, beforeEach, expect, it } from "bun:test";
 import { nats } from "../nats.js";
 import { createContact } from "../contacts.js";
 import { AGENT_IDENTITY_AUTHORITY_MODE } from "../permissions/agent-identity-permissions-provider.js";
@@ -575,8 +575,14 @@ it("keeps a blocked task blocked when a cloud claim lands while the new worker s
 it("resumes a blocked task exactly once when nothing competes for it", async () => {
   const task = blockedWithPreviousWorker("waiting on the vendor");
   const emitted: string[] = [];
-  const emit = spyOn(nats, "emit").mockImplementation(async (subject: string) => {
-    emitted.push(subject);
+  // Swap the emitter by hand and restore the exact original descriptor: other
+  // test files in the same process share this module object.
+  const original = Object.getOwnPropertyDescriptor(nats, "emit")!;
+  Object.defineProperty(nats, "emit", {
+    ...original,
+    value: async (subject: string) => {
+      emitted.push(subject);
+    },
   });
   try {
     const dispatched = await dispatchTask(task.id, { agentId: "tester", sessionName: "new-worker" });
@@ -587,7 +593,7 @@ it("resumes a blocked task exactly once when nothing competes for it", async () 
     expect(dbGetActiveAssignment(task.id)?.sessionName).toBe("new-worker");
     expect(emitted.filter((subject) => subject === `ravi.task.${task.id}.event`).length).toBeGreaterThan(0);
   } finally {
-    emit.mockRestore();
+    Object.defineProperty(nats, "emit", original);
   }
 });
 
