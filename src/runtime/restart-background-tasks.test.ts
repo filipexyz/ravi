@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
+import { getDb } from "../router/router-db.js";
+import { runThreadMutation } from "../threads/schema-fence.js";
+import { findThreadBackgroundTask, readThreadWaitsBatch } from "../threads/wait.js";
 import { getOrCreateSession } from "../router/sessions.js";
 import { boundTaskPublisher } from "./native-task-watch.js";
 import { recordSessionEvent } from "../session-trace/session-trace-db.js";
@@ -40,7 +43,7 @@ function task(eventType: string, taskId: string, timestamp: number, key = sessio
 async function recover(excludeSessionKeys?: Set<string>) {
   return recoverLostBackgroundTasks(
     { restartEpoch: "restart_test", reason: "supervised_restart", bootStartedAt, excludeSessionKeys },
-    createStoreLostBackgroundTaskDeps(publish),
+    { ...createStoreLostBackgroundTaskDeps(publish), now: () => bootStartedAt },
   );
 }
 
@@ -93,6 +96,28 @@ describe("background tasks lost in a daemon restart", () => {
     expect((await recover()).woken).toEqual([sessionName]);
   });
 
+  it("delivers to the open parent and rechecks the link on a retry after closure", async () => {
+    const parentKey = "agent:main:main";
+    getOrCreateSession(parentKey, "main", "/tmp/ravi", { name: "parent" });
+    runThreadMutation(
+      getDb(),
+      `INSERT INTO slack_thread_lifecycle (request_id, source, status, parent_session_key, parent_session_name,
+         account_id, instance_id, platform_chat_id, initial_prompt, child_session_key, child_session_name, created_at, updated_at)
+       VALUES ('task-parent', 'action', 'open', ?, 'parent', 'test', 'test', 'D1', 'test', ?, ?, ?, ?)`,
+      parentKey,
+      sessionKey,
+      sessionName,
+      bootStartedAt,
+      bootStartedAt,
+    );
+    const send = boundTaskPublisher(sessionKey, "main", sessionName, publish);
+    await send("parent", {});
+    expect(publish.mock.calls[0]![0]).toBe("parent");
+    runThreadMutation(getDb(), "UPDATE slack_thread_lifecycle SET status = 'closed' WHERE request_id = 'task-parent'");
+    await expect(send("parent", {})).rejects.toThrow("destination changed");
+    expect(publish).toHaveBeenCalledTimes(1);
+  });
+
   it("checks the destination at delivery and never forwards to an unrelated parent or owner", async () => {
     const send = boundTaskPublisher(sessionKey, "main", sessionName, publish);
     await send(sessionName, {});
@@ -111,7 +136,13 @@ describe("background tasks lost in a daemon restart", () => {
     task("background_task.finished", "again", bootStartedAt - 50000);
     task("background_task.started", "again", bootStartedAt - 40000);
     task("background_task.overdue", "again", bootStartedAt - 10000);
+    const startedAt = bootStartedAt - 40000;
+    const batch = () => readThreadWaitsBatch(bootStartedAt + 1, () => null).get(sessionKey);
+    expect(findThreadBackgroundTask(sessionKey, bootStartedAt)).toEqual({ taskId: "again", startedAt });
+    expect(batch()).toEqual({ kind: "task", ref: "again", since: startedAt });
     await recover();
+    expect(findThreadBackgroundTask(sessionKey, bootStartedAt + 1)).toBeNull();
+    expect(batch()).toBeUndefined();
     await recover();
     expect(publish).toHaveBeenCalledTimes(1);
     expect(publish.mock.calls[0]![1]).toMatchObject({

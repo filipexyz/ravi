@@ -1,5 +1,6 @@
 import {
   query,
+  type HookCallback,
   type McpServerConfig,
   type Options,
   type PermissionResult,
@@ -248,6 +249,65 @@ export function createClaudeRuntimeProvider(): ClaudeRuntimeProvider {
   };
 }
 
+const ENDED_TURN = "Turn already ended";
+
+function retiredHookResult(event: string) {
+  if (event === "PreToolUse") {
+    return {
+      continue: false,
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse" as const,
+        permissionDecision: "deny" as const,
+        permissionDecisionReason: ENDED_TURN,
+      },
+    };
+  }
+  if (event === "PermissionRequest") {
+    return {
+      continue: false,
+      hookSpecificOutput: {
+        hookEventName: "PermissionRequest" as const,
+        decision: { behavior: "deny" as const, message: ENDED_TURN },
+      },
+    };
+  }
+  return { continue: false };
+}
+
+// A retired query can report existing work but cannot initiate new tools.
+// Check both sides of every await: a host decision can outlive the turn.
+function isolateQueryHooks(options: Options, ended: () => boolean) {
+  const hooks = { ...options.hooks };
+  for (const key of Object.keys(hooks) as Array<keyof typeof hooks>) {
+    hooks[key] = hooks[key]?.map((matcher) => ({
+      ...matcher,
+      hooks: matcher.hooks.map(
+        (hook): HookCallback =>
+          async (...args) => {
+            if (ended()) return retiredHookResult(key);
+            const result = await hook(...args);
+            return ended() ? retiredHookResult(key) : result;
+          },
+      ),
+    }));
+  }
+  // This explicit decision applies even when the SDK skips canUseTool.
+  hooks.PreToolUse = [
+    { hooks: [async () => (ended() ? retiredHookResult("PreToolUse") : {})] },
+    ...(hooks.PreToolUse ?? []),
+  ];
+  options.hooks = hooks;
+  const permit = options.canUseTool;
+  if (permit) {
+    options.canUseTool = async (...args) => {
+      const denied = { behavior: "deny" as const, message: ENDED_TURN };
+      if (ended()) return denied;
+      const result = await permit(...args);
+      return ended() ? denied : result;
+    };
+  }
+}
+
 async function* runClaudeTurns(
   input: RuntimeStartRequest,
   runtime: {
@@ -301,35 +361,15 @@ async function* runClaudeTurns(
       },
     );
     const terminalTracker = createRuntimeTerminalEventTracker();
-    // A retired query may still send task signals. It must never borrow a
-    // successor's tool hooks, even if the SDK opens a turn on its own.
-    const intercept =
-      <T extends (...args: any[]) => any>(fn: T) =>
-      (...args: Parameters<T>) =>
-        terminalTracker.terminalEmitted ? { continue: false } : fn(...args);
-    if (runtime.taskListener()) {
-      const hooks = { ...queryOptions.hooks };
-      for (const key of Object.keys(hooks) as Array<keyof typeof hooks>) {
-        hooks[key] = hooks[key]?.map((matcher) => ({ ...matcher, hooks: matcher.hooks.map(intercept) }));
-      }
-      hooks.PreToolUse = [
-        { hooks: [async () => (terminalTracker.terminalEmitted ? { continue: false } : {})] },
-        ...(hooks.PreToolUse ?? []),
-      ];
-      queryOptions.hooks = hooks;
-      const permit = queryOptions.canUseTool;
-      if (permit)
-        queryOptions.canUseTool = (...args) =>
-          terminalTracker.terminalEmitted
-            ? Promise.resolve({ behavior: "deny", message: "Turn already ended" })
-            : permit(...args);
-    }
     // Closing a retired query must never abort the session or its next prompt.
     const localAbort = new AbortController();
     const abortQuery = () => localAbort.abort();
     const parentSignal = input.abortController.signal;
     const release = () => parentSignal.removeEventListener("abort", abortQuery);
     queryOptions.abortController = localAbort;
+    if (runtime.taskListener()) {
+      isolateQueryHooks(queryOptions, () => terminalTracker.terminalEmitted || localAbort.signal.aborted);
+    }
     const queryResult = query({ prompt, options: queryOptions });
     parentSignal.addEventListener("abort", abortQuery, { once: true });
     if (parentSignal.aborted) abortQuery();

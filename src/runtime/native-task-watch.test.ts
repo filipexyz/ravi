@@ -66,6 +66,22 @@ function harness(sessionName = "thread") {
 }
 
 describe("provider background wake", () => {
+  it("caps declared timeouts by tool and only tracks ambient tasks with a declared deadline", () => {
+    const h = harness();
+    h.raw("task_started", "ambient", { ambient: true }, false);
+    for (const [name, input] of [
+      ["Monitor", { timeout_ms: 3_600_000 }],
+      ["Bash", { timeout: 9_000_000 }],
+    ] as const) {
+      h.stream.observe({ type: "tool.started", toolUse: { id: name, name, input } }, false, 1000);
+      h.raw("task_started", name, { tool_use_id: name, ambient: true }, false);
+    }
+    expect(h.records).toEqual(["started", "started"]);
+    expect(h.timers.map((timer) => timer.delay)).toEqual([1_800_000, 7_200_000]);
+    expect(h.holder.pendingBackgroundTasks?.has("ambient")).toBe(false);
+    h.monitor.close();
+  });
+
   it("ten-minute monitor settles before its deadline even with an open stream", () => {
     const h = harness();
     h.start("first", 600000);

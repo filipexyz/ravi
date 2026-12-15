@@ -3,6 +3,9 @@
 ## Required Tests
 
 - In `claude-provider.test.ts`, hold a Monitor stream open across the next prompt. The prompt resumes the same session before the hold releases. Exactly one detached terminal signal crosses the boundary, and neither the autonomous answer nor an extra result reaches the host. Keep the leading-notification and spontaneous-turn tests green. These are SDK doubles, not an external process probe.
+- With a held task and a live successor in `claude-provider.test.ts`, session abort reaches both controllers. A local abort leaves the successor active. After both readers exit, session abort reaches neither. Removing abort forwarding or listener cleanup must fail those assertions. The same host hook and permission callback work before the first result and on the successor. Removing either terminal guard must cause an extra host call or an incorrect return value. The SDK is simulated. Concurrent transcript writes, billing and hook enforcement inside a real provider process require a separate isolated run.
+- Hold both a pre-tool decision and an SDK permission callback across a terminal. Their late allows must become denials. Replacing the explicit pre-tool denial with a stop flag alone fails the expected decision on the default guard and on wrapped hooks. `host-hooks.test.ts` compares the two spec server instances.
+- In `native-task-watch.test.ts`, check Monitor and background Bash caps separately. An ambient start without a deadline registers neither pending work nor a timer.
 - SSH and NATS spawn factories strip both SDK encodings of local plugin paths
   and setting sources, preserving following model/effort/output arguments;
   verify with `bun test src/remote-spawn.test.ts src/remote-spawn-nats.test.ts`.

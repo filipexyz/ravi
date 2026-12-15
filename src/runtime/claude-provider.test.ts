@@ -515,6 +515,139 @@ describe("createClaudeRuntimeProvider", () => {
     ]);
   });
 
+  function heldFrame() {
+    let send!: (frame: unknown) => void;
+    const frame = new Promise<unknown>((resolve) => {
+      send = resolve;
+    });
+    return { frame, send };
+  }
+
+  const terminalDeny = {
+    continue: false,
+    hookSpecificOutput: {
+      hookEventName: "PreToolUse",
+      permissionDecision: "deny",
+      permissionDecisionReason: "Turn already ended",
+    },
+  };
+
+  for (const action of ["abort session", "abort retired query", "finish task"] as const) {
+    it(`isolates hooks and permissions across two live queries: ${action}`, async () => {
+      const parent = new AbortController();
+      const hook = mock(async (value: string) => ({ value }));
+      const pending = heldFrame();
+      const policy = mock(async (value: string) => {
+        if (value === "pending") await pending.frame;
+        return { continue: true };
+      });
+      const permit = mock(async (name: string) => {
+        if (name === "pending") await pending.frame;
+        return { behavior: "allow" as const };
+      });
+      const first = heldFrame();
+      const tail = heldFrame();
+      const second = heldFrame();
+      const result = { type: "result", subtype: "success", session_id: "shared", usage: zeroUsage };
+      const done = { type: "system", subtype: "task_notification", task_id: "watch", status: "completed" };
+      nextMessages = [{ type: "system", subtype: "task_started", task_id: "watch" }, first.frame, tail.frame];
+      const session = createClaudeRuntimeProvider().startSession(
+        makeStartRequest(
+          (async function* () {
+            for (const content of ["first", "next"]) {
+              yield {
+                type: "user" as const,
+                message: { role: "user" as const, content },
+                session_id: "",
+                parent_tool_use_id: null,
+              };
+              nextMessages = [second.frame];
+            }
+          })(),
+          {
+            abortController: parent,
+            hooks: {
+              PostToolUse: [{ hooks: [hook] }],
+              PreToolUse: [{ hooks: [policy] }],
+              PermissionRequest: [{ hooks: [policy] }],
+            },
+            canUseTool: permit,
+          },
+        ),
+      );
+      session.observeBackgroundTasks!(() => {});
+      const events = collectEvents(session.events);
+      const options = (i: number) =>
+        queryCalls[i]!.options as {
+          abortController: AbortController;
+          hooks: Record<string, { hooks: ((value: string) => unknown)[] }[]>;
+          canUseTool: (name: string, input: object) => Promise<unknown>;
+        };
+      try {
+        await waitFor(() => queryCalls.length === 1);
+        const old = options(0);
+        const oldHook = old.hooks.PostToolUse[0]!.hooks[0]!;
+        expect(await oldHook("first")).toEqual({ value: "first" });
+        expect(await old.canUseTool("Read", {})).toMatchObject({ behavior: "allow" });
+        const oldPolicy = old.hooks.PreToolUse[1]!.hooks[0]!;
+        expect(await old.hooks.PreToolUse[0]!.hooks[0]!("first")).toEqual({});
+        expect(await oldPolicy("first")).toEqual({ continue: true });
+        const pendingHook = oldPolicy("pending");
+        const pendingPermission = old.canUseTool("pending", {});
+        first.send(result);
+        await waitFor(() => queryCalls.length === 2);
+        const active = options(1);
+        expect(active.abortController.signal.aborted).toBe(false);
+        expect(old.abortController.signal.aborted).toBe(false);
+        pending.send(null);
+        expect(await pendingHook).toEqual(terminalDeny);
+        expect(await pendingPermission).toEqual({ behavior: "deny", message: "Turn already ended" });
+        expect(await old.hooks.PreToolUse[0]!.hooks[0]!("late")).toEqual(terminalDeny);
+        expect(await oldPolicy("late")).toEqual(terminalDeny);
+        expect(await old.hooks.PermissionRequest[0]!.hooks[0]!("late")).toMatchObject({
+          hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "deny" } },
+        });
+        expect(policy).toHaveBeenCalledTimes(2);
+        expect(await oldHook("late")).toEqual({ continue: false });
+        expect(await old.canUseTool("Read", {})).toEqual({ behavior: "deny", message: "Turn already ended" });
+        expect(hook).toHaveBeenCalledTimes(1);
+        expect(permit).toHaveBeenCalledTimes(2);
+        if (action === "abort retired query") old.abortController.abort();
+        if (action === "finish task") {
+          tail.send(done);
+          await waitFor(() => queryCloseCalls === 1);
+        }
+        expect(parent.signal.aborted).toBe(false);
+        expect(active.abortController.signal.aborted).toBe(false);
+        expect(await active.hooks.PreToolUse[1]!.hooks[0]!("next")).toEqual({ continue: true });
+        expect(policy).toHaveBeenCalledTimes(3);
+        expect(await active.hooks.PostToolUse[0]!.hooks[0]!("next")).toEqual({ value: "next" });
+        expect(await active.canUseTool("Read", {})).toMatchObject({ behavior: "allow" });
+        expect(hook).toHaveBeenCalledTimes(2);
+        expect(permit).toHaveBeenCalledTimes(3);
+        if (action === "finish task") {
+          // Both normal and detached readers must release their parent listeners.
+          second.send(result);
+          await events;
+          parent.abort();
+          expect(old.abortController.signal.aborted).toBe(false);
+          expect(active.abortController.signal.aborted).toBe(false);
+        } else {
+          parent.abort();
+          expect(old.abortController.signal.aborted).toBe(true);
+          expect(active.abortController.signal.aborted).toBe(true);
+        }
+      } finally {
+        pending.send(null);
+        first.send(result);
+        tail.send(done);
+        second.send(result);
+        await events;
+        await session.close?.();
+      }
+    });
+  }
+
   it("releases the prompt queue before a Monitor exits and forwards only its terminal signal", async () => {
     let finish!: (msg: unknown) => void;
     const gate = new Promise((resolve) => {
@@ -555,7 +688,7 @@ describe("createClaudeRuntimeProvider", () => {
       expect(queryCalls[1]?.options.resume).toBe("same-session");
       const preTool = (queryCalls[0]!.options.hooks as { PreToolUse: { hooks: Array<() => Promise<unknown>> }[] })
         .PreToolUse;
-      expect(await preTool[0]!.hooks[0]!()).toEqual({ continue: false });
+      expect(await preTool[0]!.hooks[0]!()).toEqual(terminalDeny);
       expect(queryCalls[0]!.options.abortController).not.toBe(queryCalls[1]!.options.abortController);
       expect(queryCloseCalls).toBe(0);
       expect(signals).toHaveLength(1);
