@@ -1,6 +1,6 @@
-import { openChildRun, closeChildRun } from "../automation/child-runs.js";
 import { dbBlockTask, dbCompleteTask, dbCreateTask, dbDispatchTask } from "../tasks/task-db.js";
 import { createIsolatedRaviState, cleanupIsolatedRaviState } from "../test/ravi-state.js";
+import { openChildRun, closeChildRun } from "../automation/child-runs.js";
 import { describe, expect, it, mock } from "bun:test";
 import {
   canReleaseRuntimeDeliveryBarrier,
