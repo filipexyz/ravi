@@ -9,7 +9,7 @@ import type { RuntimeEvent } from "./types.js";
 export class ClaudeBackgroundTasks {
   private readonly timeouts = new Map<string, number>();
   private readonly open = new Map<string, NativeBackgroundTask>();
-  private readonly seen = new Set<string>();
+  private readonly latest = new Map<string, { runId?: string; toolUseId?: string; resumed: boolean }>();
   private readonly patches = new Map<
     string,
     { timer: ReturnType<typeof setTimeout>; status: NativeBackgroundTaskStatus }
@@ -44,9 +44,17 @@ export class ClaudeBackgroundTasks {
       !raw.skip_transcript &&
       (!raw.ambient || (toolUseId && this.timeouts.has(toolUseId)))
     ) {
-      const instance = JSON.stringify([taskId, runId ?? toolUseId]);
-      if (this.seen.has(instance) || this.open.has(taskId)) return;
-      this.seen.add(instance);
+      // A resume can precede the previous run's terminal. The SDK orders
+      // run ids lexically per task. Never attribute a late frame to a resume.
+      const last = this.latest.get(taskId);
+      if (last) {
+        if (last.runId) {
+          if (!runId || runId <= last.runId) return;
+        } else if (this.open.has(taskId) || (!runId && toolUseId === last.toolUseId)) return;
+        const patch = this.patches.get(taskId);
+        if (patch) this.finish(this.open.get(taskId)!, patch.status, true);
+      }
+      this.latest.set(taskId, { runId, toolUseId, resumed: Boolean(last) });
       const timeout = toolUseId && this.timeouts.get(toolUseId);
       const task: NativeBackgroundTask = {
         taskId,
@@ -64,7 +72,8 @@ export class ClaudeBackgroundTasks {
     const task = this.open.get(taskId);
     if (
       !task ||
-      (runId && task.runId && runId !== task.runId) ||
+      (task.runId && (runId || this.latest.get(taskId)?.resumed) && runId !== task.runId) ||
+      (!task.runId && this.latest.get(taskId)?.resumed && toolUseId !== task.toolUseId) ||
       (toolUseId && task.toolUseId && toolUseId !== task.toolUseId)
     )
       return;
@@ -77,7 +86,7 @@ export class ClaudeBackgroundTasks {
       if ((status !== "completed" && status !== "failed" && status !== "killed") || this.patches.has(taskId)) return;
       // Prefer the rich notification. A terminal patch is itself proof even if
       // the notification never arrives. A missing level snapshot is not.
-      this.emit({ kind: "settling", task });
+      this.emit({ kind: "settling", task, status });
       const timer = setTimeout(() => this.finish(task, status, detached), 250);
       timer.unref?.();
       this.patches.set(taskId, { timer, status });

@@ -42,7 +42,7 @@ mock.module("@anthropic-ai/claude-agent-sdk", () => ({
           await queryGate;
         }
         for (const message of messages) {
-          yield await message;
+          yield await (typeof message === "function" ? message() : message);
         }
       },
     };
@@ -648,7 +648,87 @@ describe("createClaudeRuntimeProvider", () => {
     });
   }
 
+  function observedTurn() {
+    const signals: Array<{ kind: string; detached?: boolean; status?: string }> = [];
+    const session = createClaudeRuntimeProvider().startSession(
+      makeStartRequest(
+        (async function* () {
+          yield {
+            type: "user" as const,
+            message: { role: "user" as const, content: "watch" },
+            session_id: "",
+            parent_tool_use_id: null,
+          };
+        })(),
+      ),
+    );
+    session.observeBackgroundTasks!((signal) => signals.push(signal));
+    return { session, signals };
+  }
+
+  const started = { type: "system", subtype: "task_started", task_id: "watch" };
+  const confirmed = { type: "system", subtype: "task_updated", task_id: "watch", patch: { status: "completed" } };
+
+  for (const ending of ["EOF", "read failure"]) {
+    it(`flushes a confirmed patch before yielding foreground ${ending}`, async () => {
+      nextMessages = [started, confirmed, { ...started, task_id: "pending" }];
+      if (ending === "read failure")
+        nextMessages.push(() => {
+          throw new Error("read failed");
+        });
+      const { session, signals } = observedTurn();
+      let failed = false;
+      for await (const event of session.events) {
+        if (event.type !== "turn.failed") continue;
+        failed = true;
+        expect(signals.map((s) => s.kind)).toEqual(["started", "settling", "started", "finished"]);
+        expect(signals[3]).toMatchObject({ detached: true, status: "completed" });
+      }
+      expect(failed).toBe(true);
+      await session.close?.();
+    });
+  }
+
+  it("drains the task while the host still holds the terminal yield", async () => {
+    const tail = heldFrame();
+    nextMessages = [started, confirmed, { type: "result", subtype: "success", usage: zeroUsage }, tail.frame];
+    const { session, signals } = observedTurn();
+    let held = false;
+    try {
+      for await (const event of session.events) {
+        if (event.type !== "turn.complete") continue;
+        held = true;
+        tail.send({
+          type: "system",
+          subtype: "task_notification",
+          task_id: "watch",
+          status: "completed",
+          summary: "rich",
+        });
+        await waitFor(() => signals.some((signal) => signal.kind === "finished"));
+        expect(signals[2]).toMatchObject({ kind: "finished", detached: true, summary: "rich" });
+      }
+      expect(held).toBe(true);
+      expect(queryCloseCalls).toBe(1);
+    } finally {
+      tail.send(null);
+      await session.close?.();
+    }
+  });
+
+  it("closes the SDK query once when the host stops reading an active stream", async () => {
+    nextMessages = [started, { type: "result", subtype: "success", usage: zeroUsage }];
+    const { session } = observedTurn();
+    for await (const event of session.events) {
+      if (event.type === "provider.raw") break;
+    }
+    expect(queryCloseCalls).toBe(1);
+    await session.close?.();
+    expect(queryCloseCalls).toBe(1);
+  });
+
   it("releases the prompt queue before a Monitor exits and forwards only its terminal signal", async () => {
+    let consumedAutonomousTurn = false;
     let finish!: (msg: unknown) => void;
     const gate = new Promise((resolve) => {
       finish = resolve;
@@ -661,9 +741,12 @@ describe("createClaudeRuntimeProvider", () => {
       },
       { type: "system", subtype: "task_started", tool_use_id: "tool", task_id: "a" },
       result,
-      gate,
       { type: "assistant", message: { content: [{ type: "text", text: "spurious" }] } },
       result,
+      () => {
+        consumedAutonomousTurn = true;
+        return gate;
+      },
     ];
     const session = createClaudeRuntimeProvider().startSession(
       makeStartRequest(
@@ -684,7 +767,7 @@ describe("createClaudeRuntimeProvider", () => {
     session.observeBackgroundTasks!((signal) => signals.push(signal));
     const events = collectEvents(session.events);
     try {
-      await waitFor(() => queryCalls.length === 2);
+      await waitFor(() => queryCalls.length === 2 && consumedAutonomousTurn);
       expect(queryCalls[1]?.options.resume).toBe("same-session");
       const preTool = (queryCalls[0]!.options.hooks as { PreToolUse: { hooks: Array<() => Promise<unknown>> }[] })
         .PreToolUse;

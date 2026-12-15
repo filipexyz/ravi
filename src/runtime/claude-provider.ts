@@ -218,6 +218,11 @@ export function createClaudeRuntimeProvider(): ClaudeRuntimeProvider {
           setActiveQuery: (queryResult) => {
             activeQuery = queryResult;
           },
+          releaseActiveQuery: (queryResult, close) => {
+            if (activeQuery !== queryResult) return;
+            activeQuery = null;
+            if (close) queryResult.close();
+          },
         }),
         interrupt: async () => {
           await activeQuery?.interrupt();
@@ -316,7 +321,8 @@ async function* runClaudeTurns(
     initialResumeSessionId?: string;
     skillVisibility?: RuntimeSkillVisibilitySnapshot;
     getModel(): string;
-    setActiveQuery(queryResult: Query | null): void;
+    setActiveQuery(queryResult: Query): void;
+    releaseActiveQuery(queryResult: Query, close: boolean): void;
   },
 ): AsyncGenerator<RuntimeEvent> {
   let resumeSessionId = runtime.initialResumeSessionId;
@@ -376,8 +382,11 @@ async function* runClaudeTurns(
     runtime.setActiveQuery(queryResult);
 
     let detached = false;
+    let exhausted = false;
     const tasks = new ClaudeBackgroundTasks((signal) => {
-      runtime.taskListener()?.(detached && signal.kind === "finished" ? { ...signal, detached: true } : signal);
+      runtime.taskListener()?.(
+        terminalTracker.terminalEmitted && signal.kind === "finished" ? { ...signal, detached: true } : signal,
+      );
       if (!tasks.pending && runtime.tails.delete(queryResult)) queryResult.close();
     });
     const leadingNotificationTurn = createLeadingNotificationTurnGuard();
@@ -393,52 +402,66 @@ async function* runClaudeTurns(
           }
         },
       });
-      for (;;) {
-        const next = await events.next();
-        if (next.done) break;
-        const event = next.value;
-        if (!terminalTracker.terminalEmitted && leadingNotificationTurn.shouldSkip(event)) {
-          // Claude Code drained a task notification it had queued (a subagent
-          // stopped by the interrupt that preceded this resume) as a turn of
-          // its own before the prompt. That turn's result is not this
-          // prompt's: completing on it would drop the real reply as a
-          // self-started turn and leave the person without an answer.
-          claudeLog.warn("Skipping the result of a turn Claude Code opened for a task notification before the prompt");
-          continue;
-        }
-        if (terminalTracker.terminalEmitted) continue;
-        if (runtime.taskListener()) tasks.observe(event, false);
-        if (!terminalTracker.accept(event)) {
-          continue;
-        }
-        if (event.type === "turn.complete") {
-          resumeSessionId = event.providerSessionId ?? readRuntimeSessionId(event.session) ?? resumeSessionId;
-          if (event.session?.params) {
-            event.session.params.skillVisibility = runtime.skillVisibility ?? emptySkillVisibilitySnapshot();
+      try {
+        for (;;) {
+          const next = await events.next();
+          if (next.done) {
+            exhausted = true;
+            break;
           }
-          useForkSession = false;
-        }
-        yield event;
-        if (terminalTracker.terminalEmitted && tasks.pending && runtime.taskListener()) {
-          // Pull the next host prompt now. Only the registered tasks can
-          // signal from the tail, never text, tools, usage or another result.
-          detached = true;
-          runtime.tails.add(queryResult);
-          void (async () => {
-            try {
-              for await (const late of events) {
-                if (!runtime.tails.has(queryResult)) break;
-                tasks.observe(late, true);
-                if (!tasks.pending) break;
-              }
-            } finally {
-              release();
-              tasks.flushPatches();
-              if (runtime.tails.delete(queryResult)) queryResult.close();
+          const event = next.value;
+          if (!terminalTracker.terminalEmitted && leadingNotificationTurn.shouldSkip(event)) {
+            // Claude Code drained a task notification it had queued (a subagent
+            // stopped by the interrupt that preceded this resume) as a turn of
+            // its own before the prompt. That turn's result is not this
+            // prompt's: completing on it would drop the real reply as a
+            // self-started turn and leave the person without an answer.
+            claudeLog.warn(
+              "Skipping the result of a turn Claude Code opened for a task notification before the prompt",
+            );
+            continue;
+          }
+          if (terminalTracker.terminalEmitted) continue;
+          if (runtime.taskListener()) tasks.observe(event, false);
+          if (!terminalTracker.accept(event)) {
+            continue;
+          }
+          if (event.type === "turn.complete") {
+            resumeSessionId = event.providerSessionId ?? readRuntimeSessionId(event.session) ?? resumeSessionId;
+            if (event.session?.params) {
+              event.session.params.skillVisibility = runtime.skillVisibility ?? emptySkillVisibilitySnapshot();
             }
-          })().catch((error) => claudeLog.warn("Task stream closed", { error }));
-          break;
+            useForkSession = false;
+          }
+          if (terminalTracker.terminalEmitted && tasks.pending && runtime.taskListener()) {
+            // Pull the next host prompt now. Only the registered tasks can
+            // signal from the tail, never text, tools, usage or another result.
+            // Hand off before yielding. The host can hold the terminal event
+            // while writing the reply or preparing the next turn.
+            detached = true;
+            runtime.releaseActiveQuery(queryResult, false);
+            runtime.tails.add(queryResult);
+            void (async () => {
+              try {
+                for await (const late of events) {
+                  if (!runtime.tails.has(queryResult)) break;
+                  tasks.observe(late, true);
+                  if (!tasks.pending) break;
+                }
+              } finally {
+                release();
+                tasks.flushPatches();
+                if (runtime.tails.delete(queryResult)) queryResult.close();
+              }
+            })().catch((error) => claudeLog.warn("Task stream closed", { error }));
+          }
+          yield event;
+          if (detached) break;
         }
+      } finally {
+        // Flush before synthesizing a terminal on EOF or read failure. A
+        // transferred stream belongs to the detached reader until it ends.
+        if (!detached) tasks.flushPatches();
       }
       if (!terminalTracker.terminalEmitted) {
         const terminal = input.abortController.signal.aborted
@@ -477,7 +500,7 @@ async function* runClaudeTurns(
       }
     } finally {
       if (!detached) release();
-      runtime.setActiveQuery(null);
+      runtime.releaseActiveQuery(queryResult, !detached && !exhausted);
     }
   }
 }

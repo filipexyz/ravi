@@ -60,6 +60,9 @@ export function watchNativeTasks(input: {
 }) {
   const pending = (input.holder.pendingBackgroundTasks ??= new Map());
   const lastRun = new Map<string, { instanceId: string; runId?: string }>();
+  // A terminal patch is already proof. Retain a fallback until the richer
+  // notification arrives, even if the provider listener is retired first.
+  const confirmed = new Map<string, () => void>();
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
   const now = input.now ?? Date.now;
   const schedule = input.schedule ?? ((fn, ms) => setTimeout(fn, ms));
@@ -81,6 +84,7 @@ export function watchNativeTasks(input: {
       // identifiers on this handle sort in registration order for a task.
       const last = lastRun.get(taskId);
       if (last?.instanceId === instanceId || (last?.runId && task.runId && task.runId <= last.runId)) return;
+      confirmed.get(taskId)?.();
       lastRun.set(taskId, { instanceId, runId: task.runId });
       cancel(taskId);
       pending.set(taskId, task);
@@ -118,14 +122,22 @@ export function watchNativeTasks(input: {
     // newer run. Consume before publishing (including synchronous re-entry).
     if (pending.get(taskId) !== task) return;
     cancel(taskId);
-    if (signal.kind === "settling") return;
-    pending.delete(taskId);
-    input.record(signal);
-    if (signal.detached || !input.active()) {
-      input.wake(input.sessionName, buildNativeBackgroundTaskOutcomePrompt(signal), {
-        ...meta,
-        kind: "native_task_finished",
-      });
+    const finish = (outcome: Extract<NativeBackgroundTaskObservation, { kind: "finished" }>) => {
+      if (pending.get(taskId) !== task) return;
+      confirmed.delete(taskId);
+      pending.delete(taskId);
+      input.record(outcome);
+      if (outcome.detached || !input.active()) {
+        input.wake(input.sessionName, buildNativeBackgroundTaskOutcomePrompt(outcome), {
+          ...meta,
+          kind: "native_task_finished",
+        });
+      }
+    };
+    if (signal.kind === "settling") {
+      confirmed.set(taskId, () => finish({ kind: "finished", task, status: signal.status, detached: true }));
+    } else {
+      finish(signal);
     }
   };
   return {
@@ -133,6 +145,8 @@ export function watchNativeTasks(input: {
     close() {
       closed = true;
       for (const id of timers.keys()) cancel(id);
+      for (const finish of confirmed.values()) finish();
+      confirmed.clear();
     },
   };
 }

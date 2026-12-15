@@ -85,7 +85,7 @@ export type NativeBackgroundTaskStatus = "completed" | "failed" | "stopped" | "k
 
 export type NativeBackgroundTaskObservation =
   | { kind: "started"; task: NativeBackgroundTask }
-  | { kind: "settling"; task: NativeBackgroundTask }
+  | { kind: "settling"; task: NativeBackgroundTask; status: NativeBackgroundTaskStatus }
   | {
       kind: "finished";
       task: NativeBackgroundTask;

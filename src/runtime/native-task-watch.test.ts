@@ -152,6 +152,40 @@ describe("provider background wake", () => {
     expect(h.holder.pendingBackgroundTasks?.size).toBe(0);
   });
 
+  it("tracks the newer run when it starts before the prior terminal in the same query", () => {
+    const h = harness();
+    h.start("same", 100, "01");
+    h.start("same", 200, "02");
+    h.start("same", 500, "01");
+    h.raw("task_notification", "same", { run_id: "01", status: "failed" });
+    h.raw("task_notification", "same", { status: "failed" });
+    h.timers[0]!.fire();
+    expect(h.records).toEqual(["started", "started"]);
+    expect(h.holder.pendingBackgroundTasks?.get("same")?.runId).toBe("02");
+    expect(h.timers.map((t) => t.delay)).toEqual([100, 200]);
+    h.raw("task_notification", "same", { run_id: "02", status: "completed" });
+    h.timers[1]!.fire();
+    expect(h.deliveries).toHaveLength(1);
+    expect(h.deliveries[0]!.prompt).toContain("completed");
+    expect(h.holder.pendingBackgroundTasks?.size).toBe(0);
+  });
+
+  it("flushes only confirmed tasks at shutdown even after the handle retires", () => {
+    const h = harness();
+    h.start("confirmed", 100);
+    h.start("unconfirmed", 200);
+    h.raw("task_updated", "confirmed", { patch: { status: "failed" } });
+    h.replace();
+    h.monitor.close();
+    h.monitor.close();
+    h.stream.flushPatches();
+    h.raw("task_notification", "unconfirmed", { status: "completed" });
+    expect(h.records).toEqual(["started", "started", "finished"]);
+    expect(h.deliveries).toHaveLength(1);
+    expect(h.deliveries[0]!.prompt).toContain("failed");
+    expect([...h.holder.pendingBackgroundTasks!.keys()]).toEqual(["unconfirmed"]);
+  });
+
   it("never lets a replayed start in another query steal a live registration or re-arm its deadline", () => {
     const h = harness();
     h.start("same", 300000, "02");
