@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import {
   CHANNEL_OUTBOUND_PUBLISH_RETENTION_MS,
@@ -18,6 +18,12 @@ import {
   sqliteChannelOutboundPublishOutboxStore,
 } from "./outbound-publish-outbox.js";
 import { CHANNEL_OUTBOUND_MAX_AGE_MS, type ChannelOutboundJob } from "./outbound-stream.js";
+import {
+  createFailureNotice,
+  publishFailureNotice,
+  observeFailureNoticeDelivery,
+  trackFailureRecovery,
+} from "../runtime/failure-notice.js";
 import { formatUserFacingTurnFailure } from "../runtime/public-failure.js";
 import { closeRouterDb, getDb } from "../router/router-db.js";
 
@@ -674,6 +680,29 @@ describe("channel outbound publish outbox coalescing", () => {
       CREATE TEMP TRIGGER refuse_notice BEFORE UPDATE ON runtime_failure_notices
         BEGIN SELECT RAISE(ABORT,'simulated notice failure'); END;
     `);
+    const media = makeJob("media", "pending");
+    saveChannelOutboundPublishJob(
+      {
+        ...media,
+        request: {
+          ...media.request,
+          content: {
+            type: "media",
+            media: {
+              kind: "document",
+              filename: "sample.txt",
+              stagedRef: "sample.txt",
+              size: 1,
+              sha256: "0".repeat(64),
+            },
+          },
+        },
+      },
+      1000,
+    );
+    expect(db.query("SELECT expires_at FROM runtime_failure_notices WHERE emit_id='pending'").get()).toEqual({
+      expires_at: 2000,
+    });
     const job = makeJob("key", "pending");
     expect(() => saveChannelOutboundPublishJob(job, 1000)).toThrow("simulated notice failure");
     expect(getChannelOutboundPublishJob("key")).toBeNull();
@@ -691,6 +720,94 @@ describe("channel outbound publish outbox coalescing", () => {
 
   // The chat line a transport failure maps to (public-failure.ts), as it is delivered.
   const unavailableText = formatUserFacingTurnFailure("Connection error.");
+
+  for (const outcome of ["delivered", "failed", "dropped"] as const) {
+    it(`settles both due and backlog reservations on the retained notice's ${outcome} receipt`, async () => {
+      const now = Date.now();
+      const clock = spyOn(Date, "now").mockReturnValue(now);
+      const source = { channel: "slack", accountId: "T1", instanceId: "slack-main", chatId: "C123" };
+      const providers = ["first", "second", "third"];
+      const notice = (provider: string) => createFailureNotice(source, provider, "Connection error.");
+      const sent: string[] = [];
+      try {
+        for (const [index, provider] of providers.entries()) {
+          expect(
+            await publishFailureNotice(
+              notice(provider),
+              async (id) => {
+                saveChannelOutboundPublishJob(makeJob(id, id, { text: unavailableText }), now + index);
+              },
+              provider,
+            ),
+          ).toBe(true);
+        }
+        const result = await reconcileDueChannelOutboundPublishes({
+          limit: 2,
+          now: () => now + 50,
+          publisher: async (job) => {
+            sent.push(job.request.origin.emitId);
+          },
+          emitEvent: async () => {},
+        });
+        expect(result.coalesced).toBe(2);
+        expect(sent).toEqual(["first"]);
+        closeRouterDb();
+        clock.mockReturnValue(now + 600_000);
+        const retry = async (provider: string) =>
+          publishFailureNotice(notice(provider), async () => {}, "next-" + provider);
+        observeFailureNoticeDelivery({ emitId: "second", status: "failed", retryable: false });
+        observeFailureNoticeDelivery({ emitId: "third", status: "delivered" });
+        observeFailureNoticeDelivery({ emitId: "first", status: "failed", retryable: true });
+        for (const provider of providers) expect(await retry(provider)).toBe(false);
+        observeFailureNoticeDelivery({ emitId: "first", status: outcome, retryable: false });
+        for (const provider of providers) expect(await retry(provider)).toBe(outcome !== "delivered");
+        if (outcome === "delivered") {
+          expect(trackFailureRecovery("second", source, "reply", true)).toBe(true);
+          observeFailureNoticeDelivery({ emitId: "reply", status: "delivered", target: source });
+          expect(await retry("second")).toBe(true);
+          // Checking by retry would itself extend the four-hour quiet window.
+          const until = now + 600_000 + 4 * 3_600_000;
+          expect(
+            getDb().query("SELECT delivered, expires_at FROM runtime_failure_notices WHERE emit_id='third'").get(),
+          ).toEqual({ delivered: 1, expires_at: until });
+          clock.mockReturnValue(until);
+          expect(await retry("third")).toBe(true);
+        } else {
+          observeFailureNoticeDelivery({ emitId: "first", status: "delivered" });
+          expect(getDb().query("SELECT count(*) n FROM runtime_failure_notices WHERE delivered=0").get()).toEqual({
+            n: 3,
+          });
+        }
+      } finally {
+        clock.mockRestore();
+      }
+    });
+  }
+
+  it("upgrades an old notice, rolls back failed supersession and moves a whole group twice", () => {
+    const db = getDb();
+    db.exec(`
+      DROP INDEX idx_runtime_failure_notices_delivery;
+      ALTER TABLE runtime_failure_notices DROP COLUMN coalesced_into;
+      INSERT INTO runtime_failure_notices(scope,state,emit_id,expires_at) VALUES
+        ('one','wait','a',5000), ('two','wait','b',5000), ('three','wait','c',5000);
+    `);
+    closeRouterDb();
+    for (const key of ["a", "b", "c"])
+      saveChannelOutboundPublishJob(makeJob(key, key, { text: unavailableText }), 1000);
+    getDb().exec(`CREATE TEMP TRIGGER reject_link BEFORE UPDATE OF coalesced_into ON runtime_failure_notices
+      BEGIN SELECT RAISE(ABORT,'simulated link failure'); END;`);
+    expect(() => markChannelOutboundPublishJobSuperseded("c", "b", 1100)).toThrow("simulated link failure");
+    expect(getChannelOutboundPublishJob("c")?.status).toBe("pending");
+    getDb().exec("DROP TRIGGER reject_link");
+    markChannelOutboundPublishJobSuperseded("c", "b", 1200);
+    markChannelOutboundPublishJobSuperseded("b", "a", 1300);
+    expect(markChannelOutboundPublishJobSuperseded("a", "b", 1400).status).toBe("pending");
+    observeFailureNoticeDelivery({ emitId: "b", status: "failed" });
+    expect(getDb().query("SELECT count(*) n FROM runtime_failure_notices").get()).toEqual({ n: 3 });
+    observeFailureNoticeDelivery({ emitId: "a", status: "failed" });
+    expect(getDb().query("SELECT count(*) n FROM runtime_failure_notices").get()).toEqual({ n: 0 });
+  });
 
   it("discards duplicate provider-unavailable notices for the same channel and chat", async () => {
     const now = Date.UTC(2026, 9, 27, 13, 36);

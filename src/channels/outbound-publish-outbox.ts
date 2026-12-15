@@ -397,9 +397,15 @@ export function markChannelOutboundPublishJobSuperseded(
   const key = requireText(idempotencyKey, "idempotencyKey");
   const supersededByKey = requireText(supersededBy, "supersededBy");
   const now = finiteNumber(supersededAt) ?? Date.now();
-  getDb()
-    .prepare(
-      `UPDATE channel_outbound_publish_jobs
+  const db = getDb();
+  return db
+    .transaction(() => {
+      const kept = getChannelOutboundPublishJob(supersededByKey);
+      const current = requireChannelOutboundPublishJob(key);
+      // A stale batch cannot transfer a reservation to an already settled job.
+      if (current.status !== "pending" || kept?.status !== "pending" || key === supersededByKey) return current;
+      db.run(
+        `UPDATE channel_outbound_publish_jobs
           SET status = 'published',
               published_at = COALESCE(published_at, ?),
               superseded_by = ?,
@@ -408,9 +414,18 @@ export function markChannelOutboundPublishJobSuperseded(
               updated_at = ?
         WHERE idempotency_key = ?
           AND status = 'pending'`,
-    )
-    .run(now, supersededByKey, now, key);
-  return requireChannelOutboundPublishJob(key);
+        [now, supersededByKey, now, key],
+      );
+      // Move the entire pending group if its representative is itself superseded.
+      // This does not extend the saved deadlines or claim delivery.
+      db.run(
+        `UPDATE runtime_failure_notices SET coalesced_into = ?
+       WHERE COALESCE(coalesced_into, emit_id) = ? AND delivered = 0 AND expires_at > ?`,
+        [kept.job.request.origin.emitId, current.job.request.origin.emitId, now],
+      );
+      return requireChannelOutboundPublishJob(key);
+    })
+    .immediate();
 }
 
 /**
@@ -753,7 +768,8 @@ export async function reconcileDueChannelOutboundPublishes(
       candidates.push(record);
       continue;
     }
-    store.supersede(record.idempotencyKey, kept.idempotencyKey, now());
+    if (store.supersede(record.idempotencyKey, kept.idempotencyKey, now()).supersededBy !== kept.idempotencyKey)
+      continue;
     coalesced++;
     log.info("Discarded duplicate provider-unavailable publish from a burst", {
       jobId: record.jobId,
@@ -771,7 +787,10 @@ export async function reconcileDueChannelOutboundPublishes(
       if (backlogRecord.idempotencyKey === kept.idempotencyKey) continue;
       const backlogScope = coalescibleProviderUnavailableScope(backlogRecord.job);
       if (backlogScope === null || noticeScopeKey(backlogScope) !== noticeScopeKey(kept.scope)) continue;
-      store.supersede(backlogRecord.idempotencyKey, kept.idempotencyKey, now());
+      if (
+        store.supersede(backlogRecord.idempotencyKey, kept.idempotencyKey, now()).supersededBy !== kept.idempotencyKey
+      )
+        continue;
       coalesced++;
       log.info("Discarded provider-unavailable publish beyond the due batch", {
         jobId: backlogRecord.jobId,

@@ -222,3 +222,5 @@ nor obtain media belonging to a successor.
 ## Pending runtime notices
 
 The first durable text save MUST pin an active, undelivered runtime failure reservation with the same emission ID in the insert transaction, through one stream retention interval from save. An absent reservation, another emission, a replay or an already delivered or expired notice MUST remain unaffected. This bookkeeping MUST NOT rewrite text or drop jobs by content.
+
+When the outbox supersedes duplicate pending provider-unavailable notices, it MUST atomically link all active pending reservations represented by the discarded emission to the retained pending emission. This applies to the due batch and backlog, including a representative later superseded itself. Keep the original deadlines. An already settled or missing representative cannot accept new links. A delivered receipt starts the normal quiet window for the group. Retryable errors keep it pending. A definitive failure or drop releases it. A discarded emission's late receipt MUST NOT settle the group.
