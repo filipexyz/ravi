@@ -1045,9 +1045,9 @@ describe("admission follows execution identity through asynchronous boundaries",
         const held = () =>
           getDb()
             .query(
-              "SELECT state FROM work_pause_inputs WHERE session_key=? AND json_extract(payload,'$.prompt')='saved contact'",
+              "SELECT state FROM work_pause_inputs WHERE session_key=? AND json_extract(payload,'$.savedRestartContact.pendingId')=?",
             )
-            .all(key);
+            .all(key, contact.pendingId!);
         expect(held()).toEqual([{ state: "waiting" }]);
         applyWorkControl(key, "owner", "resume", "!resume " + pause.id);
         const drain = () =>
@@ -1055,6 +1055,10 @@ describe("admission follows execution identity through asynchronous boundaries",
             expect(heldKey).toBe(key);
             expect(target).toBe(name);
             expect(admitted).toBe(true);
+            if (prompt.source?.contactId === person.contactId) {
+              expect(prompt.taskBarrierTaskId).toBe("bound-task");
+              expect(prompt._inheritedTaskBarrierTaskId).toBe("bound-task");
+            }
             await dispatcher.handlePrompt(target, prompt);
           });
         await drain();
