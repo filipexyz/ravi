@@ -642,7 +642,7 @@ describe("Slack automatic replies through real intake and delivery", () => {
       const claim = { idempotencyKey: state, requestFingerprint: "wrapper", owner: "runner" };
       store.claim({ ...fixture, ...claim });
       if (state === "complete") {
-        store.recordSent({ ...claim, provider: "slack" });
+        store.recordSent({ ...claim, provider: "slack", sentAt: harness.time });
         store.markPersisted(state, {});
         store.markComplete(state);
       } else store.markSuppressed({ ...claim, reason: "previous suppression" });
