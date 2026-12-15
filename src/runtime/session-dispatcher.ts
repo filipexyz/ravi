@@ -1310,6 +1310,10 @@ export class RuntimeSessionDispatcher {
       let launch = !this.streamingSessions.has(sessionName);
       for (const start of [...queued]) {
         if (this.deferredAfterTaskStarts.get(sessionName) !== queued) return;
+        if (!acceptsRunInput(sessionKeyForWork(sessionName), start.prompt)) {
+          queued.shift();
+          continue;
+        }
         if (start !== first && dbHasActiveTaskForSession(sessionName, start.prompt.taskBarrierTaskId)) return;
         let { prompt, restartMessages } = start;
         if (restartMessages) {
@@ -1329,10 +1333,6 @@ export class RuntimeSessionDispatcher {
             _daemonRestartResume: prompt._daemonRestartResume,
             _modelBrokerTurnId: prompt._modelBrokerTurnId,
           };
-        }
-        if (!acceptsRunInput(sessionKeyForWork(sessionName), prompt)) {
-          queued.shift();
-          continue;
         }
         if (
           launch &&
@@ -3420,12 +3420,14 @@ export class RuntimeSessionDispatcher {
       // Rebuild from the freshest stash: a prompt may have queued while we
       // slept, and the restart must not replay the stale pre-backoff prompt.
       const refreshedStash = this.stashedMessages.get(sessionName) ?? [];
-      const refreshedPrompt =
-        refreshedStash.length > 0 ? buildStashedRestartPrompt(refreshedStash.filter(admitted)) : null;
+      const refreshedPrompt = refreshedStash.length > 0 ? buildStashedRestartPrompt(refreshedStash) : null;
       if (!refreshedPrompt) {
         return;
       }
-      prompt = refreshedPrompt;
+      prompt = refreshedStash.every(admitted)
+        ? refreshedPrompt
+        : buildStashedRestartPrompt(refreshedStash.filter(admitted));
+      if (!prompt) return;
       traceIdentity = this.resolvePendingStartTraceIdentity(sessionName, prompt);
     }
 
