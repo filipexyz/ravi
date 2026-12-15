@@ -157,9 +157,15 @@ function busyRunSession(overrides: Partial<RuntimeHostStreamingSession> = {}): R
 const { JobsRunner } = await import("../jobs/runner.js");
 const { dbCreateJob, dbFinishJob } = await import("../jobs/store.js");
 const { configStore } = await import("../config-store.js");
-const { dbListEligibleDaemonRestartSessionSnapshots, dbUpsertDaemonRestartEpoch, dbGetDaemonRestartPendingMessages } =
-  await import("../router/router-db.js");
-const { deliverDaemonRestartSessionEvent } = await import("../runtime/daemon-restart-resume.js");
+const {
+  dbRecordDaemonRestartSessionSnapshot,
+  dbListEligibleDaemonRestartSessionSnapshots,
+  dbUpsertDaemonRestartEpoch,
+  dbGetDaemonRestartPendingMessages,
+} = await import("../router/router-db.js");
+const { buildDaemonRestartResumePrompt, deliverDaemonRestartSessionEvent } = await import(
+  "../runtime/daemon-restart-resume.js"
+);
 const { createQueuedRuntimeUserMessage } = await import("../runtime/delivery-queue.js");
 const { RuntimeSessionDispatcher } = await import("../runtime/session-dispatcher.js");
 const CLOSED_MODES = ["queued", "empty", "late", "stashOnly", "debounce"] as const;
@@ -442,6 +448,135 @@ describe("admission follows execution identity through asynchronous boundaries",
     await deliver(snapshots[0]!, dispatcher);
     expect(starts).toHaveBeenCalledTimes(1);
   }, 20000);
+
+  it("pre-existing queued snapshots after closure: 41 distinct pending IDs, no publication or final admission", async () => {
+    // Model the old writer directly. Using today's capture here would suppress the very rows under test.
+    const restartEpoch = "legacy-closed";
+    const reason = "supervised_restart";
+    const saved = [];
+    for (let i = 0; i < 26; i++) {
+      const run = fixture("legacy-" + i);
+      const pendingMessages = Array.from({ length: i < 15 ? 2 : 1 }, (_, j) => ({
+        ...createQueuedRuntimeUserMessage(
+          i < 17
+            ? { prompt: "job " + i, _jobOutcome: { jobId: "job-" + i + "-" + j, status: "succeeded" } }
+            : { prompt: "scheduled " + i, _cron: true, _cronRunId: run.id, _jobId: run.originId },
+        ),
+        pendingId: "pending-" + i + "-" + j,
+      }));
+      await closeChildRun(run, i < 17 ? null : { kind: "error", text: "ENOTFOUND" });
+      const closedAt = getChildRun(run.id)!.closedAt!;
+      for (const input of pendingMessages) expect(input.queuedAt!).toBeLessThanOrEqual(closedAt);
+      saved.push({ run, pendingMessages, closedAt });
+    }
+    const stoppedAt = Date.now() + 1;
+    dbUpsertDaemonRestartEpoch({ restartEpoch, reason, createdAt: stoppedAt });
+    for (const { run, pendingMessages, closedAt } of saved) {
+      expect(closedAt).toBeLessThan(stoppedAt);
+      dbRecordDaemonRestartSessionSnapshot({
+        restartEpoch,
+        sessionKey: run.childSessionKey,
+        sessionName: run.childSessionName,
+        activity: "queued",
+        nonIdle: true,
+        metadata: { stashed: true, reason },
+        lastActivityAt: closedAt,
+        stoppedAt,
+        recordedAt: stoppedAt,
+        pendingMessages,
+      });
+    }
+    const { dispatcher, starts } = observeStarts();
+    const publish = spyOn(dispatcher, "handlePrompt");
+    const snapshots = dbListEligibleDaemonRestartSessionSnapshots({ restartEpoch, now: stoppedAt + 1 });
+    expect(snapshots).toHaveLength(26);
+    const jobs = new Set<string>();
+    const originals = new Set<string>();
+    const ids = new Set<string>();
+    let jobCount = 0;
+    let originalCount = 0;
+    for (const snapshot of snapshots) {
+      const { sessionKey, sessionName } = snapshot;
+      expect((await deliver(snapshot, dispatcher)).status).toBe("skipped_closed_run");
+      // Simulate a wake already in transit, then independently inject the original atoms past intake.
+      const wake = buildDaemonRestartResumePrompt({ restartEpoch, reason, sessionKey, mode: "continue" });
+      await dispatcher.handlePromptImmediate(sessionName, wake);
+      const pending = dbGetDaemonRestartPendingMessages(restartEpoch, sessionKey) as ReturnType<typeof jobNotice>[];
+      for (const atom of pending) {
+        const prompt = atom.launchPrompt!;
+        expect(prompt._automationChildRunId).toBeUndefined();
+        ids.add(atom.pendingId!);
+        if (prompt._jobOutcome) {
+          jobs.add(sessionKey);
+          jobCount++;
+        } else {
+          expect(prompt._cron).toBe(true);
+          expect(getChildRun(prompt._cronRunId!)!.childSessionKey).toBe(sessionKey);
+          originals.add(sessionKey);
+          originalCount++;
+        }
+        await dispatcher.handlePromptImmediate(sessionName, prompt);
+      }
+      expect(dbGetDaemonRestartPendingMessages(restartEpoch, sessionKey)).toEqual(pending);
+    }
+    expect(jobCount).toBe(32);
+    expect(originalCount).toBe(9);
+    expect(jobs.size).toBe(17);
+    expect(originals.size).toBe(9);
+    expect(ids).toEqual(new Set(saved.flatMap(({ pendingMessages }) => pendingMessages.map((m) => m.pendingId))));
+    expect(ids.size).toBe(41);
+    expect(publish).not.toHaveBeenCalled();
+    expect(starts).not.toHaveBeenCalled();
+    expect(dispatcher.stashedMessages.size).toBe(0);
+  }, 20000);
+
+  it("a legacy snapshot for an open automation still admits its stored work once", async () => {
+    const run = fixture("legacy-open");
+    const { dispatcher, starts } = observeStarts();
+    const restartEpoch = "old-open";
+    const stoppedAt = Date.now();
+    dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "supervised_restart", createdAt: stoppedAt });
+    const snapshot = dbRecordDaemonRestartSessionSnapshot({
+      restartEpoch,
+      sessionKey: run.childSessionKey,
+      sessionName: run.childSessionName,
+      activity: "queued",
+      nonIdle: true,
+      metadata: { stashed: true, reason: "supervised_restart" },
+      lastActivityAt: stoppedAt,
+      stoppedAt,
+      pendingMessages: [
+        createQueuedRuntimeUserMessage({
+          prompt: "stored job notice",
+          _jobOutcome: { jobId: "open-job", status: "succeeded" },
+        }),
+      ],
+    });
+    expect((await deliver(snapshot, dispatcher)).status).toBe("delivered");
+    expect(starts).toHaveBeenCalledTimes(1);
+    expect(starts.mock.calls[0]![1].prompt).toContain("stored job notice");
+  });
+
+  for (const turnActive of [true, false]) {
+    it("automation release protects only an active contact turn, active=" + turnActive, async () => {
+      const run = fixture("contact-release", true);
+      const { dispatcher } = observeStarts();
+      await closeChildRun(run, null);
+      const session = busyRunSession({
+        sessionKey: run.childSessionKey,
+        turnActive,
+        currentTurnProvenance: { origin: "human" } as RuntimeHostStreamingSession["currentTurnProvenance"],
+      });
+      dispatcher.streamingSessions.set(run.childSessionName, session);
+      expect(
+        dispatcher.abortSession(
+          { sessionKey: run.childSessionKey, sessionName: run.childSessionName },
+          { reason: "automation_child_run_closed" },
+        ),
+      ).toBe(!turnActive);
+      expect(dispatcher.streamingSessions.has(run.childSessionName)).toBe(turnActive);
+    });
+  }
 
   it("fences both a stored snapshot and a wake already published before close", async () => {
     const run = fixture("transport");

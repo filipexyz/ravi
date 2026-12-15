@@ -207,6 +207,24 @@ import {
 } from "./session-pool.js";
 
 const log = logger.child("runtime:session-dispatcher");
+
+function admitAutomationInput(
+  sessionKey: string,
+  prompt: RuntimeLaunchPrompt | undefined,
+  stage: "intake" | "immediate" | "restore",
+) {
+  if (acceptsRunInput(sessionKey, prompt)) return true;
+  const run = runAtKey(sessionKey);
+  log.info("automation_run_input_rejected", {
+    sessionKey,
+    stage,
+    runId: run?.id,
+    expectedRunId: prompt?._automationChildRunId,
+    reason: !run ? "missing_or_reassigned" : run.status === "closed" ? "closed" : "identity_mismatch",
+  });
+  return false;
+}
+
 // Transport restarts escalate instead of hammering a provider that just dropped
 // the connection. The budget stays at two restarts; the schedule only spaces
 // them out (attempt 1 → 1s, attempt 2 → 5s, attempt 3 → 15s if the budget ever
@@ -990,7 +1008,7 @@ export class RuntimeSessionDispatcher {
       abortReason === "automation_child_run_closed" &&
       identity.sessionKey &&
       (resolved?.session.sessionKey !== identity.sessionKey ||
-        resolved.session.currentTurnProvenance?.origin === "human")
+        (resolved.session.turnActive && resolved.session.currentTurnProvenance?.origin === "human"))
     )
       return false;
     // A reset starts a history with no cut tool call in it: a notice still waiting would describe nothing. A
@@ -1362,7 +1380,7 @@ export class RuntimeSessionDispatcher {
 
   async handlePrompt(sessionName: string, prompt: RuntimeLaunchPrompt, supplement?: string): Promise<void> {
     const key = sessionKeyForWork(sessionName);
-    if (!acceptsRunInput(key, prompt)) return;
+    if (!admitAutomationInput(key, prompt, "intake")) return;
     const run = runAtKey(key);
     if (run?.status === "open" && !humanInput(prompt)) prompt = { ...prompt, _automationChildRunId: run.id };
     // Only the dispatcher can attest inheritance. Clear producer claims before
@@ -1613,7 +1631,7 @@ export class RuntimeSessionDispatcher {
     deferredRestartMessages?: RuntimeUserMessage[],
   ): Promise<void> {
     const admissionKey = sessionKeyOverride ?? sessionKeyForWork(sessionName);
-    if (!acceptsRunInput(admissionKey, prompt)) return;
+    if (!admitAutomationInput(admissionKey, prompt, "immediate")) return;
     if (!prompt._automationChildRunId && !humanInput(prompt)) {
       const run = runAtKey(admissionKey);
       if (run?.status === "open") prompt = { ...prompt, _automationChildRunId: run.id };
@@ -2577,7 +2595,7 @@ export class RuntimeSessionDispatcher {
     let rejected = false;
     const pendingMessages: RuntimeUserMessage[] = [];
     for (const message of saved) {
-      if (!acceptsRunInput(sessionKey, message.launchPrompt)) continue;
+      if (!admitAutomationInput(sessionKey, message.launchPrompt, "restore")) continue;
       const result = this.restorePendingInput(sessionName, sessionKey, message);
       if (result === "reject") {
         rejected = true;
