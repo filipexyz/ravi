@@ -93,8 +93,6 @@ export function matchesReleasedContact(key: string, prompt: RuntimeLaunchPrompt)
   const marker = prompt[restartContact];
   if (!marker || marker.handedOff || restartContactConsumed(prompt, key) || !humanInput(prompt)) return false;
   if (prompt._workRetry && prompt._workRetry.pendingId !== marker.pendingId) return false;
-  const expected = dbGetDaemonRestartSessionSnapshot(marker.epoch, key)?.metadata?.automationChildRunId;
-  if (expected !== undefined && expected !== runAtKey(key)?.id) return false;
   return dbGetDaemonRestartPendingMessages(marker.epoch, key).some((raw) => {
     const atom = raw as RuntimeUserMessage | null;
     const saved = atom?.launchPrompt;
@@ -109,6 +107,15 @@ export function matchesReleasedContact(key: string, prompt: RuntimeLaunchPrompt)
   });
 }
 
+// Keep the check and claim on the same execution, even if retention
+// runs while the dispatcher or generator awaits preparation.
+const availableContact = `restart_epoch = ? AND session_key = ? AND json_extract(metadata_json, ?) IS NULL
+  AND (json_extract(metadata_json, '$.automationChildRunId') IS NULL OR EXISTS (
+    SELECT 1 FROM automation_child_runs r
+    WHERE r.child_session_key = daemon_restart_session_snapshots.session_key
+    AND r.id = json_extract(daemon_restart_session_snapshots.metadata_json, '$.automationChildRunId')
+  ))`;
+
 export function restartContactConsumed(message: Pick<RuntimeUserMessage, typeof restartContact>, key: string): boolean {
   const marker = message[restartContact];
   if (!marker) return false;
@@ -117,7 +124,7 @@ export function restartContactConsumed(message: Pick<RuntimeUserMessage, typeof 
   if (marker.handedOff) return false;
   return !getDb()
     .query(`SELECT 1 FROM daemon_restart_session_snapshots
-    WHERE restart_epoch = ? AND session_key = ? AND json_extract(metadata_json, ?) IS NULL`)
+    WHERE ${availableContact}`)
     .get(marker.epoch, key, marker.path);
 }
 
@@ -133,7 +140,7 @@ export function commitRestartContacts(messages: RuntimeUserMessage[], key: strin
   db.transaction(() => {
     const claim = db.query(`UPDATE daemon_restart_session_snapshots
       SET metadata_json = json_set(COALESCE(metadata_json, '{}'), ?, 1)
-      WHERE restart_epoch = ? AND session_key = ? AND json_extract(metadata_json, ?) IS NULL`);
+      WHERE ${availableContact}`);
     for (const marker of markers) {
       if (key !== marker.key || !claim.run(marker.path, marker.epoch, key, marker.path).changes)
         throw new Error("Restored contact no longer available for handoff");
@@ -152,6 +159,7 @@ export function interruptedContactAtClose(key: string, epoch: string, id?: strin
 
 export function acceptsRunInput(key: string, prompt?: Partial<RuntimeLaunchPrompt>): boolean {
   const run = runAtKey(key);
+  if (prompt?.[restartContact] && restartContactConsumed(prompt, key)) return false;
   const inherited = prompt?.[inheritedContact];
   if (
     inherited &&

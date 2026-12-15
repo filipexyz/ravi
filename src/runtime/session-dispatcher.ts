@@ -53,6 +53,7 @@ import {
 import { turnHasOpenApprovalRequest } from "./delivery-queue.js";
 import {
   scheduleWorkSuccessors,
+  isReleasedContact,
   ReleasedContactRejected,
   hasPausedWork,
   holdPausedInput,
@@ -283,14 +284,10 @@ function refreshDeferredRestart(key: string, original: RuntimeLaunchPrompt, mess
   return { prompt, messages: eligible };
 }
 
-function isReleasedContact(prompt?: RuntimeLaunchPrompt) {
-  return !!(prompt?.[restartContact] || prompt?.[inheritedContact]?.pendingId);
-}
-
 function admitAutomationInput(
   sessionKey: string,
   prompt: RuntimeLaunchPrompt | undefined,
-  stage: "intake" | "immediate" | "restore",
+  stage: "intake" | "immediate" | "restore" | "reservation",
 ) {
   if (acceptsRunInput(sessionKey, prompt)) return true;
   const run = runAtKey(sessionKey);
@@ -1868,7 +1865,10 @@ export class RuntimeSessionDispatcher {
       const next = refreshDeferredRestart(key, prompt, deferredRestartMessages);
       if (next) await this.handlePromptImmediate(sessionName, next.prompt, key, next.messages);
     };
-    prompt = this.consumeHeldSkipTurnMessages(sessionName, prompt, consumedNotes);
+    // A bound job can expire after queueing and before adapter pull.
+    // Keep independent notes for a turn that can outlive that producer.
+    if (prompt._automationChildRunId === undefined || !prompt._jobOutcome)
+      prompt = this.consumeHeldSkipTurnMessages(sessionName, prompt, consumedNotes);
     // After held `!!` text joins the turn, so the Knowledge line sits right
     // under the surface hint, above everything the model reads this turn.
     prompt = withKnowledgePreamble(prompt, { agentId: agent.id, sessionName });
@@ -2900,7 +2900,7 @@ export class RuntimeSessionDispatcher {
     const leaveReviewAttempts: Array<() => void> = [];
     try {
       prompt[bootstrapBinding]?.validate?.();
-      if (!acceptsRunInput(sessionKeyForWork(sessionName), prompt)) return;
+      if (!admitAutomationInput(sessionKeyForWork(sessionName), prompt, "reservation")) return;
       reserved = await this.reserveRuntimeSessionStart(sessionName, prompt, options);
       if (!reserved) {
         return;
@@ -2996,7 +2996,7 @@ export class RuntimeSessionDispatcher {
           prompt = restart;
         }
       }
-      if (!acceptsRunInput(sessionKeyForWork(sessionName), prompt)) return;
+      if (!admitAutomationInput(sessionKeyForWork(sessionName), prompt, "reservation")) return;
       this.inFlightStartPrompts.set(sessionName, prompt);
       await startRuntimeSession({
         sessionName,

@@ -64,3 +64,11 @@
 - Fail a restored contact claim after trace preparation with a provider-event-only fence. Check transform release, retention of the attempt for finalization, replay of the original ID and no duplicate after a successful pull.
 - Close a visible producer before its buffered job flushes. The next human turn receives the held note once without the job.
 - Remove the visible execution during release planning. The subscription drain records the refusal and a second drain starts nothing.
+
+### Upgrade and reservation checks
+
+- Reopen the synthetic database with a paused contact written in the previous format. Drain the subscription twice and replay the transport envelope. With no independent proof of inheritance, require `inherited_run_id` to remain null, the original payload to remain recorded, and zero turns.
+- With host evidence, exercise both a live queue and a hold during planning. Require one handoff under the original ID. Refuse serialized claims and explicit tasks on the closed execution.
+- Remove the execution during reservation and check that the release is recorded without handoff. Exhaust capacity once and verify that the next drain delivers the same ID once. No case may resume the closed producer.
+- Remove the execution during planning of a released snapshot contact. Require a recorded refusal and a failed final claim. With a synthetic claim failure, pause the recovery stash and drain twice before retrying the original ID.
+- Flush a buffered job before and after closure, and with an open producer. Check that the job does not consume the independent note. Inspect two human pulls for a single occurrence.

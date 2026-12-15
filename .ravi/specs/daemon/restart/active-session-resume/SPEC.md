@@ -152,3 +152,11 @@ When a plain producer closes during admission and a contact successor throws bef
 A successor that returns without taking ownership of the contact queue must leave it eligible for pool reclamation, including when the launcher handled its own failure. A transport retry still owns a thrown restart failure.
 
 A current contact with a dispatcher-inherited task remains human for cleanup and capture. An explicitly assigned task does not qualify. Closing a visible automation after capture must preserve the ordinary recovery decision for its interrupted active human turn, even without a pending input. Require the same session and recorded execution. The producer's own queued work remains ineligible.
+
+### Releasing paused contacts across an upgrade
+
+For an ordinary contact with an inherited task, the host records the execution in the nullable `work_pause_inputs.inherited_run_id` column at admission to the pause queue. It records this evidence only for the same session key. Never infer or backfill the execution from serialized prompt fields. A restored contact uses its original verified snapshot receipt.
+
+When a closed execution has an older paused contact claiming inheritance without either proof, retain its payload as `recorded` and log the refusal. Do not report acceptance or start a turn. Recheck the binding before and after slot reservation. A released contact whose execution disappears during reservation is also recorded as refused. Capacity exhaustion leaves the contact waiting for another attempt under the original ID.
+
+Revalidate the original snapshot's execution, when present, through launch and in the final handoff transaction. A stale launch must release its resources before reporting refusal. If the transaction fails, restore the previous client IDs so a pause during cleanup can release an unattempted input. Keep independent held notes out of run-bound job outcomes even while the producer is open. The next eligible turn receives them once.

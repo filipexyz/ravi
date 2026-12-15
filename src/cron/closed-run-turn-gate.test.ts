@@ -1008,55 +1008,63 @@ describe("admission follows execution identity through asynchronous boundaries",
     expect(events).toEqual(["nak", "ack", "ack", "ack"]);
   });
 
-  it("keeps a human note when a debounced job closes before flush", async () => {
-    const run = fixture("debounce-note", true);
-    const name = run.childSessionName;
-    const { dispatcher, starts } = observeStarts();
-    const config = configStore.getConfig();
-    spyOn(configStore, "getConfig").mockReturnValue({
-      ...config,
-      agents: { ...config.agents, main: { ...config.agents.main, debounceMs: 60000, groupDebounceMs: 60000 } },
-    } as never);
-    dispatcher.streamingSessions.set(name, busyRunSession({ sessionKey: run.childSessionKey, pendingMessages: [] }));
-    await dispatcher.handlePrompt(name, {
-      prompt: "obsolete outcome",
-      _jobOutcome: { jobId: "note-job", status: "succeeded" },
+  for (const timing of ["before flush", "after flush", "still open"] as const) {
+    it("keeps a human note separate from a debounced job, producer " + timing, async () => {
+      const run = fixture("debounce-note-" + timing.replace(" ", "-"), true);
+      const name = run.childSessionName;
+      const { dispatcher, starts } = observeStarts();
+      const config = configStore.getConfig();
+      spyOn(configStore, "getConfig").mockReturnValue({
+        ...config,
+        agents: { ...config.agents, main: { ...config.agents.main, debounceMs: 60000, groupDebounceMs: 60000 } },
+      } as never);
+      dispatcher.streamingSessions.set(name, busyRunSession({ sessionKey: run.childSessionKey, pendingMessages: [] }));
+      await dispatcher.handlePrompt(name, {
+        prompt: "obsolete outcome",
+        _jobOutcome: { jobId: "note-job", status: "succeeded" },
+      });
+      await dispatcher.handlePrompt(name, { prompt: "human note", source: person, _skipTurn: true });
+      expect(dispatcher.debounceStates.get(name)?.messages).toHaveLength(1);
+      if (timing === "before flush") await closeChildRun(run, null);
+      await dispatcher.flushDebounce(name);
+      expect(starts).not.toHaveBeenCalled();
+      if (timing !== "before flush") {
+        const job = dispatcher.streamingSessions.get(name)!.pendingMessages;
+        expect(job).toHaveLength(1);
+        expect(JSON.stringify(job[0]!.message.content)).toContain("obsolete outcome");
+        expect(JSON.stringify(job[0]!.message.content)).not.toContain("human note");
+      }
+      if (timing === "after flush") await closeChildRun(run, null);
+      dispatcher.streamingSessions.delete(name);
+      await dispatcher.handlePrompt(name, { prompt: "continue", source: person });
+      await dispatcher.handlePrompt(name, { prompt: "another turn", source: person });
+      expect(starts).toHaveBeenCalledTimes(2);
+      const { createRuntimeMessageGenerator } = await import("../runtime/delivery-queue.js");
+      // The persisted user text excludes held notes. Check the actual adapter inputs.
+      for (const [index, [, prompt]] of starts.mock.calls.entries()) {
+        const live = busyRunSession({
+          sessionKey: run.childSessionKey,
+          pendingMessages: [createQueuedRuntimeUserMessage(prompt)],
+          turnActive: false,
+        });
+        const generator = createRuntimeMessageGenerator({
+          sessionName: name,
+          session: live,
+          stashedMessages: dispatcher.stashedMessages,
+          traceTurnStart: async () => undefined,
+        });
+        const pull = await generator.next();
+        expect(pull.done).toBe(false);
+        const content = JSON.stringify(pull.value);
+        expect(content).toContain(index === 0 ? "continue" : "another turn");
+        expect(content.match(/human note/g) ?? []).toHaveLength(index === 0 ? 1 : 0);
+        expect(content).not.toContain("obsolete outcome");
+        live.done = true;
+        live.onTurnComplete?.();
+        expect((await generator.next()).done).toBe(true);
+      }
     });
-    await dispatcher.handlePrompt(name, { prompt: "human note", source: person, _skipTurn: true });
-    expect(dispatcher.debounceStates.get(name)?.messages).toHaveLength(1);
-    await closeChildRun(run, null);
-    await dispatcher.flushDebounce(name);
-    expect(starts).not.toHaveBeenCalled();
-    dispatcher.streamingSessions.delete(name);
-    await dispatcher.handlePrompt(name, { prompt: "continue", source: person });
-    await dispatcher.handlePrompt(name, { prompt: "another turn", source: person });
-    expect(starts).toHaveBeenCalledTimes(2);
-    const { createRuntimeMessageGenerator } = await import("../runtime/delivery-queue.js");
-    // The persisted user text excludes held notes. Check the actual adapter inputs.
-    for (const [index, [, prompt]] of starts.mock.calls.entries()) {
-      const live = busyRunSession({
-        sessionKey: run.childSessionKey,
-        pendingMessages: [createQueuedRuntimeUserMessage(prompt)],
-        turnActive: false,
-      });
-      const generator = createRuntimeMessageGenerator({
-        sessionName: name,
-        session: live,
-        stashedMessages: dispatcher.stashedMessages,
-        traceTurnStart: async () => undefined,
-      });
-      const pull = await generator.next();
-      expect(pull.done).toBe(false);
-      const content = JSON.stringify(pull.value);
-      expect(content).toContain(index === 0 ? "continue" : "another turn");
-      expect(content.match(/human note/g) ?? []).toHaveLength(index === 0 ? 1 : 0);
-      expect(content).not.toContain("obsolete outcome");
-      live.done = true;
-      live.onTurnComplete?.();
-      expect((await generator.next()).done).toBe(true);
-    }
-  });
-
+  }
   for (const stage of ["planning", "live", "pruned", "old", "reservation", "capacity"] as const) {
     const title =
       stage === "old"
@@ -1166,6 +1174,7 @@ describe("admission follows execution identity through asynchronous boundaries",
           _inheritedTaskBarrierTaskId: "ordinary-task",
         });
         getDb().query("DELETE FROM work_pause_inputs WHERE receipt=?").run(receipts[0]!);
+        getDb().exec("ALTER TABLE work_pause_inputs DROP COLUMN inherited_run_id");
         getDb()
           .query(`INSERT INTO work_pause_inputs(receipt,pause_id,session_key,payload,state,admitted,session_created_at)
           VALUES(?,?,?,?,'waiting',1,(SELECT created_at FROM sessions WHERE session_key=?))`)
@@ -1176,6 +1185,9 @@ describe("admission follows execution identity through asynchronous boundaries",
       closeSessionStore();
       closeRouterDb();
       expect(payload()).toBe(saved);
+      expect(getDb().query("SELECT inherited_run_id FROM work_pause_inputs WHERE receipt=?").get(receipts[0]!)).toEqual(
+        { inherited_run_id: stage === "old" ? null : run.id },
+      );
       expect(held()).toEqual({ state: "waiting", task: "ordinary-task", restart: null });
       const pool = dispatcher as unknown as {
         reserveRuntimeSessionStart(name: string, prompt: Prompt): Promise<boolean>;
@@ -1193,7 +1205,6 @@ describe("admission follows execution identity through asynchronous boundaries",
               reserved: 0,
               max: 1,
               backgroundLimit: 0,
-              interactiveReserved: 0,
               queuePosition: null,
               occupants: [],
             });
@@ -1411,7 +1422,7 @@ describe("admission follows execution identity through asynchronous boundaries",
     expect(getChildRun(run.id)?.status).toBe("closed");
   });
 
-  for (const mode of ["debounce", "no-agent"] as const) {
+  for (const mode of ["debounce", "no-agent", "removed"] as const) {
     it("settles released contacts through the subscription with " + mode, async () => {
       const { run, dispatcher, name, contact, dispatch, subscription, snapshot } = await mixedContactWake(
         "release-" + mode,
@@ -1438,6 +1449,11 @@ describe("admission follows execution identity through asynchronous boundaries",
           ...config,
           agents: { ...config.agents, main: { ...config.agents.main, debounceMs: 60000, groupDebounceMs: 60000 } },
         } as never);
+      } else if (mode === "removed") {
+        spyOn(planning, "planRuntimeModelBrokerRoute").mockImplementationOnce(async () => {
+          getDb().query("DELETE FROM automation_child_runs WHERE id=?").run(run.id);
+          return undefined;
+        });
       } else {
         spyOn(configStore, "getConfig").mockReturnValue({ ...config, agents: {}, defaultAgent: "missing" });
       }
@@ -1463,8 +1479,14 @@ describe("admission follows execution identity through asynchronous boundaries",
           .all(key, contact.pendingId!),
       ).toEqual([{ state: mode === "debounce" ? "accepted" : "recorded" }]);
       bindRestartContact(contact, key, snapshot.restartEpoch);
-      expect(restartContactConsumed(contact, key)).toBe(false);
-      expect(getChildRun(run.id)?.status).toBe("closed");
+      if (mode === "removed") {
+        expect(getChildRun(run.id)?.status).toBeUndefined();
+        const { commitRestartContacts } = await import("../automation/run-admission.js");
+        expect(() => commitRestartContacts([contact], key)).toThrow("no longer available");
+      } else {
+        expect(restartContactConsumed(contact, key)).toBe(false);
+        expect(getChildRun(run.id)?.status).toBe("closed");
+      }
     });
   }
 
@@ -1481,6 +1503,7 @@ describe("admission follows execution identity through asynchronous boundaries",
         source: person,
         taskBarrierTaskId: "bound-task",
         _inheritedTaskBarrierTaskId: "bound-task",
+        savedRestartContact: { epoch: "external", pendingId: "wire-id" },
         savedInheritedContact: {
           key,
           runId: run.id,
@@ -1497,7 +1520,13 @@ describe("admission follows execution identity through asynchronous boundaries",
       attempts++;
       await dispatcher.handlePrompt(target, prompt);
     });
-    expect(attempts).toBe(2);
+    // Both serialized claims are now refused at the ledger, before intake.
+    expect(attempts).toBe(0);
+    const { getDb } = await import("../router/router-db.js");
+    expect(getDb().query("SELECT state,inherited_run_id FROM work_pause_inputs WHERE session_key=?").all(key)).toEqual([
+      { state: "recorded", inherited_run_id: null },
+      { state: "recorded", inherited_run_id: null },
+    ]);
     expect(starts).not.toHaveBeenCalled();
     expect(getChildRun(run.id)?.status).toBe("closed");
   });
@@ -1520,7 +1549,7 @@ describe("admission follows execution identity through asynchronous boundaries",
     expect(getChildRun(run.id)?.status).toBe("closed");
   });
 
-  for (const stage of ["pause", "recapture", "claim error"] as const) {
+  for (const stage of ["pause", "recapture", "claim error", "claim error then pause"] as const) {
     it("a contact keeps its original handoff receipt through " + stage, async () => {
       const { run, dispatcher, name, contact, dispatch, ids } = await mixedContactWake(
         "receipt-" + stage.replace(" ", "-"),
@@ -1556,7 +1585,7 @@ describe("admission follows execution identity through asynchronous boundaries",
         session: live,
         stashedMessages: dispatcher.stashedMessages,
         traceTurnStart: async () =>
-          stage === "claim error"
+          stage.startsWith("claim error")
             ? {
                 turnId: "claim-turn",
                 startedAt: Date.now(),
@@ -1576,7 +1605,7 @@ describe("admission follows execution identity through asynchronous boundaries",
           },
         }),
       });
-      if (stage === "claim error") {
+      if (stage.startsWith("claim error")) {
         const { getDb } = await import("../router/router-db.js");
         getDb().exec(
           "CREATE TEMP TRIGGER fail_claim BEFORE UPDATE OF metadata_json ON daemon_restart_session_snapshots BEGIN SELECT RAISE(ABORT,'synthetic claim failed'); END",
@@ -1596,6 +1625,21 @@ describe("admission follows execution identity through asynchronous boundaries",
         const recovered = getCrashRecoveryReplayablePendingRuntimeMessages(live);
         expect(recovered.map((m) => m.pendingId)).toEqual([contact.pendingId]);
         const retry = busyRunSession({ sessionKey: key, pendingMessages: recovered, turnActive: false });
+        if (stage === "claim error then pause") {
+          const { applyWorkControl, drainReleasedWork } = await import("../runtime/work-pause.js");
+          dispatcher.stashedMessages.set(name, recovered);
+          const pause = applyWorkControl(key, "owner", "pause", "!pause");
+          dispatcher.stopPausedWork([key]);
+          expect(ids()).toEqual([]);
+          retry.pendingMessages = [];
+          starts.mockImplementation(async (_target, prompt) => {
+            retry.pendingMessages.push(createQueuedRuntimeUserMessage(prompt));
+          });
+          applyWorkControl(key, "owner", "resume", "!resume " + pause.id);
+          for (let i = 0; i < 2; i++)
+            await drainReleasedWork((target, prompt) => dispatcher.handlePrompt(target, prompt));
+          expect(retry.pendingMessages.map((m) => m.pendingId)).toEqual([contact.pendingId]);
+        }
         const next = createRuntimeMessageGenerator({
           sessionName: name,
           session: retry,

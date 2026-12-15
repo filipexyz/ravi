@@ -1,6 +1,13 @@
 import { claimQuotaSwitch, markQuotaHeld } from "./credential-episode.js";
 import { isCurrentTaskDispatch } from "../tasks/dispatch-validity.js";
-import { holdPausedAtom, holdPausedInput, scheduleWorkSuccessors, sessionKeyForWork } from "./work-pause.js";
+import {
+  holdPausedAtom,
+  holdPausedInput,
+  scheduleWorkSuccessors,
+  sessionKeyForWork,
+  isReleasedContact,
+  ReleasedContactRejected,
+} from "./work-pause.js";
 import { runWithContext } from "../cli/context.js";
 import { saveMessage } from "../db.js";
 import { nats } from "../nats.js";
@@ -245,7 +252,10 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
   const runId = createSessionTraceRunId();
   const resumeStashedMessages = prompt._resumeStashedMessages === true;
 
-  if (!acceptsRunInput(sessionKeyForWork(sessionName), prompt)) return;
+  const rejectReleasedContact = () => {
+    if (isReleasedContact(prompt)) throw new ReleasedContactRejected("Contact admission refused during launch");
+  };
+  if (!acceptsRunInput(sessionKeyForWork(sessionName), prompt)) return rejectReleasedContact();
   const sessionIdentity = resolveRuntimeSessionIdentity({ sessionName, prompt });
   if (!sessionIdentity) {
     // The agent disappeared between dispatch and launch. Permanent, so record
@@ -283,6 +293,8 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
   let resolvedSession;
   try {
     if (!acceptsRunInput(sessionIdentity.dbSessionKey, prompt)) {
+      // A thrown refusal releases the plan in the catch below.
+      rejectReleasedContact();
       if (modelBrokerPlanClaim)
         await abandonClaimedRuntimeModelBrokerPlan(modelBrokerPlanClaim, "provider_resolution_failed");
       return;
@@ -578,6 +590,7 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
             ? "task assignment expired before start"
             : "work paused before start",
       );
+      if (staleRun || staleTask) rejectReleasedContact();
       return;
     }
     prompt[bootstrapBinding]?.validate?.();
@@ -668,6 +681,8 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
         runtimeTree?.release("runtime_ended");
       });
   } catch (err) {
+    // Stale starts have already released the runtime and attempt above.
+    if (err instanceof ReleasedContactRejected) throw err;
     if (modelBrokerPlanClaim && !modelBrokerPlanHandedToBuilder) {
       await abandonClaimedRuntimeModelBrokerPlan(modelBrokerPlanClaim, "runtime_preparation_failed").catch(
         () => undefined,

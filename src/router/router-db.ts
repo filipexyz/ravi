@@ -1758,6 +1758,7 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
     CREATE TABLE IF NOT EXISTS work_control_receipts (receipt TEXT PRIMARY KEY, result TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS work_pause_inputs (
       receipt TEXT PRIMARY KEY, pause_id TEXT REFERENCES work_pauses(id), session_key TEXT NOT NULL,
+      inherited_run_id TEXT,
       session_created_at INTEGER, payload TEXT NOT NULL, admitted INTEGER NOT NULL, state TEXT NOT NULL
         CHECK(state IN ('waiting','recorded','claimed','accepted'))
     );
@@ -3910,6 +3911,9 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
     log.info("Added on_error column to triggers table");
   }
   migrateDecisions(db);
+  // Old pause payloads contain unverified prompt fields. Leave the execution
+  // null on upgrade so only a host-attested binding can survive release.
+  ensureColumn(db, "work_pause_inputs", "inherited_run_id", "TEXT");
   // Additive and nullable: the PR fingerprint a wait notice told the parent, and when that PR was last read,
   // so a wait already told is told again when its PR changes (conflict, new head) instead of never.
   ensureColumn(db, "slack_thread_wait_watch", "informed_state", "TEXT");

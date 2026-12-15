@@ -1396,6 +1396,9 @@ export async function* createRuntimeMessageGenerator({
       ? (deliverable[0]?.clientMessageId ?? `ravi:${randomUUID()}`)
       : `ravi:${randomUUID()}`;
     const terminalReplayAllowed = deliverable.every((message) => message.terminalReplayAllowed !== false);
+    const previousClientIds = deliverable.some((message) => message[restartContact])
+      ? deliverable.map((message) => message.clientMessageId)
+      : undefined;
     for (const message of deliverable) {
       message.clientMessageId = clientMessageId;
     }
@@ -1698,6 +1701,11 @@ export async function* createRuntimeMessageGenerator({
         // Nothing reached the adapter. Keep the durable attempt attached for
         // terminalization, but let pre-yield recovery carry the whole queue.
         session.durableTurnPreparationFailed = true;
+        // A new provisional ID would make a pause during cleanup mistake
+        // this unyielded cohort for a completed attempt.
+        if (previousClientIds) {
+          for (const [i, message] of deliverable.entries()) message.clientMessageId = previousClientIds[i];
+        }
         session.turnActive = false;
         session.currentTurnPendingIds = undefined;
         session.onTurnComplete = null;
