@@ -156,7 +156,7 @@ const { configStore } = await import("../config-store.js");
 const { dbListEligibleDaemonRestartSessionSnapshots, dbUpsertDaemonRestartEpoch, dbGetDaemonRestartPendingMessages } =
   await import("../router/router-db.js");
 const { deliverDaemonRestartSessionEvent } = await import("../runtime/daemon-restart-resume.js");
-const { createQueuedRuntimeUserMessage } = await import("../runtime/delivery-queue.js");
+const { createQueuedRuntimeUserMessage, createRuntimeMessageGenerator } = await import("../runtime/delivery-queue.js");
 const { RuntimeSessionDispatcher } = await import("../runtime/session-dispatcher.js");
 const CLOSED_MODES = ["queued", "empty", "late", "stashOnly", "debounce"] as const;
 const OPEN_MODES = ["live", "liveCron", "manual", "channel"] as const;
@@ -184,6 +184,7 @@ async function scenario(mode: Mode, options: { stashAfterClose?: boolean } = {})
     const runner = new CronRunner();
     await runner.triggerJob(cron.id);
     const fire = runDispatch(cron.id);
+    expect(fire.payload._automationChildRunId).toBe(fire.runId);
     const row = getChildRun(fire.runId)!;
     const name =
       mode === "channel"
@@ -400,16 +401,35 @@ describe("admission follows execution identity through asynchronous boundaries",
 
   it("26 closed before snapshot, 32 late outcomes on 17 runs and 9 original prompts, plus an authorized trigger", async () => {
     const { dispatcher, starts } = observeStarts();
+    const runs = [];
     for (let i = 0; i < 26; i++) {
       const run = fixture("boot-" + i);
+      runs.push(run);
       const pending =
         i < 17
-          ? Array.from({ length: i < 15 ? 2 : 1 }, (_, j) => jobNotice("[System] Job " + i + "-" + j + " terminou"))
-          : [jobNotice("original cron prompt")];
+          ? Array.from({ length: i < 15 ? 2 : 1 }, (_, j) =>
+              createQueuedRuntimeUserMessage({
+                prompt: "job completed",
+                _jobOutcome: { jobId: "job-" + i + "-" + j, status: "succeeded" },
+              }),
+            )
+          : [
+              createQueuedRuntimeUserMessage({
+                prompt: "original cron prompt",
+                _cron: true,
+                _cronRunId: run.id,
+                _jobId: run.originId,
+              }),
+            ];
       dispatcher.stashedMessages.set(run.childSessionName, pending);
-      await closeChildRun(run, i < 17 ? null : { kind: "error", text: "ENOTFOUND" });
     }
-    expect([...dispatcher.stashedMessages.values()].flat()).toHaveLength(41);
+    const before = capture(dispatcher, "before-close");
+    expect(before).toHaveLength(26);
+    expect(before.reduce((total, snapshot) => total + snapshot.pendingMessageCount, 0)).toBe(41);
+    for (const [i, run] of runs.entries())
+      await closeChildRun(run, i < 17 ? null : { kind: "error", text: "ENOTFOUND" });
+    for (const entry of before) expect((await deliver(entry, dispatcher)).status).toBe("skipped_closed_run");
+    expect(starts).not.toHaveBeenCalled();
     expect(capture(dispatcher, "closed-only")).toHaveLength(0);
     const open = fixture("open", false, "trigger");
     dispatcher.stashedMessages.set(open.childSessionName, [jobNotice("authorized")]);
@@ -478,6 +498,41 @@ describe("admission follows execution identity through asynchronous boundaries",
     );
 
   for (const closed of [true, false]) {
+    it("live handoff after trace preparation, closed=" + closed, async () => {
+      const run = fixture("live-handoff");
+      const session = busyRunSession({
+        sessionKey: run.childSessionKey,
+        turnActive: false,
+        pendingMessages: [jobNotice("live input")],
+      });
+      const sealed = mock(async () => {});
+      const generator = createRuntimeMessageGenerator({
+        sessionName: run.childSessionName,
+        session,
+        stashedMessages: new Map(),
+        traceTurnStart: async () => {
+          session.currentCrashRecoveryAttemptId = "synthetic-attempt";
+          if (closed) await closeChildRun(run, null);
+          return undefined;
+        },
+        onBootstrapCancelled: sealed,
+      });
+      try {
+        const result = await generator.next();
+        expect(result.done).toBe(closed);
+        if (closed) {
+          expect(sealed).toHaveBeenCalledWith("synthetic-attempt", "automation_child_run_closed");
+          expect(session.pendingMessages).toHaveLength(0);
+        } else {
+          expect(result.value?.message.content).toBe("live input");
+          expect(sealed).not.toHaveBeenCalled();
+        }
+      } finally {
+        session.done = true;
+        session.onTurnComplete?.();
+        await generator.return(undefined);
+      }
+    });
     it("broker preflight yields before start, closed=" + closed, async () => {
       const run = fixture("preflight");
       const { dispatcher, starts } = observeStarts();

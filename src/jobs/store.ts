@@ -85,7 +85,7 @@ export function dbCreateJob(input: JobCreateInput): JobRecord {
                          notified_at, started_at, finished_at, created_at, updated_at, child_run_id)
        VALUES (?, ?, ?, ?, ?, 'pending', NULL, NULL, NULL, ?, ?, NULL, NULL, NULL, ?, ?,
          (SELECT r.id FROM automation_child_runs r JOIN sessions s ON s.session_key=r.child_session_key
-          WHERE s.name=? AND r.status='open'))`,
+          WHERE s.name=? AND (r.status='open' OR r.surface='headless')))`,
     )
     .run(
       id,

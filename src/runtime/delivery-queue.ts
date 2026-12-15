@@ -1072,7 +1072,7 @@ export interface RuntimeMessageGeneratorOptions {
   onCapacityRetryCancelled?: (input: { deliverableMessages: RuntimeUserMessage[] }) => void | Promise<void>;
   onBootstrapCancelled?: (
     attemptId: string,
-    reason: CancelledBootstrapInput["reason"] | "bound_notes_changed",
+    reason: CancelledBootstrapInput["reason"] | "bound_notes_changed" | "automation_child_run_closed",
   ) => void | Promise<void>;
   onSteeringFold?: (older: RuntimeUserMessage[]) => void | Promise<void>;
   beforeTurnStart?: (input: { deliverableMessages: RuntimeUserMessage[]; combinedPrompt: string }) => void;
@@ -1536,10 +1536,13 @@ export async function* createRuntimeMessageGenerator({
         }
       }
       // The transform, durable trace and restored capacity wait all yield. Recheck every atom at handoff.
+      const expiredInputs = new Set(
+        deliverable.filter((message) => !acceptsRunInput(session.sessionKey ?? sessionName, message.launchPrompt)),
+      );
       const held = new Set(
         deliverable.filter(
           (message) =>
-            !acceptsRunInput(session.sessionKey ?? sessionName, message.launchPrompt) ||
+            expiredInputs.has(message) ||
             !isCurrentTaskDispatch(session.sessionKey, message.launchPrompt) ||
             holdPausedAtom(session.sessionKey, message),
         ),
@@ -1549,10 +1552,20 @@ export async function* createRuntimeMessageGenerator({
         session.pendingMessages = session.pendingMessages.filter((message) => !held.has(message));
         session.pendingCapacityRetry = undefined;
         session.capacityRetrySnapshotSaved = false;
-        settlePromptTransform(sessionName, promptTransform, "release", "work paused");
+        settlePromptTransform(
+          sessionName,
+          promptTransform,
+          "release",
+          expiredInputs.size ? "automation child run closed" : "work paused",
+        );
         endTurn();
         session.turnActive = false;
         session.onTurnComplete = null;
+        // A close during trace preparation can leave a durable attempt even
+        // though no input reached the provider. Seal only this attempt.
+        if (expiredInputs.size && !session.done && session.currentCrashRecoveryAttemptId && onBootstrapCancelled) {
+          await onBootstrapCancelled(session.currentCrashRecoveryAttemptId, "automation_child_run_closed");
+        }
         return;
       }
       if (restoredRetry) {

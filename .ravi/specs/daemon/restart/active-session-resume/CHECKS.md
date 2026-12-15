@@ -41,3 +41,4 @@
 - In src/cron/closed-run-turn-gate.test.ts, 17 closed sessions holding 32 job notices plus nine closed sessions holding original prompts produce zero snapshots. Adding an open trigger preserves one eligible session and one start.
 - Close after capture and after publication independently. Neither a stored snapshot nor an in-transit wake may start another turn. Suspend broker planning through closure. Compare task.done release and credential availability before and after close against open controls.
 - A contact in a visible conversation starts normally. A second contact queued during start survives a snapshot alongside an obsolete automation message. Only the contact reaches the replacement dispatcher.
+- Close during asynchronous live trace preparation. The generator must return without yielding, seal the unused attempt, and still deliver in the open control.
