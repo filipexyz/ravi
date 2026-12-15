@@ -774,7 +774,7 @@ function confirmedPublishResult(
  * checking bounded backlog candidates outside the due batch as well.
  * Suppression is rechecked around publishing, but this is not a publisher lock:
  * competing calls can overlap. `attempted` counts selected candidates, including
- * ones later skipped as suppressed, rather than actual publisher invocations.
+ * ones later skipped because they were suppressed or superseded.
  */
 export async function reconcileDueChannelOutboundPublishes(
   options: {
@@ -848,9 +848,10 @@ export async function reconcileDueChannelOutboundPublishes(
 
   for (const record of candidates) {
     try {
-      // A consumer may have terminally suppressed a previously published copy
-      // while this reconciler held an older pending snapshot.
-      if (store.get(record.idempotencyKey)?.status === "suppressed") continue;
+      // A due candidate can become eligible and be superseded by the backlog
+      // scan after selection. Its old snapshot must not cause a second send.
+      const current = store.get(record.idempotencyKey);
+      if (current?.status === "suppressed" || current?.supersededBy) continue;
       if (obsoleteDecisionPublication(record.job)) {
         store.markSuppressed(record.idempotencyKey, "obsolete_decision_publication", now());
         continue;
