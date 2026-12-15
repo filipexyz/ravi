@@ -101,6 +101,7 @@ import {
   getSlackThreadLifecycle,
   markSlackThreadRootDelivered,
 } from "./thread-lifecycle-store.js";
+import { encodeSlackBackendConversationId, decodeSlackBackendConversationId } from "./backend-conversation-id.js";
 import { SlackGatewayModeService } from "./gateway-mode.js";
 import { addOpsHomeRecipient } from "./ops-home.js";
 import { readOwnerHomeTab, writeOwnerHomeTab } from "../../ops/owner-home.js";
@@ -6435,6 +6436,22 @@ describe("Slack inbound envelope write retry", () => {
 
 describe("Slack inbound content fidelity roundtrip", () => {
   const fullText = "<@ULOCAL1>, teste com 5, numerado.\n\n1. Alfa\n2. Beta\n3. Gama\n4. Delta\n5. Epsilon";
+
+  it("round-trips only the outbound destination for root and threaded receipt identity", async () => {
+    const message = await normalizeContentEnvelope(contentEnvelope("Receipt identity", [], false));
+    if (!message) throw new Error("Missing normalized destination fixture");
+    const threadTs = "1730000000.000099";
+    const thread = { inboundThreadTs: threadTs, routeThreadTs: threadTs };
+    const root = encodeSlackBackendConversationId({ ...message, thread });
+    const reply = encodeSlackBackendConversationId({ ...message, thread: { ...thread, outboundThreadTs: threadTs } });
+    expect(root).toBe("CTEST1");
+    expect(reply).toBe("CTEST1~1730000000.000099");
+    expect(decodeSlackBackendConversationId(root)).toEqual({ channelId: "CTEST1" });
+    expect(decodeSlackBackendConversationId(reply)).toEqual({ channelId: "CTEST1", threadTs });
+    for (const invalid of ["~1730000000.000099", "CTEST1~", reply + "~extra"]) {
+      expect(() => decodeSlackBackendConversationId(invalid)).toThrow("invalid_slack_backend_conversation");
+    }
+  });
 
   it("preserves a bot's full response through real Markdown egress and message normalization", async () => {
     const posts: Array<{ text: string; blocks?: readonly unknown[] }> = [];
