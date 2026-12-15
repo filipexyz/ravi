@@ -736,6 +736,7 @@ describe("channel outbound publish outbox coalescing", () => {
         ('three','wait','done',1,5000,'z'), ('four','wait','expired',0,1100,'z');
     `);
     const before = getChannelOutboundPublishJob("y");
+    if (!before) throw new Error("Missing self-supersession fixture");
     expect(markChannelOutboundPublishJobSuperseded("y", "y", 1100)).toEqual(before);
     expect(getChannelOutboundPublishJob("y")?.status).toBe("pending");
     markChannelOutboundPublishJobPublished("x", 1100);

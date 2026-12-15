@@ -266,7 +266,7 @@ import {
   getSlackAutomaticOutputDecision,
   reserveSlackAutomaticOutput,
 } from "../channels/slack/automatic-output-circuit.js";
-import { decodeSlackBackendConversationId } from "../channels/slack/socket-mode.js";
+import { decodeSlackBackendConversationId } from "../channels/slack/backend-conversation-id.js";
 
 function final(text = "Recovered complete answer"): RuntimeEvent {
   return { type: "assistant.message", text, metadata: { item: { id: "final", phase: "final_answer" } } };
