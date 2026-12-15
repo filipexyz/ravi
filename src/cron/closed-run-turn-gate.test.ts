@@ -1008,6 +1008,135 @@ describe("admission follows execution identity through asynchronous boundaries",
     expect(events).toEqual(["nak", "ack", "ack", "ack"]);
   });
 
+  for (const stage of ["planning", "live"] as const) {
+    it("releases an ordinary inherited contact once through the subscription after pause during " + stage, async () => {
+      const run = fixture("ordinary-hold-" + stage, true);
+      await closeChildRun(run, null);
+      const key = run.childSessionKey;
+      const name = run.childSessionName;
+      const dispatcher = createDispatcher();
+      const { RuntimePromptSubscription } = await import("../runtime/prompt-subscription.js");
+      const { applyWorkControl } = await import("../runtime/work-pause.js");
+      const { createRuntimeMessageGenerator } = await import("../runtime/delivery-queue.js");
+      const { getDb } = await import("../router/router-db.js");
+      const tasks = await import("../runtime/task-runtime-context.js");
+      const { restartContact } = await import("../runtime/message-types.js");
+      type Prompt = Parameters<typeof dispatcher.handlePrompt>[1];
+      const input: Prompt = { prompt: "ordinary contact", source: person, deliveryBarrier: "after_response" };
+      const events: string[] = [];
+      const receipts: string[] = [];
+      const sub = new RuntimePromptSubscription({
+        isRunning: () => true,
+        canAcceptPrompt: () => true,
+        getStreamingSessionCount: () => dispatcher.streamingSessions.size,
+        markConsumerReady: () => {},
+        startCapacityRetryDelaysMs: [],
+        retainedStartResumeIntervalMs: 0,
+        handlePrompt: async (target, prompt, receipt, supplement) => {
+          if (receipt) receipts.push(receipt);
+          return dispatcher.handlePrompt(target, receipt ? { ...prompt, _workReceipt: receipt } : prompt, supplement);
+        },
+      }) as unknown as {
+        dispatchPrompt(name: string, prompt: Prompt, msg: unknown): Promise<void>;
+        drainReleased(): void;
+        runInSessionLane(name: string, work: () => Promise<void>): Promise<void>;
+      };
+      const dispatch = (payload: Prompt = input, seq = 1) =>
+        sub.dispatchPrompt(name, structuredClone(payload), {
+          info: { stream: "ordinary", streamSequence: seq, timestampNanos: seq },
+          subject: "ravi.session." + name + ".prompt",
+          ack: () => events.push("ack"),
+          nak: () => events.push("nak"),
+          working: () => {},
+        });
+      // Wait behind the real drain lane, including the dispatcher's intake.
+      const drain = async () => {
+        sub.drainReleased();
+        await sub.runInSessionLane(name, async () => {});
+      };
+      const live = busyRunSession({ sessionKey: key, pendingMessages: [], turnActive: false });
+      const starts = spyOn(dispatcher, "startStreamingSession").mockImplementation(async (_target, prompt) => {
+        dispatcher.streamingSessions.set(name, live);
+        live.pendingMessages.push(createQueuedRuntimeUserMessage(prompt));
+      });
+      const inherit = spyOn(tasks, "resolveInheritedTaskBindingTaskId").mockReturnValueOnce("ordinary-task");
+      const pause = () => applyWorkControl(key, "owner", "pause", "!pause").id;
+      let pauseId: string | undefined;
+      const plan = spyOn(planning, "planRuntimeModelBrokerRoute").mockResolvedValue(undefined);
+      if (stage === "planning")
+        plan.mockImplementationOnce(async () => {
+          pauseId = pause();
+          return undefined;
+        });
+      await dispatch();
+      expect(events).toEqual(["ack"]);
+      expect(inherit).toHaveBeenCalled();
+      expect(receipts).toHaveLength(1);
+      // Before queue allocation the transport receipt is the only assigned ID.
+      let expectedId = receipts[0]!;
+      if (stage === "live") {
+        const queued = live.pendingMessages[0]!;
+        expect(queued.launchPrompt?._inheritedTaskBarrierTaskId).toBe("ordinary-task");
+        expect(queued[restartContact]).toBeUndefined();
+        expectedId = queued.pendingId!;
+        pauseId = pause();
+        dispatcher.stopPausedWork([key]);
+        dispatcher.streamingSessions.delete(name);
+      }
+      expect(pauseId).toBeTruthy();
+      expect(live.pendingMessages).toHaveLength(0);
+      starts.mockClear();
+      const held = () =>
+        getDb()
+          .query(
+            "SELECT state, json_extract(payload,'$._inheritedTaskBarrierTaskId') AS task, json_extract(payload,'$.savedRestartContact') AS restart FROM work_pause_inputs WHERE session_key=? AND receipt=?",
+          )
+          .get(key, receipts[0]!);
+      expect(held()).toEqual({ state: "waiting", task: "ordinary-task", restart: null });
+      expect(applyWorkControl(key, "owner", "resume", "!resume " + pauseId).resumed).toBe(true);
+      await drain();
+      expect({ held: held(), ids: live.pendingMessages.map((m) => m.pendingId) }).toEqual({
+        held: { state: "accepted", task: "ordinary-task", restart: null },
+        ids: [expectedId],
+      });
+      const restored = live.pendingMessages[0]!;
+      expect(restored[restartContact]).toBeUndefined();
+      expect(restored.launchPrompt?._automationChildRunId).toBeUndefined();
+      expect(restored.launchPrompt?.source?.contactId).toBe(person.contactId);
+      expect(restored.launchPrompt?.taskBarrierTaskId).toBe("ordinary-task");
+      expect(restored.launchPrompt?._inheritedTaskBarrierTaskId).toBe("ordinary-task");
+      const generator = createRuntimeMessageGenerator({
+        sessionName: name,
+        session: live,
+        stashedMessages: dispatcher.stashedMessages,
+        traceTurnStart: async () => undefined,
+      });
+      const pull = await generator.next();
+      expect(pull.done).toBe(false);
+      expect(JSON.stringify(pull.value)).toContain("ordinary contact");
+      expect(live.currentTurnPendingIds).toEqual([expectedId]);
+      live.done = true;
+      live.onTurnComplete?.();
+      expect((await generator.next()).done).toBe(true);
+      live.done = false;
+      live.turnActive = false;
+      await drain();
+      await dispatch();
+      expect(events).toEqual(["ack", "ack"]);
+      expect(receipts).toHaveLength(1);
+      await dispatch({ ...input, taskBarrierTaskId: "ordinary-task" }, 2);
+      await dispatch({ ...input, taskBarrierTaskId: "ordinary-task", _inheritedTaskBarrierTaskId: "ordinary-task" }, 3);
+      await dispatch(
+        { prompt: "old job", _automationChildRunId: run.id, _jobOutcome: { jobId: "old", status: "succeeded" } },
+        4,
+      );
+      expect(starts).toHaveBeenCalledTimes(1);
+      expect(live.pendingMessages).toHaveLength(0);
+      expect(dispatcher.stashedMessages.get(name) ?? []).toEqual([]);
+      expect(getChildRun(run.id)?.status).toBe("closed");
+    });
+  }
+
   for (const beforePublication of [false, true]) {
     it(
       "releases an inherited contact through dispatcher intake exactly once, pause before publication=" +
