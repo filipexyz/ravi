@@ -17,6 +17,8 @@ import {
   saveChannelOutboundPublishJob,
   sqliteChannelOutboundPublishOutboxStore,
 } from "./outbound-publish-outbox.js";
+import { processChannelOutboundJob } from "./outbound-consumer.js";
+import { getChannelOutboundReceipt, getChannelOutboundFinalFailure } from "./outbound-receipts.js";
 import { CHANNEL_OUTBOUND_MAX_AGE_MS, type ChannelOutboundJob } from "./outbound-stream.js";
 import {
   createFailureNotice,
@@ -720,6 +722,132 @@ describe("channel outbound publish outbox coalescing", () => {
 
   // The chat line a transport failure maps to (public-failure.ts), as it is delivered.
   const unavailableText = formatUserFacingTurnFailure("Connection error.");
+
+  for (const batch of ["due", "backlog"] as const) {
+    for (const prior of ["refused", "complete", "transient"] as const) {
+      it(`receipt before coalescing: ${prior} A with B in ${batch} after restart`, async () => {
+        const source = { channel: "slack", accountId: "T1", instanceId: "slack-main", chatId: "C123" };
+        const notice = (id: string) => createFailureNotice(source, id, "Connection error.");
+        const start = Date.now();
+        const clock = spyOn(Date, "now").mockReturnValue(start);
+        const calls: string[] = [];
+        const delivered: string[] = [];
+        const events: string[] = [];
+        const accepted: ChannelOutboundJob[] = [];
+        const consume = (job: ChannelOutboundJob) =>
+          processChannelOutboundJob(job, {
+            deliveries: [
+              {
+                channelId: "slack",
+                supports: () => true,
+                deliverText: async ({ emitId = "missing" }) => {
+                  calls.push(emitId);
+                  if ((emitId === "A" && prior === "refused") || (emitId === "B" && prior === "complete"))
+                    throw new Error("Slack chat.postMessage failed: account_inactive");
+                  if (emitId === "A" && prior === "transient" && calls.length === 1)
+                    throw new Error("slack unavailable");
+                  delivered.push(emitId);
+                  return { provider: "slack", messageId: "msg-" + emitId, platformMessageId: "ts-" + emitId };
+                },
+              },
+            ],
+            knowledgeGuard: () => null,
+            recordDeliveryTrace: () => null,
+            persistDeliveredMessage: () => ({}),
+            flushNats: async () => {},
+            emitEvent: async (topic, data) => {
+              if (topic.endsWith(".delivery")) {
+                const receipt = data as Record<string, unknown>;
+                events.push(String(receipt.emitId));
+                observeFailureNoticeDelivery(receipt);
+              }
+            },
+          });
+        const send = async (id: string) => {
+          const result = await publishChannelOutboundJobDurably(makeJob(id, id, { text: unavailableText }), {
+            store: {
+              ...sqliteChannelOutboundPublishOutboxStore,
+              markPublished() {
+                throw new Error("lost publication update");
+              },
+            },
+            publisher: async (job) => {
+              if (id === "B") throw new Error("offline before acceptance");
+              accepted.push(job);
+            },
+          });
+          expect(result.disposition).toBe("deferred");
+        };
+        try {
+          expect(await publishFailureNotice(notice("A"), send, "A")).toBe(true);
+          expect(accepted).toHaveLength(1);
+          const original = accepted.shift()!;
+          const first = await consume(original);
+          expect(first.retryable).toBe(prior === "transient");
+          expect(events).toEqual(["A"]);
+          expect(getChannelOutboundReceipt("A")?.state).toBe(prior === "complete" ? "complete" : "claimed");
+          expect(Boolean(getChannelOutboundFinalFailure("A"))).toBe(prior === "refused");
+          const reservation = (key: string) =>
+            getDb()
+              .query("SELECT delivered,coalesced_into,expires_at FROM runtime_failure_notices WHERE emit_id=?")
+              .get(key);
+          if (prior === "refused") expect(reservation("A")).toBeNull();
+          else expect(reservation("A")).toMatchObject({ delivered: Number(prior === "complete") });
+          clock.mockReturnValue(start + 100);
+          expect(await publishFailureNotice(notice("B"), send, "B")).toBe(true);
+          closeRouterDb();
+          const a = getChannelOutboundPublishJob("A")!;
+          const b = getChannelOutboundPublishJob("B")!;
+          expect([a.status, b.status]).toEqual(["pending", "pending"]);
+          expect(a.nextAttemptAt).toBeLessThan(b.nextAttemptAt);
+          const before = reservation("B");
+          const tick = async (now: number) => {
+            clock.mockReturnValue(now);
+            return reconcileDueChannelOutboundPublishes({
+              now: () => now,
+              publisher: async (job) => {
+                accepted.push(job);
+              },
+              emitEvent: async () => {},
+            });
+          };
+          const result = await tick(batch === "due" ? b.nextAttemptAt : a.nextAttemptAt);
+          if (prior === "transient") {
+            expect(result.coalesced).toBe(1);
+            expect(reservation("B")).toMatchObject({ coalesced_into: "A" });
+            expect(accepted.map((j) => j.request.origin.emitId)).toEqual(["A"]);
+            await consume(accepted.shift()!);
+            expect(reservation("B")).toMatchObject({ delivered: 1 });
+            expect(delivered).toEqual(["A"]);
+          } else {
+            // A redelivery can ACK without emitting anything, even after a restart.
+            expect((await consume(original)).disposition).toBe("ack");
+            expect(events).toEqual(["A"]);
+            expect(calls).toEqual(["A"]);
+            expect(result.coalesced).toBe(0);
+            expect(reservation("B")).toEqual(before);
+            if (batch === "backlog") {
+              expect(getChannelOutboundPublishJob("B")?.status).toBe("pending");
+              await tick(b.nextAttemptAt);
+            }
+            expect(accepted.filter((j) => j.request.origin.emitId === "B")).toHaveLength(1);
+            for (const job of accepted.splice(0)) await consume(job);
+            expect(calls).toEqual(["A", "B"]);
+            expect(events).toEqual(["A", "B"]);
+            expect(delivered).toEqual([prior === "refused" ? "B" : "A"]);
+            if (prior === "complete") {
+              expect(reservation("B")).toBeNull();
+              expect(await publishFailureNotice(notice("B"), async () => {}, "B-new")).toBe(true);
+            } else expect(reservation("B")).toMatchObject({ delivered: 1 });
+          }
+          await tick(b.nextAttemptAt + 60000);
+          expect(accepted).toHaveLength(0);
+        } finally {
+          clock.mockRestore();
+        }
+      });
+    }
+  }
 
   for (const outcome of ["delivered", "failed", "dropped"] as const) {
     it(`settles both due and backlog reservations on the retained notice's ${outcome} receipt`, async () => {
