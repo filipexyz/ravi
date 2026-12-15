@@ -32,3 +32,5 @@
   only the missing pre-save phase may authorize bounded host retry.
 - [ ] `output-handoff.test.ts` MUST validate full output/key/request identity,
   permanent fingerprint conflict and strict non-authorizing generic confirmation.
+
+- [ ] In `src/channels/outbound-publish-outbox.test.ts`, abort the reservation update and check that the outbox insert rolls back. Check exact emission matching, expiry, delivered state and replay with a fixed clock.

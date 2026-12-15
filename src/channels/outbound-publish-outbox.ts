@@ -9,7 +9,7 @@ import { logger } from "../utils/logger.js";
 import { errorDiagnostic } from "../utils/error-diagnostic.js";
 import { reportErrorDiagnostic } from "../utils/error-reporting.js";
 import { CHANNEL_OUTBOUND_RECEIPT_RETENTION_MS } from "./outbound-receipts.js";
-import { type ChannelOutboundJob, publishChannelOutboundJob } from "./outbound-stream.js";
+import { CHANNEL_OUTBOUND_MAX_AGE_MS, type ChannelOutboundJob, publishChannelOutboundJob } from "./outbound-stream.js";
 import { isProviderUnavailableChatText } from "../runtime/public-failure.js";
 import { channelOutputHandoffTransientCode, type ChannelOutputHandoffTransientCode } from "./output-handoff.js";
 
@@ -214,7 +214,7 @@ export function saveChannelOutboundPublishJob(job: ChannelOutboundJob, now = Dat
         }
         return rowToSuppressedPublishRecord(suppressed);
       }
-      database
+      const inserted = database
         .prepare(
           `INSERT OR IGNORE INTO channel_outbound_publish_jobs (
            idempotency_key, request_fingerprint, job_id, session_name, channel_id,
@@ -232,6 +232,18 @@ export function saveChannelOutboundPublishJob(job: ChannelOutboundJob, now = Dat
           now,
           now,
         );
+
+      // A committed text job can still reach the person long after the short
+      // pre-save lease. Pin only its pending notice in the same transaction,
+      // even if the caller loses the save acknowledgement. Replays never renew it.
+      if (inserted.changes && job.request.content.type === "text") {
+        database
+          .query(
+            `UPDATE runtime_failure_notices SET expires_at = MAX(expires_at, ?)
+             WHERE emit_id = ? AND delivered = 0 AND expires_at > ?`,
+          )
+          .run(now + CHANNEL_OUTBOUND_MAX_AGE_MS, job.request.origin.emitId, now);
+      }
 
       const record = requireChannelOutboundPublishJob(key);
       if (record.requestFingerprint !== requestFingerprint) {

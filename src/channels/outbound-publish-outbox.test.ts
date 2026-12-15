@@ -17,7 +17,7 @@ import {
   saveChannelOutboundPublishJob,
   sqliteChannelOutboundPublishOutboxStore,
 } from "./outbound-publish-outbox.js";
-import type { ChannelOutboundJob } from "./outbound-stream.js";
+import { CHANNEL_OUTBOUND_MAX_AGE_MS, type ChannelOutboundJob } from "./outbound-stream.js";
 import { formatUserFacingTurnFailure } from "../runtime/public-failure.js";
 import { closeRouterDb, getDb } from "../router/router-db.js";
 
@@ -664,6 +664,31 @@ function makeJob(
 }
 
 describe("channel outbound publish outbox coalescing", () => {
+  it("pins only the matching live notice atomically with the first text save", () => {
+    const db = getDb();
+    getChannelOutboundPublishJob("initialize");
+    db.exec(`
+      INSERT INTO runtime_failure_notices(scope,state,emit_id,delivered,expires_at) VALUES
+        ('one','wait','pending',0,2000),('two','wait','other',0,2000),
+        ('three','wait','done',1,2000),('four','wait','expired',0,1000);
+      CREATE TEMP TRIGGER refuse_notice BEFORE UPDATE ON runtime_failure_notices
+        BEGIN SELECT RAISE(ABORT,'simulated notice failure'); END;
+    `);
+    const job = makeJob("key", "pending");
+    expect(() => saveChannelOutboundPublishJob(job, 1000)).toThrow("simulated notice failure");
+    expect(getChannelOutboundPublishJob("key")).toBeNull();
+    db.exec("DROP TRIGGER refuse_notice");
+    saveChannelOutboundPublishJob(job, 1000);
+    saveChannelOutboundPublishJob(job, 1500);
+    for (const id of ["done", "expired"]) saveChannelOutboundPublishJob(makeJob(id, id), 1000);
+    expect(db.query("SELECT emit_id,expires_at FROM runtime_failure_notices ORDER BY emit_id").all()).toEqual([
+      { emit_id: "done", expires_at: 2000 },
+      { emit_id: "expired", expires_at: 1000 },
+      { emit_id: "other", expires_at: 2000 },
+      { emit_id: "pending", expires_at: 1000 + CHANNEL_OUTBOUND_MAX_AGE_MS },
+    ]);
+  });
+
   // The chat line a transport failure maps to (public-failure.ts), as it is delivered.
   const unavailableText = formatUserFacingTurnFailure("Connection error.");
 

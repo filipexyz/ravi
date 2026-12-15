@@ -218,3 +218,7 @@ rendered request and its fingerprint MUST remain identical. Confirmation of
 save/publication does not prove platform delivery or exactly-once behavior.
 Text recovery MUST NOT gate independently committed media disposal or release,
 nor obtain media belonging to a successor.
+
+## Pending runtime notices
+
+The first durable text save MUST pin an active, undelivered runtime failure reservation with the same emission ID in the insert transaction, through one stream retention interval from save. An absent reservation, another emission, a replay or an already delivered or expired notice MUST remain unaffected. This bookkeeping MUST NOT rewrite text or drop jobs by content.
