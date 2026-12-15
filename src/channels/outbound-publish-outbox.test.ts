@@ -17,7 +17,7 @@ import {
   saveChannelOutboundPublishJob,
   sqliteChannelOutboundPublishOutboxStore,
 } from "./outbound-publish-outbox.js";
-import { processChannelOutboundJob } from "./outbound-consumer.js";
+import { processChannelOutboundJob, resetUnrecordedFinalRefusalsForTests } from "./outbound-consumer.js";
 import {
   getChannelOutboundReceipt,
   getChannelOutboundFinalFailure,
@@ -751,43 +751,65 @@ describe("channel outbound publish outbox coalescing", () => {
   });
 
   for (const limit of [1, 2]) {
-    it(`refuses a stale representative inside supersession after selection (limit ${limit})`, async () => {
-      const db = getDb();
-      for (const id of ["first", "next"]) {
-        saveChannelOutboundPublishJob(makeJob(id, id, { text: unavailableText }), id === "first" ? 1000 : 1001);
-      }
-      db.exec("INSERT INTO runtime_failure_notices(scope,state,emit_id,expires_at) VALUES ('new','wait','next',5000)");
-      const sent: string[] = [];
-      let attempts = 0;
-      const result = await reconcileDueChannelOutboundPublishes({
-        store: {
-          ...sqliteChannelOutboundPublishOutboxStore,
-          supersede(key, kept, at) {
-            attempts++;
-            recordChannelOutboundFinalFailure({ idempotencyKey: kept, error: "refused", failedAt: at });
-            return markChannelOutboundPublishJobSuperseded(key, kept, at);
+    for (const stale of ["representative", "copy"] as const) {
+      it(`refuses a stale ${stale} inside supersession after selection (limit ${limit})`, async () => {
+        const db = getDb();
+        for (const id of ["first", "next"]) {
+          saveChannelOutboundPublishJob(makeJob(id, id, { text: unavailableText }), id === "first" ? 1000 : 1001);
+        }
+        db.exec(
+          "INSERT INTO runtime_failure_notices(scope,state,emit_id,expires_at) VALUES ('new','wait','next',5000)",
+        );
+        const sent: string[] = [];
+        let attempts = 0;
+        const result = await reconcileDueChannelOutboundPublishes({
+          store: {
+            ...sqliteChannelOutboundPublishOutboxStore,
+            supersede(key, kept, at) {
+              attempts++;
+              recordChannelOutboundFinalFailure({
+                idempotencyKey: stale === "representative" ? kept : key,
+                error: "refused",
+                failedAt: at,
+              });
+              return markChannelOutboundPublishJobSuperseded(key, kept, at);
+            },
           },
-        },
-        now: () => 1100,
-        limit,
-        publisher: async (job) => {
-          sent.push(job.request.idempotencyKey);
-        },
-        emitEvent: async () => {},
+          now: () => 1100,
+          limit,
+          publisher: async (job) => {
+            sent.push(job.request.idempotencyKey);
+          },
+          emitEvent: async () => {},
+        });
+        expect(attempts).toBeGreaterThan(0);
+        expect(result.coalesced).toBe(0);
+        expect(sent).toEqual(["first"]);
+        expect(getChannelOutboundPublishJob("next")?.status).toBe("pending");
+        expect(
+          db.query("SELECT coalesced_into,expires_at FROM runtime_failure_notices WHERE emit_id='next'").get(),
+        ).toEqual({ coalesced_into: null, expires_at: 5000 });
+        const nextTick = await reconcileDueChannelOutboundPublishes({
+          now: () => 1200,
+          limit,
+          publisher: async (job) => {
+            sent.push(job.request.idempotencyKey);
+          },
+          emitEvent: async () => {},
+        });
+        expect(nextTick.coalesced).toBe(0);
+        // Publication replay is independent. A known refusal still prevents another provider send.
+        expect(sent).toEqual(["first", "next"]);
+        expect(getChannelOutboundPublishJob("next")?.supersededBy).toBeUndefined();
       });
-      expect(attempts).toBeGreaterThan(0);
-      expect(result.coalesced).toBe(0);
-      expect(sent).toEqual(["first"]);
-      expect(getChannelOutboundPublishJob("next")?.status).toBe("pending");
-      expect(
-        db.query("SELECT coalesced_into,expires_at FROM runtime_failure_notices WHERE emit_id='next'").get(),
-      ).toEqual({ coalesced_into: null, expires_at: 5000 });
-    });
+    }
   }
 
   for (const batch of ["due", "backlog"] as const) {
-    for (const prior of ["refused", "complete", "transient"] as const) {
-      it(`receipt before coalescing: ${prior} A with B in ${batch} after restart`, async () => {
+    for (const prior of ["refused", "complete", "transient", "repair-deliver", "repair-refuse"] as const) {
+      const repair = prior === "repair-deliver" || prior === "repair-refuse";
+      const refuseB = prior === "complete" || prior === "repair-refuse";
+      it(`receipt before coalescing: ${prior} A with B in ${batch} after SQLite reopen`, async () => {
         const source = { channel: "slack", accountId: "T1", instanceId: "slack-main", chatId: "C123" };
         const notice = (id: string) => createFailureNotice(source, id, "Connection error.");
         const start = Date.now();
@@ -805,7 +827,7 @@ describe("channel outbound publish outbox coalescing", () => {
                 supports: () => true,
                 deliverText: async ({ emitId = "missing" }) => {
                   calls.push(emitId);
-                  if ((emitId === "A" && prior === "refused") || (emitId === "B" && prior === "complete"))
+                  if ((emitId === "A" && (prior === "refused" || repair)) || (emitId === "B" && refuseB))
                     throw new Error("Slack chat.postMessage failed: account_inactive");
                   if (emitId === "A" && prior === "transient" && calls.length === 1)
                     throw new Error("slack unavailable");
@@ -847,7 +869,17 @@ describe("channel outbound publish outbox coalescing", () => {
           expect(await publishFailureNotice(notice("A"), send, "A")).toBe(true);
           expect(accepted).toHaveLength(1);
           const original = accepted.shift()!;
+          if (repair) {
+            // Fail only the final insert, after the UPDATE. Both must roll back.
+            getDb().exec(`CREATE TEMP TRIGGER reject_a BEFORE INSERT ON channel_outbound_final_failures
+              WHEN NEW.idempotency_key = 'A' BEGIN SELECT RAISE(ABORT, 'refusal write failed'); END`);
+          }
           const first = await consume(original);
+          if (repair) {
+            getDb().exec("DROP TRIGGER reject_a");
+            expect(first).toMatchObject({ disposition: "nak", status: "failed", retryable: false });
+            expect(getChannelOutboundReceipt("A")?.lastErrorPhase).toBeUndefined();
+          }
           expect(first.retryable).toBe(prior === "transient");
           expect(events).toEqual(["A"]);
           expect(getChannelOutboundReceipt("A")?.state).toBe(prior === "complete" ? "complete" : "claimed");
@@ -856,7 +888,7 @@ describe("channel outbound publish outbox coalescing", () => {
             getDb()
               .query("SELECT delivered,coalesced_into,expires_at FROM runtime_failure_notices WHERE emit_id=?")
               .get(key);
-          if (prior === "refused") expect(reservation("A")).toBeNull();
+          if (prior === "refused" || repair) expect(reservation("A")).toBeNull();
           else expect(reservation("A")).toMatchObject({ delivered: Number(prior === "complete") });
           clock.mockReturnValue(start + 100);
           expect(await publishFailureNotice(notice("B"), send, "B")).toBe(true);
@@ -885,8 +917,10 @@ describe("channel outbound publish outbox coalescing", () => {
             expect(reservation("B")).toMatchObject({ delivered: 1 });
             expect(delivered).toEqual(["A"]);
           } else {
-            // A redelivery can ACK without emitting anything, even after a restart.
+            // Same consumer process, after reconciliation and before processing the accepted replays.
+            if (repair) expect(getChannelOutboundFinalFailure("A")).toBeNull();
             expect((await consume(original)).disposition).toBe("ack");
+            if (repair) expect(getChannelOutboundFinalFailure("A")?.error).toContain("account_inactive");
             expect(events).toEqual(["A"]);
             expect(calls).toEqual(["A"]);
             expect(result.coalesced).toBe(0);
@@ -899,16 +933,17 @@ describe("channel outbound publish outbox coalescing", () => {
             for (const job of accepted.splice(0)) await consume(job);
             expect(calls).toEqual(["A", "B"]);
             expect(events).toEqual(["A", "B"]);
-            expect(delivered).toEqual([prior === "refused" ? "B" : "A"]);
-            if (prior === "complete") {
+            expect(delivered).toEqual(prior === "repair-refuse" ? [] : [refuseB ? "A" : "B"]);
+            if (refuseB) {
               expect(reservation("B")).toBeNull();
               expect(await publishFailureNotice(notice("B"), async () => {}, "B-new")).toBe(true);
             } else expect(reservation("B")).toMatchObject({ delivered: 1 });
           }
-          expect(eligibilityAtDelivery).toEqual([false]);
+          expect(eligibilityAtDelivery).toEqual(prior === "repair-refuse" ? [] : [false]);
           await tick(b.nextAttemptAt + 60000);
           expect(accepted).toHaveLength(0);
         } finally {
+          if (repair) resetUnrecordedFinalRefusalsForTests();
           clock.mockRestore();
         }
       });
