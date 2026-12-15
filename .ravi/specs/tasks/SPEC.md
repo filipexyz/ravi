@@ -178,21 +178,33 @@ A VM attempt or a pending or unacknowledged cloud start MUST refuse local
 dispatch and launch plans, checked again inside the writer transaction that
 records the assignment or plan. A VM attempt MUST refuse a cloud start claim
 inside the claim transaction, and a pending or unacknowledged cloud start MUST
-refuse a VM attempt. No transport exception may select the local executor.
+refuse a VM attempt. When a dependency completes and the dependent's launch
+plan meets this refusal, the plan stays armed and the completion still
+succeeds. No transport exception may select the local executor.
 
 The VM pilot is an internal host capability for one independent default-profile
 task comparing a public version change. It MUST NOT be selected by task text,
-queue pressure or a channel. The trusted host supplies the transport and
-authorization. A missing grant or a missing, expired, revoked or different
-verified requester MUST stop dispatch and result acceptance. VM dispatch MUST
-refuse blocked, archived, terminal or unready tasks, open decisions, local
-assignments, launch plans, parents, children and dependencies.
+queue pressure or a channel: a VM request without host-supplied `authorize` and
+`transport` functions MUST fail with a clear error before any attempt is stored.
+A missing grant, an empty authority or destination, or a missing, expired or
+different verified requester MUST stop dispatch and result acceptance;
+revocation of the grant is reported by the host `authorize`. VM dispatch MUST
+refuse, each with its own named reason: a status other than open, a local
+assignment, a launch plan, an open decision, a non-default profile, a parent,
+children, dependencies, dependents, a worktree, an assigned agent or session,
+and a pending or unacknowledged cloud start.
 
-Only the opaque key, SHA-256 digest and projected base/head SHA, line and version
-strings may cross the boundary. The core MUST persist a single attempt before
+Only the opaque key, SHA-256 digest and projected base/head SHA (40 lowercase
+hex), line (integer 1 to 1,000,000) and version strings (three numeric parts of
+up to six digits) may cross the boundary; any other value MUST be refused
+before an attempt is stored. The core MUST persist a single attempt before
 submission and use observation only after uncertainty. It MUST check the same
-task record, requester, authority, destination and digest before accepting a
-bound receipt. Terminal receipt and task transition MUST commit together. The
-pilot stores the outcome without waking a worker. A missing receipt needs
-reconciliation. This capability does not authorize general remote access,
-production activation or automatic redistribution.
+task title, instructions, profile and worktree, requester, authority,
+destination and digest before accepting a bound receipt; bookkeeping such as
+`updatedAt` is not part of the binding. Terminal receipt and task transition
+MUST commit together. The pilot stores the outcome without waking a worker.
+
+Not part of this contract: a reconcile or abandon command for an uncertain VM
+attempt or an unacknowledged cloud run (an uncertain attempt blocks other
+executors until reconciled by hand), a production host for the VM pilot, and
+the requester identity on the terminal event. These are in the backlog.

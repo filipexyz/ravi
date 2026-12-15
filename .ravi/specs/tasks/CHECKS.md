@@ -50,8 +50,21 @@
 - `src/tasks/vm-executor.test.ts` checks a lost response, competing local
   dispatch, unavailable observation, changed request, changed requester,
   authority, destination and instructions, revocation, pause, invalid receipt,
-  terminal failure, child and dependency refusal and scoped grants.
-- The same file checks that an uncertain VM attempt refuses a launch plan and a
-  cloud start claim (zero `startRun` calls), and that a pending cloud claim
-  refuses VM and local dispatch.
+  terminal failure and scoped grants.
+- "admission case N" tests violate exactly one refusal each (status, local
+  assignment, launch plan, open decision, parent, dependents, worktree,
+  assigned agent, assigned session, pending cloud claim, active and delivered
+  cloud runs); the child, dependency and non-default profile cases have their
+  own tests. An acknowledged cloud run admits the attempt.
+- "refuses a public diff with ..." tests cover each field of the projected
+  diff; "accepts the boundary line" covers 1 and 1,000,000; empty or blank
+  authority and destination are refused before submit.
+- An uncertain VM attempt refuses a launch plan and a cloud start claim (zero
+  `startRun` calls); a pending cloud claim refuses VM and local dispatch; a
+  SQLite trigger that claims the VM attempt while the worker session is
+  materialized proves the check inside the assignment transaction.
+- A cloud-owned dependent keeps its launch plan when its upstream completes,
+  and the completion succeeds.
+- A bookkeeping touch of `updatedAt` keeps an uncertain attempt observable; VM
+  input without host functions and an unknown executor fail with clear errors.
 - Assert no local assignment, worker session or prompt publication.

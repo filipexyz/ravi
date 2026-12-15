@@ -6,13 +6,17 @@ import { dbCreateAgent, getDb } from "../router/router-db.js";
 import { getSessionByName } from "../router/sessions.js";
 import { createRuntimeContext, revokeRuntimeContext } from "../runtime/context-registry.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
-import { createTask, dispatchTask, getDefaultTaskSessionName, queueTaskLaunch } from "./service.js";
+import { completeTask, createTask, dispatchTask, getDefaultTaskSessionName, queueTaskLaunch } from "./service.js";
 import { executeCloudTaskDispatch, type PreparedCloudTaskDispatch } from "../cloud-agents/task-dispatch.js";
-import { dbClaimCloudTaskDispatch } from "../cloud-agents/task-runs-db.js";
+import { dbClaimCloudTaskDispatch, dbRecordCloudTaskRun } from "../cloud-agents/task-runs-db.js";
 import { setTaskSessionPromptPublisherForTests } from "./session-publisher.js";
 import {
   dbAddTaskDependency,
   dbCompleteTask,
+  dbDecideTask,
+  dbDispatchTask,
+  dbGetTaskLaunchPlan,
+  dbSetTaskLaunchPlan,
   dbBlockTask,
   dbGetActiveAssignment,
   dbGetTask,
@@ -36,7 +40,7 @@ afterEach(async () => {
   dir = null;
 });
 
-function fixture() {
+function fixture(options: { profileId?: string } = {}) {
   const contact = createContact({ phone: "5511900077999", name: "Example" });
   const makeTurn = () =>
     createRuntimeContext({
@@ -51,7 +55,12 @@ function fixture() {
       },
     });
   const turn = makeTurn();
-  const task = createTask({ title: "Private title", instructions: "Private content", priority: "normal" }).task;
+  const task = createTask({
+    title: "Private title",
+    instructions: "Private content",
+    priority: "normal",
+    ...(options.profileId ? { profileId: options.profileId } : {}),
+  }).task;
   dbSetTaskRequesterContext(task.id, turn.contextId);
   const sent: VmEnvelope[] = [];
   const observed: string[] = [];
@@ -132,7 +141,7 @@ it("retains uncertainty after transport failure and refuses a different principa
 it("does not resume a paused task", async () => {
   const { task, vm, sent, checkNoWorker } = fixture();
   dbBlockTask(task.id, { actor: "tester", message: "hold" });
-  await expect(dispatchTask(task.id, vm)).rejects.toThrow("ready");
+  await expect(dispatchTask(task.id, vm)).rejects.toThrow("refuses a task in status blocked");
   expect(dbGetTask(task.id)?.status).toBe("blocked");
   expect(sent).toHaveLength(0);
   checkNoWorker();
@@ -179,7 +188,9 @@ for (const relation of ["child", "satisfied dependency"]) {
       dbCompleteTask(other.id, { actor: "tester", message: "ok" });
       dbAddTaskDependency(task.id, other.id);
     }
-    await expect(dispatchTask(task.id, vm)).rejects.toThrow("independent");
+    await expect(dispatchTask(task.id, vm)).rejects.toThrow(
+      relation === "child" ? "refuses child tasks" : "refuses dependencies",
+    );
     expect(sent).toHaveLength(0);
     checkNoWorker();
   });
@@ -215,7 +226,7 @@ for (const mode of ["missing", "expired", "revoked grant", "pause"] as const) {
       return receipt;
     };
     await expect(dispatchTask(task.id, vm)).rejects.toThrow(
-      mode === "pause" ? "ready" : mode === "revoked grant" ? "authorization" : "requester",
+      mode === "pause" ? "status blocked" : mode === "revoked grant" ? "authorization" : "requester",
     );
     expect(sent).toHaveLength(mode === "missing" || mode === "expired" ? 0 : 1);
     expect(dbGetTask(task.id)?.status).toBe(mode === "pause" ? "blocked" : "open");
@@ -319,11 +330,204 @@ it("refuses VM and local dispatch while a cloud start is pending", async () => {
     installationId: "inst",
     organizationId: null,
   });
-  await expect(dispatchTask(task.id, vm)).rejects.toThrow("Cloud dispatch already pending");
+  await expect(dispatchTask(task.id, vm)).rejects.toThrow("refuses a pending or unacknowledged cloud start");
   await expect(dispatchTask(task.id, { agentId: "tester", sessionName: "local-copy" })).rejects.toThrow(
     "Remote start pending",
   );
   expect(sent).toHaveLength(0);
   expect(getSessionByName("local-copy")).toBeFalsy();
   checkNoWorker();
+});
+
+function recordCloudRun(taskId: string, state?: "delivered" | "acknowledged") {
+  dbRecordCloudTaskRun({
+    runId: `run-${taskId}`,
+    taskId,
+    agentId: "tester",
+    sessionName: "report",
+    project: "p",
+    status: "running",
+    installationId: "inst",
+    organizationId: null,
+  });
+  if (state) getDb().query("UPDATE cloud_agent_task_runs SET state=? WHERE task_id=?").run(state, taskId);
+}
+
+// Each case violates exactly one admission predicate of the SPEC; the expected
+// message names that predicate, so dropping it lets a later one answer instead.
+const sql = (statement: string, ...args: string[]) =>
+  getDb()
+    .query(statement)
+    .run(...args);
+const admissionCases: Array<[string, (taskId: string) => void]> = [
+  ["a task in status blocked", (id) => dbBlockTask(id, { actor: "tester", message: "hold" })],
+  [
+    "a local assignment",
+    (id) => {
+      dbDispatchTask(id, { agentId: "tester", sessionName: "worker" });
+      sql("UPDATE tasks SET status='open' WHERE id=?", id);
+    },
+  ],
+  ["a launch plan", (id) => dbSetTaskLaunchPlan(id, { agentId: "tester", sessionName: "planned" })],
+  ["an open decision", (id) => dbDecideTask(id, { key: "k", ask: "Which?", blocks: false })],
+  [
+    "a parent task",
+    (id) =>
+      sql("UPDATE tasks SET parent_task_id=? WHERE id=?", createTask({ title: "p", instructions: "p" }).task.id, id),
+  ],
+  ["dependents", (id) => dbAddTaskDependency(createTask({ title: "d", instructions: "d" }).task.id, id)],
+  ["a worktree", (id) => sql("UPDATE tasks SET worktree_mode='path', worktree_path='/tmp/w' WHERE id=?", id)],
+  ["an assigned agent", (id) => sql("UPDATE tasks SET assignee_agent_id='tester' WHERE id=?", id)],
+  ["an assigned session", (id) => sql("UPDATE tasks SET assignee_session_name='s' WHERE id=?", id)],
+  ["a pending or unacknowledged cloud start", (id) => recordCloudRun(id)],
+  ["a pending or unacknowledged cloud start", (id) => recordCloudRun(id, "delivered")],
+];
+for (const [index, [predicate, violate]] of admissionCases.entries()) {
+  it(`admission case ${index}: VM dispatch refuses ${predicate} before any submit`, async () => {
+    const { task, vm, sent, observed } = fixture();
+    violate(task.id);
+    await expect(dispatchTask(task.id, vm)).rejects.toThrow(`VM dispatch refuses ${predicate}`);
+    expect(sent).toHaveLength(0);
+    expect(observed).toHaveLength(0);
+    expect(getDb().query("SELECT 1 FROM task_vm_attempts WHERE task_id=?").get(task.id)).toBeFalsy();
+  });
+}
+
+it("admits a VM attempt when the only cloud run is acknowledged", async () => {
+  const { task, vm, sent } = fixture();
+  recordCloudRun(task.id, "acknowledged");
+  expect(await dispatchTask(task.id, vm)).toMatchObject({ outcome: "changed" });
+  expect(sent).toHaveLength(1);
+});
+
+const invalidDiffs: Array<[string, Record<string, unknown>]> = [
+  ["uppercase base", { base: "A".repeat(40) }],
+  ["short base", { base: "a".repeat(39) }],
+  ["non-hex head", { head: "g".repeat(40) }],
+  ["long head", { head: "b".repeat(41) }],
+  ["line zero", { line: 0 }],
+  ["line above the limit", { line: 1_000_001 }],
+  ["fractional line", { line: 1.5 }],
+  ["string line", { line: "8" }],
+  ["two-part before", { before: "0.1" }],
+  ["free text after", { after: "0.1.1 see private notes" }],
+  ["seven-digit part", { before: "1234567.0.0" }],
+  ["missing after", { after: undefined }],
+];
+for (const [label, patch] of invalidDiffs) {
+  it(`refuses a public diff with ${label} before claiming an attempt`, async () => {
+    const { task, vm, sent } = fixture();
+    await expect(
+      dispatchTask(task.id, { ...vm, input: { ...vm.input, ...patch } as VmDispatch["input"] }),
+    ).rejects.toThrow("Invalid public version diff");
+    expect(sent).toHaveLength(0);
+    expect(dbGetTask(task.id)?.status).toBe("open");
+  });
+}
+
+for (const line of [1, 1_000_000]) {
+  it(`accepts the boundary line ${line}`, async () => {
+    const { task, vm, sent } = fixture();
+    vm.input = { ...vm.input, line };
+    expect(await dispatchTask(task.id, vm)).toMatchObject({ outcome: "changed" });
+    expect(sent[0]!.input.line).toBe(line);
+  });
+}
+
+it("VM dispatch refuses a non-default profile before any submit", async () => {
+  const { task, vm, sent } = fixture({ profileId: "observed-task" });
+  await expect(dispatchTask(task.id, vm)).rejects.toThrow("VM dispatch refuses a non-default profile");
+  expect(sent).toHaveLength(0);
+});
+
+for (const [field, value] of [
+  ["authority", ""],
+  ["authority", "   "],
+  ["destination", ""],
+  ["destination", " "],
+] as const) {
+  it(`refuses an empty ${field} ${JSON.stringify(value)} before submit`, async () => {
+    const { task, vm, sent } = fixture();
+    const authorize = vm.authorize;
+    vm.authorize = (t, d) => ({ ...authorize(t, d)!, [field]: value });
+    await expect(dispatchTask(task.id, vm)).rejects.toThrow("authorization");
+    expect(sent).toHaveLength(0);
+  });
+}
+
+it("rechecks the VM attempt inside the local assignment transaction", async () => {
+  const { task } = fixture();
+  // Another process claims the VM attempt after the first check, while the local
+  // path materializes the worker session.
+  getDb().exec(`CREATE TABLE IF NOT EXISTS task_vm_attempts (
+    task_id TEXT PRIMARY KEY, attempt_key TEXT UNIQUE NOT NULL, binding TEXT NOT NULL,
+    digest TEXT NOT NULL, receipt TEXT
+  )`);
+  getDb().exec(`CREATE TRIGGER claim_vm_on_session AFTER INSERT ON sessions BEGIN
+    INSERT OR IGNORE INTO task_vm_attempts(task_id, attempt_key, binding, digest) VALUES ('${task.id}', 'k', 'b', 'd');
+  END`);
+  await expect(dispatchTask(task.id, { agentId: "tester", sessionName: "racing-worker" })).rejects.toThrow("delegated");
+  expect(dbGetActiveAssignment(task.id)).toBeFalsy();
+  expect(dbGetTask(task.id)?.status).toBe("open");
+});
+
+it("leaves a cloud-owned dependent planned when its upstream completes", async () => {
+  const upstream = createTask({ title: "upstream", instructions: "First" }).task;
+  const dependent = createTask({ title: "dependent", instructions: "Second" }).task;
+  dbAddTaskDependency(dependent.id, upstream.id);
+  await queueTaskLaunch(dependent.id, { agentId: "tester", sessionName: "dependent-worker" });
+  recordCloudRun(dependent.id);
+  const done = await completeTask(upstream.id, { actor: "tester", message: "ok" });
+  expect(done.task.status).toBe("done");
+  expect(dbGetTask(upstream.id)?.status).toBe("done");
+  expect(dbGetActiveAssignment(dependent.id)).toBeFalsy();
+  expect(dbGetTaskLaunchPlan(dependent.id)).toBeTruthy();
+  expect(getSessionByName("dependent-worker")).toBeFalsy();
+});
+
+it("keeps an uncertain attempt observable after a bookkeeping touch of the task", async () => {
+  const { task, vm, sent, observed } = fixture();
+  const submit = vm.transport.submit;
+  vm.transport.submit = async (e) => {
+    await submit(e);
+    throw new Error("lost reply");
+  };
+  await expect(dispatchTask(task.id, vm)).rejects.toThrow("lost reply");
+  getDb().query("UPDATE tasks SET updated_at=updated_at+1000 WHERE id=?").run(task.id);
+  expect(await dispatchTask(task.id, vm)).toMatchObject({ runId: "run-1" });
+  expect(sent).toHaveLength(1);
+  expect(observed).toEqual([sent[0]!.key]);
+});
+
+for (const [label, input] of [
+  ["data without host functions", { executor: "vm", input: { line: 8 } }],
+  ["an authorize without a transport", { executor: "vm", input: {}, authorize: () => null }],
+  [
+    "a transport without an authorize",
+    { executor: "vm", input: {}, transport: { submit: async () => null, observe: async () => null } },
+  ],
+  [
+    "a transport without a submit",
+    { executor: "vm", input: {}, authorize: () => null, transport: { observe: async () => null } },
+  ],
+  [
+    "a transport without an observe",
+    { executor: "vm", input: {}, authorize: () => null, transport: { submit: async () => null } },
+  ],
+] as const) {
+  it(`refuses VM ${label} with a clear error and no attempt`, async () => {
+    const { task } = fixture();
+    await expect(dispatchTask(task.id, input as unknown as VmDispatch)).rejects.toThrow(
+      "host-supplied authorize and transport",
+    );
+    expect(getDb().query("SELECT name FROM sqlite_master WHERE name='task_vm_attempts'").get()).toBeFalsy();
+    expect(dbGetTask(task.id)?.status).toBe("open");
+  });
+}
+
+it("refuses an unknown executor by name", async () => {
+  const { task } = fixture();
+  await expect(dispatchTask(task.id, { executor: "cloud" } as unknown as VmDispatch)).rejects.toThrow(
+    "Unknown task executor: cloud",
+  );
 });

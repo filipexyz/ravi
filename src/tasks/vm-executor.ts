@@ -63,11 +63,16 @@ function attempt(taskId: string) {
   } | null;
 }
 
+/** Another executor (VM or cloud) owns the task. Local start paths may skip it. */
+export class TaskDelegatedError extends Error {
+  override readonly name = "TaskDelegatedError";
+}
+
 export function assertNoVmAttempt(taskId: string) {
   const db = getDb();
   if (!db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='task_vm_attempts'").get()) return;
   if (db.query("SELECT 1 FROM task_vm_attempts WHERE task_id=?").get(taskId))
-    throw new Error("Task already delegated to VM. Reconcile that attempt before local or cloud work.");
+    throw new TaskDelegatedError("Task already delegated to VM. Reconcile that attempt before local or cloud work.");
 }
 
 // Reconstruct the wire object. In particular, never spread task fields or arbitrary nested input.
@@ -108,14 +113,22 @@ export async function dispatchVmAttempt(
     if (!grant?.authority?.trim() || grant.requester !== requester.contactId || !grant.destination?.trim()) {
       throw new Error("VM delegation requires current authorization");
     }
-    return hash([task, requester.originContextId, grant.requester, grant.authority, grant.destination, digest]);
+    // Bind the work and its scope, not bookkeeping: a comment or progress touch
+    // changes updatedAt and must not strand an uncertain attempt.
+    const work = {
+      id: task.id,
+      title: task.title,
+      instructions: task.instructions,
+      profileId: task.profileId ?? null,
+      worktree: task.worktree ?? null,
+    };
+    return hash([work, requester.originContextId, grant.requester, grant.authority, grant.destination, digest]);
   };
   const { taskId, key, binding, first } = db
     .transaction(() => {
       const task = readReadyTask();
       const binding = bindingFor(task);
       const current = attempt(task.id);
-      if (current?.receipt) throw new Error("VM attempt is closed");
       if (current && current.binding !== binding) throw new Error("VM attempt binding changed");
       const key = current?.attempt_key ?? randomUUID();
       if (!current)
@@ -144,14 +157,14 @@ export async function dispatchVmAttempt(
   return db
     .transaction(() => {
       if (bindingFor(readReadyTask()) !== binding) throw new Error("VM attempt binding changed");
-      const encoded = JSON.stringify(receipt);
-      const changed = db
-        .query(
-          "UPDATE task_vm_attempts SET receipt=? WHERE task_id=? AND attempt_key=? AND binding=? AND receipt IS NULL",
-        )
-        .run(encoded, taskId, key, binding);
-      if (attempt(taskId)?.receipt !== encoded) throw new Error("Conflicting VM receipt");
-      if (changed.changes) finish(receipt);
+      // readReadyTask refuses a terminal task, and the receipt commits with the
+      // terminal transition, so the attempt still has no receipt here.
+      db.query("UPDATE task_vm_attempts SET receipt=? WHERE task_id=? AND attempt_key=?").run(
+        JSON.stringify(receipt),
+        taskId,
+        key,
+      );
+      finish(receipt);
       return receipt;
     })
     .immediate();

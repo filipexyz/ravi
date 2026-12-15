@@ -1,7 +1,13 @@
 import { publishTaskDispatch, taskDispatchSessionKey, taskReportSourceSessionKey } from "./dispatch-admission.js";
 import { dbHasCloudAttemptForTask } from "../cloud-agents/task-runs-db.js";
 import { getDb } from "../router/router-db.js";
-import { assertNoVmAttempt, dispatchVmAttempt, type VmDispatch, type VmReceipt } from "./vm-executor.js";
+import {
+  assertNoVmAttempt,
+  dispatchVmAttempt,
+  TaskDelegatedError,
+  type VmDispatch,
+  type VmReceipt,
+} from "./vm-executor.js";
 import { getContext } from "../cli/context.js";
 import { resolveRequesterContextIdFor } from "../runtime/delegated-requester.js";
 import { resolveSubject, type SubjectRef } from "../identity/subject.js";
@@ -2745,28 +2751,36 @@ async function reconcileTaskReadinessTransition(
     return relatedEvents;
   }
 
-  const dispatched = await dispatchTask(taskId, {
-    agentId: dependencySurface.launchPlan.agentId,
-    sessionName: dependencySurface.launchPlan.sessionName,
-    assignedBy: dependencySurface.launchPlan.assignedBy ?? "task.launch-plan",
-    ...(dependencySurface.launchPlan.assignedByAgentId
-      ? { assignedByAgentId: dependencySurface.launchPlan.assignedByAgentId }
-      : {}),
-    ...(dependencySurface.launchPlan.assignedBySessionName
-      ? { assignedBySessionName: dependencySurface.launchPlan.assignedBySessionName }
-      : {}),
-    ...(dependencySurface.launchPlan.worktree ? { worktree: dependencySurface.launchPlan.worktree } : {}),
-    ...(typeof dependencySurface.launchPlan.checkpointIntervalMs === "number"
-      ? { checkpointIntervalMs: dependencySurface.launchPlan.checkpointIntervalMs }
-      : {}),
-    ...(dependencySurface.launchPlan.reportToSessionName
-      ? { reportToSessionName: dependencySurface.launchPlan.reportToSessionName }
-      : {}),
-    ...(dependencySurface.launchPlan.reportEvents ? { reportEvents: dependencySurface.launchPlan.reportEvents } : {}),
-    ...(dependencySurface.launchPlan.runtimeOverride
-      ? { runtimeOverride: dependencySurface.launchPlan.runtimeOverride }
-      : {}),
-  });
+  // A remote executor already owns this task. Leave the plan armed and do not fail
+  // the completion that made it ready.
+  let dispatched: Awaited<ReturnType<typeof dispatchLocalTask>>;
+  try {
+    dispatched = await dispatchTask(taskId, {
+      agentId: dependencySurface.launchPlan.agentId,
+      sessionName: dependencySurface.launchPlan.sessionName,
+      assignedBy: dependencySurface.launchPlan.assignedBy ?? "task.launch-plan",
+      ...(dependencySurface.launchPlan.assignedByAgentId
+        ? { assignedByAgentId: dependencySurface.launchPlan.assignedByAgentId }
+        : {}),
+      ...(dependencySurface.launchPlan.assignedBySessionName
+        ? { assignedBySessionName: dependencySurface.launchPlan.assignedBySessionName }
+        : {}),
+      ...(dependencySurface.launchPlan.worktree ? { worktree: dependencySurface.launchPlan.worktree } : {}),
+      ...(typeof dependencySurface.launchPlan.checkpointIntervalMs === "number"
+        ? { checkpointIntervalMs: dependencySurface.launchPlan.checkpointIntervalMs }
+        : {}),
+      ...(dependencySurface.launchPlan.reportToSessionName
+        ? { reportToSessionName: dependencySurface.launchPlan.reportToSessionName }
+        : {}),
+      ...(dependencySurface.launchPlan.reportEvents ? { reportEvents: dependencySurface.launchPlan.reportEvents } : {}),
+      ...(dependencySurface.launchPlan.runtimeOverride
+        ? { runtimeOverride: dependencySurface.launchPlan.runtimeOverride }
+        : {}),
+    });
+  } catch (error) {
+    if (error instanceof TaskDelegatedError) return relatedEvents;
+    throw error;
+  }
   relatedEvents.push({ task: dispatched.task, event: dispatched.event });
   return relatedEvents;
 }
@@ -2790,7 +2804,6 @@ export async function queueTaskLaunch(
     throw new Error(`Task ${taskId} is already ready; dispatch it instead of arming a launch plan.`);
   }
   const resolvedInput = resolveDispatchTaskReportTarget(input);
-  assertLocalExecutor(taskId);
   const prepared = prepareTaskDispatchContext(task, resolvedInput, { materializeSession: false });
   const launchPlan = getDb()
     .transaction(() => {
@@ -3056,42 +3069,37 @@ async function buildDependencySatisfiedRelatedEvents(
 function assertLocalExecutor(taskId: string) {
   assertNoVmAttempt(taskId);
   if (dbHasCloudAttemptForTask(taskId)) {
-    throw new Error("Remote start pending or active. Reconcile before local dispatch.");
+    throw new TaskDelegatedError("Remote start pending or active. Reconcile before local dispatch.");
   }
 }
 
-/** Called under the same writer lock that claims the VM attempt. No auto-resume here. */
+/**
+ * Called under the same writer lock that claims the VM attempt. No auto-resume here.
+ * Each refusal is independent and named, so a test can violate exactly one.
+ */
 function requireVmTask(taskId: string): TaskRecord {
   const task = dbGetTask(taskId);
   if (!task) throw new Error(`Task not found: ${taskId}`);
   assertTaskMutationAuthorized(task, "dispatch", { verb: "delegate" });
   assertTaskStartAllowed(task, "dispatch");
-  const { readiness, launchPlan, dependencies, dependents } = getTaskDependencySurface(task);
-  if (
-    task.status !== "open" ||
-    !readiness.canStart ||
-    launchPlan ||
-    dbGetActiveAssignment(taskId) ||
-    dbListTaskDecisions(taskId).some((d) => d.status === "open")
-  ) {
-    throw new Error("Remote dispatch requires a ready task without a local assignment, plan or open decision");
-  }
-  const profile = resolveTaskProfileForTask(task);
-  if (
-    profile.id !== "default" ||
-    task.parentTaskId ||
-    dbListChildTasks(taskId).length ||
-    dependencies.length ||
-    dependents.length ||
-    task.worktree ||
-    task.assigneeAgentId ||
-    task.assigneeSessionName
-  ) {
-    throw new Error("VM pilot requires an independent default-profile task");
-  }
-  if (dbHasCloudAttemptForTask(taskId)) {
-    throw new Error("Cloud dispatch already pending or active");
-  }
+  const { launchPlan, dependencies, dependents } = getTaskDependencySurface(task);
+  const refusals: Array<[boolean, string]> = [
+    [task.status !== "open", `a task in status ${task.status}`],
+    [Boolean(dbGetActiveAssignment(taskId)), "a local assignment"],
+    [Boolean(launchPlan), "a launch plan"],
+    [dbListTaskDecisions(taskId).some((d) => d.status === "open"), "an open decision"],
+    [resolveTaskProfileForTask(task).id !== "default", "a non-default profile"],
+    [Boolean(task.parentTaskId), "a parent task"],
+    [dbListChildTasks(taskId).length > 0, "child tasks"],
+    [dependencies.length > 0, "dependencies"],
+    [dependents.length > 0, "dependents"],
+    [Boolean(task.worktree), "a worktree"],
+    [Boolean(task.assigneeAgentId), "an assigned agent"],
+    [Boolean(task.assigneeSessionName), "an assigned session"],
+    [dbHasCloudAttemptForTask(taskId), "a pending or unacknowledged cloud start"],
+  ];
+  const refused = refusals.find(([hit]) => hit);
+  if (refused) throw new Error(`VM dispatch refuses ${refused[1]}`);
   return task;
 }
 
@@ -3109,7 +3117,15 @@ export function dispatchTask(
 }>;
 export async function dispatchTask(taskId: string, input: DispatchTaskInput | VmDispatch) {
   if ("executor" in input) {
-    if (input.executor !== "vm") throw new Error("Unknown task executor");
+    if (input.executor !== "vm") throw new Error(`Unknown task executor: ${String(input.executor)}`);
+    const host = input as Partial<VmDispatch>;
+    if (
+      typeof host.authorize !== "function" ||
+      typeof host.transport?.submit !== "function" ||
+      typeof host.transport?.observe !== "function"
+    ) {
+      throw new Error("VM dispatch needs a host-supplied authorize and transport; it cannot come from task input");
+    }
     return dispatchVmAttempt(
       input,
       () => requireVmTask(taskId),
