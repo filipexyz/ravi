@@ -71,7 +71,7 @@ describe("provider background wake", () => {
     h.raw("task_started", "ambient", { ambient: true }, false);
     for (const [name, input] of [
       ["Monitor", { timeout_ms: 3_600_000 }],
-      ["Bash", { timeout: 9_000_000 }],
+      ["Bash", { timeout: 9_000_000, run_in_background: true }],
     ] as const) {
       h.stream.observe({ type: "tool.started", toolUse: { id: name, name, input } }, false, 1000);
       h.raw("task_started", name, { tool_use_id: name, ambient: true }, false);
@@ -79,6 +79,37 @@ describe("provider background wake", () => {
     expect(h.records).toEqual(["started", "started"]);
     expect(h.timers.map((timer) => timer.delay)).toEqual([1_800_000, 7_200_000]);
     expect(h.holder.pendingBackgroundTasks?.has("ambient")).toBe(false);
+    h.monitor.close();
+  });
+
+  it("never reuses the foreground timeout after automatic backgrounding", () => {
+    const h = harness();
+    h.stream.observe({ type: "tool.started", toolUse: { id: "fg", name: "Bash", input: { timeout: 100 } } }, false);
+    h.raw("task_started", "continued", { tool_use_id: "fg" }, false);
+    expect(h.records).toEqual(["started"]);
+    expect(h.timers).toEqual([]);
+    h.monitor.close();
+  });
+
+  it("preserves confirmed outcomes and only reports still-owned tasks lost at capacity", () => {
+    const h = harness();
+    h.start("done", 100);
+    h.start("pending", 100);
+    h.start("other", 100, "1");
+    h.raw("task_updated", "done", { patch: { status: "completed" } });
+    const successor = { taskId: "other", runId: "2", startedAt: 2000 };
+    h.monitor.observe({ kind: "started", task: successor });
+    h.stream.retireAtCapacity();
+    h.stream.retireAtCapacity();
+    h.raw("task_notification", "pending", { status: "completed" });
+    for (const timer of h.timers) timer.fire();
+    expect(h.deliveries.map(({ target, meta }) => [target, meta.kind, ...meta.taskIds])).toEqual([
+      ["thread", "native_task_finished", "done"],
+      ["thread", "native_task_lost", "pending"],
+    ]);
+    expect(h.records.slice(-2)).toEqual(["finished", "lost"]);
+    expect(h.holder.pendingBackgroundTasks?.get("other")).toBe(successor);
+    expect(h.holder.pendingBackgroundTasks?.size).toBe(1);
     h.monitor.close();
   });
 

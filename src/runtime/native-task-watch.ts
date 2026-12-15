@@ -4,6 +4,7 @@ import { getSession, getSessionByName } from "../router/sessions.js";
 import { publishSessionPrompt } from "../omni/session-stream.js";
 import { logger } from "../utils/logger.js";
 import {
+  backgroundTaskDataLine,
   buildNativeBackgroundTaskOutcomePrompt,
   type BackgroundWakeMeta,
   type BackgroundWakePublisher,
@@ -122,6 +123,18 @@ export function watchNativeTasks(input: {
     // newer run. Consume before publishing (including synchronous re-entry).
     if (pending.get(taskId) !== task) return;
     cancel(taskId);
+    if (signal.kind === "lost") {
+      confirmed.delete(taskId);
+      pending.delete(taskId);
+      input.record(signal);
+      input.wake(
+        input.sessionName,
+        "[System] A sessão atingiu o limite de consultas em segundo plano e perdeu o acompanhamento de uma tarefa. Confira o estado antes de repetir qualquer ação.\n" +
+          backgroundTaskDataLine({ taskId }),
+        { ...meta, kind: "native_task_lost" },
+      );
+      return;
+    }
     const finish = (outcome: Extract<NativeBackgroundTaskObservation, { kind: "finished" }>) => {
       if (pending.get(taskId) !== task) return;
       confirmed.delete(taskId);

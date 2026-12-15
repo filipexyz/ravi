@@ -13,6 +13,7 @@ let nextMessages: any[] = [];
 let queryCalls: Array<{ prompt: unknown; options: Record<string, unknown> }> = [];
 let querySetModelCalls: Array<string | undefined> = [];
 let queryCloseCalls = 0;
+let onQueryCreated: (() => void) | undefined;
 let queryGate: Promise<void> | null = null;
 let releaseQueryGate: (() => void) | null = null;
 
@@ -27,6 +28,7 @@ mock.module("@anthropic-ai/claude-agent-sdk", () => ({
   }),
   query: (input: { prompt: unknown; options: Record<string, unknown> }) => {
     queryCalls.push(input);
+    onQueryCreated?.();
     const messages = [...nextMessages];
     return {
       interrupt: async () => {},
@@ -113,6 +115,7 @@ describe("createClaudeRuntimeProvider", () => {
     queryCalls = [];
     querySetModelCalls = [];
     queryCloseCalls = 0;
+    onQueryCreated = undefined;
     queryGate = null;
     releaseQueryGate = null;
     if (tempDir) {
@@ -532,6 +535,77 @@ describe("createClaudeRuntimeProvider", () => {
     },
   };
 
+  it("forwards a session abort during query creation before the listener is registered", async () => {
+    const abortController = new AbortController();
+    onQueryCreated = () => abortController.abort();
+    const session = createClaudeRuntimeProvider().startSession(
+      makeStartRequest(
+        (async function* () {
+          yield {
+            type: "user" as const,
+            message: { role: "user" as const, content: "first" },
+            session_id: "",
+            parent_tool_use_id: null,
+          };
+        })(),
+        { abortController },
+      ),
+    );
+    await collectEvents(session.events);
+    expect(queryCalls).toHaveLength(1);
+    expect((queryCalls[0]!.options.abortController as AbortController).signal.aborted).toBe(true);
+    await session.close?.();
+  });
+
+  it("retains four retired queries and closes only the oldest while the next prompt runs", async () => {
+    const frames = Array.from({ length: 5 }, () => heldFrame());
+    const result = { type: "result", subtype: "success", session_id: "shared", usage: zeroUsage };
+    const session = createClaudeRuntimeProvider().startSession(
+      makeStartRequest(
+        (async function* () {
+          for (let i = 0; i <= frames.length; i++) {
+            nextMessages =
+              i === frames.length
+                ? [result]
+                : [{ type: "system", subtype: "task_started", task_id: String(i) }, result, frames[i]!.frame];
+            yield {
+              type: "user" as const,
+              message: { role: "user" as const, content: String(i) },
+              session_id: "",
+              parent_tool_use_id: null,
+            };
+          }
+        })(),
+      ),
+    );
+    const outcomes: string[] = [];
+    session.observeBackgroundTasks!(({ kind, task }) => {
+      if (kind !== "started") outcomes.push(kind + "-" + task.taskId);
+    });
+    try {
+      const events = await collectEvents(session.events);
+      expect(findEventsByType(events, "turn.complete")).toHaveLength(6);
+      expect(queryCloseCalls).toBe(1);
+      expect(outcomes).toEqual(["lost-0"]);
+      expect(queryCalls.map(({ options }) => (options.abortController as AbortController).signal.aborted)).toEqual([
+        true,
+        false,
+        false,
+        false,
+        false,
+        false,
+      ]);
+      for (const [i, frame] of frames.entries()) {
+        frame.send({ type: "system", subtype: "task_notification", task_id: String(i), status: "completed" });
+      }
+      await waitFor(() => queryCloseCalls === 5);
+      expect(outcomes.sort()).toEqual(["finished-1", "finished-2", "finished-3", "finished-4", "lost-0"]);
+    } finally {
+      for (const frame of frames) frame.send(result);
+      await session.close?.();
+    }
+  });
+
   for (const action of ["abort session", "abort retired query", "finish task"] as const) {
     it(`isolates hooks and permissions across two live queries: ${action}`, async () => {
       const parent = new AbortController();
@@ -636,6 +710,12 @@ describe("createClaudeRuntimeProvider", () => {
           parent.abort();
           expect(old.abortController.signal.aborted).toBe(true);
           expect(active.abortController.signal.aborted).toBe(true);
+          // The second query has not emitted its terminal. Only abort guards it.
+          expect(await active.hooks.PreToolUse[0]!.hooks[0]!("cancelled")).toEqual(terminalDeny);
+          expect(await active.hooks.PreToolUse[1]!.hooks[0]!("cancelled")).toEqual(terminalDeny);
+          expect(await active.canUseTool("Read", {})).toMatchObject({ behavior: "deny" });
+          expect(policy).toHaveBeenCalledTimes(3);
+          expect(permit).toHaveBeenCalledTimes(3);
         }
       } finally {
         pending.send(null);
@@ -1508,6 +1588,7 @@ describe("registered-only MCP loading", () => {
     nextMessages = [];
     queryCalls = [];
     queryCloseCalls = 0;
+    onQueryCreated = undefined;
     queryGate = null;
     releaseQueryGate = null;
   });

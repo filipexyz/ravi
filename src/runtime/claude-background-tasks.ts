@@ -25,7 +25,12 @@ export class ClaudeBackgroundTasks {
     if (!detached && event.type === "tool.started") {
       const { id, name, input } = event.toolUse;
       const args = input as Record<string, unknown> | undefined;
-      const timeout = name === "Monitor" ? args?.timeout_ms : name === "Bash" ? args?.timeout : undefined;
+      const timeout =
+        name === "Monitor"
+          ? args?.timeout_ms
+          : name === "Bash" && args?.run_in_background === true
+            ? args.timeout
+            : undefined;
       if (typeof timeout === "number" && Number.isSafeInteger(timeout) && timeout > 0) {
         // Use the effective SDK deadline even if it never reports the timeout.
         this.timeouts.set(id, Math.min(timeout, name === "Monitor" ? 1_800_000 : 7_200_000));
@@ -111,6 +116,14 @@ export class ClaudeBackgroundTasks {
       ...(typeof raw?.summary === "string" ? { summary: raw.summary } : {}),
       ...(typeof raw?.output_file === "string" ? { outputFile: raw.output_file } : {}),
     });
+  }
+
+  retireAtCapacity() {
+    this.flushPatches();
+    for (const task of this.open.values()) {
+      this.open.delete(task.taskId);
+      this.emit({ kind: "lost", task, reason: "reader_limit" });
+    }
   }
 
   flushPatches() {

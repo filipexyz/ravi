@@ -1863,7 +1863,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
       sessionName: target,
       prompt,
       meta,
-      ...(meta.kind !== "native_task_lost"
+      ...(meta.kind !== "native_task_lost" || meta.instanceId !== undefined
         ? { holder: streaming, publish: boundTaskPublisher(session.sessionKey, agent.id, sessionName) }
         : {}),
       onAttemptFailed: ({ error, attempt, willRetry, retryInMs }) => {
@@ -1901,8 +1901,12 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
         eventType: `background_task.${signal.kind}`,
         eventGroup: "session",
         source: null,
-        status: signal.kind === "finished" ? signal.status : signal.kind === "started" ? "running" : "overdue",
-        payloadJson: { ...signal.task, turnActive: streaming.turnActive },
+        status: signal.kind === "finished" ? signal.status : signal.kind === "started" ? "running" : signal.kind,
+        payloadJson: {
+          ...signal.task,
+          turnActive: streaming.turnActive,
+          ...(signal.kind === "lost" ? { reason: signal.reason } : {}),
+        },
       }),
   });
   runtimeSession.observeBackgroundTasks?.(taskWatch.observe);

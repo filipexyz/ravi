@@ -198,7 +198,7 @@ export function createClaudeRuntimeProvider(): ClaudeRuntimeProvider {
         evidenceKind: "plugin-bootstrap",
         ...(request.allowedSkills && request.allowedSkills.length > 0 ? { allowedSkills: request.allowedSkills } : {}),
       });
-      const tails = new Set<Query>();
+      const tails = new Map<Query, () => void>();
       let observeTask: ((signal: NativeBackgroundTaskObservation) => void) | undefined;
       let activeQuery: Query | null = null;
       let currentModel = request.model;
@@ -231,7 +231,7 @@ export function createClaudeRuntimeProvider(): ClaudeRuntimeProvider {
           const queryResult = activeQuery;
           activeQuery = null;
           observeTask = undefined;
-          for (const tail of tails) tail.close();
+          for (const tail of tails.keys()) tail.close();
           tails.clear();
           queryResult?.close();
         },
@@ -313,10 +313,13 @@ function isolateQueryHooks(options: Options, ended: () => boolean) {
   }
 }
 
+// Reserve the foreground slot independently of retained background readers.
+const MAX_RETIRED_QUERIES = 4;
+
 async function* runClaudeTurns(
   input: RuntimeStartRequest,
   runtime: {
-    tails: Set<Query>;
+    tails: Map<Query, () => void>;
     taskListener(): ((signal: NativeBackgroundTaskObservation) => void) | undefined;
     initialResumeSessionId?: string;
     skillVisibility?: RuntimeSkillVisibilitySnapshot;
@@ -440,7 +443,24 @@ async function* runClaudeTurns(
             // while writing the reply or preparing the next turn.
             detached = true;
             runtime.releaseActiveQuery(queryResult, false);
-            runtime.tails.add(queryResult);
+            if (runtime.tails.size >= MAX_RETIRED_QUERIES) {
+              const oldest = runtime.tails.values().next().value;
+              try {
+                oldest?.();
+              } catch (error) {
+                claudeLog.warn("Closing the oldest background reader failed", { error });
+              }
+            }
+            runtime.tails.set(queryResult, () => {
+              if (!runtime.tails.delete(queryResult)) return;
+              release();
+              try {
+                tasks.retireAtCapacity();
+              } finally {
+                localAbort.abort();
+                queryResult.close();
+              }
+            });
             void (async () => {
               try {
                 for await (const late of events) {
@@ -596,6 +616,7 @@ export function mergeClaudeMcpServers(
     }
   }
   if (!hostMcpServers && Object.keys(gateway).length === 0) return undefined;
+  // Spread the host map exactly once per query. The spec getter owns a fresh transport.
   return { ...(hostMcpServers ?? {}), ...gateway };
 }
 

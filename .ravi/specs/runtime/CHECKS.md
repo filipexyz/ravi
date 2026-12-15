@@ -74,6 +74,7 @@
 
 ## Background Tasks Across Restarts
 
+- `native-task-watch.test.ts` checks that capacity loss wakes only the current owner once and that confirmed outcomes win. `background-work.test.ts` checks a single JSON data line across NEL and Unicode line separators. Mutation expectations describe the assertions. Only report a mutation as executed with an actual failing run.
 - `native-task-watch.test.ts` checks 600 s and 300 s declarations, duplicate starts, a terminal patch racing the deadline, silence, late completion, overlapping tasks, replaced handles and equal ids in different sessions. Removing the pending identity check, clearing on silence, or dropping the parent notice must fail.
 - In `restart-background-tasks.test.ts`, a reused task id stays open in both individual and batch wait queries after an older finish and a new deadline notice. Boot loss settles both. A real thread binding accepts its parent and refuses a retry after closure. Removing either timestamp condition or always rejecting parent delivery must fail.
 - The task watch closes twice while one task has a confirmed patch and another has no terminal. Only the confirmed task emits a finish and wake. An overlapping newer run keeps its own deadline and rejects older or unqualified terminals (`native-task-watch.test.ts`).

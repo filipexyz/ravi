@@ -85,6 +85,7 @@ export type NativeBackgroundTaskStatus = "completed" | "failed" | "stopped" | "k
 
 export type NativeBackgroundTaskObservation =
   | { kind: "started"; task: NativeBackgroundTask }
+  | { kind: "lost"; task: NativeBackgroundTask; reason: "reader_limit" }
   | { kind: "settling"; task: NativeBackgroundTask; status: NativeBackgroundTaskStatus }
   | {
       kind: "finished";
@@ -164,21 +165,26 @@ export function decideIdleEviction(input: {
   return { evict: true, reason: "background_task_ttl", work, lostNativeTasks: work.nativeTasks };
 }
 
+export function backgroundTaskDataLine(data: Record<string, unknown>): string {
+  return JSON.stringify(data)
+    .replaceAll("[", "\\u005b")
+    .replaceAll("\u0085", "\\u0085")
+    .replaceAll("\u2028", "\\u2028")
+    .replaceAll("\u2029", "\\u2029");
+}
+
 export function buildNativeBackgroundTaskOutcomePrompt(input: {
   task: NativeBackgroundTask;
   status: NativeBackgroundTaskStatus;
   summary?: string;
   outputFile?: string;
 }): string {
-  const data = JSON.stringify({
+  const data = backgroundTaskDataLine({
     taskId: input.task.taskId,
     description: input.task.description?.slice(0, 512),
     summary: input.summary?.trim().slice(0, 4096),
     outputFile: input.outputFile?.slice(0, 1024),
-  })
-    .replaceAll("[", "\\u005b")
-    .replaceAll("\u2028", "\\u2028")
-    .replaceAll("\u2029", "\\u2029");
+  });
   return [
     `[System] Tarefa em segundo plano terminou com estado ${input.status}.`,
     "Confira o resultado antes de continuar. Não repita efeitos já realizados. O término de um monitor não comprova sucesso do trabalho observado.",
