@@ -20,6 +20,7 @@ import {
 import { processChannelOutboundJob, resetUnrecordedFinalRefusalsForTests } from "./outbound-consumer.js";
 import {
   getChannelOutboundReceipt,
+  sqliteChannelOutboundReceiptStore,
   getChannelOutboundFinalFailure,
   recordChannelOutboundFinalFailure,
 } from "./outbound-receipts.js";
@@ -715,10 +716,14 @@ describe("channel outbound publish outbox coalescing", () => {
     db.exec("DROP TRIGGER refuse_notice");
     saveChannelOutboundPublishJob(job, 1000);
     saveChannelOutboundPublishJob(job, 1500);
-    for (const id of ["done", "expired"]) saveChannelOutboundPublishJob(makeJob(id, id), 1000);
+    db.run("INSERT INTO runtime_failure_notices(scope,state,emit_id,expires_at) VALUES ('long','wait','long',?)", [
+      2000 + CHANNEL_OUTBOUND_MAX_AGE_MS,
+    ]);
+    for (const id of ["done", "expired", "long"]) saveChannelOutboundPublishJob(makeJob(id, id), 1000);
     expect(db.query("SELECT emit_id,expires_at FROM runtime_failure_notices ORDER BY emit_id").all()).toEqual([
       { emit_id: "done", expires_at: 2000 },
       { emit_id: "expired", expires_at: 1000 },
+      { emit_id: "long", expires_at: 2000 + CHANNEL_OUTBOUND_MAX_AGE_MS },
       { emit_id: "other", expires_at: 2000 },
       { emit_id: "pending", expires_at: 1000 + CHANNEL_OUTBOUND_MAX_AGE_MS },
     ]);
@@ -949,6 +954,89 @@ describe("channel outbound publish outbox coalescing", () => {
       });
     }
   }
+
+  it("requires a released retryable send on the current claim even after the lease expires", () => {
+    const store = sqliteChannelOutboundReceiptStore;
+    const canGroup = sqliteChannelOutboundPublishOutboxStore.canCoalesce;
+    const job = makeJob("claim", "notice", { text: unavailableText });
+    const claim = { idempotencyKey: "claim", requestFingerprint: "fingerprint", owner: "first" };
+    const input = {
+      ...claim,
+      jobId: job.jobId,
+      requestId: job.request.requestId,
+      sessionName: job.request.origin.sessionName,
+      provider: "slack",
+      now: 1000,
+      leaseMs: 100,
+    };
+    expect(canGroup(job)).toBe(true);
+    expect(store.claim(input).status).toBe("acquired");
+    expect(canGroup(job)).toBe(false);
+    store.releaseClaim({ ...claim, error: "transient", releasedAt: 1050 });
+    expect(canGroup(job)).toBe(true);
+    expect(store.claim({ ...input, owner: "second", now: 1051 }).status).toBe("acquired");
+    expect(canGroup(job)).toBe(false);
+    store.recordError("claim", "adapter_lookup", "unavailable", 1151);
+    expect(canGroup(job)).toBe(false);
+    store.recordError("claim", "send", "diagnostic without release", 1152);
+    expect(canGroup(job)).toBe(false);
+    getDb().exec(
+      "UPDATE channel_outbound_receipts SET claim_expires_at=NULL,last_error_at=NULL WHERE idempotency_key='claim'",
+    );
+    expect(canGroup(job)).toBe(false);
+  });
+
+  it("releases an already linked group on refusal even when the consumer repairs its record later", async () => {
+    const db = getDb();
+    const job = makeJob("original", "original", { text: unavailableText });
+    const copy = makeJob("copy", "copy", { text: unavailableText });
+    for (const entry of [job, copy]) {
+      const id = entry.request.idempotencyKey;
+      db.run("INSERT INTO runtime_failure_notices(scope,state,emit_id,expires_at) VALUES (?,'wait',?,?)", [
+        id,
+        id,
+        Date.now() + 300_000,
+      ]);
+      saveChannelOutboundPublishJob(entry);
+    }
+    expect(markChannelOutboundPublishJobSuperseded("copy", "original").supersededBy).toBe("original");
+    db.exec(`CREATE TEMP TRIGGER reject_original BEFORE INSERT ON channel_outbound_final_failures
+      WHEN NEW.idempotency_key = 'original' BEGIN SELECT RAISE(ABORT, 'refusal write failed'); END`);
+    let attempts = 0;
+    let events = 0;
+    const consume = () =>
+      processChannelOutboundJob(job, {
+        deliveries: [
+          {
+            channelId: "slack",
+            supports: () => true,
+            deliverText: async () => {
+              attempts++;
+              throw new Error("Slack chat.postMessage failed: account_inactive");
+            },
+          },
+        ],
+        knowledgeGuard: () => null,
+        recordDeliveryTrace: () => null,
+        flushNats: async () => {},
+        emitEvent: async (topic, data) => {
+          if (!topic.endsWith(".delivery")) return;
+          events++;
+          observeFailureNoticeDelivery(data as Record<string, unknown>);
+        },
+      });
+    try {
+      expect(await consume()).toMatchObject({ disposition: "nak", retryable: false });
+      expect(getChannelOutboundFinalFailure("original")).toBeNull();
+      expect(db.query("SELECT emit_id FROM runtime_failure_notices").all()).toEqual([]);
+      db.exec("DROP TRIGGER reject_original");
+      expect(await consume()).toMatchObject({ disposition: "ack", status: "failed" });
+      expect(getChannelOutboundFinalFailure("original")?.error).toContain("account_inactive");
+      expect([attempts, events]).toEqual([1, 1]);
+    } finally {
+      resetUnrecordedFinalRefusalsForTests();
+    }
+  });
 
   for (const outcome of ["delivered", "failed", "dropped"] as const) {
     it(`settles both due and backlog reservations on the retained notice's ${outcome} receipt`, async () => {

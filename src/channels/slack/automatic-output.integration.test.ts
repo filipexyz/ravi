@@ -28,11 +28,12 @@ import {
   getChannelOutboundPublishJob,
   getChannelOutboundPublishOutboxSummary,
   saveChannelOutboundPublishJob,
+  sqliteChannelOutboundPublishOutboxStore,
   markChannelOutboundPublishJobSuperseded,
   publishChannelOutboundJobDurably,
   reconcileDueChannelOutboundPublishes,
 } from "../outbound-publish-outbox.js";
-import { getChannelOutboundReceipt } from "../outbound-receipts.js";
+import { getChannelOutboundReceipt, sqliteChannelOutboundReceiptStore } from "../outbound-receipts.js";
 import type { ChannelOutboundJob } from "../outbound-stream.js";
 import { channelRuntimeEventSinks, projectChannelRuntimeEvent } from "../runtime-events.js";
 import { createSlackNativeChannelDriver } from "./driver.js";
@@ -611,6 +612,49 @@ describe("Slack automatic replies through real intake and delivery", () => {
     expect(getChannelOutboundPublishJob("next")?.supersededBy).toBeUndefined();
     expect((await harness.consume(wrapper)).status).toBe("delivered");
     expect(peer.wire).toHaveLength(1);
+  });
+
+  it("excludes settled wrappers and unreadable or missing manifests even for a retryable part", async () => {
+    const peer = await harness.peer("retry-peer");
+    peer.provider = () => ({ text: formatUserFacingTurnFailure("Connection error.") });
+    await peer.notice("Independent request");
+    await harness.work.shift()!(); // Run the provider and freeze the manifest, before the consumer.
+    const job = peer.jobs[0]!;
+    const origin = resolveSlackAutomaticOutputContextFromBinding(job.request.origin.automatic!.binding)!;
+    const responseId = slackAutomaticTerminalResponseId(origin.turnId, origin.target);
+    const part = { idempotencyKey: `${responseId}:text`, requestFingerprint: "part", owner: "runner" };
+    const fixture = {
+      jobId: job.jobId,
+      requestId: job.request.requestId,
+      sessionName: job.request.origin.sessionName,
+      provider: "slack",
+    };
+    const store = sqliteChannelOutboundReceiptStore;
+    store.claim({ ...fixture, ...part });
+    store.releaseClaim({ ...part, error: "retry" });
+    const canGroup = sqliteChannelOutboundPublishOutboxStore.canCoalesce;
+    const wrapper = structuredClone(job);
+    wrapper.request.idempotencyKey = "pending-wrapper";
+    expect(canGroup(wrapper)).toBe(true);
+    for (const state of ["complete", "suppressed"]) {
+      const terminal = structuredClone(wrapper);
+      terminal.request.idempotencyKey = state;
+      const claim = { idempotencyKey: state, requestFingerprint: "wrapper", owner: "runner" };
+      store.claim({ ...fixture, ...claim });
+      if (state === "complete") {
+        store.recordSent({ ...claim, provider: "slack" });
+        store.markPersisted(state, {});
+        store.markComplete(state);
+      } else store.markSuppressed({ ...claim, reason: "previous suppression" });
+      expect(canGroup(terminal)).toBe(false);
+    }
+    // These failures apply only to the manifest, leaving the canonical receipt retryable.
+    const db = getDb();
+    db.run("UPDATE slack_automatic_terminal_manifests SET manifest_json = '{' WHERE response_id = ?", [responseId]);
+    expect(canGroup(wrapper)).toBe(false);
+    db.run("DELETE FROM slack_automatic_terminal_manifests WHERE response_id = ?", [responseId]);
+    expect(canGroup(wrapper)).toBe(false);
+    expect(peer.wire).toHaveLength(0);
   });
 
   it("keeps equal rendered fragments and a new turn with the same text distinct under stable canonical tokens", async () => {

@@ -411,7 +411,20 @@ function canCoalesceNotice(job: ChannelOutboundJob): boolean {
     if (wrapper?.state === "complete" || wrapper?.state === "suppressed") return false;
   }
   const receipt = getChannelOutboundReceipt(key);
-  return (!receipt || receipt.state === "claimed") && !getChannelOutboundFinalFailure(key);
+  // A failed refusal write leaves the original claim intact, even after the
+  // consumer reports the refusal. Only a committed send release sets both
+  // timestamps together. A takeover clears that evidence. Lease expiry alone
+  // says nothing about whether the previous attempt can still deliver.
+  if (
+    receipt &&
+    (receipt.state !== "claimed" ||
+      receipt.lastErrorPhase !== "send" ||
+      receipt.lastErrorAt === undefined ||
+      receipt.claimExpiresAt !== receipt.lastErrorAt)
+  )
+    return false;
+  // Both kinds of release look alike. A permanent one also writes a final row.
+  return !getChannelOutboundFinalFailure(key);
 }
 
 /**
