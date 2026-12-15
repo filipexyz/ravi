@@ -763,7 +763,7 @@ describe("admission follows execution identity through asynchronous boundaries",
     expect(dispatcher.heldSkipTurnMessages.get(run.childSessionName)).toEqual(["note"]);
   });
 
-  async function mixedContactWake(id: string, afterTask = false, delays = [1]) {
+  async function mixedContactWake(id: string, afterTask = false, delays = [1], withContact = true) {
     const run = fixture(id, true);
     const dispatcher = createDispatcher();
     const name = run.childSessionName;
@@ -776,7 +776,7 @@ describe("admission follows execution identity through asynchronous boundaries",
         _automationChildRunId: run.id,
         _jobOutcome: { jobId: "obsolete", status: "succeeded" },
       }),
-      contact,
+      ...(withContact ? [contact] : []),
     ]);
     const [snapshot] = capture(dispatcher, id);
     dispatcher.stashedMessages.clear();
@@ -1029,7 +1029,12 @@ describe("admission follows execution identity through asynchronous boundaries",
     it(
       "closure during model replacement releases the slot and preserves only eligible contacts, contact=" + withContact,
       async () => {
-        const { run, dispatcher, name, contact, dispatch, events, ids } = await mixedContactWake("model-swap");
+        const { run, dispatcher, name, contact, dispatch, events, ids } = await mixedContactWake(
+          "model-swap-" + withContact,
+          false,
+          [1],
+          withContact,
+        );
         const live = busyRunSession({
           sessionKey: run.childSessionKey,
           currentModel: "old-model",
@@ -1065,11 +1070,10 @@ describe("admission follows execution identity through asynchronous boundaries",
             resolve: next,
             reject: () => {},
           });
-          await dispatcher.handlePrompt(name, {
-            prompt: "finished job",
-            _automationChildRunId: run.id,
-            _jobOutcome: { jobId: "finished", status: "succeeded" },
-          });
+          // An ordinary job can queue on the live runtime without checking
+          // its model. Use a persisted job-only wake to force replacement.
+          await dispatch();
+          expect(events).toEqual(["ack"]);
         }
         expect(change).toHaveBeenCalledTimes(1);
         expect(getChildRun(run.id)?.status).toBe("closed");
