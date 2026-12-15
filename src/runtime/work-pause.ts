@@ -6,7 +6,13 @@ import { classifyTurnProvenance } from "./turn-provenance.js";
 import type { RuntimeUserMessage } from "./host-session.js";
 import { bindRestartContact, restartContactMarker, runAtKey } from "../automation/run-admission.js";
 import { logger } from "../utils/logger.js";
-import { inheritedContact, type InheritedContact, restartContact, type RuntimeLaunchPrompt } from "./message-types.js";
+import {
+  heldCommands,
+  inheritedContact,
+  type InheritedContact,
+  restartContact,
+  type RuntimeLaunchPrompt,
+} from "./message-types.js";
 
 type Pause = { surface?: string; id: string; root: string; owner: string; since: number; scope: "all" | "here" };
 type Result = { id?: string; reply: string; stopped?: string[]; resumed?: boolean };
@@ -292,6 +298,7 @@ function storeInput(
   const payload = JSON.stringify({
     ...prompt,
     _workReceipt: undefined,
+    savedHeldCommands: opts.admitted ? prompt[heldCommands] : undefined,
     // Both saved fields overwrite any JSON input. Only a live host symbol
     // carries an ordinary contact across a pause without a restart snapshot.
     savedInheritedContact: live
@@ -351,7 +358,8 @@ function transferAtom(
     isScheduledProviderCapacityRetry(atom.providerCapacityRetry)
       ? { pendingId: atom.pendingId, clientMessageId: atom.clientMessageId, state: atom.providerCapacityRetry }
       : undefined;
-  const held = atom[restartContact] ? { ...prompt, [restartContact]: atom[restartContact] } : prompt;
+  const held = { ...prompt, [heldCommands]: atom.heldCommands ?? prompt[heldCommands] };
+  if (atom[restartContact]) held[restartContact] = atom[restartContact];
   storeInput(key, retry ? { ...held, _workRetry: retry } : held, pause?.id ?? null, {
     admitted: true,
     attempted: !retry && (attempted || !!atom.replay || !!atom.yieldedRequest),
@@ -448,12 +456,14 @@ export async function drainReleasedWork(
     if (!rows.length) return;
     for (const row of rows) {
       cursor = row.cursor;
-      const { savedRestartContact, savedInheritedContact, ...prompt } = JSON.parse(
+      const { savedRestartContact, savedInheritedContact, savedHeldCommands, ...prompt } = JSON.parse(
         row.payload,
       ) as RuntimeLaunchPrompt & {
+        savedHeldCommands?: RuntimeLaunchPrompt["commands"];
         savedInheritedContact?: Omit<InheritedContact, "runId">;
         savedRestartContact?: { epoch: string; pendingId: string };
       };
+      if (row.admitted && Array.isArray(savedHeldCommands)) prompt[heldCommands] = savedHeldCommands;
       if (savedRestartContact)
         prompt[restartContact] = restartContactMarker(
           row.session_key,

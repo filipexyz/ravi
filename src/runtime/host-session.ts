@@ -77,6 +77,8 @@ export interface RuntimeUserMessage extends RuntimePromptMessage {
   deliveryBarrierSource?: DeliveryBarrierSource;
   taskBarrierTaskId?: string;
   commands?: RaviCommandPromptMetadata[];
+  /** Already recorded on independent notes. Include only in the turn trace. */
+  heldCommands?: RaviCommandPromptMetadata[];
   /** Original launch envelope used to recreate session metadata after an interrupt restart. */
   launchPrompt?: RuntimeLaunchPrompt;
   pendingId?: string;

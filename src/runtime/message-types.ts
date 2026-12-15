@@ -245,6 +245,7 @@ export const bootstrapBinding = Symbol("bootstrapBinding");
 
 /** Notes attached by the host. Never read their provenance from a wire field. */
 export const boundNotes = Symbol("boundNotes");
+export const heldCommands = Symbol("heldCommands");
 export const heldNoteId = Symbol("heldNoteId");
 
 export interface BootstrapInput {
@@ -270,6 +271,7 @@ export interface PromptMessage {
   [inheritedContact]?: InheritedContact;
   [retainedSupplement]?: true;
   [heldNoteId]?: string;
+  [heldCommands]?: RaviCommandPromptMetadata[];
   [boundNotes]?: {
     notes: RuntimeLaunchPrompt[];
     parts: (string | null)[];

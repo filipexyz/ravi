@@ -130,12 +130,12 @@ export function restartContactConsumed(message: Pick<RuntimeUserMessage, typeof 
 
 // Only called after all yielding preparation and final vetoes, immediately
 // before handing the cohort to the adapter. Commit the entire cohort or none.
-export function commitRestartContacts(messages: RuntimeUserMessage[], key: string) {
+export function commitRestartContacts(messages: RuntimeUserMessage[], key: string, transferNotes?: () => void) {
   const markers = messages.flatMap((message) => {
     const marker = message[restartContact];
     return marker && !marker.handedOff ? [marker] : [];
   });
-  if (!markers.length) return;
+  if (!markers.length) return transferNotes?.();
   const db = getDb();
   db.transaction(() => {
     const claim = db.query(`UPDATE daemon_restart_session_snapshots
@@ -145,6 +145,8 @@ export function commitRestartContacts(messages: RuntimeUserMessage[], key: strin
       if (key !== marker.key || !claim.run(marker.path, marker.epoch, key, marker.path).changes)
         throw new Error("Restored contact no longer available for handoff");
     }
+    // The note ledger uses the same database. Roll back both sides on a failed transfer.
+    transferNotes?.();
   }).immediate();
   for (const marker of markers) marker.handedOff = true;
 }

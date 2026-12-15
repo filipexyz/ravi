@@ -74,3 +74,7 @@
 - Flush a buffered job before and after closure, and with an open producer. Check that the job does not consume the independent note. Inspect two human pulls for a single occurrence.
 - Repeat claim failure and pause with a scheduled capacity retry and a previous client ID. Check that both survive release, then verify a fresh client ID, unchanged spent budget and one handoff.
 - In the three buffered job cases, check that the command metadata stays off the job and reaches the first human trace only.
+- Fail trace preparation with and without a scheduled retry, pause recovery and release twice. Require one handoff of the same ID with the original retry budget.
+- Consume a released receipt during trace preparation. Check the cancellation reason and one handoff of the fresh neighbor.
+- Abort the contact update and the inbox transfer separately. Check the unspent receipt, pending note and empty history after each failure, followed by a single transfer and history entry on retry.
+- Inspect the carrier's own commands alongside the combined trace in all three buffered job cases.

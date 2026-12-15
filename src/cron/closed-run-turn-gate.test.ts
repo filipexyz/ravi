@@ -1051,7 +1051,8 @@ describe("admission follows execution identity through asynchronous boundaries",
       }
       if (timing === "after flush") await closeChildRun(run, null);
       dispatcher.streamingSessions.delete(name);
-      await dispatcher.handlePrompt(name, { prompt: "continue", source: person });
+      const ownCommand = { ...command, id: "continue" };
+      await dispatcher.handlePrompt(name, { prompt: "continue", source: person, commands: [ownCommand] });
       await dispatcher.handlePrompt(name, { prompt: "another turn", source: person });
       expect(starts).toHaveBeenCalledTimes(2);
       const { createRuntimeMessageGenerator } = await import("../runtime/delivery-queue.js");
@@ -1062,6 +1063,17 @@ describe("admission follows execution identity through asynchronous boundaries",
           pendingMessages: [createQueuedRuntimeUserMessage(prompt)],
           turnActive: false,
         });
+        if (index === 0 && timing === "after flush") {
+          const { applyWorkControl, holdPausedAtom, drainReleasedWork } = await import("../runtime/work-pause.js");
+          const key = run.childSessionKey;
+          const pause = applyWorkControl(key, "owner", "pause", "!pause");
+          expect(holdPausedAtom(key, live.pendingMessages.shift()!)).toBe(true);
+          applyWorkControl(key, "owner", "resume", "!resume " + pause.id);
+          await drainReleasedWork(async (_, released) => {
+            live.pendingMessages.push(createQueuedRuntimeUserMessage(released));
+          });
+          expect(live.pendingMessages).toHaveLength(1);
+        }
         const traced: unknown[] = [];
         const generator = createRuntimeMessageGenerator({
           sessionName: name,
@@ -1074,7 +1086,9 @@ describe("admission follows execution identity through asynchronous boundaries",
         });
         const pull = await generator.next();
         expect(pull.done).toBe(false);
-        expect(traced).toEqual(index === 0 ? [command] : []);
+        expect(prompt.commands ?? []).toEqual(index === 0 ? [ownCommand] : []);
+        expect(live.pendingMessages[0]?.launchPrompt?.commands ?? []).toEqual(index === 0 ? [ownCommand] : []);
+        expect(traced).toEqual(index === 0 ? [command, ownCommand] : []);
         const content = JSON.stringify(pull.value);
         expect(content).toContain(index === 0 ? "continue" : "another turn");
         expect(content.match(/human note/g) ?? []).toHaveLength(index === 0 ? 1 : 0);
@@ -1570,12 +1584,136 @@ describe("admission follows execution identity through asynchronous boundaries",
     expect(getChildRun(run.id)?.status).toBe("closed");
   });
 
+  it("seals a released receipt consumed during trace and delivers the fresh neighbor once", async () => {
+    const { run, dispatcher, name, dispatch, contact } = await mixedContactWake("concurrent-receipt");
+    const key = run.childSessionKey;
+    spyOn(dispatcher, "startStreamingSession").mockResolvedValue(undefined);
+    await closeChildRun(run, null);
+    await dispatch();
+    const { restartContact } = await import("../runtime/message-types.js");
+    const { commitRestartContacts } = await import("../automation/run-admission.js");
+    const { createRuntimeMessageGenerator } = await import("../runtime/delivery-queue.js");
+    const { applyWorkControl, holdPausedAtom, drainReleasedWork } = await import("../runtime/work-pause.js");
+    const pause = applyWorkControl(key, "owner", "pause", "!pause");
+    expect(holdPausedAtom(key, dispatcher.stashedMessages.get(name)![0]!)).toBe(true);
+    dispatcher.stashedMessages.clear();
+    applyWorkControl(key, "owner", "resume", "!resume " + pause.id);
+    const live = busyRunSession({ sessionKey: key, pendingMessages: [], turnActive: false });
+    await drainReleasedWork(async (_, prompt) => {
+      live.pendingMessages.push(createQueuedRuntimeUserMessage(prompt));
+    });
+    const first = live.pendingMessages[0]!;
+    expect(first.pendingId).toBe(contact.pendingId);
+    expect(first.launchPrompt?.[restartContact]).toBeDefined();
+    const fresh = createQueuedRuntimeUserMessage({
+      prompt: "fresh neighbor",
+      source: person,
+      deliveryBarrier: "after_response",
+    });
+    live.pendingMessages.push(fresh);
+    const reasons: string[] = [];
+    let traces = 0;
+    const generator = createRuntimeMessageGenerator({
+      session: live,
+      sessionName: name,
+      stashedMessages: dispatcher.stashedMessages,
+      traceTurnStart: async ({ deliverableMessages }) => {
+        if (++traces > 1) return undefined;
+        expect(deliverableMessages.map((m) => m.pendingId)).toEqual([contact.pendingId, fresh.pendingId]);
+        commitRestartContacts([{ ...first, [restartContact]: { ...first[restartContact]! } }], key);
+        return {
+          turnId: "racing",
+          startedAt: Date.now(),
+          userPromptSha256: "user",
+          systemPromptSha256: "system",
+          requestBlobSha256: "request",
+          crashRecoveryAttemptId: "racing-attempt",
+        };
+      },
+      onBootstrapCancelled: async (_, reason) => {
+        reasons.push(reason);
+      },
+    });
+    const next = await generator.next();
+    expect(reasons).toEqual(["restart_input_already_delivered"]);
+    expect(traces).toBe(2);
+    expect(JSON.stringify(next.value)).toContain("fresh neighbor");
+    expect(JSON.stringify(next.value)).not.toContain("saved contact");
+    expect(live.currentTurnPendingIds).toEqual([fresh.pendingId!]);
+    live.done = true;
+    live.onTurnComplete?.();
+    await generator.next();
+    expect(live.pendingMessages).toEqual([]);
+  });
+
+  it("transfers a bound note and saves its history once across claim and transfer failures", async () => {
+    const { run, dispatcher, name, dispatch, contact } = await mixedContactWake("atomic-bound-note");
+    const key = run.childSessionKey;
+    spyOn(dispatcher, "startStreamingSession").mockResolvedValue(undefined);
+    await closeChildRun(run, null);
+    await dispatch();
+    const { getDb } = await import("../router/router-db.js");
+    const { restartContactConsumed } = await import("../automation/run-admission.js");
+    const { upsertLocalInboxItem, listLocalInboxEvents } = await import("../inbox/local-db.js");
+    const { holdBootstrapNote } = await import("../runtime/start-admission-inbox.js");
+    const { createRuntimeMessageGenerator } = await import("../runtime/delivery-queue.js");
+    const root = upsertLocalInboxItem({ sourceDomain: "system", sourceType: "test", sourceId: key, dedupeKey: key })
+      .item.id;
+    holdBootstrapNote(root, "note-id");
+    const noteEvents = () =>
+      listLocalInboxEvents(root)
+        .filter((e) => e.eventType === "bootstrap_notes_waiting")
+        .map((e) => e.payload.ids);
+    const queued = dispatcher.stashedMessages.get(name)![0]!;
+    dispatcher.stashedMessages.clear();
+    queued.boundNotes = [{ prompt: "bound note", inboxId: "note-id", rootReceipt: root }];
+    const history = spyOn(await import("../db.js"), "saveMessage").mockReturnValue(true);
+    const pull = () => {
+      const session = busyRunSession({ sessionKey: key, pendingMessages: [queued], turnActive: false });
+      const generator = createRuntimeMessageGenerator({
+        sessionName: name,
+        session,
+        stashedMessages: dispatcher.stashedMessages,
+        traceTurnStart: async () => undefined,
+      });
+      return { session, generator };
+    };
+    for (const table of [
+      "UPDATE OF metadata_json ON daemon_restart_session_snapshots",
+      "INSERT ON inbox_item_events",
+    ]) {
+      getDb().exec(
+        `CREATE TEMP TRIGGER fail_transfer BEFORE ${table} BEGIN SELECT RAISE(ABORT,'synthetic transfer failed'); END`,
+      );
+      try {
+        await expect(pull().generator.next()).rejects.toThrow("synthetic transfer failed");
+      } finally {
+        getDb().exec("DROP TRIGGER fail_transfer");
+      }
+      expect(restartContactConsumed(queued, key)).toBe(false);
+      expect(noteEvents()).toEqual([["note-id"]]);
+      expect(history).not.toHaveBeenCalled();
+    }
+    const { session, generator } = pull();
+    expect((await generator.next()).done).toBe(false);
+    expect(session.currentTurnPendingIds).toEqual([contact.pendingId!]);
+    expect(noteEvents()).toEqual([["note-id"], []]);
+    expect(history.mock.calls.map((call) => call[2])).toEqual(["bound note"]);
+    session.done = true;
+    session.onTurnComplete?.();
+    await generator.next();
+    await dispatch();
+    expect(dispatcher.stashedMessages.get(name) ?? []).toEqual([]);
+  });
+
   for (const stage of [
     "pause",
     "recapture",
     "claim error",
     "claim error then pause",
     "claim error retry then pause",
+    "trace error then pause",
+    "trace error retry then pause",
   ] as const) {
     it("a contact keeps its original handoff receipt through " + stage, async () => {
       const { run, dispatcher, name, contact, dispatch, ids } = await mixedContactWake(
@@ -1587,7 +1725,8 @@ describe("admission follows execution identity through asynchronous boundaries",
       await dispatch();
       expect(ids()).toEqual([contact.pendingId]);
       const live = busyRunSession({ sessionKey: key, pendingMessages: [], turnActive: false });
-      const scheduled = stage === "claim error retry then pause";
+      const scheduled = stage.endsWith("retry then pause");
+      const traceFailure = stage.startsWith("trace error");
       const now = Date.now();
       const schedule = { startedAt: now - 2_000, retries: 1, notBefore: now - 1_000 };
       if (scheduled) {
@@ -1619,8 +1758,9 @@ describe("admission follows execution identity through asynchronous boundaries",
         sessionName: name,
         session: live,
         stashedMessages: dispatcher.stashedMessages,
-        traceTurnStart: async () =>
-          stage.startsWith("claim error")
+        traceTurnStart: async () => {
+          if (traceFailure) throw new Error("synthetic trace failed");
+          return stage.startsWith("claim error")
             ? {
                 turnId: "claim-turn",
                 startedAt: Date.now(),
@@ -1629,7 +1769,8 @@ describe("admission follows execution identity through asynchronous boundaries",
                 requestBlobSha256: "request",
                 crashRecoveryAttemptId: "claim-attempt",
               }
-            : undefined,
+            : undefined;
+        },
         transformTurnPrompt: ({ combinedPrompt }) => ({
           prompt: combinedPrompt,
           commit: () => {
@@ -1640,27 +1781,30 @@ describe("admission follows execution identity through asynchronous boundaries",
           },
         }),
       });
-      if (stage.startsWith("claim error")) {
+      if (stage.startsWith("claim error") || traceFailure) {
         const { getDb } = await import("../router/router-db.js");
-        getDb().exec(
-          "CREATE TEMP TRIGGER fail_claim BEFORE UPDATE OF metadata_json ON daemon_restart_session_snapshots BEGIN SELECT RAISE(ABORT,'synthetic claim failed'); END",
-        );
+        if (!traceFailure)
+          getDb().exec(
+            "CREATE TEMP TRIGGER fail_claim BEFORE UPDATE OF metadata_json ON daemon_restart_session_snapshots BEGIN SELECT RAISE(ABORT,'synthetic claim failed'); END",
+          );
         try {
-          await expect(generator.next()).rejects.toThrow("synthetic claim failed");
+          await expect(generator.next()).rejects.toThrow(
+            traceFailure ? "synthetic trace failed" : "synthetic claim failed",
+          );
           expect(settled).toEqual(["release"]);
           expect(live.currentTurnHandedOff).not.toBe(true);
         } finally {
-          getDb().exec("DROP TRIGGER fail_claim");
+          if (!traceFailure) getDb().exec("DROP TRIGGER fail_claim");
         }
         expect(live.toolEffectFence).toBe("provider_event_only");
-        expect(live.currentCrashRecoveryAttemptId).toBe("claim-attempt");
+        expect(live.currentCrashRecoveryAttemptId).toBe(traceFailure ? undefined : "claim-attempt");
         expect(live.durableTurnPreparationFailed).toBe(true);
         expect(live.currentTurnPendingIds).toBeUndefined();
         const { getCrashRecoveryReplayablePendingRuntimeMessages } = await import("../runtime/host-session.js");
         const recovered = getCrashRecoveryReplayablePendingRuntimeMessages(live);
         expect(recovered.map((m) => m.pendingId)).toEqual([contact.pendingId]);
         const retry = busyRunSession({ sessionKey: key, pendingMessages: recovered, turnActive: false });
-        if (stage === "claim error then pause" || scheduled) {
+        if (stage.endsWith("then pause")) {
           if (scheduled) {
             expect(recovered[0]?.clientMessageId).toBe("previous-attempt");
             expect(recovered[0]?.providerCapacityRetry).toEqual(schedule);

@@ -43,6 +43,7 @@ import {
   inheritedContact,
   bootstrapBinding,
   boundNotes,
+  heldCommands,
   heldNoteId,
   type BootstrapInput,
   CancelledBootstrapInput,
@@ -4193,7 +4194,8 @@ export class RuntimeSessionDispatcher {
     );
     const carrier = resolveRuntimePromptText(prompt);
     const combined = { ...prompt, _runtimePrompt: combineSessionSurfacePromptContents([...text, carrier]) };
-    if (commands.length) combined.commands = [...commands, ...(prompt.commands ?? [])];
+    // The held commands already belong to their own history rows.
+    if (commands.length) combined[heldCommands] = commands;
     if (notes.length) {
       const key = getSessionByName(sessionName)?.sessionKey ?? sessionName;
       combined[boundNotes] = {
