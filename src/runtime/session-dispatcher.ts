@@ -4120,10 +4120,14 @@ export class RuntimeSessionDispatcher {
         },
       );
     this.restoreWaitingNotes(sessionName);
-    const held = [
-      ...(this.heldSkipTurnMessages.get(sessionName) ?? []),
-      prompt[bootstrapBinding] ? prompt : prompt.prompt,
-    ];
+    // Ordinary notes keep command provenance for the next trace, without
+    // carrying a source, task, or producer envelope into that turn.
+    const note = prompt[bootstrapBinding]
+      ? prompt
+      : prompt.commands?.length
+        ? { prompt: prompt.prompt, commands: prompt.commands }
+        : prompt.prompt;
+    const held = [...(this.heldSkipTurnMessages.get(sessionName) ?? []), note];
     this.heldSkipTurnMessages.set(sessionName, held);
     const receipt = prompt[bootstrapBinding]?.dependency;
     if (receipt && prompt[heldNoteId]) holdBootstrapNote(receipt, prompt[heldNoteId]);
@@ -4163,10 +4167,10 @@ export class RuntimeSessionDispatcher {
     if (!held) {
       return prompt;
     }
-    const independent: string[] = [];
+    const independent: (string | RuntimeLaunchPrompt)[] = [];
     const text: string[] = [];
     for (const note of held) {
-      if (typeof note === "string" && prompt[retainedSupplement]) {
+      if ((typeof note === "string" || !note[bootstrapBinding]) && prompt[retainedSupplement]) {
         independent.push(note);
         continue;
       }
@@ -4183,14 +4187,23 @@ export class RuntimeSessionDispatcher {
     if (independent.length) this.heldSkipTurnMessages.set(sessionName, independent);
     else this.heldSkipTurnMessages.delete(sessionName);
     if (!text.length) return prompt;
-    const notes = consumed.flatMap(({ note }) => (typeof note === "string" ? [] : [note]));
+    const notes = consumed.flatMap(({ note }) => (typeof note !== "string" && note[bootstrapBinding] ? [note] : []));
+    const commands = consumed.flatMap(({ note }) =>
+      typeof note !== "string" && !note[bootstrapBinding] ? (note.commands ?? []) : [],
+    );
     const carrier = resolveRuntimePromptText(prompt);
     const combined = { ...prompt, _runtimePrompt: combineSessionSurfacePromptContents([...text, carrier]) };
+    if (commands.length) combined.commands = [...commands, ...(prompt.commands ?? [])];
     if (notes.length) {
       const key = getSessionByName(sessionName)?.sessionKey ?? sessionName;
       combined[boundNotes] = {
         notes,
-        parts: [...consumed.map(({ note }) => (typeof note === "string" ? note : null)), carrier],
+        parts: [
+          ...consumed.map(({ note }) =>
+            typeof note === "string" ? note : note[bootstrapBinding] ? null : note.prompt,
+          ),
+          carrier,
+        ],
         refresh: (message) => this.refreshBoundNotes(sessionName, key, message),
       };
     }

@@ -1024,7 +1024,20 @@ describe("admission follows execution identity through asynchronous boundaries",
         prompt: "obsolete outcome",
         _jobOutcome: { jobId: "note-job", status: "succeeded" },
       });
-      await dispatcher.handlePrompt(name, { prompt: "human note", source: person, _skipTurn: true });
+      const command = {
+        id: "summary",
+        scope: "agent" as const,
+        sourcePath: "commands/summary.md",
+        originalText: "#summary x",
+        arguments: "x",
+        renderedPromptSha256: "a".repeat(64),
+      };
+      await dispatcher.handlePrompt(name, {
+        prompt: "human note",
+        source: person,
+        _skipTurn: true,
+        commands: [command],
+      });
       expect(dispatcher.debounceStates.get(name)?.messages).toHaveLength(1);
       if (timing === "before flush") await closeChildRun(run, null);
       await dispatcher.flushDebounce(name);
@@ -1034,6 +1047,7 @@ describe("admission follows execution identity through asynchronous boundaries",
         expect(job).toHaveLength(1);
         expect(JSON.stringify(job[0]!.message.content)).toContain("obsolete outcome");
         expect(JSON.stringify(job[0]!.message.content)).not.toContain("human note");
+        expect(job[0]!.commands ?? []).toEqual([]);
       }
       if (timing === "after flush") await closeChildRun(run, null);
       dispatcher.streamingSessions.delete(name);
@@ -1048,14 +1062,19 @@ describe("admission follows execution identity through asynchronous boundaries",
           pendingMessages: [createQueuedRuntimeUserMessage(prompt)],
           turnActive: false,
         });
+        const traced: unknown[] = [];
         const generator = createRuntimeMessageGenerator({
           sessionName: name,
           session: live,
           stashedMessages: dispatcher.stashedMessages,
-          traceTurnStart: async () => undefined,
+          traceTurnStart: async ({ deliverableMessages }) => {
+            traced.push(...deliverableMessages.flatMap((m) => m.commands ?? []));
+            return undefined;
+          },
         });
         const pull = await generator.next();
         expect(pull.done).toBe(false);
+        expect(traced).toEqual(index === 0 ? [command] : []);
         const content = JSON.stringify(pull.value);
         expect(content).toContain(index === 0 ? "continue" : "another turn");
         expect(content.match(/human note/g) ?? []).toHaveLength(index === 0 ? 1 : 0);
@@ -1551,7 +1570,13 @@ describe("admission follows execution identity through asynchronous boundaries",
     expect(getChildRun(run.id)?.status).toBe("closed");
   });
 
-  for (const stage of ["pause", "recapture", "claim error", "claim error then pause"] as const) {
+  for (const stage of [
+    "pause",
+    "recapture",
+    "claim error",
+    "claim error then pause",
+    "claim error retry then pause",
+  ] as const) {
     it("a contact keeps its original handoff receipt through " + stage, async () => {
       const { run, dispatcher, name, contact, dispatch, ids } = await mixedContactWake(
         "receipt-" + stage.replace(" ", "-"),
@@ -1562,6 +1587,14 @@ describe("admission follows execution identity through asynchronous boundaries",
       await dispatch();
       expect(ids()).toEqual([contact.pendingId]);
       const live = busyRunSession({ sessionKey: key, pendingMessages: [], turnActive: false });
+      const scheduled = stage === "claim error retry then pause";
+      const now = Date.now();
+      const schedule = { startedAt: now - 2_000, retries: 1, notBefore: now - 1_000 };
+      if (scheduled) {
+        const queued = dispatcher.stashedMessages.get(name)![0]!;
+        queued.clientMessageId = "previous-attempt";
+        queued.providerCapacityRetry = schedule;
+      }
       if (stage === "pause") {
         const { applyWorkControl, holdPausedAtom, drainReleasedWork } = await import("../runtime/work-pause.js");
         const pause = applyWorkControl(key, "owner", "pause", "!pause");
@@ -1627,7 +1660,11 @@ describe("admission follows execution identity through asynchronous boundaries",
         const recovered = getCrashRecoveryReplayablePendingRuntimeMessages(live);
         expect(recovered.map((m) => m.pendingId)).toEqual([contact.pendingId]);
         const retry = busyRunSession({ sessionKey: key, pendingMessages: recovered, turnActive: false });
-        if (stage === "claim error then pause") {
+        if (stage === "claim error then pause" || scheduled) {
+          if (scheduled) {
+            expect(recovered[0]?.clientMessageId).toBe("previous-attempt");
+            expect(recovered[0]?.providerCapacityRetry).toEqual(schedule);
+          }
           const { applyWorkControl, drainReleasedWork } = await import("../runtime/work-pause.js");
           dispatcher.stashedMessages.set(name, recovered);
           const pause = applyWorkControl(key, "owner", "pause", "!pause");
@@ -1641,6 +1678,10 @@ describe("admission follows execution identity through asynchronous boundaries",
           for (let i = 0; i < 2; i++)
             await drainReleasedWork((target, prompt) => dispatcher.handlePrompt(target, prompt));
           expect(retry.pendingMessages.map((m) => m.pendingId)).toEqual([contact.pendingId]);
+          if (scheduled) {
+            expect(retry.pendingMessages[0]?.clientMessageId).toBe("previous-attempt");
+            expect(retry.pendingMessages[0]?.providerCapacityRetry).toEqual(schedule);
+          }
         }
         const next = createRuntimeMessageGenerator({
           sessionName: name,
@@ -1650,6 +1691,13 @@ describe("admission follows execution identity through asynchronous boundaries",
         });
         expect((await next.next()).done).toBe(false);
         expect(retry.currentTurnPendingIds).toEqual([contact.pendingId!]);
+        if (scheduled) {
+          expect(retry.pendingMessages[0]?.providerCapacityRetry).toEqual({
+            startedAt: schedule.startedAt,
+            retries: 1,
+          });
+          expect(retry.pendingMessages[0]?.clientMessageId).not.toBe("previous-attempt");
+        }
         retry.done = true;
         retry.onTurnComplete?.();
         await next.next();

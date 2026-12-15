@@ -1585,15 +1585,6 @@ export async function* createRuntimeMessageGenerator({
         }
         return;
       }
-      if (restoredRetry) {
-        for (const message of deliverable) {
-          if (message.providerCapacityRetry) {
-            const { startedAt, retries } = message.providerCapacityRetry;
-            message.providerCapacityRetry = { startedAt, retries };
-          }
-          message.replay = false;
-        }
-      }
       // Preparation may have yielded to closure or abandonment. The host must
       // seal the unused attempt before a successor can take its place.
       let cancelled: CancelledBootstrapInput["reason"] | undefined;
@@ -1711,6 +1702,17 @@ export async function* createRuntimeMessageGenerator({
         session.onTurnComplete = null;
         settlePromptTransform(sessionName, promptTransform, "release", "restart contact claim failed");
         throw error;
+      }
+      // Only a successful handoff spends the schedule. Recovery may still
+      // pause the unyielded atom under its previous physical client ID.
+      if (restoredRetry) {
+        for (const message of deliverable) {
+          if (message.providerCapacityRetry) {
+            const { startedAt, retries } = message.providerCapacityRetry;
+            message.providerCapacityRetry = { startedAt, retries };
+          }
+          message.replay = false;
+        }
       }
       settlePromptTransform(sessionName, promptTransform, "commit");
       session.currentTurnHandedOff = true;

@@ -72,3 +72,5 @@
 - Remove the execution during reservation and check that the release is recorded without handoff. Exhaust capacity once and verify that the next drain delivers the same ID once. No case may resume the closed producer.
 - Remove the execution during planning of a released snapshot contact. Require a recorded refusal and a failed final claim. With a synthetic claim failure, pause the recovery stash and drain twice before retrying the original ID.
 - Flush a buffered job before and after closure, and with an open producer. Check that the job does not consume the independent note. Inspect two human pulls for a single occurrence.
+- Repeat claim failure and pause with a scheduled capacity retry and a previous client ID. Check that both survive release, then verify a fresh client ID, unchanged spent budget and one handoff.
+- In the three buffered job cases, check that the command metadata stays off the job and reaches the first human trace only.
