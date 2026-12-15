@@ -219,6 +219,17 @@ export type RuntimeTurnOriginMetadata =
 /** Only the local resume coordinator can attach this queue constraint. Never read it from transport JSON. */
 export const retainedSupplement = Symbol("retainedSupplement");
 
+/** Assigned by the dispatcher on task inheritance. The pause ledger adds
+ * the original input ID on release. Never deserialize this from transport. */
+export const inheritedContact = Symbol("inheritedContact");
+export interface InheritedContact {
+  key: string;
+  runId: string;
+  contactId?: string;
+  taskId: string;
+  pendingId?: string;
+}
+
 /** Receipt of an ordinary contact pulled from a saved queue. Host only. */
 export const restartContact = Symbol("restartContact");
 export interface RestartContact {
@@ -256,6 +267,7 @@ export class CancelledBootstrapInput extends Error {
 /** Prompt message structure */
 export interface PromptMessage {
   [restartContact]?: RestartContact;
+  [inheritedContact]?: InheritedContact;
   [retainedSupplement]?: true;
   [heldNoteId]?: string;
   [boundNotes]?: {

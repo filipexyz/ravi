@@ -1020,7 +1020,7 @@ describe("admission follows execution identity through asynchronous boundaries",
       const { createRuntimeMessageGenerator } = await import("../runtime/delivery-queue.js");
       const { getDb } = await import("../router/router-db.js");
       const tasks = await import("../runtime/task-runtime-context.js");
-      const { restartContact } = await import("../runtime/message-types.js");
+      const messageTypes = await import("../runtime/message-types.js");
       type Prompt = Parameters<typeof dispatcher.handlePrompt>[1];
       const input: Prompt = { prompt: "ordinary contact", source: person, deliveryBarrier: "after_response" };
       const events: string[] = [];
@@ -1077,7 +1077,7 @@ describe("admission follows execution identity through asynchronous boundaries",
       if (stage === "live") {
         const queued = live.pendingMessages[0]!;
         expect(queued.launchPrompt?._inheritedTaskBarrierTaskId).toBe("ordinary-task");
-        expect(queued[restartContact]).toBeUndefined();
+        expect(queued[messageTypes.restartContact]).toBeUndefined();
         expectedId = queued.pendingId!;
         pauseId = pause();
         dispatcher.stopPausedWork([key]);
@@ -1100,7 +1100,7 @@ describe("admission follows execution identity through asynchronous boundaries",
         ids: [expectedId],
       });
       const restored = live.pendingMessages[0]!;
-      expect(restored[restartContact]).toBeUndefined();
+      expect(restored[messageTypes.restartContact]).toBeUndefined();
       expect(restored.launchPrompt?._automationChildRunId).toBeUndefined();
       expect(restored.launchPrompt?.source?.contactId).toBe(person.contactId);
       expect(restored.launchPrompt?.taskBarrierTaskId).toBe("ordinary-task");
@@ -1272,6 +1272,97 @@ describe("admission follows execution identity through asynchronous boundaries",
     ).toEqual([{ state: "recorded" }]);
     bindRestartContact(contact, key, snapshot.restartEpoch);
     expect(restartContactConsumed(contact, key)).toBe(false);
+    expect(getChildRun(run.id)?.status).toBe("closed");
+  });
+
+  for (const mode of ["debounce", "no-agent"] as const) {
+    it("settles released contacts through the subscription with " + mode, async () => {
+      const { run, dispatcher, name, contact, dispatch, subscription, snapshot } = await mixedContactWake(
+        "release-" + mode,
+        false,
+        [1],
+        true,
+        true,
+      );
+      const { applyWorkControl } = await import("../runtime/work-pause.js");
+      const { getDb } = await import("../router/router-db.js");
+      const { bindRestartContact, restartContactConsumed } = await import("../automation/run-admission.js");
+      const key = run.childSessionKey;
+      const starts = spyOn(dispatcher, "startStreamingSession").mockResolvedValue(undefined);
+      await closeChildRun(run, null);
+      await dispatch();
+      const pause = applyWorkControl(key, "owner", "pause", "!pause");
+      dispatcher.stopPausedWork([key]);
+      starts.mockClear();
+      const config = configStore.getConfig();
+      const live = busyRunSession({ sessionKey: key, pendingMessages: [], turnActive: false });
+      if (mode === "debounce") {
+        dispatcher.streamingSessions.set(name, live);
+        spyOn(configStore, "getConfig").mockReturnValue({
+          ...config,
+          agents: { ...config.agents, main: { ...config.agents.main, debounceMs: 60000, groupDebounceMs: 60000 } },
+        } as never);
+      } else {
+        spyOn(configStore, "getConfig").mockReturnValue({ ...config, agents: {}, defaultAgent: "missing" });
+      }
+      const lane = subscription as unknown as {
+        drainReleased(): void;
+        runInSessionLane(name: string, work: () => Promise<void>): Promise<void>;
+      };
+      applyWorkControl(key, "owner", "resume", "!resume " + pause.id);
+      for (let i = 0; i < 2; i++) {
+        lane.drainReleased();
+        await lane.runInSessionLane(name, async () => {});
+      }
+      const timer = dispatcher.debounceStates.get(name);
+      if (timer) clearTimeout(timer.timer);
+      expect(timer).toBeUndefined();
+      expect(starts).not.toHaveBeenCalled();
+      expect(live.pendingMessages.map((m) => m.pendingId)).toEqual(mode === "debounce" ? [contact.pendingId] : []);
+      expect(
+        getDb()
+          .query(
+            "SELECT state FROM work_pause_inputs WHERE session_key=? AND json_extract(payload,'$.savedRestartContact.pendingId')=?",
+          )
+          .all(key, contact.pendingId!),
+      ).toEqual([{ state: mode === "debounce" ? "accepted" : "recorded" }]);
+      bindRestartContact(contact, key, snapshot.restartEpoch);
+      expect(restartContactConsumed(contact, key)).toBe(false);
+      expect(getChildRun(run.id)?.status).toBe("closed");
+    });
+  }
+
+  it("does not trust a serialized pause binding on either side of transport admission", async () => {
+    const run = fixture("pause-wire", true);
+    await closeChildRun(run, null);
+    const key = run.childSessionKey;
+    const { dispatcher, starts } = observeStarts();
+    const { applyWorkControl, holdPausedInput, drainReleasedWork } = await import("../runtime/work-pause.js");
+    const pause = applyWorkControl(key, "owner", "pause", "!pause");
+    for (const admitted of [false, true]) {
+      const wire = {
+        prompt: "external-" + admitted,
+        source: person,
+        taskBarrierTaskId: "bound-task",
+        _inheritedTaskBarrierTaskId: "bound-task",
+        savedInheritedContact: {
+          key,
+          runId: run.id,
+          contactId: person.contactId,
+          taskId: "bound-task",
+          pendingId: "wire-id",
+        },
+      };
+      expect(holdPausedInput(key, wire, { admitted })).toBe(true);
+    }
+    applyWorkControl(key, "owner", "resume", "!resume " + pause.id);
+    let attempts = 0;
+    await drainReleasedWork(async (target, prompt) => {
+      attempts++;
+      await dispatcher.handlePrompt(target, prompt);
+    });
+    expect(attempts).toBe(2);
+    expect(starts).not.toHaveBeenCalled();
     expect(getChildRun(run.id)?.status).toBe("closed");
   });
 

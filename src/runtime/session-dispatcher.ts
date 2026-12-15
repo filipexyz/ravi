@@ -40,6 +40,7 @@ import { interceptOwnerClaimPrompt } from "./owner-claim-intake.js";
 import { DecisionDispatchRejectedError } from "../decisions/model.js";
 import {
   restartContact,
+  inheritedContact,
   bootstrapBinding,
   boundNotes,
   heldNoteId,
@@ -282,6 +283,10 @@ function refreshDeferredRestart(key: string, original: RuntimeLaunchPrompt, mess
   return { prompt, messages: eligible };
 }
 
+function isReleasedContact(prompt?: RuntimeLaunchPrompt) {
+  return !!(prompt?.[restartContact] || prompt?.[inheritedContact]?.pendingId);
+}
+
 function admitAutomationInput(
   sessionKey: string,
   prompt: RuntimeLaunchPrompt | undefined,
@@ -296,7 +301,7 @@ function admitAutomationInput(
     expectedRunId: prompt?._automationChildRunId,
     reason: !run ? "missing_or_reassigned" : run.status === "closed" ? "closed" : "identity_mismatch",
   });
-  if (stage !== "restore" && prompt?.[restartContact]) throw new ReleasedContactRejected("Contact admission refused");
+  if (stage !== "restore" && isReleasedContact(prompt)) throw new ReleasedContactRejected("Contact admission refused");
   return false;
 }
 
@@ -1451,7 +1456,7 @@ export class RuntimeSessionDispatcher {
     // A host receipt survives pause. No wire field can attest inheritance.
     if (prompt[restartContact]) {
       if (!matchesReleasedContact(key, prompt)) throw new ReleasedContactRejected("Stale released contact");
-    } else if (prompt._inheritedTaskBarrierTaskId !== undefined) {
+    } else if (!prompt[inheritedContact]?.pendingId && prompt._inheritedTaskBarrierTaskId !== undefined) {
       prompt = { ...prompt };
       delete prompt._inheritedTaskBarrierTaskId;
     }
@@ -1515,6 +1520,7 @@ export class RuntimeSessionDispatcher {
         throw new Error("Task assignment agent is unavailable");
       if (isThreadAttentionPrompt(prompt)) throw new Error("Thread attention agent is unavailable");
       this.reportPromptIntakeFailure(sessionName, prompt, agentId);
+      if (isReleasedContact(prompt)) throw new ReleasedContactRejected("no_agent");
       return;
     }
 
@@ -1541,7 +1547,7 @@ export class RuntimeSessionDispatcher {
       !prompt._daemonRestartResume &&
       !isBootstrap(prompt) &&
       !prompt[retainedSupplement] &&
-      !prompt[restartContact] &&
+      !isReleasedContact(prompt) &&
       !prompt[bootstrapBinding] &&
       !isThreadAttentionPrompt(prompt) &&
       debounceMs &&
@@ -1797,6 +1803,19 @@ export class RuntimeSessionDispatcher {
         taskBarrierTaskId: inheritedTaskBarrierTaskId,
         _inheritedTaskBarrierTaskId: inheritedTaskBarrierTaskId,
       };
+      // Only this assignment can attest a live contact. Transport admission
+      // alone can precede the dispatcher and does not establish inheritance.
+      if (!prompt[restartContact] && humanInput(prompt)) {
+        const run = runAtKey(admissionKey);
+        if (run && run.surface !== "headless") {
+          prompt[inheritedContact] = {
+            key: admissionKey,
+            runId: run.id,
+            contactId: prompt.source?.contactId,
+            taskId: inheritedTaskBarrierTaskId,
+          };
+        }
+      }
     }
     if (classifyRuntimeSessionStartLane(sessionName, prompt) === "interactive") {
       this.dropQueuedObserverPendingStarts();
@@ -1816,6 +1835,7 @@ export class RuntimeSessionDispatcher {
         throw new Error("Task assignment agent is unavailable");
       if (isThreadAttentionPrompt(prompt)) throw new Error("Thread attention agent is unavailable");
       this.reportPromptIntakeFailure(sessionName, prompt, agentId);
+      if (isReleasedContact(prompt)) throw new ReleasedContactRejected("no_agent");
       return;
     }
     const consumedNotes: { index: number; note: string | RuntimeLaunchPrompt }[] = [];

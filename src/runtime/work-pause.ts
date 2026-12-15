@@ -5,7 +5,8 @@ import { getDb, dbListWorkSessionTree } from "../router/router-db.js";
 import { classifyTurnProvenance } from "./turn-provenance.js";
 import type { RuntimeUserMessage } from "./host-session.js";
 import { bindRestartContact, restartContactMarker, runAtKey } from "../automation/run-admission.js";
-import { restartContact, type RuntimeLaunchPrompt } from "./message-types.js";
+import { logger } from "../utils/logger.js";
+import { inheritedContact, type InheritedContact, restartContact, type RuntimeLaunchPrompt } from "./message-types.js";
 
 type Pause = { surface?: string; id: string; root: string; owner: string; since: number; scope: "all" | "here" };
 type Result = { id?: string; reply: string; stopped?: string[]; resumed?: boolean };
@@ -287,9 +288,16 @@ function storeInput(
   // The original receipt remains durable for redelivery. A later fresh hold after release gets its own row.
   // Overwrite any wire field. Only the host symbol can create a saved receipt.
   const marker = prompt[restartContact];
+  const live = prompt[inheritedContact];
   const payload = JSON.stringify({
     ...prompt,
     _workReceipt: undefined,
+    // Both saved fields overwrite any JSON input. Only a live host symbol
+    // carries an ordinary contact across a pause without a restart snapshot.
+    savedInheritedContact:
+      !marker && live && opts.admitted
+        ? { ...live, pendingId: opts.receipt ?? prompt._workRetry?.pendingId ?? live.pendingId }
+        : undefined,
     savedRestartContact:
       marker && marker.key === key && !marker.handedOff
         ? { epoch: marker.epoch, pendingId: marker.pendingId }
@@ -430,7 +438,10 @@ export async function drainReleasedWork(
     if (!rows.length) return;
     for (const row of rows) {
       cursor = row.cursor;
-      const { savedRestartContact, ...prompt } = JSON.parse(row.payload) as RuntimeLaunchPrompt & {
+      const { savedRestartContact, savedInheritedContact, ...prompt } = JSON.parse(
+        row.payload,
+      ) as RuntimeLaunchPrompt & {
+        savedInheritedContact?: InheritedContact;
         savedRestartContact?: { epoch: string; pendingId: string };
       };
       if (savedRestartContact)
@@ -439,6 +450,14 @@ export async function drainReleasedWork(
           savedRestartContact.epoch,
           savedRestartContact.pendingId,
         );
+      else if (row.admitted && savedInheritedContact) {
+        // A late hold during planning predates queue allocation. The original
+        // transport receipt is then the first and only input identity.
+        prompt[inheritedContact] = {
+          ...savedInheritedContact,
+          pendingId: savedInheritedContact.pendingId ?? row.receipt,
+        };
+      }
       if (blockingPause(row.session_key, prompt)) continue;
       delete prompt._modelBrokerTurnId;
       if (
@@ -450,7 +469,13 @@ export async function drainReleasedWork(
       try {
         await run(row.name ?? row.session_key, prompt, !!row.admitted, row.session_key);
       } catch (error) {
-        if (savedRestartContact && error instanceof ReleasedContactRejected) {
+        if ((savedRestartContact || prompt[inheritedContact]) && error instanceof ReleasedContactRejected) {
+          logger.info("paused_contact_rejected", {
+            sessionKey: row.session_key,
+            epoch: savedRestartContact?.epoch,
+            pendingId: savedRestartContact?.pendingId ?? prompt[inheritedContact]?.pendingId,
+            reason: error.message,
+          });
           db.query("UPDATE work_pause_inputs SET state='recorded' WHERE receipt=? AND state='claimed'").run(
             row.receipt,
           );

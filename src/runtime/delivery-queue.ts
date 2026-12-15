@@ -23,6 +23,7 @@ import {
 } from "./host-session.js";
 import {
   restartContact,
+  inheritedContact,
   bootstrapBinding,
   boundNotes,
   heldNoteId,
@@ -125,6 +126,7 @@ export function createQueuedRuntimeUserMessage(prompt: RuntimePromptDeliveryMess
       prompt[bootstrapBinding]?.receipt ??
       prompt._workRetry?.pendingId ??
       prompt[restartContact]?.pendingId ??
+      prompt[inheritedContact]?.pendingId ??
       Math.random().toString(36).slice(2, 10),
     ...(prompt._workRetry
       ? {

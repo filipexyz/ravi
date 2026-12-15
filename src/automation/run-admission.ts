@@ -1,7 +1,12 @@
 import { dbGetDaemonRestartPendingMessages, dbGetDaemonRestartSessionSnapshot, getDb } from "../router/router-db.js";
 import { createHash } from "node:crypto";
 import type { RuntimeUserMessage } from "../runtime/host-session.js";
-import { restartContact, type RestartContact, type RuntimeLaunchPrompt } from "../runtime/message-types.js";
+import {
+  inheritedContact,
+  restartContact,
+  type RestartContact,
+  type RuntimeLaunchPrompt,
+} from "../runtime/message-types.js";
 import { classifyTurnProvenance } from "../runtime/turn-provenance.js";
 
 type Run = { id: string; status: string; surface: string };
@@ -147,6 +152,20 @@ export function interruptedContactAtClose(key: string, epoch: string, id?: strin
 
 export function acceptsRunInput(key: string, prompt?: Partial<RuntimeLaunchPrompt>): boolean {
   const run = runAtKey(key);
+  const inherited = prompt?.[inheritedContact];
+  if (
+    inherited &&
+    (!run ||
+      inherited.key !== key ||
+      inherited.runId !== run.id ||
+      run.surface === "headless" ||
+      inherited.taskId !== prompt?.taskBarrierTaskId ||
+      inherited.taskId !== prompt?._inheritedTaskBarrierTaskId ||
+      inherited.contactId !== prompt?.source?.contactId ||
+      !humanInput(prompt) ||
+      (inherited.pendingId && prompt?._workRetry && prompt._workRetry.pendingId !== inherited.pendingId))
+  )
+    return false;
   const expected = prompt?._automationChildRunId;
   const restart = prompt?._daemonRestartResume;
   if (
