@@ -1,3 +1,4 @@
+import { acceptsRunInput, humanInput, runAtKey, restartRunAllowed } from "../automation/run-admission.js";
 import { activeQuotaWindow, beginQuotaEpisode } from "./credential-episode.js";
 import {
   isRuntimeSessionServing,
@@ -691,6 +692,8 @@ export class RuntimeSessionDispatcher {
     };
 
     for (const [sessionName, session] of this.streamingSessions) {
+      if (session.sessionKey && runAtKey(session.sessionKey) && sessionKeyForWork(sessionName) !== session.sessionKey)
+        continue;
       if (shouldSkipDaemonRestartTaskSessionSnapshot(sessionName, session)) {
         log.info("Skipping daemon restart snapshot for terminal task session", {
           sessionName,
@@ -747,6 +750,7 @@ export class RuntimeSessionDispatcher {
         lastActivityAt: session.lastActivity || stoppedAt,
         metadata: {
           live: true,
+          ...(session.turnActive && session.currentTurnProvenance?.origin === "human" ? { activeHumanTurn: true } : {}),
           turnActive: session.turnActive,
           starting: session.starting,
           compacting: session.compacting,
@@ -818,6 +822,25 @@ export class RuntimeSessionDispatcher {
     let recorded = 0;
     for (const snapshot of snapshots.values()) {
       if (!snapshot.nonIdle) continue;
+      const key = snapshot.sessionKey;
+      const run = runAtKey(key);
+      const hadPending = snapshot.pendingMessages.length > 0;
+      snapshot.pendingMessages = snapshot.pendingMessages.filter((message) =>
+        acceptsRunInput(key, message.launchPrompt),
+      );
+      if (hadPending && !snapshot.pendingMessages.length && !snapshot.metadata.turnActive) continue;
+      if (run?.status === "open") snapshot.metadata.automationChildRunId = run.id;
+      if (run?.status === "closed" && run.surface !== "headless") {
+        // Closing automation doesn't close a person's conversation. A queued
+        // contact alone never grants the interrupted producer another turn.
+        if (!snapshot.metadata.activeHumanTurn && !snapshot.pendingMessages.length) continue;
+        snapshot.metadata.humanContinuation = true;
+        if (!snapshot.metadata.activeHumanTurn) {
+          snapshot.metadata[CRASH_RECOVERY_RESTART_RESUME_MODE_METADATA_KEY] = "pending_only";
+          snapshot.metadata[RESTART_TURN_AUTHORITY_METADATA_KEY] = captureRestartTurnAuthority(undefined);
+        }
+      }
+      if (!restartRunAllowed(key, snapshot.metadata)) continue;
       if (resolveCrashRecoveryRestartResumeMode(snapshot.metadata) === "skip" && snapshot.pendingMessages.length > 0) {
         snapshot.metadata[CRASH_RECOVERY_RESTART_RESUME_MODE_METADATA_KEY] = "pending_only";
       }
@@ -963,6 +986,13 @@ export class RuntimeSessionDispatcher {
           };
     const requestedKey = identity.sessionName ?? identity.sessionKey ?? "(unknown)";
     const resolved = resolveRuntimeStreamingSession(this.streamingSessions, identity);
+    if (
+      abortReason === "automation_child_run_closed" &&
+      identity.sessionKey &&
+      (resolved?.session.sessionKey !== identity.sessionKey ||
+        resolved.session.currentTurnProvenance?.origin === "human")
+    )
+      return false;
     // A reset starts a history with no cut tool call in it: a notice still waiting would describe nothing. A
     // person's stop writes the same cut results a runtime cut does: a waiting notice would call it a runtime cut.
     if (abortDropsRestartNotices(abortReason)) {
@@ -1282,8 +1312,15 @@ export class RuntimeSessionDispatcher {
         if (this.deferredAfterTaskStarts.get(sessionName) !== queued) return;
         if (start !== first && dbHasActiveTaskForSession(sessionName, start.prompt.taskBarrierTaskId)) return;
         let { prompt, restartMessages } = start;
+        if (!acceptsRunInput(sessionKeyForWork(sessionName), prompt)) {
+          queued.shift();
+          continue;
+        }
         if (restartMessages) {
-          restartMessages = restartMessages.filter(isCurrentBootstrapInput);
+          restartMessages = restartMessages.filter(
+            (message) =>
+              isCurrentBootstrapInput(message) && acceptsRunInput(sessionKeyForWork(sessionName), message.launchPrompt),
+          );
           for (const message of restartMessages) message.refreshBoundNotes?.(message);
           // An archived tail must not veto the remaining inputs.
           const refreshed = buildStashedRestartPrompt(restartMessages);
@@ -1324,6 +1361,10 @@ export class RuntimeSessionDispatcher {
   }
 
   async handlePrompt(sessionName: string, prompt: RuntimeLaunchPrompt, supplement?: string): Promise<void> {
+    const key = sessionKeyForWork(sessionName);
+    if (!acceptsRunInput(key, prompt)) return;
+    const run = runAtKey(key);
+    if (run?.status === "open" && !humanInput(prompt)) prompt = { ...prompt, _automationChildRunId: run.id };
     // Only the dispatcher can attest inheritance. Clear producer claims before
     // debounce or intake. Trusted queued retries keep their original classification.
     if (prompt._inheritedTaskBarrierTaskId !== undefined) {
@@ -1531,7 +1572,9 @@ export class RuntimeSessionDispatcher {
     this.debounceStates.delete(sessionName);
     clearTimeout(state.timer);
 
-    const combinedPrompts = buildDebouncedRuntimePrompts(state.messages);
+    const combinedPrompts = buildDebouncedRuntimePrompts(
+      state.messages.filter((prompt) => acceptsRunInput(sessionKeyForWork(sessionName), prompt)),
+    );
 
     log.info("Debounce: flushing", {
       sessionName,
@@ -1569,6 +1612,12 @@ export class RuntimeSessionDispatcher {
     sessionKeyOverride?: string,
     deferredRestartMessages?: RuntimeUserMessage[],
   ): Promise<void> {
+    const admissionKey = sessionKeyOverride ?? sessionKeyForWork(sessionName);
+    if (!acceptsRunInput(admissionKey, prompt)) return;
+    if (!prompt._automationChildRunId && !humanInput(prompt)) {
+      const run = runAtKey(admissionKey);
+      if (run?.status === "open") prompt = { ...prompt, _automationChildRunId: run.id };
+    }
     if (holdPausedInput(sessionKeyOverride ?? sessionKeyForWork(sessionName), prompt, { admitted: true })) return;
     const bootstrapBeforeAdmission = this.deferredBootstraps.get(sessionName);
     if (!prompt._resumeStashedMessages) {
@@ -1602,6 +1651,7 @@ export class RuntimeSessionDispatcher {
     // paths append the actual atoms when waking the adapter. A replacement
     // start takes them here, after planning, just like a cold start.
     const startForPrompt = async (retainReleasedSlot: boolean) => {
+      if (!acceptsRunInput(sessionKeyForWork(sessionName), prompt)) return;
       const coldInputs = daemonRestartMessages;
       if (!coldInputs) return this.startStreamingSession(sessionName, prompt, { retainReleasedSlot });
       const previousLength = this.stashedMessages.get(sessionName)?.length ?? 0;
@@ -1707,6 +1757,7 @@ export class RuntimeSessionDispatcher {
         // apps answered, so a runtime replaced while they ran is the one that counts.
         continuity: () => appHookContinuityOf(this.streamingSessions.get(sessionName)),
       });
+      if (!acceptsRunInput(sessionKeyForWork(sessionName), prompt)) return;
       existing = this.streamingSessions.get(sessionName);
     }
     prompt[bootstrapBinding]?.validate?.();
@@ -1834,6 +1885,10 @@ export class RuntimeSessionDispatcher {
     } catch (error) {
       restoreConsumedNotes();
       throw error;
+    }
+    if (!acceptsRunInput(sessionKeyForWork(sessionName), prompt)) {
+      restoreConsumedNotes();
+      return;
     }
     if (modelBrokerPlan && prompt._modelBrokerTurnId !== modelBrokerTurnId) {
       prompt = { ...prompt, _modelBrokerTurnId: modelBrokerTurnId };
@@ -2522,6 +2577,7 @@ export class RuntimeSessionDispatcher {
     let rejected = false;
     const pendingMessages: RuntimeUserMessage[] = [];
     for (const message of saved) {
+      if (!acceptsRunInput(sessionKey, message.launchPrompt)) continue;
       const result = this.restorePendingInput(sessionName, sessionKey, message);
       if (result === "reject") {
         rejected = true;
@@ -2686,6 +2742,7 @@ export class RuntimeSessionDispatcher {
     return {
       prompt: {
         ...restartPrompt,
+        ...(prompt._automationChildRunId ? { _automationChildRunId: prompt._automationChildRunId } : {}),
         _daemonRestartResume: restartResume,
       },
       messages: combined.map(cloneRuntimeUserMessage),
@@ -2697,6 +2754,7 @@ export class RuntimeSessionDispatcher {
     prompt: RuntimeLaunchPrompt,
     options: { retainReleasedSlot?: boolean; credentialResume?: boolean } = {},
   ): Promise<void> {
+    if (!acceptsRunInput(sessionKeyForWork(sessionName), prompt)) return;
     this.pendingStartSessions.add(sessionName);
     let reserved = false;
     const expired: RuntimeUserMessage[] = [];
@@ -2798,6 +2856,7 @@ export class RuntimeSessionDispatcher {
           prompt = restart;
         }
       }
+      if (!acceptsRunInput(sessionKeyForWork(sessionName), prompt)) return;
       this.inFlightStartPrompts.set(sessionName, prompt);
       await startRuntimeSession({
         sessionName,
@@ -3173,7 +3232,9 @@ export class RuntimeSessionDispatcher {
       cutToolName?: string;
     } = {},
   ): Promise<void> {
-    const stashed = this.stashedMessages.get(sessionName)?.filter(isCurrentBootstrapInput);
+    const currentInput = (message: RuntimeUserMessage) =>
+      isCurrentBootstrapInput(message) && acceptsRunInput(sessionKeyForWork(sessionName), message.launchPrompt);
+    const stashed = this.stashedMessages.get(sessionName)?.filter(currentInput);
     if (stashed) this.stashedMessages.set(sessionName, stashed);
     if (!stashed || stashed.length === 0) {
       this.stashedMessages.delete(sessionName);
@@ -3352,7 +3413,7 @@ export class RuntimeSessionDispatcher {
 
       // Rebuild from the freshest stash: a prompt may have queued while we
       // slept, and the restart must not replay the stale pre-backoff prompt.
-      const refreshedStash = this.stashedMessages.get(sessionName) ?? [];
+      const refreshedStash = this.stashedMessages.get(sessionName)?.filter(currentInput) ?? [];
       const refreshedPrompt = refreshedStash.length > 0 ? buildStashedRestartPrompt(refreshedStash) : null;
       if (!refreshedPrompt) {
         return;
@@ -3384,6 +3445,7 @@ export class RuntimeSessionDispatcher {
       },
     });
 
+    if (!acceptsRunInput(sessionKeyForWork(sessionName), prompt)) return;
     // Admitted (a suppressed restart records nothing): the notice waits, bound to the cut surface, for the
     // first delivered turn of that surface, whichever runtime delivers it.
     recordRuntimeRestartNotice(this.restartNotices, sessionName, reason, options.cutSource, {

@@ -325,6 +325,8 @@ export interface PromptMessage {
    * The wake the jobs runner sends when a detached job of the session ended (`defaultNotifySession`). No person
    * wrote it: its turn is `background`, never `unknown`.
    */
+  /** Child execution that owns this input, independent of mutable session names. */
+  _automationChildRunId?: string;
   _jobOutcome?: { jobId: string; status: string };
   /** Heartbeat runner prompt marker. */
   _heartbeat?: boolean;

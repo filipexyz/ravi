@@ -1,3 +1,4 @@
+import { restartRunAllowed, runAtKey } from "../automation/run-admission.js";
 import { createHash } from "node:crypto";
 import type { DaemonRestartDeliveryKind, DaemonRestartSessionSnapshotRecord } from "../router/router-db.js";
 import { reconcilePausedSnapshot } from "./work-pause.js";
@@ -430,6 +431,7 @@ function restartPublicationId(kind: "loop-notice" | "pending", epoch: string, se
 
 export type DaemonRestartSessionEventOutcome =
   | { status: "already_delivered" }
+  | { status: "skipped_closed_run" }
   | { status: "skipped_terminal_task" }
   | { status: "paused" }
   | {
@@ -489,6 +491,9 @@ async function deliverRestartEventOnce(
     return { status: "already_delivered" };
   }
 
+  if (!restartRunAllowed(sessionKey, snapshot?.metadata)) return { status: "skipped_closed_run" };
+  const producer = runAtKey(sessionKey);
+  const runId = producer?.status === "open" ? producer.id : undefined;
   if (deps.isTerminalTaskSession(sessionName, snapshot)) {
     log.info("Skipping restart resume event for terminal task session", {
       ...logContext,
@@ -578,7 +583,9 @@ async function deliverRestartEventOnce(
     const messageId = restartPublicationId("loop-notice", restartEpoch, sessionKey, loopNoticeAttemptId);
     const noticeContext = { ...logContext, loopNoticeAttemptId };
     try {
-      await deps.publish(sessionName, withRestartTurnAuthority(notice, authority, source), { messageId });
+      const envelope = withRestartTurnAuthority(notice, authority, source);
+      if (runId) envelope._automationChildRunId = runId;
+      await deps.publish(sessionName, envelope, { messageId });
       noticeDelivered = true;
     } catch (error) {
       noticePending = true;
@@ -631,7 +638,9 @@ async function deliverRestartEventOnce(
     });
   }
 
+  if (!restartRunAllowed(sessionKey, snapshot?.metadata)) return { status: "skipped_closed_run" };
   payload = withRestartTurnAuthority(payload, authority, source);
+  if (runId) payload._automationChildRunId = runId;
 
   const eventContext = { ...logContext, deliveryKind, decisionReason: decision.reason };
   try {

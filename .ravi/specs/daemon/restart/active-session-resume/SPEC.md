@@ -126,3 +126,9 @@ If graceful shutdown does not capture a snapshot, daemon boot MAY reconstruct el
 - An active session whose resume is fenced by crash recovery receives one restart notice instead of a resume, and its delivery record says `notice`.
 - The caller-session restart notice from `daemon/restart/context-preservation` continues to work; this feature adds fan-out resume for other active sessions.
 
+
+### Terminal automation children
+
+A closed automation execution has no right to resume. Resolve ownership by the canonical child session key and execution ID. A display name may be reassigned. Exclude terminal producer work from the restart snapshot and recheck persisted snapshots before publishing a wake. Recheck admission after asynchronous planning, pool waits, task release, credential recovery and immediately before provider start and live handoff. A stale wake or completion cannot create a session after retention or take over another owner's queue. Do not infer permission from a successful publication.
+
+A visible conversation can continue independently of its original run. Keep admitted contact inputs individually. When there is no active human turn, resume only those pending inputs without inheriting the closed producer's authority. Ordinary sessions and open producers retain the existing task, pause, replay and capacity rules. No transport-specific exception.

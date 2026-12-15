@@ -1,6 +1,7 @@
+import { acceptsRunInput } from "../automation/run-admission.js";
 import { claimQuotaSwitch, markQuotaHeld } from "./credential-episode.js";
 import { isCurrentTaskDispatch } from "../tasks/dispatch-validity.js";
-import { holdPausedAtom, holdPausedInput, scheduleWorkSuccessors } from "./work-pause.js";
+import { holdPausedAtom, holdPausedInput, scheduleWorkSuccessors, sessionKeyForWork } from "./work-pause.js";
 import { runWithContext } from "../cli/context.js";
 import { saveMessage } from "../db.js";
 import { nats } from "../nats.js";
@@ -244,6 +245,7 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
   const runId = createSessionTraceRunId();
   const resumeStashedMessages = prompt._resumeStashedMessages === true;
 
+  if (!acceptsRunInput(sessionKeyForWork(sessionName), prompt)) return;
   const sessionIdentity = resolveRuntimeSessionIdentity({ sessionName, prompt });
   if (!sessionIdentity) {
     // The agent disappeared between dispatch and launch. Permanent, so record
@@ -282,6 +284,11 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
   try {
     // A broker cache miss can yield after identity resolution. An attention
     // receipt still belongs to the exact parent and executor captured upstream.
+    if (!acceptsRunInput(sessionIdentity.dbSessionKey, prompt)) {
+      if (modelBrokerPlanClaim)
+        await abandonClaimedRuntimeModelBrokerPlan(modelBrokerPlanClaim, "provider_resolution_failed");
+      return;
+    }
     if (isThreadAttentionPrompt(prompt)) resolveRuntimeSessionIdentity({ sessionName, prompt });
     resolvedSession = resolveRuntimeSession({
       sessionName,
@@ -540,15 +547,20 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     runtimeCredentialAttempt = builtRuntimeRequest.runtimeCredentialAttempt;
     const { runtimeRequest, toolContext } = builtRuntimeRequest;
 
+    const staleRun = !acceptsRunInput(dbSessionKey, prompt);
     const staleTask = !isCurrentTaskDispatch(dbSessionKey, prompt);
     if (
+      staleRun ||
       staleTask ||
       (launchAtom
         ? holdPausedAtom(dbSessionKey, launchAtom)
         : holdPausedInput(dbSessionKey, prompt, { admitted: true }))
     ) {
       const pending = streamingSession.pendingMessages.filter(
-        (message) => message !== launchAtom && !holdPausedAtom(dbSessionKey, message),
+        (message) =>
+          message !== launchAtom &&
+          acceptsRunInput(dbSessionKey, message.launchPrompt) &&
+          !holdPausedAtom(dbSessionKey, message),
       );
       scheduleWorkSuccessors(dbSessionKey, pending);
       streamingSession.pendingMessages = [];
@@ -557,7 +569,11 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
       runtimeTree?.release("runtime_start_failed");
       await abandonRuntimeStartAttempt(
         runtimeCredentialAttempt,
-        staleTask ? "task assignment expired before start" : "work paused before start",
+        staleRun
+          ? "automation run closed before start"
+          : staleTask
+            ? "task assignment expired before start"
+            : "work paused before start",
       );
       return;
     }

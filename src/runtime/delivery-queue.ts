@@ -1,3 +1,4 @@
+import { acceptsRunInput } from "../automation/run-admission.js";
 import { transferBootstrapNotes } from "./start-admission-inbox.js";
 import { getSessionByName } from "../router/sessions.js";
 import { saveMessage } from "../db.js";
@@ -1253,7 +1254,9 @@ export async function* createRuntimeMessageGenerator({
   while (!session.done) {
     session.pendingMessages = session.pendingMessages.filter(
       (message) =>
-        isCurrentTaskDispatch(session.sessionKey, message.launchPrompt) && !holdPausedAtom(session.sessionKey, message),
+        acceptsRunInput(session.sessionKey ?? sessionName, message.launchPrompt) &&
+        isCurrentTaskDispatch(session.sessionKey, message.launchPrompt) &&
+        !holdPausedAtom(session.sessionKey, message),
     );
     // Prune before priority, task barriers and opening a thread in beforeTurnStart.
     if (session.pendingMessages.some((message) => message.launchPrompt?.[bootstrapBinding])) {
@@ -1536,6 +1539,7 @@ export async function* createRuntimeMessageGenerator({
       const held = new Set(
         deliverable.filter(
           (message) =>
+            !acceptsRunInput(session.sessionKey ?? sessionName, message.launchPrompt) ||
             !isCurrentTaskDispatch(session.sessionKey, message.launchPrompt) ||
             holdPausedAtom(session.sessionKey, message),
         ),
