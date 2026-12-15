@@ -589,7 +589,7 @@ describe("Slack automatic replies through real intake and delivery", () => {
     ).toEqual({ blocks: [{ type: "text", text: text.trim() }] });
   });
 
-  it("checks the canonical part receipt before grouping under a fresh publication wrapper", async () => {
+  it("keeps a fresh wrapper for a completed automatic part outside ordinary groups", async () => {
     const peer = await harness.peer("receipt-peer");
     peer.provider = () => ({ text: formatUserFacingTurnFailure("Connection error.") });
     await peer.notice("First independent request");
@@ -614,6 +614,43 @@ describe("Slack automatic replies through real intake and delivery", () => {
     expect(peer.wire).toHaveLength(1);
   });
 
+  it("keeps an ordinary notice deliverable when the matching automatic reply hits cooldown", async () => {
+    const peer = await harness.peer("cooldown-peer");
+    for (let i = 0; i < 4; i++) {
+      await peer.notice(`Independent request ${i}`, { botId: `BFOREIGN${i}` });
+      await harness.drain();
+      harness.time += 1_000;
+    }
+    expect(peer.wire).toHaveLength(4);
+    peer.provider = () => ({ text: formatUserFacingTurnFailure("Connection error.") });
+    await peer.notice("Another request", { botId: "BFOREIGN4" });
+    await harness.work.shift()!(); // Freeze the reply before its admission check.
+    const automatic = structuredClone(peer.jobs[4]!);
+    automatic.request.idempotencyKey = "waiting-automatic";
+    const ordinary = structuredClone(automatic);
+    ordinary.request.idempotencyKey = "ordinary";
+    ordinary.request.origin = { sessionName: automatic.request.origin.sessionName, emitId: "ordinary" };
+    saveChannelOutboundPublishJob(automatic, harness.time - 1);
+    saveChannelOutboundPublishJob(ordinary, harness.time);
+    expect(sqliteChannelOutboundPublishOutboxStore.canCoalesce(ordinary)).toBe(true);
+    expect(markChannelOutboundPublishJobSuperseded("waiting-automatic", "ordinary").status).toBe("pending");
+    expect(markChannelOutboundPublishJobSuperseded("ordinary", "waiting-automatic").status).toBe("pending");
+    const queued: ChannelOutboundJob[] = [];
+    const result = await reconcileDueChannelOutboundPublishes({
+      now: harness.now,
+      publisher: async (job) => {
+        queued.push(job);
+      },
+      emitEvent: async () => {},
+    });
+    expect(result.coalesced).toBe(0);
+    expect(queued.map((job) => job.request.idempotencyKey)).toEqual(["waiting-automatic", "ordinary"]);
+    expect((await harness.consume(queued[0]!)).status).toBe("dropped");
+    expect((await harness.consume(queued[1]!)).status).toBe("delivered");
+    await harness.drain(); // The original wrapper observes the same suppressed part.
+    expect(peer.wire).toHaveLength(5);
+  });
+
   it("excludes settled wrappers and unreadable or missing manifests even for a retryable part", async () => {
     const peer = await harness.peer("retry-peer");
     peer.provider = () => ({ text: formatUserFacingTurnFailure("Connection error.") });
@@ -635,7 +672,7 @@ describe("Slack automatic replies through real intake and delivery", () => {
     const canGroup = sqliteChannelOutboundPublishOutboxStore.canCoalesce;
     const wrapper = structuredClone(job);
     wrapper.request.idempotencyKey = "pending-wrapper";
-    expect(canGroup(wrapper)).toBe(true);
+    expect(canGroup(wrapper)).toBe(false);
     for (const state of ["complete", "suppressed"]) {
       const terminal = structuredClone(wrapper);
       terminal.request.idempotencyKey = state;

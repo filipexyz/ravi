@@ -13,7 +13,7 @@ import {
   getChannelOutboundReceipt,
   getChannelOutboundFinalFailure,
 } from "./outbound-receipts.js";
-import { prepareOutboundText, outboundReceiptKey } from "./outbound-text-identity.js";
+import { prepareOutboundText } from "./outbound-text-identity.js";
 import { CHANNEL_OUTBOUND_MAX_AGE_MS, type ChannelOutboundJob, publishChannelOutboundJob } from "./outbound-stream.js";
 import { isProviderUnavailableChatText } from "../runtime/public-failure.js";
 import { channelOutputHandoffTransientCode, type ChannelOutputHandoffTransientCode } from "./output-handoff.js";
@@ -404,12 +404,10 @@ function canCoalesceNotice(job: ChannelOutboundJob): boolean {
     });
     return false;
   }
-  if (prepared.kind === "suppressed") return false;
-  const key = outboundReceiptKey(job, prepared);
-  if (key !== job.request.idempotencyKey) {
-    const wrapper = getChannelOutboundReceipt(job.request.idempotencyKey);
-    if (wrapper?.state === "complete" || wrapper?.state === "suppressed") return false;
-  }
+  // Frozen replies have their own admission decision at consume time. A
+  // later suppression must never settle a different job, in either direction.
+  if (prepared.kind !== "unrelated") return false;
+  const key = job.request.idempotencyKey;
   const receipt = getChannelOutboundReceipt(key);
   // A failed refusal write leaves the original claim intact, even after the
   // consumer reports the refusal. Only a committed send release sets both
