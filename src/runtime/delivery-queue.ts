@@ -1695,6 +1695,12 @@ export async function* createRuntimeMessageGenerator({
       try {
         commitRestartContacts(deliverable, session.sessionKey ?? sessionName);
       } catch (error) {
+        // Nothing reached the adapter. Keep the durable attempt attached for
+        // terminalization, but let pre-yield recovery carry the whole queue.
+        session.durableTurnPreparationFailed = true;
+        session.turnActive = false;
+        session.currentTurnPendingIds = undefined;
+        session.onTurnComplete = null;
         settlePromptTransform(sessionName, promptTransform, "release", "restart contact claim failed");
         throw error;
       }

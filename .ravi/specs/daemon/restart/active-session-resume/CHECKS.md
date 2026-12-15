@@ -60,3 +60,7 @@
 - Change both task fields during release. Require a recorded refusal without handoff, second attempt or producer restart. Reject explicit tasks and external inheritance claims even with a serialized receipt field.
 - With no restart, close a visible producer and pause an ordinary inherited contact during planning and from the live queue. Release through the subscription's dispatch lane. Pull once under the original ID and binding. Complete, release again and redeliver the same transport receipt. Expect no second launch or queued copy. Keep explicit tasks, external inheritance claims and the closed producer out.
 - Hold a serialized claim both before and after transport admission. Neither may start a turn. For a restored contact, test an existing live session with a positive debounce interval and a missing agent. Expect immediate queue ownership in the former case and a recorded refusal in the latter. Neither consumes a handoff receipt before adapter pull.
+
+- Fail a restored contact claim after trace preparation with a provider-event-only fence. Check transform release, retention of the attempt for finalization, replay of the original ID and no duplicate after a successful pull.
+- Close a visible producer before its buffered job flushes. The next human turn receives the held note once without the job.
+- Remove the visible execution during release planning. The subscription drain records the refusal and a second drain starts nothing.

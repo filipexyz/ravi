@@ -1859,6 +1859,7 @@ export class RuntimeSessionDispatcher {
     const resumeContactAfterClose = async (): Promise<void> => {
       restoreConsumedNotes();
       consumedNotes.length = 0;
+      if (isReleasedContact(prompt)) throw new ReleasedContactRejected("Contact refused after planning");
       const key = sessionKeyForWork(sessionName);
       if (!prompt._daemonRestartResume || key !== admissionKey) return;
       const wake = narrowClosedRestart(key, prompt);
@@ -1886,10 +1887,7 @@ export class RuntimeSessionDispatcher {
         // apps answered, so a runtime replaced while they ran is the one that counts.
         continuity: () => appHookContinuityOf(this.streamingSessions.get(sessionName)),
       });
-      if (!acceptsRunInput(sessionKeyForWork(sessionName), prompt)) {
-        restoreConsumedNotes();
-        return;
-      }
+      if (!acceptsRunInput(sessionKeyForWork(sessionName), prompt)) return resumeContactAfterClose();
       existing = this.streamingSessions.get(sessionName);
     }
     prompt[bootstrapBinding]?.validate?.();
@@ -4090,7 +4088,15 @@ export class RuntimeSessionDispatcher {
     const lastDebounced = debounce?.messages.at(-1);
     // Never onto a trigger fire that lends its owner's authority, nor onto an observation notice
     // (an observer turn emits no observation events): `!!` text is someone else's.
-    if (!prompt[bootstrapBinding] && debounce && lastDebounced && !promptRunsOnlyItsOwnText(lastDebounced)) {
+    // A bound producer can expire before flush. Keep the note independent
+    // until an eligible turn takes it through the usual held-note path.
+    if (
+      !prompt[bootstrapBinding] &&
+      debounce &&
+      lastDebounced &&
+      lastDebounced._automationChildRunId === undefined &&
+      !promptRunsOnlyItsOwnText(lastDebounced)
+    ) {
       // Ride along with the batch that is already waiting so arrival order
       // holds, without extending its window.
       debounce.messages[debounce.messages.length - 1] = appendSkipTurnText(lastDebounced, prompt);

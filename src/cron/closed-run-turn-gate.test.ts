@@ -1008,8 +1008,40 @@ describe("admission follows execution identity through asynchronous boundaries",
     expect(events).toEqual(["nak", "ack", "ack", "ack"]);
   });
 
-  for (const stage of ["planning", "live"] as const) {
-    it("releases an ordinary inherited contact once through the subscription after pause during " + stage, async () => {
+  it("keeps a human note when a debounced job closes before flush", async () => {
+    const run = fixture("debounce-note", true);
+    const name = run.childSessionName;
+    const { dispatcher, starts } = observeStarts();
+    const config = configStore.getConfig();
+    spyOn(configStore, "getConfig").mockReturnValue({
+      ...config,
+      agents: { ...config.agents, main: { ...config.agents.main, debounceMs: 60000, groupDebounceMs: 60000 } },
+    } as never);
+    dispatcher.streamingSessions.set(name, busyRunSession({ sessionKey: run.childSessionKey, pendingMessages: [] }));
+    await dispatcher.handlePrompt(name, {
+      prompt: "obsolete outcome",
+      _jobOutcome: { jobId: "note-job", status: "succeeded" },
+    });
+    await dispatcher.handlePrompt(name, { prompt: "human note", source: person, _skipTurn: true });
+    expect(dispatcher.debounceStates.get(name)?.messages).toHaveLength(1);
+    await closeChildRun(run, null);
+    await dispatcher.flushDebounce(name);
+    expect(starts).not.toHaveBeenCalled();
+    dispatcher.streamingSessions.delete(name);
+    await dispatcher.handlePrompt(name, { prompt: "continue", source: person });
+    await dispatcher.handlePrompt(name, { prompt: "another turn", source: person });
+    expect(starts).toHaveBeenCalledTimes(2);
+    expect(starts.mock.calls[0]![1].prompt).toContain("human note");
+    expect(starts.mock.calls[1]![1].prompt).not.toContain("human note");
+    expect(JSON.stringify(starts.mock.calls)).not.toContain("obsolete outcome");
+  });
+
+  for (const stage of ["planning", "live", "pruned"] as const) {
+    const title =
+      stage === "pruned"
+        ? "records late refusal when the visible run is pruned during release planning"
+        : "releases an ordinary inherited contact once through the subscription after pause during " + stage;
+    it(title, async () => {
       const run = fixture("ordinary-hold-" + stage, true);
       await closeChildRun(run, null);
       const key = run.childSessionKey;
@@ -1074,7 +1106,7 @@ describe("admission follows execution identity through asynchronous boundaries",
       expect(receipts).toHaveLength(1);
       // Before queue allocation the transport receipt is the only assigned ID.
       let expectedId = receipts[0]!;
-      if (stage === "live") {
+      if (stage !== "planning") {
         const queued = live.pendingMessages[0]!;
         expect(queued.launchPrompt?._inheritedTaskBarrierTaskId).toBe("ordinary-task");
         expect(queued[messageTypes.restartContact]).toBeUndefined();
@@ -1093,8 +1125,22 @@ describe("admission follows execution identity through asynchronous boundaries",
           )
           .get(key, receipts[0]!);
       expect(held()).toEqual({ state: "waiting", task: "ordinary-task", restart: null });
+      if (stage === "pruned")
+        plan.mockImplementationOnce(async () => {
+          // Visible retention drops the execution row and keeps the conversation.
+          getDb().query("DELETE FROM automation_child_runs WHERE id=?").run(run.id);
+          return undefined;
+        });
       expect(applyWorkControl(key, "owner", "resume", "!resume " + pauseId).resumed).toBe(true);
       await drain();
+      if (stage === "pruned") {
+        expect(getChildRun(run.id)).toBeFalsy();
+        expect(held()).toEqual({ state: "recorded", task: "ordinary-task", restart: null });
+        await drain();
+        expect(starts).not.toHaveBeenCalled();
+        expect(live.pendingMessages).toHaveLength(0);
+        return;
+      }
       expect({ held: held(), ids: live.pendingMessages.map((m) => m.pendingId) }).toEqual({
         held: { state: "accepted", task: "ordinary-task", restart: null },
         ids: [expectedId],
@@ -1419,7 +1465,17 @@ describe("admission follows execution identity through asynchronous boundaries",
         sessionName: name,
         session: live,
         stashedMessages: dispatcher.stashedMessages,
-        traceTurnStart: async () => undefined,
+        traceTurnStart: async () =>
+          stage === "claim error"
+            ? {
+                turnId: "claim-turn",
+                startedAt: Date.now(),
+                userPromptSha256: "user",
+                systemPromptSha256: "system",
+                requestBlobSha256: "request",
+                crashRecoveryAttemptId: "claim-attempt",
+              }
+            : undefined,
         transformTurnPrompt: ({ combinedPrompt }) => ({
           prompt: combinedPrompt,
           commit: () => {
@@ -1442,6 +1498,29 @@ describe("admission follows execution identity through asynchronous boundaries",
         } finally {
           getDb().exec("DROP TRIGGER fail_claim");
         }
+        expect(live.toolEffectFence).toBe("provider_event_only");
+        expect(live.currentCrashRecoveryAttemptId).toBe("claim-attempt");
+        expect(live.durableTurnPreparationFailed).toBe(true);
+        expect(live.currentTurnPendingIds).toBeUndefined();
+        const { getCrashRecoveryReplayablePendingRuntimeMessages } = await import("../runtime/host-session.js");
+        const recovered = getCrashRecoveryReplayablePendingRuntimeMessages(live);
+        expect(recovered.map((m) => m.pendingId)).toEqual([contact.pendingId]);
+        const retry = busyRunSession({ sessionKey: key, pendingMessages: recovered, turnActive: false });
+        const next = createRuntimeMessageGenerator({
+          sessionName: name,
+          session: retry,
+          stashedMessages: dispatcher.stashedMessages,
+          traceTurnStart: async () => undefined,
+        });
+        expect((await next.next()).done).toBe(false);
+        expect(retry.currentTurnPendingIds).toEqual([contact.pendingId!]);
+        retry.done = true;
+        retry.onTurnComplete?.();
+        await next.next();
+        const count = starts.mock.calls.length;
+        await dispatch();
+        expect(starts).toHaveBeenCalledTimes(count);
+        expect(ids()).toEqual([]);
         return;
       }
       const pull = await generator.next();
