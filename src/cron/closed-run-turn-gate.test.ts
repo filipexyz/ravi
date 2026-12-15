@@ -863,6 +863,10 @@ describe("admission follows execution identity through asynchronous boundaries",
         const fresh = createQueuedRuntimeUserMessage({ prompt: "during reservation", source: person });
         const launcher = await import("../runtime/session-launcher.js");
         const provider = spyOn(launcher, "startRuntimeSession").mockResolvedValue(undefined);
+        const release = spyOn(
+          dispatcher as unknown as { releaseRuntimeSessionStartReservation(name: string): void },
+          "releaseRuntimeSessionStartReservation",
+        );
         const start = dispatcher.startStreamingSession.bind(dispatcher);
         const launches = spyOn(dispatcher, "startStreamingSession")
           .mockImplementation(async () => {
@@ -889,6 +893,8 @@ describe("admission follows execution identity through asynchronous boundaries",
           expect(prompt.prompt).not.toContain("obsolete job");
         }
         expect(provider).not.toHaveBeenCalled();
+        expect(release).toHaveBeenCalledTimes(1);
+        expect(release).toHaveBeenCalledWith(name);
         expect(dispatcher.startReservations.has(name)).toBe(false);
         expect(getChildRun(run.id)?.status).toBe("closed");
         expect({ retained, retried: ids() }).toEqual({
@@ -899,32 +905,44 @@ describe("admission follows execution identity through asynchronous boundaries",
     );
   }
 
-  it("a real after_task wait releases only the contact when the producer has since closed", async () => {
-    const { run, dispatcher, name, contact, wake, dispatch, events, ids } = await mixedContactWake(
-      "task-contact",
-      true,
-    );
-    const tasks = await import("../tasks/task-db.js");
-    const active = spyOn(tasks, "dbHasActiveTaskForSession").mockReturnValue(true);
-    const starts = spyOn(dispatcher, "startStreamingSession").mockResolvedValue(undefined);
-    wake._daemonRestartResume = { ...wake._daemonRestartResume!, pendingOnly: true };
-    await dispatch();
-    expect(events).toEqual(["ack"]);
-    expect(dispatcher.deferredAfterTaskStarts.get(name)?.[0]?.prompt._automationChildRunId).toBe(run.id);
-    expect(starts).not.toHaveBeenCalled();
-    await closeChildRun(run, null);
-    active.mockReturnValue(false);
-    await dispatcher.startDeferredAfterTaskSessionIfDeliverable(name);
-    await dispatcher.startDeferredAfterTaskSessionIfDeliverable(name);
-    expect(starts).toHaveBeenCalledTimes(1);
-    const prompt = starts.mock.calls[0]![1];
-    expect(prompt.source?.contactId).toBe(person.contactId);
-    expect(prompt._automationChildRunId).toBeUndefined();
-    expect(prompt.prompt).not.toContain("obsolete job");
-    expect(ids()).toEqual([contact.pendingId]);
-    expect(dispatcher.deferredAfterTaskStarts.has(name)).toBe(false);
-    expect(getChildRun(run.id)?.status).toBe("closed");
-  });
+  for (const duringRelease of [false, true]) {
+    it("mixed after_task releases only the contact, close during release planning=" + duringRelease, async () => {
+      const { run, dispatcher, name, contact, wake, dispatch, events, ids } = await mixedContactWake(
+        "task-contact",
+        true,
+      );
+      const tasks = await import("../tasks/task-db.js");
+      const active = spyOn(tasks, "dbHasActiveTaskForSession").mockReturnValue(true);
+      const starts = spyOn(dispatcher, "startStreamingSession").mockResolvedValue(undefined);
+      wake._daemonRestartResume = { ...wake._daemonRestartResume!, pendingOnly: true };
+      await dispatch();
+      expect(events).toEqual(["ack"]);
+      expect(dispatcher.deferredAfterTaskStarts.get(name)?.[0]?.prompt._automationChildRunId).toBe(run.id);
+      expect(starts).not.toHaveBeenCalled();
+      if (duringRelease) {
+        spyOn(planning, "planRuntimeModelBrokerRoute")
+          .mockResolvedValue(undefined)
+          .mockImplementationOnce(async () => {
+            await closeChildRun(run, null);
+            return undefined;
+          });
+      } else {
+        await closeChildRun(run, null);
+      }
+      active.mockReturnValue(false);
+      await dispatcher.startDeferredAfterTaskSessionIfDeliverable(name);
+      await dispatcher.startDeferredAfterTaskSessionIfDeliverable(name);
+      expect(starts).toHaveBeenCalledTimes(1);
+      const prompt = starts.mock.calls[0]![1];
+      expect(prompt.source?.contactId).toBe(person.contactId);
+      expect(prompt._automationChildRunId).toBeUndefined();
+      expect(prompt._daemonRestartResume?.pendingOnly).toBe(true);
+      expect(prompt.prompt).not.toContain("obsolete job");
+      expect(ids()).toEqual([contact.pendingId]);
+      expect(dispatcher.deferredAfterTaskStarts.has(name)).toBe(false);
+      expect(getChildRun(run.id)?.status).toBe("closed");
+    });
+  }
 
   it("a contact stashed during reservation starts after a terminal producer releases the slot", async () => {
     const run = fixture("reserved-contact", true);

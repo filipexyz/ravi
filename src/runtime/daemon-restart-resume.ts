@@ -496,8 +496,8 @@ async function deliverRestartEventOnce(
     !retryNotice &&
     !!snapshot?.pendingMessageCount &&
     hasClosedRunContacts(sessionKey, restartEpoch, snapshot.metadata?.automationChildRunId);
-  const closedWithContacts = !restartRunAllowed(sessionKey, snapshot?.metadata);
-  if (closedWithContacts && !contactsOnly()) return { status: "skipped_closed_run" };
+  const producerRejected = !restartRunAllowed(sessionKey, snapshot?.metadata);
+  if (producerRejected && !contactsOnly()) return { status: "skipped_closed_run" };
   const producer = runAtKey(sessionKey);
   const runId = producer?.status === "open" ? producer.id : undefined;
   if (deps.isTerminalTaskSession(sessionName, snapshot)) {
@@ -536,7 +536,7 @@ async function deliverRestartEventOnce(
   let loopNoticeAttemptId: string | undefined;
   const interruptedAttemptId =
     decision.reason === "unsafe_snapshot" || decision.reason === "pending_only" ? attemptId : undefined;
-  if (closedWithContacts) {
+  if (producerRejected) {
     decision = { mode: "pending_only", publish: true, reason: "pending_only" };
   } else if (retryNotice) {
     decision = { mode: "skip", publish: false, reason: "resume_loop" };

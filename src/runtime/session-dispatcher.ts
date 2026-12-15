@@ -235,6 +235,28 @@ function narrowClosedRestart(key: string, prompt: RuntimeLaunchPrompt) {
   });
 }
 
+// Re-plan only the atoms that still belong to this deferred delivery.
+// Reloading the whole epoch here could pick up a sibling's accepted inputs.
+function refreshDeferredRestart(key: string, original: RuntimeLaunchPrompt, messages: RuntimeUserMessage[]) {
+  const wake = narrowClosedRestart(key, original);
+  if (!acceptsRunInput(key, wake)) return;
+  const eligible = messages.filter(
+    (message) =>
+      isCurrentBootstrapInput(message) &&
+      (wake !== original ? humanInput(message.launchPrompt) : acceptsRunInput(key, message.launchPrompt)),
+  );
+  for (const message of eligible) message.refreshBoundNotes?.(message);
+  const refreshed = buildStashedRestartPrompt(eligible);
+  if (!refreshed) return;
+  const prompt = {
+    ...refreshed,
+    _daemonRestartResume: wake._daemonRestartResume,
+    _automationChildRunId: wake._automationChildRunId ?? refreshed._automationChildRunId,
+    _modelBrokerTurnId: wake._modelBrokerTurnId,
+  };
+  return { prompt, messages: eligible };
+}
+
 function admitAutomationInput(
   sessionKey: string,
   prompt: RuntimeLaunchPrompt | undefined,
@@ -1355,30 +1377,21 @@ export class RuntimeSessionDispatcher {
       let launch = !this.streamingSessions.has(sessionName);
       for (const start of [...queued]) {
         if (this.deferredAfterTaskStarts.get(sessionName) !== queued) return;
-        if (!acceptsRunInput(sessionKeyForWork(sessionName), start.prompt)) {
-          queued.shift();
-          continue;
-        }
-        if (start !== first && dbHasActiveTaskForSession(sessionName, start.prompt.taskBarrierTaskId)) return;
+        const key = sessionKeyForWork(sessionName);
         let { prompt, restartMessages } = start;
         if (restartMessages) {
-          restartMessages = restartMessages.filter(
-            (message) =>
-              isCurrentBootstrapInput(message) && acceptsRunInput(sessionKeyForWork(sessionName), message.launchPrompt),
-          );
-          for (const message of restartMessages) message.refreshBoundNotes?.(message);
-          // An archived tail must not veto the remaining inputs.
-          const refreshed = buildStashedRestartPrompt(restartMessages);
+          const refreshed = refreshDeferredRestart(key, prompt, restartMessages);
           if (!refreshed) {
             queued.shift();
             continue;
           }
-          prompt = {
-            ...refreshed,
-            _daemonRestartResume: prompt._daemonRestartResume,
-            _modelBrokerTurnId: prompt._modelBrokerTurnId,
-          };
+          prompt = refreshed.prompt;
+          restartMessages = refreshed.messages;
+        } else if (!acceptsRunInput(key, prompt)) {
+          queued.shift();
+          continue;
         }
+        if (start !== first && dbHasActiveTaskForSession(sessionName, prompt.taskBarrierTaskId)) return;
         if (
           launch &&
           !restartMessages &&
@@ -1698,7 +1711,7 @@ export class RuntimeSessionDispatcher {
     // paths append the actual atoms when waking the adapter. A replacement
     // start takes them here, after planning, just like a cold start.
     const startForPrompt = async (retainReleasedSlot: boolean) => {
-      if (!acceptsRunInput(sessionKeyForWork(sessionName), prompt)) return;
+      if (!acceptsRunInput(sessionKeyForWork(sessionName), prompt)) return resumeContactAfterClose();
       const coldInputs = daemonRestartMessages;
       if (!coldInputs) return this.startStreamingSession(sessionName, prompt, { retainReleasedSlot });
       const previousLength = this.stashedMessages.get(sessionName)?.length ?? 0;
@@ -1784,6 +1797,20 @@ export class RuntimeSessionDispatcher {
         if (current.length) this.heldSkipTurnMessages.set(sessionName, current);
         else this.heldSkipTurnMessages.delete(sessionName);
       }
+    };
+    // A mixed wake can lose its producer while admission awaits a plan.
+    // The transport still owns the wake. Await the independent contact's
+    // admission (or propagate its failure) before returning to the consumer.
+    const resumeContactAfterClose = async (): Promise<void> => {
+      restoreConsumedNotes();
+      consumedNotes.length = 0;
+      const key = sessionKeyForWork(sessionName);
+      if (!prompt._daemonRestartResume || key !== admissionKey) return;
+      const wake = narrowClosedRestart(key, prompt);
+      if (wake === prompt) return;
+      if (!deferredRestartMessages) return this.handlePromptImmediate(sessionName, wake, key);
+      const next = refreshDeferredRestart(key, prompt, deferredRestartMessages);
+      if (next) await this.handlePromptImmediate(sessionName, next.prompt, key, next.messages);
     };
     prompt = this.consumeHeldSkipTurnMessages(sessionName, prompt, consumedNotes);
     // After held `!!` text joins the turn, so the Knowledge line sits right
@@ -1936,10 +1963,7 @@ export class RuntimeSessionDispatcher {
       restoreConsumedNotes();
       throw error;
     }
-    if (!acceptsRunInput(sessionKeyForWork(sessionName), prompt)) {
-      restoreConsumedNotes();
-      return;
-    }
+    if (!acceptsRunInput(sessionKeyForWork(sessionName), prompt)) return resumeContactAfterClose();
     if (modelBrokerPlan && prompt._modelBrokerTurnId !== modelBrokerTurnId) {
       prompt = { ...prompt, _modelBrokerTurnId: modelBrokerTurnId };
     }
@@ -2955,7 +2979,13 @@ export class RuntimeSessionDispatcher {
             .filter((m) => humanInput(m.launchPrompt) && isCurrentBootstrapInput(m));
           const successor = buildStashedRestartPrompt(contacts);
           if (successor && humanInput(successor)) {
-            this.stashedMessages.set(sessionName, contacts);
+            // The producer rolls back staged atoms by object identity. Transfer
+            // ownership before starting the contact, retaining pending IDs so a
+            // transport retry deduplicates without moving it behind later input.
+            this.stashedMessages.set(
+              sessionName,
+              contacts.map((message) => ({ ...message })),
+            );
             await this.startStreamingSession(sessionName, successor);
           }
         }
