@@ -18,7 +18,11 @@ import {
   sqliteChannelOutboundPublishOutboxStore,
 } from "./outbound-publish-outbox.js";
 import { processChannelOutboundJob } from "./outbound-consumer.js";
-import { getChannelOutboundReceipt, getChannelOutboundFinalFailure } from "./outbound-receipts.js";
+import {
+  getChannelOutboundReceipt,
+  getChannelOutboundFinalFailure,
+  recordChannelOutboundFinalFailure,
+} from "./outbound-receipts.js";
 import { CHANNEL_OUTBOUND_MAX_AGE_MS, type ChannelOutboundJob } from "./outbound-stream.js";
 import {
   createFailureNotice,
@@ -723,6 +727,63 @@ describe("channel outbound publish outbox coalescing", () => {
   // The chat line a transport failure maps to (public-failure.ts), as it is delivered.
   const unavailableText = formatUserFacingTurnFailure("Connection error.");
 
+  it("rejects stale or self supersession and leaves delivered and expired links alone", () => {
+    const db = getDb();
+    for (const id of ["x", "y", "z"]) saveChannelOutboundPublishJob(makeJob(id, id, { text: unavailableText }), 1000);
+    db.exec(`
+      INSERT INTO runtime_failure_notices(scope,state,emit_id,delivered,expires_at,coalesced_into) VALUES
+        ('one','wait','x',0,5000,NULL), ('two','wait','z',0,5000,NULL),
+        ('three','wait','done',1,5000,'z'), ('four','wait','expired',0,1100,'z');
+    `);
+    const before = getChannelOutboundPublishJob("y");
+    expect(markChannelOutboundPublishJobSuperseded("y", "y", 1100)).toEqual(before);
+    expect(getChannelOutboundPublishJob("y")?.status).toBe("pending");
+    markChannelOutboundPublishJobPublished("x", 1100);
+    markChannelOutboundPublishJobSuperseded("x", "y", 1100);
+    expect(markChannelOutboundPublishJobSuperseded("z", "y", 1100).supersededBy).toBe("y");
+    expect(db.query("SELECT emit_id,coalesced_into FROM runtime_failure_notices ORDER BY emit_id").all()).toEqual([
+      { emit_id: "done", coalesced_into: "z" },
+      { emit_id: "expired", coalesced_into: "z" },
+      { emit_id: "x", coalesced_into: null },
+      { emit_id: "z", coalesced_into: "y" },
+    ]);
+  });
+
+  for (const limit of [1, 2]) {
+    it(`refuses a stale representative inside supersession after selection (limit ${limit})`, async () => {
+      const db = getDb();
+      for (const id of ["first", "next"]) {
+        saveChannelOutboundPublishJob(makeJob(id, id, { text: unavailableText }), id === "first" ? 1000 : 1001);
+      }
+      db.exec("INSERT INTO runtime_failure_notices(scope,state,emit_id,expires_at) VALUES ('new','wait','next',5000)");
+      const sent: string[] = [];
+      let attempts = 0;
+      const result = await reconcileDueChannelOutboundPublishes({
+        store: {
+          ...sqliteChannelOutboundPublishOutboxStore,
+          supersede(key, kept, at) {
+            attempts++;
+            recordChannelOutboundFinalFailure({ idempotencyKey: kept, error: "refused", failedAt: at });
+            return markChannelOutboundPublishJobSuperseded(key, kept, at);
+          },
+        },
+        now: () => 1100,
+        limit,
+        publisher: async (job) => {
+          sent.push(job.request.idempotencyKey);
+        },
+        emitEvent: async () => {},
+      });
+      expect(attempts).toBeGreaterThan(0);
+      expect(result.coalesced).toBe(0);
+      expect(sent).toEqual(["first"]);
+      expect(getChannelOutboundPublishJob("next")?.status).toBe("pending");
+      expect(
+        db.query("SELECT coalesced_into,expires_at FROM runtime_failure_notices WHERE emit_id='next'").get(),
+      ).toEqual({ coalesced_into: null, expires_at: 5000 });
+    });
+  }
+
   for (const batch of ["due", "backlog"] as const) {
     for (const prior of ["refused", "complete", "transient"] as const) {
       it(`receipt before coalescing: ${prior} A with B in ${batch} after restart`, async () => {
@@ -733,6 +794,7 @@ describe("channel outbound publish outbox coalescing", () => {
         const calls: string[] = [];
         const delivered: string[] = [];
         const events: string[] = [];
+        const eligibilityAtDelivery: boolean[] = [];
         const accepted: ChannelOutboundJob[] = [];
         const consume = (job: ChannelOutboundJob) =>
           processChannelOutboundJob(job, {
@@ -759,6 +821,8 @@ describe("channel outbound publish outbox coalescing", () => {
               if (topic.endsWith(".delivery")) {
                 const receipt = data as Record<string, unknown>;
                 events.push(String(receipt.emitId));
+                if (receipt.status === "delivered")
+                  eligibilityAtDelivery.push(sqliteChannelOutboundPublishOutboxStore.canCoalesce(job));
                 observeFailureNoticeDelivery(receipt);
               }
             },
@@ -840,6 +904,7 @@ describe("channel outbound publish outbox coalescing", () => {
               expect(await publishFailureNotice(notice("B"), async () => {}, "B-new")).toBe(true);
             } else expect(reservation("B")).toMatchObject({ delivered: 1 });
           }
+          expect(eligibilityAtDelivery).toEqual([false]);
           await tick(b.nextAttemptAt + 60000);
           expect(accepted).toHaveLength(0);
         } finally {

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { formatUserFacingTurnFailure } from "../../runtime/public-failure.js";
 import { configStore } from "../../config-store.js";
 import {
   closeRouterDb,
@@ -26,6 +27,8 @@ import { processChannelOutboundJob, type ChannelOutboundProcessingResult } from 
 import {
   getChannelOutboundPublishJob,
   getChannelOutboundPublishOutboxSummary,
+  saveChannelOutboundPublishJob,
+  markChannelOutboundPublishJobSuperseded,
   publishChannelOutboundJobDurably,
   reconcileDueChannelOutboundPublishes,
 } from "../outbound-publish-outbox.js";
@@ -583,6 +586,31 @@ describe("Slack automatic replies through real intake and delivery", () => {
       dbGetChatMessage(dbGetChannelBackendRuntimeState(peer.turns[0]!.metadata.binding.turnId)!.assistantMessageId!)
         ?.content,
     ).toEqual({ blocks: [{ type: "text", text: text.trim() }] });
+  });
+
+  it("checks the canonical part receipt before grouping under a fresh publication wrapper", async () => {
+    const peer = await harness.peer("receipt-peer");
+    peer.provider = () => ({ text: formatUserFacingTurnFailure("Connection error.") });
+    await peer.notice("First independent request");
+    await harness.drain();
+    expect(peer.wire).toHaveLength(1);
+    const original = peer.jobs[0]!;
+    const origin = resolveSlackAutomaticOutputContextFromBinding(original.request.origin.automatic!.binding)!;
+    const key = `${slackAutomaticTerminalResponseId(origin.turnId, origin.target)}:text`;
+    expect(getChannelOutboundReceipt(key)?.state).toBe("complete");
+    const wrapper = structuredClone(original);
+    wrapper.request.idempotencyKey = "fresh-wrapper";
+    wrapper.request.origin.emitId = "alternate";
+    saveChannelOutboundPublishJob(wrapper);
+    expect(getChannelOutboundReceipt("fresh-wrapper")).toBeNull();
+    const next = structuredClone(wrapper);
+    next.request.idempotencyKey = "next";
+    next.request.origin = { sessionName: original.request.origin.sessionName, emitId: "new" };
+    saveChannelOutboundPublishJob(next);
+    expect(markChannelOutboundPublishJobSuperseded("next", "fresh-wrapper").status).toBe("pending");
+    expect(getChannelOutboundPublishJob("next")?.supersededBy).toBeUndefined();
+    expect((await harness.consume(wrapper)).status).toBe("delivered");
+    expect(peer.wire).toHaveLength(1);
   });
 
   it("keeps equal rendered fragments and a new turn with the same text distinct under stable canonical tokens", async () => {

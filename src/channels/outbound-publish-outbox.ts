@@ -8,7 +8,12 @@ import { nats } from "../nats.js";
 import { logger } from "../utils/logger.js";
 import { errorDiagnostic } from "../utils/error-diagnostic.js";
 import { reportErrorDiagnostic } from "../utils/error-reporting.js";
-import { CHANNEL_OUTBOUND_RECEIPT_RETENTION_MS } from "./outbound-receipts.js";
+import {
+  CHANNEL_OUTBOUND_RECEIPT_RETENTION_MS,
+  getChannelOutboundReceipt,
+  getChannelOutboundFinalFailure,
+} from "./outbound-receipts.js";
+import { prepareOutboundText, outboundReceiptKey } from "./outbound-text-identity.js";
 import { CHANNEL_OUTBOUND_MAX_AGE_MS, type ChannelOutboundJob, publishChannelOutboundJob } from "./outbound-stream.js";
 import { isProviderUnavailableChatText } from "../runtime/public-failure.js";
 import { channelOutputHandoffTransientCode, type ChannelOutputHandoffTransientCode } from "./output-handoff.js";
@@ -173,6 +178,7 @@ export interface ChannelOutboundPublishOutboxStore {
   markPublished(idempotencyKey: string, publishedAt?: number): ChannelOutboundPublishRecord;
   markSuppressed(idempotencyKey: string, reason: string, suppressedAt?: number): ChannelOutboundPublishRecord;
   recordFailure(idempotencyKey: string, error: unknown, failedAt?: number): ChannelOutboundPublishRecord;
+  canCoalesce(job: ChannelOutboundJob): boolean;
   supersede(idempotencyKey: string, supersededBy: string, supersededAt?: number): ChannelOutboundPublishRecord;
   listPendingNoticeCandidates(scope: ChannelOutboundNoticeScope, limit?: number): ChannelOutboundPublishRecord[];
   prunePublished(cutoff: number, now?: number): number;
@@ -186,6 +192,7 @@ export const sqliteChannelOutboundPublishOutboxStore: ChannelOutboundPublishOutb
   markPublished: markChannelOutboundPublishJobPublished,
   markSuppressed: markChannelOutboundPublishJobSuppressed,
   recordFailure: recordChannelOutboundPublishJobFailure,
+  canCoalesce: canCoalesceNotice,
   supersede: markChannelOutboundPublishJobSuperseded,
   listPendingNoticeCandidates: listPendingNoticeCandidates,
   prunePublished: prunePublishedChannelOutboundPublishJobs,
@@ -382,6 +389,31 @@ export function recordChannelOutboundPublishJobFailure(
   return requireChannelOutboundPublishJob(key);
 }
 
+// A publisher can lose the update after the consumer accepted the job.
+// Delivery telemetry can already have fired before the final complete write.
+// A released claim alone is ambiguous: permanent refusals have a separate row.
+function canCoalesceNotice(job: ChannelOutboundJob): boolean {
+  let prepared;
+  try {
+    prepared = prepareOutboundText(job);
+  } catch (error) {
+    // An unreadable binding cannot represent other jobs. The consumer owns
+    // policy retries for this job, so unrelated publications can still run.
+    reportErrorDiagnostic(log, "Cannot resolve notice delivery identity", error, {
+      operation: "outbound_notice_identity",
+    });
+    return false;
+  }
+  if (prepared.kind === "suppressed") return false;
+  const key = outboundReceiptKey(job, prepared);
+  if (key !== job.request.idempotencyKey) {
+    const wrapper = getChannelOutboundReceipt(job.request.idempotencyKey);
+    if (wrapper?.state === "complete" || wrapper?.state === "suppressed") return false;
+  }
+  const receipt = getChannelOutboundReceipt(key);
+  return (!receipt || receipt.state === "claimed") && !getChannelOutboundFinalFailure(key);
+}
+
 /**
  * Discards a pending job whose chat text is an exact duplicate of the failure
  * notice already queued for the same (channel, chat, text). The row is closed as
@@ -404,6 +436,8 @@ export function markChannelOutboundPublishJobSuperseded(
       const current = requireChannelOutboundPublishJob(key);
       // A stale batch cannot transfer a reservation to an already settled job.
       if (current.status !== "pending" || kept?.status !== "pending" || key === supersededByKey) return current;
+      // Recheck both inside the writer transaction, including backlog copies.
+      if (!canCoalesceNotice(kept.job) || !canCoalesceNotice(current.job)) return current;
       db.run(
         `UPDATE channel_outbound_publish_jobs
           SET status = 'published',
@@ -757,7 +791,9 @@ export async function reconcileDueChannelOutboundPublishes(
   for (const record of due) {
     if (record.status !== "pending") continue;
     const scope = coalescibleProviderUnavailableScope(record.job);
-    if (scope === null) {
+    if (scope === null || !store.canCoalesce(record.job)) {
+      // Let ordinary idempotent replay finish publication bookkeeping, but
+      // leave the representative slot open for the first viable notice.
       candidates.push(record);
       continue;
     }

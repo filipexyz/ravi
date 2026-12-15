@@ -32,6 +32,7 @@
   only the missing pre-save phase may authorize bounded host retry.
 - [ ] `output-handoff.test.ts` MUST validate full output/key/request identity,
   permanent fingerprint conflict and strict non-authorizing generic confirmation.
-
 - [ ] In `src/channels/outbound-publish-outbox.test.ts`, abort the reservation update and check that the outbox insert rolls back. Check exact emission matching, expiry, delivered state and replay with a fixed clock.
 - [ ] Save a media job with the exact pending text notice ID and verify no lease extension. Exercise legacy notice schema upgrade with preserved reply links in `src/router/channel-sent-messages.test.ts`. Check injected link failure with full rollback, a second supersession, and a stale representative in `src/channels/outbound-publish-outbox.test.ts`.
+- [ ] In `src/channels/outbound-publish-outbox.test.ts`, lose the publication update after acceptance, consume the first notice, fail the second publication before acceptance and reopen SQLite. For due and backlog copies, verify that the second notice gets its own single send after final refusal or completion, while transient failure still permits grouping. Check eligibility during delivery telemetry, before completion.
+- [ ] Interleave a final refusal after selection with limits of one and two. Reject links without counting them or changing deadlines. Cover self and stale supersession, expired and delivered reservations, and a fresh wrapper with a completed canonical part in `src/channels/slack/automatic-output.integration.test.ts`.
