@@ -763,12 +763,34 @@ describe("admission follows execution identity through asynchronous boundaries",
     expect(dispatcher.heldSkipTurnMessages.get(run.childSessionName)).toEqual(["note"]);
   });
 
-  async function mixedContactWake(id: string, afterTask = false, delays = [1], withContact = true) {
+  async function mixedContactWake(
+    id: string,
+    afterTask = false,
+    delays = [1],
+    withContact = true,
+    inheritTask = false,
+  ) {
     const run = fixture(id, true);
     const dispatcher = createDispatcher();
     const name = run.childSessionName;
     const deliveryBarrier = afterTask ? "after_task" : "after_response";
-    const contact = createQueuedRuntimeUserMessage({ prompt: "saved contact", source: person, deliveryBarrier });
+    let input: Parameters<typeof dispatcher.handlePrompt>[1] = {
+      prompt: "saved contact",
+      source: person,
+      deliveryBarrier,
+    };
+    if (inheritTask) {
+      const tasks = await import("../runtime/task-runtime-context.js");
+      const inherit = spyOn(tasks, "resolveInheritedTaskBindingTaskId").mockReturnValueOnce("bound-task");
+      const start = spyOn(dispatcher, "startStreamingSession").mockResolvedValue(undefined);
+      await dispatcher.handlePrompt(name, input);
+      input = start.mock.calls[0]![1];
+      start.mockRestore();
+      inherit.mockRestore();
+      expect(input._inheritedTaskBarrierTaskId).toBe("bound-task");
+      expect(input.taskBarrierTaskId).toBe("bound-task");
+    }
+    const contact = createQueuedRuntimeUserMessage(input);
     dispatcher.stashedMessages.set(name, [
       createQueuedRuntimeUserMessage({
         prompt: "obsolete job",
@@ -813,7 +835,7 @@ describe("admission follows execution identity through asynchronous boundaries",
         working: () => {},
       });
     const ids = () => dispatcher.stashedMessages.get(name)?.map((m) => m.pendingId) ?? [];
-    return { run, dispatcher, name, contact, wake, dispatch, events, ids, subscription };
+    return { run, dispatcher, name, contact, wake, dispatch, events, ids, subscription, snapshot: snapshot! };
   }
 
   it("mixed restart closing in broker planning transfers the contact before ACK, even on redelivery", async () => {
@@ -984,6 +1006,113 @@ describe("admission follows execution identity through asynchronous boundaries",
     );
     expect(live.pendingMessages.map((m) => m.pendingId)).toEqual([contact.pendingId]);
     expect(events).toEqual(["nak", "ack", "ack", "ack"]);
+  });
+
+  for (const beforePublication of [false, true]) {
+    it(
+      "releases an inherited contact through dispatcher intake exactly once, pause before publication=" +
+        beforePublication,
+      async () => {
+        const { run, dispatcher, name, contact, dispatch, ids, snapshot } = await mixedContactWake(
+          "paused-inherited-" + beforePublication,
+          false,
+          [1],
+          true,
+          true,
+        );
+        const { applyWorkControl, drainReleasedWork } = await import("../runtime/work-pause.js");
+        const { bindRestartContact, restartContactConsumed } = await import("../automation/run-admission.js");
+        const { createRuntimeMessageGenerator } = await import("../runtime/delivery-queue.js");
+        const { getDb } = await import("../router/router-db.js");
+        const key = run.childSessionKey;
+        const starts = spyOn(dispatcher, "startStreamingSession").mockResolvedValue(undefined);
+        await closeChildRun(run, null);
+        if (!beforePublication) {
+          await dispatch();
+          expect(ids()).toEqual([contact.pendingId]);
+        }
+        const pause = applyWorkControl(key, "owner", "pause", "!pause");
+        expect(pause.id).toBeTruthy();
+        if (beforePublication) expect((await deliver(snapshot, dispatcher)).status).toBe("paused");
+        else dispatcher.stopPausedWork([key]);
+        expect(ids()).toEqual([]);
+        const live = busyRunSession({ sessionKey: key, pendingMessages: [], turnActive: false });
+        starts.mockClear();
+        starts.mockImplementation(async (_target, prompt) => {
+          dispatcher.streamingSessions.set(name, live);
+          live.pendingMessages.push(createQueuedRuntimeUserMessage(prompt));
+        });
+        const held = () =>
+          getDb()
+            .query(
+              "SELECT state FROM work_pause_inputs WHERE session_key=? AND json_extract(payload,'$.prompt')='saved contact'",
+            )
+            .all(key);
+        expect(held()).toEqual([{ state: "waiting" }]);
+        applyWorkControl(key, "owner", "resume", "!resume " + pause.id);
+        const drain = () =>
+          drainReleasedWork(async (target, prompt, admitted, heldKey) => {
+            expect(heldKey).toBe(key);
+            expect(target).toBe(name);
+            expect(admitted).toBe(true);
+            await dispatcher.handlePrompt(target, prompt);
+          });
+        await drain();
+        expect({ held: held(), ids: live.pendingMessages.map((m) => m.pendingId) }).toEqual({
+          held: [{ state: "accepted" }],
+          ids: [contact.pendingId],
+        });
+        expect(starts).toHaveBeenCalledTimes(1);
+        const restored = live.pendingMessages[0]!.launchPrompt!;
+        expect(restored._automationChildRunId).toBeUndefined();
+        expect(restored.source?.contactId).toBe(person.contactId);
+        expect(restored.taskBarrierTaskId).toBe("bound-task");
+        expect(restored._inheritedTaskBarrierTaskId).toBe("bound-task");
+        bindRestartContact(contact, key, snapshot.restartEpoch);
+        expect(restartContactConsumed(contact, key)).toBe(false);
+        const generator = createRuntimeMessageGenerator({
+          sessionName: name,
+          session: live,
+          stashedMessages: dispatcher.stashedMessages,
+          traceTurnStart: async () => undefined,
+        });
+        const pull = await generator.next();
+        expect(pull.done).toBe(false);
+        expect(JSON.stringify(pull.value)).toContain("saved contact");
+        expect(JSON.stringify(pull.value)).not.toContain("obsolete job");
+        expect(live.currentTurnPendingIds).toEqual([contact.pendingId!]);
+        expect(restartContactConsumed(contact, key)).toBe(true);
+        live.done = true;
+        live.onTurnComplete?.();
+        expect((await generator.next()).done).toBe(true);
+        live.done = false;
+        live.turnActive = false;
+        await drain();
+        await dispatch();
+        expect(live.pendingMessages).toHaveLength(0);
+        expect(ids()).toEqual([]);
+        expect(starts).toHaveBeenCalledTimes(1);
+        expect(getChildRun(run.id)?.status).toBe("closed");
+      },
+    );
+  }
+
+  it("rejects explicit tasks and wire claims of inherited contact status after close", async () => {
+    const run = fixture("wire-inheritance", true);
+    await closeChildRun(run, null);
+    const { dispatcher, starts } = observeStarts();
+    for (const claimed of [undefined, "bound-task"]) {
+      const wire = {
+        prompt: "external",
+        source: person,
+        taskBarrierTaskId: "bound-task",
+        _inheritedTaskBarrierTaskId: claimed,
+        savedRestartContact: { epoch: "wire", pendingId: "wire-id" },
+      };
+      await dispatcher.handlePrompt(run.childSessionName, wire);
+    }
+    expect(starts).not.toHaveBeenCalled();
+    expect(getChildRun(run.id)?.status).toBe("closed");
   });
 
   for (const stage of ["pause", "recapture", "claim error"] as const) {
