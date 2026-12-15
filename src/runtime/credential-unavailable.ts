@@ -12,6 +12,8 @@
 import type { RuntimeCredentialSelectionRequest } from "./credential-types.js";
 import {
   type PersonFailureReason,
+  formatApproxDurationPt,
+  PERSON_FAILURE_PREFIX,
   personCredentialWaitNotice,
   personFailureSentence,
 } from "./person-failure-sentence.js";
@@ -31,6 +33,8 @@ export interface RuntimeCredentialOutage {
   since?: number;
   /** Earliest time a rejected credential's usage window or cooldown ends. */
   nextRecheckAt?: number;
+  /** Only provider evidence, never a synthetic recheck. */
+  providerResetAt?: number;
 }
 
 export interface RejectedRuntimeCredential {
@@ -48,7 +52,7 @@ export interface RuntimeCredentialHealthView {
 /** The selection fields needed to ask the pool again later for the same request. */
 export type RuntimeCredentialWaitSelection = Pick<
   RuntimeCredentialSelectionRequest,
-  "runtimeProvider" | "upstreamProvider" | "model" | "agentId" | "taskProfile"
+  "runtimeProvider" | "upstreamProvider" | "model" | "agentId" | "taskProfile" | "recoveringQuota"
 >;
 
 const TIME_BOUND_KINDS = new Set<RuntimeCredentialOutageKind>(["usage_limit", "cooldown"]);
@@ -122,7 +126,7 @@ export function describeRuntimeCredentialOutage(
 
 // What a person reads for each outage kind (decision dec_51454dff79b149eda3ea514ba4483c12):
 // Portuguese, a friendly reason and when it comes back, never which credential.
-const OUTAGE_REASON: Record<RuntimeCredentialOutageKind, PersonFailureReason> = {
+export const OUTAGE_REASON: Record<RuntimeCredentialOutageKind, PersonFailureReason> = {
   usage_limit: "usage_limit",
   cooldown: "rate_limited",
   needs_reauth: "access_blocked",
@@ -134,18 +138,36 @@ const OUTAGE_REASON: Record<RuntimeCredentialOutageKind, PersonFailureReason> = 
 
 /** Chat text: the kind of outage and, when the pool knows it, when a credential frees up. Never a label. */
 export function formatRuntimeCredentialOutageMessage(outage: RuntimeCredentialOutage, now: number): string {
+  const retryAt = "providerResetAt" in outage ? outage.providerResetAt : outage.nextRecheckAt;
   return personFailureSentence(
     {
       reason: OUTAGE_REASON[outage.kind],
-      ...(outage.nextRecheckAt !== undefined ? { retryAt: outage.nextRecheckAt } : {}),
+      ...(retryAt !== undefined ? { retryAt } : {}),
     },
     now,
   );
 }
 
-/** Appended when the held message will run by itself once a credential is usable again, within `ttlMs`. */
-export function formatRuntimeCredentialWaitNotice(ttlMs: number): string {
-  return personCredentialWaitNotice(ttlMs);
+/** Confirm only the queue disposition, even if the estimated reset falls beyond the deadline. */
+export function formatRuntimeCredentialWaitNotice(
+  ttlMs: number,
+  outage: RuntimeCredentialOutage,
+  now = Date.now(),
+): string {
+  const wait = personCredentialWaitNotice(ttlMs);
+  // A quota episode has its own provider clock. A synthetic recheck does
+  // not promise the account will actually be available at that time.
+  if ("providerResetAt" in outage) outage = { ...outage, nextRecheckAt: outage.providerResetAt };
+  const reason = OUTAGE_REASON[outage.kind];
+  const detail =
+    reason === "usage_limit" && !outage.nextRecheckAt
+      ? "Atingi o limite de uso do serviço de IA."
+      : reason === "rate_limited"
+        ? outage.nextRecheckAt && outage.nextRecheckAt > now
+          ? `O limite deve ser liberado em cerca de ${formatApproxDurationPt(outage.nextRecheckAt - now)}.`
+          : "O serviço de IA está limitando os pedidos agora."
+        : formatRuntimeCredentialOutageMessage(outage, now);
+  return PERSON_FAILURE_PREFIX + wait + " " + detail;
 }
 
 export function formatDuration(ms: number): string {
@@ -166,6 +188,9 @@ export class RuntimeCredentialUnavailableError extends Error {
   override readonly name = "RuntimeCredentialUnavailableError";
   readonly selection: RuntimeCredentialWaitSelection;
   readonly outage: RuntimeCredentialOutage;
+  /** Independent facts. A mixed pool has no single outage kind. Never retain labels or account identifiers here. */
+  readonly agentRestricted: boolean;
+  readonly quotaExhausted: boolean;
   /** Safe for chat: see {@link formatRuntimeCredentialOutageMessage}. */
   readonly publicMessage: string;
 
@@ -173,11 +198,15 @@ export class RuntimeCredentialUnavailableError extends Error {
     message: string;
     selection: RuntimeCredentialWaitSelection;
     outage: RuntimeCredentialOutage;
+    rejected?: readonly Pick<RejectedRuntimeCredential, "reason">[];
     now: number;
   }) {
     super(input.message);
     this.selection = input.selection;
     this.outage = input.outage;
+    this.agentRestricted = input.rejected?.some(({ reason }) => reason === "agent_not_allowed") ?? false;
+    this.quotaExhausted =
+      input.outage.kind === "usage_limit" || !!input.rejected?.some(({ reason }) => reason === "status:exhausted");
     this.publicMessage = formatRuntimeCredentialOutageMessage(input.outage, input.now);
   }
 }

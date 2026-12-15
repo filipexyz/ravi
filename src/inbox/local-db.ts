@@ -121,6 +121,17 @@ export function ensureLocalInboxSchema(): void {
     CREATE INDEX IF NOT EXISTS idx_inbox_items_snoozed
       ON inbox_items(snoozed_until);
 
+    CREATE INDEX IF NOT EXISTS idx_inbox_runtime_bootstrap
+      ON inbox_items(json_extract(metadata_json, '$.sessionKey'))
+      WHERE source_domain = 'system' AND source_type = 'runtime_start_rejected'
+        AND json_extract(metadata_json, '$.prompt._turnOrigin.action') = 'session.bootstrap';
+
+    CREATE INDEX IF NOT EXISTS idx_inbox_bootstrap_dependents
+      ON inbox_items(json_extract(metadata_json, '$.waitingForBootstrap'), COALESCE(occurred_at,created_at))
+      WHERE source_domain = 'system' AND source_type = 'runtime_start_rejected'
+        AND json_extract(metadata_json, '$.waitingForBootstrap') IS NOT NULL
+        AND status IN ('open','seen','assigned','snoozed');
+
     CREATE TABLE IF NOT EXISTS inbox_item_events (
       id TEXT PRIMARY KEY,
       item_id TEXT NOT NULL REFERENCES inbox_items(id) ON DELETE CASCADE,
@@ -301,8 +312,8 @@ export function readLocalInboxItem(id: string): { item: LocalInboxItem; events: 
   const row = getDb().prepare(`SELECT * FROM inbox_items WHERE id = ?`).get(id) as LocalInboxItemRow | undefined;
   if (!row) throw new Error(`Inbox item not found: ${id}`);
   // Reading history must not reopen it: a closed item stays closed, its events are still returned.
-  if (!TERMINAL_INBOX_STATUSES.has(row.status as LocalInboxStatus))
-    markLocalInboxItem(id, "seen", { eventType: "seen" });
+  if (!TERMINAL_INBOX_STATUSES.has(row.status as LocalInboxStatus) && row.status !== "snoozed")
+    markLocalInboxItem(id, "seen", { eventType: "seen", inspection: true });
   return {
     item: rowToItem((getDb().prepare(`SELECT * FROM inbox_items WHERE id = ?`).get(id) as LocalInboxItemRow) ?? row),
     events: listLocalInboxEvents(id),
@@ -315,6 +326,9 @@ export function markLocalInboxItem(
   options: {
     eventType?: string;
     snoozedUntil?: number | null;
+    /** Record the asynchronous outcome even if an operator abandoned the item meanwhile. */
+    preserveAbandonment?: boolean;
+    inspection?: boolean;
     actorType?: LocalInboxActorType;
     actorId?: string | null;
     payload?: Record<string, unknown>;
@@ -325,13 +339,24 @@ export function markLocalInboxItem(
   return executeWrite(
     getDb(),
     (db) => {
-      db.prepare(
-        `UPDATE inbox_items
+      const change = db
+        .prepare(
+          `UPDATE inbox_items
          SET status = ?, snoozed_until = ?, updated_at = ?
-         WHERE id = ?`,
-      ).run(status, options.snoozedUntil ?? null, now, id);
+         WHERE id = ? AND (? = 0 OR status NOT IN ('archived','dismissed'))
+           AND (? = 0 OR status IN ('open','seen','assigned'))`,
+        )
+        .run(
+          status,
+          options.snoozedUntil ?? null,
+          now,
+          id,
+          options.preserveAbandonment ? 1 : 0,
+          options.inspection ? 1 : 0,
+        );
       const row = db.prepare(`SELECT * FROM inbox_items WHERE id = ?`).get(id) as LocalInboxItemRow | undefined;
       if (!row) throw new Error(`Inbox item not found: ${id}`);
+      if (options.inspection && !change.changes) return rowToItem(row);
       appendInboxEvent(id, options.eventType ?? status, {
         actorType: options.actorType ?? "unknown",
         actorId: options.actorId ?? null,
@@ -529,6 +554,18 @@ export function listLocalInboxSources(): Array<{ sourceDomain: string; count: nu
     )
     .all() as Array<{ sourceDomain: string; count: number; open: number | null }>;
   return rows.map((row) => ({ sourceDomain: row.sourceDomain, count: row.count, open: row.open ?? 0 }));
+}
+
+export function recordLocalInboxSystemEvent(itemId: string, eventType: string, payload: Record<string, unknown>): void {
+  ensureLocalInboxSchema();
+  executeWrite(getDb(), () =>
+    appendInboxEvent(itemId, eventType, {
+      actorType: "system",
+      actorId: null,
+      payload,
+      now: Date.now(),
+    }),
+  );
 }
 
 function appendInboxEvent(

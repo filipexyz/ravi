@@ -1,3 +1,4 @@
+import { failureNoticeSource } from "./failure-notice.js";
 import { nats } from "../nats.js";
 import { getSessionByName } from "../router/index.js";
 import { recordRuntimeTraceEvent } from "../session-trace/runtime-trace.js";
@@ -18,11 +19,6 @@ export const RUNTIME_PROMPT_INTAKE_FAILED_USER_MESSAGE: string = PERSON_FAILURE_
  * only.
  */
 export type RuntimePromptIntakeFailureReason = "no_agent" | "trigger_own_session";
-
-export function isUserFacingPromptSource(source: RuntimeLaunchPrompt["source"] | undefined): boolean {
-  const channel = source?.channel?.trim().toLowerCase();
-  return channel === "whatsapp" || channel === "slack" || channel === "telegram" || channel === "discord";
-}
 
 /**
  * Terminal intake failure: the prompt cannot become a turn (e.g. its agent no
@@ -46,7 +42,7 @@ export function reportRuntimePromptIntakeFailure(input: {
   const { sessionName, prompt, reason, stage } = input;
   const sessionEntry = getSessionByName(sessionName);
   const source = prompt.source;
-  const userFacing = isUserFacingPromptSource(source);
+  const userFacing = Boolean(failureNoticeSource(prompt));
   const error = `Runtime prompt intake failed (${reason})`;
 
   log.error(error, { sessionName, reason, stage, userFacing, ...input.details });

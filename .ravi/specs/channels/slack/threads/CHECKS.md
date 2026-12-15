@@ -1,5 +1,11 @@
 # Slack Threads Checks
 
+## Before the first message
+
+- `src/channels/slack/thread-root.test.ts` covers failed staging, restart before publish, an old request with missing evidence, final refusal, suppression, claim, conflicting fingerprint, bounded pagination, receipt recovery and one bootstrap across two passes. A real `renameSessionName` of the parent (new row and a row without the frozen name) keeps the replay job and the receipt recovery, and a receipt for another session stays a conflict. A refusal from a runner whose claim was taken over never settles the request, whether it arrives before or after the current owner's sent receipt; the owner's own refusal still does.
+- `src/cli/commands/sessions.test.ts` checks repeat keys after the job disappeared. The listing shows only a bounded reason adjacent to status. The child's queue and turn health remain separate.
+- On historical data use only `ravi sessions threads --state all --json`. Compare the target chat with the original request before deciding whether work is still wanted. Never infer permission to retry from a missing receipt.
+
 ## Regression Scenarios
 
 - [ ] Root Slack message with `route.session` MUST still route to the forced parent session.
@@ -254,3 +260,7 @@ bun run build
 - [ ] The completion delivery MUST be one forward-only state per close and its notices derived from it: for each of refused, held and delivered-after-held, and each crash point (none, before the notice is handed off, after the Slack notice and before the inbox), the next passes end with exactly one Slack notice post (edited in place to the current state, never before its receipt), exactly one inbox item per close and state, and the current state pending in the inbox; a refused or delivered completion never moves again; a retried hand-off publishes the text first prepared; a reopened thread keeps the earlier close's refusal (`src/channels/slack/thread-lifecycle.test.ts`). The consumer MUST NOT send again a job whose refusal is recorded, and a refusal whose record failed is written by the redelivery without the transport (`src/channels/outbound-consumer.test.ts`). In the full loop a refusal stays refused past the hold time, and a held completion delivered late withdraws the hold (`src/whatsapp-native-loop/thread-return.test.ts`). An operator DM on a disabled connection MUST not hide a usable one; with several owners the operator's DM opens even when another owner's comes first; `THREAD_NO_SLACK_SURFACE` MUST carry its `refusalReason` and the relay its own next step (`src/cli/commands/sessions.test.ts`, `src/cli/remote-gateway.test.ts`).
 - [ ] The WhatsApp sidecar MUST derive the message id of a text send with a `clientId` from that id and the sender (`messageIDForClient`), the same in every process, and keep a random id without one (`sidecars/whatsapp/message_id_test.go`).
 - [ ] Measure the complete UTF-8 text including title, separators and link. Check empty, one byte, the available result budget and 64,000 bytes, including both adjacent sizes. Results that fit MUST remain intact without a cut note. Otherwise keep the longest whole prefix after reserving the note. Exercise every cut position for one- through four-byte characters, different links and multibyte titles, including a surrogate pair at the title abbreviation boundary (`src/channels/slack/thread-lifecycle.test.ts`).
+
+## Quota attention receipts
+
+In `thread-lifecycle.test.ts`, publish a no-signal occurrence without consumer admission, then fail and hold that same turn. Reconciliation MUST retry the identical frozen envelope, preserve a false quota receipt and admit it only once. Without a prior occurrence, the held notice must carry the reset and mark the episode notified. A restart decision in progress consumes no claim during grace.

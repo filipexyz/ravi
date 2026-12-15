@@ -112,6 +112,23 @@ describe("runtime session pool", () => {
         source: { channel: "cli", accountId: "local", chatId: "system", actorType: "system" },
       }),
     ).toBe("background");
+    // A cloud result keeps the interactive lane it had before it was marked system; a task binding still wins.
+    const cloudSource = { channel: "slack", accountId: "a", chatId: "c", actorType: "system" as const };
+    expect(
+      classifyRuntimeSessionStartLane("main", {
+        prompt: "run result",
+        source: cloudSource,
+        _cloudDeliveryItemId: "cloud-delivery:x",
+      }),
+    ).toBe("interactive");
+    expect(
+      classifyRuntimeSessionStartLane("main", {
+        prompt: "run result",
+        source: cloudSource,
+        _cloudDeliveryItemId: "cloud-delivery:x",
+        taskBarrierTaskId: "task-1",
+      }),
+    ).toBe("background");
     expect(
       classifyRuntimeSessionStartLane("demo-agent:whatsapp:group:test-group-1", {
         prompt: "hello from the group",

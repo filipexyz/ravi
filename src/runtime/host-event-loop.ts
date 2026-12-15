@@ -1,7 +1,8 @@
+import { beginQuotaEpisode, finishQuotaEpisode } from "./credential-episode.js";
 import { blockingPause } from "./work-pause.js";
 import { fireAppToolAfterHooks } from "../apps/hooks/tool-after.js";
 import { syncRuntimeSessionGoal } from "./session-goals.js";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
   GeneratedMediaAllocationError,
@@ -59,7 +60,7 @@ import {
   inactivityRecoveryCompletionHasProgress,
 } from "./inactivity-recovery-checkpoint.js";
 import { piContextSaturationUserNotice, readPiContextSaturationNotice } from "./pi-context-saturation.js";
-import { classifyRuntimeCredentialFailure } from "./credential-classifier.js";
+import { classifyRuntimeCredentialFailure, isAccountWindow } from "./credential-classifier.js";
 import {
   decideProviderCapacityRetry,
   PROVIDER_CAPACITY_EXHAUSTED_MESSAGE,
@@ -147,7 +148,13 @@ import {
   operatorRuntimeFailureDetail,
   shouldEmitUserFacingTurnFailure,
 } from "./public-failure.js";
-import { isTransportFailureMessage } from "./transport-failure.js";
+import {
+  createFailureNotice,
+  failureNoticeSource,
+  publishFailureNotice,
+  trackFailureRecovery,
+  settleFailureRecovery,
+} from "./failure-notice.js";
 import {
   createTurnToolContinuationLedger,
   listOpenTurnToolNames,
@@ -240,18 +247,9 @@ export function resetInactivityRecoveryBudget(sessionName: string): void {
   inactivityRecoveryAttempts.delete(sessionName);
 }
 const RUNTIME_SESSION_CLOSE_TIMEOUT_MS = 5_000;
-const USER_FACING_LIMIT_SUPPRESSION_DEFAULT_MS = 60 * 60_000;
-const USER_FACING_LIMIT_SUPPRESSION_MAX_MS = 24 * 60 * 60_000;
-const USER_FACING_LIMIT_SUPPRESSION_RESET_GRACE_MS = 60_000;
-// Transport drops are transient by nature. A provider outage that outlives this
-// window is worth surfacing again, so transport keeps a short window and never
-// borrows the hour-long session-limit constant.
-const USER_FACING_TRANSPORT_SUPPRESSION_MS = 15 * 60_000;
 const GENERATED_IMAGE_ITEM_TYPE = "imageGeneration";
 const GENERATED_MEDIA_FILE_PREFIX = "ravi-generated-media";
 const MAX_GENERATED_MEDIA_BYTES = 50 * 1024 * 1024;
-
-const userFacingRuntimeLimitSuppressions = new Map<string, number>();
 
 interface RuntimeSessionRecoveryPlan {
   reason: string;
@@ -855,151 +853,6 @@ function isAlreadyProcessingFailure(event: { error?: string; rawEvent?: Record<s
   return details.includes("already processing");
 }
 
-type UserFacingRuntimeLimitFailure = {
-  kind: "session_limit" | "transport";
-  windowKey: string;
-  expiresAt: number;
-};
-
-type UserFacingRuntimeLimitSuppressionDecision =
-  | {
-      suppressed: false;
-      classified?: UserFacingRuntimeLimitFailure;
-    }
-  | {
-      suppressed: true;
-      classified: UserFacingRuntimeLimitFailure;
-      previousExpiresAt: number;
-    };
-
-function firstNonEmptyLine(value: string): string {
-  return (
-    value
-      .split("\n")
-      .map((line) => line.trim())
-      .find(Boolean) ?? ""
-  );
-}
-
-function normalizeSuppressionText(value: string): string {
-  return value.replace(/\s+/g, " ").trim().toLowerCase();
-}
-
-function extractSessionLimitResetDescriptor(error: string): string | undefined {
-  const firstLine = firstNonEmptyLine(error);
-  const match = firstLine.match(/\breset(?:s|ting)?\s+(.+?)(?:$|[.;])/i);
-  const raw = match?.[1]?.trim();
-  if (!raw) return undefined;
-  return normalizeSuppressionText(raw.replace(/^at\s+/i, "")).slice(0, 120);
-}
-
-function parseResetDescriptorTime(descriptor: string, now: number): number | undefined {
-  const match = descriptor.match(/\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b/i);
-  if (!match) return undefined;
-
-  let hour = Number(match[1]);
-  const minute = match[2] === undefined ? 0 : Number(match[2]);
-  const meridiem = match[3]?.toLowerCase();
-  if (!Number.isInteger(hour) || hour < 0 || hour > 23 || !Number.isInteger(minute) || minute < 0 || minute > 59) {
-    return undefined;
-  }
-
-  if (meridiem === "pm" && hour < 12) hour += 12;
-  if (meridiem === "am" && hour === 12) hour = 0;
-
-  const resetAt = new Date(now);
-  resetAt.setHours(hour, minute, 0, 0);
-  if (resetAt.getTime() <= now - USER_FACING_LIMIT_SUPPRESSION_RESET_GRACE_MS) {
-    resetAt.setDate(resetAt.getDate() + 1);
-  }
-  return resetAt.getTime();
-}
-
-export function classifyUserFacingRuntimeLimitFailure(
-  error: string,
-  now = Date.now(),
-): UserFacingRuntimeLimitFailure | undefined {
-  const normalized = normalizeSuppressionText(error);
-
-  // Transport failures repeat identically while a provider link is down. They
-  // are classified by the closed transport signature list, never by free text,
-  // and deduplicated inside their own short window per chat scope. The window
-  // key is the failure class itself: transport errors routinely differ only in
-  // endpoint details (host:port in ECONNREFUSED/ETIMEDOUT messages) while
-  // mapping to the exact same unavailable notice, so the normalized first line
-  // must not split one outage into several suppression windows.
-  if (isTransportFailureMessage(error)) {
-    return {
-      kind: "transport",
-      windowKey: "transport",
-      expiresAt: now + USER_FACING_TRANSPORT_SUPPRESSION_MS,
-    };
-  }
-
-  const isExactSessionLimit = /you['’]?ve hit your session limit/i.test(error);
-  const isGenericSessionLimitWithReset = /\bsession limit\b/i.test(error) && /\breset(?:s|ting)?\b/i.test(error);
-  if (!isExactSessionLimit && !isGenericSessionLimitWithReset) return undefined;
-
-  const resetDescriptor = extractSessionLimitResetDescriptor(error);
-  const resetAt = resetDescriptor ? parseResetDescriptorTime(resetDescriptor, now) : undefined;
-  const expiresAt = resetAt
-    ? Math.min(resetAt + USER_FACING_LIMIT_SUPPRESSION_RESET_GRACE_MS, now + USER_FACING_LIMIT_SUPPRESSION_MAX_MS)
-    : now + USER_FACING_LIMIT_SUPPRESSION_DEFAULT_MS;
-  const windowKey = resetDescriptor
-    ? `reset:${resetDescriptor}`
-    : `message:${firstNonEmptyLine(normalized).slice(0, 160)}`;
-
-  return {
-    kind: "session_limit",
-    windowKey,
-    expiresAt,
-  };
-}
-
-export function resetUserFacingRuntimeLimitSuppressionsForTest(): void {
-  userFacingRuntimeLimitSuppressions.clear();
-}
-
-function pruneExpiredUserFacingRuntimeLimitSuppressions(now: number): void {
-  for (const [key, expiresAt] of userFacingRuntimeLimitSuppressions.entries()) {
-    if (expiresAt <= now) {
-      userFacingRuntimeLimitSuppressions.delete(key);
-    }
-  }
-}
-
-export function shouldSuppressUserFacingRuntimeLimitFailure(input: {
-  error: string;
-  scope: string;
-  now?: number;
-}): UserFacingRuntimeLimitSuppressionDecision {
-  const now = input.now ?? Date.now();
-  const classified = classifyUserFacingRuntimeLimitFailure(input.error, now);
-  if (!classified) return { suppressed: false };
-
-  pruneExpiredUserFacingRuntimeLimitSuppressions(now);
-  const key = `${input.scope}:${classified.kind}:${classified.windowKey}`;
-  const previousExpiresAt = userFacingRuntimeLimitSuppressions.get(key);
-  if (previousExpiresAt !== undefined && previousExpiresAt > now) {
-    return { suppressed: true, classified, previousExpiresAt };
-  }
-
-  userFacingRuntimeLimitSuppressions.set(key, classified.expiresAt);
-  return { suppressed: false, classified };
-}
-
-function buildUserFacingFailureSuppressionScope(input: {
-  sessionKey: string;
-  provider: RuntimeProviderId;
-  source?: RuntimeHostStreamingSession["currentSource"];
-}): string {
-  const source = input.source;
-  const outputScope = source
-    ? `${source.channel}:${source.accountId ?? ""}:${source.chatId ?? source.canonicalChatId ?? ""}`
-    : input.sessionKey;
-  return `${input.provider}:${outputScope}`;
-}
-
 function resolveCostTrackingModel(
   runtimeProvider: RuntimeProviderId,
   executionModel: string | null | undefined,
@@ -1037,6 +890,7 @@ export interface RunRuntimeEventLoopOptions {
   restartStashedSession?(input: {
     sessionName: string;
     reason: string;
+    cutProvider: RuntimeProviderId;
     /** The surface of the turn the runtime cut, so the restart notice reaches only that surface. */
     cutSource?: RuntimeLaunchPrompt["source"];
     /** The tool that was running when the runtime cut the turn. */
@@ -1129,6 +983,22 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
     onToolBarrierReleased,
   } = options;
   const ownsRuntimeSlot = () => streamingSessions.get(sessionName) === streaming;
+  const noticeSource = () => {
+    if (streaming.suppressChatEmit || streaming.agentMode === "sentinel") return;
+    // The queue lane can be a task inherited after the person wrote.
+    if (streaming.failureNoticeSource !== undefined) return streaming.failureNoticeSource ?? undefined;
+    if (streaming.currentTurnProvenance?.background) return;
+    return failureNoticeSource({ prompt: "", ...streaming.currentTurnAuthority, source: streaming.currentSource });
+  };
+
+  // Preserve the distinction between an inbound address and an output fallback
+  // for every host-built continuation. A task inherited by a human stays inherited.
+  const continuationSource = () => {
+    const inbound = noticeSource();
+    const taskBarrierTaskId = streaming.currentTaskBarrierTaskId;
+    if (!inbound) return { source: streaming.currentSource, taskBarrierTaskId, _suppressFailureNotice: true };
+    return { source: inbound, taskBarrierTaskId, _inheritedTaskBarrierTaskId: taskBarrierTaskId };
+  };
   const recordTurnProgress = createRuntimeTurnProgressRecorder();
   let progressWarningAt = 0;
   const updateOwnedLiveState = (input: Parameters<typeof updateRuntimeLiveState>[1]) => {
@@ -1634,8 +1504,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
       deliveryBarrier: "after_tool",
       deliveryBarrierSource: "inferred",
       ...streaming.currentTurnAuthority,
-      source: streaming.currentSource,
-      taskBarrierTaskId: streaming.currentTaskBarrierTaskId,
+      ...continuationSource(),
       _agentId: agent.id,
       _runtimeProviderId: runtimeSession.provider,
     });
@@ -2258,7 +2127,10 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
     clearTraceTurnState();
     void closeRuntimeSession();
   };
+  const recoveryReplies = new Set<string>();
   const signalTurnComplete = () => {
+    for (const reply of recoveryReplies) settleFailureRecovery(reply, "failed");
+    recoveryReplies.clear();
     clearProviderInactivityWatch();
     if (streaming.onTurnComplete) {
       streaming.onTurnComplete();
@@ -2536,6 +2408,18 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
         // Initial running-state sinks can yield to another owner. The pure
         // guard is checked again inside each synchronous DB transaction attempt.
         beforeRecordEvent: mayProject,
+        ...(event.type === "turn.complete" && !streaming.interrupted
+          ? {
+              onAssistantHandoff: (replyId: string) => {
+                trackFailureRecovery(runtimeSession.provider, noticeSource(), replyId, true);
+              },
+            }
+          : {}),
+        ...(event.type === "turn.failed"
+          ? {
+              failureNotice: createFailureNotice(noticeSource(), runtimeSession.provider, event.error),
+            }
+          : {}),
         ...(capturedTerminal
           ? {
               occurredAt: capturedTerminal.occurredAt,
@@ -3213,6 +3097,8 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
     text: string,
     metadata?: RuntimeEventMetadata,
     traceTurnId = streaming.currentTraceTurnId,
+    noticeEmitId?: string,
+    assistantReply = false,
   ) => {
     const mediaParts = isCommentaryResponse(metadata) ? [] : pendingGeneratedMedia.splice(0);
     const channelBackendOwnsText = streaming.currentChannelBackend !== undefined;
@@ -3225,12 +3111,13 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
     }
     const responseText = channelBackendOwnsText ? "" : text;
     const emitId =
-      mediaParts.length > 0
+      noticeEmitId ??
+      (mediaParts.length > 0
         ? `media-${createHash("sha256")
             .update(mediaParts.map((media) => media.idempotencyKey ?? media.filePath).join("\n"))
             .digest("hex")
             .slice(0, 16)}`
-        : Math.random().toString(36).slice(2, 8);
+        : randomUUID());
     // Resolve the target chat per `.ravi/specs/sessions/attach/SPEC.md`.
     // Attach selects the chat that receives this session's external output.
     // Sentinel agents observe silently → no target.
@@ -3256,6 +3143,14 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
             ...(responseText.trim() ? [{ type: "text" as const, text: responseText }] : []),
           ] satisfies ResponseContentPart[])
         : undefined;
+    if (
+      assistantReply &&
+      resolvedTarget &&
+      responseText.trim() &&
+      trackFailureRecovery(runtimeSession.provider, noticeSource(), emitId, false)
+    ) {
+      recoveryReplies.add(emitId);
+    }
     log.info("Emitting response", {
       sessionName,
       emitId,
@@ -4242,7 +4137,13 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
                   model,
                   source: streaming.currentSource,
                 });
-                await emitResponse(utterance, event.metadata);
+                await emitResponse(
+                  utterance,
+                  event.metadata,
+                  streaming.currentTraceTurnId,
+                  undefined,
+                  !commentaryResponse,
+                );
               }
               if (
                 !commentaryResponse &&
@@ -4519,6 +4420,18 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
         // consecutive inactivity budget so repeated silence reaches the cap.
         if (ownsRuntimeSlot() && inactivityRecoveryCompletionHasProgress(responseText)) {
           resetInactivityRecoveryBudget(sessionName);
+          if (!streaming.interrupted) {
+            for (const reply of recoveryReplies) settleFailureRecovery(reply, "completed");
+            recoveryReplies.clear();
+          }
+        }
+        if (streaming.quotaEpisodeId && ownsRuntimeSlot()) {
+          try {
+            finishQuotaEpisode(streaming.quotaEpisodeId);
+          } catch (error) {
+            log.warn("Could not expire the quota notice after success", { sessionName, error });
+          }
+          streaming.quotaEpisodeId = undefined;
         }
         await recordRuntimeCredentialTurnSuccess(
           streaming,
@@ -4916,11 +4829,13 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
         const currentTurnReplaySafety = getRuntimeTurnReplaySafety(streaming, crashRecovery);
         const currentTurnHadToolStarted = currentTurnReplaySafety.startedTool;
         const currentTurnHadMaterializedOutput = currentTurnReplaySafety.materializedOutput;
+        // One provider process can serve different models on successive turns.
+        const failedModel = streaming.currentModel ?? model;
         const credentialFailureRecord = !suppressedRecoverable
           ? await recordRuntimeCredentialTurnFailure({
               streaming,
               provider: runtimeSession.provider,
-              model,
+              model: failedModel,
               error: event.error,
               rawEvent: event.rawEvent,
               ...(event.providerLimit ? { providerLimit: event.providerLimit } : {}),
@@ -4947,14 +4862,20 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
                 : next,
             undefined,
           );
-        const capacityDecision = suppressedRecoverable
-          ? { action: "not_capacity" as const }
-          : decideProviderCapacityRetry({
-              signal: credentialFailureSignal,
-              state: capacityState,
-              now: options.capacityRetryRuntime?.now?.(),
-              random: options.capacityRetryRuntime?.random,
-            });
+        const accountLimit =
+          !!credentialFailureSignal &&
+          isAccountWindow(credentialFailureSignal) &&
+          streaming.currentRuntimeCredential?.authMethod !== "model-broker" &&
+          !!streaming.currentRuntimeCredential;
+        const capacityDecision =
+          suppressedRecoverable || accountLimit
+            ? { action: "not_capacity" as const }
+            : decideProviderCapacityRetry({
+                signal: credentialFailureSignal,
+                state: capacityState,
+                now: options.capacityRetryRuntime?.now?.(),
+                random: options.capacityRetryRuntime?.random,
+              });
         let capacityTerminalReason: string | undefined;
         // The provider's own failure text when capacity retries run out: the chat gets the capacity
         // sentence, agents and the operator keep this cause (operatorCause below).
@@ -5291,7 +5212,24 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
           credentialFailureSignal?.retryableByCredential &&
           modelBrokerRetryApproved &&
           streaming.currentRuntimeCredential?.credentialId &&
-          mayRecoverCurrentTurn()
+          mayRecoverCurrentTurn() &&
+          (!accountLimit ||
+            (currentTurnReplaySafety.durableBinding === "terminal" &&
+              currentTurnReplaySafety.replayable &&
+              !streaming.interrupted &&
+              !streaming.currentTurnSuperseded &&
+              !!streaming.currentTraceTurnId &&
+              ownMessages.length > 0 &&
+              beginQuotaEpisode(
+                {
+                  sessionKey: session.sessionKey,
+                  agentId: agent.id,
+                  runtimeProvider: runtimeSession.provider,
+                  model: failedModel,
+                },
+                streaming.currentRuntimeCredential.credentialId,
+                streaming.currentTraceTurnId,
+              )))
         ) {
           const restartReason = `runtime_credential_${credentialFailureSignal.kind}`;
           const stashedCount = stashOwnedCurrentTurnMessages({
@@ -5317,7 +5255,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
                 metadata: event.metadata ?? null,
               },
             });
-            if (streaming.currentRuntimeCredential.authMethod !== "model-broker") {
+            if (!accountLimit && streaming.currentRuntimeCredential.authMethod !== "model-broker") {
               try {
                 await refreshRuntimeCredential(streaming.currentRuntimeCredential.credentialId, {
                   reason: "retryable_failure",
@@ -5453,8 +5391,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
             // fire's own text, so the recovered turn carries no trigger owner.
             ...withoutTriggerAuthority(streaming.currentTurnAuthority ?? {}),
             _channelBackend: streaming.currentChannelBackend,
-            source: streaming.currentSource,
-            taskBarrierTaskId: streaming.currentTaskBarrierTaskId,
+            ...continuationSource(),
             _agentId: agent.id,
             _runtimeProviderId: runtimeSession.provider,
           });
@@ -5646,33 +5583,19 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
               error: event.error,
             });
           } else {
-            const suppression = shouldSuppressUserFacingRuntimeLimitFailure({
-              error: event.error,
-              scope: buildUserFacingFailureSuppressionScope({
-                sessionKey: session.sessionKey,
-                provider: runtimeSession.provider,
-                source: streaming.currentSource,
-              }),
-            });
-            if (suppression.suppressed) {
-              log.info("Suppressing repeated user-facing runtime limit failure", {
-                runId,
-                sessionName,
-                provider: runtimeSession.provider,
-                windowKey: suppression.classified.windowKey,
-                previousExpiresAt: suppression.previousExpiresAt,
-              });
-            } else {
-              // The operator alone, in their own direct chat, also reads the cause and the turn.
-              const operatorNote = streaming.currentTurnAuthority?._operatorPrivateReader
-                ? { cause: operatorRuntimeFailureDetail(operatorCause), reference: failedTraceTurnId }
-                : undefined;
-              await emitResponse(
-                formatUserFacingTurnFailure(event.error, Date.now(), operatorNote),
+            const operatorNote = streaming.currentTurnAuthority?._operatorPrivateReader
+              ? { cause: operatorRuntimeFailureDetail(operatorCause), reference: failedTraceTurnId }
+              : undefined;
+            const source = noticeSource();
+            const failure = event.error;
+            await publishFailureNotice(createFailureNotice(source, runtimeSession.provider, failure), async (emitId) =>
+              emitResponse(
+                formatUserFacingTurnFailure(failure, Date.now(), operatorNote),
                 undefined,
                 failedTraceTurnId,
-              );
-            }
+                emitId,
+              ),
+            ).catch((error) => log.warn("Failed to publish turn failure notice", { sessionName, error }));
           }
         }
         updateOwnedLiveState({
@@ -5798,6 +5721,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
             await restartStashedSession({
               sessionName,
               reason: restartStashedReason,
+              cutProvider: runtimeSession.provider,
               cutSource: streaming.currentSource,
               cutToolName: streaming.currentToolName,
             });

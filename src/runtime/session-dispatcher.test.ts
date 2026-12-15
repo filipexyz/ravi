@@ -1,3 +1,9 @@
+import { dbRecordCloudDeliveryItem } from "../cloud-agents/chat-db.js";
+import { CloudDeliveryRunner } from "../cloud-agents/delivery-runner.js";
+import { createFakeCloudConsole, fakeCloudRun, fakeCloudSessionOpener } from "../cloud-agents/test-fixtures.js";
+import * as sessionStream from "../omni/session-stream.js";
+import { failureNoticeSource } from "./failure-notice.js";
+import { notifyRetainedRequestExpired } from "./retained-request-expiry.js";
 import { classifyRuntimeSessionStartLane } from "./session-pool.js";
 import { PERSON_FAILURE_PREFIX, PERSON_FAILURE_SENTENCES } from "./person-failure-sentence.js";
 import { RuntimeStartCapacityError } from "./start-admission.js";
@@ -32,6 +38,7 @@ import {
   createQueuedRuntimeUserMessage,
   createRuntimeMessageGenerator,
   getDeliverableRuntimeMessages,
+  getRuntimeMessagesAfterTurn,
 } from "./delivery-queue.js";
 import { createRuntimeContext } from "./context-registry.js";
 import { runWithContext } from "../cli/context.js";
@@ -2260,6 +2267,33 @@ describe("RuntimeSessionDispatcher native runtime steer", () => {
     ).toBe(false);
   });
 
+  it("keeps a pending-only restart out of native steer even for the active sender", () => {
+    const source = {
+      channel: "whatsapp",
+      accountId: "wa-a",
+      chatId: "g1",
+      actorType: "contact" as const,
+      contactId: "owner",
+    };
+    const session = createStreamingSession({ currentSource: source, pendingMessages: [] });
+    const follow = { prompt: "saved successor", source, deliveryBarrier: "after_tool" as const };
+    const restored = buildStashedRestartPrompt([createQueuedRuntimeUserMessage(follow)])!;
+    const wake = buildDaemonRestartResumePrompt({
+      restartEpoch: "same-sender",
+      sessionKey: "main",
+      reason: "test",
+      mode: "pending_only",
+    });
+    expect(canUseNativeRuntimeSteer(session, "after_tool", follow)).toBe(true);
+    expect(restored.deliveryBarrier).toBe("after_tool");
+    expect(
+      canUseNativeRuntimeSteer(session, "after_tool", {
+        ...restored,
+        _daemonRestartResume: wake._daemonRestartResume,
+      }),
+    ).toBe(false);
+  });
+
   it("never native-steers a durable channel turn envelope", () => {
     const source = {
       channel: "slack",
@@ -2435,6 +2469,36 @@ describe("RuntimeSessionDispatcher native runtime steer", () => {
 });
 
 describe("RuntimeSessionDispatcher abort resolution", () => {
+  it("builds a retained restart from the original cohort without relaying its successor", () => {
+    const first = { channel: "slack", accountId: "fixture", chatId: "first" };
+    const later = { ...first, chatId: "later" };
+    const original = createQueuedRuntimeUserMessage({
+      prompt: "original",
+      _agentId: "original",
+      source: first,
+      _approvalSource: first,
+      deliveryBarrier: "after_response",
+    });
+    const successor = createQueuedRuntimeUserMessage({
+      prompt: "later",
+      _agentId: "other",
+      source: later,
+      _approvalSource: later,
+      deliveryBarrier: "after_tool",
+    });
+    const stash = [{ ...original, retainsInputCohort: true }, successor];
+    const restart = buildStashedRestartPrompt(stash)!;
+    expect(restart).toMatchObject({
+      prompt: "original",
+      _agentId: "original",
+      source: first,
+      _approvalSource: first,
+      deliveryBarrier: "after_response",
+    });
+    expect(stash.map((m) => m.message.content)).toEqual(["original", "later"]);
+    expect(stash[1]).toBe(successor);
+  });
+
   function createActiveSession(overrides: Partial<RuntimeHostStreamingSession> = {}): RuntimeHostStreamingSession {
     return {
       sessionKey: "fixture-active-session",
@@ -2606,8 +2670,8 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       openHandoff({ childSessionKey: child, parentSessionKey: root, kind: "instruction", now: 1 });
       const stop = () => applyWorkControl(root, "owner", "stop", "!pause all", 100).stopped!;
       const old = { prompt: "old" };
-      dispatcher.deferredAfterTaskStarts.set("desk", [old]);
-      dispatcher.deferredAfterTaskStarts.set("secondary", [old]);
+      dispatcher.deferredAfterTaskStarts.set("desk", [{ prompt: old }]);
+      dispatcher.deferredAfterTaskStarts.set("secondary", [{ prompt: old }]);
       getDb().exec(
         "CREATE TRIGGER fail_hold BEFORE INSERT ON work_pause_inputs WHEN NEW.session_key='agent:main:secondary' BEGIN SELECT RAISE(ABORT,'hold failed'); END",
       );
@@ -2636,7 +2700,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       };
       dispatcher.handlePromptWithDebounce("desk", old, 60000);
       dispatcher.handlePromptWithDebounce("desk", fresh, 60000);
-      dispatcher.deferredAfterTaskStarts.set("desk", [old, fresh]);
+      dispatcher.deferredAfterTaskStarts.set("desk", [{ prompt: old }, { prompt: fresh }]);
       const atom = createQueuedRuntimeUserMessage(fresh);
       dispatcher.stashedMessages.set("desk", [createQueuedRuntimeUserMessage(old), atom]);
       const live = createActiveSession({
@@ -2649,7 +2713,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       dispatcher.streamingSessions.set("desk", live);
       dispatcher.stopPausedWork(stop());
       expect(dispatcher.deferredAfterTaskStarts.has("secondary")).toBeFalse();
-      expect(dispatcher.deferredAfterTaskStarts.get("desk")).toEqual([fresh]);
+      expect(dispatcher.deferredAfterTaskStarts.get("desk")).toEqual([{ prompt: fresh }]);
       expect(dispatcher.debounceStates.get("desk")?.messages).toEqual([fresh]);
       expect(dispatcher.stashedMessages.get("desk")).toEqual([atom]);
       expect(live.pendingMessages).toEqual([atom]);
@@ -7747,6 +7811,138 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
     }
   }
 
+  it("delivers the human follow-up before a real cloud result queued during a human tool", async () => {
+    await withTaskSession("ravi-cloud-order-", async ({ sessionName }) => {
+      const dispatcher = createDispatcher();
+      const chat = { channel: "custom", accountId: "a", chatId: "c" };
+      const person = { ...chat, actorType: "contact" as const, contactId: "person" };
+      const interrupt = mock(async () => {});
+      const live = createTaskBoundSession({
+        currentSource: person,
+        toolRunning: true,
+        toolStartTime: Date.now() - 60_000,
+        queryHandle: { provider: "codex", events: (async function* () {})(), interrupt },
+      });
+      dispatcher.streamingSessions.set(sessionName, live);
+      const fake = createFakeCloudConsole({ runs: [fakeCloudRun({ status: "completed" })] });
+      const runner = new CloudDeliveryRunner({
+        openSession: fakeCloudSessionOpener(fake),
+        resolveSessionChat: () => chat,
+        resolveSessionName: (name) => name,
+      });
+      dbRecordCloudDeliveryItem({
+        itemId: "result",
+        eventType: "cloud_agents.run.result",
+        runId: "run_1",
+        sessionName,
+        payload: { status: "completed", result: "result from cloud" },
+      });
+      // Replace the broker only. The runner builds the real inform and the dispatcher admits both inputs.
+      const publish = spyOn(sessionStream, "publishSessionPrompt").mockImplementation(async (name, payload) => {
+        await dispatcher.handlePrompt(name, JSON.parse(JSON.stringify(payload)) as RuntimeLaunchPrompt);
+      });
+      try {
+        expect(await runner.tickOnce()).toMatchObject({ done: 1 });
+        expect(publish).toHaveBeenCalledTimes(1);
+        const cloud = live.pendingMessages[0]!;
+        expect(cloud.deliveryBarrier).toBe("after_response");
+        expect(cloud.launchPrompt?.source).toMatchObject({ ...chat, actorType: "system" });
+        expect(cloud.launchPrompt?._cloudDeliveryItemId).toBe("cloud-delivery:result");
+        expect(failureNoticeSource(cloud.launchPrompt!)).toBeUndefined();
+        await dispatcher.handlePrompt(sessionName, {
+          prompt: "follow-up",
+          source: person,
+          deliveryBarrier: "after_response",
+        });
+        const human = live.pendingMessages[1]!;
+        expect(failureNoticeSource(human.launchPrompt!)).toMatchObject(person);
+        expect(getDeliverableRuntimeMessages(sessionName, live)).toEqual([]);
+        expect(interrupt).not.toHaveBeenCalled();
+        live.toolRunning = false;
+        live.turnActive = false;
+        expect(getDeliverableRuntimeMessages(sessionName, live)).toEqual([human]);
+        expect(live.pendingMessages).toEqual([cloud, human]);
+        live.pendingMessages = getRuntimeMessagesAfterTurn(live, new Set([human.pendingId!]));
+        expect(getDeliverableRuntimeMessages(sessionName, live)).toEqual([cloud]);
+      } finally {
+        publish.mockRestore();
+        dispatcher.stopPoolReclaimer();
+      }
+    });
+  });
+
+  // The last interactive slot: a person may be waiting on the result, so it starts there, as before cloud
+  // results were marked system. The same inform without the runner's marker stays on the background lane.
+  it.each([
+    ["a real cloud result", true],
+    ["a plain system inform", false],
+  ] as const)("admits %s into the last interactive slot only when the runner marked it", async (_label, marked) => {
+    const stateDir = await createIsolatedRaviState("ravi-cloud-last-slot-");
+    const sessionName = "cloud-last-slot";
+    try {
+      getOrCreateSession("agent:main:cloud-last-slot", "main", stateDir, { name: sessionName });
+      const dispatcher = createDispatcher(2, 1);
+      // One serving session that cannot be reclaimed: only the reserved interactive slot is left.
+      dispatcher.streamingSessions.set("busy", createTaskBoundSession({ sessionKey: "busy-key" }));
+      // Run the real admission, then stop before the provider: record what it decided for this start.
+      const admissions: Array<{ prompt: RuntimeLaunchPrompt; lane: string; outcome: string }> = [];
+      const internals = dispatcher as unknown as {
+        reserveRuntimeSessionStart: (name: string, prompt: RuntimeLaunchPrompt) => Promise<boolean>;
+      };
+      const reserve = internals.reserveRuntimeSessionStart.bind(dispatcher);
+      internals.reserveRuntimeSessionStart = async (name, prompt) => {
+        const lane = classifyRuntimeSessionStartLane(name, prompt);
+        try {
+          admissions.push({ prompt, lane, outcome: (await reserve(name, prompt)) ? "reserved" : "dropped" });
+        } catch (error) {
+          admissions.push({ prompt, lane, outcome: (error as { name?: string }).name ?? "error" });
+          throw error;
+        }
+        return false;
+      };
+      const chat = { channel: "custom", accountId: "a", chatId: "c" };
+      const fake = createFakeCloudConsole({ runs: [fakeCloudRun({ status: "completed" })] });
+      const runner = new CloudDeliveryRunner({
+        openSession: fakeCloudSessionOpener(fake),
+        resolveSessionChat: () => chat,
+        resolveSessionName: (name) => name,
+      });
+      dbRecordCloudDeliveryItem({
+        itemId: "result",
+        eventType: "cloud_agents.run.result",
+        runId: "run_1",
+        sessionName,
+        payload: { status: "completed", result: "result from cloud" },
+      });
+      const admitted: Array<Promise<void>> = [];
+      const publish = spyOn(sessionStream, "publishSessionPrompt").mockImplementation(async (name, payload) => {
+        const prompt = JSON.parse(JSON.stringify(payload)) as RuntimeLaunchPrompt;
+        if (!marked) delete prompt._cloudDeliveryItemId;
+        expect(prompt.source).toMatchObject({ ...chat, actorType: "system" });
+        // A refused start rejects to the caller (the subscription keeps the delivery); collect it here.
+        admitted.push(dispatcher.handlePromptImmediate(name, prompt).catch(() => undefined));
+      });
+      try {
+        expect(await runner.tickOnce()).toMatchObject({ done: 1 });
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(admissions).toHaveLength(1);
+        if (marked) {
+          expect(admissions[0]).toMatchObject({ lane: "interactive", outcome: "reserved" });
+          expect(admissions[0]!.prompt._cloudDeliveryItemId).toBe("cloud-delivery:result");
+        } else {
+          expect(admissions[0]).toMatchObject({ lane: "background", outcome: "RuntimeStartCapacityError" });
+        }
+      } finally {
+        publish.mockRestore();
+        dispatcher.shutdownAll();
+        dispatcher.stopPoolReclaimer();
+        await Promise.race([Promise.allSettled(admitted), new Promise((resolve) => setTimeout(resolve, 1_000))]);
+      }
+    } finally {
+      await cleanupIsolatedRaviState(stateDir);
+    }
+  });
+
   it("queues an inform on the running task turn with the task binding instead of restarting", async () => {
     await withTaskSession("ravi-task-inform-", async ({ sessionName }) => {
       const taskId = createRunningTask(sessionName);
@@ -7794,6 +7990,54 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
       expect(startStreamingSession).not.toHaveBeenCalled();
       expect(interrupt).not.toHaveBeenCalled();
       expect(existing.pendingMessages.map((message) => message.taskBarrierTaskId)).toEqual([taskId]);
+    });
+  });
+
+  it("distinguishes a human thread reply inheriting a task from the task's own wake, including expiry", async () => {
+    await withTaskSession("ravi-notice-task-", async ({ sessionName }) => {
+      const taskId = createRunningTask(sessionName);
+      const dispatcher = createDispatcher();
+      const existing = createTaskBoundSession({ toolRunning: true, currentTaskBarrierTaskId: taskId });
+      dispatcher.streamingSessions.set(sessionName, existing);
+      const source = { channel: "slack", accountId: "a", chatId: "c", threadId: "t", actorType: "contact" as const };
+      await dispatcher.handlePromptImmediate(sessionName, { prompt: "reply", source, deliveryBarrier: "after_tool" });
+      const human = existing.pendingMessages[0]!.launchPrompt!;
+      expect(human.taskBarrierTaskId).toBe(taskId);
+      expect(failureNoticeSource(human)).toMatchObject(source);
+      // Retry the admitted original. The restart envelope itself must never become a recipient.
+      const stash = new Map<string, RuntimeUserMessage[]>();
+      expect(stashPendingRuntimeMessages(sessionName, existing, stash, { reconcileCurrentTurn: true })).toBe(1);
+      const retained = stash.get(sessionName)!;
+      expect(failureNoticeSource(buildStashedRestartPrompt(retained)!)).toBeUndefined();
+      const replacement = createTaskBoundSession({ toolRunning: true, currentTaskBarrierTaskId: taskId });
+      dispatcher.streamingSessions.set(sessionName, replacement);
+      await dispatcher.handlePromptImmediate(sessionName, retained[0]!.launchPrompt!);
+      const retry = replacement.pendingMessages[0]!.launchPrompt!;
+      expect(retry._inheritedTaskBarrierTaskId).toBe(taskId);
+      expect(failureNoticeSource(retry)).toMatchObject(source);
+      const wake = { prompt: "task", source, taskBarrierTaskId: taskId };
+      expect(failureNoticeSource(wake)).toBeUndefined();
+      const claimed = { ...wake, _inheritedTaskBarrierTaskId: taskId };
+      const immediate = spyOn(dispatcher, "handlePromptImmediate").mockResolvedValue();
+      try {
+        await dispatcher.handlePrompt(sessionName, claimed);
+        expect(immediate).toHaveBeenCalledTimes(1);
+        const fresh = immediate.mock.calls[0]![1];
+        expect(fresh.taskBarrierTaskId).toBe(taskId);
+        expect(fresh._inheritedTaskBarrierTaskId).toBeUndefined();
+        expect(failureNoticeSource(fresh)).toBeUndefined();
+      } finally {
+        immediate.mockRestore();
+      }
+      const targets: unknown[] = [];
+      for (const prompt of [wake, human])
+        await notifyRetainedRequestExpired(
+          async (topic, data) => {
+            if (topic.endsWith(".response")) targets.push(data.target);
+          },
+          { sessionName, prompt, receipt: "r", cause: "credential" },
+        );
+      expect(targets).toEqual([expect.objectContaining(source)]);
     });
   });
 

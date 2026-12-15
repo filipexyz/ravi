@@ -751,7 +751,7 @@ describe("gateway drain", () => {
         expect(harness.delivery).toHaveBeenCalledWith(
           "drain-session",
           expect.anything(),
-          expect.objectContaining({ status: "failed", reason: "local_outbox_error" }),
+          expect.objectContaining({ status: "unknown", reason: "local_outbox_error", handoffDisposition: "unknown" }),
         );
         await expect(harness.gateway.requestDrain()).rejects.toThrow("WORK_DRAIN_UNPROVEN");
         expect(harness.gateway.drainStatus().failures).toContain("response-native-outbox");

@@ -309,6 +309,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     // Ravi's send record: the provider ids its own accounts sent, read to tell an agent account from a person.
     "src/router/channel-sent-messages.test.ts",
     "src/router/chat-schema.test.ts",
+    // A new group, room or channel chat is announced once (ravi.chats.created), whatever the route or policy.
+    "src/router/chat-created-event.test.ts",
     "src/router/sessions.test.ts",
     "src/router/resolver.test.ts",
     // Rename reports which routes followed it; the config projection keeps each route's channel.

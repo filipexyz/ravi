@@ -1,4 +1,13 @@
+import { acceptSlackThreadRoot } from "./thread-root.js";
+import { peekLocalInboxItem, recordLocalInboxSystemEvent } from "../../inbox/local-db.js";
+import { RuntimePromptSubscription } from "../../runtime/prompt-subscription.js";
+import { preserveRejectedRuntimeStart } from "../../runtime/start-admission-inbox.js";
+import { nats as promptEvents } from "../../nats.js";
+import { spyOn } from "bun:test";
+import { threadBootstrapState } from "./thread-bootstrap-state.js";
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
+import { claimRetainedStart, isRetainedStartClaimed } from "../../runtime/start-admission-resume.js";
+import type { SessionQueueLiveResult } from "../../runtime/session-queue-read.js";
 import { createRuntimeContext } from "../../runtime/context-registry.js";
 import { runWithContext } from "../../cli/context.js";
 import { buildRuntimeRequestContext } from "../../runtime/runtime-request-context.js";
@@ -6,14 +15,18 @@ import { createContact } from "../../contacts.js";
 import { accessActorFromTurn } from "../../access/actor.js";
 import { resolveConnectorTurn } from "../../link/connector-turn.js";
 import { recordSessionEvent, upsertSessionTurn } from "../../session-trace/session-trace-db.js";
+import { heldQuotaNotice, markQuotaHeld } from "../../runtime/credential-episode.js";
+import { ensureRuntimeCredentialTables } from "../../runtime/credential-store.js";
 import { recordTerminalTurnTrace } from "../../session-trace/runtime-trace.js";
 import { markThreadParentReturn } from "./thread-parent-return.js";
 import { admitThreadAttention } from "./thread-attention-admission.js";
 import { classifyRuntimeSessionStartLane } from "../../runtime/session-pool.js";
 import { classifyTurnProvenance } from "../../runtime/turn-provenance.js";
-import type { RuntimeLaunchPrompt } from "../../runtime/message-types.js";
+import { createQueuedRuntimeUserMessage } from "../../runtime/delivery-queue.js";
+import { buildChannelTurnOrigin, buildSessionRelayTurnOrigin } from "../../runtime/turn-origin.js";
+import { bootstrapBinding, type RuntimeLaunchPrompt } from "../../runtime/message-types.js";
 import type { PublishSessionPromptOptions } from "../../omni/session-stream.js";
-import type { ChannelOutboundJob } from "../outbound-stream.js";
+import { channelOutboundRequestFingerprint, type ChannelOutboundJob } from "../outbound-stream.js";
 import { deleteSession, getOrCreateSession, getSession, listSessionSubscriptions } from "../../router/index.js";
 import { dbCreateTrigger, dbGetTrigger, dbListTriggers, dbUpdateTrigger } from "../../triggers/triggers-db.js";
 import { dbDeleteTrigger } from "../../triggers/triggers-db.js";
@@ -35,6 +48,7 @@ import {
   pruneExpiredChannelOutboundReceipts,
   recordChannelOutboundFinalFailure,
   recordChannelOutboundSent,
+  releaseChannelOutboundReceiptClaimAsFinal,
 } from "../outbound-receipts.js";
 import {
   decideThreadCompletionDelivery,
@@ -79,6 +93,7 @@ import {
   claimSlackThreadCreation,
   completeSlackThreadCreation,
   closeSlackThreadLifecycle,
+  reopenSlackThreadLifecycle,
   createSlackThreadLifecycle,
   findSlackThreadLifecycleByChildSession,
   findSlackThreadLifecycleByChildRef,
@@ -88,7 +103,7 @@ import {
 } from "./thread-lifecycle-store.js";
 import { decodeLiteralLineBreaks } from "./thread-text.js";
 import { reviewThreadKey } from "../../handoffs/review-dispatch.js";
-import { slackThreadRequestIdForKey } from "./thread-request-identity.js";
+import { slackReviewThreadStart, slackThreadRequestIdForKey } from "./thread-request-identity.js";
 import { resetThreadCardStatesForTests } from "../../threads/card-state.js";
 
 let stateDir: string | null = null;
@@ -104,6 +119,33 @@ afterEach(async () => {
 });
 
 describe("Slack thread lifecycle", () => {
+  it("only considers a channel bootstrap for held review admission, even with copied lifecycle metadata", async () => {
+    const fixture = seedPendingCreation({});
+    const prompts: RuntimeLaunchPrompt[] = [];
+    await finalizeSlackThreadCreation(fixture.requestId, {
+      publishPrompt: mock(async (_session: string, payload: Record<string, unknown>) => {
+        prompts.push(payload as unknown as RuntimeLaunchPrompt);
+      }),
+      publishEvent: mock(async () => {}),
+    });
+    expect(prompts).toHaveLength(1);
+    const queued = createQueuedRuntimeUserMessage(prompts[0]!).launchPrompt!;
+    expect(slackReviewThreadStart(queued)).toMatchObject({ requestId: fixture.requestId });
+    for (const origin of [
+      undefined,
+      buildSessionRelayTurnOrigin("execute", { agentId: "main" }),
+      buildChannelTurnOrigin("session.return", { type: "agent", id: "main" }),
+    ]) {
+      expect(slackReviewThreadStart({ ...queued, _turnOrigin: origin })).toBeUndefined();
+    }
+    expect(
+      slackReviewThreadStart({
+        ...queued,
+        _slackThreadLifecycle: { ...queued._slackThreadLifecycle!, eventType: "thread.returned" },
+      }),
+    ).toBeUndefined();
+  });
+
   it("preserves the verified human requester through durable thread bootstrap into Bases authority", async () => {
     const agent = { id: "ravi", cwd: "/tmp/ravi" };
     dbCreateAgent(agent);
@@ -208,57 +250,107 @@ describe("Slack thread lifecycle", () => {
     });
   });
 
-  it("reconciles a published but unadmitted attention until its consumer accepts the frozen occurrence", async () => {
-    dbCreateAgent({ id: "ravi", cwd: "/tmp/ravi" });
-    const fixture = seedPendingCreation();
-    const deps = { publishPrompt: mock(async () => {}), publishEvent: mock(async () => {}) };
-    await finalizeSlackThreadCreation(fixture.requestId, deps);
-    const record = getSlackThreadLifecycle(fixture.requestId)!;
-    const child = getSession(record.childSessionKey!)!;
-    let now = Date.now();
-    const turnId = "pending-attention-turn";
-    const startedAt = now - 20 * 60_000;
-    const context = createRuntimeContext({
-      kind: "turn-runtime",
-      agentId: child.agentId,
-      sessionKey: child.sessionKey,
-      sessionName: child.name,
-      capabilities: [],
-    });
-    upsertSessionTurn({
-      turnId,
-      sessionKey: record.childSessionKey!,
-      startedAt,
-      updatedAt: startedAt,
-      status: "running",
-    });
-    recordSessionEvent({
-      sessionKey: record.childSessionKey!,
-      turnId,
-      eventType: "adapter.request",
-      eventGroup: "runtime",
-      timestamp: startedAt,
-      payloadJson: { context_id: context.contextId },
-    });
-    const sent: RuntimeLaunchPrompt[] = [];
-    const publishPrompt = mock(async (_name: string, payload: Record<string, unknown>) => {
-      sent.push(payload as unknown as RuntimeLaunchPrompt);
-    });
-    const tick = () => reconcileSlackThreadLifecycle({ ...deps, publishPrompt, now: () => now });
-    expect((await tick()).failures).toBe(0);
-    await tick();
-    expect(sent).toHaveLength(1);
-    now += 30_000;
-    await tick();
-    expect(sent).toHaveLength(2);
-    expect(sent[1]).toEqual(sent[0]);
-    const handle = mock(async () => {});
-    await admitThreadAttention(record.parentSessionName, sent[1]!, handle);
-    now += 30_000;
-    await tick();
-    expect(sent).toHaveLength(2);
-    expect(handle).toHaveBeenCalledTimes(1);
-  });
+  it.each(["silent", "quota", "prior no_signal"])(
+    "reconciles a published but unadmitted %s attention until its consumer accepts the frozen occurrence",
+    async (kind) => {
+      dbCreateAgent({ id: "ravi", cwd: "/tmp/ravi" });
+      const fixture = seedPendingCreation();
+      const deps = { publishPrompt: mock(async () => {}), publishEvent: mock(async () => {}) };
+      await finalizeSlackThreadCreation(fixture.requestId, deps);
+      const record = getSlackThreadLifecycle(fixture.requestId)!;
+      const child = getSession(record.childSessionKey!)!;
+      let now = Date.now();
+      const turnId = "pending-attention-turn";
+      const startedAt = now - 20 * 60_000;
+      const context = createRuntimeContext({
+        kind: "turn-runtime",
+        agentId: child.agentId,
+        sessionKey: child.sessionKey,
+        sessionName: child.name,
+        capabilities: [],
+      });
+      upsertSessionTurn({
+        turnId,
+        sessionKey: record.childSessionKey!,
+        startedAt,
+        updatedAt: startedAt,
+        status: "running",
+      });
+      recordSessionEvent({
+        sessionKey: record.childSessionKey!,
+        turnId,
+        eventType: "adapter.request",
+        eventGroup: "runtime",
+        timestamp: startedAt,
+        payloadJson: { context_id: context.contextId },
+      });
+      const sent: RuntimeLaunchPrompt[] = [];
+      const publishPrompt = mock(async (_name: string, payload: Record<string, unknown>) => {
+        sent.push(payload as unknown as RuntimeLaunchPrompt);
+      });
+      const tick = () => reconcileSlackThreadLifecycle({ ...deps, publishPrompt, now: () => now });
+      if (kind === "prior no_signal") {
+        expect((await tick()).failures).toBe(0);
+        expect(sent).toHaveLength(1);
+        expect(sent[0]?._slackThreadLifecycle?.reason).toBe("no_signal");
+        now += 30_000;
+      }
+      if (kind !== "silent") {
+        recordTerminalTurnTrace({
+          sessionKey: child.sessionKey,
+          sessionName: child.name,
+          turnId,
+          status: "failed",
+          eventType: "turn.failed",
+          completedAt: now - 100,
+        });
+        ensureRuntimeCredentialTables();
+        getDb().run(
+          `INSERT INTO runtime_credential_episodes
+         (session_key,agent_id,provider,model,episode,turn_id,first_slot,expires_at,provider_reset,held)
+         VALUES (?,?,'claude','opus','fixture',?,'slot',?,?,0)`,
+          [child.sessionKey, child.agentId, turnId, now + 3600000, now + 600000],
+        );
+      }
+      if (kind === "prior no_signal") {
+        markQuotaHeld("fixture", now + 600000);
+        expect((await tick()).failures).toBe(0);
+        expect(sent).toHaveLength(2);
+        expect(sent[1]).toEqual(sent[0]);
+        expect(heldQuotaNotice(child.sessionKey, turnId, now)?.notified).toBe(false);
+        const handle = mock(async () => {});
+        await admitThreadAttention(record.parentSessionName, sent[1]!, handle);
+        now += 30_000;
+        await tick();
+        expect(sent).toHaveLength(2);
+        expect(handle).toHaveBeenCalledTimes(1);
+        return;
+      }
+      if (kind === "quota") {
+        expect((await tick()).failures).toBe(0);
+        expect(sent).toHaveLength(0);
+        markQuotaHeld("fixture", now + 600000);
+      }
+      expect((await tick()).failures).toBe(0);
+      await tick();
+      if (kind === "quota") {
+        expect(heldQuotaNotice(child.sessionKey, turnId, now)?.notified).toBe(true);
+        expect(sent[0]?.prompt).toContain("Pedido guardado.");
+        expect(sent[0]?.prompt).toContain(new Date(now + 600000).toISOString().slice(0, 16).replace("T", " ") + " UTC");
+      }
+      expect(sent).toHaveLength(1);
+      now += 30_000;
+      await tick();
+      expect(sent).toHaveLength(2);
+      expect(sent[1]).toEqual(sent[0]);
+      const handle = mock(async () => {});
+      await admitThreadAttention(record.parentSessionName, sent[1]!, handle);
+      now += 30_000;
+      await tick();
+      expect(sent).toHaveLength(2);
+      expect(handle).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("a thread that reported and was then woken by a silent job notice closes by itself", async () => {
     dbCreateAgent({ id: "ravi", cwd: "/tmp/ravi" });
@@ -304,6 +396,181 @@ describe("Slack thread lifecycle", () => {
     expect(getSlackThreadLifecycle(fixture.requestId)?.status).toBe("closed");
   });
 
+  it("reports a pre-turn credential hold once and ignores delivery of the error as reviewer work", async () => {
+    dbCreateAgent({ id: "ravi", cwd: "/tmp/ravi" });
+    const sha = "d".repeat(40);
+    const target = { repo: "filipexyz/ravi", pr: 1484, sha };
+    const fixture = seedPendingCreation({
+      requestId: slackThreadRequestIdForKey("ravi-parent", reviewThreadKey(target)),
+      initialPrompt: `Revisão independente: filipexyz/ravi #1484 @ ddddddd\nVOCÊ É A REVISORA desta PR\n- SHA a revisar: ${sha}`,
+    });
+    const deps = { publishPrompt: mock(async () => {}), publishEvent: mock(async () => {}) };
+    await finalizeSlackThreadCreation(fixture.requestId, deps);
+    const thread = getSlackThreadLifecycle(fixture.requestId)!;
+    const sessionKey = thread.childSessionKey!;
+    const timestamp = thread.createdAt + 100;
+    recordSessionEvent({
+      sessionKey,
+      eventType: "runtime.start",
+      eventGroup: "runtime",
+      timestamp,
+      status: "failed",
+      error: "private-pool-detail",
+      payloadJson: { credentialHold: true, credentialFailureKind: "usage_limit" },
+    });
+    recordSessionEvent({
+      sessionKey,
+      eventType: "delivery.delivered",
+      eventGroup: "delivery",
+      timestamp: timestamp + 500,
+    });
+    const sent: string[] = [];
+    const publishPrompt = mock(async (_name: string, payload: Record<string, unknown>) => {
+      sent.push(String(payload.prompt));
+    });
+    for (const minute of [1, 16, 32]) {
+      await reconcileSlackThreadLifecycle({ ...deps, publishPrompt, now: () => timestamp + minute * 60_000 });
+      expect(getSlackThreadLifecycle(fixture.requestId)?.status).toBe("open");
+    }
+    expect(sent.filter((text) => text.includes("runtime.start sem credencial"))).toHaveLength(1);
+    expect(sent.join(" ")).not.toContain("private-pool-detail");
+    expect(sent.join(" ")).not.toContain("revisão substituída");
+  });
+
+  for (const status of ["obsolete", "expired"]) {
+    it(`keeps an ${status} review terminal across a new start in its session`, async () => {
+      dbCreateAgent({ id: "ravi", cwd: "/tmp/ravi" });
+      const sha = "a".repeat(40);
+      const target = { repo: "filipexyz/ravi", pr: 1484, sha };
+      const fixture = seedPendingCreation({
+        requestId: slackThreadRequestIdForKey("ravi-parent", reviewThreadKey(target)),
+        initialPrompt: `Revisão independente: filipexyz/ravi #1484 @ aaaaaaa\nVOCÊ É A REVISORA desta PR\n- SHA a revisar: ${sha}`,
+      });
+      const deps = { publishPrompt: mock(async () => {}), publishEvent: mock(async () => {}) };
+      await finalizeSlackThreadCreation(fixture.requestId, deps);
+      const thread = getSlackThreadLifecycle(fixture.requestId)!;
+      const sessionKey = thread.childSessionKey!;
+      const timestamp = thread.createdAt + 240 * 60_000;
+      recordSessionEvent({
+        sessionKey,
+        eventGroup: "runtime",
+        eventType: "runtime.start",
+        status: "failed",
+        timestamp: timestamp - 60 * 60_000,
+        payloadJson: { credentialHold: true },
+      });
+      recordSessionEvent({
+        sessionKey,
+        eventGroup: "runtime",
+        eventType: "review.start.ended",
+        status,
+        timestamp,
+        payloadJson: { requestId: fixture.requestId },
+      });
+      if (status === "obsolete") {
+        recordSessionEvent({
+          sessionKey,
+          eventGroup: "runtime",
+          eventType: "runtime.start",
+          status: "starting",
+          timestamp: timestamp + 1,
+        });
+        upsertSessionTurn({
+          sessionKey,
+          turnId: "sibling",
+          status: "failed",
+          startedAt: timestamp + 1,
+          updatedAt: timestamp + 2,
+          completedAt: timestamp + 2,
+        });
+      }
+      await reconcileSlackThreadLifecycle({ ...deps, now: () => timestamp + 60_000 });
+      const ended = getSlackThreadLifecycle(fixture.requestId)!;
+      expect(ended.status).toBe("closed");
+      expect(ended.closeResult).toContain(status === "obsolete" ? "superado" : "expirou");
+      expect(ended.closeResult).not.toContain("substituído");
+    });
+  }
+
+  it.each(["pending", "retained", "claimed"])(
+    "keeps a %s review waiting for capacity through two 8-minute windows",
+    async (source) => {
+      dbCreateAgent({ id: "ravi", cwd: "/tmp/ravi" });
+      const sha = "b".repeat(40);
+      const fixture = seedPendingCreation({
+        requestId: slackThreadRequestIdForKey(
+          "ravi-parent",
+          reviewThreadKey({ repo: "filipexyz/ravi", pr: 1476, sha }),
+        ),
+        initialPrompt: `Revisão independente: filipexyz/ravi #1476 @ bbbbbbb\nVOCÊ É A REVISORA desta PR\n- SHA a revisar: ${sha}`,
+      });
+      const deps = { publishPrompt: mock(async () => {}), publishEvent: mock(async () => {}) };
+      await finalizeSlackThreadCreation(fixture.requestId, deps);
+      const created = getSlackThreadLifecycle(fixture.requestId)!;
+      const sessionName = created.childSessionName!;
+      const since = created.createdAt;
+      let claim: string | undefined;
+      if (source !== "pending") {
+        const { item } = preserveRejectedRuntimeStart({
+          key: fixture.requestId,
+          sessionName,
+          prompt: { prompt: created.initialPrompt! },
+          capacity: {
+            lane: "background",
+            reason: "interactive_reserved_capacity",
+            active: 8,
+            reserved: 0,
+            max: 12,
+            backgroundLimit: 8,
+            queuePosition: null,
+            occupants: [],
+            largestConsumer: null,
+          },
+        });
+        if (source === "claimed") {
+          expect(claimRetainedStart(item.id, ["open"], "resume_claimed")).toBe(true);
+          claim = item.id;
+        }
+      }
+      const readReviewQueueLive = async (): Promise<SessionQueueLiveResult> =>
+        source !== "pending"
+          ? { live: null, liveError: "host unavailable" }
+          : {
+              liveError: null,
+              live: {
+                takenAt: since,
+                sessions: [],
+                credentialHolds: [],
+                pool: { active: 8, limit: 12, backgroundLimit: 8, interactiveReserved: 4, pendingStarts: 1 },
+                pendingStarts: [{ sessionName, lane: "background", since }],
+              },
+            };
+      const { readReviewHealth } = await import("../../handoffs/review-runtime.js");
+      const health = readReviewHealth("codex");
+      const sent: string[] = [];
+      const publishPrompt = async (_name: string, payload: Record<string, unknown>) => {
+        sent.push(String(payload.prompt));
+      };
+      for (const minute of [8, 16]) {
+        const result = await reconcileSlackThreadLifecycle({
+          ...deps,
+          publishPrompt,
+          readReviewQueueLive,
+          now: () => since + minute * 60_000,
+        });
+        expect(result.failures).toBe(0);
+        expect(getSlackThreadLifecycle(fixture.requestId)?.status).toBe("open");
+        expect(readReviewHealth("codex")).toEqual(health);
+        expect(sent.some((prompt) => prompt.includes("revisão substituída"))).toBe(false);
+      }
+      // The saved request expires after four hours. A vanished pending start also stops protecting a lost prompt.
+      await reconcileSlackThreadLifecycle({ ...deps, publishPrompt, now: () => since + 241 * 60_000 });
+      expect(getSlackThreadLifecycle(fixture.requestId)?.status).toBe("closed");
+      expect(sent.filter((prompt) => prompt.includes("revisão substituída"))).toHaveLength(1);
+      if (claim) expect(isRetainedStartClaimed(claim)).toBe(true);
+    },
+  );
+
   it("a review thread that never answers is retired, its parent told the real cause, and codex marked unhealthy", async () => {
     dbCreateAgent({ id: "ravi", cwd: "/tmp/ravi" });
     const sha = "a".repeat(40);
@@ -348,6 +615,27 @@ describe("Slack thread lifecycle", () => {
     await reconcileSlackThreadLifecycle({ ...deps, publishPrompt, now: () => late + 30_000 });
     expect(sent.filter((p) => String(p.prompt).includes("revisão substituída"))).toHaveLength(1);
     expect(sent.length).toBeGreaterThanOrEqual(before);
+  });
+
+  it("does not count delivery receipts or emitted responses as reviewer work", async () => {
+    dbCreateAgent({ id: "ravi", cwd: "/tmp/ravi" });
+    const sha = "e".repeat(40);
+    const fixture = seedPendingCreation({
+      requestId: slackThreadRequestIdForKey("ravi-parent", reviewThreadKey({ repo: "filipexyz/ravi", pr: 1487, sha })),
+      initialPrompt: `Revisão independente: filipexyz/ravi #1487 @ eeeeeee\nVOCÊ É A REVISORA desta PR\n- SHA a revisar: ${sha}`,
+    });
+    const deps = { publishPrompt: mock(async () => {}), publishEvent: mock(async () => {}) };
+    await finalizeSlackThreadCreation(fixture.requestId, deps);
+    const created = getSlackThreadLifecycle(fixture.requestId)!;
+    const sessionKey = created.childSessionKey!;
+    // Recent enough that counting them as work would stretch the quiet limit to 15 min.
+    const recent = created.createdAt + 8 * 60_000 + 30_000;
+    recordSessionEvent({ sessionKey, eventType: "response.emitted", eventGroup: "response", timestamp: recent });
+    recordSessionEvent({ sessionKey, eventType: "delivery.delivered", eventGroup: "delivery", timestamp: recent });
+    await reconcileSlackThreadLifecycle({ ...deps, now: () => created.createdAt + 9 * 60_000 });
+    const retired = getSlackThreadLifecycle(fixture.requestId)!;
+    expect(retired.status).toBe("closed");
+    expect(retired.closeResult).toContain("no sign of work in 8 min");
   });
 
   it("a thread a person titled like a review is not watched, replaced or closed by the liveness rule", async () => {
@@ -518,13 +806,148 @@ describe("Slack thread lifecycle", () => {
       const publishPrompt = mock(async () => {});
       await finalizeSlackThreadCreation(fixture.requestId, { publishPrompt, publishEvent: mock(async () => {}) });
       const [sessionName, payload] = publishPrompt.mock.calls[0] as unknown as [string, RuntimeLaunchPrompt];
+      const childKey = getSlackThreadLifecycle(fixture.requestId)!.childSessionKey!;
+      expect(threadBootstrapState(childKey, payload)).toBe("active");
+      expect(threadBootstrapState(childKey, { ...payload, prompt: "changed" })).toBe("retired");
+      expect(threadBootstrapState("different-child", payload)).toBe("retired");
+      expect(threadBootstrapState(childKey, { ...payload, _turnOrigin: undefined })).toBe("retired");
+      expect(threadBootstrapState(childKey, { prompt: "other" })).toBe("unrelated");
       expect(classifyRuntimeSessionStartLane(sessionName, payload)).toBe(
         origin === "human" ? "interactive" : "background",
       );
       expect(classifyTurnProvenance({ prompt: payload }).origin).toBe("agent");
       expect(payload.source?.actorType).toBe("agent");
+      closeSlackThreadLifecycle({ childSessionKey: childKey });
+      expect(threadBootstrapState(childKey, payload)).toBe("cancelled");
     },
   );
+
+  it.each(["admitted", "admitted with supplement", "pending", "pending unlinked"])(
+    "bootstrap admission lets a human reply after closure without reopening, root=%s",
+    async (mode) => {
+      const fixture = seedPendingCreation();
+      const publishPrompt = mock(async () => {});
+      await finalizeSlackThreadCreation(fixture.requestId, { publishPrompt, publishEvent: mock(async () => {}) });
+      const [name, root] = publishPrompt.mock.calls[0] as unknown as [string, RuntimeLaunchPrompt];
+      const key = getSlackThreadLifecycle(fixture.requestId)!.childSessionKey!;
+      const ran: RuntimeLaunchPrompt[] = [];
+      const subscription = new RuntimePromptSubscription({
+        isRunning: () => true,
+        canAcceptPrompt: () => true,
+        getStreamingSessionCount: () => 0,
+        markConsumerReady: () => {},
+        bootstrapState: threadBootstrapState,
+        bootstrapRunId: () => "first-run",
+        handlePrompt: async (_, prompt) => {
+          ran.push(prompt[bootstrapBinding]?.original ?? prompt);
+        },
+      });
+      const events = spyOn(promptEvents, "emit").mockResolvedValue();
+      try {
+        const saved = preserveRejectedRuntimeStart({ key: "root", sessionName: name, prompt: root }).item;
+        const old =
+          mode !== "admitted"
+            ? preserveRejectedRuntimeStart({
+                key: "old",
+                sessionName: name,
+                prompt: { prompt: "old supplement" },
+                waitingForBootstrap: saved.id,
+              }).item
+            : undefined;
+        const pending = mode.startsWith("pending");
+        const previous = pending ? [] : [root];
+        if (!pending) {
+          await subscription.resumeRetainedStarts();
+          expect(ran).toEqual([root]);
+          expect(peekLocalInboxItem(saved.id)?.status).toBe("done");
+          const now = Date.now();
+          getDb()
+            .prepare(
+              "INSERT INTO session_turns (turn_id,session_key,status,started_at,updated_at,run_id) VALUES ('first',?,'complete',?,?,'first-run')",
+            )
+            .run(key, now, now);
+          recordLocalInboxSystemEvent(saved.id, "bootstrap_yielded", {
+            sessionKey: key,
+            runId: "first-run",
+            pendingId: "first",
+          });
+        }
+        closeSlackThreadLifecycle({ childSessionKey: key });
+        expect(threadBootstrapState(key, root)).toBe("cancelled");
+        const fresh: RuntimeLaunchPrompt = {
+          prompt: "new human request",
+          deliveryBarrier: "after_response",
+          source: {
+            channel: "slack",
+            accountId: "a",
+            chatId: "thread",
+            actorType: mode === "pending unlinked" ? "unknown" : "contact",
+          },
+        };
+        const ack = mock(() => {});
+        await (subscription as any).dispatchPrompt(name, fresh, { ack, info: { streamSequence: 2 } });
+        expect(ran).toEqual([...previous, fresh]);
+        await subscription.resumeRetainedStarts();
+        await (subscription as any).dispatchPrompt(name, root, { ack, info: { streamSequence: 3 } });
+        await subscription.resumeRetainedStarts();
+        expect(ack).toHaveBeenCalledTimes(2);
+        if (old) expect(peekLocalInboxItem(old.id)?.status).toBe("archived");
+        expect(ran).toEqual([...previous, fresh]);
+        if (pending) expect(peekLocalInboxItem(saved.id)?.status).toBe("archived");
+      } finally {
+        events.mockRestore();
+      }
+    },
+  );
+
+  it("bootstrap admission after reopening accepts new work without reviving the cancelled dependency", async () => {
+    const fixture = seedPendingCreation();
+    const publishPrompt = mock(async () => {});
+    await finalizeSlackThreadCreation(fixture.requestId, { publishPrompt, publishEvent: mock(async () => {}) });
+    const [name, root] = publishPrompt.mock.calls[0] as unknown as [string, RuntimeLaunchPrompt];
+    const childSessionKey = getSlackThreadLifecycle(fixture.requestId)!.childSessionKey!;
+    const ran: RuntimeLaunchPrompt[] = [];
+    const subscription = new RuntimePromptSubscription({
+      isRunning: () => true,
+      canAcceptPrompt: () => true,
+      getStreamingSessionCount: () => 0,
+      markConsumerReady: () => {},
+      bootstrapState: threadBootstrapState,
+      handlePrompt: async (_, prompt) => {
+        ran.push(prompt);
+      },
+    });
+    const events = spyOn(promptEvents, "emit").mockResolvedValue();
+    try {
+      const reject = mock(() => {});
+      await (subscription as any).dispatchPrompt(
+        name,
+        { ...root, prompt: "changed" },
+        { ack: reject, info: { streamSequence: 0 } },
+      );
+      expect(reject).toHaveBeenCalledTimes(1);
+      expect(ran).toEqual([]);
+      const saved = preserveRejectedRuntimeStart({ key: "root", sessionName: name, prompt: root }).item;
+      preserveRejectedRuntimeStart({
+        key: "dependent",
+        sessionName: name,
+        prompt: { prompt: "old" },
+        waitingForBootstrap: saved.id,
+      });
+      closeSlackThreadLifecycle({ childSessionKey });
+      reopenSlackThreadLifecycle(fixture.requestId);
+      const fresh: RuntimeLaunchPrompt = { prompt: "new request", deliveryBarrier: "after_response" };
+      const ack = mock(() => {});
+      await (subscription as any).dispatchPrompt(name, fresh, { ack, info: { streamSequence: 1 } });
+      await subscription.resumeRetainedStarts();
+      await (subscription as any).dispatchPrompt(name, root, { ack, info: { streamSequence: 2 } });
+      await subscription.resumeRetainedStarts();
+      expect(ack).toHaveBeenCalledTimes(2);
+      expect(ran).toEqual([fresh]);
+    } finally {
+      events.mockRestore();
+    }
+  });
 
   it("closes the selected request when two records refer to the same child", async () => {
     const fixture = seedPendingCreation();
@@ -1330,6 +1753,8 @@ describe("Slack thread asked for from a WhatsApp DM", () => {
 
     const report = parentPrompts.find((entry) => entry.payload._slackThreadLifecycle?.eventType === "thread.report");
     const closed = parentPrompts.find((entry) => entry.payload._slackThreadLifecycle?.eventType === "thread.closed");
+    expect(report?.payload).toMatchObject({ _suppressFailureNotice: true });
+    expect(closed?.payload).toMatchObject({ _suppressFailureNotice: true });
     expect(report?.payload.source).toMatchObject({ channel: "slack", chatId: "C123" });
     expect(closed?.payload.source).toEqual({
       channel: "whatsapp",
@@ -2356,6 +2781,48 @@ describe("Slack thread orchestration", () => {
       ].join("\n"),
     );
     expect(findSlackThreadLifecycleByChildSession(child.sessionKey)?.status).toBe("closed");
+  });
+
+  it("settles a refused root once and shows the parent a safe reason without a child", async () => {
+    getOrCreateSession("ravi-parent", "ravi", "/tmp/ravi", { name: "ravi-parent", chatType: "channel" });
+    const parent = getSession("ravi-parent")!;
+    const { idempotencyKey, lifecycle, job } = acceptSlackThreadRoot({
+      parentSessionKey: parent.sessionKey,
+      parentSessionName: "ravi-parent",
+      accountId: "ravi-slack",
+      instanceId: "slack-instance-1",
+      platformChatId: "C123",
+      initialPrompt: "Check the branch",
+    });
+    expect(listSlackThreadsForSession(parent).openTotal).toBe(1);
+    // The runner that holds the claim records the refusal, as the consumer does.
+    const claim = {
+      idempotencyKey,
+      requestFingerprint: channelOutboundRequestFingerprint(job!),
+      owner: "runner",
+      jobId: job!.jobId,
+      requestId: lifecycle.requestId,
+      provider: "slack",
+      sessionName: "ravi-parent",
+    };
+    expect(claimChannelOutboundReceipt(claim).status).toBe("acquired");
+    releaseChannelOutboundReceiptClaimAsFinal({ ...claim, error: "private diagnostic" });
+    const deps = { publishPrompt: mock(async () => {}), publishEvent: mock(async () => {}) };
+    for (let tick = 0; tick < 2; tick++) {
+      expect((await reconcileSlackThreadLifecycle(deps)).creations).toBe(0);
+      const page = listSlackThreadsForSession(parent, { state: "all" });
+      expect(page.openTotal).toBe(0);
+      expect(page.threads).toHaveLength(1);
+      expect(page.threads[0]).toMatchObject({
+        requestId: lifecycle.requestId,
+        status: "failed",
+        rootIssue: "refused",
+        childSessionKey: null,
+        slackThreadTs: null,
+      });
+      expect(JSON.stringify(page)).not.toContain("private diagnostic");
+    }
+    expect(deps.publishPrompt).not.toHaveBeenCalled();
   });
 
   it("lists a parent's threads from the parent or a child, open by default", async () => {

@@ -25,6 +25,41 @@
   does not reach the operator, also when the owner has a chat. Run the files
   separately if module mocks are shared.
 
+## Unproven Ownership MUST Hold, Not Disable
+
+Proven by a named test today:
+
+- `src/link/connector-turn.test.ts` ("tells apart an owner shown not to be the operator
+  from one that could not be checked"): `operator` and a contact bound to the active
+  user are `operator`; a contact bound to another user, `agent:helper` and NULL are
+  `not-operator`; a null binding, no active login and a throwing reader are `unproven`
+  with `binding_unreadable_or_expired`, `active_login_unreadable` and `resolution_error`.
+  `cronOwnerActsAsOperator` is asserted false only for the null binding.
+- `src/cron/runner.test.ts`: an `unproven` shell job stays enabled, does not execute, records
+  no run and sends no notice with no login and no binding, and stays enabled and sends no
+  notice with a login and no binding (that case does not assert the absence of a run);
+  a due one is pushed back at least 5 minutes at `start()` and, once the owner is proven,
+  runs by a manual `triggerJob`; contact-owned `not-operator` jobs (a binding naming another
+  user) still disable and notify.
+- `src/cron/cron-db.test.ts`: `dbDeferShellJobForOwner` moves a due, enabled shell job of the
+  same owner only later, leaves `lastRunAt`/`lastStatus` alone, and does nothing after the
+  owner changed or on a disabled job.
+- `src/cli/commands/cron-commands.test.ts`: an enabled `unproven` job shows
+  `ownershipError: CRON_SHELL_OWNER_UNPROVEN`, `runsAsOperator: false` and `owner-unproven`
+  in JSON and text, without mutating rows.
+
+Stated by this SPEC but not yet proven by a named test (pending; do not read the lines
+above as covering them):
+
+- resumption by the scheduler timer (`runDueJobs`), not only by a manual trigger, with
+  a controlled clock and the exact retry instant;
+- the once-an-hour log limit, and a disabled job with an unproven owner in the runner;
+- `retryInMs` in the log only when the next run was actually written;
+- the verdict for `unknown`, and for an org that differs while the user matches;
+  `cronOwnerActsAsOperator` false for no login and for a throwing reader;
+- the `execution_type = 'shell'` and `next_run_at IS NOT NULL` guards of the defer UPDATE,
+  and a concurrent reschedule between the read and the UPDATE.
+
 ## Distant Jobs MUST NOT Overflow The Timer
 
 - `bun test src/cron/runner.test.ts` MUST prove a job more than 2,147,483,647 ms

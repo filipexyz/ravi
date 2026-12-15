@@ -1,3 +1,8 @@
+import { acknowledgeQuotaParent, heldQuotaNotice, quotaRestartPending } from "../../runtime/credential-episode.js";
+import { slackThreadRuntimeLabel, reconcileQueuedRoots, rootIssueFor } from "./thread-root.js";
+import type { RootIssue } from "../../threads/root-outcome.js";
+export { slackThreadRuntimeLabel } from "./thread-root.js";
+import { threadInitialInstruction } from "./thread-bootstrap-state.js";
 import { isWorkPaused, isPendingWorkPaused } from "../../runtime/work-pause.js";
 import { threadAgentBeyondSnapshot } from "../../permissions/source/thread-agent.js";
 import { decisionHeadline } from "../../decisions/question.js";
@@ -115,16 +120,31 @@ import {
   type SlackThreadListState,
 } from "./thread-lifecycle-store.js";
 import type { SlackThreadCardState } from "./thread-card.js";
-import { getLatestSessionTurn, getSessionTurn, listLatestSessionTurns } from "../../session-trace/session-trace-db.js";
+import {
+  getLatestSessionTurn,
+  getReviewEndEvent,
+  getSessionTurn,
+  listLatestSessionTurns,
+  listRecentSessionEventsByType,
+} from "../../session-trace/session-trace-db.js";
+import {
+  readRetainedStartsForQueue,
+  requestSessionQueueLiveSnapshot,
+  type SessionQueueLiveResult,
+} from "../../runtime/session-queue-read.js";
+import { RETAINED_START_TTL_MS } from "../../runtime/start-admission-resume.js";
+import { deriveSessionQueueState, indexSessionQueueSources } from "../../runtime/session-queue-state.js";
 import { classifyAbortRecovery } from "../../runtime/recovery-classification.js";
 import { getThreadRecoveryExhausted, THREAD_NOTICE_CAUSE_DEDUPE_MS } from "./thread-turn-health.js";
-import { observeThreadTurn } from "./thread-turn-health.js";
+import { observeThreadTurn, THREAD_UNRECOVERED_ABORT_GRACE_MS } from "./thread-turn-health.js";
 import { listHandoffs } from "../../handoffs/store.js";
 import {
   fallbackOrigin,
   isRuntimeReviewRecord,
   reviewBriefTarget,
   reconcileReviewLiveness,
+  reviewStartFailure,
+  reviewEndEvidence,
   reviewFallbackKey,
   reviewThreadKind,
   type ReviewLivenessPorts,
@@ -258,6 +278,7 @@ export interface SlackThreadLifecycleDependencies {
    * Absent: the CI wait is rechecked by the thread as before.
    */
   probeCiWait?: (ref: string) => Promise<PrCiState | null>;
+  readReviewQueueLive?: () => Promise<SessionQueueLiveResult>;
 }
 
 const DEFAULT_DEPENDENCIES: SlackThreadLifecycleDependencies = {
@@ -265,6 +286,7 @@ const DEFAULT_DEPENDENCIES: SlackThreadLifecycleDependencies = {
   publishEvent: nats.emit,
   publishOutbound: publishChannelOutboundJobDurably,
   probeCiWait: (ref) => readPrCiState(ref, reviewGithubRead()),
+  readReviewQueueLive: requestSessionQueueLiveSnapshot,
 };
 
 export interface FinalizeSlackThreadCreationResult {
@@ -409,6 +431,7 @@ export async function reconcileSlackThreadLifecycle(
   let parentReturns = 0;
   let failures = 0;
 
+  failures += reconcileQueuedRoots(dependencies.now?.() ?? Date.now());
   for (const record of listPendingSlackThreadCreations()) {
     try {
       const result = await finalizeSlackThreadCreation(record.requestId, dependencies);
@@ -443,7 +466,7 @@ export async function reconcileSlackThreadLifecycle(
   });
   // A review that never answers, or dies without a verdict, is reopened on the fallback runtime (review-liveness.ts).
   try {
-    const liveness = await reconcileReviewLiveness(buildReviewLivenessPorts(dependencies));
+    const liveness = await reconcileReviewLiveness(await buildReviewLivenessPorts(dependencies));
     failures += liveness.failures;
     if (liveness.fallbacks > 0 || liveness.notified > 0) log.info("Reconciled review liveness", liveness);
   } catch (error) {
@@ -459,38 +482,63 @@ export async function reconcileSlackThreadLifecycle(
 /** Health is rewritten when it changes or once an hour, not on every 30 s tick of a thread that already concluded. */
 const REVIEW_HEALTH_REWRITE_MS = 60 * 60_000;
 
-function buildReviewLivenessPorts(
+export async function buildReviewLivenessPorts(
   dependencies: SlackThreadLifecycleDependencies,
-): ReviewLivenessPorts<SlackThreadLifecycleRecord> {
+): Promise<ReviewLivenessPorts<SlackThreadLifecycleRecord>> {
   const now = () => dependencies.now?.() ?? Date.now();
-  return {
-    now,
-    minutes: readReviewLivenessMinutes(),
-    paused: (record) => threadWorkPaused(record),
-    // Only what the runtime itself opened (its request id is the one derived from the brief) or a smoke: a thread a
-    // person titled like a review is none of this rule's business.
-    listLive: () =>
-      listLiveReviewThreadLifecycles()
-        .filter((record) => !threadWorkPaused(record))
-        .filter(
-          (record) =>
-            reviewThreadKind(record.initialPrompt) === "smoke" ||
-            isRuntimeReviewRecord(record, slackThreadRequestIdForKey),
+  const checkedAt = now();
+  const minutes = readReviewLivenessMinutes();
+  // A title alone does not make a manually opened thread a runtime review.
+  const listLive = () =>
+    listLiveReviewThreadLifecycles()
+      .filter((record) => !threadWorkPaused(record))
+      .filter(
+        (record) =>
+          reviewThreadKind(record.initialPrompt) === "smoke" ||
+          isRuntimeReviewRecord(record, slackThreadRequestIdForKey),
+      );
+  const records = listLive();
+  // At most one host request per pass, only when a first turn could be overdue. Refresh the rows after I/O:
+  // a turn, verdict or close may have arrived while the host answered.
+  const needsQueue = records.some(
+    (r) => r.childSessionKey && checkedAt - r.createdAt >= minutes * 60_000 && !getLatestSessionTurn(r.childSessionKey),
+  );
+  const queue = needsQueue
+    ? indexSessionQueueSources({
+        ...((await dependencies.readReviewQueueLive?.()) ?? { live: null, liveError: "no host" }),
+        // A claimed start can outlive its recovery window after a crash. Keep its replay fence, but
+        // stop treating it as a capacity wait once it can no longer run.
+        retained: readRetainedStartsForQueue(checkedAt).items.filter(
+          (item) => item.eligibility !== "claimed" || checkedAt - item.refusedAt <= RETAINED_START_TTL_MS,
         ),
+        threadWaits: [],
+      })
+    : null;
+  return {
+    now: () => checkedAt,
+    minutes,
+    paused: (record) => threadWorkPaused(record),
+    listLive: queue ? listLive : () => records,
     readEvidence: (record) => {
       const child = record.childSessionKey;
-      if (!child) return { lastActivityAt: null, turn: null, hasVerdict: false };
+      if (!child) return { lastActivityAt: null, turn: null, waitingForSlot: false, hasVerdict: false };
       const row = getDb()
         .prepare(
           `SELECT MAX(timestamp) AS last FROM session_events WHERE session_key = ?
-             AND event_type IN ('adapter.request','tool.start','tool.end','assistant.message','runtime.status',
-               'response.emitted','delivery.delivered')`,
+             AND event_type IN ('adapter.request','tool.start','tool.end','assistant.message','runtime.status')`,
         )
         .get(child) as { last: number | null };
       const turn = getLatestSessionTurn(child);
       return {
         lastActivityAt: row.last,
-        turn: turn ? { status: turn.status, completedAt: turn.completedAt } : null,
+        startFailure:
+          reviewEndEvidence(record.requestId, getReviewEndEvent(child, record.requestId, record.createdAt)) ??
+          (turn
+            ? undefined
+            : reviewStartFailure(listRecentSessionEventsByType(child, "runtime.start", { limit: 1 })[0])),
+        turn,
+        waitingForSlot:
+          !turn && !!queue && deriveSessionQueueState(getSession(child)?.name ?? child, queue).reason === "no_slot",
         hasVerdict: listHandoffs({ childSessionKey: child, includeClosed: true }).length > 0,
       };
     },
@@ -546,17 +594,21 @@ function buildReviewLivenessPorts(
       if (result.ok || result.code === RUNTIME_NO_ACTIVE_TURN || result.code === RUNTIME_SESSION_NOT_ACTIVE) return;
       throw new Error(`could not interrupt the replaced reviewer's turn: ${result.code ?? "RUNTIME_CONTROL_FAILED"}`);
     },
-    retire: async (record, reason) => {
+    retire: async (record, reason, outcome) => {
       if (record.childSessionKey) {
-        await closeSlackThreadRecord(record, `revisor substituído: ${reason}`, dependencies);
+        await closeSlackThreadRecord(
+          record,
+          `${outcome ? "revisão encerrada" : "revisor substituído"}: ${reason}`,
+          dependencies,
+        );
         return;
       }
       failSlackThreadLifecycle({ requestId: record.requestId, reason: `review liveness: ${reason}`, now: now() });
     },
-    notifyParent: async (record, text) => {
+    notifyParent: async (record, text, outcome) => {
       const parent = getSession(record.parentSessionKey);
       if (!parent) return;
-      const messageId = `review-liveness:${record.requestId}`;
+      const messageId = `review-liveness:${record.requestId}${outcome ? ":" + outcome : ""}`;
       await publishChannelSessionPrompt(
         {
           sessionName: parent.name ?? parent.sessionKey,
@@ -565,14 +617,19 @@ function buildReviewLivenessPorts(
           payload: {
             prompt: buildSlackThreadParentNotice(
               record,
-              "teve a revisão substituída pelo runtime.",
-              "Causa e troca",
+              outcome === "waiting"
+                ? "aguarda acesso para iniciar a revisão."
+                : outcome
+                  ? "encerrou sem parecer."
+                  : "teve a revisão substituída pelo runtime.",
+              outcome ? "Estado da revisão" : "Causa e troca",
               text,
             ),
             _agentId: parent.agentId,
             source: buildSlackThreadParentSource(record, record.providerThreadId),
             deliveryBarrier: "after_response",
             deliveryBarrierSource: "default",
+            _suppressFailureNotice: true,
             _slackThreadLifecycle: {
               eventId: messageId,
               eventType: "thread.review_liveness",
@@ -715,6 +772,18 @@ async function reconcileThreadTurnHealth(dependencies: SlackThreadLifecycleDepen
         continue;
       // An automation run's thread needs no notice: the core returns the run's outcome to its parent.
       if (isChildRunSurfaceRef(record.requestId)) continue;
+      // Wait for the launcher to distinguish a restart from an actual hold.
+      // No claim is consumed here. A stalled launcher gets the normal grace only.
+      if (health.reason === "failed") {
+        const failed = getLatestSessionTurn(record.childSessionKey);
+        if (
+          failed?.turnId === health.turnId &&
+          failed.completedAt != null &&
+          now - failed.completedAt < THREAD_UNRECOVERED_ABORT_GRACE_MS &&
+          quotaRestartPending(record.childSessionKey, health.turnId, now)
+        )
+          continue;
+      }
       claimId = claimThreadTurnNotice(requestId, health.turnId, now);
       if (!claimId) continue;
       // Fence a concurrent close/reopen/new turn before publishing the observation.
@@ -732,10 +801,22 @@ async function reconcileThreadTurnHealth(dependencies: SlackThreadLifecycleDepen
         health.reason === "failed"
           ? describeFailedTurn(requestId, health.turnId, record.childSessionKey, record.childSessionName)
           : null;
+      // Same durable claim, parent authority and frozen payload as every
+      // other attention notice. A retained request is not a dead turn.
+      const quotaWait =
+        health.reason === "failed" ? heldQuotaNotice(record.childSessionKey, health.turnId, now) : undefined;
+      // A prior publication still awaiting consumer admission must retry its
+      // frozen event. Suppress only another physical turn in this episode.
+      const frozenContext = frozenThreadAttentionCallerContextId(requestId, health.turnId);
+      if (quotaWait?.notified && !frozenContext) {
+        finishThreadTurnNotice(requestId, claimId, true, dependencies.now?.() ?? Date.now());
+        continue;
+      }
       // One notice per thread and cause: a provider that keeps failing makes a new turn each time, and the parent
       // already knows. The turn is still marked noticed so it is not retried. The thread is told anyway: this
       // dedupe is for the parent only, and the person looking at the thread must see every turn that died.
       if (
+        !quotaWait &&
         failed?.cause &&
         hasRecentThreadNoticeForCause(requestId, health.turnId, failed.cause, now - THREAD_NOTICE_CAUSE_DEDUPE_MS)
       ) {
@@ -747,7 +828,7 @@ async function reconcileThreadTurnHealth(dependencies: SlackThreadLifecycleDepen
         no_signal: "Sem sinal do turno há pelo menos 15 minutos. Isso não comprova morte do provider.",
         no_reply: "O turno terminou sem resposta final nem silêncio intencional.",
         owner_lost: "O turno ficou sem dono válido: lease da tentativa ou do runtime expirado/encerrado.",
-        failed: failed?.text ?? "O turno registrou falha ou timeout.",
+        failed: quotaWait?.text ?? failed?.text ?? "O turno registrou falha ou timeout.",
       }[health.reason!];
       await publishChannelSessionPrompt(
         {
@@ -756,15 +837,14 @@ async function reconcileThreadTurnHealth(dependencies: SlackThreadLifecycleDepen
           principal: resolveChannelLifecyclePrincipal("session.return", record.childSessionKey),
           // A notice frozen by an earlier pass already carries the authority it was prepared under; republishing it
           // must not need the turn's evidence again (session_events retention may have pruned it since).
-          callerContextId:
-            frozenThreadAttentionCallerContextId(requestId, health.turnId) ??
-            observedTurnCallerContextId(record.childSessionKey, health.turnId),
+          callerContextId: frozenContext ?? observedTurnCallerContextId(record.childSessionKey, health.turnId),
           payload: {
             prompt: buildSlackThreadParentNotice(record, "precisa de atenção.", "Estado", description),
             _agentId: parent.agentId,
             source: buildSlackThreadParentSource(record, record.providerThreadId),
             deliveryBarrier: "after_response",
             deliveryBarrierSource: "default",
+            _suppressFailureNotice: true,
             _slackThreadLifecycle: {
               eventId: messageId,
               eventType: "thread.attention",
@@ -774,6 +854,7 @@ async function reconcileThreadTurnHealth(dependencies: SlackThreadLifecycleDepen
               childSessionName: record.childSessionName,
               turnId: health.turnId,
               reason: health.reason,
+              ...(quotaWait ? { quotaEpisodeId: quotaWait.episode } : {}),
               ...(failed?.cause ? { cause: failed.cause } : {}),
             },
           },
@@ -782,13 +863,17 @@ async function reconcileThreadTurnHealth(dependencies: SlackThreadLifecycleDepen
         async (sessionName, payload, options) => {
           const frozen = prepareThreadAttentionNotice(requestId, claimId!, sessionName, payload, now);
           await dependencies.publishPrompt(sessionName, frozen, options);
+          // A reason change never replaces this turn's frozen occurrence. A
+          // previous no_signal notice cannot consume the episode's receipt.
+          const meta = frozen._slackThreadLifecycle as { quotaEpisodeId?: string } | undefined;
+          if (quotaWait && meta?.quotaEpisodeId === quotaWait.episode) acknowledgeQuotaParent(quotaWait.episode);
         },
       );
       // The people looking at the thread see the outcome too: the parent notice above only reaches the parent.
       // Before the claim is finished, so a failed hand-off fails the claim and the next pass retries both: the
       // parent notice is frozen under its message id and the thread job is keyed by the turn, so a retry sends
       // neither twice.
-      await publishThreadOutcome(record, health.turnId, health.reason!, failed, dependencies);
+      if (!quotaWait) await publishThreadOutcome(record, health.turnId, health.reason!, failed, dependencies);
       finishThreadTurnNotice(requestId, claimId, true, dependencies.now?.() ?? Date.now());
     } catch (error) {
       failures++;
@@ -1109,6 +1194,7 @@ async function reconcileThreadStall(
           // Never interrupt: the thread is idle by definition; if a turn started meanwhile, wait for it.
           deliveryBarrier: "after_response",
           deliveryBarrierSource: "default",
+          _suppressFailureNotice: true,
           _slackThreadLifecycle: {
             eventId,
             eventType: "thread.stall_nudge",
@@ -1171,6 +1257,7 @@ async function reconcileThreadStall(
           source: buildSlackThreadParentSource(record, providerThreadId),
           deliveryBarrier: "after_response",
           deliveryBarrierSource: "default",
+          _suppressFailureNotice: true,
           _slackThreadLifecycle: {
             eventId,
             eventType: "thread.stalled",
@@ -1256,6 +1343,7 @@ async function reconcileThreadWait(
             context: buildSlackThreadMessageContext(record, record.threadCanonicalChatId, child.agentId),
             deliveryBarrier: "after_response",
             deliveryBarrierSource: "default",
+            _suppressFailureNotice: true,
             _slackThreadLifecycle: {
               eventId,
               eventType: kind === "recheck" ? "thread.wait_recheck" : "thread.wait_conflict",
@@ -1295,6 +1383,7 @@ async function reconcileThreadWait(
               source: buildSlackThreadParentSource(record, providerThreadId),
               deliveryBarrier: "after_response",
               deliveryBarrierSource: "default",
+              _suppressFailureNotice: true,
               _slackThreadLifecycle: {
                 eventId,
                 eventType: `thread.wait_${kind}`,
@@ -1403,6 +1492,7 @@ async function reconcileThreadParentReturn(
           // Never interrupt: the follow-up waits for the thread to be idle.
           deliveryBarrier: "after_response",
           deliveryBarrierSource: "default",
+          _suppressFailureNotice: true,
           _slackThreadLifecycle: {
             eventId,
             eventType: "thread.return_nudge",
@@ -1470,6 +1560,7 @@ async function reconcileThreadParentReturn(
           source: buildSlackThreadParentSource(record, providerThreadId),
           deliveryBarrier: "after_response",
           deliveryBarrierSource: "default",
+          _suppressFailureNotice: true,
           _slackThreadLifecycle: {
             eventId,
             eventType: "thread.unreturned",
@@ -2086,6 +2177,7 @@ export async function deliverSlackThreadParentReturn(
           source: buildSlackThreadCompletionSource(record, record.providerThreadId),
           deliveryBarrier: "after_response",
           deliveryBarrierSource: "default",
+          _suppressFailureNotice: true,
           _slackThreadLifecycle: {
             eventId: record.parentEventId,
             eventType: "thread.closed",
@@ -2138,6 +2230,7 @@ export interface SlackThreadRuntimeSummary {
 }
 
 export interface SlackThreadSummary {
+  rootIssue?: RootIssue;
   turnHealth: ThreadTurnHealth | null;
   requestId: string;
   title: string | null;
@@ -2223,7 +2316,9 @@ export function slackThreadLink(record: SlackThreadLifecycleRecord): string | un
 }
 
 export function summarizeSlackThread(record: SlackThreadLifecycleRecord): SlackThreadSummary {
+  const rootIssue = rootIssueFor(record, Date.now());
   return {
+    ...(rootIssue ? { rootIssue } : {}),
     turnHealth: getThreadTurnHealth(record.requestId),
     requestId: record.requestId,
     title: slackThreadTitle(record) ?? null,
@@ -2301,19 +2396,6 @@ export function summarizeSlackThreadRuntime(record: SlackThreadLifecycleRecord):
     thinkingSource: resolved.thinking.source ?? null,
     requested,
   };
-}
-
-/** Compact label for a thread's requested runtime shape; undefined when nothing was pinned. */
-export function slackThreadRuntimeLabel(input: {
-  providerOverride?: string;
-  modelOverride?: string;
-  effortOverride?: string;
-  thinkingLevel?: string;
-}): string | undefined {
-  const parts = [input.providerOverride, input.modelOverride, input.effortOverride, input.thinkingLevel]
-    .map((value) => value?.trim())
-    .filter((value): value is string => Boolean(value));
-  return parts.length > 0 ? parts.join(" · ") : undefined;
 }
 
 /** Threads owned by the channel-root session of `session` (itself, or the parent of a thread child). */
@@ -2579,6 +2661,7 @@ export async function reportSlackThreadProgress(
         source: buildSlackThreadParentSource(record, record.providerThreadId),
         deliveryBarrier: "after_response",
         deliveryBarrierSource: "default",
+        _suppressFailureNotice: true,
         _slackThreadLifecycle: {
           eventId: messageId,
           eventType: "thread.report",
@@ -2713,6 +2796,7 @@ export async function sendSlackThreadMessage(
       context: buildSlackThreadMessageContext(record, found.threadCanonicalChatId, child.agentId),
       deliveryBarrier,
       deliveryBarrierSource,
+      _suppressFailureNotice: true,
       _slackThreadLifecycle: {
         eventId: messageId,
         eventType: "thread.message",
@@ -2999,7 +3083,7 @@ function buildSlackThreadInitialPrompt(
       initiatingProvenance.origin === "human",
   );
   return {
-    prompt: `[System] Execute: [from: ${record.parentSessionName}] ${record.initialPrompt}`,
+    prompt: threadInitialInstruction(record),
     source: buildSlackThreadChildSource(record, materialized.threadCanonicalChatId, materialized.agentId),
     context: buildSlackThreadMessageContext(record, materialized.threadCanonicalChatId, materialized.agentId),
     deliveryBarrier: "after_tool",
@@ -3007,6 +3091,7 @@ function buildSlackThreadInitialPrompt(
     // Use the persisted initiating turn, not its display name or Slack target.
     // This changes admission only; the child remains an agent bootstrap turn.
     _interactiveStart: interactiveStart,
+    _suppressFailureNotice: true,
     _slackThreadLifecycle: {
       eventType: "thread.created",
       source: "ravi.chat_action",
@@ -3259,6 +3344,7 @@ export function createSlackThreadHandoffParentNotifier(
             source: buildSlackThreadParentSource(record, record.providerThreadId),
             deliveryBarrier: "after_response",
             deliveryBarrierSource: "default",
+            _suppressFailureNotice: true,
             _slackThreadLifecycle: {
               eventId: messageId,
               eventType: "thread.handoff_reminder",

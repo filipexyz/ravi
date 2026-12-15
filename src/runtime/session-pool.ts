@@ -2,7 +2,7 @@ import { getSession, getSessionByName } from "../router/index.js";
 import type { RuntimeHostStreamingSession } from "./host-session.js";
 import type { RuntimeLaunchPrompt } from "./message-types.js";
 import { resolveRuntimeTurnOrigin } from "./turn-origin.js";
-import { classifyTurnProvenance } from "./turn-provenance.js";
+import { CLOUD_RESULT_PROVENANCE_REASON, classifyTurnProvenance } from "./turn-provenance.js";
 
 export const RUNTIME_SESSION_POOL_MAX_ENV = "RAVI_RUNTIME_SESSION_POOL_MAX";
 export const LEGACY_RUNTIME_SESSION_POOL_MAX_ENV = "RAVI_STREAMING_POOL_MAX";
@@ -220,7 +220,12 @@ export function classifyRuntimeSessionStartLane(
   if (isInteractiveChannelIntro(prompt)) {
     return "interactive";
   }
-  if (classifyTurnProvenance({ prompt }).background) {
+  const provenance = classifyTurnProvenance({ prompt });
+  // A cloud result someone may be waiting on keeps the lane it had before it was marked system.
+  if (provenance.reason === CLOUD_RESULT_PROVENANCE_REASON) {
+    return "interactive";
+  }
+  if (provenance.background) {
     return "background";
   }
   const actorType = prompt?.source?.actorType ?? prompt?.context?.actorType;
