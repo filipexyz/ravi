@@ -1057,11 +1057,15 @@ describe("admission follows execution identity through asynchronous boundaries",
     }
   });
 
-  for (const stage of ["planning", "live", "pruned"] as const) {
+  for (const stage of ["planning", "live", "pruned", "old", "reservation", "capacity"] as const) {
     const title =
-      stage === "pruned"
-        ? "records late refusal when the visible run is pruned during release planning"
-        : "releases an ordinary inherited contact once through the subscription after pause during " + stage;
+      stage === "old"
+        ? "N11 records an unproven pre-update hold after reopen without accepting it"
+        : stage === "reservation"
+          ? "records refusal when retention removes the run inside the reservation"
+          : stage === "pruned"
+            ? "records late refusal when the visible run is pruned during release planning"
+            : "releases an ordinary inherited contact once through the subscription after pause during " + stage;
     it(title, async () => {
       const run = fixture("ordinary-hold-" + stage, true);
       await closeChildRun(run, null);
@@ -1071,7 +1075,8 @@ describe("admission follows execution identity through asynchronous boundaries",
       const { RuntimePromptSubscription } = await import("../runtime/prompt-subscription.js");
       const { applyWorkControl } = await import("../runtime/work-pause.js");
       const { createRuntimeMessageGenerator } = await import("../runtime/delivery-queue.js");
-      const { getDb } = await import("../router/router-db.js");
+      const { getDb, closeRouterDb } = await import("../router/router-db.js");
+      const { closeSessionStore } = await import("../router/sessions.js");
       const tasks = await import("../runtime/task-runtime-context.js");
       const messageTypes = await import("../runtime/message-types.js");
       type Prompt = Parameters<typeof dispatcher.handlePrompt>[1];
@@ -1108,6 +1113,7 @@ describe("admission follows execution identity through asynchronous boundaries",
         await sub.runInSessionLane(name, async () => {});
       };
       const live = busyRunSession({ sessionKey: key, pendingMessages: [], turnActive: false });
+      const realStart = dispatcher.startStreamingSession.bind(dispatcher);
       const starts = spyOn(dispatcher, "startStreamingSession").mockImplementation(async (_target, prompt) => {
         dispatcher.streamingSessions.set(name, live);
         live.pendingMessages.push(createQueuedRuntimeUserMessage(prompt));
@@ -1145,7 +1151,57 @@ describe("admission follows execution identity through asynchronous boundaries",
             "SELECT state, json_extract(payload,'$._inheritedTaskBarrierTaskId') AS task, json_extract(payload,'$.savedRestartContact') AS restart FROM work_pause_inputs WHERE session_key=? AND receipt=?",
           )
           .get(key, receipts[0]!);
+      const payload = () =>
+        (
+          getDb().query("SELECT payload FROM work_pause_inputs WHERE receipt=?").get(receipts[0]!) as {
+            payload: string;
+          }
+        ).payload;
+      if (stage === "old") {
+        // Emulate the prior writer (2f8f584df). It saved the plain prompt,
+        // without a transport receipt inside the JSON or any host binding.
+        const previous = JSON.stringify({
+          ...input,
+          taskBarrierTaskId: "ordinary-task",
+          _inheritedTaskBarrierTaskId: "ordinary-task",
+        });
+        getDb().query("DELETE FROM work_pause_inputs WHERE receipt=?").run(receipts[0]!);
+        getDb()
+          .query(`INSERT INTO work_pause_inputs(receipt,pause_id,session_key,payload,state,admitted,session_created_at)
+          VALUES(?,?,?,?,'waiting',1,(SELECT created_at FROM sessions WHERE session_key=?))`)
+          .run(receipts[0]!, pauseId!, key, previous, key);
+      }
+      const saved = payload();
+      expect(JSON.parse(saved).savedInheritedContact !== undefined).toBe(stage !== "old");
+      closeSessionStore();
+      closeRouterDb();
+      expect(payload()).toBe(saved);
       expect(held()).toEqual({ state: "waiting", task: "ordinary-task", restart: null });
+      const pool = dispatcher as unknown as {
+        reserveRuntimeSessionStart(name: string, prompt: Prompt): Promise<boolean>;
+      };
+      const reserve = pool.reserveRuntimeSessionStart.bind(pool);
+      if (stage === "reservation" || stage === "capacity") {
+        const { RuntimeStartCapacityError } = await import("../runtime/start-admission.js");
+        starts.mockImplementationOnce(realStart);
+        spyOn(pool, "reserveRuntimeSessionStart").mockImplementationOnce(async (...args) => {
+          if (stage === "capacity")
+            throw new RuntimeStartCapacityError({
+              lane: "interactive",
+              reason: "concurrency_limit",
+              active: 1,
+              reserved: 0,
+              max: 1,
+              backgroundLimit: 0,
+              interactiveReserved: 0,
+              queuePosition: null,
+              occupants: [],
+            });
+          const acquired = await reserve(...args);
+          getDb().query("DELETE FROM automation_child_runs WHERE id=?").run(run.id);
+          return acquired;
+        });
+      }
       if (stage === "pruned")
         plan.mockImplementationOnce(async () => {
           // Visible retention drops the execution row and keeps the conversation.
@@ -1154,13 +1210,26 @@ describe("admission follows execution identity through asynchronous boundaries",
         });
       expect(applyWorkControl(key, "owner", "resume", "!resume " + pauseId).resumed).toBe(true);
       await drain();
-      if (stage === "pruned") {
-        expect(getChildRun(run.id)).toBeFalsy();
-        expect(held()).toEqual({ state: "recorded", task: "ordinary-task", restart: null });
+      if (stage === "pruned" || stage === "old" || stage === "reservation") {
+        if (stage === "old") expect(getChildRun(run.id)?.status).toBe("closed");
+        else expect(getChildRun(run.id)).toBeFalsy();
         await drain();
-        expect(starts).not.toHaveBeenCalled();
+        await dispatch();
+        expect(events).toEqual(["ack", "ack"]);
+        expect(receipts).toHaveLength(1);
+        expect(starts).toHaveBeenCalledTimes(stage === "reservation" ? 1 : 0);
+        expect(dispatcher.startReservations.has(name)).toBe(false);
         expect(live.pendingMessages).toHaveLength(0);
+        expect(payload()).toBe(saved);
+        expect(held()).toEqual({ state: "recorded", task: "ordinary-task", restart: null });
         return;
+      }
+      if (stage === "capacity") {
+        expect(held()).toEqual({ state: "waiting", task: "ordinary-task", restart: null });
+        expect(dispatcher.startReservations.has(name)).toBe(false);
+        expect(live.pendingMessages).toHaveLength(0);
+        starts.mockClear();
+        await drain();
       }
       expect({ held: held(), ids: live.pendingMessages.map((m) => m.pendingId) }).toEqual({
         held: { state: "accepted", task: "ordinary-task", restart: null },
