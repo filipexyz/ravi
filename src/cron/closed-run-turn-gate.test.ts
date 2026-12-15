@@ -742,14 +742,15 @@ describe("admission follows execution identity through asynchronous boundaries",
     expect(starts.mock.calls[0]![1].taskBarrierTaskId).toBe("active-task");
   });
 
-  it("a closure during app hooks returns the held note to the visible conversation", async () => {
+  it("a closure during app hooks leaves the human note outside the job throughout", async () => {
     const run = fixture("held-contact", true);
     const { dispatcher, starts } = observeStarts();
     const hooks = await import("../apps/hooks/prompt-preamble.js");
     spyOn(hooks, "appPromptHooksOn").mockReturnValue(true);
-    dispatcher.heldSkipTurnMessages.set(run.childSessionName, ["note"]);
+    dispatcher.heldSkipTurnMessages.set(run.childSessionName, ["independent-human-note"]);
     const hook = spyOn(hooks, "withAppPromptHooks").mockImplementation(async (prompt) => {
-      expect(dispatcher.heldSkipTurnMessages.has(run.childSessionName)).toBe(false);
+      expect(dispatcher.heldSkipTurnMessages.get(run.childSessionName)).toEqual(["independent-human-note"]);
+      expect(prompt._runtimePrompt ?? prompt.prompt).not.toContain("independent-human-note");
       await closeChildRun(run, null);
       return prompt;
     });
@@ -760,7 +761,7 @@ describe("admission follows execution identity through asynchronous boundaries",
     });
     expect(hook).toHaveBeenCalled();
     expect(starts).not.toHaveBeenCalled();
-    expect(dispatcher.heldSkipTurnMessages.get(run.childSessionName)).toEqual(["note"]);
+    expect(dispatcher.heldSkipTurnMessages.get(run.childSessionName)).toEqual(["independent-human-note"]);
   });
 
   async function mixedContactWake(
@@ -1207,6 +1208,7 @@ describe("admission follows execution identity through asynchronous boundaries",
               backgroundLimit: 0,
               queuePosition: null,
               occupants: [],
+              largestConsumer: null,
             });
           const acquired = await reserve(...args);
           getDb().query("DELETE FROM automation_child_runs WHERE id=?").run(run.id);
