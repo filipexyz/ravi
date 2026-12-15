@@ -795,12 +795,17 @@ describe("admission follows execution identity through asynchronous boundaries",
       handlePrompt: (target, prompt) => dispatcher.handlePrompt(target, prompt),
       startCapacityRetryDelaysMs: [1],
     });
-    const dispatch = () =>
+    const dispatch = (payload: Parameters<typeof dispatcher.handlePrompt>[1] = wake, seq = 1) =>
       (
         subscription as unknown as {
-          dispatchPrompt: (name: string, payload: typeof wake, msg: unknown) => Promise<void>;
+          dispatchPrompt: (
+            name: string,
+            payload: Parameters<typeof dispatcher.handlePrompt>[1],
+            msg: unknown,
+          ) => Promise<void>;
         }
-      ).dispatchPrompt(name, structuredClone(wake), {
+      ).dispatchPrompt(name, structuredClone(payload), {
+        info: { stream: "synthetic", streamSequence: seq, timestampNanos: seq },
         subject: "ravi.session." + name + ".prompt",
         ack: () => events.push("ack"),
         nak: () => events.push("nak"),
@@ -905,6 +910,71 @@ describe("admission follows execution identity through asynchronous boundaries",
     );
   }
 
+  it("NAK, another contact drains the stash, then the same restart cannot deliver it again", async () => {
+    const { run, dispatcher, name, contact, dispatch, events, ids, wake } = await mixedContactWake("interleaved");
+    dispatcher.stashedMessages.set(name, [contact]);
+    const [other] = capture(dispatcher, "another-epoch");
+    dispatcher.stashedMessages.clear();
+    const launcher = await import("../runtime/session-launcher.js");
+    spyOn(launcher, "startRuntimeSession").mockResolvedValue(undefined);
+    const start = dispatcher.startStreamingSession.bind(dispatcher);
+    const live = busyRunSession({ sessionKey: run.childSessionKey, pendingMessages: [], turnActive: false });
+    const starts = spyOn(dispatcher, "startStreamingSession")
+      .mockImplementation(async (_name, prompt) => {
+        if (!prompt._resumeStashedMessages) live.pendingMessages.push(createQueuedRuntimeUserMessage(prompt));
+        dispatcher.streamingSessions.set(name, live);
+      })
+      .mockImplementationOnce(async (...args) => {
+        const pending = start(...args);
+        await closeChildRun(run, null);
+        await pending;
+      })
+      .mockRejectedValueOnce(new Error("before adapter admission"));
+    await dispatch();
+    expect(events).toEqual(["nak"]);
+    expect(ids()).toEqual([contact.pendingId]);
+    await dispatch({ prompt: "another arrival", source: person, deliveryBarrier: "after_response" }, 2);
+    expect(events).toEqual(["nak", "ack"]);
+    expect(starts).toHaveBeenCalledTimes(3);
+    const second = live.pendingMessages[0]!;
+    expect(second.pendingId).toBeTruthy();
+    const { createRuntimeMessageGenerator } = await import("../runtime/delivery-queue.js");
+    const generator = createRuntimeMessageGenerator({
+      sessionName: name,
+      session: live,
+      stashedMessages: dispatcher.stashedMessages,
+      traceTurnStart: async () => undefined,
+    });
+    const pull = await generator.next();
+    expect(pull.done).toBe(false);
+    const output = JSON.stringify(pull.value);
+    expect(output).toContain("saved contact");
+    expect(output).toContain("another arrival");
+    expect(output).not.toContain("obsolete job");
+    expect(output).not.toContain("Continue de onde parou");
+    expect(live.currentTurnPendingIds).toEqual([contact.pendingId, second.pendingId]);
+    for (const atom of live.pendingMessages) expect(atom.launchPrompt?._automationChildRunId).toBeUndefined();
+    live.done = true;
+    live.onTurnComplete?.();
+    expect((await generator.next()).done).toBe(true);
+    live.done = false;
+    live.turnActive = false;
+    expect(live.pendingMessages).toHaveLength(0);
+    expect(ids()).toEqual([]);
+    await dispatch();
+    expect(events).toEqual(["nak", "ack", "ack"]);
+    expect(starts).toHaveBeenCalledTimes(3);
+    expect(live.pendingMessages).toHaveLength(0);
+    expect(ids()).toEqual([]);
+    // A later capture of the same logical input has a different receipt scope.
+    await dispatch(
+      { ...wake, _daemonRestartResume: { ...wake._daemonRestartResume!, restartEpoch: other!.restartEpoch } },
+      3,
+    );
+    expect(live.pendingMessages.map((m) => m.pendingId)).toEqual([contact.pendingId]);
+    expect(events).toEqual(["nak", "ack", "ack", "ack"]);
+  });
+
   for (const duringRelease of [false, true]) {
     it("mixed after_task releases only the contact, close during release planning=" + duringRelease, async () => {
       const { run, dispatcher, name, contact, wake, dispatch, events, ids } = await mixedContactWake(
@@ -941,6 +1011,147 @@ describe("admission follows execution identity through asynchronous boundaries",
       expect(ids()).toEqual([contact.pendingId]);
       expect(dispatcher.deferredAfterTaskStarts.has(name)).toBe(false);
       expect(getChildRun(run.id)?.status).toBe("closed");
+    });
+  }
+
+  for (const withContact of [true, false]) {
+    it(
+      "closure during model replacement releases the slot and preserves only eligible contacts, contact=" + withContact,
+      async () => {
+        const { run, dispatcher, name, contact, dispatch, events, ids } = await mixedContactWake("model-swap");
+        const live = busyRunSession({
+          sessionKey: run.childSessionKey,
+          currentModel: "old-model",
+          turnActive: false,
+          pendingMessages: [],
+        });
+        dispatcher.streamingSessions.set(name, live);
+        const release = dispatcher as unknown as {
+          releaseRuntimeSessionSlot(name: string, options: { drainPendingStarts?: boolean }): boolean;
+        };
+        const change = spyOn(dispatcher, "applySessionModelChange").mockImplementation(
+          async (target, _model, options) => {
+            expect(target).toBe(name);
+            expect(options?.drainReleasedSlot).toBe(false);
+            await closeChildRun(run, null);
+            expect(release.releaseRuntimeSessionSlot(name, { drainPendingStarts: options?.drainReleasedSlot })).toBe(
+              true,
+            );
+            return "restart-next-turn" as const;
+          },
+        );
+        const starts = spyOn(dispatcher, "startStreamingSession").mockImplementation(async () => {
+          events.push("accepted");
+        });
+        const next = mock(() => {});
+        if (withContact) {
+          await dispatch();
+        } else {
+          // Exercise a pre-existing waiter. Current capacity refusals return to transport.
+          dispatcher.pendingStarts.push({
+            sessionName: "other-owner",
+            prompt: { prompt: "other" },
+            resolve: next,
+            reject: () => {},
+          });
+          await dispatcher.handlePrompt(name, {
+            prompt: "finished job",
+            _automationChildRunId: run.id,
+            _jobOutcome: { jobId: "finished", status: "succeeded" },
+          });
+        }
+        expect(change).toHaveBeenCalledTimes(1);
+        expect(getChildRun(run.id)?.status).toBe("closed");
+        expect(dispatcher.streamingSessions.has(name)).toBe(false);
+        if (withContact) {
+          expect(events).toEqual(["accepted", "ack"]);
+          expect(starts).toHaveBeenCalledTimes(1);
+          const prompt = starts.mock.calls[0]![1];
+          expect(prompt.source?.contactId).toBe(person.contactId);
+          expect(prompt._automationChildRunId).toBeUndefined();
+          expect(prompt._daemonRestartResume?.pendingOnly).toBe(true);
+          expect(prompt.prompt).not.toContain("obsolete job");
+          expect(ids()).toEqual([contact.pendingId]);
+        } else {
+          expect(starts).not.toHaveBeenCalled();
+          expect(next).toHaveBeenCalledTimes(1);
+          expect(dispatcher.pendingStarts).toHaveLength(0);
+          expect([...dispatcher.startReservations]).toEqual(["other-owner"]);
+        }
+      },
+    );
+  }
+
+  for (const outcome of ["error", "capacity", "renamed"] as const) {
+    it("a contact behind a plain job has a retry owner after successor failure, outcome=" + outcome, async () => {
+      const run = fixture("plain-job", true);
+      const dispatcher = createDispatcher();
+      const name = run.childSessionName;
+      const producer = {
+        prompt: "closed job",
+        _automationChildRunId: run.id,
+        _jobOutcome: { jobId: "plain", status: "succeeded" as const },
+      };
+      const { RuntimeStartCapacityError } = await import("../runtime/start-admission.js");
+      const failure =
+        outcome === "capacity"
+          ? new RuntimeStartCapacityError({
+              lane: "interactive",
+              reason: "concurrency_limit",
+              active: 1,
+              reserved: 0,
+              max: 1,
+              backgroundLimit: 0,
+              queuePosition: null,
+              occupants: [],
+              largestConsumer: null,
+            })
+          : new Error("synthetic failure before handoff");
+      const launcher = await import("../runtime/session-launcher.js");
+      const provider = spyOn(launcher, "startRuntimeSession").mockResolvedValue(undefined);
+      const pool = dispatcher as unknown as {
+        reserveRuntimeSessionStart(name: string, prompt: typeof producer): Promise<boolean>;
+      };
+      const reserve = pool.reserveRuntimeSessionStart.bind(pool);
+      let pendingId: string | undefined;
+      spyOn(pool, "reserveRuntimeSessionStart").mockImplementationOnce(async (...args) => {
+        const reserved = await reserve(...args);
+        await dispatcher.handlePrompt(name, { prompt: "new arrival", source: person });
+        pendingId = dispatcher.stashedMessages.get(name)?.[0]?.pendingId;
+        await closeChildRun(run, null);
+        return reserved;
+      });
+      const original = dispatcher.startStreamingSession.bind(dispatcher);
+      const attempts = spyOn(dispatcher, "startStreamingSession")
+        .mockResolvedValue(undefined)
+        .mockImplementationOnce(original)
+        .mockRejectedValueOnce(failure);
+      await expect(dispatcher.handlePrompt(name, producer)).rejects.toBe(failure);
+      expect(pendingId).toBeTruthy();
+      expect(attempts).toHaveBeenCalledTimes(2);
+      expect(dispatcher.startReservations.has(name)).toBe(false);
+      expect(getChildRun(run.id)?.status).toBe("closed");
+      // Even a transport redelivery of this ordinary job has no restart epoch.
+      await dispatcher.handlePrompt(name, producer);
+      expect(attempts).toHaveBeenCalledTimes(2);
+      if (outcome === "renamed") {
+        renameSessionName(run.childSessionKey, "old-name");
+        const next = fixture("next-owner", true);
+        renameSessionName(next.childSessionKey, name);
+      }
+      dispatcher.reclaimNonServingRuntimeSessions();
+      await Promise.resolve();
+      dispatcher.reclaimNonServingRuntimeSessions();
+      expect(provider).not.toHaveBeenCalled();
+      expect(attempts).toHaveBeenCalledTimes(outcome === "renamed" ? 2 : 3);
+      if (outcome !== "renamed") {
+        const retry = attempts.mock.calls[2]![1];
+        expect(retry.prompt).toContain("new arrival");
+        expect(retry.prompt).not.toContain("closed job");
+        expect(retry._automationChildRunId).toBeUndefined();
+        expect(retry.source?.contactId).toBe(person.contactId);
+        expect(dispatcher.stashedMessages.get(name)?.map((m) => m.pendingId)).toEqual([pendingId]);
+      }
     });
   }
 
