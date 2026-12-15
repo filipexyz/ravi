@@ -25,7 +25,13 @@ import {
   type BootstrapState,
 } from "./start-admission-inbox.js";
 import { configStore } from "../config-store.js";
-import { acceptsRunInput, humanInput, runAtKey, restartRunAllowed } from "../automation/run-admission.js";
+import {
+  acceptsRunInput,
+  hasClosedRunContacts,
+  humanInput,
+  runAtKey,
+  restartRunAllowed,
+} from "../automation/run-admission.js";
 import { interceptOwnerClaimPrompt } from "./owner-claim-intake.js";
 import { DecisionDispatchRejectedError } from "../decisions/model.js";
 import {
@@ -127,6 +133,7 @@ import { triggerAuthorityLendsOwner, triggerOwnSessionAdmitsPrompt } from "../tr
 import { normalizePromptTaskBarrierTaskId } from "./host-env.js";
 import {
   CRASH_RECOVERY_RESTART_RESUME_MODE_METADATA_KEY,
+  buildDaemonRestartResumePrompt,
   captureRestartTurnAuthority,
   DAEMON_RESTART_INTERRUPTED_ATTEMPT_METADATA_KEY,
   RESTART_TURN_AUTHORITY_METADATA_KEY,
@@ -207,6 +214,26 @@ import {
 } from "./session-pool.js";
 
 const log = logger.child("runtime:session-dispatcher");
+
+function narrowClosedRestart(key: string, prompt: RuntimeLaunchPrompt) {
+  const wake = prompt._daemonRestartResume;
+  if (
+    !wake ||
+    wake.sessionKey !== key ||
+    wake.noticeOnly ||
+    (!prompt._automationChildRunId &&
+      (wake.pendingOnly ||
+        dbGetDaemonRestartSessionSnapshot(wake.restartEpoch, key)?.metadata?.humanContinuation === true)) ||
+    !hasClosedRunContacts(key, wake.restartEpoch, prompt._automationChildRunId)
+  )
+    return prompt;
+  return buildDaemonRestartResumePrompt({
+    restartEpoch: wake.restartEpoch,
+    reason: "automation_child_run_closed",
+    sessionKey: key,
+    mode: "pending_only",
+  });
+}
 
 function admitAutomationInput(
   sessionKey: string,
@@ -1380,15 +1407,16 @@ export class RuntimeSessionDispatcher {
 
   async handlePrompt(sessionName: string, prompt: RuntimeLaunchPrompt, supplement?: string): Promise<void> {
     const key = sessionKeyForWork(sessionName);
-    if (!admitAutomationInput(key, prompt, "intake")) return;
-    const run = runAtKey(key);
-    if (run?.status === "open" && !humanInput(prompt)) prompt = { ...prompt, _automationChildRunId: run.id };
     // Only the dispatcher can attest inheritance. Clear producer claims before
     // debounce or intake. Trusted queued retries keep their original classification.
     if (prompt._inheritedTaskBarrierTaskId !== undefined) {
       prompt = { ...prompt };
       delete prompt._inheritedTaskBarrierTaskId;
     }
+    prompt = narrowClosedRestart(key, prompt);
+    if (!admitAutomationInput(key, prompt, "intake")) return;
+    const run = runAtKey(key);
+    if (run?.status === "open" && !humanInput(prompt)) prompt = { ...prompt, _automationChildRunId: run.id };
     if (supplement)
       prompt = {
         ...prompt,
@@ -1631,6 +1659,7 @@ export class RuntimeSessionDispatcher {
     deferredRestartMessages?: RuntimeUserMessage[],
   ): Promise<void> {
     const admissionKey = sessionKeyOverride ?? sessionKeyForWork(sessionName);
+    prompt = narrowClosedRestart(admissionKey, prompt);
     if (!admitAutomationInput(admissionKey, prompt, "immediate")) return;
     if (!prompt._automationChildRunId && !humanInput(prompt)) {
       const run = runAtKey(admissionKey);
@@ -1775,7 +1804,10 @@ export class RuntimeSessionDispatcher {
         // apps answered, so a runtime replaced while they ran is the one that counts.
         continuity: () => appHookContinuityOf(this.streamingSessions.get(sessionName)),
       });
-      if (!acceptsRunInput(sessionKeyForWork(sessionName), prompt)) return;
+      if (!acceptsRunInput(sessionKeyForWork(sessionName), prompt)) {
+        restoreConsumedNotes();
+        return;
+      }
       existing = this.streamingSessions.get(sessionName);
     }
     prompt[bootstrapBinding]?.validate?.();
@@ -2773,6 +2805,7 @@ export class RuntimeSessionDispatcher {
     prompt: RuntimeLaunchPrompt,
     options: { retainReleasedSlot?: boolean; credentialResume?: boolean } = {},
   ): Promise<void> {
+    const launchKey = sessionKeyForWork(sessionName);
     this.pendingStartSessions.add(sessionName);
     let reserved = false;
     const expired: RuntimeUserMessage[] = [];
@@ -2903,6 +2936,30 @@ export class RuntimeSessionDispatcher {
         this.releaseRuntimeSessionStartReservation(sessionName);
       }
       if (expired.length) await this.notifyCredentialExpiry(sessionName, expired);
+      // A close during reservation or broker resolution can leave a person's
+      // accepted follow-up behind the discarded producer. Release ownership first.
+      if (
+        reserved &&
+        !this.streamingSessions.has(sessionName) &&
+        !this.pendingStartSessions.has(sessionName) &&
+        !this.startingSessions.has(sessionName) &&
+        !this.credentialWaiter.has(sessionName) &&
+        this.stashedMessages.has(sessionName) &&
+        launchKey === sessionKeyForWork(sessionName) &&
+        !acceptsRunInput(launchKey, prompt)
+      ) {
+        const run = runAtKey(launchKey);
+        if (run?.status === "closed" && run.surface !== "headless") {
+          const contacts = this.stashedMessages
+            .get(sessionName)!
+            .filter((m) => humanInput(m.launchPrompt) && isCurrentBootstrapInput(m));
+          const successor = buildStashedRestartPrompt(contacts);
+          if (successor && humanInput(successor)) {
+            this.stashedMessages.set(sessionName, contacts);
+            await this.startStreamingSession(sessionName, successor);
+          }
+        }
+      }
     }
   }
 

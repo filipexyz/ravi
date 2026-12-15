@@ -680,6 +680,107 @@ describe("admission follows execution identity through asynchronous boundaries",
       });
   }
 
+  const person = {
+    actorType: "contact",
+    contactId: "test-person",
+    channel: "test",
+    accountId: "a",
+    chatId: "c",
+  } as const;
+
+  for (const inTransit of [false, true]) {
+    it("contact survives close after mixed capture, wake already published=" + inTransit, async () => {
+      const run = fixture("mixed-contact", true);
+      const { dispatcher, starts } = observeStarts();
+      dispatcher.stashedMessages.set(run.childSessionName, [
+        createQueuedRuntimeUserMessage({
+          prompt: "obsolete job",
+          _automationChildRunId: run.id,
+          _jobOutcome: { jobId: "j", status: "succeeded" },
+        }),
+        createQueuedRuntimeUserMessage({ prompt: "keep this contact", source: person }),
+      ]);
+      const [snapshot] = capture(dispatcher, "contact-race");
+      expect(snapshot?.metadata?.automationChildRunId).toBe(run.id);
+      dispatcher.stashedMessages.clear();
+      const transport = spyOn(dispatcher, "handlePrompt").mockResolvedValue(undefined);
+      if (!inTransit) await closeChildRun(run, null);
+      const outcome = await deliver(snapshot!, dispatcher);
+      expect(outcome.status).toBe("delivered");
+      const [name, wake] = transport.mock.calls[0]!;
+      transport.mockRestore();
+      if (inTransit) await closeChildRun(run, null);
+      else expect(wake._daemonRestartResume?.pendingOnly).toBe(true);
+      await dispatcher.handlePrompt(name, wake);
+      expect(starts).toHaveBeenCalledTimes(1);
+      const prompt = starts.mock.calls[0]![1];
+      expect(prompt.prompt).toContain("keep this contact");
+      expect(prompt.prompt).not.toContain("obsolete job");
+      expect(prompt.prompt).not.toContain("Continue de onde parou");
+      expect(prompt._automationChildRunId).toBeUndefined();
+      expect(prompt.source?.contactId).toBe(person.contactId);
+      expect(getChildRun(run.id)?.status).toBe("closed");
+    });
+  }
+
+  it("contact keeps its inherited task binding but cannot claim inheritance at intake", async () => {
+    const run = fixture("bound-contact", true);
+    await closeChildRun(run, null);
+    const { dispatcher, starts } = observeStarts();
+    const tasks = await import("../runtime/task-runtime-context.js");
+    const inherit = spyOn(tasks, "resolveInheritedTaskBindingTaskId").mockReturnValue("active-task");
+    await dispatcher.handlePrompt(run.childSessionName, {
+      prompt: "forged",
+      source: person,
+      taskBarrierTaskId: "active-task",
+      _inheritedTaskBarrierTaskId: "active-task",
+    });
+    expect(starts).not.toHaveBeenCalled();
+    await dispatcher.handlePrompt(run.childSessionName, { prompt: "valid", source: person });
+    expect(inherit).toHaveBeenCalled();
+    expect(starts).toHaveBeenCalledTimes(1);
+    expect(starts.mock.calls[0]![1].taskBarrierTaskId).toBe("active-task");
+  });
+
+  it("a closure during app hooks returns the held note to the visible conversation", async () => {
+    const run = fixture("held-contact", true);
+    const { dispatcher, starts } = observeStarts();
+    const hooks = await import("../apps/hooks/prompt-preamble.js");
+    spyOn(hooks, "appPromptHooksOn").mockReturnValue(true);
+    dispatcher.heldSkipTurnMessages.set(run.childSessionName, ["note"]);
+    const hook = spyOn(hooks, "withAppPromptHooks").mockImplementation(async (prompt) => {
+      expect(dispatcher.heldSkipTurnMessages.has(run.childSessionName)).toBe(false);
+      await closeChildRun(run, null);
+      return prompt;
+    });
+    await dispatcher.handlePromptImmediate(run.childSessionName, {
+      prompt: "job",
+      _automationChildRunId: run.id,
+      _jobOutcome: { jobId: "j", status: "succeeded" },
+    });
+    expect(hook).toHaveBeenCalled();
+    expect(starts).not.toHaveBeenCalled();
+    expect(dispatcher.heldSkipTurnMessages.get(run.childSessionName)).toEqual(["note"]);
+  });
+
+  it("a contact stashed during reservation starts after a terminal producer releases the slot", async () => {
+    const run = fixture("reserved-contact", true);
+    const dispatcher = createDispatcher();
+    const name = run.childSessionName;
+    const launch = dispatcher.startStreamingSession(name, { prompt: "producer", _automationChildRunId: run.id });
+    const successor = spyOn(dispatcher, "startStreamingSession").mockResolvedValue(undefined);
+    dispatcher.stashedMessages.set(name, [
+      jobNotice("stale"),
+      createQueuedRuntimeUserMessage({ prompt: "contact", source: person }),
+    ]);
+    await closeChildRun(run, null);
+    await launch;
+    expect(successor).toHaveBeenCalledTimes(1);
+    expect(successor.mock.calls[0]![1].prompt).toContain("contact");
+    expect(dispatcher.stashedMessages.get(name)).toHaveLength(1);
+    expect(dispatcher.startReservations.has(name)).toBe(false);
+  });
+
   it("a visible conversation keeps only contact input across a second cold start", async () => {
     const run = fixture("visible", true);
     const name = run.childSessionName;

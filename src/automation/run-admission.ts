@@ -1,4 +1,4 @@
-import { dbGetDaemonRestartSessionSnapshot, getDb } from "../router/router-db.js";
+import { dbGetDaemonRestartPendingMessages, dbGetDaemonRestartSessionSnapshot, getDb } from "../router/router-db.js";
 import type { RuntimeLaunchPrompt } from "../runtime/message-types.js";
 import { classifyTurnProvenance } from "../runtime/turn-provenance.js";
 
@@ -22,7 +22,13 @@ export function humanInput(prompt?: Partial<RuntimeLaunchPrompt>) {
     !prompt._automationChildRunId &&
     !prompt._jobOutcome &&
     !prompt._daemonRestartResume &&
-    classifyTurnProvenance({ prompt, source: prompt.source }).origin === "human"
+    classifyTurnProvenance({
+      prompt:
+        prompt.taskBarrierTaskId && prompt.taskBarrierTaskId === prompt._inheritedTaskBarrierTaskId
+          ? { ...prompt, taskBarrierTaskId: undefined }
+          : prompt,
+      source: prompt.source,
+    }).origin === "human"
   );
 }
 
@@ -32,6 +38,19 @@ export function restartRunAllowed(key: string, metadata?: Record<string, unknown
   if (expected !== undefined) return run?.id === expected && run.status === "open";
   if (!run) return !missingHeadless(key);
   return run.status === "open" || (run.surface !== "headless" && metadata?.humanContinuation === true);
+}
+
+// The producer can close after capture or even after publication. Only a durable
+// contact atom, on the same visible execution, can justify a pending-only drain.
+export function hasClosedRunContacts(key: string, epoch: string, expected?: unknown) {
+  const run = runAtKey(key);
+  if (!run || run.status !== "closed" || run.surface === "headless" || (expected !== undefined && expected !== run.id))
+    return false;
+  const stored = dbGetDaemonRestartSessionSnapshot(epoch, key)?.metadata?.automationChildRunId;
+  if (stored !== undefined && stored !== run.id) return false;
+  return dbGetDaemonRestartPendingMessages(epoch, key).some((atom) =>
+    humanInput((atom as { launchPrompt?: RuntimeLaunchPrompt } | null)?.launchPrompt),
+  );
 }
 
 export function acceptsRunInput(key: string, prompt?: Partial<RuntimeLaunchPrompt>): boolean {
@@ -51,6 +70,9 @@ export function acceptsRunInput(key: string, prompt?: Partial<RuntimeLaunchPromp
   // A visible session can outlive its automation. Never infer a human
   // continuation from a delivery address or a restart prompt alone.
   if (restart)
-    return dbGetDaemonRestartSessionSnapshot(restart.restartEpoch, key)?.metadata?.humanContinuation === true;
+    return (
+      dbGetDaemonRestartSessionSnapshot(restart.restartEpoch, key)?.metadata?.humanContinuation === true ||
+      (restart.pendingOnly === true && hasClosedRunContacts(key, restart.restartEpoch))
+    );
   return humanInput(prompt);
 }

@@ -49,7 +49,7 @@ import { shouldUseTurnScopedAuthorityForPrompt } from "./runtime-request-context
 import { buildRuntimeStartRequest, resolveRuntimePromptSource } from "./runtime-request-builder.js";
 import { resolveRuntimeSession, resolveRuntimeSessionIdentity } from "./session-resolver.js";
 import { markRuntimeTaskAcceptedForPrompt, resolveRuntimeForPrompt } from "./task-runtime-context.js";
-import { updateRuntimeLiveState } from "./live-state.js";
+import { markRuntimeLiveIdle, updateRuntimeLiveState } from "./live-state.js";
 import { applyProviderModelRule } from "./model-catalog.js";
 import { ensureObserverBindingsForSession } from "./observation-plane.js";
 import {
@@ -565,7 +565,10 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
       scheduleWorkSuccessors(dbSessionKey, pending);
       streamingSession.pendingMessages = [];
       streamingSession.done = true;
-      if (streamingSessions.get(sessionName) === streamingSession) streamingSessions.delete(sessionName);
+      if (streamingSessions.get(sessionName) === streamingSession) {
+        markRuntimeLiveIdle(sessionName);
+        streamingSessions.delete(sessionName);
+      }
       runtimeTree?.release("runtime_start_failed");
       await abandonRuntimeStartAttempt(
         runtimeCredentialAttempt,
