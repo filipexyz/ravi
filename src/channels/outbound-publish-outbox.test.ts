@@ -24,7 +24,11 @@ import {
   getChannelOutboundFinalFailure,
   recordChannelOutboundFinalFailure,
 } from "./outbound-receipts.js";
-import { CHANNEL_OUTBOUND_MAX_AGE_MS, type ChannelOutboundJob } from "./outbound-stream.js";
+import {
+  CHANNEL_OUTBOUND_MAX_AGE_MS,
+  channelOutboundRequestFingerprint,
+  type ChannelOutboundJob,
+} from "./outbound-stream.js";
 import {
   createFailureNotice,
   publishFailureNotice,
@@ -32,7 +36,8 @@ import {
   trackFailureRecovery,
 } from "../runtime/failure-notice.js";
 import { formatUserFacingTurnFailure } from "../runtime/public-failure.js";
-import { closeRouterDb, getDb } from "../router/router-db.js";
+import { openStateDatabase } from "../db/state-boundary.js";
+import { closeRouterDb, getDb, getRaviDbPath } from "../router/router-db.js";
 
 let stateDir: string | null = null;
 
@@ -808,6 +813,104 @@ describe("channel outbound publish outbox coalescing", () => {
         expect(getChannelOutboundPublishJob("next")?.supersededBy).toBeUndefined();
       });
     }
+  }
+
+  for (const writer of ["separate connection", "receipt store", "active claim"] as const) {
+    it(`rechecks an ineligible due candidate after the backlog scan (${writer})`, async () => {
+      const release = writer !== "active claim";
+      const outbox = sqliteChannelOutboundPublishOutboxStore;
+      const receipts = sqliteChannelOutboundReceiptStore;
+      const copy = makeJob("copy", "copy", { text: unavailableText });
+      const kept = makeJob("kept", "kept", { text: unavailableText });
+      saveChannelOutboundPublishJob(copy, 1000);
+      saveChannelOutboundPublishJob(kept, 1001);
+      const claim = {
+        idempotencyKey: "copy",
+        requestFingerprint: channelOutboundRequestFingerprint(copy),
+        owner: "other-runner",
+      };
+      const acquired = receipts.claim({
+        ...claim,
+        jobId: copy.jobId,
+        requestId: copy.request.requestId,
+        sessionName: copy.request.origin.sessionName,
+        provider: "slack",
+        now: 1050,
+        leaseMs: 5000,
+      });
+      expect(acquired.status).toBe("acquired");
+      expect(outbox.canCoalesce(copy)).toBe(false);
+
+      const queued: ChannelOutboundJob[] = [];
+      const calls: string[] = [];
+      let scans = 0;
+      const result = await reconcileDueChannelOutboundPublishes({
+        store: {
+          ...outbox,
+          listPendingNoticeCandidates(scope) {
+            // Interleave the release after due selection and before reading the backlog.
+            scans++;
+            if (writer === "separate connection") {
+              // Commit the same conditional write as releaseClaim from another SQLite connection.
+              const other = openStateDatabase(getRaviDbPath());
+              try {
+                const update = other
+                  .prepare(
+                    `UPDATE channel_outbound_receipts
+                     SET claim_expires_at = 1100, last_error_phase = 'send', last_error_message = 'retry',
+                         last_error_at = 1100, updated_at = 1100
+                     WHERE idempotency_key = ? AND request_fingerprint = ?
+                       AND state = 'claimed' AND claim_owner = ?`,
+                  )
+                  .run(claim.idempotencyKey, claim.requestFingerprint, claim.owner);
+                expect(update.changes).toBe(1);
+              } finally {
+                other.close();
+              }
+            } else if (writer === "receipt store") {
+              receipts.releaseClaim({ ...claim, error: "retry", releasedAt: 1100 });
+            }
+            expect(outbox.canCoalesce(copy)).toBe(release);
+            return outbox.listPendingNoticeCandidates(scope);
+          },
+        },
+        limit: 2,
+        now: () => 1100,
+        publisher: async (job) => {
+          queued.push(job);
+        },
+        emitEvent: async () => {},
+      });
+      expect(scans).toBe(1);
+      expect(outbox.get("copy")?.supersededBy).toBe(release ? "kept" : undefined);
+      const consume = (job: ChannelOutboundJob) =>
+        processChannelOutboundJob(job, {
+          now: () => 1200,
+          deliveries: [
+            {
+              channelId: "slack",
+              supports: () => true,
+              deliverText: async ({ emitId = "missing" }) => {
+                calls.push(emitId);
+                return { provider: "slack", messageId: "msg-" + emitId, platformMessageId: "ts-" + emitId };
+              },
+            },
+          ],
+          knowledgeGuard: () => null,
+          persistDeliveredMessage: () => ({}),
+          recordDeliveryTrace: () => null,
+          flushNats: async () => {},
+          emitEvent: async () => {},
+        });
+      const statuses: string[] = [];
+      for (const job of queued) statuses.push((await consume(job)).disposition);
+      expect(calls).toEqual(["kept"]);
+      expect(statuses).toEqual(release ? ["ack"] : ["nak", "ack"]);
+      expect(queued.map((job) => job.request.idempotencyKey)).toEqual(release ? ["kept"] : ["copy", "kept"]);
+      expect(result).toEqual({ attempted: 2, published: release ? 1 : 2, coalesced: release ? 1 : 0, failed: 0 });
+      expect((await consume(kept)).disposition).toBe("ack");
+      expect(calls).toEqual(["kept"]);
+    });
   }
 
   for (const batch of ["due", "backlog"] as const) {
