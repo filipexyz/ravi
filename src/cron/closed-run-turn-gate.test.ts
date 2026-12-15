@@ -1590,7 +1590,7 @@ describe("admission follows execution identity through asynchronous boundaries",
     spyOn(dispatcher, "startStreamingSession").mockResolvedValue(undefined);
     await closeChildRun(run, null);
     await dispatch();
-    const { restartContact } = await import("../runtime/message-types.js");
+    const messageTypes = await import("../runtime/message-types.js");
     const { commitRestartContacts } = await import("../automation/run-admission.js");
     const { createRuntimeMessageGenerator } = await import("../runtime/delivery-queue.js");
     const { applyWorkControl, holdPausedAtom, drainReleasedWork } = await import("../runtime/work-pause.js");
@@ -1604,7 +1604,7 @@ describe("admission follows execution identity through asynchronous boundaries",
     });
     const first = live.pendingMessages[0]!;
     expect(first.pendingId).toBe(contact.pendingId);
-    expect(first.launchPrompt?.[restartContact]).toBeDefined();
+    expect(first.launchPrompt?.[messageTypes.restartContact]).toBeDefined();
     const fresh = createQueuedRuntimeUserMessage({
       prompt: "fresh neighbor",
       source: person,
@@ -1620,7 +1620,10 @@ describe("admission follows execution identity through asynchronous boundaries",
       traceTurnStart: async ({ deliverableMessages }) => {
         if (++traces > 1) return undefined;
         expect(deliverableMessages.map((m) => m.pendingId)).toEqual([contact.pendingId, fresh.pendingId]);
-        commitRestartContacts([{ ...first, [restartContact]: { ...first[restartContact]! } }], key);
+        commitRestartContacts(
+          [{ ...first, [messageTypes.restartContact]: { ...first[messageTypes.restartContact]! } }],
+          key,
+        );
         return {
           turnId: "racing",
           startedAt: Date.now(),
