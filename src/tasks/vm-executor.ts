@@ -159,11 +159,10 @@ export async function dispatchVmAttempt(
       if (bindingFor(readReadyTask()) !== binding) throw new Error("VM attempt binding changed");
       // readReadyTask refuses a terminal task, and the receipt commits with the
       // terminal transition, so the attempt still has no receipt here.
-      db.query("UPDATE task_vm_attempts SET receipt=? WHERE task_id=? AND attempt_key=?").run(
-        JSON.stringify(receipt),
-        taskId,
-        key,
-      );
+      const recorded = db
+        .query("UPDATE task_vm_attempts SET receipt=? WHERE task_id=? AND attempt_key=? AND receipt IS NULL")
+        .run(JSON.stringify(receipt), taskId, key);
+      if (recorded.changes !== 1) throw new Error("VM receipt was not recorded for this attempt");
       finish(receipt);
       return receipt;
     })

@@ -178,7 +178,12 @@ A VM attempt or a pending or unacknowledged cloud start MUST refuse local
 dispatch and launch plans, checked again inside the writer transaction that
 records the assignment or plan. A VM attempt MUST refuse a cloud start claim
 inside the claim transaction, and a pending or unacknowledged cloud start MUST
-refuse a VM attempt. When a dependency completes and the dependent's launch
+refuse a VM attempt. On the local path, the executor check, the auto-resume of
+a blocked task and the assignment commit in one writer transaction: a refusal
+leaves a blocked task blocked, with its blocker reason, its previous assignment
+and no `task.resumed` event. A session materialized before that transaction may
+remain empty after a cross-process refusal; it never receives an assignment or
+a prompt. When a dependency completes and the dependent's launch
 plan meets this refusal, the plan stays armed and the completion still
 succeeds. No transport exception may select the local executor.
 
@@ -186,10 +191,11 @@ The VM pilot is an internal host capability for one independent default-profile
 task comparing a public version change. It MUST NOT be selected by task text,
 queue pressure or a channel: a VM request without host-supplied `authorize` and
 `transport` functions MUST fail with a clear error before any attempt is stored.
-A missing grant, an empty authority or destination, or a missing, expired or
-different verified requester MUST stop dispatch and result acceptance;
-revocation of the grant is reported by the host `authorize`. VM dispatch MUST
-refuse, each with its own named reason: a status other than open, a local
+A missing grant, an empty authority or destination, or a missing, expired,
+revoked or different verified requester MUST stop dispatch and result
+acceptance; revocation of the grant is reported by the host `authorize`. VM
+dispatch MUST refuse a terminal or archived task and, each with its own named
+reason: a status other than open, a local
 assignment, a launch plan, an open decision, a non-default profile, a parent,
 children, dependencies, dependents, a worktree, an assigned agent or session,
 and a pending or unacknowledged cloud start.
@@ -202,9 +208,11 @@ submission and use observation only after uncertainty. It MUST check the same
 task title, instructions, profile and worktree, requester, authority,
 destination and digest before accepting a bound receipt; bookkeeping such as
 `updatedAt` is not part of the binding. Terminal receipt and task transition
-MUST commit together. The pilot stores the outcome without waking a worker.
+MUST commit together, and the receipt is written only once per attempt. The pilot stores the outcome without waking a worker.
 
 Not part of this contract: a reconcile or abandon command for an uncertain VM
 attempt or an unacknowledged cloud run (an uncertain attempt blocks other
 executors until reconciled by hand), a production host for the VM pilot, and
-the requester identity on the terminal event. These are in the backlog.
+the requester identity on the terminal event, workflow node sync on the VM
+terminal transition, and treating an automatically abandoned cloud claim as
+still unconfirmed. These are in the backlog.

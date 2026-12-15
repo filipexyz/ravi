@@ -51,11 +51,13 @@
   dispatch, unavailable observation, changed request, changed requester,
   authority, destination and instructions, revocation, pause, invalid receipt,
   terminal failure and scoped grants.
-- "admission case N" tests violate exactly one refusal each (status, local
-  assignment, launch plan, open decision, parent, dependents, worktree,
-  assigned agent, assigned session, pending cloud claim, active and delivered
-  cloud runs); the child, dependency and non-default profile cases have their
-  own tests. An acknowledged cloud run admits the attempt.
+- "admission case N" tests each expect the named refusal of one predicate
+  (status, local assignment, launch plan, open decision, parent, dependents,
+  worktree, assigned agent, assigned session, active and delivered cloud runs);
+  the local assignment case also leaves the assignee fields set, so the named
+  message is what distinguishes it. The child, dependency, non-default profile,
+  archived task and pending cloud claim cases have their own tests. An
+  acknowledged cloud run admits the attempt.
 - "refuses a public diff with ..." tests cover each field of the projected
   diff; "accepts the boundary line" covers 1 and 1,000,000; empty or blank
   authority and destination are refused before submit.
@@ -67,4 +69,9 @@
   and the completion succeeds.
 - A bookkeeping touch of `updatedAt` keeps an uncertain attempt observable; VM
   input without host functions and an unknown executor fail with clear errors.
+- A blocked task with a reason and a previous assignment stays blocked, keeps
+  both and gets no `task.resumed` when a cloud claim lands while the new
+  session materializes (SQLite trigger); without competition it resumes once.
+- Receipts persist for changed, unchanged and failed outcomes and stay empty
+  when terminal acceptance is refused; a title edit after the claim is refused.
 - Assert no local assignment, worker session or prompt publication.

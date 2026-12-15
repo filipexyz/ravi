@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, expect, it } from "bun:test";
+import { afterEach, beforeEach, expect, it, spyOn } from "bun:test";
+import { nats } from "../nats.js";
 import { createContact } from "../contacts.js";
 import { AGENT_IDENTITY_AUTHORITY_MODE } from "../permissions/agent-identity-permissions-provider.js";
 import { runWithContext, type ToolContext } from "../cli/context.js";
@@ -12,10 +13,12 @@ import { dbClaimCloudTaskDispatch, dbRecordCloudTaskRun } from "../cloud-agents/
 import { setTaskSessionPromptPublisherForTests } from "./session-publisher.js";
 import {
   dbAddTaskDependency,
+  dbArchiveTask,
   dbCompleteTask,
   dbDecideTask,
   dbDispatchTask,
   dbGetTaskLaunchPlan,
+  dbListTaskEvents,
   dbSetTaskLaunchPlan,
   dbBlockTask,
   dbGetActiveAssignment,
@@ -530,4 +533,137 @@ it("refuses an unknown executor by name", async () => {
   await expect(dispatchTask(task.id, { executor: "cloud" } as unknown as VmDispatch)).rejects.toThrow(
     "Unknown task executor: cloud",
   );
+});
+
+function blockedWithPreviousWorker(reason: string) {
+  const { task } = fixture();
+  dbDispatchTask(task.id, { agentId: "tester", sessionName: "old-worker" });
+  dbBlockTask(task.id, { actor: "tester", message: reason });
+  return task;
+}
+
+it("keeps a blocked task blocked when a cloud claim lands while the new worker session materializes", async () => {
+  const task = blockedWithPreviousWorker("waiting on the vendor");
+  const before = dbGetActiveAssignment(task.id);
+  expect(dbGetTask(task.id)?.status).toBe("blocked");
+  // Another process claims the cloud start after the first local check.
+  dbClaimCloudTaskDispatch({
+    taskId: "ensure-schema",
+    agentId: "tester",
+    sessionName: "report",
+    project: "p",
+    installationId: "inst",
+    organizationId: null,
+  });
+  getDb().exec(`CREATE TRIGGER claim_cloud_on_session AFTER INSERT ON sessions BEGIN
+    INSERT OR IGNORE INTO cloud_agent_task_dispatches
+      (task_id, attempt, idempotency_key, state, agent_id, session_name, project, installation_id, organization_id, created_at, updated_at)
+      VALUES ('${task.id}', 1, 'race-key', 'pending', 'tester', 'report', 'p', 'inst', NULL, 0, 0);
+  END`);
+  await expect(dispatchTask(task.id, { agentId: "tester", sessionName: "new-worker" })).rejects.toThrow(
+    "Remote start pending",
+  );
+  const after = dbGetTask(task.id);
+  expect(after?.status).toBe("blocked");
+  expect(after?.blockerReason).toBe("waiting on the vendor");
+  expect(dbGetActiveAssignment(task.id)).toEqual(before);
+  expect(dbGetActiveAssignment(task.id)?.status).toBe("blocked");
+  expect(dbListTaskEvents(task.id).filter((e) => e.type === "task.resumed")).toHaveLength(0);
+  expect(publications).toBe(0);
+});
+
+it("resumes a blocked task exactly once when nothing competes for it", async () => {
+  const task = blockedWithPreviousWorker("waiting on the vendor");
+  const emitted: string[] = [];
+  const emit = spyOn(nats, "emit").mockImplementation(async (subject: string) => {
+    emitted.push(subject);
+  });
+  try {
+    const dispatched = await dispatchTask(task.id, { agentId: "tester", sessionName: "new-worker" });
+    expect(dispatched.assignment.sessionName).toBe("new-worker");
+    expect(dbGetTask(task.id)?.status).not.toBe("blocked");
+    expect(dbGetTask(task.id)?.blockerReason).toBeUndefined();
+    expect(dbListTaskEvents(task.id).filter((e) => e.type === "task.resumed")).toHaveLength(1);
+    expect(dbGetActiveAssignment(task.id)?.sessionName).toBe("new-worker");
+    expect(emitted.filter((subject) => subject === `ravi.task.${task.id}.event`).length).toBeGreaterThan(0);
+  } finally {
+    emit.mockRestore();
+  }
+});
+
+const storedReceipt = (taskId: string) =>
+  (
+    getDb().query("SELECT receipt FROM task_vm_attempts WHERE task_id=?").get(taskId) as {
+      receipt: string | null;
+    } | null
+  )?.receipt ?? null;
+
+for (const outcome of ["changed", "unchanged", "failed"] as const) {
+  it(`persists the ${outcome} receipt with the terminal transition`, async () => {
+    const { task, vm } = fixture();
+    if (outcome === "unchanged") vm.input = { ...vm.input, after: vm.input.before };
+    if (outcome !== "changed") {
+      const submit = vm.transport.submit;
+      vm.transport.submit = async (e) => ({ ...(await submit(e)), outcome });
+    }
+    const receipt = await dispatchTask(task.id, vm);
+    expect(JSON.parse(storedReceipt(task.id)!)).toEqual(receipt);
+    expect(dbGetTask(task.id)?.status).toBe(outcome === "failed" ? "failed" : "done");
+  });
+}
+
+it("leaves no receipt when the terminal acceptance is refused", async () => {
+  const { task, vm } = fixture();
+  const submit = vm.transport.submit;
+  vm.transport.submit = async (e) => {
+    const receipt = await submit(e);
+    dbBlockTask(task.id, { actor: "tester", message: "hold" });
+    return receipt;
+  };
+  await expect(dispatchTask(task.id, vm)).rejects.toThrow("status blocked");
+  expect(storedReceipt(task.id)).toBeNull();
+  expect(dbListTaskEvents(task.id).filter((e) => e.type === "task.done")).toHaveLength(0);
+});
+
+it("rejects a title edit after the claim with the same timestamp", async () => {
+  const { task, vm, checkNoWorker } = fixture();
+  const send = vm.transport.submit;
+  vm.transport.submit = async (e) => {
+    const receipt = await send(e);
+    getDb().query("UPDATE tasks SET title=? WHERE id=?").run("Different title", task.id);
+    return receipt;
+  };
+  await expect(dispatchTask(task.id, vm)).rejects.toThrow("binding");
+  expect(storedReceipt(task.id)).toBeNull();
+  checkNoWorker();
+});
+
+it("refuses an archived task before any submit", async () => {
+  const { task, vm, sent } = fixture();
+  dbArchiveTask(task.id, { actor: "tester", reason: "parked" });
+  await expect(dispatchTask(task.id, vm)).rejects.toThrow("archived");
+  expect(sent).toHaveLength(0);
+});
+
+it("truncates an unknown executor name in the error", async () => {
+  const { task } = fixture();
+  await expect(dispatchTask(task.id, { executor: "x".repeat(500) } as unknown as VmDispatch)).rejects.toThrow(
+    `Unknown task executor: ${"x".repeat(40)}`,
+  );
+  await dispatchTask(task.id, { executor: "x".repeat(500) } as unknown as VmDispatch).catch((error: Error) =>
+    expect(error.message.length).toBeLessThan(80),
+  );
+});
+
+it("does not finish the task when the attempt row disappeared before the receipt", async () => {
+  const { task, vm } = fixture();
+  const submit = vm.transport.submit;
+  vm.transport.submit = async (e) => {
+    const receipt = await submit(e);
+    // A manual reconciliation removed the attempt while the transport answered.
+    getDb().query("DELETE FROM task_vm_attempts WHERE task_id=?").run(task.id);
+    return receipt;
+  };
+  await expect(dispatchTask(task.id, vm)).rejects.toThrow("VM receipt was not recorded");
+  expect(dbGetTask(task.id)?.status).toBe("open");
 });

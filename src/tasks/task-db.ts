@@ -1927,14 +1927,11 @@ export function dbDispatchTask(
   input: DispatchTaskInput,
   options: {
     eventMessage?: string;
-    /** Runs first inside the writer transaction, e.g. to refuse a task delegated to another executor. */
-    guard?: () => void;
   } = {},
 ): { task: TaskRecord; assignment: TaskAssignment; event: TaskEvent } {
   ensureTaskSchema();
   return getDb()
     .transaction(() => {
-      options.guard?.();
       const db = getDb();
       const now = Date.now();
       const [worktreeMode, worktreePath, worktreeBranch] = worktreeToColumns(input.worktree);

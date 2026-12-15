@@ -3117,7 +3117,7 @@ export function dispatchTask(
 }>;
 export async function dispatchTask(taskId: string, input: DispatchTaskInput | VmDispatch) {
   if ("executor" in input) {
-    if (input.executor !== "vm") throw new Error(`Unknown task executor: ${String(input.executor)}`);
+    if (input.executor !== "vm") throw new Error(`Unknown task executor: ${String(input.executor).slice(0, 40)}`);
     const host = input as Partial<VmDispatch>;
     if (
       typeof host.authorize !== "function" ||
@@ -3161,52 +3161,60 @@ async function dispatchLocalTask(taskId: string, input: DispatchTaskInput) {
   // await, so no prompt can claim the session name in between.
   const resolvedInput = resolveDispatchTaskReportTarget(input);
   const prepared = prepareTaskDispatchContext(existingTask, resolvedInput, { materializeSession: true });
-  const resumeResult = dbAutoResumeBlockedTask(taskId, "dispatch", {
-    actor: input.assignedBy,
-    agentId: input.assignedByAgentId,
-    sessionName: input.assignedBySessionName,
-  });
-  const bootstrappedTask = resumeResult.resumed ? resumeResult.task : prepared.task;
+  // Executor check, auto-resume and assignment commit together: a remote claim
+  // that lands while the session materializes refuses the dispatch and leaves a
+  // blocked task blocked, with no task.resumed event.
   const { profile, agentId, sessionName, sessionCwd, worktree, taskDocPath, primaryArtifact } = prepared;
-  // Observed tasks use the checkpoint only as a silence window, so it defaults
-  // far above the old worker-nudge cadence unless the caller set one.
-  // A task created before it was observed carries the old 5 min default.
-  const observerStallIntervalMs =
-    taskProfileUsesObserver(profile) &&
-    typeof resolvedInput.checkpointIntervalMs !== "number" &&
-    resolveTaskCheckpointIntervalMs(bootstrappedTask.checkpointIntervalMs) === DEFAULT_TASK_CHECKPOINT_INTERVAL_MS
-      ? DEFAULT_TASK_OBSERVER_STALL_INTERVAL_MS
-      : undefined;
+  const { task, assignment, event, resumeResult } = getDb()
+    .transaction(() => {
+      assertLocalExecutor(taskId);
+      const resumeResult = dbAutoResumeBlockedTask(taskId, "dispatch", {
+        actor: input.assignedBy,
+        agentId: input.assignedByAgentId,
+        sessionName: input.assignedBySessionName,
+      });
+      const bootstrappedTask = resumeResult.resumed ? resumeResult.task : prepared.task;
+      // Observed tasks use the checkpoint only as a silence window, so it defaults
+      // far above the old worker-nudge cadence unless the caller set one.
+      // A task created before it was observed carries the old 5 min default.
+      const observerStallIntervalMs =
+        taskProfileUsesObserver(profile) &&
+        typeof resolvedInput.checkpointIntervalMs !== "number" &&
+        resolveTaskCheckpointIntervalMs(bootstrappedTask.checkpointIntervalMs) === DEFAULT_TASK_CHECKPOINT_INTERVAL_MS
+          ? DEFAULT_TASK_OBSERVER_STALL_INTERVAL_MS
+          : undefined;
 
-  const { task, assignment, event } = dbDispatchTask(
-    taskId,
-    {
-      ...resolvedInput,
-      ...(observerStallIntervalMs ? { checkpointIntervalMs: observerStallIntervalMs } : {}),
-      agentId,
-      sessionName,
-      ...(worktree ? { worktree } : {}),
-    },
-    {
-      eventMessage: buildTaskDispatchEventMessageForProfile(
-        bootstrappedTask,
+      const dispatched = dbDispatchTask(
+        taskId,
         {
           ...resolvedInput,
+          ...(observerStallIntervalMs ? { checkpointIntervalMs: observerStallIntervalMs } : {}),
           agentId,
           sessionName,
           ...(worktree ? { worktree } : {}),
         },
         {
-          effectiveCwd: sessionCwd,
-          ...(worktree ? { worktree } : {}),
-          taskDocPath,
-          taskProfile: profile,
-          primaryArtifact,
+          eventMessage: buildTaskDispatchEventMessageForProfile(
+            bootstrappedTask,
+            {
+              ...resolvedInput,
+              agentId,
+              sessionName,
+              ...(worktree ? { worktree } : {}),
+            },
+            {
+              effectiveCwd: sessionCwd,
+              ...(worktree ? { worktree } : {}),
+              taskDocPath,
+              taskProfile: profile,
+              primaryArtifact,
+            },
+          ),
         },
-      ),
-      guard: () => assertLocalExecutor(taskId),
-    },
-  );
+      );
+      return { ...dispatched, resumeResult };
+    })
+    .immediate();
   const taskProfile = resolveTaskProfileForTask(task);
   const documentedTask = taskProfileRequiresTaskDocument(taskProfile)
     ? ensureRequiredTaskDocument(task, {
