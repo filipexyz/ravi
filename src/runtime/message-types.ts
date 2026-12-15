@@ -221,6 +221,13 @@ export const retainedSupplement = Symbol("retainedSupplement");
 
 /** Receipt of an ordinary contact pulled from a saved queue. Host only. */
 export const restartContact = Symbol("restartContact");
+export interface RestartContact {
+  key: string;
+  epoch: string;
+  pendingId: string;
+  path: string;
+  handedOff: boolean;
+}
 
 /** Kept off the wire. Validate the original envelope, before host decoration. */
 export const bootstrapBinding = Symbol("bootstrapBinding");
@@ -248,6 +255,7 @@ export class CancelledBootstrapInput extends Error {
 
 /** Prompt message structure */
 export interface PromptMessage {
+  [restartContact]?: RestartContact;
   [retainedSupplement]?: true;
   [heldNoteId]?: string;
   [boundNotes]?: {

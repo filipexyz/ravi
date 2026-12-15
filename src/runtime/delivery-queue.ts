@@ -103,6 +103,7 @@ export function createQueuedRuntimeUserMessage(prompt: RuntimePromptDeliveryMess
     taskBarrierTaskId: prompt.taskBarrierTaskId,
     commands: prompt.commands,
     launchPrompt: cloneRuntimeLaunchPrompt(prompt),
+    ...(prompt[restartContact] ? { [restartContact]: prompt[restartContact] } : {}),
     ...(prompt[boundNotes]
       ? {
           noteParts: prompt[boundNotes].parts,
@@ -121,7 +122,10 @@ export function createQueuedRuntimeUserMessage(prompt: RuntimePromptDeliveryMess
       : {}),
     ...(prompt[retainedSupplement] ? { retainedSupplement: true as const } : {}),
     pendingId:
-      prompt[bootstrapBinding]?.receipt ?? prompt._workRetry?.pendingId ?? Math.random().toString(36).slice(2, 10),
+      prompt[bootstrapBinding]?.receipt ??
+      prompt._workRetry?.pendingId ??
+      prompt[restartContact]?.pendingId ??
+      Math.random().toString(36).slice(2, 10),
     ...(prompt._workRetry
       ? {
           providerCapacityRetry: { ...prompt._workRetry.state },
@@ -1622,7 +1626,6 @@ export async function* createRuntimeMessageGenerator({
       }
       session.pendingCapacityRetry = undefined;
       session.capacityRetrySnapshotSaved = false;
-      settlePromptTransform(sessionName, promptTransform, "commit");
       // Not consumed here: the adapter can still fail before it sends the prompt. The host consumes it on the
       // provider's first event for this turn (`acknowledgeRuntimeRestartNotice`); a turn that fails to prepare,
       // a capacity wait that gives up, or an adapter that fails before sending leaves it waiting.
@@ -1687,7 +1690,13 @@ export async function* createRuntimeMessageGenerator({
         }
         if (binding) saveInput(message.launchPrompt!, message.pendingId);
       }
-      commitRestartContacts(deliverable, session.sessionKey ?? sessionName);
+      try {
+        commitRestartContacts(deliverable, session.sessionKey ?? sessionName);
+      } catch (error) {
+        settlePromptTransform(sessionName, promptTransform, "release", "restart contact claim failed");
+        throw error;
+      }
+      settlePromptTransform(sessionName, promptTransform, "commit");
       session.currentTurnHandedOff = true;
       yield output;
       await turnCompleted;

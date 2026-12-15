@@ -30,6 +30,7 @@ import {
   bindRestartContact,
   restartContactConsumed,
   hasClosedRunContacts,
+  interruptedContactAtClose,
   humanInput,
   runAtKey,
   restartRunAllowed,
@@ -218,12 +219,30 @@ import {
 
 const log = logger.child("runtime:session-dispatcher");
 
+// Delivery provenance still carries the task binding. Only automation
+// cleanup and capture need to distinguish a contact with an inherited task.
+function activeContactTurn(session: RuntimeHostStreamingSession) {
+  if (!session.turnActive) return false;
+  if (session.currentTurnProvenance?.origin === "human") return true;
+  return (
+    session.currentTurnProvenance?.origin === "task" &&
+    session.pendingMessages.some(
+      (m) =>
+        !!m.pendingId &&
+        session.currentTurnPendingIds?.includes(m.pendingId) &&
+        !!m.launchPrompt?._inheritedTaskBarrierTaskId &&
+        humanInput(m.launchPrompt),
+    )
+  );
+}
+
 function narrowClosedRestart(key: string, prompt: RuntimeLaunchPrompt) {
   const wake = prompt._daemonRestartResume;
   if (
     !wake ||
     wake.sessionKey !== key ||
     wake.noticeOnly ||
+    interruptedContactAtClose(key, wake.restartEpoch, prompt._automationChildRunId) ||
     (!prompt._automationChildRunId &&
       (wake.pendingOnly ||
         dbGetDaemonRestartSessionSnapshot(wake.restartEpoch, key)?.metadata?.humanContinuation === true)) ||
@@ -822,7 +841,7 @@ export class RuntimeSessionDispatcher {
         lastActivityAt: session.lastActivity || stoppedAt,
         metadata: {
           live: true,
-          ...(session.turnActive && session.currentTurnProvenance?.origin === "human" ? { activeHumanTurn: true } : {}),
+          ...(activeContactTurn(session) ? { activeHumanTurn: true } : {}),
           turnActive: session.turnActive,
           starting: session.starting,
           compacting: session.compacting,
@@ -928,6 +947,8 @@ export class RuntimeSessionDispatcher {
         stoppedAt: snapshot.stoppedAt,
         pendingMessages: snapshot.pendingMessages.map((message) => {
           const binding = message.launchPrompt?.[bootstrapBinding];
+          const marker = message[restartContact];
+          if (marker && !marker.handedOff) return { ...message, savedRestartEpoch: marker.epoch };
           if (!binding) return message;
           const { original, receipt, dependency } = binding;
           return { ...message, bootstrapInput: { original, receipt, dependency } };
@@ -1061,8 +1082,7 @@ export class RuntimeSessionDispatcher {
     if (
       abortReason === "automation_child_run_closed" &&
       identity.sessionKey &&
-      (resolved?.session.sessionKey !== identity.sessionKey ||
-        (resolved.session.turnActive && resolved.session.currentTurnProvenance?.origin === "human"))
+      (resolved?.session.sessionKey !== identity.sessionKey || activeContactTurn(resolved.session))
     )
       return false;
     // A reset starts a history with no cut tool call in it: a notice still waiting would describe nothing. A
@@ -3009,7 +3029,8 @@ export class RuntimeSessionDispatcher {
               sessionName,
               successor,
               queue,
-              prompt._daemonRestartResume ? undefined : { key: launchKey, runId: run.id },
+              { key: launchKey, runId: run.id },
+              !!prompt._daemonRestartResume,
             );
           }
         }
@@ -3025,13 +3046,25 @@ export class RuntimeSessionDispatcher {
     name: string,
     prompt: RuntimeLaunchPrompt,
     queue: RuntimeUserMessage[],
-    owner?: { key: string; runId: string },
+    owner: { key: string; runId: string },
+    transportOwnsFailure = false,
   ) {
+    let resolved = false;
     try {
       await this.startStreamingSession(name, prompt);
-    } catch (error) {
-      if (owner && this.stashedMessages.get(name) === queue) this.contactRetries.set(queue, owner);
-      throw error;
+      resolved = true;
+    } finally {
+      // The launcher may report a preparation failure and return normally.
+      // A resolved start without a consumer transfers no responsibility.
+      if (
+        (resolved || !transportOwnsFailure) &&
+        this.stashedMessages.get(name) === queue &&
+        !this.streamingSessions.has(name) &&
+        !this.credentialWaiter.has(name) &&
+        !this.startingSessions.has(name) &&
+        !this.pendingStartSessions.has(name)
+      )
+        this.contactRetries.set(queue, owner);
     }
   }
 

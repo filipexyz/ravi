@@ -1,7 +1,7 @@
 import { dbGetDaemonRestartPendingMessages, dbGetDaemonRestartSessionSnapshot, getDb } from "../router/router-db.js";
 import { createHash } from "node:crypto";
 import type { RuntimeUserMessage } from "../runtime/host-session.js";
-import { restartContact, type RuntimeLaunchPrompt } from "../runtime/message-types.js";
+import { restartContact, type RestartContact, type RuntimeLaunchPrompt } from "../runtime/message-types.js";
 import { classifyTurnProvenance } from "../runtime/turn-provenance.js";
 
 type Run = { id: string; status: string; surface: string };
@@ -37,7 +37,12 @@ export function humanInput(prompt?: Partial<RuntimeLaunchPrompt>) {
 export function restartRunAllowed(key: string, metadata?: Record<string, unknown> | null) {
   const run = runAtKey(key);
   const expected = metadata?.automationChildRunId;
-  if (expected !== undefined) return run?.id === expected && run.status === "open";
+  if (expected !== undefined)
+    return (
+      run?.id === expected &&
+      (run.status === "open" ||
+        (run.status === "closed" && run.surface !== "headless" && metadata?.activeHumanTurn === true))
+    );
   if (!run) return !missingHeadless(key);
   return run.status === "open" || (run.surface !== "headless" && metadata?.humanContinuation === true);
 }
@@ -61,10 +66,18 @@ export function hasClosedRunContacts(key: string, epoch: string, expected?: unkn
 // this marker, never a producer or the serialized snapshot.
 export function bindRestartContact(message: RuntimeUserMessage, key: string, epoch: string) {
   if (!message.pendingId || !humanInput(message.launchPrompt)) return;
-  message[restartContact] = {
+  message[restartContact] = restartContactMarker(key, message.savedRestartEpoch ?? epoch, message.pendingId);
+  delete message.savedRestartEpoch;
+}
+
+// A recapture of an outstanding atom keeps its original receipt. An
+// independent capture of the same ID starts its own epoch.
+export function restartContactMarker(key: string, epoch: string, pendingId: string): RestartContact {
+  return {
     key,
     epoch,
-    path: "$.contactHandoffs.p" + createHash("sha256").update(message.pendingId).digest("hex"),
+    pendingId,
+    path: "$.contactHandoffs.p" + createHash("sha256").update(pendingId).digest("hex"),
     handedOff: false,
   };
 }
@@ -102,6 +115,14 @@ export function commitRestartContacts(messages: RuntimeUserMessage[], key: strin
   for (const marker of markers) marker.handedOff = true;
 }
 
+export function interruptedContactAtClose(key: string, epoch: string, id?: string) {
+  const run = runAtKey(key);
+  if (!run || run.status !== "closed" || run.surface === "headless" || (id !== undefined && id !== run.id))
+    return false;
+  const metadata = dbGetDaemonRestartSessionSnapshot(epoch, key)?.metadata;
+  return metadata?.activeHumanTurn === true && metadata.automationChildRunId === run.id;
+}
+
 export function acceptsRunInput(key: string, prompt?: Partial<RuntimeLaunchPrompt>): boolean {
   const run = runAtKey(key);
   const expected = prompt?._automationChildRunId;
@@ -112,9 +133,16 @@ export function acceptsRunInput(key: string, prompt?: Partial<RuntimeLaunchPromp
     (run || runAtKey(restart.sessionKey) || missingHeadless(restart.sessionKey))
   )
     return false;
-  if (expected !== undefined) return run?.id === expected && run.status === "open";
+  if (expected !== undefined && run?.id !== expected) return false;
   if (!run) return !missingHeadless(key);
   if (run.status === "open") return true;
+  if (
+    run.surface !== "headless" &&
+    restart?.sessionKey === key &&
+    interruptedContactAtClose(key, restart.restartEpoch, run.id)
+  )
+    return true;
+  if (expected !== undefined) return false;
   if (run.surface === "headless") return false;
   // A visible session can outlive its automation. Never infer a human
   // continuation from a delivery address or a restart prompt alone.

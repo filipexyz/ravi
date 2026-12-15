@@ -52,3 +52,7 @@
 - Distinguish immediate capacity retry from a saved refusal. With no immediate retries, confirm the refusal only after retention and run two resume passes. Require one successful recovery and stable queue order.
 - Close an ordinary job with a contact arriving during reservation. Fail the successor through ordinary error and capacity refusal. Redeliver the obsolete job and drive two pool sweeps without new input. Require one independent contact start with the same ID and none under a reused name.
 - Close inside model replacement. Verify admission of the contact before ACK. Without a contact, give the released slot to a pre-existing synthetic waiter exactly once.
+
+- Pause or recapture a restored contact before adapter pull, complete delivery, then repeat the original wake. Require one handoff under the original ID. Abort a receipt update and require transform release without commit.
+- Return from the successor without installing a consumer for both ordinary and restart producers. Drive two reclamation passes and verify one independent retry.
+- Compare inherited and explicit tasks during cleanup and capture. Close between capture and delivery of an interrupted turn with no pending input and compare human and producer outcomes.

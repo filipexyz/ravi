@@ -4,7 +4,8 @@ import { RuntimeStartCapacityError } from "./start-admission.js";
 import { getDb, dbListWorkSessionTree } from "../router/router-db.js";
 import { classifyTurnProvenance } from "./turn-provenance.js";
 import type { RuntimeUserMessage } from "./host-session.js";
-import type { RuntimeLaunchPrompt } from "./message-types.js";
+import { bindRestartContact, restartContactMarker, runAtKey } from "../automation/run-admission.js";
+import { restartContact, type RuntimeLaunchPrompt } from "./message-types.js";
 
 type Pause = { surface?: string; id: string; root: string; owner: string; since: number; scope: "all" | "here" };
 type Result = { id?: string; reply: string; stopped?: string[]; resumed?: boolean };
@@ -284,7 +285,16 @@ function storeInput(
     (origin?.producer === "session-relay" && ["answer", "inform"].includes(origin.action)) ||
     (origin?.producer === "channel" && origin.action === "session.return");
   // The original receipt remains durable for redelivery. A later fresh hold after release gets its own row.
-  const payload = JSON.stringify({ ...prompt, _workReceipt: undefined });
+  // Overwrite any wire field. Only the host symbol can create a saved receipt.
+  const marker = prompt[restartContact];
+  const payload = JSON.stringify({
+    ...prompt,
+    _workReceipt: undefined,
+    savedRestartContact:
+      marker && marker.key === key && !marker.handedOff
+        ? { epoch: marker.epoch, pendingId: marker.pendingId }
+        : undefined,
+  });
   const receipt =
     prompt._workReceipt ??
     (opts.receipt && opts.receipt.startsWith("runtime-start:") ? opts.receipt : undefined) ??
@@ -328,7 +338,8 @@ function transferAtom(
     isScheduledProviderCapacityRetry(atom.providerCapacityRetry)
       ? { pendingId: atom.pendingId, clientMessageId: atom.clientMessageId, state: atom.providerCapacityRetry }
       : undefined;
-  storeInput(key, retry ? { ...prompt, _workRetry: retry } : prompt, pause?.id ?? null, {
+  const held = atom[restartContact] ? { ...prompt, [restartContact]: atom[restartContact] } : prompt;
+  storeInput(key, retry ? { ...held, _workRetry: retry } : held, pause?.id ?? null, {
     admitted: true,
     attempted: !retry && (attempted || !!atom.replay || !!atom.yieldedRequest),
     receipt: atom.pendingId ?? fallback,
@@ -370,12 +381,14 @@ export function reconcilePausedSnapshot(
           .changes
       )
         return true;
+      const run = runAtKey(key);
       for (const [index, raw] of loadMessages().entries()) {
         const atom = raw as RuntimeUserMessage;
         if (atom?.type !== "user" || atom.message?.role !== "user" || typeof atom.message.content !== "string")
           throw new Error("Invalid pending restart message");
         // Preparation assigns a client id before handoff. Only an explicit pre-handoff marker
         // on this cohort can disprove an attempt when that id is present.
+        if (run && run.surface !== "headless" && !atom.bootstrapInput?.dependency) bindRestartContact(atom, key, epoch);
         const inCurrent = active.has(atom.pendingId);
         transferAtom(
           key,
@@ -413,7 +426,15 @@ export async function drainReleasedWork(
     if (!rows.length) return;
     for (const row of rows) {
       cursor = row.cursor;
-      const prompt = JSON.parse(row.payload) as RuntimeLaunchPrompt;
+      const { savedRestartContact, ...prompt } = JSON.parse(row.payload) as RuntimeLaunchPrompt & {
+        savedRestartContact?: { epoch: string; pendingId: string };
+      };
+      if (savedRestartContact)
+        prompt[restartContact] = restartContactMarker(
+          row.session_key,
+          savedRestartContact.epoch,
+          savedRestartContact.pendingId,
+        );
       if (blockingPause(row.session_key, prompt)) continue;
       delete prompt._modelBrokerTurnId;
       if (
