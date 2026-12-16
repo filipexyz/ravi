@@ -7,7 +7,7 @@ import { notifyRetainedRequestExpired } from "./retained-request-expiry.js";
 import { classifyRuntimeSessionStartLane } from "./session-pool.js";
 import { PERSON_FAILURE_PREFIX, PERSON_FAILURE_SENTENCES } from "./person-failure-sentence.js";
 import { RuntimeStartCapacityError } from "./start-admission.js";
-import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, mock, setSystemTime, spyOn } from "bun:test";
 import { getRecentHistory } from "../db.js";
 import { configStore } from "../config-store.js";
 import { nats } from "../nats.js";
@@ -72,6 +72,7 @@ import {
   dbListEligibleDaemonRestartSessionSnapshots,
   dbMarkDaemonRestartResumeDelivered,
   dbRecordDaemonRestartSessionSnapshot,
+  dbSavePendingRestartAck,
   dbUpsertDaemonRestartEpoch,
 } from "../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
@@ -8075,6 +8076,72 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
       });
     },
   );
+
+  for (const accepted of [true, false])
+    it(`CodeRabbit 5875 ${accepted ? "releases" : "refuses"} a deferred restart past the snapshot deadline when the task queue ${accepted ? "accepted it inside" : "never accepted it"}`, async () => {
+      await withTaskSession("ravi-task-deadline-", async ({ sessionName }) => {
+        const taskId = createRunningTask(sessionName);
+        const sessionKey = `agent:main:test:${sessionName}`;
+        const restartEpoch = "deadline-release";
+        const stoppedAt = Date.now() - 59 * 60_000;
+        dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: stoppedAt });
+        const held = createQueuedRuntimeUserMessage({
+          prompt: "accepted before the deadline",
+          deliveryBarrier: "after_task",
+          deliveryBarrierSource: "explicit",
+          taskBarrierTaskId: "another-task",
+        });
+        dbRecordDaemonRestartSessionSnapshot({
+          restartEpoch,
+          sessionKey,
+          sessionName,
+          activity: "queued",
+          nonIdle: true,
+          lastActivityAt: stoppedAt,
+          stoppedAt,
+          pendingMessages: [held],
+          metadata: { crashRecoveryRestartResumeMode: "pending_only", approvalDeferredExcludeIds: [] },
+        });
+        dbSavePendingRestartAck({
+          restartEpoch,
+          sessionKey,
+          sessionName,
+          agentId: "main",
+          bootStartedAt: Date.now(),
+          deliveryKind: "resume",
+          decisionReason: "pending_only",
+          deliveredAt: 0,
+          orphan: false,
+          awaitingConfirmationSince: Date.now(),
+        });
+        const payload = buildDaemonRestartResumePrompt({
+          restartEpoch,
+          reason: "test",
+          sessionKey,
+          plannedUpdate: true,
+          mode: "pending_only",
+        });
+        if (!payload?._daemonRestartResume) throw new Error("pending-only payload unexpectedly missing");
+        payload._daemonRestartResume.reservationOwner = "main";
+        const dispatcher = createDispatcher();
+        try {
+          // Without acceptance, the first admission itself happens after the deadline.
+          if (!accepted) setSystemTime(new Date(stoppedAt + 60 * 60_000 + 1));
+          await dispatcher.handlePromptImmediate(sessionName, { ...payload, _agentId: "main" });
+          expect(dispatcher.deferredAfterTaskStarts.get(sessionName)?.length ?? 0).toBe(accepted ? 1 : 0);
+          // The task finishes after the one-hour window closed.
+          setSystemTime(new Date(stoppedAt + 60 * 60_000 + 1));
+          dbCompleteTask(taskId, { actor: "test", agentId: "main", sessionName, message: "done" });
+          const live = createTaskBoundSession({ turnActive: false, sessionKey, currentEffort: "xhigh" });
+          dispatcher.streamingSessions.set(sessionName, live);
+          await dispatcher.startDeferredAfterTaskSessionIfDeliverable(sessionName);
+          expect(dispatcher.deferredAfterTaskStarts.has(sessionName)).toBe(false);
+          expect(live.pendingMessages.map((m) => m.pendingId)).toEqual(accepted ? [held.pendingId] : []);
+        } finally {
+          setSystemTime();
+        }
+      });
+    });
 
   it.each([1, 2])("keeps %i distinct identical after-task inputs through two planned updates", async (count) => {
     await withTaskSession("ravi-task-repeat-", async ({ sessionName }) => {

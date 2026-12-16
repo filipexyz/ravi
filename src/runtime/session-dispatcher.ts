@@ -349,6 +349,8 @@ export class RuntimeSessionDispatcher {
   private readonly blockedAfterTask = new Set<string>();
   /** Restart envelopes whose admission was refused (withdrawn or reassigned) before launch. */
   private readonly refusedRestarts = new WeakSet<NonNullable<RuntimeLaunchPrompt["_daemonRestartResume"]>>();
+  /** Restarts already admitted into an after-task queue; release does not reapply the snapshot deadline. */
+  private readonly acceptedRestarts = new WeakSet<NonNullable<RuntimeLaunchPrompt["_daemonRestartResume"]>>();
   readonly deferredAfterTaskStarts = new Map<string, DeferredAfterTaskStart[]>();
   private readonly releasingTaskStarts = new Set<string>();
   readonly pendingStarts: PendingRuntimeSessionStart[] = [];
@@ -2526,7 +2528,10 @@ export class RuntimeSessionDispatcher {
       dbHasActiveTaskForSession(sessionName, prompt.taskBarrierTaskId)
     ) {
       // This queue owns the original atoms and identity until the barrier clears.
-      if (prompt._daemonRestartResume && !this.confirmRestart(sessionName, prompt)) return;
+      if (prompt._daemonRestartResume) {
+        if (!this.confirmRestart(sessionName, prompt)) return;
+        this.acceptedRestarts.add(prompt._daemonRestartResume);
+      }
       const queued = this.deferredAfterTaskStarts.get(sessionName) ?? [];
       queued.push({ prompt, restartMessages: daemonRestartMessages });
       this.deferredAfterTaskStarts.set(sessionName, queued);
@@ -2628,6 +2633,7 @@ export class RuntimeSessionDispatcher {
           dbConfirmRestartPublication(meta.restartEpoch, meta.sessionKey, meta.noticeOnly ? "notice" : "resume", {
             sessionName,
             agentId: meta.reservationOwner,
+            accepted: this.acceptedRestarts.has(meta),
           }),
       )
     );

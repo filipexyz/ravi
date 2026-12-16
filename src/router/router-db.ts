@@ -8097,7 +8097,9 @@ export function dbConfirmRestartPublication(
   epoch: string,
   key: string,
   kind: DaemonRestartDeliveryKind,
-  admission?: { sessionName: string; agentId: string },
+  // `accepted`: the dispatcher already admitted this publication into a task queue inside the
+  // window. Release later keeps the owner checks but does not reapply the snapshot deadline.
+  admission?: { sessionName: string; agentId: string; accepted?: boolean },
 ): boolean {
   return executeWrite(
     getDb(),
@@ -8116,6 +8118,7 @@ export function dbConfirmRestartPublication(
         return false;
       if (
         admission &&
+        !admission.accepted &&
         kind === "resume" &&
         db
           .prepare(`SELECT 1 FROM daemon_restart_session_snapshots
