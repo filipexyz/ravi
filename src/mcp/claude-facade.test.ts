@@ -528,6 +528,41 @@ describe("Claude session wiring", () => {
     ).toContain("is not registered in Ravi");
   });
 
+  it("retires an old facade on in-place rotation and on rebuild with the same context", async () => {
+    registerCached("open", "any", ["search"]);
+    const turn = operatorTurn();
+    const seen: string[] = [];
+    const facades = createClaudeGatewayFacades({
+      agentId: AGENT,
+      hostMcpServers: [],
+      getContext: () => turn,
+      getGateway: () => ({
+        call: async (scope) => {
+          seen.push(scope.context!.contextId);
+          throw new Error("inert gateway");
+        },
+      }),
+    });
+    const prepare = () => {
+      facades.prepareTurn();
+      return connect(facades.current().open as unknown as ClaudeFacadeServerConfig);
+    };
+    const first = await prepare();
+    const call = { name: "search", arguments: {} };
+    expect((await first.listTools()).tools).toHaveLength(1);
+    Object.assign(turn, operatorTurn());
+    expect((await first.listTools()).tools).toEqual([]);
+    expect((await first.callTool(call)).isError).toBe(true);
+    const second = await prepare();
+    const third = await prepare();
+    expect((await second.listTools()).tools).toEqual([]);
+    expect((await second.callTool(call)).isError).toBe(true);
+    expect(seen).toEqual([]);
+    expect((await third.listTools()).tools).toHaveLength(1);
+    await third.callTool(call);
+    expect(seen).toEqual([turn.contextId]);
+  });
+
   it("forwards the runtime's report to the session", () => {
     const reports: unknown[] = [];
     const facades = createClaudeGatewayFacades({

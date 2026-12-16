@@ -2,6 +2,12 @@
 
 ## Required Tests
 
+- In `claude-provider.test.ts`, hold a Monitor stream open across the next prompt. The prompt resumes the same session before the hold releases. Exactly one detached terminal signal crosses the boundary, and neither the autonomous answer nor an extra result reaches the host. Keep the leading-notification and spontaneous-turn tests green. These are SDK doubles, not an external process probe.
+- With a held task and a live successor in `claude-provider.test.ts`, session abort reaches both controllers. A local abort leaves the successor active. After both readers exit, session abort reaches neither. Abort during query creation must reach the new controller. After abort and before any terminal, assert explicit denial on the default hook, the wrapped policy and the permission callback. The same host hook and permission callback work before the first result and on the successor. Check callback counts and return values before and after termination. These are expected regression signals. Record executed mutations separately. The SDK is simulated. Concurrent transcript writes, billing and hook enforcement inside a real provider process require a separate isolated run.
+- In `claude-provider.test.ts`, pause the host at the turn result and observe a detached finish. Read the autonomous answer and result before releasing the notification. Check foreground EOF and read failure with a confirmed patch and an unfinished task. Breaking out early must close the query exactly once.
+- Hold both a pre-tool decision and an SDK permission callback across a terminal. Their late allows must become denials. Replacing the explicit pre-tool denial with a stop flag alone fails the expected decision on the default guard and on wrapped hooks. `host-hooks.test.ts` compares the two spec server instances.
+- In `native-task-watch.test.ts`, check Monitor and background Bash caps separately. A foreground Bash timeout schedules no background timer. An ambient start without a deadline registers neither pending work nor a timer.
+- In `claude-provider.test.ts`, hold five streams across six prompts. Expect only the oldest to close early and the remaining four to deliver once. In `native-task-watch.test.ts`, check that capacity preserves confirmed patches, cancels timers and ignores replaced registrations.
 - SSH and NATS spawn factories strip both SDK encodings of local plugin paths
   and setting sources, preserving following model/effort/output arguments;
   verify with `bun test src/remote-spawn.test.ts src/remote-spawn-nats.test.ts`.

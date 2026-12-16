@@ -3,7 +3,7 @@
  *
  * A provider task (a Bash or Agent started with `run_in_background`, a
  * Monitor) lives inside the provider process. Its outcome reaches the session
- * only through that process: `observeNativeBackgroundTaskEvent` records
+ * only through that process: `watchNativeTasks` records
  * `background_task.started` and, when the provider reports, a matching
  * `background_task.finished`. A restart (crash, reboot, supervised) kills the
  * process with the task open. The turn that started it had already ended
@@ -162,6 +162,7 @@ export function createStoreLostBackgroundTaskDeps(publish: BackgroundWakePublish
             AND NOT EXISTS (
               SELECT 1 FROM session_events e
               WHERE e.session_key = s.session_key
+                AND e.timestamp >= s.timestamp
                 AND e.event_type IN ('background_task.finished', '${BACKGROUND_TASK_LOST_EVENT}')
                 AND json_extract(e.payload_json, '$.taskId') = json_extract(s.payload_json, '$.taskId')
             )

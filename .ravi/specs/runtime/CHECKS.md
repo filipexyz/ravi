@@ -76,6 +76,12 @@
 
 ## Background Tasks Across Restarts
 
+- `native-task-watch.test.ts` checks that capacity loss wakes only the current owner once and that confirmed outcomes win. `background-work.test.ts` checks a single JSON data line across NEL and Unicode line separators. Mutation expectations describe the assertions. Only report a mutation as executed with an actual failing run.
+- `native-task-watch.test.ts` checks 600 s and 300 s declarations, duplicate starts, a terminal patch racing the deadline, silence, late completion, overlapping tasks, replaced handles and equal ids in different sessions. Removing the pending identity check, clearing on silence, or dropping the parent notice must fail.
+- In `restart-background-tasks.test.ts`, a reused task id stays open in both individual and batch wait queries after an older finish and a new deadline notice. Boot loss settles both. A real thread binding accepts its parent and refuses a retry after closure. Removing either timestamp condition or always rejecting parent delivery must fail.
+- The task watch closes twice while one task has a confirmed patch and another has no terminal. Only the confirmed task emits a finish and wake. An overlapping newer run keeps its own deadline and rejects older or unqualified terminals (`native-task-watch.test.ts`).
+- In `background-work.test.ts`, line breaks and system-like text in provider summary and file metadata must round-trip through a single JSON line without adding a second control header.
+- `delivery-queue.test.ts` checks both task wakes behind an active turn, one successor and an empty queue on return to idle. `background-work.test.ts` covers publish retry and the separate jobs runner. `restart-background-tasks.test.ts` covers a later run after a finished one with the same id, including a prior deadline notice.
 - A task left open by the previous process wakes its session once at boot, with `background_task.lost` recorded; the next boot does not repeat it (`restart-background-tasks.test.ts`).
 - Finished tasks, tasks started by the current boot and tasks older than the background task TTL are not reported; a session the restart already wakes is skipped; a failed publish leaves the task for the next boot.
 

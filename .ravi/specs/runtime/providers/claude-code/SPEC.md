@@ -51,6 +51,7 @@ The Claude Code provider adapts the current default cloud execution bridge into 
 - Host session hooks: supported.
 - Plugins: supported.
 - Spec server: supported through MCP attachment.
+- Each query MUST get a distinct in-process spec server transport, even while the preceding query is still draining. Preserve the session's spec state and registered name.
 - Registered MCP servers: native tools `mcp__<server>__<tool>` through
   in-process gateway facades (`mcp`, Claude Facade). Servers from `.mcp.json`,
   plugins, user or managed settings and claude.ai connectors do not load.
@@ -68,6 +69,13 @@ The Claude Code provider adapts the current default cloud execution bridge into 
 - User tool-result block -> `tool.completed`
 - Successful result -> `turn.complete`, except the result of a turn Claude Code opens by itself for a queued task notification before the prompt: a successful result that arrives after a `system/task_notification` and before any content of the prompt, with every usage counter at zero, MUST NOT complete the prompt; the adapter keeps reading until the prompt's own result. (Incident of 25/11: on resume after an interrupt that stopped a subagent, completing on that result dropped the real reply.)
 - Non-success result -> `turn.failed`
+- When the host subscribes to native task signals, the adapter MUST release the next prompt after the result while it observes outstanding tasks from that query. The tail MUST NOT forward model output, tools or another turn result. Close the retired query on its last terminal signal or handle shutdown, independently of the active query.
+- Retain at most four background readers per session in addition to the active query. On overflow, retire the oldest reader, flush its confirmed outcomes, report loss of observation for each remaining registration and close that query. Keep the foreground prompt moving.
+- The session abort MUST reach every live query, including a retired reader. Each query owns its abort controller and unregisters on reader exit. Closing or aborting one query MUST leave the next query usable. After the terminal, block tool use before forwarding any existing hook or requesting host permission. Keep the successor’s hooks and permission callback active.
+- After termination or cancellation the unconditional PreToolUse hook and all wrapped PreToolUse policies MUST explicitly return `permissionDecision: "deny"`, including for subagents. Already running tasks may report their outcomes. Any further tool use requires a live turn. Check both before and after waiting for a host decision. Reject a retired PermissionRequest and canUseTool callback as well. The pre-tool decision must stand on its own when canUseTool is skipped.
+- Correlate Monitor `timeout_ms` and explicitly backgrounded Bash `timeout` by tool-use id. A foreground timeout does not declare a second deadline after automatic backgrounding. A matching `task_notification` carries status and optional output. A terminal `task_updated` patch stops the deadline immediately and settles after at most 250 ms of waiting for richer evidence or on stream end. Unregistered notifications on resume MUST NOT start a second wake. Apply the leading notification guard as before.
+- Within a query a later ordered run id replaces the earlier registration even if its terminal has not arrived. When a task has resumed, require the current run id on its terminal. Drain pending task signals before yielding the turn terminal to the host. Flush confirmed patches before reporting a foreground stream error or unexpected EOF. A consumer returning early MUST close the active query once, without closing a transferred reader.
+- Cap a declared Monitor timeout at 1,800,000 ms and a declared background Bash timeout at 7,200,000 ms. Ignore `skip_transcript` starts. An `ambient` start only registers if its tool declared a deadline. Never infer one from a provider default.
 - Query exception -> recoverable `turn.failed`
 - Stream end without a terminal result -> recoverable `turn.failed` (desired contract; current code must be audited when this path is changed)
 

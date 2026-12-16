@@ -60,7 +60,13 @@ export interface RuntimeHostAttachments {
 export function buildRuntimeHostAttachments(options: RuntimeHostAttachmentsOptions): RuntimeHostAttachments {
   const attachSpec = options.runtimeCapabilities.supportsMcpServers && options.agent.specMode;
   const mcpServers: Record<string, Record<string, unknown>> = attachSpec
-    ? { [SPEC_MCP_SERVER_NAME]: createSpecServer(options.sessionName, options.sessionCwd) }
+    ? {
+        // The provider snapshots this registry for each query. An in-process
+        // server can own only one transport, even for the same session.
+        get [SPEC_MCP_SERVER_NAME]() {
+          return createSpecServer(options.sessionName, options.sessionCwd);
+        },
+      }
     : {};
   const remoteSpawn =
     options.runtimeCapabilities.supportsRemoteSpawn && options.agent.remote

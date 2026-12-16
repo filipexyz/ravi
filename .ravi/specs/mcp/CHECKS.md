@@ -400,6 +400,10 @@ with server 2.4.0 (`src/mcp/test-fixtures/oauth-server.ts`, after SDK probe d1).
 
 ## Claude facade (`src/mcp/claude-facade.test.ts`)
 
+- Rotate the context id in place, then rebuild with the same id. Check the
+  previous transports list no tools and only the live transport reaches
+  the simulated gateway.
+
 - Tool names are exactly `mcp__<server>__<tool>`; `hostMcpServers` never holds
   a facade name; an overlapping name drops the gateway server for the query
   (the host wins), reports it to the session and records

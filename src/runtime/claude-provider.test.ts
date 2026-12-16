@@ -13,6 +13,7 @@ let nextMessages: any[] = [];
 let queryCalls: Array<{ prompt: unknown; options: Record<string, unknown> }> = [];
 let querySetModelCalls: Array<string | undefined> = [];
 let queryCloseCalls = 0;
+let onQueryCreated: (() => void) | undefined;
 let queryGate: Promise<void> | null = null;
 let releaseQueryGate: (() => void) | null = null;
 
@@ -27,6 +28,7 @@ mock.module("@anthropic-ai/claude-agent-sdk", () => ({
   }),
   query: (input: { prompt: unknown; options: Record<string, unknown> }) => {
     queryCalls.push(input);
+    onQueryCreated?.();
     const messages = [...nextMessages];
     return {
       interrupt: async () => {},
@@ -42,7 +44,7 @@ mock.module("@anthropic-ai/claude-agent-sdk", () => ({
           await queryGate;
         }
         for (const message of messages) {
-          yield message;
+          yield await (typeof message === "function" ? message() : message);
         }
       },
     };
@@ -113,6 +115,7 @@ describe("createClaudeRuntimeProvider", () => {
     queryCalls = [];
     querySetModelCalls = [];
     queryCloseCalls = 0;
+    onQueryCreated = undefined;
     queryGate = null;
     releaseQueryGate = null;
     if (tempDir) {
@@ -513,6 +516,356 @@ describe("createClaudeRuntimeProvider", () => {
     expect(findEventsByType(events, "turn.complete")).toEqual([
       expect.objectContaining({ providerSessionId: "claude-session-recovered" }),
     ]);
+  });
+
+  function heldFrame() {
+    let send!: (frame: unknown) => void;
+    const frame = new Promise<unknown>((resolve) => {
+      send = resolve;
+    });
+    return { frame, send };
+  }
+
+  const terminalDeny = {
+    continue: false,
+    hookSpecificOutput: {
+      hookEventName: "PreToolUse",
+      permissionDecision: "deny",
+      permissionDecisionReason: "Turn already ended",
+    },
+  };
+
+  it("forwards a session abort during query creation before the listener is registered", async () => {
+    const abortController = new AbortController();
+    onQueryCreated = () => abortController.abort();
+    const session = createClaudeRuntimeProvider().startSession(
+      makeStartRequest(
+        (async function* () {
+          yield {
+            type: "user" as const,
+            message: { role: "user" as const, content: "first" },
+            session_id: "",
+            parent_tool_use_id: null,
+          };
+        })(),
+        { abortController },
+      ),
+    );
+    await collectEvents(session.events);
+    expect(queryCalls).toHaveLength(1);
+    expect((queryCalls[0]!.options.abortController as AbortController).signal.aborted).toBe(true);
+    await session.close?.();
+  });
+
+  it("retains four retired queries and closes only the oldest while the next prompt runs", async () => {
+    const frames = Array.from({ length: 5 }, () => heldFrame());
+    const result = { type: "result", subtype: "success", session_id: "shared", usage: zeroUsage };
+    const session = createClaudeRuntimeProvider().startSession(
+      makeStartRequest(
+        (async function* () {
+          for (let i = 0; i <= frames.length; i++) {
+            nextMessages =
+              i === frames.length
+                ? [result]
+                : [{ type: "system", subtype: "task_started", task_id: String(i) }, result, frames[i]!.frame];
+            yield {
+              type: "user" as const,
+              message: { role: "user" as const, content: String(i) },
+              session_id: "",
+              parent_tool_use_id: null,
+            };
+          }
+        })(),
+      ),
+    );
+    const outcomes: string[] = [];
+    session.observeBackgroundTasks!(({ kind, task }) => {
+      if (kind !== "started") outcomes.push(kind + "-" + task.taskId);
+    });
+    try {
+      const events = await collectEvents(session.events);
+      expect(findEventsByType(events, "turn.complete")).toHaveLength(6);
+      expect(queryCloseCalls).toBe(1);
+      expect(outcomes).toEqual(["lost-0"]);
+      expect(queryCalls.map(({ options }) => (options.abortController as AbortController).signal.aborted)).toEqual([
+        true,
+        false,
+        false,
+        false,
+        false,
+        false,
+      ]);
+      for (const [i, frame] of frames.entries()) {
+        frame.send({ type: "system", subtype: "task_notification", task_id: String(i), status: "completed" });
+      }
+      await waitFor(() => queryCloseCalls === 5);
+      expect(outcomes.sort()).toEqual(["finished-1", "finished-2", "finished-3", "finished-4", "lost-0"]);
+    } finally {
+      for (const frame of frames) frame.send(result);
+      await session.close?.();
+    }
+  });
+
+  for (const action of ["abort session", "abort retired query", "finish task"] as const) {
+    it(`isolates hooks and permissions across two live queries: ${action}`, async () => {
+      const parent = new AbortController();
+      const hook = mock(async (value: string) => ({ value }));
+      const pending = heldFrame();
+      const policy = mock(async (value: string) => {
+        if (value === "pending") await pending.frame;
+        return { continue: true };
+      });
+      const permit = mock(async (name: string) => {
+        if (name === "pending") await pending.frame;
+        return { behavior: "allow" as const };
+      });
+      const first = heldFrame();
+      const tail = heldFrame();
+      const second = heldFrame();
+      const result = { type: "result", subtype: "success", session_id: "shared", usage: zeroUsage };
+      const done = { type: "system", subtype: "task_notification", task_id: "watch", status: "completed" };
+      nextMessages = [{ type: "system", subtype: "task_started", task_id: "watch" }, first.frame, tail.frame];
+      const session = createClaudeRuntimeProvider().startSession(
+        makeStartRequest(
+          (async function* () {
+            for (const content of ["first", "next"]) {
+              yield {
+                type: "user" as const,
+                message: { role: "user" as const, content },
+                session_id: "",
+                parent_tool_use_id: null,
+              };
+              nextMessages = [second.frame];
+            }
+          })(),
+          {
+            abortController: parent,
+            hooks: {
+              PostToolUse: [{ hooks: [hook] }],
+              PreToolUse: [{ hooks: [policy] }],
+              PermissionRequest: [{ hooks: [policy] }],
+            },
+            canUseTool: permit,
+          },
+        ),
+      );
+      session.observeBackgroundTasks!(() => {});
+      const events = collectEvents(session.events);
+      const options = (i: number) =>
+        queryCalls[i]!.options as {
+          abortController: AbortController;
+          hooks: Record<string, { hooks: ((value: string) => unknown)[] }[]>;
+          canUseTool: (name: string, input: object) => Promise<unknown>;
+        };
+      try {
+        await waitFor(() => queryCalls.length === 1);
+        const old = options(0);
+        const oldHook = old.hooks.PostToolUse[0]!.hooks[0]!;
+        expect(await oldHook("first")).toEqual({ value: "first" });
+        expect(await old.canUseTool("Read", {})).toMatchObject({ behavior: "allow" });
+        const oldPolicy = old.hooks.PreToolUse[1]!.hooks[0]!;
+        expect(await old.hooks.PreToolUse[0]!.hooks[0]!("first")).toEqual({});
+        expect(await oldPolicy("first")).toEqual({ continue: true });
+        const pendingHook = oldPolicy("pending");
+        const pendingPermission = old.canUseTool("pending", {});
+        first.send(result);
+        await waitFor(() => queryCalls.length === 2);
+        const active = options(1);
+        expect(active.abortController.signal.aborted).toBe(false);
+        expect(old.abortController.signal.aborted).toBe(false);
+        pending.send(null);
+        expect(await pendingHook).toEqual(terminalDeny);
+        expect(await pendingPermission).toEqual({ behavior: "deny", message: "Turn already ended" });
+        expect(await old.hooks.PreToolUse[0]!.hooks[0]!("late")).toEqual(terminalDeny);
+        expect(await oldPolicy("late")).toEqual(terminalDeny);
+        expect(await old.hooks.PermissionRequest[0]!.hooks[0]!("late")).toMatchObject({
+          hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "deny" } },
+        });
+        expect(policy).toHaveBeenCalledTimes(2);
+        expect(await oldHook("late")).toEqual({ continue: false });
+        expect(await old.canUseTool("Read", {})).toEqual({ behavior: "deny", message: "Turn already ended" });
+        expect(hook).toHaveBeenCalledTimes(1);
+        expect(permit).toHaveBeenCalledTimes(2);
+        if (action === "abort retired query") old.abortController.abort();
+        if (action === "finish task") {
+          tail.send(done);
+          await waitFor(() => queryCloseCalls === 1);
+        }
+        expect(parent.signal.aborted).toBe(false);
+        expect(active.abortController.signal.aborted).toBe(false);
+        expect(await active.hooks.PreToolUse[1]!.hooks[0]!("next")).toEqual({ continue: true });
+        expect(policy).toHaveBeenCalledTimes(3);
+        expect(await active.hooks.PostToolUse[0]!.hooks[0]!("next")).toEqual({ value: "next" });
+        expect(await active.canUseTool("Read", {})).toMatchObject({ behavior: "allow" });
+        expect(hook).toHaveBeenCalledTimes(2);
+        expect(permit).toHaveBeenCalledTimes(3);
+        if (action === "finish task") {
+          // Both normal and detached readers must release their parent listeners.
+          second.send(result);
+          await events;
+          parent.abort();
+          expect(old.abortController.signal.aborted).toBe(false);
+          expect(active.abortController.signal.aborted).toBe(false);
+        } else {
+          parent.abort();
+          expect(old.abortController.signal.aborted).toBe(true);
+          expect(active.abortController.signal.aborted).toBe(true);
+          // The second query has not emitted its terminal. Only abort guards it.
+          expect(await active.hooks.PreToolUse[0]!.hooks[0]!("cancelled")).toEqual(terminalDeny);
+          expect(await active.hooks.PreToolUse[1]!.hooks[0]!("cancelled")).toEqual(terminalDeny);
+          expect(await active.canUseTool("Read", {})).toMatchObject({ behavior: "deny" });
+          expect(policy).toHaveBeenCalledTimes(3);
+          expect(permit).toHaveBeenCalledTimes(3);
+        }
+      } finally {
+        pending.send(null);
+        first.send(result);
+        tail.send(done);
+        second.send(result);
+        await events;
+        await session.close?.();
+      }
+    });
+  }
+
+  function observedTurn() {
+    const signals: Array<{ kind: string; detached?: boolean; status?: string }> = [];
+    const session = createClaudeRuntimeProvider().startSession(
+      makeStartRequest(
+        (async function* () {
+          yield {
+            type: "user" as const,
+            message: { role: "user" as const, content: "watch" },
+            session_id: "",
+            parent_tool_use_id: null,
+          };
+        })(),
+      ),
+    );
+    session.observeBackgroundTasks!((signal) => signals.push(signal));
+    return { session, signals };
+  }
+
+  const started = { type: "system", subtype: "task_started", task_id: "watch" };
+  const confirmed = { type: "system", subtype: "task_updated", task_id: "watch", patch: { status: "completed" } };
+
+  for (const ending of ["EOF", "read failure"]) {
+    it(`flushes a confirmed patch before yielding foreground ${ending}`, async () => {
+      nextMessages = [started, confirmed, { ...started, task_id: "pending" }];
+      if (ending === "read failure")
+        nextMessages.push(() => {
+          throw new Error("read failed");
+        });
+      const { session, signals } = observedTurn();
+      let failed = false;
+      for await (const event of session.events) {
+        if (event.type !== "turn.failed") continue;
+        failed = true;
+        expect(signals.map((s) => s.kind)).toEqual(["started", "settling", "started", "finished"]);
+        expect(signals[3]).toMatchObject({ detached: true, status: "completed" });
+      }
+      expect(failed).toBe(true);
+      await session.close?.();
+    });
+  }
+
+  it("drains the task while the host still holds the terminal yield", async () => {
+    const tail = heldFrame();
+    nextMessages = [started, confirmed, { type: "result", subtype: "success", usage: zeroUsage }, tail.frame];
+    const { session, signals } = observedTurn();
+    let held = false;
+    try {
+      for await (const event of session.events) {
+        if (event.type !== "turn.complete") continue;
+        held = true;
+        tail.send({
+          type: "system",
+          subtype: "task_notification",
+          task_id: "watch",
+          status: "completed",
+          summary: "rich",
+        });
+        await waitFor(() => signals.some((signal) => signal.kind === "finished"));
+        expect(signals[2]).toMatchObject({ kind: "finished", detached: true, summary: "rich" });
+      }
+      expect(held).toBe(true);
+      expect(queryCloseCalls).toBe(1);
+    } finally {
+      tail.send(null);
+      await session.close?.();
+    }
+  });
+
+  it("closes the SDK query once when the host stops reading an active stream", async () => {
+    nextMessages = [started, { type: "result", subtype: "success", usage: zeroUsage }];
+    const { session } = observedTurn();
+    for await (const event of session.events) {
+      if (event.type === "provider.raw") break;
+    }
+    expect(queryCloseCalls).toBe(1);
+    await session.close?.();
+    expect(queryCloseCalls).toBe(1);
+  });
+
+  it("releases the prompt queue before a Monitor exits and forwards only its terminal signal", async () => {
+    let consumedAutonomousTurn = false;
+    let finish!: (msg: unknown) => void;
+    const gate = new Promise((resolve) => {
+      finish = resolve;
+    });
+    const result = { type: "result", subtype: "success", session_id: "same-session", usage: zeroUsage };
+    nextMessages = [
+      {
+        type: "assistant",
+        message: { content: [{ type: "tool_use", id: "tool", name: "Monitor", input: { timeout_ms: 300000 } }] },
+      },
+      { type: "system", subtype: "task_started", tool_use_id: "tool", task_id: "a" },
+      result,
+      { type: "assistant", message: { content: [{ type: "text", text: "spurious" }] } },
+      result,
+      () => {
+        consumedAutonomousTurn = true;
+        return gate;
+      },
+    ];
+    const session = createClaudeRuntimeProvider().startSession(
+      makeStartRequest(
+        (async function* () {
+          for (const content of ["start", "queued"]) {
+            yield {
+              type: "user" as const,
+              message: { role: "user" as const, content },
+              session_id: "",
+              parent_tool_use_id: null,
+            };
+            nextMessages = [{ type: "assistant", message: { content: [{ type: "text", text: "reply" }] } }, result];
+          }
+        })(),
+      ),
+    );
+    const signals: unknown[] = [];
+    session.observeBackgroundTasks!((signal) => signals.push(signal));
+    const events = collectEvents(session.events);
+    try {
+      await waitFor(() => queryCalls.length === 2 && consumedAutonomousTurn);
+      expect(queryCalls[1]?.options.resume).toBe("same-session");
+      const preTool = (queryCalls[0]!.options.hooks as { PreToolUse: { hooks: Array<() => Promise<unknown>> }[] })
+        .PreToolUse;
+      expect(await preTool[0]!.hooks[0]!()).toEqual(terminalDeny);
+      expect(queryCalls[0]!.options.abortController).not.toBe(queryCalls[1]!.options.abortController);
+      expect(queryCloseCalls).toBe(0);
+      expect(signals).toHaveLength(1);
+    } finally {
+      finish({ type: "system", subtype: "task_notification", task_id: "a", status: "completed", summary: "ok" });
+    }
+    await waitFor(() => signals.length === 2);
+    expect(signals[1]).toMatchObject({ kind: "finished", detached: true, status: "completed", summary: "ok" });
+    const output = await events;
+    expect(findEventsByType(output, "turn.complete")).toHaveLength(2);
+    expect(findEventsByType(output, "assistant.message").map((event) => event.text)).toEqual(["reply"]);
+    expect(queryCloseCalls).toBe(1);
+    await session.close?.();
+    expect(queryCloseCalls).toBe(1);
   });
 
   it("drops the turn Claude Code starts by itself after the prompt's result and runs the next prompt", async () => {
@@ -1235,6 +1588,7 @@ describe("registered-only MCP loading", () => {
     nextMessages = [];
     queryCalls = [];
     queryCloseCalls = 0;
+    onQueryCreated = undefined;
     queryGate = null;
     releaseQueryGate = null;
   });

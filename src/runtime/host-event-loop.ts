@@ -100,13 +100,13 @@ import {
   captureDirectInterruptedRequest,
   mayProjectDirectInterruptedRequest,
 } from "./direct-interrupted-retention.js";
+import { backgroundTaskParent, boundTaskPublisher, watchNativeTasks } from "./native-task-watch.js";
 import { classifyFatalToolFailure, FATAL_TOOL_FAILURE_REASON, type FatalToolFailure } from "./fatal-tool-failure.js";
 import {
   BACKGROUND_TASK_LOST_REASON,
   buildBackgroundTaskLostPrompt,
-  buildNativeBackgroundTaskOutcomePrompt,
+  type BackgroundWakeMeta,
   decideIdleEviction,
-  observeNativeBackgroundTaskEvent,
   deliverBackgroundWake,
   resolveRuntimeBackgroundTaskTtlMs,
   type NativeBackgroundTask,
@@ -1857,17 +1857,16 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
    * Entrega pela fila durável um aviso de background. Se nem a fila aceitar, o
    * motivo fica no trace da sessão: ninguém pode ficar sem resposta em silêncio.
    */
-  const wakeSessionForBackgroundWork = (
-    prompt: string,
-    meta: { kind: "native_task_finished" | "native_task_lost"; taskIds: string[] },
-  ) => {
+  const wakeSessionForBackgroundWork = (prompt: string, meta: BackgroundWakeMeta, target = sessionName) => {
     // O desfecho de uma task terminada fica pendente na sessão até a fila
     // aceitar; o de uma task perdida sai depois do despejo, sem sessão para segurar.
     void deliverBackgroundWake({
-      sessionName,
+      sessionName: target,
       prompt,
       meta,
-      ...(meta.kind === "native_task_finished" ? { holder: streaming } : {}),
+      ...(meta.kind !== "native_task_lost" || meta.instanceId !== undefined
+        ? { holder: streaming, publish: boundTaskPublisher(session.sessionKey, agent.id, sessionName) }
+        : {}),
       onAttemptFailed: ({ error, attempt, willRetry, retryInMs }) => {
         log.error("Could not wake session for background work", { sessionName, meta, attempt, willRetry, error });
         recordTraceEvent({
@@ -1888,6 +1887,30 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
       },
     });
   };
+  const taskWatch = watchNativeTasks({
+    holder: streaming,
+    sessionKey: session.sessionKey,
+    sessionName,
+    current: () => ownsRuntimeSlot() && !streaming.done && !streaming.abortController.signal.aborted,
+    active: () => streaming.turnActive,
+    parent: backgroundTaskParent,
+    wake: (target, prompt, meta) => wakeSessionForBackgroundWork(prompt, meta, target),
+    record: (signal) =>
+      recordTraceEvent({
+        provider: runtimeSession.provider,
+        model,
+        eventType: `background_task.${signal.kind}`,
+        eventGroup: "session",
+        source: null,
+        status: signal.kind === "finished" ? signal.status : signal.kind === "started" ? "running" : signal.kind,
+        payloadJson: {
+          ...signal.task,
+          turnActive: streaming.turnActive,
+          ...(signal.kind === "lost" ? { reason: signal.reason } : {}),
+        },
+      }),
+  });
+  runtimeSession.observeBackgroundTasks?.(taskWatch.observe);
   const reportLostBackgroundTasks = (tasks: NativeBackgroundTask[], idleMs: number) => {
     if (tasks.length === 0) return;
     wakeSessionForBackgroundWork(buildBackgroundTaskLostPrompt({ tasks, idleMs }), {
@@ -3500,31 +3523,6 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
       // canonical assistant/tool event. Hold that raw envelope until the
       // canonical event has crossed its durable write-ahead fence.
       if (event.type === "provider.raw") {
-        const backgroundTask = observeNativeBackgroundTaskEvent(streaming, event.rawEvent);
-        if (backgroundTask.kind !== "ignored") {
-          recordTraceEvent({
-            provider: runtimeSession.provider,
-            model,
-            eventType: backgroundTask.kind === "started" ? "background_task.started" : "background_task.finished",
-            eventGroup: "session",
-            status: backgroundTask.kind === "started" ? "running" : backgroundTask.status,
-            payloadJson: {
-              taskId: backgroundTask.task.taskId,
-              toolUseId: backgroundTask.task.toolUseId ?? null,
-              description: backgroundTask.task.description ?? null,
-              turnActive: streaming.turnActive,
-            },
-          });
-          // Dentro de um turno o provider entrega a notificação ao próprio
-          // modelo. Fora de turno ninguém começa um turno sozinho: a conclusão
-          // entra pela fila durável e acorda a sessão.
-          if (backgroundTask.kind === "finished" && !streaming.turnActive && !streaming.done) {
-            wakeSessionForBackgroundWork(buildNativeBackgroundTaskOutcomePrompt(backgroundTask), {
-              kind: "native_task_finished",
-              taskIds: [backgroundTask.task.taskId],
-            });
-          }
-        }
         await settlePreviousProviderRawEvents();
         pendingProviderRawEvents.push({ event, safetyFenced: false });
         continue;
@@ -5664,6 +5662,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
     clearProviderInactivityWatch();
     clearIdleSessionEvictionTimer();
     toolLivenessLease.clear();
+    taskWatch.close();
     streaming.done = true;
     streaming.starting = false;
     streaming.turnActive = false;

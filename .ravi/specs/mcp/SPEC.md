@@ -478,6 +478,9 @@ The checks MUST run in this order, and the first failure decides:
   A build that fails leaves the turn with no facade.
 - Listing and calling read the context record of the current turn (the record
   the host refreshes in place), never a copy taken when the facade was built.
+  Bind each facade to the context id and the turn that prepared it. On
+  context rotation or a new preparation, old facades MUST list no tools and
+  refuse new calls before reaching the gateway, even for the same grants.
 - A catalog tool whose input schema is not an object schema (a `type` other
   than `object`, `properties` that is not an object, `required` that is not a
   list of strings) is left out of the facade listing, because Claude Code
