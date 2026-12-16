@@ -88,7 +88,6 @@ Mais exemplos em `references/recipes.md`.
 | Código | O que fazer |
 |---|---|
 | `KNOWLEDGE_TURN_NOT_OPERATOR` | Turno não é do operador. Responda "me pergunta no privado". Não repita. |
-| `KNOWLEDGE_EXPOSURE_UNSAFE` | Algum agent alcançável por gente de fora pode ler arquivos. O operador corrige com `ravi doctor` (veja `issues`). Não repita. |
 | `KNOWLEDGE_DISABLED` | Knowledge não está ligado na org. Avise o operador. Não repita. |
 | `WRITE_REQUIRES_EXECUTE` | Freio de escrita. Mostre o plano e repita com `--execute` só se o operador quiser. |
 | `KNOWLEDGE_WRITE_AFTER_READ` | Esta sessão leu conteúdo não aprovado (neste turno ou num turno anterior) e Ravi pediu aprovação ao operador. Rode de novo o mesmo comando depois que ele aprovar. |

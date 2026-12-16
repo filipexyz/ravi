@@ -243,34 +243,6 @@ describe("knowledge gate", () => {
       expect(calls).toEqual([]);
     });
   }
-
-  it("a gate refusal for exposure also stops before any work", async () => {
-    const calls: Calls = [];
-    const deps = recordingDeps(calls, (op) => {
-      throw new ContractError(op, "KNOWLEDGE_EXPOSURE_UNSAFE", "unsafe", CONTRACT_EXIT_POLICY, {
-        ...errorDiagnostic("unsafe", { operation: op }),
-        ...{
-          issues: ["agent main: instance wa-main admits open DMs"],
-        },
-      });
-    });
-    const { error } = await quiet(() =>
-      new KnowledgeCommands(deps).search(
-        "prazo",
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        true,
-      ),
-    );
-    expect((error as ContractError).code).toBe("KNOWLEDGE_EXPOSURE_UNSAFE");
-    expect((error as ContractError).exitCode).toBe(3);
-    expect(calls).toEqual([]);
-  });
 });
 
 describe("knowledge write brakes", () => {

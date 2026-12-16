@@ -2,8 +2,8 @@ import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 /**
  * Knowledge Commands - search what the org said and published, with sources.
  *
- * Every command runs the Knowledge gate first (doctor exposure check, then the
- * operator-turn classifier), then calls the local orchestration in
+ * Every command runs the Knowledge gate first (the operator-turn classifier),
+ * then calls the local orchestration in
  * `src/knowledge/`. The Console owns access, ranking and runs; this group only
  * carries them and fences what comes back as quoted data.
  */

@@ -1,8 +1,10 @@
-// The Knowledge exposure gate (contract §11.3). Knowledge reads what the org
-// said and published, so no agent that people outside the org can reach may
-// be able to read local files or run code: such an agent could be talked into
-// leaking what an operator turn left behind. An agent is an offender when it
-// is reachable by outsiders and its profile is not on the allowlist.
+// Outside-reachable agents that can read files or run code (`ravi doctor`
+// warning `permissions.outside_reachable_exec`). It no longer gates
+// `ravi knowledge` (spec knowledge, owner decision 07/12/2026): the
+// operator's own turn never depends on other agents. Such an agent can still
+// be talked into reading what other sessions left on disk, so doctor lists
+// it. An agent is an offender when it is reachable by outsiders and its
+// profile is not on the allowlist.
 
 import { readCachedActorBinding } from "../../cloud-auth/actor-bindings.js";
 import { readCloudCredentials } from "../../cloud-auth/storage.js";
@@ -14,17 +16,21 @@ import type { AgentConfig, RouteConfig } from "../../router/types.js";
 import { dbListTriggers } from "../../triggers/triggers-db.js";
 import { OWNER_CONTACT_TAG } from "../owner.js";
 
-export type KnowledgeExposureOffender = { agentId: string; profile: string; reasons: string[] };
-export type KnowledgeExposureReport = { ok: boolean; offenders: KnowledgeExposureOffender[]; checkedAgents: number };
+export type OutsideReachableExecOffender = { agentId: string; profile: string; reasons: string[] };
+export type OutsideReachableExecReport = {
+  ok: boolean;
+  offenders: OutsideReachableExecOffender[];
+  checkedAgents: number;
+};
 
-export type KnowledgeExposureTrigger = { id: string; agentId?: string; topic: string; enabled: boolean };
+export type OutsideReachableExecTrigger = { id: string; agentId?: string; topic: string; enabled: boolean };
 
-export interface KnowledgeExposureDeps {
+export interface OutsideReachableExecDeps {
   listAgents?: () => AgentConfig[];
   listInstances?: () => InstanceConfig[];
   listRoutes?: () => RouteConfig[];
   /** Triggers as `{agentId, topic, enabled}`; a missing agentId means the default agent. */
-  listTriggers?: () => KnowledgeExposureTrigger[];
+  listTriggers?: () => OutsideReachableExecTrigger[];
   defaultAgentId?: () => string;
   isLinkedContact?: (contactId: string) => boolean;
   /** The contact a DM route pattern names, with its tags; null when unknown. */
@@ -84,7 +90,7 @@ export function triggerTopicCarriesOutsideContent(topic: string): boolean {
 
 type Profile = "bootstrap" | "chat-only" | "explicit-only" | "full-access";
 
-export function inspectKnowledgeExposure(deps: KnowledgeExposureDeps = {}): KnowledgeExposureReport {
+export function inspectOutsideReachableExec(deps: OutsideReachableExecDeps = {}): OutsideReachableExecReport {
   const agents = (deps.listAgents ?? dbListAgents)();
   const allInstances = (deps.listInstances ?? dbListInstances)();
   const live = (instance: InstanceConfig) => instance.enabled !== false && !instance.deletedAt;
@@ -96,7 +102,7 @@ export function inspectKnowledgeExposure(deps: KnowledgeExposureDeps = {}): Know
   const triggers = (deps.listTriggers ?? dbListTriggers)().filter((trigger) => trigger.enabled);
   const defaultAgent = (deps.defaultAgentId ?? getDefaultAgentId)();
 
-  const offenders: KnowledgeExposureOffender[] = [];
+  const offenders: OutsideReachableExecOffender[] = [];
   for (const agent of agents) {
     const reach = [
       ...reachabilityReasons(agent.id, instances, routes, disabledAccounts, isLinked, contactForPattern),
@@ -170,7 +176,7 @@ function reachabilityReasons(
 
 function triggerReachabilityReasons(
   agentId: string,
-  triggers: KnowledgeExposureTrigger[],
+  triggers: OutsideReachableExecTrigger[],
   defaultAgent: string,
 ): string[] {
   const reasons: string[] = [];

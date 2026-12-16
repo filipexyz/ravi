@@ -5,8 +5,8 @@ import type { AgentConfig, RouteConfig } from "../../router/types.js";
 import {
   agentConfigHasNoExec,
   agentHasNoExec,
-  inspectKnowledgeExposure,
-  type KnowledgeExposureTrigger,
+  inspectOutsideReachableExec,
+  type OutsideReachableExecTrigger,
   triggerTopicCarriesOutsideContent,
 } from "./exposure.js";
 
@@ -34,9 +34,9 @@ function inspect(input: {
   routes?: RouteConfig[];
   contacts?: Record<string, { id: string; tags: string[] }>;
   linked?: string[];
-  triggers?: KnowledgeExposureTrigger[];
+  triggers?: OutsideReachableExecTrigger[];
 }) {
-  return inspectKnowledgeExposure({
+  return inspectOutsideReachableExec({
     listTriggers: () => input.triggers ?? [],
     defaultAgentId: () => "main",
     listAgents: () => input.agents,
@@ -49,7 +49,7 @@ function inspect(input: {
 
 const OPEN_DM = instance({ agent: "main", dmPolicy: "open" });
 
-describe("inspectKnowledgeExposure", () => {
+describe("inspectOutsideReachableExec", () => {
   it("counts an enabled trigger on an outside-content topic as reach", () => {
     const report = inspect({
       agents: [agent("main"), agent("ops")],
