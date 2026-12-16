@@ -23189,6 +23189,15 @@ export type SessionsReportReturn = ({
     runtimeNote?: string;
     status: "dispatched";
   }) | ({
+    lenses: Array<{
+      lens: "security" | "correctness";
+      requestId: string;
+    }>;
+    pending: Array<"security" | "correctness">;
+    reason: string;
+    status: "partial";
+    uncertain: Array<"security" | "correctness">;
+  }) | ({
     reason: string;
     status: "skipped";
   });
@@ -23862,6 +23871,7 @@ export type SessionsThreadConfigureReturn = {
       }) | null;
     };
     requestId: string;
+    rootIssue?: "refused" | "suppressed" | "unconfirmed" | "retrying" | "conflict";
     runtime: {
       effort: string;
       effortSource: string;
@@ -23997,6 +24007,7 @@ export type SessionsThreadSendReturn = {
       }) | null;
     };
     requestId: string;
+    rootIssue?: "refused" | "suppressed" | "unconfirmed" | "retrying" | "conflict";
     runtime: {
       effort: string;
       effortSource: string;
@@ -24139,6 +24150,7 @@ export type SessionsThreadsReturn = {
       }) | null;
     };
     requestId: string;
+    rootIssue?: "refused" | "suppressed" | "unconfirmed" | "retrying" | "conflict";
     runtime: {
       effort: string;
       effortSource: string;

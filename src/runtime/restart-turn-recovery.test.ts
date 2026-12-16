@@ -155,6 +155,38 @@ describe("orphaned turn recovery after an unclean restart", () => {
     expect(deliveries).toHaveLength(1);
   });
 
+  it("leaves a scoped orphan unclaimed until release without blocking unrelated work on the same executor", async () => {
+    const { dbCreateTask, dbDispatchTask } = await import("../tasks/task-db.js");
+    const { applyWorkControl, blockingPause } = await import("./work-pause.js");
+    createLiveBoot();
+    createBoot("boot-dead");
+    const root = "agent:main:parent",
+      sessionKey = "agent:main:shared",
+      sessionName = "shared";
+    getOrCreateSession(root, "main", stateDir!, { name: "parent" });
+    getOrCreateSession(sessionKey, "main", stateDir!, { name: sessionName });
+    const { task } = dbCreateTask({ title: "recover", instructions: "work" });
+    dbDispatchTask(task.id, { agentId: "main", sessionName, assignedBySessionName: "parent" });
+    createAttempt({
+      attemptId: "orphan",
+      bootEpoch: "boot-dead",
+      sessionKey,
+      sessionName,
+      originKind: "task",
+      taskBarrierTaskId: task.id,
+    });
+    const pause = applyWorkControl(root, "owner", "pause", "!pause all");
+    const { deps, deliveries } = harness();
+    expect((await recover(deps)).skipped).toContainEqual(expect.objectContaining({ reason: "work_paused" }));
+    expect(deliveries).toHaveLength(0);
+    expect(blockingPause(sessionKey, { prompt: "verify", taskBarrierTaskId: task.id })?.id).toBe(pause.id);
+    expect(blockingPause(sessionKey, { prompt: "verify", taskBarrierTaskId: "unrelated" })).toBeNull();
+    applyWorkControl(root, "owner", "resume", `!resume ${pause.id}`);
+    await recover(deps);
+    await recover(deps);
+    expect(deliveries).toEqual([{ kind: "resume", sessionName, attemptId: "orphan" }]);
+  });
+
   it("lets only one of two racing passes act, even when the loser listed the attempt before the winner claimed it", async () => {
     createLiveBoot();
     createBoot("boot-dead");

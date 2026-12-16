@@ -106,3 +106,20 @@ CLI, so the brake never affects scheduled firings.
   tests (`hasContext is not a function`).
 - `--execute` MUST stay the LAST `@Option` parameter of `run`/`rm`; inserting
   options after it silently shifts positional test call sites.
+
+## One-shot time zone
+
+- `cron add --at <datetime>` MUST read a time without an offset in `--tz` when
+  `--tz` is given. Without `--tz` it reads the time in the timezone of the
+  process that runs the command, as before: the CLI machine for a local run,
+  the gateway host for a call through the gateway. The client does not send its
+  own timezone.
+- A time with an explicit offset (`Z`, `-03:00`) is absolute and MUST win over
+  `--tz`; the command MUST warn that `--tz` was ignored.
+- An unknown `--tz` MUST fail with `Invalid schedule: Invalid timezone: <tz>`
+  when the time is read in it (an `--at` without an offset). With an explicit
+  offset `--tz` is ignored, warned about, and not validated.
+- The `--tz` ignored warning MUST be part of the returned `warnings`, whether or
+  not the caller sets `--json`.
+- `cron show` (text and JSON `scheduleDescription`) MUST show a one-shot time in
+  the executor's local time and in UTC.

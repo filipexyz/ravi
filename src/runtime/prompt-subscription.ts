@@ -1,5 +1,15 @@
+import { DecisionDispatchRejectedError } from "../decisions/model.js";
+import { isDeepStrictEqual } from "node:util";
+import { listLocalInboxEvents } from "../inbox/local-db.js";
+import { dbGetDaemonRestartPendingMessages } from "../router/router-db.js";
+import type { RuntimeUserMessage } from "./host-session.js";
+import { getSessionByName } from "../router/sessions.js";
 import {
   findRejectedRuntimeStart,
+  retainedBootstrap,
+  firstBootstrapDependent,
+  type BootstrapState,
+  isBootstrap,
   preserveRejectedRuntimeStart,
   runtimeStartReceiptKey,
 } from "./start-admission-inbox.js";
@@ -11,7 +21,17 @@ import {
 } from "./start-admission-resume.js";
 import { admitTaskDispatch } from "../tasks/dispatch-admission.js";
 import { admitDecisionAnswer } from "../decisions/delivery.js";
+import { admitReviewBootstrap } from "../channels/slack/thread-review-admission.js";
 import { admitThreadAttention } from "../channels/slack/thread-attention-admission.js";
+import {
+  completeWorkStop,
+  drainReleasedWork,
+  holdPausedInput,
+  sessionKeyForWork,
+  workInputRecorded,
+} from "./work-pause.js";
+import { consumeWorkControl } from "./work-control.js";
+import { projectChannelRuntimeEvent } from "../channels/runtime-events.js";
 import { StringCodec, type JsMsg } from "nats";
 import { getNats, nats } from "../nats.js";
 import {
@@ -22,7 +42,7 @@ import {
 } from "../omni/session-stream.js";
 import { isSqliteCapacityError, SQLITE_CAPACITY_USER_MESSAGE } from "../db/write-retry.js";
 import { logger } from "../utils/logger.js";
-import type { RuntimeLaunchPrompt } from "./message-types.js";
+import { bootstrapBinding, heldNoteId, isThreadAttentionPrompt, type RuntimeLaunchPrompt } from "./message-types.js";
 import { classifyTurnProvenance } from "./turn-provenance.js";
 import type { RuntimeSessionPoolSnapshot } from "./session-pool.js";
 import { formatUserFacingTurnFailure } from "./public-failure.js";
@@ -36,6 +56,10 @@ const START_CAPACITY_RETRY_DELAYS_MS = [1_000, 5_000] as const;
 export interface RuntimePromptSubscriptionOptions {
   isRunning(): boolean;
   canAcceptPrompt(sessionName: string): boolean;
+  /** The producer owns lifecycle and cancellation. The runtime orders only the original envelopes. */
+  bootstrapState?(sessionKey: string, prompt: RuntimeLaunchPrompt): BootstrapState;
+  bootstrapHeldInput?(sessionName: string, prompt: RuntimeLaunchPrompt): string | undefined;
+  bootstrapRunId?(sessionName: string, sessionKey: string): string | undefined;
   getStreamingSessionCount(): number;
   getRuntimeSessionPoolSnapshot?(): RuntimeSessionPoolSnapshot;
   ensurePromptInfrastructure?(options?: EnsureSessionPromptInfrastructureOptions): Promise<void>;
@@ -44,7 +68,9 @@ export interface RuntimePromptSubscriptionOptions {
   /** How often saved capacity refusals are retried; 0 disables the timer (tests drive it by hand). */
   retainedStartResumeIntervalMs?: number;
   markConsumerReady(): void;
-  handlePrompt(sessionName: string, prompt: RuntimeLaunchPrompt): Promise<void>;
+  stopPausedWork?(keys: string[]): void;
+  /** `receipt` is the local admission receipt; `supplement` binds a retained note to its bootstrap. */
+  handlePrompt(sessionName: string, prompt: RuntimeLaunchPrompt, receipt?: string, supplement?: string): Promise<void>;
 }
 
 export class RuntimePromptSubscription {
@@ -146,6 +172,8 @@ export class RuntimePromptSubscription {
             try {
               const raw = sc.decode(msg.data);
               prompt = JSON.parse(raw) as RuntimeLaunchPrompt;
+              delete prompt._workReceipt;
+              delete prompt._workRetry;
             } catch (err) {
               log.error("Failed to parse session prompt", {
                 error: err,
@@ -175,6 +203,11 @@ export class RuntimePromptSubscription {
               break;
             }
 
+            // A human control cannot wait behind the work it stops, including retries in a busy lane.
+            if (prompt._workControl) {
+              await this.acceptControl(sessionName, prompt, msg);
+              continue;
+            }
             // Receipt is independent of both pool capacity and the session dispatch tail.
             // Keep event publication ordered before a possible immediate rejection.
             const receipt = this.emitPromptReceipt(sessionName, prompt);
@@ -217,6 +250,53 @@ export class RuntimePromptSubscription {
         setTimeout(() => this.subscribe(), 1000);
       }
     }
+  }
+
+  private async acceptControl(sessionName: string, prompt: RuntimeLaunchPrompt, msg: JsMsg): Promise<void> {
+    try {
+      const result = consumeWorkControl(sessionName, prompt);
+      if (result?.stopped) {
+        this.options.stopPausedWork?.(result.stopped);
+        completeWorkStop(result.receipt);
+      }
+      if (result?.resumed) this.drainReleased();
+      if (result && prompt.source) {
+        await nats.emit(`ravi.session.${sessionName}.response`, {
+          response: result.reply,
+          target: prompt.source,
+          _emitId: result.receipt,
+          _pid: process.pid,
+          _v: 2,
+        });
+        if (prompt._channelBackend)
+          await projectChannelRuntimeEvent({
+            metadata: prompt._channelBackend,
+            event: { type: "turn.complete", usage: { inputTokens: 0, outputTokens: 0 } },
+          });
+      }
+      msg.ack();
+    } catch (error) {
+      log.error("Could not commit or acknowledge work control", { sessionName, error });
+      msg.nak(PROMPT_DISPATCH_RETRY_DELAY_MS);
+    }
+  }
+
+  private drainReleased(): void {
+    void drainReleasedWork((name, prompt, admitted, key) =>
+      this.runInSessionLane(name, async () => {
+        if (sessionKeyForWork(name) !== key) throw new Error("Held work target changed in dispatch lane");
+        if (holdPausedInput(key, prompt, { admitted })) return;
+        // This queue already owns the next retry. A refusal must not wait out the live intake backoff.
+        const run = (accepted: RuntimeLaunchPrompt) =>
+          this.options.handlePrompt(
+            name,
+            prompt._workRetry ? { ...accepted, _workRetry: prompt._workRetry } : accepted,
+          );
+        if (admitted && prompt._taskAssignmentId) await admitTaskDispatch(name, prompt, run, "resume_admitted");
+        else if (admitted) await run(prompt);
+        else await this.admitAndRun(name, prompt, run);
+      }),
+    ).catch((error) => log.error("Held work dispatch failed", { error }));
   }
 
   private emitRuntimeSessionPoolGauge(snapshot: RuntimeSessionPoolSnapshot | undefined): void {
@@ -289,14 +369,17 @@ export class RuntimePromptSubscription {
     sessionName: string,
     prompt: RuntimeLaunchPrompt,
     run: (accepted: RuntimeLaunchPrompt) => Promise<void>,
-  ): Promise<void> {
+  ): Promise<"accepted" | "superseded"> {
     if (
       !(await admitThreadAttention(sessionName, prompt, run)) &&
       !(await admitTaskDispatch(sessionName, prompt, run)) &&
-      !(await admitDecisionAnswer(sessionName, prompt, (accepted) => this.options.handlePrompt(sessionName, accepted)))
+      !(await admitDecisionAnswer(sessionName, prompt, run))
     ) {
-      await run(prompt);
+      const admission = await admitReviewBootstrap(sessionName, prompt, run);
+      if (admission === "superseded") return admission;
+      if (!admission) await run(prompt);
     }
+    return "accepted";
   }
 
   private startRetainedStartResume(): void {
@@ -304,6 +387,7 @@ export class RuntimePromptSubscription {
     if (intervalMs <= 0 || this.resumeTimer) return;
     this.resumeTimer = setInterval(() => {
       if (!this.options.isRunning() || !this.active) return;
+      this.drainReleased();
       void this.resumeRetainedStarts().catch((error) => log.warn("Retained start resume pass failed", { error }));
     }, intervalMs);
     this.resumeTimer.unref?.();
@@ -318,8 +402,73 @@ export class RuntimePromptSubscription {
     const pass = resumeRetainedStarts({
       // The pass re-checks and claims the request inside the lane, then runs it there with a single start attempt.
       inLane: (sessionName, work) => this.runInSessionLane(sessionName, work),
-      runOnce: (sessionName, prompt) =>
-        this.admitAndRun(sessionName, prompt, (accepted) => this.options.handlePrompt(sessionName, accepted)),
+      beforeClaim: (item, { sessionKey, sessionName }) => {
+        if (!this.options.isRunning() || !this.options.canAcceptPrompt(sessionName)) return "deferred";
+        const dependency = item.metadata.waitingForBootstrap;
+        if (!dependency) {
+          const saved = item.metadata.prompt as RuntimeLaunchPrompt;
+          if (!isBootstrap(saved) || this.options.bootstrapState?.(sessionKey, saved) === "unrelated") return;
+        }
+        const root = retainedBootstrap(sessionKey);
+        if (!root) return "invalid";
+        const state = this.options.bootstrapState?.(sessionKey, root.prompt);
+        if (
+          state === "unrelated" ||
+          state === "cancelled" ||
+          state === "retired" ||
+          root.ended ||
+          root.item.metadata.sessionName !== sessionName ||
+          (getSessionByName(sessionName)?.sessionKey ?? sessionName) !== sessionKey ||
+          (dependency ? dependency !== root.receipt : root.item.id !== item.id)
+        )
+          return "invalid";
+        if (state === "waiting") return "deferred";
+        if (!dependency) return;
+        if (!root.admitted || firstBootstrapDependent(root.receipt)?.id !== item.id) return "deferred";
+      },
+      runOnce: async (sessionName, prompt, item) => {
+        const admission = await this.admitAndRun(sessionName, prompt, (accepted) => {
+          if (typeof item.metadata.waitingForBootstrap === "string")
+            return this.options.handlePrompt(
+              sessionName,
+              accepted._skipTurn ? { ...accepted, [heldNoteId]: item.id } : accepted,
+              undefined,
+              item.metadata.waitingForBootstrap,
+            );
+          if (isBootstrap(accepted) && this.options.bootstrapState) {
+            const state = this.options.bootstrapState(String(item.metadata.sessionKey), accepted);
+            if (state === "unrelated") return this.options.handlePrompt(sessionName, accepted);
+            if (state !== "active") throw new Error("Session bootstrap no longer active");
+            return this.options.handlePrompt(sessionName, {
+              ...accepted,
+              [bootstrapBinding]: { original: accepted, receipt: item.id },
+            });
+          }
+          return this.options.handlePrompt(sessionName, accepted);
+        });
+        if (admission === "superseded") return admission;
+        // The launcher can handle a preparation failure internally. A resolved promise alone
+        // must not release a dependent when the host never established a runtime.
+        if (isBootstrap(prompt) && this.options.bootstrapRunId) {
+          const key = getSessionByName(sessionName)?.sessionKey ?? sessionName;
+          if (this.options.bootstrapState?.(key, prompt) === "unrelated") return;
+          const bootstrapRunId = this.options.bootstrapRunId(sessionName, key);
+          const bootstrapPendingId = this.options.bootstrapHeldInput?.(sessionName, prompt);
+          if (bootstrapRunId) return { bootstrapRunId, bootstrapPendingId };
+          if (bootstrapPendingId) return { bootstrapPendingId };
+          // A short-lived run may already have left the pool. The host assigned
+          // this receipt as the pending ID before starting the adapter.
+          const yielded = listLocalInboxEvents(item.id).find(
+            (event) =>
+              event.eventType === "bootstrap_yielded" &&
+              event.payload.sessionKey === key &&
+              event.payload.pendingId === item.id &&
+              typeof event.payload.attemptId === "string",
+          );
+          if (yielded) return { bootstrapPendingId: item.id };
+          throw new Error("Session bootstrap handoff not confirmed");
+        }
+      },
       emit: (topic, payload) => nats.emit(topic, payload),
     }).finally(() => {
       this.resumeInFlight = null;
@@ -343,11 +492,15 @@ export class RuntimePromptSubscription {
     return run;
   }
 
-  private async handlePromptWithCapacityRetry(sessionName: string, prompt: RuntimeLaunchPrompt): Promise<void> {
+  private async handlePromptWithCapacityRetry(
+    sessionName: string,
+    prompt: RuntimeLaunchPrompt,
+    receipt?: string,
+  ): Promise<void> {
     const delays = this.options.startCapacityRetryDelaysMs ?? START_CAPACITY_RETRY_DELAYS_MS;
     for (let attempt = 0; ; attempt++) {
       try {
-        await this.options.handlePrompt(sessionName, prompt);
+        await this.options.handlePrompt(sessionName, prompt, receipt);
         return;
       } catch (error) {
         // Only this typed refusal proves that no provider handoff happened.
@@ -359,6 +512,7 @@ export class RuntimePromptSubscription {
           !this.options.isRunning()
         )
           throw error;
+        if (holdPausedInput(sessionKeyForWork(sessionName), prompt, { admitted: true, receipt })) return;
         const retryDelayMs = delays[attempt]!;
         log.info("Retrying runtime admission before provider handoff", {
           sessionName,
@@ -379,7 +533,15 @@ export class RuntimePromptSubscription {
           })
           .catch((emitError) => log.warn("Failed to emit admission retry", { sessionName, error: emitError }));
         await delay(retryDelayMs);
-        if (!this.options.isRunning()) throw error;
+        if (holdPausedInput(sessionKeyForWork(sessionName), prompt, { admitted: true, receipt })) return;
+        if (!this.options.isRunning() || !this.options.canAcceptPrompt(sessionName)) throw error;
+        if (isBootstrap(prompt)) {
+          const state = this.options.bootstrapState?.(getSessionByName(sessionName)?.sessionKey ?? sessionName, prompt);
+          if (state === "retired" || state === "cancelled") {
+            await this.emitAdmissionRejected(sessionName, prompt, "invalid_bootstrap");
+            return;
+          }
+        }
       }
     }
   }
@@ -392,6 +554,10 @@ export class RuntimePromptSubscription {
       `${info?.stream ?? SESSION_STREAM}:${info?.streamSequence ?? "unknown"}:${info?.timestampNanos ?? "unknown"}`,
     );
     // A redelivery after the inbox commit (e.g. a lost ACK) must not execute it.
+    if (workInputRecorded(key)) {
+      msg.ack();
+      return;
+    }
     const retained = findRejectedRuntimeStart(key);
     if (retained) {
       msg.ack();
@@ -401,12 +567,124 @@ export class RuntimePromptSubscription {
       });
       return;
     }
+    // A later delivery may find a free slot before the periodic resume pass. Save it
+    // behind the original bootstrap instead of letting it supersede the very first turn.
+    const sessionKey = getSessionByName(sessionName)?.sessionKey ?? sessionName;
+    const root = retainedBootstrap(sessionKey);
+    const state = root && this.options.bootstrapState?.(sessionKey, root.prompt);
+    const bootstrap = isBootstrap(prompt);
+    if (bootstrap) {
+      const incoming = this.options.bootstrapState?.(sessionKey, prompt);
+      if (incoming === "waiting" && !root) {
+        const { item } = preserveRejectedRuntimeStart({ key, sessionName, prompt });
+        msg.ack();
+        await this.emitAdmissionRejected(sessionName, prompt, "waiting_for_bootstrap", {
+          receipt: item.id,
+          retainedBy: "inbox",
+        });
+        return;
+      }
+      if (incoming === "cancelled" || incoming === "retired") {
+        msg.ack();
+        await this.emitAdmissionRejected(sessionName, prompt, "invalid_bootstrap");
+        return;
+      }
+    }
+    if (root && state !== "unrelated" && state !== "retired") {
+      // Closing invalidates saved dependents. They cannot capture new work,
+      // even in the interval before the next pass archives them.
+      const first = root.admitted && state !== "cancelled" ? firstBootstrapDependent(root.receipt) : null;
+      const pending =
+        !root.admitted &&
+        !root.ended &&
+        (state !== "cancelled" || !prompt.source || classifyTurnProvenance({ prompt }).background);
+      // A held first input replaces the wake. An already transferred successor
+      // only bypasses later inbox work. The interrupted turn still needs its wake.
+      const restart = prompt._daemonRestartResume;
+      if (
+        !bootstrap &&
+        restart &&
+        !restart.noticeOnly &&
+        restart.sessionKey === sessionKey &&
+        !prompt._decisionDeliveryId &&
+        !prompt._taskAssignmentId &&
+        !isThreadAttentionPrompt(prompt) &&
+        dbGetDaemonRestartPendingMessages(restart.restartEpoch, sessionKey).some((raw) => {
+          const message = raw as RuntimeUserMessage | null;
+          // A transferred supplement was already ahead of the current inbox head.
+          if (root.admitted && message?.bootstrapInput?.dependency === root.receipt && message.pendingId) return true;
+          return (
+            message?.bootstrapInput?.receipt === root.item.id && message.pendingId && message.pendingId === root.heldId
+          );
+        })
+      ) {
+        if (!root.admitted) prompt = { ...prompt, _daemonRestartResume: { ...restart, pendingOnly: true } };
+      } else if (bootstrap || pending || first) {
+        if (prompt._decisionDeliveryId) {
+          // A decision owns its retry. Let its ledger validate the answer and record
+          // a proven refusal before ACK, without creating a second recovery owner.
+          try {
+            await admitDecisionAnswer(sessionName, prompt, async () => {
+              throw new DecisionDispatchRejectedError("DECISION_BOOTSTRAP_PENDING");
+            });
+            // A duplicate already owned by the ledger schedules no retry.
+            msg.ack();
+            return;
+          } catch (error) {
+            if (!(error instanceof DecisionDispatchRejectedError) || error.reason !== "DECISION_BOOTSTRAP_PENDING")
+              throw error;
+          }
+          msg.ack();
+          await this.emitAdmissionRejected(sessionName, prompt, "waiting_for_bootstrap", {
+            receipt: prompt._decisionDeliveryId,
+            retainedBy: "decision",
+            retryDelayMs: 30_000,
+          });
+          return;
+        }
+        // A manual resume publishes a new delivery. Transfer that exact envelope to
+        // the same ordered pass. A duplicate publication never creates a second root.
+        if (
+          bootstrap &&
+          (root.ended || root.event !== "resume_requeue_claimed" || !isDeepStrictEqual(root.prompt, prompt))
+        ) {
+          msg.ack();
+          await this.emitAdmissionRejected(sessionName, prompt, "retained_in_inbox", { receipt: root.item.id });
+          return;
+        }
+        const { item } = preserveRejectedRuntimeStart({
+          key,
+          sessionName,
+          prompt,
+          ...(bootstrap
+            ? {
+                bootstrapTransfer: {
+                  receipt: root.receipt,
+                  since: root.since,
+                  forcedTransferAt: root.forcedTransferAt,
+                },
+              }
+            : { waitingForBootstrap: root.receipt }),
+        });
+        msg.ack();
+        await this.emitAdmissionRejected(sessionName, prompt, "waiting_for_bootstrap", {
+          receipt: item.id,
+          retainedBy: "inbox",
+          ...(first ? { blockedBy: first.id, blockingStatus: first.status } : {}),
+        });
+        return;
+      }
+    }
     try {
+      if (holdPausedInput(sessionKeyForWork(sessionName), prompt, { receipt: key })) {
+        msg.ack();
+        return;
+      }
       // Keep the transport work item unacknowledged until the dispatcher has accepted
       // it. Provider/bootstrap failures can happen before a turn exists, so
       // acknowledging earlier loses the only retryable copy.
       await this.admitAndRun(sessionName, prompt, (accepted) =>
-        this.handlePromptWithCapacityRetry(sessionName, accepted),
+        this.handlePromptWithCapacityRetry(sessionName, accepted, key),
       );
     } catch (error) {
       if (error instanceof RuntimeStartCapacityError) {

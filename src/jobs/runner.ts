@@ -391,7 +391,7 @@ export function buildJobOutcomeSummary(job: JobRecord, tailChars = JOB_RESULT_TA
   const denials =
     job.authDenials > 0
       ? `\nAtenção: ${job.authDenials} chamada(s) \`ravi\` dentro do job foram recusadas porque o turno que o lançou terminou` +
-        ` (última: ${job.lastAuthDenial ?? "sem detalhe"}). O resultado não é confiável: rode de novo num turno aberto ou num cron.`
+        ` (última: ${job.lastAuthDenial ?? "sem detalhe"}). Interrompa a espera e confira o efeito antes de repetir qualquer ação.`
       : "";
   // Prazo estourado: o motivo vem do marcador do watchdog, nunca de exit 0.
   const deadline = readJobDeadlineState(job.logPath);

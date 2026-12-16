@@ -12,6 +12,10 @@ import { buildRuntimeRequestContext } from "../runtime/runtime-request-context.j
 import type { RuntimeLaunchPrompt } from "../runtime/message-types.js";
 import type { OwnerDirectTarget } from "../knowledge/owner.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
+import { writeCachedActorBinding } from "../cloud-auth/actor-bindings.js";
+import { getActiveCloudAuthPointerPath } from "../cloud-auth/storage.js";
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
 
 afterAll(() => mock.restore());
 
@@ -113,6 +117,27 @@ mock.module("../cloud-agents/chat-target.js", () => ({
     return { messageId: "m1", deliveries: [] };
   }),
 }));
+
+// The proof a shell job's owner needs to be turned off: a login is active and the owner's binding names another
+// Console user. Without both, the owner is unproven and the job is left alone.
+function activateLogin(userId = "user_luis") {
+  const path = getActiveCloudAuthPointerPath();
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, JSON.stringify({ version: 1, activeUserId: userId, backend: "file" }), { mode: 0o600 });
+}
+function bindContact(contactId: string, consoleUserId: string) {
+  writeCachedActorBinding({
+    contactId,
+    actorPrincipal: `contact:${contactId}`,
+    consoleUserId,
+    orgId: "org_1",
+    installationId: "inst_1",
+  });
+}
+function proveNotOperator(contactId: string) {
+  activateLogin("user_luis");
+  bindContact(contactId, "user_bob");
+}
 
 const { CronRunner } = await import("./runner.js");
 const { resolveConnectorTurn } = await import("../link/connector-turn.js");
@@ -1035,6 +1060,7 @@ describe("CronRunner shell jobs and personal connectors", () => {
   });
 
   it("does not run a shell job someone other than the operator owns", async () => {
+    proveNotOperator("c_bob");
     const out = join(stateDir!, "contact-shell.txt");
     const job = dbCreateCronJob({
       name: "shell-contact",
@@ -1056,6 +1082,7 @@ describe("CronRunner shell jobs and personal connectors", () => {
   });
 
   it("tells the operator alone by direct message, not the contact that owns it nor the main session, when it turns a shell job off", async () => {
+    proveNotOperator("c_bob");
     operatorChat = OPERATOR_CHAT;
     contactChats.set("c_bob", BOB_CHAT);
     const out = join(stateDir!, "contact-shell-dm.txt");
@@ -1093,6 +1120,7 @@ describe("CronRunner shell jobs and personal connectors", () => {
   });
 
   it("falls back to the main session when the operator's chat does not resolve, though the owner has one", async () => {
+    proveNotOperator("c_bob");
     // No contact is tagged as the operator (or more than one is): the operator would hear nothing.
     contactChats.set("c_bob", BOB_CHAT);
     const job = dbCreateCronJob({
@@ -1113,6 +1141,7 @@ describe("CronRunner shell jobs and personal connectors", () => {
   });
 
   it("falls back to the main session when the message to the operator fails, though the owner has a chat", async () => {
+    proveNotOperator("c_bob");
     operatorChat = OPERATOR_CHAT;
     contactChats.set("c_bob", BOB_CHAT);
     directDeliveryFails = true;
@@ -1164,6 +1193,75 @@ describe("CronRunner shell jobs and personal connectors", () => {
     expect(publishCalls[0]!.payload.prompt).toContain("Shell cron disabled (CRON_SHELL_NOT_OPERATOR)");
     expect(publishCalls[0]!.payload._jobId).toBe(second.id);
     expect(directMessages).toHaveLength(1);
+  });
+
+  it("keeps a shell job enabled, does not run it and says nothing when its owner cannot be checked", async () => {
+    operatorChat = OPERATOR_CHAT;
+    const out = join(stateDir!, "unproven-shell.txt");
+    const job = dbCreateCronJob({
+      name: "monitor do operador",
+      schedule: { type: "every", every: 600_000 },
+      message: "",
+      executionType: "shell",
+      shellCommand: `echo ran > '${out}'`,
+      ownerPrincipal: "contact:c_luis",
+    });
+    // No active login and no binding for the contact: neither "operator" nor "not the operator" is shown.
+    await new CronRunner().triggerJob(job.id);
+    const after = dbGetCronJob(job.id)!;
+    expect(existsSync(out)).toBe(false);
+    expect(after.enabled).toBe(true);
+    expect(after.nextRunAt).toBe(job.nextRunAt);
+    expect(after.lastRunAt).toBeUndefined();
+    expect(after.lastStatus).toBeUndefined();
+    expect(publishCalls).toHaveLength(0);
+    expect(directAttempts).toHaveLength(0);
+  });
+
+  it("does not turn a shell job off when the login is readable but the owner's binding is missing or expired", async () => {
+    activateLogin("user_luis");
+    const job = dbCreateCronJob({
+      name: "monitor com binding vencido",
+      schedule: { type: "every", every: 600_000 },
+      message: "",
+      executionType: "shell",
+      shellCommand: "true",
+      ownerPrincipal: "contact:c_luis",
+    });
+    await new CronRunner().triggerJob(job.id);
+    expect(dbGetCronJob(job.id)?.enabled).toBe(true);
+    expect(publishCalls).toHaveLength(0);
+  });
+
+  it("pushes a due shell job with an unproven owner back instead of spinning on it, and runs it once the owner is proven", async () => {
+    const out = join(stateDir!, "unproven-then-proven.txt");
+    const job = dbCreateCronJob({
+      name: "monitor vencido",
+      schedule: { type: "every", every: 600_000 },
+      message: "",
+      executionType: "shell",
+      shellCommand: `echo ran > '${out}'`,
+      ownerPrincipal: "contact:c_luis",
+    });
+    dbUpdateJobState(job.id, { lastRunAt: 123, lastStatus: "ok", nextRunAt: Date.now() - 1_000 });
+    const runner = new CronRunner();
+    const before = Date.now();
+    await runner.start();
+    try {
+      const held = dbGetCronJob(job.id)!;
+      expect(held.enabled).toBe(true);
+      expect(held.nextRunAt!).toBeGreaterThanOrEqual(before + 5 * 60_000);
+      expect(held.lastRunAt).toBe(123);
+      expect(existsSync(out)).toBe(false);
+      // The owner is shown to be the operator: the same job now runs.
+      activateLogin("user_luis");
+      bindContact("c_luis", "user_luis");
+      await runner.triggerJob(job.id);
+      await waitUntil(() => existsSync(out));
+      expect(dbGetCronJob(job.id)?.enabled).toBe(true);
+    } finally {
+      await runner.stop();
+    }
   });
 
   it("reconciles legacy shell jobs at load once, including distant and unscheduled jobs", async () => {

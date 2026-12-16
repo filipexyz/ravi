@@ -132,6 +132,42 @@ normative: false
 ## Empty Pool Hold
 
 - `bun test src/runtime/credential-wait-dispatcher.test.ts`: an exhausted pool keeps the new message, tells the chat the outage and that the message waits (no label), and the waiter's own pool read resumes the held session after the credential's health is reset, without a restart.
-- `bun test src/runtime/credential-wait.test.ts src/runtime/session-launcher-credential-hold.test.ts`: the hold resumes only with a usable credential, ends when nothing is held or another start owns the session, never holds automation turns, and tells the chat once per 30 min for its own resumes.
+- `bun test src/runtime/credential-wait.test.ts src/runtime/session-launcher-credential-hold.test.ts`: the hold resumes only with a usable credential, ends when nothing is held or another start owns the session, never holds automation turns, and schedules rechecks without sending chat notices.
+- `src/runtime/credential-wait-dispatcher.test.ts` covers reservation contention, failed delivery, restart, action changes, recovery and isolation. `src/channels/runtime-events.test.ts` checks the failed terminal survives suppression. `src/runtime/session-trace.test.ts` checks normal answers, recovery and renewed failure.
 - `bun test src/runtime/credential-unavailable.test.ts src/runtime/public-failure.test.ts`: the outage kind, since and next reset; chat text without labels.
 - `bun test src/cli/commands/doctor.test.ts -t buildRuntimeCredentialPoolsCheck`: an empty provider pool fails `runtime.credential_pools` with labels, reasons and the first reset.
+
+## Account window recovery
+
+Run the focused credential-reset-time and session-trace files in the isolated runtime CI suites. Keep the credential-wait-dispatcher, session-dispatcher and capacity suites in the gate.
+
+| Guard to remove in a disposable copy | Expected failure |
+| --- | --- |
+| Five-hour provider signature | Replayed SDK fixture enters transient capacity instead of quota, losing the 23:30 UTC decision |
+| Recovery-only healthy requirement or agent/model/profile filtering | An unknown or unauthorized peer wins before the eligible slot exists |
+| Active-window fence on late success or shared pressure | A second handle clears the original rejection |
+| Switch compare-and-set or parent receipt | Concurrent claims or reopening SQLite produces another notice |
+| Exact turn, owner or expiry match | An old turn, a different agent or an expired episode receives the hold |
+| Frozen parent attention retry | Pending publication never reaches its consumer in thread-lifecycle.test |
+| Provider reset provenance | A synthetic hourly recheck appears as a confirmed return time |
+| Replay authority before restart | A started tool, modified input or event-only fence hides an uncertain failure |
+| Cohort marker and successor retention | First input loses isolation or the second disappears |
+| Reuse an incompatible credential binding | The root or child cold start with changed fingerprints loses bounded history or attempts resume |
+| Bypass the idle check on ordinary after-response dispatch | The positive sibling rejection case keeps the idle handle or loses the original prompt |
+| Ignore live ownership, managed slot, approval, activity, abort, pending IDs, crash, tool or background work | credential-wait-dispatcher observes shutdown, episode creation or loss of queued input in a protected case |
+| Skip routing revalidation | An approval arriving during preflight no longer protects the live handle. A reset must also prevent retirement |
+| Let an idle-gap timeout override a protected account handle | Running the delayed decision against the same queued session aborts the process or starts a replacement |
+| Drop the model-specific weekly evidence | Generic rate-limit text with a rejected Opus or Sonnet weekly window loses its account scope |
+| Clear the ordinary credential cooldown on a shared 429 | The synthetic minute loses its deadline and cannot recover on refresh at 60 seconds |
+| Key the episode to the launch model | The turn after a model change loses its physical failure ID in session-trace |
+| Omit launcher hold persistence | The real launcher leaves held false or loses the rejecting turn's provider reset |
+| Publish on every start, or on internal, cron, sentinel, done or replaced handles | The launcher response count, target or generation differs |
+| Omit success cleanup | The event loop retains the old generation and prevents an independent switch claim |
+| Consume failed-turn attention before hold | The pending child publishes before its launcher decision |
+| Reuse one generation across owners | A second model or agent replaces an existing claim or deadline |
+| Treat synthetic throttle as an account window | A minute recheck permits retirement without a provider reset |
+| Allow a later input to select the retained envelope | session-dispatcher observes the wrong destination, authority, barrier or text |
+
+These are observable counterexamples, not a record of executed source mutations. The changed-fingerprint fixture does not isolate the compatible-key or parent-fork predicates. Replay fixtures exercise tool, mutation and uncertainty fences without isolating every interruption, supersession, trace-ID or empty-input predicate. Concurrent guards can also reject the same input.
+
+Inspect the adapter's delivery receipt separately from provider attempts. For a held child verify a single parent notice, no generic terminal outcome per new message, and an independent claim after a successful recovery. Distinguish static mutation predictions from executed mutant runs.

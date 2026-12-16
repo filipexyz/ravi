@@ -81,6 +81,15 @@ function statusOf(id: string) {
 }
 
 describe("resumeRetainedStarts", () => {
+  it("settles a request invalidated after claim without recording a successful start", async () => {
+    const item = save("old", { prompt: "old request" });
+    const { deps } = harness();
+    const pass = () => resumeRetainedStarts({ ...deps, runOnce: async () => "superseded" as const });
+    expect((await pass()).map((row) => row.outcome)).toEqual(["superseded"]);
+    expect(statusOf(item.id)).toBe("done");
+    expect(await pass()).toEqual([]);
+  });
+
   it("runs a saved request once when capacity frees up and closes its alert", async () => {
     const item = save("child", { prompt: "pedido" });
     const h = harness();
@@ -397,3 +406,43 @@ describe("resumeRetainedStarts", () => {
 function statusItem(id: string) {
   return listLocalInboxItems({ includeArchived: true, sourceDomain: "system" }).find((item) => item.id === id)!;
 }
+
+it("does not take an old request from the inbox while its human pause is active", async () => {
+  const sessionKey = "agent:main:paused";
+  getOrCreateSession(sessionKey, "main", "/tmp", { name: "paused" });
+  const item = save("paused", { prompt: "old work" });
+  const h = harness();
+  const { applyWorkControl } = await import("./work-pause.js");
+  const pause = applyWorkControl(sessionKey, "owner", "inbound-1", "!pause");
+  await resumeRetainedStarts(h.deps);
+  expect(h.runs).toHaveLength(0);
+  expect(statusOf(item.id)).toBe("open");
+  applyWorkControl(sessionKey, "owner", "inbound-2", `!resume ${pause.id}`);
+  await resumeRetainedStarts(h.deps);
+  await resumeRetainedStarts(h.deps);
+  expect(h.runs).toHaveLength(1);
+});
+
+it("reaches the next eligible lane after a full page of held inbox requests", async () => {
+  const { applyWorkControl } = await import("./work-pause.js");
+  const key = "agent:main:blocked";
+  getOrCreateSession(key, "main", "/tmp", { name: "blocked" });
+  applyWorkControl(key, "owner", "pause-page", "!pause");
+  const seed = save("blocked", { prompt: "held" });
+  getDb()
+    .query(`WITH RECURSIVE sequence(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM sequence WHERE n<4999)
+    INSERT INTO inbox_items(id,source_domain,source_type,source_id,dedupe_key,status,priority,occurred_at,metadata_json,created_at,updated_at)
+    SELECT 'held-'||n,source_domain,source_type,'held-'||n,'held-'||n,status,priority,occurred_at,
+      json_set(metadata_json,'$.prompt.prompt','held-'||n),created_at,updated_at FROM inbox_items,sequence WHERE id=?`)
+    .run(seed.id);
+  save("eligible", { prompt: "ready" });
+  const h = harness();
+  await resumeRetainedStarts(h.deps);
+  expect(h.runs).toHaveLength(1);
+  expect(h.runs[0]?.sessionName).toBe("eligible");
+  expect(
+    getDb()
+      .query("SELECT count(*) AS n FROM inbox_items WHERE status='open' AND source_type='runtime_start_rejected'")
+      .get(),
+  ).toEqual({ n: 5000 });
+});

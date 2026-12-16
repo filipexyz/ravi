@@ -31,6 +31,7 @@ import {
   setChannelBackendPromptPublisherForTests,
   type ChannelOutputEnvelope,
 } from "../channels/backend.js";
+import { CHANNEL_OUTPUT_HANDOFF_CAPABILITY } from "../channels/output-handoff.js";
 import { channelRuntimeEventSinks } from "../channels/runtime-events.js";
 import { resolveSlackAutomaticOutputContextFromBinding } from "../channels/slack/automatic-output-origin.js";
 import {
@@ -167,6 +168,8 @@ async function fixture(
   );
   cleanups.push(
     channelOutputSinks.register(target, {
+      // Match the native driver registration through registerChannelBackendTextSinks.
+      handoffCapability: CHANNEL_OUTPUT_HANDOFF_CAPABILITY,
       async emit(output) {
         if (failSink === "output") throw new Error("fixture output sink");
         if (senderKind === "bot") {

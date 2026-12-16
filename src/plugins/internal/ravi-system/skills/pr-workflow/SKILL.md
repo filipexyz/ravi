@@ -64,7 +64,7 @@ ravi sessions report "PR #123 pronta em <sha7>, QG verde" \
 ```
 
 - `--awaiting` aceita `review|merge|decision|dispatch|instruction`; o pai é lembrado aos 15 min; o dono só recebe um aviso aos 45 min se esse lembrete não puder ser entregue (não conte com isso para chamar uma pessoa).
-- Decisão do humano: `--awaiting decision --ask "<uma linha>" [--options "a; b"] [--recommend "<uma opção>"]` (com 2+ opções, em geral o dono recebe um botão por opção e sempre confirma; exceções no contrato de decisões). Relatório longo sem `--ask` é recusado.
+- Decisão do humano: `--awaiting decision --ask "<uma linha>" [--options "a; b"] [--recommend "<cópia exata de uma opção única>"]` (com 2+ opções, em geral o dono recebe um botão por opção e sempre confirma; exceções no contrato de decisões). Relatório longo sem `--ask` é recusado.
 - A revisão independente só é despachada pelo runtime com o `Quality Gate` verde no SHA. Se o `report` voltar `reviewDispatch: skipped` ("no quality gate check-run on this SHA" ou "thread does not follow <PR>"), espere o QG fechar e repita o `report`; se a thread não seguia a PR, o pai despacha à mão.
 - Em PR de **risco ALTO** (permissão, credencial, aprovação, contexto, hook, rede, remoção de validação, assinatura, CI) a revisão por lentes tem duas leituras no mesmo SHA: segurança e correção/spec, por modelos diferentes do autor. Nenhuma PR é mergeada sem veredito MERGEÁVEL no SHA do merge.
 - Revisão só vale **por SHA** e depois do `Quality Gate` verde nesse SHA. O revisor nunca é o autor (outro modelo). Achados vão em arquivo e o `report` aponta o caminho.
@@ -98,8 +98,10 @@ Passou de ~25 s, a saída traz `[detached] job <id>` e o caminho do log. **Não 
 ```bash
 ravi jobs tail <job>      # acompanha o log
 ravi jobs show <job>      # estado e desfecho
-ravi jobs wait <job>      # espera terminar
+ravi jobs wait <job> --timeout 15000 --json  # espera limitada em ms
 ravi jobs kill <job>      # para
 ```
 
-Depois que o turno acaba, o job só chama uma lista curta de leituras (`contacts find`, `daemon status`, `self whoami`) e o próprio job, por até 2 h; qualquer outro comando fecha o job como `failed` com o motivo. Um script que lê erro de consulta como "zero resultados" gera falso alerta: erro de consulta é "medição falhou".
+Prefira o aviso automático. Para conferir durante o turno, use uma espera limitada e leia o campo `status`. Um erro da consulta, JSON inválido ou campo ausente encerra a espera. Só repita a consulta se ela confirmou `pending` ou `running`, dentro de um prazo total. Evite `until` com `grep` e `2>/dev/null`, que pode repetir uma recusa até o prazo do job.
+
+Depois que o turno acaba, a continuação aceita por até 2 h as leituras `contacts find`, `daemon status`, `self whoami` e `jobs finish|tail|show|wait` dos ids que a seguram. Uma recusa atribuída ao job pode deixá-lo `failed` mesmo com exit 0. O exit descreve o processo. A entrega do aviso é separada. Confira o efeito na origem antes de repetir uma publicação.

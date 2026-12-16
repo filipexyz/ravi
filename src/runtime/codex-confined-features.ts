@@ -1,6 +1,6 @@
 /**
  * Codex features a person confined to the session workspace does not get (spec permissions/agent-identity), from the
- * feature list of Codex 0.174.0 (`codex features list`). A confined person has only tools proven confined and nothing
+ * reviewed Codex feature list (`experimentalFeature/list`). A confined person has only tools proven confined and nothing
  * that outlives the turn; these features create state that later turns read or act on (goals, memories, subagents
  * and agent messages, plugins, apps, installed dependencies, local automations, artifacts), act outside the host's
  * checks (browser use, computer use), read or write files without a path the host checks (image generation,
@@ -44,6 +44,15 @@ export const CONFINED_CODEX_FEATURES_OFF: readonly string[] = [
   "defer_image_generation",
   "view_image",
   "guardian_approval",
+  // 0.177.4: live settings, environment details, local audio, telemetry, model lookup and client state.
+  "config_tools",
+  "defer_environment_context",
+  "guardian_audio_transcription",
+  "mcp_refresh_reason_telemetry",
+  "model_catalog_lookup",
+  "pets",
+  "pets_creation",
+  "tui_dots",
 ];
 
 /**
@@ -78,6 +87,7 @@ export const CODEX_FEATURES_KEPT_FOR_CONFINED: readonly string[] = [
   "code_mode_only",
   "code_mode_only_strict_3p_tools",
   "code_mode_prewarm",
+  "code_mode_schema_composition",
   "code_mode_tool_description_first",
   "code_mode_tool_search",
   "codex_git_commit",
@@ -85,6 +95,7 @@ export const CODEX_FEATURES_KEPT_FOR_CONFINED: readonly string[] = [
   "command_sessions_world_state",
   "compact_filesystem_context",
   "compaction_image_budget",
+  "compress_skill_paths",
   "concurrent_reasoning_summaries",
   "connector_tool_result_passthrough",
   "content_item_kinds",
@@ -97,6 +108,9 @@ export const CODEX_FEATURES_KEPT_FOR_CONFINED: readonly string[] = [
   "daemon_updates",
   "daybreak_program_propagation",
   "default_mode_request_user_input",
+  "defer_async_user_messaging",
+  "defer_current_time_tool",
+  "defer_goal_tools",
   "defer_mailbox_preemption",
   "deferred_executor",
   "deferred_tool_world_state",
@@ -131,6 +145,7 @@ export const CODEX_FEATURES_KEPT_FOR_CONFINED: readonly string[] = [
   "guardianv2_decisions_comparison",
   "guardianv3",
   "guardianv3.shadow_enabled",
+  "hide_model_catalog_in_context",
   "hooks",
   "image_detail_original",
   "image_resize_notice",
@@ -166,6 +181,7 @@ export const CODEX_FEATURES_KEPT_FOR_CONFINED: readonly string[] = [
   "nonfatal_clock_read_errors",
   "omit_app_server_notification_media",
   "omit_skill_descriptions",
+  "omit_tool_namespace_descriptions",
   "output_token_replay",
   "per_environment_context",
   "personality",
@@ -251,8 +267,8 @@ export const CODEX_FEATURES_KEPT_FOR_CONFINED: readonly string[] = [
   "write_stdin_approval",
 ];
 
-/** The Codex version these lists were reviewed against. */
-export const CODEX_FEATURES_REVIEWED_VERSION = "0.174.0";
+/** Review provenance only. A feature inventory cannot establish a safe version to install. */
+export const CODEX_FEATURES_REVIEWED_VERSION = "0.177.4";
 
 const REVIEWED = new Set([...CONFINED_CODEX_FEATURES_OFF, ...CODEX_FEATURES_KEPT_FOR_CONFINED]);
 
@@ -264,6 +280,6 @@ export function unreviewedCodexFeatures(names: readonly string[]): string[] {
 /** The refusal of a confined turn on a Codex this review does not cover (Portuguese, with the reason and what to do). */
 export function unreviewedCodexRefusal(unreviewed: readonly string[] | null): string {
   return unreviewed === null
-    ? `Permissão negada: o turno de quem pediu não roda neste Codex porque não foi possível ler os recursos dele para confirmar que estão revisados; o operador precisa conferir a instalação do Codex (revisada: ${CODEX_FEATURES_REVIEWED_VERSION}).`
-    : `Permissão negada: o turno de quem pediu não roda neste Codex porque ele tem recursos que o Ravi ainda não revisou para quem não é o dono (${unreviewed.join(", ")}); o operador precisa atualizar o Ravi ou voltar ao Codex ${CODEX_FEATURES_REVIEWED_VERSION}.`;
+    ? "Permissão negada: o Ravi bloqueou este pedido porque não foi possível ler a lista completa de recursos do Codex. Peça ao operador que confira a instalação do Codex usada pelo Ravi."
+    : `Permissão negada: o Ravi bloqueou este pedido por precaução. Há recursos do Codex ainda não revisados para este nível de acesso (${unreviewed.join(", ")}). Peça ao operador que confira se há uma versão do Ravi que já revisou esses recursos.`;
 }

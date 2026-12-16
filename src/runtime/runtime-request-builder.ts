@@ -1,3 +1,4 @@
+import { activeQuotaWindow, beginQuotaEpisode, quotaEpisode } from "./credential-episode.js";
 import { RUNTIME_TREE_ENV } from "./runtime-tree.js";
 import {
   recordTurnPermissionDecisionTrace,
@@ -28,11 +29,13 @@ import {
 } from "../session-trace/runtime-trace.js";
 import { describeTurnActingFor } from "./turn-acting-for.js";
 import type { TaskRuntimeResolution } from "../tasks/types.js";
+import { failureNoticeSource } from "./failure-notice.js";
 import { classifyTurnProvenance } from "./turn-provenance.js";
 import { isSessionRelayTurn } from "./turn-origin.js";
 import { buildTurnReplyTarget } from "./turn-reply-target.js";
 import { triggerAuthorityLendsOwner } from "../triggers/authority.js";
 import { resolveAgentSkills } from "./allowed-skills.js";
+import { terminalizePendingChannelMessages } from "./pending-channel-turns.js";
 import type { RuntimeCrashRecoveryCoordinator } from "./crash-recovery.js";
 import {
   createRuntimeMessageGenerator,
@@ -67,17 +70,19 @@ import {
   type RuntimeMessageTarget,
   type RuntimeUserMessage,
 } from "./host-session.js";
-import type { RuntimeLaunchPrompt } from "./message-types.js";
+import { bootstrapBinding, type RuntimeLaunchPrompt } from "./message-types.js";
 import { runtimeChannelsMatch, runtimeChatIdsOverlap, sourceMatchesChat } from "./session-chat-identity.js";
 import { resolveSessionOutputTargetPreserving } from "./session-output-target.js";
 import { isObserverRuntimeSessionName } from "./session-pool.js";
 import {
+  readRuntimeCredentialSessionMetadata,
   isRuntimeCredentialSessionCompatible,
   resolveRuntimeCredentialAttemptBinding,
   serializeRuntimeCredentialAttemptBinding,
 } from "./credential-resolver.js";
 import {
   bindRuntimeCredentialAttemptTurn,
+  completeRuntimeCredentialAttempt,
   getRuntimeCredentialHealth,
   markRuntimeCredentialAttemptStarted,
   reserveRuntimeCredentialAttempt,
@@ -709,6 +714,17 @@ async function buildRuntimeStartRequestInternal(
       })
     : undefined;
   const effectiveModel = modelBroker?.model ?? model;
+  const previousSlot = readRuntimeCredentialSessionMetadata(storedRuntimeSessionParams);
+  const quotaOwner = { sessionKey: dbSessionKey, agentId: agent.id, runtimeProvider: runtimeProviderId, model };
+  const episode = modelBroker
+    ? null
+    : (quotaEpisode(quotaOwner) ??
+      (previousSlot?.runtimeProvider === runtimeProviderId &&
+      !previousSlot.modelBrokerId &&
+      activeQuotaWindow(previousSlot.credentialId)
+        ? beginQuotaEpisode(quotaOwner, previousSlot.credentialId)
+        : null));
+  if (episode) streamingSession.quotaEpisodeId = episode.episode;
   const credentialResolution = modelBroker
     ? {
         attemptBinding: buildRuntimeModelBrokerAttemptBinding(modelBroker, dbSessionKey),
@@ -718,6 +734,7 @@ async function buildRuntimeStartRequestInternal(
         managedPoolConfigured: true,
       }
     : await resolveRuntimeCredentialAttemptBinding({
+        ...(episode ? { recoveringQuota: true } : {}),
         runtimeProvider: runtimeProviderId,
         upstreamProvider,
         model,
@@ -726,7 +743,7 @@ async function buildRuntimeStartRequestInternal(
         sessionName,
         runId,
       });
-  if (!credentialResolution.attemptBinding && credentialResolution.managedPoolConfigured) {
+  if (!credentialResolution.attemptBinding && (episode || credentialResolution.managedPoolConfigured)) {
     const now = Date.now();
     throw new RuntimeCredentialUnavailableError({
       message: formatRuntimeCredentialResolutionFailure(runtimeProviderId, model, credentialResolution.rejected, {
@@ -734,12 +751,27 @@ async function buildRuntimeStartRequestInternal(
         agentId: agent.id,
       }),
       selection: {
+        ...(episode ? { recoveringQuota: true } : {}),
         runtimeProvider: runtimeProviderId,
         ...(upstreamProvider ? { upstreamProvider } : {}),
         ...(model ? { model } : {}),
         agentId: agent.id,
       },
-      outage: describeRuntimeCredentialOutage(credentialResolution.rejected, getRuntimeCredentialHealth, now),
+      rejected: credentialResolution.rejected,
+      outage: {
+        ...describeRuntimeCredentialOutage(credentialResolution.rejected, getRuntimeCredentialHealth, now),
+        ...(episode
+          ? {
+              providerResetAt: credentialResolution.rejected
+                .flatMap(({ credentialId, reason }) => {
+                  if (reason !== "status:exhausted" && reason !== "status:cooldown") return [];
+                  const reset = activeQuotaWindow(credentialId, now)?.provider_reset;
+                  return reset && reset > now ? [reset] : [];
+                })
+                .sort((a, b) => a - b)[0],
+            }
+          : {}),
+      },
       now,
     });
   }
@@ -828,13 +860,12 @@ async function buildRuntimeStartRequestInternal(
     undefined,
     (skillId) => isSkillAuthorizedForAgent(agent.id, skillId, { capabilities: runtimeContext.capabilities }),
   );
-  const credentialCompatible = isRuntimeCredentialSessionCompatible(
-    storedRuntimeSessionParams,
-    credentialResolution.attemptBinding,
-  );
+  // Recovery never forks a parent or reuses a handle, even with matching compatibility keys.
+  const credentialCompatible =
+    !episode && isRuntimeCredentialSessionCompatible(storedRuntimeSessionParams, credentialResolution.attemptBinding);
   const canResumeCredentialSession = canResumeStoredSession && canResumeSkillSession && credentialCompatible;
-  // The launcher already persisted this input. Exclude that row from the
-  // recovery snapshot; the generator delivers the current input unchanged.
+  // Ordinary input is already in history. Bound input is saved only at yield,
+  // so a matching earlier row belongs to a different delivery.
   // A stateless observer delivery starts with no earlier deliveries: no recovered history either.
   const statelessObservation = prompt._observation?.memory === "none";
   const history =
@@ -842,11 +873,16 @@ async function buildRuntimeStartRequestInternal(
       ? []
       : getRecentHistory(sessionName, 48).filter((message) => message.id > (session.historyResetAfterId ?? 0));
   const lastMessage = history.at(-1);
-  if (lastMessage?.role === "user" && lastMessage.content === resolvePersistedUserText(prompt)) history.pop();
+  if (
+    !prompt[bootstrapBinding] &&
+    lastMessage?.role === "user" &&
+    lastMessage.content === resolvePersistedUserText(prompt)
+  )
+    history.pop();
   const { forkFromProviderSessionId, resumeProviderSessionId } = resolveRuntimeSessionContinuity({
     dbSessionKey,
     runtimeProviderId,
-    supportsSessionFork: runtimeCapabilities.supportsSessionFork,
+    supportsSessionFork: !episode && runtimeCapabilities.supportsSessionFork,
     supportsSessionResume: runtimeCapabilities.supportsSessionResume,
     storedProviderSessionId,
     canResumeStoredSession: canResumeCredentialSession,
@@ -1180,6 +1216,18 @@ async function buildRuntimeStartRequestInternal(
       effortSource: currentTurnRuntimeResolution.sources.effort,
       thinkingSource: currentTurnRuntimeResolution.sources.thinking,
       prompt: input.combinedPrompt,
+      // Bind the journal text before inbox, recovery and signals change the provider prompt.
+      journalText:
+        turnPrompt?.source?.sourceMessageId &&
+        runtimeContext.metadata?.directHumanTurn === true &&
+        input.deliverableMessages.length === 1 &&
+        !firstMessage?.replay &&
+        !firstMessage?.providerCapacityRetry &&
+        !firstMessage?.retainsInputCohort &&
+        !turnPrompt._resumeStashedMessages &&
+        !turnPrompt._daemonRestartResume
+          ? resolvePersistedUserText(turnPrompt)
+          : undefined,
       systemPrompt: systemPromptAppend,
       systemPromptSectionMetadata,
       cwd: sessionCwd,
@@ -1322,6 +1370,51 @@ async function buildRuntimeStartRequestInternal(
     restartNotices: options.restartNotices,
     onCapacityRetryExhausted: options.onCapacityRetryExhausted,
     onCapacityRetryCancelled: options.onCapacityRetryCancelled,
+    onBootstrapCancelled: async (attemptId, reason) => {
+      const completedAt = Date.now();
+      const attempt = crashRecovery.terminalizeTurnAttempt({
+        attemptId,
+        status: "aborted",
+        completedAt,
+        metadata: { terminalReason: reason, providerDelivered: false },
+      });
+      // Publish the durable terminal locally before yielding to broker feedback.
+      streamingSession.currentCrashRecoveryAttemptId = undefined;
+      streamingSession.currentCrashRecoveryTerminal = {
+        status: "aborted",
+        completedAt,
+        startedTool: false,
+        materializedOutput: false,
+      };
+      recordTerminalTurnTrace({
+        sessionKey: dbSessionKey,
+        sessionName,
+        agentId: agent.id,
+        runId,
+        turnId: attempt.turnId,
+        provider: runtimeProviderId,
+        model: streamingSession.currentModel,
+        status: "aborted",
+        eventType: "turn.interrupted",
+        abortReason: reason,
+        startedAt: attempt.startedAt,
+        completedAt,
+        payloadJson: { providerDelivered: false },
+      });
+      streamingSession.currentTraceTurnTerminalRecorded = true;
+      const credential = credentialResolution.attemptBinding;
+      if (credential?.attemptId) {
+        if (credential.authMethod === "model-broker" && modelBroker) {
+          credential.modelBrokerAttemptTerminal = true;
+          credential.attemptId = undefined;
+          await reportAbandonedModelBrokerBinding(modelBroker, dbSessionKey);
+        } else {
+          completeRuntimeCredentialAttempt(credential.attemptId, { status: "abandoned", metadata: { reason } });
+          credential.attemptId = undefined;
+        }
+      }
+    },
+    onSteeringFold: (older) => terminalizePendingChannelMessages(sessionName, older),
     beforeTurnStart: (input) => {
       stopActiveContextLease?.();
       stopActiveContextLease = undefined;
@@ -1330,7 +1423,10 @@ async function buildRuntimeStartRequestInternal(
       // message that comes back (a replay of an unfinished turn, a capacity retry) is not a new delivery.
       reopenThreadsForDeliveredInstructions(
         input.deliverableMessages
-          .filter((message) => message.replay !== true && message.providerCapacityRetry === undefined)
+          .filter(
+            (message) =>
+              !message.retainsInputCohort && message.replay !== true && message.providerCapacityRetry === undefined,
+          )
           .map((message) => message.launchPrompt),
       );
       const queuedTurnPrompt = findRuntimeTurnPrompt(input.deliverableMessages);
@@ -1390,6 +1486,7 @@ async function buildRuntimeStartRequestInternal(
       streamingSession.currentChannelBackend = turnPrompt._channelBackend;
       streamingSession.currentTurnAuthority = pickRuntimeTurnAuthorityEnvelope(turnPrompt);
       streamingSession.currentObservation = turnPrompt._observation;
+      streamingSession.failureNoticeSource = failureNoticeSource(turnPrompt) ?? null;
       streamingSession.currentTurnProvenance = classifyTurnProvenance({
         prompt: turnPrompt,
         source: turnSource,
@@ -1525,7 +1622,17 @@ async function buildRuntimeStartRequestInternal(
         }
       }
       const { prompt, inbox } = inboxWiring.beginTurn(combinedPrompt, deliverableMessages);
-      return composeInboxWithTurnPrompt(inbox, applySignalsToTurnPrompt(prompt, deliverableMessages));
+      const transformed = applySignalsToTurnPrompt(prompt, deliverableMessages);
+      if (!recoveryPending) return composeInboxWithTurnPrompt(inbox, transformed);
+      // Until handoff, cancellation must leave cold history for the first actual turn.
+      const result = typeof transformed === "string" ? { prompt: transformed } : transformed;
+      return composeInboxWithTurnPrompt(inbox, {
+        ...result,
+        commit: () => {
+          recoveryPending = false;
+          result.commit?.();
+        },
+      });
     },
     traceTurnStart,
   });
@@ -1551,7 +1658,6 @@ async function buildRuntimeStartRequestInternal(
         );
       }
       combinedPrompt = `${recovery.prompt}\n\n# Current Request\n${combinedPrompt}`;
-      recoveryPending = false;
     }
     turnSignals = null;
     try {

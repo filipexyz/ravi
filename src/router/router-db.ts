@@ -36,6 +36,7 @@ import { normalizePhone, normalizeRoutePattern } from "../utils/phone.js";
 import { normalizeLimitOffsetPage, type ListPage } from "../utils/pagination.js";
 import { timestampLikeToMs } from "../utils/provider-timestamp.js";
 import { executeWrite } from "../db/write-retry.js";
+import { notifyChatCreated } from "../chats/created-hook.js";
 import {
   persistPreparedSlackAutomaticTerminalManifest,
   type SlackAutomaticTerminalManifest,
@@ -1532,6 +1533,28 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
 
   // Initialize schema
   db.exec(`
+    CREATE TABLE IF NOT EXISTS runtime_failure_notices (
+      scope TEXT NOT NULL,
+      state TEXT NOT NULL,
+      emit_id TEXT NOT NULL UNIQUE,
+      coalesced_into TEXT,
+      delivered INTEGER NOT NULL DEFAULT 0,
+      expires_at INTEGER NOT NULL,
+      PRIMARY KEY (scope, state)
+    );
+    CREATE INDEX IF NOT EXISTS idx_runtime_failure_notices_expiry ON runtime_failure_notices(expires_at);
+    CREATE TABLE IF NOT EXISTS runtime_failure_replies (
+      reply_id TEXT NOT NULL,
+      notice_id TEXT NOT NULL REFERENCES runtime_failure_notices(emit_id) ON DELETE CASCADE,
+      destination TEXT NOT NULL,
+      completed INTEGER NOT NULL,
+      delivered INTEGER NOT NULL DEFAULT 0,
+      expires_at INTEGER NOT NULL,
+      PRIMARY KEY (reply_id, notice_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_runtime_failure_replies_notice ON runtime_failure_replies(notice_id);
+    CREATE INDEX IF NOT EXISTS idx_runtime_failure_replies_expiry ON runtime_failure_replies(expires_at);
+
     CREATE TABLE IF NOT EXISTS runtime_model_presets (
       id TEXT PRIMARY KEY,
       provider TEXT NOT NULL,
@@ -1715,6 +1738,34 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
       updated_at INTEGER NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS work_pauses (
+      id TEXT PRIMARY KEY, root TEXT NOT NULL, owner TEXT NOT NULL, surface TEXT NOT NULL, since INTEGER NOT NULL,
+      scope TEXT NOT NULL CHECK(scope IN ('here','all')), ended INTEGER
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS work_pause_root ON work_pauses(root) WHERE ended IS NULL;
+    CREATE TABLE IF NOT EXISTS work_pause_members (
+      pause_id TEXT NOT NULL REFERENCES work_pauses(id), session_key TEXT NOT NULL,
+      PRIMARY KEY(session_key, pause_id)
+    );
+    CREATE TABLE IF NOT EXISTS work_task_edges (
+      assignment_id TEXT PRIMARY KEY, parent_key TEXT NOT NULL, executor_key TEXT NOT NULL, dedicated INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS work_task_executor ON work_task_edges(executor_key);
+    CREATE TABLE IF NOT EXISTS work_pause_assignments (
+      assignment_id TEXT NOT NULL, pause_id TEXT NOT NULL REFERENCES work_pauses(id), executor_key TEXT NOT NULL,
+      PRIMARY KEY(assignment_id,pause_id)
+    );
+    CREATE INDEX IF NOT EXISTS work_pause_executor ON work_pause_assignments(executor_key);
+    CREATE TABLE IF NOT EXISTS work_control_receipts (receipt TEXT PRIMARY KEY, result TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS work_pause_inputs (
+      receipt TEXT PRIMARY KEY, pause_id TEXT REFERENCES work_pauses(id), session_key TEXT NOT NULL,
+      session_created_at INTEGER, payload TEXT NOT NULL, admitted INTEGER NOT NULL, state TEXT NOT NULL
+        CHECK(state IN ('waiting','recorded','claimed','accepted'))
+    );
+    CREATE TABLE IF NOT EXISTS work_pause_snapshots (
+      restart_epoch TEXT NOT NULL, session_key TEXT NOT NULL, PRIMARY KEY(restart_epoch,session_key)
+    );
+    CREATE INDEX IF NOT EXISTS work_pause_waiting ON work_pause_inputs(state,pause_id);
     CREATE TABLE IF NOT EXISTS session_goals (
       session_key TEXT PRIMARY KEY REFERENCES sessions(session_key) ON DELETE CASCADE,
       goal_id TEXT NOT NULL,
@@ -2126,6 +2177,27 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
     );
     CREATE INDEX IF NOT EXISTS idx_session_handoffs_open ON session_handoffs(status, parent_session_key);
     CREATE INDEX IF NOT EXISTS idx_session_handoffs_child ON session_handoffs(child_session_key, status);
+
+    -- One row per Ravi-opened thread root: the latest card revision, the projection it shows and
+    -- when it is due again (thread-card-store.ts). Only a successful chat.update clears retry_at.
+    CREATE TABLE IF NOT EXISTS slack_thread_card_updates (
+      request_id TEXT PRIMARY KEY REFERENCES slack_thread_lifecycle(request_id) ON DELETE CASCADE,
+      revision TEXT NOT NULL,
+      state_key TEXT NOT NULL,
+      phase_key TEXT NOT NULL,
+      claimed_at INTEGER NOT NULL,
+      retry_at INTEGER,
+      attempts INTEGER NOT NULL,
+      card_state TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_slack_thread_card_retry ON slack_thread_card_updates(retry_at)
+      WHERE retry_at IS NOT NULL;
+
+    -- Slack Retry-After per account and method, so a restarted runner does not call before it.
+    CREATE TABLE IF NOT EXISTS slack_rate_limits (
+      scope TEXT PRIMARY KEY,
+      retry_until INTEGER NOT NULL
+    );
 
     -- One row per thread: the last return it sent its parent, and the single follow-up
     -- (nudge, then Inform) owed for the last turn that ended without one. Written only by
@@ -3859,6 +3931,11 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
     db.exec("ALTER TABLE triggers ADD COLUMN on_error TEXT");
     log.info("Added on_error column to triggers table");
   }
+  // Preserve each notice identity for recovery even when one text represents multiple notices.
+  ensureColumn(db, "runtime_failure_notices", "coalesced_into", "TEXT");
+  db.exec(
+    "CREATE INDEX IF NOT EXISTS idx_runtime_failure_notices_delivery ON runtime_failure_notices(COALESCE(coalesced_into, emit_id))",
+  );
   migrateDecisions(db);
   // Additive and nullable: the PR fingerprint a wait notice told the parent, and when that PR was last read,
   // so a wait already told is told again when its PR changes (conflict, new head) instead of never.
@@ -3866,12 +3943,17 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
   ensureColumn(db, "slack_thread_wait_watch", "state_checked_at", "INTEGER");
   // Unchanged re-informs since the PR last changed; capped so a stuck wait is not told forever.
   ensureColumn(db, "slack_thread_wait_watch", "reinforms", "INTEGER NOT NULL DEFAULT 0");
+  // One claim per automatic review root, independent of transport retries and the close transaction.
+  ensureColumn(db, "slack_thread_lifecycle", "review_start_claim", "TEXT");
   ensureColumn(db, "slack_thread_lifecycle", "requested_by", "TEXT");
   ensureColumn(db, "slack_thread_lifecycle", "provider_override", "TEXT");
   ensureColumn(db, "slack_thread_lifecycle", "effort_override", "TEXT");
   ensureColumn(db, "slack_thread_lifecycle", "thinking_level", "TEXT");
   ensureColumn(db, "slack_thread_lifecycle", "initiator_context_id", "TEXT");
   ensureColumn(db, "slack_thread_lifecycle", "close_context_id", "TEXT");
+  // Additive and nullable: the reopen generation. updated_at also moves on messages and parent returns, so the
+  // root card anchors the current turn here (a writer without it falls back to updated_at).
+  ensureColumn(db, "slack_thread_lifecycle", "reopened_at", "INTEGER");
   // Additive and nullable: a protocol-1 writer (3.261117.4) names its columns and keeps writing rows without it.
   ensureColumn(db, "slack_thread_lifecycle", "origin_json", "TEXT");
   // Additive and nullable: `skip` marks a thread asked for with `create-thread --clean-context`.
@@ -3883,6 +3965,8 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
   ensureColumn(db, "slack_thread_lifecycle", "child_agent_id", "TEXT");
   // Additive and nullable: the chosen agent's grants approved with the request (JSON), the most a delayed child holds.
   ensureColumn(db, "slack_thread_lifecycle", "child_agent_ceiling", "TEXT");
+  // Additive and nullable: the parent name a root job was staged under, frozen at accept (a rename never touches it).
+  ensureColumn(db, "slack_thread_lifecycle", "root_session_name", "TEXT");
   ensureColumn(db, "triggers", "filter_reject_count", "INTEGER DEFAULT 0");
   migrateTriggerDebounce(db);
   ensureColumn(db, "triggers", "last_filter_reject_at", "INTEGER");
@@ -4091,6 +4175,7 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
   hashStoredContextKeys(db);
   db.exec("CREATE INDEX IF NOT EXISTS idx_contexts_agent ON contexts(agent_id)");
   db.exec("CREATE INDEX IF NOT EXISTS idx_contexts_session ON contexts(session_key)");
+  db.exec("CREATE INDEX IF NOT EXISTS idx_contexts_session_expiry ON contexts(session_key, expires_at, revoked_at)");
   db.exec("CREATE INDEX IF NOT EXISTS idx_contexts_agent_kind ON contexts(agent_id, kind, created_at DESC)");
   db.exec("CREATE INDEX IF NOT EXISTS idx_contexts_session_kind ON contexts(session_key, kind, created_at DESC)");
   db.exec("CREATE INDEX IF NOT EXISTS idx_contexts_created ON contexts(created_at DESC)");
@@ -5511,7 +5596,7 @@ function upsertChat(database: Database, input: UpsertChatInput): ChatRecord {
     normalizeChatIdentity(channel, input.platformChatId, chatType);
   const id = semanticId("chat", [channel, instanceId, normalizedChatId]);
 
-  database
+  const inserted = database
     .prepare(
       `
       INSERT INTO chats (
@@ -5520,15 +5605,7 @@ function upsertChat(database: Database, input: UpsertChatInput): ChatRecord {
         first_seen_at, last_seen_at, created_at, updated_at
       )
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(channel, instance_id, normalized_chat_id) DO UPDATE SET
-        platform_chat_id = excluded.platform_chat_id,
-        chat_type = excluded.chat_type,
-        title = COALESCE(excluded.title, chats.title),
-        avatar_url = COALESCE(excluded.avatar_url, chats.avatar_url),
-        metadata_json = COALESCE(excluded.metadata_json, chats.metadata_json),
-        raw_provenance_json = COALESCE(excluded.raw_provenance_json, chats.raw_provenance_json),
-        last_seen_at = MAX(chats.last_seen_at, excluded.last_seen_at),
-        updated_at = excluded.updated_at
+      ON CONFLICT(channel, instance_id, normalized_chat_id) DO NOTHING
     `,
     )
     .run(
@@ -5547,11 +5624,48 @@ function upsertChat(database: Database, input: UpsertChatInput): ChatRecord {
       now,
       now,
     );
+  // Only the writer whose INSERT took effect created the chat; a concurrent or
+  // repeated upsert falls through to the update below and announces nothing.
+  const created = inserted.changes > 0;
+  if (!created) {
+    database
+      .prepare(
+        `
+        UPDATE chats SET
+          platform_chat_id = ?,
+          chat_type = ?,
+          title = COALESCE(?, title),
+          avatar_url = COALESCE(?, avatar_url),
+          metadata_json = COALESCE(?, metadata_json),
+          raw_provenance_json = COALESCE(?, raw_provenance_json),
+          last_seen_at = MAX(last_seen_at, ?),
+          updated_at = ?
+        WHERE channel = ? AND instance_id = ? AND normalized_chat_id = ?
+      `,
+      )
+      .run(
+        input.platformChatId,
+        chatType,
+        input.title ?? null,
+        input.avatarUrl ?? null,
+        cleanJsonRecord(input.metadata),
+        cleanJsonRecord(input.rawProvenance),
+        now,
+        now,
+        channel,
+        instanceId,
+        normalizedChatId,
+      );
+  }
 
   const row = database
     .prepare("SELECT * FROM chats WHERE channel = ? AND instance_id = ? AND normalized_chat_id = ?")
     .get(channel, instanceId, normalizedChatId) as ChatRow;
-  return rowToChat(row);
+  const chat = rowToChat(row);
+  if (created) {
+    notifyChatCreated(chat, () => Boolean(database.prepare("SELECT 1 FROM chats WHERE id = ?").get(chat.id)));
+  }
+  return chat;
 }
 
 const OPAQUE_CANONICAL_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._~-]{0,127}$/;
@@ -7724,11 +7838,17 @@ export function dbListEligibleDaemonRestartSessionSnapshots(input: {
         AND snapshots.non_idle = 1
         AND snapshots.stopped_at >= ?
         AND (live_sessions.ephemeral = 0 OR live_sessions.expires_at IS NULL OR live_sessions.expires_at > ?)
-        AND NOT EXISTS (
-          SELECT 1
-          FROM daemon_restart_resume_deliveries delivered
-          WHERE delivered.restart_epoch = snapshots.restart_epoch
-            AND delivered.session_key = snapshots.session_key
+        AND (
+          NOT EXISTS (
+            SELECT 1
+            FROM daemon_restart_resume_deliveries delivered
+            WHERE delivered.restart_epoch = snapshots.restart_epoch
+              AND delivered.session_key = snapshots.session_key
+          )
+          OR (
+            json_extract(snapshots.metadata_json, '$.loopNoticePendingFor') = json_extract(snapshots.metadata_json, '$.crashRecoveryAttemptId')
+            AND json_extract(snapshots.metadata_json, '$.loopNoticeDeliveredFor') IS NOT json_extract(snapshots.metadata_json, '$.loopNoticePendingFor')
+          )
         )
       ORDER BY snapshots.stopped_at ASC, snapshots.session_name ASC
     `,
@@ -7788,9 +7908,29 @@ export function dbMarkDaemonRestartResumeDelivered(input: {
   sessionName?: string | null;
   deliveryKind: DaemonRestartDeliveryKind;
   decisionReason?: string | null;
+  separateNoticeAttemptId?: string;
+  pendingNoticeAttemptId?: string;
   deliveredAt?: number;
 }): boolean {
   const deliveredAt = input.deliveredAt ?? Date.now();
+  // Keep the session delivery slot free until its pending queue is published.
+  if (input.separateNoticeAttemptId) {
+    const attemptId = input.separateNoticeAttemptId;
+    return executeWrite(
+      getDb(),
+      (database) =>
+        database
+          .prepare(`
+      UPDATE daemon_restart_session_snapshots
+         SET metadata_json = json_set(json_remove(metadata_json, '$.loopNoticePendingFor'), '$.loopNoticeDeliveredFor', ?), updated_at = ?
+       WHERE restart_epoch = ? AND session_key = ?
+         AND json_extract(metadata_json, '$.crashRecoveryAttemptId') = ?
+         AND json_extract(metadata_json, '$.loopNoticeDeliveredFor') IS NOT ?
+    `)
+          .run(attemptId, deliveredAt, input.restartEpoch, input.sessionKey, attemptId, attemptId).changes > 0,
+      { label: "daemon_restart_loop_notice_delivered" },
+    );
+  }
   return executeWrite(
     getDb(),
     (database) => {
@@ -7811,6 +7951,19 @@ export function dbMarkDaemonRestartResumeDelivered(input: {
           input.decisionReason ?? null,
           deliveredAt,
         );
+      // Commit the outstanding notice and the successful queue receipt together.
+      const attemptId = input.pendingNoticeAttemptId;
+      if (result.changes && attemptId && input.deliveryKind === "resume" && input.decisionReason === "pending_only") {
+        database
+          .prepare(`
+          UPDATE daemon_restart_session_snapshots
+             SET metadata_json = json_set(metadata_json, '$.loopNoticePendingFor', ?), updated_at = ?
+           WHERE restart_epoch = ? AND session_key = ?
+             AND json_extract(metadata_json, '$.crashRecoveryAttemptId') = ?
+             AND json_extract(metadata_json, '$.loopNoticeDeliveredFor') IS NOT ?
+        `)
+          .run(attemptId, deliveredAt, input.restartEpoch, input.sessionKey, attemptId, attemptId);
+      }
       return result.changes > 0;
     },
     { label: "daemon_restart_resume_delivered" },
@@ -11804,6 +11957,18 @@ export function dbListContexts(options: ListContextsOptions = {}): ContextRecord
   if (!options.includeInactive) {
     where.push("(revoked_at IS NULL OR revoked_at = 0 OR revoked_at > ?)");
     params.push(now);
+    if (options.sessionKey) {
+      // Seek three disjoint expiry ranges within this session. A global expiry list
+      // still leaves SQLite visiting every historical row of a long-lived session.
+      const select = `SELECT * FROM contexts INDEXED BY idx_contexts_session_expiry WHERE ${where.join(" AND ")}`;
+      const rows = getDb()
+        .prepare(`${select} AND expires_at IS NULL
+          UNION ALL ${select} AND expires_at = 0
+          UNION ALL ${select} AND expires_at > ?
+          ORDER BY created_at DESC`)
+        .all(...params, ...params, ...params, now) as ContextRow[];
+      return rows.map((row) => rowToContext(row));
+    }
     // Select expiry candidates first so creation-order sorting cannot scan all historical payloads.
     where.push(`context_id IN (
       SELECT context_id FROM contexts WHERE expires_at IS NULL
@@ -12146,9 +12311,27 @@ export function getAnnounceCompaction(): boolean {
 // Database Management
 // ============================================================================
 
-/**
- * Close the database connection
- */
+/** Fixed membership from persisted ownership, never a session-name prefix. UNION also closes cycles. */
+export function dbListWorkSessionTree(root: string): string[] {
+  return (
+    getDb()
+      .query(`WITH RECURSIVE edges(parent,child) AS (
+      SELECT parent_session_key,child_session_key FROM slack_thread_lifecycle WHERE status IN ('open','starting','root_delivered','queued')
+      UNION ALL SELECT initiator_session_key,child_session_key FROM slack_thread_lifecycle
+        WHERE status IN ('open','starting','root_delivered','queued') AND initiator_session_key IS NOT NULL
+      UNION ALL SELECT parent_session_key,child_session_key FROM automation_child_runs WHERE status='open'
+      UNION ALL SELECT parent_session_key,child_session_key FROM session_handoffs WHERE status='open'
+      UNION ALL SELECT parent_key,executor_key FROM work_task_edges e WHERE dedicated=1
+        AND NOT EXISTS (SELECT 1 FROM work_task_edges x WHERE x.executor_key=e.executor_key
+          AND x.assignment_id<>e.assignment_id)
+    ), tree(k) AS (
+      SELECT ? UNION SELECT child FROM edges JOIN tree ON parent=k WHERE child IS NOT NULL
+    ) SELECT k FROM tree`)
+      .all(root) as { k: string }[]
+  ).map((row) => row.k);
+}
+
+/** Close the database connection. */
 export function closeRouterDb(): void {
   if (routerDbState.db !== null) {
     routerDbState.db.close();

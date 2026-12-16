@@ -24,7 +24,7 @@ describe("person failure sentence", () => {
 
   it("says when the service comes back once it knows the time", () => {
     expect(personFailureSentence({ reason: "usage_limit", retryAt: NOW + 2 * 60 * MIN }, NOW)).toBe(
-      "Atingi o limite de uso do serviço de IA. Volto a responder em cerca de 2 horas.",
+      "Atingi o limite de uso do serviço de IA. O limite deve ser renovado em cerca de 2 horas.",
     );
     expect(personFailureSentence({ reason: "rate_limited", retryAt: NOW + 5 * MIN }, NOW)).toBe(
       "O serviço de IA está limitando os pedidos agora. Tente de novo em cerca de 5 minutos.",
@@ -55,9 +55,7 @@ describe("person failure sentence", () => {
   });
 
   it("tells how long a held message waits", () => {
-    expect(personCredentialWaitNotice(4 * 60 * MIN)).toBe(
-      "Sua mensagem fica guardada por até 4 horas e roda sozinha assim que o acesso voltar.",
-    );
+    expect(personCredentialWaitNotice(4 * 60 * MIN)).toBe("Sua mensagem está na fila por até 4 horas.");
   });
 
   // External channel backends read the reason through the SDK's own schema (an independent mirror).

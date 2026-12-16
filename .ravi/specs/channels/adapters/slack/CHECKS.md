@@ -3,6 +3,7 @@
 - [ ] Inbound channel message MUST persist chat, message and participant records.
 - [ ] Thread reply MUST include the Slack thread target.
 - [ ] Outbound response MUST use Slack native delivery.
+- [ ] With a named account mapped to a UUID, verify that the native receipt closes only the original instance's incident for root, thread and DM replies (`src/channels/slack/automatic-output.integration.test.ts`).
 - [ ] Human message admission MUST remain unchanged.
 - [ ] An admitted human or foreign bot message mentioning `<@local_bot_user_id>` (with or without a label) MUST carry `@mention` in the prompt header and `botTag` in group context; a mention of another user MUST NOT add the marker.
 - [ ] The group system prompt MUST explain the `@mention` marker whenever `botTag` is set, also for groups with fewer than three known members.

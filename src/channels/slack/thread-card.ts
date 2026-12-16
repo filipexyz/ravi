@@ -4,13 +4,12 @@
  *
  * The thread's initial message is the child session's whole brief. Posted as
  * plain text it fills the channel, so the root is a Slack `card` block
- * instead: the first line as the title, the latest progress or result as the
- * subtitle, a short summary of the rest as the body, and a status line (status,
- * who asked, when) as the subtext. Slack rejecting `card` falls back to the
+ * instead. On live cards the subtitle is the measured phase, the body a short
+ * brief, and the footer holds metadata. Slack rejecting `card` falls back to the
  * same content as classic blocks. When the summary leaves part of the brief
- * out, the full brief goes as the first reply inside the thread. Report, close and reopen re-render the
- * card in place (`chat.update`) with the new status and the latest progress or
- * result.
+ * out, the full brief goes as the first reply inside the thread. Phase changes, waits, close and reopen
+ * re-render the card in place (`chat.update`); a report or other progress never does (it stays in the
+ * thread).
  *
  * Everything shown comes from text that passes the outbound Knowledge guard:
  * the brief (`text`), the card note (`threadCard.note`) and each decision's
@@ -20,6 +19,7 @@
  * any option of a decision whose question or key it changed (`questionWithheld`).
  */
 
+import type { ThreadCardActivity } from "../../threads/card-activity.js";
 import type { SlackBlockKitBlock } from "./block-kit.js";
 import { markdownToSlackMrkdwn } from "./mrkdwn.js";
 import { decodeLiteralLineBreaks } from "./thread-text.js";
@@ -42,6 +42,9 @@ export const SLACK_DECISION_ANSWER_MAX_BUTTONS = DECISION_CARD_MAX_DECISIONS;
 
 export interface SlackThreadCardState {
   readonly status: SlackThreadCardStatus;
+  readonly activity?: ThreadCardActivity;
+  /** An open card without activity that is known to run (a cloud run): green, not the neutral "Aberta". */
+  readonly running?: boolean;
   /** Latest progress (open, reopened) or the close result (closed). */
   readonly note?: string;
   /** When the card last changed, in ms; shown as Slack-localized time. */
@@ -82,7 +85,7 @@ const SUBTEXT_MAX_LENGTH = 200;
 
 const STATUS_LABELS: Record<SlackThreadCardStatus, string> = {
   waiting: ":large_yellow_circle: *Aguardando decisão*",
-  open: ":large_green_circle: *Em andamento*",
+  open: ":white_circle: *Aberta*",
   closed: ":white_check_mark: *Concluída*",
   reopened: ":arrows_counterclockwise: *Reaberta*",
 };
@@ -94,51 +97,81 @@ const NOTE_LABELS: Record<SlackThreadCardStatus, string> = {
   reopened: "Progresso",
 };
 
+function activityLine(activity: ThreadCardActivity): [string, string] {
+  switch (activity.kind) {
+    case "queued":
+      return [":white_circle:", activity.position ? `Na fila · ${activity.position}º na retomada` : "Na fila"];
+    case "running":
+      return [
+        ":large_green_circle:",
+        activity.behind
+          ? `Em andamento · ${activity.behind} ${activity.behind === 1 ? "mensagem pendente" : "mensagens pendentes"}`
+          : "Em andamento",
+      ];
+    case "starting":
+      return [":white_circle:", "Aguardando início"];
+    case "credential":
+      return [":large_yellow_circle:", "Aguardando credencial"];
+    case "idle":
+      return [":white_circle:", "Turno concluído"];
+    case "interrupted":
+      return [":large_yellow_circle:", "Interrompida"];
+    case "attention":
+      return [":large_yellow_circle:", "Precisa de atenção"];
+    case "failed":
+      return [":red_circle:", "Falha na execução"];
+    case "unknown":
+      return [":white_circle:", "Estado indisponível"];
+  }
+}
+
 export function buildSlackThreadCard(rawBrief: string, state: SlackThreadCardState): SlackThreadCardMessage {
   // Threads opened before the CLI decoded shell-typed `\n` still store them literally.
   const brief = decodeLiteralLineBreaks(rawBrief);
   const { title, body } = splitSlackThreadBrief(brief);
-  const summary = body ? fitMrkdwn(body, BODY_MAX_LENGTH) : undefined;
+  const summary = body ? fitMrkdwn(body, state.activity ? 125 : BODY_MAX_LENGTH) : undefined;
   const truncated = summary !== undefined && summary.cut;
   const note = state.note === undefined ? undefined : decodeLiteralLineBreaks(state.note).trim();
   const waitingOn = state.status === "waiting" ? state.waitingOn?.trim() : undefined;
   const noteLabel = `*${waitingOn ? "Aguardando" : NOTE_LABELS[state.status]}:* `;
   const noteText = note ? fitMrkdwn(note, SUBTITLE_MAX_LENGTH - noteLabel.length) : undefined;
 
-  const status = [
-    waitingOn ? `:large_yellow_circle: *Aguardando ${escapeSlackText(waitingOn)}*` : STATUS_LABELS[state.status],
-  ];
+  const activity = state.status === "open" && state.activity ? activityLine(state.activity) : null;
+  const status = activity
+    ? []
+    : [
+        waitingOn
+          ? `:large_yellow_circle: *Aguardando ${escapeSlackText(waitingOn)}*`
+          : state.status === "open" && state.running
+            ? ":large_green_circle: *Em andamento*"
+            : STATUS_LABELS[state.status],
+      ];
   const requestedBy = state.requestedBy?.trim();
   const runtime = state.runtime?.trim();
-  if (runtime) status.push(`runtime ${escapeSlackText(runtime)}`);
-  if (requestedBy) status.push(`pedido por ${escapeSlackText(requestedBy)}`);
-  if (state.updatedAt !== undefined) status.push(slackLocalTime(state.updatedAt));
+  if (runtime && !activity) status.push(`runtime ${escapeSlackText(runtime)}`);
+  if (requestedBy) status.push(`pedido por ${escapedWithin(requestedBy, 80)}`);
+  if (state.updatedAt !== undefined && !activity) status.push(slackLocalTime(state.updatedAt));
   if (truncated) status.push("instruções completas na thread");
-  const statusLine = joinWithin(status, SUBTEXT_MAX_LENGTH);
+  if (activity && runtime) status.push(escapedWithin(runtime, 90));
+  // The card block keeps a subtext even when nobody is named and no runtime is set.
+  const statusLine = joinWithin(status, SUBTEXT_MAX_LENGTH).slice(0, SUBTEXT_MAX_LENGTH) || "Thread do Ravi";
+  const subtitle = activity ? `${activity[0]} *${activity[1]}*` : noteText ? `${noteLabel}${noteText.text}` : undefined;
+  const progress = activity && noteText ? `${noteLabel}${noteText.text}` : undefined;
+  const detail = progress ?? summary?.text;
 
   const card: SlackBlockKitBlock = {
     type: "card",
     block_id: "ravi_thread_card",
     title: { type: "mrkdwn", text: escapedWithin(title, TITLE_MAX_LENGTH), verbatim: false },
-    ...(noteText ? { subtitle: { type: "mrkdwn", text: `${noteLabel}${noteText.text}`, verbatim: false } } : {}),
-    ...(summary ? { body: { type: "mrkdwn", text: summary.text, verbatim: false } } : {}),
+    ...(subtitle ? { subtitle: { type: "mrkdwn", text: subtitle, verbatim: false } } : {}),
+    ...(detail ? { body: { type: "mrkdwn", text: detail, verbatim: false } } : {}),
     subtext: { type: "mrkdwn", text: statusLine, verbatim: false },
   };
 
   const fallbackBlocks: SlackBlockKitBlock[] = [
     { type: "header", block_id: "ravi_thread_title", text: { type: "plain_text", text: title, emoji: true } },
-    ...(noteText
-      ? [
-          {
-            type: "section",
-            block_id: "ravi_thread_note",
-            text: { type: "mrkdwn", text: `${noteLabel}${noteText.text}` },
-          },
-        ]
-      : []),
-    ...(summary
-      ? [{ type: "section", block_id: "ravi_thread_summary", text: { type: "mrkdwn", text: summary.text } }]
-      : []),
+    ...(subtitle ? [{ type: "section", block_id: "ravi_thread_note", text: { type: "mrkdwn", text: subtitle } }] : []),
+    ...(detail ? [{ type: "section", block_id: "ravi_thread_summary", text: { type: "mrkdwn", text: detail } }] : []),
     { type: "context", block_id: "ravi_thread_status", elements: [{ type: "mrkdwn", text: statusLine }] },
   ];
 
@@ -147,10 +180,21 @@ export function buildSlackThreadCard(rawBrief: string, state: SlackThreadCardSta
   const controls = [...(state.status === "waiting" && state.decisions?.length ? decisionBlocks(state.decisions) : [])];
 
   return {
-    text:
-      state.status === "waiting"
+    text: activity
+      ? [
+          escapedWithin(title, TITLE_MAX_LENGTH),
+          activity[1],
+          ...(note ? [escapedWithin(note, SUBTITLE_MAX_LENGTH)] : []),
+        ].join(" — ")
+      : state.status === "waiting"
         ? `${title} — Aguardando ${waitingOn ? escapeSlackText(waitingOn) : "decisão"}: ${note ? escapedWithin(note, SUBTITLE_MAX_LENGTH) : ""}`.trimEnd()
-        : title,
+        : state.status === "closed"
+          ? [
+              escapedWithin(title, TITLE_MAX_LENGTH),
+              "Concluída",
+              ...(note ? [escapedWithin(note, SUBTITLE_MAX_LENGTH)] : []),
+            ].join(" — ")
+          : title,
     blocks: [card, ...controls],
     fallbackBlocks: [...fallbackBlocks, ...controls],
     ...(truncated ? { fullBrief: `**Instruções completas**\n\n${brief.trim()}` } : {}),
@@ -279,17 +323,24 @@ export function decisionBlocks(
       ...options.flatMap((option, at) => (option.contentWithheld ? [] : [shownLabel(option.label, at)])),
       SLACK_DECISION_OTHER_ANSWER_LABEL,
     ]);
-    const noDirectButtons = decision.questionWithheld || lookAlike || options.every((option) => option.contentWithheld);
+    const numbered =
+      presentation &&
+      options.some((o, at) => !o.contentWithheld && shownLabel(o.label, at).length > SLACK_BUTTON_VISIBLE_CHARS);
+    const captions = options.map((o, at) => (numbered ? shortAction(o.label) : shownLabel(o.label, at)));
+    const visible = captions.filter((_, at) => !options[at]!.contentWithheld);
+    const noDirectButtons =
+      decision.questionWithheld ||
+      lookAlike ||
+      !visible.length ||
+      visible.includes("") ||
+      slackButtonsLookAlike([...visible, SLACK_DECISION_OTHER_ANSWER_LABEL]);
     const formLabel =
       presentation && options.every((o) => o.contentWithheld)
         ? "Responder"
         : noDirectButtons
           ? "Escolher…"
           : SLACK_DECISION_OTHER_ANSWER_LABEL;
-    // If any private label would be clipped, give the list and the controls matching numbers.
-    const numbered =
-      presentation && options.some((o, at) => shownLabel(o.label, at).length > SLACK_BUTTON_VISIBLE_CHARS);
-    const buttonLabel = (label: string, at: number) => (numbered ? "Opção " + (at + 1) : shownLabel(label, at));
+    const buttonLabel = (at: number) => (numbered ? `${at + 1}. ${captions[at]}` : captions[at]!);
     // A full text that says more than its label, and a button text (with its number) long enough for the client to
     // abbreviate, are written out whole here: the person sees every option's effect before the click, whatever the button shows.
     const details = options.flatMap((option, at) => {
@@ -307,53 +358,76 @@ export function decisionBlocks(
       return [prefix + option.fullText];
     });
     // Spread the complete effects across sections without cutting a line.
-    packSlackSectionLines(details).forEach((text, part) => {
-      blocks.push({
-        type: "section",
-        block_id: part === 0 ? `ravi_decision_details_${index + 1}` : `ravi_decision_details_${index + 1}_${part + 1}`,
-        text: { type: "plain_text", text, emoji: false },
+    const paired = !!presentation && !noDirectButtons && details.length > 0;
+    if (!paired)
+      packSlackSectionLines(details).forEach((text, part) => {
+        blocks.push({
+          type: "section",
+          block_id:
+            part === 0 ? `ravi_decision_details_${index + 1}` : `ravi_decision_details_${index + 1}_${part + 1}`,
+          text: { type: "plain_text", text, emoji: false },
+        });
       });
-    });
+    const elements = [
+      // An option whose text the outbound guard changed here gets no button: the click would record text the person
+      // did not see. The private form also omits this effect. The action id keeps the option's
+      // position among all options, so the other buttons still name theirs.
+      ...options.flatMap((option, optionIndex) =>
+        noDirectButtons || option.contentWithheld
+          ? []
+          : [
+              {
+                type: "button",
+                action_id: presentation
+                  ? `ravi_private_decision_${optionIndex + 1}`
+                  : slackDecisionOptionActionId(index, optionIndex),
+                text: { type: "plain_text", text: buttonLabel(optionIndex), emoji: false },
+                // Risk outranks the recommendation: a recommended irreversible option is still red.
+                ...((presentation ? option.risk === "irreversible" : option.needsConfirmation)
+                  ? { style: "danger" }
+                  : option.recommended
+                    ? { style: "primary" }
+                    : {}),
+                value: presentation
+                  ? `${presentation}:${option.id}`
+                  : encodeSlackDecisionOptionValue({
+                      id: decision.id,
+                      revision: decision.revision,
+                      optionId: option.id,
+                    }),
+              },
+            ],
+      ),
+      {
+        type: "button",
+        action_id: presentation ? "ravi_private_decision" : slackDecisionAnswerActionId(index),
+        text: { type: "plain_text", text: formLabel, emoji: false },
+        value: presentation ?? encodeSlackDecisionAnswerValue(decision),
+      },
+    ];
+    if (paired) {
+      let position = 0;
+      options.forEach((option, at) => {
+        if (option.contentWithheld) return;
+        const prefix = numbered || repeated.has(option.label) ? `${at + 1}. ` : "";
+        if (numbered || option.fullText !== option.label || option.recommended) {
+          blocks.push({
+            type: "section",
+            block_id: `ravi_decision_effect_${at + 1}`,
+            text: {
+              type: "plain_text",
+              text: prefix + option.fullText + (option.recommended ? " · Recomendada" : ""),
+              emoji: false,
+            },
+          });
+        }
+        blocks.push({ type: "actions", block_id: `ravi_decision_action_${at + 1}`, elements: [elements[position++]!] });
+      });
+    }
     blocks.push({
       type: "actions",
       block_id: `ravi_decision_options_${index + 1}`,
-      elements: [
-        // An option whose text the outbound guard changed here gets no button: the click would record text the person
-        // did not see. The private form also omits this effect. The action id keeps the option's
-        // position among all options, so the other buttons still name theirs.
-        ...options.flatMap((option, optionIndex) =>
-          noDirectButtons || option.contentWithheld
-            ? []
-            : [
-                {
-                  type: "button",
-                  action_id: presentation
-                    ? `ravi_private_decision_${optionIndex + 1}`
-                    : slackDecisionOptionActionId(index, optionIndex),
-                  text: { type: "plain_text", text: buttonLabel(option.label, optionIndex), emoji: false },
-                  // Risk outranks the recommendation: a recommended irreversible option is still red.
-                  ...((presentation ? option.risk === "irreversible" : option.needsConfirmation)
-                    ? { style: "danger" }
-                    : option.recommended
-                      ? { style: "primary" }
-                      : {}),
-                  value: presentation
-                    ? `${presentation}:${option.id}`
-                    : encodeSlackDecisionOptionValue({
-                        id: decision.id,
-                        revision: decision.revision,
-                        optionId: option.id,
-                      }),
-                },
-              ],
-        ),
-        {
-          type: "button",
-          action_id: presentation ? "ravi_private_decision" : slackDecisionAnswerActionId(index),
-          text: { type: "plain_text", text: formLabel, emoji: false },
-          value: presentation ?? encodeSlackDecisionAnswerValue(decision),
-        },
-      ],
+      elements: paired ? elements.slice(-1) : elements,
     });
     const notes = [
       ...(decision.questionWithheld
@@ -375,7 +449,7 @@ export function decisionBlocks(
           (option) =>
             `${option.label}: ${RISK_NOTES[option.risk === "irreversible" ? "irreversible" : "unknown"]}, pede confirmação`,
         ),
-      ...options.filter((option) => option.recommended).map((option) => `Recomendada: ${option.label}`),
+      ...options.filter((option) => !paired && option.recommended).map((option) => `Recomendada: ${option.label}`),
     ];
     if (notes.length)
       blocks.push({
@@ -396,6 +470,14 @@ export const SLACK_DECISION_OTHER_ANSWER_LABEL = "Outra resposta…";
  * reference says the client may abbreviate the label from about 30. No visible width is guaranteed.
  */
 export const SLACK_BUTTON_VISIBLE_CHARS = 30;
+
+/** Leave room for "6. " and an ellipsis. Never split a word or invent a verb from the effect. */
+function shortAction(label: string): string {
+  const limit = SLACK_BUTTON_VISIBLE_CHARS - 3;
+  if (label.length <= limit) return label;
+  const space = label.lastIndexOf(" ", limit - 1);
+  return space > 0 ? label.slice(0, space) + "…" : "";
+}
 
 /**
  * Whether two of these button texts may read the same: compared in canonical Unicode form (NFC), whitespace collapsed,

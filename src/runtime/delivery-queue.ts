@@ -1,9 +1,15 @@
+import { transferBootstrapNotes } from "./start-admission-inbox.js";
+import { getSessionByName } from "../router/sessions.js";
+import { saveMessage } from "../db.js";
+import { recordLocalInboxSystemEvent } from "../inbox/local-db.js";
+import { isCurrentTaskDispatch } from "../tasks/dispatch-validity.js";
+import { holdPausedAtom } from "./work-pause.js";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { type ApprovalRequestType, openApprovalRequestTypesForCaller } from "../approval/store.js";
 import { DEFAULT_DELIVERY_BARRIER, type DeliveryBarrier } from "../delivery-barriers.js";
 import { dbGetContext, dbGetContextByKey } from "../router/router-db.js";
-import type { RuntimeTraceTurnStartResult } from "../session-trace/runtime-trace.js";
+import { recordRuntimeTraceEvent, type RuntimeTraceTurnStartResult } from "../session-trace/runtime-trace.js";
 import { dbHasActiveTaskForSession } from "../tasks/task-db.js";
 import { triggerAuthorityLendsOwner } from "../triggers/authority.js";
 import { SESSION_CLONE_SEED_CONTEXT_KIND } from "../sessions/clone-seed-turn.js";
@@ -14,8 +20,22 @@ import {
   type RuntimeMessageTarget,
   type RuntimeUserMessage,
 } from "./host-session.js";
-import type { MessageActorMetadata, RaviCommandPromptMetadata, RuntimeLaunchPrompt } from "./message-types.js";
-import { combineSessionSurfacePromptContents, resolveRuntimePromptText } from "./session-surface-hint.js";
+import {
+  bootstrapBinding,
+  boundNotes,
+  heldNoteId,
+  CancelledBootstrapInput,
+  retainedSupplement,
+  type MessageActorMetadata,
+  type RaviCommandPromptMetadata,
+  type RuntimeLaunchPrompt,
+} from "./message-types.js";
+
+import {
+  combineSessionSurfacePromptContents,
+  resolvePersistedUserText,
+  resolveRuntimePromptText,
+} from "./session-surface-hint.js";
 import type { RuntimePromptMessage } from "./types.js";
 import {
   findRuntimeRestartNotice,
@@ -81,7 +101,32 @@ export function createQueuedRuntimeUserMessage(prompt: RuntimePromptDeliveryMess
     taskBarrierTaskId: prompt.taskBarrierTaskId,
     commands: prompt.commands,
     launchPrompt: cloneRuntimeLaunchPrompt(prompt),
-    pendingId: Math.random().toString(36).slice(2, 10),
+    ...(prompt[boundNotes]
+      ? {
+          noteParts: prompt[boundNotes].parts,
+          refreshBoundNotes: prompt[boundNotes].refresh,
+          boundNotes: prompt[boundNotes].notes.map(
+            ({ prompt, source, context, commands, [heldNoteId]: inboxId, [bootstrapBinding]: binding }) => ({
+              inboxId,
+              rootReceipt: binding?.dependency,
+              prompt,
+              source,
+              context,
+              commands,
+            }),
+          ),
+        }
+      : {}),
+    ...(prompt[retainedSupplement] ? { retainedSupplement: true as const } : {}),
+    pendingId:
+      prompt[bootstrapBinding]?.receipt ?? prompt._workRetry?.pendingId ?? Math.random().toString(36).slice(2, 10),
+    ...(prompt._workRetry
+      ? {
+          providerCapacityRetry: { ...prompt._workRetry.state },
+          clientMessageId: prompt._workRetry.clientMessageId,
+          replay: false,
+        }
+      : {}),
     queuedAt: Date.now(),
   };
 }
@@ -150,18 +195,29 @@ export function hasIsolatedRuntimeTurnEnvelope(
   prompt:
     | Pick<
         RuntimeLaunchPrompt,
-        "_channelBackend" | "_turnOrigin" | "_cronRunId" | "_triggerAuthority" | "_observationNotice"
+        | "_channelBackend"
+        | "_turnOrigin"
+        | "_cronRunId"
+        | "_triggerAuthority"
+        | "_observationNotice"
+        | "_daemonRestartResume"
+        | "_taskAssigneeInput"
+        | "_taskAssignmentId"
       >
     | null
     | undefined,
 ): boolean {
   return (
+    prompt?._taskAssigneeInput !== undefined ||
+    prompt?._taskAssignmentId !== undefined ||
     prompt?._channelBackend !== undefined ||
     prompt?._turnOrigin !== undefined ||
     prompt?._cronRunId !== undefined ||
     // An observation notice is its own turn: batched with a person's message, the turn would take
     // one provenance for both (observer turns emit no observation events).
     prompt?._observationNotice !== undefined ||
+    // A loop notice must never lend its stop instruction to an independent successor.
+    prompt?._daemonRestartResume?.noticeOnly === true ||
     // A trigger fire that lends its owner's authority: no other prompt's text may share its turn.
     triggerAuthorityLendsOwner(prompt?._triggerAuthority)
   );
@@ -204,6 +260,18 @@ export function prepareRuntimeInterruptSuccessor(
   if (session.currentTurnSuperseded || session.interrupted) return null;
   const activePendingIds = new Set(session.currentTurnPendingIds ?? []);
   if (activePendingIds.size === 0) return null;
+  // Supersession cannot fold a supplement or note carrier into another user's envelope.
+  // Keep both atoms in place until the provider acknowledges the first.
+  if (
+    session.currentTurnProviderAcknowledged !== true &&
+    session.pendingMessages.some(
+      (message) =>
+        (message.retainedSupplement || message.boundNotes?.length) &&
+        message.pendingId &&
+        activePendingIds.has(message.pendingId),
+    )
+  )
+    return null;
 
   const successors = session.pendingMessages.filter(
     (message) => !message.pendingId || !activePendingIds.has(message.pendingId),
@@ -224,7 +292,7 @@ export function prepareRuntimeInterruptSuccessor(
     (message) => !isSameRuntimeTurnSurface(nextSource, message.launchPrompt?.source),
   );
   const sameSurfaceSuccessors = nextSurfaceIndex < 0 ? successors : successors.slice(0, nextSurfaceIndex);
-  const eligible = sameSurfaceSuccessors.filter(
+  const eligible = throughFirstSupplement(sessionName, sameSurfaceSuccessors).filter(
     (message) =>
       shouldInterruptRuntimeForIncoming(
         sessionName,
@@ -241,11 +309,19 @@ export function prepareRuntimeInterruptSuccessor(
   const prioritized = prioritizeHumanRuntimeMessages(eligible);
   const firstEligible = prioritized[0];
   if (!firstEligible) return null;
-  const compatibilityKey = channelSteeringCompatibilityKey(firstEligible);
+  const compatibilityKey =
+    firstEligible.retainedSupplement || firstEligible.boundNotes
+      ? null
+      : channelSteeringCompatibilityKey(firstEligible);
   const cohort = [firstEligible];
   if (compatibilityKey) {
     for (const candidate of prioritized.slice(1)) {
-      if (channelSteeringCompatibilityKey(candidate) !== compatibilityKey) break;
+      if (
+        candidate.retainedSupplement ||
+        candidate.boundNotes ||
+        channelSteeringCompatibilityKey(candidate) !== compatibilityKey
+      )
+        break;
       cohort.push(candidate);
     }
   }
@@ -264,6 +340,8 @@ export function prepareRuntimeInterruptSuccessor(
           (message) =>
             message.pendingId !== undefined &&
             activePendingIds.has(message.pendingId) &&
+            !message.retainedSupplement &&
+            !message.boundNotes &&
             // Handing a message to the provider stamps its delivery id; that does not make it a different stream.
             channelSteeringCompatibilityKey({ ...message, clientMessageId: undefined }) === compatibilityKey,
         );
@@ -294,6 +372,7 @@ export function prepareRuntimeInterruptSuccessor(
 function cloneRuntimeLaunchPrompt(prompt: RuntimePromptDeliveryMessage): RuntimeLaunchPrompt {
   return {
     ...prompt,
+    _workRetry: undefined,
     source: prompt.source ? { ...prompt.source } : undefined,
     context: prompt.context ? { ...prompt.context } : undefined,
     _approvalSource: prompt._approvalSource ? { ...prompt._approvalSource } : undefined,
@@ -438,6 +517,76 @@ function channelSteeringCompatibilityKey(message: RuntimeUserMessage): string | 
   });
 }
 
+// A different surface can keep human steering queued until the active turn finishes.
+// At that boundary, select the same human lane as normal priority dispatch. Only
+// the generator may commit a fold: wake/readiness probes must leave the queue intact.
+function foldQueuedHumanSteering(session: RuntimeHostStreamingSession, first: RuntimeUserMessage) {
+  const key = freshHumanSteeringKey(first);
+  if (!key) return;
+  const cohort = [first];
+  let bytes = Buffer.byteLength(first.message.content);
+  for (const candidate of session.pendingMessages.slice(session.pendingMessages.indexOf(first) + 1)) {
+    if (retainsAttemptInput(candidate) || candidate.clientMessageId || candidate.yieldedRequest !== undefined) break;
+    const provenance = classifyTurnProvenance({ prompt: candidate.launchPrompt });
+    if (
+      provenance.background &&
+      candidate.deliveryBarrier === "after_response" &&
+      !candidate.launchPrompt?._channelBackend &&
+      !candidate.commands?.length &&
+      !candidate.launchPrompt?.commands?.length
+    )
+      continue;
+    if (
+      freshHumanSteeringKey(candidate) !== key ||
+      candidate.launchPrompt?._operatorPrivateReader !== first.launchPrompt?._operatorPrivateReader ||
+      !isDeepStrictEqual(candidate.launchPrompt?._approvalSource, first.launchPrompt?._approvalSource)
+    )
+      break;
+    bytes += 2 + Buffer.byteLength(candidate.message.content);
+    if (bytes > MAX_QUEUE_BATCH_BYTES || cohort.length >= MAX_QUEUE_BATCH_MESSAGES) break;
+    cohort.push(candidate);
+  }
+  if (cohort.length < 2) return;
+
+  const newest = cohort.at(-1)!;
+  const merged = mergeRuntimeSteeringCohort(cohort, newest);
+  // History is visible before dispatch. A previous turn may already have acted
+  // on some requests, but reading a row alone never acknowledges it.
+  const content = combineSessionSurfacePromptContents(cohort.map((message) => message.message.content));
+  merged.message.content =
+    content +
+    "\n\n[queued messages] These messages waited together in chronological order. Check prior results before acting. Address every outstanding request together and do not repeat completed actions or answers.";
+  merged.launchPrompt!._runtimePrompt = merged.message.content;
+  const selected = new Set(cohort);
+  session.pendingMessages = [merged, ...session.pendingMessages.filter((message) => !selected.has(message))];
+  return { merged, older: cohort.slice(0, -1) };
+}
+
+function freshHumanSteeringKey(message: RuntimeUserMessage): string | null {
+  const prompt = message.launchPrompt;
+  if (
+    !prompt ||
+    !message.pendingId ||
+    retainsAttemptInput(message) ||
+    message.yieldedRequest !== undefined ||
+    message.silentTurnReplays ||
+    message.deliveryBarrier !== "after_tool" ||
+    classifyTurnProvenance({ prompt }).origin !== "human" ||
+    prompt._bridgeTurnId ||
+    prompt._taskRuntime ||
+    prompt._taskAssignmentId ||
+    prompt._decisionDeliveryId ||
+    prompt._modelBrokerTurnId ||
+    prompt._observationNotice ||
+    prompt._triggerAuthority ||
+    prompt._cronAuthority ||
+    prompt._cliDestination ||
+    prompt._correlationId
+  )
+    return null;
+  return channelSteeringCompatibilityKey(message);
+}
+
 function isGeneratingText(session: RuntimeHostStreamingSession): boolean {
   return !session.done && session.turnActive && !session.compacting && !session.toolRunning;
 }
@@ -491,28 +640,31 @@ export function getDeliverableRuntimeMessages(
   }
 
   const activeTaskByExemption = new Map<string, boolean>();
-  const releasable = session.pendingMessages.filter((message) =>
+  const hasTask = (name: string, exempt?: string) => {
+    const key = exempt ?? "__default__";
+    if (!activeTaskByExemption.has(key)) activeTaskByExemption.set(key, dbHasActiveTaskForSession(name, exempt));
+    return activeTaskByExemption.get(key) ?? false;
+  };
+  const releasable = throughFirstSupplement(sessionName, session.pendingMessages, hasTask).filter((message) =>
     canReleaseRuntimeDeliveryBarrier(
       sessionName,
       session,
       message.deliveryBarrier ?? DEFAULT_DELIVERY_BARRIER,
       message.taskBarrierTaskId,
-      (() => {
-        const key = message.taskBarrierTaskId ?? "__default__";
-        if (!activeTaskByExemption.has(key)) {
-          activeTaskByExemption.set(key, dbHasActiveTaskForSession(sessionName, message.taskBarrierTaskId));
-        }
-        return activeTaskByExemption.get(key) ?? false;
-      })(),
+      hasTask(sessionName, message.taskBarrierTaskId),
     ),
   );
   const deliverable = prioritizeHumanRuntimeMessages(releasable);
+  if (deliverable[0]?.retainedSupplement) return deliverable.slice(0, 1);
   const reports = getCompatibleProgressReports(deliverable);
   if (reports.length > 1) return reports;
   // These envelopes bind authority to one logical turn. Never let adjacent
   // messages borrow their channel binding or validated internal origin.
   const firstIsolatedTurnIndex = deliverable.findIndex(
-    (message) => message.yieldedRequest !== undefined || hasIsolatedRuntimeTurnEnvelope(message.launchPrompt),
+    (message) =>
+      message.retainedSupplement ||
+      message.yieldedRequest !== undefined ||
+      hasIsolatedRuntimeTurnEnvelope(message.launchPrompt),
   );
   const envelopeBounded =
     firstIsolatedTurnIndex === 0
@@ -605,6 +757,22 @@ export function isCloneSeedRuntimeMessage(message: RuntimeUserMessage): boolean 
   }
 }
 
+// An active task may need its assignment or a reply to finish. Keep the
+// blocked relay in place, but let the ordinary barrier checks select that
+// input. A response/tool wait alone never lets a later message jump the queue.
+function throughFirstSupplement(
+  sessionName: string,
+  messages: RuntimeUserMessage[],
+  hasTask = dbHasActiveTaskForSession,
+): RuntimeUserMessage[] {
+  const index = messages.findIndex(
+    (message) =>
+      message.retainedSupplement &&
+      !(message.deliveryBarrier === "after_task" && hasTask(sessionName, message.taskBarrierTaskId)),
+  );
+  return index < 0 ? messages : messages.slice(0, index + 1);
+}
+
 function prioritizeHumanRuntimeMessages(messages: RuntimeUserMessage[]): RuntimeUserMessage[] {
   for (let index = 0; index < messages.length; index++) {
     const message = messages[index]!;
@@ -620,8 +788,8 @@ function prioritizeHumanRuntimeMessages(messages: RuntimeUserMessage[]): Runtime
   return messages;
 }
 
-const MAX_PROGRESS_BATCH_MESSAGES = 16;
-const MAX_PROGRESS_BATCH_BYTES = 32 * 1024;
+const MAX_QUEUE_BATCH_MESSAGES = 16;
+const MAX_QUEUE_BATCH_BYTES = 32 * 1024;
 
 function progressReportEnvelope(message: RuntimeUserMessage): object | null {
   const prompt = message.launchPrompt;
@@ -678,10 +846,11 @@ function getCompatibleProgressReports(messages: RuntimeUserMessage[]): RuntimeUs
   if (!envelope) return [];
   const batch = [first];
   let bytes = Buffer.byteLength(first.message.content);
-  for (const message of messages.slice(1, MAX_PROGRESS_BATCH_MESSAGES)) {
+  for (const message of messages.slice(1, MAX_QUEUE_BATCH_MESSAGES)) {
+    if (message.retainedSupplement) break;
     const next = progressReportEnvelope(message);
     bytes += Buffer.byteLength(message.message.content) + 2;
-    if (!next || bytes > MAX_PROGRESS_BATCH_BYTES || !isDeepStrictEqual(envelope, next)) break;
+    if (!next || bytes > MAX_QUEUE_BATCH_BYTES || !isDeepStrictEqual(envelope, next)) break;
     batch.push(message);
   }
   // Originals stay queued until the terminal acknowledgement. No latest-wins
@@ -792,7 +961,7 @@ export function shouldInterruptRuntimeForIncoming(
   return { interrupt: true, reason: "response" };
 }
 
-function turnHasOpenApprovalRequest(sessionName: string, session: RuntimeHostStreamingSession): boolean {
+export function turnHasOpenApprovalRequest(sessionName: string, session: RuntimeHostStreamingSession): boolean {
   return turnOpenApprovalRequestTypes(sessionName, session).length > 0;
 }
 
@@ -900,6 +1069,11 @@ export interface RuntimeMessageGeneratorOptions {
     error: string;
   }) => void | Promise<void>;
   onCapacityRetryCancelled?: (input: { deliverableMessages: RuntimeUserMessage[] }) => void | Promise<void>;
+  onBootstrapCancelled?: (
+    attemptId: string,
+    reason: CancelledBootstrapInput["reason"] | "bound_notes_changed",
+  ) => void | Promise<void>;
+  onSteeringFold?: (older: RuntimeUserMessage[]) => void | Promise<void>;
   beforeTurnStart?: (input: { deliverableMessages: RuntimeUserMessage[]; combinedPrompt: string }) => void;
   /** Release the host-owned authority when the physical turn settles or cannot start. */
   afterTurnEnd?: () => void;
@@ -1014,6 +1188,23 @@ function findRuntimeTurnSource(deliverable: RuntimeUserMessage[]): RuntimeMessag
   return [...deliverable].reverse().find((message) => message.launchPrompt)?.launchPrompt?.source;
 }
 
+// Only a producer/receipt veto is terminal. A storage error must propagate.
+function bootstrapInputRejection(
+  message: Pick<RuntimeUserMessage, "launchPrompt">,
+): CancelledBootstrapInput["reason"] | undefined {
+  try {
+    message.launchPrompt?.[bootstrapBinding]?.validate?.();
+    return undefined;
+  } catch (error) {
+    if (!(error instanceof CancelledBootstrapInput)) throw error;
+    return error.reason;
+  }
+}
+
+export function isCurrentBootstrapInput(message: Pick<RuntimeUserMessage, "launchPrompt">): boolean {
+  return !bootstrapInputRejection(message);
+}
+
 export async function* createRuntimeMessageGenerator({
   sessionName,
   session,
@@ -1022,6 +1213,8 @@ export async function* createRuntimeMessageGenerator({
   capacityRetryRuntime,
   onCapacityRetryExhausted,
   onCapacityRetryCancelled,
+  onBootstrapCancelled,
+  onSteeringFold,
   beforeTurnStart,
   afterTurnEnd,
   transformTurnPrompt,
@@ -1036,7 +1229,36 @@ export async function* createRuntimeMessageGenerator({
     stashedMessages.delete(sessionName);
   }
 
+  const keepCurrentInput = (message: RuntimeUserMessage): boolean => {
+    const reason = bootstrapInputRejection(message);
+    if (!reason) return true;
+    const binding = message.launchPrompt?.[bootstrapBinding];
+    recordRuntimeTraceEvent({
+      sessionKey: session.sessionKey ?? sessionName,
+      sessionName,
+      agentId: session.agentId,
+      runId: session.traceRunId,
+      eventType: "dispatch.bound_input_dropped",
+      eventGroup: "dispatch",
+      status: "cancelled",
+      payloadJson: {
+        pendingId: message.pendingId,
+        receipt: binding?.receipt,
+        dependency: binding?.dependency,
+        reason,
+      },
+    });
+    return false;
+  };
   while (!session.done) {
+    session.pendingMessages = session.pendingMessages.filter(
+      (message) =>
+        isCurrentTaskDispatch(session.sessionKey, message.launchPrompt) && !holdPausedAtom(session.sessionKey, message),
+    );
+    // Prune before priority, task barriers and opening a thread in beforeTurnStart.
+    if (session.pendingMessages.some((message) => message.launchPrompt?.[bootstrapBinding])) {
+      session.pendingMessages = session.pendingMessages.filter(keepCurrentInput);
+    }
     const deliverable = getDeliverableRuntimeMessages(sessionName, session);
 
     if (deliverable.length === 0) {
@@ -1054,6 +1276,11 @@ export async function* createRuntimeMessageGenerator({
       continue;
     }
 
+    const fold = deliverable.length === 1 ? foldQueuedHumanSteering(session, deliverable[0]!) : undefined;
+    if (fold) {
+      deliverable[0] = fold.merged;
+      log.info("Generator: coalesced queued human steering", { sessionName, older: fold.older.length });
+    }
     const yieldedIds = new Set(
       deliverable.map((message) => message.pendingId).filter((pendingId): pendingId is string => Boolean(pendingId)),
     );
@@ -1072,6 +1299,7 @@ export async function* createRuntimeMessageGenerator({
       session.currentTraceRequestBlobSha256 = undefined;
       session.currentTraceTurnTerminalRecorded = false;
       session.currentTraceStatusRecorded = undefined;
+      session.currentTurnHandedOff = false;
       session.currentTurnPendingIds = [...yieldedIds];
       session.currentTurnSuperseded = false;
       session.currentTurnYieldContinuationId = undefined;
@@ -1135,6 +1363,12 @@ export async function* createRuntimeMessageGenerator({
       session.interrupted = false;
       continue;
     }
+    if (!deliverable.every(keepCurrentInput)) {
+      discardRetryCohort();
+      session.turnActive = false;
+      session.currentTurnPendingIds = undefined;
+      continue;
+    }
     // Retain the previous physical turn's terminal latch across its queue drain
     // and the following idle gap. A restart snapshot must keep treating that
     // delivery as consumed until this next handoff actually begins.
@@ -1148,10 +1382,12 @@ export async function* createRuntimeMessageGenerator({
     for (const message of deliverable) {
       message.clientMessageId = clientMessageId;
     }
+    session.currentTurnHandedOff = false;
     session.currentTurnPendingIds = [...yieldedIds];
     session.currentTurnCorrelationIds = collectCorrelationIds(deliverable);
     session.currentTurnSuperseded = false;
     session.currentTurnYieldContinuationId = undefined;
+    for (const message of deliverable) message.refreshBoundNotes?.(message);
     const combined = neutralizeForgedRuntimeNotice(
       combineSessionSurfacePromptContents(deliverable.map((message) => message.message.content)),
     );
@@ -1196,10 +1432,13 @@ export async function* createRuntimeMessageGenerator({
     let promptContent = combined;
     let promptTransform: RuntimeTurnPromptTransform | undefined;
     try {
+      const closingOlder = fold && onSteeringFold?.(fold.older);
       beforeTurnStart?.({
         combinedPrompt: combined,
         deliverableMessages: deliverable.map((message) => ({ ...message })),
       });
+
+      if (closingOlder) await closingOlder;
 
       if (transformTurnPrompt) {
         try {
@@ -1292,6 +1531,27 @@ export async function* createRuntimeMessageGenerator({
           session.currentTurnSuperseded = false;
           continue;
         }
+      }
+      // The transform, durable trace and restored capacity wait all yield. Recheck every atom at handoff.
+      const held = new Set(
+        deliverable.filter(
+          (message) =>
+            !isCurrentTaskDispatch(session.sessionKey, message.launchPrompt) ||
+            holdPausedAtom(session.sessionKey, message),
+        ),
+      );
+      if (session.done || held.size) {
+        // The durable row is the sole owner. A mixed cohort's unblocked atoms still belong to the queue.
+        session.pendingMessages = session.pendingMessages.filter((message) => !held.has(message));
+        session.pendingCapacityRetry = undefined;
+        session.capacityRetrySnapshotSaved = false;
+        settlePromptTransform(sessionName, promptTransform, "release", "work paused");
+        endTurn();
+        session.turnActive = false;
+        session.onTurnComplete = null;
+        return;
+      }
+      if (restoredRetry) {
         for (const message of deliverable) {
           if (message.providerCapacityRetry) {
             const { startedAt, retries } = message.providerCapacityRetry;
@@ -1299,6 +1559,32 @@ export async function* createRuntimeMessageGenerator({
           }
           message.replay = false;
         }
+      }
+      // Preparation may have yielded to closure or abandonment. The host must
+      // seal the unused attempt before a successor can take its place.
+      let cancelled: CancelledBootstrapInput["reason"] | undefined;
+      for (const message of deliverable) {
+        cancelled = bootstrapInputRejection(message);
+        if (cancelled) break;
+      }
+      const notesChanged = !cancelled && deliverable.some((message) => message.refreshBoundNotes?.(message));
+      if (cancelled || notesChanged) {
+        // An invalid supplement is terminal. A changed note set leaves the
+        // carrier queued for fresh preparation, never yield the stale attempt.
+        if (cancelled) discardRetryCohort();
+        settlePromptTransform(sessionName, promptTransform, "release", cancelled ?? "notes changed");
+        if (session.currentCrashRecoveryAttemptId) {
+          if (!onBootstrapCancelled) return;
+          const attemptId = session.currentCrashRecoveryAttemptId;
+          await onBootstrapCancelled(attemptId, cancelled ?? "bound_notes_changed");
+          if (session.currentCrashRecoveryAttemptId && session.currentCrashRecoveryAttemptId !== attemptId) return;
+          session.currentCrashRecoveryAttemptId = undefined;
+        }
+        session.currentTraceTurnId = undefined;
+        session.currentTurnPendingIds = undefined;
+        session.onTurnComplete = null;
+        session.turnActive = false;
+        continue;
       }
       session.pendingCapacityRetry = undefined;
       session.capacityRetrySnapshotSaved = false;
@@ -1309,7 +1595,7 @@ export async function* createRuntimeMessageGenerator({
       session.restartNoticeInFlight = restartNotice
         ? { notices: restartNotices, sessionName, notice: restartNotice }
         : undefined;
-      yield {
+      const output = {
         type: "user" as const,
         message: { role: "user" as const, content: promptContent },
         session_id: "",
@@ -1323,6 +1609,52 @@ export async function* createRuntimeMessageGenerator({
           thinking: session.currentThinking,
         },
       };
+      // Nothing asynchronous may separate this receipt from the first adapter pull.
+      for (const message of deliverable) {
+        const binding = message.launchPrompt?.[bootstrapBinding];
+        if (!binding && !message.boundNotes) continue;
+        binding?.onRestartYield?.();
+        if (binding?.receipt && session.currentCrashRecoveryAttemptId && session.traceRunId && message.pendingId) {
+          recordLocalInboxSystemEvent(binding.receipt, "bootstrap_yielded", {
+            sessionKey: session.sessionKey,
+            runId: session.traceRunId,
+            pendingId: message.pendingId,
+            attemptId: session.currentCrashRecoveryAttemptId,
+          });
+        }
+        // History can be reconstructed on a later cold start. A bound input
+        // belongs there only after its final veto and the required receipt.
+        const saveInput = (prompt: RuntimeLaunchPrompt, turnId?: string) => {
+          try {
+            const entry = getSessionByName(sessionName);
+            saveMessage(
+              sessionName,
+              "user",
+              resolvePersistedUserText(prompt),
+              entry?.providerSessionId ?? entry?.sdkSessionId,
+              {
+                agentId: session.agentId,
+                turnId,
+                channel: prompt.source?.channel ?? prompt.context?.channelId,
+                accountId: prompt.source?.accountId ?? prompt.context?.accountId,
+                chatId: prompt.source?.chatId ?? prompt.context?.chatId,
+                sourceMessageId: prompt.source?.sourceMessageId ?? prompt.context?.messageId,
+                commands: prompt.commands,
+              },
+            );
+          } catch (error) {
+            // The handoff receipt was committed. A history write cannot undo delivery.
+            log.error("Could not record bound input history", { sessionName, error });
+          }
+        };
+        if (message.boundNotes) transferBootstrapNotes(message.boundNotes);
+        for (const [index, note] of message.boundNotes?.entries() ?? []) {
+          saveInput(note, message.pendingId ? `${message.pendingId}:note:${note.inboxId ?? index}` : undefined);
+        }
+        if (binding) saveInput(message.launchPrompt!, message.pendingId);
+      }
+      session.currentTurnHandedOff = true;
+      yield output;
       await turnCompleted;
     } finally {
       session.restartNoticeInFlight = undefined;

@@ -103,3 +103,22 @@
 - The idle-gap restart binds the notice to the chat of the session's last turn (`session-dispatcher.test.ts`, "binds the idle-gap restart notice to the chat of the session's last turn").
 - Neutralization is linear: ten hostile 64 KiB texts (prefix + spaces, tabs, zero-width or tag characters + `x`, repeated partial prefix, the phrase minus one letter repeated, each with and without a "d") take under 250 ms each (measured under 2 ms; the budget is for a loaded CI host), and a turn carrying one is delivered by the production generator in under 2 s; the backtracking pattern of `c843edf` fails it (`session-dispatcher.test.ts`, "neutralizes the runtime notice marker in linear time, whatever a contact sends").
 - Native steering neutralizes the marker in the text it sends the provider (`session-dispatcher.test.ts`, "neutralizes the runtime notice marker in the text it steers into the running turn").
+- In `delivery-queue.test.ts`, queue an `after_task` supplement before an exempt assignment to a dispatched task and before a human answer to a blocked task. Select only the eligible input, keep the supplement waiting, then complete the task and select the original supplement. Keep the same-surface interrupt and response ordering controls in `prompt-subscription.test.ts`.
+- Queue a same-surface successor behind a note carrier. Before provider acknowledgement both remain intact. Afterwards the successor may interrupt without inheriting notes.
+
+## Work pauses
+
+Run the focused work-pause, delivery-queue and start-admission-resume tests in CI. Check a pause while a transform awaits, a retained request, database reopen, duplicate release, spoofed sender, stale generation, nested holds, unrelated human input and simultaneous resume passes. Count both provider handoffs and parent or owner notifications.
+
+- In the lifecycle tests, redeliver one child instruction twice and race two drains. Require one dispatch after release and zero before.
+- In the dispatcher tests, fail a child write after stopping the parent, enqueue new parent work and retry the control. Check debounce, deferred, stashed and active inputs.
+- In the work pause tests, boot twice with mixed pending and attempted inputs, release and boot again. Count deliveries and local records. Repeat the verified owner's release in another DM on the same session and require refusal.
+- In the adapter tests, check standalone text, an unprocessed attachment and a media caption.
+
+- Pause both sides of a directed instruction, release only the receiver and race drains. Require zero delivery until the sender is released.
+- Inject a failed stop before abort, then enqueue an exempt successor. Drain without new input and require one delivery even after release.
+- Recover a scheduled retry and a consumed attempt twice. Advance a controlled clock to the retry time and beyond expiry in separate cases. Expect one new attempt and zero expired attempts.
+- Complete an admitted task while its prompt transform awaits. Require zero handoffs. Exercise channel-free dedicated, shared, independent and later assignments.
+- Exercise a native quote with no normalized reply id and require no control marker.
+- Pause again from the dispatcher during restored backoff. Drain twice, then check the original eligibility time and expiry. In a shared executor stop one handed-off assignment and a blocked report with a cron behind them. Only the cron runs, once.
+- Recover an orphaned task on a shared executor before and after release. Check the independent task is eligible and the paused orphan only publishes once across subsequent recovery passes.

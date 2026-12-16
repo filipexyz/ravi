@@ -9,6 +9,8 @@ import {
   runtimeCredentialIdentifierMessage,
   RUNTIME_CREDENTIAL_LABEL_UNSAFE_MESSAGE,
 } from "./credential-label.js";
+import { MAX_RESET_HORIZON_MS } from "./credential-reset-time.js";
+import { isAccountWindow } from "./credential-classifier.js";
 import { createHash, randomUUID } from "node:crypto";
 import type { Database, SQLQueryBindings } from "bun:sqlite";
 import { getDb } from "../router/router-db.js";
@@ -222,6 +224,17 @@ export function ensureRuntimeCredentialTables(): void {
     );
     CREATE INDEX IF NOT EXISTS idx_runtime_credential_attempts_credential ON runtime_credential_attempts(credential_id, started_at DESC);
 
+    CREATE TABLE IF NOT EXISTS runtime_credential_windows (
+      credential_id TEXT PRIMARY KEY REFERENCES runtime_credentials(id) ON DELETE CASCADE,
+      until_ms INTEGER NOT NULL, provider_reset INTEGER
+    );
+    CREATE TABLE IF NOT EXISTS runtime_credential_episodes (
+      session_key TEXT NOT NULL, agent_id TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL,
+      episode TEXT NOT NULL, turn_id TEXT, first_slot TEXT NOT NULL,
+      expires_at INTEGER NOT NULL, switched INTEGER NOT NULL DEFAULT 0, held INTEGER NOT NULL DEFAULT 0,
+      provider_reset INTEGER, parent_notified INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY(session_key,agent_id,provider,model), UNIQUE(episode)
+    );
     CREATE TABLE IF NOT EXISTS runtime_provider_health (
       id TEXT PRIMARY KEY,
       runtime_provider TEXT NOT NULL,
@@ -574,6 +587,7 @@ export function resetRuntimeCredentialHealth(id: string): RuntimeCredentialHealt
     (db) => {
       const existing = db.prepare("SELECT id FROM runtime_credentials WHERE id = ?").get(id);
       if (!existing) throw new Error(`Runtime credential not found: ${id}`);
+      db.run("DELETE FROM runtime_credential_windows WHERE credential_id=?", [id]);
       db.prepare(
         `
         UPDATE runtime_credentials
@@ -800,6 +814,11 @@ export function recordRuntimeCredentialSuccess(
     (db) => {
       const existing = db.prepare("SELECT id FROM runtime_credentials WHERE id = ?").get(credentialId);
       if (!existing) throw new Error(`Runtime credential not found: ${credentialId}`);
+      // A late success from a different handle cannot erase an active account limit.
+      if (
+        db.query("SELECT 1 FROM runtime_credential_windows WHERE credential_id=? AND until_ms>?").get(credentialId, now)
+      )
+        return;
       db.prepare(
         `
         UPDATE runtime_credentials
@@ -843,13 +862,67 @@ export function recordRuntimeCredentialFailure(
   ensureRuntimeCredentialTables();
   const credential = getRuntimeCredential(credentialId);
   if (!credential) throw new Error(`Runtime credential not found: ${credentialId}`);
+  // Structured/header resets must respect the same horizon as textual notices.
+  // Preserve the refusal, but never display an invalid date or pin the slot indefinitely.
+  if (
+    isAccountWindow(signal) &&
+    signal.resetAt !== undefined &&
+    (!Number.isFinite(signal.resetAt) || signal.resetAt > now + MAX_RESET_HORIZON_MS)
+  ) {
+    signal = { ...signal, resetAt: undefined, retryAfterMs: undefined };
+  }
   const nextStatus = statusForFailure(credential, signal);
-  const cooldownUntil = cooldownUntilForFailure(signal, now);
+  const cooldownUntil =
+    signal.scope === "provider" && signal.kind === "rate_limited" ? undefined : cooldownUntilForFailure(signal, now);
   const providerHealth = providerHealthForSignal(signal, now);
 
   executeWrite(
     getDb(),
     (db) => {
+      if (providerHealth) {
+        db.prepare(
+          `
+          INSERT INTO runtime_provider_health (
+            id, runtime_provider, upstream_provider, model, scope, kind, cooldown_until, last_request_id, reason, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(id) DO UPDATE SET
+            kind = excluded.kind,
+            cooldown_until = excluded.cooldown_until,
+            last_request_id = excluded.last_request_id,
+            reason = excluded.reason,
+            updated_at = excluded.updated_at
+        `,
+        ).run(
+          providerHealth.id,
+          providerHealth.runtimeProvider,
+          providerHealth.upstreamProvider ?? null,
+          providerHealth.model ?? null,
+          providerHealth.scope ?? null,
+          providerHealth.kind,
+          providerHealth.cooldownUntil ?? null,
+          providerHealth.lastRequestId ?? null,
+          providerHealth.reason ?? null,
+          now,
+        );
+      }
+      if (signal.scope === "provider") {
+        // A provider throttle must not remove an existing account deadline,
+        // including an ordinary cooldown with no confirmed window.
+        if (
+          signal.kind === "rate_limited" &&
+          db
+            .query("SELECT 1 FROM runtime_credential_health WHERE credential_id=? AND cooldown_until>?")
+            .get(credentialId, now)
+        )
+          return;
+        // Shared pressure from an overlapping handle cannot replace an account reset.
+        if (
+          db
+            .query("SELECT 1 FROM runtime_credential_windows WHERE credential_id=? AND until_ms>?")
+            .get(credentialId, now)
+        )
+          return;
+      }
       db.prepare(
         `
         UPDATE runtime_credentials
@@ -898,30 +971,19 @@ export function recordRuntimeCredentialFailure(
         now,
       );
 
-      if (providerHealth) {
-        db.prepare(
-          `
-          INSERT INTO runtime_provider_health (
-            id, runtime_provider, upstream_provider, model, scope, kind, cooldown_until, last_request_id, reason, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-          ON CONFLICT(id) DO UPDATE SET
-            kind = excluded.kind,
-            cooldown_until = excluded.cooldown_until,
-            last_request_id = excluded.last_request_id,
-            reason = excluded.reason,
-            updated_at = excluded.updated_at
-        `,
-        ).run(
-          providerHealth.id,
-          providerHealth.runtimeProvider,
-          providerHealth.upstreamProvider ?? null,
-          providerHealth.model ?? null,
-          providerHealth.scope ?? null,
-          providerHealth.kind,
-          providerHealth.cooldownUntil ?? null,
-          providerHealth.lastRequestId ?? null,
-          providerHealth.reason ?? null,
-          now,
+      db.run("DELETE FROM runtime_credential_windows WHERE credential_id=?", [credentialId]);
+      // Only a proven account/credential constraint permits an automatic slot change.
+      // The synthetic hourly recheck is never the provider's promised reset.
+      if (
+        isAccountWindow(signal) &&
+        cooldownUntil !== undefined &&
+        cooldownUntil > now &&
+        signal.retryableByCredential
+      ) {
+        db.run(
+          `INSERT OR REPLACE INTO runtime_credential_windows(credential_id,until_ms,provider_reset)
+                VALUES(?,?,?)`,
+          [credentialId, cooldownUntil, signal.resetAt ?? null],
         );
       }
     },
@@ -948,6 +1010,11 @@ export function recordRuntimeCredentialLimitPressure(
   executeWrite(
     getDb(),
     (db) => {
+      // A pressure estimate is weaker evidence than a live account rejection.
+      if (
+        db.query("SELECT 1 FROM runtime_credential_windows WHERE credential_id=? AND until_ms>?").get(credentialId, now)
+      )
+        return;
       db.prepare(
         `
         UPDATE runtime_credentials
@@ -1160,7 +1227,7 @@ function statusForFailure(
   signal: RuntimeCredentialFailureSignal,
 ): RuntimeCredentialStatus {
   if (!credential.enabled) return "disabled";
-  if (signal.kind === "rate_limited") return "cooldown";
+  if (signal.kind === "rate_limited" && signal.scope !== "provider") return "cooldown";
   if (signal.kind === "quota_exhausted" || signal.kind === "billing_blocked") return "exhausted";
   if (signal.kind === "auth_invalid") return credential.authMethod?.includes("oauth") ? "needs_reauth" : "invalid";
   if (signal.kind === "permission_denied")

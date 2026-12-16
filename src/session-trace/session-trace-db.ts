@@ -1,3 +1,4 @@
+import { redactSecretsInText } from "../cli/redaction.js";
 import { createHash } from "node:crypto";
 import {
   errorDiagnostic,
@@ -296,6 +297,20 @@ export function stableStringifyJson(value: unknown): string {
   return JSON.stringify(toJsonValue(value));
 }
 
+// Do not bind or return something the host would need to redact. Diagnostic
+// normalization also removes ordinary bracketed message headers, so use the
+// text redactors here and reject credential assignments even outside JSON.
+export function safeJournalField(value: string): boolean {
+  const assignment =
+    /\b(?:password|passwd|api[_-]?key|token|secret|authorization|cookie|credential|context[_-]?key)["']?\s*[:=]|-----BEGIN [A-Z ]*PRIVATE KEY-----|:\/\/[^\s/]+:[^\s/]+@/i;
+  return (
+    !value.includes("rctx_") &&
+    !assignment.test(value) &&
+    !redactText(value).redacted &&
+    redactSecretsInText(value) === value
+  );
+}
+
 export function sha256Text(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("hex");
 }
@@ -448,6 +463,9 @@ function projectFailureEventPayload(input: RecordSessionEventInput): Record<stri
     "recoverable",
     "suppressedRecoverable",
     "credentialRetry",
+    "credentialHold",
+    "credentialAgentRestricted",
+    "credentialQuotaExhausted",
     "resumeStashedMessages",
     "userResponseSuppressed",
     "is_error",
@@ -879,6 +897,21 @@ export function listRecentSessionEventsByType(
     .prepare("SELECT * FROM session_events WHERE session_key = ? AND event_type = ? ORDER BY id DESC LIMIT ?")
     .all(sessionKey, eventType, limit) as SessionEventRow[];
   return rows.map(rowToSessionEvent);
+}
+
+/** A later event for another request in this session cannot hide a terminal review decision. */
+export function getReviewEndEvent(
+  sessionKey: string,
+  requestId: string,
+  createdAt: number,
+): SessionEventRecord | undefined {
+  const row = getDb()
+    .prepare(`SELECT * FROM session_events
+    WHERE session_key = ? AND event_type = 'review.start.ended' AND timestamp >= ?
+      AND status IN ('expired','obsolete') AND json_extract(payload_json, '$.requestId') = ?
+    ORDER BY id DESC LIMIT 1`)
+    .get(sessionKey, createdAt, requestId) as SessionEventRow | null;
+  return row ? rowToSessionEvent(row) : undefined;
 }
 
 export function listSessionEventsByContactId(

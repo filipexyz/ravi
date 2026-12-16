@@ -25,7 +25,7 @@ const MILLISECONDS_EPOCH_MIN = 1_000_000_000_000; // 2001-09-09 in milliseconds
 const PAST_RESET_GRACE_MS = 60 * 60_000;
 
 /** Provider limit windows are at most weekly; anything further is not trusted. */
-const MAX_RESET_HORIZON_MS = 32 * 24 * 60 * 60_000;
+export const MAX_RESET_HORIZON_MS = 32 * 24 * 60 * 60_000;
 
 const MONTHS: Record<string, number> = {
   jan: 0,
@@ -42,8 +42,10 @@ const MONTHS: Record<string, number> = {
   dec: 11,
 };
 
+// Claude: "resets 2pm (America/Sao_Paulo)", "resets Nov 30 at 6am (...)".
+// Codex: "try again at Dec 20th, 2026 10:16 AM" (host-local wall time, with a year).
 const RESET_TEXT_PATTERN =
-  /\bresets?\s+(?:at\s+|on\s+)?(?:(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(?:at\s+)?)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?(?:\s*\(([A-Za-z_]+(?:\/[A-Za-z0-9_+-]+)*)\))?/i;
+  /\b(?:resets?|try again)\s+(?:at\s+|on\s+)?(?:(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(?:(\d{4}),?\s+)?(?:at\s+)?)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?(?:\s*\(([A-Za-z_]+(?:\/[A-Za-z0-9_+-]+)*)\))?/i;
 
 /**
  * Normalizes a provider reset timestamp to epoch milliseconds.
@@ -78,7 +80,7 @@ export function parseProviderResetTextEpochMs(
   const match = message.match(RESET_TEXT_PATTERN);
   if (!match) return undefined;
 
-  const [, monthToken, dayToken, hourToken, minuteToken, meridiemToken, zoneToken] = match;
+  const [, monthToken, dayToken, yearToken, hourToken, minuteToken, meridiemToken, zoneToken] = match;
   if (minuteToken === undefined && meridiemToken === undefined) return undefined;
 
   let hour = Number(hourToken);
@@ -100,8 +102,9 @@ export function parseProviderResetTextEpochMs(
     const month = MONTHS[monthToken.toLowerCase().slice(0, 3)];
     const day = Number(dayToken);
     if (month === undefined || day < 1 || day > 31) return undefined;
-    resetAt = zonedWallTimeToEpochMs({ year: today.year, month, day, hour, minute }, timeZone);
-    if (resetAt !== undefined && resetAt < now - PAST_RESET_GRACE_MS) {
+    const year = yearToken === undefined ? today.year : Number(yearToken);
+    resetAt = zonedWallTimeToEpochMs({ year, month, day, hour, minute }, timeZone);
+    if (yearToken === undefined && resetAt !== undefined && resetAt < now - PAST_RESET_GRACE_MS) {
       resetAt = zonedWallTimeToEpochMs({ year: today.year + 1, month, day, hour, minute }, timeZone);
     }
   } else {

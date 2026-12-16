@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { formatUserFacingTurnFailure } from "../../runtime/public-failure.js";
 import { configStore } from "../../config-store.js";
 import {
   closeRouterDb,
@@ -10,7 +11,14 @@ import {
   dbUpsertInstance,
   getDb,
 } from "../../router/router-db.js";
-import { closeSessionStore } from "../../router/sessions.js";
+import { closeSessionStore, getSessionByName } from "../../router/sessions.js";
+import { resolveSessionOutputTargetPreserving } from "../../runtime/session-output-target.js";
+import {
+  createFailureNotice,
+  observeFailureNoticeDelivery,
+  publishFailureNotice,
+  trackFailureRecovery,
+} from "../../runtime/failure-notice.js";
 import type { RouterConfig } from "../../router/types.js";
 import type { ChannelBackendPromptMetadata, MessageTarget } from "../../runtime/message-types.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
@@ -19,10 +27,13 @@ import { processChannelOutboundJob, type ChannelOutboundProcessingResult } from 
 import {
   getChannelOutboundPublishJob,
   getChannelOutboundPublishOutboxSummary,
+  saveChannelOutboundPublishJob,
+  sqliteChannelOutboundPublishOutboxStore,
+  markChannelOutboundPublishJobSuperseded,
   publishChannelOutboundJobDurably,
   reconcileDueChannelOutboundPublishes,
 } from "../outbound-publish-outbox.js";
-import { getChannelOutboundReceipt } from "../outbound-receipts.js";
+import { getChannelOutboundReceipt, sqliteChannelOutboundReceiptStore } from "../outbound-receipts.js";
 import type { ChannelOutboundJob } from "../outbound-stream.js";
 import { channelRuntimeEventSinks, projectChannelRuntimeEvent } from "../runtime-events.js";
 import { createSlackNativeChannelDriver } from "./driver.js";
@@ -32,7 +43,7 @@ import {
   slackAutomaticTerminalResponseId,
 } from "./automatic-terminal-manifest.js";
 import { slackClientMessageId } from "./client-message-id.js";
-import { SlackSocketModeService, SlackTextDelivery } from "./socket-mode.js";
+import { createSlackNativeRuntimeFromEnv, SlackSocketModeService, SlackTextDelivery } from "./socket-mode.js";
 import type { SlackRoutingPolicy, SlackSocketEnvelope } from "./types.js";
 
 const WINDOW_MS = 5 * 60_000;
@@ -139,6 +150,7 @@ class SlackPeer {
   readonly routingPolicy: SlackRoutingPolicy;
   provider: (turn: PublishedTurn, index: number) => ProviderReply = (_turn, index) => ({ text: `Response ${index}` });
   onWire?: (message: WireMessage) => void;
+  onAssistantHandoff?: (replyId: string) => void;
   private stopRuntime?: () => Promise<void>;
 
   constructor(
@@ -200,7 +212,7 @@ class SlackPeer {
       botToken: "xoxb-fixture",
       accountId: name,
       routeAccountId: name,
-      instanceId: this.instanceId,
+      instanceId: name,
       routingPolicy: this.routingPolicy,
       getRouterConfig: () => this.config,
       webClient: webClient as never,
@@ -227,20 +239,17 @@ class SlackPeer {
       {},
       {
         now: this.harness.now,
-        createRuntime: async () => ({
-          id: this.name,
-          accountId: this.name,
-          instanceId: this.instanceId,
-          connection: this.name,
-          delivery: this.delivery,
-          actions: { channelId: "slack", supports: () => true, executeChatAction: async () => ({ provider: "slack" }) },
-          presence: {
-            channelId: "slack",
-            supports: () => true,
-            sendPresence: async () => ({ provider: "slack", status: "inactive" }),
-          },
-          socketMode: this.service,
-        }),
+        createRuntime: async (env, { channel }) => {
+          // Load the same account and instance aliases as production. No socket is started.
+          const runtime = await createSlackNativeRuntimeFromEnv(env, {
+            channel,
+            resolveSecret: async () => ({
+              secret: JSON.stringify({ appToken: "xapp-fixture", botToken: "xoxb-fixture" }),
+            }),
+          });
+          if (!runtime) throw new Error("Missing fixture runtime");
+          return { ...runtime, delivery: this.delivery, socketMode: this.service };
+        },
         publishOutbound: async (job) => {
           this.jobs.push(job);
           return publishChannelOutboundJobDurably(job, {
@@ -284,7 +293,7 @@ class SlackPeer {
         event: {
           type: "message",
           channel: options.channel ?? CHANNEL,
-          channel_type: "channel",
+          channel_type: options.channel?.startsWith("D") ? "im" : "channel",
           text,
           ts,
           ...(options.thread ? { thread_ts: options.thread } : {}),
@@ -357,7 +366,7 @@ class SlackPeer {
       event: reply.error
         ? { type: "turn.failed", error: reply.error, recoverable: false }
         : { type: "turn.complete", usage: { inputTokens: 1, outputTokens: 1 } },
-      ...(reply.error ? {} : { responseText: reply.text }),
+      ...(reply.error ? {} : { responseText: reply.text, onAssistantHandoff: this.onAssistantHandoff }),
     });
   }
 
@@ -412,6 +421,44 @@ describe("Slack automatic replies through real intake and delivery", () => {
       });
     }
   }
+
+  it.each(["root", "thread", "dm"])(
+    "settles only the canonical Slack instance after a delivered reply (%s)",
+    async (kind) => {
+      const instanceId = "0bc9635c-1ee9-42e3-9112-95be9cdb0334";
+      const peer = await harness.peer("alias-peer", { instanceId });
+      const channel = kind === "dm" ? "DACCEPTANCE" : CHANNEL;
+      const thread = kind === "thread" ? harness.timestamp() : undefined;
+      await peer.notice("question", { human: true, channel, thread });
+      expect(peer.turns).toHaveLength(1);
+      const turn = peer.turns[0]!;
+      const source = turn.payload.source as MessageTarget;
+      expect(source).toMatchObject({ accountId: peer.name, instanceId, chatId: channel });
+      expect(source.threadId).toBe(thread);
+      const resolved = resolveSessionOutputTargetPreserving({
+        sessionKey: getSessionByName(turn.sessionName)!.sessionKey,
+        fallback: source,
+      });
+      expect(resolved.target?.instanceId).toBe(instanceId);
+      const reserve = (address: MessageTarget) =>
+        publishFailureNotice(createFailureNotice(address, "test", "HTTP 503 Service unavailable"), async () => {});
+      const other = { ...source, instanceId: "other" };
+      expect(await reserve(source)).toBe(true);
+      expect(await reserve(other)).toBe(true);
+      peer.onAssistantHandoff = (id) => {
+        expect(trackFailureRecovery("test", source, id, true)).toBe(true);
+      };
+      await harness.drain();
+      expect(peer.wire).toHaveLength(1);
+      expect(harness.results.map(({ result }) => result.status)).toEqual(["delivered"]);
+      expect(await reserve(source)).toBe(false);
+      for (const event of harness.telemetry) observeFailureNoticeDelivery(event);
+      expect(await reserve(source)).toBe(true);
+      expect(await reserve(other)).toBe(false);
+      expect(peer.jobs[0]!.request.target).toMatchObject({ accountId: peer.name, instanceId, chatId: channel });
+      expect(peer.jobs[0]!.request.target.threadId).toBe(thread);
+    },
+  );
 
   it("processes ten independent unmentioned notices exactly once while terminally suppressing excess replies", async () => {
     const peer = await harness.peer("notice-peer");
@@ -540,6 +587,111 @@ describe("Slack automatic replies through real intake and delivery", () => {
       dbGetChatMessage(dbGetChannelBackendRuntimeState(peer.turns[0]!.metadata.binding.turnId)!.assistantMessageId!)
         ?.content,
     ).toEqual({ blocks: [{ type: "text", text: text.trim() }] });
+  });
+
+  it("keeps a fresh wrapper for a completed automatic part outside ordinary groups", async () => {
+    const peer = await harness.peer("receipt-peer");
+    peer.provider = () => ({ text: formatUserFacingTurnFailure("Connection error.") });
+    await peer.notice("First independent request");
+    await harness.drain();
+    expect(peer.wire).toHaveLength(1);
+    const original = peer.jobs[0]!;
+    const origin = resolveSlackAutomaticOutputContextFromBinding(original.request.origin.automatic!.binding)!;
+    const key = `${slackAutomaticTerminalResponseId(origin.turnId, origin.target)}:text`;
+    expect(getChannelOutboundReceipt(key)?.state).toBe("complete");
+    const wrapper = structuredClone(original);
+    wrapper.request.idempotencyKey = "fresh-wrapper";
+    wrapper.request.origin.emitId = "alternate";
+    saveChannelOutboundPublishJob(wrapper);
+    expect(getChannelOutboundReceipt("fresh-wrapper")).toBeNull();
+    const next = structuredClone(wrapper);
+    next.request.idempotencyKey = "next";
+    next.request.origin = { sessionName: original.request.origin.sessionName, emitId: "new" };
+    saveChannelOutboundPublishJob(next);
+    expect(markChannelOutboundPublishJobSuperseded("next", "fresh-wrapper").status).toBe("pending");
+    expect(getChannelOutboundPublishJob("next")?.supersededBy).toBeUndefined();
+    expect((await harness.consume(wrapper)).status).toBe("delivered");
+    expect(peer.wire).toHaveLength(1);
+  });
+
+  it("keeps an ordinary notice deliverable when the matching automatic reply hits cooldown", async () => {
+    const peer = await harness.peer("cooldown-peer");
+    for (let i = 0; i < 4; i++) {
+      await peer.notice(`Independent request ${i}`, { botId: `BFOREIGN${i}` });
+      await harness.drain();
+      harness.time += 1_000;
+    }
+    expect(peer.wire).toHaveLength(4);
+    peer.provider = () => ({ text: formatUserFacingTurnFailure("Connection error.") });
+    await peer.notice("Another request", { botId: "BFOREIGN4" });
+    await harness.work.shift()!(); // Freeze the reply before its admission check.
+    const automatic = structuredClone(peer.jobs[4]!);
+    automatic.request.idempotencyKey = "waiting-automatic";
+    const ordinary = structuredClone(automatic);
+    ordinary.request.idempotencyKey = "ordinary";
+    ordinary.request.origin = { sessionName: automatic.request.origin.sessionName, emitId: "ordinary" };
+    saveChannelOutboundPublishJob(automatic, harness.time - 1);
+    saveChannelOutboundPublishJob(ordinary, harness.time);
+    expect(sqliteChannelOutboundPublishOutboxStore.canCoalesce(ordinary)).toBe(true);
+    expect(markChannelOutboundPublishJobSuperseded("waiting-automatic", "ordinary").status).toBe("pending");
+    expect(markChannelOutboundPublishJobSuperseded("ordinary", "waiting-automatic").status).toBe("pending");
+    const queued: ChannelOutboundJob[] = [];
+    const result = await reconcileDueChannelOutboundPublishes({
+      now: harness.now,
+      publisher: async (job) => {
+        queued.push(job);
+      },
+      emitEvent: async () => {},
+    });
+    expect(result.coalesced).toBe(0);
+    expect(queued.map((job) => job.request.idempotencyKey)).toEqual(["waiting-automatic", "ordinary"]);
+    expect((await harness.consume(queued[0]!)).status).toBe("dropped");
+    expect((await harness.consume(queued[1]!)).status).toBe("delivered");
+    await harness.drain(); // The original wrapper observes the same suppressed part.
+    expect(peer.wire).toHaveLength(5);
+  });
+
+  it("excludes settled wrappers and unreadable or missing manifests even for a retryable part", async () => {
+    const peer = await harness.peer("retry-peer");
+    peer.provider = () => ({ text: formatUserFacingTurnFailure("Connection error.") });
+    await peer.notice("Independent request");
+    await harness.work.shift()!(); // Run the provider and freeze the manifest, before the consumer.
+    const job = peer.jobs[0]!;
+    const origin = resolveSlackAutomaticOutputContextFromBinding(job.request.origin.automatic!.binding)!;
+    const responseId = slackAutomaticTerminalResponseId(origin.turnId, origin.target);
+    const part = { idempotencyKey: `${responseId}:text`, requestFingerprint: "part", owner: "runner" };
+    const fixture = {
+      jobId: job.jobId,
+      requestId: job.request.requestId,
+      sessionName: job.request.origin.sessionName,
+      provider: "slack",
+    };
+    const store = sqliteChannelOutboundReceiptStore;
+    store.claim({ ...fixture, ...part });
+    store.releaseClaim({ ...part, error: "retry" });
+    const canGroup = sqliteChannelOutboundPublishOutboxStore.canCoalesce;
+    const wrapper = structuredClone(job);
+    wrapper.request.idempotencyKey = "pending-wrapper";
+    expect(canGroup(wrapper)).toBe(false);
+    for (const state of ["complete", "suppressed"]) {
+      const terminal = structuredClone(wrapper);
+      terminal.request.idempotencyKey = state;
+      const claim = { idempotencyKey: state, requestFingerprint: "wrapper", owner: "runner" };
+      store.claim({ ...fixture, ...claim });
+      if (state === "complete") {
+        store.recordSent({ ...claim, provider: "slack", sentAt: harness.time });
+        store.markPersisted(state, {});
+        store.markComplete(state);
+      } else store.markSuppressed({ ...claim, reason: "previous suppression" });
+      expect(canGroup(terminal)).toBe(false);
+    }
+    // These failures apply only to the manifest, leaving the canonical receipt retryable.
+    const db = getDb();
+    db.run("UPDATE slack_automatic_terminal_manifests SET manifest_json = '{' WHERE response_id = ?", [responseId]);
+    expect(canGroup(wrapper)).toBe(false);
+    db.run("DELETE FROM slack_automatic_terminal_manifests WHERE response_id = ?", [responseId]);
+    expect(canGroup(wrapper)).toBe(false);
+    expect(peer.wire).toHaveLength(0);
   });
 
   it("keeps equal rendered fragments and a new turn with the same text distinct under stable canonical tokens", async () => {

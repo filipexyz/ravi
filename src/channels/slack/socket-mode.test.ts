@@ -1,3 +1,5 @@
+import { reserveDecisionEdit } from "./decision-edit-retry.js";
+import * as presentations from "./decision-presentations.js";
 import { SLACK_LINK_OPEN_ACTION_ID } from "./link-open.js";
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { spawn } from "node:child_process";
@@ -85,6 +87,7 @@ import { SlackApiError, type SlackWebApiClient } from "./client.js";
 import { processChannelPresenceRequest } from "../presence-consumer.js";
 import { postSlackMarkdown } from "./markdown-delivery.js";
 import { buildSlackThreadCard } from "./thread-card.js";
+import { claimCardEdit, dueCardRetries } from "./thread-card-store.js";
 import {
   acceptSlackInboundEnvelope,
   claimSlackInboundEnvelope,
@@ -99,6 +102,7 @@ import {
   getSlackThreadLifecycle,
   markSlackThreadRootDelivered,
 } from "./thread-lifecycle-store.js";
+import { encodeSlackBackendConversationId, decodeSlackBackendConversationId } from "./backend-conversation-id.js";
 import { SlackGatewayModeService } from "./gateway-mode.js";
 import { addOpsHomeRecipient } from "./ops-home.js";
 import { readOwnerHomeTab, writeOwnerHomeTab } from "../../ops/owner-home.js";
@@ -907,6 +911,7 @@ describe("Slack Socket Mode routing", () => {
     const runtime = runtimes[0]!;
     expect(runtime.accountId).toBe(slug);
     expect(runtime.instanceId).toBe(slug);
+    expect(runtime.canonicalInstanceId).toBe(uuid);
     expect(
       runtime.delivery.supports({
         channel: "slack",
@@ -1248,15 +1253,19 @@ describe("Slack Socket Mode routing", () => {
       },
     });
 
-    const card = buildSlackThreadCard("Investigate this branch", { status: "open", runtime });
+    const card = buildSlackThreadCard("Investigate this branch", {
+      status: "open",
+      activity: { kind: "starting" },
+      runtime,
+    });
     expect(postMessage).toHaveBeenCalledWith(
       expect.objectContaining({
         channel: "C123",
-        text: "Investigate this branch",
+        text: "Investigate this branch — Aguardando início",
         blocks: card.blocks,
       }),
     );
-    expect(JSON.stringify(card.blocks)).toContain(`runtime ${runtime}`);
+    expect(JSON.stringify(card.blocks)).toContain(runtime);
   });
 
   it("creates a native Slack thread root with a stable client message id", async () => {
@@ -1292,8 +1301,9 @@ describe("Slack Socket Mode routing", () => {
     });
     expect(postMessage).toHaveBeenCalledWith({
       channel: "C123",
-      text: "Investigate this branch",
-      blocks: buildSlackThreadCard("Investigate this branch", { status: "open" }).blocks,
+      text: "Investigate this branch — Aguardando início",
+      blocks: buildSlackThreadCard("Investigate this branch", { status: "open", activity: { kind: "starting" } })
+        .blocks,
       clientMsgId: slackClientMessageId(idempotencyKey),
     });
     // A one-line brief fits the card: nothing more is posted in the thread.
@@ -1320,12 +1330,12 @@ describe("Slack Socket Mode routing", () => {
       action: { type: "chat_action", actionId: "thread.create", text: brief, requestedBy: "Luís" },
     });
 
-    const card = buildSlackThreadCard(brief, { status: "open", requestedBy: "Luís" });
+    const card = buildSlackThreadCard(brief, { status: "open", activity: { kind: "starting" }, requestedBy: "Luís" });
     expect(JSON.stringify(card.blocks)).toContain("pedido por Luís");
     expect(card.fullBrief).toBeDefined();
     expect(postMessage).toHaveBeenNthCalledWith(1, {
       channel: "C123",
-      text: "Estudo do Ravi Knowledge para o Luis.",
+      text: "Estudo do Ravi Knowledge para o Luis. — Aguardando início",
       blocks: card.blocks,
       clientMsgId: slackClientMessageId("thread-long"),
     });
@@ -1356,7 +1366,7 @@ describe("Slack Socket Mode routing", () => {
       }),
     ).resolves.toMatchObject({ platformMessageId: "1713000000.000400" });
 
-    const card = buildSlackThreadCard("Investigate this branch", { status: "open" });
+    const card = buildSlackThreadCard("Investigate this branch", { status: "open", activity: { kind: "starting" } });
     expect(posted.map((input) => input.blocks)).toEqual([card.blocks, card.fallbackBlocks]);
     expect(posted[0]!.clientMsgId).toBe(posted[1]!.clientMsgId);
   });
@@ -1404,9 +1414,70 @@ describe("Slack Socket Mode routing", () => {
     expect(updateMessage).toHaveBeenCalledWith({
       channel: "C123",
       ts: "1713000000.000100",
-      text: "Investigate this branch",
+      text: buildSlackThreadCard("Investigate this branch", threadCard).text,
       blocks: buildSlackThreadCard("Investigate this branch", threadCard).blocks,
     });
+  });
+
+  it("keeps Slack's Retry-After for card edits across a runner restart", async () => {
+    const record = createSlackThreadLifecycle({
+      requestId: "slack-thread:card-429",
+      parentSessionKey: "parent",
+      parentSessionName: "parent",
+      accountId: "ravi-slack",
+      instanceId: "ravi-slack",
+      platformChatId: "C123",
+      initialPrompt: "Investigate this branch",
+    });
+    let now = Date.now();
+    const clock = spyOn(Date, "now").mockImplementation(() => now);
+    const edit = (revision: { requestId: string; id: string }) => ({
+      sessionName: "ravi-slack-channel",
+      idempotencyKey: `card-${revision.id}`,
+      target: { channel: "slack" as const, accountId: "ravi-slack", chatId: "C123" },
+      action: {
+        type: "chat_action" as const,
+        actionId: "message.edit" as const,
+        providerMessageId: "1713000000.000100",
+        text: "Investigate this branch",
+        threadCard: { status: "open" as const },
+        threadCardRevision: revision,
+      },
+    });
+    try {
+      const limited = mock(async () => {
+        throw new SlackApiError("chat.update", "ratelimited", "HTTP 429", 300_000);
+      });
+      const first = claimCardEdit(record, "a", "a", now)!;
+      await expect(
+        new SlackChatActionDelivery({ updateMessage: limited } as never, { accountId: "ravi-slack" }).executeChatAction(
+          edit(first),
+        ),
+      ).rejects.toThrow();
+      const deadline = now + 300_000;
+
+      // The runner restarts and a newer revision is due on the next sweep, before Slack's deadline.
+      now += 120_000;
+      const updateMessage = mock(async () => ({
+        channel: "C123",
+        ts: "1713000000.000100",
+        messageId: "1713000000.000100",
+        raw: { ok: true },
+      }));
+      const restarted = new SlackChatActionDelivery({ updateMessage } as never, { accountId: "ravi-slack" });
+      const newer = claimCardEdit(getSlackThreadLifecycle(record.requestId)!, "b", "b", now)!;
+      await expect(restarted.executeChatAction(edit(newer))).rejects.toThrow();
+      expect(updateMessage).not.toHaveBeenCalled();
+      expect(dueCardRetries(deadline - 1)).toEqual([]);
+      expect(dueCardRetries(deadline)).toEqual([record.requestId]);
+
+      now = deadline;
+      await restarted.executeChatAction(edit(newer));
+      expect(updateMessage).toHaveBeenCalledTimes(1);
+      expect(dueCardRetries(deadline + 3_600_000)).toEqual([]);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it("renders chat-action Markdown as a card on post and a markdown block on update", async () => {
@@ -1448,9 +1519,10 @@ describe("Slack Socket Mode routing", () => {
 
     expect(postMessage).toHaveBeenCalledWith({
       channel: "C123",
-      text: "Look at this diff",
+      text: "Look at this diff — Aguardando início",
       blocks: buildSlackThreadCard("Look at **this** [diff](https://example.com/diff)", {
         status: "open",
+        activity: { kind: "starting" },
       }).blocks,
       clientMsgId: slackClientMessageId("thread-md"),
     });
@@ -1952,7 +2024,7 @@ describe("Slack Socket Mode routing", () => {
           channel: "C123",
           channel_type: "channel",
           user: "U123",
-          text: "durable?",
+          text: "!pause all",
           ts: "1713000000.000200",
         },
       },
@@ -2009,6 +2081,8 @@ describe("Slack Socket Mode routing", () => {
       failed: 0,
     });
     expect(published).toHaveLength(1);
+    // Replaying a group message after a failed publish must never authorize a work control.
+    expect(published[0]?._workControl).toBeUndefined();
     expect(getSlackInboundEnvelope("slack-instance-1", "env-durable-a")).toMatchObject({
       state: "processed",
     });
@@ -4381,6 +4455,7 @@ describe("Slack Socket Mode foreign bot intake", () => {
     }>;
     routingPolicy?: Partial<SlackRoutingPolicy>;
     config?: RouterConfig;
+    getRouterConfig?: () => RouterConfig;
     now?: () => number;
     authTestFailureRetryMs?: number;
     authTestTimeoutMs?: number;
@@ -4392,7 +4467,7 @@ describe("Slack Socket Mode foreign bot intake", () => {
       routeAccountId: SLUG,
       instanceId: SLUG,
       routingPolicy: input.routingPolicy,
-      getRouterConfig: () => input.config ?? botRouterConfig(),
+      getRouterConfig: input.getRouterConfig ?? (() => input.config ?? botRouterConfig()),
       publishPrompt: async (sessionName, payload) => {
         input.published.push({ sessionName, payload });
       },
@@ -5015,6 +5090,106 @@ describe("Slack Socket Mode foreign bot intake", () => {
         ),
       ).toBe("ignored");
       expect(published).toHaveLength(0);
+    }
+  });
+
+  for (const failure of ["none", "config", "write"] as const)
+    it("acknowledges private edits after best-effort observation, failure: " + failure, async () => {
+      const published: Array<{ sessionName: string; payload: Record<string, unknown> }> = [];
+      const authTest = mock(async () => ({ ok: true }));
+      const order: string[] = [];
+      const service = makeBotService({
+        published,
+        authTest,
+        getRouterConfig: () => {
+          order.push("config");
+          if (failure === "config") throw new Error("configuration unavailable");
+          return botRouterConfig();
+        },
+      });
+      const observe = spyOn(presentations, "observeDecisionRefresh").mockImplementation(() => {
+        order.push("write");
+        if (failure === "write") throw new Error("storage unavailable");
+      });
+      const id = "11111111-2222-4333-8444-555555555555";
+      const ts = "1713000105.000100";
+      const marker = reserveDecisionEdit(SLUG, SLUG, { id, channel: "D123", ts })!.blockId;
+      try {
+        for (const [envelope_id, channel, block_id] of [
+          ["other", "C123", marker],
+          ["ordinary", "D123", "text"],
+          ["marked", "D123", marker],
+        ] as const) {
+          const event = {
+            type: "message",
+            subtype: "message_changed",
+            channel,
+            message: { ts, blocks: [{}, { block_id }] },
+          };
+          const status = await service.handleEnvelope(
+            { envelope_id, type: "events_api", payload: { event } },
+            (ack) => {
+              order.push(ack);
+            },
+          );
+          expect(status).toBe("ignored");
+        }
+        expect(order).toEqual(["other", "ordinary", "config", ...(failure === "config" ? [] : ["write"]), "marked"]);
+        if (failure !== "config")
+          expect(observe).toHaveBeenCalledWith(
+            { id, channel: "D123", ts },
+            expect.objectContaining({ accountId: SLUG, instanceAliases: expect.arrayContaining([SLUG]) }),
+          );
+        expect(authTest).not.toHaveBeenCalled();
+        expect(published).toHaveLength(0);
+      } finally {
+        observe.mockRestore();
+      }
+    });
+
+  it("excludes foreign authors from private edit retries without fetching identity on the ACK path", async () => {
+    const authTest = mock(async () => ({ ok: true, bot_id: "BLOCAL", user_id: "ULOCAL", team_id: "T1" }));
+    const getRouterConfig = mock(() => botRouterConfig());
+    const service = makeBotService({ published: [], authTest, getRouterConfig });
+    service.warmLocalBotIdentity();
+    await flushBackgroundWork();
+    const observe = spyOn(presentations, "observeDecisionRefresh").mockImplementation(() => {});
+    const marker = reserveDecisionEdit(SLUG, SLUG, {
+      id: "11111111-2222-4333-8444-555555555555",
+      channel: "D123",
+      ts: "1713000105.000100",
+    })!.blockId;
+    const acks: string[] = [];
+    try {
+      for (const [user, bot_id] of [
+        ["UOTHER", "BLOCAL"],
+        ["ULOCAL", "BOTHER"],
+        ["ULOCAL", "BLOCAL"],
+      ] as const) {
+        const event = {
+          type: "message",
+          subtype: "message_changed",
+          channel: "D123",
+          message: {
+            ts: "1713000105.000100",
+            user,
+            bot_id,
+            blocks: [{}, { block_id: marker }],
+          },
+        };
+        await service.handleEnvelope({ envelope_id: user + bot_id, type: "events_api", payload: { event } }, (id) => {
+          acks.push(id);
+        });
+        const expected = user === "ULOCAL" && bot_id === "BLOCAL" ? 1 : 0;
+        expect(getRouterConfig).toHaveBeenCalledTimes(expected);
+        expect(observe).toHaveBeenCalledTimes(expected);
+      }
+      expect(acks).toEqual(["UOTHERBLOCAL", "ULOCALBOTHER", "ULOCALBLOCAL"]);
+      expect(getRouterConfig).toHaveBeenCalledTimes(1);
+      expect(observe).toHaveBeenCalledTimes(1);
+      expect(authTest).toHaveBeenCalledTimes(1);
+    } finally {
+      observe.mockRestore();
     }
   });
 
@@ -6329,6 +6504,22 @@ describe("Slack inbound envelope write retry", () => {
 
 describe("Slack inbound content fidelity roundtrip", () => {
   const fullText = "<@ULOCAL1>, teste com 5, numerado.\n\n1. Alfa\n2. Beta\n3. Gama\n4. Delta\n5. Epsilon";
+
+  it("round-trips only the outbound destination for root and threaded receipt identity", async () => {
+    const message = await normalizeContentEnvelope(contentEnvelope("Receipt identity", [], false));
+    if (!message) throw new Error("Missing normalized destination fixture");
+    const threadTs = "1730000000.000099";
+    const thread = { inboundThreadTs: threadTs, routeThreadTs: threadTs };
+    const root = encodeSlackBackendConversationId({ ...message, thread });
+    const reply = encodeSlackBackendConversationId({ ...message, thread: { ...thread, outboundThreadTs: threadTs } });
+    expect(root).toBe("CTEST1");
+    expect(reply).toBe("CTEST1~1730000000.000099");
+    expect(decodeSlackBackendConversationId(root)).toEqual({ channelId: "CTEST1" });
+    expect(decodeSlackBackendConversationId(reply)).toEqual({ channelId: "CTEST1", threadTs });
+    for (const invalid of ["~1730000000.000099", "CTEST1~", reply + "~extra"]) {
+      expect(() => decodeSlackBackendConversationId(invalid)).toThrow("invalid_slack_backend_conversation");
+    }
+  });
 
   it("preserves a bot's full response through real Markdown egress and message normalization", async () => {
     const posts: Array<{ text: string; blocks?: readonly unknown[] }> = [];
@@ -9331,4 +9522,11 @@ describe("Responder on a decision card", () => {
       }),
     ]);
   });
+});
+
+it("never turns a caption into a work control when no file could be processed", async () => {
+  const { slackWorkControl } = await import("./socket-mode.js");
+  const message = { text: "!pause", senderKind: "user" as const, files: [{ id: "unavailable" }] };
+  expect(slackWorkControl(message, false, false)).toEqual({});
+  expect(slackWorkControl({ ...message, files: [] }, false, false)).toEqual({ _workControl: "!pause" });
 });

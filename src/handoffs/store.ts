@@ -96,7 +96,7 @@ export function openHandoff(input: {
   callerContextId?: string | null;
   decisionId?: string | null;
   /** Record the wait already handled (for example a review the runtime dispatched itself). */
-  closedReason?: string | null;
+  closedReason?: string | null | (() => string | null);
   now: number;
 }): { handoff: Handoff; superseded: Handoff[] } {
   const id = input.id ?? newHandoffId();
@@ -105,6 +105,8 @@ export function openHandoff(input: {
   return executeWrite(
     getDb(),
     (db) => {
+      // Evaluate changing evidence after BEGIN IMMEDIATE, in the transaction that records the wait.
+      const closedReason = typeof input.closedReason === "function" ? input.closedReason() : input.closedReason;
       const previous = (
         db
           .prepare("SELECT * FROM session_handoffs WHERE child_session_key = ? AND status = 'open'")
@@ -127,10 +129,10 @@ export function openHandoff(input: {
         ref,
         note,
         input.callerContextId ?? null,
-        input.closedReason ? "acknowledged" : "open",
+        closedReason ? "acknowledged" : "open",
         input.now,
-        input.closedReason ? input.now : null,
-        input.closedReason ?? null,
+        closedReason ? input.now : null,
+        closedReason ?? null,
         input.now,
         input.decisionId ?? null,
       );
@@ -138,7 +140,7 @@ export function openHandoff(input: {
       // A replaced decision wait retires its question, unless the new wait asks the same decision again.
       for (const old of previous)
         if (old.decisionId && old.decisionId !== (input.decisionId ?? null))
-          retireDecisionForWait(old.decisionId, `wait superseded by ${id}`, input.now);
+          retireDecisionForWait(old.decisionId, `wait superseded by ${id}`, input.now, "replaced");
       return { handoff: fromRow(row), superseded: previous };
     },
     { label: "handoff-open" },
@@ -197,7 +199,7 @@ export function acknowledgeHandoff(id: string, reason: string, now: number): Han
          WHERE id = ? AND status = 'open'`,
       ).run(now, reason, now, id);
       // An explicit acknowledgement without an answer retires the question so it stops blocking the thread.
-      if (row.decision_id) retireDecisionForWait(row.decision_id, `wait acknowledged: ${reason}`, now);
+      if (row.decision_id) retireDecisionForWait(row.decision_id, `wait acknowledged: ${reason}`, now, "acknowledged");
       return { ...fromRow(row), status: "acknowledged" as const, acknowledgedAt: now, ackReason: reason };
     },
     { label: "handoff-ack" },

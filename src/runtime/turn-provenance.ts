@@ -43,6 +43,13 @@ export interface TurnProvenanceInput {
   source?: TurnProvenanceSource | null;
 }
 
+/**
+ * Reason recorded for a cloud result informed to a session (`prompt._cloudDeliveryItemId` on a system source).
+ * The origin stays `system`; start admission and the Slack thread rules read this reason to keep the result
+ * on the interactive lane and out of the delegated-work rules, as before cloud results were marked system.
+ */
+export const CLOUD_RESULT_PROVENANCE_REASON = "prompt._cloudDeliveryItemId";
+
 const AUTOMATION_ORIGINS = new Set<TurnOrigin>([
   "cron",
   "trigger",
@@ -196,6 +203,9 @@ export function classifyTurnProvenance(input: TurnProvenanceInput = {}): TurnPro
 
   if (source?.suppressPresence === true) return result("background", "source.suppressPresence", automationId);
   if (source?.actorType === "agent") return result("agent", "source.actorType=agent");
+  if (source?.actorType === "system" && cleanString(prompt?._cloudDeliveryItemId)) {
+    return result("system", CLOUD_RESULT_PROVENANCE_REASON);
+  }
   if (source?.actorType === "system") return result("system", "source.actorType=system");
   if (source?.actorType === "contact") return result("human", "source.actorType=contact");
 

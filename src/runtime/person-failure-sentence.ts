@@ -85,7 +85,7 @@ export function personFailureSentence(failure: PersonFailure, now = Date.now()):
   switch (failure.reason) {
     case "usage_limit":
       return comeback
-        ? `Atingi o limite de uso do serviço de IA. Volto a responder em cerca de ${comeback}.`
+        ? `Atingi o limite de uso do serviço de IA. O limite deve ser renovado em cerca de ${comeback}.`
         : PERSON_FAILURE_SENTENCES.usageLimit;
     case "rate_limited":
       return comeback
@@ -116,7 +116,7 @@ export function personFailureSentence(failure: PersonFailure, now = Date.now()):
 
 /** A held message waits for the pool; this tells the person for how long and what happens. */
 export function personCredentialWaitNotice(ttlMs: number): string {
-  return `Sua mensagem fica guardada por até ${formatApproxDurationPt(ttlMs)} e roda sozinha assim que o acesso voltar.`;
+  return `Sua mensagem está na fila por até ${formatApproxDurationPt(ttlMs)}.`;
 }
 
 /**

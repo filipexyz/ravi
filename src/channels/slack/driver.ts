@@ -1,3 +1,4 @@
+import { decodeSlackBackendConversationId } from "./backend-conversation-id.js";
 import type { ChannelConfig } from "../../router/router-db.js";
 import { logger } from "../../utils/logger.js";
 import type { ChannelOutputEnvelope, ChannelSafeError } from "../backend.js";
@@ -18,12 +19,7 @@ import {
   type NativeChannelDriver,
   type NativeChannelRuntimeHealth,
 } from "../native/driver.js";
-import {
-  createSlackNativeRuntimeFromEnv,
-  decodeSlackBackendConversationId,
-  type SlackNativeRuntime,
-  type SlackSocketModeStatus,
-} from "./socket-mode.js";
+import { createSlackNativeRuntimeFromEnv, type SlackNativeRuntime, type SlackSocketModeStatus } from "./socket-mode.js";
 import { createChannelBackendAutomaticOutputOrigin } from "../backend-output-origin.js";
 
 export interface SlackNativeChannelDriverOptions {
@@ -89,7 +85,7 @@ export function createSlackNativeChannelDriver(
         provider: descriptor.provider,
         connectionId: native.accountId,
         accountId: native.accountId,
-        ...(native.instanceId !== undefined ? { instanceId: native.instanceId } : {}),
+        instanceId: native.canonicalInstanceId,
         decodeDestination: (conversationId) => {
           const target = decodeSlackBackendConversationId(conversationId);
           return { chatId: target.channelId, ...(target.threadTs ? { threadId: target.threadTs } : {}) };

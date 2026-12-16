@@ -14,6 +14,7 @@ import {
 } from "./runtime-trace.js";
 import {
   getLatestSessionTurn,
+  getReviewEndEvent,
   listLatestSessionTurns,
   listRecentSessionNames,
   getSessionTraceBlob,
@@ -47,6 +48,53 @@ describe("session trace query", () => {
   afterEach(async () => {
     await cleanupIsolatedRaviState(stateDir);
     stateDir = null;
+  });
+
+  it("reads terminal review evidence for the bound request and lifetime only", () => {
+    const sessionKey = "agent:main:review-end";
+    for (const requestId of ["held", "sibling"]) {
+      recordSessionEvent({
+        sessionKey,
+        eventType: "review.start.ended",
+        eventGroup: "runtime",
+        timestamp: 101,
+        status: requestId === "held" ? "expired" : "obsolete",
+        payloadJson: { requestId },
+      });
+    }
+    expect(getReviewEndEvent(sessionKey, "held", 101)?.status).toBe("expired");
+    expect(getReviewEndEvent(sessionKey, "sibling", 100)?.status).toBe("obsolete");
+    expect(getReviewEndEvent(sessionKey, "held", 102)).toBeUndefined();
+    expect(getReviewEndEvent("another-child", "held", 100)).toBeUndefined();
+    expect(getReviewEndEvent(sessionKey, "missing", 100)).toBeUndefined();
+  });
+
+  it("retains the typed hold and category on a failed start without copying the raw pool response", () => {
+    const sessionKey = "agent:main:credential-hold";
+    for (const credentialHold of [true, false]) {
+      recordSessionEvent({
+        sessionKey,
+        eventType: "runtime.start",
+        eventGroup: "runtime",
+        status: "failed",
+        error: "no eligible credential",
+        payloadJson: {
+          credentialHold,
+          credentialFailureKind: "unavailable",
+          credentialAgentRestricted: true,
+          credentialQuotaExhausted: true,
+          credentialOutage: { pool: "private-pool-detail" },
+        },
+      });
+      const payload = listRecentSessionEventsByType(sessionKey, "runtime.start", { limit: 1 })[0]?.payloadJson;
+      expect(payload).toMatchObject({
+        credentialHold,
+        credentialFailureKind: "unavailable",
+        credentialAgentRestricted: true,
+        credentialQuotaExhausted: true,
+      });
+      expect(JSON.stringify(payload)).not.toContain("private-pool-detail");
+    }
   });
 
   it("lets a trace that is part of an acceptance say it failed, while the best-effort one stays silent", () => {
@@ -514,6 +562,33 @@ describe("session trace query", () => {
       thinking_source: "runtime_default",
       turn_provenance: { origin: "cron", background: true, automationId: "cron:job-1" },
     });
+  });
+
+  it("keeps only a digest of a single journal input, distinct from the transformed prompt", () => {
+    const base = {
+      sessionKey: "agent:main:journal",
+      prompt: "transformed",
+      systemPrompt: "instructions",
+      cwd: "/tmp",
+      resume: false,
+      fork: false,
+      hasHooks: false,
+      pluginNames: [],
+      mcpServerNames: [],
+      hasRemoteSpawn: false,
+    };
+    for (const [index, journalText] of ["original", "batch", "Bearer secret123456789", "password=hidden"].entries()) {
+      const trace = recordAdapterRequestTrace({
+        ...base,
+        turnId: "journal-" + index,
+        journalText,
+        queuedMessageCount: index === 1 ? 2 : 1,
+      });
+      const request = getSessionTraceBlob(trace!.requestBlobSha256)?.contentJson;
+      expect(JSON.stringify(request)).not.toContain(journalText);
+      if (!index) expect(request).toMatchObject({ journal_sha256: expect.stringMatching(/^[a-f0-9]{64}$/) });
+      else expect(request).not.toHaveProperty("journal_sha256");
+    }
   });
 
   it("records who a relayed turn acts for, which its empty channel source cannot show", () => {

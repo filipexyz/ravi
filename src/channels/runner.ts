@@ -5,7 +5,8 @@ import { closeAllRaviDbs } from "../db/close-all.js";
 import { canonicalStatePath, runAsSchemaConsumer } from "../db/state-boundary.js";
 import { getCredentialsDbPath } from "../credentials/store.js";
 import { getRaviStateDir } from "../utils/paths.js";
-import { closeNats, connectNats, getNats } from "../nats.js";
+import { closeNats, connectNats, getNats, nats } from "../nats.js";
+import { startChatCreatedEvents } from "../chats/created-event.js";
 import { configStore } from "../config-store.js";
 import { logger, type LogLevel } from "../utils/logger.js";
 import { reportErrorDiagnostic } from "../utils/error-reporting.js";
@@ -228,6 +229,7 @@ export class ChannelRunner {
       retry: true,
       role: "channels",
     });
+    startChatCreatedEvents((topic, payload) => nats.emit(topic, payload));
     if (this.drainRequested) return;
     await configStore.startRefresh();
     if (this.drainRequested) return;

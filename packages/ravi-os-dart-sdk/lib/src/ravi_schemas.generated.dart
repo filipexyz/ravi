@@ -71608,7 +71608,7 @@ class RaviSchemas {
       "type": "string"
     },
     "at": {
-      "description": "One-shot time (e.g., 2025-02-01T15:00)",
+      "description": "One-shot time (e.g., 2025-02-01T15:00). Without an offset it is read in --tz, or, when --tz is absent, in the timezone of the process running the command (the gateway host for a gateway call); an explicit offset (Z, -03:00) always wins",
       "type": "string"
     },
     "cron": {
@@ -71672,7 +71672,7 @@ class RaviSchemas {
       "type": "string"
     },
     "tz": {
-      "description": "Timezone (e.g., America/Sao_Paulo)",
+      "description": "Timezone for --cron and for an --at time without an offset (e.g., America/Sao_Paulo)",
       "type": "string"
     },
     "visible": {
@@ -121061,7 +121061,7 @@ class RaviSchemas {
       "type": "string"
     },
     "choiceJson": {
-      "description": "With --awaiting decision, instead of --ask/--options/--recommend: the structured choice (same rules as decisions ask --choice-json, except that a decision a report opens records risk \"none\" as \"unknown\": the owner always confirms). Example: {\"kind\":\"single\",\"question\":\"Faço o deploy hoje?\",\"options\":[{\"id\":\"hoje\",\"label\":\"Sim, hoje\",\"fullText\":\"Sim, hoje às 22h\",\"risk\":\"irreversible\"},{\"id\":\"esperar\",\"label\":\"Esperar\",\"risk\":\"none\"}],\"recommendation\":{\"text\":\"Esperar a revisão\",\"optionId\":\"esperar\"}}",
+      "description": "With --awaiting decision, use instead of --ask/--options/--recommend. A recommendation requires optionId. Its text may explain the choice but cannot name a different option verbatim. Risk \"none\" becomes \"unknown\" so the owner always confirms. Example: {\"kind\":\"single\",\"question\":\"Faço o deploy hoje?\",\"options\":[{\"id\":\"hoje\",\"label\":\"Sim, hoje\",\"fullText\":\"Sim, hoje às 22h\",\"risk\":\"irreversible\"},{\"id\":\"esperar\",\"label\":\"Esperar\",\"risk\":\"none\"}],\"recommendation\":{\"text\":\"Esperar a revisão\",\"optionId\":\"esperar\"}}",
       "type": "string"
     },
     "message": {
@@ -121077,7 +121077,7 @@ class RaviSchemas {
       "type": "string"
     },
     "recommend": {
-      "description": "With --awaiting decision and --ask: what this thread recommends",
+      "description": "With --awaiting decision and --ask, copy the exact text of one unique option when there are two or more choices. If a label cannot fit, omit --recommend or use --choice-json with short labels.",
       "type": "string"
     },
     "ref": {
@@ -121295,6 +121295,69 @@ class RaviSchemas {
                 "model",
                 "publishPending",
                 "gate"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "lenses": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "lens": {
+                        "enum": [
+                          "security",
+                          "correctness"
+                        ],
+                        "type": "string"
+                      },
+                      "requestId": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "lens",
+                      "requestId"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "pending": {
+                  "items": {
+                    "enum": [
+                      "security",
+                      "correctness"
+                    ],
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "reason": {
+                  "type": "string"
+                },
+                "status": {
+                  "const": "partial",
+                  "type": "string"
+                },
+                "uncertain": {
+                  "items": {
+                    "enum": [
+                      "security",
+                      "correctness"
+                    ],
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "status",
+                "reason",
+                "lenses",
+                "pending",
+                "uncertain"
               ],
               "type": "object"
             },
@@ -121551,7 +121614,7 @@ class RaviSchemas {
       "type": "boolean"
     },
     "force": {
-      "description": "Resume even if the session was served later or the request expired (also after the daemon closed it)",
+      "description": "Override supersession or expiry for ordinary requests. Cannot renew an expired first instruction or detach a supplement.",
       "type": "boolean"
     },
     "item": {
@@ -124934,6 +124997,16 @@ class RaviSchemas {
         "requestId": {
           "type": "string"
         },
+        "rootIssue": {
+          "enum": [
+            "refused",
+            "suppressed",
+            "unconfirmed",
+            "retrying",
+            "conflict"
+          ],
+          "type": "string"
+        },
         "runtime": {
           "additionalProperties": false,
           "properties": {
@@ -125874,6 +125947,16 @@ class RaviSchemas {
           "type": "object"
         },
         "requestId": {
+          "type": "string"
+        },
+        "rootIssue": {
+          "enum": [
+            "refused",
+            "suppressed",
+            "unconfirmed",
+            "retrying",
+            "conflict"
+          ],
           "type": "string"
         },
         "runtime": {
@@ -126865,6 +126948,16 @@ class RaviSchemas {
             "type": "object"
           },
           "requestId": {
+            "type": "string"
+          },
+          "rootIssue": {
+            "enum": [
+              "refused",
+              "suppressed",
+              "unconfirmed",
+              "retrying",
+              "conflict"
+            ],
             "type": "string"
           },
           "runtime": {

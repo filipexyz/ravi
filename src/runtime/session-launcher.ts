@@ -1,3 +1,6 @@
+import { claimQuotaSwitch, markQuotaHeld } from "./credential-episode.js";
+import { isCurrentTaskDispatch } from "../tasks/dispatch-validity.js";
+import { holdPausedAtom, holdPausedInput, scheduleWorkSuccessors } from "./work-pause.js";
 import { runWithContext } from "../cli/context.js";
 import { saveMessage } from "../db.js";
 import { nats } from "../nats.js";
@@ -31,7 +34,7 @@ import {
 } from "./capacity-retry-exhaustion.js";
 import { resolvePersistedUserText } from "./session-surface-hint.js";
 import { normalizePromptTaskBarrierTaskId } from "./host-env.js";
-import { runRuntimeEventLoop, type RuntimeSafeEmit } from "./host-event-loop.js";
+import { runRuntimeEventLoop, type RunRuntimeEventLoopOptions, type RuntimeSafeEmit } from "./host-event-loop.js";
 import { getRuntimeToolAccessMode } from "./host-services.js";
 import {
   createPendingRuntimeHandle,
@@ -39,7 +42,7 @@ import {
   type RuntimeHostStreamingSession,
   type RuntimeUserMessage,
 } from "./host-session.js";
-import { isThreadAttentionPrompt, type RuntimeLaunchPrompt } from "./message-types.js";
+import { bootstrapBinding, isThreadAttentionPrompt, type RuntimeLaunchPrompt } from "./message-types.js";
 import type { RuntimeSessionStartLane } from "./session-pool.js";
 import { shouldUseTurnScopedAuthorityForPrompt } from "./runtime-request-context.js";
 import { buildRuntimeStartRequest, resolveRuntimePromptSource } from "./runtime-request-builder.js";
@@ -61,6 +64,7 @@ import {
 import { RETAINED_REQUEST_TTL_MS } from "./retained-request-expiry.js";
 import { reportRuntimePromptIntakeFailure } from "./intake-failure.js";
 import { isSessionRelayTurn } from "./turn-origin.js";
+import { createFailureNotice, failureNoticeSource, publishFailureNotice } from "./failure-notice.js";
 import { classifyTurnProvenance } from "./turn-provenance.js";
 import { mintRuntimeTree, type RuntimeTreeMark } from "./runtime-tree.js";
 
@@ -88,24 +92,12 @@ export interface StartRuntimeSessionOptions {
   restartNotices?: RuntimeRestartNotices;
   safeEmit: RuntimeSafeEmit;
   drainPendingStarts(): void;
-  restartStashedSession?(input: {
-    sessionName: string;
-    reason: string;
-    /** The surface of the turn the runtime cut, so the restart notice reaches only that surface. */
-    cutSource?: RuntimeLaunchPrompt["source"];
-    /** The tool that was running when the runtime cut the turn. */
-    cutToolName?: string;
-  }): void | Promise<void>;
+  restartStashedSession?: RunRuntimeEventLoopOptions["restartStashedSession"];
   onToolBarrierReleased?(sessionName: string): void | Promise<void>;
   /**
    * Hold the session until its credential pool has a usable credential again.
-   * Returns whether the chat should be told (see RuntimeCredentialWaiter.arm).
    */
-  holdForRuntimeCredential?(input: {
-    sessionName: string;
-    selection: RuntimeCredentialWaitSelection;
-    userPrompt: boolean;
-  }): boolean;
+  holdForRuntimeCredential?(input: { sessionName: string; selection: RuntimeCredentialWaitSelection }): void;
   crashRecovery: RuntimeCrashRecoveryCoordinator;
 }
 
@@ -127,7 +119,6 @@ function isCredentialWaitReplayablePrompt(prompt: RuntimeLaunchPrompt): boolean 
 
 export interface RuntimeCredentialStartHold {
   held: boolean;
-  notify: boolean;
 }
 
 /**
@@ -142,9 +133,8 @@ export function holdStartForRuntimeCredential(
   queued: readonly RuntimeUserMessage[],
   selection: RuntimeCredentialWaitSelection,
 ): RuntimeCredentialStartHold {
-  const { sessionName, prompt, stashedMessages } = options;
-  if (!options.holdForRuntimeCredential) return { held: false, notify: true };
-  const resumedFromHeld = prompt._resumeStashedMessages === true;
+  const { sessionName, stashedMessages } = options;
+  if (!options.holdForRuntimeCredential) return { held: false };
   const carried = queued.filter(
     (message) => !message.launchPrompt || isCredentialWaitReplayablePrompt(message.launchPrompt),
   );
@@ -157,11 +147,9 @@ export function holdStartForRuntimeCredential(
     }
     stashedMessages.set(sessionName, held);
   }
-  if ((stashedMessages.get(sessionName)?.length ?? 0) === 0) return { held: false, notify: true };
-  // A message someone sent (the launch prompt or one that arrived during the start) is always answered.
-  const userPrompt = !resumedFromHeld || carried.length > 0;
-  const notify = options.holdForRuntimeCredential({ sessionName, selection, userPrompt });
-  return { held: true, notify };
+  if ((stashedMessages.get(sessionName)?.length ?? 0) === 0) return { held: false };
+  options.holdForRuntimeCredential({ sessionName, selection });
+  return { held: true };
 }
 
 export function updateRuntimeSessionMetadata(sessionKey: string, prompt: RuntimeLaunchPrompt): void {
@@ -192,9 +180,9 @@ function isThreadOriginReturn(prompt: RuntimeLaunchPrompt): boolean {
 }
 
 function intakeNoticeTargetKey(prompt: RuntimeLaunchPrompt): string | undefined {
-  const source = prompt.source;
+  const source = failureNoticeSource(prompt);
   if (!source) return undefined;
-  return [source.channel, source.accountId, source.chatId, source.threadId ?? ""].join(":");
+  return JSON.stringify([source.channel, source.accountId, source.instanceId, source.chatId, source.threadId]);
 }
 
 /**
@@ -340,7 +328,7 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
   const approvalSource = prompt._approvalSource;
 
   updateRuntimeSessionMetadata(dbSessionKey, prompt);
-  if (!resumeStashedMessages) {
+  if (!resumeStashedMessages && !prompt[bootstrapBinding]) {
     saveMessage(
       sessionName,
       "user",
@@ -411,6 +399,7 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
   // released when the runtime ends, so the jobs wrapper ends its tool calls.
   let runtimeTree: RuntimeTreeMark | null = null;
 
+  const launchAtom = resumeStashedMessages ? undefined : createQueuedRuntimeUserMessage(prompt);
   const streamingSession: RuntimeHostStreamingSession = {
     sessionKey: dbSessionKey,
     agentId: agent.id,
@@ -420,8 +409,9 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     abortController,
     pushMessage: null,
     pendingWake: false,
-    pendingMessages: resumeStashedMessages ? [] : [createQueuedRuntimeUserMessage(prompt)],
+    pendingMessages: launchAtom ? [launchAtom] : [],
     currentSource: resolvedSource,
+    failureNoticeSource: failureNoticeSource(prompt) ?? null,
     currentModel: model,
     currentEffort: runtimeResolution.options.effort,
     currentThinking: runtimeResolution.options.thinking,
@@ -550,10 +540,34 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     runtimeCredentialAttempt = builtRuntimeRequest.runtimeCredentialAttempt;
     const { runtimeRequest, toolContext } = builtRuntimeRequest;
 
+    const staleTask = !isCurrentTaskDispatch(dbSessionKey, prompt);
+    if (
+      staleTask ||
+      (launchAtom
+        ? holdPausedAtom(dbSessionKey, launchAtom)
+        : holdPausedInput(dbSessionKey, prompt, { admitted: true }))
+    ) {
+      const pending = streamingSession.pendingMessages.filter(
+        (message) => message !== launchAtom && !holdPausedAtom(dbSessionKey, message),
+      );
+      scheduleWorkSuccessors(dbSessionKey, pending);
+      streamingSession.pendingMessages = [];
+      streamingSession.done = true;
+      if (streamingSessions.get(sessionName) === streamingSession) streamingSessions.delete(sessionName);
+      runtimeTree?.release("runtime_start_failed");
+      await abandonRuntimeStartAttempt(
+        runtimeCredentialAttempt,
+        staleTask ? "task assignment expired before start" : "work paused before start",
+      );
+      return;
+    }
+    prompt[bootstrapBinding]?.validate?.();
+    const original = resumeStashedMessages ? stashedMessages.get(sessionName)?.[0]?.launchPrompt : prompt;
     const runtimeSession = runtimeProvider.startSession(runtimeRequest);
     markRuntimeCredentialAttemptStarted(runtimeCredentialAttempt?.attemptId);
     streamingSession.currentRuntimeCredential = runtimeCredentialAttempt;
-    const persistedRuntimeProviderSessionId = canResumeStoredSession ? storedProviderSessionId : undefined;
+    const persistedRuntimeProviderSessionId =
+      canResumeStoredSession && !streamingSession.quotaEpisodeId ? storedProviderSessionId : undefined;
     // Do not stamp last-used `runtimeProvider` until a successful authenticated
     // turn. A failed Claude `/login` stub used to overwrite Codex here.
     if (canResumeStoredSession && persistedRuntimeProviderSessionId) {
@@ -567,6 +581,35 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
 
     streamingSession.queryHandle = runtimeSession;
     streamingSession.starting = false;
+    // Only an admitted human input can address this notice. Never use a session fallback.
+    const target = original && failureNoticeSource(original);
+    if (
+      streamingSession.quotaEpisodeId &&
+      runtimeCredentialAttempt &&
+      target &&
+      agent.mode !== "sentinel" &&
+      streamingSessions.get(sessionName) === streamingSession &&
+      !streamingSession.done
+    ) {
+      try {
+        if (claimQuotaSwitch(streamingSession.quotaEpisodeId, runtimeCredentialAttempt.credentialId)) {
+          void nats
+            .emit(`ravi.session.${sessionName}.response`, {
+              response: original?._operatorPrivateReader
+                ? "Retomei seu pedido no mesmo modelo com outra conta autorizada após atingir o limite de uso."
+                : "Retomei seu pedido no mesmo modelo após atingir o limite de uso.",
+              target,
+              _emitId: streamingSession.quotaEpisodeId,
+              _instanceId: instanceId,
+              _pid: process.pid,
+              _v: 2,
+            })
+            .catch((error) => log.warn("Failed to publish credential recovery notice", { sessionName, error }));
+        }
+      } catch (error) {
+        log.warn("Could not claim credential recovery notice", { sessionName, error });
+      }
+    }
 
     runWithContext(toolContext, () =>
       runRuntimeEventLoop({
@@ -614,9 +657,20 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     runtimeTree?.release("runtime_start_failed");
     const errorMessage = err instanceof Error ? err.message : String(err);
     await abandonRuntimeStartAttempt(runtimeCredentialAttempt, errorMessage);
+    // Snapshot both queues before hold mutates the stash and drain can start another owner.
+    const queuedAtFailure = streamingSession.pendingMessages.slice();
+    const alreadyStashed = [...(stashedMessages.get(sessionName) ?? [])];
     const credentialHold = isRuntimeCredentialUnavailableError(err)
       ? holdStartForRuntimeCredential(options, streamingSession.pendingMessages.splice(0), err.selection)
       : undefined;
+
+    if (credentialHold?.held && streamingSession.quotaEpisodeId && isRuntimeCredentialUnavailableError(err)) {
+      try {
+        markQuotaHeld(streamingSession.quotaEpisodeId, err.outage.providerResetAt);
+      } catch (error) {
+        log.warn("Could not record the quota notice for an existing hold", { sessionName, error });
+      }
+    }
 
     log.error("Failed to start streaming session", {
       sessionName,
@@ -657,11 +711,13 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
       payloadJson: {
         provider: runtimeProviderId,
         recoverable: false,
-        ...(credentialHold
+        ...(credentialHold && isRuntimeCredentialUnavailableError(err)
           ? {
               credentialHold: credentialHold.held,
-              credentialOutage: isRuntimeCredentialUnavailableError(err) ? err.outage : null,
-              userNotified: credentialHold.notify,
+              credentialFailureKind: err.outage.kind,
+              credentialAgentRestricted: err.agentRestricted,
+              credentialQuotaExhausted: err.quotaExhausted,
+              credentialRecheck: resumeStashedMessages,
             }
           : {}),
       },
@@ -678,24 +734,35 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
       ...(resolvedSource ? { _source: resolvedSource } : {}),
     });
 
-    if (resolvedSource && agent.mode !== "sentinel" && credentialHold?.notify !== false) {
-      // What the person reads comes first (the sentence, and the wait notice when the message is
-      // held); the operator alone, in their own direct chat, also reads the cause under it.
-      const personNotice = formatUserFacingTurnFailure(err);
-      const failureText = appendOperatorFailureNote(
-        credentialHold?.held
-          ? `${personNotice} ${formatRuntimeCredentialWaitNotice(RETAINED_REQUEST_TTL_MS)}`
-          : personNotice,
-        prompt._operatorPrivateReader ? { cause: operatorRuntimeFailureDetail(err) } : undefined,
-      );
-      await nats.emit(`ravi.session.${sessionName}.response`, {
-        response: failureText,
-        target: resolvedSource,
-        _emitId: Math.random().toString(36).slice(2, 8),
-        _instanceId: instanceId,
-        _pid: process.pid,
-        _v: 2,
-      });
+    if (agent.mode === "sentinel") return;
+    // A start can carry several people and internal work. The session fallback is never a recipient.
+    const candidates = queuedAtFailure.flatMap((message) => (message.launchPrompt ? [message.launchPrompt] : []));
+    if (!candidates.length && !resumeStashedMessages) candidates.push(prompt);
+    // Only the originals which this start actually holds can claim a queue notice.
+    if (credentialHold?.held || resumeStashedMessages) {
+      for (const message of alreadyStashed) if (message.launchPrompt) candidates.push(message.launchPrompt);
+    }
+    for (const candidate of candidates) {
+      const source = failureNoticeSource(candidate);
+      if (!source) continue;
+      const held = credentialHold?.held === true && isCredentialWaitReplayablePrompt(candidate);
+      await publishFailureNotice(createFailureNotice(source, runtimeProviderId, err, held), async (emitId) => {
+        const personNotice = formatUserFacingTurnFailure(err);
+        const failureText = appendOperatorFailureNote(
+          held && isRuntimeCredentialUnavailableError(err) && err.outage
+            ? formatRuntimeCredentialWaitNotice(RETAINED_REQUEST_TTL_MS, err.outage)
+            : personNotice,
+          candidate._operatorPrivateReader ? { cause: operatorRuntimeFailureDetail(err) } : undefined,
+        );
+        await nats.emit(`ravi.session.${sessionName}.response`, {
+          response: failureText,
+          target: source,
+          _emitId: emitId,
+          _instanceId: instanceId,
+          _pid: process.pid,
+          _v: 2,
+        });
+      }).catch((error) => log.warn("Failed to publish start failure notice", { sessionName, error }));
     }
   }
 }
