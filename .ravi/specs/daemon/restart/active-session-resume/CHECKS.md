@@ -35,3 +35,46 @@
 - Resume MUST NOT treat the snapshot provider as a launch override that clears a compatible stored id.
 - A `/login` or `Not logged in` stub MUST NOT persist on `main` or emit to WhatsApp/Slack via `lastChannel`.
 
+
+### Terminal automation children
+
+- In src/cron/closed-run-turn-gate.test.ts, 17 closed sessions holding 32 job notices plus nine closed sessions holding original prompts produce zero snapshots. Adding an open trigger preserves one eligible session and one start.
+- Close after capture and after publication independently. Neither a stored snapshot nor an in-transit wake may start another turn. Suspend broker planning through closure. Compare task.done release and credential availability before and after close against open controls.
+- A contact in a visible conversation starts normally. A second contact queued during start survives a snapshot alongside an obsolete automation message. Only the contact reaches the replacement dispatcher.
+- Close during asynchronous live trace preparation. The generator must return without yielding, seal the unused attempt, and still deliver in the open control.
+- Write legacy queued snapshots directly after closure with 41 unique pending IDs already queued by close, no binding and no explicit mode. Read all 26 snapshots. Assert zero publications, zero starts for in-flight continue wakes and all 32 job outcomes and nine original cron prompts injected past intake. Preserve all pending IDs and admit a matching open control.
+- In src/runtime/delivery-queue.test.ts, repeat closure inside trace preparation for unbound job and cron atoms with matching open controls. In the cron suite compare cleanup during and after an active human turn.
+- Close a visible run with mixed inputs before publication and in transit. Only the stored contact may start, under its own identity. Exercise a real dispatcher with a simulated inherited task and a forged intake marker, a close inside app hooks with a held note, and a contact arriving during reservation. In the launcher check live state ownership before returning to idle.
+- In the mixed restart tests in src/cron/closed-run-turn-gate.test.ts, close the producer inside broker planning. Drive the subscription with a simulated transport. Assert contact admission precedes ACK, then redeliver before the queue drains. Expect one contact pending ID and one start, without producer content or identity.
+- Close during reservation, add a new contact and fail the successor before handoff. Verify ordinary failure gives the transport a negative acknowledgement and capacity refusal uses its internal retry. Both must preserve the two IDs in order and release the reservation.
+- Admit a mixed pending-only wake behind an active task. Close before release or during release planning. Only the contact may start, even after a second release.
+- Fail a contact successor before admission. After NAK, dispatch a second contact through the subscription, pull both IDs in order with the runtime generator and finish the turn. Redeliver the original transport envelope. Require ACK and no remaining input or extra launch. Restore the same ID in another epoch as a positive control.
+- Distinguish immediate capacity retry from a saved refusal. With no immediate retries, confirm the refusal only after retention and run two resume passes. Require one successful recovery and stable queue order.
+- Close an ordinary job with a contact arriving during reservation. Fail the successor through ordinary error and capacity refusal. Redeliver the obsolete job and drive two pool sweeps without new input. Require one independent contact start with the same ID and none under a reused name.
+- Close inside model replacement. Verify admission of the contact before ACK. Without a contact, give the released slot to a pre-existing synthetic waiter exactly once.
+
+- Pause or recapture a restored contact before adapter pull, complete delivery, then repeat the original wake. Require one handoff under the original ID. Abort a receipt update and require transform release without commit.
+- Return from the successor without installing a consumer for both ordinary and restart producers. Drive two reclamation passes and verify one independent retry.
+- Compare inherited and explicit tasks during cleanup and capture. Close between capture and delivery of an interrupted turn with no pending input and compare human and producer outcomes.
+- Pause before publication or after restoration of a contact with an inherited task. Close the producer after capture. Drain through dispatcher intake, pull the original ID and binding once, complete the turn and repeat both drain and transport delivery. Verify no producer work, duplicate launch or pending copy.
+- Change both task fields during release. Require a recorded refusal without handoff, second attempt or producer restart. Reject explicit tasks and external inheritance claims even with a serialized receipt field.
+- With no restart, close a visible producer and pause an ordinary inherited contact during planning and from the live queue. Release through the subscription's dispatch lane. Pull once under the original ID and binding. Complete, release again and redeliver the same transport receipt. Expect no second launch or queued copy. Keep explicit tasks, external inheritance claims and the closed producer out.
+- Hold a serialized claim both before and after transport admission. Neither may start a turn. For a restored contact, test an existing live session with a positive debounce interval and a missing agent. Expect immediate queue ownership in the former case and a recorded refusal in the latter. Neither consumes a handoff receipt before adapter pull.
+
+- Fail a restored contact claim after trace preparation with a provider-event-only fence. Check transform release, retention of the attempt for finalization, replay of the original ID and no duplicate after a successful pull.
+- Close a visible producer before its buffered job flushes. The next human turn receives the held note once without the job.
+- Remove the visible execution during release planning. The subscription drain records the refusal and a second drain starts nothing.
+
+### Upgrade and reservation checks
+
+- Reopen the synthetic database with a paused contact written in the previous format. Drain the subscription twice and replay the transport envelope. With no independent proof of inheritance, require `inherited_run_id` to remain null, the original payload to remain recorded, and zero turns.
+- With host evidence, exercise both a live queue and a hold during planning. Require one handoff under the original ID. Refuse serialized claims and explicit tasks on the closed execution.
+- Remove the execution during reservation and check that the release is recorded without handoff. Exhaust capacity once and verify that the next drain delivers the same ID once. No case may resume the closed producer.
+- Remove the execution during planning of a released snapshot contact. Require a recorded refusal and a failed final claim. With a synthetic claim failure, pause the recovery stash and drain twice before retrying the original ID.
+- Flush a buffered job before and after closure, and with an open producer. Check that the job does not consume the independent note. Inspect two human pulls for a single occurrence.
+- Repeat claim failure and pause with a scheduled capacity retry and a previous client ID. Check that both survive release, then verify a fresh client ID, unchanged spent budget and one handoff.
+- In the three buffered job cases, check that the command metadata stays off the job and reaches the first human trace only.
+- Fail trace preparation with and without a scheduled retry, pause recovery and release twice. Require one handoff of the same ID with the original retry budget.
+- Consume a released receipt during trace preparation. Check the cancellation reason and one handoff of the fresh neighbor.
+- Abort the contact update and the inbox transfer separately. Check the unspent receipt, pending note and empty history after each failure, followed by a single transfer and history entry on retry.
+- Inspect the carrier's own commands alongside the combined trace in all three buffered job cases.

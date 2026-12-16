@@ -1,3 +1,4 @@
+import { hasClosedRunContacts, restartRunAllowed, runAtKey } from "../automation/run-admission.js";
 import { createHash } from "node:crypto";
 import type { DaemonRestartDeliveryKind, DaemonRestartSessionSnapshotRecord } from "../router/router-db.js";
 import { reconcilePausedSnapshot } from "./work-pause.js";
@@ -430,6 +431,7 @@ function restartPublicationId(kind: "loop-notice" | "pending", epoch: string, se
 
 export type DaemonRestartSessionEventOutcome =
   | { status: "already_delivered" }
+  | { status: "skipped_closed_run" }
   | { status: "skipped_terminal_task" }
   | { status: "paused" }
   | {
@@ -489,6 +491,15 @@ async function deliverRestartEventOnce(
     return { status: "already_delivered" };
   }
 
+  const contactsOnly = () =>
+    input.snapshotEligible !== false &&
+    !retryNotice &&
+    !!snapshot?.pendingMessageCount &&
+    hasClosedRunContacts(sessionKey, restartEpoch, snapshot.metadata?.automationChildRunId);
+  const producerRejected = !restartRunAllowed(sessionKey, snapshot?.metadata);
+  if (producerRejected && !contactsOnly()) return { status: "skipped_closed_run" };
+  const producer = runAtKey(sessionKey);
+  const runId = producer?.status === "open" ? producer.id : undefined;
   if (deps.isTerminalTaskSession(sessionName, snapshot)) {
     log.info("Skipping restart resume event for terminal task session", {
       ...logContext,
@@ -525,7 +536,9 @@ async function deliverRestartEventOnce(
   let loopNoticeAttemptId: string | undefined;
   const interruptedAttemptId =
     decision.reason === "unsafe_snapshot" || decision.reason === "pending_only" ? attemptId : undefined;
-  if (retryNotice) {
+  if (producerRejected) {
+    decision = { mode: "pending_only", publish: true, reason: "pending_only" };
+  } else if (retryNotice) {
     decision = { mode: "skip", publish: false, reason: "resume_loop" };
     loopNoticeAttemptId = attemptId;
   } else if (interruptedAttemptId && deps.judgeInterruptedAttempt) {
@@ -575,6 +588,7 @@ async function deliverRestartEventOnce(
       runtimeProvider,
       resumedSessionNames: input.resumedSessionNames,
     });
+    if (runId) notice._automationChildRunId = runId;
     const messageId = restartPublicationId("loop-notice", restartEpoch, sessionKey, loopNoticeAttemptId);
     const noticeContext = { ...logContext, loopNoticeAttemptId };
     try {
@@ -631,7 +645,15 @@ async function deliverRestartEventOnce(
     });
   }
 
-  payload = withRestartTurnAuthority(payload, authority, source);
+  if (!restartRunAllowed(sessionKey, snapshot?.metadata)) {
+    if (!contactsOnly()) return { status: "skipped_closed_run" };
+    decision = { mode: "pending_only", publish: true, reason: "pending_only" };
+    deliveryKind = "resume";
+    payload = buildDaemonRestartResumePrompt({ restartEpoch, reason: input.reason, sessionKey, mode: "pending_only" });
+  } else {
+    payload = withRestartTurnAuthority(payload, authority, source);
+    if (runId) payload._automationChildRunId = runId;
+  }
 
   const eventContext = { ...logContext, deliveryKind, decisionReason: decision.reason };
   try {

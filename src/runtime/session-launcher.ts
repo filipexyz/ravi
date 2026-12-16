@@ -1,6 +1,13 @@
 import { claimQuotaSwitch, markQuotaHeld } from "./credential-episode.js";
 import { isCurrentTaskDispatch } from "../tasks/dispatch-validity.js";
-import { holdPausedAtom, holdPausedInput, scheduleWorkSuccessors } from "./work-pause.js";
+import {
+  holdPausedAtom,
+  holdPausedInput,
+  scheduleWorkSuccessors,
+  sessionKeyForWork,
+  isReleasedContact,
+  ReleasedContactRejected,
+} from "./work-pause.js";
 import { runWithContext } from "../cli/context.js";
 import { saveMessage } from "../db.js";
 import { nats } from "../nats.js";
@@ -42,13 +49,14 @@ import {
   type RuntimeHostStreamingSession,
   type RuntimeUserMessage,
 } from "./host-session.js";
+import { acceptsRunInput } from "../automation/run-admission.js";
 import { bootstrapBinding, isThreadAttentionPrompt, type RuntimeLaunchPrompt } from "./message-types.js";
 import type { RuntimeSessionStartLane } from "./session-pool.js";
 import { shouldUseTurnScopedAuthorityForPrompt } from "./runtime-request-context.js";
 import { buildRuntimeStartRequest, resolveRuntimePromptSource } from "./runtime-request-builder.js";
 import { resolveRuntimeSession, resolveRuntimeSessionIdentity } from "./session-resolver.js";
 import { markRuntimeTaskAcceptedForPrompt, resolveRuntimeForPrompt } from "./task-runtime-context.js";
-import { updateRuntimeLiveState } from "./live-state.js";
+import { markRuntimeLiveIdle, updateRuntimeLiveState } from "./live-state.js";
 import { applyProviderModelRule } from "./model-catalog.js";
 import { ensureObserverBindingsForSession } from "./observation-plane.js";
 import {
@@ -244,6 +252,10 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
   const runId = createSessionTraceRunId();
   const resumeStashedMessages = prompt._resumeStashedMessages === true;
 
+  const rejectReleasedContact = () => {
+    if (isReleasedContact(prompt)) throw new ReleasedContactRejected("Contact admission refused during launch");
+  };
+  if (!acceptsRunInput(sessionKeyForWork(sessionName), prompt)) return rejectReleasedContact();
   const sessionIdentity = resolveRuntimeSessionIdentity({ sessionName, prompt });
   if (!sessionIdentity) {
     // The agent disappeared between dispatch and launch. Permanent, so record
@@ -280,6 +292,13 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
   }
   let resolvedSession;
   try {
+    if (!acceptsRunInput(sessionIdentity.dbSessionKey, prompt)) {
+      // A thrown refusal releases the plan in the catch below.
+      rejectReleasedContact();
+      if (modelBrokerPlanClaim)
+        await abandonClaimedRuntimeModelBrokerPlan(modelBrokerPlanClaim, "provider_resolution_failed");
+      return;
+    }
     // A broker cache miss can yield after identity resolution. An attention
     // receipt still belongs to the exact parent and executor captured upstream.
     if (isThreadAttentionPrompt(prompt)) resolveRuntimeSessionIdentity({ sessionName, prompt });
@@ -541,24 +560,37 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     const { runtimeRequest, toolContext } = builtRuntimeRequest;
 
     const staleTask = !isCurrentTaskDispatch(dbSessionKey, prompt);
+    const staleRun = !acceptsRunInput(dbSessionKey, prompt);
     if (
+      staleRun ||
       staleTask ||
       (launchAtom
         ? holdPausedAtom(dbSessionKey, launchAtom)
         : holdPausedInput(dbSessionKey, prompt, { admitted: true }))
     ) {
       const pending = streamingSession.pendingMessages.filter(
-        (message) => message !== launchAtom && !holdPausedAtom(dbSessionKey, message),
+        (message) =>
+          message !== launchAtom &&
+          acceptsRunInput(dbSessionKey, message.launchPrompt) &&
+          !holdPausedAtom(dbSessionKey, message),
       );
       scheduleWorkSuccessors(dbSessionKey, pending);
       streamingSession.pendingMessages = [];
       streamingSession.done = true;
-      if (streamingSessions.get(sessionName) === streamingSession) streamingSessions.delete(sessionName);
+      if (streamingSessions.get(sessionName) === streamingSession) {
+        markRuntimeLiveIdle(sessionName);
+        streamingSessions.delete(sessionName);
+      }
       runtimeTree?.release("runtime_start_failed");
       await abandonRuntimeStartAttempt(
         runtimeCredentialAttempt,
-        staleTask ? "task assignment expired before start" : "work paused before start",
+        staleRun
+          ? "automation run closed before start"
+          : staleTask
+            ? "task assignment expired before start"
+            : "work paused before start",
       );
+      if (staleRun || staleTask) rejectReleasedContact();
       return;
     }
     prompt[bootstrapBinding]?.validate?.();
@@ -649,6 +681,8 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
         runtimeTree?.release("runtime_ended");
       });
   } catch (err) {
+    // Stale starts have already released the runtime and attempt above.
+    if (err instanceof ReleasedContactRejected) throw err;
     if (modelBrokerPlanClaim && !modelBrokerPlanHandedToBuilder) {
       await abandonClaimedRuntimeModelBrokerPlan(modelBrokerPlanClaim, "runtime_preparation_failed").catch(
         () => undefined,

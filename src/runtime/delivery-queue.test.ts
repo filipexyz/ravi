@@ -1,6 +1,7 @@
 import { dbBlockTask, dbCompleteTask, dbCreateTask, dbDispatchTask } from "../tasks/task-db.js";
 import { createIsolatedRaviState, cleanupIsolatedRaviState } from "../test/ravi-state.js";
-import { describe, expect, it } from "bun:test";
+import { openChildRun, closeChildRun } from "../automation/child-runs.js";
+import { describe, expect, it, mock } from "bun:test";
 import {
   canReleaseRuntimeDeliveryBarrier,
   createQueuedRuntimeUserMessage,
@@ -2646,4 +2647,69 @@ it("a pause during asynchronous turn preparation stops the provider handoff", as
   expect(released).toBe(1);
   expect(session.turnActive).toBeFalse();
   expect(session.pendingMessages).toHaveLength(0);
+});
+
+describe("terminal automation at live handoff", () => {
+  for (const kind of ["bound", "legacy-job", "legacy-cron"])
+    for (const closed of [true, false]) {
+      it(kind + " live handoff after trace preparation, closed=" + closed, async () => {
+        const dir = await createIsolatedRaviState("live-run-close-");
+        try {
+          const run = openChildRun({
+            id: "live",
+            originKind: "cron",
+            originId: "fixture",
+            originName: "fixture",
+            agentId: "main",
+            parentSessionKey: "agent:main:parent",
+            parentSessionName: "parent",
+            childSessionKey: "agent:main:cron:fixture:run:live",
+            childSessionName: "main-run-live",
+          });
+          const session = makeStreamingSession({
+            sessionKey: run.childSessionKey,
+            turnActive: false,
+            pendingMessages: [
+              createQueuedRuntimeUserMessage({
+                prompt: "live input",
+                ...(kind === "bound"
+                  ? { _automationChildRunId: run.id }
+                  : kind === "legacy-job"
+                    ? { _jobOutcome: { jobId: "old", status: "succeeded" } }
+                    : { _cron: true, _jobId: run.originId, _cronRunId: run.id }),
+              }),
+            ],
+          });
+          const sealed = mock(async () => {});
+          const generator = createRuntimeMessageGenerator({
+            sessionName: run.childSessionName,
+            session,
+            stashedMessages: new Map(),
+            traceTurnStart: async () => {
+              session.currentCrashRecoveryAttemptId = "synthetic-attempt";
+              if (closed) await closeChildRun(run, null);
+              return undefined;
+            },
+            onBootstrapCancelled: sealed,
+          });
+          try {
+            const result = await generator.next();
+            expect(result.done).toBe(closed);
+            if (closed) {
+              expect(sealed).toHaveBeenCalledWith("synthetic-attempt", "automation_child_run_closed");
+              expect(session.pendingMessages).toHaveLength(0);
+            } else {
+              expect(result.value?.message.content).toBe("live input");
+              expect(sealed).not.toHaveBeenCalled();
+            }
+          } finally {
+            session.done = true;
+            session.onTurnComplete?.();
+            await generator.return(undefined);
+          }
+        } finally {
+          await cleanupIsolatedRaviState(dir);
+        }
+      });
+    }
 });

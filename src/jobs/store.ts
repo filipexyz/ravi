@@ -13,6 +13,7 @@ import {
 interface JobRow {
   id: string;
   session_name: string | null;
+  child_run_id?: string | null;
   agent_id: string | null;
   command: string;
   cwd: string | null;
@@ -40,6 +41,7 @@ function rowToJob(row: JobRow): JobRecord {
   return {
     id: row.id,
     sessionName: row.session_name,
+    ...(row.child_run_id ? { childRunId: row.child_run_id } : {}),
     agentId: row.agent_id,
     command: row.command,
     cwd: row.cwd,
@@ -80,8 +82,10 @@ export function dbCreateJob(input: JobCreateInput): JobRecord {
   getDb()
     .prepare(
       `INSERT INTO jobs (id, session_name, agent_id, command, cwd, status, pid, exit_code, signal, log_path, origin,
-                         notified_at, started_at, finished_at, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, 'pending', NULL, NULL, NULL, ?, ?, NULL, NULL, NULL, ?, ?)`,
+                         notified_at, started_at, finished_at, created_at, updated_at, child_run_id)
+       VALUES (?, ?, ?, ?, ?, 'pending', NULL, NULL, NULL, ?, ?, NULL, NULL, NULL, ?, ?,
+         (SELECT r.id FROM automation_child_runs r JOIN sessions s ON s.session_key=r.child_session_key
+          WHERE s.name=? AND (r.status='open' OR r.surface='headless')))`,
     )
     .run(
       id,
@@ -93,6 +97,7 @@ export function dbCreateJob(input: JobCreateInput): JobRecord {
       input.origin ?? "cli",
       now,
       now,
+      input.sessionName ?? null,
     );
   const created = dbGetJob(id);
   if (!created) throw new Error(`Job not found after insert: ${id}`);
@@ -379,6 +384,7 @@ function ensureJobsDeliveryColumns(): void {
   const columns = new Set(
     (db.prepare("PRAGMA table_info(jobs)").all() as Array<{ name: string }>).map((column) => column.name),
   );
+  if (!columns.has("child_run_id")) db.exec("ALTER TABLE jobs ADD COLUMN child_run_id TEXT");
   if (!columns.has("delivery_error")) db.exec("ALTER TABLE jobs ADD COLUMN delivery_error TEXT");
   if (!columns.has("delivery_attempts")) {
     db.exec("ALTER TABLE jobs ADD COLUMN delivery_attempts INTEGER NOT NULL DEFAULT 0");

@@ -219,11 +219,33 @@ export type RuntimeTurnOriginMetadata =
 /** Only the local resume coordinator can attach this queue constraint. Never read it from transport JSON. */
 export const retainedSupplement = Symbol("retainedSupplement");
 
+/** Assigned by the dispatcher on task inheritance. The pause ledger adds
+ * the original input ID on release. Never deserialize this from transport. */
+export const inheritedContact = Symbol("inheritedContact");
+export interface InheritedContact {
+  key: string;
+  runId: string;
+  contactId?: string;
+  taskId: string;
+  pendingId?: string;
+}
+
+/** Receipt of an ordinary contact pulled from a saved queue. Host only. */
+export const restartContact = Symbol("restartContact");
+export interface RestartContact {
+  key: string;
+  epoch: string;
+  pendingId: string;
+  path: string;
+  handedOff: boolean;
+}
+
 /** Kept off the wire. Validate the original envelope, before host decoration. */
 export const bootstrapBinding = Symbol("bootstrapBinding");
 
 /** Notes attached by the host. Never read their provenance from a wire field. */
 export const boundNotes = Symbol("boundNotes");
+export const heldCommands = Symbol("heldCommands");
 export const heldNoteId = Symbol("heldNoteId");
 
 export interface BootstrapInput {
@@ -245,8 +267,11 @@ export class CancelledBootstrapInput extends Error {
 
 /** Prompt message structure */
 export interface PromptMessage {
+  [restartContact]?: RestartContact;
+  [inheritedContact]?: InheritedContact;
   [retainedSupplement]?: true;
   [heldNoteId]?: string;
+  [heldCommands]?: RaviCommandPromptMetadata[];
   [boundNotes]?: {
     notes: RuntimeLaunchPrompt[];
     parts: (string | null)[];
@@ -325,6 +350,8 @@ export interface PromptMessage {
    * The wake the jobs runner sends when a detached job of the session ended (`defaultNotifySession`). No person
    * wrote it: its turn is `background`, never `unknown`.
    */
+  /** Child execution that owns this input, independent of mutable session names. */
+  _automationChildRunId?: string;
   _jobOutcome?: { jobId: string; status: string };
   /** Heartbeat runner prompt marker. */
   _heartbeat?: boolean;

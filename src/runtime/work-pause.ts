@@ -4,7 +4,15 @@ import { RuntimeStartCapacityError } from "./start-admission.js";
 import { getDb, dbListWorkSessionTree } from "../router/router-db.js";
 import { classifyTurnProvenance } from "./turn-provenance.js";
 import type { RuntimeUserMessage } from "./host-session.js";
-import type { RuntimeLaunchPrompt } from "./message-types.js";
+import { bindRestartContact, restartContactMarker, runAtKey } from "../automation/run-admission.js";
+import { logger } from "../utils/logger.js";
+import {
+  heldCommands,
+  inheritedContact,
+  type InheritedContact,
+  restartContact,
+  type RuntimeLaunchPrompt,
+} from "./message-types.js";
 
 type Pause = { surface?: string; id: string; root: string; owner: string; since: number; scope: "all" | "here" };
 type Result = { id?: string; reply: string; stopped?: string[]; resumed?: boolean };
@@ -284,7 +292,28 @@ function storeInput(
     (origin?.producer === "session-relay" && ["answer", "inform"].includes(origin.action)) ||
     (origin?.producer === "channel" && origin.action === "session.return");
   // The original receipt remains durable for redelivery. A later fresh hold after release gets its own row.
-  const payload = JSON.stringify({ ...prompt, _workReceipt: undefined });
+  // Overwrite any wire field. Only the host symbol can create a saved receipt.
+  const marker = prompt[restartContact];
+  const live = !marker && opts.admitted && prompt[inheritedContact]?.key === key ? prompt[inheritedContact] : undefined;
+  const payload = JSON.stringify({
+    ...prompt,
+    _workReceipt: undefined,
+    savedHeldCommands: opts.admitted ? prompt[heldCommands] : undefined,
+    // Both saved fields overwrite any JSON input. Only a live host symbol
+    // carries an ordinary contact across a pause without a restart snapshot.
+    savedInheritedContact: live
+      ? {
+          key: live.key,
+          contactId: live.contactId,
+          taskId: live.taskId,
+          pendingId: opts.receipt ?? prompt._workRetry?.pendingId ?? live.pendingId,
+        }
+      : undefined,
+    savedRestartContact:
+      marker && marker.key === key && !marker.handedOff
+        ? { epoch: marker.epoch, pendingId: marker.pendingId }
+        : undefined,
+  });
   const receipt =
     prompt._workReceipt ??
     (opts.receipt && opts.receipt.startsWith("runtime-start:") ? opts.receipt : undefined) ??
@@ -292,8 +321,8 @@ function storeInput(
       .update(JSON.stringify([pauseId, key, opts.receipt, payload]))
       .digest("hex");
   getDb()
-    .query(`INSERT OR IGNORE INTO work_pause_inputs(receipt,pause_id,session_key,payload,state,admitted,session_created_at)
-    VALUES(?,?,?,?,?,?,(SELECT created_at FROM sessions WHERE session_key=?))`)
+    .query(`INSERT OR IGNORE INTO work_pause_inputs(receipt,pause_id,session_key,payload,state,admitted,inherited_run_id,session_created_at)
+    VALUES(?,?,?,?,?,?,?,(SELECT created_at FROM sessions WHERE session_key=?))`)
     .run(
       receipt,
       pauseId,
@@ -301,6 +330,7 @@ function storeInput(
       payload,
       opts.attempted || (pauseId !== null && notice) ? "recorded" : "waiting",
       opts.admitted ? 1 : 0,
+      live?.runId ?? null,
       key,
     );
 }
@@ -328,7 +358,9 @@ function transferAtom(
     isScheduledProviderCapacityRetry(atom.providerCapacityRetry)
       ? { pendingId: atom.pendingId, clientMessageId: atom.clientMessageId, state: atom.providerCapacityRetry }
       : undefined;
-  storeInput(key, retry ? { ...prompt, _workRetry: retry } : prompt, pause?.id ?? null, {
+  const held = { ...prompt, [heldCommands]: atom.heldCommands ?? prompt[heldCommands] };
+  if (atom[restartContact]) held[restartContact] = atom[restartContact];
+  storeInput(key, retry ? { ...held, _workRetry: retry } : held, pause?.id ?? null, {
     admitted: true,
     attempted: !retry && (attempted || !!atom.replay || !!atom.yieldedRequest),
     receipt: atom.pendingId ?? fallback,
@@ -370,12 +402,14 @@ export function reconcilePausedSnapshot(
           .changes
       )
         return true;
+      const run = runAtKey(key);
       for (const [index, raw] of loadMessages().entries()) {
         const atom = raw as RuntimeUserMessage;
         if (atom?.type !== "user" || atom.message?.role !== "user" || typeof atom.message.content !== "string")
           throw new Error("Invalid pending restart message");
         // Preparation assigns a client id before handoff. Only an explicit pre-handoff marker
         // on this cohort can disprove an attempt when that id is present.
+        if (run && run.surface !== "headless" && !atom.bootstrapInput?.dependency) bindRestartContact(atom, key, epoch);
         const inCurrent = active.has(atom.pendingId);
         transferAtom(
           key,
@@ -390,6 +424,14 @@ export function reconcilePausedSnapshot(
     .immediate();
 }
 
+// A terminal refusal is retained for inspection. Capacity and uncertain
+// failures keep their existing retry and claim semantics.
+export class ReleasedContactRejected extends Error {}
+
+export function isReleasedContact(prompt?: RuntimeLaunchPrompt) {
+  return !!(prompt?.[restartContact] || prompt?.[inheritedContact]?.pendingId);
+}
+
 type HeldInput = {
   cursor: number;
   receipt: string;
@@ -397,6 +439,7 @@ type HeldInput = {
   name: string;
   payload: string;
   admitted: number;
+  inherited_run_id: string | null;
 };
 export async function drainReleasedWork(
   run: (name: string, prompt: RuntimeLaunchPrompt, admitted: boolean, key: string) => Promise<void>,
@@ -413,7 +456,29 @@ export async function drainReleasedWork(
     if (!rows.length) return;
     for (const row of rows) {
       cursor = row.cursor;
-      const prompt = JSON.parse(row.payload) as RuntimeLaunchPrompt;
+      const { savedRestartContact, savedInheritedContact, savedHeldCommands, ...prompt } = JSON.parse(
+        row.payload,
+      ) as RuntimeLaunchPrompt & {
+        savedHeldCommands?: RuntimeLaunchPrompt["commands"];
+        savedInheritedContact?: Omit<InheritedContact, "runId">;
+        savedRestartContact?: { epoch: string; pendingId: string };
+      };
+      if (row.admitted && Array.isArray(savedHeldCommands)) prompt[heldCommands] = savedHeldCommands;
+      if (savedRestartContact)
+        prompt[restartContact] = restartContactMarker(
+          row.session_key,
+          savedRestartContact.epoch,
+          savedRestartContact.pendingId,
+        );
+      else if (row.admitted && row.inherited_run_id && savedInheritedContact) {
+        // A late hold during planning predates queue allocation. The original
+        // transport receipt is then the first and only input identity.
+        prompt[inheritedContact] = {
+          ...savedInheritedContact,
+          runId: row.inherited_run_id,
+          pendingId: savedInheritedContact.pendingId ?? row.receipt,
+        };
+      }
       if (blockingPause(row.session_key, prompt)) continue;
       delete prompt._modelBrokerTurnId;
       if (
@@ -423,8 +488,32 @@ export async function drainReleasedWork(
         continue;
       // A crash or uncertain handoff stays claimed for inspection, never a blind retry.
       try {
+        // Old writers persisted the prompt fields but no independent evidence
+        // of inheritance. Preserve this row for inspection before a normal
+        // intake refusal could be mistaken for a successful transfer.
+        if (
+          !savedRestartContact &&
+          !prompt[inheritedContact] &&
+          prompt.source?.actorType === "contact" &&
+          prompt.taskBarrierTaskId &&
+          prompt._inheritedTaskBarrierTaskId &&
+          runAtKey(row.session_key)?.status === "closed"
+        )
+          throw new ReleasedContactRejected("unverified_task_inheritance");
         await run(row.name ?? row.session_key, prompt, !!row.admitted, row.session_key);
       } catch (error) {
+        if (error instanceof ReleasedContactRejected) {
+          logger.info("paused_contact_rejected", {
+            sessionKey: row.session_key,
+            epoch: savedRestartContact?.epoch,
+            pendingId: savedRestartContact?.pendingId ?? prompt[inheritedContact]?.pendingId ?? row.receipt,
+            reason: error.message,
+          });
+          db.query("UPDATE work_pause_inputs SET state='recorded' WHERE receipt=? AND state='claimed'").run(
+            row.receipt,
+          );
+          continue;
+        }
         if (!(error instanceof RuntimeStartCapacityError)) throw error;
         db.query("UPDATE work_pause_inputs SET state='waiting' WHERE receipt=? AND state='claimed'").run(row.receipt);
         continue;
