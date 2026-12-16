@@ -2178,6 +2178,27 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
     CREATE INDEX IF NOT EXISTS idx_session_handoffs_open ON session_handoffs(status, parent_session_key);
     CREATE INDEX IF NOT EXISTS idx_session_handoffs_child ON session_handoffs(child_session_key, status);
 
+    -- One row per Ravi-opened thread root: the latest card revision, the projection it shows and
+    -- when it is due again (thread-card-store.ts). Only a successful chat.update clears retry_at.
+    CREATE TABLE IF NOT EXISTS slack_thread_card_updates (
+      request_id TEXT PRIMARY KEY REFERENCES slack_thread_lifecycle(request_id) ON DELETE CASCADE,
+      revision TEXT NOT NULL,
+      state_key TEXT NOT NULL,
+      phase_key TEXT NOT NULL,
+      claimed_at INTEGER NOT NULL,
+      retry_at INTEGER,
+      attempts INTEGER NOT NULL,
+      card_state TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_slack_thread_card_retry ON slack_thread_card_updates(retry_at)
+      WHERE retry_at IS NOT NULL;
+
+    -- Slack Retry-After per account and method, so a restarted runner does not call before it.
+    CREATE TABLE IF NOT EXISTS slack_rate_limits (
+      scope TEXT PRIMARY KEY,
+      retry_until INTEGER NOT NULL
+    );
+
     -- One row per thread: the last return it sent its parent, and the single follow-up
     -- (nudge, then Inform) owed for the last turn that ended without one. Written only by
     -- this release (thread-parent-return.ts); no legacy writer, so it is outside the fence.
@@ -3930,6 +3951,9 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
   ensureColumn(db, "slack_thread_lifecycle", "thinking_level", "TEXT");
   ensureColumn(db, "slack_thread_lifecycle", "initiator_context_id", "TEXT");
   ensureColumn(db, "slack_thread_lifecycle", "close_context_id", "TEXT");
+  // Additive and nullable: the reopen generation. updated_at also moves on messages and parent returns, so the
+  // root card anchors the current turn here (a writer without it falls back to updated_at).
+  ensureColumn(db, "slack_thread_lifecycle", "reopened_at", "INTEGER");
   // Additive and nullable: a protocol-1 writer (3.261117.4) names its columns and keeps writing rows without it.
   ensureColumn(db, "slack_thread_lifecycle", "origin_json", "TEXT");
   // Additive and nullable: `skip` marks a thread asked for with `create-thread --clean-context`.

@@ -69,6 +69,8 @@ export interface SlackThreadLifecycleRecord {
   /** Runtime context of the turn that closed the thread; the parent return never exceeds its overlay. */
   closeContextId?: string;
   closedAt?: number;
+  /** When the thread was last reopened. Only a reopen moves it, unlike updatedAt (messages, parent returns). */
+  reopenedAt?: number;
   parentReturnRequested: boolean;
   parentEventId?: string;
   parentNotificationClaimId?: string;
@@ -113,6 +115,7 @@ interface SlackThreadLifecycleRow {
   close_sequence: number;
   close_result: string | null;
   close_context_id: string | null;
+  reopened_at?: number | null;
   origin_json: string | null;
   closed_at: number | null;
   parent_return_requested: number;
@@ -690,6 +693,10 @@ export function registerInboundSlackThread(input: RegisterInboundSlackThreadInpu
                 THEN slack_thread_lifecycle.closed_at
               ELSE NULL
             END,
+            reopened_at = CASE
+              WHEN slack_thread_lifecycle.status = 'closed' THEN excluded.updated_at
+              ELSE slack_thread_lifecycle.reopened_at
+            END,
             updated_at = excluded.updated_at
         `,
         requestId,
@@ -726,6 +733,8 @@ export function closeSlackThreadLifecycle(input: {
    * With it, an active PR follow no longer blocks the close; any other active trigger still does.
    */
   handOffFollows?: (database: ReturnType<typeof getDb>) => string[];
+  /** Runs in the close transaction once the close went through (e.g. owe the closed card projection). */
+  afterClose?: (database: ReturnType<typeof getDb>, record: SlackThreadLifecycleRecord) => void;
 }): CloseSlackThreadLifecycleResult {
   const now = input.closedAt ?? Date.now();
   const returnResult = cleanOptional(input.returnResult);
@@ -822,8 +831,10 @@ export function closeSlackThreadLifecycle(input: {
           changed: false,
         };
       }
+      const closedRecord = selectSlackThreadLifecycle(database, existing.requestId);
+      input.afterClose?.(database, closedRecord);
       return {
-        record: selectSlackThreadLifecycle(database, existing.requestId),
+        record: closedRecord,
         changed: true,
         ...(handedOffTriggerIds.length ? { handedOffTriggerIds } : {}),
       };
@@ -1087,10 +1098,12 @@ export function reopenSlackThreadLifecycle(requestId: string, now = Date.now()):
           UPDATE slack_thread_lifecycle
           SET status = 'open',
               closed_at = NULL,
+              reopened_at = ?,
               updated_at = ?
           WHERE request_id = ?
             AND status = 'closed'
         `,
+        now,
         now,
         requestId,
       );
@@ -1185,6 +1198,7 @@ function rowToSlackThreadLifecycle(row: SlackThreadLifecycleRow): SlackThreadLif
     closeSequence: row.close_sequence,
     ...(row.close_result ? { closeResult: row.close_result } : {}),
     ...(row.close_context_id ? { closeContextId: row.close_context_id } : {}),
+    ...(row.reopened_at ? { reopenedAt: row.reopened_at } : {}),
     ...(parseSlackThreadOrigin(row.origin_json) ? { origin: parseSlackThreadOrigin(row.origin_json)! } : {}),
     ...(row.closed_at !== null ? { closedAt: row.closed_at } : {}),
     parentReturnRequested: row.parent_return_requested === 1,
