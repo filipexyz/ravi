@@ -506,6 +506,23 @@ the router, with its own child context (spec `apps/router`, "Composition").
 - Apps MUST NOT require agents or UIs to scrape stdout for state transitions
   that should be observable as events.
 
+## Versioning Rules
+
+- `versioning` is optional. When present it SHOULD be an object; `apps check`
+  warns when it is not and does not fail.
+- `versioning.compatibility` names the version policy the app follows; the
+  scaffold writes `"semver"`. Ravi does not interpret this field: the store
+  identifies an installed version by its exact `version` and tree hash, and
+  `update` and `rollback` move between exact versions.
+- `versioning.migrations` is an array the app owns: identifiers or notes of the
+  schema or data migrations between its versions, for reviewers and operators.
+  Ravi does not read or run entries of this array. The migrations a declared
+  database needs live where `storage.sqlite[].migrations` points, and the
+  app's own CLI runs them; the scaffold, discovery, `apps check` and the store
+  never run migrations.
+- A `version` change without an entry in `versioning.migrations` is valid; the
+  array documents the app's upgrade path, it is not a trigger.
+
 ## Validation Rules
 
 - Manifest validation MUST fail on invalid id, missing required fields, unknown
