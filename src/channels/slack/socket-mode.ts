@@ -1,3 +1,4 @@
+import { encodeSlackBackendConversationId } from "./backend-conversation-id.js";
 import {
   consumeOwnerClaimAtIngress,
   type OwnerClaimIngressInput,
@@ -3751,7 +3752,7 @@ export class SlackSocketModeService {
           external: {
             channelKind: "slack",
             connectionId: this.options.accountId,
-            conversationId: slackBackendConversationId(message),
+            conversationId: encodeSlackBackendConversationId(message),
             senderId: message.userId,
             messageId: message.ts,
           },
@@ -4655,30 +4656,6 @@ function slackBackendIngressIdentity(input: {
     idempotencyKey: slackIngressIdempotencyKey(input.instanceId, input.message.channelId, input.message.ts),
     localActorId: `slack_actor_${actorIdentity}`,
   };
-}
-
-export function encodeSlackBackendConversationId(message: SlackNormalizedMessage): string {
-  return message.thread.outboundThreadTs
-    ? `${message.channelId}~${message.thread.outboundThreadTs}`
-    : message.channelId;
-}
-
-export function decodeSlackBackendConversationId(conversationId: string): {
-  channelId: string;
-  threadTs?: string;
-} {
-  const separator = conversationId.indexOf("~");
-  if (separator === -1) return { channelId: conversationId };
-  const channelId = conversationId.slice(0, separator);
-  const threadTs = conversationId.slice(separator + 1);
-  if (!channelId || !threadTs || threadTs.includes("~")) {
-    throw new Error("invalid_slack_backend_conversation");
-  }
-  return { channelId, threadTs };
-}
-
-function slackBackendConversationId(message: SlackNormalizedMessage): string {
-  return encodeSlackBackendConversationId(message);
 }
 
 function slackBackendContent(message: SlackNormalizedMessage, files: readonly ProcessedSlackFile[]): ChannelContent {

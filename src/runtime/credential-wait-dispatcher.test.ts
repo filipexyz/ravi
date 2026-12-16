@@ -42,6 +42,7 @@ import { reviewThreadKey } from "../handoffs/review-dispatch.js";
 import * as launcher from "./session-launcher.js";
 import type { ReviewResumePorts } from "../handoffs/review-resume.js";
 import { tryEnterReviewAttempt } from "../handoffs/review-attempt.js";
+import { buildChannelTextOutboundJob, CHANNEL_OUTBOUND_MAX_AGE_MS } from "../channels/outbound-stream.js";
 import { Gateway } from "../gateway.js";
 import {
   getChannelOutboundPublishJob,
@@ -131,6 +132,93 @@ describe("failure notices across runtime owners", () => {
   const sent = async (emitId: string) => {
     responses.push({ emitId });
   };
+  it("reconnects after 45 cron and 17 relay failures without queuing automatic errors or losing human notices", async () => {
+    const cause = "workspace routing discovery failed";
+    const start = Date.now();
+    const clock = spyOn(Date, "now").mockReturnValue(start);
+    const enqueue = async (emitId: string) => {
+      saveChannelOutboundPublishJob(
+        buildChannelTextOutboundJob({
+          sessionName: "main",
+          target: SOURCE,
+          text: "notice",
+          emitId,
+          requestId: emitId,
+          idempotencyKey: emitId,
+        }),
+      );
+      await sent(emitId);
+    };
+    const human = { source: SOURCE, prompt: "[System] Inform: quoted by a person" };
+    const notice = createFailureNotice(failureNoticeSource(human), failure.provider, cause);
+    try {
+      for (let i = 0; i < 62; i++) {
+        clock.mockReturnValue(start + i * 7 * 60000);
+        if (i === 31) closeRouterDb();
+        const automated =
+          i < 45 ? { _cron: true } : { _turnOrigin: buildSessionRelayTurnOrigin("inform", { agentId: "worker" }) };
+        const source = failureNoticeSource({ ...human, ...automated });
+        expect(await publish(createFailureNotice(source, failure.provider, cause), enqueue)).toBe(false);
+        expect(await publish(notice, enqueue, "human-" + i)).toBe(i === 0);
+      }
+      expect(responses).toEqual([{ emitId: "human-0" }]);
+      expect(getChannelOutboundPublishJob("human-0")?.status).toBe("pending");
+      expect(getDb().query("SELECT delivered FROM runtime_failure_notices WHERE emit_id=?").get("human-0")).toEqual({
+        delivered: 0,
+      });
+      // A distinct intervention and real alerts still get their own jobs.
+      expect(await publish(createFailureNotice(SOURCE, failure.provider, "401 Unauthorized"), enqueue, "access")).toBe(
+        true,
+      );
+      await enqueue("critical");
+      expect(getChannelOutboundPublishJob("critical")?.status).toBe("pending");
+      observeFailureNoticeDelivery({ emitId: "human-0", status: "delivered" });
+      expect(await publish(notice, enqueue)).toBe(false);
+      expect(trackFailureRecovery(failure.provider, SOURCE, "reply", true)).toBe(true);
+      observeFailureNoticeDelivery({ emitId: "reply", status: "delivered", target: SOURCE });
+      expect(await publish(notice, enqueue, "new-episode")).toBe(true);
+      expect(responses.map((r) => r.emitId)).toEqual(["human-0", "access", "critical", "new-episode"]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("bounds the saved lease, ignores replays and releases only definitive failures", async () => {
+    const start = Date.now();
+    const clock = spyOn(Date, "now").mockReturnValue(start);
+    const notice = createFailureNotice(SOURCE, failure.provider, failure.error);
+    const save = async (emitId: string) => {
+      saveChannelOutboundPublishJob(
+        buildChannelTextOutboundJob({
+          sessionName: "main",
+          target: SOURCE,
+          text: "notice",
+          emitId,
+          requestId: emitId,
+          idempotencyKey: emitId,
+        }),
+      );
+    };
+    try {
+      expect(await publish(notice, sent, "never-saved")).toBe(true);
+      const saved = start + 300000;
+      clock.mockReturnValue(saved);
+      expect(await publish(notice, save, "saved")).toBe(true);
+      observeFailureNoticeDelivery({ emitId: "saved", status: "failed", retryable: true });
+      clock.mockReturnValue(saved + CHANNEL_OUTBOUND_MAX_AGE_MS - 1);
+      expect(await publish(notice, sent)).toBe(false);
+      await save("saved");
+      clock.mockReturnValue(saved + CHANNEL_OUTBOUND_MAX_AGE_MS);
+      expect(await publish(notice, save, "replacement")).toBe(true);
+      observeFailureNoticeDelivery({ emitId: "saved", status: "failed" });
+      expect(await publish(notice, sent)).toBe(false);
+      observeFailureNoticeDelivery({ emitId: "replacement", status: "failed", retryable: false });
+      expect(await publish(notice, sent)).toBe(true);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it("reserves once under contention, persists across restart and opens again on recovery", async () => {
     const results = await Promise.all(Array.from({ length: 30 }, () => publishFailureNotice(failure, sent)));
     expect(results.filter(Boolean)).toHaveLength(1);

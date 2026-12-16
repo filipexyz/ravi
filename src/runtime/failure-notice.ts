@@ -261,14 +261,18 @@ export function observeFailureNoticeDelivery(data: Record<string, unknown>): voi
     } else if (status !== "delivered" && data.retryable !== true && replyId === emitId) {
       settleFailureRecovery(replyId, "failed");
     }
-    if (!getDb().query("SELECT 1 FROM runtime_failure_notices WHERE emit_id=? AND delivered=0").get(emitId)) return;
+    // Only the surviving emission settles a coalesced group. Keep each notice's
+    // original emit_id for independent recovery and ignore late discarded receipts.
+    const pending = "COALESCE(coalesced_into, emit_id) = ? AND delivered = 0";
+    const db = getDb();
+    if (!db.query(`SELECT 1 FROM runtime_failure_notices WHERE ${pending}`).get(emitId)) return;
     if (status === "delivered") {
-      getDb().run("UPDATE runtime_failure_notices SET delivered=1, expires_at=? WHERE emit_id=? AND delivered=0", [
+      db.run(`UPDATE runtime_failure_notices SET delivered=1, expires_at=? WHERE ${pending}`, [
         Date.now() + QUIET_MS,
         emitId,
       ]);
-    } else if ((status === "failed" || status === "dropped") && data.retryable !== true) {
-      getDb().run("DELETE FROM runtime_failure_notices WHERE emit_id=? AND delivered=0", [emitId]);
+    } else if (data.retryable !== true) {
+      db.run(`DELETE FROM runtime_failure_notices WHERE ${pending}`, [emitId]);
     }
   } catch (error) {
     log.warn("Could not settle runtime failure notice", { error });

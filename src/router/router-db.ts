@@ -1537,6 +1537,7 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
       scope TEXT NOT NULL,
       state TEXT NOT NULL,
       emit_id TEXT NOT NULL UNIQUE,
+      coalesced_into TEXT,
       delivered INTEGER NOT NULL DEFAULT 0,
       expires_at INTEGER NOT NULL,
       PRIMARY KEY (scope, state)
@@ -3909,6 +3910,11 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
     db.exec("ALTER TABLE triggers ADD COLUMN on_error TEXT");
     log.info("Added on_error column to triggers table");
   }
+  // Preserve each notice identity for recovery even when one text represents multiple notices.
+  ensureColumn(db, "runtime_failure_notices", "coalesced_into", "TEXT");
+  db.exec(
+    "CREATE INDEX IF NOT EXISTS idx_runtime_failure_notices_delivery ON runtime_failure_notices(COALESCE(coalesced_into, emit_id))",
+  );
   migrateDecisions(db);
   // Additive and nullable: the PR fingerprint a wait notice told the parent, and when that PR was last read,
   // so a wait already told is told again when its PR changes (conflict, new head) instead of never.
