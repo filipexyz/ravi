@@ -32,6 +32,7 @@ import {
 import { addBlock, buildIndex, signFile, writeKeysFile } from "../../apps/store/index-build.js";
 import {
   commitChange,
+  prepareLocalInstall,
   prepareOfficialInstall,
   pruneStagedChanges,
   requestStagingRoot,
@@ -524,6 +525,68 @@ describe("app install and trust approved by the owner in the channel", () => {
       expect(pt.lines.join("\n")).toContain("Fica visível para: nba");
       const en = describeAppPlan(plan, "nba", "en");
       expect(en.title).toBe("App install requested");
+    });
+
+    it("names every credential provider the app declares ahead of its capped grants, and says when they go", () => {
+      const operations = Object.fromEntries(
+        Array.from({ length: 14 }, (_, index) => [
+          `nba.read-${index}`,
+          { interface: "cli", command: "ravi pages published --json {args}", mutating: false },
+        ]),
+      );
+      // The card lists a dozen entries: more providers than that, and more operations too.
+      const providers = Array.from({ length: 13 }, (_, index) => `p${String(index + 1).padStart(2, "0")}`);
+      const credentials = Object.fromEntries(
+        providers.map((provider) => [provider, { actions: { "nba.read-0": ["items.list"] } }]),
+      );
+      const named = providers.map((provider) => `credential provider ${provider}`).join(", ");
+      writeApp(folder, manifest("nba", { operations, credentials }));
+      const install = buildAppInstallPlan({ sourceDir: folder, allowCode: false, trust: false, allowAgents: [] }, env);
+      expect(install.credentialProviders).toEqual({ added: providers, removed: [] });
+      expect(install.grantsAdded.some((entry) => entry.startsWith("credential provider"))).toBe(false);
+      // Only the other grants are capped: twelve of them, then how many the card leaves out.
+      const capped = `${install.grantsAdded.slice(0, 12).join(", ")} (+${install.grantsAdded.length - 12})`;
+      expect(describeAppPlan(install, "nba", "pt").lines).toContain(
+        `Passa a poder: ${named}, ${capped}. Deixa de poder: nada.`,
+      );
+      expect(describeAppPlan(install, "nba", "en").lines).toContain(`Gains: ${named}, ${capped}. Loses: nothing.`);
+
+      commitChange(prepareLocalInstall(folder, { allowCode: false }, { env }), { env });
+      writeApp(folder, manifest("nba", { version: "1.0.1", operations }));
+      const update = buildAppInstallPlan({ sourceDir: folder, allowCode: false, trust: false, allowAgents: [] }, env);
+      expect(update.credentialProviders).toEqual({ added: [], removed: providers });
+      expect(update.grantsAdded).toEqual([]);
+      expect(update.grantsRemoved).toEqual([]);
+      expect(describeAppPlan(update, "nba", "pt").lines).toContain(
+        `Passa a poder: nada novo. Deixa de poder: ${named}.`,
+      );
+      expect(describeAppPlan(update, "nba", "en").lines).toContain(`Gains: nothing new. Loses: ${named}.`);
+    });
+
+    it("names each provider whole, underscores kept and never cut, and as code when an underscore could pair", () => {
+      const long = `p${"a".repeat(69)}`;
+      const providers = ["my.provider", long, "google_ads", "legacy_"];
+      const credentials = Object.fromEntries(
+        providers.map((provider) => [provider, { actions: { "nba.read": ["items.list"] } }]),
+      );
+      writeApp(folder, manifest("nba", { credentials }));
+      const install = buildAppInstallPlan({ sourceDir: folder, allowCode: false, trust: false, allowAgents: [] }, env);
+      expect(install.credentialProviders).toEqual({
+        added: ["google_ads", "legacy_", "my.provider", long],
+        removed: [],
+      });
+      const named = [
+        "credential provider google_ads",
+        "credential provider `legacy_`",
+        "credential provider my.provider",
+        `credential provider ${long}`,
+      ].join(", ");
+      expect(describeAppPlan(install, "nba", "pt").lines).toContain(
+        `Passa a poder: ${named}, operation nba.read. Deixa de poder: nada.`,
+      );
+      expect(describeAppPlan(install, "nba", "en").lines).toContain(
+        `Gains: ${named}, operation nba.read. Loses: nothing.`,
+      );
     });
   });
   describe("allow an installed app to one agent", () => {

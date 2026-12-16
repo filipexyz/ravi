@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import {
   SLACK_APPROVAL_ACTION_APPROVE,
   SLACK_APPROVAL_ACTION_REJECT,
+  SLACK_APPROVAL_BODY_BLOCK_ID,
   SLACK_PERMISSION_GRANT_ACTION_EXACT,
   SLACK_PERMISSION_GRANT_ACTION_FULL_ACCESS,
   SLACK_PERMISSION_GRANT_ACTION_IGNORE,
@@ -13,6 +14,38 @@ import {
   slackApprovalDecisionFromActionId,
   slackPermissionGrantClickFromActionId,
 } from "./slack-blocks.js";
+
+function describedCard(lines: string[]) {
+  return buildSlackPermissionGrantMessage({
+    requestId: "pgr_app",
+    capabilityText: "admin:system:*",
+    agentId: "nba",
+    recipientUserId: "UOWNER1",
+    explicit: {
+      described: {
+        title: "App install requested",
+        lines,
+        scope: "Scope: app blog",
+        capabilityText: "app:install:blog",
+      },
+    },
+  });
+}
+
+function sectionsOf(payload: ReturnType<typeof describedCard>) {
+  return payload.blocks.filter((block) => block.type === "section") as Array<{
+    block_id: string;
+    text: { text: string };
+  }>;
+}
+
+/** No surrogate half without its pair: Slack reads the text as UTF-8, which cannot encode one. */
+function wellFormed(text: string): boolean {
+  return Array.from(text).every((symbol) => {
+    const code = symbol.codePointAt(0) ?? 0;
+    return code < 0xd800 || code > 0xdfff;
+  });
+}
 
 describe("slack approval blocks", () => {
   it("builds a versioned Approve/Reject message with an opaque request id only", () => {
@@ -88,6 +121,48 @@ describe("slack approval blocks", () => {
     // A card sent by an earlier build carried `<id>|<scope>`: its id still reads the same.
     expect(parseSlackGrantActionValue("pgr_card|chat").requestId).toBe("pgr_card");
     expect(parseSlackGrantActionValue("pgr_card").requestId).toBe("pgr_card");
+  });
+
+  it("splits a plan too long for one section after a list separator, every provider named once and in order", () => {
+    const short = describedCard([
+      "agent nba asks to install app Blog (app:blog) 1.0.0.",
+      "Gains: operation blog.read.",
+    ]);
+    expect(sectionsOf(short).map((section) => section.block_id)).toEqual([SLACK_APPROVAL_BODY_BLOCK_ID]);
+
+    const providers = Array.from({ length: 150 }, (_, index) => `provider_${String(index + 1).padStart(3, "0")}`);
+    const gains = `Gains: ${providers.map((id) => `credential provider ${id}`).join(", ")}, operation blog.read. Loses: nothing.`;
+    expect(gains.length).toBeGreaterThan(3000);
+    const long = describedCard(["agent nba asks to install app Blog (app:blog) 1.0.0.", gains, "Visible to: nba."]);
+    const sections = sectionsOf(long);
+
+    expect(sections.length).toBeGreaterThan(1);
+    expect(sections[0]?.block_id).toBe(SLACK_APPROVAL_BODY_BLOCK_ID);
+    for (const section of sections) expect(section.text.text.length).toBeLessThanOrEqual(3000);
+    expect(new Set(long.blocks.map((block) => block.block_id)).size).toBe(long.blocks.length);
+    const body = sections.map((section) => section.text.text).join("\n");
+    expect([...body.matchAll(/credential provider (provider_\d{3})/g)].map((match) => match[1])).toEqual(providers);
+    expect(body).toContain("operation blog.read. Loses: nothing.\nVisible to: nba.");
+    expect(body).toContain("Only the owner can approve it, once.");
+    expect(long.blocks.at(-1)?.type).toBe("actions");
+  });
+
+  it("cuts a run with no list separator at the limit without splitting an escaped character or an emoji", () => {
+    const emoji = String.fromCodePoint(0x1f600);
+    // Escaped, this `&` takes characters 2,998 to 3,002 of its line: a cut at 3,000 would split `&amp;`.
+    const escaped = `${"a".repeat(2998)}&${"b".repeat(100)}`;
+    // This emoji takes characters 2,999 and 3,000 of its line: a cut at 3,000 would split its surrogate pair.
+    const astral = `${"c".repeat(2999)}${emoji}${"d".repeat(100)}`;
+    const texts = sectionsOf(describedCard(["Intro.", escaped, astral])).map((section) => section.text.text);
+
+    for (const text of texts) {
+      expect(text.length).toBeLessThanOrEqual(3000);
+      expect(wellFormed(text)).toBe(true);
+    }
+    expect(texts).toContain("a".repeat(2998));
+    expect(texts).toContain(`&amp;${"b".repeat(100)}`);
+    expect(texts).toContain("c".repeat(2999));
+    expect(texts.some((text) => text.startsWith(`${emoji}${"d".repeat(100)}\n`))).toBe(true);
   });
 
   it("maps grant action ids to clicks", () => {

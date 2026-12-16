@@ -88,3 +88,37 @@ Rejected: letting an app name a provider by a path or a command (it would
 bypass the router and the context lineage), and an install-time dependency
 resolver (installation is not where authority is decided: the store's install
 exposes an app to no agent, see apps/store).
+
+## Credentials and Engines
+
+An app that talks to an external provider needs a broker connection, and the
+provider actions each operation performs decide whether the broker treats the
+call as a read or a sensitive write. Both lived only in the app's code: the
+connection flag was a CLI convention and the reads a registration in code.
+`apps show`, `apps check`, the index and the install plan could not tell an
+operator which provider an app will ask for, and installing the same app for a
+second tenant meant reading the CLI help to guess the flag, the action names and
+the capabilities to grant.
+
+- The key is the provider id, never a connection id. A connection belongs to
+  one installation; the provider is a fact about the app. The default
+  connection is a suggestion the installer overrides with the declared flag.
+- The manifest declares and the broker decides. Provider integrations keep
+  registering their reads in code, and the broker's order of checks
+  (`use:credential`, then `execute:<provider>:<action>`, then the approval
+  policy) does not change. The declared actions are what check, show, the plan
+  and the owner card can see; a test keeps them equal to what the client sends.
+- An operation lists every action it sends, reads included: a write that reads
+  the item first needs both grants, and the declaration is where the operator
+  learns that.
+- The store copies provider ids into `grants.connections`, a field the index
+  and receipts already carried, so starting or stopping to use a provider is a
+  change of grants and clears exposure like any other.
+- `engines` lives in the manifest because the index copies it from there. The
+  same range now also binds an install from a folder, so a local install cannot
+  bring in an app the running Ravi does not support.
+
+Rejected: putting the credential in `permissions.provider` (reserved for
+permission providers, which hold no credentials); letting the manifest mark
+actions as reads (a manifest would then widen what runs without approval); and
+deriving the declaration by running the app (discovery never executes code).

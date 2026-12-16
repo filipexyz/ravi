@@ -85,7 +85,38 @@ export interface RaviAppManifest {
   versioning?: unknown;
   /** Asks that turns held below the agent may call this app (spec apps/manifest, "Restricted Turn Calls"). */
   sandbox?: RaviAppSandboxDeclaration;
+  /** Credential providers the app's CLI resolves through the broker, keyed by provider id (spec apps/manifest). */
+  credentials?: Record<string, RaviAppCredentialDeclaration>;
+  /** The Ravi versions the app supports; store installs refuse a Ravi outside `engines.ravi`. */
+  engines?: RaviAppEnginesDeclaration;
   [key: string]: unknown;
+}
+
+/**
+ * How the app's CLI picks a broker connection: the long flag it reads and the connection it uses without the flag.
+ * Connection ids belong to each installation, so the default is a suggestion the installer may override.
+ */
+export interface RaviAppCredentialConnectionDeclaration {
+  flag: string;
+  default: string;
+}
+
+/**
+ * One provider the app's CLI resolves through the credential broker (spec apps/manifest, "Credential Rules"). It
+ * declares and never grants: the caller still needs `use:credential:<provider>:<connection>` and
+ * `execute:<provider>:<action>`, and the broker alone decides which actions are reads.
+ */
+export interface RaviAppCredentialDeclaration {
+  connection?: RaviAppCredentialConnectionDeclaration;
+  /** A declared, non-mutating operation that reports the state of the connection. */
+  health?: string;
+  /** Operation id -> the provider actions that operation passes to the broker. */
+  actions?: Record<string, string[]>;
+}
+
+export interface RaviAppEnginesDeclaration {
+  /** A version range such as `>=3.261` or `^3.261.0`. */
+  ravi?: string;
 }
 
 export interface RaviAppSandboxDeclaration {

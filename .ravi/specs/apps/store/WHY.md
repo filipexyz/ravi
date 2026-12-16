@@ -14,3 +14,12 @@ maintainer withdraw a version without the publication key.
 
 Receipts live in files, not SQLite, because only the daemon migrates the
 database and installs run from the operator's terminal.
+
+The credential providers an app declares travel in `grants.connections`, a
+field the index and receipts already carried, so the person who approves an
+install sees which provider the app will ask the credential broker for next to
+the commands it can run, and a version that starts using a provider clears
+exposure like any other change of grants. Only provider ids go there: the
+connection is chosen by each installation and has no place in a shared index.
+The same range that keeps an official install off a Ravi too old for it,
+`engines.ravi`, now also binds an install from a folder.
