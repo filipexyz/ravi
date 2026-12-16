@@ -405,8 +405,14 @@ export async function recoverDaemonRestart(input: {
         withdrawn.delete(notice);
       }
       for (const { sessionKey, reason } of outcome.skipped) {
-        if (reason !== "approval_pending" && reason !== "ack_pending") continue;
-        waitingTasks.add(sessionKey);
+        if (reason === "approval_pending" || reason === "ack_pending") waitingTasks.add(sessionKey);
+        // A refused native wake for a withdrawn cohort with open tasks retries in this worker.
+        // The wake keeps its stable message ID, so a retry cannot duplicate it.
+        else if (
+          reason === "publish_failed" &&
+          [...withdrawn].some((ack) => ack.sessionKey === sessionKey && withdrawnTasks(ack).length)
+        )
+          waitingTasks.add(sessionKey);
       }
       log.info("Lost background task recovery finished", {
         restartEpoch: restartInfo.restartEpoch,

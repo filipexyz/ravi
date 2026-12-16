@@ -2822,6 +2822,38 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
         expect(dbListPendingRestartAcks()).toEqual([]);
       });
 
+      it("CodeRabbit 5843 retries a refused native wake for a withdrawn publication in the same worker", async () => {
+        const accepted: string[] = [];
+        const attempts: string[] = [];
+        const s = scenario({
+          task: true,
+          onPublish: async (name, id) => {
+            if (name !== sessionName) return;
+            if (!id) throw new Error("notice unconfirmed");
+            attempts.push(id);
+            if (attempts.length === 1) throw Object.assign(new Error("connect refused"), { mayHaveRun: false });
+            accepted.push(id);
+          },
+        });
+        ordinarySnapshot(s.now);
+        await s.boot("caller");
+        s.advance(3599000);
+        await s.boot("other");
+        await s.tick();
+        s.advance(1001);
+        await s.tick();
+        const wake = "native-task:" + sessionName + ":native_task_lost:lost:new-2";
+        expect(attempts).toEqual([wake]);
+        // Transport recovers. The same worker retries without another boot and reuses the wake ID.
+        for (let i = 0; i < 4 && !accepted.length; i++) {
+          s.advance(60000);
+          await s.tick();
+        }
+        expect(accepted).toEqual([wake]);
+        expect(attempts).toEqual([wake, wake]);
+        expect(reports()).toEqual([{ owner: sessionKey, id: "lost", epoch: "new-2", reason: "daemon_restart" }]);
+      });
+
       it("remembers a transport ACK while the notice confirmation write fails", async () => {
         const s = scenario({ task: true, ackOnly: true });
         ordinarySnapshot(s.now);
