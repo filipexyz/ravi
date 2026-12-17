@@ -261,6 +261,109 @@ bun run build
 - [ ] The WhatsApp sidecar MUST derive the message id of a text send with a `clientId` from that id and the sender (`messageIDForClient`), the same in every process, and keep a random id without one (`sidecars/whatsapp/message_id_test.go`).
 - [ ] Measure the complete UTF-8 text including title, separators and link. Check empty, one byte, the available result budget and 64,000 bytes, including both adjacent sizes. Results that fit MUST remain intact without a cut note. Otherwise keep the longest whole prefix after reserving the note. Exercise every cut position for one- through four-byte characters, different links and multibyte titles, including a surrogate pair at the title abbreviation boundary (`src/channels/slack/thread-lifecycle.test.ts`).
 
+- [ ] Verify neutral start, retained position with and without complete coverage,
+      real pickup with held messages, ten finished operations with zero card
+      edits, closure, reversed edit delivery and no place after a reopen in
+      `src/channels/slack/thread-lifecycle.test.ts`.
+- [ ] Refreshing a running root every 30 seconds for 60 minutes while its held
+      message count changes, and a ranked root while its place moves, MUST make
+      at most the first edit plus 12 root rewrites through
+      `refreshSlackThreadCards` (a phase that includes the held count or the
+      place MUST fail it); claims sampled the same way with a flapping live
+      snapshot MUST stay within the same bound, and a 30-second window MUST fail
+      them; an edit refused 8 times MUST leave the due list, and a due root that
+      no longer projects MUST wait 10 minutes; a wait right after an unavailable-data
+      card MUST still rewrite the root at once; a start still pending ten minutes
+      after creation MUST NOT re-send the posted neutral card
+      (`src/channels/slack/thread-lifecycle.test.ts`).
+- [ ] A close whose process dies before the first card edit MUST still show the
+      close on the next sweep, with and without a confirmed open revision; a
+      refused manual close without a result MUST retry the same card, never the
+      auto-close note; a wait that starts while a batch publishes another root
+      MUST NOT be overwritten (`src/channels/slack/thread-lifecycle.test.ts`).
+- [ ] After a 429, a restarted runner MUST make no chat.update before the
+      Retry-After deadline and deliver the newest revision once it passes
+      (`src/channels/slack/socket-mode.test.ts`).
+- [ ] Check accessible text, classic fallback, the subtext with nobody named,
+      the running cloud-run label and the core activity table in
+      `src/channels/slack/thread-card.test.ts`, and the creation payload in
+      `src/channels/slack/socket-mode.test.ts`.
+- [ ] A queued root whose order read alternates every 30 seconds between complete
+      and timed out for an hour MUST make at most the first edit plus 12
+      rewrites; a reopened root MUST stay running with its held count when a
+      message arrives during the turn; a close the outbound keeps refusing MUST
+      be claimed at 0, 2, 6 and 14 minutes over 15 minutes of 30-second sweeps,
+      not every sweep, and MUST be delivered once the outbound recovers
+      (`src/channels/slack/thread-lifecycle.test.ts`).
+- [ ] On a reopened root, a supplement saved before the bootstrap turn finished
+      MUST show Na fila until its resume claims it, and a superseded one MUST
+      NOT; a credential hold read every 30 seconds for an hour with every other
+      read timed out MUST never show the finished turn and MUST make at most
+      12 rewrites (`src/channels/slack/thread-lifecycle.test.ts`,
+      `src/channels/slack/thread-card.test.ts`).
+- [ ] A queued close edit MUST NOT be sent once its thread reopened; a wait card
+      MUST stay out of the due list and keep being claimed past 8 attempts; a
+      due root skipped on a stale snapshot MUST leave the due list for a minute;
+      five minutes of timed-out reads after a failed turn MUST make one edit to
+      unavailable data and one back to the failure; a supplement the real resume
+      classifier still owes after its sibling's turn MUST show Na fila
+      (`src/channels/slack/thread-lifecycle.test.ts`).
+- [ ] With an open turn and a supplement the real resume classifier still owes,
+      timed-out and good reads alternating for the whole window MUST make no
+      edit; when the turn ends a live read MUST show Na fila at once, a timed-out
+      read MUST leave the card unchanged, and the root MUST leave Na fila when
+      the supplement's resume claims it
+      (`src/channels/slack/thread-lifecycle.test.ts`).
+- [ ] A wait card the wait rule claims while the sweep awaits its snapshot MUST
+      keep its own 2-minute retry; the sweep postpones only the revision it
+      selected (`src/channels/slack/thread-lifecycle.test.ts`).
+- [ ] A wait card claimed through `updateSlackThreadCard` with a waiting state
+      MUST stay claimable past the 8-claim cap while Slack never confirms it
+      (uncapped claim; the wait rule's own retry after an accepted enqueue is
+      not covered here), and a sweep MUST project due roots before ordinary
+      candidates (`src/channels/slack/thread-lifecycle.test.ts`).
+- [ ] A card claim that throws before the enqueue MUST report the card as not
+      shown, so the wait rule tries the unchanged wait again
+      (`src/channels/slack/thread-lifecycle.test.ts`).
+- [ ] An interruption, a queued status and `dispatch.queued` MUST schedule a
+      card refresh; other runtime statuses MUST NOT (`isThreadCardRefreshHint`,
+      `src/channels/slack/thread-lifecycle.test.ts`).
+- [ ] Through the real gateway, a root MUST be refreshed after its
+      `thread.create` delivery, on a start, terminal, `turn.interrupted`,
+      queued status or `dispatch.queued` of its session (not on a tool event),
+      and on the reconciliation tick; the refresh MUST run inside the work drain
+      and a drain MUST cancel a refresh still pending
+      (`src/channels/slack/thread-lifecycle.test.ts`, gateway wiring).
+- [ ] For a stable queue, a credential wait before the first turn (A held, B
+      saved with `waitingForBootstrap`) and an open turn, read through
+      `refreshSlackThreadCards` with the real retained reader and every edit
+      confirmed: good and timed-out reads alternating every 10 s MUST NOT edit
+      within 5 minutes; a real change read live MUST show at once; after it,
+      good and timed-out reads alternating every 30 s for an hour MUST rewrite
+      at most 12 times, only between the new live phase and unknown, every edit
+      carrying its revision and confirmed
+      (`src/channels/slack/thread-lifecycle.test.ts`, review B12).
+- [ ] A finished failed or timed-out turn whose attention the health
+      reconciler persisted, with no retained item and with an owed one, MUST
+      show its live phase (the failure, or Na fila) on a live read, make no
+      edit at 30 s (timed out) and 60 s (live), make exactly one edit to unknown
+      after five minutes of continuous loss and exactly one edit back after the
+      next window (`src/channels/slack/thread-lifecycle.test.ts`, Codex B13).
+- [ ] Losing and getting back the live read, with nothing else changing, MUST
+      never project a concrete phase: across turn health (attention or normal),
+      retained item (eligible or absent) and turn (none, open, finished,
+      failed), a read without live data MUST project unknown and a live read its
+      live phase (`src/channels/slack/thread-card.test.ts`); a finished turn
+      needing attention with an owed supplement MUST make no edit through 290 s
+      of alternating reads (`src/channels/slack/thread-lifecycle.test.ts`,
+      round 13 B1).
+
+- [ ] A quota-held failed turn (#1499) MUST send its single notice to the
+      parent while the root card shows the live credential wait; interleaved
+      health ticks and card refreshes with reads timing out every other time
+      for 290 s MUST make no further card edit and no second notice
+      (`src/channels/slack/thread-lifecycle.test.ts`).
+
 ## Quota attention receipts
 
 In `thread-lifecycle.test.ts`, publish a no-signal occurrence without consumer admission, then fail and hold that same turn. Reconciliation MUST retry the identical frozen envelope, preserve a false quota receipt and admit it only once. Without a prior occurrence, the held notice must carry the reset and mark the episode notified. A restart decision in progress consumes no claim during grace.
