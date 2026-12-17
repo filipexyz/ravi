@@ -88,3 +88,10 @@ normative: false
   the next reply is spoken at once (`door.test.ts`; keeping the signal fails it); a `language`
   override also clears the profile's `sttLanguage` (removing that fails the unit test). The kit
   sends "quiet" only after its press's "speaking" settles.
+- Admission delay (`door.test.ts`): a retry, or a rejection with `retainedBy` `inbox`/`decision` or reason
+  `retained_in_inbox`, for this turn's `_correlationId` gives one `VOICE_TURN_DELAYED` event (and, on `live`,
+  one spoken line). A rejection with reason `dispatch_failed` or `invalid_bootstrap` gives none. Another turn's
+  refusal, a refusal after the turn started and a refusal after hang-up give none.
+- Runtime hold (`door.test.ts` for the query, `bot.runtime-guards.fixture.ts` for the wiring): `push`, `live` and
+  `handsfree` calls `active` hold the session's runtime; `mock`, `starting`, `ending` and `ended` calls do not.
+- The voice prompt carries `_voiceTurn: { callId, turnId }` (`door.test.ts`).

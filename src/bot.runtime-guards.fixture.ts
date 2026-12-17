@@ -3211,3 +3211,33 @@ describe("RaviBot streaming session lifecycle", () => {
     expect((bot as any).streamingSessions.size).toBe(0);
   });
 });
+
+describe("RaviBot live voice calls", () => {
+  it("holds the runtime of a session with a live call, and only that one's", async () => {
+    const { insertVoiceCall, updateVoiceCall } = await import("./voice/store.js");
+    const { emptyVoiceUsage } = await import("./voice/types.js");
+    const bot = createBot();
+    const held = (name: string) => Boolean((bot as any).sessionDispatcher.options.isRuntimeSessionHeld?.(name));
+    const now = Date.now();
+    const call = insertVoiceCall({
+      id: `vc_bot_${Math.random().toString(36).slice(2, 10)}`,
+      sessionKey: "agent:main:on-a-call",
+      sessionName: "on-a-call",
+      mode: "live",
+      engine: "live",
+      profileId: "default",
+      state: "active",
+      agentState: "listening",
+      speaker: { kind: "operator", id: "operator" },
+      connectionKind: "none",
+      usage: emptyVoiceUsage(),
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    expect(held("on-a-call")).toBe(true);
+    expect(held("someone-else")).toBe(false);
+    updateVoiceCall(call.id, { state: "ended", endedReason: "ended", endedAt: Date.now() });
+    expect(held("on-a-call")).toBe(false);
+  });
+});

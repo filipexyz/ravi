@@ -207,6 +207,18 @@ function isInteractiveChannelIntro(prompt?: RuntimeLaunchPrompt | null): boolean
   return origin?.producer === "channel" && origin.action === "session.bootstrap";
 }
 
+/**
+ * A turn of a live voice call: a person waits for it in real time. Honoured only on the session-relay
+ * `send` origin the voice door gives it, so the field is not a way into the interactive lane for
+ * automations, observers or tasks.
+ */
+function isLiveVoiceTurn(prompt?: RuntimeLaunchPrompt | null): boolean {
+  const voice = prompt?._voiceTurn;
+  if (!voice || typeof voice.callId !== "string" || !voice.callId) return false;
+  const origin = resolveRuntimeTurnOrigin(prompt?._turnOrigin);
+  return origin?.producer === "session-relay" && origin.action === "send";
+}
+
 export function classifyRuntimeSessionStartLane(
   sessionName?: string | null,
   prompt?: RuntimeLaunchPrompt | null,
@@ -218,6 +230,9 @@ export function classifyRuntimeSessionStartLane(
     return "background";
   }
   if (isInteractiveChannelIntro(prompt)) {
+    return "interactive";
+  }
+  if (isLiveVoiceTurn(prompt)) {
     return "interactive";
   }
   const provenance = classifyTurnProvenance({ prompt });

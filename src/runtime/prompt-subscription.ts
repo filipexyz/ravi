@@ -527,6 +527,8 @@ export class RuntimePromptSubscription {
             retryDelayMs,
             providerHandoff: false,
             ...(prompt.source ? { _source: prompt.source } : {}),
+            // Who waits on this turn without a chat (a voice call) finds its own delay by this id.
+            ...(prompt._correlationId ? { _correlationId: prompt._correlationId } : {}),
             timestamp: new Date().toISOString(),
           })
           .catch((emitError) => log.warn("Failed to emit admission retry", { sessionName, error: emitError }));
@@ -865,6 +867,7 @@ export class RuntimePromptSubscription {
         reason,
         ...details,
         ...(prompt.source ? { _source: prompt.source } : {}),
+        ...(prompt._correlationId ? { _correlationId: prompt._correlationId } : {}),
         timestamp: new Date().toISOString(),
       })
       .catch((error) => log.warn("Failed to clear rejected prompt presence", { sessionName, error }));

@@ -17,7 +17,7 @@ import {
   resolveRuntimeStreamingSession,
   resolveRuntimeTurnInactivityMs,
 } from "./session-pool.js";
-import { buildChannelTurnOrigin } from "./turn-origin.js";
+import { buildChannelTurnOrigin, buildSessionRelayTurnOrigin } from "./turn-origin.js";
 
 let stateDir: string | null = null;
 
@@ -174,6 +174,31 @@ describe("runtime session pool", () => {
         _interactiveStart: true,
         _turnOrigin: undefined,
       }),
+    ).toBe("background");
+  });
+
+  it("puts a live voice call's turn on the interactive lane, and only a voice relay's", () => {
+    const voiceTurn = {
+      prompt: "[voice surface] This turn came from a voice call.",
+      _voiceTurn: { callId: "vc_1", turnId: "vt_1" },
+      _turnOrigin: buildSessionRelayTurnOrigin("send", { contextId: "ctx_device" }),
+    };
+    // A session relay alone is a system turn: background, like any relay. The person on the line is not.
+    expect(classifyRuntimeSessionStartLane("ravi-voice", { ...voiceTurn, _voiceTurn: undefined })).toBe("background");
+    expect(classifyRuntimeSessionStartLane("ravi-voice", voiceTurn)).toBe("interactive");
+    // The field opens the interactive lane to nothing else.
+    const bootstrap = buildChannelTurnOrigin("session.bootstrap", {
+      type: "automation" as const,
+      id: "channels:session.bootstrap",
+    });
+    expect(classifyRuntimeSessionStartLane("ravi-voice", { ...voiceTurn, _turnOrigin: bootstrap })).toBe("background");
+    expect(classifyRuntimeSessionStartLane("ravi-voice", { ...voiceTurn, _turnOrigin: undefined, _cron: true })).toBe(
+      "background",
+    );
+    expect(classifyRuntimeSessionStartLane("task-123-work", voiceTurn)).toBe("background");
+    expect(classifyRuntimeSessionStartLane("obs:abc123:proactive-followup", voiceTurn)).toBe("background");
+    expect(
+      classifyRuntimeSessionStartLane("ravi-voice", { ...voiceTurn, _voiceTurn: { callId: "", turnId: "vt_1" } }),
     ).toBe("background");
   });
 

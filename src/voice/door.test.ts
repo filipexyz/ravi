@@ -26,6 +26,7 @@ import {
   listVoiceCalls,
   insertVoiceDevice,
   markVoiceDeviceRevoked,
+  sessionHasLiveVoiceCall,
 } from "./store.js";
 import { emptyVoiceUsage, type VoiceCall, type VoiceMode, voiceSubjects } from "./types.js";
 
@@ -859,6 +860,274 @@ describe("voice door", () => {
     expect(getVoiceCall(live.id)?.endedReason).toBe("daemon_restart");
     expect(getVoiceCall(push.id)?.state).toBe("active");
     expect(listVoiceTurns(push.id)[0]?.state).toBe("failed");
+  });
+
+  it("asks admission for the interactive lane: a person is waiting on the line", async () => {
+    const { door, prompts } = harness();
+    const call = makeCall("push");
+    await door.handleControl({
+      op: "utterance",
+      callId: call.id,
+      turnId: "vt_lane",
+      text: "manda o resumo",
+      speaker: { kind: "operator", id: "operator" },
+    });
+    await until(() => prompts.length === 1, "prompt");
+    expect(prompts[0]?.payload._voiceTurn).toEqual({ callId: call.id, turnId: "vt_lane" });
+  });
+
+  it("knows which sessions have a person on the line, so the runtime keeps them up between turns", () => {
+    const call = makeCall("live");
+    expect(sessionHasLiveVoiceCall("main")).toBe(true);
+    expect(sessionHasLiveVoiceCall("other")).toBe(false);
+    updateVoiceCall(call.id, { state: "ended", endedReason: "ended", endedAt: Date.now() });
+    expect(sessionHasLiveVoiceCall("main")).toBe(false);
+  });
+
+  it.each([
+    ["push", "active", true],
+    ["handsfree", "active", true],
+    ["mock", "active", false],
+    ["live", "starting", false],
+    ["live", "ending", false],
+  ] as const)("a %s call that is %s holds the session: %s", (mode, state, held) => {
+    makeCall(mode, { state });
+    expect(sessionHasLiveVoiceCall("main")).toBe(held);
+  });
+
+  it("live: a turn the session has no room to start yet is said once, then answered when it starts", async () => {
+    const frames: Array<{ kind: string; text: string; id: string | null }> = [];
+    let handlers: any = null;
+    const hub = new Hub();
+    const history = [{ id: 1, role: "user", content: "old" }];
+    const door = new VoiceDoorService({
+      subscribe: hub.subscribe as VoiceDoorDeps["subscribe"],
+      emit: hub.emit,
+      publishPrompt: async (sessionName, payload) => {
+        setTimeout(async () => {
+          const topic = `ravi.session.${sessionName}.runtime`;
+          const mine = { _correlationId: payload._correlationId };
+          // No room in the pool: admission refuses, retries, keeps the prompt and starts it later.
+          await hub.emit(topic, { type: "dispatch.start_retry", reason: "interactive_reserved_capacity", ...mine });
+          await hub.emit(topic, { type: "dispatch.start_retry", reason: "interactive_reserved_capacity", ...mine });
+          await hub.emit(topic, {
+            type: "dispatch.start_rejected",
+            reason: "interactive_reserved_capacity",
+            retainedBy: "inbox",
+            ...mine,
+          });
+          // Another turn's refusal is not this one's.
+          await hub.emit(topic, { type: "dispatch.start_retry", reason: "other", _correlationId: "vt_someone_else" });
+          await tick();
+          const own = { _correlationIds: [payload._correlationId] };
+          await hub.emit(topic, { type: "turn.started", ...own });
+          history.push({ id: 2, role: "assistant", content: "🔊 A reunião é às três." });
+          await hub.emit(topic, { type: "turn.complete", ...own });
+        }, 5);
+      },
+      readHistory: () => history,
+      env: { RAVI_VOICE_OPENAI_API_KEY: "k" },
+      createSideband: (input) => {
+        handlers = input.handlers;
+        return {
+          connect: () => {},
+          commentary: (text, id) => frames.push({ kind: "commentary", text, id }),
+          thinking: (text, id) => frames.push({ kind: "thinking", text, id }),
+          close: () => {},
+        };
+      },
+      closeLiveProviderSession: async () => {},
+      transcriptWaitMs: 100,
+    });
+    const call = makeCall("live", { state: "starting" });
+    await door.handleControl({ op: "live-attach", callId: call.id, providerSessionId: "ls_1" });
+    handlers.onDelegation({ delegationId: "d1", text: "que horas é a reunião?" });
+    await until(() => frames.filter((frame) => frame.kind === "commentary").length === 2, "delay and answer");
+
+    const said = frames.filter((frame) => frame.kind === "commentary");
+    expect(said[0]?.id).toBe("d1");
+    expect(said[0]?.text).toContain("sem vaga");
+    expect(said[1]).toEqual({ kind: "commentary", text: "A reunião é às três.", id: "d1" });
+    const delays = listVoiceEvents(call.id).filter(
+      (event) => event.type === "error" && event.data.code === "VOICE_TURN_DELAYED",
+    );
+    expect(delays).toHaveLength(1);
+    expect(delays[0]?.data.reason).toBe("interactive_reserved_capacity");
+    expect(listVoiceTurns(call.id)[0]?.state).toBe("done");
+  });
+
+  describe("a turn the session has no room to start", () => {
+    type Emit = (event: Record<string, unknown>) => Promise<void>;
+    /** A push-to-talk door whose session runs `script` for the prompt it receives (`own` = this turn's ids). */
+    function delayedPushDoor(script: (emit: Emit, own: Record<string, unknown>, callId: string) => Promise<void>) {
+      const hub = new Hub();
+      const history = [{ id: 1, role: "user", content: "old" }];
+      let callId = "";
+      const door = new VoiceDoorService({
+        subscribe: hub.subscribe as VoiceDoorDeps["subscribe"],
+        emit: hub.emit,
+        publishPrompt: async (sessionName, payload) => {
+          setTimeout(async () => {
+            const emit: Emit = (event) => hub.emit(`ravi.session.${sessionName}.runtime`, event);
+            await script(emit, { _correlationIds: [payload._correlationId] }, callId);
+            history.push({ id: 2, role: "assistant", content: "🔊 Pronto." });
+            await emit({ type: "turn.complete", _correlationIds: [payload._correlationId] });
+          }, 5);
+        },
+        readHistory: () => history,
+        clipEngines: {
+          push: {
+            transcribe: async () => ({ text: "", durationSec: 0, provider: "test" }),
+            synthesize: async ({ text }) => ({
+              bytes: new Uint8Array([1]),
+              mime: "audio/mpeg",
+              characters: text.length,
+              costUsd: 0,
+              durationSec: 1,
+            }),
+          },
+          mock: {
+            transcribe: async () => ({ text: "", durationSec: 0, provider: "mock" }),
+            synthesize: async () => null,
+          },
+        },
+        transcriptWaitMs: 100,
+        sleep: (ms) => new Promise((resolve) => setTimeout(resolve, Math.min(ms, 5))),
+      });
+      const call = makeCall("push");
+      callId = call.id;
+      const run = async () => {
+        await door.handleControl({
+          op: "utterance",
+          callId: call.id,
+          turnId: "vt_delay",
+          text: "manda o resumo",
+          speaker: { kind: "operator", id: "operator" },
+        });
+        await until(() => listVoiceTurns(call.id)[0]?.state === "done", "turn done");
+        return listVoiceEvents(call.id);
+      };
+      return { call, run };
+    }
+    const delayEvents = (events: Array<{ type: string; data: Record<string, unknown> }>) =>
+      events.filter((event) => event.type === "error" && event.data.code === "VOICE_TURN_DELAYED");
+
+    it("push-to-talk gets the event once and nothing spoken about it", async () => {
+      const { run } = delayedPushDoor(async (emit) => {
+        const mine = { _correlationId: "vt_delay" };
+        await emit({ type: "dispatch.start_retry", reason: "interactive_reserved_capacity", ...mine });
+        await emit({
+          type: "dispatch.start_rejected",
+          reason: "interactive_reserved_capacity",
+          retainedBy: "inbox",
+          ...mine,
+        });
+      });
+      const events = await run();
+      expect(delayEvents(events)).toHaveLength(1);
+      expect(events.some((event) => JSON.stringify(event.data).includes("sem vaga"))).toBe(false);
+    });
+
+    it("a retry alone, before any rejection, is already said once", async () => {
+      const { run } = delayedPushDoor(async (emit) => {
+        await emit({
+          type: "dispatch.start_retry",
+          reason: "interactive_reserved_capacity",
+          _correlationId: "vt_delay",
+        });
+      });
+      expect(delayEvents(await run())).toHaveLength(1);
+    });
+
+    it.each([
+      ["inbox", { reason: "interactive_reserved_capacity", retainedBy: "inbox" }],
+      ["decision", { reason: "interactive_reserved_capacity", retainedBy: "decision" }],
+      ["an inbox item it already has", { reason: "retained_in_inbox" }],
+    ])("a rejection that kept the turn (%s) is said once, with no retry before it", async (_name, shape) => {
+      const { run } = delayedPushDoor(async (emit) => {
+        await emit({ type: "dispatch.start_rejected", ...shape, _correlationId: "vt_delay" });
+      });
+      expect(delayEvents(await run())).toHaveLength(1);
+    });
+
+    it.each([
+      ["dispatch_failed", { reason: "dispatch_failed" }],
+      ["invalid_bootstrap", { reason: "invalid_bootstrap" }],
+    ])("a rejection that keeps nothing (%s) promises no answer", async (_name, shape) => {
+      const { run } = delayedPushDoor(async (emit) => {
+        await emit({ type: "dispatch.start_rejected", ...shape, _correlationId: "vt_delay" });
+      });
+      const events = await run();
+      expect(delayEvents(events)).toHaveLength(0);
+      expect(events.some((event) => JSON.stringify(event.data).includes("sem vaga"))).toBe(false);
+    });
+
+    it("another turn's refusal says nothing to this one", async () => {
+      const { run } = delayedPushDoor(async (emit) => {
+        await emit({ type: "dispatch.start_retry", reason: "other", _correlationId: "vt_someone_else" });
+        await emit({ type: "dispatch.start_rejected", reason: "other" });
+      });
+      expect(delayEvents(await run())).toHaveLength(0);
+    });
+
+    it("a refusal that arrives after the turn started says nothing", async () => {
+      const { run } = delayedPushDoor(async (emit, own) => {
+        await emit({ type: "turn.started", ...own });
+        await emit({ type: "dispatch.start_retry", reason: "late", _correlationId: "vt_delay" });
+      });
+      expect(delayEvents(await run())).toHaveLength(0);
+    });
+
+    it("a refusal after the person hung up says nothing", async () => {
+      const { run, call } = delayedPushDoor(async (emit) => {
+        updateVoiceCall(call.id, { state: "ended", endedReason: "ended", endedAt: Date.now() });
+        await emit({ type: "dispatch.start_retry", reason: "late", _correlationId: "vt_delay" });
+      });
+      await run().catch(() => {});
+      expect(delayEvents(listVoiceEvents(call.id))).toHaveLength(0);
+    });
+  });
+
+  it("live: a refusal after the person hung up is not spoken", async () => {
+    const frames: Array<{ kind: string; text: string; id: string | null }> = [];
+    let handlers: any = null;
+    const hub = new Hub();
+    let callId = "";
+    const door = new VoiceDoorService({
+      subscribe: hub.subscribe as VoiceDoorDeps["subscribe"],
+      emit: hub.emit,
+      publishPrompt: async (sessionName, payload) => {
+        setTimeout(async () => {
+          updateVoiceCall(callId, { state: "ended", endedReason: "ended", endedAt: Date.now() });
+          await hub.emit(`ravi.session.${sessionName}.runtime`, {
+            type: "dispatch.start_retry",
+            reason: "interactive_reserved_capacity",
+            _correlationId: payload._correlationId,
+          });
+        }, 5);
+      },
+      readHistory: () => [{ id: 1, role: "user", content: "old" }],
+      env: { RAVI_VOICE_OPENAI_API_KEY: "k" },
+      createSideband: (input) => {
+        handlers = input.handlers;
+        return {
+          connect: () => {},
+          commentary: (text, id) => frames.push({ kind: "commentary", text, id }),
+          thinking: (text, id) => frames.push({ kind: "thinking", text, id }),
+          close: () => {},
+        };
+      },
+      closeLiveProviderSession: async () => {},
+      transcriptWaitMs: 100,
+    });
+    const call = makeCall("live", { state: "starting" });
+    callId = call.id;
+    await door.handleControl({ op: "live-attach", callId: call.id, providerSessionId: "ls_1" });
+    handlers.onDelegation({ delegationId: "d1", text: "que horas é a reunião?" });
+    await until(() => getVoiceCall(call.id)?.state === "ended", "hang-up");
+    await tick();
+    await tick();
+    expect(frames.filter((frame) => frame.text.includes("sem vaga"))).toHaveLength(0);
   });
 
   it("live delegations become turns and results go back as commentary", async () => {

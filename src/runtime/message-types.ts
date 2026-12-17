@@ -450,6 +450,14 @@ export interface PromptMessage {
    * a channel `session.bootstrap` ignore this flag.
    */
   _interactiveStart?: boolean;
+  /**
+   * A person speaking in a live voice call (`src/voice/door.ts`). They wait for the answer as it
+   * happens, so pool admission puts the turn on the interactive lane like a person's chat message,
+   * and the start is not left to the background limit. Turn provenance stays the session relay that
+   * carries it (the paired person's key): presence, thread and approval rules are unchanged. Only a
+   * session-relay `send` origin is honoured; any other prompt ignores this field.
+   */
+  _voiceTurn?: { callId: string; turnId: string };
 }
 
 export type RuntimeLaunchPrompt = PromptMessage;

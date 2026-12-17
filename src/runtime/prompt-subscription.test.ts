@@ -127,6 +127,7 @@ describe("RuntimePromptSubscription", () => {
   it.each([false, true])("retries capacity only before handoff, exhausted=%s", async (exhausted) => {
     const prompt = {
       prompt: "original",
+      _correlationId: "vt_waiting",
       source: { channel: "slack", accountId: "slack", chatId: "C123", threadId: "123.456" },
     };
     const message = makePromptMessage("ravi.session.child.prompt", prompt);
@@ -161,6 +162,11 @@ describe("RuntimePromptSubscription", () => {
     const retries = emitCalls.filter((call) => call.payload.type === "dispatch.start_retry");
     expect(retries.map((call) => call.payload.retryDelayMs)).toEqual([1, 5]);
     expect(retries.every((call) => call.payload.providerHandoff === false)).toBe(true);
+    // Whoever waits on this turn without a chat (a voice call) finds its own delay by the id it sent.
+    expect(retries.every((call) => call.payload._correlationId === "vt_waiting")).toBe(true);
+    const rejected = emitCalls.filter((call) => call.payload.type === "dispatch.start_rejected");
+    expect(rejected).toHaveLength(exhausted ? 1 : 0);
+    expect(rejected.every((call) => call.payload._correlationId === "vt_waiting")).toBe(true);
     expect(listLocalInboxItems()).toHaveLength(exhausted ? 1 : 0);
     const notice = emitCalls.find((call) => call.topic === "ravi.session.child.response");
     if (exhausted) expect(notice?.payload.response).toContain("pedido foi salvo");
@@ -169,6 +175,38 @@ describe("RuntimePromptSubscription", () => {
       await (subscription as any).dispatchPrompt("child", prompt, message);
       expect(handlePrompt).toHaveBeenCalledTimes(3);
     }
+  });
+
+  it("a prompt without a correlation id emits retry and rejection events without one", async () => {
+    const prompt = { prompt: "chat message" };
+    const message = makePromptMessage("ravi.session.child.prompt", prompt);
+    const handlePrompt = mock(async () => {
+      throw new RuntimeStartCapacityError({
+        lane: "interactive",
+        reason: "concurrency_limit",
+        active: 1,
+        reserved: 0,
+        max: 1,
+        backgroundLimit: 0,
+        queuePosition: null,
+        occupants: [],
+        largestConsumer: null,
+      });
+    });
+    const subscription = new RuntimePromptSubscription({
+      isRunning: () => true,
+      canAcceptPrompt: () => true,
+      getStreamingSessionCount: () => 1,
+      markConsumerReady: () => {},
+      handlePrompt,
+      startCapacityRetryDelaysMs: [1],
+    });
+    await (subscription as any).dispatchPrompt("child", prompt, message);
+    const events = emitCalls.filter(
+      (call) => call.payload.type === "dispatch.start_retry" || call.payload.type === "dispatch.start_rejected",
+    );
+    expect(events.length).toBeGreaterThan(1);
+    expect(events.every((call) => !("_correlationId" in call.payload))).toBe(true);
   });
 
   it("stops retrying a capacity refusal when the owner pauses before the next attempt", async () => {
