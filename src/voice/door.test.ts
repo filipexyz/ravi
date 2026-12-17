@@ -26,7 +26,7 @@ import {
   listVoiceCalls,
   insertVoiceDevice,
   markVoiceDeviceRevoked,
-  sessionHasOpenVoiceCall,
+  sessionHasLiveVoiceCall,
 } from "./store.js";
 import { emptyVoiceUsage, type VoiceCall, type VoiceMode, voiceSubjects } from "./types.js";
 
@@ -876,12 +876,23 @@ describe("voice door", () => {
     expect(prompts[0]?.payload._voiceTurn).toEqual({ callId: call.id, turnId: "vt_lane" });
   });
 
-  it("knows which sessions have a call open, so the runtime keeps them up between turns", () => {
+  it("knows which sessions have a person on the line, so the runtime keeps them up between turns", () => {
     const call = makeCall("live");
-    expect(sessionHasOpenVoiceCall("main")).toBe(true);
-    expect(sessionHasOpenVoiceCall("other")).toBe(false);
+    expect(sessionHasLiveVoiceCall("main")).toBe(true);
+    expect(sessionHasLiveVoiceCall("other")).toBe(false);
     updateVoiceCall(call.id, { state: "ended", endedReason: "ended", endedAt: Date.now() });
-    expect(sessionHasOpenVoiceCall("main")).toBe(false);
+    expect(sessionHasLiveVoiceCall("main")).toBe(false);
+  });
+
+  it.each([
+    ["push", "active", true],
+    ["handsfree", "active", true],
+    ["mock", "active", false],
+    ["live", "starting", false],
+    ["live", "ending", false],
+  ] as const)("a %s call that is %s holds the session: %s", (mode, state, held) => {
+    makeCall(mode, { state });
+    expect(sessionHasLiveVoiceCall("main")).toBe(held);
   });
 
   it("live: a turn the session has no room to start yet is said once, then answered when it starts", async () => {
@@ -899,7 +910,12 @@ describe("voice door", () => {
           // No room in the pool: admission refuses, retries, keeps the prompt and starts it later.
           await hub.emit(topic, { type: "dispatch.start_retry", reason: "interactive_reserved_capacity", ...mine });
           await hub.emit(topic, { type: "dispatch.start_retry", reason: "interactive_reserved_capacity", ...mine });
-          await hub.emit(topic, { type: "dispatch.start_rejected", reason: "interactive_reserved_capacity", ...mine });
+          await hub.emit(topic, {
+            type: "dispatch.start_rejected",
+            reason: "interactive_reserved_capacity",
+            retainedBy: "inbox",
+            ...mine,
+          });
           // Another turn's refusal is not this one's.
           await hub.emit(topic, { type: "dispatch.start_retry", reason: "other", _correlationId: "vt_someone_else" });
           await tick();
@@ -1000,7 +1016,12 @@ describe("voice door", () => {
       const { run } = delayedPushDoor(async (emit) => {
         const mine = { _correlationId: "vt_delay" };
         await emit({ type: "dispatch.start_retry", reason: "interactive_reserved_capacity", ...mine });
-        await emit({ type: "dispatch.start_rejected", reason: "interactive_reserved_capacity", ...mine });
+        await emit({
+          type: "dispatch.start_rejected",
+          reason: "interactive_reserved_capacity",
+          retainedBy: "inbox",
+          ...mine,
+        });
       });
       const events = await run();
       expect(delayEvents(events)).toHaveLength(1);
@@ -1016,6 +1037,29 @@ describe("voice door", () => {
         });
       });
       expect(delayEvents(await run())).toHaveLength(1);
+    });
+
+    it.each([
+      ["inbox", { reason: "interactive_reserved_capacity", retainedBy: "inbox" }],
+      ["decision", { reason: "interactive_reserved_capacity", retainedBy: "decision" }],
+      ["an inbox item it already has", { reason: "retained_in_inbox" }],
+    ])("a rejection that kept the turn (%s) is said once, with no retry before it", async (_name, shape) => {
+      const { run } = delayedPushDoor(async (emit) => {
+        await emit({ type: "dispatch.start_rejected", ...shape, _correlationId: "vt_delay" });
+      });
+      expect(delayEvents(await run())).toHaveLength(1);
+    });
+
+    it.each([
+      ["dispatch_failed", { reason: "dispatch_failed" }],
+      ["invalid_bootstrap", { reason: "invalid_bootstrap" }],
+    ])("a rejection that keeps nothing (%s) promises no answer", async (_name, shape) => {
+      const { run } = delayedPushDoor(async (emit) => {
+        await emit({ type: "dispatch.start_rejected", ...shape, _correlationId: "vt_delay" });
+      });
+      const events = await run();
+      expect(delayEvents(events)).toHaveLength(0);
+      expect(events.some((event) => JSON.stringify(event.data).includes("sem vaga"))).toBe(false);
     });
 
     it("another turn's refusal says nothing to this one", async () => {

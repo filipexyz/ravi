@@ -412,19 +412,20 @@ export function endOpenVoiceCall(id: string, endedReason: string, now = Date.now
   );
 }
 
-/** Active call for one (session, speaker): the spec allows one. */
 /**
- * A call on this session that has not ended: someone may be on the line with it right now. The
- * runtime keeps such a session's process up while it is idle between turns (see
- * `RuntimeSessionDispatcherOptions.isRuntimeSessionHeld`).
+ * A person may be on the line with this session right now: an `active` call on a real engine. The runtime
+ * keeps such a session's process up while it is idle between turns (see
+ * `RuntimeSessionDispatcherOptions.isRuntimeSessionHeld`). A `mock` call costs nothing and speaks to no one,
+ * and a call still `starting` has not connected, so neither holds a runtime slot.
  */
-export function sessionHasOpenVoiceCall(sessionName: string): boolean {
+export function sessionHasLiveVoiceCall(sessionName: string): boolean {
   const row = store()
-    .prepare("SELECT 1 AS open FROM voice_calls WHERE session_name = ? AND state != 'ended' LIMIT 1")
+    .prepare("SELECT 1 AS live FROM voice_calls WHERE session_name = ? AND state = 'active' AND mode != 'mock' LIMIT 1")
     .get(sessionName);
   return Boolean(row);
 }
 
+/** Active call for one (session, speaker): the spec allows one. */
 export function findActiveVoiceCall(sessionKey: string, speakerId: string): VoiceCall | null {
   return listVoiceCalls({ activeOnly: true, sessionKey, speakerId, limit: 1 })[0] ?? null;
 }

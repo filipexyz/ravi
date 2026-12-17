@@ -71,6 +71,9 @@
 - Background/task starts respect reserved interactive capacity; interactive starts may use that reserved capacity.
 - A group-create introduction (`session.bootstrap` + `_interactiveStart`) is admitted as interactive. It MUST NOT sit in `deferredBootstraps`. When the pool is full it is a pending interactive start, not a silent deferral.
 - The same introduction still claims a free interactive slot while a background `session.bootstrap` (no `_interactiveStart`) stays queued behind reserved interactive capacity.
+- A voice-call turn (`_voiceTurn` with a non-empty `callId` on a session-relay `send` origin) is classified `interactive`; the same field with an empty `callId`, a non-`send` action or another producer stays `background` (`session-pool.test.ts`; dropping the origin check, or accepting an empty `callId`, fails it).
+- A session for which `isRuntimeSessionHeld` is true is not reclaimed for pool pressure and does not expire on the idle TTL; a check that throws holds nothing (`session-dispatcher.test.ts`; dropping the hold from either path fails it). The same session with an active credential-quota window is still retired on the next ordinary message (`credential-wait-dispatcher.test.ts`, `held on a call`; routing the quota path through the held check fails it).
+- `dispatch.start_retry` and `dispatch.start_rejected` carry `_correlationId` of the prompt (`prompt-subscription.test.ts`; dropping it from either event fails it).
 - Explicit `_deferRuntimeStart` still stashes until a later interactive turn. `whatsapp group create` MUST NOT set it.
 - Ambiguous recovery keeps its delivery id and does not batch later fresh prompt atoms into the replay.
 

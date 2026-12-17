@@ -1803,7 +1803,7 @@ export class RuntimeSessionDispatcher {
         sessionEntry.agentId !== live.agentId ||
         live.agentId !== agent.id ||
         live.queryHandle.provider !== requestedProvider ||
-        !this.isReclaimableForStart(sessionName, live) ||
+        !this.isIdleHandle(sessionName, live) ||
         live.pendingAbort ||
         live.currentTurnPendingIds?.length ||
         live.currentCrashRecoveryAttemptId ||
@@ -2953,11 +2953,13 @@ export class RuntimeSessionDispatcher {
     }
   }
 
-  private isReclaimableForStart(sessionName: string, session: RuntimeHostStreamingSession): boolean {
+  /**
+   * Idle enough to drop the handle. This is the shape both pool reclaim and
+   * the rejected-account retirement share; the call hold is not part of it.
+   */
+  private isIdleHandle(sessionName: string, session: RuntimeHostStreamingSession): boolean {
     return (
       !isRuntimeSessionServing(session) &&
-      // Someone is on a live call with it: idle between turns is not idle.
-      !this.isRuntimeSessionHeld(sessionName) &&
       // A provider-owned background task dies with the process; pool pressure
       // must not be the thing that loses its completion.
       !hasProcessBoundBackgroundWork(session) &&
@@ -2966,6 +2968,15 @@ export class RuntimeSessionDispatcher {
       !this.debounceStates.has(sessionName) &&
       !this.stashedMessages.get(sessionName)?.length
     );
+  }
+
+  /**
+   * Pool pressure may take this handle. A live call holds it: idle between
+   * turns is not idle. The hold does not apply to retiring a handle whose
+   * account was rejected, which replaces the handle for the same session.
+   */
+  private isReclaimableForStart(sessionName: string, session: RuntimeHostStreamingSession): boolean {
+    return this.isIdleHandle(sessionName, session) && !this.isRuntimeSessionHeld(sessionName);
   }
 
   private reclaimIdleSessionsForStart(sessionName: string, prompt: RuntimeLaunchPrompt): void {

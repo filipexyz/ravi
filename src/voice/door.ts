@@ -1040,11 +1040,16 @@ function round(value: number, digits = 2): number {
   return Math.round(value * factor) / factor;
 }
 
-/** The runtime's word that it could not start this turn's session yet (it retries, then keeps the turn). */
+/**
+ * The runtime's word that it could not start this turn's session yet and still holds the turn: a capacity retry,
+ * or a rejection that saved the turn (inbox, decision, or the inbox item it already has). Any other rejection
+ * (`dispatch_failed`, `invalid_bootstrap`) keeps nothing, so promising an answer would be false.
+ */
 function isAdmissionDelay(data: Record<string, unknown>, turnId: string): boolean {
-  return (
-    (data.type === "dispatch.start_retry" || data.type === "dispatch.start_rejected") && data._correlationId === turnId
-  );
+  if (data._correlationId !== turnId) return false;
+  if (data.type === "dispatch.start_retry") return true;
+  if (data.type !== "dispatch.start_rejected") return false;
+  return data.retainedBy === "inbox" || data.retainedBy === "decision" || data.reason === "retained_in_inbox";
 }
 
 function defaultSleep(ms: number): Promise<void> {

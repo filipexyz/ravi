@@ -3213,7 +3213,7 @@ describe("RaviBot streaming session lifecycle", () => {
 });
 
 describe("RaviBot live voice calls", () => {
-  it("holds the runtime of a session with a call that has not ended, and only that one's", async () => {
+  it("holds the runtime of a session with a live call, and only that one's", async () => {
     const { insertVoiceCall, updateVoiceCall } = await import("./voice/store.js");
     const { emptyVoiceUsage } = await import("./voice/types.js");
     const bot = createBot();

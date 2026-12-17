@@ -105,7 +105,9 @@ entered the session, and the feature spec `runtime/providers/realtime-voice` (ar
     `last_to`, and the reply is read from the transcript, not delivered to a chat;
   - `_approvalSource: { channel: "voice", accountId: "voice", chatId: <callId> }`, so approvals for
     the turn come back to the call;
-  - a `session-relay` turn origin built from the caller's context.
+  - a `session-relay` turn origin built from the caller's context;
+  - `_voiceTurn: { callId, turnId }`, which asks pool admission for the interactive lane (`runtime`
+    spec; the start is not left to the background limit).
 - The prompt carries a voice surface line asking the session to open its reply with one spoken line
   (`🔊 …`, 1-3 sentences, no markdown). The door speaks that line; when it is missing, it speaks the
   first sentences of the reply with markdown removed. The full text goes to the screen.
@@ -125,6 +127,16 @@ entered the session, and the feature spec `runtime/providers/realtime-voice` (ar
   `VOICE_TURN_TIMEOUT`.
 - Long turns: one acknowledgement, progress only from real session events (`work.state`,
   `work.tool`), completion announced by event.
+- When the session cannot start the turn yet and the runtime keeps it (`dispatch.start_retry`, or
+  `dispatch.start_rejected` with `retainedBy` `inbox` or `decision`, or reason `retained_in_inbox`,
+  matched by `_correlationId` = the turn id), the door emits one `VOICE_TURN_DELAYED` error event per
+  turn. A `live` call also speaks one line saying the request is queued. A rejection that keeps
+  nothing (`dispatch_failed`, `invalid_bootstrap`) says nothing, so the door never promises an answer
+  that will not come. Nothing is said after the turn started, after the call ended, or for another
+  turn's refusal (`door.test.ts`).
+- While a call is `active` on a real engine (`push`, `live`, `handsfree`), the daemon holds the
+  session's runtime between turns (no pool reclaim, no idle TTL). A `mock` call, a call still
+  `starting` and an `ending` call hold nothing (`door.test.ts`, `bot.runtime-guards.fixture.ts`).
 - A daemon restart ends `live` calls (the sideband cannot reconnect); `push` and `mock` calls survive
   because every state change is stored.
 
@@ -231,7 +243,7 @@ and resumes with `after`.
 | `turn.approval_requested` | `approvalId`, `version`, `digest`, `text` |
 | `turn.approval_resolved` | `approvalId`, `decision` (`approved`, `rejected` or `expired`, as the approval store committed it; the daemon publishes it even after `calls approve` stops waiting) |
 | `usage` | audio seconds in and out, characters spoken, estimated cost |
-| `error` | `code`, `message` |
+| `error` | `code`, `message`; `VOICE_TURN_DELAYED` carries `turnId` and, when known, the runtime's `reason` |
 
 ## Limits and money
 
