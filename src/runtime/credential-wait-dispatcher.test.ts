@@ -64,7 +64,7 @@ import {
   trackFailureRecovery,
   settleFailureRecovery,
 } from "./failure-notice.js";
-import { getOrCreateSession } from "../router/sessions.js";
+import { renameSessionName, getOrCreateSession } from "../router/sessions.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import * as hooks from "../apps/hooks/prompt-preamble.js";
 import { RuntimeCrashRecoveryCoordinator } from "./crash-recovery.js";
@@ -90,6 +90,16 @@ import * as sessionLauncher from "./session-launcher.js";
 import { startRuntimeSession } from "./session-launcher.js";
 import { RuntimeStartCapacityError } from "./start-admission.js";
 
+// Restart events name their destination agent (spec daemon/restart/crash-recovery).
+function restartWake(
+  input: Parameters<typeof buildDaemonRestartResumePrompt>[0] & {
+    mode: "continue" | "pending_only" | "verify_continue";
+  },
+) {
+  const wake = buildDaemonRestartResumePrompt(input);
+  wake._daemonRestartResume!.destinationAgentId = "main";
+  return wake;
+}
 const crashRecoveryStub = { acceptingDeliveries: true } as unknown as RuntimeCrashRecoveryCoordinator;
 const SESSION_KEY = "agent:main:main";
 const SOURCE = { channel: "slack", accountId: "ravi-slack", chatId: "C0CREDWAIT" };
@@ -683,6 +693,177 @@ describe("a session whose start finds the credential pool empty", () => {
     dispatcher.stopPoolReclaimer();
   });
 
+  it("expires only the current owner's held messages past the deadline and keeps another owner's held work silent", async () => {
+    const credentialId = exhaustedClaudeCredential();
+    let now = Date.now();
+    const dispatcher = new RuntimeSessionDispatcher({
+      instanceId: "test",
+      maxConcurrentSessions: 10,
+      interactiveReservedSessions: 0,
+      safeEmit: async (_topic, data) => {
+        runtimeEvents.push(data);
+      },
+      notifyRuntimeRecoveryExhausted: async () => {},
+      getConfigModel: () => "sonnet",
+      crashRecovery: crashRecoveryStub,
+      runtimeCredentialRecheckMs: 3_600_000,
+      now: () => now,
+    });
+    const expiryEvents: Array<Record<string, unknown>> = [];
+    (nats.emit as unknown as { mockImplementation: (fn: unknown) => void }).mockImplementation(
+      async (topic: string, data: Record<string, unknown>) => {
+        if (topic.endsWith(".response")) responses.push(data);
+        if (topic.endsWith(".runtime") && data.type === "dispatch.resume_expired") expiryEvents.push(data);
+      },
+    );
+    try {
+      await dispatcher.handlePromptImmediate("main", { prompt: "mine", source: SOURCE });
+      const held = dispatcher.stashedMessages.get("main")!;
+      expect(held).toHaveLength(1);
+      const ownReceipt = held[0]!.pendingId;
+      const queuedAt = held[0]!.queuedAt!;
+      const foreignSource = { ...SOURCE, chatId: "C0FOREIGN" };
+      // Synthetic atoms restored for another session key, and for another agent under the same key.
+      const foreign = {
+        ...createQueuedRuntimeUserMessage({ prompt: "foreign", source: foreignSource }),
+        queuedAt,
+        restoredFor: { sessionKey: "retired", agentId: "main" },
+      };
+      const otherAgent = {
+        ...createQueuedRuntimeUserMessage({ prompt: "other", source: foreignSource }),
+        queuedAt,
+        restoredFor: { sessionKey: SESSION_KEY, agentId: "other" },
+      };
+      held.push(foreign, otherAgent);
+
+      resetRuntimeCredentialHealth(credentialId);
+      now = queuedAt + 4 * 60 * 60_000 + 60_000;
+      const start = spyOn(dispatcher, "startStreamingSession").mockResolvedValue();
+      expect(await dispatcher.credentialWaiter.check("main")).toBe("released");
+
+      expect(start).not.toHaveBeenCalled();
+      expect(dispatcher.stashedMessages.get("main")).toEqual([foreign, otherAgent]);
+      expect(expiryEvents).toEqual([expect.objectContaining({ receipt: ownReceipt, cause: "credential" })]);
+      expect(responses.filter((r) => (r.target as { chatId?: string } | undefined)?.chatId === "C0FOREIGN")).toEqual(
+        [],
+      );
+    } finally {
+      dispatcher.stopPoolReclaimer();
+    }
+  });
+
+  for (const [label, offset, expires] of [
+    ["one minute before", -60_000, false],
+    ["exactly at", 0, true],
+    ["one minute after", 60_000, true],
+  ] as const) {
+    it(`B25 enforces the credential deadline ${label} the limit when the name returns to its owner after the wait was cancelled`, async () => {
+      const credentialId = exhaustedClaudeCredential();
+      let now = Date.now();
+      const dispatcher = new RuntimeSessionDispatcher({
+        instanceId: "test",
+        maxConcurrentSessions: 10,
+        interactiveReservedSessions: 0,
+        safeEmit: async (_topic, data) => {
+          runtimeEvents.push(data);
+        },
+        notifyRuntimeRecoveryExhausted: async () => {},
+        getConfigModel: () => "sonnet",
+        crashRecovery: crashRecoveryStub,
+        runtimeCredentialRecheckMs: 3_600_000,
+        now: () => now,
+      });
+      const expiryEvents: Array<Record<string, unknown>> = [];
+      (nats.emit as unknown as { mockImplementation: (fn: unknown) => void }).mockImplementation(
+        async (topic: string, data: Record<string, unknown>) => {
+          if (topic.endsWith(".response")) responses.push(data);
+          if (topic.endsWith(".runtime") && data.type === "dispatch.resume_expired") expiryEvents.push(data);
+        },
+      );
+      try {
+        await dispatcher.handlePromptImmediate("main", { prompt: "old", source: SOURCE });
+        const held = dispatcher.stashedMessages.get("main")!;
+        expect(held).toHaveLength(1);
+        expect(held[0]!.credentialHeld).toBe(true);
+        const oldReceipt = held[0]!.pendingId;
+        const queuedAt = held[0]!.queuedAt!;
+        const foreign = {
+          ...createQueuedRuntimeUserMessage({ prompt: "foreign", source: { ...SOURCE, chatId: "C0FOREIGN" } }),
+          queuedAt,
+          credentialHeld: true as const,
+          restoredFor: { sessionKey: "retired", agentId: "main" },
+        };
+        held.push(foreign);
+
+        // The name leaves its owner: the recheck cancels the wait and the held atoms stay.
+        renameSessionName(SESSION_KEY, "elsewhere");
+        expect(await dispatcher.credentialWaiter.check("main")).toBe("released");
+        expect(dispatcher.credentialWaiter.has("main")).toBe(false);
+        expect(dispatcher.stashedMessages.get("main")).toHaveLength(2);
+
+        // Later the same session takes the name back and a new request arrives with a usable credential.
+        now = queuedAt + 4 * 60 * 60_000 + offset;
+        renameSessionName(SESSION_KEY, "main");
+        resetRuntimeCredentialHealth(credentialId);
+        let atLaunch: Array<string | undefined> | undefined;
+        let launchedPrompt: string | undefined;
+        const start = spyOn(launcher, "startRuntimeSession").mockImplementation(async (options) => {
+          atLaunch = (options.stashedMessages.get("main") ?? []).map((m) => m.pendingId);
+          launchedPrompt = options.prompt.prompt;
+        });
+        await dispatcher.handlePromptImmediate("main", { prompt: "new", source: SOURCE });
+
+        expect(start).toHaveBeenCalledTimes(1);
+        expect(launchedPrompt).toContain("new");
+        expect(atLaunch).toEqual(expires ? [foreign.pendingId] : [oldReceipt, foreign.pendingId]);
+        expect(expiryEvents).toEqual(
+          expires ? [expect.objectContaining({ receipt: oldReceipt, cause: "credential" })] : [],
+        );
+        expect(responses.filter((r) => (r.target as { chatId?: string } | undefined)?.chatId === "C0FOREIGN")).toEqual(
+          [],
+        );
+      } finally {
+        dispatcher.stopPoolReclaimer();
+      }
+    });
+  }
+
+  it("keeps a cold restart replay's owner-bound atoms held when the start fails before the provider handoff", async () => {
+    const dispatcher = new RuntimeSessionDispatcher({
+      instanceId: "test",
+      maxConcurrentSessions: 10,
+      interactiveReservedSessions: 0,
+      safeEmit: async () => {},
+      notifyRuntimeRecoveryExhausted: async () => {},
+      getConfigModel: () => "sonnet",
+      crashRecovery: crashRecoveryStub,
+      runtimeCredentialRecheckMs: 3_600_000,
+    });
+    try {
+      const restored = {
+        ...createQueuedRuntimeUserMessage({ prompt: "restored input", source: SOURCE }),
+        restoredFor: { sessionKey: SESSION_KEY, agentId: "main" },
+      };
+      dispatcher.stashedMessages.set("main", [restored]);
+      // A non-credential failure before any input reaches the generator (for example an invalid model selector).
+      spyOn(runtimeRequestBuilder, "buildRuntimeStartRequest").mockRejectedValue(new Error("invalid model selector"));
+      await dispatcher.startStreamingSession("main", {
+        prompt: "resume",
+        _agentId: "main",
+        _resumeStashedMessages: true,
+        _daemonRestartResume: { restartEpoch: "update_test", sessionKey: SESSION_KEY, destinationAgentId: "main" },
+      });
+      expect(dispatcher.streamingSessions.has("main")).toBe(false);
+      expect(dispatcher.stashedMessages.get("main")?.map((m) => m.pendingId)).toEqual([restored.pendingId]);
+      expect(dispatcher.stashedMessages.get("main")?.[0]?.restoredFor).toEqual({
+        sessionKey: SESSION_KEY,
+        agentId: "main",
+      });
+    } finally {
+      dispatcher.stopPoolReclaimer();
+    }
+  });
+
   function heldDispatcher(
     bootstrapState?: () => "active" | "cancelled" | "retired",
     crashRecovery = crashRecoveryStub,
@@ -1113,6 +1294,111 @@ describe("a session whose start finds the credential pool empty", () => {
       expect(start).toHaveBeenCalledTimes(1);
       expect(start.mock.calls[0]![0].prompt.prompt).toBe("keep me");
       expect(dispatcher.stashedMessages.get("main")).toHaveLength(1);
+    } finally {
+      dispatcher.stopPoolReclaimer();
+    }
+  });
+
+  async function obsoleteReviewHold(sha: string) {
+    const id = exhaustedClaudeCredential();
+    const binding = {
+      requestId: reviewThreadKey({ repo: "o/r", pr: 1464, sha }),
+      childSessionKey: SESSION_KEY,
+      parentSessionKey: "parent",
+      eventType: "thread.created",
+    };
+    const dispatcher = reviewDispatcher({
+      readThread: () => ({
+        ...binding,
+        createdAt: 1,
+        status: "open",
+        initialPrompt: `Revisão independente: o/r #1464 @ ${sha.slice(0, 7)}\n- SHA a revisar: ${sha}`,
+      }),
+      requestIdForKey: (_, key) => key,
+      followedRepositories: () => new Set(["o/r"]),
+      // The pull request moved on: the held review is obsolete and leaves the stash.
+      readPull: async () => ({ state: "open", headSha: "f".repeat(40) }),
+    });
+    await dispatcher.handlePromptImmediate("main", {
+      prompt: "old review",
+      source: SOURCE,
+      _slackThreadLifecycle: binding,
+    });
+    expect(dispatcher.stashedMessages.get("main")).toHaveLength(1);
+    resetRuntimeCredentialHealth(id);
+    return dispatcher;
+  }
+
+  it("rebuilds the resumed start from the current owner's held atoms only after pruning a review", async () => {
+    const dispatcher = await obsoleteReviewHold("d".repeat(40));
+    try {
+      const foreignSource = { ...SOURCE, chatId: "C0FOREIGN" };
+      const foreign = {
+        ...createQueuedRuntimeUserMessage({ prompt: "foreign", source: foreignSource }),
+        restoredFor: { sessionKey: "retired", agentId: "main" },
+      };
+      dispatcher.stashedMessages
+        .get("main")!
+        .push(createQueuedRuntimeUserMessage({ prompt: "keep me", source: SOURCE }), foreign);
+      const start = spyOn(launcher, "startRuntimeSession").mockResolvedValue();
+      expect(await dispatcher.credentialWaiter.check("main")).toBe("resumed");
+      expect(start).toHaveBeenCalledTimes(1);
+      const launched = start.mock.calls[0]![0].prompt;
+      expect(launched.prompt).toBe("keep me");
+      expect(launched.source).toEqual(SOURCE);
+      expect(dispatcher.stashedMessages.get("main")?.map((m) => m.message.content)).toEqual(["keep me", "foreign"]);
+    } finally {
+      dispatcher.stopPoolReclaimer();
+    }
+  });
+
+  it("keeps a restart replay's destination and restart contract when a held review is pruned before launch", async () => {
+    const dispatcher = await obsoleteReviewHold("e".repeat(40));
+    try {
+      dispatcher.stashedMessages
+        .get("main")!
+        .push(createQueuedRuntimeUserMessage({ prompt: "keep me", source: SOURCE }));
+      const restart = { restartEpoch: "update_test", sessionKey: SESSION_KEY, destinationAgentId: "main" };
+      const start = spyOn(launcher, "startRuntimeSession").mockResolvedValue();
+      dispatcher.credentialWaiter.cancel("main");
+      await dispatcher.startStreamingSession("main", {
+        prompt: "resume",
+        _agentId: "main",
+        _resumeStashedMessages: true,
+        _daemonRestartResume: restart,
+      });
+      expect(start).toHaveBeenCalledTimes(1);
+      const launched = start.mock.calls[0]![0].prompt;
+      expect(launched.prompt).toBe("keep me");
+      expect(launched._agentId).toBe("main");
+      expect(launched._daemonRestartResume).toEqual(restart);
+      expect(launched._resumeStashedMessages).toBe(true);
+    } finally {
+      dispatcher.stopPoolReclaimer();
+    }
+  });
+
+  it("N5 ends a restart replay whose only held atom was an obsolete review without launching or keeping it", async () => {
+    const dispatcher = await obsoleteReviewHold("9".repeat(40));
+    try {
+      const foreign = {
+        ...createQueuedRuntimeUserMessage({ prompt: "foreign", source: { ...SOURCE, chatId: "C0FOREIGN" } }),
+        restoredFor: { sessionKey: "retired", agentId: "main" },
+      };
+      dispatcher.stashedMessages.get("main")!.push(foreign);
+      const start = spyOn(launcher, "startRuntimeSession").mockResolvedValue();
+      dispatcher.credentialWaiter.cancel("main");
+      await dispatcher.startStreamingSession("main", {
+        prompt: "resume",
+        _agentId: "main",
+        _resumeStashedMessages: true,
+        _daemonRestartResume: { restartEpoch: "update_test", sessionKey: SESSION_KEY, destinationAgentId: "main" },
+      });
+      // The owner's work was the obsolete review, already closed by reconciliation: nothing runs,
+      // the other owner's atom stays held for it, and the slot is released.
+      expect(start).not.toHaveBeenCalled();
+      expect(dispatcher.stashedMessages.get("main")).toEqual([foreign]);
+      expect(dispatcher.getRuntimeSessionPoolSnapshot().pendingStarts).toBe(0);
     } finally {
       dispatcher.stopPoolReclaimer();
     }
@@ -1750,7 +2036,7 @@ describe("a session whose start finds the credential pool empty", () => {
         pendingMessages: [],
       });
       const wake = {
-        ...buildDaemonRestartResumePrompt({
+        ...restartWake({
           restartEpoch,
           sessionKey: SESSION_KEY,
           reason: "test",
@@ -1933,6 +2219,8 @@ describe("a session whose start finds the credential pool empty", () => {
               reason: "test",
               verdict,
             });
+            // The boot publisher names the destination agent (restart-boot).
+            if (wake?._daemonRestartResume) wake._daemonRestartResume.destinationAgentId = "main";
             if (mode === "claimed") await send();
             if (mode === "failed") return classifyOrphanedRestartPublishFailure(new Error("refused"));
             if (mode === "uncertain" || mode === "connect" || mode === "budget" || mode === "infrastructure") {
@@ -2070,7 +2358,7 @@ describe("a session whose start finds the credential pool empty", () => {
       mode === "verify_continue" ? dbCreateTask({ title: "Interrupted", instructions: "Finish" }).task : undefined;
     if (task) dbDispatchTask(task.id, assignment);
     const wake = {
-      ...buildDaemonRestartResumePrompt({
+      ...restartWake({
         restartEpoch,
         sessionKey: SESSION_KEY,
         reason: "test",
@@ -2299,7 +2587,7 @@ describe("a session whose start finds the credential pool empty", () => {
   it("keeps only the unaccepted suffix when task release fails after the first start", async () => {
     const dispatcher = heldDispatcher();
     const queued = ["first", "second"].map((text) => {
-      const wake = buildDaemonRestartResumePrompt({
+      const wake = restartWake({
         restartEpoch: text,
         sessionKey: SESSION_KEY,
         reason: "test",
@@ -2374,7 +2662,7 @@ describe("a session whose start finds the credential pool empty", () => {
         lastActivityAt: now,
         pendingMessages,
       });
-      const wake = buildDaemonRestartResumePrompt({
+      const wake = restartWake({
         restartEpoch,
         sessionKey: SESSION_KEY,
         reason: "test",
@@ -2488,7 +2776,7 @@ describe("a session whose start finds the credential pool empty", () => {
       lastActivityAt: now,
       pendingMessages: [successor],
     });
-    const wake = buildDaemonRestartResumePrompt({
+    const wake = restartWake({
       restartEpoch,
       sessionKey: SESSION_KEY,
       reason: "test",
@@ -2570,7 +2858,7 @@ describe("a session whose start finds the credential pool empty", () => {
     });
     try {
       const original = {
-        ...buildDaemonRestartResumePrompt({
+        ...restartWake({
           restartEpoch: "first",
           sessionKey: SESSION_KEY,
           reason: "first",
@@ -2656,7 +2944,7 @@ describe("a session whose start finds the credential pool empty", () => {
                 expect(attemptId).toBe("interrupted-verification");
                 return { kind: "notice", attempt: { attemptId } as never, fenceReason: "resume_loop" };
               },
-              publish: async (_name, payload, options) => {
+              publish: async (_name, payload, _reason, options) => {
                 if (withSuccessor && payload._daemonRestartResume?.noticeOnly) {
                   noticeIds.push(options?.messageId);
                   if (retryNotice && noticeIds.length <= 2) throw new Error("notice connection refused");
@@ -2669,7 +2957,10 @@ describe("a session whose start finds the credential pool empty", () => {
                   if (options?.messageId) accepted.add(options.messageId);
                   published.push(payload);
                   // The consumer can already finish before the publisher sees the timeout.
-                  await second.handlePrompt("main", payload);
+                  await second.handlePrompt("main", {
+                    ...payload,
+                    _daemonRestartResume: { ...payload._daemonRestartResume!, destinationAgentId: "main" },
+                  });
                   if (!payload._daemonRestartResume?.pendingOnly) return;
                   for (const _message of published) {
                     pulls.push(String((await generator.next()).value?.message.content));
@@ -2719,7 +3010,12 @@ describe("a session whose start finds the credential pool empty", () => {
           expect((await generator.next()).done).toBe(true);
           return;
         }
-        for (const payload of published) await second.handlePrompt("main", payload);
+        // The boot publisher names the destination agent (restart-boot); this harness publishes raw.
+        for (const payload of published)
+          await second.handlePrompt("main", {
+            ...payload,
+            _daemonRestartResume: { ...payload._daemonRestartResume!, destinationAgentId: "main" },
+          });
         const expected = published.map((payload) =>
           payload._daemonRestartResume?.noticeOnly ? payload.prompt : "independent successor",
         );
@@ -2734,7 +3030,7 @@ describe("a session whose start finds the credential pool empty", () => {
         expect(session.pendingMessages).toHaveLength(0);
         return;
       }
-      const wake = buildDaemonRestartResumePrompt({
+      const wake = restartWake({
         restartEpoch: "second",
         sessionKey: SESSION_KEY,
         reason: "second",
@@ -3019,7 +3315,7 @@ describe("a session whose start finds the credential pool empty", () => {
         if (mode === "archive first") markLocalInboxItem(one, "archived");
         if (mode === "dismiss second") markLocalInboxItem(two, "dismissed");
         closed = mode === "close";
-        const wake = buildDaemonRestartResumePrompt({
+        const wake = restartWake({
           restartEpoch,
           sessionKey: SESSION_KEY,
           reason: "test",
@@ -3321,7 +3617,7 @@ describe("a session whose start finds the credential pool empty", () => {
           expect((await generator.next()).done).toBe(true);
         });
         if (restart) {
-          const wake = buildDaemonRestartResumePrompt({
+          const wake = restartWake({
             restartEpoch,
             reason: "test",
             sessionKey: SESSION_KEY,
@@ -3421,6 +3717,132 @@ describe("start failure without a credential hold", () => {
 });
 
 describe("startRuntimeSession with an empty credential pool", () => {
+  it("B24 resumes only the matching credential queue while preserving another owner under the same name", async () => {
+    const own = {
+      ...createQueuedRuntimeUserMessage({ prompt: "owned", source: SOURCE }),
+      restoredFor: { sessionKey: SESSION_KEY, agentId: "main" },
+    };
+    const foreign = {
+      ...createQueuedRuntimeUserMessage({ prompt: "foreign", source: SOURCE }),
+      restoredFor: { sessionKey: "retired", agentId: "main" },
+    };
+    const otherAgent = {
+      ...createQueuedRuntimeUserMessage({ prompt: "other", source: SOURCE }),
+      restoredFor: { sessionKey: SESSION_KEY, agentId: "other" },
+    };
+    const stash = new Map<string, RuntimeUserMessage[]>([["main", [foreign, own, otherAgent]]]);
+    let captured: RuntimeHostStreamingSession | undefined;
+    const holds: string[] = [];
+    spyOn(runtimeRequestBuilder, "buildRuntimeStartRequest").mockImplementation(async ({ streamingSession }) => {
+      captured = streamingSession;
+      throw new RuntimeCredentialUnavailableError({
+        message: "unavailable",
+        selection: { runtimeProvider: "claude", model: "sonnet", agentId: "main" },
+        outage: { kind: "usage_limit" },
+        now: Date.now(),
+      });
+    });
+    await startRuntimeSession({
+      sessionName: "main",
+      prompt: { prompt: "owned", source: SOURCE, _resumeStashedMessages: true },
+      configModel: "sonnet",
+      instanceId: "test",
+      streamingSessions: new Map(),
+      stashedMessages: stash,
+      safeEmit: async () => {},
+      drainPendingStarts: () => {},
+      holdForRuntimeCredential: ({ sessionName }) => {
+        holds.push(sessionName);
+        return true;
+      },
+      crashRecovery: crashRecoveryStub,
+    });
+    expect(holds).toEqual(["main"]);
+    expect(stash.get("main")!.map((m) => m.pendingId)).toEqual([
+      foreign.pendingId,
+      own.pendingId,
+      otherAgent.pendingId,
+    ]);
+    // Only the owned atom is held for this credential; the others keep their own state.
+    expect(stash.get("main")!.map((m) => m.credentialHeld)).toEqual([undefined, true, undefined]);
+    const session = captured!;
+    expect(session.done).toBe(true);
+    await createRuntimeMessageGenerator({ sessionName: "main", session, stashedMessages: stash }).next();
+    expect(session.pendingMessages.map((m) => m.pendingId)).toEqual([own.pendingId]);
+    expect(stash.get("main")).toEqual([foreign, otherAgent]);
+  });
+
+  it("B24 discards the old credential check when the name changes during the pool read", async () => {
+    const dispatcher = new RuntimeSessionDispatcher({
+      instanceId: "test",
+      maxConcurrentSessions: 10,
+      interactiveReservedSessions: 0,
+      safeEmit: async () => {},
+      notifyRuntimeRecoveryExhausted: async () => {},
+      getConfigModel: () => "sonnet",
+      crashRecovery: crashRecoveryStub,
+      runtimeCredentialRecheckMs: 3_600_000,
+      isRuntimeCredentialAvailable: async () => {
+        renameSessionName(SESSION_KEY, "retired");
+        getOrCreateSession("agent:main:replacement", "main", stateDir!, { name: "main" });
+        return true;
+      },
+    });
+    try {
+      const start = spyOn(dispatcher, "startStreamingSession").mockResolvedValue(undefined);
+      const held = {
+        ...createQueuedRuntimeUserMessage({ prompt: "held", source: SOURCE }),
+        restoredFor: { sessionKey: SESSION_KEY, agentId: "main" },
+      };
+      dispatcher.stashedMessages.set("main", [held]);
+      dispatcher.credentialWaiter.arm("main", { runtimeProvider: "claude", model: "sonnet", agentId: "main" });
+      expect(await dispatcher.credentialWaiter.check("main")).toBe("released");
+      expect(start).not.toHaveBeenCalled();
+      expect(dispatcher.stashedMessages.get("main")).toEqual([held]);
+    } finally {
+      dispatcher.stopPoolReclaimer();
+    }
+  });
+
+  it.each(["handle", "key"] as const)(
+    "B24 rejects a stale credential hold after replacement of the %s",
+    async (mode) => {
+      const streams: Parameters<typeof startRuntimeSession>[0]["streamingSessions"] = new Map();
+      const prior = createQueuedRuntimeUserMessage({ prompt: "replacement" });
+      const stash = new Map([["main", [prior]]]);
+      const holds: string[] = [];
+      spyOn(runtimeRequestBuilder, "buildRuntimeStartRequest").mockImplementation(async ({ streamingSession }) => {
+        if (mode === "key") {
+          renameSessionName(SESSION_KEY, "retired");
+          getOrCreateSession("agent:main:replacement", "main", stateDir!, { name: "main" });
+        } else streams.set("main", { ...streamingSession, pendingMessages: [prior] });
+        throw new RuntimeCredentialUnavailableError({
+          message: "unavailable",
+          selection: { runtimeProvider: "claude", model: "sonnet", agentId: "main" },
+          outage: { kind: "usage_limit" },
+          now: Date.now(),
+        });
+      });
+      await startRuntimeSession({
+        sessionName: "main",
+        prompt: { prompt: "original", source: SOURCE },
+        configModel: "sonnet",
+        instanceId: "test",
+        streamingSessions: streams,
+        stashedMessages: stash,
+        safeEmit: async () => {},
+        drainPendingStarts: () => {},
+        holdForRuntimeCredential: ({ sessionName }) => {
+          holds.push(sessionName);
+          return true;
+        },
+        crashRecovery: crashRecoveryStub,
+      });
+      expect(holds).toEqual([]);
+      expect(stash.get("main")).toEqual([prior]);
+      if (mode === "handle") expect(streams.get("main")?.pendingMessages).toEqual([prior]);
+    },
+  );
   it("holds a message appended to the starting session's own queue (backoff hand-off, restart resume)", async () => {
     spyOn(runtimeRequestBuilder, "buildRuntimeStartRequest").mockImplementation(async (options) => {
       // What appendUniqueRuntimeMessages does for a live, not-done session while it starts.

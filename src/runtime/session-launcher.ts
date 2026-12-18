@@ -1,3 +1,5 @@
+import { getUnexpiredSession } from "../router/sessions.js";
+import { getSessionByName } from "../router/index.js";
 import { claimQuotaSwitch, markQuotaHeld } from "./credential-episode.js";
 import { isCurrentTaskDispatch } from "../tasks/dispatch-validity.js";
 import { holdPausedAtom, holdPausedInput, scheduleWorkSuccessors } from "./work-pause.js";
@@ -37,6 +39,9 @@ import { normalizePromptTaskBarrierTaskId } from "./host-env.js";
 import { runRuntimeEventLoop, type RunRuntimeEventLoopOptions, type RuntimeSafeEmit } from "./host-event-loop.js";
 import { getRuntimeToolAccessMode } from "./host-services.js";
 import {
+  matchesRestoredOwner,
+  takeOwnedStash,
+  type RuntimeQueueOwner,
   createPendingRuntimeHandle,
   resolveRuntimeToolEffectFence,
   type RuntimeHostStreamingSession,
@@ -46,7 +51,7 @@ import { bootstrapBinding, isThreadAttentionPrompt, type RuntimeLaunchPrompt } f
 import type { RuntimeSessionStartLane } from "./session-pool.js";
 import { shouldUseTurnScopedAuthorityForPrompt } from "./runtime-request-context.js";
 import { buildRuntimeStartRequest, resolveRuntimePromptSource } from "./runtime-request-builder.js";
-import { resolveRuntimeSession, resolveRuntimeSessionIdentity } from "./session-resolver.js";
+import { restartDestinationMatches, resolveRuntimeSession, resolveRuntimeSessionIdentity } from "./session-resolver.js";
 import { markRuntimeTaskAcceptedForPrompt, resolveRuntimeForPrompt } from "./task-runtime-context.js";
 import { updateRuntimeLiveState } from "./live-state.js";
 import { applyProviderModelRule } from "./model-catalog.js";
@@ -88,6 +93,8 @@ export interface StartRuntimeSessionOptions {
   instanceId: string;
   streamingSessions: Map<string, RuntimeHostStreamingSession>;
   stashedMessages: Map<string, RuntimeUserMessage[]>;
+  /** These atoms belong to this launch alone, never to a reusable session name. */
+  restartMessages?: RuntimeUserMessage[];
   /** Notices of restarts that cut a turn; the new runtime's generator delivers and consumes them. */
   restartNotices?: RuntimeRestartNotices;
   safeEmit: RuntimeSafeEmit;
@@ -132,22 +139,40 @@ export function holdStartForRuntimeCredential(
   options: Pick<StartRuntimeSessionOptions, "sessionName" | "prompt" | "stashedMessages" | "holdForRuntimeCredential">,
   queued: readonly RuntimeUserMessage[],
   selection: RuntimeCredentialWaitSelection,
+  owner?: RuntimeQueueOwner,
 ): RuntimeCredentialStartHold {
   const { sessionName, stashedMessages } = options;
   if (!options.holdForRuntimeCredential) return { held: false };
+  const held = stashedMessages.get(sessionName) ?? [];
+  const eligible = (message: RuntimeUserMessage) => !owner || matchesRestoredOwner(message, owner);
   const carried = queued.filter(
-    (message) => !message.launchPrompt || isCredentialWaitReplayablePrompt(message.launchPrompt),
+    (message) => eligible(message) && (!message.launchPrompt || isCredentialWaitReplayablePrompt(message.launchPrompt)),
   );
-  if (carried.length > 0) {
-    const held = stashedMessages.get(sessionName) ?? [];
-    const heldIds = new Set(held.map((message) => message.pendingId).filter(Boolean));
-    for (const message of carried) {
-      if (message.pendingId && heldIds.has(message.pendingId)) continue;
-      held.push(message);
-    }
-    stashedMessages.set(sessionName, held);
+  const ids = new Set(
+    held
+      .filter(eligible)
+      .map((m) => m.pendingId)
+      .filter(Boolean),
+  );
+  for (const message of carried) {
+    if (message.pendingId && ids.has(message.pendingId)) continue;
+    held.push(message);
+    if (message.pendingId) ids.add(message.pendingId);
   }
-  if ((stashedMessages.get(sessionName)?.length ?? 0) === 0) return { held: false };
+  if (!held.some(eligible)) return { held: false };
+  const now = Date.now();
+  stashedMessages.set(
+    sessionName,
+    held.map((message) => {
+      if (!eligible(message)) return message;
+      // The credential deadline travels with the atom, so any later admission can enforce it.
+      const marked =
+        message.credentialHeld && message.queuedAt !== undefined
+          ? message
+          : { ...message, credentialHeld: true as const, queuedAt: message.queuedAt ?? now };
+      return owner && !marked.restoredFor ? { ...marked, restoredFor: owner } : marked;
+    }),
+  );
   options.holdForRuntimeCredential({ sessionName, selection });
   return { held: true };
 }
@@ -193,8 +218,7 @@ function intakeNoticeTargetKey(prompt: RuntimeLaunchPrompt): string | undefined 
  * stash, so only the stashed originals are reported in that case.
  */
 function reportLaunchIntakeFailure(options: StartRuntimeSessionOptions): void {
-  const held = options.stashedMessages.get(options.sessionName) ?? [];
-  options.stashedMessages.delete(options.sessionName);
+  const held = takeOwnedStash(options.stashedMessages, options.sessionName, getSessionByName(options.sessionName));
 
   const prompts: RuntimeLaunchPrompt[] = [];
   if (!(options.prompt._resumeStashedMessages === true && held.length > 0)) {
@@ -251,6 +275,13 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     reportLaunchIntakeFailure(options);
     return;
   }
+  if (
+    resumeStashedMessages &&
+    !options.restartMessages &&
+    stashedMessages.get(sessionName)?.length &&
+    !stashedMessages.get(sessionName)?.some((message) => matchesRestoredOwner(message, sessionIdentity.session))
+  )
+    throw new Error("Stashed restart destination changed before runtime launch");
   let modelBrokerPlanClaim: ClaimedRuntimeModelBrokerPlan | undefined;
   if (prompt._modelBrokerTurnId) {
     const selection = resolveRequiredRuntimeModelBrokerSelection(
@@ -282,7 +313,8 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
   try {
     // A broker cache miss can yield after identity resolution. An attention
     // receipt still belongs to the exact parent and executor captured upstream.
-    if (isThreadAttentionPrompt(prompt)) resolveRuntimeSessionIdentity({ sessionName, prompt });
+    if (isThreadAttentionPrompt(prompt) || prompt._daemonRestartResume)
+      resolveRuntimeSessionIdentity({ sessionName, prompt });
     resolvedSession = resolveRuntimeSession({
       sessionName,
       prompt,
@@ -399,7 +431,8 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
   // released when the runtime ends, so the jobs wrapper ends its tool calls.
   let runtimeTree: RuntimeTreeMark | null = null;
 
-  const launchAtom = resumeStashedMessages ? undefined : createQueuedRuntimeUserMessage(prompt);
+  const launchAtom =
+    resumeStashedMessages || options.restartMessages ? undefined : createQueuedRuntimeUserMessage(prompt);
   const streamingSession: RuntimeHostStreamingSession = {
     sessionKey: dbSessionKey,
     agentId: agent.id,
@@ -409,7 +442,7 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     abortController,
     pushMessage: null,
     pendingWake: false,
-    pendingMessages: launchAtom ? [launchAtom] : [],
+    pendingMessages: options.restartMessages ?? (launchAtom ? [launchAtom] : []),
     currentSource: resolvedSource,
     failureNoticeSource: failureNoticeSource(prompt) ?? null,
     currentModel: model,
@@ -429,6 +462,16 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     agentMode: agent.mode,
     traceRunId: runId,
     toolEffectFence: resolveRuntimeToolEffectFence(runtimeProviderId, runtimeCapabilities.tools.permissionMode),
+  };
+  const ownsDestination = () => {
+    if (streamingSessions.get(sessionName) !== streamingSession) return false;
+    const owner = getUnexpiredSession(dbSessionKey);
+    if (!owner || owner.agentId !== agent.id || (owner.name ?? owner.sessionKey) !== sessionName) return false;
+    const named = getSessionByName(sessionName);
+    return (
+      (!named || named.sessionKey === dbSessionKey) &&
+      (!prompt._daemonRestartResume || restartDestinationMatches(sessionName, prompt))
+    );
   };
   streamingSessions.set(sessionName, streamingSession);
   updateRuntimeLiveState(sessionName, {
@@ -540,6 +583,8 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     runtimeCredentialAttempt = builtRuntimeRequest.runtimeCredentialAttempt;
     const { runtimeRequest, toolContext } = builtRuntimeRequest;
 
+    if ((prompt._daemonRestartResume || resumeStashedMessages) && !ownsDestination())
+      throw new Error("Restart destination changed during runtime preparation");
     const staleTask = !isCurrentTaskDispatch(dbSessionKey, prompt);
     if (
       staleTask ||
@@ -660,9 +705,16 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     // Snapshot both queues before hold mutates the stash and drain can start another owner.
     const queuedAtFailure = streamingSession.pendingMessages.slice();
     const alreadyStashed = [...(stashedMessages.get(sessionName) ?? [])];
-    const credentialHold = isRuntimeCredentialUnavailableError(err)
-      ? holdStartForRuntimeCredential(options, streamingSession.pendingMessages.splice(0), err.selection)
-      : undefined;
+    // Abandonment may have yielded the name or handle to another start.
+    // The stale builder owns only its own resources, never the new wait.
+    const current = ownsDestination();
+    const credentialHold =
+      current && isRuntimeCredentialUnavailableError(err)
+        ? holdStartForRuntimeCredential(options, streamingSession.pendingMessages.splice(0), err.selection, {
+            sessionKey: dbSessionKey,
+            agentId: agent.id,
+          })
+        : undefined;
 
     if (credentialHold?.held && streamingSession.quotaEpisodeId && isRuntimeCredentialUnavailableError(err)) {
       try {
@@ -683,8 +735,10 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     if (!streamingSession.abortController.signal.aborted) {
       streamingSession.abortController.abort();
     }
-    streamingSessions.delete(sessionName);
+    const stillOwnsHandle = streamingSessions.get(sessionName) === streamingSession;
+    if (stillOwnsHandle) streamingSessions.delete(sessionName);
     drainPendingStarts();
+    if (!current || !stillOwnsHandle) return;
     updateRuntimeLiveState(sessionName, {
       activity: "blocked",
       // The live state is read by agents and the operator (`ravi sessions`): the cause, not the chat sentence.
@@ -740,7 +794,10 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     if (!candidates.length && !resumeStashedMessages) candidates.push(prompt);
     // Only the originals which this start actually holds can claim a queue notice.
     if (credentialHold?.held || resumeStashedMessages) {
-      for (const message of alreadyStashed) if (message.launchPrompt) candidates.push(message.launchPrompt);
+      // Another owner's held atoms never claim this start's notice.
+      const owner = { sessionKey: dbSessionKey, agentId: agent.id };
+      for (const message of alreadyStashed)
+        if (message.launchPrompt && matchesRestoredOwner(message, owner)) candidates.push(message.launchPrompt);
     }
     for (const candidate of candidates) {
       const source = failureNoticeSource(candidate);

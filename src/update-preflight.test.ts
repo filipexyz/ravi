@@ -311,8 +311,9 @@ describe("supervisor refusal reaches the CLI", () => {
       [pm2("ravi", 10), pm2("ravi-channels", 11)],
       { PATH: "/usr/bin", RAVI_STATE_DIR: stateDir },
     );
-    const plans: SupervisorStabilityPlan[] = [];
-    const rebind = async (_previous: unknown, _target: unknown, plan?: SupervisorStabilityPlan) => {
+    type RebindOptions = NonNullable<Parameters<typeof rebindManagedRuntimeProcesses>[2]>;
+    const plans: RebindOptions[] = [];
+    const rebind = async (_previous: unknown, _target: unknown, plan?: RebindOptions) => {
       plans.push({ ...plan });
       return true;
     };
@@ -330,8 +331,9 @@ describe("supervisor refusal reaches the CLI", () => {
     } finally {
       uptime.mockRestore();
     }
-    expect(plans[0]).toEqual({ stabilityWindowMs: 0 });
+    expect(plans[0]).toEqual({ stabilityWindowMs: 0, plannedUpdate: true });
     const expectedDeadline = spawnedAt + MANAGED_RUNTIME_REBIND_TIMEOUT_MS - SUPERVISOR_EXIT_MARGIN_MS;
+    expect(plans[1]).toMatchObject({ plannedUpdate: true });
     expect(plans[1]?.stabilityWindowMs).toBeUndefined();
     expect(Math.abs((plans[1]?.stabilityDeadlineMs ?? 0) - expectedDeadline)).toBeLessThan(1_000);
   });
@@ -359,13 +361,13 @@ describe("supervisor refusal reaches the CLI", () => {
     };
     process.env[REBIND_ENV] = invocation.env[REBIND_ENV];
     expect(await maybeRunManagedRuntimeRebindFromEnv(() => false, rebind)).toBe(true);
-    expect(plans).toEqual([{ stabilityWindowMs: 0, declaredRunningRelease: "3.261101.3" }]);
+    expect(plans).toEqual([{ stabilityWindowMs: 0, plannedUpdate: true, declaredRunningRelease: "3.261101.3" }]);
 
     // Without the flag, the request and the plan are what they were.
     const plain = buildManagedRuntimeRebindSupervisorInvocation(target, [pm2("ravi", 10)], { PATH: "/usr/bin" });
     process.env[REBIND_ENV] = plain.env[REBIND_ENV];
     expect(await maybeRunManagedRuntimeRebindFromEnv(() => false, rebind)).toBe(true);
-    expect(plans[1]).toEqual({ stabilityWindowMs: 0 });
+    expect(plans[1]).toEqual({ stabilityWindowMs: 0, plannedUpdate: true });
 
     const malformed = JSON.parse(Buffer.from(invocation.env[REBIND_ENV]!, "base64url").toString("utf8"));
     malformed.declaredRunningRelease = "latest";

@@ -122,6 +122,8 @@ normative: false
 
 ## Commands
 
+Run the focused Bun tests below only in a verified disposable sandbox without inherited turn context, access to live transports or process managers, or in CI.
+
 ```bash
 ravi specs sync --json
 ravi specs get daemon/restart/crash-recovery --mode full --json
@@ -138,3 +140,69 @@ bun run typecheck
 bun run build
 ```
 - Reject an orphan publication during connection, infrastructure setup or budget exhaustion. None can authorize a later wake. Lose the publish ACK for a claimed orphan. After claim completion accept the exact delivered wake, reject a definite failure or different epoch and do not count an unknown result as confirmed. Snapshot a deferred pending-only successor and inspect its mode. Fail the loop notice twice with a delivered queue and expect partial status until success.
+
+## Paired forward update
+
+Run `bun test src/runtime/update-recovery.test.ts src/runtime/restart-turn-recovery.test.ts src/runtime/restart-snapshot-redelivery.test.ts src/runtime/restart-background-tasks.test.ts src/cli/commands/update.test.ts` in isolated state. Check the paired epoch and PID, stale and conflicting intent, the ordinary notice control, consumed output, safe single delivery, interrupted verification across updates, missing authority, queued successors and held work. Cover direct and derived approval callers without a snapshot, task and thread decisions, a different session, unrelated leased and expired boots, an ordinary restart and a repeated update. Verify cancellation leaves the independent background wake intact. Check a partial shutdown before and after lease expiry, a wait created during another delivery, two updates behind a task barrier with distinct identical messages, same-sender separation and read back the builder’s persisted continuation marker. In the isolated supervisor fixture, reject one daemon stop before retrying and check that only the supervisor’s own checkpoint was withdrawn. No live service restart is needed.
+
+## Partial stop and approval interleavings
+
+Run `bun test src/runtime/update-recovery.test.ts src/runtime/restart-turn-recovery.test.ts src/runtime/restart-background-tasks.test.ts` in isolated state. Exercise both lease timings, a held predecessor, a fenced notice with a successor, a scheduled origin, a newly opened wait and a lost task. Check the original successor ID and repeat the pass. Rename the second session and start a later attempt in separate runs during the first delivery. For direct, derived and first-upgrade approvals, verify that the original caller remains live through repeated scans, settle the fixture request and open the actual successor context. Check the original decision and caller again.
+
+### Planned update across boots
+
+- Exercise a PID reused by two ledger owners, an outgoing checkpoint, a dead or live supervisor and replacement between intake stop and daemon deletion. Check the exact PM2 calls in the fixture.
+- Count notices, independent queue submissions and cold starts separately. Cross the lease and a second boot with the same caller. Check ordinary orphan confirmation, withdrawal and refusal, including a failed journal deletion and two task cutoffs. Delay dispatcher admission past the original queue deadline and exercise a changed live owner and a full pool.
+
+- `src/runtime/update-recovery.test.ts` exercises the production boot coordinator with SQLite, local transport and controlled timers. Check rejection before and after the lease pass, with and without an independent successor, and another ordinary boot with the caller or a native task. Check the original approval caller, deadline, input IDs, receipt and total wake count. Fail publication twice and verify the stable message ID and increasing delay. Interleave the ordinary writer with checkpoint withdrawal in both orders.
+- `src/router/router-db.daemon-restart.test.ts` checks the inclusive restart window, expiry of ephemeral ownership and retained data after 40 days. Verify that an ineligible queue has no receipt.
+- `src/runtime/restart-background-tasks.test.ts` checks that only selected sessions participate in retries and that a recorded wake owns the task report.
+
+### Recovery boundaries
+
+Run the `deferred queue and approval boundaries` cases in `src/runtime/update-recovery.test.ts` with the production coordinator and an isolated SQLite store.
+
+- Exercise immediate and deferred leases with connection refusal, missing ACK and confirmed acceptance. Inspect the claim fence, the transport ID and the exact lost-task events. Reject the fallback too and check that the task stays open.
+- Pause after the queue receipt at the next session’s publish. Start another boot on the same store. Only a later task may wake it. Check rollback of the receipt on assignment failure.
+- Expire an ephemeral session while the preceding queue awaits publication. Compare with the live control and check retained input. Rename a session between boots while an approval is open and verify the original caller and deadline. Repeat without a successor.
+- Decide the first session during the second publish and between boots. Require queue before notice, even with a lost task. Fail the notice once and check its retry ID. Exercise owner changes, the original window and the one-minute polling cap.
+
+### Transport acknowledgement and receipt repair
+
+In the same isolated environment run `src/omni/session-stream.test.ts` and the `restart acknowledgement boundaries` cases in `src/runtime/update-recovery.test.ts`.
+
+- Lose the first ACK and then close the connection, fail infrastructure refresh, exhaust the remaining budget or confirm the same ID. Check the pre-send and raw-error controls, both lease orders and a second boot.
+- Rename during publication and inspect the receipt and exact task IDs at the next publish. Repeat with a new owner. Retain the newer task for the next boot.
+- Abort the receipt insert or lost-event insert with a temporary SQLite trigger. Observe an empty receipt and no standalone attribution. Retry with the trigger active and reboot before or after it is removed. Require one send, one atomic repair, an empty ACK journal and the original boot cutoff.
+- Exercise an expired ephemeral owner on an ordinary restart, a successor retained after a failed orphan and a fresh polling cycle after a previous cycle reached the one-minute cap.
+
+- Keep the old receipt insert failing while the same key returns as a renamed ordinary caller. Verify zero premature task events, then check the original and later IDs against their respective epochs. Repeat with two journaled ACKs and a peer that commits independently.
+- Allow the five-second poll to finish before an ordinary lease expires. Abort the orphan reservation update for both caller and non-caller cases. Require same-process repair without another publish.
+- Reassign an orphan’s name to a second key during acceptance. Check both lease orders and an ordinary caller, exact transport IDs, lost-event keys, reasons and epochs, and no extra wake on the next boot.
+- Stop the second boot after its ordinary notice was accepted while the earlier receipt still fails. Repair on the next boot or hold the failure across further boots with another caller. Verify one queue submission, one notice, both task IDs in their own epochs and no native duplicates. Reverse the two ACK timestamps and check that the peer still commits.
+- During a first orphan publication, rename a second orphan or the caller and reuse the old name. Check the actual transport destination, receipt key and task events for immediate and deferred recovery, with and without a caller snapshot. Repeat with an expired or transferred owner.
+- Abort the ordinary caller or active session receipt after acceptance. Require a journal entry and eventual atomic repair. Compare a connect refusal with an accepted notice followed by a lost ACK or untyped error. Only the refusal permits a native fallback in the same pass.
+- Confirm a queued ordinary notice before its transport error, after two further boots, and at the withdrawal deadline. Exercise an ACK twice, a dispatcher observation, broken confirmation and receipt writes, a held then released notice, expired and transferred sessions and reuse of the old name. Assert no false receipt and no competing wake while waiting.
+- Confirm an ordinary orphan through the transport or consumer before the publisher throws. Block receipt settlement behind an older epoch and separately fail the receipt write. Check the applied claim, no early task report, ordered repair and one publication across reboot.
+- Let withdrawal win. Check that a late envelope and ACK cannot revive the notice. Age the task out of a subsequent boot’s query, refuse the first native wake and recover the original ID exactly once on the next boot. Leave tasks outside the original window alone.
+- Compare an active and completed dedicated assignment, a stale snapshot address and a receipt inserted before or during the ordinary batch. Assert the destination, task ID, epoch and reason again after reboot.
+
+
+### Waiting for an ordinary restart delivery
+
+- Rename an approval-held caller and reuse its old name. With and without a successor, require one notice at the live address, no restored queue, the original task ID and the notice epoch. Check later approval creation and transfer against the observation cutoff.
+- Expire, transfer or rename an active session while the caller publishes. Check the requested destination, receipt and native wake independently. Expire after submission and repair an aborted receipt without republishing.
+- Give a non-caller an ordinary queued snapshot and an interrupted attempt with a live lease. Compare acceptance, pre-send refusal, lost ACK and late ACK. Cross lease expiry, admit a late envelope and restart again. Count sends, task IDs and epochs.
+- Leave the ordinary snapshot unresolved beyond lease expiry. Repeat after reboot before expiry. Check zero claims while pending, one submission, and either late admission of only the queued input or withdrawal with no receipt and rejection of late admission and ACK. Confirm the claim status, reason, delivery flag and original epoch after another boot. Repeat without a native task and with admission before the lease expires.
+- Interrupt claim completion and run completion separately for a confirmed and a withdrawn publication. Verify rollback, one terminal result in the next boot, a complete run, the original epoch, stable state after another boot and no new submission.
+- For a leased caller without a snapshot, cross lease expiry and reboot in both orders. Verify a single notice per key across epochs while the earlier publication has no transport ACK (a lost confirmation write after the ACK is outside this check; see the SPEC), a clean journal, rejection after withdrawal, early confirmation and the pre-send refusal fallback. Vary the ordering of two active boots relative to attempt start times.
+- Hold approval through lease expiry during an ordinary restart with a queued snapshot. Check that the original caller stays valid while held and that any independent deferred queue precedes the ordinary queue exactly once after settlement.
+- Accept a deferred restart into a running task's after-task queue inside the window, then release the task into the live runtime after the snapshot deadline: the input hydrates. Without that acceptance the same late release is refused (`session-dispatcher.test.ts` › `CodeRabbit 5875 releases … accepted it inside` / `CodeRabbit 5875 refuses … never accepted it`).
+- Advance a deferred queue past 130 seconds of polling and another boot. Require one submission through confirmation. Let withdrawal win and move the clock back. Check rejection of the late envelope, retention of messages and one native fallback.
+- Compare budget expiry before and after a send across refresh in `src/omni/session-stream.test.ts`. Check the CLI and thread-send classifications.
+
+## Admission and ownership
+
+- Race two cold sessions for one slot with transport acceptance unknown. Only the winner can confirm admission. A withdrawn reservation must release the slot without consuming deferred bootstrap.
+- Hold a restart and a separate prompt behind a task. Test pending, starting and reserved competitors. After release, repeated drains must deliver each input once in order.
+- Reassign the name or agent before shutdown. The new snapshot must contain only its own work. Swap the live handle or key during a failing credential request and verify no stale hold. Change the binding during the pool read and verify no launch. Resume a mixed queue and check both the consumed and untouched IDs.

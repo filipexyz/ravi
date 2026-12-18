@@ -23,7 +23,7 @@ import { reportErrorDiagnostic } from "./utils/error-reporting.js";
 
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { maybeNeuterDaemonStdin } from "./daemon-stdin.js";
-import { randomUUID } from "node:crypto";
+
 import { dirname, join } from "node:path";
 import { RaviBot } from "./bot.js";
 import { createGateway } from "./gateway.js";
@@ -34,17 +34,10 @@ import { connectNats, closeNats, nats } from "./nats.js";
 import { startChatCreatedEvents } from "./chats/created-event.js";
 import { configStore } from "./config-store.js";
 import { logger } from "./utils/logger.js";
-import {
-  dbGetSetting,
-  dbGetDaemonRestartSessionSnapshot,
-  dbHasDaemonRestartResumeDelivery,
-  dbListEligibleDaemonRestartSessionSnapshots,
-  dbMarkDaemonRestartResumeDelivered,
-  dbUpsertDaemonRestartEpoch,
-  getDb,
-  type DaemonRestartSessionSnapshotRecord,
-} from "./router/router-db.js";
-import { getMainSession, getSession, getSessionByName } from "./router/sessions.js";
+import { dbUpsertDaemonRestartEpoch, getDb } from "./router/router-db.js";
+import { getSession } from "./router/sessions.js";
+import { recoverDaemonRestart, type RestartReasonInfo } from "./runtime/restart-boot.js";
+import { consumeRestartIntent, newRestartEpoch, withRestartReasonLock } from "./runtime/restart-checkpoint.js";
 import { closeAllRaviDbs } from "./db/close-all.js";
 import { markDaemonProcess } from "./daemon-profile/process-role.js";
 import { startPlannerStatsRefresh } from "./db/planner-stats.js";
@@ -109,26 +102,6 @@ import { ensureSessionPromptsStream, publishSessionPrompt } from "./omni/session
 import { ensureRaviEventsStream } from "./events/audit-stream.js";
 import { startWebhookHttpServerFromEnv, type WebhookHttpServerHandle } from "./webhooks/http-server.js";
 import { startHostCliGateway, type HostCliGatewayHandle } from "./cli/host-cli-gateway.js";
-import type { MessageTarget } from "./runtime/message-types.js";
-import { deliverDaemonRestartSessionEvent, normalizeRestartResumeSource } from "./runtime/daemon-restart-resume.js";
-import {
-  getRuntimeBootEpoch,
-  getRuntimeTurnAttempt,
-  hasLaterRuntimeTurnAttempt,
-} from "./runtime/crash-recovery-store.js";
-import { createStoreLostBackgroundTaskDeps, recoverLostBackgroundTasks } from "./runtime/restart-background-tasks.js";
-import {
-  buildOrphanedRestartTurnInput,
-  classifyOrphanedRestartPublishFailure,
-  createLedgerOrphanedRestartTurnDeps,
-  hasOrphanedRestartTurns,
-  resolveOrphanedTurnSessionNameFromStore,
-  judgeRestartInterruptedAttempt,
-  type OrphanedRestartTurnDeps,
-  type OrphanedRestartTurnOutcome,
-  recoverOrphanedRestartTurns,
-} from "./runtime/restart-turn-recovery.js";
-import { dbHasActiveAssignedTaskForSession } from "./tasks/task-db.js";
 import { startWorkObjectNatsService, type WorkObjectNatsServiceHandle } from "./work-objects/index.js";
 import { createChannelBackendEgressRequester } from "./channels/backend-egress.js";
 import { setChannelBackendEgressRequesterForRuntime } from "./channels/runtime-events.js";
@@ -149,7 +122,14 @@ import {
   type NatsExposureReport,
 } from "./security/nats-exposure.js";
 import { tightenStateDirPermissions } from "./security/state-dir-permissions.js";
-import { anchorStateDirEnv, getRestartReasonPath, resolveBootRestartReason } from "./runtime/restart-reason.js";
+import { SchemaLockBusyError } from "./db/schema-lock.js";
+import {
+  isOutgoingUpdate,
+  launchUpdateEpoch,
+  plannedUpdatePredecessor,
+  UPDATE_EPOCH_ENV,
+} from "./runtime/planned-update.js";
+import { anchorStateDirEnv, getRestartReasonPath } from "./runtime/restart-reason.js";
 import { getRaviStateDir } from "./utils/paths.js";
 
 import { recordManagedRuntimeBoot } from "./runtime-process-identity.js";
@@ -176,6 +156,7 @@ function loadEnvFile() {
     if (eqIndex === -1) continue;
 
     const key = trimmed.slice(0, eqIndex).trim();
+    if (key === UPDATE_EPOCH_ENV) continue;
     let value = trimmed.slice(eqIndex + 1).trim();
 
     if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
@@ -193,25 +174,14 @@ loadEnvFile();
 anchorStateDirEnv(process.env, process.cwd());
 
 const RESTART_REASON_FILE = getRestartReasonPath();
-const RESTART_RESUME_WINDOW_MS = 60 * 60 * 1000;
-
-type RestartReasonInfo = {
-  reason: string;
-  sessionName?: string;
-  restartEpoch: string;
-  createdAt: number;
-};
-
 type RestartReasonFile = {
+  predecessorPid?: number;
+  predecessorStartedAt?: number;
   reason?: string;
   sessionName?: string;
   restartEpoch?: string;
   createdAt?: number;
 };
-
-function newRestartEpoch(createdAt = Date.now()): string {
-  return `restart_${createdAt}_${randomUUID().replace(/-/g, "").slice(0, 8)}`;
-}
 
 function readRestartReasonInfo(options: { consume?: boolean; ensureEpoch?: boolean } = {}): RestartReasonInfo | null {
   if (!existsSync(RESTART_REASON_FILE)) {
@@ -220,13 +190,6 @@ function readRestartReasonInfo(options: { consume?: boolean; ensureEpoch?: boole
 
   try {
     const raw = readFileSync(RESTART_REASON_FILE, "utf-8").trim();
-    if (options.consume) {
-      unlinkSync(RESTART_REASON_FILE);
-    }
-    if (!raw) {
-      return null;
-    }
-
     let parsed: RestartReasonFile;
     try {
       parsed = JSON.parse(raw) as RestartReasonFile;
@@ -234,13 +197,21 @@ function readRestartReasonInfo(options: { consume?: boolean; ensureEpoch?: boole
       parsed = { reason: raw };
     }
 
-    if (!parsed.reason) {
+    if (options.consume) {
+      if (isOutgoingUpdate(parsed, process.pid, launchUpdateEpoch)) return null;
+      unlinkSync(RESTART_REASON_FILE);
+    }
+    if (!parsed?.reason) {
       return null;
     }
 
     const createdAt = parsed.createdAt ?? Date.now();
     const restartEpoch = parsed.restartEpoch ?? newRestartEpoch(createdAt);
     const info: RestartReasonInfo = {
+      predecessorStartedAt: parsed.predecessorStartedAt,
+      updatePredecessorPid: options.consume
+        ? plannedUpdatePredecessor(parsed, launchUpdateEpoch, Date.now())
+        : undefined,
       reason: parsed.reason,
       sessionName: parsed.sessionName,
       restartEpoch,
@@ -326,17 +297,32 @@ async function shutdown(signal: string, exitCode = 0) {
         stop: () => {
           // Preserve restart intent for interrupted turns; this is not proof
           // that accepted work completed for a schema transition.
-          restartInfo =
-            readRestartReasonInfo({ ensureEpoch: true }) ??
-            (() => {
-              const info: RestartReasonInfo = {
-                reason: "supervised_restart",
-                restartEpoch: newRestartEpoch(),
-                createdAt: Date.now(),
-              };
-              writeRestartReasonInfo(info);
-              return info;
-            })();
+          try {
+            restartInfo = withRestartReasonLock(
+              RESTART_REASON_FILE,
+              () =>
+                readRestartReasonInfo({ ensureEpoch: true }) ??
+                (() => {
+                  const info: RestartReasonInfo = {
+                    reason: "supervised_restart",
+                    restartEpoch: newRestartEpoch(),
+                    createdAt: Date.now(),
+                  };
+                  writeRestartReasonInfo(info);
+                  return info;
+                })(),
+            );
+          } catch (error) {
+            if (!(error instanceof SchemaLockBusyError)) throw error;
+            // Capture a snapshot even when the sidecar is busy. This path
+            // cannot consume, create or change an intent, or grant authority.
+            log.warn("Restart checkpoint unavailable for writing during shutdown", { error });
+            restartInfo = readRestartReasonInfo() ?? {
+              reason: "supervised_restart",
+              restartEpoch: newRestartEpoch(),
+              createdAt: Date.now(),
+            };
+          }
           dbUpsertDaemonRestartEpoch({
             restartEpoch: restartInfo.restartEpoch,
             reason: restartInfo.reason,
@@ -911,7 +897,11 @@ export async function startDaemon() {
   bot.consumerReady
     .then(async () => {
       await new Promise((r) => setTimeout(r, 3000));
-      await notifyRestartReason();
+      await recoverDaemonRestart({
+        reason: await consumeRestartIntent(RESTART_REASON_FILE, () => readRestartReasonInfo({ consume: true })),
+        bootEpoch: bot?.crashRecoveryBootEpoch ?? null,
+        publish: publishSessionPrompt,
+      });
     })
     .catch((err) => {
       log.error("Failed to notify restart reason", err);
@@ -942,393 +932,6 @@ function createStubSender(): OmniSender {
       throw new Error("Omni not configured");
     },
   } as unknown as OmniSender;
-}
-
-/**
- * Check if there's a restart reason file and notify the originating session.
- *
- * A plain `pm2 restart` (deploy, supervised bounce, crash) never writes
- * `restart-reason.txt`, so this used to return early and the sessions were
- * never told the daemon had restarted. Synthesize a boot reason instead and
- * let the notice path run, but only when the fallback session exists: without a
- * snapshot the delivery fences into a `Daemon reiniciou` notice, which is
- * exactly what the operator needs to see. On a first boot (no reason file and
- * no session to tell) nothing was restarted, so the boot returns quietly.
- */
-async function notifyRestartReason() {
-  let restartInfo = resolveBootRestartReason<RestartReasonInfo>({
-    fromFile: readRestartReasonInfo({ consume: true }),
-    fallbackSessionExists: Boolean(getMainSession(dbGetSetting("defaultAgent") || "main")),
-    synthesize: () => ({
-      reason: "supervised_restart",
-      restartEpoch: newRestartEpoch(),
-      createdAt: Date.now(),
-    }),
-  });
-  // Without a reason file and a main session there is nobody to notify, but a
-  // hard stop may still have left turns running in the crash-recovery ledger.
-  const recoverOnly = !restartInfo;
-  if (!restartInfo) {
-    if (!hasOrphanedRestartTurns(orphanedTurnScope(), orphanedTurnDeps(undefined))) {
-      log.info("First boot: no restart reason, no main session and no interrupted turns; skipping the restart notice");
-      return;
-    }
-    restartInfo = { reason: "supervised_restart", restartEpoch: newRestartEpoch(), createdAt: Date.now() };
-  }
-
-  dbUpsertDaemonRestartEpoch({
-    restartEpoch: restartInfo.restartEpoch,
-    reason: restartInfo.reason,
-    callerSessionName: restartInfo.sessionName,
-    createdAt: restartInfo.createdAt,
-    updatedAt: Date.now(),
-  });
-
-  // Turns cut off without a graceful snapshot (SIGKILL, exit, crash) are only
-  // in the crash-recovery ledger. Resume them first, so the caller notice below
-  // can say which sessions resume on their own and skip a session it resumed.
-  const orphaned = await recoverOrphanedRestartTurnsNow(restartInfo);
-  if (recoverOnly) {
-    await recoverLostBackgroundTasksNow(
-      restartInfo,
-      new Set([
-        ...orphaned.pendingSessionKeys,
-        ...[...orphaned.resumed, ...orphaned.noticed].map(resolveRestartSessionKey),
-      ]),
-    );
-    scheduleDeferredOrphanedTurnRecovery(restartInfo, orphaned, undefined);
-    return;
-  }
-
-  const snapshots = dbListEligibleDaemonRestartSessionSnapshots({
-    restartEpoch: restartInfo.restartEpoch,
-    now: Date.now(),
-    windowMs: RESTART_RESUME_WINDOW_MS,
-  });
-
-  const callerSessionName = restartInfo.sessionName ?? resolveFallbackRestartSessionName();
-  log.info("Delivering daemon restart events", {
-    restartEpoch: restartInfo.restartEpoch,
-    restartReason: restartInfo.reason,
-    callerSessionName: callerSessionName ?? null,
-    eligibleSnapshots: snapshots.length,
-  });
-  const eligibleCallerSnapshot = callerSessionName
-    ? findRestartSnapshotForSession(snapshots, callerSessionName)
-    : undefined;
-  const callerSessionKey = callerSessionName ? resolveRestartSessionKey(callerSessionName) : undefined;
-  const callerSnapshot =
-    eligibleCallerSnapshot ??
-    (callerSessionKey ? dbGetDaemonRestartSessionSnapshot(restartInfo.restartEpoch, callerSessionKey) : null) ??
-    undefined;
-  const callerEvent = callerSessionName
-    ? {
-        sessionName: callerSessionName,
-        snapshot: callerSnapshot,
-        snapshotEligible: !callerSnapshot || Boolean(eligibleCallerSnapshot),
-      }
-    : undefined;
-  // A caller whose own interrupted turn waits for the previous boot's lease is
-  // resumed by the deferred pass; a notice now would record a delivery for it
-  // and tell it to stop, so its notice waits for that pass instead.
-  const callerAwaitsRecovery = Boolean(callerSessionKey && orphaned.pendingSessionKeys.includes(callerSessionKey));
-  if (callerEvent && !callerAwaitsRecovery) {
-    await publishRestartResumeEvent(callerEvent.sessionName, restartInfo, {
-      kind: "caller",
-      snapshot: callerEvent.snapshot,
-      snapshotEligible: callerEvent.snapshotEligible,
-      resumedSessionNames: [...orphaned.resumed, ...orphaned.pending],
-    });
-  }
-
-  for (const snapshot of snapshots) {
-    if (eligibleCallerSnapshot?.sessionKey === snapshot.sessionKey) {
-      continue;
-    }
-    await publishRestartResumeEvent(snapshot.sessionName, restartInfo, { kind: "active", snapshot });
-  }
-
-  // Sessions this restart already wakes report their own open tasks on that turn.
-  const wokenByRestart = new Set<string>([
-    ...snapshots.map((snapshot) => snapshot.sessionKey),
-    ...orphaned.pendingSessionKeys,
-    ...[...orphaned.resumed, ...orphaned.noticed].map(resolveRestartSessionKey),
-    ...(callerEvent && !callerAwaitsRecovery ? [resolveRestartSessionKey(callerEvent.sessionName)] : []),
-  ]);
-  await recoverLostBackgroundTasksNow(restartInfo, wokenByRestart);
-
-  scheduleDeferredOrphanedTurnRecovery(restartInfo, orphaned, callerAwaitsRecovery ? callerEvent : undefined);
-}
-
-/** Wake sessions whose native background task died with the previous process (never throws). */
-async function recoverLostBackgroundTasksNow(
-  restartInfo: RestartReasonInfo,
-  excludeSessionKeys: ReadonlySet<string>,
-): Promise<void> {
-  try {
-    const bootEpoch = bot?.crashRecoveryBootEpoch;
-    const boot = bootEpoch ? getRuntimeBootEpoch(bootEpoch) : null;
-    if (!boot) {
-      // Without this boot's start we cannot tell the dead process's tasks from this one's.
-      log.warn("Skipping lost background task recovery: current boot epoch unknown", {
-        restartEpoch: restartInfo.restartEpoch,
-      });
-      return;
-    }
-    const outcome = await recoverLostBackgroundTasks(
-      {
-        restartEpoch: restartInfo.restartEpoch,
-        reason: restartInfo.reason,
-        bootStartedAt: boot.startedAt,
-        excludeSessionKeys,
-      },
-      createStoreLostBackgroundTaskDeps(publishSessionPrompt),
-    );
-    log.info("Lost background task recovery finished", {
-      restartEpoch: restartInfo.restartEpoch,
-      woken: outcome.woken,
-      skipped: outcome.skipped,
-    });
-  } catch (error) {
-    log.error("Lost background task recovery failed", { restartEpoch: restartInfo.restartEpoch, error });
-  }
-}
-
-const ORPHANED_TURN_RETRY_MARGIN_MS = 2_000;
-
-/**
- * A previous boot still inside its lease cannot be fenced yet. Look again once
- * the lease runs out (once: a boot that keeps renewing is alive), then send any
- * caller notice that was held back for it, unless that pass already delivered
- * a restart event to the caller.
- */
-function scheduleDeferredOrphanedTurnRecovery(
-  restartInfo: RestartReasonInfo,
-  orphaned: OrphanedRestartTurnOutcome,
-  deferredCaller:
-    | { sessionName: string; snapshot?: DaemonRestartSessionSnapshotRecord; snapshotEligible: boolean }
-    | undefined,
-): void {
-  if (orphaned.retryAt === null) return;
-  const delayMs = Math.max(0, orphaned.retryAt - Date.now()) + ORPHANED_TURN_RETRY_MARGIN_MS;
-  log.info("Deferring orphaned turn recovery until the previous boot lease expires", {
-    delayMs,
-    pending: orphaned.pending,
-    callerDeferred: deferredCaller?.sessionName ?? null,
-  });
-  setTimeout(() => {
-    void (async () => {
-      const later = await recoverOrphanedRestartTurnsNow(restartInfo);
-      if (deferredCaller) {
-        await publishRestartResumeEvent(deferredCaller.sessionName, restartInfo, {
-          kind: "caller",
-          snapshot: deferredCaller.snapshot,
-          snapshotEligible: deferredCaller.snapshotEligible,
-          resumedSessionNames: later.resumed,
-        });
-      }
-    })().catch((error) => log.error("Deferred orphaned turn recovery failed", { error }));
-  }, delayMs).unref?.();
-}
-
-function orphanedTurnScope() {
-  return { currentBootEpoch: bot?.crashRecoveryBootEpoch ?? null, windowMs: RESTART_RESUME_WINDOW_MS };
-}
-
-function orphanedTurnDeps(restartInfo: RestartReasonInfo | undefined): OrphanedRestartTurnDeps {
-  return {
-    ...createLedgerOrphanedRestartTurnDeps(bot?.crashRecoveryBootEpoch ?? "", {
-      runMetadata: { restartEpoch: restartInfo?.restartEpoch ?? null },
-    }),
-    hasDelivery: dbHasDaemonRestartResumeDelivery,
-    resolveSessionName: resolveOrphanedTurnSessionNameFromStore,
-    isTerminalTaskSession: (sessionName, taskId) =>
-      shouldSkipRestartResumeForTerminalTaskSession(
-        sessionName,
-        taskId
-          ? ({ metadata: { currentTaskBarrierTaskId: taskId } } as unknown as DaemonRestartSessionSnapshotRecord)
-          : undefined,
-      ),
-    deliver: (input) => (restartInfo ? deliverOrphanedRestartTurn(restartInfo, input) : Promise.resolve(false)),
-  };
-}
-
-async function recoverOrphanedRestartTurnsNow(restartInfo: RestartReasonInfo): Promise<OrphanedRestartTurnOutcome> {
-  try {
-    const outcome = await recoverOrphanedRestartTurns(
-      { restartEpoch: restartInfo.restartEpoch, ...orphanedTurnScope() },
-      orphanedTurnDeps(restartInfo),
-    );
-    log.info("Orphaned turn recovery finished", {
-      restartEpoch: restartInfo.restartEpoch,
-      recoveryRunId: outcome.recoveryRunId,
-      resumed: outcome.resumed,
-      noticed: outcome.noticed,
-      skipped: outcome.skipped,
-      pending: outcome.pending,
-      retryAt: outcome.retryAt,
-    });
-    return outcome;
-  } catch (error) {
-    log.error("Orphaned turn recovery failed", { restartEpoch: restartInfo.restartEpoch, error });
-    return {
-      recoveryRunId: null,
-      resumed: [],
-      noticed: [],
-      skipped: [],
-      retryAt: null,
-      pending: [],
-      pendingSessionKeys: [],
-    };
-  }
-}
-
-async function deliverOrphanedRestartTurn(
-  restartInfo: RestartReasonInfo,
-  input: Parameters<OrphanedRestartTurnDeps["deliver"]>[0],
-): Promise<boolean | "uncertain"> {
-  const { verdict, sessionName } = input;
-  const attempt = verdict.attempt;
-  const payload = buildOrphanedRestartTurnInput({
-    restartEpoch: restartInfo.restartEpoch,
-    reason: restartInfo.reason,
-    verdict,
-  });
-  const deliveryKind = verdict.kind === "resume" ? "resume" : "notice";
-  const decisionReason = verdict.kind === "resume" ? "verify_continue" : verdict.fenceReason;
-  const context = {
-    restartEpoch: restartInfo.restartEpoch,
-    sessionName,
-    sessionKey: attempt.sessionKey,
-    attemptId: attempt.attemptId,
-    deliveryKind,
-    decisionReason,
-  };
-  // Record the delivery before publishing: the attempt is already claimed, so
-  // this event is at most once; marking first also keeps the snapshot path from
-  // publishing a second event for the session when the record could not be
-  // written after a publish.
-  try {
-    dbMarkDaemonRestartResumeDelivered({
-      restartEpoch: restartInfo.restartEpoch,
-      sessionKey: attempt.sessionKey,
-      sessionName,
-      deliveryKind,
-      decisionReason,
-    });
-  } catch (error) {
-    log.error("Could not record the orphaned turn restart event; not publishing it", { ...context, error });
-    return false;
-  }
-  try {
-    log.info("Publishing orphaned turn restart event", context);
-    await publishSessionPrompt(sessionName, payload);
-  } catch (error) {
-    log.error("Failed to publish orphaned turn restart event", { ...context, error });
-    return classifyOrphanedRestartPublishFailure(error);
-  }
-  return true;
-}
-
-function resolveFallbackRestartSessionName(): string | undefined {
-  const defaultAgent = dbGetSetting("defaultAgent") || "main";
-  const fallbackSession = getMainSession(defaultAgent);
-  return fallbackSession?.name ?? defaultAgent;
-}
-
-function resolveRestartSessionKey(sessionName: string): string {
-  const session = getSessionByName(sessionName) ?? getSession(sessionName);
-  return session?.sessionKey ?? sessionName;
-}
-
-function findRestartSnapshotForSession(
-  snapshots: DaemonRestartSessionSnapshotRecord[],
-  sessionName: string,
-): DaemonRestartSessionSnapshotRecord | undefined {
-  const sessionKey = resolveRestartSessionKey(sessionName);
-  return snapshots.find((snapshot) => snapshot.sessionName === sessionName || snapshot.sessionKey === sessionKey);
-}
-
-async function publishRestartResumeEvent(
-  sessionName: string,
-  restartInfo: RestartReasonInfo,
-  options: {
-    kind: "caller" | "active";
-    snapshot?: DaemonRestartSessionSnapshotRecord;
-    snapshotEligible?: boolean;
-    resumedSessionNames?: string[];
-  } = { kind: "active" },
-): Promise<boolean> {
-  const snapshot = options.snapshot;
-  const outcome = await deliverDaemonRestartSessionEvent(
-    {
-      restartEpoch: restartInfo.restartEpoch,
-      reason: restartInfo.reason,
-      sessionName,
-      sessionKey: snapshot?.sessionKey ?? resolveRestartSessionKey(sessionName),
-      kind: options.kind,
-      snapshot,
-      snapshotEligible: options.snapshotEligible,
-      resumedSessionNames: options.resumedSessionNames,
-    },
-    {
-      reloadEligible: () =>
-        dbListEligibleDaemonRestartSessionSnapshots({
-          restartEpoch: restartInfo.restartEpoch,
-          windowMs: RESTART_RESUME_WINDOW_MS,
-        }).find((row) => row.sessionKey === snapshot?.sessionKey),
-      hasDelivery: dbHasDaemonRestartResumeDelivery,
-      markDelivered: dbMarkDaemonRestartResumeDelivered,
-      publish: publishSessionPrompt,
-      isTerminalTaskSession: shouldSkipRestartResumeForTerminalTaskSession,
-      resolveSource: resolveRestartResumeSource,
-      judgeInterruptedAttempt: ({ attemptId }) =>
-        judgeRestartInterruptedAttempt(getRuntimeTurnAttempt(attemptId), {
-          hasLaterAttempt: hasLaterRuntimeTurnAttempt,
-        }),
-    },
-  );
-  return outcome.status === "delivered";
-}
-
-function resolveRestartResumeSource(snapshot?: DaemonRestartSessionSnapshotRecord): MessageTarget | undefined {
-  const currentSource = asRecord(snapshot?.metadata?.currentSource);
-  if (!currentSource) {
-    return undefined;
-  }
-  return normalizeRestartResumeSource(currentSource);
-}
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
-}
-
-function shouldSkipRestartResumeForTerminalTaskSession(
-  sessionName: string,
-  snapshot?: DaemonRestartSessionSnapshotRecord,
-): boolean {
-  const taskId = getRestartSnapshotTaskBarrierTaskId(snapshot) ?? inferTaskIdFromDedicatedTaskSessionName(sessionName);
-  if (!taskId && !isDedicatedTaskSessionName(sessionName)) {
-    return false;
-  }
-  return !dbHasActiveAssignedTaskForSession(sessionName, taskId);
-}
-
-function getRestartSnapshotTaskBarrierTaskId(snapshot?: DaemonRestartSessionSnapshotRecord): string | null {
-  const value = snapshot?.metadata?.currentTaskBarrierTaskId;
-  return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
-}
-
-function isDedicatedTaskSessionName(sessionName: string): boolean {
-  return /^task-[A-Za-z0-9_-]+-work(?:$|[:/])/.test(sessionName);
-}
-
-function inferTaskIdFromDedicatedTaskSessionName(sessionName: string): string | null {
-  if (!isDedicatedTaskSessionName(sessionName)) return null;
-  const workIndex = sessionName.indexOf("-work");
-  if (workIndex <= 0) return null;
-  const taskId = sessionName.slice(0, workIndex);
-  return taskId.startsWith("task-") ? taskId : null;
 }
 
 // Note: startDaemon() is called by CLI's "daemon run" command

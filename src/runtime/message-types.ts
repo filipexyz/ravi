@@ -124,6 +124,16 @@ export interface DaemonRestartResumePromptMetadata {
   pendingOnly?: true;
   /** Restart notice for a fenced resume: deliver only this prompt; never hydrate persisted pending work. */
   noticeOnly?: true;
+  /** Original executor, including direct updates without a publication journal. */
+  destinationAgentId?: string;
+  /** A withdrawn restart event must not race a native fallback. */
+  reservationOwner?: string;
+  /** A reconciliation of interrupted work, never a restart notice. */
+  updateContinuation?: true;
+  /** Omit the consumed or held cohort when hydrating queued successors. */
+  excludePendingIds?: string[];
+  /** Pending-only update. These ids share the prior safe input turn. */
+  updateCohortIds?: string[];
   /**
    * Last-used / live provider captured on the restart snapshot. Resume selection
    * treats this as a last-used hint, not a launch override.

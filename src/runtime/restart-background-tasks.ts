@@ -17,7 +17,7 @@
  */
 
 import { getDb } from "../router/router-db.js";
-import { getSession } from "../router/sessions.js";
+import { getSession, getUnexpiredSession } from "../router/sessions.js";
 import { recordSessionEvent } from "../session-trace/session-trace-db.js";
 import { logger } from "../utils/logger.js";
 import {
@@ -49,7 +49,7 @@ export interface LostBackgroundTaskOutcome {
 
 export interface LostBackgroundTaskDeps {
   /** Open tasks whose start is in `[since, before)`. */
-  listOpenTasks(input: { since: number; before: number }): OpenBackgroundTask[];
+  listOpenTasks(input: { since: number; before: number; sessionKey?: string }): OpenBackgroundTask[];
   /** The live session name for a key; null when the session is gone or owned by another agent. */
   resolveSessionName(task: OpenBackgroundTask): string | null;
   publish: BackgroundWakePublisher;
@@ -87,21 +87,51 @@ export async function recoverLostBackgroundTasks(
     /** When the current boot started: tasks started after it belong to this boot. */
     bootStartedAt: number;
     windowMs?: number;
+    retainedTasks?: OpenBackgroundTask[];
     excludeSessionKeys?: ReadonlySet<string>;
+    deferredSessionKeys?: ReadonlySet<string>;
+    onlySessionKeys?: ReadonlySet<string>;
+    hasPendingAck?: (sessionKey: string) => boolean;
+    holdForApproval?: (sessionKey: string) => boolean;
   },
   deps: LostBackgroundTaskDeps,
 ): Promise<LostBackgroundTaskOutcome> {
   const outcome: LostBackgroundTaskOutcome = { woken: [], skipped: [] };
   const windowMs = input.windowMs ?? DEFAULT_RUNTIME_BACKGROUND_TASK_TTL_MS;
   const tasks = deps.listOpenTasks({ since: input.bootStartedAt - windowMs, before: input.bootStartedAt });
+  // A task may have aged out of this boot's query while waiting for an earlier
+  // notice. Only include starts eligible at the original cutoff, once per ID.
+  for (const held of input.retainedTasks ?? []) {
+    if (
+      held.startedAt < input.bootStartedAt &&
+      !tasks.some((t) => t.sessionKey === held.sessionKey && t.taskId === held.taskId)
+    )
+      tasks.push(held);
+  }
   const bySession = new Map<string, OpenBackgroundTask[]>();
   for (const task of tasks) {
     const list = bySession.get(task.sessionKey) ?? [];
     list.push(task);
     bySession.set(task.sessionKey, list);
   }
-  for (const [sessionKey, sessionTasks] of bySession) {
+  for (const [sessionKey, candidates] of bySession) {
+    // A deferred lease is not a delivery. Leave the durable start open
+    // until the final outcome determines who reports it.
+    if (input.deferredSessionKeys?.has(sessionKey) || (input.onlySessionKeys && !input.onlySessionKeys.has(sessionKey)))
+      continue;
+    // A previous owner may have left a task under the same key.
+    const sessionTasks = candidates.filter((task) => deps.resolveSessionName(task) !== null);
+    if (!sessionTasks.length) {
+      outcome.skipped.push({ sessionKey, reason: "session_missing" });
+      continue;
+    }
     const sessionName = deps.resolveSessionName(sessionTasks[0]);
+    // An earlier boot owns the report through its original cutoff. Re-read
+    // the remaining starts after repair, even if this boot sent a notice.
+    if (input.hasPendingAck?.(sessionKey)) {
+      outcome.skipped.push({ sessionKey, reason: "ack_pending" });
+      continue;
+    }
     if (input.excludeSessionKeys?.has(sessionKey)) {
       // The restart's own turn reports these tasks. Record them as lost anyway,
       // so a second restart within the window does not wake the session again.
@@ -113,6 +143,10 @@ export async function recoverLostBackgroundTasks(
         reason: "reported_by_restart_turn",
       });
       outcome.skipped.push({ sessionKey, reason: "woken_by_restart" });
+      continue;
+    }
+    if (input.holdForApproval?.(sessionKey)) {
+      outcome.skipped.push({ sessionKey, reason: "approval_pending" });
       continue;
     }
     if (!sessionName) {
@@ -144,12 +178,35 @@ export async function recoverLostBackgroundTasks(
   return outcome;
 }
 
+/** Run inside the same transaction as the transport receipt. Later starts
+ * belong to this boot, even if the next recovery uses the same session. */
+export function reportRestartTasks(
+  deps: LostBackgroundTaskDeps,
+  bootStartedAt: number,
+  sessionKey: string,
+  agentId: string | null,
+  restartEpoch: string,
+  journalName: string,
+  retained: ReadonlySet<string>,
+) {
+  // Historical attribution survives pruning. A different live owner never
+  // inherits a previous owner's report or its authority to wake.
+  const owner = getSession(sessionKey);
+  if (!agentId || (owner && owner.agentId !== agentId)) return;
+  const sessionName = owner?.name ?? journalName;
+  const tasks = deps
+    .listOpenTasks({ since: bootStartedAt - DEFAULT_RUNTIME_BACKGROUND_TASK_TTL_MS, before: bootStartedAt, sessionKey })
+    .filter((task) => task.agentId === agentId && !retained.has(task.taskId));
+  if (tasks.length)
+    deps.markReported({ tasks, sessionName, restartEpoch, at: deps.now(), reason: "reported_by_restart_turn" });
+}
+
 /** The production store: `session_events` and the sessions table. */
 export function createStoreLostBackgroundTaskDeps(publish: BackgroundWakePublisher): LostBackgroundTaskDeps {
   return {
     now: Date.now,
     publish,
-    listOpenTasks({ since, before }) {
+    listOpenTasks({ since, before, sessionKey }) {
       const rows = getDb()
         .prepare(`
           SELECT s.session_key, s.session_name, s.agent_id, s.timestamp,
@@ -158,6 +215,7 @@ export function createStoreLostBackgroundTaskDeps(publish: BackgroundWakePublish
           FROM session_events s
           WHERE s.event_type = 'background_task.started'
             AND s.timestamp >= ? AND s.timestamp < ?
+            ${sessionKey ? "AND s.session_key=?" : ""}
             AND json_extract(s.payload_json, '$.taskId') IS NOT NULL
             AND NOT EXISTS (
               SELECT 1 FROM session_events e
@@ -167,7 +225,7 @@ export function createStoreLostBackgroundTaskDeps(publish: BackgroundWakePublish
             )
           ORDER BY s.timestamp ASC, s.id ASC
         `)
-        .all(since, before) as Array<{
+        .all(since, before, ...(sessionKey ? [sessionKey] : [])) as Array<{
         session_key: string;
         session_name: string | null;
         agent_id: string | null;
@@ -185,7 +243,7 @@ export function createStoreLostBackgroundTaskDeps(publish: BackgroundWakePublish
       }));
     },
     resolveSessionName(task) {
-      const session = getSession(task.sessionKey);
+      const session = getUnexpiredSession(task.sessionKey);
       if (!session?.name) return null;
       if (task.agentId && session.agentId && session.agentId !== task.agentId) return null;
       return session.name;

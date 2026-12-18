@@ -27,6 +27,7 @@ const log = logger.child("runtime:credential-wait");
 
 export const RUNTIME_CREDENTIAL_WAIT_RECHECK_MS = 60_000;
 export interface RuntimeCredentialWaitDeps {
+  ownerKey?(sessionName: string): string | undefined;
   /** True while the session still holds messages to run. */
   hasHeldMessages(sessionName: string): boolean;
   /** True while a runtime for the session is live or starting: that start owns the held messages. */
@@ -54,6 +55,7 @@ export interface RuntimeCredentialWaitDeps {
 }
 
 interface CredentialWaitState {
+  ownerKey?: string;
   selection: RuntimeCredentialWaitSelection;
   since: number;
   timer?: unknown;
@@ -76,12 +78,16 @@ export class RuntimeCredentialWaiter {
   arm(sessionName: string, selection: RuntimeCredentialWaitSelection): void {
     if (this.stopped) return;
     const now = this.now();
+    // A new owner of the name never inherits the previous owner's wait.
+    const ownerKey = this.deps.ownerKey?.(sessionName);
+    if (this.waits.get(sessionName)?.ownerKey !== ownerKey) this.cancel(sessionName);
+
     const existing = this.waits.get(sessionName);
     if (existing) {
       existing.selection = selection;
       return;
     }
-    const state: CredentialWaitState = { selection, since: now, checking: false };
+    const state: CredentialWaitState = { ownerKey, selection, since: now, checking: false };
     this.waits.set(sessionName, state);
     this.schedule(sessionName, state);
     log.info("Session held until a runtime credential is available", {
@@ -119,6 +125,13 @@ export class RuntimeCredentialWaiter {
   async check(sessionName: string): Promise<"resumed" | "waiting" | "released"> {
     const state = this.waits.get(sessionName);
     if (!state) return "released";
+    const current = () => {
+      if (this.waits.get(sessionName) !== state) return false;
+      if (this.deps.ownerKey?.(sessionName) === state.ownerKey) return true;
+      this.cancel(sessionName);
+      return false;
+    };
+    if (!current()) return "released";
     if (state.checking) return "waiting";
     state.timer = undefined;
     state.checking = true;
@@ -134,7 +147,7 @@ export class RuntimeCredentialWaiter {
       } catch (error) {
         log.warn("Expiring held messages failed; checking again on the next recheck", { sessionName, error });
       }
-      if (this.waits.get(sessionName) !== state) return "released";
+      if (!current()) return "released";
       if (!this.deps.hasHeldMessages(sessionName) || this.deps.isSessionBusy(sessionName)) {
         // Nothing left to run, or another start owns the held messages; that
         // start holds again if it also finds the pool empty.
@@ -147,7 +160,7 @@ export class RuntimeCredentialWaiter {
     } finally {
       state.checking = false;
     }
-    if (this.waits.get(sessionName) !== state) return "released";
+    if (!current()) return "released";
     if (!available) {
       this.schedule(sessionName, state);
       return "waiting";
@@ -170,7 +183,12 @@ export class RuntimeCredentialWaiter {
       log.warn("Resuming a session held for a runtime credential failed", { sessionName, error });
       return "resumed";
     }
-    if (outcome !== "started" && !this.stopped && !this.waits.has(sessionName)) {
+    if (
+      outcome !== "started" &&
+      !this.stopped &&
+      !this.waits.has(sessionName) &&
+      this.deps.ownerKey?.(sessionName) === state.ownerKey
+    ) {
       // No slot or no trustworthy review state: keep holding with the same start time and ask again later.
       this.waits.set(sessionName, state);
       this.schedule(sessionName, state);

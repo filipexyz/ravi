@@ -16,6 +16,8 @@ import { SESSION_CLONE_SEED_CONTEXT_KIND } from "../sessions/clone-seed-turn.js"
 import { logger } from "../utils/logger.js";
 import {
   getReplayablePendingRuntimeMessages,
+  matchesRestoredOwner,
+  takeOwnedStash,
   type RuntimeHostStreamingSession,
   type RuntimeMessageTarget,
   type RuntimeUserMessage,
@@ -208,6 +210,7 @@ export function hasIsolatedRuntimeTurnEnvelope(
     | undefined,
 ): boolean {
   return (
+    prompt?._daemonRestartResume?.updateContinuation === true ||
     prompt?._taskAssigneeInput !== undefined ||
     prompt?._taskAssignmentId !== undefined ||
     prompt?._channelBackend !== undefined ||
@@ -645,17 +648,21 @@ export function getDeliverableRuntimeMessages(
     if (!activeTaskByExemption.has(key)) activeTaskByExemption.set(key, dbHasActiveTaskForSession(name, exempt));
     return activeTaskByExemption.get(key) ?? false;
   };
-  const releasable = throughFirstSupplement(sessionName, session.pendingMessages, hasTask).filter((message) =>
-    canReleaseRuntimeDeliveryBarrier(
-      sessionName,
-      session,
-      message.deliveryBarrier ?? DEFAULT_DELIVERY_BARRIER,
-      message.taskBarrierTaskId,
-      hasTask(sessionName, message.taskBarrierTaskId),
-    ),
+  const releasable = throughFirstSupplement(sessionName, session.pendingMessages, hasTask).filter(
+    (message) =>
+      matchesRestoredOwner(message, session) &&
+      canReleaseRuntimeDeliveryBarrier(
+        sessionName,
+        session,
+        message.deliveryBarrier ?? DEFAULT_DELIVERY_BARRIER,
+        message.taskBarrierTaskId,
+        hasTask(sessionName, message.taskBarrierTaskId),
+      ),
   );
-  const deliverable = prioritizeHumanRuntimeMessages(releasable);
-  if (deliverable[0]?.retainedSupplement) return deliverable.slice(0, 1);
+  const prioritized = prioritizeHumanRuntimeMessages(releasable);
+  if (prioritized[0]?.retainedSupplement) return prioritized.slice(0, 1);
+  const boundary = prioritized.findIndex((message) => message.updateCohortEpoch !== prioritized[0]?.updateCohortEpoch);
+  const deliverable = boundary < 0 ? prioritized : prioritized.slice(0, boundary);
   const reports = getCompatibleProgressReports(deliverable);
   if (reports.length > 1) return reports;
   // These envelopes bind authority to one logical turn. Never let adjacent
@@ -961,27 +968,32 @@ export function shouldInterruptRuntimeForIncoming(
   return { interrupt: true, reason: "response" };
 }
 
-export function turnHasOpenApprovalRequest(sessionName: string, session: RuntimeHostStreamingSession): boolean {
-  return turnOpenApprovalRequestTypes(sessionName, session).length > 0;
+export function turnHasOpenApprovalRequest(
+  sessionName: string,
+  session: RuntimeHostStreamingSession,
+  onUnreadable = false,
+): boolean {
+  const types = turnOpenApprovalRequestTypes(sessionName, session);
+  return types === null ? onUnreadable : types.length > 0;
 }
 
 /** The types of the requests still waiting for a person under this turn's credential; none when it has none. */
 function turnOpenApprovalRequestTypes(
   sessionName: string,
   session: RuntimeHostStreamingSession,
-): ApprovalRequestType[] {
+): ApprovalRequestType[] | null {
   const key = session.currentRuntimeContextKey;
   if (!key) return [];
   let contextId: string | undefined;
   try {
     contextId = dbGetContextByKey(key)?.contextId;
-    if (!contextId) return [];
+    if (!contextId) return null;
     return openApprovalRequestTypesForCaller(contextId, Date.now());
   } catch (error) {
     // Reading state must not hold a person's message: keep the old behavior.
     // The context id names the credential without exposing its key.
     log.warn("Could not read open approvals for the turn", { sessionName, contextId: contextId ?? null, error });
-    return [];
+    return null;
   }
 }
 
@@ -1000,7 +1012,7 @@ export const PENDING_QUESTION_HOLD_NOTICE =
  * can no longer be read.
  */
 export function pendingApprovalHoldNotice(sessionName: string, session: RuntimeHostStreamingSession): string {
-  const types = turnOpenApprovalRequestTypes(sessionName, session);
+  const types = turnOpenApprovalRequestTypes(sessionName, session) ?? [];
   return types.length > 0 && types.every((type) => type === "elicitation")
     ? PENDING_QUESTION_HOLD_NOTICE
     : PENDING_APPROVAL_HOLD_NOTICE;
@@ -1220,13 +1232,12 @@ export async function* createRuntimeMessageGenerator({
   transformTurnPrompt,
   traceTurnStart,
 }: RuntimeMessageGeneratorOptions): AsyncGenerator<RuntimePromptMessage> {
-  const stashed = stashedMessages.get(sessionName);
+  const stashed = takeOwnedStash(stashedMessages, sessionName, session);
   if (stashed && stashed.length > 0) {
     log.info("Re-injecting stashed messages", { sessionName, count: stashed.length });
     for (const message of [...stashed].reverse()) {
       session.pendingMessages.unshift({ ...message });
     }
-    stashedMessages.delete(sessionName);
   }
 
   const keepCurrentInput = (message: RuntimeUserMessage): boolean => {

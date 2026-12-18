@@ -7,7 +7,7 @@ import { notifyRetainedRequestExpired } from "./retained-request-expiry.js";
 import { classifyRuntimeSessionStartLane } from "./session-pool.js";
 import { PERSON_FAILURE_PREFIX, PERSON_FAILURE_SENTENCES } from "./person-failure-sentence.js";
 import { RuntimeStartCapacityError } from "./start-admission.js";
-import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, mock, setSystemTime, spyOn } from "bun:test";
 import { getRecentHistory } from "../db.js";
 import { configStore } from "../config-store.js";
 import { nats } from "../nats.js";
@@ -72,6 +72,7 @@ import {
   dbListEligibleDaemonRestartSessionSnapshots,
   dbMarkDaemonRestartResumeDelivered,
   dbRecordDaemonRestartSessionSnapshot,
+  dbSavePendingRestartAck,
   dbUpsertDaemonRestartEpoch,
 } from "../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
@@ -236,6 +237,7 @@ function createDispatcher(
     backgroundTaskTtlMs?: number;
     turnInactivityMs?: number;
     publishBackgroundWake?: (sessionName: string, payload: Record<string, unknown>) => Promise<void>;
+    now?: () => number;
   } = {},
 ) {
   return new RuntimeSessionDispatcher({
@@ -2469,6 +2471,21 @@ describe("RuntimeSessionDispatcher native runtime steer", () => {
 });
 
 describe("RuntimeSessionDispatcher abort resolution", () => {
+  let reclaimState: string | undefined;
+  async function registeredOwner() {
+    const dir = await createIsolatedRaviState("ravi-reclaim-owner-");
+    reclaimState = dir;
+    return (name: string) => {
+      const sessionKey = "agent:dev:test:" + name;
+      getOrCreateSession(sessionKey, "dev", dir, { name });
+      return sessionKey;
+    };
+  }
+  afterEach(async () => {
+    if (reclaimState) await cleanupIsolatedRaviState(reclaimState);
+    reclaimState = undefined;
+  });
+
   it("builds a retained restart from the original cohort without relaying its successor", () => {
     const first = { channel: "slack", accountId: "fixture", chatId: "first" };
     const later = { ...first, chatId: "later" };
@@ -2898,6 +2915,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
           yieldedRequest: request,
         }));
         const streaming = createActiveSession({
+          sessionKey: "agent:main:test:yield-abort",
           agentId: "main",
           turnActive: true,
           currentTurnToolStarted: true,
@@ -2920,7 +2938,9 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
 
         // Deferred abort and shutdown recovery must not recreate cancelled work.
         stashPendingRuntimeMessages(sessionName, streaming, dispatcher.stashedMessages);
-        expect(dispatcher.stashedMessages.get(sessionName)).toEqual([queued]);
+        expect(dispatcher.stashedMessages.get(sessionName)).toEqual([
+          { ...queued, restoredFor: { sessionKey: "agent:main:test:yield-abort", agentId: "main" } },
+        ]);
       } finally {
         await cleanupIsolatedRaviState(stateDir);
       }
@@ -3063,6 +3083,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       dispatcher.streamingSessions.set(
         "restart-active",
         createActiveSession({
+          sessionKey: "agent:dev:test:restart-active",
           turnActive: true,
           lastActivity: now - 1_000,
           currentSource: {
@@ -3084,6 +3105,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       dispatcher.streamingSessions.set(
         "restart-idle",
         createActiveSession({
+          sessionKey: "agent:dev:test:restart-idle",
           turnActive: false,
           lastActivity: now - 1_000,
           pendingMessages: [],
@@ -3143,6 +3165,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       dispatcher.streamingSessions.set(
         sessionName,
         createActiveSession({
+          sessionKey: sessionKey,
           turnActive: true,
           currentTraceTurnId: "turn-unsafe-snapshot",
           currentCrashRecoveryAttemptId: "attempt-unsafe-snapshot",
@@ -3206,6 +3229,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       dispatcher.streamingSessions.set(
         sessionName,
         createActiveSession({
+          sessionKey: sessionKey,
           turnActive: false,
           pendingMessages: [createQueuedRuntimeUserMessage({ prompt: forged })],
         }),
@@ -3283,6 +3307,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       dispatcher.streamingSessions.set(
         sessionName,
         createActiveSession({
+          sessionKey: sessionKey,
           turnActive: true,
           currentTraceTurnId: "turn-provider-native-snapshot",
           currentCrashRecoveryAttemptId: "attempt-provider-native-snapshot",
@@ -3333,6 +3358,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       dispatcher.streamingSessions.set(
         sessionName,
         createActiveSession({
+          sessionKey: sessionKey,
           turnActive: true,
           currentTraceTurnId: "turn-unsafe-only",
           currentCrashRecoveryAttemptId: "attempt-unsafe-only",
@@ -3441,7 +3467,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
     }
   });
 
-  it("stashes a restart notice once while a cold start is already in flight", async () => {
+  it("refuses a restart notice while the starting owner is unknown", async () => {
     const stateDir = await createIsolatedRaviState("ravi-runtime-dispatcher-starting-notice-");
     try {
       const now = Date.now();
@@ -3452,21 +3478,55 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       const dispatcher = createDispatcher();
       dispatcher.startingSessions.add(sessionName);
 
-      await dispatcher.handlePromptImmediate(
-        sessionName,
-        buildDaemonRestartNoticePrompt({
+      const notice = {
+        ...buildDaemonRestartNoticePrompt({
           restartEpoch: "epoch-notice-starting",
           reason: "version update",
           sessionKey,
           fenceReason: "unsafe_snapshot",
         }),
+        _agentId: "main",
+      };
+      await expect(dispatcher.handlePromptImmediate(sessionName, notice)).rejects.toThrow(
+        "runtime identity is unavailable",
       );
+      expect(dispatcher.stashedMessages.has(sessionName)).toBe(false);
+      dispatcher.startingSessions.delete(sessionName);
+      const live = createActiveSession({ agentId: "main", sessionKey, turnActive: false, currentEffort: "xhigh" });
+      dispatcher.streamingSessions.set(sessionName, live);
+      await dispatcher.handlePromptImmediate(sessionName, notice);
+      expect(live.pendingMessages).toHaveLength(1);
+      expect(live.pendingMessages[0]?.message.content).toEqual(notice.prompt);
+    } finally {
+      await cleanupIsolatedRaviState(stateDir);
+    }
+  });
 
-      const stashed = dispatcher.stashedMessages.get(sessionName);
-      expect(stashed).toHaveLength(1);
-      expect(stashed?.[0]?.message.content).toContain("Daemon reiniciou (version update)");
-      expect(stashed?.[0]?.message.content).not.toContain("Continue de onde parou");
-      expect(stashed?.[0]?.launchPrompt?._daemonRestartResume?.noticeOnly).toBe(true);
+  it("an update queue with only a cancelled input hydrates no provider prompt", async () => {
+    const stateDir = await createIsolatedRaviState("ravi-update-cancelled-");
+    try {
+      const now = Date.now();
+      const sessionKey = "agent:dev:test:update-cancelled";
+      const sessionName = "update-cancelled";
+      const restartEpoch = "epoch-cancelled";
+      getOrCreateSession(sessionKey, "dev", stateDir, { name: sessionName });
+      dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: now });
+      const dispatcher = createDispatcher(1, 0);
+      const atom = createQueuedRuntimeUserMessage({ prompt: "cancelled" });
+      dispatcher.stashedMessages.set(sessionName, [atom]);
+      dispatcher.recordDaemonRestartSnapshot({ restartEpoch, reason: "test", stoppedAt: now });
+      const payload = buildDaemonRestartResumePrompt({
+        restartEpoch,
+        reason: "test",
+        sessionKey,
+        mode: "pending_only",
+        plannedUpdate: true,
+        excludePendingIds: [atom.pendingId!],
+      });
+      const prepare = dispatcher as unknown as {
+        prepareDaemonRestartResumePrompt(name: string, prompt: RuntimeLaunchPrompt, entry: null): unknown;
+      };
+      expect(prepare.prepareDaemonRestartResumePrompt(sessionName, payload, null)).toBeNull();
     } finally {
       await cleanupIsolatedRaviState(stateDir);
     }
@@ -3490,6 +3550,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       dispatcher.streamingSessions.set(
         sessionName,
         createActiveSession({
+          sessionKey: sessionKey,
           turnActive: true,
           toolRunning: true,
           currentToolName: "bash",
@@ -3557,6 +3618,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       dispatcher.streamingSessions.set(
         sessionName,
         createActiveSession({
+          sessionKey: sessionKey,
           turnActive: true,
           toolRunning: true,
           currentToolName: "bash",
@@ -3636,6 +3698,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       dispatcher.streamingSessions.set(
         sessionName,
         createActiveSession({
+          sessionKey: sessionKey,
           turnActive: true,
           toolRunning: true,
           currentToolName: "bash",
@@ -3694,6 +3757,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       dispatcher.streamingSessions.set(
         sessionName,
         createActiveSession({
+          sessionKey: sessionKey,
           turnActive: true,
           toolRunning: true,
           currentTraceTurnId: "turn-yielded-only",
@@ -3747,6 +3811,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
         dispatcher.streamingSessions.set(
           sessionName,
           createActiveSession({
+            sessionKey: sessionKey,
             turnActive: true,
             currentTraceTurnId: "turn-capacity-backoff",
             currentCrashRecoveryTerminal: {
@@ -3959,6 +4024,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       dispatcher.streamingSessions.set(
         sessionName,
         createActiveSession({
+          sessionKey: sessionKey,
           turnActive: preparing,
           pendingMessages: restored!.messages,
           currentTurnPendingIds: preparing ? pending.map((message) => message.pendingId!) : undefined,
@@ -4054,6 +4120,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
         pending.providerCapacityRetry = { ...retryState, notBefore };
       }
       const session = createActiveSession({
+        sessionKey: sessionKey,
         turnActive: true,
         currentTraceTurnId: "turn-capacity-fenced",
         currentCrashRecoveryTerminal: {
@@ -4114,6 +4181,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
         dispatcher.streamingSessions.set(
           sessionName,
           createActiveSession({
+            sessionKey: sessionKey,
             turnActive: false,
             currentTraceTurnId: "turn-terminal-snapshot",
             currentTraceTurnTerminalRecorded: true,
@@ -4162,6 +4230,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       dispatcher.streamingSessions.set(
         sessionName,
         createActiveSession({
+          sessionKey: sessionKey,
           turnActive: false,
           currentTraceTurnId: "turn-terminal-post-drain",
           currentTraceTurnTerminalRecorded: true,
@@ -4245,6 +4314,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       const dispatcher = createDispatcher();
       let woke = false;
       const existing = createActiveSession({
+        sessionKey,
         agentId: "main",
         turnActive: false,
         currentEffort: "xhigh",
@@ -4262,7 +4332,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       });
       if (!payload) throw new Error("pending-only payload unexpectedly missing");
 
-      await dispatcher.handlePromptImmediate(sessionName, payload);
+      await dispatcher.handlePromptImmediate(sessionName, { ...payload, _agentId: "main" });
 
       expect(existing.pendingMessages.map((message) => message.message.content)).toEqual([
         "first durable successor for existing runtime",
@@ -4289,7 +4359,111 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
     }
   });
 
-  it("hydrates pending-only restart successors once while a cold start is already in flight", async () => {
+  for (const [label, late, hydrated] of [
+    ["exactly at", 0, true],
+    ["one millisecond after", 1, false],
+  ] as const) {
+    it(`admits a stored restart queue ${label} its one-hour window at first dispatcher admission`, async () => {
+      const stateDir = await createIsolatedRaviState("ravi-runtime-dispatcher-restart-window-");
+      try {
+        const stoppedAt = Date.now() - 2 * 60 * 60_000;
+        const sessionKey = "agent:main:test:restart-window";
+        const sessionName = "restart-window";
+        getOrCreateSession(sessionKey, "main", stateDir, { name: sessionName });
+        dbUpsertDaemonRestartEpoch({ restartEpoch: "epoch-window", reason: "test", createdAt: stoppedAt });
+        const successor = createQueuedRuntimeUserMessage({
+          prompt: "successor waiting in transport",
+          deliveryBarrier: "after_response",
+        });
+        dbRecordDaemonRestartSessionSnapshot({
+          restartEpoch: "epoch-window",
+          sessionKey,
+          sessionName,
+          activity: "queued",
+          nonIdle: true,
+          lastActivityAt: stoppedAt,
+          stoppedAt,
+          pendingMessages: [successor],
+          metadata: { crashRecoveryRestartResumeMode: "pending_only" },
+        });
+        const dispatcher = createDispatcher(10, 0, crashRecoveryStub, { now: () => stoppedAt + 60 * 60_000 + late });
+        const existing = createActiveSession({ sessionKey, agentId: "main", turnActive: false, pushMessage: () => {} });
+        dispatcher.streamingSessions.set(sessionName, existing);
+        const payload = buildDaemonRestartResumePrompt({
+          restartEpoch: "epoch-window",
+          reason: "test",
+          sessionKey,
+          mode: "pending_only",
+        });
+        if (!payload) throw new Error("pending-only payload unexpectedly missing");
+
+        await dispatcher.handlePromptImmediate(sessionName, { ...payload, _agentId: "main" });
+
+        expect(existing.pendingMessages.map((message) => message.pendingId)).toEqual(
+          hydrated ? [successor.pendingId] : [],
+        );
+        // Out of window, the stored input stays for a later explicit recovery.
+        expect(dbGetDaemonRestartSessionSnapshot("epoch-window", sessionKey)?.pendingMessageCount).toBe(1);
+      } finally {
+        await cleanupIsolatedRaviState(stateDir);
+      }
+    });
+  }
+
+  it("does not hydrate restart successors into a live runtime that belongs to another session key", async () => {
+    const stateDir = await createIsolatedRaviState("ravi-runtime-dispatcher-foreign-live-");
+    try {
+      const now = Date.now();
+      const sessionKey = "agent:main:test:restart-foreign-live";
+      const sessionName = "restart-foreign-live";
+      getOrCreateSession(sessionKey, "main", stateDir, { name: sessionName });
+      dbUpsertDaemonRestartEpoch({ restartEpoch: "epoch-foreign-live", reason: "test", createdAt: now });
+      const successor = createQueuedRuntimeUserMessage({
+        prompt: "durable successor for the reserved destination",
+        deliveryBarrier: "after_response",
+      });
+      dbRecordDaemonRestartSessionSnapshot({
+        restartEpoch: "epoch-foreign-live",
+        sessionKey,
+        sessionName,
+        activity: "queued",
+        nonIdle: true,
+        lastActivityAt: now,
+        stoppedAt: now,
+        pendingMessages: [successor],
+        metadata: { crashRecoveryRestartResumeMode: "pending_only" },
+      });
+      const dispatcher = createDispatcher();
+      let woke = false;
+      // The name is served by a live runtime captured for another session key.
+      const foreignLive = createActiveSession({
+        sessionKey: "agent:main:test:someone-else",
+        agentId: "main",
+        turnActive: false,
+        pushMessage: () => {
+          woke = true;
+        },
+      });
+      dispatcher.streamingSessions.set(sessionName, foreignLive);
+      const payload = buildDaemonRestartResumePrompt({
+        restartEpoch: "epoch-foreign-live",
+        reason: "test",
+        sessionKey,
+        mode: "pending_only",
+      });
+      if (!payload) throw new Error("pending-only payload unexpectedly missing");
+
+      await expect(dispatcher.handlePromptImmediate(sessionName, { ...payload, _agentId: "main" })).rejects.toThrow(
+        "Reserved restart destination is still occupied by another runtime",
+      );
+      expect(foreignLive.pendingMessages).toEqual([]);
+      expect(woke).toBe(false);
+    } finally {
+      await cleanupIsolatedRaviState(stateDir);
+    }
+  });
+
+  it("refuses pending-only restart successors when the starting owner is unknown", async () => {
     const stateDir = await createIsolatedRaviState("ravi-runtime-dispatcher-starting-pending-only-");
     try {
       const now = Date.now();
@@ -4322,14 +4496,15 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       });
       if (!payload) throw new Error("pending-only payload unexpectedly missing");
 
-      await dispatcher.handlePromptImmediate(sessionName, payload);
-
-      const stashed = dispatcher.stashedMessages.get(sessionName);
-      expect(stashed).toHaveLength(1);
-      expect(stashed?.[0]?.message.content).toBe("durable successor for starting runtime");
-      expect(stashed?.[0]?.pendingId).toBe(successor.pendingId);
-      expect(stashed?.[0]?.launchPrompt?._daemonRestartResume).toBeUndefined();
-      expect(stashed?.[0]?.message.content).not.toContain("Continue de onde parou");
+      await expect(dispatcher.handlePromptImmediate(sessionName, { ...payload, _agentId: "main" })).rejects.toThrow(
+        "runtime identity is unavailable",
+      );
+      expect(dispatcher.stashedMessages.has(sessionName)).toBe(false);
+      dispatcher.startingSessions.delete(sessionName);
+      const live = createActiveSession({ agentId: "main", sessionKey, turnActive: false, currentEffort: "xhigh" });
+      dispatcher.streamingSessions.set(sessionName, live);
+      await dispatcher.handlePromptImmediate(sessionName, { ...payload, _agentId: "main" });
+      expect(live.pendingMessages.map((m) => m.pendingId)).toEqual([successor.pendingId]);
     } finally {
       await cleanupIsolatedRaviState(stateDir);
     }
@@ -6413,6 +6588,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       dispatcher.streamingSessions.set(
         sessionName,
         createActiveSession({
+          sessionKey,
           turnActive: true,
           pendingMessages: [completed, successor],
           currentTurnPendingIds: completed.pendingId ? [completed.pendingId] : [],
@@ -7164,6 +7340,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
   });
 
   it("restarts a reclaimed stuck session once; a second reclaim is suppressed, keeps the queue and frees the slot", async () => {
+    const ownerKey = await registeredOwner();
     const emitted: Array<{ topic: string; data: Record<string, unknown> }> = [];
     const alerts: RuntimeRecoveryExhaustedAlertInput[] = [];
     spyOn(nats, "emit").mockImplementation(async () => {});
@@ -7194,6 +7371,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
     };
     const stuckWithQueue = (now: number) =>
       createActiveSession({
+        sessionKey: ownerKey("stuck-dm"),
         lastActivity: now - 120_000,
         turnActive: true,
         pendingMessages: [
@@ -7227,6 +7405,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
   });
 
   it("gives the restart notice of a reclaimed turn only to that turn's chat, through the real reclaim", async () => {
+    const ownerKey = await registeredOwner();
     spyOn(nats, "emit").mockImplementation(async () => {});
     const dispatcher = new RuntimeSessionDispatcher({
       instanceId: "test",
@@ -7258,6 +7437,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       dispatcher.streamingSessions.set(
         name,
         createActiveSession({
+          sessionKey: ownerKey(name),
           lastActivity: now - 120_000,
           turnActive: true,
           currentSource: cutSource as RuntimeHostStreamingSession["currentSource"],
@@ -7276,7 +7456,12 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       name: string,
       options: Pick<Parameters<typeof createRuntimeMessageGenerator>[0], "traceTurnStart" | "transformTurnPrompt"> = {},
     ) => {
-      const session = createActiveSession({ pendingMessages: [], turnActive: false, toolRunning: false });
+      const session = createActiveSession({
+        sessionKey: ownerKey(name),
+        pendingMessages: [],
+        turnActive: false,
+        toolRunning: false,
+      });
       const generator = createRuntimeMessageGenerator({
         sessionName: name,
         session,
@@ -7326,6 +7511,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
     dispatcher.streamingSessions.set(
       "reclaim-empty",
       createActiveSession({
+        sessionKey: ownerKey("reclaim-empty"),
         lastActivity: nowEmpty - 120_000,
         turnActive: true,
         currentSource: chatA as RuntimeHostStreamingSession["currentSource"],
@@ -7345,6 +7531,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
     dispatcher.streamingSessions.set(
       "reclaim-then-edit",
       createActiveSession({
+        sessionKey: ownerKey("reclaim-then-edit"),
         lastActivity: nowEmpty - 120_000,
         turnActive: true,
         currentSource: chatA as RuntimeHostStreamingSession["currentSource"],
@@ -7428,7 +7615,12 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
     reclaim("pi-fails", chatA, queued("A para o Pi", "pi-1", chatA));
     await settle();
     {
-      const session = createActiveSession({ pendingMessages: [], turnActive: false, toolRunning: false });
+      const session = createActiveSession({
+        sessionKey: ownerKey("pi-fails"),
+        pendingMessages: [],
+        turnActive: false,
+        toolRunning: false,
+      });
       const prompt = createRuntimeMessageGenerator({
         sessionName: "pi-fails",
         session,
@@ -7511,6 +7703,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
   });
 
   it("binds the idle-gap restart notice to the chat of the session's last turn", async () => {
+    const ownerKey = await registeredOwner();
     spyOn(nats, "emit").mockImplementation(async () => {});
     const dispatcher = new RuntimeSessionDispatcher({
       instanceId: "test",
@@ -7536,6 +7729,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
     });
     // The queue stopped being consumed after a turn of chat A; a message of chat B waits.
     const stalled = createActiveSession({
+      sessionKey: ownerKey("idle-gap"),
       turnActive: false,
       toolRunning: false,
       pushMessage: null,
@@ -7550,7 +7744,12 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
     ).recoverIdleGapSession("idle-gap", stalled);
     expect(dispatcher.restartNotices.get("idle-gap")?.[0]?.cutSource).toMatchObject({ chatId: "A-chat" });
 
-    const session = createActiveSession({ pendingMessages: [], turnActive: false, toolRunning: false });
+    const session = createActiveSession({
+      sessionKey: ownerKey("idle-gap"),
+      pendingMessages: [],
+      turnActive: false,
+      toolRunning: false,
+    });
     const generator = createRuntimeMessageGenerator({
       sessionName: "idle-gap",
       session,
@@ -7810,6 +8009,193 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
       await cleanupIsolatedRaviState(stateDir);
     }
   }
+
+  it.each(["starting", "pending", "reserved"] as const)(
+    "B23 keeps the entire accepted batch during a competing %s start",
+    async (mode) => {
+      await withTaskSession("ravi-task-race-", async ({ sessionName }) => {
+        const taskId = createRunningTask(sessionName);
+        const sessionKey = `agent:main:test:${sessionName}`;
+        const dispatcher = createDispatcher();
+        const initial = createDispatcher();
+        const after = {
+          deliveryBarrier: "after_task" as const,
+          deliveryBarrierSource: "explicit" as const,
+          taskBarrierTaskId: "another-task",
+        };
+        await initial.handlePromptImmediate(sessionName, { prompt: "first", ...after });
+        const restartEpoch = "release-race";
+        dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: Date.now() });
+        initial.recordDaemonRestartSnapshot({ restartEpoch, reason: "test" });
+        const wake = {
+          ...buildDaemonRestartResumePrompt({
+            restartEpoch,
+            reason: "test",
+            sessionKey,
+            plannedUpdate: true,
+            mode: "pending_only",
+          }),
+          _agentId: "main",
+        };
+        await dispatcher.handlePromptImmediate(sessionName, wake);
+        await dispatcher.handlePromptImmediate(sessionName, { prompt: "second", ...after });
+        expect(dispatcher.deferredAfterTaskStarts.get(sessionName)).toHaveLength(2);
+        dbCompleteTask(taskId, { actor: "test", agentId: "main", sessionName, message: "done" });
+        const busy =
+          mode === "starting"
+            ? dispatcher.startingSessions
+            : mode === "pending"
+              ? dispatcher.pendingStartSessions
+              : dispatcher.startReservations;
+        busy.add(sessionName);
+        await dispatcher.startDeferredAfterTaskSessionIfDeliverable(sessionName);
+        expect(dispatcher.deferredAfterTaskStarts.get(sessionName)).toHaveLength(2);
+        busy.delete(sessionName);
+        const live = createTaskBoundSession({ turnActive: false, sessionKey, currentEffort: "xhigh" });
+        dispatcher.streamingSessions.set(sessionName, live);
+        if (mode === "reserved") {
+          dispatcher.drainPendingStarts();
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          expect(dispatcher.deferredAfterTaskStarts.has(sessionName)).toBe(false);
+        }
+        await Promise.all([
+          dispatcher.startDeferredAfterTaskSessionIfDeliverable(sessionName),
+          dispatcher.startDeferredAfterTaskSessionIfDeliverable(sessionName),
+        ]);
+        await dispatcher.startDeferredAfterTaskSessionIfDeliverable(sessionName);
+        expect(dispatcher.deferredAfterTaskStarts.has(sessionName)).toBe(false);
+        expect(live.pendingMessages.map((m) => String(m.message.content).split("\n").at(-1))).toEqual([
+          "first",
+          "second",
+        ]);
+        const pendingIds = live.pendingMessages.map((m) => m.pendingId);
+        expect(pendingIds.every(Boolean)).toBe(true);
+        expect(new Set(pendingIds).size).toBe(2);
+        const original = dbGetDaemonRestartPendingMessages(restartEpoch, sessionKey) as RuntimeUserMessage[];
+        expect(pendingIds[0]).toBe(original[0]!.pendingId);
+      });
+    },
+  );
+
+  for (const accepted of [true, false])
+    it(`CodeRabbit 5875 ${accepted ? "releases" : "refuses"} a deferred restart past the snapshot deadline when the task queue ${accepted ? "accepted it inside" : "never accepted it"}`, async () => {
+      await withTaskSession("ravi-task-deadline-", async ({ sessionName }) => {
+        const taskId = createRunningTask(sessionName);
+        const sessionKey = `agent:main:test:${sessionName}`;
+        const restartEpoch = "deadline-release";
+        const stoppedAt = Date.now() - 59 * 60_000;
+        dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: stoppedAt });
+        const held = createQueuedRuntimeUserMessage({
+          prompt: "accepted before the deadline",
+          deliveryBarrier: "after_task",
+          deliveryBarrierSource: "explicit",
+          taskBarrierTaskId: "another-task",
+        });
+        dbRecordDaemonRestartSessionSnapshot({
+          restartEpoch,
+          sessionKey,
+          sessionName,
+          activity: "queued",
+          nonIdle: true,
+          lastActivityAt: stoppedAt,
+          stoppedAt,
+          pendingMessages: [held],
+          metadata: { crashRecoveryRestartResumeMode: "pending_only", approvalDeferredExcludeIds: [] },
+        });
+        dbSavePendingRestartAck({
+          restartEpoch,
+          sessionKey,
+          sessionName,
+          agentId: "main",
+          bootStartedAt: Date.now(),
+          deliveryKind: "resume",
+          decisionReason: "pending_only",
+          deliveredAt: 0,
+          orphan: false,
+          awaitingConfirmationSince: Date.now(),
+        });
+        const payload = buildDaemonRestartResumePrompt({
+          restartEpoch,
+          reason: "test",
+          sessionKey,
+          plannedUpdate: true,
+          mode: "pending_only",
+        });
+        if (!payload?._daemonRestartResume) throw new Error("pending-only payload unexpectedly missing");
+        payload._daemonRestartResume.reservationOwner = "main";
+        const dispatcher = createDispatcher();
+        try {
+          // Without acceptance, the first admission itself happens after the deadline.
+          if (!accepted) setSystemTime(new Date(stoppedAt + 60 * 60_000 + 1));
+          await dispatcher.handlePromptImmediate(sessionName, { ...payload, _agentId: "main" });
+          expect(dispatcher.deferredAfterTaskStarts.get(sessionName)?.length ?? 0).toBe(accepted ? 1 : 0);
+          // The task finishes after the one-hour window closed.
+          setSystemTime(new Date(stoppedAt + 60 * 60_000 + 1));
+          dbCompleteTask(taskId, { actor: "test", agentId: "main", sessionName, message: "done" });
+          const live = createTaskBoundSession({ turnActive: false, sessionKey, currentEffort: "xhigh" });
+          dispatcher.streamingSessions.set(sessionName, live);
+          await dispatcher.startDeferredAfterTaskSessionIfDeliverable(sessionName);
+          expect(dispatcher.deferredAfterTaskStarts.has(sessionName)).toBe(false);
+          expect(live.pendingMessages.map((m) => m.pendingId)).toEqual(accepted ? [held.pendingId] : []);
+        } finally {
+          setSystemTime();
+        }
+      });
+    });
+
+  it.each([1, 2])("keeps %i distinct identical after-task inputs through two planned updates", async (count) => {
+    await withTaskSession("ravi-task-repeat-", async ({ sessionName }) => {
+      const taskId = createRunningTask(sessionName);
+      const sessionKey = `agent:main:test:${sessionName}`;
+      let dispatcher = createDispatcher();
+      for (let i = 0; i < count; i++)
+        await dispatcher.handlePromptImmediate(sessionName, {
+          prompt: "independent",
+          deliveryBarrier: "after_task",
+          deliveryBarrierSource: "explicit",
+          taskBarrierTaskId: "another-task",
+        });
+      const ids: string[][] = [];
+      for (const restartEpoch of ["first", "second"]) {
+        dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: Date.now() });
+        dispatcher.recordDaemonRestartSnapshot({ restartEpoch, reason: "test", stoppedAt: Date.now() });
+        const pending = dbGetDaemonRestartPendingMessages(restartEpoch, sessionKey) as RuntimeUserMessage[];
+        expect(pending).toHaveLength(count);
+        ids.push(pending.map((m) => m.pendingId!));
+        dispatcher = createDispatcher();
+        await dispatcher.handlePromptImmediate(sessionName, {
+          ...buildDaemonRestartResumePrompt({
+            restartEpoch,
+            reason: "test",
+            sessionKey,
+            plannedUpdate: true,
+            mode: "pending_only",
+          }),
+          _agentId: "main",
+        });
+        expect(dispatcher.deferredAfterTaskStarts.get(sessionName)).toHaveLength(1);
+      }
+      expect(ids[0]).toEqual(ids[1]);
+      expect(new Set(ids[1]).size).toBe(count);
+      dbCompleteTask(taskId, { actor: "test", agentId: "main", sessionName, message: "done" });
+      const streaming = createTaskBoundSession({
+        turnActive: false,
+        sessionKey,
+        currentEffort: "xhigh",
+      });
+      dispatcher.streamingSessions.set(sessionName, streaming);
+      await dispatcher.startDeferredAfterTaskSessionIfDeliverable(sessionName);
+      expect(dispatcher.stashedMessages.has(sessionName)).toBe(false);
+      const released = getDeliverableRuntimeMessages(sessionName, streaming);
+      expect(released.map((message) => message.pendingId)).toEqual(ids[0]);
+      expect(
+        released
+          .map((message) => message.message.content)
+          .join("\n")
+          .match(/independent/g),
+      ).toHaveLength(count);
+    });
+  });
 
   it("delivers the human follow-up before a real cloud result queued during a human tool", async () => {
     await withTaskSession("ravi-cloud-order-", async ({ sessionName }) => {
