@@ -2813,7 +2813,7 @@ export class RuntimeSessionDispatcher {
     // The survivors were short of their deadline at this admission: its own immediate
     // start, live or cold, does not lose them to the seconds it takes (B26).
     const admittedAt = this.options.now?.() ?? Date.now();
-    for (const message of saved) message.credentialAdmittedAt = admittedAt;
+    for (const message of saved) if (message.credentialHeld) message.credentialAdmittedAt = admittedAt;
     if (holds.expired.length) {
       saved.splice(0, saved.length, ...saved.filter((message) => !holds.expired.includes(message)));
       if (holds.fresh.length)
