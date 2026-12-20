@@ -1313,6 +1313,72 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
         },
       );
 
+      it.each(["expire", "valid", "expireAfterQueue"] as const)(
+        "rechecks the destination before the queue after a separate loop notice (B19, %s)",
+        async (mode) => {
+          const calls: string[] = [];
+          getOrCreateSession("agent:dev:test:other", "dev", state, { name: "other" });
+          const s = scenario({
+            ordinaryResume: true,
+            task: true,
+            onPublish: async (name, _id, payload) => {
+              if (name !== sessionName) return;
+              const m = payload?._daemonRestartResume;
+              calls.push(payload?._backgroundTask ? "task" : m?.noticeOnly ? "notice" : "queue");
+              // The separate notice waits in transport while the session expires.
+              if (mode === "expire" && m?.noticeOnly)
+                getDb()
+                  .query("UPDATE sessions SET ephemeral=1,expires_at=? WHERE session_key=?")
+                  .run(Date.now(), sessionKey);
+            },
+          });
+          dbUpsertDaemonRestartEpoch({ restartEpoch: "new-1", reason: "manual" });
+          dbRecordDaemonRestartSessionSnapshot({
+            restartEpoch: "new-1",
+            sessionKey,
+            sessionName,
+            agentId: "dev",
+            activity: "active",
+            nonIdle: true,
+            stoppedAt: s.now,
+            lastActivityAt: s.now,
+            pendingMessages: [createQueuedRuntimeUserMessage({ prompt: "queued successor" })],
+            metadata: {
+              live: true,
+              turnActive: true,
+              crashRecoveryAttemptId: s.f.attemptId,
+              crashRecoveryRestartResumeMode: "pending_only",
+              crashRecoveryReplaySafety: { replayable: false, startedTool: true },
+            },
+          });
+          await s.boot("other");
+          if (mode === "expireAfterQueue")
+            getDb()
+              .query("UPDATE sessions SET ephemeral=1,expires_at=? WHERE session_key=?")
+              .run(Date.now(), sessionKey);
+          const queueAcks = dbListPendingRestartAcks().filter(
+            (ack) => ack.sessionKey === sessionKey && ack.restartEpoch === "new-1",
+          );
+          if (mode === "expire") {
+            expect(calls).toEqual(["notice"]);
+            expect(queueAcks).toEqual([]);
+            expect(dbHasDaemonRestartResumeDelivery("new-1", sessionKey)).toBe(false);
+            expect(s.f.messages.map((m) => m.message.content)).not.toContainEqual(
+              expect.stringContaining("queued successor"),
+            );
+          } else {
+            expect(calls).toEqual(["notice", "queue"]);
+            // Expiry after the queue was submitted keeps what was accepted.
+            expect(dbHasDaemonRestartResumeDelivery("new-1", sessionKey)).toBe(true);
+          }
+          expect(reports()).toEqual(
+            mode === "expire"
+              ? []
+              : [{ owner: sessionKey, id: "lost", epoch: "new-1", reason: "reported_by_restart_turn" }],
+          );
+        },
+      );
+
       it("pins a reused predecessor PID to one boot before claiming another session", async () => {
         const boundary = Date.now() - 10000;
         const calls: string[] = [];

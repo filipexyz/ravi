@@ -912,6 +912,23 @@ export async function recoverDaemonRestart(input: {
             await publishSessionPrompt(name, payload, { messageId: publication.messageId, repeatable: true });
             return;
           }
+          if (!plannedUpdate && snapshot) {
+            // A separate notice can wait in transport. Recheck the destination
+            // before reserving each further ordinary publication (B19).
+            const live = getUnexpiredSession(key);
+            if (!live || live.agentId !== agentId || live.name !== name || resolveRestartSessionKey(name) !== key) {
+              log.info("Skipping ordinary restart publication for a stale destination", {
+                restartEpoch: epoch,
+                sessionKey: key,
+                reason: !live
+                  ? "missing_or_expired"
+                  : live.agentId !== agentId
+                    ? "owner_changed"
+                    : "session_key_mismatch",
+              });
+              throw Object.assign(new Error("Restart destination is no longer valid"), { mayHaveRun: false });
+            }
+          }
           if (!plannedUpdate || options.deferredQueue) {
             const pending: PendingRestartAck = {
               restartEpoch: epoch,
