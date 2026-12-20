@@ -3595,3 +3595,132 @@ describe("inspectRuntimeCredentialPools", () => {
     expect(pool!.outage?.kind).toBe("usage_limit");
   });
 });
+
+describe("recovery admission under contention", () => {
+  function dispatcherForRecovery(extra: Partial<ConstructorParameters<typeof RuntimeSessionDispatcher>[0]> = {}) {
+    return new RuntimeSessionDispatcher({
+      instanceId: "test",
+      maxConcurrentSessions: 2,
+      interactiveReservedSessions: 1,
+      safeEmit: async () => {},
+      notifyRuntimeRecoveryExhausted: async () => {},
+      getConfigModel: () => "test-model",
+      crashRecovery: crashRecoveryStub,
+      ...extra,
+    });
+  }
+
+  for (const scenario of ["reserve", "arrival during backoff", "immediate credential rotation"]) {
+    it(`readmits a released stash once without taking interactive capacity — ${scenario}`, async () => {
+      const dispatcher = dispatcherForRecovery();
+      const busy = () =>
+        ({
+          queryHandle: { provider: "codex" },
+          agentId: "main",
+          turnActive: true,
+          done: false,
+          pendingMessages: [],
+          lastActivity: Date.now(),
+        }) as unknown as RuntimeHostStreamingSession;
+      dispatcher.streamingSessions.set("A", busy());
+      const input = createQueuedRuntimeUserMessage({ prompt: "held", source: SOURCE });
+      dispatcher.stashedMessages.set("main", [input]);
+      const recovery = dispatcher as unknown as {
+        restartStashedSession(name: string, reason: string): Promise<void>;
+        waitForTransportRestartBackoff(ms: number): Promise<void>;
+      };
+      const backoff = spyOn(recovery, "waitForTransportRestartBackoff").mockImplementation(async (ms) => {
+        expect(ms).toBe(1000);
+        if (scenario === "arrival during backoff")
+          await dispatcher.startStreamingSession("C", { prompt: "new", source: SOURCE });
+      });
+      const delivered: RuntimeUserMessage[] = [];
+      const launches: string[] = [];
+      const used: number[] = [];
+      spyOn(launcher, "startRuntimeSession").mockImplementation(
+        async ({ sessionName, stashedMessages, streamingSessions }) => {
+          launches.push(sessionName);
+          delivered.push(...(stashedMessages.get(sessionName) ?? []));
+          stashedMessages.delete(sessionName);
+          streamingSessions.set(sessionName, busy());
+          used.push(streamingSessions.size);
+        },
+      );
+      const immediate = scenario === "immediate credential rotation";
+      await recovery.restartStashedSession(
+        "main",
+        immediate ? "runtime_credential_quota_exhausted" : "provider_transport_failure",
+      );
+      const prior = scenario === "arrival during backoff" ? ["C"] : [];
+      expect(used.every((count) => count <= 2)).toBe(true);
+      expect(launches).toEqual(prior);
+      expect(dispatcher.stashedMessages.get("main")).toEqual([input]);
+      expect(dispatcher.pendingStarts).toHaveLength(0);
+      dispatcher.streamingSessions.delete("C");
+      dispatcher.drainPendingStarts();
+      await Promise.resolve();
+      expect(launches).toEqual(prior);
+      dispatcher.streamingSessions.delete("A");
+      dispatcher.drainPendingStarts();
+      dispatcher.drainPendingStarts();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(launches).toEqual([...prior, "main"]);
+      expect(delivered).toEqual([input]);
+      expect(backoff).toHaveBeenCalledTimes(immediate ? 0 : 1);
+      expect(dispatcher.stashedMessages.has("main")).toBe(false);
+      dispatcher.stopPoolReclaimer();
+    });
+  }
+
+  for (const scenario of ["same thread", "first notice fails", "other thread", "other chat", "automation"]) {
+    it(`deduplicates expiry notices across an asynchronous recheck — ${scenario}`, async () => {
+      let clock = Date.now();
+      const dispatcher = dispatcherForRecovery({
+        now: () => clock,
+        isRuntimeCredentialAvailable: async () => {
+          clock += 10;
+          return true;
+        },
+      });
+      const expired: string[] = [];
+      let attempts = 0;
+      (nats.emit as unknown as { mockImplementation: (fn: unknown) => void }).mockImplementation(
+        async (topic: string, data: Record<string, unknown>) => {
+          if (data.type === "dispatch.resume_expired") expired.push(String(data.receipt));
+          if (!topic.endsWith(".response")) return;
+          clock += 10;
+          if (++attempts === 1 && scenario === "first notice fails") throw new Error("synthetic delivery failure");
+          responses.push(data);
+        },
+      );
+      const source = { ...SOURCE, threadId: "t" };
+      const other = {
+        ...source,
+        ...(scenario === "other thread"
+          ? { threadId: "u" }
+          : scenario === "other chat"
+            ? { chatId: "other" }
+            : scenario === "automation"
+              ? { actorType: "automation" as const }
+              : {}),
+      };
+      const held = [source, other, other].map((target, i) => ({
+        ...createQueuedRuntimeUserMessage({ prompt: "held", source: target }),
+        queuedAt: clock - RETAINED_REQUEST_TTL_MS + (i === 0 ? 10 : 20),
+        pendingId: "input-" + i,
+      }));
+      dispatcher.stashedMessages.set("main", held);
+      dispatcher.credentialWaiter.arm("main", { runtimeProvider: "codex" });
+      try {
+        expect(await dispatcher.credentialWaiter.check("main")).toBe("released");
+        expect(responses.map((r) => r.target)).toEqual(
+          scenario === "other chat" || scenario === "other thread" ? [source, other] : [source],
+        );
+        expect(expired).toEqual(["input-0", "input-1", "input-2"]);
+        if (scenario === "first notice fails") expect(attempts).toBe(2);
+      } finally {
+        dispatcher.stopPoolReclaimer();
+      }
+    });
+  }
+});

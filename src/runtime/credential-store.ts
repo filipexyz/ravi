@@ -643,7 +643,47 @@ export function claimProfileCheck(
   );
 }
 
-export function resetRuntimeCredentialHealth(id: string, proof?: ProfileCheck): RuntimeCredentialHealthTransition {
+interface ExpiryCheck {
+  credential: RuntimeCredentialRecord;
+  health: RuntimeCredentialHealth | null;
+  checkedAt: number;
+}
+
+// The caller read the pool outside the write transaction. Never let an old
+// expiry clear a concurrent refusal, replacement or longer account window.
+function sameExpiredCredential(db: Database, proof: ExpiryCheck): boolean {
+  const { credential: c, health: h, checkedAt } = proof;
+  return Boolean(
+    db
+      .query(`SELECT 1 FROM runtime_credentials c
+    LEFT JOIN runtime_credential_health h ON h.credential_id=c.id
+    WHERE c.id=? AND c.enabled=1 AND c.status=? AND c.status IN ('cooldown','exhausted')
+      AND c.updated_at=? AND c.fingerprint=? AND c.reset_at IS ?
+      AND h.updated_at IS ? AND h.request_count IS ? AND h.cooldown_until IS ? AND h.reset_at IS ?
+      AND COALESCE(c.reset_at,0)<=? AND COALESCE(h.cooldown_until,0)<=? AND COALESCE(h.reset_at,0)<=?
+      AND NOT EXISTS (SELECT 1 FROM runtime_credential_windows WHERE credential_id=c.id AND until_ms>?)`)
+      .get(
+        c.id,
+        c.status,
+        c.updatedAt,
+        c.fingerprint,
+        c.resetAt ?? null,
+        h?.updatedAt ?? null,
+        h?.requestCount ?? null,
+        h?.cooldownUntil ?? null,
+        h?.resetAt ?? null,
+        checkedAt,
+        checkedAt,
+        checkedAt,
+        checkedAt,
+      ),
+  );
+}
+
+export function resetRuntimeCredentialHealth(
+  id: string,
+  proof?: ProfileCheck | ExpiryCheck,
+): RuntimeCredentialHealthTransition {
   ensureRuntimeCredentialTables();
   const now = Date.now();
   executeWrite(
@@ -651,13 +691,17 @@ export function resetRuntimeCredentialHealth(id: string, proof?: ProfileCheck): 
     (db) => {
       const existing = db.prepare("SELECT id FROM runtime_credentials WHERE id = ?").get(id);
       if (!existing) throw new Error(`Runtime credential not found: ${id}`);
-      if (
-        proof &&
-        (id !== proof.credential.id ||
+      if (proof) {
+        if (id !== proof.credential.id) return;
+        if ("checkedAt" in proof) {
+          if (!sameExpiredCredential(db, proof)) return;
+        } else if (
           !sameProfileFailure(db, proof.credential, proof.health, now) ||
-          !db.query("SELECT 1 FROM runtime_profile_checks WHERE credential_id=? AND claim=?").get(id, proof.claim))
-      )
-        return;
+          !db.query("SELECT 1 FROM runtime_profile_checks WHERE credential_id=? AND claim=?").get(id, proof.claim)
+        ) {
+          return;
+        }
+      }
       db.run("DELETE FROM runtime_profile_checks WHERE credential_id=?", [id]);
       db.run("DELETE FROM runtime_credential_windows WHERE credential_id=?", [id]);
       db.prepare(
@@ -978,19 +1022,20 @@ export function recordRuntimeCredentialFailure(
           now,
         );
       }
-      if (signal.kind !== "auth_invalid" && rejectedCodexProfile(db, credentialId)) {
-        if (
-          isAccountWindow(signal) &&
-          cooldownUntil !== undefined &&
-          cooldownUntil > now &&
-          signal.retryableByCredential
-        ) {
-          db.query(`INSERT INTO runtime_credential_windows(credential_id,until_ms,provider_reset) VALUES(?,?,?)
-            ON CONFLICT(credential_id) DO UPDATE SET until_ms=excluded.until_ms,provider_reset=excluded.provider_reset
-            WHERE excluded.until_ms>until_ms`).run(credentialId, cooldownUntil, signal.resetAt ?? null);
-        }
-        return;
+      const nativeProfile = credential.runtimeProvider === "codex" && credential.sourceKind === "provider-profile";
+      const accountWindow =
+        isAccountWindow(signal) && cooldownUntil !== undefined && cooldownUntil > now && signal.retryableByCredential;
+      // Commit a deadline and its provider evidence together, in either order
+      // relative to a 401. A shorter report cannot shorten health either.
+      if (nativeProfile && accountWindow) {
+        const recorded = db
+          .query(`INSERT INTO runtime_credential_windows(credential_id,until_ms,provider_reset) VALUES(?,?,?)
+          ON CONFLICT(credential_id) DO UPDATE SET until_ms=excluded.until_ms,provider_reset=excluded.provider_reset
+          WHERE excluded.until_ms>until_ms`)
+          .run(credentialId, cooldownUntil, signal.resetAt ?? null);
+        if (!recorded.changes) return;
       }
+      if (signal.kind !== "auth_invalid" && rejectedCodexProfile(db, credentialId)) return;
       if (signal.scope === "provider") {
         // A provider throttle must not remove an existing account deadline,
         // including an ordinary cooldown with no confirmed window.
@@ -1057,17 +1102,11 @@ export function recordRuntimeCredentialFailure(
         now,
       );
 
-      // An overlapping 401 cannot shorten an established usage window.
-      if (signal.kind !== "auth_invalid")
-        db.run("DELETE FROM runtime_credential_windows WHERE credential_id=?", [credentialId]);
+      if (nativeProfile) return;
+      db.run("DELETE FROM runtime_credential_windows WHERE credential_id=?", [credentialId]);
       // Only a proven account/credential constraint permits an automatic slot change.
       // The synthetic hourly recheck is never the provider's promised reset.
-      if (
-        isAccountWindow(signal) &&
-        cooldownUntil !== undefined &&
-        cooldownUntil > now &&
-        signal.retryableByCredential
-      ) {
+      if (accountWindow) {
         db.run(
           `INSERT OR REPLACE INTO runtime_credential_windows(credential_id,until_ms,provider_reset)
                 VALUES(?,?,?)`,

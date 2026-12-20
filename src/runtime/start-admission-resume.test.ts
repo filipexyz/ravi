@@ -142,12 +142,12 @@ describe("resumeRetainedStarts", () => {
     expect(statusOf(person.id)).toBe("done");
   });
 
-  it("admits a new request past 27 restart continuations and drains each deferred input once", async () => {
+  it("admits a new request past 27 stash continuations and drains each deferred input once", async () => {
     const source = { channel: "slack", accountId: "a", chatId: "c", actorType: "user" as const };
     const names = Array.from({ length: 27 }, (_, i) => "saved-" + i);
     const now = Date.now();
     for (const [i, name] of names.entries()) {
-      const item = save(name, { prompt: name, source, _daemonRestartResume: { restartEpoch: "boot" } });
+      const item = save(name, { prompt: name, source, _resumeStashedMessages: true });
       backdate(item.id, now - 1000 + i);
     }
     save("new", { prompt: "human", source });

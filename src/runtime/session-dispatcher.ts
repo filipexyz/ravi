@@ -335,6 +335,8 @@ export class RuntimeSessionDispatcher {
   readonly pendingStarts: PendingRuntimeSessionStart[] = [];
   readonly startReservations = new Set<string>();
   readonly stashedMessages = new Map<string, RuntimeUserMessage[]>();
+  // Only session names. The stash remains the sole owner of the inputs.
+  private readonly capacityBlockedRestarts = new Set<string>();
   /** Notices of admitted restarts that cut a turn, per session, until the cut surface gets a turn. */
   readonly restartNotices: RuntimeRestartNotices = new Map();
   readonly inFlightStartPrompts = new Map<string, RuntimeLaunchPrompt>();
@@ -385,9 +387,7 @@ export class RuntimeSessionDispatcher {
         if (isWorkPaused(sessionKeyForWork(sessionName))) return "capacity_full";
         try {
           this.dropCancelledCredentialBootstrap(sessionName);
-          await this.restartStashedSession(sessionName, "runtime_credential_available", {
-            retainReleasedSlot: false,
-          });
+          await this.restartStashedSession(sessionName, "runtime_credential_available");
           return "started";
         } catch (error) {
           if (error instanceof ReviewResumeDeferred) return "review_deferred";
@@ -395,9 +395,9 @@ export class RuntimeSessionDispatcher {
           throw error;
         }
       },
-      expireHeldMessages: (sessionName, input) => {
+      expireHeldMessages: (sessionName, input, notifiedChats) => {
         const expired = this.pruneHeldMessages(sessionName, input);
-        if (expired.length) return this.notifyCredentialExpiry(sessionName, expired);
+        if (expired.length) return this.notifyCredentialExpiry(sessionName, expired, notifiedChats);
       },
       ...(options.runtimeCredentialRecheckMs !== undefined ? { recheckMs: options.runtimeCredentialRecheckMs } : {}),
       ...(options.now ? { now: options.now } : {}),
@@ -518,6 +518,7 @@ export class RuntimeSessionDispatcher {
     this.reclaimTimer = setInterval(() => {
       if (!this.reclaiming) return;
       this.reclaimNonServingRuntimeSessions();
+      this.drainBlockedRestarts();
       // The task's terminal event need not repeat when capacity comes back.
       for (const [name, starts] of this.deferredAfterTaskStarts) {
         if (!starts.some((start) => start.restartMessages?.length)) continue;
@@ -576,23 +577,31 @@ export class RuntimeSessionDispatcher {
     return expired;
   }
 
-  private async notifyCredentialExpiry(sessionName: string, expired: RuntimeUserMessage[]): Promise<void> {
+  private async notifyCredentialExpiry(
+    sessionName: string,
+    expired: RuntimeUserMessage[],
+    notifiedChats = new Set<string>(),
+  ): Promise<void> {
     log.warn("Dropped messages held for a runtime credential past their deadline", {
       sessionName,
       expired: expired.length,
     });
-    const notifiedChats = new Set<string>();
     for (const message of expired) {
       const prompt = message.launchPrompt ?? { prompt: message.message.content };
       const chatKey = prompt.source
-        ? [prompt.source.channel, prompt.source.accountId, prompt.source.chatId, prompt.source.threadId ?? ""].join(":")
+        ? JSON.stringify([
+            prompt.source.channel,
+            prompt.source.accountId,
+            prompt.source.chatId,
+            prompt.source.threadId ?? "",
+          ])
         : undefined;
-      if (chatKey && notifiedChats.has(chatKey)) continue;
       const { notified } = await notifyRetainedRequestExpired((topic, payload) => nats.emit(topic, payload), {
         sessionName,
         prompt,
         receipt: message.pendingId ?? `credwait-${randomUUID().slice(0, 8)}`,
         cause: "credential",
+        suppressNotice: chatKey !== undefined && notifiedChats.has(chatKey),
       });
       if (notified && chatKey) notifiedChats.add(chatKey);
     }
@@ -865,6 +874,7 @@ export class RuntimeSessionDispatcher {
 
   shutdownAll(): void {
     this.stopPoolReclaimer();
+    this.capacityBlockedRestarts.clear();
     if (this.deferredBootstraps.size > 0) {
       log.info("Clearing deferred session bootstraps", { count: this.deferredBootstraps.size });
       this.deferredBootstraps.clear();
@@ -2697,7 +2707,7 @@ export class RuntimeSessionDispatcher {
   async startStreamingSession(
     sessionName: string,
     prompt: RuntimeLaunchPrompt,
-    options: { retainReleasedSlot?: boolean; credentialResume?: boolean } = {},
+    options: { retainReleasedSlot?: boolean; credentialResume?: boolean; deferStashOnCapacity?: boolean } = {},
   ): Promise<void> {
     this.pendingStartSessions.add(sessionName);
     let reserved = false;
@@ -2709,6 +2719,7 @@ export class RuntimeSessionDispatcher {
       if (!reserved) {
         return;
       }
+      this.capacityBlockedRestarts.delete(sessionName);
       if (holdPausedInput(sessionKeyForWork(sessionName), prompt, { admitted: true })) return;
       prompt[bootstrapBinding]?.validate?.();
       this.pendingStartSessions.delete(sessionName);
@@ -2901,13 +2912,13 @@ export class RuntimeSessionDispatcher {
   private async reserveRuntimeSessionStart(
     sessionName: string,
     prompt: RuntimeLaunchPrompt,
-    options: { retainReleasedSlot?: boolean } = {},
+    options: { retainReleasedSlot?: boolean; deferStashOnCapacity?: boolean } = {},
   ): Promise<boolean> {
     if (this.startReservations.has(sessionName)) {
       return true;
     }
 
-    if (options.retainReleasedSlot) {
+    if (options.retainReleasedSlot && !prompt._daemonRestartResume && !prompt._resumeStashedMessages) {
       this.startReservations.add(sessionName);
       return true;
     }
@@ -2931,6 +2942,12 @@ export class RuntimeSessionDispatcher {
         messageId: prompt.context?.messageId ?? prompt.source?.sourceMessageId,
         payloadJson: { ...capacity, retryable: true },
       });
+      // A provider restart already owns its stash. Only this pre-handoff
+      // capacity refusal can defer it. The credential waiter owns its own retry.
+      if (options.deferStashOnCapacity) {
+        this.capacityBlockedRestarts.add(sessionName);
+        return false;
+      }
       // Do not acknowledge the delivery or copy it into an in-memory capacity queue.
       throw new RuntimeStartCapacityError(capacity);
     }
@@ -3169,7 +3186,6 @@ export class RuntimeSessionDispatcher {
     sessionName: string,
     reason: string,
     options: {
-      retainReleasedSlot?: boolean;
       cutProvider?: RuntimeProviderId;
       cutSource?: RuntimeLaunchPrompt["source"];
       cutToolName?: string;
@@ -3391,10 +3407,13 @@ export class RuntimeSessionDispatcher {
     recordRuntimeRestartNotice(this.restartNotices, sessionName, reason, options.cutSource, {
       cutToolName: options.cutToolName,
     });
-    await this.startStreamingSession(sessionName, prompt, {
-      retainReleasedSlot: options.retainReleasedSlot ?? true,
-      ...(reason === "runtime_credential_available" && this.options.reviewResume ? { credentialResume: true } : {}),
-    });
+    await this.startStreamingSession(
+      sessionName,
+      prompt,
+      reason === "runtime_credential_available"
+        ? { retainReleasedSlot: false, ...(this.options.reviewResume ? { credentialResume: true } : {}) }
+        : { deferStashOnCapacity: true },
+    );
   }
 
   drainPendingStarts(): void {
@@ -3427,6 +3446,37 @@ export class RuntimeSessionDispatcher {
         backgroundLimit: this.getBackgroundStartLimit(),
       });
       next.resolve();
+    }
+    this.drainBlockedRestarts();
+  }
+
+  private drainBlockedRestarts(): void {
+    for (const name of this.capacityBlockedRestarts) {
+      if (
+        this.streamingSessions.has(name) ||
+        this.credentialWaiter.has(name) ||
+        !this.stashedMessages.get(name)?.length
+      ) {
+        this.capacityBlockedRestarts.delete(name);
+        continue;
+      }
+      if (this.pendingStartSessions.has(name) || this.startingSessions.has(name) || this.startReservations.has(name))
+        continue;
+      if (!this.hasRuntimeSessionPoolSlotForStart(name, undefined, "background")) break;
+      if (isWorkPaused(sessionKeyForWork(name))) continue;
+      // Take the marker before yielding. Rebuild from the current owner, without
+      // charging the transport retry budget or issuing the restart notice twice.
+      this.capacityBlockedRestarts.delete(name);
+      const stash = this.stashedMessages.get(name)!.filter(isCurrentBootstrapInput);
+      const prompt = buildStashedRestartPrompt(stash);
+      if (!prompt) {
+        this.stashedMessages.delete(name);
+        continue;
+      }
+      this.stashedMessages.set(name, stash);
+      void this.startStreamingSession(name, prompt, { deferStashOnCapacity: true }).catch((error) => {
+        log.warn("Failed to start a capacity-deferred stash", { sessionName: name, error });
+      });
     }
   }
 

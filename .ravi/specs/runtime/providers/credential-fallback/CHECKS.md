@@ -174,3 +174,8 @@ Inspect the adapter's delivery receipt separately from provider attempts. For a 
 
 - Run `bun test src/runtime/codex-profile-recovery.test.ts src/runtime/credential-wait.test.ts`. Verify one synthetic account check under concurrent requests, both orders of quota and refusal, stale evidence, backoff, expiry during verification and one resume.
 - Verify a bindable slot skips all native reads, a changed revision waits 30 seconds from claim acquisition, and the clock advancing during an expiry notice cannot release an expired sibling.
+- Exercise the default dispatcher with a synthetic Codex executable. Omit the upstream on a held request for a provider-specific profile and check one start. A healthy credential with a missing binding must leave the input held.
+- Leave a synthetic reader busy past the eight-second deadline on POSIX. Check that the wrapper and reader both exit. Reject missing and null usage permission.
+- Verify late limit pressure cannot clear a rejected profile, obsolete timers cannot check a replacement hold, and a non-profile 401 still clears the old window in `src/runtime/credential-store.test.ts`.
+- In `codex-profile-recovery.test.ts`, permute the 600 s and 60 s limits and a refusal. Require zero reads before 600 s and one at expiry. Insert a limit during a successful probe. Commit a refusal or a longer deadline from another SQLite connection before the generic reset takes the write lock and verify only explicit reset can clear the new state early.
+- In `credential-wait-dispatcher.test.ts`, advance time during verification and notification. Count all expiry events and one successful notice per destination. Cover failed delivery, separate threads and chats, and automation.

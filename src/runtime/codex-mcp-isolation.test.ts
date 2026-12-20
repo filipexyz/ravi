@@ -713,3 +713,14 @@ it("retries just one timed-out status page before handoff, retaining earlier den
   ).rejects.toMatchObject({ code: "status_failed" });
   expect(reads).toBe(2);
 });
+
+it("does not retry another method's timeout during status verification", async () => {
+  let calls = 0;
+  await expect(
+    verifyCodexMcpServersDisabled(async () => {
+      calls++;
+      throw new CodexAppServerRequestTimeoutError("thread/start");
+    }, "t"),
+  ).rejects.toMatchObject({ code: "status_failed" });
+  expect(calls).toBe(1);
+});

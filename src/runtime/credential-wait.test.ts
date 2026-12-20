@@ -204,6 +204,23 @@ describe("RuntimeCredentialWaiter", () => {
     expect(h.heldAt()).toEqual([]);
   });
 
+  it("ignores both a replaced timer and a cancelled hold's timer", async () => {
+    const h = harness();
+    h.waiter.arm("s1", SELECTION);
+    await h.waiter.check("s1");
+    h.setAvailable(true);
+    h.timers[0]!.callback();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(h.resumed).toEqual([]);
+    h.waiter.cancel("s1");
+    h.waiter.arm("s1", SELECTION);
+    h.timers[1]!.callback();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(h.resumed).toEqual([]);
+    h.timers[2]!.callback();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(h.resumed).toEqual(["s1"]);
+  });
   it("runs the recheck from its own timer", async () => {
     const h = harness();
     h.waiter.arm("s1", SELECTION);

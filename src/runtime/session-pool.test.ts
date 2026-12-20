@@ -17,6 +17,7 @@ import {
   resolveRuntimeStreamingSession,
   resolveRuntimeTurnInactivityMs,
 } from "./session-pool.js";
+import { promptLane } from "./start-admission-resume.js";
 import { buildChannelTurnOrigin } from "./turn-origin.js";
 
 let stateDir: string | null = null;
@@ -244,5 +245,20 @@ it("keeps the interactive reserve for fresh human work during recovery", () => {
   expect(classifyRuntimeSessionStartLane("s", { ...fresh, _daemonRestartResume: { restartEpoch: "boot" } })).toBe(
     "background",
   );
-  expect(classifyRuntimeSessionStartLane("s", { ...fresh, _resumeStashedMessages: true })).toBe("background");
+  const intro = {
+    ...fresh,
+    _interactiveStart: true,
+    _turnOrigin: buildChannelTurnOrigin("session.bootstrap", { type: "automation", id: "channels:session.bootstrap" }),
+  };
+  const system = { ...fresh, source: { ...fresh.source, actorType: "system" as const } };
+  for (const classify of [
+    promptLane,
+    (prompt: Parameters<typeof promptLane>[0]) => classifyRuntimeSessionStartLane("s", prompt),
+  ]) {
+    expect(classify({ ...fresh, _resumeStashedMessages: true })).toBe("background");
+    expect(classify(intro)).toBe("interactive");
+    expect(classify({ ...intro, _daemonRestartResume: { restartEpoch: "boot" } })).toBe("background");
+    expect(classify(system)).toBe("background");
+    expect(classify({ ...system, _cloudDeliveryItemId: "cloud-delivery:x" })).toBe("interactive");
+  }
 });

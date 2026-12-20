@@ -45,7 +45,11 @@ export interface RuntimeCredentialWaitDeps {
    * expires while the owner pause holds the session. Prune synchronously.
    * Return a promise only when removed messages need notification.
    */
-  expireHeldMessages(sessionName: string, input: { cutoff: number; holdSince: number }): Promise<void> | undefined;
+  expireHeldMessages(
+    sessionName: string,
+    input: { cutoff: number; holdSince: number },
+    notifiedChats: Set<string>,
+  ): Promise<void> | undefined;
   /** Default RETAINED_REQUEST_TTL_MS. */
   ttlMs?: number;
   recheckMs?: number;
@@ -124,15 +128,22 @@ export class RuntimeCredentialWaiter {
     if (state.timer !== undefined) this.clearTimer(state.timer);
     state.timer = undefined;
     state.checking = true;
+    const notifiedChats = new Set<string>();
+    const expire = () =>
+      this.deps.expireHeldMessages(
+        sessionName,
+        {
+          cutoff: this.now() - (this.deps.ttlMs ?? RETAINED_REQUEST_TTL_MS),
+          holdSince: state.since,
+        },
+        notifiedChats,
+      );
     let available = false;
     try {
       // Expire first, even when another start owns the session: a start that
       // consumes the held messages later must not carry ones past the deadline.
       try {
-        await this.deps.expireHeldMessages(sessionName, {
-          cutoff: this.now() - (this.deps.ttlMs ?? RETAINED_REQUEST_TTL_MS),
-          holdSince: state.since,
-        });
+        await expire();
       } catch (error) {
         log.warn("Expiring held messages failed; checking again on the next recheck", { sessionName, error });
       }
@@ -148,10 +159,7 @@ export class RuntimeCredentialWaiter {
       // A sibling may expire while a notice is in flight. The last prune
       // must return synchronously, with no await before releasing the hold.
       while (available && this.waits.get(sessionName) === state && state.selection === selection) {
-        const notice = this.deps.expireHeldMessages(sessionName, {
-          cutoff: this.now() - (this.deps.ttlMs ?? RETAINED_REQUEST_TTL_MS),
-          holdSince: state.since,
-        });
+        const notice = expire();
         if (!notice) break;
         await notice;
       }

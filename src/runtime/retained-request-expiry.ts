@@ -36,7 +36,13 @@ export function formatRetainedRequestExpiredNotice(receipt: string, cause: Retai
  */
 export async function notifyRetainedRequestExpired(
   emit: (topic: string, payload: Record<string, unknown>) => Promise<void>,
-  input: { sessionName: string; prompt: RuntimeLaunchPrompt; receipt: string; cause: RetainedRequestCause },
+  input: {
+    sessionName: string;
+    prompt: RuntimeLaunchPrompt;
+    receipt: string;
+    cause: RetainedRequestCause;
+    suppressNotice?: boolean;
+  },
 ): Promise<{ notified: boolean }> {
   const { sessionName, prompt, receipt, cause } = input;
   await emit(`ravi.session.${sessionName}.runtime`, {
@@ -47,7 +53,7 @@ export async function notifyRetainedRequestExpired(
     timestamp: new Date().toISOString(),
   }).catch((error) => log.warn("Failed to emit retained request expiry event", { sessionName, error }));
   // Only a person waits for this; automation turns have no one to tell.
-  if (!failureNoticeSource(prompt)) return { notified: false };
+  if (input.suppressNotice || !failureNoticeSource(prompt)) return { notified: false };
   try {
     await emit(`ravi.session.${sessionName}.response`, {
       response: formatRetainedRequestExpiredNotice(receipt, cause),

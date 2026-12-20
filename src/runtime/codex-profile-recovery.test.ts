@@ -1,4 +1,7 @@
-import { afterEach, beforeEach, expect, it } from "bun:test";
+import { Database } from "bun:sqlite";
+import { getDb } from "../router/router-db.js";
+import { refreshRuntimeCredential } from "./credential-refresh.js";
+import { afterEach, beforeEach, expect, it, spyOn } from "bun:test";
 import { join } from "node:path";
 import { existsSync, readFileSync, writeFileSync, utimesSync, chmodSync } from "node:fs";
 import { createIsolatedRaviState, cleanupIsolatedRaviState } from "../test/ravi-state.js";
@@ -8,12 +11,17 @@ import {
   getRuntimeCredentialHealth,
   recordRuntimeCredentialFailure,
   recordRuntimeCredentialSuccess,
+  recordRuntimeCredentialLimitPressure,
   resetRuntimeCredentialHealth,
   setRuntimeCredentialEnabled,
 } from "./credential-store.js";
-import { codexAccountUsage, recoverCodexProfile } from "./codex-profile-recovery.js";
+import { checkCodexAccount, codexAccountUsage, recoverCodexProfile } from "./codex-profile-recovery.js";
 import { refreshForRuntimeStart, previewRuntimeCredentialResolution } from "./credential-resolver.js";
-import { RuntimeCredentialWaiter } from "./credential-wait.js";
+import { RuntimeSessionDispatcher } from "./session-dispatcher.js";
+import type { RuntimeCrashRecoveryCoordinator } from "./crash-recovery.js";
+import { createQueuedRuntimeUserMessage } from "./delivery-queue.js";
+import { getOrCreateSession } from "../router/sessions.js";
+import { selectRuntimeCredential } from "./credential-pool.js";
 
 let home: string;
 let path: string;
@@ -49,6 +57,7 @@ beforeEach(async () => {
     runtimeProvider: "codex",
     authMethod: "codex-profile",
     sourceKind: "provider-profile",
+    upstreamProvider: "openai",
     modelAllowlist: ["allowed"],
     authProfileRef: home,
     bindings: [
@@ -153,7 +162,18 @@ it("requires explicit permission and a usable usage window", () => {
     ).toBe(false);
 });
 
-it("checks only a matching profile, resumes once through the real pool and never sends a turn to the account reader", async () => {
+it("keeps an invalid native profile blocked on late limit pressure", () => {
+  const before = getRuntimeCredentialHealth(id);
+  recordRuntimeCredentialLimitPressure(
+    id,
+    { runtimeProvider: "codex", kind: "rate_limited", source: "http", confidence: "high", retryAfterMs: 5000 },
+    now + 1,
+  );
+  expect(getRuntimeCredential(id)?.status).toBe("invalid");
+  expect(getRuntimeCredentialHealth(id)).toEqual(before);
+});
+
+it("default Codex dispatcher normalizes the upstream, checks the renewed profile and resumes once", async () => {
   const old = process.env.PATH;
   const fake = join(home, "codex");
   writeFileSync(
@@ -197,28 +217,23 @@ it("checks only a matching profile, resumes once through the real pool and never
     expect(previewRuntimeCredentialResolution(request).selected?.id).toBe(other.id);
     expect(existsSync(ops)).toBe(false);
     setRuntimeCredentialEnabled(other.id, false);
-    let resumes = 0;
-    const waiter = new RuntimeCredentialWaiter({
-      hasHeldMessages: () => true,
-      isSessionBusy: () => false,
-      expireHeldMessages: () => undefined,
-      isCredentialAvailable: async () => {
-        await refreshForRuntimeStart(request);
-        return !!previewRuntimeCredentialResolution(request).selected;
-      },
-      resume: async () => {
-        resumes++;
-        return "started";
-      },
-    });
-    waiter.arm("one", request);
+    const { dispatcher, start } = heldCodexDispatcher();
     try {
-      await Promise.all([waiter.check("one"), waiter.check("one"), refreshForRuntimeStart(request)]);
+      const waiter = dispatcher.credentialWaiter;
+      // The held request lacks upstreamProvider. Only the normalized request can
+      // refresh this profile, which is pinned to openai.
+      await Promise.all([waiter.check("one"), waiter.check("one")]);
+      expect(getRuntimeCredential(id)?.status).toBe("healthy");
       expect(await waiter.check("one")).toBe("released");
-      expect(resumes).toBe(1);
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(start.mock.calls[0]?.[1]).toMatchObject({
+        _resumeStashedMessages: true,
+        prompt: expect.stringContaining("queued"),
+      });
       expect(readFileSync(ops, "utf8")).toBe("initialize\ninitialized\naccount/read\naccount/rateLimits/read\n");
     } finally {
-      waiter.stop();
+      start.mockRestore();
+      dispatcher.stopPoolReclaimer();
     }
   } finally {
     process.env.PATH = old;
@@ -241,3 +256,228 @@ it("counts the changed-file delay from claim acquisition, even after a slow pool
   await attempt(check, claimed + 30000);
   expect(reads).toBe(2);
 });
+
+function heldCodexDispatcher() {
+  getOrCreateSession("agent:agent:one", "agent", home, { name: "one" });
+  const dispatcher = new RuntimeSessionDispatcher({
+    instanceId: "test",
+    maxConcurrentSessions: 12,
+    interactiveReservedSessions: 4,
+    safeEmit: async () => {},
+    notifyRuntimeRecoveryExhausted: async () => {},
+    getConfigModel: () => request.model,
+    crashRecovery: { acceptingDeliveries: true } as unknown as RuntimeCrashRecoveryCoordinator,
+    runtimeCredentialRecheckMs: 3600000,
+  });
+  const start = spyOn(dispatcher, "startStreamingSession").mockResolvedValue();
+  dispatcher.stashedMessages.set("one", [
+    createQueuedRuntimeUserMessage({ prompt: "queued", _runtimeProviderId: "codex" }),
+  ]);
+  dispatcher.credentialWaiter.arm("one", { runtimeProvider: "codex", agentId: request.agentId, model: request.model });
+  return { dispatcher, start };
+}
+
+it("default Codex dispatcher holds a healthy credential with a missing binding", async () => {
+  const other = createRuntimeCredential({
+    id: "rcred_missing_env",
+    label: "unbound",
+    runtimeProvider: "codex",
+    status: "healthy",
+    bindings: [
+      {
+        sourceKind: "env",
+        targetKind: "env",
+        targetName: "OPENAI_API_KEY",
+        secretRef: "env:RAVI_SYNTHETIC_MISSING_1503",
+        sensitive: true,
+        remoteForward: false,
+      },
+    ],
+  });
+  expect(selectRuntimeCredential(request).credential?.id).toBe(other.id);
+  expect(previewRuntimeCredentialResolution(request).selected).toBeNull();
+  const { dispatcher, start } = heldCodexDispatcher();
+  try {
+    expect(await dispatcher.credentialWaiter.check("one")).toBe("waiting");
+    expect(dispatcher.stashedMessages.get("one")).toHaveLength(1);
+    expect(start).not.toHaveBeenCalled();
+  } finally {
+    start.mockRestore();
+    dispatcher.stopPoolReclaimer();
+  }
+});
+
+it.skipIf(process.platform === "win32")(
+  "terminates the account wrapper and its busy reader on timeout",
+  async () => {
+    const previous = process.env.PATH;
+    const wrapper = join(home, "codex");
+    const reader = join(home, "reader.ts");
+    writeFileSync(
+      wrapper,
+      `#!${process.execPath}
+import { spawn } from "node:child_process";
+spawn(process.execPath,[process.env.CODEX_HOME+"/reader.ts"],{stdio:"inherit"});
+`,
+    );
+    chmodSync(wrapper, 0o700);
+    writeFileSync(
+      reader,
+      `
+import {writeFileSync} from "node:fs";
+for await (const line of console) {
+  const {id,method}=JSON.parse(line);
+  if(method==="account/rateLimits/read"){
+    writeFileSync(process.env.CODEX_HOME+"/pids",JSON.stringify([process.ppid,process.pid]));
+    // A pending request keeps this process alive even after EOF. Bound the
+    // fixture's lifetime independently in case group cleanup regresses.
+    setTimeout(()=>process.exit(0),14000);
+    break;
+  }
+  if(id!==undefined) console.log(JSON.stringify({id,result:id===1?{}:{account:{type:"chatgpt"}}}));
+}
+`,
+    );
+    try {
+      process.env.PATH = home;
+      expect(await checkCodexAccount(home)).toBe(false);
+      const pids: number[] = JSON.parse(readFileSync(join(home, "pids"), "utf8"));
+      const exists = (pid: number) => {
+        try {
+          process.kill(pid, 0);
+          return true;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
+          throw error;
+        }
+      };
+      const until = Date.now() + 2000;
+      while (pids.some(exists) && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(pids.map(exists)).toEqual([false, false]);
+    } finally {
+      process.env.PATH = previous;
+    }
+  },
+  20000,
+);
+
+function quota(until: number, at: number) {
+  recordRuntimeCredentialFailure(
+    id,
+    {
+      kind: "quota_exhausted",
+      scope: "account",
+      confidence: "high",
+      runtimeProvider: "codex",
+      source: "http",
+      resetAt: until,
+      retryableByCredential: true,
+    },
+    at,
+  );
+}
+function activeWindow() {
+  return getDb().query("SELECT until_ms, provider_reset FROM runtime_credential_windows WHERE credential_id=?").get(id);
+}
+it.each(["LSR", "LRS", "SLR", "SRL", "RLS", "RSL"])(
+  "keeps the longest quota through refusal in order %s",
+  async (order) => {
+    resetRuntimeCredentialHealth(id);
+    const until = now + 600000;
+    for (const [i, event] of [...order].entries()) {
+      if (event === "R") reject(now + i);
+      else quota(event === "L" ? until : now + 60000, now + i);
+    }
+    renew(now + 3000);
+    let reads = 0;
+    const check = async () => {
+      reads++;
+      return true;
+    };
+    for (const at of [now + 61000, until - 1]) {
+      await refreshRuntimeCredential(id, { now: at });
+      await attempt(check, at);
+      expect(reads).toBe(0);
+      expect(activeWindow()).toEqual({ until_ms: until, provider_reset: until });
+      expect(getRuntimeCredential(id)?.status).toBe("invalid");
+    }
+    const clock = spyOn(Date, "now").mockReturnValue(until);
+    try {
+      expect(await attempt(check, until)).toBe(true);
+      expect(reads).toBe(1);
+    } finally {
+      clock.mockRestore();
+    }
+  },
+);
+it("aligns generic expiry with the longest quota before a refusal", async () => {
+  resetRuntimeCredentialHealth(id);
+  quota(now + 600000, now);
+  quota(now + 60000, now + 1);
+  expect(getRuntimeCredentialHealth(id)?.cooldownUntil).toBe(now + 600000);
+  expect(getRuntimeCredential(id)?.resetAt).toBe(now + 600000);
+  await refreshRuntimeCredential(id, { now: now + 61000 });
+  expect(getRuntimeCredential(id)?.status).toBe("exhausted");
+  expect((await refreshRuntimeCredential(id, { now: now + 600000 })).action).toBe("recovered");
+});
+it("rejects a positive account check crossed by an account quota", async () => {
+  renew(now + 1000);
+  expect(
+    await attempt(async () => {
+      quota(now + 600000, now + 3000);
+      return true;
+    }),
+  ).toBe(false);
+  expect(getRuntimeCredential(id)?.status).toBe("invalid");
+  expect(activeWindow()).toEqual({ until_ms: now + 600000, provider_reset: now + 600000 });
+});
+
+it.each(["refusal", "longer window"])(
+  "fences a stale generic reset after a second writer commits a %s",
+  async (change) => {
+    resetRuntimeCredentialHealth(id);
+    quota(now + 1000, now);
+    const db = getDb();
+    const { file } = db.query("PRAGMA database_list").get() as { file: string };
+    const writer = new Database(file, { create: false, readwrite: true });
+    const exec = db.exec.bind(db);
+    let injected = false;
+    const guard = spyOn(db, "exec").mockImplementation((sql, ...args) => {
+      if (!injected && sql === "BEGIN IMMEDIATE") {
+        injected = true;
+        writer.transaction(() => {
+          if (change === "refusal") {
+            writer.run(
+              "UPDATE runtime_credentials SET status='invalid', last_error_reason='auth_invalid',reset_at=NULL WHERE id=?",
+              [id],
+            );
+            writer.run(
+              "UPDATE runtime_credential_health SET last_failure_kind='auth_invalid',request_count=request_count+1,reset_at=NULL,cooldown_until=NULL WHERE credential_id=?",
+              [id],
+            );
+          } else {
+            writer.run("UPDATE runtime_credential_windows SET until_ms=?,provider_reset=? WHERE credential_id=?", [
+              now + 600000,
+              now + 600000,
+              id,
+            ]);
+          }
+        })();
+      }
+      return exec(sql, ...args);
+    });
+    try {
+      const result = await refreshRuntimeCredential(id, { now: now + 2000 });
+      expect(injected).toBe(true);
+      expect(result.action).toBe("skipped");
+      expect(getRuntimeCredential(id)?.status).toBe(change === "refusal" ? "invalid" : "exhausted");
+      if (change === "longer window")
+        expect(activeWindow()).toEqual({ until_ms: now + 600000, provider_reset: now + 600000 });
+      expect(resetRuntimeCredentialHealth(id).credential.status).toBe("healthy");
+      expect(activeWindow()).toBeNull();
+    } finally {
+      guard.mockRestore();
+      writer.close();
+    }
+  },
+);

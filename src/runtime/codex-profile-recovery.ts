@@ -1,6 +1,7 @@
 import { lstatSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { z } from "zod";
+import { signalCodexTransportProcess } from "./codex-transport.js";
 import { resolveCodexMcpIsolation } from "./codex-mcp-isolation.js";
 import { buildRuntimeCredentialProfileEnv } from "./credential-profile-env.js";
 import { claimProfileCheck, resetRuntimeCredentialHealth } from "./credential-store.js";
@@ -28,6 +29,8 @@ export async function checkCodexAccount(home: string): Promise<boolean> {
   const isolation = resolveCodexMcpIsolation({ cwd, env });
   const child = spawnProviderProcess("codex", "codex", [...isolation.args, "app-server"], {
     cwd,
+    // The CLI can be a wrapper. Own a separate process group for this check.
+    detached: true,
     env,
     stdio: ["pipe", "pipe", "ignore"],
   });
@@ -89,7 +92,7 @@ export async function checkCodexAccount(home: string): Promise<boolean> {
   } finally {
     child.stdin?.destroy();
     child.stdout?.destroy();
-    child.kill("SIGKILL");
+    signalCodexTransportProcess(child, "SIGKILL");
   }
 }
 
