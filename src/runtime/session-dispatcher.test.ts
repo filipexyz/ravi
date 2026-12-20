@@ -8143,6 +8143,80 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
       });
     });
 
+  for (const [label, offset, expires] of [
+    ["one minute before", -60_000, false],
+    ["exactly at", 0, true],
+    ["one minute after", 60_000, true],
+  ] as const)
+    it(`B25 applies the credential deadline ${label} the limit when a planned update restores a held input into a live runtime`, async () => {
+      await withTaskSession("ravi-cred-live-", async ({ sessionName }) => {
+        const sessionKey = `agent:main:test:${sessionName}`;
+        const restartEpoch = "credential-live";
+        const now = Date.now();
+        // The snapshot is two minutes old; the held request queued four hours (plus offset) ago.
+        const stoppedAt = now - 2 * 60_000;
+        dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: stoppedAt });
+        const held = {
+          ...createQueuedRuntimeUserMessage({
+            prompt: "held for a credential",
+            source: { channel: "slack", accountId: "a", chatId: "C0HELD" },
+          }),
+          credentialHeld: true as const,
+          queuedAt: now - 4 * 60 * 60_000 - offset,
+        };
+        const newer = createQueuedRuntimeUserMessage({ prompt: "newer input" });
+        dbRecordDaemonRestartSessionSnapshot({
+          restartEpoch,
+          sessionKey,
+          sessionName,
+          activity: "queued",
+          nonIdle: true,
+          lastActivityAt: stoppedAt,
+          stoppedAt,
+          pendingMessages: [held, newer],
+          metadata: { crashRecoveryRestartResumeMode: "pending_only" },
+        });
+        dbSavePendingRestartAck({
+          restartEpoch,
+          sessionKey,
+          sessionName,
+          agentId: "main",
+          bootStartedAt: now,
+          deliveryKind: "resume",
+          decisionReason: "pending_only",
+          deliveredAt: 0,
+          orphan: false,
+          awaitingConfirmationSince: now,
+        });
+        const payload = buildDaemonRestartResumePrompt({
+          restartEpoch,
+          reason: "test",
+          sessionKey,
+          plannedUpdate: true,
+          mode: "pending_only",
+        });
+        if (!payload?._daemonRestartResume) throw new Error("pending-only payload unexpectedly missing");
+        payload._daemonRestartResume.reservationOwner = "main";
+        const expired: unknown[] = [];
+        spyOn(nats, "emit").mockImplementation(async (topic, data) => {
+          if (topic.endsWith(".runtime") && (data as { type?: string }).type === "dispatch.resume_expired")
+            expired.push(data);
+        });
+        const dispatcher = createDispatcher();
+        // Another request of the same owner already opened the runtime.
+        const live = createTaskBoundSession({ turnActive: false, sessionKey });
+        dispatcher.streamingSessions.set(sessionName, live);
+        await dispatcher.handlePromptImmediate(sessionName, { ...payload, _agentId: "main" });
+        await Promise.resolve();
+        expect(live.pendingMessages.map((m) => m.pendingId)).toEqual(
+          expires ? [newer.pendingId] : [held.pendingId, newer.pendingId],
+        );
+        expect(expired).toEqual(
+          expires ? [expect.objectContaining({ receipt: held.pendingId, cause: "credential" })] : [],
+        );
+      });
+    });
+
   it.each([1, 2])("keeps %i distinct identical after-task inputs through two planned updates", async (count) => {
     await withTaskSession("ravi-task-repeat-", async ({ sessionName }) => {
       const taskId = createRunningTask(sessionName);

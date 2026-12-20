@@ -356,6 +356,8 @@ export class RuntimeSessionDispatcher {
   readonly pendingStarts: PendingRuntimeSessionStart[] = [];
   readonly startReservations = new Set<string>();
   readonly stashedMessages = new Map<string, RuntimeUserMessage[]>();
+  /** Pending IDs of restored credential holds already reported as expired in this process. */
+  private readonly expiredRestartHolds = new Set<string>();
   /** Notices of admitted restarts that cut a turn, per session, until the cut surface gets a turn. */
   readonly restartNotices: RuntimeRestartNotices = new Map();
   readonly inFlightStartPrompts = new Map<string, RuntimeLaunchPrompt>();
@@ -634,6 +636,22 @@ export class RuntimeSessionDispatcher {
     if (kept.length) this.stashedMessages.set(sessionName, kept);
     else this.stashedMessages.delete(sessionName);
     return expired;
+  }
+
+  /** Restored atoms whose credential wait ran past its deadline; `fresh` ones were not reported yet in this process. */
+  private takeExpiredRestartHolds(
+    sessionName: string,
+    saved: RuntimeUserMessage[],
+  ): { expired: RuntimeUserMessage[]; fresh: RuntimeUserMessage[] } {
+    if (!saved.length || isWorkPaused(sessionKeyForWork(sessionName))) return { expired: [], fresh: [] };
+    const cutoff = (this.options.now?.() ?? Date.now()) - RETAINED_REQUEST_TTL_MS;
+    const expired = saved.filter(
+      (message) => message.credentialHeld && message.queuedAt !== undefined && message.queuedAt <= cutoff,
+    );
+    // A redelivered restart envelope reads the same rows again: report each atom once.
+    const fresh = expired.filter((message) => !message.pendingId || !this.expiredRestartHolds.has(message.pendingId));
+    for (const message of fresh) if (message.pendingId) this.expiredRestartHolds.add(message.pendingId);
+    return { expired, fresh };
   }
 
   private async notifyCredentialExpiry(sessionName: string, expired: RuntimeUserMessage[]): Promise<void> {
@@ -2733,6 +2751,16 @@ export class RuntimeSessionDispatcher {
         );
     const destination = restartResume.destinationAgentId ?? restartResume.reservationOwner ?? prompt._agentId;
     if (saved.some((message) => !matchesRestoredOwner(message, sessionEntry))) return null;
+    // A credential hold keeps its own deadline from when the request queued,
+    // not from the snapshot stop. Apply it on every restore, live or cold (B25).
+    const holds = this.takeExpiredRestartHolds(sessionName, saved);
+    if (holds.expired.length) {
+      saved.splice(0, saved.length, ...saved.filter((message) => !holds.expired.includes(message)));
+      if (holds.fresh.length)
+        void this.notifyCredentialExpiry(sessionName, holds.fresh).catch((error) =>
+          log.error("Failed to notify an expired credential hold on restart", { sessionName, error }),
+        );
+    }
     const priorCohort = new Set(restartResume.updateCohortIds);
     for (const message of saved) {
       if (message.pendingId && priorCohort.has(message.pendingId))
