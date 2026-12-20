@@ -332,6 +332,7 @@ function getOrCreateSessionState(
   return created;
 }
 
+let intakeTransport: object | undefined;
 mock.module("./nats.js", () => ({
   nats: {
     emit: mock(async (topic: string, data: any) => {
@@ -344,7 +345,7 @@ mock.module("./nats.js", () => ({
   subscribe: mock(async function* () {}),
   connectNats: mock(async () => {}),
   closeNats: mock(async () => {}),
-  getNats: mock(() => ({})),
+  getNats: mock(() => intakeTransport ?? {}),
 }));
 
 mock.module("./db.js", () => ({
@@ -2498,6 +2499,122 @@ describe("RaviBot streaming session lifecycle", () => {
 
     await bot.stop();
     expect((bot as any).crashRecovery.boot).toMatchObject({ status: "graceful_stopped" });
+    createdBots.splice(createdBots.indexOf(bot), 1);
+  });
+
+  it("closes the host once when prompt admission detects a clock rollback before the timer", async () => {
+    const bot = createBot({ startCrashRecovery: false });
+    await bot.start();
+    const { crashRecovery, promptSubscription } = bot as any;
+    const heartbeatAt = crashRecovery.boot.lastHeartbeatAt;
+    crashRecovery.now = () => heartbeatAt - 1;
+    expect(promptSubscription.options.canAcceptPrompt("desk")).toBe(false);
+    crashRecovery.now = () => heartbeatAt;
+    expect(promptSubscription.options.canAcceptPrompt("desk")).toBe(false);
+    expect(crashRecovery.ownershipFailure.message).toContain("clock moved behind");
+    await Promise.resolve();
+    expect(fatalRuntimeErrors).toEqual([crashRecovery.ownershipFailure]);
+    expect(promptSubscription.healthTimer).toBeNull();
+    await bot.stop();
+    createdBots.splice(createdBots.indexOf(bot), 1);
+  });
+
+  it.each(["confirmed", "stalled"])("fences at intake and bounds the NAK flush before fatal exit, %s", async (mode) => {
+    const bot = createBot();
+    const host = bot as any;
+    host.running = true;
+    const { crashRecovery, promptSubscription } = host;
+    const order: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const message = {
+      subject: "ravi.session.desk.prompt",
+      data: new TextEncoder().encode(JSON.stringify({ prompt: "not admitted" })),
+      nak: (ms: number) => order.push("nak:" + ms),
+      ack: () => order.push("ack"),
+    };
+    const consumer = { consume: async () => [message] };
+    intakeTransport = {
+      jetstream: () => ({ consumers: { get: async () => consumer } }),
+      flush: async () => {
+        order.push("flush");
+        await gate;
+        order.push("confirmed");
+      },
+    };
+    promptSubscription.options.ensurePromptInfrastructure = async () => {};
+    crashRecovery.now = () => crashRecovery.boot.lastHeartbeatAt - 1;
+    host.onFatalRuntimeError = () => order.push("exit");
+    try {
+      const pull = promptSubscription.run();
+      await waitFor(() => order.includes("flush"));
+      expect(crashRecovery.acceptingDeliveries).toBeFalse();
+      expect(host.running).toBeFalse();
+      expect(order).toEqual(["nak:5000", "flush"]);
+      if (mode === "confirmed") release();
+      await pull;
+      await waitFor(() => order.includes("exit"));
+      expect(order).toEqual(
+        mode === "confirmed" ? ["nak:5000", "flush", "confirmed", "exit"] : ["nak:5000", "flush", "exit"],
+      );
+    } finally {
+      release();
+      intakeTransport = undefined;
+      await bot.stop();
+      createdBots.splice(createdBots.indexOf(bot), 1);
+    }
+  });
+
+  it.each(["before", "after"])(
+    "fences rollback %s the held claim write before shutdown outside the transaction",
+    async (phase) => {
+      const { applyWorkControl, holdPausedInput } = await import("./runtime/work-pause.js");
+      const bot = createBot({ startCrashRecovery: false });
+      await bot.start();
+      const { crashRecovery, promptSubscription, sessionDispatcher } = bot as any;
+      const db = actualRouterDbModule.getDb();
+      const key = "agent:main:held-clock-" + phase;
+      attachOutputForSession(key);
+      const pause = applyWorkControl(key, "owner", "pause-" + phase, "!pause");
+      expect(holdPausedInput(key, { prompt: "held" }, { receipt: "held-clock-" + phase })).toBeTrue();
+      applyWorkControl(key, "owner", "resume-" + phase, `!resume ${pause.id}`);
+      const shutdown = sessionDispatcher.shutdownAll.bind(sessionDispatcher);
+      const shutdownInTransaction: boolean[] = [];
+      sessionDispatcher.shutdownAll = () => {
+        shutdownInTransaction.push(db.inTransaction);
+        shutdown();
+      };
+      const heartbeat = crashRecovery.boot.lastHeartbeatAt;
+      const observations: boolean[] = [];
+      crashRecovery.now = () => {
+        observations.push(db.inTransaction);
+        if (phase === "after" && observations.length === 1) return heartbeat;
+        return heartbeat - 1;
+      };
+      await promptSubscription.drainReleased();
+      crashRecovery.now = () => heartbeat;
+      await promptSubscription.drainReleased();
+      expect(observations).toEqual(phase === "after" ? [true, true] : [true]);
+      expect(shutdownInTransaction).toEqual([false]);
+      expect(fatalRuntimeErrors).toEqual([crashRecovery.ownershipFailure]);
+      expect(crashRecovery.admitDelivery()).toBeFalse();
+      expect(db.query("SELECT state FROM work_pause_inputs WHERE session_key=?").all(key)).toEqual([
+        { state: "waiting" },
+      ]);
+      await bot.stop();
+      createdBots.splice(createdBots.indexOf(bot), 1);
+    },
+  );
+
+  it("refuses a prompt while stopped even when the boot lease is live", async () => {
+    const bot = createBot();
+    const { crashRecovery, promptSubscription } = bot as any;
+    expect(crashRecovery.acceptingDeliveries).toBeTrue();
+    expect(promptSubscription.options.canAcceptPrompt("desk")).toBeFalse();
+    expect(promptSubscription.options.isHostStopping()).toBeTrue();
+    await bot.stop();
     createdBots.splice(createdBots.indexOf(bot), 1);
   });
 
