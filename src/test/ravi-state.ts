@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { close as closeChatDb } from "../db.js";
@@ -18,6 +18,7 @@ const RAVI_STATE_LOCK_STALE_MS = 60_000;
 const RAVI_STATE_LOCK_TIMEOUT_MS = 120_000;
 const pendingStateDirs = new Set<string>();
 let pendingStateCleanupRegistered = false;
+let activeState: { dir: string; owner: string } | undefined;
 let previousAuditSuppression: string | undefined;
 let previousStateDir: string | undefined;
 
@@ -43,13 +44,12 @@ export function clearInheritedRuntimeContextEnv(): () => void {
   };
 }
 
-async function acquireRaviStateLock(): Promise<void> {
+async function acquireRaviStateLock(): Promise<string> {
   const deadline = Date.now() + RAVI_STATE_LOCK_TIMEOUT_MS;
 
   while (true) {
     try {
       mkdirSync(RAVI_STATE_LOCK_DIR);
-      return;
     } catch (error) {
       const err = error as NodeJS.ErrnoException;
       if (err.code !== "EEXIST") {
@@ -71,12 +71,35 @@ async function acquireRaviStateLock(): Promise<void> {
       }
 
       await new Promise((resolve) => setTimeout(resolve, RAVI_STATE_LOCK_RETRY_MS));
+      continue;
+    }
+    try {
+      return mkdtempSync(join(RAVI_STATE_LOCK_DIR, "owner-"));
+    } catch (error) {
+      removeEmptyLockDirectory();
+      throw error;
     }
   }
 }
 
-function releaseRaviStateLock(): void {
-  rmSync(RAVI_STATE_LOCK_DIR, { recursive: true, force: true });
+function removeEmptyLockDirectory(): void {
+  try {
+    rmdirSync(RAVI_STATE_LOCK_DIR);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT" && code !== "ENOTEMPTY") throw error;
+  }
+}
+
+function releaseRaviStateLock(owner: string): void {
+  // A stale lock may have been replaced while the fixture was running.
+  try {
+    rmdirSync(owner);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+  removeEmptyLockDirectory();
 }
 
 function flushPendingStateDirs(): void {
@@ -100,8 +123,7 @@ function ensurePendingStateCleanup(): void {
   process.once("exit", flushPendingStateDirs);
 }
 
-export async function createIsolatedRaviState(prefix = "ravi-test-"): Promise<string> {
-  await acquireRaviStateLock();
+function closeStateDatabases(): void {
   closeChatDb();
   closeContacts();
   closeDevinDb();
@@ -111,14 +133,27 @@ export async function createIsolatedRaviState(prefix = "ravi-test-"): Promise<st
   closeSessionStore();
   closeSessionGoalStore();
   closeRouterDb();
-  const stateDir = mkdtempSync(join(tmpdir(), prefix));
-  pendingStateDirs.add(stateDir);
-  ensurePendingStateCleanup();
+}
+
+export async function createIsolatedRaviState(prefix = "ravi-test-"): Promise<string> {
+  // A failed acquisition owns nothing. Only unwind after mkdir succeeded.
+  const owner = await acquireRaviStateLock();
   previousStateDir = process.env.RAVI_STATE_DIR;
-  process.env.RAVI_STATE_DIR = stateDir;
   previousAuditSuppression = process.env.RAVI_SUPPRESS_AUDIT_EVENTS;
-  process.env.RAVI_SUPPRESS_AUDIT_EVENTS = "1";
-  return stateDir;
+  try {
+    closeStateDatabases();
+    const stateDir = mkdtempSync(join(tmpdir(), prefix));
+    pendingStateDirs.add(stateDir);
+    ensurePendingStateCleanup();
+    process.env.RAVI_STATE_DIR = stateDir;
+    process.env.RAVI_SUPPRESS_AUDIT_EVENTS = "1";
+    activeState = { dir: stateDir, owner };
+    return stateDir;
+  } catch (error) {
+    restoreStateEnvironment();
+    releaseRaviStateLock(owner);
+    throw error;
+  }
 }
 
 export function withoutRaviRuntimeContextEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
@@ -160,16 +195,7 @@ async function removeStateDir(stateDir: string): Promise<boolean> {
   return false;
 }
 
-export async function cleanupIsolatedRaviState(stateDir?: string | null): Promise<void> {
-  closeChatDb();
-  closeContacts();
-  closeDevinDb();
-  closeVoiceDb();
-  closeKnowledgeDb();
-  closeSessionAdapterStore();
-  closeSessionStore();
-  closeSessionGoalStore();
-  closeRouterDb();
+function restoreStateEnvironment(): void {
   // A suite/launcher may already have a sandbox. Unsetting this variable would
   // send the next DB consumer to ~/.ravi, including its automatic migrations.
   if (previousStateDir === undefined) {
@@ -184,14 +210,20 @@ export async function cleanupIsolatedRaviState(stateDir?: string | null): Promis
     process.env.RAVI_SUPPRESS_AUDIT_EVENTS = previousAuditSuppression;
   }
   previousAuditSuppression = undefined;
+}
+
+export async function cleanupIsolatedRaviState(stateDir?: string | null): Promise<void> {
+  if (!stateDir || stateDir !== activeState?.dir) return;
+  const { owner } = activeState;
+  activeState = undefined;
   try {
-    if (stateDir) {
-      const removed = await removeStateDir(stateDir);
-      if (removed) {
-        pendingStateDirs.delete(stateDir);
-      }
-    }
+    closeStateDatabases();
   } finally {
-    releaseRaviStateLock();
+    restoreStateEnvironment();
+    try {
+      if (await removeStateDir(stateDir)) pendingStateDirs.delete(stateDir);
+    } finally {
+      releaseRaviStateLock(owner);
+    }
   }
 }

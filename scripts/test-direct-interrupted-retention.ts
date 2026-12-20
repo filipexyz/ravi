@@ -157,10 +157,14 @@ async function main(): Promise<number> {
     process.stdout.write(stdout);
     process.stderr.write(stderr);
     const counts = testCounts(`${stdout}\n${stderr}`);
-    const snapshotPresent = existsSync(join(run, "memory-sql-snapshot.json"));
+    const snapshotPath = join(run, "memory-sql-snapshot.json");
+    const snapshotPresent = existsSync(snapshotPath);
+    const networkDenied: unknown = snapshotPresent ? JSON.parse(readFileSync(snapshotPath, "utf8"))?.networkDenied : null;
+    const networkClean = Array.isArray(networkDenied) && networkDenied.length === 0;
+    if (!networkClean) console.error("Expected an empty networkDenied array in the retained snapshot");
     const valid = exitCode === 0 && counts.pass > 0 && counts.ran === counts.pass &&
-      counts.fail === 0 && counts.skip === 0 && counts.todo === 0 && snapshotPresent;
-    Object.assign(metadata, { exitCode, signalCode: child.signalCode, counts, snapshotPresent, validationPassed: valid });
+      counts.fail === 0 && counts.skip === 0 && counts.todo === 0 && snapshotPresent && networkClean;
+    Object.assign(metadata, { exitCode, signalCode: child.signalCode, counts, snapshotPresent, networkClean, validationPassed: valid });
     writeFileSync(join(run, "run.json"), JSON.stringify({ ...metadata, completedAt: new Date().toISOString() }, null, 2));
     if (!valid) console.error("Retained validation failed: nonzero exit, missing evidence, zero tests, or skipped tests");
     return valid ? 0 : 1;
