@@ -599,6 +599,7 @@ interface ProfileCheck {
   credential: RuntimeCredentialRecord;
   health: RuntimeCredentialHealth;
   claim: string;
+  isCurrentRevision: () => boolean;
 }
 
 function sameProfileFailure(
@@ -697,7 +698,8 @@ export function resetRuntimeCredentialHealth(
           if (!sameExpiredCredential(db, proof)) return;
         } else if (
           !sameProfileFailure(db, proof.credential, proof.health, now) ||
-          !db.query("SELECT 1 FROM runtime_profile_checks WHERE credential_id=? AND claim=?").get(id, proof.claim)
+          !db.query("SELECT 1 FROM runtime_profile_checks WHERE credential_id=? AND claim=?").get(id, proof.claim) ||
+          !proof.isCurrentRevision()
         ) {
           return;
         }

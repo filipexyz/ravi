@@ -2925,7 +2925,10 @@ export class RuntimeSessionDispatcher {
 
     this.reclaimIdleSessionsForStart(sessionName, prompt);
     if (!this.hasRuntimeSessionPoolSlotForStart(sessionName, prompt)) {
-      if (isObserverRuntimeStart(sessionName, prompt)) {
+      // Fresh observations are best-effort. An already accepted stash has
+      // a retry owner even when it belongs to an observer.
+      const acceptedStash = prompt._resumeStashedMessages && this.stashedMessages.get(sessionName)?.length;
+      if (isObserverRuntimeStart(sessionName, prompt) && !acceptedStash) {
         log.info("Dropping observer session start — runtime session pool busy", { sessionName });
         return false;
       }
@@ -3462,17 +3465,22 @@ export class RuntimeSessionDispatcher {
       }
       if (this.pendingStartSessions.has(name) || this.startingSessions.has(name) || this.startReservations.has(name))
         continue;
-      if (!this.hasRuntimeSessionPoolSlotForStart(name, undefined, "background")) break;
       if (isWorkPaused(sessionKeyForWork(name))) continue;
-      // Take the marker before yielding. Rebuild from the current owner, without
-      // charging the transport retry budget or issuing the restart notice twice.
-      this.capacityBlockedRestarts.delete(name);
       const stash = this.stashedMessages.get(name)!.filter(isCurrentBootstrapInput);
       const prompt = buildStashedRestartPrompt(stash);
       if (!prompt) {
+        this.capacityBlockedRestarts.delete(name);
         this.stashedMessages.delete(name);
         continue;
       }
+      // Apply admission pressure even when the idle TTL is disabled. If
+      // reclaiming every candidate is insufficient, preserve them all.
+      if (!this.hasRuntimeSessionPoolSlotForStart(name, prompt)) {
+        this.reclaimIdleSessionsForStart(name, prompt);
+        if (!this.hasRuntimeSessionPoolSlotForStart(name, prompt)) break;
+      }
+      // Take the marker before yielding, without charging a transport retry.
+      this.capacityBlockedRestarts.delete(name);
       this.stashedMessages.set(name, stash);
       void this.startStreamingSession(name, prompt, { deferStashOnCapacity: true }).catch((error) => {
         log.warn("Failed to start a capacity-deferred stash", { sessionName: name, error });

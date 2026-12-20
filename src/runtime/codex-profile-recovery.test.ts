@@ -481,3 +481,30 @@ it.each(["refusal", "longer window"])(
     }
   },
 );
+
+it("rejects a login replaced while waiting for the reset write lock", async () => {
+  renew(now + 1000);
+  const db = getDb();
+  const exec = db.exec.bind(db);
+  let verified = false;
+  let replaced = false;
+  const guard = spyOn(db, "exec").mockImplementation((sql, ...args) => {
+    if (verified && !replaced && sql === "BEGIN IMMEDIATE") {
+      replaced = true;
+      renew(now + 3000);
+    }
+    return exec(sql, ...args);
+  });
+  try {
+    const recovered = await attempt(async () => {
+      verified = true;
+      return true;
+    });
+    expect(replaced).toBe(true);
+    expect(recovered).toBe(false);
+    expect(getRuntimeCredential(id)?.status).toBe("invalid");
+    expect(await attempt(async () => true, now + 33000)).toBe(true);
+  } finally {
+    guard.mockRestore();
+  }
+});

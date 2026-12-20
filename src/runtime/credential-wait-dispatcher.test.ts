@@ -3610,6 +3610,61 @@ describe("recovery admission under contention", () => {
     });
   }
 
+  for (const observer of [false, true]) {
+    it(`reclaims only enough idle capacity for an accepted stash, observer = ${observer}`, async () => {
+      const dispatcher = dispatcherForRecovery({ idleSessionTtlMs: 0 });
+      const name = observer ? "obs:abc123:proactive-followup" : "main";
+      const busy = () =>
+        ({
+          queryHandle: { provider: "codex", interrupt: async () => {} },
+          abortController: new AbortController(),
+          agentId: "main",
+          turnActive: true,
+          done: false,
+          pendingMessages: [],
+          lastActivity: Date.now(),
+        }) as unknown as RuntimeHostStreamingSession;
+      const a = busy();
+      dispatcher.streamingSessions.set("A", a);
+      const input = createQueuedRuntimeUserMessage({ prompt: "held" });
+      const delivered: RuntimeUserMessage[] = [];
+      const launch = spyOn(launcher, "startRuntimeSession").mockImplementation(
+        async ({ sessionName, stashedMessages, streamingSessions }) => {
+          delivered.push(...(stashedMessages.get(sessionName) ?? []));
+          stashedMessages.delete(sessionName);
+          streamingSessions.set(sessionName, busy());
+        },
+      );
+      try {
+        if (observer) await dispatcher.startStreamingSession("obs:dropped:fresh", { prompt: "fresh" });
+        dispatcher.stashedMessages.set(name, [input]);
+        const recovery = dispatcher as unknown as {
+          restartStashedSession(name: string, reason: string): Promise<void>;
+        };
+        await recovery.restartStashedSession(name, "runtime_credential_quota_exhausted");
+        expect(launch).not.toHaveBeenCalled();
+        // One idle session cannot free a background slot while C is serving.
+        dispatcher.streamingSessions.set("C", busy());
+        a.turnActive = false;
+        dispatcher.drainPendingStarts();
+        expect(a.abortController.signal.aborted).toBe(false);
+        expect(launch).not.toHaveBeenCalled();
+        dispatcher.streamingSessions.delete("C");
+        dispatcher.drainPendingStarts();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(delivered).toEqual([input]);
+        expect(a.abortController.signal.aborted).toBe(true);
+        dispatcher.streamingSessions.clear();
+        dispatcher.drainPendingStarts();
+        await Promise.resolve();
+        expect(launch).toHaveBeenCalledTimes(1);
+        expect(launch.mock.calls[0]?.[0].sessionName).toBe(name);
+      } finally {
+        dispatcher.stopPoolReclaimer();
+      }
+    });
+  }
+
   for (const scenario of ["reserve", "arrival during backoff", "immediate credential rotation"]) {
     it(`readmits a released stash once without taking interactive capacity — ${scenario}`, async () => {
       const dispatcher = dispatcherForRecovery();

@@ -143,12 +143,20 @@ export function recoverCodexProfile(
   const attempt = Promise.resolve()
     .then(async () => {
       try {
-        if (!(await check(home)) || revision(home, failedAt) !== stamp) return false;
+        if (!(await check(home))) return false;
       } catch {
         // no-cause: provider and profile errors are private and cannot establish recovery.
         return false;
       }
-      return resetRuntimeCredentialHealth(c.id, { credential: c, health: h, claim }).credential.status === "healthy";
+      // The login can change while BEGIN IMMEDIATE waits for another writer.
+      return (
+        resetRuntimeCredentialHealth(c.id, {
+          credential: c,
+          health: h,
+          claim,
+          isCurrentRevision: () => revision(home, failedAt) === stamp,
+        }).credential.status === "healthy"
+      );
     })
     .finally(() => pending.delete(key));
   pending.set(key, attempt);
