@@ -91,6 +91,8 @@ export interface StartRuntimeSessionOptions {
   /** Notices of restarts that cut a turn; the new runtime's generator delivers and consumes them. */
   restartNotices?: RuntimeRestartNotices;
   safeEmit: RuntimeSafeEmit;
+  /** From registration onward, even a later exception cannot prove no handoff occurred. */
+  onRuntimeRegistered?(): void;
   drainPendingStarts(): void;
   restartStashedSession?: RunRuntimeEventLoopOptions["restartStashedSession"];
   onToolBarrierReleased?(sessionName: string): void | Promise<void>;
@@ -431,6 +433,7 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     toolEffectFence: resolveRuntimeToolEffectFence(runtimeProviderId, runtimeCapabilities.tools.permissionMode),
   };
   streamingSessions.set(sessionName, streamingSession);
+  options.onRuntimeRegistered?.();
   updateRuntimeLiveState(sessionName, {
     activity: "thinking",
     summary: "starting runtime",

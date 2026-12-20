@@ -64,7 +64,7 @@ import {
   trackFailureRecovery,
   settleFailureRecovery,
 } from "./failure-notice.js";
-import { getOrCreateSession } from "../router/sessions.js";
+import { getOrCreateSession, updateSessionRuntimeProviderOverride } from "../router/sessions.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import * as hooks from "../apps/hooks/prompt-preamble.js";
 import { RuntimeCrashRecoveryCoordinator } from "./crash-recovery.js";
@@ -1254,47 +1254,6 @@ describe("a session whose start finds the credential pool empty", () => {
         dispatcher.stopPoolReclaimer();
       }
     });
-  }
-
-  // Exercise the same two inputs as the launcher: a main prompt and the actual
-  // queue drained by the generator. No adapter is started.
-  async function deliveredText({ sessionName, prompt, stashedMessages }: launcher.StartRuntimeSessionOptions) {
-    const session: RuntimeHostStreamingSession = {
-      sessionKey: SESSION_KEY,
-      agentId: "main",
-      queryHandle: { provider: "codex", events: (async function* () {})(), interrupt: async () => {} },
-      starting: false,
-      abortController: new AbortController(),
-      pushMessage: null,
-      pendingWake: false,
-      pendingMessages: prompt._resumeStashedMessages ? [] : [createQueuedRuntimeUserMessage(prompt)],
-      currentModel: "fixture",
-      toolRunning: false,
-      lastActivity: Date.now(),
-      done: false,
-      interrupted: false,
-      turnActive: false,
-      compacting: false,
-      onTurnComplete: null,
-      currentToolSafety: null,
-      pendingAbort: false,
-    };
-    let left = session.pendingMessages.length + (stashedMessages.get(sessionName)?.length ?? 0);
-    const generator = createRuntimeMessageGenerator({ sessionName, session, stashedMessages });
-    const turns: string[] = [];
-    try {
-      while (left > 0) {
-        const result = await generator.next();
-        if (result.done || !session.currentTurnPendingIds?.length) throw new Error("Missing delivery");
-        turns.push(result.value.message.content);
-        left -= session.currentTurnPendingIds.length;
-        session.onTurnComplete?.();
-      }
-      return turns.join("\n");
-    } finally {
-      session.done = true;
-      await generator.return(undefined);
-    }
   }
 
   async function heldReviewCase() {
@@ -3596,6 +3555,51 @@ describe("inspectRuntimeCredentialPools", () => {
   });
 });
 
+// Exercise the same two inputs as the launcher: a main prompt and the actual
+// queue drained by the generator. No adapter is started.
+async function deliveredText({
+  sessionName,
+  prompt,
+  stashedMessages,
+}: Pick<launcher.StartRuntimeSessionOptions, "sessionName" | "prompt" | "stashedMessages">) {
+  const session: RuntimeHostStreamingSession = {
+    sessionKey: SESSION_KEY,
+    agentId: "main",
+    queryHandle: { provider: "codex", events: (async function* () {})(), interrupt: async () => {} },
+    starting: false,
+    abortController: new AbortController(),
+    pushMessage: null,
+    pendingWake: false,
+    pendingMessages: prompt._resumeStashedMessages ? [] : [createQueuedRuntimeUserMessage(prompt)],
+    currentModel: "fixture",
+    toolRunning: false,
+    lastActivity: Date.now(),
+    done: false,
+    interrupted: false,
+    turnActive: false,
+    compacting: false,
+    onTurnComplete: null,
+    currentToolSafety: null,
+    pendingAbort: false,
+  };
+  let left = session.pendingMessages.length + (stashedMessages.get(sessionName)?.length ?? 0);
+  const generator = createRuntimeMessageGenerator({ sessionName, session, stashedMessages });
+  const turns: string[] = [];
+  try {
+    while (left > 0) {
+      const result = await generator.next();
+      if (result.done || !session.currentTurnPendingIds?.length) throw new Error("Missing delivery");
+      turns.push(result.value.message.content);
+      left -= session.currentTurnPendingIds.length;
+      session.onTurnComplete?.();
+    }
+    return turns.join("\n");
+  } finally {
+    session.done = true;
+    await generator.return(undefined);
+  }
+}
+
 describe("recovery admission under contention", () => {
   function dispatcherForRecovery(extra: Partial<ConstructorParameters<typeof RuntimeSessionDispatcher>[0]> = {}) {
     return new RuntimeSessionDispatcher({
@@ -3607,6 +3611,191 @@ describe("recovery admission under contention", () => {
       getConfigModel: () => "test-model",
       crashRecovery: crashRecoveryStub,
       ...extra,
+    });
+  }
+
+  for (const scenario of ["reserve", "full", "task", "accepted", "identity", "idle neighbor"]) {
+    it(`preserves input ownership and order across native steering — ${scenario}`, async () => {
+      const name = scenario === "task" ? "task-example-work" : "main";
+      if (name !== "main") getOrCreateSession("agent:main:test:task", "main", stateDir!, { name });
+      const dispatcher = dispatcherForRecovery({
+        getConfigModel: () => "sonnet",
+        crashRecovery: {
+          acceptingDeliveries: true,
+          markTurnAttemptSafety: () => ({}),
+        } as unknown as RuntimeCrashRecoveryCoordinator,
+        runtimeCredentialRecheckMs: 3_600_000,
+      });
+      const source = { ...SOURCE, actorType: "contact" as const, contactId: "person" };
+      const busy = () =>
+        ({
+          agentId: "main",
+          currentModel: "sonnet",
+          currentSource: source,
+          turnActive: true,
+          done: false,
+          pendingMessages: [],
+          lastActivity: Date.now(),
+          currentCrashRecoveryAttemptId: "active",
+          abortController: new AbortController(),
+          queryHandle: { provider: "claude", interrupt: async () => {} },
+        }) as unknown as RuntimeHostStreamingSession;
+      const target = busy();
+      const earlier = createQueuedRuntimeUserMessage({ prompt: "earlier", source });
+      const control = mock(async () => {
+        if (scenario === "accepted") {
+          return {
+            ok: true as const,
+            operation: "turn.steer" as const,
+            state: { provider: "claude" as const, activeTurn: true },
+          };
+        }
+        if (scenario === "identity" || scenario === "idle neighbor") {
+          // The old turn ended and provider selection changed while control was in flight.
+          target.turnActive = false;
+          target.currentCrashRecoveryAttemptId = undefined;
+          updateSessionRuntimeProviderOverride(SESSION_KEY, "codex");
+        } else {
+          target.done = true;
+        }
+        dispatcher.stashedMessages.set(name, [earlier]);
+        if (scenario === "full") {
+          dispatcher.streamingSessions.delete(name);
+          dispatcher.streamingSessions.set("competitor", busy());
+        }
+        return {
+          ok: false as const,
+          operation: "turn.steer" as const,
+          error: "turn ended",
+          state: { provider: "claude" as const, activeTurn: false },
+        };
+      });
+      target.queryHandle = { ...target.queryHandle, concurrentInputStrategy: "native_steer", control };
+      const neighbor = busy();
+      if (scenario === "idle neighbor") neighbor.turnActive = false;
+      dispatcher.streamingSessions.set("busy", neighbor);
+      dispatcher.streamingSessions.set(name, target);
+      const build = spyOn(runtimeRequestBuilder, "buildRuntimeStartRequest").mockImplementation(async () => {
+        // Stop after real admission and launch, keeping both queues for inspection.
+        throw new RuntimeCredentialUnavailableError({
+          message: "synthetic hold",
+          selection: { runtimeProvider: "claude", model: "sonnet", agentId: "main" },
+          outage: { kind: "usage_limit" },
+          now: Date.now(),
+        });
+      });
+      const incoming: RuntimeLaunchPrompt = {
+        prompt: "fresh",
+        source,
+        _agentId: "main",
+        deliveryBarrier: "after_tool",
+      };
+      const dispatch = () => dispatcher.handlePromptImmediate(name, incoming);
+      const history = () => getRecentHistory(name).filter((item) => item.role === "user");
+      try {
+        if (scenario === "accepted") {
+          await dispatch();
+          expect(control).toHaveBeenCalledTimes(1);
+          expect(build).not.toHaveBeenCalled();
+          expect(history()).toHaveLength(1);
+          expect(target.pendingMessages).toHaveLength(0);
+          expect(dispatcher.stashedMessages.has(name)).toBe(false);
+          return;
+        }
+        if (scenario === "full" || scenario === "task") {
+          let refusals = 0;
+          const subscription = new RuntimePromptSubscription({
+            startCapacityRetryDelaysMs: [1],
+            isRunning: () => true,
+            canAcceptPrompt: () => true,
+            getStreamingSessionCount: () => dispatcher.streamingSessions.size,
+            markConsumerReady: () => {},
+            handlePrompt: async (sessionName, prompt) => {
+              try {
+                await dispatcher.handlePromptImmediate(sessionName, prompt);
+              } catch (error) {
+                if (!(error instanceof RuntimeStartCapacityError)) throw error;
+                refusals++;
+                expect(error.capacity).toMatchObject(
+                  scenario === "full"
+                    ? { lane: "interactive", reason: "concurrency_limit" }
+                    : { lane: "background", reason: "interactive_reserved_capacity" },
+                );
+                expect(build).not.toHaveBeenCalled();
+                expect(dispatcher.stashedMessages.get(name)).toEqual([earlier]);
+                expect(dispatcher.pendingStarts).toHaveLength(0);
+                expect(history()).toHaveLength(0);
+                dispatcher.streamingSessions.delete(scenario === "full" ? "competitor" : "busy");
+                throw error;
+              }
+            },
+          });
+          await subscription["handlePromptWithCapacityRetry"](name, incoming);
+          expect(refusals).toBe(1);
+        } else {
+          await dispatch();
+        }
+        if (scenario === "identity" || scenario === "idle neighbor") {
+          expect(target.internalAbortReason).toBe("provider_change");
+          expect(target.abortController.signal.aborted).toBe(true);
+        }
+        if (scenario !== "task") expect(dispatcher.streamingSessions.get("busy")).toBe(neighbor);
+        expect(neighbor.abortController.signal.aborted).toBe(false);
+        expect(control).toHaveBeenCalledTimes(1);
+        expect(build).toHaveBeenCalledTimes(1);
+        expect(history()).toHaveLength(1);
+        const held = dispatcher.stashedMessages.get(name);
+        expect(held?.map((m) => String(m.message.content).split("\n").at(-1))).toEqual(["earlier", "fresh"]);
+        expect(held?.[0]?.pendingId).toBe(earlier.pendingId);
+        expect(held?.[1]?.pendingId).not.toBe(earlier.pendingId);
+        dispatcher.credentialWaiter.cancel(name);
+        const text = await deliveredText({
+          sessionName: name,
+          prompt: { prompt: "resume", _resumeStashedMessages: true },
+          stashedMessages: dispatcher.stashedMessages,
+        });
+        expect(text.match(/earlier|fresh/g)).toEqual(["earlier", "fresh"]);
+        expect(dispatcher.stashedMessages.has(name)).toBe(false);
+      } finally {
+        dispatcher.credentialWaiter.cancel(name);
+        dispatcher.stopPoolReclaimer();
+      }
+    });
+  }
+
+  for (const failure of ["transient", "persistent", "registered", "replaced"]) {
+    it(`retries an unclaimed deferred restart only before registration — ${failure}`, async () => {
+      const dispatcher = dispatcherForRecovery();
+      const input = createQueuedRuntimeUserMessage({ prompt: "held", source: SOURCE });
+      const replacement = createQueuedRuntimeUserMessage({ prompt: "other", source: SOURCE });
+      dispatcher.stashedMessages.set("main", [input]);
+      const attempts: RuntimeUserMessage[] = [];
+      const delivered: RuntimeUserMessage[] = [];
+      const launch = spyOn(launcher, "startRuntimeSession").mockImplementation(async (options) => {
+        const first = options.stashedMessages.get("main")![0]!;
+        attempts.push(first);
+        if (failure === "registered") options.onRuntimeRegistered?.();
+        if (failure === "replaced") options.stashedMessages.set("main", [replacement]);
+        if (failure !== "transient" || attempts.length === 1) throw new Error("synthetic failure");
+        delivered.push(first);
+        options.stashedMessages.delete("main");
+      });
+      try {
+        dispatcher.startReservations.add("busy");
+        await dispatcher["restartStashedSession"]("main", "runtime_credential_quota_exhausted");
+        expect(launch).not.toHaveBeenCalled();
+        dispatcher.startReservations.delete("busy");
+        for (let i = 0; i < 3; i++) {
+          dispatcher.drainPendingStarts();
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          if (i === 0) expect(attempts).toEqual([input]);
+        }
+        expect(attempts).toEqual(failure === "registered" || failure === "replaced" ? [input] : [input, input]);
+        expect(delivered).toEqual(failure === "transient" ? [input] : []);
+        if (failure === "replaced") expect(dispatcher.stashedMessages.get("main")).toEqual([replacement]);
+      } finally {
+        dispatcher.stopPoolReclaimer();
+      }
     });
   }
 
@@ -3678,8 +3867,8 @@ describe("recovery admission under contention", () => {
           lastActivity: Date.now(),
         }) as unknown as RuntimeHostStreamingSession;
       dispatcher.streamingSessions.set("A", busy());
-      const input = createQueuedRuntimeUserMessage({ prompt: "held", source: SOURCE });
-      dispatcher.stashedMessages.set("main", [input]);
+      const inputs = ["held", "next"].map((prompt) => createQueuedRuntimeUserMessage({ prompt, source: SOURCE }));
+      dispatcher.stashedMessages.set("main", [...inputs]);
       const recovery = dispatcher as unknown as {
         restartStashedSession(name: string, reason: string): Promise<void>;
         waitForTransportRestartBackoff(ms: number): Promise<void>;
@@ -3709,7 +3898,7 @@ describe("recovery admission under contention", () => {
       const prior = scenario === "arrival during backoff" ? ["C"] : [];
       expect(used.every((count) => count <= 2)).toBe(true);
       expect(launches).toEqual(prior);
-      expect(dispatcher.stashedMessages.get("main")).toEqual([input]);
+      expect(dispatcher.stashedMessages.get("main")).toEqual(inputs);
       expect(dispatcher.pendingStarts).toHaveLength(0);
       dispatcher.streamingSessions.delete("C");
       dispatcher.drainPendingStarts();
@@ -3720,7 +3909,7 @@ describe("recovery admission under contention", () => {
       dispatcher.drainPendingStarts();
       await new Promise((resolve) => setTimeout(resolve, 0));
       expect(launches).toEqual([...prior, "main"]);
-      expect(delivered).toEqual([input]);
+      expect(delivered).toEqual(inputs);
       expect(backoff).toHaveBeenCalledTimes(immediate ? 0 : 1);
       expect(dispatcher.stashedMessages.has("main")).toBe(false);
       dispatcher.stopPoolReclaimer();

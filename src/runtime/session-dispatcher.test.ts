@@ -5108,8 +5108,10 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
           const history = getRecentHistory(sessionName).filter((message) => message.role === "user");
           expect(history.length + started.filter((prompt) => !prompt._resumeStashedMessages).length).toBe(1);
           if (seam === "native-steer-fallback") {
-            expect(history).toHaveLength(1);
-            expect(started[0]?._resumeStashedMessages).toBe(true);
+            // The mocked launcher now owns persistence of the original input.
+            expect(history).toHaveLength(0);
+            expect(stashed).toHaveLength(0);
+            expect(started[0]?._resumeStashedMessages).toBeUndefined();
           }
           const restarts = querySessionTrace({ sessionKey, sessionName }).events.filter(
             (event) => event.eventType === "dispatch.restart_requested",

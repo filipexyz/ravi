@@ -180,3 +180,7 @@ Inspect the adapter's delivery receipt separately from provider attempts. For a 
 - In `codex-profile-recovery.test.ts`, permute the 600 s and 60 s limits and a refusal. Require zero reads before 600 s and one at expiry. Insert a limit during a successful probe. Commit a refusal or a longer deadline from another SQLite connection before the generic reset takes the write lock and verify only explicit reset can clear the new state early.
 - In `credential-wait-dispatcher.test.ts`, advance time during verification and notification. Count all expiry events and one successful notice per destination. Cover failed delivery, separate threads and chats, and automation.
 - Change the synthetic login between successful verification and acquisition of the reset write lock. Verify the old result cannot recover the replacement. Its own successful check can recover after backoff.
+
+### Native account protocol
+
+With Codex CLI 0.179.0, run `codex app-server generate-json-schema --out "$OUT"` in a disposable directory. The generated `v2/GetAccountRateLimitsResponse.json` has SHA-256 `ac815e50a5ab09bf60a8821a080d46eca479ceb76cf25aaf404777cb2d946a3d`. Its top-level `properties.ordinaryUsageAllowed.type` is `["boolean", "null"]`. Require explicit true. This checks the protocol, not a live account. Recheck the field when changing supported versions. A different schema hash alone must not decide whether to restore a profile.

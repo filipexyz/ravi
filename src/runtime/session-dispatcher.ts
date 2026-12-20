@@ -337,6 +337,7 @@ export class RuntimeSessionDispatcher {
   readonly stashedMessages = new Map<string, RuntimeUserMessage[]>();
   // Only session names. The stash remains the sole owner of the inputs.
   private readonly capacityBlockedRestarts = new Set<string>();
+  private readonly retriedRestartInputs = new WeakSet<RuntimeUserMessage>();
   /** Notices of admitted restarts that cut a turn, per session, until the cut surface gets a turn. */
   readonly restartNotices: RuntimeRestartNotices = new Map();
   readonly inFlightStartPrompts = new Map<string, RuntimeLaunchPrompt>();
@@ -2031,6 +2032,28 @@ export class RuntimeSessionDispatcher {
         if (sessionEntry) {
           updateRuntimeSessionMetadata(sessionEntry.sessionKey, prompt);
         }
+        const barrier = getRuntimePromptDeliveryBarrier(prompt);
+        const nativeSteer = modelBrokerPlan
+          ? "fallback"
+          : await this.tryNativeRuntimeSteer(sessionName, existing, prompt, barrier, sessionEntry?.sessionKey);
+        if (nativeSteer === "fallback") {
+          refreshProviderSelection();
+          existing = this.streamingSessions.get(sessionName);
+          if (
+            !existing ||
+            existing.done ||
+            (!shouldDeferSavedProviderChange(existing) && retireForRuntimeIdentityChange(existing))
+          ) {
+            if (existing?.done && this.streamingSessions.get(sessionName) === existing) {
+              this.releaseRuntimeSessionSlot(sessionName, { drainPendingStarts: false });
+            }
+            // The old turn never accepted this input. Recheck its original lane and
+            // global capacity. The launcher records it once and the queue delivers older inputs first.
+            await startForPrompt(false);
+            return;
+          }
+        }
+
         const messageSource = prompt.source ?? existing.currentSource;
         if (!prompt._resumeStashedMessages && !prompt[bootstrapBinding]) {
           saveMessage(
@@ -2049,10 +2072,6 @@ export class RuntimeSessionDispatcher {
           );
         }
 
-        const barrier = getRuntimePromptDeliveryBarrier(prompt);
-        const nativeSteer = modelBrokerPlan
-          ? "fallback"
-          : await this.tryNativeRuntimeSteer(sessionName, existing, prompt, barrier, sessionEntry?.sessionKey);
         if (nativeSteer === "accepted") {
           if (this.streamingSessions.get(sessionName) === existing && !existing.done) {
             updateRuntimeLiveState(sessionName, {
@@ -2065,27 +2084,6 @@ export class RuntimeSessionDispatcher {
               source: prompt.source ?? existing.currentSource,
             });
           }
-          return;
-        }
-
-        refreshProviderSelection();
-        existing = this.streamingSessions.get(sessionName);
-        if (
-          !existing ||
-          existing.done ||
-          (!shouldDeferSavedProviderChange(existing) && retireForRuntimeIdentityChange(existing))
-        ) {
-          if (existing?.done && this.streamingSessions.get(sessionName) === existing) {
-            this.releaseRuntimeSessionSlot(sessionName, { drainPendingStarts: false });
-            retainReleasedSlot = true;
-          }
-          // The failed steer already recorded this user message. Carry its
-          // original atom into the replacement without recording it twice.
-          if (!prompt._resumeStashedMessages) {
-            stashPromptForStartingSession(sessionName, prompt, this.stashedMessages);
-            prompt = { ...prompt, _resumeStashedMessages: true };
-          }
-          await startForPrompt(retainReleasedSlot);
           return;
         }
 
@@ -2707,7 +2705,12 @@ export class RuntimeSessionDispatcher {
   async startStreamingSession(
     sessionName: string,
     prompt: RuntimeLaunchPrompt,
-    options: { retainReleasedSlot?: boolean; credentialResume?: boolean; deferStashOnCapacity?: boolean } = {},
+    options: {
+      retainReleasedSlot?: boolean;
+      credentialResume?: boolean;
+      deferStashOnCapacity?: boolean;
+      onRuntimeRegistered?: () => void;
+    } = {},
   ): Promise<void> {
     this.pendingStartSessions.add(sessionName);
     let reserved = false;
@@ -2821,6 +2824,7 @@ export class RuntimeSessionDispatcher {
         stashedMessages: this.stashedMessages,
         restartNotices: this.restartNotices,
         safeEmit: this.options.safeEmit,
+        onRuntimeRegistered: options.onRuntimeRegistered,
         drainPendingStarts: () => this.drainPendingStarts(),
         restartStashedSession: ({ sessionName: stashedSessionName, reason, ...cut }) =>
           this.restartStashedSession(stashedSessionName, reason, cut),
@@ -3482,8 +3486,32 @@ export class RuntimeSessionDispatcher {
       // Take the marker before yielding, without charging a transport retry.
       this.capacityBlockedRestarts.delete(name);
       this.stashedMessages.set(name, stash);
-      void this.startStreamingSession(name, prompt, { deferStashOnCapacity: true }).catch((error) => {
-        log.warn("Failed to start a capacity-deferred stash", { sessionName: name, error });
+      let registered = false;
+      void this.startStreamingSession(name, prompt, {
+        deferStashOnCapacity: true,
+        onRuntimeRegistered: () => {
+          registered = true;
+        },
+      }).catch((error) => {
+        // Registration is an irreversible boundary even if the handle has already left.
+        // Only retry the same unclaimed input once, on a later release or sweep.
+        const first = stash[0];
+        const retry = Boolean(
+          first &&
+            !registered &&
+            !this.retriedRestartInputs.has(first) &&
+            this.stashedMessages.get(name)?.[0] === first &&
+            !this.streamingSessions.has(name) &&
+            !this.credentialWaiter.has(name) &&
+            !this.pendingStartSessions.has(name) &&
+            !this.startingSessions.has(name) &&
+            !this.startReservations.has(name),
+        );
+        if (first && retry) {
+          this.retriedRestartInputs.add(first);
+          this.capacityBlockedRestarts.add(name);
+        }
+        log.warn("Failed to start a capacity-deferred stash", { sessionName: name, retry, error });
       });
     }
   }
