@@ -68,8 +68,9 @@ export function holdDebounceBatch(receipts: string[], transfer: () => boolean): 
     .immediate();
 }
 
-// At boot, only unstarted work may move to the normal session-fenced
-// release queue. A lost host during handoff leaves an uncertain attempt.
+// Only unstarted work moves to the session-fenced release queue. A timer
+// receipt proves ownership, not admission. Recheck the current binding on
+// release. The release path supplies no defer callback, so it cannot rebuffer.
 export function releaseDebounce(receipt?: string): void {
   const db = getDb();
   ensureLocalInboxSchema();
@@ -77,7 +78,7 @@ export function releaseDebounce(receipt?: string): void {
     const where = receipt ? "receipt=? AND state='waiting'" : "state='waiting'";
     const args = receipt ? [receipt] : [];
     db.query(`INSERT OR IGNORE INTO work_pause_inputs(receipt,session_key,session_created_at,payload,state,admitted)
-      SELECT receipt,session_key,session_created_at,payload,'waiting',1
+      SELECT receipt,session_key,session_created_at,payload,'waiting',0
       FROM runtime_debounce_inputs d WHERE ${where} AND payload IS NOT NULL
       AND NOT EXISTS (SELECT 1 FROM inbox_items i WHERE i.dedupe_key=d.receipt)
       ORDER BY d.rowid`).run(...args);

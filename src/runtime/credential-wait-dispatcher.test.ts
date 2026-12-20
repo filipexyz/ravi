@@ -1,3 +1,8 @@
+import {
+  claimSlackThreadCreation,
+  createSlackThreadLifecycle,
+  markSlackThreadRootDelivered,
+} from "../channels/slack/thread-lifecycle-store.js";
 import { slackReviewThreadStart, slackThreadRequestIdForKey } from "../channels/slack/thread-request-identity.js";
 import { beginQuotaEpisode, quotaEpisode, heldQuotaNotice } from "./credential-episode.js";
 import * as hostLoop from "./host-event-loop.js";
@@ -3667,6 +3672,192 @@ async function deliveredText({
 }
 
 describe("recovery admission under contention", () => {
+  it("recovers a real broker planning rejection exactly once after debounce", async () => {
+    const dispatcher = dispatcherForRecovery();
+    const launch = spyOn(dispatcher, "startStreamingSession").mockResolvedValue();
+    const failure = new Error("broker unavailable");
+    const plan = spyOn(modelBrokerPlanning, "planRuntimeModelBrokerRoute").mockResolvedValue(undefined);
+    const sub = new RuntimePromptSubscription({
+      isRunning: () => true,
+      canAcceptPrompt: () => true,
+      getStreamingSessionCount: () => dispatcher.streamingSessions.size,
+      markConsumerReady: () => {},
+      handlePrompt: (name, prompt, receipt, supplement, defer) =>
+        dispatcher.handlePrompt(name, receipt ? { ...prompt, _workReceipt: receipt } : prompt, supplement, defer),
+    });
+    const input: RuntimeLaunchPrompt = {
+      prompt: "pending text",
+      source: { ...SOURCE, actorType: "contact", contactId: "person" },
+      deliveryBarrier: "after_tool",
+    };
+    const msg = { info: { streamSequence: 17 }, ack: mock(() => {}), nak: mock(() => {}), working: mock(() => {}) };
+    const send = async () => {
+      sub["schedulePromptDispatch"]("main", structuredClone(input), msg as never);
+      await sub["sessionDispatchTails"].get("main");
+    };
+    try {
+      configStore.getConfig().agents.main!.debounceMs = 90000;
+      dispatcher.streamingSessions.set("main", {
+        sessionKey: SESSION_KEY,
+        agentId: "main",
+        turnActive: true,
+        done: false,
+        lastActivity: Date.now(),
+        currentSource: input.source,
+        queryHandle: { provider: "claude", concurrentInputStrategy: "native_steer", control: mock(() => {}) },
+        pendingMessages: [],
+        currentCrashRecoveryAttemptId: "active",
+      } as unknown as RuntimeHostStreamingSession);
+      await send();
+      expect(dispatcher.debounceStates.has("main")).toBe(true);
+      expect(plan).not.toHaveBeenCalled();
+      // Observe the transition inside the transaction, before reject transfers ownership.
+      getDb().exec(`CREATE TEMP TABLE transitions(state TEXT);
+        CREATE TEMP TRIGGER track_attempt AFTER UPDATE OF state ON runtime_debounce_inputs
+        BEGIN INSERT INTO transitions VALUES(NEW.state); END`);
+      plan.mockRejectedValueOnce(failure);
+      await dispatcher.flushDebounce("main");
+      expect(plan).toHaveBeenCalledTimes(1);
+      expect(getDb().query("SELECT state FROM transitions ORDER BY rowid").all()).toEqual([
+        { state: "attempting" },
+        { state: "waiting" },
+      ]);
+      expect(msg.nak).toHaveBeenCalledTimes(1);
+      expect(msg.ack).not.toHaveBeenCalled();
+      expect(launch).not.toHaveBeenCalled();
+      dispatcher.streamingSessions.clear();
+      expect(getDb().query("SELECT state,admitted FROM work_pause_inputs").all()).toEqual([
+        { state: "waiting", admitted: 0 },
+      ]);
+      releaseDebounce();
+      await sub["drainReleased"]();
+      await send();
+      releaseDebounce();
+      await sub["drainReleased"]();
+      expect(msg.ack).toHaveBeenCalledTimes(1);
+      expect(launch).toHaveBeenCalledTimes(1);
+      expect(launch.mock.calls[0]![1].prompt).toContain(input.prompt);
+      expect(getDb().query("SELECT state FROM work_pause_inputs").all()).toEqual([{ state: "accepted" }]);
+    } finally {
+      dispatcher.streamingSessions.clear();
+      dispatcher.shutdownAll();
+    }
+  });
+
+  it("preserves the original broker error without a transport receipt", async () => {
+    const dispatcher = dispatcherForRecovery();
+    const failure = new Error("broker unavailable");
+    const plan = spyOn(modelBrokerPlanning, "planRuntimeModelBrokerRoute").mockRejectedValueOnce(failure);
+    try {
+      await expect(dispatcher.handlePrompt("main", { prompt: "direct" })).rejects.toBe(failure);
+      expect(plan).toHaveBeenCalledTimes(1);
+    } finally {
+      dispatcher.shutdownAll();
+    }
+  });
+
+  it("readmits released debounce inputs once and rechecks thread.created before a bootstrap", async () => {
+    const name = "review-child";
+    const providerThreadId = "1713000000.000100";
+    const childSessionKey = `${SESSION_KEY}:thread:${providerThreadId}`;
+    getOrCreateSession(childSessionKey, "main", stateDir!, { name });
+    const sha = "a".repeat(40);
+    const requestId = slackThreadRequestIdForKey(SESSION_KEY, reviewThreadKey({ repo: "filipexyz/ravi", pr: 42, sha }));
+    const initialPrompt = `Revisão independente: filipexyz/ravi #42 @ aaaaaaa\n- SHA a revisar: ${sha}`;
+    const metadata = {
+      eventType: "thread.created",
+      requestId,
+      parentSessionKey: SESSION_KEY,
+      childSessionKey,
+      providerThreadId,
+    };
+    const ordinary = { prompt: "ordinary", source: SOURCE };
+    const unbound = { prompt: "metadata only", source: SOURCE, _slackThreadLifecycle: metadata };
+    const bootstrap: RuntimeLaunchPrompt = {
+      prompt: `[System] Execute: [from: main] ${initialPrompt}`,
+      source: { ...SOURCE, actorAgentId: "main" },
+      _turnOrigin: buildChannelTurnOrigin("session.bootstrap", { type: "agent", id: "main" }),
+      _slackThreadLifecycle: metadata,
+    };
+    configStore.getConfig().agents.main!.debounceMs = 90_000;
+    const delivered: string[] = [];
+    const host = () => {
+      const dispatcher = dispatcherForRecovery();
+      dispatcher.streamingSessions.set(name, { sessionKey: childSessionKey } as RuntimeHostStreamingSession);
+      spyOn(dispatcher, "handlePromptImmediate").mockImplementation(async (_, prompt) => {
+        delivered.push(prompt.prompt);
+      });
+      const sub = new RuntimePromptSubscription({
+        isRunning: () => true,
+        canAcceptPrompt: () => true,
+        getStreamingSessionCount: () => 1,
+        markConsumerReady: () => {},
+        handlePrompt: (session, prompt, receipt, supplement, defer) =>
+          dispatcher.handlePrompt(session, receipt ? { ...prompt, _workReceipt: receipt } : prompt, supplement, defer),
+      });
+      return {
+        dispatcher,
+        drain: () => sub["drainReleased"](),
+        async send(prompt: RuntimeLaunchPrompt, streamSequence: number) {
+          const ack = mock(() => {});
+          const msg = { info: { streamSequence }, ack, nak: mock(() => {}), working: mock(() => {}) };
+          sub["schedulePromptDispatch"](name, structuredClone(prompt), msg as never);
+          await sub["sessionDispatchTails"].get(name);
+          return ack;
+        },
+        stop() {
+          dispatcher.streamingSessions.clear();
+          dispatcher.shutdownAll();
+        },
+      };
+    };
+    const live = host();
+    try {
+      expect(await live.send(ordinary, 1)).not.toHaveBeenCalled();
+      expect(await live.send(unbound, 2)).not.toHaveBeenCalled();
+      expect(live.dispatcher.debounceStates.get(name)?.messages).toHaveLength(2);
+      expect(delivered).toEqual([]);
+      for (const state of live.dispatcher.debounceStates.values()) clearTimeout(state.timer);
+      closeRouterDb();
+      releaseDebounce();
+    } finally {
+      live.stop();
+    }
+
+    // The request did not identify a review at intake. It does now.
+    createSlackThreadLifecycle({
+      requestId,
+      initialPrompt,
+      parentSessionKey: SESSION_KEY,
+      parentSessionName: "main",
+      accountId: "test",
+      instanceId: "test",
+      platformChatId: "D123",
+    });
+    markSlackThreadRootDelivered({ requestId, providerThreadId });
+    expect(claimSlackThreadCreation({ requestId })?.status).toBe("starting");
+    const next = host();
+    try {
+      await next.drain();
+      expect(delivered).toEqual(["ordinary"]);
+      expect(next.dispatcher.debounceStates.size).toBe(0);
+      expect(getDb().query("SELECT admitted,state FROM work_pause_inputs ORDER BY rowid").all()).toEqual([
+        { admitted: 0, state: "accepted" },
+        { admitted: 0, state: "claimed" },
+      ]);
+      // A refused identity cannot consume the real bootstrap's one claim.
+      expect(await next.send(bootstrap, 3)).toHaveBeenCalledTimes(1);
+      expect(await next.send(bootstrap, 4)).toHaveBeenCalledTimes(1);
+      expect(await next.send(ordinary, 1)).toHaveBeenCalledTimes(1);
+      expect(await next.send(unbound, 2)).toHaveBeenCalledTimes(1);
+      await next.drain();
+      expect(next.dispatcher.debounceStates.size).toBe(0);
+      expect(delivered).toEqual(["ordinary", bootstrap.prompt]);
+    } finally {
+      next.stop();
+    }
+  });
+
   for (const mode of [
     "restart",
     "lost host",
@@ -4488,3 +4679,51 @@ describe("recovery admission under contention", () => {
     });
   }
 });
+
+// Temporary PR CI experiment. Only disposable sibling copies are mutated.
+if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credential-wait-dispatcher.test.ts")) {
+  it("checks the two planning mutants in isolated processes", async () => {
+    const { writeFileSync, unlinkSync } = await import("node:fs");
+    const Bun = await import("bun");
+    const original = await Bun.file(import.meta.dir + "/session-dispatcher.ts").text();
+    const suite = await Bun.file(import.meta.path).text();
+    const guard =
+      "if (prompt._workReceipt && !(error instanceof RuntimeStartCapacityError)) throw new RuntimePlanningFailure(error);";
+    expect(original.split(guard)).toHaveLength(2);
+    for (const [label, replacement, filter] of [
+      ["unwrap", "", "recovers a real broker planning rejection"],
+      ["unconditional", guard.replace("prompt._workReceipt && ", ""), "preserves the original broker error"],
+      ["restored", guard, "recovers a real broker planning rejection|preserves the original broker error"],
+    ] as const) {
+      const id = "probe-" + crypto.randomUUID();
+      const file = import.meta.dir + "/" + id;
+      writeFileSync(file + ".ts", original.replace(guard, replacement), { flag: "wx" });
+      try {
+        writeFileSync(file + ".test.ts", suite.replace('"./session-dispatcher.js"', '"./' + id + '.js"'), {
+          flag: "wx",
+        });
+        try {
+          const run = Bun.spawnSync([
+            process.execPath,
+            "--no-env-file",
+            "test",
+            "--timeout",
+            "20000",
+            file + ".test.ts",
+            "-t",
+            filter,
+          ]);
+          const output = run.stderr.toString() + run.stdout.toString();
+          console.log("B1 isolated " + label, output.slice(-1600));
+          expect(run.exitCode).toBe(label === "restored" ? 0 : 1);
+          expect(output).toContain(label === "restored" ? "2 pass" : "1 fail");
+          if (label !== "restored") expect(output).toContain(label === "unwrap" ? "waiting" : "RuntimePlanningFailure");
+        } finally {
+          unlinkSync(file + ".test.ts");
+        }
+      } finally {
+        unlinkSync(file + ".ts");
+      }
+    }
+  }, 60000);
+}
