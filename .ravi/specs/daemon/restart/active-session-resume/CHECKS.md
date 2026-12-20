@@ -67,6 +67,7 @@
 
 ### Upgrade and reservation checks
 
+- Start with an open visible execution. Close it behind a prior lane item or inside route planning. In both cases drain twice and replay the same receipt. An old unverified row must be recorded with the original payload and no turn. A verified contact must reach the adapter once with its original pending ID. The producer must stay closed.
 - Reopen the synthetic database with a paused contact written in the previous format. Drain the subscription twice and replay the transport envelope. With no independent proof of inheritance, require `inherited_run_id` to remain null, the original payload to remain recorded, and zero turns.
 - With host evidence, exercise both a live queue and a hold during planning. Require one handoff under the original ID. Refuse serialized claims and explicit tasks on the closed execution.
 - Remove the execution during reservation and check that the release is recorded without handoff. Exhaust capacity once and verify that the next drain delivers the same ID once. No case may resume the closed producer.

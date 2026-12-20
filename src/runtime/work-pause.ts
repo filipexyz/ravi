@@ -428,8 +428,12 @@ export function reconcilePausedSnapshot(
 // failures keep their existing retry and claim semantics.
 export class ReleasedContactRejected extends Error {}
 
+// Private to the drain. This only asks admission to report a refusal.
+// It must never attest task inheritance or survive serialization.
+const unverifiedRelease = Symbol("unverifiedRelease");
+
 export function isReleasedContact(prompt?: RuntimeLaunchPrompt) {
-  return !!(prompt?.[restartContact] || prompt?.[inheritedContact]?.pendingId);
+  return !!(prompt && (prompt[restartContact] || prompt[inheritedContact]?.pendingId || unverifiedRelease in prompt));
 }
 
 type HeldInput = {
@@ -541,10 +545,14 @@ export async function drainReleasedWork(
           !prompt[inheritedContact] &&
           prompt.source?.actorType === "contact" &&
           prompt.taskBarrierTaskId &&
-          prompt._inheritedTaskBarrierTaskId &&
-          runAtKey(row.session_key)?.status === "closed"
-        )
-          throw new ReleasedContactRejected("unverified_task_inheritance");
+          prompt._inheritedTaskBarrierTaskId
+        ) {
+          const run = runAtKey(row.session_key);
+          if (run?.status === "closed") throw new ReleasedContactRejected("unverified_task_inheritance");
+          // An open producer can close while the dispatcher awaits a plan.
+          // Its normal intake still strips the unverified task claim.
+          if (row.admitted && run) Object.assign(prompt, { [unverifiedRelease]: true });
+        }
         await run(name, prompt, !!row.admitted, row.session_key);
       } catch (error) {
         if (error instanceof ReleasedContactRejected) {
