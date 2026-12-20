@@ -1512,7 +1512,7 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
         "tells each person whose held request expired, whatever a bot in the same conversation did (B27, %s)",
         async (mode) => {
           const runtime: string[] = [];
-          const responses: Array<{ receipt: string; thread?: string }> = [];
+          const responses: Array<{ receipt?: string; thread?: string }> = [];
           let attempts = 0;
           const emit = spyOn(nats, "emit").mockImplementation(async (topic, data) => {
             const d = data as Record<string, unknown>;
