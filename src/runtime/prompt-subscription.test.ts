@@ -17,6 +17,8 @@ import {
 import * as admissionInbox from "./start-admission-inbox.js";
 import { RuntimeStartCapacityError } from "./start-admission.js";
 import { afterAll, afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
+import { RuntimeCrashRecoveryCoordinator } from "./crash-recovery.js";
+import { getRuntimeBootEpoch, markRuntimeBootEpochGracefulStopped } from "./crash-recovery-store.js";
 
 const consumeCalls: Array<Record<string, unknown>> = [];
 const ensureInfrastructureMock = mock(async () => {});
@@ -337,6 +339,61 @@ describe("RuntimePromptSubscription", () => {
     expect(message.nak).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])("gives the boot heartbeat a turn during buffered intake, lost=%s", async (lost) => {
+    // Model synchronous per-message work on a virtual clock. Only the timer queue
+    // can run the heartbeat, just as it would for an already buffered pull.
+    let now = 1_000;
+    const onOwnershipLost = mock(() => {});
+    const coordinator = new RuntimeCrashRecoveryCoordinator({
+      instanceId: "buffered-test",
+      now: () => now,
+      setInterval: (tick) => setInterval(tick, 1),
+      onOwnershipLost,
+    });
+    const boot = coordinator.start();
+    const handled: string[] = [];
+    consumedMessages = Array.from({ length: 34 }, (_, i) =>
+      makePromptMessage(`ravi.session.resume-${i}.prompt`, { prompt: "resume" }),
+    );
+    const subscription = new RuntimePromptSubscription({
+      isRunning: () => running && !coordinator.ownershipFailure,
+      canAcceptPrompt: () => coordinator.acceptingDeliveries,
+      getStreamingSessionCount: () => 0,
+      ensurePromptInfrastructure: ensureInfrastructureMock,
+      markConsumerReady: () => {},
+      handlePrompt: async (name) => {
+        handled.push(name);
+        now += 4_000;
+        if (lost && handled.length === 1) {
+          markRuntimeBootEpochGracefulStopped({ bootEpoch: boot.bootEpoch, stoppedAt: now });
+        }
+      },
+    });
+    try {
+      subscription.subscribe();
+      await waitUntil(
+        () => !subscription.active && (coordinator.ownershipFailure !== null || handled.length === 34),
+        4000,
+      );
+      if (lost) {
+        expect(onOwnershipLost).toHaveBeenCalledTimes(1);
+        expect(coordinator.ownershipFailure?.message).toContain("Lost crash recovery boot ownership");
+        expect(coordinator.acceptingDeliveries).toBeFalse();
+        expect(getRuntimeBootEpoch(boot.bootEpoch)?.status).toBe("graceful_stopped");
+        expect(handled.length).toBeLessThan(34);
+        expect(consumedMessages[handled.length]?.nak).toHaveBeenCalledTimes(1);
+        expect(consumedMessages.slice(handled.length).every((msg) => !msg.ack.mock.calls.length)).toBeTrue();
+      } else {
+        expect(coordinator.ownershipFailure).toBeNull();
+        expect(coordinator.boot?.lastHeartbeatAt).toBeGreaterThan(boot.startedAt);
+        expect(handled).toEqual(consumedMessages.map((msg) => msg.subject.split(".")[2]));
+        expect(consumedMessages.every((msg) => msg.ack.mock.calls.length === 1)).toBeTrue();
+      }
+    } finally {
+      if (!coordinator.ownershipFailure) coordinator.stopGracefully("test complete");
+    }
+  });
+
   it("aborts the pull loop when SESSION_PROMPTS resources disappear", async () => {
     const subscription = new RuntimePromptSubscription({
       isRunning: () => running,
@@ -498,7 +555,8 @@ describe("RuntimePromptSubscription", () => {
     expect(interactive.nak).not.toHaveBeenCalled();
   });
 
-  it("preserves prompt order within the same session while dispatch is blocked", async () => {
+  it.each([false, true])("preserves order behind blocked dispatch and rechecks ownership, lost=%s", async (lost) => {
+    let owned = true;
     const first = makePromptMessage("ravi.session.main.prompt", { prompt: "first" });
     const second = makePromptMessage("ravi.session.main.prompt", { prompt: "second" });
     consumedMessages = [first, second];
@@ -516,7 +574,7 @@ describe("RuntimePromptSubscription", () => {
     });
     const subscription = new RuntimePromptSubscription({
       isRunning: () => running,
-      canAcceptPrompt: () => true,
+      canAcceptPrompt: () => owned,
       getStreamingSessionCount: () => 0,
       ensurePromptInfrastructure: ensureInfrastructureMock,
       startCapacityRetryDelaysMs: [],
@@ -531,7 +589,14 @@ describe("RuntimePromptSubscription", () => {
     expect(handledPrompts).toEqual(["first"]);
     expect(second.ack).not.toHaveBeenCalled();
 
+    owned = !lost;
     releaseFirst();
+    if (lost) {
+      await waitUntil(() => first.ack.mock.calls.length === 1 && second.nak.mock.calls.length === 1);
+      expect(second.ack).not.toHaveBeenCalled();
+      expect(handledPrompts).toEqual(["first"]);
+      return;
+    }
     await waitUntil(() => first.ack.mock.calls.length === 1 && second.ack.mock.calls.length === 1);
 
     expect(handledPrompts).toEqual(["first", "second"]);

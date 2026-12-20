@@ -49,6 +49,7 @@ import { formatUserFacingTurnFailure } from "./public-failure.js";
 import { PERSON_FAILURE_SENTENCES } from "./person-failure-sentence.js";
 
 const log = logger.child("runtime:prompt-subscription");
+const PROMPT_INTAKE_BATCH_SIZE = 8;
 const PROMPT_DISPATCH_RETRY_DELAY_MS = 5_000;
 const PROMPT_ACK_PROGRESS_INTERVAL_MS = 30_000;
 const START_CAPACITY_RETRY_DELAYS_MS = [1_000, 5_000] as const;
@@ -149,6 +150,7 @@ export class RuntimePromptSubscription {
       const consumerName = getConsumerName();
       await this.ensurePromptInfrastructure({ force: true });
 
+      let batchSize = 0;
       while (this.options.isRunning()) {
         try {
           const consumer = await js.consumers.get(SESSION_STREAM, consumerName);
@@ -163,6 +165,14 @@ export class RuntimePromptSubscription {
           this.options.markConsumerReady();
 
           for await (const msg of messages) {
+            // A buffered iterator can keep dispatching entirely in microtasks.
+            // Let due timers (especially the boot heartbeat) run, then check
+            // ownership before accepting the next message, even across pulls.
+            if (batchSize === PROMPT_INTAKE_BATCH_SIZE) {
+              await delay(1);
+              batchSize = 0;
+            }
+            batchSize++;
             if (!this.options.isRunning()) {
               msg.nak();
               break;
@@ -335,6 +345,11 @@ export class RuntimePromptSubscription {
     dispatch = previous
       .then(async () => {
         await receipt;
+        // The previous dispatch or receipt may have outlived our boot.
+        if (!this.options.canAcceptPrompt(sessionName)) {
+          msg.nak(PROMPT_DISPATCH_RETRY_DELAY_MS);
+          return;
+        }
         await this.dispatchPrompt(sessionName, prompt, msg);
       })
       .catch(async (error) => {

@@ -60,6 +60,7 @@ normative: false
 - Boot/attempt lease expiry or any marker/terminal ownership failure makes the coordinator fail closed and notifies every active attempt.
 - Every owner mutation rechecks the current clock after the store write, so a stalled host cannot mutate after lease expiry before its next timer tick.
 - Boot and attempt renewals validate the previously observed lease before publishing the renewed record; an extended lease cannot resurrect a write that crossed the old expiry.
+- Drain a buffered pull that spans more than one boot lease in aggregate. Check that a timer renews a live boot and every input is handled and acknowledged once. Terminalize the boot during the burst and verify the first fenced input is NAKed. Lose ownership behind a blocked dispatch and verify its queued successor is NAKed without reaching the handler.
 - Ownership loss stops prompt intake; an already delivered JetStream message is NAKed before ACK and never reaches the handler.
 - Adapter request trace and attempt exist before the common message generator yields to the provider.
 - A trace or attempt persistence failure prevents the yield and preserves the exact pending message in queue/stash even when the failed write also loses coordinator ownership; ownership loss forbids only local auto-retry.
