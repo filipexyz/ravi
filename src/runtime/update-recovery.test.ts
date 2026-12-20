@@ -1529,7 +1529,7 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
           try {
             getOrCreateSession("agent:dev:test:other", "dev", state, { name: "other" });
             const s = scenario({ onPublish: async () => {} });
-            const held = (prompt: string, bot: boolean, threadId = "T1") => ({
+            const held = (prompt: string, bot: boolean, threadId = "T1", contactId = "U-person") => ({
               ...createQueuedRuntimeUserMessage({
                 prompt,
                 source: {
@@ -1537,7 +1537,7 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
                   accountId: "a",
                   chatId: "C0SHARED",
                   threadId,
-                  ...(bot ? { actorType: "agent" as const } : {}),
+                  ...(bot ? { actorType: "agent" as const } : { contactId }),
                 },
               }),
               credentialHeld: true as const,
@@ -1545,7 +1545,13 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
             });
             const bot = held("from a bot", true);
             const person = held("from a person", false);
-            const other = held("from another person", false, mode === "twoThreads" ? "T2" : "T1");
+            // firstFails: the same person sent both requests; otherwise a second person.
+            const other = held(
+              "from another person",
+              false,
+              mode === "twoThreads" ? "T2" : "T1",
+              mode === "firstFails" ? "U-person" : "U-other",
+            );
             const pending =
               mode === "botFirst"
                 ? [bot, person]
@@ -1575,7 +1581,10 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
               mode === "botOnly"
                 ? []
                 : mode === "twoPeople"
-                  ? [{ receipt: person.pendingId, thread: "T1" }]
+                  ? [
+                      { receipt: person.pendingId, thread: "T1" },
+                      { receipt: other.pendingId, thread: "T1" },
+                    ]
                   : mode === "twoThreads"
                     ? [
                         { receipt: person.pendingId, thread: "T1" },

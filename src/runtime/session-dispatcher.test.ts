@@ -8160,6 +8160,17 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
     { label: "an old input that was never held", offset: -60_000, expires: false, judged: false, plain: true },
     { label: "only the held input", offset: -60_000, expires: true, judged: false, alone: true },
     { label: "a redelivered envelope", offset: -60_000, expires: true, judged: false, twice: true },
+    // The stored atom carries a judgment from an earlier restart: this envelope's instant decides (N2).
+    {
+      label: "a stale judgment stored by an earlier restart",
+      offset: -60_000,
+      expires: true,
+      judged: true,
+      stale: true,
+    },
+    // A judgment older than the restart window never stands in for more than an hour (FU-7):
+    // judged two hours back, a hold 61 minutes past its deadline is still expired.
+    { label: "a boot judgment older than an hour", offset: -3_660_000, expires: true, judged: true, ancient: true },
   ] as const;
   for (const c of B25_CASES)
     it(`B25 applies the credential deadline (${c.label}) when a planned update restores a held input into a live runtime`, async () => {
@@ -8180,6 +8191,8 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
             }),
             queuedAt,
             ...("plain" in c ? {} : { credentialHeld: true as const }),
+            // An earlier restart's judgment would keep it alive if it were trusted.
+            ...("stale" in c ? { credentialJudgedAt: now - 3 * 60 * 60_000 } : {}),
           };
           const newer = createQueuedRuntimeUserMessage({ prompt: "newer input" });
           dbRecordDaemonRestartSessionSnapshot({
@@ -8211,7 +8224,7 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
             sessionKey,
             plannedUpdate: true,
             mode: "pending_only",
-            ...(c.judged ? { credentialHoldsJudgedAt: now } : {}),
+            ...(c.judged ? { credentialHoldsJudgedAt: "ancient" in c ? now - 2 * 60 * 60_000 : now } : {}),
           });
           if (!payload?._daemonRestartResume) throw new Error("pending-only payload unexpectedly missing");
           payload._daemonRestartResume.reservationOwner = "main";
