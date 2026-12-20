@@ -1,3 +1,4 @@
+import type { DeferredPromptDelivery } from "./prompt-subscription.js";
 import { activeQuotaWindow, beginQuotaEpisode } from "./credential-episode.js";
 import {
   isRuntimeSessionServing,
@@ -238,6 +239,7 @@ function resolveTransportRestartBackoffMs(reason: string, restartAttempt: number
 }
 
 interface DebounceState {
+  deliveries: Map<RuntimeLaunchPrompt, DeferredPromptDelivery>;
   messages: RuntimeLaunchPrompt[];
   timer: ReturnType<typeof setTimeout>;
   debounceMs: number;
@@ -335,8 +337,8 @@ export class RuntimeSessionDispatcher {
   readonly pendingStarts: PendingRuntimeSessionStart[] = [];
   readonly startReservations = new Set<string>();
   readonly stashedMessages = new Map<string, RuntimeUserMessage[]>();
-  // Only session names. The stash remains the sole owner of the inputs.
-  private readonly capacityBlockedRestarts = new Set<string>();
+  // Only a retry after a launch error is bound to the original leader.
+  private readonly capacityBlockedRestarts = new Map<string, RuntimeUserMessage | undefined>();
   private readonly retriedRestartInputs = new WeakSet<RuntimeUserMessage>();
   /** Notices of admitted restarts that cut a turn, per session, until the cut surface gets a turn. */
   readonly restartNotices: RuntimeRestartNotices = new Map();
@@ -535,7 +537,11 @@ export class RuntimeSessionDispatcher {
    * The earliest queued copy owns the deadline. Keep other prompts in their original order.
    * No await here: admission must not yield between the final clock check and launch.
    */
-  private pruneHeldMessages(sessionName: string, input?: { cutoff: number; holdSince: number }): RuntimeUserMessage[] {
+  private pruneHeldMessages(
+    sessionName: string,
+    input?: { cutoff: number; holdSince: number },
+    credentialResume = false,
+  ): RuntimeUserMessage[] {
     // An owner pause keeps held work alive: nothing expires until the pause lifts.
     const paused = isWorkPaused(sessionKeyForWork(sessionName));
     const held = this.stashedMessages.get(sessionName);
@@ -562,8 +568,13 @@ export class RuntimeSessionDispatcher {
       attempts.set(start.requestId, { message, start, queuedAt: message.queuedAt });
     }
     const cutoff = input?.cutoff ?? (this.options.now?.() ?? Date.now()) - RETAINED_REQUEST_TTL_MS;
+    // A review has its own deadline. Thread identity alone never imposes
+    // the credential waiter's clock on an ordinary accepted continuation.
+    const credentialHold = input || credentialResume || this.credentialWaiter.has(sessionName);
+    const reviews = new Set(Array.from(attempts.values(), ({ message }) => message));
     const expired: RuntimeUserMessage[] = [];
     for (const message of held) {
+      if (!credentialHold && !reviews.has(message)) continue;
       if (paused || removed.has(message) || (message.queuedAt ?? input?.holdSince ?? Infinity) > cutoff) continue;
       removed.add(message);
       expired.push(message);
@@ -803,7 +814,8 @@ export class RuntimeSessionDispatcher {
 
     for (const [sessionName, state] of this.debounceStates) {
       for (const prompt of state.messages) {
-        addPrompt(sessionName, prompt, "debounce");
+        // Unacknowledged deliveries are still owned by the transport.
+        if (!state.deliveries?.has(prompt)) addPrompt(sessionName, prompt, "debounce");
       }
     }
 
@@ -897,6 +909,9 @@ export class RuntimeSessionDispatcher {
       log.info("Clearing debounce timers", { count: this.debounceStates.size });
       for (const state of this.debounceStates.values()) {
         clearTimeout(state.timer);
+        for (const [prompt, delivery] of state.deliveries) {
+          void delivery.reject(new Error("Dispatcher stopped before debounce admission"), prompt);
+        }
       }
       this.debounceStates.clear();
     }
@@ -1336,7 +1351,12 @@ export class RuntimeSessionDispatcher {
     wakeRuntimeSessionIfDeliverable(sessionName, this.streamingSessions);
   }
 
-  async handlePrompt(sessionName: string, prompt: RuntimeLaunchPrompt, supplement?: string): Promise<void> {
+  async handlePrompt(
+    sessionName: string,
+    prompt: RuntimeLaunchPrompt,
+    supplement?: string,
+    defer?: () => DeferredPromptDelivery,
+  ): Promise<void> {
     // Only the dispatcher can attest inheritance. Clear producer claims before
     // debounce or intake. Trusted queued retries keep their original classification.
     if (prompt._inheritedTaskBarrierTaskId !== undefined) {
@@ -1416,8 +1436,8 @@ export class RuntimeSessionDispatcher {
     const debounceMs = isGroup && agent?.groupDebounceMs ? agent.groupDebounceMs : agent?.debounceMs;
     log.debug("handlePrompt", { sessionName, agentId, debounceMs, isGroup });
 
-    // Durable admission must not acknowledge a timer buffer, and cold starts
-    // must prove capacity before any volatile debounce can accept their prompt.
+    // Only live deliveries with a pending receipt may enter the timer.
+    // Inbox and pause replays must report the actual outcome to their owner.
     if (
       !prompt._decisionDeliveryId &&
       !prompt._taskAssignmentId &&
@@ -1427,11 +1447,12 @@ export class RuntimeSessionDispatcher {
       !prompt[retainedSupplement] &&
       !prompt[bootstrapBinding] &&
       !isThreadAttentionPrompt(prompt) &&
+      defer &&
       debounceMs &&
       debounceMs > 0 &&
       this.streamingSessions.has(sessionName)
     ) {
-      this.handlePromptWithDebounce(sessionName, prompt, debounceMs);
+      this.handlePromptWithDebounce(sessionName, prompt, debounceMs, defer());
       return;
     }
 
@@ -1444,7 +1465,12 @@ export class RuntimeSessionDispatcher {
       const name = getSession(key)?.name ?? key;
       const debounce = this.debounceStates.get(name);
       if (debounce) {
-        debounce.messages = debounce.messages.filter((prompt) => !holdPausedInput(key, prompt, { admitted: true }));
+        debounce.messages = debounce.messages.filter((prompt) => {
+          if (!holdPausedInput(key, prompt, { admitted: true, receipt: prompt._workReceipt })) return true;
+          debounce.deliveries.get(prompt)?.accept();
+          debounce.deliveries.delete(prompt);
+          return false;
+        });
         if (!debounce.messages.length) {
           clearTimeout(debounce.timer);
           this.debounceStates.delete(name);
@@ -1510,17 +1536,24 @@ export class RuntimeSessionDispatcher {
     return true;
   }
 
-  handlePromptWithDebounce(sessionName: string, prompt: RuntimeLaunchPrompt, debounceMs: number): void {
+  handlePromptWithDebounce(
+    sessionName: string,
+    prompt: RuntimeLaunchPrompt,
+    debounceMs: number,
+    delivery?: DeferredPromptDelivery,
+  ): void {
     const existing = this.debounceStates.get(sessionName);
 
     if (existing) {
       log.debug("Debounce: adding message", { sessionName, count: existing.messages.length + 1 });
       clearTimeout(existing.timer);
       existing.messages.push(prompt);
+      if (delivery) existing.deliveries.set(prompt, delivery);
       existing.timer = this.scheduleDebounceFlush(sessionName, debounceMs);
     } else {
       log.debug("Debounce: starting", { sessionName, debounceMs });
       const state: DebounceState = {
+        deliveries: new Map(delivery ? [[prompt, delivery]] : []),
         messages: [prompt],
         timer: this.scheduleDebounceFlush(sessionName, debounceMs),
         debounceMs,
@@ -1541,20 +1574,35 @@ export class RuntimeSessionDispatcher {
     const state = this.debounceStates.get(sessionName);
     if (!state) return;
 
-    this.debounceStates.delete(sessionName);
-    clearTimeout(state.timer);
-
-    const combinedPrompts = buildDebouncedRuntimePrompts(state.messages);
-
-    log.info("Debounce: flushing", {
-      sessionName,
-      messageCount: state.messages.length,
-      batchCount: combinedPrompts.length,
-    });
-
-    for (const combinedPrompt of combinedPrompts) {
-      await this.handlePromptImmediate(sessionName, combinedPrompt);
-    }
+    const timer = state.timer;
+    const flush = async () => {
+      // A later arrival may have reset the timer while this flush waited in the lane.
+      if (this.debounceStates.get(sessionName) !== state || timer !== state.timer) return;
+      this.debounceStates.delete(sessionName);
+      clearTimeout(timer);
+      const batches = groupDebouncedRuntimePrompts(state.messages);
+      log.info("Debounce: flushing", { sessionName, messageCount: state.messages.length, batchCount: batches.length });
+      for (const batch of batches) {
+        const owner = state.deliveries.get(batch[0]!);
+        try {
+          const combined = combineDebounceBatch(batch);
+          const run = () => this.handlePromptImmediate(sessionName, combined);
+          if (owner) await owner.admit(combined, run);
+          else await run();
+        } catch (error) {
+          if (!owner) throw error;
+          // Each original receipt must settle independently, even on a
+          // write failure. Never abandon the later incompatible batches.
+          for (const message of batch) {
+            await state.deliveries.get(message)?.reject(error, message);
+          }
+          continue;
+        }
+        for (const message of batch) state.deliveries.get(message)?.accept();
+      }
+    };
+    const delivery = state.deliveries.values().next().value;
+    return delivery ? delivery.inLane(flush) : flush();
   }
 
   private assertThreadAttentionRuntime(
@@ -1583,7 +1631,6 @@ export class RuntimeSessionDispatcher {
     deferredRestartMessages?: RuntimeUserMessage[],
   ): Promise<void> {
     if (holdPausedInput(sessionKeyOverride ?? sessionKeyForWork(sessionName), prompt, { admitted: true })) return;
-    const bootstrapBeforeAdmission = this.deferredBootstraps.get(sessionName);
     if (!prompt._resumeStashedMessages) {
       this.runtimeRecoveryRestartAttempts.delete(sessionName);
     }
@@ -1614,7 +1661,7 @@ export class RuntimeSessionDispatcher {
     // Keep ownership with the transport until admission. Both live enqueue
     // paths append the actual atoms when waking the adapter. A replacement
     // start takes them here, after planning, just like a cold start.
-    const startForPrompt = async (retainReleasedSlot: boolean) => {
+    const startWithStagedInputs = async (retainReleasedSlot: boolean) => {
       const coldInputs = daemonRestartMessages;
       if (!coldInputs) return this.startStreamingSession(sessionName, prompt, { retainReleasedSlot });
       const previousLength = this.stashedMessages.get(sessionName)?.length ?? 0;
@@ -1701,6 +1748,20 @@ export class RuntimeSessionDispatcher {
         else this.heldSkipTurnMessages.delete(sessionName);
       }
     };
+    // A retry receives the original transport prompt. Restore only inputs
+    // consumed by this invocation, including when model selection re-enters it.
+    let consumedBootstrap: RuntimeLaunchPrompt | undefined;
+    const restoreOnCapacityRefusal = (error: unknown): never => {
+      if (error instanceof RuntimeStartCapacityError) {
+        restoreConsumedNotes();
+        if (consumedBootstrap && !this.deferredBootstraps.has(sessionName)) {
+          this.deferredBootstraps.set(sessionName, consumedBootstrap);
+        }
+      }
+      throw error;
+    };
+    const startForPrompt = (retainReleasedSlot: boolean) =>
+      startWithStagedInputs(retainReleasedSlot).catch((error) => restoreOnCapacityRefusal(error));
     prompt = this.consumeHeldSkipTurnMessages(sessionName, prompt, consumedNotes);
     // After held `!!` text joins the turn, so the Knowledge line sits right
     // under the surface hint, above everything the model reads this turn.
@@ -2011,7 +2072,9 @@ export class RuntimeSessionDispatcher {
           if (afterModelChange !== existing || afterModelChange?.done) {
             // No history has been recorded yet. Re-admit on the replacement
             // instead of retiring or pushing onto the completed handle.
-            await this.handlePromptImmediate(sessionName, prompt, canonicalSessionKey, deferredRestartMessages);
+            await this.handlePromptImmediate(sessionName, prompt, canonicalSessionKey, deferredRestartMessages).catch(
+              (error) => restoreOnCapacityRefusal(error),
+            );
             return;
           }
           if (shouldDeferSavedProviderChange(existing)) {
@@ -2033,9 +2096,35 @@ export class RuntimeSessionDispatcher {
           updateRuntimeSessionMetadata(sessionEntry.sessionKey, prompt);
         }
         const barrier = getRuntimePromptDeliveryBarrier(prompt);
+        const recordLiveInput = (live: RuntimeHostStreamingSession) => {
+          const messageSource = prompt.source ?? live.currentSource;
+          if (!prompt._resumeStashedMessages && !prompt[bootstrapBinding]) {
+            saveMessage(
+              sessionName,
+              "user",
+              resolvePersistedUserText(prompt),
+              sessionEntry?.providerSessionId ?? sessionEntry?.sdkSessionId,
+              {
+                agentId: sessionEntry?.agentId ?? live.agentId,
+                channel: messageSource?.channel ?? prompt.context?.channelId,
+                accountId: messageSource?.accountId ?? prompt.context?.accountId,
+                chatId: messageSource?.chatId ?? prompt.context?.chatId,
+                sourceMessageId: messageSource?.sourceMessageId ?? prompt.context?.messageId,
+                commands: prompt.commands,
+              },
+            );
+          }
+        };
         const nativeSteer = modelBrokerPlan
           ? "fallback"
-          : await this.tryNativeRuntimeSteer(sessionName, existing, prompt, barrier, sessionEntry?.sessionKey);
+          : await this.tryNativeRuntimeSteer(
+              sessionName,
+              existing,
+              prompt,
+              barrier,
+              sessionEntry?.sessionKey,
+              recordLiveInput,
+            );
         if (nativeSteer === "fallback") {
           refreshProviderSelection();
           existing = this.streamingSessions.get(sessionName);
@@ -2052,24 +2141,7 @@ export class RuntimeSessionDispatcher {
             await startForPrompt(false);
             return;
           }
-        }
-
-        const messageSource = prompt.source ?? existing.currentSource;
-        if (!prompt._resumeStashedMessages && !prompt[bootstrapBinding]) {
-          saveMessage(
-            sessionName,
-            "user",
-            resolvePersistedUserText(prompt),
-            sessionEntry?.providerSessionId ?? sessionEntry?.sdkSessionId,
-            {
-              agentId: sessionEntry?.agentId ?? existing.agentId,
-              channel: messageSource?.channel ?? prompt.context?.channelId,
-              accountId: messageSource?.accountId ?? prompt.context?.accountId,
-              chatId: messageSource?.chatId ?? prompt.context?.chatId,
-              sourceMessageId: messageSource?.sourceMessageId ?? prompt.context?.messageId,
-              commands: prompt.commands,
-            },
-          );
+          recordLiveInput(existing);
         }
 
         if (nativeSteer === "accepted") {
@@ -2395,7 +2467,9 @@ export class RuntimeSessionDispatcher {
       return;
     }
 
+    const deferred = this.deferredBootstraps.get(sessionName);
     prompt = this.consumeDeferredBootstrap(sessionName, prompt);
+    if (!this.deferredBootstraps.has(sessionName)) consumedBootstrap = deferred;
     recordRuntimeTraceEvent({
       sessionKey: sessionEntry?.sessionKey ?? sessionName,
       sessionName,
@@ -2413,15 +2487,7 @@ export class RuntimeSessionDispatcher {
         deliveryBarrierSource: prompt.deliveryBarrierSource ?? null,
       },
     });
-    try {
-      await startForPrompt(retainReleasedSlot);
-    } catch (error) {
-      if (error instanceof RuntimeStartCapacityError) {
-        restoreConsumedNotes();
-        if (bootstrapBeforeAdmission) this.deferredBootstraps.set(sessionName, bootstrapBeforeAdmission);
-      }
-      throw error;
-    }
+    await startForPrompt(retainReleasedSlot);
   }
 
   // A missing agent is permanent: acknowledge the prompt (no throw, so JetStream
@@ -2741,7 +2807,8 @@ export class RuntimeSessionDispatcher {
             )));
       if (redelivery && !stash?.length) return;
       if (ports && stash && (redelivery || stash.some((m) => m.launchPrompt && ports.threadStart(m.launchPrompt)))) {
-        expired.push(...this.pruneHeldMessages(sessionName));
+        const credentialHold = options.credentialResume || this.credentialWaiter.has(sessionName);
+        expired.push(...this.pruneHeldMessages(sessionName, undefined, credentialHold));
         const snapshot = new Set(this.stashedMessages.get(sessionName) ?? []);
         let ready = false;
         // Same exclusion as review liveness (#1480): from this eligibility read through the
@@ -2770,7 +2837,7 @@ export class RuntimeSessionDispatcher {
         }
         // The lookup may have crossed the original deadline. Make this partition
         // and the launch one synchronous admission, including for fresh prompts.
-        expired.push(...this.pruneHeldMessages(sessionName));
+        expired.push(...this.pruneHeldMessages(sessionName, undefined, credentialHold));
         const remaining = this.stashedMessages.get(sessionName) ?? [];
         if (!remaining.length) this.credentialWaiter.cancel(sessionName);
         if (!ready && remaining.length) {
@@ -2952,7 +3019,7 @@ export class RuntimeSessionDispatcher {
       // A provider restart already owns its stash. Only this pre-handoff
       // capacity refusal can defer it. The credential waiter owns its own retry.
       if (options.deferStashOnCapacity) {
-        this.capacityBlockedRestarts.add(sessionName);
+        this.capacityBlockedRestarts.set(sessionName, undefined);
         return false;
       }
       // Do not acknowledge the delivery or copy it into an in-memory capacity queue.
@@ -3458,7 +3525,7 @@ export class RuntimeSessionDispatcher {
   }
 
   private drainBlockedRestarts(): void {
-    for (const name of this.capacityBlockedRestarts) {
+    for (const [name, retryLeader] of this.capacityBlockedRestarts) {
       if (
         this.streamingSessions.has(name) ||
         this.credentialWaiter.has(name) ||
@@ -3475,6 +3542,11 @@ export class RuntimeSessionDispatcher {
       if (!prompt) {
         this.capacityBlockedRestarts.delete(name);
         this.stashedMessages.delete(name);
+        continue;
+      }
+      if (retryLeader && stash[0] !== retryLeader) {
+        this.capacityBlockedRestarts.delete(name);
+        this.stashedMessages.set(name, stash);
         continue;
       }
       // Apply admission pressure even when the idle TTL is disabled. If
@@ -3509,7 +3581,7 @@ export class RuntimeSessionDispatcher {
         );
         if (first && retry) {
           this.retriedRestartInputs.add(first);
-          this.capacityBlockedRestarts.add(name);
+          this.capacityBlockedRestarts.set(name, first);
         }
         log.warn("Failed to start a capacity-deferred stash", { sessionName: name, retry, error });
       });
@@ -3862,7 +3934,13 @@ export class RuntimeSessionDispatcher {
     if (!prompt[bootstrapBinding] && debounce && lastDebounced && !promptRunsOnlyItsOwnText(lastDebounced)) {
       // Ride along with the batch that is already waiting so arrival order
       // holds, without extending its window.
-      debounce.messages[debounce.messages.length - 1] = appendSkipTurnText(lastDebounced, prompt);
+      const joined = appendSkipTurnText(lastDebounced, prompt);
+      debounce.messages[debounce.messages.length - 1] = joined;
+      const delivery = debounce.deliveries.get(lastDebounced);
+      if (delivery) {
+        debounce.deliveries.delete(lastDebounced);
+        debounce.deliveries.set(joined, delivery);
+      }
       log.info("Joined skip-turn message to the pending debounce batch", { sessionName });
       return;
     }
@@ -4538,9 +4616,13 @@ export class RuntimeSessionDispatcher {
     prompt: RuntimeLaunchPrompt,
     barrier: DeliveryBarrier,
     sessionKey = sessionName,
+    recordLiveInput?: (live: RuntimeHostStreamingSession) => void,
   ): Promise<"accepted" | "fallback"> {
     this.assertThreadAttentionRuntime(sessionName, prompt, existing);
-    if (holdPausedInput(existing.sessionKey, prompt, { admitted: true })) return "accepted";
+    if (holdPausedInput(existing.sessionKey, prompt, { admitted: true })) {
+      recordLiveInput?.(existing);
+      return "accepted";
+    }
     if (!canUseNativeRuntimeSteer(existing, barrier, prompt)) {
       return "fallback";
     }
@@ -4588,6 +4670,8 @@ export class RuntimeSessionDispatcher {
       return "fallback";
     }
 
+    // Record the accepted input before yielding to the control event transport.
+    recordLiveInput?.(existing);
     recordRuntimeTraceEvent({
       sessionKey,
       sessionName,
@@ -4808,7 +4892,7 @@ function appendSkipTurnText(prompt: RuntimeLaunchPrompt, skipTurn: RuntimeLaunch
   };
 }
 
-function buildDebouncedRuntimePrompts(messages: RuntimeLaunchPrompt[]): RuntimeLaunchPrompt[] {
+function groupDebouncedRuntimePrompts(messages: RuntimeLaunchPrompt[]): RuntimeLaunchPrompt[][] {
   const batches: RuntimeLaunchPrompt[][] = [];
   let currentBatch: RuntimeLaunchPrompt[] = [];
   let currentKey: string | null = null;
@@ -4838,7 +4922,7 @@ function buildDebouncedRuntimePrompts(messages: RuntimeLaunchPrompt[]): RuntimeL
     batches.push(currentBatch);
   }
 
-  return batches.map(combineDebounceBatch);
+  return batches;
 }
 
 function combineDebounceBatch(batch: RuntimeLaunchPrompt[]): RuntimeLaunchPrompt {

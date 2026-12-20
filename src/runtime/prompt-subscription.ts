@@ -53,6 +53,14 @@ const PROMPT_DISPATCH_RETRY_DELAY_MS = 5_000;
 const PROMPT_ACK_PROGRESS_INTERVAL_MS = 30_000;
 const START_CAPACITY_RETRY_DELAYS_MS = [1_000, 5_000] as const;
 
+/** A live delivery stays with the subscription until its debounce batch settles. */
+export interface DeferredPromptDelivery {
+  inLane(work: () => Promise<void>): Promise<void>;
+  admit(prompt: RuntimeLaunchPrompt, run: () => Promise<void>): Promise<void>;
+  accept(): void;
+  reject(error: unknown, buffered: RuntimeLaunchPrompt): Promise<void>;
+}
+
 export interface RuntimePromptSubscriptionOptions {
   isRunning(): boolean;
   canAcceptPrompt(sessionName: string): boolean;
@@ -70,7 +78,13 @@ export interface RuntimePromptSubscriptionOptions {
   markConsumerReady(): void;
   stopPausedWork?(keys: string[]): void;
   /** `receipt` is the local admission receipt; `supplement` binds a retained note to its bootstrap. */
-  handlePrompt(sessionName: string, prompt: RuntimeLaunchPrompt, receipt?: string, supplement?: string): Promise<void>;
+  handlePrompt(
+    sessionName: string,
+    prompt: RuntimeLaunchPrompt,
+    receipt?: string,
+    supplement?: string,
+    defer?: () => DeferredPromptDelivery,
+  ): Promise<void>;
 }
 
 export class RuntimePromptSubscription {
@@ -311,13 +325,7 @@ export class RuntimePromptSubscription {
       });
   }
 
-  private schedulePromptDispatch(
-    sessionName: string,
-    prompt: RuntimeLaunchPrompt,
-    msg: JsMsg,
-    receipt: Promise<void>,
-  ): void {
-    const previous = this.sessionDispatchTails.get(sessionName) ?? Promise.resolve();
+  private renewAck(sessionName: string, msg: JsMsg) {
     const progressTimer = setInterval(() => {
       try {
         msg.working();
@@ -330,6 +338,18 @@ export class RuntimePromptSubscription {
       }
     }, this.options.promptAckProgressIntervalMs ?? PROMPT_ACK_PROGRESS_INTERVAL_MS);
     progressTimer.unref?.();
+
+    return progressTimer;
+  }
+
+  private schedulePromptDispatch(
+    sessionName: string,
+    prompt: RuntimeLaunchPrompt,
+    msg: JsMsg,
+    receipt: Promise<void>,
+  ): void {
+    const previous = this.sessionDispatchTails.get(sessionName) ?? Promise.resolve();
+    const progressTimer = this.renewAck(sessionName, msg);
 
     let dispatch!: Promise<void>;
     dispatch = previous
@@ -496,11 +516,12 @@ export class RuntimePromptSubscription {
     sessionName: string,
     prompt: RuntimeLaunchPrompt,
     receipt?: string,
+    run: () => Promise<void> = () => this.options.handlePrompt(sessionName, prompt, receipt),
   ): Promise<void> {
     const delays = this.options.startCapacityRetryDelaysMs ?? START_CAPACITY_RETRY_DELAYS_MS;
     for (let attempt = 0; ; attempt++) {
       try {
-        await this.options.handlePrompt(sessionName, prompt, receipt);
+        await run();
         return;
       } catch (error) {
         // Only this typed refusal proves that no provider handoff happened.
@@ -681,115 +702,170 @@ export class RuntimePromptSubscription {
       // Keep the transport work item unacknowledged until the dispatcher has accepted
       // it. Provider/bootstrap failures can happen before a turn exists, so
       // acknowledging earlier loses the only retryable copy.
+      let deferred = false;
+      const defer = (): DeferredPromptDelivery => {
+        deferred = true;
+        // Release the lane for compatible arrivals, but keep renewing this
+        // delivery. The timer will rejoin the same lane for the whole flush.
+        const progress = this.renewAck(sessionName, msg);
+        return {
+          inLane: (work) => this.runInSessionLane(sessionName, work),
+          admit: (batch, run) => this.handlePromptWithCapacityRetry(sessionName, batch, undefined, run),
+          accept: () => {
+            clearInterval(progress);
+            this.acceptPrompt(sessionName, msg);
+          },
+          reject: async (error, buffered) => {
+            try {
+              // A note may have joined its own envelope during the window.
+              // Retain that text under the original delivery's idempotency key.
+              const saved =
+                buffered.prompt === prompt.prompt
+                  ? prompt
+                  : {
+                      ...prompt,
+                      prompt: buffered.prompt,
+                      commands: buffered.commands,
+                      ...(buffered._runtimePrompt === undefined ? {} : { _runtimePrompt: buffered._runtimePrompt }),
+                    };
+              await this.rejectPrompt(sessionName, saved, msg, key, error);
+            } catch (failure) {
+              log.error("Could not retain deferred prompt", { sessionName, error: failure });
+              try {
+                msg.nak(PROMPT_DISPATCH_RETRY_DELAY_MS);
+              } catch (nakError) {
+                log.warn("Could not request redelivery of deferred prompt", { sessionName, error: nakError });
+              }
+            } finally {
+              clearInterval(progress);
+            }
+          },
+        };
+      };
       await this.admitAndRun(sessionName, prompt, (accepted) =>
-        this.handlePromptWithCapacityRetry(sessionName, accepted, key),
+        this.handlePromptWithCapacityRetry(sessionName, accepted, key, () =>
+          this.options.handlePrompt(sessionName, accepted, key, undefined, defer),
+        ),
       );
+      if (!deferred) this.acceptPrompt(sessionName, msg);
     } catch (error) {
-      if (error instanceof RuntimeStartCapacityError) {
-        if (prompt._decisionDeliveryId) {
-          // Decisions already own a durable, idempotent answer and retry scheduler.
-          // Admission marked it failed before throwing; do not create a second recovery owner.
-          msg.ack();
-          await this.emitAdmissionRejected(sessionName, prompt, error.capacity.reason, {
-            ...error.capacity,
-            receipt: prompt._decisionDeliveryId,
-            retainedBy: "decision",
-            retryDelayMs: 30_000,
-          });
-          return;
-        }
-        const { item, created } = preserveRejectedRuntimeStart({ key, sessionName, prompt, capacity: error.capacity });
+      await this.rejectPrompt(sessionName, prompt, msg, key, error);
+    }
+  }
+
+  private async rejectPrompt(
+    sessionName: string,
+    prompt: RuntimeLaunchPrompt,
+    msg: JsMsg,
+    key: string,
+    error: unknown,
+  ): Promise<void> {
+    if (error instanceof RuntimeStartCapacityError) {
+      if (prompt._decisionDeliveryId) {
+        // Decisions already own a durable, idempotent answer and retry scheduler.
+        // Admission marked it failed before throwing; do not create a second recovery owner.
         msg.ack();
         await this.emitAdmissionRejected(sessionName, prompt, error.capacity.reason, {
           ...error.capacity,
-          receipt: item.id,
-          retainedBy: "inbox",
-          recovery: "auto_resume_saved_envelope",
+          receipt: prompt._decisionDeliveryId,
+          retainedBy: "decision",
+          retryDelayMs: 30_000,
         });
-        if (created) {
-          await nats
-            .emit("ravi.inbox.system.runtime_start_rejected", {
-              inboxItemId: item.id,
-              sessionName,
-              reason: error.capacity.reason,
-              occurredAt: new Date().toISOString(),
-            })
-            .catch((emitError) => log.warn("Failed to emit admission inbox event", { sessionName, error: emitError }));
-        }
-        // Only a person waits for this receipt. An automation turn (cron, trigger, follow-up, observer, task,
-        // agent/system relay) has no one waiting: its `source` is just the chat it would have posted to, which can
-        // be a group with outsiders. The saved inbox item and the runtime_start_rejected event above are the
-        // operator's receipt. Same predicate as the SQLite capacity notice below.
-        if (prompt.source && created && classifyTurnProvenance({ prompt }).background !== true) {
-          const c = error.capacity;
-          // Occupant identities belong in operator telemetry, never in an unrelated chat.
-          const response =
-            `Sem capacidade agora: ${c.active + c.reserved}/${c.max} sessões ocupadas` +
-            (c.lane === "background" ? ` (limite de background: ${c.backgroundLimit})` : "") +
-            `. Seu pedido foi salvo na caixa de entrada. Recibo: ${item.id}. ` +
-            "Ele será retomado sozinho quando houver vaga; não é necessário reenviar a mensagem.";
-          await nats
-            .emit(`ravi.session.${sessionName}.response`, {
-              response,
-              target: prompt.source,
-              _emitId: `capacity:${item.id}`,
-              _pid: process.pid,
-              _v: 2,
-            })
-            .catch((emitError) => log.warn("Failed to emit capacity receipt", { sessionName, error: emitError }));
-        }
         return;
       }
-      await this.emitAdmissionRejected(sessionName, prompt, "dispatch_failed");
-      if (isSqliteCapacityError(error)) {
-        log.error("Failed to handle prompt because SQLite/process memory (or disk) is exhausted", {
-          sessionName,
-          subject: msg.subject,
-          error,
-        });
-        try {
-          msg.ack();
-        } catch (ackError) {
-          log.warn("Failed to ACK prompt after sqlite capacity error", {
-            sessionName,
-            subject: msg.subject,
-            error: ackError,
-          });
-        }
-        this.emitSqliteCapacityTurnFailed(sessionName, prompt);
-        if (classifyTurnProvenance({ prompt }).background !== true && prompt.source) {
-          nats
-            .emit(`ravi.session.${sessionName}.response`, {
-              response: formatUserFacingTurnFailure(PERSON_FAILURE_SENTENCES.storageCapacity),
-              target: prompt.source,
-              _emitId: Math.random().toString(36).slice(2, 8),
-              _pid: process.pid,
-              _v: 2,
-            })
-            .catch((emitError) => {
-              log.warn("Failed to emit sqlite capacity failure", { sessionName, error: emitError });
-            });
-        }
-        return;
-      }
-      log.error("Failed to handle prompt before acknowledgement", {
-        sessionName,
-        subject: msg.subject,
-        retryDelayMs: PROMPT_DISPATCH_RETRY_DELAY_MS,
-        error,
+      const { item, created } = preserveRejectedRuntimeStart({ key, sessionName, prompt, capacity: error.capacity });
+      msg.ack();
+      await this.emitAdmissionRejected(sessionName, prompt, error.capacity.reason, {
+        ...error.capacity,
+        receipt: item.id,
+        retainedBy: "inbox",
+        recovery: "auto_resume_saved_envelope",
       });
-      try {
-        msg.nak(PROMPT_DISPATCH_RETRY_DELAY_MS);
-      } catch (nakError) {
-        log.warn("Failed to NAK rejected prompt", {
-          sessionName,
-          subject: msg.subject,
-          error: nakError,
-        });
+      if (created) {
+        await nats
+          .emit("ravi.inbox.system.runtime_start_rejected", {
+            inboxItemId: item.id,
+            sessionName,
+            reason: error.capacity.reason,
+            occurredAt: new Date().toISOString(),
+          })
+          .catch((emitError) => log.warn("Failed to emit admission inbox event", { sessionName, error: emitError }));
+      }
+      // Only a person waits for this receipt. An automation turn (cron, trigger, follow-up, observer, task,
+      // agent/system relay) has no one waiting: its `source` is just the chat it would have posted to, which can
+      // be a group with outsiders. The saved inbox item and the runtime_start_rejected event above are the
+      // operator's receipt. Same predicate as the SQLite capacity notice below.
+      if (prompt.source && created && classifyTurnProvenance({ prompt }).background !== true) {
+        const c = error.capacity;
+        // Occupant identities belong in operator telemetry, never in an unrelated chat.
+        const response =
+          `Sem capacidade agora: ${c.active + c.reserved}/${c.max} sessões ocupadas` +
+          (c.lane === "background" ? ` (limite de background: ${c.backgroundLimit})` : "") +
+          `. Seu pedido foi salvo na caixa de entrada. Recibo: ${item.id}. ` +
+          "Ele será retomado sozinho quando houver vaga; não é necessário reenviar a mensagem.";
+        await nats
+          .emit(`ravi.session.${sessionName}.response`, {
+            response,
+            target: prompt.source,
+            _emitId: `capacity:${item.id}`,
+            _pid: process.pid,
+            _v: 2,
+          })
+          .catch((emitError) => log.warn("Failed to emit capacity receipt", { sessionName, error: emitError }));
       }
       return;
     }
+    await this.emitAdmissionRejected(sessionName, prompt, "dispatch_failed");
+    if (isSqliteCapacityError(error)) {
+      log.error("Failed to handle prompt because SQLite/process memory (or disk) is exhausted", {
+        sessionName,
+        subject: msg.subject,
+        error,
+      });
+      try {
+        msg.ack();
+      } catch (ackError) {
+        log.warn("Failed to ACK prompt after sqlite capacity error", {
+          sessionName,
+          subject: msg.subject,
+          error: ackError,
+        });
+      }
+      this.emitSqliteCapacityTurnFailed(sessionName, prompt);
+      if (classifyTurnProvenance({ prompt }).background !== true && prompt.source) {
+        nats
+          .emit(`ravi.session.${sessionName}.response`, {
+            response: formatUserFacingTurnFailure(PERSON_FAILURE_SENTENCES.storageCapacity),
+            target: prompt.source,
+            _emitId: Math.random().toString(36).slice(2, 8),
+            _pid: process.pid,
+            _v: 2,
+          })
+          .catch((emitError) => {
+            log.warn("Failed to emit sqlite capacity failure", { sessionName, error: emitError });
+          });
+      }
+      return;
+    }
+    log.error("Failed to handle prompt before acknowledgement", {
+      sessionName,
+      subject: msg.subject,
+      retryDelayMs: PROMPT_DISPATCH_RETRY_DELAY_MS,
+      error,
+    });
+    try {
+      msg.nak(PROMPT_DISPATCH_RETRY_DELAY_MS);
+    } catch (nakError) {
+      log.warn("Failed to NAK rejected prompt", {
+        sessionName,
+        subject: msg.subject,
+        error: nakError,
+      });
+    }
+    return;
+  }
 
+  private acceptPrompt(sessionName: string, msg: JsMsg): void {
     try {
       msg.ack();
     } catch (error) {

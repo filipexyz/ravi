@@ -1,3 +1,4 @@
+import { slackReviewThreadStart, slackThreadRequestIdForKey } from "../channels/slack/thread-request-identity.js";
 import { beginQuotaEpisode, quotaEpisode, heldQuotaNotice } from "./credential-episode.js";
 import * as hostLoop from "./host-event-loop.js";
 import * as providerRegistry from "./provider-registry.js";
@@ -34,7 +35,7 @@ import { preserveRejectedRuntimeStart, retainedBootstrap, waitingBootstrapNotes 
 import { listSessionEventsForTest } from "../test/session-trace-events.js";
 import { getRecentHistory } from "../db.js";
 import { listLocalInboxItems, markLocalInboxItem, recordLocalInboxSystemEvent } from "../inbox/local-db.js";
-import { bootstrapBinding, type RuntimeLaunchPrompt } from "./message-types.js";
+import { bootstrapBinding, CancelledBootstrapInput, type RuntimeLaunchPrompt } from "./message-types.js";
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { listRecentSessionEventsByType } from "../session-trace/session-trace-db.js";
 import { reviewStartFailure } from "../handoffs/review-liveness.js";
@@ -3356,11 +3357,35 @@ describe("a session whose start finds the credential pool empty", () => {
 });
 
 describe("start failure without a credential hold", () => {
+  it("does not announce registration when broker preflight fails", async () => {
+    const registered = mock(() => {});
+    const streamingSessions = new Map<string, RuntimeHostStreamingSession>();
+    await expect(
+      startRuntimeSession({
+        sessionName: "main",
+        prompt: { prompt: "launch", source: SOURCE, _modelBrokerTurnId: "invalidated-route" },
+        configModel: "sonnet",
+        instanceId: "test",
+        streamingSessions,
+        onRuntimeRegistered: registered,
+        stashedMessages: new Map(),
+        safeEmit: async () => {},
+        drainPendingStarts: () => {},
+        crashRecovery: crashRecoveryStub,
+      }),
+    ).rejects.toThrow("preflight identity is no longer valid");
+    expect(registered).not.toHaveBeenCalled();
+    expect(streamingSessions.has("main")).toBe(false);
+  });
+
   it.each([false, true])("notifies only the originals owned by the failed start (resume=%p)", async (resume) => {
     const prior = { ...SOURCE, threadId: "retained" };
     const original = createQueuedRuntimeUserMessage({ prompt: "earlier", source: prior });
     const stashedMessages = new Map([["main", [original]]]);
+    const streamingSessions = new Map<string, RuntimeHostStreamingSession>();
+    const stages: string[] = [];
     spyOn(runtimeRequestBuilder, "buildRuntimeStartRequest").mockImplementation(async () => {
+      stages.push("build");
       throw new Error("HTTP 503 Service unavailable");
     });
     await startRuntimeSession({
@@ -3368,12 +3393,16 @@ describe("start failure without a credential hold", () => {
       prompt: { prompt: "launch", source: SOURCE, _resumeStashedMessages: resume },
       configModel: "sonnet",
       instanceId: "test",
-      streamingSessions: new Map(),
+      streamingSessions,
+      onRuntimeRegistered: () => {
+        stages.push(streamingSessions.has("main") ? "registered" : "premature");
+      },
       stashedMessages,
       safeEmit: async () => {},
       drainPendingStarts: () => {},
       crashRecovery: crashRecoveryStub,
     });
+    expect(stages).toEqual(["registered", "build"]);
     expect(responses.map((item) => item.target)).toEqual([resume ? prior : SOURCE]);
     expect(stashedMessages.get("main")).toEqual([original]);
   });
@@ -3614,11 +3643,40 @@ describe("recovery admission under contention", () => {
     });
   }
 
-  for (const scenario of ["reserve", "full", "task", "accepted", "identity", "idle neighbor"]) {
+  for (const scenario of [
+    "reserve",
+    "full",
+    "task",
+    "accepted",
+    "identity",
+    "idle neighbor",
+    "notes direct",
+    "notes once",
+    "notes twice",
+    "notes reentry",
+    "debounce release",
+    "debounce exhausted",
+  ]) {
     it(`preserves input ownership and order across native steering — ${scenario}`, async () => {
       const name = scenario === "task" ? "task-example-work" : "main";
       if (name !== "main") getOrCreateSession("agent:main:test:task", "main", stateDir!, { name });
+      const debounce = scenario.startsWith("debounce ");
+      const notes = debounce || scenario.startsWith("notes ") ? ["note-alpha", "note-beta", "note-alpha"] : [];
+      const reentry = scenario === "notes reentry";
+      const full =
+        debounce || scenario === "full" || scenario === "notes once" || scenario === "notes twice" || reentry;
+      const expectedRefusals = scenario === "notes twice" ? 2 : full || scenario === "task" ? 1 : 0;
+      const history = () => getRecentHistory(name).filter((item) => item.role === "user");
+      const historyAtControlEvent: number[] = [];
       const dispatcher = dispatcherForRecovery({
+        reviewResume: {
+          threadStart: slackReviewThreadStart,
+          readThread: () => null,
+          requestIdForKey: slackThreadRequestIdForKey,
+        },
+        safeEmit: async (_topic, data) => {
+          if ((data as { type?: string }).type === "runtime.control") historyAtControlEvent.push(history().length);
+        },
         getConfigModel: () => "sonnet",
         crashRecovery: {
           acceptingDeliveries: true,
@@ -3642,6 +3700,19 @@ describe("recovery admission under contention", () => {
         }) as unknown as RuntimeHostStreamingSession;
       const target = busy();
       const earlier = createQueuedRuntimeUserMessage({ prompt: "earlier", source });
+      if (notes.length) dispatcher.heldSkipTurnMessages.set(name, [...notes]);
+      const fillVacancy = () => {
+        dispatcher.streamingSessions.delete(name);
+        dispatcher.streamingSessions.set("competitor", busy());
+      };
+      if (reentry) {
+        target.currentModel = "previous";
+        spyOn(dispatcher, "applySessionModelChange").mockImplementation(async () => {
+          dispatcher.stashedMessages.set(name, [earlier]);
+          fillVacancy();
+          return "applied";
+        });
+      }
       const control = mock(async () => {
         if (scenario === "accepted") {
           return {
@@ -3659,10 +3730,7 @@ describe("recovery admission under contention", () => {
           target.done = true;
         }
         dispatcher.stashedMessages.set(name, [earlier]);
-        if (scenario === "full") {
-          dispatcher.streamingSessions.delete(name);
-          dispatcher.streamingSessions.set("competitor", busy());
-        }
+        if (full) fillVacancy();
         return {
           ok: false as const,
           operation: "turn.steer" as const,
@@ -3691,21 +3759,83 @@ describe("recovery admission under contention", () => {
         deliveryBarrier: "after_tool",
       };
       const dispatch = () => dispatcher.handlePromptImmediate(name, incoming);
-      const history = () => getRecentHistory(name).filter((item) => item.role === "user");
       try {
         if (scenario === "accepted") {
           await dispatch();
           expect(control).toHaveBeenCalledTimes(1);
           expect(build).not.toHaveBeenCalled();
+          expect(historyAtControlEvent).toEqual([1]);
           expect(history()).toHaveLength(1);
           expect(target.pendingMessages).toHaveLength(0);
           expect(dispatcher.stashedMessages.has(name)).toBe(false);
           return;
         }
-        if (scenario === "full" || scenario === "task") {
+        if (debounce) {
+          configStore.getConfig().agents.main!.debounceMs = 60000;
+          const persistent = scenario === "debounce exhausted";
+          const inputs = [{ ...incoming, prompt: "within-batch" }, incoming];
+          if (persistent) inputs.push({ ...incoming, prompt: "next-batch", source: { ...source, contactId: "other" } });
+          const receipts = inputs.map((_, i) => ({
+            ack: mock(() => {}),
+            nak: mock(() => {}),
+            working: mock(() => {}),
+            info: { streamSequence: i + 1 },
+          }));
+          const refused: number[] = [];
+          const immediate = dispatcher.handlePromptImmediate.bind(dispatcher);
+          spyOn(dispatcher, "handlePromptImmediate").mockImplementation(async (...args) => {
+            try {
+              await immediate(...args);
+            } catch (error) {
+              if (error instanceof RuntimeStartCapacityError) {
+                refused.push(receipts.filter((r) => r.ack.mock.calls.length).length);
+                if (!persistent) dispatcher.streamingSessions.delete("competitor");
+              }
+              throw error;
+            }
+          });
+          const subscription = new RuntimePromptSubscription({
+            isRunning: () => true,
+            canAcceptPrompt: () => true,
+            getStreamingSessionCount: () => dispatcher.streamingSessions.size,
+            markConsumerReady: () => {},
+            startCapacityRetryDelaysMs: [1, 1],
+            handlePrompt: (session, prompt, receipt, supplement, defer) =>
+              dispatcher.handlePrompt(session, { ...prompt, _workReceipt: receipt }, supplement, defer),
+          });
+          const send = async () => {
+            for (const [i, input] of inputs.entries()) {
+              subscription["schedulePromptDispatch"](name, input, receipts[i] as never, Promise.resolve());
+            }
+            await subscription["sessionDispatchTails"].get(name);
+          };
+          await send();
+          expect(dispatcher.debounceStates.get(name)?.messages).toHaveLength(inputs.length);
+          expect(receipts.map((r) => r.ack.mock.calls.length)).toEqual(inputs.map(() => 0));
+          await dispatcher.flushDebounce(name);
+          expect(receipts.every((r) => r.ack.mock.calls.length === 1 && !r.nak.mock.calls.length)).toBe(true);
+          expect(refused).toEqual(persistent ? [0, 0, 0, 2, 2, 2] : [0]);
+          expect(dispatcher.streamingSessions.get("busy")).toBe(neighbor);
+          expect(control).toHaveBeenCalledTimes(1);
+          const saved = listLocalInboxItems().filter((i) => i.sourceType === "runtime_start_rejected");
+          if (persistent) {
+            expect(saved.map((i) => i.metadata.prompt)).toEqual(expect.arrayContaining(inputs));
+            expect(saved).toHaveLength(inputs.length);
+            expect(dispatcher.heldSkipTurnMessages.get(name)).toEqual(notes);
+            expect(dispatcher.stashedMessages.get(name)).toEqual([earlier]);
+            expect(history()).toHaveLength(0);
+            expect(build).not.toHaveBeenCalled();
+            await send();
+            expect(receipts.every((r) => r.ack.mock.calls.length === 2)).toBe(true);
+            expect(dispatcher.debounceStates.has(name)).toBe(false);
+            expect(build).not.toHaveBeenCalled();
+            return;
+          }
+          expect(saved).toHaveLength(0);
+        } else if (expectedRefusals) {
           let refusals = 0;
           const subscription = new RuntimePromptSubscription({
-            startCapacityRetryDelaysMs: [1],
+            startCapacityRetryDelaysMs: Array(expectedRefusals).fill(1),
             isRunning: () => true,
             canAcceptPrompt: () => true,
             getStreamingSessionCount: () => dispatcher.streamingSessions.size,
@@ -3717,7 +3847,7 @@ describe("recovery admission under contention", () => {
                 if (!(error instanceof RuntimeStartCapacityError)) throw error;
                 refusals++;
                 expect(error.capacity).toMatchObject(
-                  scenario === "full"
+                  full
                     ? { lane: "interactive", reason: "concurrency_limit" }
                     : { lane: "background", reason: "interactive_reserved_capacity" },
                 );
@@ -3725,13 +3855,14 @@ describe("recovery admission under contention", () => {
                 expect(dispatcher.stashedMessages.get(name)).toEqual([earlier]);
                 expect(dispatcher.pendingStarts).toHaveLength(0);
                 expect(history()).toHaveLength(0);
-                dispatcher.streamingSessions.delete(scenario === "full" ? "competitor" : "busy");
+                expect(dispatcher.heldSkipTurnMessages.get(name) ?? []).toEqual(notes);
+                if (refusals === expectedRefusals) dispatcher.streamingSessions.delete(full ? "competitor" : "busy");
                 throw error;
               }
             },
           });
           await subscription["handlePromptWithCapacityRetry"](name, incoming);
-          expect(refusals).toBe(1);
+          expect(refusals).toBe(expectedRefusals);
         } else {
           await dispatch();
         }
@@ -3741,7 +3872,8 @@ describe("recovery admission under contention", () => {
         }
         if (scenario !== "task") expect(dispatcher.streamingSessions.get("busy")).toBe(neighbor);
         expect(neighbor.abortController.signal.aborted).toBe(false);
-        expect(control).toHaveBeenCalledTimes(1);
+        expect(control).toHaveBeenCalledTimes(reentry ? 0 : 1);
+        expect(dispatcher.heldSkipTurnMessages.has(name)).toBe(false);
         expect(build).toHaveBeenCalledTimes(1);
         expect(history()).toHaveLength(1);
         const held = dispatcher.stashedMessages.get(name);
@@ -3754,7 +3886,12 @@ describe("recovery admission under contention", () => {
           prompt: { prompt: "resume", _resumeStashedMessages: true },
           stashedMessages: dispatcher.stashedMessages,
         });
-        expect(text.match(/earlier|fresh/g)).toEqual(["earlier", "fresh"]);
+        expect(text.match(/earlier|note-alpha|note-beta|within-batch|fresh/g)).toEqual([
+          "earlier",
+          ...notes,
+          ...(debounce ? ["within-batch"] : []),
+          "fresh",
+        ]);
         expect(dispatcher.stashedMessages.has(name)).toBe(false);
       } finally {
         dispatcher.credentialWaiter.cancel(name);
@@ -3763,7 +3900,110 @@ describe("recovery admission under contention", () => {
     });
   }
 
-  for (const failure of ["transient", "persistent", "registered", "replaced"]) {
+  for (const reason of ["capacity", "cancelled", "credential"]) {
+    it(`keeps deadlines scoped to the holding owner for a mixed queue after four hours — ${reason}`, async () => {
+      let now = Date.now();
+      let cancelled = false;
+      const binding = {
+        requestId: "ordinary",
+        parentSessionKey: "parent",
+        childSessionKey: SESSION_KEY,
+        eventType: "thread.created",
+      };
+      const readThread = mock(() => ({
+        ...binding,
+        status: "open" as const,
+        createdAt: now,
+        initialPrompt: "ordinary thread",
+      }));
+      const dispatcher = dispatcherForRecovery({
+        now: () => now,
+        reviewResume: { threadStart: slackReviewThreadStart, readThread, requestIdForKey: slackThreadRequestIdForKey },
+        bootstrapState: () => (cancelled ? "cancelled" : "active"),
+        runtimeCredentialRecheckMs: 3600000,
+      });
+      const root: RuntimeLaunchPrompt = {
+        prompt: "fixture-root",
+        source: SOURCE,
+        _slackThreadLifecycle: binding,
+        _turnOrigin: buildChannelTurnOrigin("session.bootstrap", { type: "agent", id: "main" }, "fixture-context"),
+      };
+      const first = createQueuedRuntimeUserMessage(dispatcher["bindBootstrapInput"]("main", root, { original: root }));
+      const next = createQueuedRuntimeUserMessage({ prompt: "fixture-next", source: SOURCE });
+      const launch = spyOn(launcher, "startRuntimeSession").mockResolvedValue();
+      const expired: string[] = [];
+      (nats.emit as unknown as { mockImplementation: (fn: unknown) => void }).mockImplementation(
+        async (_topic: string, data: Record<string, unknown>) => {
+          if (data.type === "dispatch.resume_expired") expired.push(String(data.receipt));
+        },
+      );
+      dispatcher.stashedMessages.set("main", [first, next]);
+      try {
+        if (reason === "credential") {
+          dispatcher.credentialWaiter.arm("main", { runtimeProvider: "claude" });
+          now = Math.max(first.queuedAt!, next.queuedAt!) + RETAINED_REQUEST_TTL_MS + 1;
+          expect(await dispatcher.credentialWaiter.check("main")).toBe("released");
+          expect(expired).toEqual([first.pendingId!, next.pendingId!]);
+          expect(launch).not.toHaveBeenCalled();
+          return;
+        }
+        dispatcher.startReservations.add("busy");
+        await dispatcher["restartStashedSession"]("main", "runtime_credential_quota_exhausted");
+        expect(launch).not.toHaveBeenCalled();
+        now = Math.max(first.queuedAt!, next.queuedAt!) + RETAINED_REQUEST_TTL_MS + 1;
+        cancelled = reason === "cancelled";
+        dispatcher.startReservations.delete("busy");
+        dispatcher.drainPendingStarts();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        dispatcher.drainPendingStarts();
+        expect(launch).toHaveBeenCalledTimes(1);
+        if (!cancelled) expect(readThread).toHaveBeenCalled();
+        const text = await deliveredText(launch.mock.calls[0]![0]);
+        expect(text.match(/fixture-root|fixture-next/g)).toEqual(
+          cancelled ? ["fixture-next"] : ["fixture-root", "fixture-next"],
+        );
+        expect(expired).toEqual([]);
+      } finally {
+        dispatcher.stopPoolReclaimer();
+      }
+    });
+  }
+
+  for (const owner of ["live", "waiter", "pendingStartSessions", "startingSessions", "startReservations"] as const) {
+    it(`does not schedule a deferred restart retry after ownership passes to ${owner}`, async () => {
+      const dispatcher = dispatcherForRecovery();
+      const input = createQueuedRuntimeUserMessage({ prompt: "held", source: SOURCE });
+      dispatcher.stashedMessages.set("main", [input]);
+      try {
+        dispatcher.startReservations.add("busy");
+        await dispatcher["restartStashedSession"]("main", "runtime_credential_quota_exhausted");
+        dispatcher.startReservations.delete("busy");
+        // Intercept after the failed attempt has given up its own reservation.
+        const start = spyOn(dispatcher, "startStreamingSession").mockImplementation(async () => {
+          if (owner === "live")
+            dispatcher.streamingSessions.set("main", { done: false } as RuntimeHostStreamingSession);
+          else if (owner === "waiter") dispatcher.credentialWaiter.arm("main", { runtimeProvider: "codex" });
+          else dispatcher[owner].add("main");
+          throw new Error("another owner took over");
+        });
+        dispatcher.drainPendingStarts();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(start).toHaveBeenCalledTimes(1);
+        // Remove the competing owner so the next drain cannot mask an incorrect retry.
+        if (owner === "live") dispatcher.streamingSessions.delete("main");
+        else if (owner === "waiter") dispatcher.credentialWaiter.cancel("main");
+        else dispatcher[owner].delete("main");
+        dispatcher.drainPendingStarts();
+        expect(start).toHaveBeenCalledTimes(1);
+        expect(dispatcher.stashedMessages.get("main")).toEqual([input]);
+      } finally {
+        dispatcher.credentialWaiter.cancel("main");
+        dispatcher.stopPoolReclaimer();
+      }
+    });
+  }
+
+  for (const failure of ["transient", "persistent", "registered", "replaced", "invalidated after retry scheduled"]) {
     it(`retries an unclaimed deferred restart only before registration — ${failure}`, async () => {
       const dispatcher = dispatcherForRecovery();
       const input = createQueuedRuntimeUserMessage({ prompt: "held", source: SOURCE });
@@ -3788,7 +4028,23 @@ describe("recovery admission under contention", () => {
         for (let i = 0; i < 3; i++) {
           dispatcher.drainPendingStarts();
           await new Promise((resolve) => setTimeout(resolve, 0));
-          if (i === 0) expect(attempts).toEqual([input]);
+          if (i === 0) {
+            expect(attempts).toEqual([input]);
+            if (failure === "invalidated after retry scheduled") {
+              input.launchPrompt![bootstrapBinding] = {
+                original: { prompt: "held" },
+                validate: () => {
+                  throw new CancelledBootstrapInput("cancelled");
+                },
+              };
+              dispatcher.stashedMessages.get("main")!.push(replacement);
+            }
+          }
+        }
+        if (failure === "invalidated after retry scheduled") {
+          expect(attempts).toEqual([input]);
+          expect(dispatcher.stashedMessages.get("main")).toEqual([replacement]);
+          return;
         }
         expect(attempts).toEqual(failure === "registered" || failure === "replaced" ? [input] : [input, input]);
         expect(delivered).toEqual(failure === "transient" ? [input] : []);

@@ -14,7 +14,7 @@ import type { RuntimeHostStreamingSession } from "./runtime/host-session.js";
 import type { PromptMessage } from "./runtime/message-types.js";
 import { RuntimeHostSubscriptions } from "./runtime/host-subscriptions.js";
 import { threadBootstrapState } from "./channels/slack/thread-bootstrap-state.js";
-import { RuntimePromptSubscription } from "./runtime/prompt-subscription.js";
+import { type DeferredPromptDelivery, RuntimePromptSubscription } from "./runtime/prompt-subscription.js";
 import { notifyRuntimeRecoveryExhausted } from "./runtime/runtime-recovery-alert.js";
 import { safeEmit } from "./runtime/safe-emit.js";
 import { RuntimeSessionDispatcher, type RuntimeAbortProvenance } from "./runtime/session-dispatcher.js";
@@ -116,8 +116,8 @@ export class RaviBot {
       markConsumerReady: () => this.markConsumerReady(),
       stopPausedWork: (keys) => this.sessionDispatcher.stopPausedWork(keys),
       // Preserve the exact admitted task envelope. Only the runtime copy carries transport metadata.
-      handlePrompt: (sessionName, prompt, receipt, supplement) =>
-        this.handlePrompt(sessionName, receipt ? { ...prompt, _workReceipt: receipt } : prompt, supplement),
+      handlePrompt: (sessionName, prompt, receipt, supplement, defer) =>
+        this.handlePrompt(sessionName, receipt ? { ...prompt, _workReceipt: receipt } : prompt, supplement, defer),
     });
   }
 
@@ -306,8 +306,13 @@ export class RaviBot {
     this.sessionDispatcher.wakeStreamingSessionIfDeliverable(sessionName);
   }
 
-  private async handlePrompt(sessionName: string, prompt: PromptMessage, supplement?: string): Promise<void> {
-    await this.sessionDispatcher.handlePrompt(sessionName, prompt, supplement);
+  private async handlePrompt(
+    sessionName: string,
+    prompt: PromptMessage,
+    supplement?: string,
+    defer?: () => DeferredPromptDelivery,
+  ): Promise<void> {
+    await this.sessionDispatcher.handlePrompt(sessionName, prompt, supplement, defer);
   }
 
   private async handlePromptImmediate(sessionName: string, prompt: PromptMessage): Promise<void> {

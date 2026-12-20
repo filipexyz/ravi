@@ -286,6 +286,8 @@ describe("RuntimePromptSubscription", () => {
         taskBarrierTaskId: "task",
       },
       expect.stringMatching(/^runtime-start:/),
+      undefined,
+      expect.any(Function),
     );
     expect(message.nak).not.toHaveBeenCalled();
   });
@@ -391,6 +393,8 @@ describe("RuntimePromptSubscription", () => {
         prompt: "continue",
       },
       expect.stringMatching(/^runtime-start:/),
+      undefined,
+      expect.any(Function),
     );
     expect(callOrder).toEqual(["dispatch", "ack"]);
     expect(subscription.promptsReceived).toBe(1);
@@ -422,6 +426,8 @@ describe("RuntimePromptSubscription", () => {
         _skipTurn: true,
       },
       expect.stringMatching(/^runtime-start:/),
+      undefined,
+      expect.any(Function),
     );
     expect(subscription.promptsReceived).toBe(2);
     expect(
@@ -493,6 +499,8 @@ describe("RuntimePromptSubscription", () => {
         prompt: "interactive",
       },
       expect.stringMatching(/^runtime-start:/),
+      undefined,
+      expect.any(Function),
     );
     expect(background.nak).not.toHaveBeenCalled();
     expect(interactive.nak).not.toHaveBeenCalled();
