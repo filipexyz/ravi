@@ -2511,8 +2511,56 @@ describe("RaviBot streaming session lifecycle", () => {
     crashRecovery.now = () => heartbeatAt;
     expect(promptSubscription.options.canAcceptPrompt("desk")).toBe(false);
     expect(crashRecovery.ownershipFailure.message).toContain("clock moved behind");
+    await Promise.resolve();
     expect(fatalRuntimeErrors).toEqual([crashRecovery.ownershipFailure]);
     expect(promptSubscription.healthTimer).toBeNull();
+    await bot.stop();
+    createdBots.splice(createdBots.indexOf(bot), 1);
+  });
+
+  it("fences the first rollback inside a held claim and shuts down once outside the writer transaction", async () => {
+    const { applyWorkControl, holdPausedInput } = await import("./runtime/work-pause.js");
+    const bot = createBot({ startCrashRecovery: false });
+    await bot.start();
+    const { crashRecovery, promptSubscription, sessionDispatcher } = bot as any;
+    const db = actualRouterDbModule.getDb();
+    const key = "agent:main:held-clock";
+    attachOutputForSession(key);
+    const pause = applyWorkControl(key, "owner", "pause", "!pause");
+    expect(holdPausedInput(key, { prompt: "held" }, { receipt: "held-clock" })).toBeTrue();
+    applyWorkControl(key, "owner", "resume", `!resume ${pause.id}`);
+    const shutdown = sessionDispatcher.shutdownAll.bind(sessionDispatcher);
+    const shutdownInTransaction: boolean[] = [];
+    sessionDispatcher.shutdownAll = () => {
+      shutdownInTransaction.push(db.inTransaction);
+      shutdown();
+    };
+    const heartbeat = crashRecovery.boot.lastHeartbeatAt;
+    const observations: boolean[] = [];
+    crashRecovery.now = () => {
+      observations.push(db.inTransaction);
+      return heartbeat - 1;
+    };
+    await promptSubscription.drainReleased();
+    crashRecovery.now = () => heartbeat;
+    await promptSubscription.drainReleased();
+    expect(observations).toEqual([true]);
+    expect(shutdownInTransaction).toEqual([false]);
+    expect(fatalRuntimeErrors).toEqual([crashRecovery.ownershipFailure]);
+    expect(crashRecovery.admitDelivery()).toBeFalse();
+    expect(db.query("SELECT state FROM work_pause_inputs WHERE session_key=?").all(key)).toEqual([
+      { state: "waiting" },
+    ]);
+    await bot.stop();
+    createdBots.splice(createdBots.indexOf(bot), 1);
+  });
+
+  it("refuses a prompt while stopped even when the boot lease is live", async () => {
+    const bot = createBot();
+    const { crashRecovery, promptSubscription } = bot as any;
+    expect(crashRecovery.acceptingDeliveries).toBeTrue();
+    expect(promptSubscription.options.canAcceptPrompt("desk")).toBeFalse();
+    expect(promptSubscription.options.isHostStopping()).toBeTrue();
     await bot.stop();
     createdBots.splice(createdBots.indexOf(bot), 1);
   });

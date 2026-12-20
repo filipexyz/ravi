@@ -57,6 +57,7 @@ const START_CAPACITY_RETRY_DELAYS_MS = [1_000, 5_000] as const;
 export interface RuntimePromptSubscriptionOptions {
   isRunning(): boolean;
   canAcceptPrompt(sessionName: string): boolean;
+  isHostStopping?(): boolean;
   /** The producer owns lifecycle and cancellation. The runtime orders only the original envelopes. */
   bootstrapState?(sessionKey: string, prompt: RuntimeLaunchPrompt): BootstrapState;
   bootstrapHeldInput?(sessionName: string, prompt: RuntimeLaunchPrompt): string | undefined;
@@ -81,7 +82,8 @@ export class RuntimePromptSubscription {
   private resumeTimer: ReturnType<typeof setInterval> | null = null;
   private resumeInFlight: Promise<RetainedStartDecision[]> | null = null;
   private healthProbeInFlight = false;
-  private readonly laneBatchSizes = new WeakMap<Promise<void>, number>();
+  private readyDispatches = 0;
+  private dispatchYield: Promise<void> | null = null;
   private readonly sessionDispatchTails = new Map<string, Promise<void>>();
 
   constructor(private readonly options: RuntimePromptSubscriptionOptions) {}
@@ -331,6 +333,19 @@ export class RuntimePromptSubscription {
     msg.nak(PROMPT_DISPATCH_RETRY_DELAY_MS);
   }
 
+  // A single receipt can unblock many short session lanes simultaneously.
+  // Share one timer and recheck the budget when the other waiters wake up.
+  private async waitForDispatchTurn(): Promise<void> {
+    while (this.readyDispatches >= PROMPT_INTAKE_BATCH_SIZE) {
+      this.dispatchYield ??= delay(1).then(() => {
+        this.readyDispatches = 0;
+        this.dispatchYield = null;
+      });
+      await this.dispatchYield;
+    }
+    this.readyDispatches++;
+  }
+
   private schedulePromptDispatch(
     sessionName: string,
     prompt: RuntimeLaunchPrompt,
@@ -338,7 +353,6 @@ export class RuntimePromptSubscription {
     receipt: Promise<void>,
   ): void {
     const previous = this.sessionDispatchTails.get(sessionName) ?? Promise.resolve();
-    const previousSize = this.laneBatchSizes.get(previous) ?? 0;
     const progressTimer = setInterval(() => {
       try {
         msg.working();
@@ -356,11 +370,12 @@ export class RuntimePromptSubscription {
     dispatch = previous
       .then(async () => {
         await receipt;
-        // A blocked lane can release many ready continuations after intake
-        // has already yielded. Bound that work independently of the pull.
-        if (previousSize === PROMPT_INTAKE_BATCH_SIZE) await delay(1);
+        await this.waitForDispatchTurn();
         if (!this.options.canAcceptPrompt(sessionName)) {
-          await this.emitAdmissionRejected(sessionName, prompt, "ownership_lost");
+          if (!prompt._skipTurn) {
+            const reason = this.options.isHostStopping?.() ? "host_stopping" : "ownership_lost";
+            await this.emitAdmissionRejected(sessionName, prompt, reason);
+          }
           try {
             msg.nak(PROMPT_DISPATCH_RETRY_DELAY_MS);
           } catch (error) {
@@ -393,7 +408,6 @@ export class RuntimePromptSubscription {
           this.sessionDispatchTails.delete(sessionName);
         }
       });
-    this.laneBatchSizes.set(dispatch, (previousSize % PROMPT_INTAKE_BATCH_SIZE) + 1);
     this.sessionDispatchTails.set(sessionName, dispatch);
     void dispatch;
   }
@@ -516,6 +530,7 @@ export class RuntimePromptSubscription {
     // The previous item already reported its own failure to its caller; it must not block this one.
     const run = previous
       .catch((error) => log.debug("Earlier lane work failed; running the next item", { sessionName, error }))
+      .then(() => this.waitForDispatchTurn())
       .then(work);
     // `run` carries this item's failure to its caller; the lane tail only needs to settle.
     const tail = run.catch((error) => log.debug("Resumed lane work failed", { sessionName, error }));
@@ -846,14 +861,7 @@ export class RuntimePromptSubscription {
         sessionName,
         prompt: prompt.prompt,
         source: prompt.source,
-        ...(prompt.source
-          ? {
-              _source: {
-                ...prompt.source,
-                suppressPresence: prompt.source.suppressPresence === true || provenance.background,
-              },
-            }
-          : {}),
+        ...promptPresenceSource(prompt, provenance.background),
         context: prompt.context,
         deliveryBarrier: prompt.deliveryBarrier,
         deliveryBarrierSource: prompt.deliveryBarrierSource,
@@ -898,7 +906,7 @@ export class RuntimePromptSubscription {
         sessionName,
         reason,
         ...details,
-        ...(prompt.source ? { _source: prompt.source } : {}),
+        ...promptPresenceSource(prompt),
         timestamp: new Date().toISOString(),
       })
       .catch((error) => log.warn("Failed to clear rejected prompt presence", { sessionName, error }));
@@ -919,6 +927,11 @@ export class RuntimePromptSubscription {
   private ensurePromptInfrastructure(options?: EnsureSessionPromptInfrastructureOptions): Promise<void> {
     return this.options.ensurePromptInfrastructure?.(options) ?? ensureSessionPromptInfrastructure(undefined, options);
   }
+}
+
+function promptPresenceSource(prompt: RuntimeLaunchPrompt, background = classifyTurnProvenance({ prompt }).background) {
+  const source = prompt.source;
+  return source ? { _source: { ...source, suppressPresence: source.suppressPresence === true || background } } : {};
 }
 
 function isPromptBootstrapError(err: unknown): boolean {
