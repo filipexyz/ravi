@@ -433,7 +433,6 @@ export function isReleasedContact(prompt?: RuntimeLaunchPrompt) {
 }
 
 type HeldInput = {
-  cursor: number;
   receipt: string;
   session_key: string;
   name: string;
@@ -443,56 +442,102 @@ type HeldInput = {
 };
 export async function drainReleasedWork(
   run: (name: string, prompt: RuntimeLaunchPrompt, admitted: boolean, key: string) => Promise<void>,
+  lane?: {
+    inLane(name: string, work: () => Promise<void>): Promise<void>;
+    busy(name: string): boolean;
+    beforeNext(): Promise<void>;
+    canClaim(name: string): boolean;
+  },
 ): Promise<void> {
   const db = getDb();
-  const page =
-    db.query(`SELECT i.rowid AS cursor,i.*,s.name FROM work_pause_inputs i LEFT JOIN work_pauses p ON p.id=i.pause_id
-    JOIN sessions s ON s.session_key=i.session_key AND s.created_at=i.session_created_at WHERE (i.pause_id IS NULL OR p.ended IS NOT NULL) AND i.state='waiting'
-    AND i.rowid > ? ORDER BY i.rowid LIMIT 100`);
-  let cursor = 0;
-  let sent = 0;
-  while (sent < 100) {
-    const rows = page.all(cursor) as HeldInput[];
-    if (!rows.length) return;
-    for (const row of rows) {
-      cursor = row.cursor;
-      const { savedRestartContact, savedInheritedContact, savedHeldCommands, ...prompt } = JSON.parse(
-        row.payload,
-      ) as RuntimeLaunchPrompt & {
-        savedHeldCommands?: RuntimeLaunchPrompt["commands"];
-        savedInheritedContact?: Omit<InheritedContact, "runId">;
-        savedRestartContact?: { epoch: string; pendingId: string };
+  // Rank narrow rows before loading payloads. A single busy session cannot fill
+  // the first page before another session gets its first turn.
+  const ranked = db.query(`WITH ranked AS (
+    SELECT i.rowid AS id,coalesce(s.name,s.session_key) AS name,row_number() OVER (PARTITION BY i.session_key ORDER BY i.rowid) AS position
+    FROM work_pause_inputs i LEFT JOIN work_pauses p ON p.id=i.pause_id
+    JOIN sessions s ON s.session_key=i.session_key AND s.created_at=i.session_created_at
+    WHERE (i.pause_id IS NULL OR p.ended IS NOT NULL) AND i.state='waiting'
+  ) SELECT id,name FROM ranked ORDER BY position,id`);
+  const load = db.query(
+    "SELECT receipt,session_key,payload,admitted,inherited_run_id FROM work_pause_inputs WHERE rowid=?",
+  );
+  const selected: { row: HeldInput; prompt: RuntimeLaunchPrompt }[] = [];
+  // Finish the read before scheduling any writes. Stream past paused inputs
+  // without sorting the same backlog again for each page.
+  for (const { id, name } of ranked.iterate() as Iterable<{ id: number; name: string }>) {
+    if (lane?.busy(name)) continue;
+    const row = { ...(load.get(id) as Omit<HeldInput, "name">), name };
+    const { savedRestartContact, savedInheritedContact, savedHeldCommands, ...prompt } = JSON.parse(
+      row.payload,
+    ) as RuntimeLaunchPrompt & {
+      savedHeldCommands?: RuntimeLaunchPrompt["commands"];
+      savedInheritedContact?: Omit<InheritedContact, "runId">;
+      savedRestartContact?: { epoch: string; pendingId: string };
+    };
+    if (row.admitted && Array.isArray(savedHeldCommands)) prompt[heldCommands] = savedHeldCommands;
+    if (savedRestartContact)
+      prompt[restartContact] = restartContactMarker(
+        row.session_key,
+        savedRestartContact.epoch,
+        savedRestartContact.pendingId,
+      );
+    else if (row.admitted && row.inherited_run_id && savedInheritedContact) {
+      // A late hold during planning predates queue allocation. The original
+      // transport receipt is then the first and only input identity.
+      prompt[inheritedContact] = {
+        ...savedInheritedContact,
+        runId: row.inherited_run_id,
+        pendingId: savedInheritedContact.pendingId ?? row.receipt,
       };
-      if (row.admitted && Array.isArray(savedHeldCommands)) prompt[heldCommands] = savedHeldCommands;
-      if (savedRestartContact)
-        prompt[restartContact] = restartContactMarker(
-          row.session_key,
-          savedRestartContact.epoch,
-          savedRestartContact.pendingId,
-        );
-      else if (row.admitted && row.inherited_run_id && savedInheritedContact) {
-        // A late hold during planning predates queue allocation. The original
-        // transport receipt is then the first and only input identity.
-        prompt[inheritedContact] = {
-          ...savedInheritedContact,
-          runId: row.inherited_run_id,
-          pendingId: savedInheritedContact.pendingId ?? row.receipt,
-        };
+    }
+    if (blockingPause(row.session_key, prompt)) continue;
+    selected.push({ row, prompt });
+    if (selected.length === 100) break;
+  }
+  let stopped = false;
+  const lostClaim = new Error("Released work lost ownership during claim");
+  const batches = new Map<string, (() => Promise<void>)[]>();
+  for (const { row, prompt } of selected) {
+    delete prompt._modelBrokerTurnId;
+    const name = row.name ?? row.session_key;
+    const dispatch = async () => {
+      if (stopped) return;
+      // A queued callback does not own this input. Recheck the host and the
+      // exact session generation after the wait, before taking the receipt.
+      const claim = db.transaction(() => {
+        // Acquiring the writer lock itself can outlast the boot.
+        if (lane && !lane.canClaim(name)) {
+          stopped = true;
+          return false;
+        }
+        if (sessionKeyForWork(name) !== row.session_key || blockingPause(row.session_key, prompt)) return false;
+        const changed =
+          db
+            .query(`UPDATE work_pause_inputs SET state='claimed'
+            WHERE receipt=? AND state='waiting' AND session_key=? AND EXISTS (
+              SELECT 1 FROM sessions s WHERE s.session_key=work_pause_inputs.session_key
+              AND s.created_at=work_pause_inputs.session_created_at AND coalesce(s.name,s.session_key)=?
+            )`)
+            .run(row.receipt, row.session_key, name).changes === 1;
+        // A stalled write can cross expiry. Throwing rolls the reservation
+        // back before the next owner can observe a claimed receipt.
+        if (changed && lane && !lane.canClaim(name)) throw lostClaim;
+        return changed;
+      });
+      try {
+        if (!claim.immediate()) return;
+      } catch (error) {
+        if (error !== lostClaim) throw error;
+        stopped = true;
+        return;
       }
-      if (blockingPause(row.session_key, prompt)) continue;
-      delete prompt._modelBrokerTurnId;
-      if (
-        !db.query("UPDATE work_pause_inputs SET state='claimed' WHERE receipt=? AND state='waiting'").run(row.receipt)
-          .changes
-      )
-        continue;
       // A crash or uncertain handoff stays claimed for inspection, never a blind retry.
       try {
         // Old writers persisted the prompt fields but no independent evidence
         // of inheritance. Preserve this row for inspection before a normal
         // intake refusal could be mistaken for a successful transfer.
         if (
-          !savedRestartContact &&
+          !prompt[restartContact] &&
           !prompt[inheritedContact] &&
           prompt.source?.actorType === "contact" &&
           prompt.taskBarrierTaskId &&
@@ -500,26 +545,45 @@ export async function drainReleasedWork(
           runAtKey(row.session_key)?.status === "closed"
         )
           throw new ReleasedContactRejected("unverified_task_inheritance");
-        await run(row.name ?? row.session_key, prompt, !!row.admitted, row.session_key);
+        await run(name, prompt, !!row.admitted, row.session_key);
       } catch (error) {
         if (error instanceof ReleasedContactRejected) {
           logger.info("paused_contact_rejected", {
             sessionKey: row.session_key,
-            epoch: savedRestartContact?.epoch,
-            pendingId: savedRestartContact?.pendingId ?? prompt[inheritedContact]?.pendingId ?? row.receipt,
+            epoch: prompt[restartContact]?.epoch,
+            pendingId: prompt[restartContact]?.pendingId ?? prompt[inheritedContact]?.pendingId ?? row.receipt,
             reason: error.message,
           });
           db.query("UPDATE work_pause_inputs SET state='recorded' WHERE receipt=? AND state='claimed'").run(
             row.receipt,
           );
-          continue;
+          return;
         }
         if (!(error instanceof RuntimeStartCapacityError)) throw error;
         db.query("UPDATE work_pause_inputs SET state='waiting' WHERE receipt=? AND state='claimed'").run(row.receipt);
-        continue;
+        return;
       }
       db.query("UPDATE work_pause_inputs SET state='accepted' WHERE receipt=? AND state='claimed'").run(row.receipt);
-      if (++sent >= 100) return;
+    };
+    if (!lane) await dispatch();
+    else {
+      const batch = batches.get(name) ?? [];
+      batch.push(dispatch);
+      batches.set(name, batch);
     }
   }
+  if (!lane) return;
+  // One reservation per session, including across overlapping resume passes.
+  // The lane grants the first dispatch turn. Later inputs share the live budget.
+  await Promise.all(
+    Array.from(batches, ([name, batch]) =>
+      lane.inLane(name, async () => {
+        for (const [index, dispatch] of batch.entries()) {
+          if (stopped) return;
+          if (index) await lane.beforeNext();
+          await dispatch();
+        }
+      }),
+    ),
+  );
 }

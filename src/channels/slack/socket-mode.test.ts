@@ -87,6 +87,7 @@ import { SlackApiError, type SlackWebApiClient } from "./client.js";
 import { processChannelPresenceRequest } from "../presence-consumer.js";
 import { postSlackMarkdown } from "./markdown-delivery.js";
 import { buildSlackThreadCard } from "./thread-card.js";
+import { claimCardEdit, dueCardRetries } from "./thread-card-store.js";
 import {
   acceptSlackInboundEnvelope,
   claimSlackInboundEnvelope,
@@ -101,6 +102,7 @@ import {
   getSlackThreadLifecycle,
   markSlackThreadRootDelivered,
 } from "./thread-lifecycle-store.js";
+import { encodeSlackBackendConversationId, decodeSlackBackendConversationId } from "./backend-conversation-id.js";
 import { SlackGatewayModeService } from "./gateway-mode.js";
 import { addOpsHomeRecipient } from "./ops-home.js";
 import { readOwnerHomeTab, writeOwnerHomeTab } from "../../ops/owner-home.js";
@@ -1251,15 +1253,19 @@ describe("Slack Socket Mode routing", () => {
       },
     });
 
-    const card = buildSlackThreadCard("Investigate this branch", { status: "open", runtime });
+    const card = buildSlackThreadCard("Investigate this branch", {
+      status: "open",
+      activity: { kind: "starting" },
+      runtime,
+    });
     expect(postMessage).toHaveBeenCalledWith(
       expect.objectContaining({
         channel: "C123",
-        text: "Investigate this branch",
+        text: "Investigate this branch — Aguardando início",
         blocks: card.blocks,
       }),
     );
-    expect(JSON.stringify(card.blocks)).toContain(`runtime ${runtime}`);
+    expect(JSON.stringify(card.blocks)).toContain(runtime);
   });
 
   it("creates a native Slack thread root with a stable client message id", async () => {
@@ -1295,8 +1301,9 @@ describe("Slack Socket Mode routing", () => {
     });
     expect(postMessage).toHaveBeenCalledWith({
       channel: "C123",
-      text: "Investigate this branch",
-      blocks: buildSlackThreadCard("Investigate this branch", { status: "open" }).blocks,
+      text: "Investigate this branch — Aguardando início",
+      blocks: buildSlackThreadCard("Investigate this branch", { status: "open", activity: { kind: "starting" } })
+        .blocks,
       clientMsgId: slackClientMessageId(idempotencyKey),
     });
     // A one-line brief fits the card: nothing more is posted in the thread.
@@ -1323,12 +1330,12 @@ describe("Slack Socket Mode routing", () => {
       action: { type: "chat_action", actionId: "thread.create", text: brief, requestedBy: "Luís" },
     });
 
-    const card = buildSlackThreadCard(brief, { status: "open", requestedBy: "Luís" });
+    const card = buildSlackThreadCard(brief, { status: "open", activity: { kind: "starting" }, requestedBy: "Luís" });
     expect(JSON.stringify(card.blocks)).toContain("pedido por Luís");
     expect(card.fullBrief).toBeDefined();
     expect(postMessage).toHaveBeenNthCalledWith(1, {
       channel: "C123",
-      text: "Estudo do Ravi Knowledge para o Luis.",
+      text: "Estudo do Ravi Knowledge para o Luis. — Aguardando início",
       blocks: card.blocks,
       clientMsgId: slackClientMessageId("thread-long"),
     });
@@ -1359,7 +1366,7 @@ describe("Slack Socket Mode routing", () => {
       }),
     ).resolves.toMatchObject({ platformMessageId: "1713000000.000400" });
 
-    const card = buildSlackThreadCard("Investigate this branch", { status: "open" });
+    const card = buildSlackThreadCard("Investigate this branch", { status: "open", activity: { kind: "starting" } });
     expect(posted.map((input) => input.blocks)).toEqual([card.blocks, card.fallbackBlocks]);
     expect(posted[0]!.clientMsgId).toBe(posted[1]!.clientMsgId);
   });
@@ -1407,9 +1414,70 @@ describe("Slack Socket Mode routing", () => {
     expect(updateMessage).toHaveBeenCalledWith({
       channel: "C123",
       ts: "1713000000.000100",
-      text: "Investigate this branch",
+      text: buildSlackThreadCard("Investigate this branch", threadCard).text,
       blocks: buildSlackThreadCard("Investigate this branch", threadCard).blocks,
     });
+  });
+
+  it("keeps Slack's Retry-After for card edits across a runner restart", async () => {
+    const record = createSlackThreadLifecycle({
+      requestId: "slack-thread:card-429",
+      parentSessionKey: "parent",
+      parentSessionName: "parent",
+      accountId: "ravi-slack",
+      instanceId: "ravi-slack",
+      platformChatId: "C123",
+      initialPrompt: "Investigate this branch",
+    });
+    let now = Date.now();
+    const clock = spyOn(Date, "now").mockImplementation(() => now);
+    const edit = (revision: { requestId: string; id: string }) => ({
+      sessionName: "ravi-slack-channel",
+      idempotencyKey: `card-${revision.id}`,
+      target: { channel: "slack" as const, accountId: "ravi-slack", chatId: "C123" },
+      action: {
+        type: "chat_action" as const,
+        actionId: "message.edit" as const,
+        providerMessageId: "1713000000.000100",
+        text: "Investigate this branch",
+        threadCard: { status: "open" as const },
+        threadCardRevision: revision,
+      },
+    });
+    try {
+      const limited = mock(async () => {
+        throw new SlackApiError("chat.update", "ratelimited", "HTTP 429", 300_000);
+      });
+      const first = claimCardEdit(record, "a", "a", now)!;
+      await expect(
+        new SlackChatActionDelivery({ updateMessage: limited } as never, { accountId: "ravi-slack" }).executeChatAction(
+          edit(first),
+        ),
+      ).rejects.toThrow();
+      const deadline = now + 300_000;
+
+      // The runner restarts and a newer revision is due on the next sweep, before Slack's deadline.
+      now += 120_000;
+      const updateMessage = mock(async () => ({
+        channel: "C123",
+        ts: "1713000000.000100",
+        messageId: "1713000000.000100",
+        raw: { ok: true },
+      }));
+      const restarted = new SlackChatActionDelivery({ updateMessage } as never, { accountId: "ravi-slack" });
+      const newer = claimCardEdit(getSlackThreadLifecycle(record.requestId)!, "b", "b", now)!;
+      await expect(restarted.executeChatAction(edit(newer))).rejects.toThrow();
+      expect(updateMessage).not.toHaveBeenCalled();
+      expect(dueCardRetries(deadline - 1)).toEqual([]);
+      expect(dueCardRetries(deadline)).toEqual([record.requestId]);
+
+      now = deadline;
+      await restarted.executeChatAction(edit(newer));
+      expect(updateMessage).toHaveBeenCalledTimes(1);
+      expect(dueCardRetries(deadline + 3_600_000)).toEqual([]);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it("renders chat-action Markdown as a card on post and a markdown block on update", async () => {
@@ -1451,9 +1519,10 @@ describe("Slack Socket Mode routing", () => {
 
     expect(postMessage).toHaveBeenCalledWith({
       channel: "C123",
-      text: "Look at this diff",
+      text: "Look at this diff — Aguardando início",
       blocks: buildSlackThreadCard("Look at **this** [diff](https://example.com/diff)", {
         status: "open",
+        activity: { kind: "starting" },
       }).blocks,
       clientMsgId: slackClientMessageId("thread-md"),
     });
@@ -6435,6 +6504,22 @@ describe("Slack inbound envelope write retry", () => {
 
 describe("Slack inbound content fidelity roundtrip", () => {
   const fullText = "<@ULOCAL1>, teste com 5, numerado.\n\n1. Alfa\n2. Beta\n3. Gama\n4. Delta\n5. Epsilon";
+
+  it("round-trips only the outbound destination for root and threaded receipt identity", async () => {
+    const message = await normalizeContentEnvelope(contentEnvelope("Receipt identity", [], false));
+    if (!message) throw new Error("Missing normalized destination fixture");
+    const threadTs = "1730000000.000099";
+    const thread = { inboundThreadTs: threadTs, routeThreadTs: threadTs };
+    const root = encodeSlackBackendConversationId({ ...message, thread });
+    const reply = encodeSlackBackendConversationId({ ...message, thread: { ...thread, outboundThreadTs: threadTs } });
+    expect(root).toBe("CTEST1");
+    expect(reply).toBe("CTEST1~1730000000.000099");
+    expect(decodeSlackBackendConversationId(root)).toEqual({ channelId: "CTEST1" });
+    expect(decodeSlackBackendConversationId(reply)).toEqual({ channelId: "CTEST1", threadTs });
+    for (const invalid of ["~1730000000.000099", "CTEST1~", reply + "~extra"]) {
+      expect(() => decodeSlackBackendConversationId(invalid)).toThrow("invalid_slack_backend_conversation");
+    }
+  });
 
   it("preserves a bot's full response through real Markdown egress and message normalization", async () => {
     const posts: Array<{ text: string; blocks?: readonly unknown[] }> = [];

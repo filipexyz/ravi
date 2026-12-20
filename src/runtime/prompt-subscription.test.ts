@@ -2,9 +2,9 @@ import { resolveRuntimePendingStartTimeoutMs } from "./session-pool.js";
 import { dbRecordDaemonRestartSessionSnapshot, dbUpsertDaemonRestartEpoch } from "../router/router-db.js";
 import { buildDaemonRestartResumePrompt } from "./daemon-restart-resume.js";
 import { DecisionDispatchRejectedError } from "../decisions/model.js";
-import { closeSessionStore } from "../router/sessions.js";
+import { closeSessionStore, getOrCreateSession } from "../router/sessions.js";
 import { closeRouterDb, getDb } from "../router/router-db.js";
-import { applyWorkControl } from "./work-pause.js";
+import { applyWorkControl, holdPausedInput } from "./work-pause.js";
 import { createIsolatedRaviState, cleanupIsolatedRaviState } from "../test/ravi-state.js";
 import { buildChannelTurnOrigin, buildSessionRelayTurnOrigin } from "./turn-origin.js";
 import { bootstrapBinding, retainedSupplement, type RuntimeLaunchPrompt } from "./message-types.js";
@@ -17,11 +17,14 @@ import {
 import * as admissionInbox from "./start-admission-inbox.js";
 import { RuntimeStartCapacityError } from "./start-admission.js";
 import { afterAll, afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
+import { RuntimeCrashRecoveryCoordinator } from "./crash-recovery.js";
+import { getRuntimeBootEpoch, markRuntimeBootEpochGracefulStopped } from "./crash-recovery-store.js";
 
 const consumeCalls: Array<Record<string, unknown>> = [];
 const ensureInfrastructureMock = mock(async () => {});
 const emitCalls: Array<{ topic: string; payload: Record<string, unknown> }> = [];
 
+let receiptWait: Promise<void> | undefined;
 let running = false;
 let consumedMessages: FakePromptMessage[] = [];
 
@@ -59,6 +62,7 @@ mock.module("../nats.js", () => ({
     jetstream: () => fakeJetStream,
   })),
   getNats: mock(() => ({
+    flush: async () => {},
     jetstream: () => fakeJetStream,
   })),
   publish: mock(async (topic: string, payload: Record<string, unknown>) => {
@@ -69,6 +73,7 @@ mock.module("../nats.js", () => ({
   nats: {
     emit: mock(async (topic: string, payload: Record<string, unknown>) => {
       emitCalls.push({ topic, payload });
+      if (payload.type === "prompt.received" && receiptWait) await receiptWait;
     }),
     subscribe: mock(async function* () {}),
     close: mock(async () => {}),
@@ -116,6 +121,7 @@ beforeEach(async () => {
   taskAdmission = async () => false;
   running = true;
   consumedMessages = [];
+  receiptWait = undefined;
   consumeCalls.length = 0;
   emitCalls.length = 0;
   ensureInfrastructureMock.mockClear();
@@ -209,7 +215,6 @@ describe("RuntimePromptSubscription", () => {
   });
 
   it("a pause during dispatch keeps the transport receipt through a lost ACK", async () => {
-    const { holdPausedInput } = await import("./work-pause.js");
     const prompt = { prompt: "prepared" };
     const message = makePromptMessage("ravi.session.child.prompt", prompt);
     const handlePrompt = mock(async (_name: string, accepted: typeof prompt, receipt?: string) => {
@@ -336,6 +341,502 @@ describe("RuntimePromptSubscription", () => {
     expect(handlePrompt).not.toHaveBeenCalled();
     expect(message.nak).not.toHaveBeenCalled();
   });
+
+  it.each([false, true])("gives the boot heartbeat a turn during buffered intake, lost=%s", async (lost) => {
+    // Model synchronous per-message work on a virtual clock. Only the timer queue
+    // can run the heartbeat, just as it would for an already buffered pull.
+    let now = 1_000;
+    const onOwnershipLost = mock(() => {});
+    const coordinator = new RuntimeCrashRecoveryCoordinator({
+      instanceId: "buffered-test",
+      now: () => now,
+      setInterval: (tick) => setInterval(tick, 1),
+      onOwnershipLost,
+    });
+    const boot = coordinator.start();
+    const handled: string[] = [];
+    consumedMessages = Array.from({ length: 34 }, (_, i) =>
+      makePromptMessage(`ravi.session.resume-${i}.prompt`, { prompt: "resume" }),
+    );
+    const subscription = new RuntimePromptSubscription({
+      isRunning: () => running && !coordinator.ownershipFailure,
+      canAcceptPrompt: () => coordinator.admitDelivery(),
+      getStreamingSessionCount: () => 0,
+      ensurePromptInfrastructure: ensureInfrastructureMock,
+      markConsumerReady: () => {},
+      handlePrompt: async (name) => {
+        handled.push(name);
+        now += 4_000;
+        if (lost && handled.length === 1) {
+          markRuntimeBootEpochGracefulStopped({ bootEpoch: boot.bootEpoch, stoppedAt: now });
+        }
+      },
+    });
+    try {
+      subscription.subscribe();
+      await waitUntil(
+        () => !subscription.active && (coordinator.ownershipFailure !== null || handled.length === 34),
+        4000,
+      );
+      if (lost) {
+        expect(onOwnershipLost).toHaveBeenCalledTimes(1);
+        expect(coordinator.ownershipFailure?.message).toContain("Lost crash recovery boot ownership");
+        expect(coordinator.acceptingDeliveries).toBeFalse();
+        expect(getRuntimeBootEpoch(boot.bootEpoch)?.status).toBe("graceful_stopped");
+        expect(handled.length).toBeLessThan(34);
+        expect(consumedMessages[handled.length]?.nak).toHaveBeenCalledTimes(1);
+        expect(consumedMessages.slice(handled.length).every((msg) => !msg.ack.mock.calls.length)).toBeTrue();
+      } else {
+        expect(coordinator.ownershipFailure).toBeNull();
+        expect(coordinator.boot?.lastHeartbeatAt).toBeGreaterThan(boot.startedAt);
+        expect(handled).toEqual(consumedMessages.map((msg) => msg.subject.split(".")[2]));
+        expect(consumedMessages.every((msg) => msg.ack.mock.calls.length === 1)).toBeTrue();
+      }
+    } finally {
+      if (!coordinator.ownershipFailure) coordinator.stopGracefully("test complete");
+    }
+  });
+
+  it.each([7, 8])("yields before message nine across pulls starting with %i messages", async (first) => {
+    const seen: boolean[] = [];
+    let fired = false;
+    const messages = Array.from({ length: 9 }, () => {
+      const m = makePromptMessage("ravi.session.work.prompt", { _workControl: true });
+      m.ack = mock(() => {
+        seen.push(fired);
+      });
+      return m;
+    });
+    fakeConsumer.consume.mockImplementationOnce(async () =>
+      (async function* () {
+        setTimeout(() => {
+          fired = true;
+        }, 0);
+        yield* messages.slice(0, first);
+      })(),
+    );
+    consumedMessages = messages.slice(first);
+    const sub = subscriptionForLease(
+      () => true,
+      async () => {},
+    );
+    await (sub as any).run();
+    expect(seen).toEqual([...Array(8).fill(false), true]);
+  });
+
+  it.each(["expiry", "rollback"])("fences a receipt wait and redelivers two inputs in order after %s", async (loss) => {
+    const clock = leaseClock();
+    const gate = deferredReceipt();
+    receiptWait = gate.promise;
+    const stale = mock(async () => {});
+    const owner = subscriptionForLease(() => clock.coordinator.admitDelivery(), stale);
+    const retries: FakePromptMessage[] = [];
+    const source = { channel: "slack", accountId: "test", chatId: "D1", actorType: "contact" };
+    const original = ["A", "B"].map((prompt, index) => {
+      const msg = makePromptMessage("ravi.session.work.prompt", { prompt, source });
+      msg.info = { stream: "SESSION_PROMPTS", streamSequence: index + 1, redeliveryCount: 1 };
+      msg.nak = mock(() => {
+        // Restore the clock between the two lane checks, before any tick.
+        if (loss === "rollback") clock.set(clock.boot.lastHeartbeatAt);
+        retries.push({ ...msg, info: { ...msg.info!, redeliveryCount: 2 }, ack: mock(() => {}) });
+      });
+      return msg;
+    });
+    consumedMessages = original;
+    await (owner as any).run();
+    running = true; // Only the test iterator ended. The host is still checking its lease.
+    expect(emitCalls).toHaveLength(2);
+    expect(stale).not.toHaveBeenCalled();
+    clock.set(loss === "expiry" ? clock.boot.leaseExpiresAt : clock.boot.lastHeartbeatAt - 1);
+    gate.release();
+    await (owner as any).sessionDispatchTails.get("work");
+    expect(retries).toHaveLength(2);
+    expect(clock.lost).toHaveBeenCalledTimes(1);
+    expect(clock.coordinator.acceptingDeliveries).toBeFalse();
+    expect(stale).not.toHaveBeenCalled();
+    expect(emitCalls.map((c) => c.payload.type)).toEqual([
+      "prompt.received",
+      "prompt.received",
+      "dispatch.start_rejected",
+      "dispatch.start_rejected",
+    ]);
+    for (const call of emitCalls.slice(2))
+      expect(call.payload).toMatchObject({ reason: "ownership_lost", _source: source });
+    for (const msg of original) {
+      expect(msg.ack).not.toHaveBeenCalled();
+      expect(msg.nak).toHaveBeenCalledTimes(1);
+      expect(msg.nak).toHaveBeenCalledWith(5_000);
+    }
+    const next = leaseClock();
+    running = true;
+    consumedMessages = retries;
+    const accepted: string[] = [];
+    subscriptionForLease(
+      () => next.coordinator.admitDelivery(),
+      async (_, p) => {
+        accepted.push(p.prompt);
+      },
+    ).subscribe();
+    await waitUntil(() => retries.every((m) => m.ack.mock.calls.length === 1), 4000);
+    expect(accepted).toEqual(["A", "B"]);
+    next.coordinator.stopGracefully("done");
+  });
+
+  it.each(["note", "cron", "sourceless", "human"])(
+    "preserves receipt suppression on ownership loss for %s",
+    async (kind) => {
+      const gate = deferredReceipt();
+      const source = { channel: "slack", accountId: "test", chatId: "D1", sourceMessageId: "100.001" };
+      const msg = makePromptMessage("ravi.session.work.prompt", {
+        prompt: "A",
+        source: kind === "sourceless" ? undefined : source,
+        ...(kind === "note" ? { _skipTurn: true } : {}),
+        ...(kind === "cron" || kind === "sourceless" ? { _cron: true, _jobId: "job", _cronRunId: "run" } : {}),
+      });
+      let owned = true;
+      const stale = mock(async () => {});
+      const owner = subscriptionForLease(() => owned, stale);
+      consumedMessages = [msg];
+      // A note has no receipt to stall, so block the lane itself.
+      const previous = (owner as any).runInSessionLane("work", () => gate.promise);
+      await (owner as any).run();
+      owned = false;
+      gate.release();
+      await previous;
+      await (owner as any).sessionDispatchTails.get("work");
+      expect(stale).not.toHaveBeenCalled();
+      expect(msg.ack).not.toHaveBeenCalled();
+      expect(msg.nak.mock.calls).toEqual([[5_000]]);
+      if (kind === "cron" || kind === "sourceless") {
+        const id = emitCalls[0].payload.noticeReceiptId;
+        expect(typeof id).toBe("string");
+        expect(emitCalls[1].payload.noticeReceiptId).toBe(id);
+      }
+      const expected = kind === "sourceless" ? undefined : { ...source, suppressPresence: kind === "cron" };
+      expect(emitCalls.map(({ payload }) => [payload.type, payload._source])).toEqual(
+        kind === "note"
+          ? []
+          : [
+              ["prompt.received", expected],
+              ["dispatch.start_rejected", expected],
+            ],
+      );
+    },
+  );
+
+  it("orders an intake NAK behind the earlier receipt and clears presence once even if its NAK fails", async () => {
+    const clock = leaseClock();
+    const gate = deferredReceipt();
+    receiptWait = gate.promise;
+    const stale = mock(async () => {});
+    const order: string[] = [];
+    const a = makePromptMessage("ravi.session.work.prompt", { prompt: "A" });
+    const b = makePromptMessage("ravi.session.work.prompt", { prompt: "B" });
+    a.nak = mock(() => {
+      order.push("A");
+      throw new Error("transport closed");
+    });
+    b.nak = mock(() => {
+      order.push("B");
+    });
+    fakeConsumer.consume.mockImplementationOnce(async () =>
+      (async function* () {
+        yield a;
+        clock.set(clock.boot.leaseExpiresAt);
+        yield b;
+      })(),
+    );
+    const owner = subscriptionForLease(() => clock.coordinator.admitDelivery(), stale);
+    const pull = (owner as any).run();
+    await waitUntil(() => clock.lost.mock.calls.length === 1, 4000);
+    expect(order).toEqual(["A", "B"]);
+    gate.release();
+    await pull;
+    expect(order).toEqual(["A", "B"]);
+    expect(emitCalls.map((c) => c.payload.type)).toEqual(["prompt.received", "dispatch.start_rejected"]);
+    expect(stale).not.toHaveBeenCalled();
+    expect(a.ack).not.toHaveBeenCalled();
+    expect(b.ack).not.toHaveBeenCalled();
+  });
+
+  it("returns queued and refused deliveries in order without waiting for a started handler", async () => {
+    const gate = deferredReceipt();
+    const clock = leaseClock();
+    const order: string[] = [];
+    const handled: string[] = [];
+    const inputs = ["A", "B", "C"].map((prompt) => {
+      const msg = makePromptMessage("ravi.session.work.prompt", { prompt });
+      msg.nak = mock(() => order.push(prompt));
+      return msg;
+    });
+    fakeConsumer.consume.mockImplementationOnce(async () =>
+      (async function* () {
+        yield inputs[0];
+        await waitUntil(() => handled.length === 1);
+        yield inputs[1];
+        clock.set(clock.boot.leaseExpiresAt);
+        yield inputs[2];
+      })(),
+    );
+    const owner = subscriptionForLease(
+      () => clock.coordinator.admitDelivery(),
+      async (_, p) => {
+        handled.push(p.prompt);
+        await gate.promise;
+      },
+    );
+    const pull = (owner as any).run();
+    try {
+      await waitUntil(() => order.length === 2, 1500);
+      expect(order).toEqual(["B", "C"]);
+      expect(handled).toEqual(["A"]);
+      expect(inputs[0].ack).not.toHaveBeenCalled();
+      expect(inputs[0].nak).not.toHaveBeenCalled();
+    } finally {
+      gate.release();
+      await pull;
+      await (owner as any).sessionDispatchTails.get("work");
+    }
+    expect(inputs[0].ack).toHaveBeenCalledTimes(1);
+    expect(order).toEqual(["B", "C"]);
+    expect(emitCalls.map((c) => c.payload.type)).toEqual([
+      "prompt.received",
+      "prompt.received",
+      "dispatch.start_rejected",
+    ]);
+  });
+
+  it("returns the stopped pull behind an earlier receipt with a live lease", async () => {
+    const gate = deferredReceipt();
+    receiptWait = gate.promise;
+    const clock = leaseClock();
+    const order: string[] = [];
+    const a = makePromptMessage("ravi.session.work.prompt", { prompt: "A" });
+    const b = makePromptMessage("ravi.session.work.prompt", { prompt: "B" });
+    a.nak = mock(() => order.push("A"));
+    b.nak = mock(() => order.push("B"));
+    fakeConsumer.consume.mockImplementationOnce(async () =>
+      (async function* () {
+        yield a;
+        running = false;
+        yield b;
+      })(),
+    );
+    const stale = mock(async () => {});
+    const owner = subscriptionForLease(() => running && clock.coordinator.admitDelivery(), stale);
+    const pull = (owner as any).run();
+    await waitUntil(() => !running);
+    expect(order).toEqual(["A", "B"]);
+    gate.release();
+    await pull;
+    expect(order).toEqual(["A", "B"]);
+    for (const message of [a, b]) {
+      expect(message.nak.mock.calls).toEqual([[5_000]]);
+      expect(message.ack).not.toHaveBeenCalled();
+    }
+    expect(emitCalls.map(({ payload }) => payload.type)).toEqual(["prompt.received", "dispatch.start_rejected"]);
+    expect(emitCalls[1].payload.reason).toBe("host_stopping");
+    expect(stale).not.toHaveBeenCalled();
+    expect(clock.coordinator.acceptingDeliveries).toBeTrue();
+    clock.coordinator.stopGracefully("done");
+  });
+
+  it.each([5, 17])("renews the boot when one receipt releases %i lanes of seven together", async (count) => {
+    const gate = deferredReceipt();
+    receiptWait = gate.promise;
+    let now = 100_000;
+    const lost = mock(() => {});
+    const coordinator = new RuntimeCrashRecoveryCoordinator({
+      instanceId: "shared-receipt",
+      now: () => now,
+      setInterval: (tick) => setInterval(tick, 1),
+      onOwnershipLost: lost,
+    });
+    const boot = coordinator.start();
+    try {
+      const lanes = Array.from({ length: count }, (_, n) => `lane-${n}`);
+      const handled = new Map<string, string[]>();
+      consumedMessages = lanes.flatMap((lane) =>
+        Array.from({ length: 7 }, (_, i) => makePromptMessage(`ravi.session.${lane}.prompt`, { prompt: String(i) })),
+      );
+      const owner = subscriptionForLease(
+        () => running && coordinator.admitDelivery(),
+        async (name, prompt) => {
+          handled.set(name, [...(handled.get(name) ?? []), prompt.prompt]);
+          now += 4_000;
+        },
+      );
+      await (owner as any).run();
+      running = true; // The fake pull has ended, but the host remains live.
+      expect(handled.size).toBe(0);
+      gate.release();
+      await Promise.all([...(owner as any).sessionDispatchTails.values()]);
+      expect(lost).not.toHaveBeenCalled();
+      expect(coordinator.boot?.lastHeartbeatAt).toBeGreaterThan(boot.lastHeartbeatAt);
+      for (const lane of lanes) expect(handled.get(lane)).toEqual(["0", "1", "2", "3", "4", "5", "6"]);
+      expect(consumedMessages.every((m) => m.ack.mock.calls.length === 1 && !m.nak.mock.calls.length)).toBeTrue();
+    } finally {
+      gate.release();
+      if (!coordinator.ownershipFailure) coordinator.stopGracefully("done");
+    }
+  });
+
+  it("yields during a blocked same-session backlog even after the pull is over", async () => {
+    const gate = deferredReceipt();
+    let fired = false;
+    const seen: boolean[] = [];
+    consumedMessages = Array.from({ length: 18 }, (_, i) =>
+      makePromptMessage("ravi.session.work.prompt", { prompt: String(i) }),
+    );
+    const sub = subscriptionForLease(
+      () => true,
+      async (_, p) => {
+        if (p.prompt === "0") await gate.promise;
+        seen.push(fired);
+      },
+    );
+    await (sub as any).run();
+    setTimeout(() => {
+      fired = true;
+    }, 0);
+    gate.release();
+    await (sub as any).sessionDispatchTails.get("work");
+    expect(seen).toHaveLength(18);
+    expect(seen.indexOf(true)).toBe(8);
+  });
+
+  it.each(["small", "full", "later"])(
+    "releases B while A is occupied without duplicating queued claims, %s",
+    async (mode) => {
+      const size = mode === "small" ? 10 : 100;
+      const hold = (name: string) => {
+        const key = "agent:main:" + name;
+        getOrCreateSession(key, "main", "/tmp", { name });
+        const pause = applyWorkControl(key, "owner", "pause-" + name, "!pause");
+        for (let i = 0; i < (name === "a" ? size : 10); i++) {
+          const prompt = name + i;
+          expect(holdPausedInput(key, { prompt }, { admitted: true, receipt: prompt })).toBeTrue();
+        }
+        applyWorkControl(key, "owner", "resume-" + name, `!resume ${pause.id}`);
+      };
+      const gate = deferredReceipt();
+      const clock = leaseClock();
+      const handled: string[] = [];
+      const owner = subscriptionForLease(
+        () => running && clock.coordinator.admitDelivery(),
+        async (_, p) => {
+          handled.push(p.prompt);
+        },
+      );
+      const sub = owner as any;
+      const block = sub.runInSessionLane("a", () => gate.promise);
+      const enqueue = spyOn(sub, "runInSessionLane");
+      hold("a");
+      if (mode !== "later") hold("b");
+      const passes = [sub.drainReleased()];
+      if (mode === "later") hold("b");
+      passes.push(sub.drainReleased(), sub.drainReleased());
+      try {
+        await waitUntil(() => handled.length === 10, 1500);
+        expect(handled).toEqual(Array.from({ length: 10 }, (_, i) => "b" + i));
+        expect(enqueue.mock.calls.filter(([name]) => name === "a").length).toBe(1);
+        expect(getDb().query("SELECT state FROM work_pause_inputs WHERE session_key='agent:main:a'").all()).toEqual(
+          Array(size).fill({ state: "waiting" }),
+        );
+      } finally {
+        gate.release();
+        await block;
+        await Promise.all(passes);
+        await sub.drainReleased();
+        clock.coordinator.stopGracefully("done");
+      }
+      expect(handled).toEqual(
+        ["b", "a"].flatMap((name) => Array.from({ length: name === "a" ? size : 10 }, (_, i) => name + i)),
+      );
+    },
+  );
+
+  it("rechecks ownership after the shared dispatch timer before claiming release nine", async () => {
+    const clock = leaseClock();
+    const accepted: string[] = [];
+    const owner = subscriptionForLease(
+      () => running && clock.coordinator.admitDelivery(),
+      async (name) => {
+        accepted.push(name);
+      },
+    );
+    for (let i = 0; i < 12; i++) {
+      const name = "held-" + i;
+      const key = "agent:main:" + name;
+      getOrCreateSession(key, "main", "/tmp", { name });
+      const pause = applyWorkControl(key, "owner", "pause-" + name, "!pause");
+      holdPausedInput(key, { prompt: name }, { admitted: true, receipt: name });
+      applyWorkControl(key, "owner", "resume-" + name, `!resume ${pause.id}`);
+    }
+    const admission = spyOn(clock.coordinator, "admitDelivery");
+    // Register before the lanes schedule their shared timer. The first eight
+    // claims can run in microtasks, then the deadline wins the first yield.
+    setTimeout(() => clock.set(clock.boot.leaseExpiresAt), 0);
+    await (owner as any).drainReleased();
+    expect(accepted).toHaveLength(8);
+    expect(admission).toHaveBeenCalledTimes(17); // eight pre/post pairs, then a single refusal
+    expect(clock.lost).toHaveBeenCalledTimes(1);
+    expect(getDb().query("SELECT state FROM work_pause_inputs WHERE state!='accepted'").all()).toEqual(
+      Array(4).fill({ state: "waiting" }),
+    );
+  });
+
+  it.each(["admitted", "pending", "stopped"])(
+    "claims released work only in a live lane, state=%s",
+    async (stateAtWait) => {
+      const admitted = stateAtWait === "admitted";
+      const key = "agent:main:work";
+      getOrCreateSession(key, "main", "/tmp", { name: "work" });
+      const pause = applyWorkControl(key, "owner", "pause", "!pause");
+      expect(holdPausedInput(key, { prompt: "held" }, { admitted, receipt: "held" })).toBeTrue();
+      applyWorkControl(key, "owner", "resume", `!resume ${pause.id}`);
+      const state = () => getDb().query("SELECT state FROM work_pause_inputs").all();
+      const clock = leaseClock();
+      const gate = deferredReceipt();
+      const handled: string[] = [];
+      const owner = subscriptionForLease(
+        () => clock.coordinator.admitDelivery(),
+        async (_, p) => {
+          handled.push(p.prompt);
+          if (p.prompt === "first") await gate.promise;
+        },
+      );
+      consumedMessages = [makePromptMessage("ravi.session.work.prompt", { prompt: "first" })];
+      owner.subscribe();
+      await waitUntil(() => !owner.active && handled.length === 1, 4000);
+      // The fake pull stops at end-of-window. Keep the host live for the drain.
+      running = true;
+      const drain = (owner as any).drainReleased();
+      expect(state()).toEqual([{ state: "waiting" }]);
+      if (stateAtWait === "stopped") running = false;
+      else clock.set(clock.boot.leaseExpiresAt);
+      gate.release();
+      await drain;
+      if (stateAtWait === "stopped") {
+        expect(clock.coordinator.acceptingDeliveries).toBeTrue();
+        clock.coordinator.stopGracefully("done");
+        running = true;
+      } else expect(clock.lost).toHaveBeenCalledTimes(1);
+      expect(handled).toEqual(["first"]);
+      expect(state()).toEqual([{ state: "waiting" }]);
+      const next = leaseClock();
+      const successor = subscriptionForLease(
+        () => next.coordinator.admitDelivery(),
+        async (_, p) => {
+          handled.push(p.prompt);
+        },
+      );
+      await Promise.all([(successor as any).drainReleased(), (successor as any).drainReleased()]);
+      expect(handled).toEqual(["first", "held"]);
+      expect(state()).toEqual([{ state: "accepted" }]);
+      next.coordinator.stopGracefully("done");
+    },
+  );
 
   it("aborts the pull loop when SESSION_PROMPTS resources disappear", async () => {
     const subscription = new RuntimePromptSubscription({
@@ -498,7 +999,8 @@ describe("RuntimePromptSubscription", () => {
     expect(interactive.nak).not.toHaveBeenCalled();
   });
 
-  it("preserves prompt order within the same session while dispatch is blocked", async () => {
+  it.each([false, true])("preserves order behind blocked dispatch and rechecks ownership, lost=%s", async (lost) => {
+    let owned = true;
     const first = makePromptMessage("ravi.session.main.prompt", { prompt: "first" });
     const second = makePromptMessage("ravi.session.main.prompt", { prompt: "second" });
     consumedMessages = [first, second];
@@ -516,7 +1018,7 @@ describe("RuntimePromptSubscription", () => {
     });
     const subscription = new RuntimePromptSubscription({
       isRunning: () => running,
-      canAcceptPrompt: () => true,
+      canAcceptPrompt: () => owned,
       getStreamingSessionCount: () => 0,
       ensurePromptInfrastructure: ensureInfrastructureMock,
       startCapacityRetryDelaysMs: [],
@@ -531,7 +1033,14 @@ describe("RuntimePromptSubscription", () => {
     expect(handledPrompts).toEqual(["first"]);
     expect(second.ack).not.toHaveBeenCalled();
 
+    owned = !lost;
     releaseFirst();
+    if (lost) {
+      await waitUntil(() => first.ack.mock.calls.length === 1 && second.nak.mock.calls.length === 1);
+      expect(second.ack).not.toHaveBeenCalled();
+      expect(handledPrompts).toEqual(["first"]);
+      return;
+    }
     await waitUntil(() => first.ack.mock.calls.length === 1 && second.ack.mock.calls.length === 1);
 
     expect(handledPrompts).toEqual(["first", "second"]);
@@ -1555,12 +2064,57 @@ describe("RuntimePromptSubscription", () => {
     await waitUntil(() => !subscription.active);
 
     expect(canAcceptPrompt).toHaveBeenCalledWith("dev");
+    expect(message.nak).toHaveBeenCalledWith(5_000);
     expect(message.nak).toHaveBeenCalledTimes(1);
     expect(message.ack).not.toHaveBeenCalled();
     expect(handlePrompt).not.toHaveBeenCalled();
     expect(subscription.promptsReceived).toBe(0);
   });
 });
+
+function subscriptionForLease(
+  canAcceptPrompt: () => boolean,
+  handlePrompt: import("./prompt-subscription.js").RuntimePromptSubscriptionOptions["handlePrompt"],
+) {
+  return new RuntimePromptSubscription({
+    isRunning: () => running,
+    isHostStopping: () => !running,
+    canAcceptPrompt,
+    handlePrompt,
+    getStreamingSessionCount: () => 0,
+    markConsumerReady: () => {},
+    ensurePromptInfrastructure: ensureInfrastructureMock,
+  });
+}
+
+function deferredReceipt() {
+  let release!: () => void;
+  const promise = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { promise, release };
+}
+
+function leaseClock() {
+  let now = 100_000;
+  const lost = mock(() => {});
+  const coordinator = new RuntimeCrashRecoveryCoordinator({
+    instanceId: "lease-test",
+    now: () => now,
+    onOwnershipLost: lost,
+    setInterval: () => ({}),
+    clearInterval: () => {},
+  });
+  const boot = coordinator.start();
+  return {
+    coordinator,
+    boot,
+    lost,
+    set(time: number) {
+      now = time;
+    },
+  };
+}
 
 function makePromptMessage(subject: string, prompt: Record<string, unknown>): FakePromptMessage {
   return {
