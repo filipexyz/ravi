@@ -650,7 +650,10 @@ export class RuntimeSessionDispatcher {
   ): { expired: RuntimeUserMessage[]; fresh: RuntimeUserMessage[] } {
     if (!saved.length || isWorkPaused(sessionKeyForWork(sessionName))) return { expired: [], fresh: [] };
     const now = this.options.now?.() ?? Date.now();
-    const expired = saved.filter((message) => credentialHoldExpired(message, now));
+    // A judgment stored by an earlier restart never applies to this one.
+    const expired = saved.filter((message) =>
+      credentialHoldExpired({ ...message, credentialAdmittedAt: undefined }, now),
+    );
     // A redelivered restart envelope reads the same rows again: report each atom once.
     const fresh = expired.filter((message) => !message.pendingId || !this.expiredRestartHolds.has(message.pendingId));
     for (const message of fresh) if (message.pendingId) this.expiredRestartHolds.add(message.pendingId);
@@ -2602,6 +2605,8 @@ export class RuntimeSessionDispatcher {
         this.acceptedRestarts.add(prompt._daemonRestartResume);
       }
       const queued = this.deferredAfterTaskStarts.get(sessionName) ?? [];
+      // A task deferral is a new wait: its release judges every held input by the clock.
+      for (const message of daemonRestartMessages ?? []) delete message.credentialAdmittedAt;
       queued.push({ prompt, restartMessages: daemonRestartMessages });
       this.deferredAfterTaskStarts.set(sessionName, queued);
       log.info("Streaming: deferring cold start until task release", {
@@ -2805,6 +2810,10 @@ export class RuntimeSessionDispatcher {
     // A credential hold keeps its own deadline from when the request queued,
     // not from the snapshot stop. Apply it on every restore, live or cold (B25).
     const holds = this.takeExpiredRestartHolds(sessionName, saved);
+    // The survivors were short of their deadline at this admission: its own immediate
+    // start, live or cold, does not lose them to the seconds it takes (B26).
+    const admittedAt = this.options.now?.() ?? Date.now();
+    for (const message of saved) message.credentialAdmittedAt = admittedAt;
     if (holds.expired.length) {
       saved.splice(0, saved.length, ...saved.filter((message) => !holds.expired.includes(message)));
       if (holds.fresh.length)

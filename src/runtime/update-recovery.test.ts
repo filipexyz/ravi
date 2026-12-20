@@ -1508,7 +1508,17 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
         },
       );
 
-      it.each(["botFirst", "personFirst", "twoPeople", "botOnly", "twoThreads", "firstFails"] as const)(
+      it.each([
+        "botFirst",
+        "personFirst",
+        "twoPeople",
+        "twoPeopleReversed",
+        "twoSlackSenders",
+        "samePersonTwice",
+        "botOnly",
+        "twoThreads",
+        "firstFails",
+      ] as const)(
         "tells each person whose held request expired, whatever a bot in the same conversation did (B27, %s)",
         async (mode) => {
           const runtime: string[] = [];
@@ -1529,6 +1539,8 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
           try {
             getOrCreateSession("agent:dev:test:other", "dev", state, { name: "other" });
             const s = scenario({ onPublish: async () => {} });
+            // Slack senders carry a normalized sender id and no contact id; others a contact id.
+            const slack = mode === "twoSlackSenders";
             const held = (prompt: string, bot: boolean, threadId = "T1", contactId = "U-person") => ({
               ...createQueuedRuntimeUserMessage({
                 prompt,
@@ -1537,7 +1549,11 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
                   accountId: "a",
                   chatId: "C0SHARED",
                   threadId,
-                  ...(bot ? { actorType: "agent" as const } : { contactId }),
+                  ...(bot
+                    ? { actorType: "agent" as const }
+                    : slack
+                      ? { normalizedSenderId: contactId, rawSenderId: contactId }
+                      : { contactId }),
                 },
               }),
               credentialHeld: true as const,
@@ -1550,7 +1566,7 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
               "from another person",
               false,
               mode === "twoThreads" ? "T2" : "T1",
-              mode === "firstFails" ? "U-person" : "U-other",
+              mode === "firstFails" || mode === "samePersonTwice" ? "U-person" : "U-other",
             );
             const pending =
               mode === "botFirst"
@@ -1559,7 +1575,9 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
                   ? [person, bot]
                   : mode === "botOnly"
                     ? [bot]
-                    : [person, other];
+                    : mode === "twoPeopleReversed"
+                      ? [other, person]
+                      : [person, other];
             dbUpsertDaemonRestartEpoch({ restartEpoch: "new-1", reason: "manual" });
             dbRecordDaemonRestartSessionSnapshot({
               restartEpoch: "new-1",
@@ -1580,7 +1598,7 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
             const expected =
               mode === "botOnly"
                 ? []
-                : mode === "twoPeople"
+                : mode === "twoPeople" || mode === "twoSlackSenders"
                   ? [
                       { receipt: person.pendingId, thread: "T1" },
                       { receipt: other.pendingId, thread: "T1" },
@@ -1592,7 +1610,12 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
                       ]
                     : mode === "firstFails"
                       ? [{ receipt: other.pendingId, thread: "T1" }]
-                      : [{ receipt: person.pendingId, thread: "T1" }];
+                      : mode === "twoPeopleReversed"
+                        ? [
+                            { receipt: other.pendingId, thread: "T1" },
+                            { receipt: person.pendingId, thread: "T1" },
+                          ]
+                        : [{ receipt: person.pendingId, thread: "T1" }];
             expect(responses).toEqual(expected);
           } finally {
             emit.mockRestore();

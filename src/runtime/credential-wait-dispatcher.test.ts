@@ -89,6 +89,8 @@ import { RuntimeSessionDispatcher } from "./session-dispatcher.js";
 import * as sessionLauncher from "./session-launcher.js";
 import { startRuntimeSession } from "./session-launcher.js";
 import { RuntimeStartCapacityError } from "./start-admission.js";
+import { slackReviewThreadStart } from "../channels/slack/thread-request-identity.js";
+import { credentialHoldExpired } from "./retained-request-expiry.js";
 
 // Restart events name their destination agent (spec daemon/restart/crash-recovery).
 function restartWake(
@@ -1349,6 +1351,111 @@ describe("a session whose start finds the credential pool empty", () => {
       for (const call of start.mock.calls)
         expect((call[0].stashedMessages.get("main") ?? []).map((m) => m.pendingId)).not.toContain(restored.pendingId);
     } finally {
+      dispatcher.stopPoolReclaimer();
+    }
+  });
+
+  it("keeps a manual thread's first instruction through its confirmed restart start, then expires it by the clock in a new wait (B26)", async () => {
+    const deadline = 1_800_000_000_000;
+    let clock = deadline - 250;
+    const binding = {
+      requestId: "manual-thread-request",
+      childSessionKey: SESSION_KEY,
+      parentSessionKey: "parent",
+      eventType: "thread.created",
+    };
+    // The real Slack adapter: any created thread bootstrapped by the channel is a held start.
+    const dispatcher = new RuntimeSessionDispatcher({
+      now: () => clock,
+      reviewResume: {
+        threadStart: slackReviewThreadStart,
+        readThread: () => {
+          // Verifying the thread takes long enough to cross the held request's deadline.
+          clock = deadline + 1;
+          return { ...binding, createdAt: 1, status: "open", initialPrompt: "Corrija o README" };
+        },
+        requestIdForKey: (_, key) => key,
+        followedRepositories: () => new Set<string>(),
+        readPull: async () => ({ state: "open", headSha: "a".repeat(40) }),
+      },
+      instanceId: "test",
+      maxConcurrentSessions: 10,
+      interactiveReservedSessions: 0,
+      safeEmit: async (_topic, data) => {
+        runtimeEvents.push(data);
+      },
+      notifyRuntimeRecoveryExhausted: async () => {},
+      getConfigModel: () => "sonnet",
+      crashRecovery: crashRecoveryStub,
+      runtimeCredentialRecheckMs: 3_600_000,
+    });
+    const expired: Array<Record<string, unknown>> = [];
+    (nats.emit as unknown as { mockImplementation: (fn: unknown) => void }).mockImplementation(
+      async (topic: string, data: Record<string, unknown>) => {
+        if (topic.endsWith(".response")) responses.push(data);
+        if (topic.endsWith(".runtime") && data.type === "dispatch.resume_expired") expired.push(data);
+      },
+    );
+    const restartEpoch = "manual-thread-epoch";
+    const first = {
+      ...createQueuedRuntimeUserMessage({
+        prompt: "Corrija o README",
+        source: SOURCE,
+        _slackThreadLifecycle: binding,
+        _turnOrigin: buildChannelTurnOrigin("session.bootstrap", { type: "agent", id: "main" }, "root-context"),
+      }),
+      credentialHeld: true as const,
+      queuedAt: deadline - 4 * 60 * 60_000,
+    };
+    dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "update", createdAt: deadline - 120_000 });
+    dbRecordDaemonRestartSessionSnapshot({
+      restartEpoch,
+      sessionKey: SESSION_KEY,
+      sessionName: "main",
+      activity: "queued",
+      nonIdle: true,
+      lastActivityAt: deadline - 120_000,
+      stoppedAt: deadline - 120_000,
+      pendingMessages: [first],
+      metadata: { crashRecoveryRestartResumeMode: "pending_only" },
+    });
+    const start = spyOn(launcher, "startRuntimeSession").mockResolvedValue();
+    try {
+      await dispatcher.handlePromptImmediate("main", {
+        ...restartWake({
+          restartEpoch,
+          reason: "update",
+          sessionKey: SESSION_KEY,
+          plannedUpdate: true,
+          mode: "pending_only",
+        }),
+        _agentId: "main",
+      });
+      // Admitted short of the deadline: its own start keeps it even after the deadline passed.
+      expect(clock).toBe(deadline + 1);
+      expect(start).toHaveBeenCalledTimes(1);
+      const launched = start.mock.calls[0]![0].stashedMessages.get("main") ?? [];
+      expect(launched.map((m) => m.pendingId)).toEqual([first.pendingId]);
+      expect(expired).toEqual([]);
+      // That start finds no credential: a new wait. The clock decides; nothing renews four hours.
+      const stash = new Map([["main", launched.map((m) => ({ ...m }))]]);
+      sessionLauncher.holdStartForRuntimeCredential(
+        {
+          sessionName: "main",
+          prompt: { prompt: "start" },
+          stashedMessages: stash,
+          holdForRuntimeCredential: () => {},
+        },
+        [],
+        { runtimeProvider: "claude", model: "sonnet", agentId: "main" } as never,
+        { sessionKey: SESSION_KEY, agentId: "main" },
+      );
+      const rearmed = stash.get("main")![0]!;
+      expect(rearmed.credentialAdmittedAt).toBeUndefined();
+      expect(rearmed.queuedAt).toBe(first.queuedAt);
+      expect(credentialHoldExpired(rearmed, clock)).toBe(true);
+    } finally {
+      start.mockRestore();
       dispatcher.stopPoolReclaimer();
     }
   });

@@ -793,7 +793,9 @@ async function deliverRestartEventOnce(
   let queueOnlyExpired = false;
   if (decision.publish && (snapshot?.pendingMessageCount ?? 0) > 0) {
     const queued = readRestartPendingMessages(restartEpoch, sessionKey, excludePendingIds);
-    const expired = queued.filter((message) => credentialHoldExpired(message, holdsJudgedAt));
+    const expired = queued.filter((message) =>
+      credentialHoldExpired({ ...message, credentialAdmittedAt: undefined }, holdsJudgedAt),
+    );
     if (expired.length) {
       excludePendingIds = [
         ...(excludePendingIds ?? []),
