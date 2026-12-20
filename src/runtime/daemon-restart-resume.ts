@@ -10,6 +10,7 @@ import {
   type DaemonRestartSessionSnapshotRecord,
 } from "../router/router-db.js";
 import { reconcilePausedSnapshot } from "./work-pause.js";
+import { RETAINED_REQUEST_TTL_MS } from "./retained-request-expiry.js";
 import { logger } from "../utils/logger.js";
 import type { RuntimeTurnAuthorityEnvelope } from "./delivery-queue.js";
 import type { MessageTarget, RuntimeLaunchPrompt } from "./message-types.js";
@@ -225,6 +226,8 @@ interface DaemonRestartResumePromptInput {
   evidence?: string[];
   /** For `verify_continue`: the still-active task the interrupted turn ran under. */
   taskBarrierTaskId?: string;
+  /** Instant the boot judged credential holds; the consumer reuses it. */
+  credentialHoldsJudgedAt?: number;
 }
 
 export function buildDaemonRestartResumePrompt(
@@ -262,6 +265,9 @@ export function buildDaemonRestartResumePrompt(
       ...(pendingOnly && input.plannedUpdate ? { updateCohortIds: input.updateCohortIds ?? [] } : {}),
       ...(input.plannedUpdate && input.mode === "verify_continue" ? { updateContinuation: true } : {}),
       ...(runtimeProvider ? { runtimeProvider: runtimeProvider as RuntimeProviderId } : {}),
+      ...(input.credentialHoldsJudgedAt !== undefined
+        ? { credentialHoldsJudgedAt: input.credentialHoldsJudgedAt }
+        : {}),
     },
   };
 }
@@ -413,6 +419,10 @@ export interface DaemonRestartSessionEventDeps {
   updateSessionMatches?(snapshot: DaemonRestartSessionSnapshotRecord): boolean;
   bindUpdateCohort?(snapshot: DaemonRestartSessionSnapshotRecord): string | undefined;
   judgeInterruptedAttempt?(input: { attemptId: string }): RestartAttemptVerdict;
+  /** Clock for the credential-hold judgment carried on the envelope. */
+  now?(): number;
+  /** Tell each origin chat that its held request expired. Never wakes the session. */
+  notifyExpiredHolds?(sessionName: string, expired: RuntimeUserMessage[]): void;
 }
 
 export const DAEMON_RESTART_INTERRUPTED_ATTEMPT_METADATA_KEY = "crashRecoveryAttemptId";
@@ -595,6 +605,8 @@ export type DaemonRestartSessionEventOutcome =
   | { status: "already_delivered" }
   | { status: "skipped_terminal_task" }
   | { status: "paused" }
+  /** Every queued input was a credential hold past its deadline: nothing to deliver. */
+  | { status: "skipped_expired" }
   | {
       status: "delivered" | "receipt_pending";
       deliveryKind: DaemonRestartDeliveryKind;
@@ -779,6 +791,25 @@ async function deliverRestartEventOnce(
   } else if (decision.mode !== "verify_continue" && snapshotAuthority.ok) {
     authority = snapshotAuthority.authority;
   }
+  // B26: judge credential holds once, when the boot plans the envelope. The
+  // consumer reuses this instant, so it never drops input the plan counted.
+  const holdsJudgedAt = deps.now?.() ?? Date.now();
+  let queueOnlyExpired = false;
+  if (decision.publish && (snapshot?.pendingMessageCount ?? 0) > 0) {
+    const queued = readRestartPendingMessages(restartEpoch, sessionKey, excludePendingIds);
+    const cutoff = holdsJudgedAt - RETAINED_REQUEST_TTL_MS;
+    const expired = queued.filter(
+      (message) => message.credentialHeld && message.queuedAt !== undefined && message.queuedAt <= cutoff,
+    );
+    if (expired.length) {
+      excludePendingIds = [
+        ...(excludePendingIds ?? []),
+        ...expired.flatMap((message) => (message.pendingId ? [message.pendingId] : [])),
+      ];
+      queueOnlyExpired = decision.mode === "pending_only" && expired.length === queued.length;
+      deps.notifyExpiredHolds?.(sessionName, expired);
+    }
+  }
   const runtimeProvider = snapshot?.runtimeProvider as RuntimeProviderId | undefined;
   const source = deps.resolveSource(snapshot);
   let noticePending = false;
@@ -822,6 +853,11 @@ async function deliverRestartEventOnce(
     }
     if (retryNotice) return { status: noticeDelivered ? "delivered" : "partial", deliveryKind: "notice", decision };
   }
+  if (queueOnlyExpired) {
+    // Nothing deliverable: no resume, no receipt, so lost tasks keep their own wake.
+    log.info("Restart queue held only expired credential holds; not waking the session", logContext);
+    return { status: "skipped_expired" };
+  }
   let deliveryKind: DaemonRestartDeliveryKind;
   let payload: DaemonRestartPrompt;
   if (decision.publish) {
@@ -837,6 +873,7 @@ async function deliverRestartEventOnce(
       runtimeProvider,
       evidence,
       taskBarrierTaskId: cleanString(snapshot?.metadata?.currentTaskBarrierTaskId),
+      credentialHoldsJudgedAt: holdsJudgedAt,
     });
   } else {
     deliveryKind = "notice";

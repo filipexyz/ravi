@@ -642,9 +642,11 @@ export class RuntimeSessionDispatcher {
   private takeExpiredRestartHolds(
     sessionName: string,
     saved: RuntimeUserMessage[],
+    judgedAt?: number,
   ): { expired: RuntimeUserMessage[]; fresh: RuntimeUserMessage[] } {
     if (!saved.length || isWorkPaused(sessionKeyForWork(sessionName))) return { expired: [], fresh: [] };
-    const cutoff = (this.options.now?.() ?? Date.now()) - RETAINED_REQUEST_TTL_MS;
+    // An envelope planned by the boot carries the instant it judged the holds (B26).
+    const cutoff = (judgedAt ?? this.options.now?.() ?? Date.now()) - RETAINED_REQUEST_TTL_MS;
     const expired = saved.filter(
       (message) => message.credentialHeld && message.queuedAt !== undefined && message.queuedAt <= cutoff,
     );
@@ -2753,7 +2755,7 @@ export class RuntimeSessionDispatcher {
     if (saved.some((message) => !matchesRestoredOwner(message, sessionEntry))) return null;
     // A credential hold keeps its own deadline from when the request queued,
     // not from the snapshot stop. Apply it on every restore, live or cold (B25).
-    const holds = this.takeExpiredRestartHolds(sessionName, saved);
+    const holds = this.takeExpiredRestartHolds(sessionName, saved, restartResume.credentialHoldsJudgedAt);
     if (holds.expired.length) {
       saved.splice(0, saved.length, ...saved.filter((message) => !holds.expired.includes(message)));
       if (holds.fresh.length)

@@ -135,6 +135,11 @@ export interface DaemonRestartResumePromptMetadata {
   /** Pending-only update. These ids share the prior safe input turn. */
   updateCohortIds?: string[];
   /**
+   * When the boot judged credential holds for this envelope. The consumer applies the
+   * same instant, so the plan and the dispatcher agree on which held inputs expired.
+   */
+  credentialHoldsJudgedAt?: number;
+  /**
    * Last-used / live provider captured on the restart snapshot. Resume selection
    * treats this as a last-used hint, not a launch override.
    */

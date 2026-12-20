@@ -29,6 +29,9 @@ import { getMainSession, getUnexpiredSession, getSession, getSessionByName } fro
 import type { MessageTarget } from "./message-types.js";
 import { hasOpenTurnApprovalForSession } from "../approval/store.js";
 import { deliverDaemonRestartSessionEvent, normalizeRestartResumeSource } from "./daemon-restart-resume.js";
+import { notifyRetainedRequestExpired } from "./retained-request-expiry.js";
+import type { RuntimeUserMessage } from "./host-session.js";
+import { nats } from "../nats.js";
 import {
   type RuntimeTurnAttemptRecord,
   getRuntimeBootEpoch,
@@ -119,6 +122,7 @@ export async function recoverDaemonRestart(input: {
   }
 
   const now = input.now ?? Date.now;
+  const notifiedExpiredHolds = new Set<string>();
   const refusals = new WeakSet<PendingRestartAck>();
   function observeAcceptance(ack: PendingRestartAck | undefined) {
     if (!ack || ack.awaitingConfirmationSince == null) return;
@@ -907,14 +911,10 @@ export async function recoverDaemonRestart(input: {
           const meta = payload._daemonRestartResume;
           if (!meta || !agentId) throw Object.assign(new Error("Missing restart destination"), { mayHaveRun: false });
           meta.destinationAgentId = agentId;
-          if (publication?.separateNotice) {
-            // Its stable ID makes a retry safe; the snapshot records it.
-            await publishSessionPrompt(name, payload, { messageId: publication.messageId, repeatable: true });
-            return;
-          }
           if (!plannedUpdate && snapshot) {
-            // A separate notice can wait in transport. Recheck the destination
-            // before reserving each further ordinary publication (B19).
+            // Recheck the destination before every ordinary submission, including a
+            // retried separate notice: the session can expire or move while an
+            // earlier publication waits in transport (B19).
             const live = getUnexpiredSession(key);
             if (!live || live.agentId !== agentId || live.name !== name || resolveRestartSessionKey(name) !== key) {
               log.info("Skipping ordinary restart publication for a stale destination", {
@@ -928,6 +928,11 @@ export async function recoverDaemonRestart(input: {
               });
               throw Object.assign(new Error("Restart destination is no longer valid"), { mayHaveRun: false });
             }
+          }
+          if (publication?.separateNotice) {
+            // Its stable ID makes a retry safe; the snapshot records it.
+            await publishSessionPrompt(name, payload, { messageId: publication.messageId, repeatable: true });
+            return;
           }
           if (!plannedUpdate || options.deferredQueue) {
             const pending: PendingRestartAck = {
@@ -962,6 +967,8 @@ export async function recoverDaemonRestart(input: {
               : undefined;
           await publishSessionPrompt(name, payload, reservation ? { ...delivery, onAck: onPublicationAck } : delivery);
         },
+        now,
+        notifyExpiredHolds,
         isTerminalTaskSession: shouldSkipRestartResumeForTerminalTaskSession,
         resolveSource: resolveRestartResumeSource,
         updateSessionMatches,
@@ -991,6 +998,28 @@ export async function recoverDaemonRestart(input: {
       if (outcome.mayHaveRun) unconfirmed.add(key);
     }
     return outcome.status === "delivered" || outcome.status === "receipt_pending";
+  }
+
+  /** One notice per held receipt and origin chat in this boot (B26). */
+  function notifyExpiredHolds(sessionName: string, expired: RuntimeUserMessage[]): void {
+    const chats = new Set<string>();
+    for (const message of expired) {
+      const receipt = message.pendingId;
+      if (receipt && notifiedExpiredHolds.has(receipt)) continue;
+      if (receipt) notifiedExpiredHolds.add(receipt);
+      const prompt = message.launchPrompt ?? { prompt: message.message.content };
+      const chat = prompt.source
+        ? [prompt.source.channel, prompt.source.accountId, prompt.source.chatId, prompt.source.threadId ?? ""].join(":")
+        : undefined;
+      if (chat && chats.has(chat)) continue;
+      if (chat) chats.add(chat);
+      void notifyRetainedRequestExpired((topic, payload) => nats.emit(topic, payload), {
+        sessionName,
+        prompt,
+        receipt: receipt ?? "credential-hold",
+        cause: "credential",
+      }).catch((error) => log.error("Failed to notify an expired credential hold on restart", { sessionName, error }));
+    }
   }
 
   function resolveRestartResumeSource(snapshot?: DaemonRestartSessionSnapshotRecord): MessageTarget | undefined {

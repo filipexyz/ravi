@@ -6,6 +6,7 @@ import { dbCreateTask, dbDispatchTask, dbCompleteTask, dbGetTask } from "../task
 import { spawn, sleep, sleepSync } from "bun";
 import { recoverDaemonRestart } from "./restart-boot.js";
 import { recordSessionEvent } from "../session-trace/session-trace-db.js";
+import { nats } from "../nats.js";
 import { consumeRestartIntent, withRestartReasonLock, writeRestartIntent } from "./restart-checkpoint.js";
 import { spawnSync } from "node:child_process";
 import {
@@ -1321,7 +1322,7 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
           const s = scenario({
             ordinaryResume: true,
             task: true,
-            onPublish: async (name, _id, payload) => {
+            onPublish: async (name, _id, payload, confirm) => {
               if (name !== sessionName) return;
               const m = payload?._daemonRestartResume;
               calls.push(payload?._backgroundTask ? "task" : m?.noticeOnly ? "notice" : "queue");
@@ -1330,6 +1331,13 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
                 getDb()
                   .query("UPDATE sessions SET ephemeral=1,expires_at=? WHERE session_key=?")
                   .run(Date.now(), sessionKey);
+              // The transport accepts the queue, then the session expires before the consumer runs.
+              if (mode === "expireAfterQueue" && m && !m.noticeOnly && !payload?._backgroundTask) {
+                confirm?.();
+                getDb()
+                  .query("UPDATE sessions SET ephemeral=1,expires_at=? WHERE session_key=?")
+                  .run(Date.now(), sessionKey);
+              }
             },
           });
           dbUpsertDaemonRestartEpoch({ restartEpoch: "new-1", reason: "manual" });
@@ -1352,10 +1360,6 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
             },
           });
           await s.boot("other");
-          if (mode === "expireAfterQueue")
-            getDb()
-              .query("UPDATE sessions SET ephemeral=1,expires_at=? WHERE session_key=?")
-              .run(Date.now(), sessionKey);
           const queueAcks = dbListPendingRestartAcks().filter(
             (ack) => ack.sessionKey === sessionKey && ack.restartEpoch === "new-1",
           );
@@ -1376,6 +1380,131 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
               ? []
               : [{ owner: sessionKey, id: "lost", epoch: "new-1", reason: "reported_by_restart_turn" }],
           );
+        },
+      );
+
+      it.each(["stable", "rename", "reuse", "agent"] as const)(
+        "never retries a separate loop notice at a stale address after the queue ACK (B19, %s)",
+        async (mode) => {
+          const calls: string[] = [];
+          let notices = 0;
+          getOrCreateSession("agent:dev:test:other", "dev", state, { name: "other" });
+          const s = scenario({
+            ordinaryResume: true,
+            onPublish: async (name, id, payload, confirm) => {
+              const m = payload?._daemonRestartResume;
+              if (!m || payload?._backgroundTask || name === "other") return;
+              calls.push(`${name}/${m.noticeOnly ? "notice" : "queue"}/${id ?? "-"}`);
+              // The first notice is refused before reaching the transport.
+              if (m.noticeOnly && ++notices === 1)
+                throw Object.assign(new Error("fixture notice refused"), { mayHaveRun: false });
+              if (!m.noticeOnly) {
+                // The operator renames the session while the queue waits for its ACK.
+                if (mode === "rename" || mode === "reuse") renameSessionName(sessionKey, "renamed");
+                if (mode === "reuse") getOrCreateSession(peerKey, "dev", state, { name: sessionName });
+                if (mode === "agent")
+                  getDb().query("UPDATE sessions SET agent_id='main' WHERE session_key=?").run(sessionKey);
+                confirm?.();
+              }
+            },
+          });
+          dbUpsertDaemonRestartEpoch({ restartEpoch: "new-1", reason: "manual" });
+          dbRecordDaemonRestartSessionSnapshot({
+            restartEpoch: "new-1",
+            sessionKey,
+            sessionName,
+            agentId: "dev",
+            activity: "active",
+            nonIdle: true,
+            stoppedAt: s.now,
+            lastActivityAt: s.now,
+            pendingMessages: [createQueuedRuntimeUserMessage({ prompt: "queued successor" })],
+            metadata: {
+              live: true,
+              turnActive: true,
+              crashRecoveryAttemptId: s.f.attemptId,
+              crashRecoveryRestartResumeMode: "pending_only",
+              crashRecoveryReplaySafety: { replayable: false, startedTool: true },
+            },
+          });
+          await s.boot("other");
+          const noticeCalls = calls.filter((c) => c.includes("/notice/"));
+          expect(calls.filter((c) => c.includes("/queue/"))).toHaveLength(1);
+          if (mode === "stable") {
+            // Only the notice is repeated, at the same address and with the same ID.
+            expect(noticeCalls).toHaveLength(2);
+            expect(noticeCalls[1]).toBe(noticeCalls[0]);
+          } else {
+            expect(noticeCalls).toEqual([expect.stringMatching(new RegExp(`^${sessionName}/notice/`))]);
+            expect(
+              dbGetDaemonRestartSessionSnapshot("new-1", sessionKey)?.metadata?.loopNoticeDeliveredFor,
+            ).toBeUndefined();
+          }
+        },
+      );
+
+      it.each(["onlyExpired", "boundary", "withSuccessor"] as const)(
+        "keeps the native task wake when the restored queue held only expired credential holds (B26, %s)",
+        async (mode) => {
+          const calls: string[] = [];
+          const expired: Array<Record<string, unknown>> = [];
+          const emit = spyOn(nats, "emit").mockImplementation(async (topic, data) => {
+            if (topic.endsWith(".runtime") && (data as { type?: string }).type === "dispatch.resume_expired")
+              expired.push(data as Record<string, unknown>);
+          });
+          try {
+            getOrCreateSession("agent:dev:test:other", "dev", state, { name: "other" });
+            const s = scenario({
+              task: true,
+              onPublish: async (name, _id, payload) => {
+                if (name !== sessionName) return;
+                calls.push(payload?._backgroundTask ? "task" : "queue");
+              },
+            });
+            // Held for a credential: four hours (one more millisecond outside the boundary case) before the boot.
+            const held = {
+              ...createQueuedRuntimeUserMessage({
+                prompt: "held for a credential",
+                source: { channel: "slack", accountId: "a", chatId: "C0HELD" },
+              }),
+              credentialHeld: true as const,
+              queuedAt: s.now - 4 * 60 * 60_000 - (mode === "boundary" ? 0 : 1),
+            };
+            const successor = createQueuedRuntimeUserMessage({ prompt: "valid successor" });
+            dbUpsertDaemonRestartEpoch({ restartEpoch: "new-1", reason: "manual" });
+            dbRecordDaemonRestartSessionSnapshot({
+              restartEpoch: "new-1",
+              sessionKey,
+              sessionName,
+              agentId: "dev",
+              activity: "queued",
+              nonIdle: true,
+              stoppedAt: s.now,
+              lastActivityAt: s.now,
+              pendingMessages: mode === "withSuccessor" ? [held, successor] : [held],
+              metadata: { crashRecoveryRestartResumeMode: "pending_only" },
+            });
+            await s.boot("other");
+            await s.tick();
+            const delivered = s.f.messages.map((m) => m.message.content);
+            expect(delivered).not.toContainEqual(expect.stringContaining("held for a credential"));
+            expect(expired).toEqual([expect.objectContaining({ receipt: held.pendingId, cause: "credential" })]);
+            if (mode === "withSuccessor") {
+              // Only the valid successor wakes the session and it reports the task.
+              expect(calls.filter((c) => c === "queue")).toHaveLength(1);
+              expect(delivered).toContainEqual(expect.stringContaining("valid successor"));
+              expect(reports()).toEqual([
+                { owner: sessionKey, id: "lost", epoch: "new-1", reason: "reported_by_restart_turn" },
+              ]);
+            } else {
+              // No resume turn and no receipt: the lost task keeps its own wake.
+              expect(calls).toEqual(["task"]);
+              expect(dbHasDaemonRestartResumeDelivery("new-1", sessionKey)).toBe(false);
+              expect(reports()).toEqual([{ owner: sessionKey, id: "lost", epoch: "new-1", reason: "daemon_restart" }]);
+            }
+          } finally {
+            emit.mockRestore();
+          }
         },
       );
 
