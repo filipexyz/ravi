@@ -111,10 +111,10 @@ async function endTurn(runner: InstanceType<typeof CronRunner>, jobId: string, t
   return run;
 }
 
-function createDispatcher(): RuntimeSessionDispatcherType {
+function createDispatcher(maxConcurrentSessions = 10): RuntimeSessionDispatcherType {
   return new RuntimeSessionDispatcher({
     instanceId: "test",
-    maxConcurrentSessions: 10,
+    maxConcurrentSessions,
     interactiveReservedSessions: 0,
     isRuntimeCredentialAvailable: async () => true,
     safeEmit: async () => {},
@@ -1104,6 +1104,9 @@ describe("admission follows execution identity through asynchronous boundaries",
     "live",
     "pruned",
     "old",
+    "old-pending",
+    "old-launch",
+    "proven-pending",
     "old-lane",
     "old-plan",
     "proven-lane",
@@ -1114,8 +1117,10 @@ describe("admission follows execution identity through asynchronous boundaries",
     const legacy = stage.startsWith("old");
     const closeInLane = stage.endsWith("-lane");
     const closeInPlan = stage.endsWith("-plan");
-    const title =
-      closeInLane || closeInPlan
+    const forceWait = stage.endsWith("-pending") || stage === "old-launch";
+    const title = forceWait
+      ? "N1 pool wake outside the release lane, " + stage
+      : closeInLane || closeInPlan
         ? "B4 closes during release with " + stage
         : stage === "old"
           ? "N11 records an unproven pre-update hold after reopen without accepting it"
@@ -1126,12 +1131,12 @@ describe("admission follows execution identity through asynchronous boundaries",
               : "releases an ordinary inherited contact once through the subscription after pause during " + stage;
     it(title, async () => {
       const run = fixture("ordinary-hold-" + stage, true);
-      if (!closeInLane && !closeInPlan) await closeChildRun(run, null);
+      if (!forceWait && !closeInLane && !closeInPlan) await closeChildRun(run, null);
       const key = run.childSessionKey;
       const name = run.childSessionName;
-      const dispatcher = createDispatcher();
+      const dispatcher = createDispatcher(forceWait || stage === "capacity" ? 1 : undefined);
       const { RuntimePromptSubscription } = await import("../runtime/prompt-subscription.js");
-      const { applyWorkControl } = await import("../runtime/work-pause.js");
+      const { applyWorkControl, ReleasedContactRejected } = await import("../runtime/work-pause.js");
       const { createRuntimeMessageGenerator } = await import("../runtime/delivery-queue.js");
       const { getDb, closeRouterDb } = await import("../router/router-db.js");
       const { closeSessionStore } = await import("../router/sessions.js");
@@ -1236,25 +1241,18 @@ describe("admission follows execution identity through asynchronous boundaries",
       );
       expect(held()).toEqual({ state: "waiting", task: "ordinary-task", restart: null });
       const pool = dispatcher as unknown as {
+        releaseRuntimeSessionStartReservation(name: string): void;
         reserveRuntimeSessionStart(name: string, prompt: Prompt): Promise<boolean>;
       };
       const reserve = pool.reserveRuntimeSessionStart.bind(pool);
-      if (stage === "reservation" || stage === "capacity") {
-        const { RuntimeStartCapacityError } = await import("../runtime/start-admission.js");
+      if (stage === "capacity") {
+        // Real pool pressure rejects to the durable row, never a detached start.
+        dispatcher.startReservations.add("occupant");
+        starts.mockImplementationOnce(realStart);
+      }
+      if (stage === "reservation") {
         starts.mockImplementationOnce(realStart);
         spyOn(pool, "reserveRuntimeSessionStart").mockImplementationOnce(async (...args) => {
-          if (stage === "capacity")
-            throw new RuntimeStartCapacityError({
-              lane: "interactive",
-              reason: "concurrency_limit",
-              active: 1,
-              reserved: 0,
-              max: 1,
-              backgroundLimit: 0,
-              queuePosition: null,
-              occupants: [],
-              largestConsumer: null,
-            });
           const acquired = await reserve(...args);
           getDb().query("DELETE FROM automation_child_runs WHERE id=?").run(run.id);
           return acquired;
@@ -1275,7 +1273,80 @@ describe("admission follows execution identity through asynchronous boundaries",
           return undefined;
         });
       }
-      if (closeInLane) {
+      if (forceWait) {
+        // Simulate a pre-existing waiter. Production admission no longer
+        // creates one. Keep the real promise chain from the lane to launch.
+        const launcher = await import("../runtime/session-launcher.js");
+        const launch = launcher.startRuntimeSession;
+        const launchSpy = spyOn(launcher, "startRuntimeSession").mockImplementation(async (options) => {
+          if (stage === "old-launch") {
+            await closeChildRun(run, null);
+            return launch(options);
+          }
+          dispatcher.streamingSessions.set(name, live);
+          live.pendingMessages.push(createQueuedRuntimeUserMessage(options.prompt));
+        });
+        dispatcher.startReservations.add("occupant");
+        let parked!: () => void;
+        const queued = new Promise<void>((resolve) => {
+          parked = resolve;
+        });
+        spyOn(pool, "reserveRuntimeSessionStart").mockImplementationOnce(
+          (target, prompt) =>
+            new Promise<boolean>((resolve, reject) => {
+              dispatcher.pendingStarts.push({ sessionName: target, prompt, resolve: () => resolve(true), reject });
+              parked();
+            }),
+        );
+        let refusal: unknown;
+        starts.mockImplementationOnce(async (...args) => {
+          try {
+            await realStart(...args);
+          } catch (error) {
+            refusal = error;
+            throw error;
+          }
+        });
+        const releasing = drain();
+        await Promise.race([queued, releasing]);
+        expect(dispatcher.pendingStarts.map((item) => item.sessionName)).toEqual([name]);
+        expect(dispatcher.pendingStartSessions.has(name)).toBe(true);
+        expect(held()).toMatchObject({ state: "claimed" });
+        expect(launchSpy).not.toHaveBeenCalled();
+        const next = mock(() => {});
+        if (legacy) {
+          dispatcher.pendingStarts.push({
+            sessionName: "other-owner",
+            prompt: { prompt: "other" },
+            lane: "background",
+            resolve: next,
+            reject: (error) => {
+              throw error;
+            },
+          });
+        }
+        if (stage !== "old-launch") await closeChildRun(run, null);
+        // The pool wakes the waiter from outside the drain. Its continuation
+        // still belongs to the original caller until the reservation settles.
+        pool.releaseRuntimeSessionStartReservation("occupant");
+        await releasing;
+        expect(dispatcher.pendingStarts).toHaveLength(0);
+        expect(dispatcher.pendingStartSessions.has(name)).toBe(false);
+        expect(dispatcher.startingSessions.has(name)).toBe(false);
+        expect(dispatcher.startReservations.has(name)).toBe(false);
+        if (legacy) {
+          expect(next).toHaveBeenCalledTimes(1);
+          expect([...dispatcher.startReservations]).toEqual(["other-owner"]);
+          pool.releaseRuntimeSessionStartReservation("other-owner");
+        }
+        expect(dispatcher.startReservations.size).toBe(0);
+        expect(launchSpy).toHaveBeenCalledTimes(stage === "old-pending" ? 0 : 1);
+        if (legacy) {
+          expect(refusal).toBeInstanceOf(ReleasedContactRejected);
+          expect(dispatcher.streamingSessions.has(name)).toBe(false);
+          expect(held()).toMatchObject({ state: "recorded" });
+        } else expect(refusal).toBeUndefined();
+      } else if (closeInLane) {
         // Selection happens synchronously. The prior lane item closes the
         // producer after selection and before this release can claim the row.
         const prior = sub.runInSessionLane(name, async () => {
@@ -1296,7 +1367,7 @@ describe("admission follows execution identity through asynchronous boundaries",
         await dispatch();
         expect(events).toEqual(["ack", "ack"]);
         expect(receipts).toHaveLength(1);
-        expect(starts).toHaveBeenCalledTimes(stage === "reservation" ? 1 : 0);
+        expect(starts).toHaveBeenCalledTimes(stage === "reservation" || forceWait ? 1 : 0);
         expect(dispatcher.startReservations.has(name)).toBe(false);
         expect(live.pendingMessages).toHaveLength(0);
         expect(dispatcher.stashedMessages.get(name) ?? []).toEqual([]);
@@ -1308,6 +1379,9 @@ describe("admission follows execution identity through asynchronous boundaries",
         expect(held()).toEqual({ state: "waiting", task: "ordinary-task", restart: null });
         expect(dispatcher.startReservations.has(name)).toBe(false);
         expect(live.pendingMessages).toHaveLength(0);
+        expect(dispatcher.pendingStarts).toHaveLength(0);
+        expect(dispatcher.pendingStartSessions.has(name)).toBe(false);
+        pool.releaseRuntimeSessionStartReservation("occupant");
         starts.mockClear();
         await drain();
       }
