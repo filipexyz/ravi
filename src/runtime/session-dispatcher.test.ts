@@ -8143,77 +8143,108 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
       });
     });
 
-  for (const [label, offset, expires] of [
-    ["one minute before", -60_000, false],
-    ["exactly at", 0, true],
-    ["one minute after", 60_000, true],
-  ] as const)
-    it(`B25 applies the credential deadline ${label} the limit when a planned update restores a held input into a live runtime`, async () => {
+  // N9: fixed clock. Each case restores into a live runtime opened by another request of the same owner.
+  const B25_CASES = [
+    { label: "1 ms past the limit", offset: -1, expires: true, judged: false },
+    { label: "exactly at the limit", offset: 0, expires: true, judged: false },
+    { label: "1 ms short of the limit", offset: 1, expires: false, judged: false },
+    { label: "at the limit judged by the boot", offset: 0, expires: true, judged: true },
+    {
+      label: "short of the limit at the boot, past it on arrival",
+      offset: 1,
+      expires: false,
+      judged: true,
+      arriveLate: true,
+    },
+    { label: "an old input that was never held", offset: -60_000, expires: false, judged: false, plain: true },
+    { label: "only the held input", offset: -60_000, expires: true, judged: false, alone: true },
+    { label: "a redelivered envelope", offset: -60_000, expires: true, judged: false, twice: true },
+  ] as const;
+  for (const c of B25_CASES)
+    it(`B25 applies the credential deadline (${c.label}) when a planned update restores a held input into a live runtime`, async () => {
       await withTaskSession("ravi-cred-live-", async ({ sessionName }) => {
         const sessionKey = `agent:main:test:${sessionName}`;
         const restartEpoch = "credential-live";
-        const now = Date.now();
-        // The snapshot is two minutes old; the held request queued four hours (plus offset) ago.
-        const stoppedAt = now - 2 * 60_000;
-        dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: stoppedAt });
-        const held = {
-          ...createQueuedRuntimeUserMessage({
-            prompt: "held for a credential",
-            source: { channel: "slack", accountId: "a", chatId: "C0HELD" },
-          }),
-          credentialHeld: true as const,
-          queuedAt: now - 4 * 60 * 60_000 - offset,
-        };
-        const newer = createQueuedRuntimeUserMessage({ prompt: "newer input" });
-        dbRecordDaemonRestartSessionSnapshot({
-          restartEpoch,
-          sessionKey,
-          sessionName,
-          activity: "queued",
-          nonIdle: true,
-          lastActivityAt: stoppedAt,
-          stoppedAt,
-          pendingMessages: [held, newer],
-          metadata: { crashRecoveryRestartResumeMode: "pending_only" },
-        });
-        dbSavePendingRestartAck({
-          restartEpoch,
-          sessionKey,
-          sessionName,
-          agentId: "main",
-          bootStartedAt: now,
-          deliveryKind: "resume",
-          decisionReason: "pending_only",
-          deliveredAt: 0,
-          orphan: false,
-          awaitingConfirmationSince: now,
-        });
-        const payload = buildDaemonRestartResumePrompt({
-          restartEpoch,
-          reason: "test",
-          sessionKey,
-          plannedUpdate: true,
-          mode: "pending_only",
-        });
-        if (!payload?._daemonRestartResume) throw new Error("pending-only payload unexpectedly missing");
-        payload._daemonRestartResume.reservationOwner = "main";
-        const expired: unknown[] = [];
-        spyOn(nats, "emit").mockImplementation(async (topic, data) => {
-          if (topic.endsWith(".runtime") && (data as { type?: string }).type === "dispatch.resume_expired")
-            expired.push(data);
-        });
-        const dispatcher = createDispatcher();
-        // Another request of the same owner already opened the runtime.
-        const live = createTaskBoundSession({ turnActive: false, sessionKey });
-        dispatcher.streamingSessions.set(sessionName, live);
-        await dispatcher.handlePromptImmediate(sessionName, { ...payload, _agentId: "main" });
-        await Promise.resolve();
-        expect(live.pendingMessages.map((m) => m.pendingId)).toEqual(
-          expires ? [newer.pendingId] : [held.pendingId, newer.pendingId],
-        );
-        expect(expired).toEqual(
-          expires ? [expect.objectContaining({ receipt: held.pendingId, cause: "credential" })] : [],
-        );
+        const now = 1_800_000_000_000;
+        setSystemTime(new Date(now));
+        try {
+          // The snapshot is two minutes old; the held request queued four hours (minus offset) ago.
+          const stoppedAt = now - 2 * 60_000;
+          dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: stoppedAt });
+          const queuedAt = now - 4 * 60 * 60_000 + c.offset;
+          const held = {
+            ...createQueuedRuntimeUserMessage({
+              prompt: "held for a credential",
+              source: { channel: "slack", accountId: "a", chatId: "C0HELD" },
+            }),
+            queuedAt,
+            ...("plain" in c ? {} : { credentialHeld: true as const }),
+          };
+          const newer = createQueuedRuntimeUserMessage({ prompt: "newer input" });
+          dbRecordDaemonRestartSessionSnapshot({
+            restartEpoch,
+            sessionKey,
+            sessionName,
+            activity: "queued",
+            nonIdle: true,
+            lastActivityAt: stoppedAt,
+            stoppedAt,
+            pendingMessages: "alone" in c ? [held] : [held, newer],
+            metadata: { crashRecoveryRestartResumeMode: "pending_only" },
+          });
+          dbSavePendingRestartAck({
+            restartEpoch,
+            sessionKey,
+            sessionName,
+            agentId: "main",
+            bootStartedAt: now,
+            deliveryKind: "resume",
+            decisionReason: "pending_only",
+            deliveredAt: 0,
+            orphan: false,
+            awaitingConfirmationSince: now,
+          });
+          const payload = buildDaemonRestartResumePrompt({
+            restartEpoch,
+            reason: "test",
+            sessionKey,
+            plannedUpdate: true,
+            mode: "pending_only",
+            ...(c.judged ? { credentialHoldsJudgedAt: now } : {}),
+          });
+          if (!payload?._daemonRestartResume) throw new Error("pending-only payload unexpectedly missing");
+          payload._daemonRestartResume.reservationOwner = "main";
+          const expired: unknown[] = [];
+          spyOn(nats, "emit").mockImplementation(async (topic, data) => {
+            if (topic.endsWith(".runtime") && (data as { type?: string }).type === "dispatch.resume_expired")
+              expired.push(data);
+          });
+          let clock = now;
+          // The envelope reaches the dispatcher two seconds after the boot judged it.
+          if ("arriveLate" in c) clock = now + 2_000;
+          const dispatcher = createDispatcher(10, 0, crashRecoveryStub, { now: () => clock });
+          const live = createTaskBoundSession({ turnActive: false, sessionKey });
+          dispatcher.streamingSessions.set(sessionName, live);
+          await dispatcher.handlePromptImmediate(sessionName, { ...payload, _agentId: "main" });
+          if ("twice" in c) {
+            const again = dispatcher as unknown as {
+              prepareDaemonRestartResumePrompt(
+                name: string,
+                prompt: typeof payload,
+                entry: ReturnType<typeof getSessionByName>,
+              ): unknown;
+            };
+            again.prepareDaemonRestartResumePrompt(sessionName, payload, getSessionByName(sessionName));
+          }
+          await Promise.resolve();
+          const kept = "alone" in c ? [] : [newer.pendingId];
+          expect(live.pendingMessages.map((m) => m.pendingId)).toEqual(c.expires ? kept : [held.pendingId, ...kept]);
+          expect(expired).toEqual(
+            c.expires ? [expect.objectContaining({ receipt: held.pendingId, cause: "credential" })] : [],
+          );
+        } finally {
+          setSystemTime();
+        }
       });
     });
 
