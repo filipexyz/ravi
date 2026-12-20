@@ -52,6 +52,7 @@ import type { RuntimeHostStreamingSession } from "./host-session.js";
 import type { RuntimeRecoveryExhaustedAlertInput } from "./runtime-recovery-alert.js";
 import type { PendingRuntimeSessionStart } from "./session-launcher.js";
 import * as launcherModule from "./session-launcher.js";
+import { recordSessionEvent } from "../session-trace/session-trace-db.js";
 import {
   deleteSession,
   getOrCreateSession,
@@ -8144,33 +8145,14 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
       });
     });
 
-  // N9: fixed clock. Each case restores into a live runtime opened by another request of the same owner.
+  // N9: fixed clock. The deadline is the clock's, never a planned instant (FU-7).
   const B25_CASES = [
-    { label: "1 ms past the limit", offset: -1, expires: true, judged: false },
-    { label: "exactly at the limit", offset: 0, expires: true, judged: false },
-    { label: "1 ms short of the limit", offset: 1, expires: false, judged: false },
-    { label: "at the limit judged by the boot", offset: 0, expires: true, judged: true },
-    {
-      label: "short of the limit at the boot, past it on arrival",
-      offset: 1,
-      expires: false,
-      judged: true,
-      arriveLate: true,
-    },
-    { label: "an old input that was never held", offset: -60_000, expires: false, judged: false, plain: true },
-    { label: "only the held input", offset: -60_000, expires: true, judged: false, alone: true },
-    { label: "a redelivered envelope", offset: -60_000, expires: true, judged: false, twice: true },
-    // The stored atom carries a judgment from an earlier restart: this envelope's instant decides (N2).
-    {
-      label: "a stale judgment stored by an earlier restart",
-      offset: -60_000,
-      expires: true,
-      judged: true,
-      stale: true,
-    },
-    // A judgment older than the restart window never stands in for more than an hour (FU-7):
-    // judged two hours back, a hold 61 minutes past its deadline is still expired.
-    { label: "a boot judgment older than an hour", offset: -3_660_000, expires: true, judged: true, ancient: true },
+    { label: "1 ms past the limit", offset: -1, expires: true },
+    { label: "exactly at the limit", offset: 0, expires: true },
+    { label: "1 ms short of the limit", offset: 1, expires: false },
+    { label: "an old input that was never held", offset: -60_000, expires: false, plain: true },
+    { label: "only the held input", offset: -60_000, expires: true, alone: true },
+    { label: "a redelivered envelope", offset: -60_000, expires: true, twice: true },
   ] as const;
   for (const c of B25_CASES)
     it(`B25 applies the credential deadline (${c.label}) when a planned update restores a held input into a live runtime`, async () => {
@@ -8180,19 +8162,15 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
         const now = 1_800_000_000_000;
         setSystemTime(new Date(now));
         try {
-          // The snapshot is two minutes old; the held request queued four hours (minus offset) ago.
           const stoppedAt = now - 2 * 60_000;
           dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: stoppedAt });
-          const queuedAt = now - 4 * 60 * 60_000 + c.offset;
           const held = {
             ...createQueuedRuntimeUserMessage({
               prompt: "held for a credential",
               source: { channel: "slack", accountId: "a", chatId: "C0HELD" },
             }),
-            queuedAt,
+            queuedAt: now - 4 * 60 * 60_000 + c.offset,
             ...("plain" in c ? {} : { credentialHeld: true as const }),
-            // An earlier restart's judgment would keep it alive if it were trusted.
-            ...("stale" in c ? { credentialJudgedAt: now - 3 * 60 * 60_000 } : {}),
           };
           const newer = createQueuedRuntimeUserMessage({ prompt: "newer input" });
           dbRecordDaemonRestartSessionSnapshot({
@@ -8224,7 +8202,6 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
             sessionKey,
             plannedUpdate: true,
             mode: "pending_only",
-            ...(c.judged ? { credentialHoldsJudgedAt: "ancient" in c ? now - 2 * 60 * 60_000 : now } : {}),
           });
           if (!payload?._daemonRestartResume) throw new Error("pending-only payload unexpectedly missing");
           payload._daemonRestartResume.reservationOwner = "main";
@@ -8236,10 +8213,7 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
             const emitId = String((data as { _emitId?: unknown })._emitId ?? "");
             if (topic.endsWith(".response") && emitId.startsWith("credential-expired:")) responses.push(emitId);
           });
-          let clock = now;
-          // The envelope reaches the dispatcher two seconds after the boot judged it.
-          if ("arriveLate" in c) clock = now + 2_000;
-          const dispatcher = createDispatcher(10, 0, crashRecoveryStub, { now: () => clock });
+          const dispatcher = createDispatcher(10, 0, crashRecoveryStub, { now: () => now });
           const live = createTaskBoundSession({ turnActive: false, sessionKey });
           dispatcher.streamingSessions.set(sessionName, live);
           await dispatcher.handlePromptImmediate(sessionName, { ...payload, _agentId: "main" });
@@ -8252,7 +8226,6 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
           expect(expired).toEqual(
             c.expires ? [expect.objectContaining({ receipt: held.pendingId, cause: "credential" })] : [],
           );
-          // One notice to the person; a never-held input is not a credential hold.
           expect(responses).toEqual(c.expires ? [`credential-expired:${held.pendingId}`] : []);
         } finally {
           setSystemTime();
@@ -8260,30 +8233,48 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
       });
     });
 
-  for (const judged of [true, false])
-    it(`B26 ${judged ? "keeps" : "drops"} a restored credential hold across a cold start ${judged ? "with" : "without"} the boot's judged instant`, async () => {
-      await withTaskSession("ravi-cred-cold-", async ({ sessionName }) => {
+  // B26: the receipt already reported the session's lost task to the restart turn.
+  // When nothing the turn carried survives, the task gets its native wake, exactly once.
+  for (const path of ["live", "cold", "afterTaskLive", "afterTaskCold"] as const)
+    it(`B26 gives a restart's task report back once when every restored input expired (${path})`, async () => {
+      await withTaskSession("ravi-cred-release-", async ({ sessionName }) => {
         const sessionKey = `agent:main:test:${sessionName}`;
-        const restartEpoch = "credential-cold";
-        const deadline = 1_800_000_000_000;
-        // The boot judged the envelope 500 ms before the deadline; the cold start admits it after it.
-        setSystemTime(new Date(deadline + 1));
-        const launch = spyOn(launcherModule, "startRuntimeSession");
-        const expired: unknown[] = [];
-        const emit = spyOn(nats, "emit").mockImplementation(async (topic, data) => {
-          if (topic.endsWith(".runtime") && (data as { type?: string }).type === "dispatch.resume_expired")
-            expired.push(data);
-        });
+        const restartEpoch = `credential-release-${path}`;
+        const now = 1_800_000_000_000;
+        setSystemTime(new Date(now));
+        const launch = spyOn(launcherModule, "startRuntimeSession").mockResolvedValue();
+        const emit = spyOn(nats, "emit").mockImplementation(async () => {});
+        const wakes: Array<{ name: string; taskIds: unknown }> = [];
         try {
-          const stoppedAt = deadline - 2 * 60_000;
+          const afterTask = path.startsWith("afterTask");
+          const taskId = afterTask ? createRunningTask(sessionName) : undefined;
+          const stoppedAt = now - 2 * 60_000;
           dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: stoppedAt });
+          // A task the receipt reported to the restart turn.
+          recordSessionEvent({
+            sessionKey,
+            sessionName,
+            agentId: "main",
+            eventType: "background_task.lost",
+            eventGroup: "session",
+            timestamp: stoppedAt + 1,
+            payloadJson: { taskId: "lost-1", restartEpoch, reason: "reported_by_restart_turn" },
+          });
+          // Short of its deadline when the update restores it; past it when it would start.
           const held = {
             ...createQueuedRuntimeUserMessage({
               prompt: "held for a credential",
               source: { channel: "slack", accountId: "a", chatId: "C0HELD" },
+              ...(afterTask
+                ? {
+                    deliveryBarrier: "after_task" as const,
+                    deliveryBarrierSource: "explicit" as const,
+                    taskBarrierTaskId: "another-task",
+                  }
+                : {}),
             }),
             credentialHeld: true as const,
-            queuedAt: deadline - 4 * 60 * 60_000,
+            queuedAt: now - 4 * 60 * 60_000 + (afterTask ? 60_000 : -1),
           };
           dbRecordDaemonRestartSessionSnapshot({
             restartEpoch,
@@ -8294,19 +8285,19 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
             lastActivityAt: stoppedAt,
             stoppedAt,
             pendingMessages: [held],
-            metadata: { crashRecoveryRestartResumeMode: "pending_only" },
+            metadata: { crashRecoveryRestartResumeMode: "pending_only", approvalDeferredExcludeIds: [] },
           });
           dbSavePendingRestartAck({
             restartEpoch,
             sessionKey,
             sessionName,
             agentId: "main",
-            bootStartedAt: stoppedAt,
+            bootStartedAt: now,
             deliveryKind: "resume",
             decisionReason: "pending_only",
             deliveredAt: 0,
             orphan: false,
-            awaitingConfirmationSince: stoppedAt,
+            awaitingConfirmationSince: now,
           });
           const payload = buildDaemonRestartResumePrompt({
             restartEpoch,
@@ -8314,26 +8305,35 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
             sessionKey,
             plannedUpdate: true,
             mode: "pending_only",
-            ...(judged ? { credentialHoldsJudgedAt: deadline - 500 } : {}),
           });
           if (!payload?._daemonRestartResume) throw new Error("pending-only payload unexpectedly missing");
           payload._daemonRestartResume.reservationOwner = "main";
-          let launched: Array<string | undefined> | undefined;
-          launch.mockImplementation(async (options) => {
-            launched = (options.stashedMessages.get(sessionName) ?? []).map((m) => m.pendingId);
+          let clock = now;
+          const dispatcher = createDispatcher(10, 0, crashRecoveryStub, {
+            now: () => clock,
+            publishBackgroundWake: async (name, data) => {
+              wakes.push({ name, taskIds: (data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds });
+            },
           });
-          const dispatcher = createDispatcher(10, 0, crashRecoveryStub, { now: () => deadline + 1 });
+          const live = createTaskBoundSession({ turnActive: false, sessionKey, currentEffort: "xhigh" });
+          if (path === "live") dispatcher.streamingSessions.set(sessionName, live);
           await dispatcher.handlePromptImmediate(sessionName, { ...payload, _agentId: "main" });
-          await Promise.resolve();
-          if (judged) {
-            // One decision per atom: the plan kept it, so the first start keeps it too.
-            expect(launch).toHaveBeenCalledTimes(1);
-            expect(launched).toEqual([held.pendingId]);
-            expect(expired).toEqual([]);
-          } else {
-            expect(launch).not.toHaveBeenCalled();
-            expect(expired).toEqual([expect.objectContaining({ receipt: held.pendingId, cause: "credential" })]);
+          if (afterTask) {
+            // Accepted behind the task; the task outlives the held request's deadline.
+            expect(dispatcher.deferredAfterTaskStarts.get(sessionName)?.length ?? 0).toBe(1);
+            clock = now + 2 * 60_000;
+            setSystemTime(new Date(clock));
+            dbCompleteTask(taskId!, { actor: "test", agentId: "main", sessionName, message: "done" });
+            // Live release: another request opened the runtime while the task ran.
+            if (path === "afterTaskLive") dispatcher.streamingSessions.set(sessionName, live);
+            await dispatcher.startDeferredAfterTaskSessionIfDeliverable(sessionName);
           }
+          // A fresh copy of the same envelope arrives again.
+          await dispatcher.handlePromptImmediate(sessionName, { ...structuredClone(payload), _agentId: "main" });
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          expect(live.pendingMessages.map((m) => m.pendingId)).not.toContain(held.pendingId);
+          expect(launch).not.toHaveBeenCalled();
+          expect(wakes).toEqual([{ name: sessionName, taskIds: ["lost-1"] }]);
         } finally {
           launch.mockRestore();
           emit.mockRestore();

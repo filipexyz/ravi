@@ -1299,7 +1299,7 @@ describe("a session whose start finds the credential pool empty", () => {
     }
   });
 
-  it("keeps a restored credential hold the restart plan kept when a held review prunes the stash before the first start (N1)", async () => {
+  it("drops a restored credential hold past its deadline when a held review prunes the stash before the first start (N1)", async () => {
     const id = exhaustedClaudeCredential();
     const sha = "c".repeat(40);
     const binding = {
@@ -1333,71 +1333,24 @@ describe("a session whose start finds the credential pool empty", () => {
         _slackThreadLifecycle: binding,
       });
       expect(dispatcher.stashedMessages.get("main")).toHaveLength(1);
-      // Restored by a planned update: the boot judged it 500 ms ago, before its deadline.
-      // By the clock it is already 100 ms past the deadline when the stash is pruned.
+      // Restored by a planned update short of its deadline; 100 ms past it by the clock
+      // when the held review prunes the stash. The deadline is never extended.
       const now = Date.now();
       const restored = {
         ...createQueuedRuntimeUserMessage({ prompt: "restored hold", source: SOURCE }),
         credentialHeld: true as const,
         queuedAt: now - 4 * 60 * 60_000 - 100,
-        credentialJudgedAt: now - 500,
       };
       dispatcher.stashedMessages.get("main")!.push(restored);
       const start = spyOn(launcher, "startRuntimeSession").mockResolvedValue();
       resetRuntimeCredentialHealth(id);
       expect(await dispatcher.credentialWaiter.check("main")).toBe("resumed");
-      expect(expired.map((e) => e.receipt)).not.toContain(restored.pendingId);
-      expect(start).toHaveBeenCalledTimes(1);
-      expect((start.mock.calls[0]![0].stashedMessages.get("main") ?? []).map((m) => m.pendingId)).toContain(
-        restored.pendingId,
-      );
+      expect(expired.map((e) => e.receipt)).toContain(restored.pendingId);
+      for (const call of start.mock.calls)
+        expect((call[0].stashedMessages.get("main") ?? []).map((m) => m.pendingId)).not.toContain(restored.pendingId);
     } finally {
       dispatcher.stopPoolReclaimer();
     }
-  });
-
-  it("clears every held atom's restart judgment when a new credential wait is armed (FU-8, N2)", () => {
-    const owner = { sessionKey: SESSION_KEY, agentId: "main" };
-    const stamp = Date.now() - 1000;
-    const own = {
-      ...createQueuedRuntimeUserMessage({ prompt: "own", source: SOURCE }),
-      credentialHeld: true as const,
-      queuedAt: stamp - 10,
-      credentialJudgedAt: stamp,
-      restoredFor: owner,
-    };
-    const foreign = {
-      ...createQueuedRuntimeUserMessage({ prompt: "foreign", source: { ...SOURCE, chatId: "C0FOREIGN" } }),
-      credentialHeld: true as const,
-      queuedAt: stamp - 10,
-      credentialJudgedAt: stamp,
-      restoredFor: { sessionKey: "retired", agentId: "main" },
-    };
-    const stash = new Map([["main", [own, foreign]]]);
-    const armed: string[] = [];
-    launcher.holdStartForRuntimeCredential(
-      {
-        sessionName: "main",
-        prompt: { prompt: "start" },
-        stashedMessages: stash,
-        holdForRuntimeCredential: ({ sessionName }) => {
-          armed.push(sessionName);
-        },
-      },
-      [],
-      { runtimeProvider: "claude", model: "sonnet", agentId: "main" } as never,
-      owner,
-    );
-    expect(armed).toEqual(["main"]);
-    const after = stash.get("main") ?? [];
-    expect(after.map((m) => m.pendingId)).toEqual([own.pendingId, foreign.pendingId]);
-    expect(after.map((m) => m.credentialJudgedAt)).toEqual([undefined, undefined]);
-    // The foreign atom keeps its owner and deadline; only the restart judgment goes.
-    expect(after[1]).toMatchObject({
-      restoredFor: foreign.restoredFor,
-      credentialHeld: true,
-      queuedAt: foreign.queuedAt,
-    });
   });
 
   async function obsoleteReviewHold(sha: string) {

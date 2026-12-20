@@ -103,11 +103,11 @@ import {
 import { tryEnterReviewAttempt } from "../handoffs/review-attempt.js";
 import { RuntimeCredentialWaiter } from "./credential-wait.js";
 import { getReviewEndEvent } from "../session-trace/session-trace-db.js";
+import { buildRestartLostBackgroundTasksPrompt, takeRestartTaskReport } from "./restart-background-tasks.js";
 import {
   RETAINED_REQUEST_TTL_MS,
   credentialHoldExpired,
   notifyExpiredRetainedMessages,
-  validCredentialJudgment,
 } from "./retained-request-expiry.js";
 import {
   claimedRestartPendingIds,
@@ -599,7 +599,7 @@ export class RuntimeSessionDispatcher {
     const judgedNow = cutoff + RETAINED_REQUEST_TTL_MS;
     for (const message of held) {
       if (paused || removed.has(message) || !matchesRestoredOwner(message, owner)) continue;
-      // A credential hold keeps its restart plan's judgment until its first start (N1).
+      // A credential hold expires by the clock at its original deadline, never later.
       if (
         message.credentialHeld
           ? !credentialHoldExpired(message, judgedNow)
@@ -623,9 +623,8 @@ export class RuntimeSessionDispatcher {
    * A credential hold can outlive its wait: the name moves to another owner, the
    * wait is cancelled, and the name later returns to the same owner. Any later
    * admission enforces the original deadline of the current owner's held atoms
-   * before they reach a turn. An atom restored by a restart plan is judged at the
-   * plan's instant until its first start, at most one hour back from the clock.
-   * Other stashed input keeps its own rules.
+   * before they reach a turn, by the clock and never later than four hours after
+   * the request queued. Other stashed input keeps its own rules.
    */
   private expireCredentialHoldsAtAdmission(sessionName: string): RuntimeUserMessage[] {
     if (isWorkPaused(sessionKeyForWork(sessionName))) return [];
@@ -648,18 +647,56 @@ export class RuntimeSessionDispatcher {
   private takeExpiredRestartHolds(
     sessionName: string,
     saved: RuntimeUserMessage[],
-    judgedAt?: number,
   ): { expired: RuntimeUserMessage[]; fresh: RuntimeUserMessage[] } {
     if (!saved.length || isWorkPaused(sessionKeyForWork(sessionName))) return { expired: [], fresh: [] };
-    // An envelope planned by the boot carries the instant it judged the holds (B26).
-    // A stored atom's earlier judgment belongs to an earlier restart: this envelope's
-    // instant replaces it, within the same one-hour bound as admission.
     const now = this.options.now?.() ?? Date.now();
-    const expired = saved.filter((message) => credentialHoldExpired({ ...message, credentialJudgedAt: judgedAt }, now));
+    const expired = saved.filter((message) => credentialHoldExpired(message, now));
     // A redelivered restart envelope reads the same rows again: report each atom once.
     const fresh = expired.filter((message) => !message.pendingId || !this.expiredRestartHolds.has(message.pendingId));
     for (const message of fresh) if (message.pendingId) this.expiredRestartHolds.add(message.pendingId);
     return { expired, fresh };
+  }
+
+  /**
+   * Every input a restart turn carried expired before it could start. The receipt
+   * already took the session's lost-task report, so give it back to the native
+   * wake, once per restart epoch and session key (B26).
+   */
+  private releaseDroppedRestart(
+    sessionName: string,
+    restart: { restartEpoch: string; sessionKey?: string } | undefined,
+  ) {
+    const sessionKey = restart?.sessionKey ?? getSessionByName(sessionName)?.sessionKey;
+    if (!restart || !sessionKey) return;
+    let tasks: ReturnType<typeof takeRestartTaskReport>;
+    try {
+      tasks = takeRestartTaskReport({
+        sessionKey,
+        sessionName,
+        restartEpoch: restart.restartEpoch,
+        at: this.options.now?.() ?? Date.now(),
+      });
+    } catch (error) {
+      log.error("Could not give an expired restart's task report back to the native wake", { sessionName, error });
+      return;
+    }
+    if (!tasks.length) return;
+    const taskIds = tasks.map((task) => task.taskId);
+    log.warn("Restart turn expired before starting; waking the session for its lost tasks", { sessionName, taskIds });
+    void deliverBackgroundWake({
+      sessionName,
+      prompt: buildRestartLostBackgroundTasksPrompt({ tasks, reason: "o pedido retomado venceu antes de rodar" }),
+      meta: { kind: "native_task_lost", taskIds },
+      ...(this.options.publishBackgroundWake ? { publish: this.options.publishBackgroundWake } : {}),
+      onAttemptFailed: ({ error, attempt, willRetry }) =>
+        log.error("Could not wake the session for tasks of an expired restart", {
+          sessionName,
+          taskIds,
+          attempt,
+          willRetry,
+          error,
+        }),
+    });
   }
 
   private async notifyCredentialExpiry(sessionName: string, expired: RuntimeUserMessage[]): Promise<void> {
@@ -1416,11 +1453,26 @@ export class RuntimeSessionDispatcher {
         }
         if (restartMessages) {
           restartMessages = restartMessages.filter(isCurrentBootstrapInput);
+          // The task may have outlived a held request's deadline: it never starts, live or cold.
+          const releaseNow = this.options.now?.() ?? Date.now();
+          const expiredHolds = isWorkPaused(sessionKeyForWork(sessionName))
+            ? []
+            : restartMessages.filter((message) => credentialHoldExpired(message, releaseNow));
+          if (expiredHolds.length) {
+            restartMessages = restartMessages.filter((message) => !expiredHolds.includes(message));
+            const fresh = expiredHolds.filter((m) => !m.pendingId || !this.expiredRestartHolds.has(m.pendingId));
+            for (const message of fresh) if (message.pendingId) this.expiredRestartHolds.add(message.pendingId);
+            if (fresh.length)
+              void this.notifyCredentialExpiry(sessionName, fresh).catch((error) =>
+                log.error("Failed to notify an expired credential hold after a task", { sessionName, error }),
+              );
+          }
           for (const message of restartMessages) message.refreshBoundNotes?.(message);
           // An archived tail must not veto the remaining inputs.
           const refreshed = buildStashedRestartPrompt(restartMessages);
           if (!refreshed) {
             queued.shift();
+            if (expiredHolds.length) this.releaseDroppedRestart(sessionName, prompt._daemonRestartResume);
             continue;
           }
           prompt = {
@@ -2752,20 +2804,15 @@ export class RuntimeSessionDispatcher {
     if (saved.some((message) => !matchesRestoredOwner(message, sessionEntry))) return null;
     // A credential hold keeps its own deadline from when the request queued,
     // not from the snapshot stop. Apply it on every restore, live or cold (B25).
-    // Only a finite instant that is not in the future stands in for the clock.
-    const judgedAt = validCredentialJudgment(restartResume.credentialHoldsJudgedAt, this.options.now?.() ?? Date.now());
-    const holds = this.takeExpiredRestartHolds(sessionName, saved, judgedAt);
-    // Survivors carry the plan's judgment until their first start, live or cold.
-    for (const message of saved) {
-      if (judgedAt !== undefined) message.credentialJudgedAt = judgedAt;
-      else delete message.credentialJudgedAt;
-    }
+    const holds = this.takeExpiredRestartHolds(sessionName, saved);
     if (holds.expired.length) {
       saved.splice(0, saved.length, ...saved.filter((message) => !holds.expired.includes(message)));
       if (holds.fresh.length)
         void this.notifyCredentialExpiry(sessionName, holds.fresh).catch((error) =>
           log.error("Failed to notify an expired credential hold on restart", { sessionName, error }),
         );
+      // Nothing left for a pending-only resume: its task report goes back to the native wake (B26).
+      if (!saved.length && restartResume.pendingOnly) this.releaseDroppedRestart(sessionName, restartResume);
     }
     const priorCohort = new Set(restartResume.updateCohortIds);
     for (const message of saved) {
@@ -3090,7 +3137,10 @@ export class RuntimeSessionDispatcher {
           // stash rebuild does. Another owner's atoms stay held for that owner.
           const owner = currentQueueOwner(sessionName);
           const rebuilt = buildStashedRestartPrompt(remaining.filter((m) => matchesRestoredOwner(m, owner)));
-          if (!rebuilt) return;
+          if (!rebuilt) {
+            if (expired.length) this.releaseDroppedRestart(sessionName, restart);
+            return;
+          }
           // A restart replay keeps its admitted destination and restart contract.
           prompt = restart ? { ...rebuilt, _agentId: prompt._agentId, _daemonRestartResume: restart } : rebuilt;
         }
@@ -3104,7 +3154,10 @@ export class RuntimeSessionDispatcher {
           const rebuilt = buildStashedRestartPrompt(
             (this.stashedMessages.get(sessionName) ?? []).filter((m) => matchesRestoredOwner(m, owner)),
           );
-          if (!rebuilt) return;
+          if (!rebuilt) {
+            this.releaseDroppedRestart(sessionName, restart);
+            return;
+          }
           prompt = restart ? { ...rebuilt, _agentId: prompt._agentId, _daemonRestartResume: restart } : rebuilt;
         }
       }

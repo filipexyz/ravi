@@ -226,8 +226,6 @@ interface DaemonRestartResumePromptInput {
   evidence?: string[];
   /** For `verify_continue`: the still-active task the interrupted turn ran under. */
   taskBarrierTaskId?: string;
-  /** Instant the boot judged credential holds; the consumer reuses it. */
-  credentialHoldsJudgedAt?: number;
 }
 
 export function buildDaemonRestartResumePrompt(
@@ -265,9 +263,6 @@ export function buildDaemonRestartResumePrompt(
       ...(pendingOnly && input.plannedUpdate ? { updateCohortIds: input.updateCohortIds ?? [] } : {}),
       ...(input.plannedUpdate && input.mode === "verify_continue" ? { updateContinuation: true } : {}),
       ...(runtimeProvider ? { runtimeProvider: runtimeProvider as RuntimeProviderId } : {}),
-      ...(input.credentialHoldsJudgedAt !== undefined
-        ? { credentialHoldsJudgedAt: input.credentialHoldsJudgedAt }
-        : {}),
     },
   };
 }
@@ -791,15 +786,14 @@ async function deliverRestartEventOnce(
   } else if (decision.mode !== "verify_continue" && snapshotAuthority.ok) {
     authority = snapshotAuthority.authority;
   }
-  // B26: judge credential holds once, when the boot plans the envelope. The
-  // consumer reuses this instant, so it never drops input the plan counted.
+  // B26: the boot drops credential holds already past their deadline before it
+  // publishes. A hold that expires later is dropped by the dispatcher, which then
+  // gives the restart's task report back to the native wake.
   const holdsJudgedAt = deps.now?.() ?? Date.now();
   let queueOnlyExpired = false;
   if (decision.publish && (snapshot?.pendingMessageCount ?? 0) > 0) {
     const queued = readRestartPendingMessages(restartEpoch, sessionKey, excludePendingIds);
-    const expired = queued.filter((message) =>
-      credentialHoldExpired({ ...message, credentialJudgedAt: undefined }, holdsJudgedAt),
-    );
+    const expired = queued.filter((message) => credentialHoldExpired(message, holdsJudgedAt));
     if (expired.length) {
       excludePendingIds = [
         ...(excludePendingIds ?? []),
@@ -872,8 +866,6 @@ async function deliverRestartEventOnce(
       runtimeProvider,
       evidence,
       taskBarrierTaskId: cleanString(snapshot?.metadata?.currentTaskBarrierTaskId),
-      // Only an envelope that hydrates a stored queue carries the judgment.
-      credentialHoldsJudgedAt: (snapshot?.pendingMessageCount ?? 0) > 0 ? holdsJudgedAt : undefined,
     });
   } else {
     deliveryKind = "notice";

@@ -85,12 +85,6 @@ export interface RuntimeUserMessage extends RuntimePromptMessage {
   queuedAt?: number;
   /** Held for a runtime credential. Expires at `queuedAt` plus the retained-request TTL until consumed. */
   credentialHeld?: true;
-  /**
-   * Instant a restart plan judged this credential hold. Until the restored input's
-   * first start, admission applies this instant instead of the current clock; a new
-   * credential wait clears it.
-   */
-  credentialJudgedAt?: number;
   /** Keep this supplement ahead of later arrivals through provider selection and restart. */
   retainedSupplement?: true;
   /** Trusted restart snapshot only. The transport never supplies queue atoms. */

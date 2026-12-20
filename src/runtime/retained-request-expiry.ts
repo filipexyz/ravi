@@ -71,27 +71,13 @@ export async function notifyRetainedRequestExpired(
   return { notified: true };
 }
 
-/**
- * How long a restart plan's judgment may stand in for the clock: the restart window.
- * A restored input that waits longer before its first start is judged no earlier than
- * this far back, so the plan never extends a request's deadline by more than an hour.
- */
-export const CREDENTIAL_JUDGMENT_MAX_AGE_MS = 60 * 60_000;
-
-/** A usable plan instant: a finite time that is not in the future. Anything else means the clock. */
-export function validCredentialJudgment(value: unknown, now: number): number | undefined {
-  return typeof value === "number" && Number.isFinite(value) && value <= now ? value : undefined;
-}
-
-/** A credential hold past its deadline, judged at `now` unless a restart plan already judged it. */
-export function credentialHoldExpired(
-  message: { credentialHeld?: true; queuedAt?: number; credentialJudgedAt?: number },
-  now: number,
-): boolean {
-  if (message.credentialHeld !== true || message.queuedAt === undefined) return false;
-  const judged = validCredentialJudgment(message.credentialJudgedAt, now);
-  const reference = judged === undefined ? now : Math.max(judged, now - CREDENTIAL_JUDGMENT_MAX_AGE_MS);
-  return message.queuedAt <= reference - RETAINED_REQUEST_TTL_MS;
+/** A credential hold at or past its four-hour deadline by the clock. No later step extends it. */
+export function credentialHoldExpired(message: { credentialHeld?: true; queuedAt?: number }, now: number): boolean {
+  return (
+    message.credentialHeld === true &&
+    message.queuedAt !== undefined &&
+    message.queuedAt <= now - RETAINED_REQUEST_TTL_MS
+  );
 }
 
 /**

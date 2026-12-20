@@ -164,15 +164,13 @@ export function holdStartForRuntimeCredential(
   stashedMessages.set(
     sessionName,
     held.map((message) => {
-      // A new credential wait is judged by the clock again, not by an earlier restart
-      // plan, for every held atom, including another owner's (FU-8).
-      const { credentialJudgedAt: _judged, ...unjudged } = message;
-      if (!eligible(message)) return unjudged;
+      if (!eligible(message)) return message;
       // The credential deadline travels with the atom, so any later admission can enforce it.
+      // A new wait never resets it: the original queued time stays.
       const marked =
-        unjudged.credentialHeld && unjudged.queuedAt !== undefined
-          ? unjudged
-          : { ...unjudged, credentialHeld: true as const, queuedAt: unjudged.queuedAt ?? now };
+        message.credentialHeld && message.queuedAt !== undefined
+          ? message
+          : { ...message, credentialHeld: true as const, queuedAt: message.queuedAt ?? now };
       return owner && !marked.restoredFor ? { ...marked, restoredFor: owner } : marked;
     }),
   );

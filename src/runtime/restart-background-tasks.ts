@@ -264,3 +264,66 @@ export function createStoreLostBackgroundTaskDeps(publish: BackgroundWakePublish
     },
   };
 }
+
+/** Marks that a restart turn's task report went back to the native wake (B26). */
+export const RESTART_TASK_REPORT_RELEASED_EVENT = "background_task.restart_report_released";
+
+/**
+ * A restart turn that will never run, because every input it carried expired,
+ * gives back the task report its receipt took. Returns those tasks once per
+ * restart epoch and session key: the claim is durable, so a redelivered envelope,
+ * another admission or another process never wakes the session twice.
+ */
+export function takeRestartTaskReport(input: {
+  sessionKey: string;
+  sessionName: string;
+  restartEpoch: string;
+  at: number;
+}): OpenBackgroundTask[] {
+  const db = getDb();
+  return db.transaction(() => {
+    const released = db
+      .prepare(
+        `SELECT 1 FROM session_events WHERE session_key = ? AND event_type = ?
+           AND json_extract(payload_json, '$.restartEpoch') = ? LIMIT 1`,
+      )
+      .get(input.sessionKey, RESTART_TASK_REPORT_RELEASED_EVENT, input.restartEpoch);
+    if (released) return [];
+    const rows = db
+      .prepare(
+        `SELECT l.agent_id, json_extract(l.payload_json, '$.taskId') AS task_id,
+                json_extract(l.payload_json, '$.description') AS description, l.timestamp
+           FROM session_events l
+          WHERE l.session_key = ? AND l.event_type = ?
+            AND json_extract(l.payload_json, '$.restartEpoch') = ?
+            AND json_extract(l.payload_json, '$.reason') = 'reported_by_restart_turn'
+          ORDER BY l.id ASC`,
+      )
+      .all(input.sessionKey, BACKGROUND_TASK_LOST_EVENT, input.restartEpoch) as Array<{
+      agent_id: string | null;
+      task_id: string;
+      description: string | null;
+      timestamp: number;
+    }>;
+    if (!rows.length) return [];
+    const tasks = rows.map((row) => ({
+      sessionKey: input.sessionKey,
+      sessionName: input.sessionName,
+      agentId: row.agent_id,
+      taskId: row.task_id,
+      description: row.description,
+      startedAt: row.timestamp,
+    }));
+    recordSessionEvent({
+      sessionKey: input.sessionKey,
+      sessionName: input.sessionName,
+      agentId: rows[0]!.agent_id,
+      eventType: RESTART_TASK_REPORT_RELEASED_EVENT,
+      eventGroup: "session",
+      status: "released",
+      timestamp: input.at,
+      payloadJson: { restartEpoch: input.restartEpoch, taskIds: tasks.map((task) => task.taskId) },
+    });
+    return tasks;
+  })();
+}
