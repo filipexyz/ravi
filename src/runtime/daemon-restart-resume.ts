@@ -873,7 +873,8 @@ async function deliverRestartEventOnce(
       runtimeProvider,
       evidence,
       taskBarrierTaskId: cleanString(snapshot?.metadata?.currentTaskBarrierTaskId),
-      credentialHoldsJudgedAt: holdsJudgedAt,
+      // Only an envelope that hydrates a stored queue carries the judgment.
+      credentialHoldsJudgedAt: (snapshot?.pendingMessageCount ?? 0) > 0 ? holdsJudgedAt : undefined,
     });
   } else {
     deliveryKind = "notice";
