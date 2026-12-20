@@ -15,9 +15,10 @@ function harness(overrides: Partial<RuntimeCredentialWaitDeps> = {}) {
   const expiries: Array<{ cutoff: number; holdSince: number }> = [];
   const deps: RuntimeCredentialWaitDeps = {
     hasHeldMessages: () => (heldAt ? heldAt.length > 0 : held),
-    expireHeldMessages: async (_sessionName, input) => {
+    expireHeldMessages: (_sessionName, input) => {
       expiries.push(input);
       if (heldAt) heldAt = heldAt.filter((at) => at >= input.cutoff);
+      return undefined;
     },
     isSessionBusy: () => busy,
     isCredentialAvailable: async () => available,
@@ -234,4 +235,27 @@ it("rechecks message expiry and selection after a slow account read", async () =
   later.waiter.arm("s", SELECTION);
   expect(await later.waiter.check("s")).toBe("waiting");
   expect(later.resumed).toEqual([]);
+});
+
+it("expires a sibling that reaches its deadline during the first expiry notice", async () => {
+  const deadlines = [1000001, 1000002];
+  const sent: number[] = [];
+  const h = harness({
+    hasHeldMessages: () => deadlines.length > 0,
+    isCredentialAvailable: async () => {
+      h.advance(1);
+      return true;
+    },
+    expireHeldMessages: (): Promise<void> | undefined => {
+      if (!deadlines.length || deadlines[0] > h.now()) return;
+      sent.push(deadlines.shift()!);
+      return Promise.resolve().then(() => {
+        h.advance(1);
+      });
+    },
+  });
+  h.waiter.arm("s", SELECTION);
+  expect(await h.waiter.check("s")).toBe("released");
+  expect(sent).toEqual([1000001, 1000002]);
+  expect(h.resumed).toEqual([]);
 });

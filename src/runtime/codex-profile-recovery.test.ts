@@ -12,8 +12,7 @@ import {
   setRuntimeCredentialEnabled,
 } from "./credential-store.js";
 import { codexAccountUsage, recoverCodexProfile } from "./codex-profile-recovery.js";
-import { refreshRuntimeCredentialPool } from "./credential-refresh.js";
-import { previewRuntimeCredentialResolution } from "./credential-resolver.js";
+import { refreshForRuntimeStart, previewRuntimeCredentialResolution } from "./credential-resolver.js";
 import { RuntimeCredentialWaiter } from "./credential-wait.js";
 
 let home: string;
@@ -39,7 +38,7 @@ function renew(at: number) {
   utimesSync(path, at / 1000, at / 1000);
 }
 function attempt(check: () => Promise<boolean>, at = now + 2000) {
-  return recoverCodexProfile(getRuntimeCredential(id)!, getRuntimeCredentialHealth(id), at, check);
+  return recoverCodexProfile(getRuntimeCredential(id)!, getRuntimeCredentialHealth(id), () => at, check) ?? false;
 }
 beforeEach(async () => {
   home = await createIsolatedRaviState("ravi-login-recovery-");
@@ -174,15 +173,37 @@ it("checks only a matching profile, resumes once through the real pool and never
   try {
     process.env.PATH = home;
     renew(now + 1000);
-    await refreshRuntimeCredentialPool({ ...request, model: "blocked" });
+    await refreshForRuntimeStart({ ...request, model: "blocked" });
     expect(existsSync(ops)).toBe(false);
+    const other = createRuntimeCredential({
+      id: "rcred_ready",
+      label: "ready",
+      runtimeProvider: "codex",
+      sourceKind: "provider-profile",
+      authMethod: "codex-profile",
+      authProfileRef: home,
+      bindings: [
+        {
+          targetName: "profile",
+          sourceKind: "provider-profile",
+          targetKind: "auth-profile",
+          secretRef: "file:" + home,
+          sensitive: true,
+          remoteForward: false,
+        },
+      ],
+    });
+    await refreshForRuntimeStart(request);
+    expect(previewRuntimeCredentialResolution(request).selected?.id).toBe(other.id);
+    expect(existsSync(ops)).toBe(false);
+    setRuntimeCredentialEnabled(other.id, false);
     let resumes = 0;
     const waiter = new RuntimeCredentialWaiter({
       hasHeldMessages: () => true,
       isSessionBusy: () => false,
-      expireHeldMessages: async () => {},
+      expireHeldMessages: () => undefined,
       isCredentialAvailable: async () => {
-        await refreshRuntimeCredentialPool(request);
+        await refreshForRuntimeStart(request);
         return !!previewRuntimeCredentialResolution(request).selected;
       },
       resume: async () => {
@@ -192,7 +213,7 @@ it("checks only a matching profile, resumes once through the real pool and never
     });
     waiter.arm("one", request);
     try {
-      await Promise.all([waiter.check("one"), waiter.check("one"), refreshRuntimeCredentialPool(request)]);
+      await Promise.all([waiter.check("one"), waiter.check("one"), refreshForRuntimeStart(request)]);
       expect(await waiter.check("one")).toBe("released");
       expect(resumes).toBe(1);
       expect(readFileSync(ops, "utf8")).toBe("initialize\ninitialized\naccount/read\naccount/rateLimits/read\n");
@@ -202,4 +223,21 @@ it("checks only a matching profile, resumes once through the real pool and never
   } finally {
     process.env.PATH = old;
   }
+});
+
+it("counts the changed-file delay from claim acquisition, even after a slow pool refresh", async () => {
+  renew(now + 1000);
+  let reads = 0;
+  const check = async () => {
+    reads++;
+    return false;
+  };
+  const claimed = now + 32000;
+  await attempt(check, claimed);
+  renew(claimed + 9000);
+  await attempt(check, claimed + 9000);
+  await attempt(check, claimed + 29999);
+  expect(reads).toBe(1);
+  await attempt(check, claimed + 30000);
+  expect(reads).toBe(2);
 });

@@ -42,9 +42,10 @@ export interface RuntimeCredentialWaitDeps {
   /**
    * Drop the held messages queued at or before `cutoff` (a message without a
    * queue time counts from `holdSince`) and tell whoever sent them. Nothing
-   * expires while the owner pause holds the session.
+   * expires while the owner pause holds the session. Prune synchronously.
+   * Return a promise only when removed messages need notification.
    */
-  expireHeldMessages(sessionName: string, input: { cutoff: number; holdSince: number }): Promise<void>;
+  expireHeldMessages(sessionName: string, input: { cutoff: number; holdSince: number }): Promise<void> | undefined;
   /** Default RETAINED_REQUEST_TTL_MS. */
   ttlMs?: number;
   recheckMs?: number;
@@ -144,13 +145,17 @@ export class RuntimeCredentialWaiter {
       }
       const selection = state.selection;
       available = await this.deps.isCredentialAvailable(selection);
-      if (available && this.waits.get(sessionName) === state) {
-        await this.deps.expireHeldMessages(sessionName, {
+      // A sibling may expire while a notice is in flight. The last prune
+      // must return synchronously, with no await before releasing the hold.
+      while (available && this.waits.get(sessionName) === state && state.selection === selection) {
+        const notice = this.deps.expireHeldMessages(sessionName, {
           cutoff: this.now() - (this.deps.ttlMs ?? RETAINED_REQUEST_TTL_MS),
           holdSince: state.since,
         });
-        available = state.selection === selection;
+        if (!notice) break;
+        await notice;
       }
+      available = available && state.selection === selection;
     } catch (error) {
       available = false;
       log.warn("Runtime credential recheck failed; waiting for the next one", { sessionName, error });

@@ -622,11 +622,12 @@ export function claimProfileCheck(
   c: RuntimeCredentialRecord,
   h: RuntimeCredentialHealth,
   revision: string,
-  now: number,
+  clock: () => number,
 ): string | undefined {
   return executeWrite(
     getDb(),
     (db) => {
+      const now = clock();
       if (!sameProfileFailure(db, c, h, now)) return;
       const claim = randomUUID();
       const retryMs = 300_000;

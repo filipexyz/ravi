@@ -88,10 +88,10 @@ import { resolveRuntimeContext, revokeAgentRuntimeContextsForSession } from "./c
 import type { RuntimeCrashRecoveryCoordinator } from "./crash-recovery.js";
 import { selectRuntimeCredential } from "./credential-pool.js";
 import {
+  refreshForRuntimeStart,
   normalizeRuntimeCredentialSelectionRequest,
   previewRuntimeCredentialResolution,
 } from "./credential-resolver.js";
-import { refreshRuntimeCredentialPool } from "./credential-refresh.js";
 import type { RuntimeCredentialWaitSelection } from "./credential-unavailable.js";
 import {
   boundReview,
@@ -373,7 +373,7 @@ export class RuntimeSessionDispatcher {
           // binding policy before allowing a held queue to leave the waiter.
           const request =
             selection.runtimeProvider === "codex" ? normalizeRuntimeCredentialSelectionRequest(selection) : selection;
-          await refreshRuntimeCredentialPool({ ...request, reason: "preselect" });
+          await refreshForRuntimeStart(request);
           if (selection.recoveringQuota || selection.runtimeProvider === "codex")
             return previewRuntimeCredentialResolution(request).selected !== null;
           return selectRuntimeCredential(selection).credential !== null;
@@ -395,9 +395,9 @@ export class RuntimeSessionDispatcher {
           throw error;
         }
       },
-      expireHeldMessages: async (sessionName, input) => {
+      expireHeldMessages: (sessionName, input) => {
         const expired = this.pruneHeldMessages(sessionName, input);
-        if (expired.length) await this.notifyCredentialExpiry(sessionName, expired);
+        if (expired.length) return this.notifyCredentialExpiry(sessionName, expired);
       },
       ...(options.runtimeCredentialRecheckMs !== undefined ? { recheckMs: options.runtimeCredentialRecheckMs } : {}),
       ...(options.now ? { now: options.now } : {}),

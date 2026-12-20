@@ -105,12 +105,13 @@ function revision(home: string, failedAt: number): string | undefined {
 }
 
 const pending = new Map<string, Promise<boolean>>();
-export async function recoverCodexProfile(
+/** Undefined skips this profile without spending the selection's one read. */
+export function recoverCodexProfile(
   c: RuntimeCredentialRecord,
   h: RuntimeCredentialHealth | null,
-  now: number,
+  clock = Date.now,
   check = checkCodexAccount,
-): Promise<boolean> {
+): Promise<boolean> | undefined {
   if (
     c.runtimeProvider !== "codex" ||
     !c.enabled ||
@@ -125,17 +126,17 @@ export async function recoverCodexProfile(
     c.bindings[0].targetKind !== "auth-profile" ||
     c.bindings[0].secretRef !== "file:" + c.authProfileRef
   )
-    return false;
+    return undefined;
   const home = buildRuntimeCredentialProfileEnv("codex", c)?.CODEX_HOME;
-  if (!home || !isAbsolute(home)) return false;
+  if (!home || !isAbsolute(home)) return undefined;
   const failedAt = h.lastFailureAt;
   const stamp = revision(home, failedAt);
-  if (!stamp) return false;
+  if (!stamp) return undefined;
   const key = JSON.stringify([c.id, c.fingerprint, h.requestCount, failedAt, stamp]);
   const existing = pending.get(key);
   if (existing) return existing;
-  const claim = claimProfileCheck(c, h, stamp, now);
-  if (!claim) return false;
+  const claim = claimProfileCheck(c, h, stamp, clock);
+  if (!claim) return undefined;
   const attempt = Promise.resolve()
     .then(async () => {
       try {
