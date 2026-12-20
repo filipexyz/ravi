@@ -35,6 +35,8 @@ leased claim, resume after failure or restart, and treat the backend receipt as
 the next durable boundary. Envelope payloads MUST NOT retain verification
 tokens, response URLs, or credential material.
 
+Polling MUST use an index over outstanding envelopes within the scope, in acceptance time and envelope ID order. Reclaim processing rows only for missing or expired leases. Queue health summaries MUST avoid scanning historical payloads and retain the latest publication across statuses.
+
 Normal admitted Slack messages MUST enter the provider-neutral Channel Backend
 after Slack normalization, actor resolution, route selection, canonical
 Chat/Message persistence, and thread lifecycle handling. The adapter MUST NOT

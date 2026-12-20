@@ -87,7 +87,10 @@ import { appHookContinuityOf } from "./compaction-epoch.js";
 import { resolveRuntimeContext, revokeAgentRuntimeContextsForSession } from "./context-registry.js";
 import type { RuntimeCrashRecoveryCoordinator } from "./crash-recovery.js";
 import { selectRuntimeCredential } from "./credential-pool.js";
-import { previewRuntimeCredentialResolution } from "./credential-resolver.js";
+import {
+  normalizeRuntimeCredentialSelectionRequest,
+  previewRuntimeCredentialResolution,
+} from "./credential-resolver.js";
 import { refreshRuntimeCredentialPool } from "./credential-refresh.js";
 import type { RuntimeCredentialWaitSelection } from "./credential-unavailable.js";
 import {
@@ -366,14 +369,13 @@ export class RuntimeSessionDispatcher {
       isCredentialAvailable:
         options.isRuntimeCredentialAvailable ??
         (async (selection) => {
-          // The same pre-selection refresh a start runs, so a usage window that
-          // ended is seen without a start attempt. Today it is local only: no
-          // provider refresh hook is registered in production, so this reads the
-          // database. A provider hook registered later (OAuth refresh) would run
-          // here once per held session per recheck; gate it before adding one.
-          await refreshRuntimeCredentialPool({ ...selection, reason: "preselect" });
-          // A healthy badge does not prove that a start can bind the slot.
-          if (selection.recoveringQuota) return previewRuntimeCredentialResolution(selection).selected !== null;
+          // A changed native login shares one bounded account check. Reuse
+          // binding policy before allowing a held queue to leave the waiter.
+          const request =
+            selection.runtimeProvider === "codex" ? normalizeRuntimeCredentialSelectionRequest(selection) : selection;
+          await refreshRuntimeCredentialPool({ ...request, reason: "preselect" });
+          if (selection.recoveringQuota || selection.runtimeProvider === "codex")
+            return previewRuntimeCredentialResolution(request).selected !== null;
           return selectRuntimeCredential(selection).credential !== null;
         }),
       // The failed start already gave its slot back, so the resume goes through

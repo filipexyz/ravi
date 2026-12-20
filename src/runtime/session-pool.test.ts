@@ -234,3 +234,15 @@ describe("runtime session pool", () => {
     });
   });
 });
+
+it("keeps the interactive reserve for fresh human work during recovery", () => {
+  const fresh = {
+    prompt: "request",
+    source: { channel: "slack", accountId: "a", chatId: "c", actorType: "user" as const },
+  };
+  expect(classifyRuntimeSessionStartLane("s", fresh)).toBe("interactive");
+  expect(classifyRuntimeSessionStartLane("s", { ...fresh, _daemonRestartResume: { restartEpoch: "boot" } })).toBe(
+    "background",
+  );
+  expect(classifyRuntimeSessionStartLane("s", { ...fresh, _resumeStashedMessages: true })).toBe("background");
+});

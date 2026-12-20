@@ -228,6 +228,10 @@ export function ensureRuntimeCredentialTables(): void {
       credential_id TEXT PRIMARY KEY REFERENCES runtime_credentials(id) ON DELETE CASCADE,
       until_ms INTEGER NOT NULL, provider_reset INTEGER
     );
+    CREATE TABLE IF NOT EXISTS runtime_profile_checks (
+      credential_id TEXT PRIMARY KEY REFERENCES runtime_credentials(id) ON DELETE CASCADE,
+      revision TEXT NOT NULL, claim TEXT NOT NULL, retry_at INTEGER NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS runtime_credential_episodes (
       session_key TEXT NOT NULL, agent_id TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL,
       episode TEXT NOT NULL, turn_id TEXT, first_slot TEXT NOT NULL,
@@ -579,7 +583,66 @@ export function resolveRuntimeCredentialRename(
   return { ...base, label, changed: existing.label !== label };
 }
 
-export function resetRuntimeCredentialHealth(id: string): RuntimeCredentialHealthTransition {
+// Delayed success, pressure or cooldown reports from another handle cannot
+// turn a failed login into a slot that recovers on a timer.
+function rejectedCodexProfile(db: Database, id: string): boolean {
+  return Boolean(
+    db
+      .query(`SELECT 1 FROM runtime_credentials
+    WHERE id=? AND runtime_provider='codex' AND source_kind='provider-profile'
+    AND last_error_reason='auth_invalid' AND status IN ('invalid','needs_reauth')`)
+      .get(id),
+  );
+}
+
+interface ProfileCheck {
+  credential: RuntimeCredentialRecord;
+  health: RuntimeCredentialHealth;
+  claim: string;
+}
+
+function sameProfileFailure(
+  db: Database,
+  c: RuntimeCredentialRecord,
+  h: RuntimeCredentialHealth,
+  now: number,
+): boolean {
+  return Boolean(
+    db
+      .query(`SELECT 1 FROM runtime_credentials c JOIN runtime_credential_health h ON h.credential_id=c.id
+ WHERE c.id=? AND c.enabled=1 AND c.status IN ('invalid','needs_reauth') AND c.last_error_reason='auth_invalid'
+ AND c.updated_at=? AND c.fingerprint=? AND c.auth_profile_ref=? AND h.last_failure_at=? AND h.request_count=?
+ AND NOT EXISTS (SELECT 1 FROM runtime_credential_windows WHERE credential_id=c.id AND until_ms>?)`)
+      .get(c.id, c.updatedAt, c.fingerprint, c.authProfileRef ?? null, h.lastFailureAt ?? null, h.requestCount, now),
+  );
+}
+
+// Serialize across processes and leave a bounded cooldown after a crashed probe.
+export function claimProfileCheck(
+  c: RuntimeCredentialRecord,
+  h: RuntimeCredentialHealth,
+  revision: string,
+  now: number,
+): string | undefined {
+  return executeWrite(
+    getDb(),
+    (db) => {
+      if (!sameProfileFailure(db, c, h, now)) return;
+      const claim = randomUUID();
+      const retryMs = 300_000;
+      const changedMs = 30_000;
+      const result = db
+        .query(`INSERT INTO runtime_profile_checks(credential_id,revision,claim,retry_at) VALUES(?,?,?,?)
+ ON CONFLICT(credential_id) DO UPDATE SET revision=excluded.revision,claim=excluded.claim,retry_at=excluded.retry_at
+ WHERE retry_at<=? OR (revision<>excluded.revision AND retry_at<=?)`)
+        .run(c.id, revision, claim, now + retryMs, now, now + retryMs - changedMs);
+      return result.changes ? claim : undefined;
+    },
+    { label: "runtime-profile-check" },
+  );
+}
+
+export function resetRuntimeCredentialHealth(id: string, proof?: ProfileCheck): RuntimeCredentialHealthTransition {
   ensureRuntimeCredentialTables();
   const now = Date.now();
   executeWrite(
@@ -587,6 +650,14 @@ export function resetRuntimeCredentialHealth(id: string): RuntimeCredentialHealt
     (db) => {
       const existing = db.prepare("SELECT id FROM runtime_credentials WHERE id = ?").get(id);
       if (!existing) throw new Error(`Runtime credential not found: ${id}`);
+      if (
+        proof &&
+        (id !== proof.credential.id ||
+          !sameProfileFailure(db, proof.credential, proof.health, now) ||
+          !db.query("SELECT 1 FROM runtime_profile_checks WHERE credential_id=? AND claim=?").get(id, proof.claim))
+      )
+        return;
+      db.run("DELETE FROM runtime_profile_checks WHERE credential_id=?", [id]);
       db.run("DELETE FROM runtime_credential_windows WHERE credential_id=?", [id]);
       db.prepare(
         `
@@ -814,6 +885,7 @@ export function recordRuntimeCredentialSuccess(
     (db) => {
       const existing = db.prepare("SELECT id FROM runtime_credentials WHERE id = ?").get(credentialId);
       if (!existing) throw new Error(`Runtime credential not found: ${credentialId}`);
+      if (rejectedCodexProfile(db, credentialId)) return;
       // A late success from a different handle cannot erase an active account limit.
       if (
         db.query("SELECT 1 FROM runtime_credential_windows WHERE credential_id=? AND until_ms>?").get(credentialId, now)
@@ -905,6 +977,19 @@ export function recordRuntimeCredentialFailure(
           now,
         );
       }
+      if (signal.kind !== "auth_invalid" && rejectedCodexProfile(db, credentialId)) {
+        if (
+          isAccountWindow(signal) &&
+          cooldownUntil !== undefined &&
+          cooldownUntil > now &&
+          signal.retryableByCredential
+        ) {
+          db.query(`INSERT INTO runtime_credential_windows(credential_id,until_ms,provider_reset) VALUES(?,?,?)
+            ON CONFLICT(credential_id) DO UPDATE SET until_ms=excluded.until_ms,provider_reset=excluded.provider_reset
+            WHERE excluded.until_ms>until_ms`).run(credentialId, cooldownUntil, signal.resetAt ?? null);
+        }
+        return;
+      }
       if (signal.scope === "provider") {
         // A provider throttle must not remove an existing account deadline,
         // including an ordinary cooldown with no confirmed window.
@@ -971,7 +1056,9 @@ export function recordRuntimeCredentialFailure(
         now,
       );
 
-      db.run("DELETE FROM runtime_credential_windows WHERE credential_id=?", [credentialId]);
+      // An overlapping 401 cannot shorten an established usage window.
+      if (signal.kind !== "auth_invalid")
+        db.run("DELETE FROM runtime_credential_windows WHERE credential_id=?", [credentialId]);
       // Only a proven account/credential constraint permits an automatic slot change.
       // The synthetic hourly recheck is never the provider's promised reset.
       if (
@@ -1010,6 +1097,7 @@ export function recordRuntimeCredentialLimitPressure(
   executeWrite(
     getDb(),
     (db) => {
+      if (rejectedCodexProfile(db, credentialId)) return;
       // A pressure estimate is weaker evidence than a live account rejection.
       if (
         db.query("SELECT 1 FROM runtime_credential_windows WHERE credential_id=? AND until_ms>?").get(credentialId, now)

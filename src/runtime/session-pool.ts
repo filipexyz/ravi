@@ -217,6 +217,9 @@ export function classifyRuntimeSessionStartLane(
   if (sessionName && isTaskSessionName(sessionName)) {
     return "background";
   }
+  // Automatic recovery can carry the original person's source or bootstrap
+  // marker. It must still leave the interactive reserve for fresh requests.
+  if (prompt?._daemonRestartResume || prompt?._resumeStashedMessages) return "background";
   if (isInteractiveChannelIntro(prompt)) {
     return "interactive";
   }

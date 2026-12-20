@@ -1,3 +1,4 @@
+import { recoverCodexProfile } from "./codex-profile-recovery.js";
 import {
   getRuntimeCredential,
   getRuntimeCredentialHealth,
@@ -56,6 +57,19 @@ export async function refreshRuntimeCredential(
   if (generic) return generic;
 
   const hook = refreshHooks.get(credential.runtimeProvider);
+  if (
+    !hook &&
+    reason === "preselect" &&
+    credential.runtimeProvider === "codex" &&
+    (await recoverCodexProfile(credential, health, now))
+  ) {
+    return buildRefreshResult(credential, "healthy", {
+      action: "recovered",
+      reason,
+      now,
+      message: "Codex profile verified",
+    });
+  }
   if (!hook) {
     return buildRefreshResult(credential, credential.status, {
       action: shouldSkipWithoutHook(credential.status) ? "skipped" : "unsupported",

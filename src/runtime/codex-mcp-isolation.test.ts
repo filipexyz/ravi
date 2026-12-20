@@ -688,3 +688,28 @@ describe("isCodexMcpToolCallMessage", () => {
     expect(error.message).not.toContain("s3cret");
   });
 });
+
+it("retries just one timed-out status page before handoff, retaining earlier denials", async () => {
+  for (const denial of [false, true]) {
+    const calls: unknown[] = [];
+    const proof = verifyCodexMcpServersDisabled(async (method, params) => {
+      expect(method).toBe("mcpServerStatus/list");
+      calls.push(params.cursor);
+      if (calls.length === 1)
+        return { data: denial ? [{ name: "docs", tools: { read: {} } }] : [], nextCursor: "page2" };
+      if (calls.length === 2) throw new CodexAppServerRequestTimeoutError(method);
+      return { data: [] };
+    }, "t");
+    if (denial) await expect(proof).rejects.toMatchObject({ code: "server_active" });
+    else await proof;
+    expect(calls).toEqual([undefined, "page2", "page2"]);
+  }
+  let reads = 0;
+  await expect(
+    verifyCodexMcpServersDisabled(async (method) => {
+      reads++;
+      throw new CodexAppServerRequestTimeoutError(method);
+    }, "t"),
+  ).rejects.toMatchObject({ code: "status_failed" });
+  expect(reads).toBe(2);
+});

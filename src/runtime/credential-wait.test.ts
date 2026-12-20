@@ -212,3 +212,26 @@ describe("RuntimeCredentialWaiter", () => {
     expect(h.resumed).toEqual(["s1"]);
   });
 });
+
+it("rechecks message expiry and selection after a slow account read", async () => {
+  const h = harness({
+    ttlMs: 100,
+    isCredentialAvailable: async () => {
+      h.advance(101);
+      return true;
+    },
+  });
+  h.holdAt([h.now()]);
+  h.waiter.arm("s", SELECTION);
+  expect(await h.waiter.check("s")).toBe("released");
+  expect(h.resumed).toEqual([]);
+  const later = harness({
+    isCredentialAvailable: async () => {
+      later.waiter.arm("s", { ...SELECTION, model: "other" });
+      return true;
+    },
+  });
+  later.waiter.arm("s", SELECTION);
+  expect(await later.waiter.check("s")).toBe("waiting");
+  expect(later.resumed).toEqual([]);
+});

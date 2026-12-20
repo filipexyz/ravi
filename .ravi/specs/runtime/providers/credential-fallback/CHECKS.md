@@ -171,3 +171,5 @@ Run the focused credential-reset-time and session-trace files in the isolated ru
 These are observable counterexamples, not a record of executed source mutations. The changed-fingerprint fixture does not isolate the compatible-key or parent-fork predicates. Replay fixtures exercise tool, mutation and uncertainty fences without isolating every interruption, supersession, trace-ID or empty-input predicate. Concurrent guards can also reject the same input.
 
 Inspect the adapter's delivery receipt separately from provider attempts. For a held child verify a single parent notice, no generic terminal outcome per new message, and an independent claim after a successful recovery. Distinguish static mutation predictions from executed mutant runs.
+
+- Run `bun test src/runtime/codex-profile-recovery.test.ts src/runtime/credential-wait.test.ts`. Verify one synthetic account check under concurrent requests, both orders of quota and refusal, stale evidence, backoff, expiry during verification and one resume.

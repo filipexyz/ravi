@@ -142,6 +142,30 @@ describe("resumeRetainedStarts", () => {
     expect(statusOf(person.id)).toBe("done");
   });
 
+  it("admits a new request past 27 restart continuations and drains each deferred input once", async () => {
+    const source = { channel: "slack", accountId: "a", chatId: "c", actorType: "user" as const };
+    const names = Array.from({ length: 27 }, (_, i) => "saved-" + i);
+    const now = Date.now();
+    for (const [i, name] of names.entries()) {
+      const item = save(name, { prompt: name, source, _daemonRestartResume: { restartEpoch: "boot" } });
+      backdate(item.id, now - 1000 + i);
+    }
+    save("new", { prompt: "human", source });
+    const admitted: string[] = [];
+    let busy = true;
+    const h = harness(async (name) => {
+      if (busy && name !== "new") throw new RuntimeStartCapacityError(capacity);
+      admitted.push(name);
+    });
+    await resumeRetainedStarts(h.deps);
+    expect(h.runs.map((r) => r.sessionName)).toEqual([names[0], "new"]);
+    expect(admitted).toEqual(["new"]);
+    busy = false;
+    await resumeRetainedStarts(h.deps);
+    expect(await resumeRetainedStarts(h.deps)).toEqual([]);
+    expect(admitted).toEqual(["new", ...names]);
+  });
+
   it("reads only saved refusals oldest first, however many other system items exist", async () => {
     const item = save("child", { prompt: "pedido" });
     backdate(item.id, Date.now() - 60_000);

@@ -218,6 +218,15 @@ export function releaseSlackInboundEnvelopeClaim(input: {
   return requireSlackInboundEnvelope(scopeId, envelopeId);
 }
 
+// The partial index contains only outstanding envelopes, already in the
+// stable order used for reclaim. Never walk a scope's processed payloads.
+export const PENDING_SLACK_ENVELOPES_SQL = `
+  SELECT * FROM slack_inbound_envelopes INDEXED BY idx_slack_inbound_outstanding
+  WHERE scope_id = ? AND state IN ('accepted','processing')
+    AND (state = 'accepted' OR claim_expires_at IS NULL OR claim_expires_at <= ?)
+  ORDER BY accepted_at, envelope_id LIMIT ?
+`;
+
 export function listPendingSlackInboundEnvelopes(input: {
   scopeId: string;
   now?: number;
@@ -230,24 +239,7 @@ export function listPendingSlackInboundEnvelopes(input: {
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
     throw new Error("limit must be an integer between 1 and 100");
   }
-  const rows = getDb()
-    .prepare(
-      `
-      SELECT *
-      FROM slack_inbound_envelopes
-      WHERE scope_id = ?
-        AND (
-          state = 'accepted'
-          OR (
-            state = 'processing'
-            AND (claim_expires_at IS NULL OR claim_expires_at <= ?)
-          )
-        )
-      ORDER BY accepted_at ASC, envelope_id ASC
-      LIMIT ?
-    `,
-    )
-    .all(scopeId, now, limit) as SlackInboundEnvelopeRow[];
+  const rows = getDb().prepare(PENDING_SLACK_ENVELOPES_SQL).all(scopeId, now, limit) as SlackInboundEnvelopeRow[];
   return rows.map(rowToSlackInboundEnvelope);
 }
 
@@ -297,6 +289,9 @@ function ensureSlackInboundInboxSchema(): void {
     );
     CREATE INDEX IF NOT EXISTS idx_slack_inbound_envelopes_pending
       ON slack_inbound_envelopes(scope_id, state, claim_expires_at, accepted_at);
+    CREATE INDEX IF NOT EXISTS idx_slack_inbound_outstanding
+      ON slack_inbound_envelopes(scope_id, accepted_at, envelope_id, state, claim_expires_at)
+      WHERE state IN ('accepted','processing');
   `);
 }
 

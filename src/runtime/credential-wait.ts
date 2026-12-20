@@ -8,8 +8,8 @@
  * restarted). The pool itself is read from the database on every start, so the
  * only missing piece was someone asking again.
  *
- * The waiter asks the pool locally (database reads and the same pre-selection
- * refresh a start does; no provider call) on a fixed cadence and resumes the
+ * The waiter asks the pool using the same pre-selection refresh as a start
+ * (including a shared account check after login, never a turn) on a fixed cadence and resumes the
  * held messages once a credential is usable for the same request.
  *
  * A held message is worth running for RETAINED_REQUEST_TTL_MS (4 h, the same
@@ -31,7 +31,7 @@ export interface RuntimeCredentialWaitDeps {
   hasHeldMessages(sessionName: string): boolean;
   /** True while a runtime for the session is live or starting: that start owns the held messages. */
   isSessionBusy(sessionName: string): boolean;
-  /** Ask the pool for the same request; must not call the provider. */
+  /** Ask the pool for the same request; must not start a turn. */
   isCredentialAvailable(selection: RuntimeCredentialWaitSelection): Promise<boolean>;
   /**
    * Start the session from its held messages through normal admission.
@@ -120,6 +120,7 @@ export class RuntimeCredentialWaiter {
     const state = this.waits.get(sessionName);
     if (!state) return "released";
     if (state.checking) return "waiting";
+    if (state.timer !== undefined) this.clearTimer(state.timer);
     state.timer = undefined;
     state.checking = true;
     let available = false;
@@ -141,8 +142,17 @@ export class RuntimeCredentialWaiter {
         this.cancel(sessionName);
         return "released";
       }
-      available = await this.deps.isCredentialAvailable(state.selection);
+      const selection = state.selection;
+      available = await this.deps.isCredentialAvailable(selection);
+      if (available && this.waits.get(sessionName) === state) {
+        await this.deps.expireHeldMessages(sessionName, {
+          cutoff: this.now() - (this.deps.ttlMs ?? RETAINED_REQUEST_TTL_MS),
+          holdSince: state.since,
+        });
+        available = state.selection === selection;
+      }
     } catch (error) {
+      available = false;
       log.warn("Runtime credential recheck failed; waiting for the next one", { sessionName, error });
     } finally {
       state.checking = false;
@@ -153,7 +163,7 @@ export class RuntimeCredentialWaiter {
       return "waiting";
     }
     // The pool read awaited: a new message may have started the session since.
-    if (this.deps.isSessionBusy(sessionName)) {
+    if (!this.deps.hasHeldMessages(sessionName) || this.deps.isSessionBusy(sessionName)) {
       this.cancel(sessionName);
       return "released";
     }
@@ -183,7 +193,7 @@ export class RuntimeCredentialWaiter {
   private schedule(sessionName: string, state: CredentialWaitState): void {
     if (this.stopped) return;
     const timer = this.setTimer(() => {
-      void this.check(sessionName);
+      if (this.waits.get(sessionName) === state && state.timer === timer) void this.check(sessionName);
     }, this.deps.recheckMs ?? RUNTIME_CREDENTIAL_WAIT_RECHECK_MS);
     (timer as { unref?: () => void } | undefined)?.unref?.();
     state.timer = timer;

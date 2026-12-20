@@ -13,7 +13,7 @@ import { logger } from "../utils/logger.js";
 import type { RuntimeLaunchPrompt } from "./message-types.js";
 import { RuntimeStartCapacityError } from "./start-admission.js";
 import { notifyRetainedRequestExpired, RETAINED_REQUEST_TTL_MS } from "./retained-request-expiry.js";
-import { classifyTurnProvenance } from "./turn-provenance.js";
+import { classifyRuntimeSessionStartLane } from "./session-pool.js";
 
 const log = logger.child("runtime:start-admission-resume");
 
@@ -264,7 +264,7 @@ function closeRetainedStart(
 
 /** The lane a saved request asks for: the pass blocks each lane separately. */
 export function promptLane(prompt: RuntimeLaunchPrompt): "background" | "interactive" {
-  return classifyTurnProvenance({ prompt }).background === true ? "background" : "interactive";
+  return classifyRuntimeSessionStartLane(undefined, prompt);
 }
 
 /** Closes a request the pass will not run (invalid, expired, superseded) and tells whoever needs to know. */
