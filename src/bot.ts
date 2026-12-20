@@ -104,7 +104,8 @@ export class RaviBot {
     });
     this.promptSubscription = new RuntimePromptSubscription({
       isRunning: () => this.running,
-      canAcceptPrompt: () => this.crashRecovery.acceptingDeliveries,
+      canAcceptPrompt: () => this.running && this.crashRecovery.admitDelivery(),
+      isHostStopping: () => !this.running && !this.crashRecovery.ownershipFailure,
       bootstrapState: threadBootstrapState,
       bootstrapHeldInput: (name, prompt) => this.sessionDispatcher.heldBootstrapInput(name, prompt),
       bootstrapRunId: (name, key) => {
@@ -159,6 +160,12 @@ export class RaviBot {
         error: shutdownError,
       });
     }
+    const flushed = this.promptSubscription.fencePending();
+    if (flushed) void flushed.then(() => this.notifyFatalOwnershipLoss(error));
+    else this.notifyFatalOwnershipLoss(error);
+  }
+
+  private notifyFatalOwnershipLoss(error: RuntimeCrashRecoveryOwnershipLostError): void {
     try {
       this.onFatalRuntimeError(error);
     } catch (fatalHandlerError) {

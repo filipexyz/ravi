@@ -3805,7 +3805,7 @@ describe("recovery admission under contention", () => {
           });
           const send = async () => {
             for (const [i, input] of inputs.entries()) {
-              subscription["schedulePromptDispatch"](name, input, receipts[i] as never, Promise.resolve());
+              subscription["schedulePromptDispatch"](name, input, receipts[i] as never);
             }
             await subscription["sessionDispatchTails"].get(name);
           };

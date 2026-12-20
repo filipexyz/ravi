@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { logger } from "../utils/logger.js";
 import type {
   CrashRecoveryStore,
   CreateRuntimeBootEpochInput,
@@ -143,6 +144,24 @@ export class RuntimeCrashRecoveryCoordinator {
     if (this.state !== "running" || boot?.status !== "active") return false;
     const observedAt = this.now();
     return Number.isSafeInteger(observedAt) && observedAt >= boot.lastHeartbeatAt && observedAt < boot.leaseExpiresAt;
+  }
+
+  // Unlike the status getter, admission must latch a failed observation.
+  // Otherwise a clock correction before the next tick can admit a successor.
+  admitDelivery(): boolean {
+    if (this.state !== "running") return false;
+    const boot = this.requireRunningBoot("prompt admission");
+    let now: number;
+    try {
+      now = this.readNow();
+    } catch (cause) {
+      this.enterFailClosed("Crash recovery clock failed during prompt admission", cause, queueMicrotask);
+      return false;
+    }
+    const failure = bootLeaseFailure(boot, now, "prompt admission");
+    if (!failure) return true;
+    this.enterFailClosed(failure, undefined, queueMicrotask);
+    return false;
   }
 
   get ownershipFailure(): RuntimeCrashRecoveryOwnershipLostError | null {
@@ -567,12 +586,8 @@ export class RuntimeCrashRecoveryCoordinator {
   }
 
   private assertBootLeaseLive(boot: RuntimeBootEpochRecord, observedAt: number, operation: string): void {
-    if (observedAt < boot.lastHeartbeatAt) {
-      throw this.enterFailClosed(`Crash recovery clock moved behind boot ownership for ${boot.bootEpoch}`);
-    }
-    if (observedAt >= boot.leaseExpiresAt) {
-      throw this.enterFailClosed(`Crash recovery boot lease expired before ${operation} for ${boot.bootEpoch}`);
-    }
+    const failure = bootLeaseFailure(boot, observedAt, operation);
+    if (failure) throw this.enterFailClosed(failure);
   }
 
   private requireLiveActiveAttempt(attemptId: string, observedAt: number): ActiveAttempt {
@@ -593,7 +608,11 @@ export class RuntimeCrashRecoveryCoordinator {
     return attempt;
   }
 
-  private enterFailClosed(message: string, cause?: unknown): RuntimeCrashRecoveryOwnershipLostError {
+  private enterFailClosed(
+    message: string,
+    cause?: unknown,
+    defer?: (notify: () => void) => void,
+  ): RuntimeCrashRecoveryOwnershipLostError {
     if (this.state === "ownership_lost" && this.ownershipLostError) {
       return this.ownershipLostError;
     }
@@ -605,19 +624,24 @@ export class RuntimeCrashRecoveryCoordinator {
 
     const attempts = [...this.activeAttempts.values()];
     this.activeAttempts.clear();
-    for (const attempt of attempts) {
-      try {
-        attempt.onOwnershipLost?.(error);
-      } catch {
-        // Every attempt must receive the notification even if one callback is faulty.
+    // Admission can run inside the released-input writer transaction. Fence now,
+    // but let the synchronous transaction unwind before any provider or host cleanup.
+    const notify = () => {
+      for (const attempt of attempts) {
+        try {
+          attempt.onOwnershipLost?.(error);
+        } catch (callbackError) {
+          logger.warn("Failed to notify attempt of boot ownership loss", { error: callbackError });
+        }
       }
-    }
-    try {
-      this.onOwnershipLost?.(error);
-    } catch {
-      // The coordinator is already fenced. Host cleanup must not replace the
-      // original ownership error or prevent the caller from observing it.
-    }
+      try {
+        this.onOwnershipLost?.(error);
+      } catch (callbackError) {
+        logger.warn("Failed to notify host of boot ownership loss", { error: callbackError });
+      }
+    };
+    if (defer) defer(notify);
+    else notify();
     return error;
   }
 
@@ -718,4 +742,10 @@ function hasSameJsonValue(left: unknown, right: unknown): boolean {
 function normalizeJsonValue(value: unknown): unknown {
   const serialized = JSON.stringify(value);
   return serialized === undefined ? undefined : JSON.parse(serialized);
+}
+
+function bootLeaseFailure(boot: RuntimeBootEpochRecord, now: number, operation: string): string | undefined {
+  if (now < boot.lastHeartbeatAt) return `Crash recovery clock moved behind boot ownership for ${boot.bootEpoch}`;
+  if (now >= boot.leaseExpiresAt) return `Crash recovery boot lease expired before ${operation} for ${boot.bootEpoch}`;
+  return undefined;
 }

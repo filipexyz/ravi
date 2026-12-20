@@ -4203,13 +4203,6 @@
       "count": 1
     },
     {
-      "id": "src/runtime/crash-recovery.ts:0cdbea7d20f5ceb69f0c15d6",
-      "file": "src/runtime/crash-recovery.ts",
-      "boundary": "runtime-chat",
-      "rule": "catch-without-binding",
-      "count": 2
-    },
-    {
       "id": "src/runtime/crash-recovery.ts:6cb526e3bb7ca9dfa6132dc2",
       "file": "src/runtime/crash-recovery.ts",
       "boundary": "runtime-chat",
@@ -5562,7 +5555,7 @@
     }
   ],
   "totals": {
-    "violations": 832,
+    "violations": 830,
     "byDirectory": {
       "src/access": 2,
       "src/adapters": 2,
@@ -5627,7 +5620,7 @@
       "src/prox/calls": 5,
       "src/reference": 1,
       "src/router": 24,
-      "src/runtime": 96,
+      "src/runtime": 94,
       "src/sandbox": 3,
       "src/sdk/gateway": 9,
       "src/sdk/gateway/streaming": 6,

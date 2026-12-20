@@ -472,7 +472,7 @@ export class Gateway {
    * taken in: that notice sits behind the person, so a notice's end may close a batch that includes the
    * person. The next person's receipt clears it.
    */
-  private noticeBehindPersonTurn = new Set<string>();
+  private noticeBehindPersonTurn = new Map<string, Set<string | undefined>>();
   /**
    * Sessions whose running-turn silence deadline was armed by a kept notice end: that deadline belongs to the
    * person's turn running at that moment and is dropped when that turn ends.
@@ -2569,6 +2569,7 @@ export class Gateway {
     sessionName: string,
     data: {
       type?: string;
+      noticeReceiptId?: string;
       status?: string;
       nativeEvent?: string;
       _source?: PresenceTarget & { sourceMessageId?: string };
@@ -2578,6 +2579,16 @@ export class Gateway {
     // Presence follows the bound output for source-less CLI resumes.
     // Keep the original runtime event source/provenance unchanged.
     data = { ...data, _source: data._source ?? data._replyTarget };
+    // A rejected notice never joined a batch. Retire only its receipt, even
+    // when the notice inherited the person's message ID or has no target.
+    const notice = data.noticeReceiptId !== undefined || this.isPresenceSuppressed(data._source);
+    if (data.type === "dispatch.start_rejected" && notice) {
+      const receipts = this.noticeBehindPersonTurn.get(sessionName);
+      if (receipts?.delete(data.noticeReceiptId) && !receipts.size) this.noticeBehindPersonTurn.delete(sessionName);
+      // Bound the wait for a missing human terminal without extending an existing deadline.
+      this.keepPersonTurnAfterNoticeEnd(sessionName, data._source);
+      return;
+    }
     if (data.type === "turn.interrupted") {
       if (this.terminalRuntimeSessions.has(sessionName)) return;
       if (this.isPresenceSuppressed(data._source)) {
@@ -2643,9 +2654,16 @@ export class Gateway {
     // earlier turn's even though its own presence never shows.
     this.recordSeenPrompt(sessionName, data.type, data._source);
 
-    if (this.isPresenceSuppressed(data._source)) {
-      if (data.type === "prompt.received") this.noticeBehindPersonTurn.add(sessionName);
-      this.activeRuntimeSessions.delete(sessionName);
+    if (notice) {
+      if (data.type === "prompt.received" && this.runningPromptTurns.has(sessionName)) {
+        const receipts = this.noticeBehindPersonTurn.get(sessionName) ?? new Set<string | undefined>();
+        receipts.add(data.noticeReceiptId);
+        this.noticeBehindPersonTurn.set(sessionName, receipts);
+      }
+      // Keep the person's renewal eligible, but reset throttling so a second
+      // chat in this session can light up immediately.
+      const personActive = this.runningPromptTurns.has(sessionName) || this.queuedPromptMessages.has(sessionName);
+      if (data.type !== "prompt.received" || !personActive) this.activeRuntimeSessions.delete(sessionName);
       this.presenceRenewedAt.delete(sessionName);
       this.runtimeActivitySequences.delete(sessionName);
       return;
