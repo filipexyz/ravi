@@ -185,6 +185,8 @@ it.each(["pause", "generation", "stop"])("revalidates %s before claiming a relea
       dispatched = true;
     },
     {
+      busy: () => false,
+      beforeNext: async () => {},
       inLane: async (name, work) => {
         expect(name).toBe("work");
         if (change === "pause") applyWorkControl(child, "owner", "pause-again", "!pause");

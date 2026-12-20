@@ -84,7 +84,11 @@ export class RuntimePromptSubscription {
   private healthProbeInFlight = false;
   private readyDispatches = 0;
   private dispatchYield: Promise<void> | null = null;
-  private readonly scheduledReleases = new Set<string>();
+  // Map insertion order is the pull order, including a message held across a yield.
+  // Remove each delivery synchronously on handoff. Started work owns its own ACK.
+  private readonly awaitingDispatch = new Map<JsMsg, (() => Promise<void>) | null>();
+  private fenceFlush: Promise<void> | undefined;
+  private readonly scheduledReleaseLanes = new Set<string>();
   private readonly sessionDispatchTails = new Map<string, Promise<void>>();
 
   constructor(private readonly options: RuntimePromptSubscriptionOptions) {}
@@ -169,6 +173,7 @@ export class RuntimePromptSubscription {
           this.options.markConsumerReady();
 
           for await (const msg of messages) {
+            this.awaitingDispatch.set(msg, null);
             // A buffered iterator can keep dispatching entirely in microtasks.
             // Let due timers (especially the boot heartbeat) run, then check
             // ownership before accepting the next message, even across pulls.
@@ -177,8 +182,8 @@ export class RuntimePromptSubscription {
               batchSize = 0;
             }
             batchSize++;
-            if (!this.options.isRunning()) {
-              await this.nakAfterLane(msg);
+            if (!this.awaitingDispatch.has(msg) || !this.options.isRunning()) {
+              await this.fencePending();
               break;
             }
 
@@ -193,6 +198,7 @@ export class RuntimePromptSubscription {
                 error: err,
                 subject: msg.subject,
               });
+              this.awaitingDispatch.delete(msg);
               msg.nak();
               continue;
             }
@@ -213,12 +219,13 @@ export class RuntimePromptSubscription {
                 sessionName,
                 subject: msg.subject,
               });
-              await this.nakAfterLane(msg);
+              await this.fencePending();
               break;
             }
 
             // A human control cannot wait behind the work it stops, including retries in a busy lane.
             if (prompt._workControl) {
+              this.awaitingDispatch.delete(msg);
               await this.acceptControl(sessionName, prompt, msg);
               continue;
             }
@@ -308,14 +315,15 @@ export class RuntimePromptSubscription {
         else await this.admitAndRun(name, prompt, run);
       },
       {
-        inLane: async (name, work, receipt) => {
-          // A busy session may span several resume ticks. Queue each receipt only once.
-          if (this.scheduledReleases.has(receipt)) return;
-          this.scheduledReleases.add(receipt);
+        busy: (name) => this.scheduledReleaseLanes.has(name),
+        beforeNext: () => this.waitForDispatchTurn(),
+        inLane: async (name, work) => {
+          if (this.scheduledReleaseLanes.size >= 100 || this.scheduledReleaseLanes.has(name)) return;
+          this.scheduledReleaseLanes.add(name);
           try {
             await this.runInSessionLane(name, work);
           } finally {
-            this.scheduledReleases.delete(receipt);
+            this.scheduledReleaseLanes.delete(name);
           }
         },
         canClaim: (name) => this.options.isRunning() && this.options.canAcceptPrompt(name),
@@ -335,11 +343,43 @@ export class RuntimePromptSubscription {
       });
   }
 
-  // A fenced pull must not send an immediate NAK ahead of an earlier
-  // message still awaiting its receipt in this session.
-  private async nakAfterLane(msg: JsMsg): Promise<void> {
-    await this.sessionDispatchTails.get(msg.subject.split(".")[2]);
-    msg.nak(PROMPT_DISPATCH_RETRY_DELAY_MS);
+  // Do not wait for a receipt, provider or lane to settle to give an unstarted
+  // delivery back. Fatal hosts may exit immediately after this bounded flush.
+  fencePending(): Promise<void> | undefined {
+    if (!this.awaitingDispatch.size) return this.fenceFlush;
+    const rejections: Promise<void>[] = [];
+    for (const [msg, reject] of this.awaitingDispatch) {
+      this.awaitingDispatch.delete(msg);
+      if (reject) rejections.push(reject());
+      try {
+        msg.nak(PROMPT_DISPATCH_RETRY_DELAY_MS);
+      } catch (error) {
+        log.warn("Failed to NAK fenced prompt", { sessionName: msg.subject.split(".")[2], error });
+      }
+    }
+    this.fenceFlush = this.flushFence(rejections);
+    return this.fenceFlush;
+  }
+
+  private async flushFence(rejections: Promise<void>[]): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const nc = getNats();
+      // Flush NAKs first, even if a receipt publication never completes.
+      const flushed = Promise.all([nc.flush(), ...rejections]).then(async () => {
+        if (rejections.length) await nc.flush();
+      });
+      await Promise.race([
+        flushed,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error("Fenced prompt flush timed out")), 1000);
+        }),
+      ]);
+    } catch (error) {
+      log.warn("Unable to confirm fenced prompt transport cleanup", { error });
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   // A single receipt can unblock many short session lanes simultaneously.
@@ -373,27 +413,30 @@ export class RuntimePromptSubscription {
       }
     }, this.options.promptAckProgressIntervalMs ?? PROMPT_ACK_PROGRESS_INTERVAL_MS);
     progressTimer.unref?.();
+    this.awaitingDispatch.set(msg, async () => {
+      clearInterval(progressTimer);
+      if (prompt._skipTurn) return;
+      const reason = this.options.isHostStopping?.() ? "host_stopping" : "ownership_lost";
+      await receipt;
+      await this.emitAdmissionRejected(sessionName, presence, reason);
+    });
 
     let dispatch!: Promise<void>;
     dispatch = previous
       .then(async () => {
+        if (!this.awaitingDispatch.has(msg)) return;
         await receipt;
         await this.waitForDispatchTurn();
+        if (!this.awaitingDispatch.has(msg)) return;
         if (!this.options.canAcceptPrompt(sessionName)) {
-          if (!prompt._skipTurn) {
-            const reason = this.options.isHostStopping?.() ? "host_stopping" : "ownership_lost";
-            await this.emitAdmissionRejected(sessionName, presence, reason);
-          }
-          try {
-            msg.nak(PROMPT_DISPATCH_RETRY_DELAY_MS);
-          } catch (error) {
-            log.warn("Failed to NAK fenced prompt", { sessionName, error });
-          }
+          await this.fencePending();
           return;
         }
+        this.awaitingDispatch.delete(msg);
         await this.dispatchPrompt(sessionName, prompt, msg, presence);
       })
       .catch(async (error) => {
+        this.awaitingDispatch.delete(msg);
         await this.emitAdmissionRejected(sessionName, presence, "dispatch_failed");
         log.error("Unexpected prompt dispatch lane failure", {
           sessionName,

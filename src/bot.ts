@@ -160,6 +160,12 @@ export class RaviBot {
         error: shutdownError,
       });
     }
+    const flushed = this.promptSubscription.fencePending();
+    if (flushed) void flushed.then(() => this.notifyFatalOwnershipLoss(error));
+    else this.notifyFatalOwnershipLoss(error);
+  }
+
+  private notifyFatalOwnershipLoss(error: RuntimeCrashRecoveryOwnershipLostError): void {
     try {
       this.onFatalRuntimeError(error);
     } catch (fatalHandlerError) {

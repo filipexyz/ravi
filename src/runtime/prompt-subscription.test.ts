@@ -62,6 +62,7 @@ mock.module("../nats.js", () => ({
     jetstream: () => fakeJetStream,
   })),
   getNats: mock(() => ({
+    flush: async () => {},
     jetstream: () => fakeJetStream,
   })),
   publish: mock(async (topic: string, payload: Record<string, unknown>) => {
@@ -548,7 +549,7 @@ describe("RuntimePromptSubscription", () => {
     const owner = subscriptionForLease(() => clock.coordinator.admitDelivery(), stale);
     const pull = (owner as any).run();
     await waitUntil(() => clock.lost.mock.calls.length === 1, 4000);
-    expect(order).toEqual([]);
+    expect(order).toEqual(["A", "B"]);
     gate.release();
     await pull;
     expect(order).toEqual(["A", "B"]);
@@ -556,6 +557,53 @@ describe("RuntimePromptSubscription", () => {
     expect(stale).not.toHaveBeenCalled();
     expect(a.ack).not.toHaveBeenCalled();
     expect(b.ack).not.toHaveBeenCalled();
+  });
+
+  it("returns queued and refused deliveries in order without waiting for a started handler", async () => {
+    const gate = deferredReceipt();
+    const clock = leaseClock();
+    const order: string[] = [];
+    const handled: string[] = [];
+    const inputs = ["A", "B", "C"].map((prompt) => {
+      const msg = makePromptMessage("ravi.session.work.prompt", { prompt });
+      msg.nak = mock(() => order.push(prompt));
+      return msg;
+    });
+    fakeConsumer.consume.mockImplementationOnce(async () =>
+      (async function* () {
+        yield inputs[0];
+        await waitUntil(() => handled.length === 1);
+        yield inputs[1];
+        clock.set(clock.boot.leaseExpiresAt);
+        yield inputs[2];
+      })(),
+    );
+    const owner = subscriptionForLease(
+      () => clock.coordinator.admitDelivery(),
+      async (_, p) => {
+        handled.push(p.prompt);
+        await gate.promise;
+      },
+    );
+    const pull = (owner as any).run();
+    try {
+      await waitUntil(() => order.length === 2, 1500);
+      expect(order).toEqual(["B", "C"]);
+      expect(handled).toEqual(["A"]);
+      expect(inputs[0].ack).not.toHaveBeenCalled();
+      expect(inputs[0].nak).not.toHaveBeenCalled();
+    } finally {
+      gate.release();
+      await pull;
+      await (owner as any).sessionDispatchTails.get("work");
+    }
+    expect(inputs[0].ack).toHaveBeenCalledTimes(1);
+    expect(order).toEqual(["B", "C"]);
+    expect(emitCalls.map((c) => c.payload.type)).toEqual([
+      "prompt.received",
+      "prompt.received",
+      "dispatch.start_rejected",
+    ]);
   });
 
   it("returns the stopped pull behind an earlier receipt with a live lease", async () => {
@@ -578,7 +626,7 @@ describe("RuntimePromptSubscription", () => {
     const owner = subscriptionForLease(() => running && clock.coordinator.admitDelivery(), stale);
     const pull = (owner as any).run();
     await waitUntil(() => !running);
-    expect(order).toEqual([]);
+    expect(order).toEqual(["A", "B"]);
     gate.release();
     await pull;
     expect(order).toEqual(["A", "B"]);
@@ -657,45 +705,56 @@ describe("RuntimePromptSubscription", () => {
     expect(seen.indexOf(true)).toBe(8);
   });
 
-  it("releases B while A is occupied without duplicating queued claims across passes", async () => {
-    for (const name of ["a", "b"]) {
-      const key = "agent:main:" + name;
-      getOrCreateSession(key, "main", "/tmp", { name });
-      const pause = applyWorkControl(key, "owner", "pause-" + name, "!pause");
-      for (let i = 0; i < 10; i++) {
-        const prompt = name + i;
-        expect(holdPausedInput(key, { prompt }, { admitted: true, receipt: prompt })).toBeTrue();
-      }
-      applyWorkControl(key, "owner", "resume-" + name, `!resume ${pause.id}`);
-    }
-    const gate = deferredReceipt();
-    const clock = leaseClock();
-    const handled: string[] = [];
-    const owner = subscriptionForLease(
-      () => running && clock.coordinator.admitDelivery(),
-      async (_, p) => {
-        handled.push(p.prompt);
-      },
-    );
-    const sub = owner as any;
-    const block = sub.runInSessionLane("a", () => gate.promise);
-    const enqueue = spyOn(sub, "runInSessionLane");
-    const passes = Array.from({ length: 3 }, () => sub.drainReleased());
-    try {
-      await waitUntil(() => handled.length === 10, 1500);
-      expect(handled).toEqual(Array.from({ length: 10 }, (_, i) => "b" + i));
-      expect(enqueue.mock.calls.filter(([name]) => name === "a").length).toBe(10);
-      expect(getDb().query("SELECT state FROM work_pause_inputs WHERE session_key='agent:main:a'").all()).toEqual(
-        Array(10).fill({ state: "waiting" }),
+  it.each(["small", "full", "later"])(
+    "releases B while A is occupied without duplicating queued claims, %s",
+    async (mode) => {
+      const size = mode === "small" ? 10 : 100;
+      const hold = (name: string) => {
+        const key = "agent:main:" + name;
+        getOrCreateSession(key, "main", "/tmp", { name });
+        const pause = applyWorkControl(key, "owner", "pause-" + name, "!pause");
+        for (let i = 0; i < (name === "a" ? size : 10); i++) {
+          const prompt = name + i;
+          expect(holdPausedInput(key, { prompt }, { admitted: true, receipt: prompt })).toBeTrue();
+        }
+        applyWorkControl(key, "owner", "resume-" + name, `!resume ${pause.id}`);
+      };
+      const gate = deferredReceipt();
+      const clock = leaseClock();
+      const handled: string[] = [];
+      const owner = subscriptionForLease(
+        () => running && clock.coordinator.admitDelivery(),
+        async (_, p) => {
+          handled.push(p.prompt);
+        },
       );
-    } finally {
-      gate.release();
-      await block;
-      await Promise.all(passes);
-      clock.coordinator.stopGracefully("done");
-    }
-    expect(handled).toEqual(["b", "a"].flatMap((name) => Array.from({ length: 10 }, (_, i) => name + i)));
-  });
+      const sub = owner as any;
+      const block = sub.runInSessionLane("a", () => gate.promise);
+      const enqueue = spyOn(sub, "runInSessionLane");
+      hold("a");
+      if (mode !== "later") hold("b");
+      const passes = [sub.drainReleased()];
+      if (mode === "later") hold("b");
+      passes.push(sub.drainReleased(), sub.drainReleased());
+      try {
+        await waitUntil(() => handled.length === 10, 1500);
+        expect(handled).toEqual(Array.from({ length: 10 }, (_, i) => "b" + i));
+        expect(enqueue.mock.calls.filter(([name]) => name === "a").length).toBe(1);
+        expect(getDb().query("SELECT state FROM work_pause_inputs WHERE session_key='agent:main:a'").all()).toEqual(
+          Array(size).fill({ state: "waiting" }),
+        );
+      } finally {
+        gate.release();
+        await block;
+        await Promise.all(passes);
+        await sub.drainReleased();
+        clock.coordinator.stopGracefully("done");
+      }
+      expect(handled).toEqual(
+        ["b", "a"].flatMap((name) => Array.from({ length: name === "a" ? size : 10 }, (_, i) => name + i)),
+      );
+    },
+  );
 
   it("rechecks ownership after the shared dispatch timer before claiming release nine", async () => {
     const clock = leaseClock();
@@ -720,7 +779,7 @@ describe("RuntimePromptSubscription", () => {
     setTimeout(() => clock.set(clock.boot.leaseExpiresAt), 0);
     await (owner as any).drainReleased();
     expect(accepted).toHaveLength(8);
-    expect(admission).toHaveBeenCalledTimes(9);
+    expect(admission).toHaveBeenCalledTimes(17); // eight pre/post pairs, then a single refusal
     expect(clock.lost).toHaveBeenCalledTimes(1);
     expect(getDb().query("SELECT state FROM work_pause_inputs WHERE state!='accepted'").all()).toEqual(
       Array(4).fill({ state: "waiting" }),
