@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { getDb } from "../router/router-db.js";
+import { dbCreateContext, dbDeleteContext, dbGetContext, getDb } from "../router/router-db.js";
 import {
   buildJobEnv,
   buildJobOutcomeSummary,
@@ -191,6 +191,31 @@ describe("process liveness", () => {
 });
 
 describe("job runner", () => {
+  it("reconciles a held context after its job row is gone and leaves an ordinary turn alone", async () => {
+    const runner = new JobsRunner({ notifySession: async () => {} });
+    const held = crypto.randomUUID();
+    const ordinary = crypto.randomUUID();
+    try {
+      dbCreateContext({
+        contextId: held,
+        contextKey: crypto.randomUUID(),
+        kind: "turn-runtime",
+        metadata: { jobContinuation: { jobIds: ["missing"] } },
+      });
+      dbCreateContext({ contextId: ordinary, contextKey: crypto.randomUUID(), kind: "turn-runtime" });
+
+      await runner.reconcileOrphans();
+      const releasedAt = dbGetContext(held)!.revokedAt;
+      expect(releasedAt).toBeGreaterThan(0);
+      await runner.reconcileOrphans();
+      expect(dbGetContext(held)!.revokedAt).toBe(releasedAt);
+      expect(dbGetContext(ordinary)!.revokedAt).toBeUndefined();
+    } finally {
+      dbDeleteContext(held);
+      dbDeleteContext(ordinary);
+    }
+  });
+
   it("starts the command as acting for the job, never as the operator's terminal", () => {
     const job = makeJob();
     const envs: Array<Record<string, string>> = [];
