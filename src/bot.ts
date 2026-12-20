@@ -104,7 +104,7 @@ export class RaviBot {
     });
     this.promptSubscription = new RuntimePromptSubscription({
       isRunning: () => this.running,
-      canAcceptPrompt: () => this.crashRecovery.acceptingDeliveries,
+      canAcceptPrompt: () => this.running && this.crashRecovery.admitDelivery(),
       bootstrapState: threadBootstrapState,
       bootstrapHeldInput: (name, prompt) => this.sessionDispatcher.heldBootstrapInput(name, prompt),
       bootstrapRunId: (name, key) => {

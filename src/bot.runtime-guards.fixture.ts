@@ -2501,6 +2501,22 @@ describe("RaviBot streaming session lifecycle", () => {
     createdBots.splice(createdBots.indexOf(bot), 1);
   });
 
+  it("closes the host once when prompt admission detects a clock rollback before the timer", async () => {
+    const bot = createBot({ startCrashRecovery: false });
+    await bot.start();
+    const { crashRecovery, promptSubscription } = bot as any;
+    const heartbeatAt = crashRecovery.boot.lastHeartbeatAt;
+    crashRecovery.now = () => heartbeatAt - 1;
+    expect(promptSubscription.options.canAcceptPrompt("desk")).toBe(false);
+    crashRecovery.now = () => heartbeatAt;
+    expect(promptSubscription.options.canAcceptPrompt("desk")).toBe(false);
+    expect(crashRecovery.ownershipFailure.message).toContain("clock moved behind");
+    expect(fatalRuntimeErrors).toEqual([crashRecovery.ownershipFailure]);
+    expect(promptSubscription.healthTimer).toBeNull();
+    await bot.stop();
+    createdBots.splice(createdBots.indexOf(bot), 1);
+  });
+
   it("fences an expired boot during stop instead of leaving its heartbeat alive", async () => {
     const bot = createBot({ startCrashRecovery: false });
     await bot.start();

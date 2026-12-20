@@ -400,6 +400,10 @@ type HeldInput = {
 };
 export async function drainReleasedWork(
   run: (name: string, prompt: RuntimeLaunchPrompt, admitted: boolean, key: string) => Promise<void>,
+  lane?: {
+    inLane(name: string, work: () => Promise<void>): Promise<void>;
+    canClaim(name: string): boolean;
+  },
 ): Promise<void> {
   const db = getDb();
   const page =
@@ -416,21 +420,45 @@ export async function drainReleasedWork(
       const prompt = JSON.parse(row.payload) as RuntimeLaunchPrompt;
       if (blockingPause(row.session_key, prompt)) continue;
       delete prompt._modelBrokerTurnId;
-      if (
-        !db.query("UPDATE work_pause_inputs SET state='claimed' WHERE receipt=? AND state='waiting'").run(row.receipt)
-          .changes
-      )
-        continue;
-      // A crash or uncertain handoff stays claimed for inspection, never a blind retry.
-      try {
-        await run(row.name ?? row.session_key, prompt, !!row.admitted, row.session_key);
-      } catch (error) {
-        if (!(error instanceof RuntimeStartCapacityError)) throw error;
-        db.query("UPDATE work_pause_inputs SET state='waiting' WHERE receipt=? AND state='claimed'").run(row.receipt);
-        continue;
-      }
-      db.query("UPDATE work_pause_inputs SET state='accepted' WHERE receipt=? AND state='claimed'").run(row.receipt);
-      if (++sent >= 100) return;
+      const name = row.name ?? row.session_key;
+      let stopped = false;
+      const dispatch = async () => {
+        // A queued callback does not own this input. Recheck the host and the
+        // exact session generation after the wait, before taking the receipt.
+        const claimed = db
+          .transaction(() => {
+            // Acquiring the writer lock itself can outlast the boot.
+            if (lane && !lane.canClaim(name)) {
+              stopped = true;
+              return false;
+            }
+            if (sessionKeyForWork(name) !== row.session_key || blockingPause(row.session_key, prompt)) return false;
+            return (
+              db
+                .query(`UPDATE work_pause_inputs SET state='claimed'
+            WHERE receipt=? AND state='waiting' AND session_key=? AND EXISTS (
+              SELECT 1 FROM sessions s WHERE s.session_key=work_pause_inputs.session_key
+              AND s.created_at=work_pause_inputs.session_created_at AND coalesce(s.name,s.session_key)=?
+            )`)
+                .run(row.receipt, row.session_key, name).changes === 1
+            );
+          })
+          .immediate();
+        if (!claimed) return;
+        // A crash or uncertain handoff stays claimed for inspection, never a blind retry.
+        try {
+          await run(name, prompt, !!row.admitted, row.session_key);
+        } catch (error) {
+          if (!(error instanceof RuntimeStartCapacityError)) throw error;
+          db.query("UPDATE work_pause_inputs SET state='waiting' WHERE receipt=? AND state='claimed'").run(row.receipt);
+          return;
+        }
+        db.query("UPDATE work_pause_inputs SET state='accepted' WHERE receipt=? AND state='claimed'").run(row.receipt);
+        sent++;
+      };
+      if (lane) await lane.inLane(name, dispatch);
+      else await dispatch();
+      if (stopped || sent >= 100) return;
     }
   }
 }

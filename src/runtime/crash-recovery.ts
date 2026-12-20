@@ -145,6 +145,19 @@ export class RuntimeCrashRecoveryCoordinator {
     return Number.isSafeInteger(observedAt) && observedAt >= boot.lastHeartbeatAt && observedAt < boot.leaseExpiresAt;
   }
 
+  // Unlike the status getter, admission must latch a failed observation.
+  // Otherwise a clock correction before the next tick can admit a successor.
+  admitDelivery(): boolean {
+    if (this.state !== "running") return false;
+    try {
+      this.observeLiveBoot("prompt admission");
+      return true;
+    } catch (error) {
+      if (error === this.ownershipLostError) return false;
+      throw error;
+    }
+  }
+
   get ownershipFailure(): RuntimeCrashRecoveryOwnershipLostError | null {
     return this.ownershipLostError;
   }

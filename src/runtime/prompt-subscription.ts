@@ -81,6 +81,7 @@ export class RuntimePromptSubscription {
   private resumeTimer: ReturnType<typeof setInterval> | null = null;
   private resumeInFlight: Promise<RetainedStartDecision[]> | null = null;
   private healthProbeInFlight = false;
+  private readonly laneBatchSizes = new WeakMap<Promise<void>, number>();
   private readonly sessionDispatchTails = new Map<string, Promise<void>>();
 
   constructor(private readonly options: RuntimePromptSubscriptionOptions) {}
@@ -174,7 +175,7 @@ export class RuntimePromptSubscription {
             }
             batchSize++;
             if (!this.options.isRunning()) {
-              msg.nak();
+              await this.nakAfterLane(msg);
               break;
             }
 
@@ -209,7 +210,7 @@ export class RuntimePromptSubscription {
                 sessionName,
                 subject: msg.subject,
               });
-              msg.nak();
+              await this.nakAfterLane(msg);
               break;
             }
 
@@ -269,7 +270,7 @@ export class RuntimePromptSubscription {
         this.options.stopPausedWork?.(result.stopped);
         completeWorkStop(result.receipt);
       }
-      if (result?.resumed) this.drainReleased();
+      if (result?.resumed) void this.drainReleased();
       if (result && prompt.source) {
         await nats.emit(`ravi.session.${sessionName}.response`, {
           response: result.reply,
@@ -291,12 +292,10 @@ export class RuntimePromptSubscription {
     }
   }
 
-  private drainReleased(): void {
-    void drainReleasedWork((name, prompt, admitted, key) =>
-      this.runInSessionLane(name, async () => {
-        if (sessionKeyForWork(name) !== key) throw new Error("Held work target changed in dispatch lane");
-        if (holdPausedInput(key, prompt, { admitted })) return;
-        // This queue already owns the next retry. A refusal must not wait out the live intake backoff.
+  private drainReleased(): Promise<void> {
+    return drainReleasedWork(
+      async (name, prompt, admitted) => {
+        // This queue owns the next retry. Never wait out live intake backoff.
         const run = (accepted: RuntimeLaunchPrompt) =>
           this.options.handlePrompt(
             name,
@@ -305,7 +304,11 @@ export class RuntimePromptSubscription {
         if (admitted && prompt._taskAssignmentId) await admitTaskDispatch(name, prompt, run, "resume_admitted");
         else if (admitted) await run(prompt);
         else await this.admitAndRun(name, prompt, run);
-      }),
+      },
+      {
+        inLane: (name, work) => this.runInSessionLane(name, work),
+        canClaim: (name) => this.options.isRunning() && this.options.canAcceptPrompt(name),
+      },
     ).catch((error) => log.error("Held work dispatch failed", { error }));
   }
 
@@ -321,6 +324,13 @@ export class RuntimePromptSubscription {
       });
   }
 
+  // A fenced pull must not send an immediate NAK ahead of an earlier
+  // message still awaiting its receipt in this session.
+  private async nakAfterLane(msg: JsMsg): Promise<void> {
+    await this.sessionDispatchTails.get(msg.subject.split(".")[2]);
+    msg.nak(PROMPT_DISPATCH_RETRY_DELAY_MS);
+  }
+
   private schedulePromptDispatch(
     sessionName: string,
     prompt: RuntimeLaunchPrompt,
@@ -328,6 +338,7 @@ export class RuntimePromptSubscription {
     receipt: Promise<void>,
   ): void {
     const previous = this.sessionDispatchTails.get(sessionName) ?? Promise.resolve();
+    const previousSize = this.laneBatchSizes.get(previous) ?? 0;
     const progressTimer = setInterval(() => {
       try {
         msg.working();
@@ -345,9 +356,16 @@ export class RuntimePromptSubscription {
     dispatch = previous
       .then(async () => {
         await receipt;
-        // The previous dispatch or receipt may have outlived our boot.
+        // A blocked lane can release many ready continuations after intake
+        // has already yielded. Bound that work independently of the pull.
+        if (previousSize === PROMPT_INTAKE_BATCH_SIZE) await delay(1);
         if (!this.options.canAcceptPrompt(sessionName)) {
-          msg.nak(PROMPT_DISPATCH_RETRY_DELAY_MS);
+          await this.emitAdmissionRejected(sessionName, prompt, "ownership_lost");
+          try {
+            msg.nak(PROMPT_DISPATCH_RETRY_DELAY_MS);
+          } catch (error) {
+            log.warn("Failed to NAK fenced prompt", { sessionName, error });
+          }
           return;
         }
         await this.dispatchPrompt(sessionName, prompt, msg);
@@ -375,6 +393,7 @@ export class RuntimePromptSubscription {
           this.sessionDispatchTails.delete(sessionName);
         }
       });
+    this.laneBatchSizes.set(dispatch, (previousSize % PROMPT_INTAKE_BATCH_SIZE) + 1);
     this.sessionDispatchTails.set(sessionName, dispatch);
     void dispatch;
   }
@@ -402,7 +421,7 @@ export class RuntimePromptSubscription {
     if (intervalMs <= 0 || this.resumeTimer) return;
     this.resumeTimer = setInterval(() => {
       if (!this.options.isRunning() || !this.active) return;
-      this.drainReleased();
+      void this.drainReleased();
       void this.resumeRetainedStarts().catch((error) => log.warn("Retained start resume pass failed", { error }));
     }, intervalMs);
     this.resumeTimer.unref?.();

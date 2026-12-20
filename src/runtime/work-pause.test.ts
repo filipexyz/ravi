@@ -175,6 +175,30 @@ it("a paused child does not wake its live parent, claim a reminder or lose its r
   expect(count).toBe(1);
 });
 
+it.each(["pause", "generation", "stop"])("revalidates %s before claiming a released input", async (change) => {
+  const pause = applyWorkControl(child, "owner", "pause", "!pause");
+  holdPausedInput(child, { prompt: "held" });
+  applyWorkControl(child, "owner", "resume", `!resume ${pause.id}`);
+  let dispatched = false;
+  await drainReleasedWork(
+    async () => {
+      dispatched = true;
+    },
+    {
+      inLane: async (name, work) => {
+        expect(name).toBe("work");
+        if (change === "pause") applyWorkControl(child, "owner", "pause-again", "!pause");
+        if (change === "generation")
+          getDb().query("UPDATE sessions SET created_at=created_at+1 WHERE session_key=?").run(child);
+        await work();
+      },
+      canClaim: () => change !== "stop",
+    },
+  );
+  expect(dispatched).toBeFalse();
+  expect(getDb().query("SELECT state FROM work_pause_inputs").all()).toEqual([{ state: "waiting" }]);
+});
+
 it("drains waiting work once under competing passes and leaves uncertain attempts alone", async () => {
   const pause = applyWorkControl(child, "owner", "pause", "!pause");
   const calls: string[] = [];
