@@ -401,7 +401,7 @@ type HeldInput = {
 export async function drainReleasedWork(
   run: (name: string, prompt: RuntimeLaunchPrompt, admitted: boolean, key: string) => Promise<void>,
   lane?: {
-    inLane(name: string, work: () => Promise<void>): Promise<void>;
+    inLane(name: string, work: () => Promise<void>, receipt: string): Promise<void>;
     canClaim(name: string): boolean;
   },
 ): Promise<void> {
@@ -412,17 +412,19 @@ export async function drainReleasedWork(
     AND i.rowid > ? ORDER BY i.rowid LIMIT 100`);
   let cursor = 0;
   let sent = 0;
-  while (sent < 100) {
+  let stopped = false;
+  while (!stopped && sent < 100) {
     const rows = page.all(cursor) as HeldInput[];
     if (!rows.length) return;
+    const pending: Promise<void>[] = [];
     for (const row of rows) {
       cursor = row.cursor;
       const prompt = JSON.parse(row.payload) as RuntimeLaunchPrompt;
       if (blockingPause(row.session_key, prompt)) continue;
       delete prompt._modelBrokerTurnId;
       const name = row.name ?? row.session_key;
-      let stopped = false;
       const dispatch = async () => {
+        if (stopped) return;
         // A queued callback does not own this input. Recheck the host and the
         // exact session generation after the wait, before taking the receipt.
         const claimed = db
@@ -456,9 +458,12 @@ export async function drainReleasedWork(
         db.query("UPDATE work_pause_inputs SET state='accepted' WHERE receipt=? AND state='claimed'").run(row.receipt);
         sent++;
       };
-      if (lane) await lane.inLane(name, dispatch);
+      // Queue in row order. Each lane serializes its own work and shares
+      // the dispatch budget. Reserve at most the remaining slots this pass.
+      if (lane) pending.push(lane.inLane(name, dispatch, row.receipt));
       else await dispatch();
-      if (stopped || sent >= 100) return;
+      if (stopped || sent + pending.length >= 100) break;
     }
+    await Promise.all(pending);
   }
 }

@@ -84,6 +84,7 @@ export class RuntimePromptSubscription {
   private healthProbeInFlight = false;
   private readyDispatches = 0;
   private dispatchYield: Promise<void> | null = null;
+  private readonly scheduledReleases = new Set<string>();
   private readonly sessionDispatchTails = new Map<string, Promise<void>>();
 
   constructor(private readonly options: RuntimePromptSubscriptionOptions) {}
@@ -223,8 +224,7 @@ export class RuntimePromptSubscription {
             }
             // Receipt is independent of both pool capacity and the session dispatch tail.
             // Keep event publication ordered before a possible immediate rejection.
-            const receipt = this.emitPromptReceipt(sessionName, prompt);
-            this.schedulePromptDispatch(sessionName, prompt, msg, receipt);
+            this.schedulePromptDispatch(sessionName, prompt, msg);
           }
 
           if (!this.options.isRunning() || intakeFenced) {
@@ -308,7 +308,16 @@ export class RuntimePromptSubscription {
         else await this.admitAndRun(name, prompt, run);
       },
       {
-        inLane: (name, work) => this.runInSessionLane(name, work),
+        inLane: async (name, work, receipt) => {
+          // A busy session may span several resume ticks. Queue each receipt only once.
+          if (this.scheduledReleases.has(receipt)) return;
+          this.scheduledReleases.add(receipt);
+          try {
+            await this.runInSessionLane(name, work);
+          } finally {
+            this.scheduledReleases.delete(receipt);
+          }
+        },
         canClaim: (name) => this.options.isRunning() && this.options.canAcceptPrompt(name),
       },
     ).catch((error) => log.error("Held work dispatch failed", { error }));
@@ -346,12 +355,11 @@ export class RuntimePromptSubscription {
     this.readyDispatches++;
   }
 
-  private schedulePromptDispatch(
-    sessionName: string,
-    prompt: RuntimeLaunchPrompt,
-    msg: JsMsg,
-    receipt: Promise<void>,
-  ): void {
+  private schedulePromptDispatch(sessionName: string, prompt: RuntimeLaunchPrompt, msg: JsMsg): void {
+    // Capture once per delivery. Admission can replace the prompt before a refusal.
+    const provenance = classifyTurnProvenance({ prompt });
+    const presence = promptPresence(prompt, provenance.background);
+    const receipt = this.emitPromptReceipt(sessionName, prompt, provenance, presence);
     const previous = this.sessionDispatchTails.get(sessionName) ?? Promise.resolve();
     const progressTimer = setInterval(() => {
       try {
@@ -374,7 +382,7 @@ export class RuntimePromptSubscription {
         if (!this.options.canAcceptPrompt(sessionName)) {
           if (!prompt._skipTurn) {
             const reason = this.options.isHostStopping?.() ? "host_stopping" : "ownership_lost";
-            await this.emitAdmissionRejected(sessionName, prompt, reason);
+            await this.emitAdmissionRejected(sessionName, presence, reason);
           }
           try {
             msg.nak(PROMPT_DISPATCH_RETRY_DELAY_MS);
@@ -383,10 +391,10 @@ export class RuntimePromptSubscription {
           }
           return;
         }
-        await this.dispatchPrompt(sessionName, prompt, msg);
+        await this.dispatchPrompt(sessionName, prompt, msg, presence);
       })
       .catch(async (error) => {
-        await this.emitAdmissionRejected(sessionName, prompt, "dispatch_failed");
+        await this.emitAdmissionRejected(sessionName, presence, "dispatch_failed");
         log.error("Unexpected prompt dispatch lane failure", {
           sessionName,
           subject: msg.subject,
@@ -544,6 +552,7 @@ export class RuntimePromptSubscription {
   private async handlePromptWithCapacityRetry(
     sessionName: string,
     prompt: RuntimeLaunchPrompt,
+    presence: PromptPresence,
     receipt?: string,
   ): Promise<void> {
     const delays = this.options.startCapacityRetryDelaysMs ?? START_CAPACITY_RETRY_DELAYS_MS;
@@ -585,7 +594,7 @@ export class RuntimePromptSubscription {
         if (isBootstrap(prompt)) {
           const state = this.options.bootstrapState?.(getSessionByName(sessionName)?.sessionKey ?? sessionName, prompt);
           if (state === "retired" || state === "cancelled") {
-            await this.emitAdmissionRejected(sessionName, prompt, "invalid_bootstrap");
+            await this.emitAdmissionRejected(sessionName, presence, "invalid_bootstrap");
             return;
           }
         }
@@ -593,7 +602,12 @@ export class RuntimePromptSubscription {
     }
   }
 
-  private async dispatchPrompt(sessionName: string, prompt: RuntimeLaunchPrompt, msg: JsMsg): Promise<void> {
+  private async dispatchPrompt(
+    sessionName: string,
+    prompt: RuntimeLaunchPrompt,
+    msg: JsMsg,
+    presence = promptPresence(prompt),
+  ): Promise<void> {
     const info = msg.info;
     const key = runtimeStartReceiptKey(
       sessionName,
@@ -608,7 +622,7 @@ export class RuntimePromptSubscription {
     const retained = findRejectedRuntimeStart(key);
     if (retained) {
       msg.ack();
-      await this.emitAdmissionRejected(sessionName, prompt, "retained_in_inbox", {
+      await this.emitAdmissionRejected(sessionName, presence, "retained_in_inbox", {
         receipt: retained.id,
         retainedBy: "inbox",
       });
@@ -625,7 +639,7 @@ export class RuntimePromptSubscription {
       if (incoming === "waiting" && !root) {
         const { item } = preserveRejectedRuntimeStart({ key, sessionName, prompt });
         msg.ack();
-        await this.emitAdmissionRejected(sessionName, prompt, "waiting_for_bootstrap", {
+        await this.emitAdmissionRejected(sessionName, presence, "waiting_for_bootstrap", {
           receipt: item.id,
           retainedBy: "inbox",
         });
@@ -633,7 +647,7 @@ export class RuntimePromptSubscription {
       }
       if (incoming === "cancelled" || incoming === "retired") {
         msg.ack();
-        await this.emitAdmissionRejected(sessionName, prompt, "invalid_bootstrap");
+        await this.emitAdmissionRejected(sessionName, presence, "invalid_bootstrap");
         return;
       }
     }
@@ -682,7 +696,7 @@ export class RuntimePromptSubscription {
               throw error;
           }
           msg.ack();
-          await this.emitAdmissionRejected(sessionName, prompt, "waiting_for_bootstrap", {
+          await this.emitAdmissionRejected(sessionName, presence, "waiting_for_bootstrap", {
             receipt: prompt._decisionDeliveryId,
             retainedBy: "decision",
             retryDelayMs: 30_000,
@@ -696,7 +710,7 @@ export class RuntimePromptSubscription {
           (root.ended || root.event !== "resume_requeue_claimed" || !isDeepStrictEqual(root.prompt, prompt))
         ) {
           msg.ack();
-          await this.emitAdmissionRejected(sessionName, prompt, "retained_in_inbox", { receipt: root.item.id });
+          await this.emitAdmissionRejected(sessionName, presence, "retained_in_inbox", { receipt: root.item.id });
           return;
         }
         const { item } = preserveRejectedRuntimeStart({
@@ -714,7 +728,7 @@ export class RuntimePromptSubscription {
             : { waitingForBootstrap: root.receipt }),
         });
         msg.ack();
-        await this.emitAdmissionRejected(sessionName, prompt, "waiting_for_bootstrap", {
+        await this.emitAdmissionRejected(sessionName, presence, "waiting_for_bootstrap", {
           receipt: item.id,
           retainedBy: "inbox",
           ...(first ? { blockedBy: first.id, blockingStatus: first.status } : {}),
@@ -731,7 +745,7 @@ export class RuntimePromptSubscription {
       // it. Provider/bootstrap failures can happen before a turn exists, so
       // acknowledging earlier loses the only retryable copy.
       await this.admitAndRun(sessionName, prompt, (accepted) =>
-        this.handlePromptWithCapacityRetry(sessionName, accepted, key),
+        this.handlePromptWithCapacityRetry(sessionName, accepted, presence, key),
       );
     } catch (error) {
       if (error instanceof RuntimeStartCapacityError) {
@@ -739,7 +753,7 @@ export class RuntimePromptSubscription {
           // Decisions already own a durable, idempotent answer and retry scheduler.
           // Admission marked it failed before throwing; do not create a second recovery owner.
           msg.ack();
-          await this.emitAdmissionRejected(sessionName, prompt, error.capacity.reason, {
+          await this.emitAdmissionRejected(sessionName, presence, error.capacity.reason, {
             ...error.capacity,
             receipt: prompt._decisionDeliveryId,
             retainedBy: "decision",
@@ -749,7 +763,7 @@ export class RuntimePromptSubscription {
         }
         const { item, created } = preserveRejectedRuntimeStart({ key, sessionName, prompt, capacity: error.capacity });
         msg.ack();
-        await this.emitAdmissionRejected(sessionName, prompt, error.capacity.reason, {
+        await this.emitAdmissionRejected(sessionName, presence, error.capacity.reason, {
           ...error.capacity,
           receipt: item.id,
           retainedBy: "inbox",
@@ -789,7 +803,7 @@ export class RuntimePromptSubscription {
         }
         return;
       }
-      await this.emitAdmissionRejected(sessionName, prompt, "dispatch_failed");
+      await this.emitAdmissionRejected(sessionName, presence, "dispatch_failed");
       if (isSqliteCapacityError(error)) {
         log.error("Failed to handle prompt because SQLite/process memory (or disk) is exhausted", {
           sessionName,
@@ -852,16 +866,20 @@ export class RuntimePromptSubscription {
     this.promptsReceived++;
   }
 
-  private async emitPromptReceipt(sessionName: string, prompt: RuntimeLaunchPrompt): Promise<void> {
+  private async emitPromptReceipt(
+    sessionName: string,
+    prompt: RuntimeLaunchPrompt,
+    provenance: ReturnType<typeof classifyTurnProvenance>,
+    presence: PromptPresence,
+  ): Promise<void> {
     if (prompt._skipTurn) return;
-    const provenance = classifyTurnProvenance({ prompt });
     await nats
       .emit(`ravi.session.${sessionName}.runtime`, {
         type: "prompt.received",
         sessionName,
         prompt: prompt.prompt,
         source: prompt.source,
-        ...promptPresenceSource(prompt, provenance.background),
+        ...presence,
         context: prompt.context,
         deliveryBarrier: prompt.deliveryBarrier,
         deliveryBarrierSource: prompt.deliveryBarrierSource,
@@ -896,7 +914,7 @@ export class RuntimePromptSubscription {
 
   private async emitAdmissionRejected(
     sessionName: string,
-    prompt: RuntimeLaunchPrompt,
+    presence: PromptPresence,
     reason: string,
     details: Record<string, unknown> = {},
   ): Promise<void> {
@@ -906,7 +924,7 @@ export class RuntimePromptSubscription {
         sessionName,
         reason,
         ...details,
-        ...promptPresenceSource(prompt),
+        ...presence,
         timestamp: new Date().toISOString(),
       })
       .catch((error) => log.warn("Failed to clear rejected prompt presence", { sessionName, error }));
@@ -929,9 +947,16 @@ export class RuntimePromptSubscription {
   }
 }
 
-function promptPresenceSource(prompt: RuntimeLaunchPrompt, background = classifyTurnProvenance({ prompt }).background) {
+type PromptPresence = ReturnType<typeof promptPresence>;
+
+function promptPresence(prompt: RuntimeLaunchPrompt, background = classifyTurnProvenance({ prompt }).background) {
   const source = prompt.source;
-  return source ? { _source: { ...source, suppressPresence: source.suppressPresence === true || background } } : {};
+  const suppressPresence = source?.suppressPresence === true || background;
+  return {
+    ...(source ? { _source: { ...source, suppressPresence } } : {}),
+    // Transport message IDs may be shared or absent, including on a targetless cron.
+    ...(suppressPresence ? { noticeReceiptId: crypto.randomUUID() } : {}),
+  };
 }
 
 function isPromptBootstrapError(err: unknown): boolean {

@@ -481,39 +481,47 @@ describe("RuntimePromptSubscription", () => {
     next.coordinator.stopGracefully("done");
   });
 
-  it.each(["note", "cron", "human"])("preserves receipt suppression on ownership loss for %s", async (kind) => {
-    const gate = deferredReceipt();
-    const source = { channel: "slack", accountId: "test", chatId: "D1", sourceMessageId: "100.001" };
-    const msg = makePromptMessage("ravi.session.work.prompt", {
-      prompt: "A",
-      source,
-      ...(kind === "note" ? { _skipTurn: true } : {}),
-      ...(kind === "cron" ? { _cron: true, _jobId: "job", _cronRunId: "run" } : {}),
-    });
-    let owned = true;
-    const stale = mock(async () => {});
-    const owner = subscriptionForLease(() => owned, stale);
-    consumedMessages = [msg];
-    // A note has no receipt to stall, so block the lane itself.
-    const previous = (owner as any).runInSessionLane("work", () => gate.promise);
-    await (owner as any).run();
-    owned = false;
-    gate.release();
-    await previous;
-    await (owner as any).sessionDispatchTails.get("work");
-    expect(stale).not.toHaveBeenCalled();
-    expect(msg.ack).not.toHaveBeenCalled();
-    expect(msg.nak.mock.calls).toEqual([[5_000]]);
-    const expected = { ...source, suppressPresence: kind === "cron" };
-    expect(emitCalls.map(({ payload }) => [payload.type, payload._source])).toEqual(
-      kind === "note"
-        ? []
-        : [
-            ["prompt.received", expected],
-            ["dispatch.start_rejected", expected],
-          ],
-    );
-  });
+  it.each(["note", "cron", "sourceless", "human"])(
+    "preserves receipt suppression on ownership loss for %s",
+    async (kind) => {
+      const gate = deferredReceipt();
+      const source = { channel: "slack", accountId: "test", chatId: "D1", sourceMessageId: "100.001" };
+      const msg = makePromptMessage("ravi.session.work.prompt", {
+        prompt: "A",
+        source: kind === "sourceless" ? undefined : source,
+        ...(kind === "note" ? { _skipTurn: true } : {}),
+        ...(kind === "cron" || kind === "sourceless" ? { _cron: true, _jobId: "job", _cronRunId: "run" } : {}),
+      });
+      let owned = true;
+      const stale = mock(async () => {});
+      const owner = subscriptionForLease(() => owned, stale);
+      consumedMessages = [msg];
+      // A note has no receipt to stall, so block the lane itself.
+      const previous = (owner as any).runInSessionLane("work", () => gate.promise);
+      await (owner as any).run();
+      owned = false;
+      gate.release();
+      await previous;
+      await (owner as any).sessionDispatchTails.get("work");
+      expect(stale).not.toHaveBeenCalled();
+      expect(msg.ack).not.toHaveBeenCalled();
+      expect(msg.nak.mock.calls).toEqual([[5_000]]);
+      if (kind === "cron" || kind === "sourceless") {
+        const id = emitCalls[0].payload.noticeReceiptId;
+        expect(typeof id).toBe("string");
+        expect(emitCalls[1].payload.noticeReceiptId).toBe(id);
+      }
+      const expected = kind === "sourceless" ? undefined : { ...source, suppressPresence: kind === "cron" };
+      expect(emitCalls.map(({ payload }) => [payload.type, payload._source])).toEqual(
+        kind === "note"
+          ? []
+          : [
+              ["prompt.received", expected],
+              ["dispatch.start_rejected", expected],
+            ],
+      );
+    },
+  );
 
   it("orders an intake NAK behind the earlier receipt and clears presence once even if its NAK fails", async () => {
     const clock = leaseClock();
@@ -585,7 +593,7 @@ describe("RuntimePromptSubscription", () => {
     clock.coordinator.stopGracefully("done");
   });
 
-  it("renews the boot when one receipt releases five lanes of seven together", async () => {
+  it.each([5, 17])("renews the boot when one receipt releases %i lanes of seven together", async (count) => {
     const gate = deferredReceipt();
     receiptWait = gate.promise;
     let now = 100_000;
@@ -598,19 +606,20 @@ describe("RuntimePromptSubscription", () => {
     });
     const boot = coordinator.start();
     try {
-      const lanes = Array.from({ length: 5 }, (_, n) => `lane-${n}`);
+      const lanes = Array.from({ length: count }, (_, n) => `lane-${n}`);
       const handled = new Map<string, string[]>();
       consumedMessages = lanes.flatMap((lane) =>
         Array.from({ length: 7 }, (_, i) => makePromptMessage(`ravi.session.${lane}.prompt`, { prompt: String(i) })),
       );
       const owner = subscriptionForLease(
-        () => coordinator.admitDelivery(),
+        () => running && coordinator.admitDelivery(),
         async (name, prompt) => {
           handled.set(name, [...(handled.get(name) ?? []), prompt.prompt]);
           now += 4_000;
         },
       );
       await (owner as any).run();
+      running = true; // The fake pull has ended, but the host remains live.
       expect(handled.size).toBe(0);
       gate.release();
       await Promise.all([...(owner as any).sessionDispatchTails.values()]);
@@ -646,6 +655,76 @@ describe("RuntimePromptSubscription", () => {
     await (sub as any).sessionDispatchTails.get("work");
     expect(seen).toHaveLength(18);
     expect(seen.indexOf(true)).toBe(8);
+  });
+
+  it("releases B while A is occupied without duplicating queued claims across passes", async () => {
+    for (const name of ["a", "b"]) {
+      const key = "agent:main:" + name;
+      getOrCreateSession(key, "main", "/tmp", { name });
+      const pause = applyWorkControl(key, "owner", "pause-" + name, "!pause");
+      for (let i = 0; i < 10; i++) {
+        const prompt = name + i;
+        expect(holdPausedInput(key, { prompt }, { admitted: true, receipt: prompt })).toBeTrue();
+      }
+      applyWorkControl(key, "owner", "resume-" + name, `!resume ${pause.id}`);
+    }
+    const gate = deferredReceipt();
+    const clock = leaseClock();
+    const handled: string[] = [];
+    const owner = subscriptionForLease(
+      () => running && clock.coordinator.admitDelivery(),
+      async (_, p) => {
+        handled.push(p.prompt);
+      },
+    );
+    const sub = owner as any;
+    const block = sub.runInSessionLane("a", () => gate.promise);
+    const enqueue = spyOn(sub, "runInSessionLane");
+    const passes = Array.from({ length: 3 }, () => sub.drainReleased());
+    try {
+      await waitUntil(() => handled.length === 10, 1500);
+      expect(handled).toEqual(Array.from({ length: 10 }, (_, i) => "b" + i));
+      expect(enqueue.mock.calls.filter(([name]) => name === "a").length).toBe(10);
+      expect(getDb().query("SELECT state FROM work_pause_inputs WHERE session_key='agent:main:a'").all()).toEqual(
+        Array(10).fill({ state: "waiting" }),
+      );
+    } finally {
+      gate.release();
+      await block;
+      await Promise.all(passes);
+      clock.coordinator.stopGracefully("done");
+    }
+    expect(handled).toEqual(["b", "a"].flatMap((name) => Array.from({ length: 10 }, (_, i) => name + i)));
+  });
+
+  it("rechecks ownership after the shared dispatch timer before claiming release nine", async () => {
+    const clock = leaseClock();
+    const accepted: string[] = [];
+    const owner = subscriptionForLease(
+      () => running && clock.coordinator.admitDelivery(),
+      async (name) => {
+        accepted.push(name);
+      },
+    );
+    for (let i = 0; i < 12; i++) {
+      const name = "held-" + i;
+      const key = "agent:main:" + name;
+      getOrCreateSession(key, "main", "/tmp", { name });
+      const pause = applyWorkControl(key, "owner", "pause-" + name, "!pause");
+      holdPausedInput(key, { prompt: name }, { admitted: true, receipt: name });
+      applyWorkControl(key, "owner", "resume-" + name, `!resume ${pause.id}`);
+    }
+    const admission = spyOn(clock.coordinator, "admitDelivery");
+    // Register before the lanes schedule their shared timer. The first eight
+    // claims can run in microtasks, then the deadline wins the first yield.
+    setTimeout(() => clock.set(clock.boot.leaseExpiresAt), 0);
+    await (owner as any).drainReleased();
+    expect(accepted).toHaveLength(8);
+    expect(admission).toHaveBeenCalledTimes(9);
+    expect(clock.lost).toHaveBeenCalledTimes(1);
+    expect(getDb().query("SELECT state FROM work_pause_inputs WHERE state!='accepted'").all()).toEqual(
+      Array(4).fill({ state: "waiting" }),
+    );
   });
 
   it.each(["admitted", "pending", "stopped"])(
