@@ -36,7 +36,14 @@ export function formatRetainedRequestExpiredNotice(receipt: string, cause: Retai
  */
 export async function notifyRetainedRequestExpired(
   emit: (topic: string, payload: Record<string, unknown>) => Promise<void>,
-  input: { sessionName: string; prompt: RuntimeLaunchPrompt; receipt: string; cause: RetainedRequestCause },
+  input: {
+    sessionName: string;
+    prompt: RuntimeLaunchPrompt;
+    receipt: string;
+    cause: RetainedRequestCause;
+    /** False when this person's conversation was already told: only the runtime event. */
+    respond?: boolean;
+  },
 ): Promise<{ notified: boolean }> {
   const { sessionName, prompt, receipt, cause } = input;
   await emit(`ravi.session.${sessionName}.runtime`, {
@@ -47,7 +54,7 @@ export async function notifyRetainedRequestExpired(
     timestamp: new Date().toISOString(),
   }).catch((error) => log.warn("Failed to emit retained request expiry event", { sessionName, error }));
   // Only a person waits for this; automation turns have no one to tell.
-  if (!failureNoticeSource(prompt)) return { notified: false };
+  if (input.respond === false || !failureNoticeSource(prompt)) return { notified: false };
   try {
     await emit(`ravi.session.${sessionName}.response`, {
       response: formatRetainedRequestExpiredNotice(receipt, cause),
@@ -62,4 +69,46 @@ export async function notifyRetainedRequestExpired(
     return { notified: false };
   }
   return { notified: true };
+}
+
+/** A credential hold past its deadline, judged at `now` unless a restart plan already judged it. */
+export function credentialHoldExpired(
+  message: { credentialHeld?: true; queuedAt?: number; credentialJudgedAt?: number },
+  now: number,
+): boolean {
+  return (
+    message.credentialHeld === true &&
+    message.queuedAt !== undefined &&
+    message.queuedAt <= (message.credentialJudgedAt ?? now) - RETAINED_REQUEST_TTL_MS
+  );
+}
+
+/**
+ * Tell expired credential holds apart, as one notice per person's conversation.
+ * Every receipt gets its runtime event. A conversation counts as told only after a
+ * notice to a person was emitted, so a bot's or automation's input never uses up
+ * the person's notice in the same conversation.
+ */
+export async function notifyExpiredRetainedMessages(
+  emit: (topic: string, payload: Record<string, unknown>) => Promise<void>,
+  sessionName: string,
+  messages: Array<{ pendingId?: string; launchPrompt?: RuntimeLaunchPrompt; message: { content: string } }>,
+  fallbackReceipt: () => string,
+): Promise<void> {
+  const told = new Set<string>();
+  for (const message of messages) {
+    const prompt = message.launchPrompt ?? { prompt: message.message.content };
+    const person = failureNoticeSource(prompt);
+    const chat = person
+      ? JSON.stringify([person.channel, person.accountId, person.instanceId, person.chatId, person.threadId])
+      : undefined;
+    const { notified } = await notifyRetainedRequestExpired(emit, {
+      sessionName,
+      prompt,
+      receipt: message.pendingId ?? fallbackReceipt(),
+      cause: "credential",
+      respond: !chat || !told.has(chat),
+    });
+    if (notified && chat) told.add(chat);
+  }
 }

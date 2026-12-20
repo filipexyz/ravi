@@ -1508,6 +1508,89 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
         },
       );
 
+      it.each(["botFirst", "personFirst", "twoPeople", "botOnly", "twoThreads", "firstFails"] as const)(
+        "tells each person whose held request expired, whatever a bot in the same conversation did (B27, %s)",
+        async (mode) => {
+          const runtime: string[] = [];
+          const responses: Array<{ receipt: string; thread?: string }> = [];
+          let attempts = 0;
+          const emit = spyOn(nats, "emit").mockImplementation(async (topic, data) => {
+            const d = data as Record<string, unknown>;
+            if (topic.endsWith(".runtime") && d.type === "dispatch.resume_expired") runtime.push(String(d.receipt));
+            // The first notice to a person fails: the conversation is not told yet.
+            if (topic.endsWith(".response") && mode === "firstFails" && ++attempts === 1)
+              throw new Error("fixture response refused");
+            if (topic.endsWith(".response") && String(d._emitId ?? "").startsWith("credential-expired:"))
+              responses.push({
+                receipt: String(d._emitId).slice("credential-expired:".length),
+                thread: (d.target as { threadId?: string } | undefined)?.threadId,
+              });
+          });
+          try {
+            getOrCreateSession("agent:dev:test:other", "dev", state, { name: "other" });
+            const s = scenario({ onPublish: async () => {} });
+            const held = (prompt: string, bot: boolean, threadId = "T1") => ({
+              ...createQueuedRuntimeUserMessage({
+                prompt,
+                source: {
+                  channel: "slack",
+                  accountId: "a",
+                  chatId: "C0SHARED",
+                  threadId,
+                  ...(bot ? { actorType: "agent" as const } : {}),
+                },
+              }),
+              credentialHeld: true as const,
+              queuedAt: s.now - 4 * 60 * 60_000 - 1,
+            });
+            const bot = held("from a bot", true);
+            const person = held("from a person", false);
+            const other = held("from another person", false, mode === "twoThreads" ? "T2" : "T1");
+            const pending =
+              mode === "botFirst"
+                ? [bot, person]
+                : mode === "personFirst"
+                  ? [person, bot]
+                  : mode === "botOnly"
+                    ? [bot]
+                    : [person, other];
+            dbUpsertDaemonRestartEpoch({ restartEpoch: "new-1", reason: "manual" });
+            dbRecordDaemonRestartSessionSnapshot({
+              restartEpoch: "new-1",
+              sessionKey,
+              sessionName,
+              agentId: "dev",
+              activity: "queued",
+              nonIdle: true,
+              stoppedAt: s.now,
+              lastActivityAt: s.now,
+              pendingMessages: pending,
+              metadata: { crashRecoveryRestartResumeMode: "pending_only" },
+            });
+            await s.boot("other");
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            // Every receipt gets its runtime event; each person's conversation one notice.
+            expect(runtime.sort()).toEqual(pending.map((m) => m.pendingId!).sort());
+            const expected =
+              mode === "botOnly"
+                ? []
+                : mode === "twoPeople"
+                  ? [{ receipt: person.pendingId, thread: "T1" }]
+                  : mode === "twoThreads"
+                    ? [
+                        { receipt: person.pendingId, thread: "T1" },
+                        { receipt: other.pendingId, thread: "T2" },
+                      ]
+                    : mode === "firstFails"
+                      ? [{ receipt: other.pendingId, thread: "T1" }]
+                      : [{ receipt: person.pendingId, thread: "T1" }];
+            expect(responses).toEqual(expected);
+          } finally {
+            emit.mockRestore();
+          }
+        },
+      );
+
       it("pins a reused predecessor PID to one boot before claiming another session", async () => {
         const boundary = Date.now() - 10000;
         const calls: string[] = [];

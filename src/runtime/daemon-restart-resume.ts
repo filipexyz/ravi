@@ -10,7 +10,7 @@ import {
   type DaemonRestartSessionSnapshotRecord,
 } from "../router/router-db.js";
 import { reconcilePausedSnapshot } from "./work-pause.js";
-import { RETAINED_REQUEST_TTL_MS } from "./retained-request-expiry.js";
+import { credentialHoldExpired } from "./retained-request-expiry.js";
 import { logger } from "../utils/logger.js";
 import type { RuntimeTurnAuthorityEnvelope } from "./delivery-queue.js";
 import type { MessageTarget, RuntimeLaunchPrompt } from "./message-types.js";
@@ -797,9 +797,8 @@ async function deliverRestartEventOnce(
   let queueOnlyExpired = false;
   if (decision.publish && (snapshot?.pendingMessageCount ?? 0) > 0) {
     const queued = readRestartPendingMessages(restartEpoch, sessionKey, excludePendingIds);
-    const cutoff = holdsJudgedAt - RETAINED_REQUEST_TTL_MS;
-    const expired = queued.filter(
-      (message) => message.credentialHeld && message.queuedAt !== undefined && message.queuedAt <= cutoff,
+    const expired = queued.filter((message) =>
+      credentialHoldExpired({ ...message, credentialJudgedAt: undefined }, holdsJudgedAt),
     );
     if (expired.length) {
       excludePendingIds = [

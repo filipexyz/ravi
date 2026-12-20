@@ -166,10 +166,12 @@ export function holdStartForRuntimeCredential(
     held.map((message) => {
       if (!eligible(message)) return message;
       // The credential deadline travels with the atom, so any later admission can enforce it.
-      const marked =
+      const held =
         message.credentialHeld && message.queuedAt !== undefined
           ? message
           : { ...message, credentialHeld: true as const, queuedAt: message.queuedAt ?? now };
+      // A new credential wait is judged by the clock again, not by an earlier restart plan.
+      const { credentialJudgedAt: _judged, ...marked } = held;
       return owner && !marked.restoredFor ? { ...marked, restoredFor: owner } : marked;
     }),
   );

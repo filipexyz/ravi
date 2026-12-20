@@ -51,6 +51,7 @@ import { stashPendingRuntimeMessages, type RuntimeUserMessage } from "./host-ses
 import type { RuntimeHostStreamingSession } from "./host-session.js";
 import type { RuntimeRecoveryExhaustedAlertInput } from "./runtime-recovery-alert.js";
 import type { PendingRuntimeSessionStart } from "./session-launcher.js";
+import * as launcherModule from "./session-launcher.js";
 import {
   deleteSession,
   getOrCreateSession,
@@ -8215,9 +8216,12 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
           if (!payload?._daemonRestartResume) throw new Error("pending-only payload unexpectedly missing");
           payload._daemonRestartResume.reservationOwner = "main";
           const expired: unknown[] = [];
+          const responses: string[] = [];
           spyOn(nats, "emit").mockImplementation(async (topic, data) => {
             if (topic.endsWith(".runtime") && (data as { type?: string }).type === "dispatch.resume_expired")
               expired.push(data);
+            const emitId = String((data as { _emitId?: unknown })._emitId ?? "");
+            if (topic.endsWith(".response") && emitId.startsWith("credential-expired:")) responses.push(emitId);
           });
           let clock = now;
           // The envelope reaches the dispatcher two seconds after the boot judged it.
@@ -8226,23 +8230,100 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
           const live = createTaskBoundSession({ turnActive: false, sessionKey });
           dispatcher.streamingSessions.set(sessionName, live);
           await dispatcher.handlePromptImmediate(sessionName, { ...payload, _agentId: "main" });
-          if ("twice" in c) {
-            const again = dispatcher as unknown as {
-              prepareDaemonRestartResumePrompt(
-                name: string,
-                prompt: typeof payload,
-                entry: ReturnType<typeof getSessionByName>,
-              ): unknown;
-            };
-            again.prepareDaemonRestartResumePrompt(sessionName, payload, getSessionByName(sessionName));
-          }
+          // The transport redelivers a fresh copy of the same envelope.
+          if ("twice" in c)
+            await dispatcher.handlePromptImmediate(sessionName, { ...structuredClone(payload), _agentId: "main" });
           await Promise.resolve();
           const kept = "alone" in c ? [] : [newer.pendingId];
           expect(live.pendingMessages.map((m) => m.pendingId)).toEqual(c.expires ? kept : [held.pendingId, ...kept]);
           expect(expired).toEqual(
             c.expires ? [expect.objectContaining({ receipt: held.pendingId, cause: "credential" })] : [],
           );
+          // One notice to the person; a never-held input is not a credential hold.
+          expect(responses).toEqual(c.expires ? [`credential-expired:${held.pendingId}`] : []);
         } finally {
+          setSystemTime();
+        }
+      });
+    });
+
+  for (const judged of [true, false])
+    it(`B26 ${judged ? "keeps" : "drops"} a restored credential hold across a cold start ${judged ? "with" : "without"} the boot's judged instant`, async () => {
+      await withTaskSession("ravi-cred-cold-", async ({ sessionName }) => {
+        const sessionKey = `agent:main:test:${sessionName}`;
+        const restartEpoch = "credential-cold";
+        const deadline = 1_800_000_000_000;
+        // The boot judged the envelope 500 ms before the deadline; the cold start admits it after it.
+        setSystemTime(new Date(deadline + 1));
+        const launch = spyOn(launcherModule, "startRuntimeSession");
+        const expired: unknown[] = [];
+        const emit = spyOn(nats, "emit").mockImplementation(async (topic, data) => {
+          if (topic.endsWith(".runtime") && (data as { type?: string }).type === "dispatch.resume_expired")
+            expired.push(data);
+        });
+        try {
+          const stoppedAt = deadline - 2 * 60_000;
+          dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: stoppedAt });
+          const held = {
+            ...createQueuedRuntimeUserMessage({
+              prompt: "held for a credential",
+              source: { channel: "slack", accountId: "a", chatId: "C0HELD" },
+            }),
+            credentialHeld: true as const,
+            queuedAt: deadline - 4 * 60 * 60_000,
+          };
+          dbRecordDaemonRestartSessionSnapshot({
+            restartEpoch,
+            sessionKey,
+            sessionName,
+            activity: "queued",
+            nonIdle: true,
+            lastActivityAt: stoppedAt,
+            stoppedAt,
+            pendingMessages: [held],
+            metadata: { crashRecoveryRestartResumeMode: "pending_only" },
+          });
+          dbSavePendingRestartAck({
+            restartEpoch,
+            sessionKey,
+            sessionName,
+            agentId: "main",
+            bootStartedAt: stoppedAt,
+            deliveryKind: "resume",
+            decisionReason: "pending_only",
+            deliveredAt: 0,
+            orphan: false,
+            awaitingConfirmationSince: stoppedAt,
+          });
+          const payload = buildDaemonRestartResumePrompt({
+            restartEpoch,
+            reason: "test",
+            sessionKey,
+            plannedUpdate: true,
+            mode: "pending_only",
+            ...(judged ? { credentialHoldsJudgedAt: deadline - 500 } : {}),
+          });
+          if (!payload?._daemonRestartResume) throw new Error("pending-only payload unexpectedly missing");
+          payload._daemonRestartResume.reservationOwner = "main";
+          let launched: Array<string | undefined> | undefined;
+          launch.mockImplementation(async (options) => {
+            launched = (options.stashedMessages.get(sessionName) ?? []).map((m) => m.pendingId);
+          });
+          const dispatcher = createDispatcher(10, 0, crashRecoveryStub, { now: () => deadline + 1 });
+          await dispatcher.handlePromptImmediate(sessionName, { ...payload, _agentId: "main" });
+          await Promise.resolve();
+          if (judged) {
+            // One decision per atom: the plan kept it, so the first start keeps it too.
+            expect(launch).toHaveBeenCalledTimes(1);
+            expect(launched).toEqual([held.pendingId]);
+            expect(expired).toEqual([]);
+          } else {
+            expect(launch).not.toHaveBeenCalled();
+            expect(expired).toEqual([expect.objectContaining({ receipt: held.pendingId, cause: "credential" })]);
+          }
+        } finally {
+          launch.mockRestore();
+          emit.mockRestore();
           setSystemTime();
         }
       });

@@ -103,7 +103,11 @@ import {
 import { tryEnterReviewAttempt } from "../handoffs/review-attempt.js";
 import { RuntimeCredentialWaiter } from "./credential-wait.js";
 import { getReviewEndEvent } from "../session-trace/session-trace-db.js";
-import { RETAINED_REQUEST_TTL_MS, notifyRetainedRequestExpired } from "./retained-request-expiry.js";
+import {
+  RETAINED_REQUEST_TTL_MS,
+  credentialHoldExpired,
+  notifyExpiredRetainedMessages,
+} from "./retained-request-expiry.js";
 import {
   claimedRestartPendingIds,
   hasRuntimeTurnAttemptInputMutation,
@@ -623,13 +627,10 @@ export class RuntimeSessionDispatcher {
     const held = this.stashedMessages.get(sessionName);
     if (!held?.length) return [];
     const owner = currentQueueOwner(sessionName);
-    const cutoff = (this.options.now?.() ?? Date.now()) - RETAINED_REQUEST_TTL_MS;
+    const now = this.options.now?.() ?? Date.now();
+    // A restored atom keeps the instant its restart plan judged it until it starts (B26).
     const expired = held.filter(
-      (message) =>
-        message.credentialHeld &&
-        message.queuedAt !== undefined &&
-        message.queuedAt <= cutoff &&
-        matchesRestoredOwner(message, owner),
+      (message) => credentialHoldExpired(message, now) && matchesRestoredOwner(message, owner),
     );
     if (!expired.length) return [];
     const kept = held.filter((message) => !expired.includes(message));
@@ -646,9 +647,10 @@ export class RuntimeSessionDispatcher {
   ): { expired: RuntimeUserMessage[]; fresh: RuntimeUserMessage[] } {
     if (!saved.length || isWorkPaused(sessionKeyForWork(sessionName))) return { expired: [], fresh: [] };
     // An envelope planned by the boot carries the instant it judged the holds (B26).
-    const cutoff = (judgedAt ?? this.options.now?.() ?? Date.now()) - RETAINED_REQUEST_TTL_MS;
-    const expired = saved.filter(
-      (message) => message.credentialHeld && message.queuedAt !== undefined && message.queuedAt <= cutoff,
+    // A stored atom's earlier judgment belongs to an earlier restart: ignore it here.
+    const reference = judgedAt ?? this.options.now?.() ?? Date.now();
+    const expired = saved.filter((message) =>
+      credentialHoldExpired({ ...message, credentialJudgedAt: undefined }, reference),
     );
     // A redelivered restart envelope reads the same rows again: report each atom once.
     const fresh = expired.filter((message) => !message.pendingId || !this.expiredRestartHolds.has(message.pendingId));
@@ -661,21 +663,12 @@ export class RuntimeSessionDispatcher {
       sessionName,
       expired: expired.length,
     });
-    const notifiedChats = new Set<string>();
-    for (const message of expired) {
-      const prompt = message.launchPrompt ?? { prompt: message.message.content };
-      const chatKey = prompt.source
-        ? [prompt.source.channel, prompt.source.accountId, prompt.source.chatId, prompt.source.threadId ?? ""].join(":")
-        : undefined;
-      if (chatKey && notifiedChats.has(chatKey)) continue;
-      const { notified } = await notifyRetainedRequestExpired((topic, payload) => nats.emit(topic, payload), {
-        sessionName,
-        prompt,
-        receipt: message.pendingId ?? `credwait-${randomUUID().slice(0, 8)}`,
-        cause: "credential",
-      });
-      if (notified && chatKey) notifiedChats.add(chatKey);
-    }
+    await notifyExpiredRetainedMessages(
+      (topic, payload) => nats.emit(topic, payload),
+      sessionName,
+      expired,
+      () => `credwait-${randomUUID().slice(0, 8)}`,
+    );
   }
 
   stopPoolReclaimer(): void {
@@ -2756,6 +2749,12 @@ export class RuntimeSessionDispatcher {
     // A credential hold keeps its own deadline from when the request queued,
     // not from the snapshot stop. Apply it on every restore, live or cold (B25).
     const holds = this.takeExpiredRestartHolds(sessionName, saved, restartResume.credentialHoldsJudgedAt);
+    // Survivors carry the plan's judgment until their first start, live or cold.
+    for (const message of saved) {
+      if (restartResume.credentialHoldsJudgedAt !== undefined)
+        message.credentialJudgedAt = restartResume.credentialHoldsJudgedAt;
+      else delete message.credentialJudgedAt;
+    }
     if (holds.expired.length) {
       saved.splice(0, saved.length, ...saved.filter((message) => !holds.expired.includes(message)));
       if (holds.fresh.length)

@@ -29,7 +29,7 @@ import { getMainSession, getUnexpiredSession, getSession, getSessionByName } fro
 import type { MessageTarget } from "./message-types.js";
 import { hasOpenTurnApprovalForSession } from "../approval/store.js";
 import { deliverDaemonRestartSessionEvent, normalizeRestartResumeSource } from "./daemon-restart-resume.js";
-import { notifyRetainedRequestExpired } from "./retained-request-expiry.js";
+import { notifyExpiredRetainedMessages } from "./retained-request-expiry.js";
 import type { RuntimeUserMessage } from "./host-session.js";
 import { nats } from "../nats.js";
 import {
@@ -1000,26 +1000,17 @@ export async function recoverDaemonRestart(input: {
     return outcome.status === "delivered" || outcome.status === "receipt_pending";
   }
 
-  /** One notice per held receipt and origin chat in this boot (B26). */
+  /** One runtime event per held receipt in this boot; one notice per person's conversation (B26, B27). */
   function notifyExpiredHolds(sessionName: string, expired: RuntimeUserMessage[]): void {
-    const chats = new Set<string>();
-    for (const message of expired) {
-      const receipt = message.pendingId;
-      if (receipt && notifiedExpiredHolds.has(receipt)) continue;
-      if (receipt) notifiedExpiredHolds.add(receipt);
-      const prompt = message.launchPrompt ?? { prompt: message.message.content };
-      const chat = prompt.source
-        ? [prompt.source.channel, prompt.source.accountId, prompt.source.chatId, prompt.source.threadId ?? ""].join(":")
-        : undefined;
-      if (chat && chats.has(chat)) continue;
-      if (chat) chats.add(chat);
-      void notifyRetainedRequestExpired((topic, payload) => nats.emit(topic, payload), {
-        sessionName,
-        prompt,
-        receipt: receipt ?? "credential-hold",
-        cause: "credential",
-      }).catch((error) => log.error("Failed to notify an expired credential hold on restart", { sessionName, error }));
-    }
+    const fresh = expired.filter((message) => !message.pendingId || !notifiedExpiredHolds.has(message.pendingId));
+    for (const message of fresh) if (message.pendingId) notifiedExpiredHolds.add(message.pendingId);
+    if (!fresh.length) return;
+    void notifyExpiredRetainedMessages(
+      (topic, payload) => nats.emit(topic, payload),
+      sessionName,
+      fresh,
+      () => "credential-hold",
+    ).catch((error) => log.error("Failed to notify an expired credential hold on restart", { sessionName, error }));
   }
 
   function resolveRestartResumeSource(snapshot?: DaemonRestartSessionSnapshotRecord): MessageTarget | undefined {
