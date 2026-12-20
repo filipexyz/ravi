@@ -1099,18 +1099,34 @@ describe("admission follows execution identity through asynchronous boundaries",
       }
     });
   }
-  for (const stage of ["planning", "live", "pruned", "old", "reservation", "capacity"] as const) {
+  for (const stage of [
+    "planning",
+    "live",
+    "pruned",
+    "old",
+    "old-lane",
+    "old-plan",
+    "proven-lane",
+    "proven-plan",
+    "reservation",
+    "capacity",
+  ] as const) {
+    const legacy = stage.startsWith("old");
+    const closeInLane = stage.endsWith("-lane");
+    const closeInPlan = stage.endsWith("-plan");
     const title =
-      stage === "old"
-        ? "N11 records an unproven pre-update hold after reopen without accepting it"
-        : stage === "reservation"
-          ? "records refusal when retention removes the run inside the reservation"
-          : stage === "pruned"
-            ? "records late refusal when the visible run is pruned during release planning"
-            : "releases an ordinary inherited contact once through the subscription after pause during " + stage;
+      closeInLane || closeInPlan
+        ? "B4 closes during release with " + stage
+        : stage === "old"
+          ? "N11 records an unproven pre-update hold after reopen without accepting it"
+          : stage === "reservation"
+            ? "records refusal when retention removes the run inside the reservation"
+            : stage === "pruned"
+              ? "records late refusal when the visible run is pruned during release planning"
+              : "releases an ordinary inherited contact once through the subscription after pause during " + stage;
     it(title, async () => {
       const run = fixture("ordinary-hold-" + stage, true);
-      await closeChildRun(run, null);
+      if (!closeInLane && !closeInPlan) await closeChildRun(run, null);
       const key = run.childSessionKey;
       const name = run.childSessionName;
       const dispatcher = createDispatcher();
@@ -1138,7 +1154,7 @@ describe("admission follows execution identity through asynchronous boundaries",
         },
       }) as unknown as {
         dispatchPrompt(name: string, prompt: Prompt, msg: unknown): Promise<void>;
-        drainReleased(): void;
+        drainReleased(): Promise<void>;
         runInSessionLane(name: string, work: () => Promise<void>): Promise<void>;
       };
       const dispatch = (payload: Prompt = input, seq = 1) =>
@@ -1149,11 +1165,7 @@ describe("admission follows execution identity through asynchronous boundaries",
           nak: () => events.push("nak"),
           working: () => {},
         });
-      // Wait behind the real drain lane, including the dispatcher's intake.
-      const drain = async () => {
-        sub.drainReleased();
-        await sub.runInSessionLane(name, async () => {});
-      };
+      const drain = () => sub.drainReleased();
       const live = busyRunSession({ sessionKey: key, pendingMessages: [], turnActive: false });
       const realStart = dispatcher.startStreamingSession.bind(dispatcher);
       const starts = spyOn(dispatcher, "startStreamingSession").mockImplementation(async (_target, prompt) => {
@@ -1199,7 +1211,7 @@ describe("admission follows execution identity through asynchronous boundaries",
             payload: string;
           }
         ).payload;
-      if (stage === "old") {
+      if (legacy) {
         // Emulate the prior writer (2f8f584df). It saved the plain prompt,
         // without a transport receipt inside the JSON or any host binding.
         const previous = JSON.stringify({
@@ -1215,12 +1227,12 @@ describe("admission follows execution identity through asynchronous boundaries",
           .run(receipts[0]!, pauseId!, key, previous, key);
       }
       const saved = payload();
-      expect(JSON.parse(saved).savedInheritedContact !== undefined).toBe(stage !== "old");
+      expect(JSON.parse(saved).savedInheritedContact !== undefined).toBe(!legacy);
       closeSessionStore();
       closeRouterDb();
       expect(payload()).toBe(saved);
       expect(getDb().query("SELECT inherited_run_id FROM work_pause_inputs WHERE receipt=?").get(receipts[0]!)).toEqual(
-        { inherited_run_id: stage === "old" ? null : run.id },
+        { inherited_run_id: legacy ? null : run.id },
       );
       expect(held()).toEqual({ state: "waiting", task: "ordinary-task", restart: null });
       const pool = dispatcher as unknown as {
@@ -1255,9 +1267,30 @@ describe("admission follows execution identity through asynchronous boundaries",
           return undefined;
         });
       expect(applyWorkControl(key, "owner", "resume", "!resume " + pauseId).resumed).toBe(true);
-      await drain();
-      if (stage === "pruned" || stage === "old" || stage === "reservation") {
-        if (stage === "old") expect(getChildRun(run.id)?.status).toBe("closed");
+      if (closeInPlan) {
+        plan.mockImplementationOnce(async () => {
+          expect(held()).toMatchObject({ state: "claimed" });
+          expect(getChildRun(run.id)?.status).toBe("open");
+          await closeChildRun(run, null);
+          return undefined;
+        });
+      }
+      if (closeInLane) {
+        // Selection happens synchronously. The prior lane item closes the
+        // producer after selection and before this release can claim the row.
+        const prior = sub.runInSessionLane(name, async () => {
+          expect(held()).toMatchObject({ state: "waiting" });
+          expect(getChildRun(run.id)?.status).toBe("open");
+          await closeChildRun(run, null);
+        });
+        await Promise.all([prior, drain()]);
+      } else await drain();
+      if (closeInLane || closeInPlan) {
+        expect(getChildRun(run.id)?.status).toBe("closed");
+        expect(payload()).toBe(saved);
+      }
+      if (stage === "pruned" || legacy || stage === "reservation") {
+        if (legacy) expect(getChildRun(run.id)?.status).toBe("closed");
         else expect(getChildRun(run.id)).toBeFalsy();
         await drain();
         await dispatch();
@@ -1266,6 +1299,7 @@ describe("admission follows execution identity through asynchronous boundaries",
         expect(starts).toHaveBeenCalledTimes(stage === "reservation" ? 1 : 0);
         expect(dispatcher.startReservations.has(name)).toBe(false);
         expect(live.pendingMessages).toHaveLength(0);
+        expect(dispatcher.stashedMessages.get(name) ?? []).toEqual([]);
         expect(payload()).toBe(saved);
         expect(held()).toEqual({ state: "recorded", task: "ordinary-task", restart: null });
         return;
@@ -1306,6 +1340,7 @@ describe("admission follows execution identity through asynchronous boundaries",
       await dispatch();
       expect(events).toEqual(["ack", "ack"]);
       expect(receipts).toHaveLength(1);
+      expect(payload()).toBe(saved);
       await dispatch({ ...input, taskBarrierTaskId: "ordinary-task" }, 2);
       await dispatch({ ...input, taskBarrierTaskId: "ordinary-task", _inheritedTaskBarrierTaskId: "ordinary-task" }, 3);
       await dispatch(
