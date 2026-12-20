@@ -280,6 +280,36 @@ function inputOf<Name extends keyof CrashRecoveryStore>(call: StoreCall): StoreI
 }
 
 describe("RuntimeCrashRecoveryCoordinator", () => {
+  it.each([999, 31_000, Number.NaN])(
+    "fences admission immediately at %s and notifies once after unwinding",
+    async (now) => {
+      const events: string[] = [];
+      const { coordinator, timers, setNow } = createHarness({ onOwnershipLost: () => events.push("host") });
+      coordinator.start();
+      coordinator.startTurnAttempt(turnAttemptInput("active"), { onOwnershipLost: () => events.push("attempt") });
+      setNow(1_100);
+      expect(coordinator.admitDelivery()).toBeTrue();
+      setNow(1_000);
+      expect(coordinator.admitDelivery()).toBeTrue();
+      setNow(now);
+      expect(coordinator.admitDelivery()).toBeFalse();
+      const failure = coordinator.ownershipFailure;
+      expect(failure).toBeInstanceOf(RuntimeCrashRecoveryOwnershipLostError);
+      expect(timers.clearCalls).toBe(1);
+      setNow(1_000);
+      expect(coordinator.acceptingDeliveries).toBeFalse();
+      expect(coordinator.admitDelivery()).toBeFalse();
+      expect(events).toEqual([]);
+      await Promise.resolve();
+      expect(events).toEqual(["attempt", "host"]);
+      timers.tick();
+      expect(coordinator.admitDelivery()).toBeFalse();
+      await Promise.resolve();
+      expect(events).toEqual(["attempt", "host"]);
+      expect(coordinator.ownershipFailure).toBe(failure);
+    },
+  );
+
   it("does not start the host when boot persistence returns after the new lease expires", () => {
     const ownershipNotifications: RuntimeCrashRecoveryOwnershipLostError[] = [];
     const { coordinator, store, setNow } = createHarness({

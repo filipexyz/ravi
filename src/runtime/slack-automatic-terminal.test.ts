@@ -24,7 +24,7 @@ import { recordResponseEmittedTrace } from "../session-trace/channel-trace.js";
 import { getSessionTurn } from "../session-trace/session-trace-db.js";
 import { observeThreadTurn, THREAD_REPLY_GRACE_MS } from "../channels/slack/thread-turn-health.js";
 import { registerInboundSlackThread } from "../channels/slack/thread-lifecycle-store.js";
-import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
+import { cleanupIsolatedRuntimeState, createIsolatedRuntimeState } from "../test/runtime-state.js";
 import {
   acceptResolvedChannelIngress,
   channelOutputSinks,
@@ -59,7 +59,7 @@ let stateDir: string | null = null;
 const cleanups: Array<() => void> = [];
 
 beforeEach(async () => {
-  stateDir = await createIsolatedRaviState("slack-automatic-terminal-host-");
+  stateDir = await createIsolatedRuntimeState("slack-automatic-terminal-host-");
   dbCreateAgent({ id: "agent-a", name: "Agent A", cwd: stateDir });
   dbUpsertChannel({ name: "local", provider: "slack", credentialConnection: "installation-a" });
   configStore.refresh();
@@ -68,7 +68,7 @@ beforeEach(async () => {
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0)) cleanup();
   setChannelBackendPromptPublisherForTests();
-  await cleanupIsolatedRaviState(stateDir);
+  await cleanupIsolatedRuntimeState(stateDir);
   stateDir = null;
 });
 

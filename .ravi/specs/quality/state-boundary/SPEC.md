@@ -47,6 +47,7 @@ applies_to:
   - src/pr/journal.ts
   - src/router/router-db.ts
   - src/test/ravi-state.ts
+  - src/test/runtime-state.ts
   - src/utils/account-home.ts
   - src/cli/operator-runtime.ts
   - src/cli/remote-gateway.ts
@@ -163,6 +164,7 @@ applies_to:
 - The launcher MUST require the explicit trusted review preload and run from the trusted tools root. Before broker startup and again before child launch, it MUST check a separate immutable target checkout against the full SHA supplied independently from the PR. Refuse overlapping roots, a different HEAD, changes and extra files including ignored files. The child MUST use that target as cwd, tracked target entries, trusted Bun configuration and, for tests, the trusted absolute state preload. The latter checks inherited context before selecting state and checks the broker against that selected state afterward.
 - These checks prevent accidental inheritance only. Code and tooling MUST be trusted and the disposable runner MUST already be isolated from the reviewer's turn, files, processes, credentials and services. With reviewer context present or without independent proof or any prerequisite, review statically and report the gap, including on resume. Clearing variables is not proof of isolation.
 - Every test that can reach state, including capability materialization and injected maintenance with remaining default dependencies, MUST create its own isolated fixture. It MUST pass without an enclosing `RAVI_STATE_DIR`; CI isolation MUST NOT conceal missing fixture ownership.
+- Host-loop fixtures using isolated Ravi state MUST supply local pricing before the loop starts or stub every reachable pricing path (prewarm and accounting). A default catalog download MUST NOT outlive teardown or recreate a removed test directory. Tests of the downloader itself MUST own and settle their injected responses.
 - Source, worktree bundles and test processes MUST refuse implicit and explicit NATS connections before auth or network access unless the selected state binds the exact single fixture listener. Missing, default, inherited-only, mismatched, multi-server and non-loopback targets MUST fail closed. Fixtures MUST NOT discover other servers or reconnect. The installed runtime outside tests retains its existing defaults, credentials and retry policy.
 - Every broker readiness attempt MUST validate the current fixture binding before reading credentials or opening a socket. Losing the binding MUST stop the wait. After closing a connection, implicit source connections MUST select the current fixture. An explicit target remains authoritative subject to the same binding check.
 - The launcher MUST own SIGINT and SIGTERM before spawning the server. Cancellation while awaiting readiness MUST skip the command, stop and reap the owned server and remove its directory before returning 130 or 143 respectively. During execution, cancellation MUST bound the direct child’s shutdown and await its exit before fixture cleanup.

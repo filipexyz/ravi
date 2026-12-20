@@ -14,7 +14,6 @@ import { startRuntimeSession } from "./session-launcher.js";
 import { RuntimeCredentialUnavailableError } from "./credential-unavailable.js";
 import { failureNoticeSource } from "./failure-notice.js";
 import { observeFailureNoticeDelivery, trackFailureRecovery } from "./failure-notice.js";
-import { DEFAULT_PRICING_CATALOG_URL } from "../costs/pricing-catalog.js";
 import {
   attachChatToSession,
   detachChatFromSession,
@@ -39,7 +38,7 @@ import {
 } from "../router/index.js";
 import { getSessionTurnUsageSummary } from "../router/sessions.js";
 import { dbCreateAgent, dbDeleteAgent, dbGetContext, dbSetSetting, dbUpsertChat, getDb } from "../router/router-db.js";
-import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
+import { cleanupIsolatedRuntimeState, createIsolatedRuntimeState } from "../test/runtime-state.js";
 import { listSessionEventsForTest } from "../test/session-trace-events.js";
 import { getSessionTraceBlob, getSessionTurn } from "../session-trace/session-trace-db.js";
 import { recordAdapterRequestTrace } from "../session-trace/runtime-trace.js";
@@ -598,7 +597,14 @@ describe("runtime session trace instrumentation", () => {
   let natsEmitSpy: ReturnType<typeof spyOn> | undefined;
 
   beforeEach(async () => {
-    stateDir = await createIsolatedRaviState("ravi-runtime-trace-test-");
+    stateDir = await createIsolatedRuntimeState("ravi-runtime-trace-test-", {
+      [MODEL]: {
+        input_cost_per_token: 0.000001,
+        output_cost_per_token: 0.000002,
+        cache_read_input_token_cost: 0.0000005,
+        cache_creation_input_token_cost: 0.00000125,
+      },
+    });
     getOrCreateSession(SESSION_KEY, AGENT_ID, stateDir ?? "/tmp");
     crashRecovery = new RuntimeCrashRecoveryCoordinator({ instanceId: "trace-test" });
     crashRecovery.start();
@@ -611,7 +617,7 @@ describe("runtime session trace instrumentation", () => {
     if (crashRecovery.acceptingDeliveries) {
       crashRecovery.stopGracefully("test_cleanup");
     }
-    await cleanupIsolatedRaviState(stateDir);
+    await cleanupIsolatedRuntimeState(stateDir);
     stateDir = null;
   });
 
@@ -673,25 +679,6 @@ describe("runtime session trace instrumentation", () => {
     const closeReplacement = runtimeRaceLatch();
     const feedback: ModelBrokerAttemptFeedback[] = [];
     updateSessionName(SESSION_KEY, SESSION_NAME);
-    const pricingDir = join(stateDir!, "pricing");
-    mkdirSync(pricingDir, { recursive: true });
-    writeFileSync(
-      join(pricingDir, "model_prices_and_context_window.json"),
-      JSON.stringify({
-        source: "test",
-        sourceUrl: DEFAULT_PRICING_CATALOG_URL,
-        sourceVersion: "ownership-race-fixture",
-        fetchedAt: Date.now(),
-        entries: {
-          [MODEL]: {
-            input_cost_per_token: 0.000001,
-            output_cost_per_token: 0.000002,
-            cache_read_input_token_cost: 0.0000005,
-            cache_creation_input_token_cost: 0.00000125,
-          },
-        },
-      }),
-    );
     registerModelBroker(brokerId, () => ({
       id: brokerId,
       async resolveRoute() {
