@@ -671,7 +671,11 @@ describe("RuntimeSessionDispatcher debounce", () => {
       const buffered = spyOn(dispatcher, "handlePromptWithDebounce").mockImplementation(() => {});
       try {
         const prompt = attention();
-        await dispatcher.handlePrompt("attention-parent", prompt);
+        const defer = mock((): never => {
+          throw new Error("attention entered debounce");
+        });
+        await dispatcher.handlePrompt("attention-parent", prompt, undefined, defer);
+        expect(defer).not.toHaveBeenCalled();
         expect(immediate).toHaveBeenCalledWith("attention-parent", prompt);
         expect(buffered).not.toHaveBeenCalled();
       } finally {
@@ -723,7 +727,12 @@ describe("RuntimeSessionDispatcher debounce", () => {
       const immediate = spyOn(dispatcher, "handlePromptImmediate").mockResolvedValue();
       const buffered = spyOn(dispatcher, "handlePromptWithDebounce").mockImplementation(() => {});
       const prompt = { prompt: "Recorded decision", _decisionDeliveryId: "decision:fixture:answer:2" };
-      await dispatcher.handlePrompt("decision-child", prompt);
+      dispatcher.streamingSessions.set("decision-child", {} as RuntimeHostStreamingSession);
+      const defer = mock((): never => {
+        throw new Error("decision entered debounce");
+      });
+      await dispatcher.handlePrompt("decision-child", prompt, undefined, defer);
+      expect(defer).not.toHaveBeenCalled();
       expect(immediate).toHaveBeenCalledWith("decision-child", prompt);
       expect(buffered).not.toHaveBeenCalled();
       immediate.mockRestore();

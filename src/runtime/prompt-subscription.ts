@@ -15,6 +15,16 @@ import {
 } from "./start-admission-inbox.js";
 import { RuntimeStartCapacityError } from "./start-admission.js";
 import {
+  attachDebounceNote,
+  holdDebounceBatch,
+  debounceRecorded,
+  markDebounceAttempt,
+  pruneDebounceReceipts,
+  releaseDebounce,
+  settleDebounce,
+  stageDebounce,
+} from "./debounce-store.js";
+import {
   RETAINED_START_RESUME_INTERVAL_MS,
   resumeRetainedStarts,
   type RetainedStartDecision,
@@ -56,8 +66,10 @@ const START_CAPACITY_RETRY_DELAYS_MS = [1_000, 5_000] as const;
 
 /** A live delivery stays with the subscription until its debounce batch settles. */
 export interface DeferredPromptDelivery {
+  receipt: string;
+  attachNote(receipt: string, joined: RuntimeLaunchPrompt): void;
   inLane(work: () => Promise<void>): Promise<void>;
-  admit(prompt: RuntimeLaunchPrompt, run: () => Promise<void>): Promise<void>;
+  admit(prompt: RuntimeLaunchPrompt, run: () => Promise<void>, receipts: string[]): Promise<void>;
   accept(): void;
   reject(error: unknown, buffered: RuntimeLaunchPrompt): Promise<void>;
 }
@@ -506,6 +518,11 @@ export class RuntimePromptSubscription {
     if (intervalMs <= 0 || this.resumeTimer) return;
     this.resumeTimer = setInterval(() => {
       if (!this.options.isRunning() || !this.active) return;
+      try {
+        pruneDebounceReceipts();
+      } catch (error) {
+        log.warn("Could not prune settled debounce receipts", { error });
+      }
       void this.drainReleased();
       void this.resumeRetainedStarts().catch((error) => log.warn("Retained start resume pass failed", { error }));
     }, intervalMs);
@@ -618,7 +635,12 @@ export class RuntimePromptSubscription {
     presence = promptPresence(prompt),
     receipt?: string,
     run: () => Promise<void> = () => this.options.handlePrompt(sessionName, prompt, receipt),
+    batchReceipts?: string[],
   ): Promise<void> {
+    const hold = () => {
+      const transfer = () => holdPausedInput(sessionKeyForWork(sessionName), prompt, { admitted: true, receipt });
+      return batchReceipts ? holdDebounceBatch(batchReceipts, transfer) : transfer();
+    };
     const delays = this.options.startCapacityRetryDelaysMs ?? START_CAPACITY_RETRY_DELAYS_MS;
     for (let attempt = 0; ; attempt++) {
       try {
@@ -634,7 +656,7 @@ export class RuntimePromptSubscription {
           !this.options.isRunning()
         )
           throw error;
-        if (holdPausedInput(sessionKeyForWork(sessionName), prompt, { admitted: true, receipt })) return;
+        if (hold()) return;
         const retryDelayMs = delays[attempt]!;
         log.info("Retrying runtime admission before provider handoff", {
           sessionName,
@@ -653,7 +675,7 @@ export class RuntimePromptSubscription {
           })
           .catch((emitError) => log.warn("Failed to emit admission retry", { sessionName, error: emitError }));
         await delay(retryDelayMs);
-        if (holdPausedInput(sessionKeyForWork(sessionName), prompt, { admitted: true, receipt })) return;
+        if (hold()) return;
         if (!this.options.isRunning() || !this.options.canAcceptPrompt(sessionName)) throw error;
         if (isBootstrap(prompt)) {
           const state = this.options.bootstrapState?.(getSessionByName(sessionName)?.sessionKey ?? sessionName, prompt);
@@ -679,7 +701,7 @@ export class RuntimePromptSubscription {
       `${info?.stream ?? SESSION_STREAM}:${info?.streamSequence ?? "unknown"}:${info?.timestampNanos ?? "unknown"}`,
     );
     // A redelivery after the inbox commit (e.g. a lost ACK) must not execute it.
-    if (workInputRecorded(key)) {
+    if (workInputRecorded(key) || debounceRecorded(key)) {
       msg.ack();
       return;
     }
@@ -810,15 +832,42 @@ export class RuntimePromptSubscription {
       // acknowledging earlier loses the only retryable copy.
       let deferred = false;
       const defer = (): DeferredPromptDelivery => {
+        stageDebounce(sessionKeyForWork(sessionName), key, prompt);
         deferred = true;
         // Release the lane for compatible arrivals, but keep renewing this
         // delivery. The timer will rejoin the same lane for the whole flush.
         const progress = this.renewAck(sessionName, msg);
         return {
+          receipt: key,
+          attachNote: (note, joined) => attachDebounceNote(key, note, joined),
           inLane: (work) => this.runInSessionLane(sessionName, work),
-          admit: (batch, run) => this.handlePromptWithCapacityRetry(sessionName, batch, presence, undefined, run),
+          admit: (batch, run, receipts) =>
+            this.handlePromptWithCapacityRetry(
+              sessionName,
+              batch,
+              presence,
+              undefined,
+              async () => {
+                if (!this.options.isRunning() || !this.options.canAcceptPrompt(sessionName))
+                  throw new Error("Debounce lost runtime ownership");
+                markDebounceAttempt(receipts, true);
+                try {
+                  await run();
+                } catch (error) {
+                  if (error instanceof RuntimeStartCapacityError) markDebounceAttempt(receipts, false);
+                  throw error;
+                }
+              },
+              receipts,
+            ),
           accept: () => {
             clearInterval(progress);
+            try {
+              settleDebounce(key);
+            } catch (error) {
+              // The handoff won. Do not replay it or strand later batches.
+              log.error("Could not clear an admitted debounce attempt", { sessionName, error });
+            }
             this.acceptPrompt(sessionName, msg);
           },
           reject: async (error, buffered) => {
@@ -834,6 +883,7 @@ export class RuntimePromptSubscription {
                       commands: buffered.commands,
                       ...(buffered._runtimePrompt === undefined ? {} : { _runtimePrompt: buffered._runtimePrompt }),
                     };
+              if (!(error instanceof RuntimeStartCapacityError) && !isSqliteCapacityError(error)) releaseDebounce(key);
               await this.rejectPrompt(sessionName, saved, msg, key, error, presence);
             } catch (failure) {
               log.error("Could not retain deferred prompt", { sessionName, error: failure });
@@ -881,6 +931,7 @@ export class RuntimePromptSubscription {
         return;
       }
       const { item, created } = preserveRejectedRuntimeStart({ key, sessionName, prompt, capacity: error.capacity });
+      if (debounceRecorded(key)) settleDebounce(key);
       msg.ack();
       await this.emitAdmissionRejected(sessionName, presence, error.capacity.reason, {
         ...error.capacity,

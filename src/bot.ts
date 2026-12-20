@@ -14,6 +14,7 @@ import type { RuntimeHostStreamingSession } from "./runtime/host-session.js";
 import type { PromptMessage } from "./runtime/message-types.js";
 import { RuntimeHostSubscriptions } from "./runtime/host-subscriptions.js";
 import { threadBootstrapState } from "./channels/slack/thread-bootstrap-state.js";
+import { releaseDebounce } from "./runtime/debounce-store.js";
 import { type DeferredPromptDelivery, RuntimePromptSubscription } from "./runtime/prompt-subscription.js";
 import { notifyRuntimeRecoveryExhausted } from "./runtime/runtime-recovery-alert.js";
 import { safeEmit } from "./runtime/safe-emit.js";
@@ -179,6 +180,7 @@ export class RaviBot {
   async start(): Promise<void> {
     log.info("Starting Ravi bot...", { pid: process.pid, instanceId: this.instanceId });
     this.crashRecovery.start();
+    releaseDebounce();
     this.running = true;
     this.promptSubscription.subscribe();
     this.hostSubscriptions.startAll();

@@ -1587,7 +1587,12 @@ export class RuntimeSessionDispatcher {
         try {
           const combined = combineDebounceBatch(batch);
           const run = () => this.handlePromptImmediate(sessionName, combined);
-          if (owner) await owner.admit(combined, run);
+          if (owner)
+            await owner.admit(
+              combined,
+              run,
+              batch.map((message) => state.deliveries.get(message)!.receipt),
+            );
           else await run();
         } catch (error) {
           if (!owner) throw error;
@@ -2775,6 +2780,7 @@ export class RuntimeSessionDispatcher {
       retainReleasedSlot?: boolean;
       credentialResume?: boolean;
       deferStashOnCapacity?: boolean;
+      retryLeader?: RuntimeUserMessage;
       onRuntimeRegistered?: () => void;
     } = {},
   ): Promise<void> {
@@ -2840,6 +2846,9 @@ export class RuntimeSessionDispatcher {
         expired.push(...this.pruneHeldMessages(sessionName, undefined, credentialHold));
         const remaining = this.stashedMessages.get(sessionName) ?? [];
         if (!remaining.length) this.credentialWaiter.cancel(sessionName);
+        // The PR read can expire or retire the leader. Its retry cannot
+        // launch a successor or arm a credential wait on its behalf.
+        if (options.retryLeader && remaining[0] !== options.retryLeader) return;
         if (!ready && remaining.length) {
           if (!redelivery && !prompt._resumeStashedMessages) {
             persistQueuedPrompt(sessionName, prompt, getSessionByName(sessionName), prompt._agentId);
@@ -2881,6 +2890,7 @@ export class RuntimeSessionDispatcher {
           prompt = restart;
         }
       }
+      if (options.retryLeader && this.stashedMessages.get(sessionName)?.[0] !== options.retryLeader) return;
       this.inFlightStartPrompts.set(sessionName, prompt);
       await startRuntimeSession({
         sessionName,
@@ -2983,7 +2993,7 @@ export class RuntimeSessionDispatcher {
   private async reserveRuntimeSessionStart(
     sessionName: string,
     prompt: RuntimeLaunchPrompt,
-    options: { retainReleasedSlot?: boolean; deferStashOnCapacity?: boolean } = {},
+    options: { retainReleasedSlot?: boolean; deferStashOnCapacity?: boolean; retryLeader?: RuntimeUserMessage } = {},
   ): Promise<boolean> {
     if (this.startReservations.has(sessionName)) {
       return true;
@@ -3019,7 +3029,7 @@ export class RuntimeSessionDispatcher {
       // A provider restart already owns its stash. Only this pre-handoff
       // capacity refusal can defer it. The credential waiter owns its own retry.
       if (options.deferStashOnCapacity) {
-        this.capacityBlockedRestarts.set(sessionName, undefined);
+        this.capacityBlockedRestarts.set(sessionName, options.retryLeader);
         return false;
       }
       // Do not acknowledge the delivery or copy it into an in-memory capacity queue.
@@ -3561,6 +3571,7 @@ export class RuntimeSessionDispatcher {
       let registered = false;
       void this.startStreamingSession(name, prompt, {
         deferStashOnCapacity: true,
+        retryLeader,
         onRuntimeRegistered: () => {
           registered = true;
         },
@@ -3935,8 +3946,9 @@ export class RuntimeSessionDispatcher {
       // Ride along with the batch that is already waiting so arrival order
       // holds, without extending its window.
       const joined = appendSkipTurnText(lastDebounced, prompt);
-      debounce.messages[debounce.messages.length - 1] = joined;
       const delivery = debounce.deliveries.get(lastDebounced);
+      if (delivery && prompt._workReceipt) delivery.attachNote(prompt._workReceipt, joined);
+      debounce.messages[debounce.messages.length - 1] = joined;
       if (delivery) {
         debounce.deliveries.delete(lastDebounced);
         debounce.deliveries.set(joined, delivery);

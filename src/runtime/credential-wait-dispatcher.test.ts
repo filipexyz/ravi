@@ -7,6 +7,8 @@ import { createApprovalRequest } from "../approval/store.js";
 import { SessionPromptPublishTimeoutError } from "../omni/session-stream.js";
 import * as modelBrokerPlanning from "./model-broker-planning.js";
 import { RuntimePromptSubscription } from "./prompt-subscription.js";
+import { releaseDebounce } from "./debounce-store.js";
+import { applyWorkControl } from "./work-pause.js";
 import { buildChannelTurnOrigin, buildSessionRelayTurnOrigin } from "./turn-origin.js";
 import { createRuntimeBootEpoch, createRuntimeTurnAttempt, getRuntimeTurnAttempt } from "./crash-recovery-store.js";
 import {
@@ -1299,6 +1301,40 @@ describe("a session whose start finds the credential pool empty", () => {
       return deliveredText(start.mock.calls[0]![0]);
     };
     return { dispatcher, review, state, readPull, deadline, first, start, check, send, ended, delivered };
+  }
+
+  for (const reason of ["expired", "obsolete"] as const) {
+    it(`never spends the failed review's retry on its successor after the PR read — ${reason}`, async () => {
+      const f = await heldReviewCase();
+      const dispatcher = f.dispatcher;
+      try {
+        dispatcher.credentialWaiter.cancel("main");
+        const next = createQueuedRuntimeUserMessage({ prompt: "independent", source: SOURCE });
+        dispatcher.stashedMessages.set("main", [f.first, next]);
+        dispatcher["capacityBlockedRestarts"].set("main", undefined);
+        f.state.now = f.deadline - 1;
+        f.start.mockRejectedValueOnce(new Error("planning failed before registration"));
+        dispatcher.drainPendingStarts();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(dispatcher["capacityBlockedRestarts"].get("main")).toBe(f.first);
+        f.state.onRead = async () => {
+          if (reason === "expired") f.state.now = f.deadline;
+          else f.state.head = "f".repeat(40);
+        };
+        dispatcher.drainPendingStarts();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(f.readPull).toHaveBeenCalledTimes(2);
+        expect(f.ended()).toMatchObject([{ status: reason }]);
+        expect(f.start).toHaveBeenCalledTimes(1);
+        expect(dispatcher.stashedMessages.get("main")).toEqual([next]);
+        expect(dispatcher.credentialWaiter.has("main")).toBe(false);
+        expect(dispatcher["capacityBlockedRestarts"].has("main")).toBe(false);
+        await dispatcher["restartStashedSession"]("main", "runtime_credential_quota_exhausted");
+        expect(f.start).toHaveBeenCalledTimes(2);
+      } finally {
+        dispatcher.stopPoolReclaimer();
+      }
+    });
   }
 
   for (const entry of ["timer", "fresh prompt"]) {
@@ -3630,6 +3666,174 @@ async function deliveredText({
 }
 
 describe("recovery admission under contention", () => {
+  for (const mode of [
+    "restart",
+    "lost host",
+    "planning failure",
+    "capacity",
+    "pause",
+    "retry pause",
+    "lane",
+  ] as const) {
+    it(`keeps the original and its appended note exactly once across debounce — ${mode}`, async () => {
+      const name = "main";
+      const source = { ...SOURCE, contactId: "same", actorType: "contact" as const };
+      const dispatcher = dispatcherForRecovery();
+      configStore.getConfig().agents.main!.debounceMs = 90_000;
+      dispatcher.streamingSessions.set(name, { sessionKey: SESSION_KEY } as RuntimeHostStreamingSession);
+      const inputs: RuntimeLaunchPrompt[] = [
+        { prompt: "carrier", source },
+        { prompt: "note", source, _skipTurn: true },
+        { prompt: "later", source },
+      ];
+      const sent = Date.now();
+      const receipts = inputs.map((_, i) => ({
+        ack: mock(() => {}),
+        nak: mock(() => {}),
+        working: mock(() => {}),
+        info: { streamSequence: i + 1, timestampNanos: sent * 1_000_000 },
+      }));
+      const delivered: string[] = [];
+      let pause: string | undefined;
+      let attempts = 0;
+      const immediate = spyOn(dispatcher, "handlePromptImmediate").mockImplementation(async (_, prompt) => {
+        attempts++;
+        if (mode === "planning failure") throw new Error("planning before registration");
+        if (mode === "capacity" || mode === "retry pause") {
+          if (mode === "retry pause" && attempts === 1)
+            setTimeout(() => {
+              pause = applyWorkControl(SESSION_KEY, "owner", "pause", "!pause").id;
+            }, 0);
+          throw new RuntimeStartCapacityError({
+            lane: "interactive",
+            reason: "concurrency_limit",
+            active: 1,
+            max: 1,
+            reserved: 0,
+            backgroundLimit: 0,
+            queuePosition: null,
+            occupants: [],
+            largestConsumer: null,
+          });
+        }
+        delivered.push(prompt.prompt);
+      });
+      const subscription = (restarted: boolean) =>
+        new RuntimePromptSubscription({
+          isRunning: () => true,
+          canAcceptPrompt: () => true,
+          getStreamingSessionCount: () => 1,
+          markConsumerReady: () => {},
+          startCapacityRetryDelaysMs: mode === "retry pause" ? [15, 15] : [1, 1],
+          handlePrompt: async (session, prompt, receipt, supplement, defer) => {
+            if (restarted) {
+              delivered.push(prompt.prompt);
+              return;
+            }
+            await dispatcher.handlePrompt(session, { ...prompt, _workReceipt: receipt }, supplement, defer);
+          },
+        });
+      const live = subscription(false);
+      const send = async (sub: RuntimePromptSubscription, i: number) => {
+        sub["schedulePromptDispatch"](name, inputs[i]!, receipts[i] as never);
+        await sub["sessionDispatchTails"].get(name);
+      };
+      try {
+        await send(live, 0);
+        await send(live, 1);
+        expect(receipts[0]!.ack).not.toHaveBeenCalled();
+        expect(receipts[1]!.ack).toHaveBeenCalledTimes(1);
+        const rows = () =>
+          getDb().query("SELECT payload FROM runtime_debounce_inputs WHERE state='waiting' ORDER BY rowid").all() as {
+            payload: string;
+          }[];
+        expect(rows().map((r) => JSON.parse(r.payload).prompt)).toEqual(["carrier\n\nnote"]);
+        if (mode === "lane") {
+          let unblock!: () => void;
+          const wait = new Promise<void>((resolve) => {
+            unblock = resolve;
+          });
+          const hold = live["runInSessionLane"](name, () => wait);
+          const later = send(live, 2);
+          const stale = dispatcher.flushDebounce(name);
+          await Promise.resolve();
+          expect(immediate).not.toHaveBeenCalled();
+          unblock();
+          await Promise.all([hold, later, stale]);
+          expect(immediate).not.toHaveBeenCalled();
+          await dispatcher.flushDebounce(name);
+          expect(delivered).toEqual(["carrier\n\nnote\n\nlater"]);
+          expect(rows()).toHaveLength(0);
+          return;
+        }
+        if (mode === "retry pause" || mode === "lost host") await send(live, 2);
+        if (mode === "restart" || mode === "lost host") {
+          // No transport copy on recovery. The first publication is beyond
+          // stream max_age even though the reset timer has not fired.
+          const clock = spyOn(Date, "now").mockReturnValue(sent + 65_000);
+          try {
+            if (mode === "restart") {
+              dispatcher.streamingSessions.clear();
+              dispatcher.shutdownAll();
+              await new Promise((resolve) => setTimeout(resolve, 0));
+              expect(receipts[0]!.nak).toHaveBeenCalledTimes(1);
+            } else {
+              for (const state of dispatcher.debounceStates.values()) clearTimeout(state.timer);
+            }
+            closeRouterDb();
+            releaseDebounce();
+            // Discard old host timers only after recovery has won the durable receipts.
+            if (mode === "lost host") {
+              dispatcher.streamingSessions.clear();
+              dispatcher.shutdownAll();
+              await new Promise((resolve) => setTimeout(resolve, 0));
+            }
+          } finally {
+            clock.mockRestore();
+          }
+        } else if (mode === "pause") {
+          pause = applyWorkControl(SESSION_KEY, "owner", "pause", "!pause").id;
+          dispatcher.streamingSessions.clear();
+          dispatcher.stopPausedWork([SESSION_KEY]);
+          expect(dispatcher.debounceStates.has(name)).toBe(false);
+          expect(receipts[0]!.ack).toHaveBeenCalledTimes(1);
+        } else {
+          await dispatcher.flushDebounce(name);
+          if (mode === "capacity") {
+            expect(attempts).toBe(3);
+            const saved = listLocalInboxItems().filter((i) => i.sourceType === "runtime_start_rejected");
+            expect(saved).toHaveLength(1);
+            expect(saved[0]?.metadata.prompt).toMatchObject({ prompt: "carrier\n\nnote" });
+          }
+          if (mode === "planning failure") expect(receipts[0]!.nak).toHaveBeenCalledTimes(1);
+        }
+        const next = subscription(true);
+        if (mode === "pause" || mode === "retry pause") {
+          await next["drainReleased"]();
+          expect(delivered).toEqual([]);
+          expect(pause).toBeDefined();
+          if (mode === "retry pause") expect(attempts).toBe(1);
+          applyWorkControl(SESSION_KEY, "owner", "resume", `!resume ${pause}`);
+        }
+        await next["drainReleased"]();
+        if (mode === "capacity") await next.resumeRetainedStarts();
+        const expected =
+          mode === "lost host" || mode === "retry pause" ? ["carrier\n\nnote", "later"] : ["carrier\n\nnote"];
+        expect(delivered.join("\n\n")).toBe(expected.join("\n\n"));
+        expect(delivered).not.toContain("note");
+        await send(next, 0);
+        await send(next, 1);
+        await next["drainReleased"]();
+        await next.resumeRetainedStarts();
+        expect(delivered.join("\n\n")).toBe(expected.join("\n\n"));
+      } finally {
+        dispatcher.streamingSessions.clear();
+        dispatcher.shutdownAll();
+        immediate.mockRestore();
+      }
+    });
+  }
+
   function dispatcherForRecovery(extra: Partial<ConstructorParameters<typeof RuntimeSessionDispatcher>[0]> = {}) {
     return new RuntimeSessionDispatcher({
       instanceId: "test",

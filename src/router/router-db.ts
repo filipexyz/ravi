@@ -1766,6 +1766,12 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
       restart_epoch TEXT NOT NULL, session_key TEXT NOT NULL, PRIMARY KEY(restart_epoch,session_key)
     );
     CREATE INDEX IF NOT EXISTS work_pause_waiting ON work_pause_inputs(state,pause_id);
+    CREATE TABLE IF NOT EXISTS runtime_debounce_inputs (
+      receipt TEXT PRIMARY KEY, session_key TEXT NOT NULL, session_created_at INTEGER NOT NULL,
+      payload TEXT, state TEXT NOT NULL CHECK(state IN ('waiting','attempting','settled')),
+      updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS runtime_debounce_state ON runtime_debounce_inputs(state,updated_at);
     CREATE TABLE IF NOT EXISTS session_goals (
       session_key TEXT PRIMARY KEY REFERENCES sessions(session_key) ON DELETE CASCADE,
       goal_id TEXT NOT NULL,

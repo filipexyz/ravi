@@ -1,0 +1,93 @@
+import { getDb } from "../router/router-db.js";
+import { ensureLocalInboxSchema } from "../inbox/local-db.js";
+import type { RuntimeLaunchPrompt } from "./message-types.js";
+
+// A timer can outlive SESSION_PROMPTS. Keep the receipt separate from
+// work_pause_inputs so the release sweep cannot race the live timer.
+export function debounceRecorded(receipt: string): boolean {
+  return !!getDb().query("SELECT 1 FROM runtime_debounce_inputs WHERE receipt=?").get(receipt);
+}
+
+export function stageDebounce(sessionKey: string, receipt: string, prompt: RuntimeLaunchPrompt): void {
+  const changed = getDb()
+    .query(`INSERT INTO runtime_debounce_inputs
+    (receipt,session_key,session_created_at,payload,state,updated_at)
+    SELECT ?,session_key,created_at,?,'waiting',? FROM sessions WHERE session_key=?`)
+    .run(receipt, JSON.stringify(prompt), Date.now(), sessionKey).changes;
+  if (!changed) throw new Error("Debounce needs a persisted session");
+}
+
+// The note never becomes a separate turn. Its receipt and the revised
+// carrier commit together, before the note can be acknowledged.
+export function attachDebounceNote(carrier: string, note: string, joined: RuntimeLaunchPrompt): void {
+  const db = getDb();
+  db.transaction(() => {
+    const changed = db
+      .query(`UPDATE runtime_debounce_inputs SET payload=?,updated_at=?
+      WHERE receipt=? AND state='waiting'`)
+      .run(JSON.stringify({ ...joined, _workReceipt: undefined }), Date.now(), carrier).changes;
+    if (!changed) throw new Error("Debounce carrier no longer waiting");
+    db.query(`INSERT INTO runtime_debounce_inputs(receipt,session_key,session_created_at,state,updated_at)
+      SELECT ?,session_key,session_created_at,'settled',? FROM runtime_debounce_inputs WHERE receipt=?`).run(
+      note,
+      Date.now(),
+      carrier,
+    );
+  }).immediate();
+}
+
+export function markDebounceAttempt(receipts: string[], starting: boolean): void {
+  const db = getDb();
+  db.transaction(() => {
+    const update = db.query(`UPDATE runtime_debounce_inputs SET state=?,updated_at=? WHERE receipt=? AND state=?`);
+    for (const receipt of receipts) {
+      if (
+        !update.run(starting ? "attempting" : "waiting", Date.now(), receipt, starting ? "waiting" : "attempting")
+          .changes
+      )
+        throw new Error("Debounce receipt no longer owned");
+    }
+  }).immediate();
+}
+
+export function settleDebounce(receipt: string): void {
+  getDb()
+    .query("UPDATE runtime_debounce_inputs SET state='settled',payload=NULL,updated_at=? WHERE receipt=?")
+    .run(Date.now(), receipt);
+}
+
+// If a pause takes the combined envelope during backoff, the release
+// queue and all original receipts must change ownership together.
+export function holdDebounceBatch(receipts: string[], transfer: () => boolean): boolean {
+  return getDb()
+    .transaction(() => {
+      if (!transfer()) return false;
+      for (const receipt of receipts) settleDebounce(receipt);
+      return true;
+    })
+    .immediate();
+}
+
+// At boot, only unstarted work may move to the normal session-fenced
+// release queue. A lost host during handoff leaves an uncertain attempt.
+export function releaseDebounce(receipt?: string): void {
+  const db = getDb();
+  ensureLocalInboxSchema();
+  db.transaction(() => {
+    const where = receipt ? "receipt=?" : "state='waiting'";
+    const args = receipt ? [receipt] : [];
+    db.query(`INSERT OR IGNORE INTO work_pause_inputs(receipt,session_key,session_created_at,payload,state,admitted)
+      SELECT receipt,session_key,session_created_at,payload,'waiting',1
+      FROM runtime_debounce_inputs d WHERE ${where} AND payload IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM inbox_items i WHERE i.dedupe_key=d.receipt)
+      ORDER BY d.rowid`).run(...args);
+    db.query(`DELETE FROM runtime_debounce_inputs WHERE ${where}`).run(...args);
+  }).immediate();
+}
+
+export function pruneDebounceReceipts(): void {
+  // Keep empty receipts for longer than both stream retention and ack_wait.
+  getDb()
+    .query("DELETE FROM runtime_debounce_inputs WHERE state='settled' AND updated_at<?")
+    .run(Date.now() - 10 * 60_000);
+}
