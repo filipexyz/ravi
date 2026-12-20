@@ -212,7 +212,7 @@ function isInteractiveChannelIntro(prompt?: RuntimeLaunchPrompt | null): boolean
  * `send` origin the voice door gives it, so the field is not a way into the interactive lane for
  * automations, observers or tasks.
  */
-function isLiveVoiceTurn(prompt?: RuntimeLaunchPrompt | null): boolean {
+export function isLiveVoiceTurn(prompt?: RuntimeLaunchPrompt | null): boolean {
   const voice = prompt?._voiceTurn;
   if (!voice || typeof voice.callId !== "string" || !voice.callId) return false;
   const origin = resolveRuntimeTurnOrigin(prompt?._turnOrigin);

@@ -27,6 +27,7 @@ import {
   insertVoiceDevice,
   markVoiceDeviceRevoked,
   sessionHasLiveVoiceCall,
+  VOICE_CALL_HOLD_CEILING_MS,
 } from "./store.js";
 import { emptyVoiceUsage, type VoiceCall, type VoiceMode, voiceSubjects } from "./types.js";
 
@@ -882,6 +883,13 @@ describe("voice door", () => {
     expect(sessionHasLiveVoiceCall("other")).toBe(false);
     updateVoiceCall(call.id, { state: "ended", endedReason: "ended", endedAt: Date.now() });
     expect(sessionHasLiveVoiceCall("main")).toBe(false);
+  });
+
+  it("an active call stops holding the session after the ceiling, with no door sweep to end it", () => {
+    const now = Date.now();
+    makeCall("push", { createdAt: now - VOICE_CALL_HOLD_CEILING_MS + 60_000 });
+    expect(sessionHasLiveVoiceCall("main", now)).toBe(true);
+    expect(sessionHasLiveVoiceCall("main", now + 120_000)).toBe(false);
   });
 
   it.each([

@@ -107,7 +107,8 @@ entered the session, and the feature spec `runtime/providers/realtime-voice` (ar
     the turn come back to the call;
   - a `session-relay` turn origin built from the caller's context;
   - `_voiceTurn: { callId, turnId }`, which asks pool admission for the interactive lane (`runtime`
-    spec; the start is not left to the background limit).
+    spec; the start is not left to the background limit). A `mock` call's turns carry it too: they use the lane
+    but never hold the session.
 - The prompt carries a voice surface line asking the session to open its reply with one spoken line
   (`🔊 …`, 1-3 sentences, no markdown). The door speaks that line; when it is missing, it speaks the
   first sentences of the reply with markdown removed. The full text goes to the screen.
@@ -134,8 +135,9 @@ entered the session, and the feature spec `runtime/providers/realtime-voice` (ar
   nothing (`dispatch_failed`, `invalid_bootstrap`) says nothing, so the door never promises an answer
   that will not come. Nothing is said after the turn started, after the call ended, or for another
   turn's refusal (`door.test.ts`).
-- While a call is `active` on a real engine (`push`, `live`, `handsfree`), the daemon holds the
-  session's runtime between turns (no pool reclaim, no idle TTL). A `mock` call, a call still
+- While a call is `active` on a real engine (`push`, `live`, `handsfree`) and younger than 4 hours, the daemon holds the
+  session's runtime between turns (no pool reclaim, no idle TTL, no background-task TTL). The 4-hour ceiling does not
+  depend on the door's limit sweep: with the door down, an `active` call older than that holds nothing (`door.test.ts`). A `mock` call, a call still
   `starting` and an `ending` call hold nothing (`door.test.ts`, `bot.runtime-guards.fixture.ts`).
 - A daemon restart ends `live` calls (the sideband cannot reconnect); `push` and `mock` calls survive
   because every state change is stored.

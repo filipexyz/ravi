@@ -17,9 +17,11 @@ import {
   claimRetainedStart,
   classifyRetainedStart,
   listRetainedStarts,
+  promptLane,
   resumeRetainedStarts,
 } from "./start-admission-resume.js";
 import type { RuntimeLaunchPrompt } from "./message-types.js";
+import { buildSessionRelayTurnOrigin } from "./turn-origin.js";
 
 const capacity: RuntimeStartCapacitySnapshot = {
   lane: "background",
@@ -140,6 +142,37 @@ describe("resumeRetainedStarts", () => {
     expect(h.runs.map((r) => r.sessionName)).toEqual(["cron", "dm"]);
     expect(statusOf(cron2.id)).toBe("open");
     expect(statusOf(person.id)).toBe("done");
+  });
+
+  it("a background refusal does not hide a retained voice turn that the interactive reserve can still admit", async () => {
+    const cron = save("cron", {
+      prompt: "[Cron: x] rotina",
+      _cron: true,
+      _jobId: "c1",
+    } as unknown as RuntimeLaunchPrompt);
+    backdate(cron.id, Date.now() - 3_000);
+    const voice = save("ravi-voice", {
+      prompt: "[voice surface] This turn came from a voice call.",
+      _voiceTurn: { callId: "vc_1", turnId: "vt_1" },
+      _turnOrigin: buildSessionRelayTurnOrigin("send", { contextId: "ctx_device" }),
+    } as unknown as RuntimeLaunchPrompt);
+    const h = harness(async (sessionName) => {
+      if (sessionName === "cron") throw new RuntimeStartCapacityError(capacity);
+    });
+    const decisions = await resumeRetainedStarts(h.deps);
+    expect(decisions.map((d) => d.outcome)).toEqual(["deferred", "resumed"]);
+    expect(h.runs.map((r) => r.sessionName)).toEqual(["cron", "ravi-voice"]);
+    expect(statusOf(voice.id)).toBe("done");
+  });
+
+  it("a voice turn's pass lane is the one admission gives it, and nothing else's", () => {
+    const relay = buildSessionRelayTurnOrigin("send", { contextId: "ctx_device" });
+    const voice = { prompt: "v", _voiceTurn: { callId: "vc_1", turnId: "vt_1" }, _turnOrigin: relay };
+    expect(promptLane(voice as unknown as RuntimeLaunchPrompt)).toBe("interactive");
+    expect(promptLane({ ...voice, _voiceTurn: undefined } as unknown as RuntimeLaunchPrompt)).toBe("background");
+    expect(promptLane({ ...voice, _voiceTurn: { callId: "", turnId: "vt_1" } } as unknown as RuntimeLaunchPrompt)).toBe(
+      "background",
+    );
   });
 
   it("reads only saved refusals oldest first, however many other system items exist", async () => {

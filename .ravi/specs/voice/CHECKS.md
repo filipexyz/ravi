@@ -92,6 +92,7 @@ normative: false
   `retained_in_inbox`, for this turn's `_correlationId` gives one `VOICE_TURN_DELAYED` event (and, on `live`,
   one spoken line). A rejection with reason `dispatch_failed` or `invalid_bootstrap` gives none. Another turn's
   refusal, a refusal after the turn started and a refusal after hang-up give none.
+- Hold ceiling (`door.test.ts`): an `active` call older than 4 hours holds nothing (removing the age condition fails it).
 - Runtime hold (`door.test.ts` for the query, `bot.runtime-guards.fixture.ts` for the wiring): `push`, `live` and
   `handsfree` calls `active` hold the session's runtime; `mock`, `starting`, `ending` and `ended` calls do not.
 - The voice prompt carries `_voiceTurn: { callId, turnId }` (`door.test.ts`).
