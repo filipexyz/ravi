@@ -407,7 +407,7 @@ export async function recoverDaemonRestart(input: {
       for (const { sessionKey, reason } of outcome.skipped) {
         if (reason === "approval_pending" || reason === "ack_pending") waitingTasks.add(sessionKey);
         // A refused native wake for a withdrawn cohort with open tasks retries in this worker.
-        // The wake keeps its stable message ID, so a retry cannot duplicate it.
+        // Inside this worker the wake keeps its message ID; a later boot uses its own epoch.
         else if (
           reason === "publish_failed" &&
           [...withdrawn].some((ack) => ack.sessionKey === sessionKey && withdrawnTasks(ack).length)
