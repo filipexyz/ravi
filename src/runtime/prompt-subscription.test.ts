@@ -2083,6 +2083,30 @@ describe("RuntimePromptSubscription", () => {
     expect(JSON.stringify(emitCalls)).not.toContain("ravi.db");
   });
 
+  it("a sqlite capacity failure carries the turn's correlation id so its waiter finds the terminal", async () => {
+    const message = makePromptMessage("ravi.session.dev.prompt", { prompt: "continue", _correlationId: "vt_sqlite" });
+    consumedMessages = [message];
+    const handlePrompt = mock(async () => {
+      throw new Error("SQLiteError: out of memory");
+    });
+    const subscription = new RuntimePromptSubscription({
+      isRunning: () => running,
+      canAcceptPrompt: () => true,
+      getStreamingSessionCount: () => 0,
+      ensurePromptInfrastructure: ensureInfrastructureMock,
+      startCapacityRetryDelaysMs: [],
+      markConsumerReady: mock(() => {}),
+      handlePrompt,
+    });
+
+    subscription.subscribe();
+    await waitUntil(() => emitCalls.some((call) => (call.payload as any).type === "turn.failed"));
+
+    const failed = emitCalls.find((call) => (call.payload as any).type === "turn.failed")!.payload as any;
+    expect(failed._correlationIds).toEqual(["vt_sqlite"]);
+    // A prompt with no id (the cron above) carries none.
+  });
+
   it("NAKs and stops the pull before ACK or dispatch when intake is fenced", async () => {
     const message = makePromptMessage("ravi.session.dev.prompt", { prompt: "must remain durable" });
     consumedMessages = [message];

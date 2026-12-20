@@ -177,29 +177,49 @@ describe("runtime session pool", () => {
     ).toBe("background");
   });
 
-  it("puts a live voice call's turn on the interactive lane, and only a voice relay's", () => {
-    const voiceTurn = {
+  it("puts a turn a person waits for on the interactive lane, and only a session-relay send's", () => {
+    const waiting = {
       prompt: "[voice surface] This turn came from a voice call.",
-      _voiceTurn: { callId: "vc_1", turnId: "vt_1" },
+      _interactiveWait: true as const,
       _turnOrigin: buildSessionRelayTurnOrigin("send", { contextId: "ctx_device" }),
     };
     // A session relay alone is a system turn: background, like any relay. The person on the line is not.
-    expect(classifyRuntimeSessionStartLane("ravi-voice", { ...voiceTurn, _voiceTurn: undefined })).toBe("background");
-    expect(classifyRuntimeSessionStartLane("ravi-voice", voiceTurn)).toBe("interactive");
+    expect(classifyRuntimeSessionStartLane("ravi-voice", { ...waiting, _interactiveWait: undefined })).toBe(
+      "background",
+    );
+    expect(classifyRuntimeSessionStartLane("ravi-voice", waiting)).toBe("interactive");
+    // A plain `sessions send` of the same relay kind gets no priority from the flag's absence.
+    expect(classifyRuntimeSessionStartLane("ravi-voice", { prompt: "x", _turnOrigin: waiting._turnOrigin })).toBe(
+      "background",
+    );
+    // Every other relay action keeps the regular classification, flag or not.
+    for (const action of ["ask", "answer", "execute", "inform"] as const) {
+      expect(
+        classifyRuntimeSessionStartLane("ravi-voice", {
+          ...waiting,
+          _turnOrigin: buildSessionRelayTurnOrigin(action, { contextId: "ctx_device" }),
+        }),
+      ).toBe("background");
+    }
     // The field opens the interactive lane to nothing else.
     const bootstrap = buildChannelTurnOrigin("session.bootstrap", {
       type: "automation" as const,
       id: "channels:session.bootstrap",
     });
-    expect(classifyRuntimeSessionStartLane("ravi-voice", { ...voiceTurn, _turnOrigin: bootstrap })).toBe("background");
-    expect(classifyRuntimeSessionStartLane("ravi-voice", { ...voiceTurn, _turnOrigin: undefined, _cron: true })).toBe(
+    expect(classifyRuntimeSessionStartLane("ravi-voice", { ...waiting, _turnOrigin: bootstrap })).toBe("background");
+    expect(classifyRuntimeSessionStartLane("ravi-voice", { ...waiting, _turnOrigin: undefined, _cron: true })).toBe(
       "background",
     );
-    expect(classifyRuntimeSessionStartLane("task-123-work", voiceTurn)).toBe("background");
-    expect(classifyRuntimeSessionStartLane("obs:abc123:proactive-followup", voiceTurn)).toBe("background");
+    expect(classifyRuntimeSessionStartLane("task-123-work", waiting)).toBe("background");
+    expect(classifyRuntimeSessionStartLane("obs:abc123:proactive-followup", waiting)).toBe("background");
+    // Another adapter's relay is classified the same way: the core reads no call data.
     expect(
-      classifyRuntimeSessionStartLane("ravi-voice", { ...voiceTurn, _voiceTurn: { callId: "", turnId: "vt_1" } }),
-    ).toBe("background");
+      classifyRuntimeSessionStartLane("other-surface", {
+        prompt: "from another adapter",
+        _interactiveWait: true,
+        _turnOrigin: buildSessionRelayTurnOrigin("send", { contextId: "ctx_other" }),
+      }),
+    ).toBe("interactive");
   });
 
   it("separates the pending-start watchdog from idle TTL and keeps the 15m turn inactivity default", () => {

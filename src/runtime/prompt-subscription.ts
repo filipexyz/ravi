@@ -948,6 +948,8 @@ export class RuntimePromptSubscription {
         type: "turn.failed",
         error: SQLITE_CAPACITY_USER_MESSAGE,
         _turnProvenance: classifyTurnProvenance({ prompt }),
+        // Whoever waits on this turn without a chat (a voice call) finds its own terminal by this id.
+        ...(prompt._correlationId ? { _correlationIds: [prompt._correlationId] } : {}),
         recoverable: false,
         sessionName,
         timestamp: new Date().toISOString(),

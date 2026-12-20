@@ -106,7 +106,7 @@ entered the session, and the feature spec `runtime/providers/realtime-voice` (ar
   - `_approvalSource: { channel: "voice", accountId: "voice", chatId: <callId> }`, so approvals for
     the turn come back to the call;
   - a `session-relay` turn origin built from the caller's context;
-  - `_voiceTurn: { callId, turnId }`, which asks pool admission for the interactive lane (`runtime`
+  - `_interactiveWait: true`, which asks pool admission for the interactive lane (`runtime`
     spec; the start is not left to the background limit). A `mock` call's turns carry it too: they use the lane
     but never hold the session.
 - The prompt carries a voice surface line asking the session to open its reply with one spoken line
@@ -131,10 +131,14 @@ entered the session, and the feature spec `runtime/providers/realtime-voice` (ar
 - When the session cannot start the turn yet and the runtime keeps it (`dispatch.start_retry`, or
   `dispatch.start_rejected` with `retainedBy` `inbox` or `decision`, or reason `retained_in_inbox`,
   matched by `_correlationId` = the turn id), the door emits one `VOICE_TURN_DELAYED` error event per
-  turn. A `live` call also speaks one line saying the request is queued. A rejection that keeps
+  turn. A `live` call also speaks one line saying the request is queued, unless its profile delivery is
+  `silent` (the event stays, the line and its transcript entry do not). A rejection that keeps
   nothing (`dispatch_failed`, `invalid_bootstrap`) says nothing, so the door never promises an answer
-  that will not come. Nothing is said after the turn started, after the call ended, or for another
-  turn's refusal (`door.test.ts`).
+  that will not come. Nothing is said after the turn started, after the call ended, once a cancel of that
+  turn was requested, or for another turn's refusal. A notice that fails to send does not end the wait for
+  the turn's terminal (`door.test.ts`). A turn whose admission fails for lack of SQLite capacity ends with a
+  `turn.failed` that carries its `_correlationIds`, so the wait ends at once instead of at the 10-minute
+  timeout (`prompt-subscription.test.ts`).
 - While a call is `active` on a real engine (`push`, `live`, `handsfree`) and younger than 4 hours, the daemon holds the
   session's runtime between turns (no pool reclaim, no idle TTL, no background-task TTL). The 4-hour ceiling does not
   depend on the door's limit sweep: with the door down, an `active` call older than that holds nothing (`door.test.ts`). A `mock` call, a call still

@@ -2815,6 +2815,7 @@ export class RuntimeSessionDispatcher {
         restartNotices: this.restartNotices,
         safeEmit: this.options.safeEmit,
         drainPendingStarts: () => this.drainPendingStarts(),
+        isRuntimeSessionHeld: (heldSessionName) => this.isRuntimeSessionHeld(heldSessionName),
         restartStashedSession: ({ sessionName: stashedSessionName, reason, ...cut }) =>
           this.restartStashedSession(stashedSessionName, reason, cut),
         onToolBarrierReleased: (releasedSessionName) => this.releaseQueuedPromptsAfterTool(releasedSessionName),

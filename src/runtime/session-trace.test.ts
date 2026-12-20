@@ -960,6 +960,71 @@ describe("runtime session trace instrumentation", () => {
     }
   });
 
+  it("the idle timer of the host does not evict a session someone is on a call with, and evicts once the call ends", async () => {
+    const previousTtl = process.env.RAVI_RUNTIME_IDLE_SESSION_TTL_MS;
+    process.env.RAVI_RUNTIME_IDLE_SESSION_TTL_MS = "10";
+    getOrCreateSession(SESSION_KEY, AGENT_ID, stateDir!, { name: SESSION_NAME });
+    updateSessionName(SESSION_KEY, SESSION_NAME);
+    const runtime = makeRuntimeSessionThenHang([
+      {
+        type: "turn.complete",
+        providerSessionId: "held-provider-session",
+        session: { displayId: "held-provider-session", params: {} },
+        usage: { inputTokens: 1, outputTokens: 1 },
+      },
+    ]);
+    const streaming = makeStreamingSession({ queryHandle: runtime });
+    const doneAtEachCheck: boolean[] = [];
+    try {
+      await runTraceLoop(streaming, runtime, {
+        isRuntimeSessionHeld: () => {
+          doneAtEachCheck.push(streaming.done);
+          // Three timer firings with the call open, then it ends.
+          return doneAtEachCheck.length <= 3;
+        },
+      });
+      // Held: the handle stayed up at every firing. The fourth firing, with no call, evicted it.
+      expect(doneAtEachCheck).toEqual([false, false, false, false]);
+      expect(
+        listSessionEventsForTest(SESSION_KEY).filter((event) => event.eventType === "session.idle_evicted"),
+      ).toHaveLength(1);
+    } finally {
+      streaming.abortController.abort();
+      if (previousTtl === undefined) delete process.env.RAVI_RUNTIME_IDLE_SESSION_TTL_MS;
+      else process.env.RAVI_RUNTIME_IDLE_SESSION_TTL_MS = previousTtl;
+    }
+  });
+
+  it("a hold check that throws does not keep the idle timer from evicting", async () => {
+    const previousTtl = process.env.RAVI_RUNTIME_IDLE_SESSION_TTL_MS;
+    process.env.RAVI_RUNTIME_IDLE_SESSION_TTL_MS = "10";
+    getOrCreateSession(SESSION_KEY, AGENT_ID, stateDir!, { name: SESSION_NAME });
+    updateSessionName(SESSION_KEY, SESSION_NAME);
+    const runtime = makeRuntimeSessionThenHang([
+      {
+        type: "turn.complete",
+        providerSessionId: "held-provider-session",
+        session: { displayId: "held-provider-session", params: {} },
+        usage: { inputTokens: 1, outputTokens: 1 },
+      },
+    ]);
+    const streaming = makeStreamingSession({ queryHandle: runtime });
+    try {
+      await runTraceLoop(streaming, runtime, {
+        isRuntimeSessionHeld: () => {
+          throw new Error("voice store unavailable");
+        },
+      });
+      expect(
+        listSessionEventsForTest(SESSION_KEY).filter((event) => event.eventType === "session.idle_evicted"),
+      ).toHaveLength(1);
+    } finally {
+      streaming.abortController.abort();
+      if (previousTtl === undefined) delete process.env.RAVI_RUNTIME_IDLE_SESSION_TTL_MS;
+      else process.env.RAVI_RUNTIME_IDLE_SESSION_TTL_MS = previousTtl;
+    }
+  });
+
   for (const child of [false, true]) {
     for (const gate of ["compatible", "skill", "credential", "quota", "reset", "missing", "provider"] as const) {
       it(`cold start after idle eviction preserves context (${child ? "child" : "root"}, ${gate})`, async () => {

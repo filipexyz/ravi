@@ -440,9 +440,14 @@ export class VoiceDoorService {
           // No room in the pool to start the session yet. The turn waits: admission retries it, then keeps
           // it and resumes it when there is room. The person on the line hears that once, not silence.
           if (isAdmissionDelay(event.data, turn.id)) {
-            if (!running.delayNoticed && !running.wait.started && this.isOpen(call.id)) {
+            if (!running.delayNoticed && !running.wait.started && !running.cancelRequested && this.isOpen(call.id)) {
               running.delayNoticed = true;
-              await this.noticeDelay(call, running, typeof event.data.reason === "string" ? event.data.reason : "");
+              // A notice that fails (a dead sideband socket) must not end the watch on the turn's terminal.
+              await this.noticeDelay(
+                call,
+                running,
+                typeof event.data.reason === "string" ? event.data.reason : "",
+              ).catch((error) => log.warn("Voice delay notice failed", { callId: call.id, turnId: turn.id, error }));
             }
             continue;
           }
@@ -494,7 +499,7 @@ export class VoiceDoorService {
         _cliDestination: true,
         _correlationId: turn.id,
         // A person is waiting on the line: admission gives this turn the interactive lane.
-        _voiceTurn: { callId: call.id, turnId: turn.id },
+        _interactiveWait: true,
         _approvalSource: { channel: VOICE_CHANNEL, accountId: VOICE_ACCOUNT_ID, chatId: call.id },
         ...(call.turnOrigin ? { _turnOrigin: call.turnOrigin } : {}),
       });
@@ -584,8 +589,10 @@ export class VoiceDoorService {
       { code: "VOICE_TURN_DELAYED", turnId: running.turn.id, ...(reason ? { reason } : {}) },
       this.sink,
     );
-    // The live voice already said it would look into it; without this it would wait in silence.
-    if (call.engine !== "live") return;
+    // The live voice already said it would look into it; without this it would wait in silence. A silent profile
+    // keeps the event and says nothing; a cancel or hang-up that landed during the await promises nothing.
+    if (call.engine !== "live" || this.profileFor(call).delivery === "silent") return;
+    if (running.cancelRequested || running.wait.started || !this.isOpen(call.id)) return;
     this.runtime(call.id).sideband?.commentary(DELAYED_LINE, running.delegationId ?? null);
     await this.emitOpen(call.id, "agent.transcript", { text: DELAYED_LINE, turnId: running.turn.id }, this.sink);
   }

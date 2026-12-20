@@ -451,13 +451,14 @@ export interface PromptMessage {
    */
   _interactiveStart?: boolean;
   /**
-   * A person speaking in a live voice call (`src/voice/door.ts`). They wait for the answer as it
-   * happens, so pool admission puts the turn on the interactive lane like a person's chat message,
-   * and the start is not left to the background limit. Turn provenance stays the session relay that
-   * carries it (the paired person's key): presence, thread and approval rules are unchanged. Only a
-   * session-relay `send` origin is honoured; any other prompt ignores this field.
+   * A person waits for this turn's answer as it happens, on a surface with no chat to wait in (a live voice call
+   * is the first). The adapter that owns the surface sets it and keeps its own call, thread or device data to
+   * itself: the core only reads this flag. Pool admission puts the turn on the interactive lane like a person's chat
+   * message, and the start is not left to the background limit. Turn provenance stays the session relay that
+   * carries it: presence, thread and approval rules are unchanged. Only a session-relay `send` origin is honoured;
+   * any other prompt ignores this field.
    */
-  _voiceTurn?: { callId: string; turnId: string };
+  _interactiveWait?: true;
 }
 
 export type RuntimeLaunchPrompt = PromptMessage;

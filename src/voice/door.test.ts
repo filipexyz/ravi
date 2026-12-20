@@ -874,7 +874,7 @@ describe("voice door", () => {
       speaker: { kind: "operator", id: "operator" },
     });
     await until(() => prompts.length === 1, "prompt");
-    expect(prompts[0]?.payload._voiceTurn).toEqual({ callId: call.id, turnId: "vt_lane" });
+    expect(prompts[0]?.payload._interactiveWait).toBe(true);
   });
 
   it("knows which sessions have a person on the line, so the runtime keeps them up between turns", () => {
@@ -962,6 +962,126 @@ describe("voice door", () => {
     expect(delays).toHaveLength(1);
     expect(delays[0]?.data.reason).toBe("interactive_reserved_capacity");
     expect(listVoiceTurns(call.id)[0]?.state).toBe("done");
+  });
+
+  describe("the live delay line", () => {
+    type Frame = { kind: string; text: string; id: string | null };
+    /** A live call whose session answers `script(emit, own, door, turnId)` for the one delegation the test sends. */
+    function liveDelayDoor(
+      script: (api: {
+        emit: (event: Record<string, unknown>) => Promise<void>;
+        id: string;
+        callId: string;
+        door: VoiceDoorService;
+      }) => Promise<void>,
+      options: { profileId?: string; commentary?: (text: string, id: string | null, frames: Frame[]) => void } = {},
+    ) {
+      const frames: Frame[] = [];
+      let handlers: any = null;
+      const hub = new Hub();
+      const history = [{ id: 1, role: "user", content: "old" }];
+      let callId = "";
+      const door: VoiceDoorService = new VoiceDoorService({
+        subscribe: hub.subscribe as VoiceDoorDeps["subscribe"],
+        emit: hub.emit,
+        publishPrompt: async (sessionName, payload) => {
+          setTimeout(async () => {
+            const emit = (event: Record<string, unknown>) => hub.emit(`ravi.session.${sessionName}.runtime`, event);
+            await script({ emit, id: String(payload._correlationId), callId, door });
+            history.push({ id: 2, role: "assistant", content: "🔊 A reunião é às três." });
+            await emit({ type: "turn.complete", _correlationIds: [payload._correlationId] });
+          }, 5);
+        },
+        readHistory: () => history,
+        env: { RAVI_VOICE_OPENAI_API_KEY: "k" },
+        createSideband: (input) => {
+          handlers = input.handlers;
+          return {
+            connect: () => {},
+            commentary: (text, id) =>
+              options.commentary ? options.commentary(text, id, frames) : frames.push({ kind: "commentary", text, id }),
+            thinking: (text, id) => frames.push({ kind: "thinking", text, id }),
+            close: () => {},
+          };
+        },
+        closeLiveProviderSession: async () => {},
+        transcriptWaitMs: 100,
+      });
+      const call = makeCall("live", {
+        state: "starting",
+        ...(options.profileId ? { profileId: options.profileId } : {}),
+      });
+      callId = call.id;
+      return {
+        door,
+        call,
+        frames,
+        start: async () => {
+          await door.handleControl({ op: "live-attach", callId: call.id, providerSessionId: "ls_1" });
+          handlers.onDelegation({ delegationId: "d1", text: "que horas é a reunião?" });
+        },
+      };
+    }
+    const delays = (callId: string) =>
+      listVoiceEvents(callId).filter((event) => event.type === "error" && event.data.code === "VOICE_TURN_DELAYED");
+
+    it("a silent profile keeps the event and says nothing, with the speaking profile as control", async () => {
+      saveVoiceProfile({ ...defaultVoiceProfile(), id: "quiet-live", delivery: "silent" });
+      for (const [profileId, spoken] of [
+        ["quiet-live", false],
+        ["default", true],
+      ] as const) {
+        const { call, frames, start } = liveDelayDoor(
+          async ({ emit, id }) => {
+            await emit({ type: "dispatch.start_retry", reason: "interactive_reserved_capacity", _correlationId: id });
+            await tick();
+            await emit({ type: "turn.started", _correlationIds: [id] });
+          },
+          { profileId },
+        );
+        await start();
+        await until(() => listVoiceTurns(call.id)[0]?.state === "done", "turn done");
+        expect(delays(call.id)).toHaveLength(1);
+        expect(frames.some((frame) => frame.text.includes("sem vaga"))).toBe(spoken);
+        expect(
+          listVoiceEvents(call.id).some(
+            (event) => event.type === "agent.transcript" && String(event.data.text).includes("sem vaga"),
+          ),
+        ).toBe(spoken);
+      }
+    });
+
+    it("a turn already cancelled promises no answer", async () => {
+      const { call, frames, start } = liveDelayDoor(async ({ emit, id, callId, door }) => {
+        await door.handleControl({ op: "cancel-turn", callId, turnId: id, actor: "operator" });
+        await emit({ type: "dispatch.start_retry", reason: "interactive_reserved_capacity", _correlationId: id });
+        await tick();
+      });
+      await start();
+      await tick();
+      await tick();
+      expect(delays(call.id)).toHaveLength(0);
+      expect(frames.some((frame) => frame.text.includes("sem vaga"))).toBe(false);
+    });
+
+    it("a notice that fails does not end the wait: the answer still comes", async () => {
+      const { call, frames, start } = liveDelayDoor(
+        async ({ emit, id }) => {
+          await emit({ type: "dispatch.start_retry", reason: "interactive_reserved_capacity", _correlationId: id });
+          await tick();
+          await emit({ type: "turn.started", _correlationIds: [id] });
+        },
+        {
+          commentary: (text, id, all) => {
+            if (text.includes("sem vaga")) throw new Error("socket closed");
+            all.push({ kind: "commentary", text, id });
+          },
+        },
+      );
+      await start();
+      await until(() => listVoiceTurns(call.id)[0]?.state === "done", "turn done");
+      expect(frames.at(-1)).toEqual({ kind: "commentary", text: "A reunião é às três.", id: "d1" });
+    });
   });
 
   describe("a turn the session has no room to start", () => {

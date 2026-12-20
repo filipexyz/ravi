@@ -153,7 +153,7 @@ describe("resumeRetainedStarts", () => {
     backdate(cron.id, Date.now() - 3_000);
     const voice = save("ravi-voice", {
       prompt: "[voice surface] This turn came from a voice call.",
-      _voiceTurn: { callId: "vc_1", turnId: "vt_1" },
+      _interactiveWait: true,
       _turnOrigin: buildSessionRelayTurnOrigin("send", { contextId: "ctx_device" }),
     } as unknown as RuntimeLaunchPrompt);
     const h = harness(async (sessionName) => {
@@ -165,14 +165,15 @@ describe("resumeRetainedStarts", () => {
     expect(statusOf(voice.id)).toBe("done");
   });
 
-  it("a voice turn's pass lane is the one admission gives it, and nothing else's", () => {
+  it("a waiting turn's pass lane is the one admission gives it, and nothing else's", () => {
     const relay = buildSessionRelayTurnOrigin("send", { contextId: "ctx_device" });
-    const voice = { prompt: "v", _voiceTurn: { callId: "vc_1", turnId: "vt_1" }, _turnOrigin: relay };
-    expect(promptLane(voice as unknown as RuntimeLaunchPrompt)).toBe("interactive");
-    expect(promptLane({ ...voice, _voiceTurn: undefined } as unknown as RuntimeLaunchPrompt)).toBe("background");
-    expect(promptLane({ ...voice, _voiceTurn: { callId: "", turnId: "vt_1" } } as unknown as RuntimeLaunchPrompt)).toBe(
+    const waiting = { prompt: "v", _interactiveWait: true, _turnOrigin: relay };
+    expect(promptLane(waiting as unknown as RuntimeLaunchPrompt)).toBe("interactive");
+    expect(promptLane({ ...waiting, _interactiveWait: undefined } as unknown as RuntimeLaunchPrompt)).toBe(
       "background",
     );
+    const ask = { ...waiting, _turnOrigin: buildSessionRelayTurnOrigin("ask", { contextId: "ctx_device" }) };
+    expect(promptLane(ask as unknown as RuntimeLaunchPrompt)).toBe("background");
   });
 
   it("reads only saved refusals oldest first, however many other system items exist", async () => {

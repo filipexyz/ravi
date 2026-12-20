@@ -208,13 +208,12 @@ function isInteractiveChannelIntro(prompt?: RuntimeLaunchPrompt | null): boolean
 }
 
 /**
- * A turn of a live voice call: a person waits for it in real time. Honoured only on the session-relay
- * `send` origin the voice door gives it, so the field is not a way into the interactive lane for
- * automations, observers or tasks.
+ * A turn a person waits for in real time on a surface with no chat (an adapter marks it with `_interactiveWait`).
+ * Honoured only on the session-relay `send` origin the adapter gives it, so the field is not a way into the
+ * interactive lane for automations, observers or tasks, and the core never reads the adapter's own data.
  */
-export function isLiveVoiceTurn(prompt?: RuntimeLaunchPrompt | null): boolean {
-  const voice = prompt?._voiceTurn;
-  if (!voice || typeof voice.callId !== "string" || !voice.callId) return false;
+export function isInteractiveWait(prompt?: RuntimeLaunchPrompt | null): boolean {
+  if (prompt?._interactiveWait !== true) return false;
   const origin = resolveRuntimeTurnOrigin(prompt?._turnOrigin);
   return origin?.producer === "session-relay" && origin.action === "send";
 }
@@ -232,7 +231,7 @@ export function classifyRuntimeSessionStartLane(
   if (isInteractiveChannelIntro(prompt)) {
     return "interactive";
   }
-  if (isLiveVoiceTurn(prompt)) {
+  if (isInteractiveWait(prompt)) {
     return "interactive";
   }
   const provenance = classifyTurnProvenance({ prompt });
