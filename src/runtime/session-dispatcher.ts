@@ -2,6 +2,7 @@ import type { DeferredPromptDelivery } from "./prompt-subscription.js";
 import { activeQuotaWindow, beginQuotaEpisode } from "./credential-episode.js";
 import {
   isRuntimeSessionServing,
+  RuntimePlanningFailure,
   RuntimeStartCapacityError,
   type RuntimeStartCapacitySnapshot,
 } from "./start-admission.js";
@@ -1912,6 +1913,7 @@ export class RuntimeSessionDispatcher {
       });
     } catch (error) {
       restoreConsumedNotes();
+      if (prompt._workReceipt && !(error instanceof RuntimeStartCapacityError)) throw new RuntimePlanningFailure(error);
       throw error;
     }
     if (modelBrokerPlan && prompt._modelBrokerTurnId !== modelBrokerTurnId) {
@@ -2151,15 +2153,19 @@ export class RuntimeSessionDispatcher {
 
         if (nativeSteer === "accepted") {
           if (this.streamingSessions.get(sessionName) === existing && !existing.done) {
-            updateRuntimeLiveState(sessionName, {
-              activity: "thinking",
-              summary: "runtime control accepted",
-              agentId: existing.agentId,
-              runId: existing.traceRunId,
-              provider: existing.queryHandle.provider,
-              model: existing.currentModel,
-              source: prompt.source ?? existing.currentSource,
-            });
+            try {
+              updateRuntimeLiveState(sessionName, {
+                activity: "thinking",
+                summary: "runtime control accepted",
+                agentId: existing.agentId,
+                runId: existing.traceRunId,
+                provider: existing.queryHandle.provider,
+                model: existing.currentModel,
+                source: prompt.source ?? existing.currentSource,
+              });
+            } catch (error) {
+              log.warn("Could not update live state after accepted control", { sessionName, error });
+            }
           }
           return;
         }
@@ -4631,8 +4637,17 @@ export class RuntimeSessionDispatcher {
     recordLiveInput?: (live: RuntimeHostStreamingSession) => void,
   ): Promise<"accepted" | "fallback"> {
     this.assertThreadAttentionRuntime(sessionName, prompt, existing);
+    // Once another owner has accepted the text, journal and telemetry
+    // errors cannot give the transport permission to send it again.
+    const journalAccepted = () => {
+      try {
+        recordLiveInput?.(existing);
+      } catch (error) {
+        log.error("Could not journal accepted live input", { sessionName, runId: existing.traceRunId, error });
+      }
+    };
     if (holdPausedInput(existing.sessionKey, prompt, { admitted: true })) {
-      recordLiveInput?.(existing);
+      journalAccepted();
       return "accepted";
     }
     if (!canUseNativeRuntimeSteer(existing, barrier, prompt)) {
@@ -4682,27 +4697,30 @@ export class RuntimeSessionDispatcher {
       return "fallback";
     }
 
-    // Record the accepted input before yielding to the control event transport.
-    recordLiveInput?.(existing);
-    recordRuntimeTraceEvent({
-      sessionKey,
-      sessionName,
-      agentId: existing.agentId,
-      runId: existing.traceRunId,
-      turnId: existing.currentTraceTurnId,
-      provider: existing.queryHandle.provider,
-      model: existing.currentModel,
-      eventType: "dispatch.native_steer",
-      eventGroup: "dispatch",
-      status: "accepted",
-      source: prompt.source ?? existing.currentSource,
-      messageId: prompt.context?.messageId,
-      payloadJson: {
-        barrier: describeDeliveryBarrier(barrier),
-        barrierSource: prompt.deliveryBarrierSource ?? null,
-        operation: "turn.steer",
-      },
-    });
+    journalAccepted();
+    try {
+      recordRuntimeTraceEvent({
+        sessionKey,
+        sessionName,
+        agentId: existing.agentId,
+        runId: existing.traceRunId,
+        turnId: existing.currentTraceTurnId,
+        provider: existing.queryHandle.provider,
+        model: existing.currentModel,
+        eventType: "dispatch.native_steer",
+        eventGroup: "dispatch",
+        status: "accepted",
+        source: prompt.source ?? existing.currentSource,
+        messageId: prompt.context?.messageId,
+        payloadJson: {
+          barrier: describeDeliveryBarrier(barrier),
+          barrierSource: prompt.deliveryBarrierSource ?? null,
+          operation: "turn.steer",
+        },
+      });
+    } catch (error) {
+      log.warn("Could not trace accepted native steer", { sessionName, error });
+    }
 
     await this.options
       .safeEmit(`ravi.session.${sessionName}.runtime`, {

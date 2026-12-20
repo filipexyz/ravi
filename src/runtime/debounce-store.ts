@@ -74,7 +74,7 @@ export function releaseDebounce(receipt?: string): void {
   const db = getDb();
   ensureLocalInboxSchema();
   db.transaction(() => {
-    const where = receipt ? "receipt=?" : "state='waiting'";
+    const where = receipt ? "receipt=? AND state='waiting'" : "state='waiting'";
     const args = receipt ? [receipt] : [];
     db.query(`INSERT OR IGNORE INTO work_pause_inputs(receipt,session_key,session_created_at,payload,state,admitted)
       SELECT receipt,session_key,session_created_at,payload,'waiting',1

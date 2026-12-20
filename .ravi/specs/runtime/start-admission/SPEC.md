@@ -80,3 +80,9 @@ A recovery pass MUST advance past held and already claimed entries before counti
 An assignment admitted just before a late pause MUST revalidate its frozen envelope, active assignment, task state, session identity, agent and thread on release. Reuse the admitted grant once under the held input claim. Terminal and superseded assignments cannot launch.
 
 An admitted task keeps its original claim through a pause. Its assignment must remain current through provider start and prompt delivery. A stop during preparation transfers eligible successors to the durable dispatcher before releasing the slot.
+
+## Handoff and rollback
+
+- After a native steer succeeds, a history or telemetry write failure MUST be logged separately. It MUST NOT request another provider submission or report the accepted request as refused. An unconfirmed journal write can leave history incomplete.
+- Only a known pre-handoff rejection may return an attempting batch to waiting. On failed transfer to the inbox, keep a recovery owner for the waiting receipt until the next sweep or redelivery. Unknown attempts stay fenced for inspection.
+- Before rollback to a daemon without the debounce store, let the current version transfer all waiting rows to the release queue. If shutdown was interrupted, recover them on a compatible version against the preserved database first. Check uncertain attempts separately before resubmitting anything.

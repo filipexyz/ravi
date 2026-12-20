@@ -36,6 +36,7 @@ import {
 import { preserveRejectedRuntimeStart, retainedBootstrap, waitingBootstrapNotes } from "./start-admission-inbox.js";
 import { listSessionEventsForTest } from "../test/session-trace-events.js";
 import { getRecentHistory } from "../db.js";
+import * as historyStore from "../db.js";
 import { listLocalInboxItems, markLocalInboxItem, recordLocalInboxSystemEvent } from "../inbox/local-db.js";
 import { bootstrapBinding, CancelledBootstrapInput, type RuntimeLaunchPrompt } from "./message-types.js";
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
@@ -91,7 +92,7 @@ import * as runtimeRequestBuilder from "./runtime-request-builder.js";
 import { RuntimeSessionDispatcher } from "./session-dispatcher.js";
 import * as sessionLauncher from "./session-launcher.js";
 import { startRuntimeSession } from "./session-launcher.js";
-import { RuntimeStartCapacityError } from "./start-admission.js";
+import { RuntimePlanningFailure, RuntimeStartCapacityError } from "./start-admission.js";
 
 const crashRecoveryStub = { acceptingDeliveries: true } as unknown as RuntimeCrashRecoveryCoordinator;
 const SESSION_KEY = "agent:main:main";
@@ -3670,6 +3671,8 @@ describe("recovery admission under contention", () => {
     "restart",
     "lost host",
     "planning failure",
+    "uncertain",
+    "inbox failure",
     "capacity",
     "pause",
     "retry pause",
@@ -3698,8 +3701,9 @@ describe("recovery admission under contention", () => {
       let attempts = 0;
       const immediate = spyOn(dispatcher, "handlePromptImmediate").mockImplementation(async (_, prompt) => {
         attempts++;
-        if (mode === "planning failure") throw new Error("planning before registration");
-        if (mode === "capacity" || mode === "retry pause") {
+        if (mode === "planning failure") throw new RuntimePlanningFailure(new Error("planning before registration"));
+        if (mode === "uncertain") throw new Error("unknown handoff");
+        if (mode === "capacity" || mode === "retry pause" || mode === "inbox failure") {
           if (mode === "retry pause" && attempts === 1)
             setTimeout(() => {
               pause = applyWorkControl(SESSION_KEY, "owner", "pause", "!pause").id;
@@ -3798,7 +3802,28 @@ describe("recovery admission under contention", () => {
           expect(dispatcher.debounceStates.has(name)).toBe(false);
           expect(receipts[0]!.ack).toHaveBeenCalledTimes(1);
         } else {
+          if (mode === "inbox failure")
+            getDb().exec(
+              "CREATE TRIGGER refuse_inbox BEFORE INSERT ON inbox_items BEGIN SELECT RAISE(ABORT,'synthetic refusal'); END",
+            );
           await dispatcher.flushDebounce(name);
+          if (mode === "inbox failure") {
+            expect(receipts[0]!.nak).toHaveBeenCalledTimes(1);
+            getDb().exec("DROP TRIGGER refuse_inbox");
+            await send(live, 0);
+            expect(rows()).toHaveLength(0);
+          }
+          if (mode === "uncertain") {
+            releaseDebounce();
+            const next = subscription(true);
+            await send(next, 0);
+            await next["drainReleased"]();
+            expect(delivered).toEqual([]);
+            expect(
+              getDb().query("SELECT COUNT(*) AS n FROM runtime_debounce_inputs WHERE state='attempting'").get(),
+            ).toEqual({ n: 1 });
+            return;
+          }
           if (mode === "capacity") {
             expect(attempts).toBe(3);
             const saved = listLocalInboxItems().filter((i) => i.sourceType === "runtime_start_rejected");
@@ -3852,6 +3877,8 @@ describe("recovery admission under contention", () => {
     "full",
     "task",
     "accepted",
+    "accepted history failure",
+    "accepted buffered history failure",
     "identity",
     "idle neighbor",
     "notes direct",
@@ -3918,7 +3945,7 @@ describe("recovery admission under contention", () => {
         });
       }
       const control = mock(async () => {
-        if (scenario === "accepted") {
+        if (scenario.startsWith("accepted")) {
           return {
             ok: true as const,
             operation: "turn.steer" as const,
@@ -3964,6 +3991,39 @@ describe("recovery admission under contention", () => {
       };
       const dispatch = () => dispatcher.handlePromptImmediate(name, incoming);
       try {
+        if (scenario.endsWith("history failure")) {
+          const journal = spyOn(historyStore, "saveMessage").mockImplementation(() => {
+            throw new Error("synthetic journal error");
+          });
+          const buffered = scenario.includes("buffered");
+          configStore.getConfig().agents.main!.debounceMs = buffered ? 60000 : 0;
+          const subscription = new RuntimePromptSubscription({
+            isRunning: () => true,
+            canAcceptPrompt: () => true,
+            getStreamingSessionCount: () => 2,
+            markConsumerReady: () => {},
+            handlePrompt: (session, prompt, receipt, supplement, defer) =>
+              dispatcher.handlePrompt(session, { ...prompt, _workReceipt: receipt }, supplement, defer),
+          });
+          const receipt = {
+            ack: mock(() => {}),
+            nak: mock(() => {}),
+            working: mock(() => {}),
+            info: { streamSequence: 1 },
+          };
+          subscription["schedulePromptDispatch"](name, incoming, receipt as never);
+          await subscription["sessionDispatchTails"].get(name);
+          if (buffered) await dispatcher.flushDebounce(name);
+          expect(journal).toHaveBeenCalledTimes(1);
+          expect(receipt.ack).toHaveBeenCalledTimes(1);
+          expect(receipt.nak).not.toHaveBeenCalled();
+          releaseDebounce();
+          await subscription["drainReleased"]();
+          expect(control).toHaveBeenCalledTimes(1);
+          expect(build).not.toHaveBeenCalled();
+          expect(historyAtControlEvent).toEqual([0]);
+          return;
+        }
         if (scenario === "accepted") {
           await dispatch();
           expect(control).toHaveBeenCalledTimes(1);

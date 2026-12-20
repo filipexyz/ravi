@@ -32,6 +32,13 @@ export interface RuntimeStartCapacitySnapshot {
 }
 
 /** Rejection before provider handoff: the transport must retain the original delivery. */
+export class RuntimePlanningFailure extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : "Runtime planning failed", { cause });
+    this.name = "RuntimePlanningFailure";
+  }
+}
+
 export class RuntimeStartCapacityError extends Error {
   readonly code = "RUNTIME_START_CAPACITY";
   constructor(readonly capacity: RuntimeStartCapacitySnapshot) {

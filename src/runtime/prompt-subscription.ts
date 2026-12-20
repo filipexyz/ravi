@@ -13,7 +13,7 @@ import {
   preserveRejectedRuntimeStart,
   runtimeStartReceiptKey,
 } from "./start-admission-inbox.js";
-import { RuntimeStartCapacityError } from "./start-admission.js";
+import { RuntimePlanningFailure, RuntimeStartCapacityError } from "./start-admission.js";
 import {
   attachDebounceNote,
   holdDebounceBatch,
@@ -114,6 +114,7 @@ export class RuntimePromptSubscription {
   // Remove each delivery synchronously on handoff. Started work owns its own ACK.
   private readonly awaitingDispatch = new Map<JsMsg, (() => Promise<void>) | null>();
   private fenceFlush: Promise<void> | undefined;
+  private readonly failedTransfers = new Set<string>();
   private readonly scheduledReleaseLanes = new Set<string>();
   private readonly sessionDispatchTails = new Map<string, Promise<void>>();
 
@@ -519,6 +520,10 @@ export class RuntimePromptSubscription {
     this.resumeTimer = setInterval(() => {
       if (!this.options.isRunning() || !this.active) return;
       try {
+        for (const receipt of this.failedTransfers) {
+          releaseDebounce(receipt);
+          this.failedTransfers.delete(receipt);
+        }
         pruneDebounceReceipts();
       } catch (error) {
         log.warn("Could not prune settled debounce receipts", { error });
@@ -701,6 +706,10 @@ export class RuntimePromptSubscription {
       `${info?.stream ?? SESSION_STREAM}:${info?.streamSequence ?? "unknown"}:${info?.timestampNanos ?? "unknown"}`,
     );
     // A redelivery after the inbox commit (e.g. a lost ACK) must not execute it.
+    if (this.failedTransfers.has(key)) {
+      releaseDebounce(key);
+      this.failedTransfers.delete(key);
+    }
     if (workInputRecorded(key) || debounceRecorded(key)) {
       msg.ack();
       return;
@@ -854,7 +863,8 @@ export class RuntimePromptSubscription {
                 try {
                   await run();
                 } catch (error) {
-                  if (error instanceof RuntimeStartCapacityError) markDebounceAttempt(receipts, false);
+                  if (error instanceof RuntimeStartCapacityError || error instanceof RuntimePlanningFailure)
+                    markDebounceAttempt(receipts, false);
                   throw error;
                 }
               },
@@ -886,6 +896,7 @@ export class RuntimePromptSubscription {
               if (!(error instanceof RuntimeStartCapacityError) && !isSqliteCapacityError(error)) releaseDebounce(key);
               await this.rejectPrompt(sessionName, saved, msg, key, error, presence);
             } catch (failure) {
+              this.failedTransfers.add(key);
               log.error("Could not retain deferred prompt", { sessionName, error: failure });
               try {
                 msg.nak(PROMPT_DISPATCH_RETRY_DELAY_MS);
