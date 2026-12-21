@@ -92,6 +92,8 @@ export interface StartRuntimeSessionOptions {
   restartNotices?: RuntimeRestartNotices;
   safeEmit: RuntimeSafeEmit;
   drainPendingStarts(): void;
+  /** Same predicate as the dispatcher's: a held session's idle eviction timer waits instead of evicting. */
+  isRuntimeSessionHeld?: RunRuntimeEventLoopOptions["isRuntimeSessionHeld"];
   restartStashedSession?: RunRuntimeEventLoopOptions["restartStashedSession"];
   onToolBarrierReleased?(sessionName: string): void | Promise<void>;
   /**
@@ -628,6 +630,7 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
         restartNotices: options.restartNotices,
         safeEmit,
         drainPendingStarts,
+        isRuntimeSessionHeld: options.isRuntimeSessionHeld,
         restartStashedSession,
         onToolBarrierReleased,
         crashRecovery,

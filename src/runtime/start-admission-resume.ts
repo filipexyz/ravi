@@ -13,6 +13,7 @@ import { logger } from "../utils/logger.js";
 import type { RuntimeLaunchPrompt } from "./message-types.js";
 import { RuntimeStartCapacityError } from "./start-admission.js";
 import { notifyRetainedRequestExpired, RETAINED_REQUEST_TTL_MS } from "./retained-request-expiry.js";
+import { isInteractiveWait } from "./session-pool.js";
 import { classifyTurnProvenance } from "./turn-provenance.js";
 
 const log = logger.child("runtime:start-admission-resume");
@@ -262,8 +263,13 @@ function closeRetainedStart(
   });
 }
 
-/** The lane a saved request asks for: the pass blocks each lane separately. */
+/**
+ * The lane a saved request asks for: the pass blocks each lane separately. A turn a person waits for (`_interactiveWait`, e.g. a live voice call) is interactive
+ * for admission (`isInteractiveWait`), so a background refusal earlier in the pass must not hide it. Only that rule is
+ * mirrored here; the other admission-lane rules keep what this function decided before.
+ */
 export function promptLane(prompt: RuntimeLaunchPrompt): "background" | "interactive" {
+  if (isInteractiveWait(prompt)) return "interactive";
   return classifyTurnProvenance({ prompt }).background === true ? "background" : "interactive";
 }
 

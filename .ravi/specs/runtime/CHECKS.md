@@ -71,6 +71,11 @@
 - Background/task starts respect reserved interactive capacity; interactive starts may use that reserved capacity.
 - A group-create introduction (`session.bootstrap` + `_interactiveStart`) is admitted as interactive. It MUST NOT sit in `deferredBootstraps`. When the pool is full it is a pending interactive start, not a silent deferral.
 - The same introduction still claims a free interactive slot while a background `session.bootstrap` (no `_interactiveStart`) stays queued behind reserved interactive capacity.
+- A turn with `_interactiveWait: true` on a session-relay `send` origin is classified `interactive`; the same turn without the flag, with another relay action (`ask`, `answer`, `execute`, `inform`) or another producer stays `background`, and another adapter's relay with the flag gets the same lane (`session-pool.test.ts`; dropping the origin or action check fails it).
+- A session for which `isRuntimeSessionHeld` is true is not reclaimed for pool pressure and is not evicted by the idle TTL, neither by the dispatcher sweep nor by the host event loop's idle timer, which re-checks at each firing and evicts once the hold ends; a check that throws holds nothing (`session-dispatcher.test.ts`, `session-trace.test.ts`; dropping the hold from any of the three paths fails it). The same session with an active credential-quota window is still retired on the next ordinary message (`credential-wait-dispatcher.test.ts`, `held on a call`; routing the quota path through the held check fails it).
+- A SQLite-capacity `turn.failed` carries the prompt's `_correlationId` as `_correlationIds` so a waiter without a chat finds its terminal (`prompt-subscription.test.ts`).
+- `dispatch.start_retry` and `dispatch.start_rejected` carry `_correlationId` of the prompt; so does `prompt.received`, because the field travels in the shared presence bag (`prompt-subscription.test.ts`; dropping it from either event fails it).
+- A saved voice turn is `interactive` in the resume pass; a background refusal before it in the same pass does not skip it (`start-admission-resume.test.ts`; removing the rule from `promptLane` fails both cases).
 - Explicit `_deferRuntimeStart` still stashes until a later interactive turn. `whatsapp group create` MUST NOT set it.
 - Ambiguous recovery keeps its delivery id and does not batch later fresh prompt atoms into the replay.
 

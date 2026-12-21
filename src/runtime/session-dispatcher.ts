@@ -281,6 +281,12 @@ export interface RuntimeSessionDispatcherOptions {
   now?: () => number;
   pendingStartTimeoutMs?: number;
   idleSessionTtlMs?: number;
+  /**
+   * A session whose runtime stays up while it is idle between turns: someone is on a live voice call
+   * with it, and the next thing they say must not wait for a cold start or for room in the pool.
+   * Idle reclaim, for pool pressure or for the idle TTL, leaves it alone.
+   */
+  isRuntimeSessionHeld?: (sessionName: string) => boolean;
   /** How long a session with pending background work may sit without a turn. */
   backgroundTaskTtlMs?: number;
   turnInactivityMs?: number;
@@ -1797,7 +1803,7 @@ export class RuntimeSessionDispatcher {
         sessionEntry.agentId !== live.agentId ||
         live.agentId !== agent.id ||
         live.queryHandle.provider !== requestedProvider ||
-        !this.isReclaimableForStart(sessionName, live) ||
+        !this.isIdleHandle(sessionName, live) ||
         live.pendingAbort ||
         live.currentTurnPendingIds?.length ||
         live.currentCrashRecoveryAttemptId ||
@@ -2809,6 +2815,7 @@ export class RuntimeSessionDispatcher {
         restartNotices: this.restartNotices,
         safeEmit: this.options.safeEmit,
         drainPendingStarts: () => this.drainPendingStarts(),
+        isRuntimeSessionHeld: (heldSessionName) => this.isRuntimeSessionHeld(heldSessionName),
         restartStashedSession: ({ sessionName: stashedSessionName, reason, ...cut }) =>
           this.restartStashedSession(stashedSessionName, reason, cut),
         onToolBarrierReleased: (releasedSessionName) => this.releaseQueuedPromptsAfterTool(releasedSessionName),
@@ -2937,7 +2944,21 @@ export class RuntimeSessionDispatcher {
     return true;
   }
 
-  private isReclaimableForStart(sessionName: string, session: RuntimeHostStreamingSession): boolean {
+  /** See `RuntimeSessionDispatcherOptions.isRuntimeSessionHeld`. A check that fails holds nothing. */
+  private isRuntimeSessionHeld(sessionName: string): boolean {
+    try {
+      return this.options.isRuntimeSessionHeld?.(sessionName) === true;
+    } catch (error) {
+      log.warn("Runtime session hold check failed", { sessionName, error });
+      return false;
+    }
+  }
+
+  /**
+   * Idle enough to drop the handle. This is the shape both pool reclaim and
+   * the rejected-account retirement share; the call hold is not part of it.
+   */
+  private isIdleHandle(sessionName: string, session: RuntimeHostStreamingSession): boolean {
     return (
       !isRuntimeSessionServing(session) &&
       // A provider-owned background task dies with the process; pool pressure
@@ -2948,6 +2969,15 @@ export class RuntimeSessionDispatcher {
       !this.debounceStates.has(sessionName) &&
       !this.stashedMessages.get(sessionName)?.length
     );
+  }
+
+  /**
+   * Pool pressure may take this handle. A live call holds it: idle between
+   * turns is not idle. The hold does not apply to retiring a handle whose
+   * account was rejected, which replaces the handle for the same session.
+   */
+  private isReclaimableForStart(sessionName: string, session: RuntimeHostStreamingSession): boolean {
+    return this.isIdleHandle(sessionName, session) && !this.isRuntimeSessionHeld(sessionName);
   }
 
   private reclaimIdleSessionsForStart(sessionName: string, prompt: RuntimeLaunchPrompt): void {
@@ -3487,7 +3517,7 @@ export class RuntimeSessionDispatcher {
         session.toolRunning ||
         session.pendingMessages.length > 0 ||
         Boolean(session.pendingWake);
-      if (!servingWork && idleTtlMs > 0 && idleMs >= idleTtlMs) {
+      if (!servingWork && idleTtlMs > 0 && idleMs >= idleTtlMs && !this.isRuntimeSessionHeld(sessionName)) {
         // Pending background work is not idleness: the completion would die
         // with the provider process (bug 081dac32).
         const decision = decideIdleEviction({
