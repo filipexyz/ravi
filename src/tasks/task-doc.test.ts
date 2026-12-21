@@ -3,9 +3,55 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { installCloudAuthTestState } from "../test/cloud-auth-state.js";
 import { getCanonicalTaskDir, getTaskDocPath, readTaskDocFrontmatter, writeTaskDoc } from "./task-doc.js";
-import type { TaskRecord } from "./types.js";
+import type { TaskProfileSnapshot, TaskRecord } from "./types.js";
 
 installCloudAuthTestState();
+
+/**
+ * Explicit profile for writeTaskDoc. Without a snapshot it resolves the default profile
+ * through plugin and profile discovery, which read HOME, the working directory and its ancestors.
+ */
+function profileSnapshot(id: string, taskDocument?: { mode: "required" | "optional" }): TaskProfileSnapshot {
+  return {
+    id,
+    version: "1",
+    label: id,
+    description: "task-doc isolation",
+    sessionNameTemplate: "<task-id>-work",
+    workspaceBootstrap: {
+      mode: "task_dir",
+      ensureTaskDir: true,
+    },
+    sync: {
+      artifactFirst: false,
+      ...(taskDocument ? { taskDocument } : {}),
+    },
+    rendererHints: {
+      label: id,
+      showTaskDoc: taskDocument !== undefined,
+      showWorkspace: true,
+    },
+    defaultTags: [],
+    inputs: [],
+    completion: {},
+    progress: {},
+    templates: {
+      create: "create",
+      dispatch: "dispatch",
+      resume: "resume",
+      dispatchSummary: "summary",
+      dispatchEventMessage: "event",
+      reportDoneMessage: "{{report.text}}",
+      reportBlockedMessage: "{{report.text}}",
+      reportFailedMessage: "{{report.text}}",
+    },
+    artifacts: [],
+    state: [],
+    sourceKind: "system",
+    source: `system:${id}`,
+    manifestPath: null,
+  };
+}
 
 describe("task-doc", () => {
   it("parses minimal structured frontmatter from TASK.md", () => {
@@ -56,6 +102,8 @@ blocker_reason: "PR dependency"
       priority: "high",
       progress: 42,
       taskDir,
+      profileId: "doc-enabled-test",
+      profileSnapshot: profileSnapshot("doc-enabled-test", { mode: "optional" }),
       createdAt: 1,
       updatedAt: 1,
     };
@@ -105,44 +153,7 @@ blocker_reason: null
       progress: 0,
       taskDir,
       profileId: "runtime-only-test",
-      profileSnapshot: {
-        id: "runtime-only-test",
-        version: "1",
-        label: "Runtime only",
-        description: "guard",
-        sessionNameTemplate: "<task-id>-work",
-        workspaceBootstrap: {
-          mode: "task_dir",
-          ensureTaskDir: true,
-        },
-        sync: {
-          artifactFirst: false,
-        },
-        rendererHints: {
-          label: "Runtime only",
-          showTaskDoc: false,
-          showWorkspace: true,
-        },
-        defaultTags: [],
-        inputs: [],
-        completion: {},
-        progress: {},
-        templates: {
-          create: "create",
-          dispatch: "dispatch",
-          resume: "resume",
-          dispatchSummary: "summary",
-          dispatchEventMessage: "event",
-          reportDoneMessage: "{{report.text}}",
-          reportBlockedMessage: "{{report.text}}",
-          reportFailedMessage: "{{report.text}}",
-        },
-        artifacts: [],
-        state: [],
-        sourceKind: "system",
-        source: "system:runtime-only-test",
-        manifestPath: null,
-      },
+      profileSnapshot: profileSnapshot("runtime-only-test"),
       createdAt: 1,
       updatedAt: 1,
     };
