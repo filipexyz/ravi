@@ -73,4 +73,34 @@ describe("fetchWithTimeout", () => {
     expect(isFetchTimeoutError(error)).toBe(false);
     expect(hits).toBe(0);
   });
+
+  for (const status of [204, 304, 205] as const) {
+    it(`returns a ${status} (a status without a body) as it came, with its headers`, async () => {
+      const server = serve({
+        port: 0,
+        fetch: () => new Response(null, { status, headers: { etag: '"v1"' } }),
+      });
+      servers.push(server);
+
+      const response = await fetchWithTimeout(`http://127.0.0.1:${server.port}/`, {}, 2_000);
+
+      expect(response.status).toBe(status);
+      expect(response.headers.get("etag")).toBe('"v1"');
+      expect(await response.text()).toBe("");
+    });
+  }
+
+  it("keeps the status, headers and body of an ordinary answer", async () => {
+    const server = serve({
+      port: 0,
+      fetch: () => new Response("hello", { status: 201, statusText: "Made", headers: { "x-k": "v" } }),
+    });
+    servers.push(server);
+
+    const response = await fetchWithTimeout(`http://127.0.0.1:${server.port}/`, {}, 2_000);
+
+    expect(response.status).toBe(201);
+    expect(response.headers.get("x-k")).toBe("v");
+    expect(await response.text()).toBe("hello");
+  });
 });
