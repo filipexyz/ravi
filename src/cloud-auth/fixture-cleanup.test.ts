@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { existsSync } from "node:fs";
-import { installCloudAuthTestState, isolateCloudAuthState } from "./cloud-auth-state.js";
+import { installCloudAuthTestState, isolateCloudAuthState } from "../test/cloud-auth-state.js";
 
 describe("state teardown after a failing test", () => {
   let restoreOuter: () => void;
