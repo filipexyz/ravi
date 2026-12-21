@@ -1017,6 +1017,12 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
     ownsRuntimeSlot() ? stashPendingRuntimeMessages(sessionName, streaming, stashedMessages, options) : 0;
   const stashOwnedCurrentTurnMessages = (options: Parameters<typeof stashCurrentTurnRuntimeMessages>[3]) =>
     ownsRuntimeSlot() ? stashCurrentTurnRuntimeMessages(sessionName, streaming, stashedMessages, options) : 0;
+  // A restart may carry only successors. Require the full input of this turn.
+  const stashedTurnInput = (ids: readonly string[] | undefined) => {
+    if (!ids?.length) return false;
+    const retained = new Set(stashedMessages.get(sessionName)?.map((message) => message.pendingId));
+    return ids.every((id) => retained.has(id));
+  };
   let lastPersistedProvider = session.runtimeProvider;
   let lastPersistedOverride = session.runtimeProviderOverride;
   let providerConfigurationRevision = session.runtimeProviderConfigRevision ?? 0;
@@ -1074,6 +1080,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
       streaming.currentCrashRecoveryAttemptId = undefined;
     }
     const terminal = {
+      attemptId: crashRecoveryAttemptId,
       status,
       completedAt,
       startedTool: terminalAttempt?.startedTool === true || streaming.currentTurnToolStarted === true,
@@ -2238,6 +2245,25 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
   const emitRuntimeEvent = async (event: Record<string, unknown>) => {
     if (event.type === "turn.complete" || event.type === "turn.failed" || event.type === "turn.interrupted") {
       streaming.runtimeTerminalSseEmitted = true;
+      // A physical failure can be hidden by a retry. Record only a logical
+      // terminal, before best-effort transport, against its winning attempt.
+      const terminal = streaming.currentCrashRecoveryTerminal;
+      if (
+        streaming.currentTurnProvenance?.cronRunId &&
+        terminal?.attemptId &&
+        streaming.currentTraceTurnId &&
+        event.turnReplayed !== true &&
+        event.type === runtimeTurnAttemptTerminalEventType(terminal.status)
+      ) {
+        recordTraceEvent({
+          turnId: streaming.currentTraceTurnId,
+          eventType: "cron.turn_terminal",
+          eventGroup: "turn",
+          status: event.type.slice(5),
+          timestamp: terminal.completedAt,
+          payloadJson: { attemptId: terminal.attemptId },
+        });
+      }
     }
     const augmented = {
       ...event,
@@ -2613,7 +2639,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
     });
   };
 
-  const recordUnterminatedTurnExit = () => {
+  const recordUnterminatedTurnExit = (turnReplayed: boolean) => {
     const currentTurnId = streaming.currentTraceTurnId;
     const acceptedTerminal = streaming.currentCrashRecoveryTerminal;
     // Losing the live lease cannot revoke accounting for a physical failure
@@ -2710,6 +2736,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
         : {}),
       reason,
       phase: "runtime.event_loop.finally",
+      ...(turnReplayed ? { turnReplayed: true } : {}),
     });
   };
 
@@ -2819,6 +2846,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
       recoveryStrategy: reconcileCurrentTurn ? "provider_reconciliation" : "safe_replay",
       terminalReplayAllowed: safety.replayable,
     });
+    return stashedTurnInput(streaming.currentTurnPendingIds);
   };
 
   const projectUnterminatedChannelTurn = async (terminalRecordedBeforeFinalization: boolean) => {
@@ -3655,6 +3683,15 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
       );
       const directInterruptedRequest =
         event.type === "turn.interrupted" ? captureDirectInterruptedRequest(streaming) : undefined;
+      const emitDirectCronInterruption =
+        event.type === "turn.interrupted" && streaming.currentTurnProvenance?.cronRunId
+          ? (replayed: boolean) =>
+              emitHostRuntimeTerminal({
+                ...stripRuntimeRawEvent(event),
+                provider: runtimeSession.provider,
+                ...(replayed ? { turnReplayed: true } : {}),
+              })
+          : undefined;
       const directInterruptedWitness =
         directInterruptedRequest && streaming.currentCrashRecoveryTerminal?.status === "interrupted"
           ? {
@@ -3752,7 +3789,9 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
       }
 
       try {
-        if (event.type !== "turn.failed" && event.type !== "assistant.message") {
+        // Cron consumes both this live event and its durable receipt. Wait for
+        // the post-interruption queue decision before producing either one.
+        if (event.type !== "turn.failed" && event.type !== "assistant.message" && !emitDirectCronInterruption) {
           await emitRuntimeEvent({ ...stripRuntimeRawEvent(event), provider: runtimeSession.provider });
         }
 
@@ -3762,7 +3801,10 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
         }
       } catch (error) {
         // No continuation was accepted when physical diagnostics aborted this path.
-        if (directInterruptedRequest) await projectDirectInterruption();
+        if (directInterruptedRequest) {
+          if (emitDirectCronInterruption) await emitDirectCronInterruption(false);
+          await projectDirectInterruption();
+        }
         throw error;
       }
 
@@ -4774,8 +4816,11 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
           if (!retainsAcceptedRequest()) {
             await projectDirectInterruption(() => !retainsAcceptedRequest());
           }
+          // No yield between the retention witness and generator notification.
+          void emitDirectCronInterruption?.(retainsAcceptedRequest());
         } catch (error) {
-          // A failed diagnostic/response did not release this request for replay.
+          // Replay was never released. Record the terminal before another fallible projection.
+          if (emitDirectCronInterruption) await emitDirectCronInterruption(false);
           await projectDirectInterruption();
           throw error;
         }
@@ -5074,14 +5119,16 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
           },
         );
 
+        const interruptedEvent = {
+          type: "turn.interrupted",
+          provider: runtimeSession.provider,
+          reason: recoveryReason,
+          metadata: event.metadata,
+        };
+        const deferCronInterruption = suppressedRecoverable && streaming.currentTurnProvenance?.cronRunId;
         if (suppressedRecoverable) {
           try {
-            await emitRuntimeEvent({
-              type: "turn.interrupted",
-              provider: runtimeSession.provider,
-              reason: recoveryReason,
-              metadata: event.metadata,
-            });
+            if (!deferCronInterruption) await emitRuntimeEvent(interruptedEvent);
             await releasePendingProviderRawEvent(correlatedProviderRawEvent);
             suppressProviderRawForCurrentTurn = false;
             recordTerminalTraceOnce({
@@ -5105,6 +5152,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
               abortReason: recoveryReason,
             });
           } catch (error) {
+            if (deferCronInterruption) await emitHostRuntimeTerminal(interruptedEvent);
             // A failed physical diagnostic must not leave an open logical
             // request when no continuation was committed to the restart stash.
             await projectInterruptedRequest();
@@ -5140,6 +5188,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
           // Its interrupted terminal and usage were already recorded above.
           // An explicit abort wins over the physical recovery restart.
           if (finishPendingTerminalAbort(pendingAbortBeforeCleanup)) {
+            if (deferCronInterruption) await emitHostRuntimeTerminal(interruptedEvent);
             // Retiring the physical attempt must also settle the captured
             // logical request before cleanup removes its projection identity.
             await projectInterruptedRequest();
@@ -5204,6 +5253,10 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
               // Terminal sinks may yield to cancellation or a replacement owner.
               if (!mayContinueInterruptedRequest()) restartStashedReason = undefined;
             }
+            if (deferCronInterruption) {
+              const replay = restartStashedReason && stashedCount > 0 && stashedTurnInput([...currentPendingIds]);
+              await emitHostRuntimeTerminal({ ...interruptedEvent, ...(replay ? { turnReplayed: true } : {}) });
+            }
           }
           if (stashedCount === 0) {
             log.info("Skipping recoverable interrupt replay because the current turn is not replay-safe", {
@@ -5231,13 +5284,16 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
           modelBrokerRetryApproved &&
           streaming.currentRuntimeCredential?.credentialId &&
           mayRecoverCurrentTurn() &&
+          // The stash also contains queued successors. Their presence cannot
+          // justify suppressing this turn's failure or replaying partial input.
+          currentTurnReplaySafety.replayable &&
+          !streaming.currentTurnSuperseded &&
+          currentPendingIds.size > 0 &&
+          new Set(ownMessages.map((message) => message.pendingId)).size === currentPendingIds.size &&
           (!accountLimit ||
             (currentTurnReplaySafety.durableBinding === "terminal" &&
-              currentTurnReplaySafety.replayable &&
               !streaming.interrupted &&
-              !streaming.currentTurnSuperseded &&
               !!streaming.currentTraceTurnId &&
-              ownMessages.length > 0 &&
               beginQuotaEpisode(
                 {
                   sessionKey: session.sessionKey,
@@ -5647,8 +5703,8 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
       const terminalRecordedBeforeFinalization = Boolean(
         streaming.currentCrashRecoveryTerminal || streaming.currentTraceTurnTerminalRecorded,
       );
-      prepareUnterminatedTurnRecovery();
-      recordUnterminatedTurnExit();
+      const turnReplayed = prepareUnterminatedTurnRecovery() === true;
+      recordUnterminatedTurnExit(turnReplayed);
       await projectUnterminatedChannelTurn(terminalRecordedBeforeFinalization);
     } catch (error) {
       // A lost crash-recovery fence has already made the coordinator reject

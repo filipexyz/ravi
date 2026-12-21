@@ -279,6 +279,7 @@ export interface RuntimeHostStreamingSession {
   currentCrashRecoveryAttemptId?: string;
   /** First durable terminal fence for the current provider delivery. */
   currentCrashRecoveryTerminal?: {
+    attemptId?: string;
     status: RuntimeTurnAttemptTerminalStatus;
     completedAt: number;
     startedTool: boolean;

@@ -1,6 +1,7 @@
 import { getDb } from "../router/router-db.js";
 import { dbGetCronJob, dbMarkJobDispatched, dbRecordJobOutcome, dbDeleteCronJob } from "./cron-db.js";
 import type { CronFailureJob } from "./failure-notification.js";
+import type { CronTurnTerminalKind } from "./turn-outcome.js";
 import type { CronJob, JobOutcomeUpdate } from "./types.js";
 
 export interface CronRunRow {
@@ -57,14 +58,19 @@ export function rebindCronRunSession(id: string, fromSessionName: string, toSess
 }
 
 /** Consume a specific run once; old results never overwrite a newer admission. */
-export function settleCronRun(id: string, sessionName: string, outcome: JobOutcomeUpdate): CronRunRow | null {
+export function settleCronRun(
+  id: string,
+  sessionName: string,
+  outcome: JobOutcomeUpdate,
+  finishedAt = Date.now(),
+): CronRunRow | null {
   return getDb()
     .transaction(() => {
       const run = getCronRun(id);
       if (!run || run.status !== "pending" || run.session_name !== sessionName) return null;
       getDb()
         .query("UPDATE cron_runs SET status = ?, finished_at = ?, error = ? WHERE id = ? AND status = 'pending'")
-        .run(outcome.lastStatus, Date.now(), outcome.lastError ?? null, id);
+        .run(outcome.lastStatus, finishedAt, outcome.lastError ?? null, id);
       const latest = getDb()
         .query<CronRunRow, [string]>("SELECT * FROM cron_runs WHERE job_id = ? ORDER BY rowid DESC LIMIT 1")
         .get(run.job_id)!;
@@ -109,4 +115,43 @@ export function cronRunNotification(run: CronRunRow): CronFailureJob {
 
 export function markCronRunReported(id: string): void {
   getDb().query("UPDATE cron_runs SET reported = 1 WHERE id = ?").run(id);
+}
+
+interface PendingCronTerminal {
+  runId: string;
+  jobId: string;
+  sessionName: string;
+  kind: CronTurnTerminalKind;
+  finishedAt: number;
+}
+
+/**
+ * A terminal attempt alone may have been retried. Require the host's logical
+ * terminal and its exact durable attempt, including the original admission.
+ * Neither a later turn in the session nor an idle/abort trace qualifies.
+ */
+export function pendingCronTerminals(): PendingCronTerminal[] {
+  return getDb()
+    .query<PendingCronTerminal, []>(`
+      SELECT c.id AS runId, c.job_id AS jobId, a.session_name AS sessionName,
+             e.status AS kind, a.completed_at AS finishedAt
+      FROM cron_runs c
+      LEFT JOIN automation_child_runs child ON child.id = c.id AND child.origin_kind = 'cron' AND child.origin_id = c.job_id
+      JOIN sessions s ON s.name = coalesce(child.child_session_name, c.session_name)
+      -- Drive the large trace lookup by pending session (idx_session_events_key_type_id).
+      CROSS JOIN session_events e ON e.session_key = s.session_key AND e.event_type = 'cron.turn_terminal'
+      CROSS JOIN runtime_turn_attempts a
+        ON a.attempt_id = json_extract(CASE WHEN json_valid(e.payload_json) THEN e.payload_json END, '$.attemptId')
+       AND a.turn_id = e.turn_id AND a.run_id = e.run_id
+       AND a.session_key = e.session_key AND a.session_name = e.session_name
+       AND a.completed_at = e.timestamp
+      WHERE c.status = 'pending' AND a.origin_kind = 'cron'
+       AND c.id = json_extract(CASE WHEN json_valid(a.turn_provenance_json) THEN a.turn_provenance_json END, '$.cronRunId')
+       AND 'cron:' || c.job_id = json_extract(CASE WHEN json_valid(a.turn_provenance_json) THEN a.turn_provenance_json END, '$.automationId')
+       AND a.started_at >= c.admitted_at AND a.completed_at >= a.started_at
+        AND ((a.status IN ('complete','failed','interrupted') AND a.status = e.status)
+          OR (a.status = 'timeout' AND e.status = 'failed')
+          OR (a.status = 'aborted' AND e.status = 'interrupted'))
+      ORDER BY e.timestamp, e.rowid`)
+    .all();
 }

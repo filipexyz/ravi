@@ -50,7 +50,7 @@ export function canRetainDirectInterruptedRequest(
   owner: RuntimeHostStreamingSession | undefined,
 ): boolean {
   if (
-    !request.channelBackend ||
+    (!request.channelBackend && !session.currentTurnProvenance?.cronRunId) ||
     owner !== session ||
     session.done ||
     session.abortController.signal.aborted ||
@@ -60,7 +60,22 @@ export function canRetainDirectInterruptedRequest(
   ) {
     return false;
   }
-  return getRuntimeMessagesAfterTurn(session, request.yieldedIds).some(
+  const retained = getRuntimeMessagesAfterTurn(session, request.yieldedIds);
+  if (session.currentTurnProvenance?.cronRunId) {
+    return (
+      request.yieldedIds.size > 0 &&
+      request.atoms.length === request.yieldedIds.size &&
+      request.atoms.every((atom) =>
+        retained.some(
+          (message) =>
+            message.pendingId === atom.pendingId &&
+            isDeepStrictEqual(message.message, atom.message) &&
+            isDeepStrictEqual(message.launchPrompt, atom.launchPrompt),
+        ),
+      )
+    );
+  }
+  return retained.some(
     (message) =>
       isDeepStrictEqual(message.launchPrompt?._channelBackend, request.channelBackend) &&
       request.atoms.some(
