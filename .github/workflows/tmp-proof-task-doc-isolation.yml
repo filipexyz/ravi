@@ -80,17 +80,9 @@ jobs:
             code=$(run "$1"); echo "MUTANT $1 exit=$code"; grep -E "error:|fail|Expected|Received" "$RUNNER_TEMP/$1.log" | head -6
             [ "$code" -ne 0 ] || { echo "MUTANT $1 SURVIVED"; fail=1; }
           }
-          mutate no-backend-restore '    else env.RAVI_CLOUD_AUTH_BACKEND = previousBackend;=>    else void previousBackend;'
-          mutate no-rmdir '    rmSync(dir, { recursive: true, force: true });
-  };
-}
-
-export function installCloudAuthTestState=>  };
-}
-
-export function installCloudAuthTestState'
-          mutate no-dir-restore '    else env.RAVI_STATE_DIR = previousDir;=>    else void previousDir;'
-          mutate unconditional-delete '    if (previousDir === undefined) delete env.RAVI_STATE_DIR;
-    else env.RAVI_STATE_DIR = previousDir;=>    delete env.RAVI_STATE_DIR;'
+          mutate no-backend-restore 'if (previousBackend === undefined) delete env.RAVI_CLOUD_AUTH_BACKEND;=>if (previousBackend === undefined) void 0;'
+          mutate no-rmdir 'rmSync(dir, { recursive: true, force: true });=>void dir;'
+          mutate no-dir-restore 'else env.RAVI_STATE_DIR = previousDir;=>else void previousDir;'
+          mutate unconditional-delete 'if (previousDir === undefined) delete env.RAVI_STATE_DIR;=>if (true) delete env.RAVI_STATE_DIR;'
           git checkout -q HEAD -- "$f"
           exit "$fail"
