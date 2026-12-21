@@ -241,6 +241,7 @@ function createDispatcher(
     backgroundTaskTtlMs?: number;
     turnInactivityMs?: number;
     publishBackgroundWake?: (sessionName: string, payload: Record<string, unknown>) => Promise<void>;
+    backgroundWakeRetryDelaysMs?: readonly number[];
     now?: () => number;
   } = {},
 ) {
@@ -8386,6 +8387,105 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
           release(`${sessionName}-old`);
           await new Promise((resolve) => setTimeout(resolve, 0));
           expect(wakes).toEqual([{ name: `${sessionName}-old`, taskIds: ["lost-1"] }]);
+        }
+      });
+    },
+  );
+
+  it.each(["confirmed", "uncertain"] as const)(
+    "B26 gives a refused wake's task report back only when the refusal is %s before any send (N2)",
+    async (mode) => {
+      await withTaskSession("ravi-cred-wakefail-", async ({ sessionName }) => {
+        const sessionKey = `agent:main:test:${sessionName}`;
+        const restartEpoch = `wakefail-${mode}`;
+        const now = 1_800_000_000_000;
+        setSystemTime(new Date(now));
+        const emit = spyOn(nats, "emit").mockImplementation(async () => {});
+        try {
+          const stoppedAt = now - 2 * 60_000;
+          dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: stoppedAt });
+          recordSessionEvent({
+            sessionKey,
+            sessionName,
+            agentId: "main",
+            eventType: "background_task.lost",
+            eventGroup: "session",
+            timestamp: stoppedAt + 1,
+            payloadJson: { taskId: "lost-1", restartEpoch, reason: "reported_by_restart_turn" },
+          });
+          const held = {
+            ...createQueuedRuntimeUserMessage({
+              prompt: "held",
+              source: { channel: "slack", accountId: "a", chatId: "C0HELD" },
+            }),
+            credentialHeld: true as const,
+            queuedAt: now - 4 * 60 * 60_000 - 1,
+          };
+          dbRecordDaemonRestartSessionSnapshot({
+            restartEpoch,
+            sessionKey,
+            sessionName,
+            activity: "queued",
+            nonIdle: true,
+            lastActivityAt: stoppedAt,
+            stoppedAt,
+            pendingMessages: [held],
+            metadata: { crashRecoveryRestartResumeMode: "pending_only" },
+          });
+          dbSavePendingRestartAck({
+            restartEpoch,
+            sessionKey,
+            sessionName,
+            agentId: "main",
+            bootStartedAt: now,
+            deliveryKind: "resume",
+            decisionReason: "pending_only",
+            deliveredAt: 0,
+            orphan: false,
+            awaitingConfirmationSince: now,
+          });
+          const payload = buildDaemonRestartResumePrompt({
+            restartEpoch,
+            reason: "test",
+            sessionKey,
+            plannedUpdate: true,
+            mode: "pending_only",
+          });
+          if (!payload?._daemonRestartResume) throw new Error("pending-only payload unexpectedly missing");
+          payload._daemonRestartResume.reservationOwner = "main";
+          let attempts = 0;
+          const delivered: unknown[] = [];
+          const dispatcher = createDispatcher(10, 0, crashRecoveryStub, {
+            now: () => now,
+            backgroundWakeRetryDelaysMs: [],
+            // The first publication fails: refused before any send, or with an unknown outcome.
+            publishBackgroundWake: async (_name, data) => {
+              if (++attempts === 1)
+                throw Object.assign(new Error("fixture wake refused"), { mayHaveRun: mode === "uncertain" });
+              delivered.push((data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds);
+            },
+          });
+          const live = createTaskBoundSession({ turnActive: false, sessionKey });
+          dispatcher.streamingSessions.set(sessionName, live);
+          await dispatcher.handlePromptImmediate(sessionName, { ...payload, _agentId: "main" });
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          const lost = () =>
+            getDb()
+              .query(
+                "SELECT COUNT(*) AS n FROM session_events WHERE session_key=? AND event_type='background_task.lost' AND json_extract(payload_json,'$.reason')='reported_by_restart_turn'",
+              )
+              .get(sessionKey) as { n: number };
+          // Confirmed refusal: the report is back with the task, so a later delivery can wake it.
+          expect(lost().n).toBe(mode === "confirmed" ? 0 : 1);
+          // The transport redelivers the envelope.
+          await dispatcher.handlePromptImmediate(sessionName, { ...structuredClone(payload), _agentId: "main" });
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          // Uncertain: the claim stays, nothing is sent again. Confirmed: no report left to claim here.
+          expect(attempts).toBe(1);
+          expect(delivered).toEqual([]);
+        } finally {
+          emit.mockRestore();
+          setSystemTime();
         }
       });
     },

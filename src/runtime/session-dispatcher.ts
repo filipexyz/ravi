@@ -103,7 +103,11 @@ import {
 import { tryEnterReviewAttempt } from "../handoffs/review-attempt.js";
 import { RuntimeCredentialWaiter } from "./credential-wait.js";
 import { getReviewEndEvent } from "../session-trace/session-trace-db.js";
-import { buildRestartLostBackgroundTasksPrompt, takeRestartTaskReport } from "./restart-background-tasks.js";
+import {
+  buildRestartLostBackgroundTasksPrompt,
+  returnRestartTaskReport,
+  takeRestartTaskReport,
+} from "./restart-background-tasks.js";
 import {
   RETAINED_REQUEST_TTL_MS,
   credentialHoldExpired,
@@ -297,6 +301,8 @@ export interface RuntimeSessionDispatcherOptions {
   reclaimIntervalMs?: number;
   /** Durable wake used to report background work lost on eviction. Injectable for tests. */
   publishBackgroundWake?: BackgroundWakePublisher;
+  /** Retry schedule of a durable wake. Tests only; production uses the default. */
+  backgroundWakeRetryDelaysMs?: readonly number[];
 }
 
 export interface RuntimeAbortProvenance {
@@ -600,8 +606,9 @@ export class RuntimeSessionDispatcher {
     for (const message of held) {
       if (paused || removed.has(message) || !matchesRestoredOwner(message, owner)) continue;
       // A credential hold expires by the clock at its original deadline, never later.
+      // A held atom without its queued time (legacy) still expires by the wait's start (N4).
       if (
-        message.credentialHeld
+        message.credentialHeld && message.queuedAt !== undefined
           ? !credentialHoldExpired(message, judgedNow)
           : (message.queuedAt ?? input?.holdSince ?? Infinity) > cutoff
       )
@@ -695,19 +702,34 @@ export class RuntimeSessionDispatcher {
     if (!tasks.length) return;
     const taskIds = tasks.map((task) => task.taskId);
     log.warn("Restart turn expired before starting; waking the session for its lost tasks", { sessionName, taskIds });
+    // A publication that may have reached the stream keeps the claim: its stable
+    // ID must not run twice. Only refusals proven before any send give the report
+    // back, so a redelivery or the next boot's native recovery wakes it (N2).
+    let uncertain = false;
     void deliverBackgroundWake({
       sessionName,
       prompt: buildRestartLostBackgroundTasksPrompt({ tasks, reason: "o pedido retomado venceu antes de rodar" }),
       meta: { kind: "native_task_lost", taskIds },
       ...(this.options.publishBackgroundWake ? { publish: this.options.publishBackgroundWake } : {}),
-      onAttemptFailed: ({ error, attempt, willRetry }) =>
+      ...(this.options.backgroundWakeRetryDelaysMs ? { retryDelaysMs: this.options.backgroundWakeRetryDelaysMs } : {}),
+      onAttemptFailed: ({ error, attempt, willRetry }) => {
+        if ((error as { mayHaveRun?: unknown } | null)?.mayHaveRun !== false) uncertain = true;
         log.error("Could not wake the session for tasks of an expired restart", {
           sessionName,
           taskIds,
           attempt,
           willRetry,
+          uncertain,
           error,
-        }),
+        });
+      },
+    }).then((delivery) => {
+      if (delivery.delivered || uncertain) return;
+      try {
+        returnRestartTaskReport({ sessionKey, restartEpoch: restart.restartEpoch, taskIds });
+      } catch (error) {
+        log.error("Could not give an undelivered restart task report back", { sessionName, taskIds, error });
+      }
     });
   }
 

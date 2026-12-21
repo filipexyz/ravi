@@ -91,6 +91,7 @@ import { startRuntimeSession } from "./session-launcher.js";
 import { RuntimeStartCapacityError } from "./start-admission.js";
 import { slackReviewThreadStart } from "../channels/slack/thread-request-identity.js";
 import { credentialHoldExpired } from "./retained-request-expiry.js";
+import { recordSessionEvent } from "../session-trace/session-trace-db.js";
 
 // Restart events name their destination agent (spec daemon/restart/crash-recovery).
 function restartWake(
@@ -1456,6 +1457,147 @@ describe("a session whose start finds the credential pool empty", () => {
       expect(credentialHoldExpired(rearmed, clock)).toBe(true);
     } finally {
       start.mockRestore();
+      dispatcher.stopPoolReclaimer();
+    }
+  });
+
+  it("drops a manual thread's first instruction when its own start runs past the five-minute grace, and wakes the lost task once (B26, N1)", async () => {
+    const deadline = 1_800_000_000_000;
+    let clock = deadline - 250;
+    const wakes: Array<{ name: string; taskIds: unknown }> = [];
+    const binding = {
+      requestId: "manual-thread-request",
+      childSessionKey: SESSION_KEY,
+      parentSessionKey: "parent",
+      eventType: "thread.created",
+    };
+    // The real Slack adapter: any created thread bootstrapped by the channel is a held start.
+    const dispatcher = new RuntimeSessionDispatcher({
+      now: () => clock,
+      reviewResume: {
+        threadStart: slackReviewThreadStart,
+        readThread: () => {
+          // Verifying the thread takes longer than the grace of the confirmed admission.
+          clock = deadline - 250 + 5 * 60_000 + 1;
+          return { ...binding, createdAt: 1, status: "open", initialPrompt: "Corrija o README" };
+        },
+        requestIdForKey: (_, key) => key,
+        followedRepositories: () => new Set<string>(),
+        readPull: async () => ({ state: "open", headSha: "a".repeat(40) }),
+      },
+      instanceId: "test",
+      maxConcurrentSessions: 10,
+      interactiveReservedSessions: 0,
+      safeEmit: async (_topic, data) => {
+        runtimeEvents.push(data);
+      },
+      notifyRuntimeRecoveryExhausted: async () => {},
+      getConfigModel: () => "sonnet",
+      crashRecovery: crashRecoveryStub,
+      runtimeCredentialRecheckMs: 3_600_000,
+      publishBackgroundWake: async (name, data) => {
+        wakes.push({ name, taskIds: (data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds });
+      },
+    });
+    const expired: Array<Record<string, unknown>> = [];
+    (nats.emit as unknown as { mockImplementation: (fn: unknown) => void }).mockImplementation(
+      async (topic: string, data: Record<string, unknown>) => {
+        if (topic.endsWith(".response")) responses.push(data);
+        if (topic.endsWith(".runtime") && data.type === "dispatch.resume_expired") expired.push(data);
+      },
+    );
+    const restartEpoch = "manual-thread-epoch";
+    const first = {
+      ...createQueuedRuntimeUserMessage({
+        prompt: "Corrija o README",
+        source: SOURCE,
+        _slackThreadLifecycle: binding,
+        _turnOrigin: buildChannelTurnOrigin("session.bootstrap", { type: "agent", id: "main" }, "root-context"),
+      }),
+      credentialHeld: true as const,
+      queuedAt: deadline - 4 * 60 * 60_000,
+    };
+    dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "update", createdAt: deadline - 120_000 });
+    dbRecordDaemonRestartSessionSnapshot({
+      restartEpoch,
+      sessionKey: SESSION_KEY,
+      sessionName: "main",
+      activity: "queued",
+      nonIdle: true,
+      lastActivityAt: deadline - 120_000,
+      stoppedAt: deadline - 120_000,
+      pendingMessages: [first],
+      metadata: { crashRecoveryRestartResumeMode: "pending_only" },
+    });
+    // The receipt reported a lost task to this restart turn.
+    recordSessionEvent({
+      sessionKey: SESSION_KEY,
+      sessionName: "main",
+      agentId: "main",
+      eventType: "background_task.lost",
+      eventGroup: "session",
+      timestamp: deadline - 100_000,
+      payloadJson: { taskId: "lost-1", restartEpoch, reason: "reported_by_restart_turn" },
+    });
+    const start = spyOn(launcher, "startRuntimeSession").mockResolvedValue();
+    try {
+      await dispatcher.handlePromptImmediate("main", {
+        ...restartWake({
+          restartEpoch,
+          reason: "update",
+          sessionKey: SESSION_KEY,
+          plannedUpdate: true,
+          mode: "pending_only",
+        }),
+        _agentId: "main",
+      });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      for (const call of start.mock.calls)
+        expect((call[0].stashedMessages.get("main") ?? []).map((m) => m.pendingId)).not.toContain(first.pendingId);
+      expect(expired.map((e) => e.receipt)).toEqual([first.pendingId]);
+      expect(wakes).toEqual([{ name: "main", taskIds: ["lost-1"] }]);
+    } finally {
+      start.mockRestore();
+      dispatcher.stopPoolReclaimer();
+    }
+  });
+
+  it("judges a confirmed restart admission's grace at its bounds (N1)", () => {
+    const now = 1_800_000_000_000;
+    const ttl = 4 * 60 * 60_000;
+    const grace = 5 * 60_000;
+    // Short of the deadline when admitted, already past it by the clock.
+    const hold = { credentialHeld: true as const, queuedAt: now - ttl - 1 };
+    expect(credentialHoldExpired(hold, now)).toBe(true);
+    expect(credentialHoldExpired({ ...hold, credentialAdmittedAt: now - 2 }, now)).toBe(false);
+    // Exactly five minutes after the admission the grace still holds; one more millisecond and the clock decides.
+    const late = { credentialHeld: true as const, queuedAt: now - grace - ttl + 1 };
+    expect(credentialHoldExpired({ ...late, credentialAdmittedAt: now - grace }, now)).toBe(false);
+    expect(credentialHoldExpired({ ...late, credentialAdmittedAt: now - grace - 1 }, now)).toBe(true);
+    // A future, non-finite or non-numeric instant never stands in for the clock.
+    expect(credentialHoldExpired({ ...hold, credentialAdmittedAt: now + 1 }, now)).toBe(true);
+    expect(credentialHoldExpired({ ...hold, credentialAdmittedAt: Number.NaN }, now)).toBe(true);
+    expect(credentialHoldExpired({ ...hold, credentialAdmittedAt: "x" as unknown as number }, now)).toBe(true);
+  });
+
+  it("expires a legacy held atom without a queued time by the wait's start in the prune (N4)", () => {
+    const dispatcher = reviewDispatcher();
+    try {
+      const legacy = {
+        ...createQueuedRuntimeUserMessage({ prompt: "legacy", source: SOURCE }),
+        credentialHeld: true as const,
+      };
+      delete (legacy as { queuedAt?: number }).queuedAt;
+      dispatcher.stashedMessages.set("main", [legacy]);
+      const now = Date.now();
+      const expired = (
+        dispatcher as unknown as {
+          pruneHeldMessages(name: string, input: { cutoff: number; holdSince: number }): unknown[];
+        }
+      ).pruneHeldMessages("main", { cutoff: now - 1000, holdSince: now - 2000 });
+      expect(expired).toHaveLength(1);
+      expect(dispatcher.stashedMessages.has("main")).toBe(false);
+    } finally {
       dispatcher.stopPoolReclaimer();
     }
   });

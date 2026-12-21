@@ -329,3 +329,26 @@ export function takeRestartTaskReport(input: {
     return tasks;
   })();
 }
+
+/**
+ * Undo a claim whose wake was refused on every attempt before any send: drop the
+ * release marker and the restart turn's report of these tasks, so the next boot's
+ * native recovery (or a redelivered envelope) wakes the session for them.
+ */
+export function returnRestartTaskReport(input: { sessionKey: string; restartEpoch: string; taskIds: string[] }): void {
+  const db = getDb();
+  db.transaction(() => {
+    db.prepare(
+      `DELETE FROM session_events WHERE session_key = ? AND event_type = ?
+         AND json_extract(payload_json, '$.restartEpoch') = ?`,
+    ).run(input.sessionKey, RESTART_TASK_REPORT_RELEASED_EVENT, input.restartEpoch);
+    const remove = db.prepare(
+      `DELETE FROM session_events WHERE session_key = ? AND event_type = ?
+         AND json_extract(payload_json, '$.restartEpoch') = ?
+         AND json_extract(payload_json, '$.reason') = 'reported_by_restart_turn'
+         AND json_extract(payload_json, '$.taskId') = ?`,
+    );
+    for (const taskId of input.taskIds)
+      remove.run(input.sessionKey, BACKGROUND_TASK_LOST_EVENT, input.restartEpoch, taskId);
+  })();
+}
