@@ -18,10 +18,11 @@ import { getRaviStateDir } from "../utils/paths.js";
  * renewal that finished is removed.
  *
  * Failures are told apart from "nothing remembered": a store that exists and cannot be read holds every renewal (fail
- * closed) until a new login repairs it; a write that fails still holds in this process (memory), and only another
- * process can send that token (the limit of a best-effort file).
+ * closed) until a new login repairs it; a write that fails still holds in this process (memory) and is reported to the
+ * caller (it is logged), and only another process can send that token (the limit of a best-effort file).
  */
-const MAX_ENTRIES = 32;
+/** Not a policy: a guard against a runaway file. An entry of a credential that is still saved is never dropped for it. */
+const MAX_ENTRIES = 256;
 
 interface Entry {
   tokenHash: string;
@@ -95,12 +96,19 @@ export function recordUncertainRefresh(
   refreshToken: string,
   now: number,
   env: NodeJS.ProcessEnv = process.env,
+  liveRefreshTokens?: readonly string[],
 ): boolean {
   const hash = tokenHash(refreshToken);
   remembered.add(memoryKey(hash, env));
   const store = readStore(env);
-  const kept = store.state === "ok" ? store.entries.filter((entry) => entry.tokenHash !== hash) : [];
-  return writeStore([...kept, { tokenHash: hash, at: now }], env);
+  let kept = store.state === "ok" ? store.entries.filter((entry) => entry.tokenHash !== hash) : [];
+  if (liveRefreshTokens) {
+    // The entries of refresh tokens no saved login holds any more (replaced by a renewal, or removed with a logout) can
+    // never be sent again by anyone: they go. The entries of every saved login stay, whatever their age.
+    const live = new Set(liveRefreshTokens.map(tokenHash));
+    kept = kept.filter((entry) => live.has(entry.tokenHash));
+  }
+  return writeStore([...kept, { tokenHash: hash, at: now }].slice(-MAX_ENTRIES), env);
 }
 
 /** Whether a renewal with this refresh token did not finish and is therefore not sent again. */
@@ -132,6 +140,11 @@ export function repairUnreadableUncertainRefresh(env: NodeJS.ProcessEnv = proces
   } catch {
     // no-cause: a store that cannot even be removed keeps holding; the next new login tries again.
   }
+}
+
+/** Tests only: a new process (nothing in memory) over the same file. */
+export function forgetProcessMemoryForTests(): void {
+  remembered.clear();
 }
 
 /** Tests only: forget everything this process and the file remember. */

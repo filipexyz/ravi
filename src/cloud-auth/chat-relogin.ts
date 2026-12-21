@@ -4,7 +4,8 @@ import type { CloudLoginResume } from "../cli/commands/cloud-auth.js";
 import { getRaviStateDir } from "../utils/paths.js";
 import { CloudAuthError } from "./errors.js";
 import { writeUserOnlyFile } from "./secret-backends.js";
-import type { CloudLoginLost } from "./login-lost.js";
+import { writeCloudCredentials } from "./storage.js";
+import { type CloudLoginLost, readCloudLoginLost } from "./login-lost.js";
 import type { CloudCredentials } from "./types.js";
 
 /** A re-login the owner approves from a link, with no terminal. */
@@ -28,6 +29,12 @@ export type StartDeviceLogin = (input: {
   consoleUrl: string;
   timeoutSeconds: number;
   acceptCredentials: (credentials: CloudCredentials) => void;
+  /**
+   * How the approved login is stored: it checks, again and at the moment of writing, that the loss it was approved for
+   * is still the recorded one, and it never makes the restored account active over another account that became the
+   * saved login meanwhile. A starter that stores nothing itself may ignore it.
+   */
+  writeCredentials: (credentials: CloudCredentials) => void;
   /** Keep waiting on a login a previous daemon started (no new link). */
   resume?: CloudLoginResume;
 }) => Promise<{
@@ -44,7 +51,11 @@ async function defaultStartDeviceLogin(input: Parameters<StartDeviceLogin>[0]) {
   const { startCloudLogin } = await import("../cli/commands/cloud-auth.js");
   return startCloudLogin(
     { console: input.consoleUrl, json: true, open: false, timeoutSeconds: String(input.timeoutSeconds) },
-    { acceptCredentials: input.acceptCredentials, ...(input.resume ? { resume: input.resume } : {}) },
+    {
+      acceptCredentials: input.acceptCredentials,
+      writeCredentials: input.writeCredentials,
+      ...(input.resume ? { resume: input.resume } : {}),
+    },
   );
 }
 
@@ -93,6 +104,14 @@ function clearPending(): void {
 function accountCheck(lost: CloudLoginLost) {
   const state = { rejectedOtherAccount: false, rejectedEmail: null as string | null };
   const accept = (credentials: CloudCredentials) => {
+    // An approval for a loss that another episode replaced (another account's loss was recorded since) no longer applies.
+    const current = readCloudLoginLost();
+    if (current && current.id !== lost.id) {
+      state.rejectedOtherAccount = false;
+      throw new CloudAuthError("AUTH_EXPIRED", "This approval no longer applies: the loss it was for was replaced.", {
+        retryable: false,
+      });
+    }
     const sameUser = lost.userId
       ? credentials.user?.id === lost.userId
       : lost.userEmail
@@ -109,6 +128,28 @@ function accountCheck(lost: CloudLoginLost) {
     }
   };
   return { state, accept };
+}
+
+/**
+ * The write of an approved login for `lost`. Revalidated here, not only when the approval arrived: the loss may have
+ * ended or been replaced since (a logout, another account's loss). The restored account becomes the active one only if
+ * nobody else is, or it already is: the check runs after the credentials are written, right before the pointer moves.
+ */
+function restoredLoginWriter(lost: CloudLoginLost) {
+  return (credentials: CloudCredentials): void => {
+    const current = readCloudLoginLost();
+    if (!current || current.id !== lost.id) {
+      throw new CloudAuthError("AUTH_EXPIRED", "This approval no longer applies: the loss it was for ended.", {
+        retryable: false,
+      });
+    }
+    writeCloudCredentials(credentials, process.env, {
+      activateIf: (active) => {
+        const activeId = active?.user?.id ?? null;
+        return !activeId || !credentials.user?.id || activeId === credentials.user.id;
+      },
+    });
+  };
 }
 
 function trackOutcome(
@@ -162,6 +203,7 @@ export async function startChatRelogin(
     consoleUrl: lost.consoleUrl,
     timeoutSeconds: DEFAULT_APPROVAL_SECONDS,
     acceptCredentials: accept,
+    writeCredentials: restoredLoginWriter(lost),
   });
   if (!started.authUrl) {
     throw new CloudAuthError("SERVER_UNAVAILABLE", "The Console started the login without an approval link.", {
@@ -206,6 +248,7 @@ export async function resumeChatRelogin(
     consoleUrl: pending.resume.consoleUrl,
     timeoutSeconds: Math.max(1, Math.ceil((pending.expiresAt - now) / 1000)),
     acceptCredentials: accept,
+    writeCredentials: restoredLoginWriter(lost),
     resume: pending.resume,
   });
   // Wrapped: awaiting a bare promise here would wait for the approval itself.

@@ -169,6 +169,7 @@ export class ConsoleSyncBridge {
         errorCode: code,
         retryable,
         awaitingLogin,
+        leaseId: batch.leaseId,
       });
       log.warn("Console sync push failed", { code });
       return {

@@ -46,7 +46,9 @@ export function recordCloudLoginLost(
   env: NodeJS.ProcessEnv = process.env,
 ): CloudLoginLost {
   const existing = readCloudLoginLost(env);
-  if (existing) return existing;
+  // The same account keeps its one loss (one notice). Another account's record is a different episode: the record is for
+  // the login that matters now, so it is replaced and the old one cannot send the owner to approve the account that left.
+  if (existing && sameLostAccount(existing, input)) return existing;
   const at = input.at ?? new Date().toISOString();
   const record: CloudLoginLost = {
     version: 1,
@@ -61,6 +63,16 @@ export function recordCloudLoginLost(
   };
   writeUserOnlyFile(cloudLoginLostPath(env), `${JSON.stringify(record, null, 2)}\n`);
   return record;
+}
+
+function sameLostAccount(
+  existing: CloudLoginLost,
+  input: { userId?: string | null; userEmail: string | null },
+): boolean {
+  if (existing.userId && input.userId) return existing.userId === input.userId;
+  if (existing.userEmail && input.userEmail) return existing.userEmail.toLowerCase() === input.userEmail.toLowerCase();
+  // An account that names nothing is not told apart from the record: the first loss stands, as before.
+  return !existing.userId && !existing.userEmail ? true : !input.userId && !input.userEmail;
 }
 
 export function readCloudLoginLost(env: NodeJS.ProcessEnv = process.env): CloudLoginLost | null {
@@ -88,4 +100,10 @@ export function readCloudLoginLost(env: NodeJS.ProcessEnv = process.env): CloudL
 
 export function clearCloudLoginLost(env: NodeJS.ProcessEnv = process.env): void {
   rmSync(cloudLoginLostPath(env), { force: true });
+}
+
+/** Remove the record when it names this account (the account left: its loss is over). Another account's record stays. */
+export function clearCloudLoginLostOf(userId: string, env: NodeJS.ProcessEnv = process.env): void {
+  const existing = readCloudLoginLost(env);
+  if (existing?.userId && existing.userId === userId) clearCloudLoginLost(env);
 }

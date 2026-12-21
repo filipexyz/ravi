@@ -3171,7 +3171,20 @@ function awaitingLoginImportAction(
 ): string | undefined {
   if (typeof loginStep !== "string") return undefined;
   if (!progress) return loginStep;
-  return `${loginStep}. The import stopped part way (see importProgress): once the login is back, re-run the same import command with the same file, --map, and --batch; finished batches replay without duplicates`;
+  const number = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : null);
+  const failed = number(progress.failedBatch);
+  const total = number(progress.batches);
+  const created = number(progress.rowsCreated);
+  // The import is not "the command that did not run": earlier batches were applied, only the one that met the wall was
+  // not. Said with the numbers, then the login, then where to resume (finished batches replay without duplicates).
+  const where = `${failed !== null ? `at batch ${failed}${total !== null ? ` of ${total}` : ""}` : "part way"}`;
+  const done =
+    created !== null
+      ? `${created} row(s) from the earlier batches were created and are kept`
+      : "the earlier batches were created and are kept";
+  // The login step starts with the command-level words ("the command did not run: ..."); for an import only the renewal part applies.
+  const renewal = loginStep.replace(/^the command did not run: /, "");
+  return `the import stopped ${where}: ${done}, and that batch was not applied; ${renewal}. Once the login is back, re-run the same import command with the same file, --map, and --batch (finished batches replay without duplicates)`;
 }
 
 function basesSuggestedAction(

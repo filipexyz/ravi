@@ -108,6 +108,11 @@ export interface MarkOutboxFailedInput {
    * took is given back, the batch never goes to the dead letters for it, and the next look is far off.
    */
   awaitingLogin?: boolean;
+  /**
+   * The lease this failure belongs to. With it, only the rows still leased under THIS lease are changed: a reservation
+   * that ran out and was taken by another sender, or a row that sender already acked, is not this failure's to touch.
+   */
+  leaseId?: string;
   now?: number;
   maxAttempts?: number;
 }
@@ -285,9 +290,12 @@ export function markOutboxFailed(input: MarkOutboxFailedInput): number {
   return executeWrite(
     getDb(),
     (db) => {
+      const leaseClause = input.leaseId ? " AND status = 'leased' AND lease_id = ?" : "";
       const rows = db
-        .prepare(`SELECT id, attempt_count FROM sync_outbox WHERE id IN (${placeholders(input.ids.length)})`)
-        .all(...input.ids) as Array<{ id: string; attempt_count: number }>;
+        .prepare(
+          `SELECT id, attempt_count FROM sync_outbox WHERE id IN (${placeholders(input.ids.length)})${leaseClause}`,
+        )
+        .all(...input.ids, ...(input.leaseId ? [input.leaseId] : [])) as Array<{ id: string; attempt_count: number }>;
       const update = db.prepare(
         `
         UPDATE sync_outbox

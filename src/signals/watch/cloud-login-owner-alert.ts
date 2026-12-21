@@ -6,7 +6,8 @@ import {
   resumeChatRelogin,
   startChatRelogin,
 } from "../../cloud-auth/chat-relogin.js";
-import { type CloudLoginLost, readCloudLoginLost } from "../../cloud-auth/login-lost.js";
+import { clearCloudLoginLost, type CloudLoginLost, readCloudLoginLost } from "../../cloud-auth/login-lost.js";
+import { readCloudCredentials } from "../../cloud-auth/storage.js";
 import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 import { logger } from "../../utils/logger.js";
 
@@ -33,7 +34,7 @@ export interface CloudLoginOwnerAlertResult {
   notified: boolean;
   /** True when the notice carried an approval link (the owner needs no terminal). */
   withLink?: boolean;
-  skipped?: "logged_in" | "already_notified" | "no_owner_target" | "dry_run";
+  skipped?: "logged_in" | "already_notified" | "no_owner_target" | "dry_run" | "stale";
   error?: string;
 }
 
@@ -42,6 +43,10 @@ export interface CloudLoginOwnerAlertInput {
   now?: number;
   /** Reads the record of a lost login. Default: `readCloudLoginLost`. */
   readLost?: () => CloudLoginLost | null;
+  /** The saved login, to tell a stale record from a live one. Default: `readCloudCredentials` (null when unreadable). */
+  readSaved?: () => { user?: { id?: string | null } | null } | null;
+  /** Ends a stale record. Default: `clearCloudLoginLost`. */
+  clearLost?: () => void;
   /** Starts the device login whose link the owner approves. Default: `startChatRelogin`. */
   startRelogin?: (lost: CloudLoginLost) => Promise<ChatRelogin>;
   /**
@@ -55,6 +60,19 @@ export interface CloudLoginOwnerAlertInput {
   deliver?: (target: OwnerDirectTarget, text: string) => Promise<void>;
 }
 
+function isUnfinishedRenewalLoss(lost: CloudLoginLost): boolean {
+  return lost.code === "CONSOLE_REQUEST_TIMEOUT" || lost.code === "CONSOLE_REQUEST_CANCELLED";
+}
+
+function readSavedLogin(read: CloudLoginOwnerAlertInput["readSaved"]): { user?: { id?: string | null } | null } | null {
+  try {
+    return (read ?? (() => readCloudCredentials()))();
+  } catch {
+    // no-cause: an unreadable store is treated as no saved login here; the record then stands as before.
+    return null;
+  }
+}
+
 export function cloudLoginOwnerAlertText(
   lost: CloudLoginLost,
   relogin: Pick<ChatRelogin, "authUrl" | "userCode" | "validMinutes"> | null,
@@ -63,7 +81,7 @@ export function cloudLoginOwnerAlertText(
   const who = [lost.userEmail, lost.organizationName].filter(Boolean).join(", ");
   // A renewal that did not finish is recorded as a loss with the code of the wait that ended: the Console may have
   // changed the login, a repeat could revoke it, so the Ravi stopped trying and the owner approves a new one.
-  const unfinished = lost.code === "CONSOLE_REQUEST_TIMEOUT" || lost.code === "CONSOLE_REQUEST_CANCELLED";
+  const unfinished = isUnfinishedRenewalLoss(lost);
   const lines = [
     unfinished
       ? `A renovação do login do Console nesta máquina não terminou${who ? ` (${who})` : ""} em ${lost.at || "horário desconhecido"}: o Console pode ter trocado o login, e tentar de novo poderia derrubá-lo, então o Ravi parou de renovar.`
@@ -197,6 +215,20 @@ export async function runCloudLoginOwnerAlert(
     if (input.execute && dbGetSetting(CLOUD_LOGIN_OWNER_ALERT_SETTING))
       dbSetSetting(CLOUD_LOGIN_OWNER_ALERT_SETTING, "");
     return { id: "signals.watch.cloud_login.owner", notified: false, skipped: "logged_in" };
+  }
+  // A renewal that did not finish is recorded for the account that held it. If a different account is the saved login
+  // now, nobody should be sent to approve the one that left: the record is ended (a refusal that deleted its login keeps
+  // its notice: that account really has to log in again).
+  if (isUnfinishedRenewalLoss(lost)) {
+    const saved = readSavedLogin(input.readSaved);
+    const savedId = saved?.user?.id ?? null;
+    if (savedId && lost.userId && savedId !== lost.userId) {
+      if (input.execute) {
+        (input.clearLost ?? (() => clearCloudLoginLost()))();
+        if (dbGetSetting(CLOUD_LOGIN_OWNER_ALERT_SETTING)) dbSetSetting(CLOUD_LOGIN_OWNER_ALERT_SETTING, "");
+      }
+      return { id: "signals.watch.cloud_login.owner", notified: false, skipped: "stale" };
+    }
   }
   const now = input.now ?? Date.now();
   if (input.execute && !waitingRelogins.has(lost.id)) {

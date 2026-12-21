@@ -247,6 +247,7 @@ export async function pushTraceExportBatch(
           errorCode: code,
           retryable: true,
           awaitingLogin: true,
+          leaseId: batch.leaseId,
         });
         break;
       }
@@ -255,6 +256,7 @@ export async function pushTraceExportBatch(
         ids: [item.id],
         errorCode: code,
         retryable,
+        leaseId: batch.leaseId,
       });
       if (retryable) break;
     }

@@ -36,7 +36,10 @@ import { completeVerificationUri } from "./verification-uri.js";
 import { readCloudLastIdentity } from "./last-identity.js";
 import { clearCloudLoginLost, recordCloudLoginLost } from "./login-lost.js";
 import { withCloudRefreshLock } from "./refresh-lock.js";
-import { readCloudCredentials } from "./storage.js";
+import { listCloudAuthUserIds, readCloudCredentials, readCloudCredentialsForUser } from "./storage.js";
+import { logger } from "../utils/logger.js";
+
+const log = logger.child("cloud-auth:client");
 import type { TurnLinkFlow } from "../identity-link/turn-link-copy.js";
 
 /** `timeoutMs` is the deadline of this one call; a fetch without a deadline of its own (a test double) ignores it. */
@@ -767,7 +770,9 @@ export async function refreshCredentialsForStore(input: RefreshCredentialsForSto
         return latest;
       }
       if (isConsoleRequestInterruptedError(cloudError) && cloudError.purpose === "login_refresh") {
-        recordUncertainRefresh(base.refreshToken, now());
+        const remembered = recordUncertainRefresh(base.refreshToken, now(), process.env, savedRefreshTokens(read));
+        // A failed write still holds in this process; another process could send the token. Said, not swallowed.
+        if (!remembered) log.warn("A login renewal did not finish and this could not be remembered on disk");
         // The saved login is unusable until a new one is approved: that is a lost login for the owner, who is told
         // once, in the chat, with the approval link (never a terminal-only way out).
         noteLoginLost(input, cloudError, base, read);
@@ -821,6 +826,23 @@ function noteLoginLost(
   } catch {
     // no-cause: the notice record is best effort; the interruption below still reaches the caller.
   }
+}
+
+/** The refresh tokens of every saved login (all accounts): the entries of any other token are no longer needed. */
+function savedRefreshTokens(readActive: () => CloudCredentials | null): string[] | undefined {
+  const tokens = new Set<string>();
+  try {
+    const active = readActive();
+    if (active) tokens.add(active.refreshToken);
+    for (const userId of listCloudAuthUserIds()) {
+      const saved = readCloudCredentialsForUser(userId);
+      if (saved) tokens.add(saved.refreshToken);
+    }
+  } catch {
+    // no-cause: a store that cannot be listed keeps every entry (no live list means no pruning).
+    return undefined;
+  }
+  return [...tokens];
 }
 
 function readStoredCredentialsSafely(): CloudCredentials | null {

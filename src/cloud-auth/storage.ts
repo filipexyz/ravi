@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { getRaviStateDir } from "../utils/paths.js";
 import { CloudAuthError } from "./errors.js";
 import { rememberCloudIdentity } from "./last-identity.js";
-import { clearCloudLoginLost } from "./login-lost.js";
+import { clearCloudLoginLost, clearCloudLoginLostOf, readCloudLoginLost } from "./login-lost.js";
 import { repairUnreadableUncertainRefresh } from "./refresh-uncertain.js";
 import {
   CLOUD_AUTH_BACKEND_ENV,
@@ -77,7 +77,20 @@ export function readCloudCredentialsForUser(
   return parseStoredCredentials(raw, getCloudUserCredentialsPath(getCloudAuthUsersDir(env), sanitizeUserId(userId)));
 }
 
-export function writeCloudCredentials(credentials: CloudCredentials, env: NodeJS.ProcessEnv = process.env): void {
+export interface WriteCloudCredentialsOptions {
+  /**
+   * Called right before the active login would become these credentials, with the login that is active NOW (read after
+   * the credentials were written, not before). Returning false stores the login without making it active: a restored
+   * login that was approved for a loss never takes the place of another account that became the saved one meanwhile.
+   */
+  activateIf?: (active: CloudCredentials | null) => boolean;
+}
+
+export function writeCloudCredentials(
+  credentials: CloudCredentials,
+  env: NodeJS.ProcessEnv = process.env,
+  options: WriteCloudCredentialsOptions = {},
+): void {
   migrateLegacyCloudAuthStore(env);
   const userId = resolveWriteUserId(credentials);
   const backend = resolveBackend(env);
@@ -90,7 +103,7 @@ export function writeCloudCredentials(credentials: CloudCredentials, env: NodeJS
     if (backend.name !== "file") {
       const fileBackend = resolveBackend({ ...env, [CLOUD_AUTH_BACKEND_ENV]: "file" }, "file");
       fileBackend.write(userId, `${JSON.stringify(credentials, null, 2)}\n`);
-      writePointer({ version: 1, activeUserId: userId, backend: "file" }, env);
+      if (shouldActivate(options, env)) writePointer({ version: 1, activeUserId: userId, backend: "file" }, env);
       maybeDeletePromotedLegacy(userId, previousActive, env);
       removeLegacyCredentialsFile(env);
       clearCloudLoginLost(env);
@@ -101,13 +114,24 @@ export function writeCloudCredentials(credentials: CloudCredentials, env: NodeJS
     throw error;
   }
 
-  writePointer({ version: 1, activeUserId: userId, backend: backend.name }, env);
+  if (shouldActivate(options, env)) writePointer({ version: 1, activeUserId: userId, backend: backend.name }, env);
   maybeDeletePromotedLegacy(userId, previousActive, env);
   removeLegacyCredentialsFile(env);
   // A working login is stored again: the loss the owner was warned about is over.
   clearCloudLoginLost(env);
   repairUnreadableUncertainRefresh(env);
   rememberIdentitySafely(credentials, env);
+}
+
+function shouldActivate(options: WriteCloudCredentialsOptions, env: NodeJS.ProcessEnv): boolean {
+  if (!options.activateIf) return true;
+  let active: CloudCredentials | null = null;
+  try {
+    active = readCloudCredentials(env);
+  } catch {
+    // no-cause: an unreadable active login is no active login here; the caller's rule decides with null.
+  }
+  return options.activateIf(active);
 }
 
 function rememberIdentitySafely(credentials: CloudCredentials, env: NodeJS.ProcessEnv): void {
@@ -118,11 +142,25 @@ function rememberIdentitySafely(credentials: CloudCredentials, env: NodeJS.Proce
   }
 }
 
+/**
+ * A login removed on purpose (a logout, a refusal that deleted it) ends the loss recorded for its account: the loss the
+ * owner would be sent to approve is for an account that left. A refusal records its loss AFTER deleting, so it is kept.
+ */
+function clearLossOfDeletedUser(userId: string, env: NodeJS.ProcessEnv): void {
+  try {
+    const lost = readCloudLoginLost(env);
+    if (lost?.userId && sanitizeUserId(lost.userId) === sanitizeUserId(userId)) clearCloudLoginLostOf(lost.userId, env);
+  } catch {
+    // no-cause: the record is a notice only; a failed cleanup leaves the sweep's own staleness check to end it.
+  }
+}
+
 export function deleteCloudCredentials(env: NodeJS.ProcessEnv = process.env): void {
   migrateLegacyCloudAuthStore(env);
   const pointer = readPointer(env);
   const activeUserId = pointer?.activeUserId;
   if (activeUserId) {
+    clearLossOfDeletedUser(activeUserId, env);
     resolveBackend(env).delete(sanitizeUserId(activeUserId));
   }
   rmSync(getCloudCredentialsPath(env), { force: true });
@@ -145,6 +183,7 @@ export function deleteCloudCredentials(env: NodeJS.ProcessEnv = process.env): vo
 export function deleteCloudCredentialsForUser(userId: string, env: NodeJS.ProcessEnv = process.env): void {
   migrateLegacyCloudAuthStore(env);
   const sanitized = sanitizeUserId(userId);
+  clearLossOfDeletedUser(userId, env);
   resolveBackend(env).delete(sanitized);
   const pointer = readPointer(env);
   if (pointer?.activeUserId === sanitized) {

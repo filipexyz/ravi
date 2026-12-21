@@ -12,7 +12,13 @@ import {
   resetCloudLoginOwnerAlertForTests,
   runCloudLoginOwnerAlert,
 } from "../signals/watch/cloud-login-owner-alert.js";
-import { enqueueSyncEvent, inspectSyncRecord } from "./db.js";
+import {
+  enqueueSyncEvent,
+  inspectSyncRecord,
+  listPendingOutboxBatch,
+  markOutboxAcked,
+  markOutboxFailed,
+} from "./db.js";
 
 /**
  * A Console that takes longer than the client's wait to answer, reaching the two automatic outboxes the daemon's sync
@@ -376,6 +382,10 @@ describe("a Console timeout in the automatic outboxes", () => {
       await bridge().push();
     }
     expect(fake.refreshes).toBe(1);
+    // Counted apart: the two uploads of the first pass and one of each queue in each of the ten passes were sent and
+    // refused (the batches try again); the renewal went out once, and nothing was stored (so nothing was applied twice).
+    expect(fake.uploadCount).toBe(2 + 10 * 2);
+    expect(fake.stored.size).toBe(0);
     for (const id of [traceRow.id, syncEvent.id]) {
       const record = inspectSyncRecord(id)!.record as { status: string; attemptCount: number };
       expect(record.status).toBe("failed");
@@ -398,9 +408,11 @@ describe("a Console timeout in the automatic outboxes", () => {
   });
 
   it("keeps every trace item of a lease waiting for the new login, not only the first, and spends none of their attempts", async () => {
+    const base = Date.now() - 60_000;
     const rows = ["t1", "t2", "t3"].map(
-      (entity) =>
+      (entity, index) =>
         enqueueSyncEvent({
+          now: base + index,
           domain: "runtime_trace",
           eventType: "runtime.trace.export",
           entityType: "trace_batch",
@@ -491,10 +503,12 @@ describe("a Console timeout in the automatic outboxes", () => {
   });
 
   it("keeps the whole lease waiting when the login wall is met in the middle: the first is acked, the rest spend nothing", async () => {
+    const base = Date.now() - 60_000;
     const rows = Array.from(
       { length: 5 },
       (_, index) =>
         enqueueSyncEvent({
+          now: base + index,
           domain: "runtime_trace",
           eventType: "runtime.trace.export",
           entityType: "trace_batch",
@@ -523,6 +537,54 @@ describe("a Console timeout in the automatic outboxes", () => {
     const rest = await pushTraceExportBatch({ bridge: bridge(), limit: 25 });
     expect(rest).toMatchObject({ status: "uploaded", acked: 4, failed: 0 });
     expect(fake.stored.size).toBe(5);
+  });
+
+  it("B7: a failure of a lease that ran out touches neither a row another sender acked nor one it holds", () => {
+    const rows = ["l1", "l2", "l3"].map(
+      (entity, index) =>
+        enqueueSyncEvent({
+          now: Date.now() - 60_000 + index,
+          domain: "runtime_trace",
+          eventType: "runtime.trace.export",
+          entityType: "trace_batch",
+          entityId: `batch-${entity}`,
+          idempotencyKey: `batch-${entity}`,
+          payload: { eventId: `trace-${entity}`, events: [{ n: 1 }] },
+        })!,
+    );
+    // Sender 1 takes the three; its reservation runs out; sender 2 takes them again and acks the second.
+    const first = listPendingOutboxBatch({ domain: "runtime_trace", limit: 3 });
+    expect(first.items).toHaveLength(3);
+    getDb().prepare("UPDATE sync_outbox SET leased_until = 1 WHERE status = 'leased'").run();
+    const second = listPendingOutboxBatch({ domain: "runtime_trace", limit: 3 });
+    expect(second.items).toHaveLength(3);
+    markOutboxAcked([rows[1]!.id]);
+
+    // Sender 1 wakes up and fails what it had (the second and the third) under its own, old lease.
+    const changed = markOutboxFailed({
+      ids: [rows[1]!.id, rows[2]!.id],
+      errorCode: "CONSOLE_REQUEST_TIMEOUT",
+      retryable: true,
+      awaitingLogin: true,
+      leaseId: first.leaseId,
+    });
+
+    expect(changed).toBe(0);
+    const states = rows.map((row) => inspectSyncRecord(row.id)!.record as { status: string; attemptCount: number });
+    // The acked one stays acked; the third is still sender 2's reservation, attempts intact (2 leases took it).
+    expect(states.map((record) => record.status)).toEqual(["leased", "acked", "leased"]);
+    expect(states[2]!.attemptCount).toBe(2);
+    // Under its own lease the same call still works.
+    expect(
+      markOutboxFailed({
+        ids: [rows[2]!.id],
+        errorCode: "CONSOLE_REQUEST_TIMEOUT",
+        retryable: true,
+        awaitingLogin: true,
+        leaseId: second.leaseId,
+      }),
+    ).toBe(1);
+    expect((inspectSyncRecord(rows[2]!.id)!.record as { status: string }).status).toBe("failed");
   });
 
   it("holds a renewal only for the refresh token that did not finish, and not for the next login", () => {

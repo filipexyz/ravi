@@ -546,9 +546,14 @@ describe("the import progress wrapper keeps what the Console said about the fail
     const action = String(contract.details.suggestedAction);
     // The login comes first; the import is re-run only once it is back, and the progress says it stopped part way.
     expect(action).toContain("ravi login");
-    expect(action).toContain("once the login is back, re-run the same import");
+    // The import is not "the command that did not run": the earlier batches were applied, the one that met the wall was
+    // not, and the numbers are in the text (the terminal prints only this line, not the progress object).
+    expect(action).not.toContain("the command did not run");
+    expect(action).toContain("at batch 2 of 3");
+    expect(action).toContain("1 row(s) from the earlier batches were created and are kept");
+    expect(action).toContain("that batch was not applied");
+    expect(action).toContain("Once the login is back, re-run the same import");
     expect(action.indexOf("ravi login")).toBeLessThan(action.indexOf("re-run the same import"));
-    expect(action).toContain("importProgress");
     expect(contract.envelope().error.importProgress).toMatchObject(progress);
     // Any other failure of a batch keeps the import advice (finished batches replay without duplicates).
     const plain = basesContractError(

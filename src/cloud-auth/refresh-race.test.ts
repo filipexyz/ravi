@@ -10,9 +10,11 @@ import { cloudLoginLostPath, readCloudLoginLost, recordCloudLoginLost } from "./
 import { cloudRefreshLockPath } from "./refresh-lock.js";
 import {
   clearUncertainRefresh,
+  forgetProcessMemoryForTests,
   isRefreshUncertain,
   recordUncertainRefresh,
   repairUnreadableUncertainRefresh,
+  resetUncertainRefreshForTests,
   uncertainRefreshPath,
 } from "./refresh-uncertain.js";
 import { deleteCloudCredentials, readCloudCredentials, writeCloudCredentials } from "./storage.js";
@@ -539,5 +541,78 @@ describe("one Console login refresh per machine", () => {
     expect(error).toMatchObject({ code: "CONSOLE_REQUEST_TIMEOUT" });
     expect(reads).toBeGreaterThanOrEqual(3);
     expect(readCloudLoginLost()).toBeNull();
+  });
+
+  test("B10: the loss of an account that logged out does not stand in for the account that is saved again", async () => {
+    consoleServer = startRotatingConsole({ refreshToken: "refresh-0", installationId: INSTALLATION, delayMs: 600 });
+    const second = startRotatingConsole({ refreshToken: "refresh-b0", installationId: "inst-b", delayMs: 600 });
+    try {
+      const accountA = login(consoleServer.url, "refresh-0");
+      const accountB = {
+        ...login(second.url, "refresh-b0", "access-b0"),
+        installationId: "inst-b",
+        user: { id: "user-2", email: "b@example.test" },
+      };
+      const renew = (url: string, held: CloudCredentials) =>
+        refreshCredentialsForStore({
+          client: new ConsoleApiClient({ consoleUrl: url, timeoutMs: 150, actorContact: () => null }),
+          credentials: held,
+          write: writeCloudCredentials,
+          delete: deleteCloudCredentials,
+        }).then(
+          () => null,
+          (caught: unknown) => caught as CloudAuthError,
+        );
+
+      // A is saved; the operator logs in as B (B is active), and B's renewal does not finish: B's loss is recorded.
+      writeCloudCredentials(accountA);
+      writeCloudCredentials(accountB);
+      await renew(second.url, accountB);
+      expect(readCloudLoginLost()).toMatchObject({ userEmail: "b@example.test" });
+
+      // B logs out before the next sweep: its loss ends with it, and A is the saved login again.
+      deleteCloudCredentials();
+      expect(readCloudCredentials()?.user?.id).toBe("user-1");
+      expect(readCloudLoginLost()).toBeNull();
+
+      // A's own renewal then does not finish: the record is A's (no approval is asked of B).
+      await renew(consoleServer.url, readCloudCredentials() as CloudCredentials);
+      expect(readCloudLoginLost()).toMatchObject({ userEmail: "owner@example.test" });
+    } finally {
+      second.stop();
+    }
+  });
+
+  test("B10: a record of another account is replaced by the loss of the account that matters, and the same account keeps one", () => {
+    const base = { code: "AUTH_EXPIRED", reason: "r", consoleUrl: "https://c.test", organizationName: null };
+    const first = recordCloudLoginLost({ ...base, userId: "user-1", userEmail: "a@example.test" });
+    expect(recordCloudLoginLost({ ...base, userId: "user-1", userEmail: "a@example.test" }).id).toBe(first.id);
+    const other = recordCloudLoginLost({ ...base, userId: "user-2", userEmail: "b@example.test" });
+    expect(other.id).not.toBe(first.id);
+    expect(readCloudLoginLost()).toMatchObject({ userEmail: "b@example.test" });
+  });
+
+  test("B5: every saved login keeps its entry, whatever the others did, and a new process still holds it", () => {
+    recordUncertainRefresh("refresh-keep", 1);
+    // Forty other logins' renewals did not finish over time; only "refresh-keep" and the current one are still saved.
+    for (let n = 0; n < 40; n += 1) {
+      recordUncertainRefresh(`refresh-gone-${n}`, 10 + n, process.env, ["refresh-keep", `refresh-gone-${n}`]);
+    }
+    const stored = JSON.parse(readFileSync(uncertainRefreshPath(), "utf8")) as { entries: unknown[] };
+    // The old ones that no saved login holds are gone; the live one and the newest remain (no cap by arrival order).
+    expect(stored.entries).toHaveLength(2);
+    forgetProcessMemoryForTests();
+    expect(isRefreshUncertain("refresh-keep")).toBe(true);
+    expect(isRefreshUncertain("refresh-gone-0")).toBe(false);
+  });
+
+  test("B5: with no list of saved logins nothing is pruned, 31, 32 and 33 entries alike", () => {
+    for (const count of [31, 32, 33]) {
+      resetUncertainRefreshForTests();
+      for (let n = 0; n < count; n += 1) recordUncertainRefresh(`refresh-${count}-${n}`, n);
+      forgetProcessMemoryForTests();
+      expect(isRefreshUncertain(`refresh-${count}-0`)).toBe(true);
+      expect(isRefreshUncertain(`refresh-${count}-${count - 1}`)).toBe(true);
+    }
   });
 });

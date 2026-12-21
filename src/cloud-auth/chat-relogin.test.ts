@@ -1,10 +1,17 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chatReloginPendingPath, resumeChatRelogin, startChatRelogin, type StartDeviceLogin } from "./chat-relogin.js";
+import { readCloudCredentials, writeCloudCredentials } from "./storage.js";
 import { CloudAuthError } from "./errors.js";
-import type { CloudLoginLost } from "./login-lost.js";
+import {
+  type CloudLoginLost,
+  clearCloudLoginLost,
+  cloudLoginLostPath,
+  readCloudLoginLost,
+  recordCloudLoginLost,
+} from "./login-lost.js";
 import type { CloudCredentials } from "./types.js";
 
 const lost: CloudLoginLost = {
@@ -84,6 +91,25 @@ describe("chat re-login of a lost Console login", () => {
     expect(relogin.validMinutes).toBe(15);
     expect(await relogin.outcome).toEqual({ status: "restored", userEmail: "owner@example.test" });
     expect(stored).toHaveLength(1);
+  });
+
+  test("an approval for a loss that another account's loss replaced stores nothing", async () => {
+    // The link was sent for account 1's loss; account 2's loss was recorded since (the record is for the login that matters).
+    clearCloudLoginLost();
+    recordCloudLoginLost({
+      code: "CONSOLE_REQUEST_TIMEOUT",
+      reason: "r",
+      consoleUrl: lost.consoleUrl,
+      userId: "user-2",
+      userEmail: "other@example.test",
+      organizationName: null,
+    });
+    const stored: CloudCredentials[] = [];
+    const relogin = await startChatRelogin(lost, {
+      startDeviceLogin: deviceLogin(creds("user-1", "owner@example.test"), stored),
+    });
+    expect(await relogin.outcome).toEqual({ status: "expired" });
+    expect(stored).toHaveLength(0);
   });
 
   test("another account approving stores nothing", async () => {
@@ -183,5 +209,88 @@ describe("chat re-login of a lost Console login", () => {
     expect(await resumeChatRelogin({ ...lost, id: "another-loss" }, { now: () => 1_000 })).toBeNull();
     expect(await resumeChatRelogin(lost, { now: () => 61_000 })).toBeNull();
     expect(existsSync(chatReloginPendingPath())).toBe(false);
+  });
+});
+
+describe("an approved login is written only for the loss that is still recorded, and never over the saved account", () => {
+  let previousBackend: string | undefined;
+  beforeEach(() => {
+    previousBackend = process.env.RAVI_CLOUD_AUTH_BACKEND;
+    process.env.RAVI_CLOUD_AUTH_BACKEND = "file";
+  });
+  afterEach(() => {
+    if (previousBackend === undefined) delete process.env.RAVI_CLOUD_AUTH_BACKEND;
+    else process.env.RAVI_CLOUD_AUTH_BACKEND = previousBackend;
+  });
+
+  const record = (userId: string, email: string) =>
+    recordCloudLoginLost({
+      code: "CONSOLE_REQUEST_TIMEOUT",
+      reason: "r",
+      consoleUrl: lost.consoleUrl,
+      userId,
+      userEmail: email,
+      organizationName: null,
+    });
+
+  /** A device login that runs `between` after the approval was accepted and before it is written. */
+  function loginWithSwitch(approver: CloudCredentials, between: () => void): StartDeviceLogin {
+    return async (input) => ({
+      authUrl: "https://console.example.test/device?code=ABCD",
+      userCode: "ABCD",
+      expiresInSeconds: 900,
+      complete: async () => {
+        input.acceptCredentials(approver);
+        between();
+        input.writeCredentials(approver);
+        return { credentials: approver };
+      },
+    });
+  }
+
+  test("nothing else saved: the restored account becomes the active login", async () => {
+    const episode = record("user-1", "a@example.test");
+    const relogin = await startChatRelogin(episode, {
+      startDeviceLogin: loginWithSwitch(creds("user-1", "a@example.test"), () => {}),
+    });
+    expect(await relogin.outcome).toMatchObject({ status: "restored" });
+    expect(readCloudCredentials()?.user?.id).toBe("user-1");
+  });
+
+  test("another account became the saved login between the check and the write: the approval does not take its place", async () => {
+    const episode = record("user-1", "a@example.test");
+    const accountB = { ...creds("user-2", "b@example.test"), installationId: "inst-b", refreshToken: "refresh-b" };
+    const relogin = await startChatRelogin(episode, {
+      // B is saved (and so active) after A's approval was accepted and before A is written.
+      startDeviceLogin: loginWithSwitch(creds("user-1", "a@example.test"), () => writeCloudCredentials(accountB)),
+    });
+    await relogin.outcome;
+    // A is stored (it is restored for later) but B stays the active login.
+    expect(readCloudCredentials()?.user?.id).toBe("user-2");
+    expect(readCloudLoginLost()).toBeNull();
+  });
+
+  test("B saved while A's loss record still stands (a stale record): the approval is stored but B stays active", async () => {
+    const episode = record("user-1", "a@example.test");
+    const accountB = { ...creds("user-2", "b@example.test"), installationId: "inst-b", refreshToken: "refresh-b" };
+    const relogin = await startChatRelogin(episode, {
+      // Saving B ends A's loss; the stale record comes back (a late write of the same episode) before A is written.
+      startDeviceLogin: loginWithSwitch(creds("user-1", "a@example.test"), () => {
+        writeCloudCredentials(accountB);
+        writeFileSync(cloudLoginLostPath(), `${JSON.stringify(episode)}\n`);
+      }),
+    });
+    await relogin.outcome;
+    // The record check passes (the same episode), so only the activation rule keeps B active over A.
+    expect(readCloudCredentials()?.user?.id).toBe("user-2");
+  });
+
+  test("the loss ended before the write (a logout, another episode): nothing is stored", async () => {
+    const episode = record("user-1", "a@example.test");
+    const relogin = await startChatRelogin(episode, {
+      startDeviceLogin: loginWithSwitch(creds("user-1", "a@example.test"), () => clearCloudLoginLost()),
+    });
+    expect(await relogin.outcome).toEqual({ status: "expired" });
+    expect(readCloudCredentials()).toBeNull();
   });
 });

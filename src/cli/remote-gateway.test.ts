@@ -2851,6 +2851,36 @@ describe("gateway requirement for runtime context keys", () => {
     expect(lines.join("\n")).not.toContain("may have run");
   });
 
+  it("the plain terminal text tells apart ran, did not run and not known, as the JSON and the agent text do", () => {
+    const render = (details: Record<string, unknown>) => {
+      const lines: string[] = [];
+      const original = console.error;
+      console.error = (...args: unknown[]) => {
+        lines.push(args.map(String).join(" "));
+      };
+      try {
+        renderContractError(
+          new ContractError("pages published", "SERVER_UNAVAILABLE", "Remote failed.", 1, {
+            ...errorDiagnostic("Remote failed.", { operation: "pages published" }),
+            ...details,
+          }),
+          false,
+        );
+      } finally {
+        console.error = original;
+      }
+      return lines.join("\n");
+    };
+    expect(render({ transient: true, retryable: true, mayHaveRun: false })).toContain(
+      "Nothing was run: retry the command.",
+    );
+    expect(render({ transient: true, retryable: true, mayHaveRun: true })).toContain("The command may have run");
+    // The field is absent: nothing is known, and "nothing was run" is not said.
+    const unknown = render({ transient: true, retryable: true });
+    expect(unknown).toContain("It is not known whether the command ran");
+    expect(unknown).not.toContain("Nothing was run");
+  });
+
   it("marks a gateway transport failure as possibly run: check the state before repeating a write", () => {
     const error = gatewayTransportFailureError("pr publish", new Error("gateway response timed out after 30000ms"));
     expect(error.code).toBe("SERVER_UNAVAILABLE");
