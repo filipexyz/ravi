@@ -1102,6 +1102,7 @@ describe("admission follows execution identity through asynchronous boundaries",
   for (const stage of [
     "planning",
     "live",
+    "already-live",
     "pruned",
     "old",
     "old-pending",
@@ -1118,17 +1119,20 @@ describe("admission follows execution identity through asynchronous boundaries",
     const closeInLane = stage.endsWith("-lane");
     const closeInPlan = stage.endsWith("-plan");
     const forceWait = stage.endsWith("-pending") || stage === "old-launch";
-    const title = forceWait
-      ? "N1 pool wake outside the release lane, " + stage
-      : closeInLane || closeInPlan
-        ? "B4 closes during release with " + stage
-        : stage === "old"
-          ? "N11 records an unproven pre-update hold after reopen without accepting it"
-          : stage === "reservation"
-            ? "records refusal when retention removes the run inside the reservation"
-            : stage === "pruned"
-              ? "records late refusal when the visible run is pruned during release planning"
-              : "releases an ordinary inherited contact once through the subscription after pause during " + stage;
+    const title =
+      stage === "already-live"
+        ? "B6 preserves the original inherited contact queued on an existing session through pause"
+        : forceWait
+          ? "N1 pool wake outside the release lane, " + stage
+          : closeInLane || closeInPlan
+            ? "B4 closes during release with " + stage
+            : stage === "old"
+              ? "N11 records an unproven pre-update hold after reopen without accepting it"
+              : stage === "reservation"
+                ? "records refusal when retention removes the run inside the reservation"
+                : stage === "pruned"
+                  ? "records late refusal when the visible run is pruned during release planning"
+                  : "releases an ordinary inherited contact once through the subscription after pause during " + stage;
     it(title, async () => {
       const run = fixture("ordinary-hold-" + stage, true);
       if (!forceWait && !closeInLane && !closeInPlan) await closeChildRun(run, null);
@@ -1186,7 +1190,9 @@ describe("admission follows execution identity through asynchronous boundaries",
           pauseId = pause();
           return undefined;
         });
+      if (stage === "already-live") dispatcher.streamingSessions.set(name, live);
       await dispatch();
+      if (stage === "already-live") expect(starts).not.toHaveBeenCalled();
       expect(events).toEqual(["ack"]);
       expect(inherit).toHaveBeenCalled();
       expect(receipts).toHaveLength(1);
@@ -1428,18 +1434,13 @@ describe("admission follows execution identity through asynchronous boundaries",
     });
   }
 
-  for (const beforePublication of [false, true]) {
+  for (const timing of ["before publication", "in transit", "after dispatch"] as const) {
     it(
-      "releases an inherited contact through dispatcher intake exactly once, pause before publication=" +
-        beforePublication,
+      "B5 releases an inherited restart contact exactly once through dispatcher intake with the producer closed and pause " +
+        timing,
       async () => {
-        const { run, dispatcher, name, contact, dispatch, ids, snapshot } = await mixedContactWake(
-          "paused-inherited-" + beforePublication,
-          false,
-          [1],
-          true,
-          true,
-        );
+        const { run, dispatcher, name, contact, dispatch, ids, snapshot, events, subscription } =
+          await mixedContactWake("paused-inherited-" + timing.replaceAll(" ", "-"), false, [1], true, true);
         const { applyWorkControl, drainReleasedWork } = await import("../runtime/work-pause.js");
         const { bindRestartContact, restartContactConsumed } = await import("../automation/run-admission.js");
         const { createRuntimeMessageGenerator } = await import("../runtime/delivery-queue.js");
@@ -1447,14 +1448,20 @@ describe("admission follows execution identity through asynchronous boundaries",
         const key = run.childSessionKey;
         const starts = spyOn(dispatcher, "startStreamingSession").mockResolvedValue(undefined);
         await closeChildRun(run, null);
-        if (!beforePublication) {
+        if (timing === "after dispatch") {
           await dispatch();
           expect(ids()).toEqual([contact.pendingId]);
         }
         const pause = applyWorkControl(key, "owner", "pause", "!pause");
         expect(pause.id).toBeTruthy();
-        if (beforePublication) expect((await deliver(snapshot, dispatcher)).status).toBe("paused");
-        else dispatcher.stopPausedWork([key]);
+        if (timing === "before publication") expect((await deliver(snapshot, dispatcher)).status).toBe("paused");
+        else if (timing === "in transit") {
+          // The daemon has published the wake. Pause before subscription intake.
+          await dispatch();
+          await dispatch();
+          expect(events).toEqual(["ack", "ack"]);
+          expect(starts).not.toHaveBeenCalled();
+        } else dispatcher.stopPausedWork([key]);
         expect(ids()).toEqual([]);
         const live = busyRunSession({ sessionKey: key, pendingMessages: [], turnActive: false });
         starts.mockClear();
@@ -1471,16 +1478,18 @@ describe("admission follows execution identity through asynchronous boundaries",
         expect(held()).toEqual([{ state: "waiting" }]);
         applyWorkControl(key, "owner", "resume", "!resume " + pause.id);
         const drain = () =>
-          drainReleasedWork(async (target, prompt, admitted, heldKey) => {
-            expect(heldKey).toBe(key);
-            expect(target).toBe(name);
-            expect(admitted).toBe(true);
-            if (prompt.source?.contactId === person.contactId) {
-              expect(prompt.taskBarrierTaskId).toBe("bound-task");
-              expect(prompt._inheritedTaskBarrierTaskId).toBe("bound-task");
-            }
-            await dispatcher.handlePrompt(target, prompt);
-          });
+          timing === "in transit"
+            ? (subscription as unknown as { drainReleased(): Promise<void> }).drainReleased()
+            : drainReleasedWork(async (target, prompt, admitted, heldKey) => {
+                expect(heldKey).toBe(key);
+                expect(target).toBe(name);
+                expect(admitted).toBe(true);
+                if (prompt.source?.contactId === person.contactId) {
+                  expect(prompt.taskBarrierTaskId).toBe("bound-task");
+                  expect(prompt._inheritedTaskBarrierTaskId).toBe("bound-task");
+                }
+                await dispatcher.handlePrompt(target, prompt);
+              });
         await drain();
         expect({ held: held(), ids: live.pendingMessages.map((m) => m.pendingId) }).toEqual({
           held: [{ state: "accepted" }],
@@ -1513,6 +1522,11 @@ describe("admission follows execution identity through asynchronous boundaries",
         live.turnActive = false;
         await drain();
         await dispatch();
+        if (timing === "in transit") {
+          await dispatch(undefined, 2);
+          expect(events).toEqual(["ack", "ack", "ack", "ack"]);
+          expect(held()).toEqual([{ state: "accepted" }]);
+        }
         expect(live.pendingMessages).toHaveLength(0);
         expect(ids()).toEqual([]);
         expect(starts).toHaveBeenCalledTimes(1);
