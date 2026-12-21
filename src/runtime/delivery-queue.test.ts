@@ -2730,6 +2730,30 @@ describe("runtime delivery queue", () => {
       }
     });
 
+    it("N1 (review e019b5e): a late acknowledgement of an older attempt neither confirms nor frees the newer one", async () => {
+      const t = await fixture();
+      try {
+        const key = "late-ack";
+        const older = {};
+        const newer = {};
+        t.handoff.registerRestartHandoff(key, "xx", "e1");
+        t.handoff.claimRestartHandoffs(key, ["xx"], older, "a-old");
+        (older as { done?: boolean }).done = true;
+        t.handoff.claimRestartHandoffs(key, ["xx"], newer, "a-new");
+        // The older turn's ACK arrives after the newer turn took the input.
+        t.handoff.settleRestartHandoffs(key, ["xx"], "a-old");
+        const carried = { restartEpoch: "e1", replay: true, attempt: "a-new", requireUnconfirmed: true };
+        expect(t.handoff.isRestartHandoffTaken(key, "xx", carried)).toBe(false);
+        // The newer turn still holds the input: an ordinary copy of another epoch is still refused.
+        expect(t.handoff.isRestartHandoffTaken(key, "xx", { restartEpoch: "e2", replay: false })).toBe(true);
+        // The newer turn's own ACK confirms its attempt: the carried copy is then taken.
+        t.handoff.settleRestartHandoffs(key, ["xx"], "a-new");
+        expect(t.handoff.isRestartHandoffTaken(key, "xx", carried)).toBe(true);
+      } finally {
+        await cleanupIsolatedRaviState(t.state);
+      }
+    });
+
     it("B4 (review f2d1a135): a composed group restored for a later epoch is delivered once, then only what is new", async () => {
       const t = await fixture();
       try {
@@ -2791,6 +2815,134 @@ describe("runtime delivery queue", () => {
         await cleanupIsolatedRaviState(t.state);
       }
     });
+
+    it.each([
+      { interruptions: 1, confirmLast: false },
+      { interruptions: 2, confirmLast: false },
+      { interruptions: 3, confirmLast: false },
+      { interruptions: 2, confirmLast: true },
+    ])(
+      "B1 variant (review e019b5e): a watchdog replay carried through $interruptions interruptions, last confirmed=$confirmLast",
+      async ({ interruptions, confirmLast }) => {
+        const t = await fixture();
+        try {
+          const w = createQueuedRuntimeUserMessage(channelPrompt("restored W", "turn-w"));
+          const session = makeStreamingSession({ pendingMessages: [w] });
+          t.handoff.registerRestartHandoff(session.sessionKey, w.pendingId!, "e1");
+          const generator = createRuntimeMessageGenerator({ sessionName: "dev", session, stashedMessages: new Map() });
+          await generator.next();
+          // The provider took the turn and went silent: the watchdog stashes a replay of the same input.
+          t.handoff.acknowledgeRestartHandoffs(session);
+          finish(session);
+          const replay = { ...copy(w), silentTurnReplays: 1 };
+          const first = await arriveLater(session, generator, replay);
+          expect(first.value?.message.content).toContain("restored W");
+          let last = first.value?.message.content ?? "";
+          for (let n = 1; n <= interruptions; n++) {
+            // Each message arrives before the replayed turn has any event and interrupts it.
+            session.currentTurnProviderAcknowledged = false;
+            // The turn is being streamed: nothing waits for a wake-up.
+            session.pushMessage = null;
+            const next = createQueuedRuntimeUserMessage(channelPrompt(`S${n} arrives`, `turn-s${n}`));
+            session.pendingMessages.push(next);
+            expect(prepareRuntimeInterruptSuccessor("dev", session)).not.toBeNull();
+            session.currentTurnSuperseded = true;
+            session.interrupted = true;
+            finish(session);
+            if (confirmLast && n === interruptions) t.handoff.acknowledgeRestartHandoffs(session);
+            const out = await generator.next();
+            last = out.value?.message.content ?? "";
+          }
+          const count = (text: string) => last.split(text).length - 1;
+          if (confirmLast) {
+            // The provider took the last attempt that held the replay: it is not handed over again.
+            expect(count("restored W")).toBe(0);
+          } else {
+            expect(count("restored W")).toBe(1);
+          }
+          for (let n = 1; n <= interruptions; n++) expect(count(`S${n} arrives`)).toBe(1);
+          // The inputs keep their order: the replay first, the interruptions after it.
+          if (!confirmLast) {
+            expect(last.indexOf("restored W")).toBeLessThan(last.indexOf("S1 arrives"));
+            for (let n = 2; n <= interruptions; n++)
+              expect(last.indexOf(`S${n - 1} arrives`)).toBeLessThan(last.indexOf(`S${n} arrives`));
+          }
+          session.done = true;
+        } finally {
+          await cleanupIsolatedRaviState(t.state);
+        }
+      },
+    );
+
+    it.each([
+      { interruptions: 1, confirmed: false },
+      { interruptions: 1, confirmed: true },
+      { interruptions: 2, confirmed: false },
+      { interruptions: 2, confirmed: true },
+    ])(
+      "B5 group (review e019b5e): a group replayed by the watchdog and interrupted $interruptions time(s), confirmed=$confirmed",
+      async ({ interruptions, confirmed }) => {
+        const t = await fixture();
+        try {
+          const x = createQueuedRuntimeUserMessage(channelPrompt("X active", "turn-gx"));
+          const a = createQueuedRuntimeUserMessage(channelPrompt("A in group", "turn-ga"));
+          const b = createQueuedRuntimeUserMessage(channelPrompt("B in group", "turn-gb"));
+          const stash = new Map<string, RuntimeUserMessage[]>();
+          const session = makeStreamingSession({ pendingMessages: [x] });
+          const generator = createRuntimeMessageGenerator({ sessionName: "dev", session, stashedMessages: stash });
+          await generator.next();
+          // Two restored inputs fold into one group by a real interruption of an active turn.
+          for (const message of [a, b]) t.handoff.registerRestartHandoff(session.sessionKey, message.pendingId!, "e1");
+          session.currentTurnProviderAcknowledged = true;
+          session.pushMessage = null;
+          session.pendingMessages.push(a, b);
+          expect(prepareRuntimeInterruptSuccessor("dev", session)?.coalescedMessages).toEqual([a]);
+          session.currentTurnSuperseded = true;
+          session.interrupted = true;
+          finish(session);
+          expect((await generator.next()).value?.message.content).toContain("A in group");
+          // The provider took the group (a receipt per input) and went silent: the host stashes the turn to replay it.
+          t.handoff.acknowledgeRestartHandoffs(session);
+          session.currentTurnSuperseded = false;
+          session.interrupted = false;
+          stashPendingRuntimeMessages("dev", session, stash, { replaySilentTurn: true });
+          const replayed = (stash.get("dev") ?? []).filter((message) => message.pendingId === b.pendingId);
+          expect(replayed).toHaveLength(1);
+          stash.delete("dev");
+          finish(session);
+          const first = await arriveLater(session, generator, ...replayed);
+          expect(first.value?.message.content).toContain("A in group");
+          let out = "";
+          for (let n = 1; n <= interruptions; n++) {
+            // Before the replayed turn has any event, a compatible message interrupts it.
+            session.currentTurnProviderAcknowledged = false;
+            session.pushMessage = null;
+            session.pendingMessages.push(
+              createQueuedRuntimeUserMessage(channelPrompt(`C${n} interrupts`, `turn-gc${n}`)),
+            );
+            expect(prepareRuntimeInterruptSuccessor("dev", session)).not.toBeNull();
+            session.currentTurnSuperseded = true;
+            session.interrupted = true;
+            finish(session);
+            if (confirmed && n === interruptions) t.handoff.acknowledgeRestartHandoffs(session);
+            out = (await generator.next()).value?.message.content ?? "";
+          }
+          const count = (text: string) => out.split(text).length - 1;
+          expect(count(`C${interruptions} interrupts`)).toBe(1);
+          // Before the provider confirmed the replayed attempt the group goes along once, in order; after it, never.
+          expect(count("A in group")).toBe(confirmed ? 0 : 1);
+          expect(count("B in group")).toBe(confirmed ? 0 : 1);
+          if (!confirmed) {
+            expect(out.indexOf("A in group")).toBeLessThan(out.indexOf("B in group"));
+            expect(out.indexOf("B in group")).toBeLessThan(out.indexOf("C1 interrupts"));
+            if (interruptions === 2) expect(out.indexOf("C1 interrupts")).toBeLessThan(out.indexOf("C2 interrupts"));
+          }
+          session.done = true;
+        } finally {
+          await cleanupIsolatedRaviState(t.state);
+        }
+      },
+    );
 
     it("CR 4996509106: the parts a composed atom gives back are fenced like the carrier when the hook is on", async () => {
       const { fenceRestoredMessages } = await import("./session-dispatcher.js");

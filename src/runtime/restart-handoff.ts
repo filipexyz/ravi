@@ -105,7 +105,11 @@ export function releaseRestartHandoffs(
 /** Records the receipts of every input of one provider turn in one write, for every epoch that listed it and has
  * no receipt yet. The entries change only after the write succeeds, so a failed write leaves them for the next
  * attempt. */
-export function settleRestartHandoffs(sessionKey: string, pendingIds: ReadonlyArray<string | undefined>): void {
+export function settleRestartHandoffs(
+  sessionKey: string,
+  pendingIds: ReadonlyArray<string | undefined>,
+  attempt?: string,
+): void {
   const session = pending.get(sessionKey);
   if (!session) return;
   const entries: Entry[] = [];
@@ -124,6 +128,9 @@ export function settleRestartHandoffs(sessionKey: string, pendingIds: ReadonlyAr
   for (const entry of entries) for (const epoch of entry.epochs) entry.settledEpochs.add(epoch);
   // The provider took these inputs: no turn holds them any more, with or without a new receipt.
   for (const entry of listed) {
+    // The receipt is the input's, whoever took it. The claim and the confirmation are the attempt's: an ACK of an
+    // attempt a newer turn has replaced neither frees the newer turn's claim nor confirms its attempt.
+    if (attempt !== undefined && entry.attempt !== attempt) continue;
     entry.claim = undefined;
     entry.attemptConfirmed = true;
   }
@@ -134,12 +141,14 @@ export function settleRestartHandoffs(sessionKey: string, pendingIds: ReadonlyAr
 export function acknowledgeRestartHandoffs(session: {
   sessionKey: string;
   restartReceiptPendingIds?: (string | undefined)[];
+  restartReceiptAttempt?: string;
 }): void {
   const ids = session.restartReceiptPendingIds;
   if (!ids) return;
   try {
-    settleRestartHandoffs(session.sessionKey, ids);
+    settleRestartHandoffs(session.sessionKey, ids, session.restartReceiptAttempt);
     session.restartReceiptPendingIds = undefined;
+    session.restartReceiptAttempt = undefined;
   } catch (error) {
     // The IDs stay: the next provider event tries again, and the end of the turn still releases the claim.
     log.error("Could not record restart handoff receipts", { sessionKey: session.sessionKey, error });

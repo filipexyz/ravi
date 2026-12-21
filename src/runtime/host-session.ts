@@ -243,6 +243,8 @@ export interface RuntimeHostStreamingSession {
   currentTurnPendingIds?: string[];
   /** Pending IDs of the restored atoms of the turn in flight whose ledger receipts wait for the provider. */
   restartReceiptPendingIds?: (string | undefined)[];
+  /** The attempt nonce of the turn that holds `restartReceiptPendingIds`: only that attempt is confirmed by its ACK. */
+  restartReceiptAttempt?: string;
   /** Set synchronously at the actual provider handoff, after asynchronous preparation. */
   currentTurnHandedOff?: boolean;
   /**

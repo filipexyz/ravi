@@ -398,7 +398,15 @@ function mergeRuntimeSteeringCohort(
     .flatMap((message) => [message.pendingId, ...(message.foldedPendingIds ?? [])])
     .filter((id): id is string => Boolean(id));
   // Keep the parts: a composed text cannot be split, but its inputs can be put back one by one.
-  const foldedFrom = cohort.flatMap((message) => message.foldedFrom ?? [{ ...message, foldedPendingIds: undefined }]);
+  // A host replay marks the carrier; once its parts are folded under a new carrier the mark must stay on them,
+  // or each part would be judged as a first delivery of the old attempt.
+  const foldedFrom = cohort.flatMap((message) =>
+    message.foldedFrom
+      ? message.silentTurnReplays === undefined
+        ? message.foldedFrom
+        : message.foldedFrom.map((part) => ({ ...part, silentTurnReplays: message.silentTurnReplays }))
+      : [{ ...message, foldedPendingIds: undefined }],
+  );
   return {
     ...interrupting,
     foldedFrom,
@@ -1791,8 +1799,14 @@ export async function* createRuntimeMessageGenerator({
       // provider acknowledges the turn (`acknowledgeRestartHandoffs`), never here: a stop before that must
       // restore them again, and nothing written here can fail the handoff or be left behind by it.
       session.restartReceiptPendingIds = deliverable.flatMap(restartInputIds);
+      session.restartReceiptAttempt = restartAttempt;
       // The new attempt nonce replaces the old one only now: a failure before this point leaves the replay as it was.
-      for (const message of deliverable) message.restartAttempt = restartAttempt;
+      for (const message of deliverable) {
+        message.restartAttempt = restartAttempt;
+        // The parts of a composed atom are held by this turn too: a later interruption folds them under a new
+        // carrier and judges each one by the nonce of the last turn that held it.
+        for (const part of message.foldedFrom ?? []) part.restartAttempt = restartAttempt;
+      }
       claimRestartHandoffs(session.sessionKey, session.restartReceiptPendingIds, session, restartAttempt);
       session.currentTurnHandedOff = true;
       yield output;
@@ -1803,6 +1817,7 @@ export async function* createRuntimeMessageGenerator({
       if (session.restartReceiptPendingIds) {
         releaseRestartHandoffs(session.sessionKey, session.restartReceiptPendingIds, session);
         session.restartReceiptPendingIds = undefined;
+        session.restartReceiptAttempt = undefined;
       }
       endTurn();
     }
