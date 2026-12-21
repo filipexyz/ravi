@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
-import { getOrCreateSession, getSession, resolveSession } from "../router/sessions.js";
+import { closeSessionStore, getOrCreateSession, getSession, resolveSession } from "../router/sessions.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 
 afterAll(() => mock.restore());
@@ -352,6 +352,8 @@ describe("cron thread mode", () => {
       expect(pendingCronTerminals()).toEqual([]);
       recordRuntimeTraceEventOrThrow(receipt);
       recordRuntimeTraceEventOrThrow(receipt);
+      // A fresh process cannot reuse prepared session lookups from the closed connection.
+      closeSessionStore();
       closeRouterDb();
       const restarted = new CronRunner();
       await restarted.start();
@@ -364,6 +366,7 @@ describe("cron thread mode", () => {
         });
         expect(getChildRun(runId)?.status).toBe("closed");
         expect(pendingCronTerminals()).toEqual([]);
+        expect(getChildRun(runId)?.returnState).toBe(status === "complete" ? "silent" : "error");
         expect(parentReturns()).toHaveLength(status === "complete" ? 0 : 1);
         expect(publishCalls.filter((call) => call.payload._jobId === job.id)).toHaveLength(1);
       } finally {
