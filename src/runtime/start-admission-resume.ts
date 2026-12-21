@@ -1,3 +1,4 @@
+import { isBootstrap } from "./start-admission-inbox.js";
 import { blockingPause } from "./work-pause.js";
 import { getDb } from "../router/router-db.js";
 import { getSession } from "../router/sessions.js";
@@ -78,6 +79,19 @@ interface RetainedStartMetadata {
   prompt?: unknown;
 }
 
+// Older ordinary receipts cannot prove whether a session existed at intake.
+// Neither the current holder of the name nor a matching key proves generation.
+export function needsIdentityReview(item: LocalInboxItem): boolean {
+  const envelope = retainedStartEnvelope(item);
+  return (
+    !!envelope &&
+    envelope.sessionCreatedAt === undefined &&
+    item.metadata.coldStart !== true &&
+    !item.metadata.waitingForBootstrap &&
+    !isBootstrap(envelope.prompt)
+  );
+}
+
 function refusedAt(item: LocalInboxItem): number {
   return item.occurredAt ?? item.createdAt;
 }
@@ -98,7 +112,9 @@ export function listRetainedStarts(options: { resumableOnly?: boolean } = {}): L
     statuses: options.resumableOnly ? RESUMABLE_STATUSES : OPEN_STATUSES,
     limit: RETAINED_START_LIST_LIMIT,
   });
-  return options.resumableOnly ? items.filter((item) => !isRetainedStartClaimed(item.id)) : items;
+  return options.resumableOnly
+    ? items.filter((item) => !needsIdentityReview(item) && !isRetainedStartClaimed(item.id))
+    : items;
 }
 
 // Unlike the bounded CLI listing, automatic recovery must look past an entire held page.
@@ -115,6 +131,7 @@ function* runnableStarts(): Generator<LocalInboxItem> {
     });
     for (const item of rows) {
       afterId = item.id;
+      if (needsIdentityReview(item)) continue;
       const envelope = retainedStartEnvelope(item);
       if (envelope && blockingPause(envelope.sessionKey, envelope.prompt)) continue;
       if (isRetainedStartClaimed(item.id)) continue;
@@ -151,7 +168,7 @@ export function claimRetainedStart(
     // A rename can race the lane wait or the SQLite write lock. Let the next pass resolve the new name.
     canClaim: () => {
       const item = peekLocalInboxItem(itemId);
-      if (!item) return false;
+      if (!item || needsIdentityReview(item)) return false;
       if (item.metadata.sessionCreatedAt === undefined) return true;
       const envelope = retainedStartEnvelope(item);
       if (!envelope) return false;
@@ -276,6 +293,8 @@ export function classifyRetainedStart(
     envelope,
   };
   if (!envelope) return { ...base, outcome: "invalid", reason: "saved envelope is missing session or prompt" };
+  if (needsIdentityReview(item))
+    return { ...base, outcome: "deferred", reason: "original session identity unverified" };
   if (now - refusedAt(item) > ttlMs) return { ...base, outcome: "expired" };
   const cutoff = typeof item.metadata.forcedTransferAt === "number" ? item.metadata.forcedTransferAt : refusedAt(item);
   if (sessionTurnStartedAfter(envelope.sessionKey, cutoff, item.id)) return { ...base, outcome: "superseded" };

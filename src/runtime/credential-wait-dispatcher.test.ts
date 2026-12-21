@@ -3988,6 +3988,100 @@ describe("recovery admission under contention", () => {
     }
   });
 
+  for (const wait of [1, 2]) {
+    for (const resume of ["auto", "manual"]) {
+      for (const change of ["free", "full", "recreate", "after save", "pause"]) {
+        it(`binds live capacity retry — ${wait} — ${resume} — ${change}`, async () => {
+          const dispatcher = dispatcherForRecovery({ maxConcurrentSessions: 1, interactiveReservedSessions: 0 });
+          const original = getOrCreateSession(SESSION_KEY, "main", stateDir!, { name: "main" });
+          const launch = spyOn(launcher, "startRuntimeSession").mockResolvedValue();
+          spyOn(modelBrokerPlanning, "planRuntimeModelBrokerRoute").mockResolvedValue(undefined);
+          const msg = {
+            info: { streamSequence: 19 },
+            ack: mock(() => {}),
+            nak: mock(() => {}),
+            working: mock(() => {}),
+          };
+          const input = { prompt: "only for original" };
+          const sub = new RuntimePromptSubscription({
+            isRunning: () => true,
+            canAcceptPrompt: () => true,
+            getStreamingSessionCount: () => dispatcher.streamingSessions.size,
+            markConsumerReady: () => {},
+            startCapacityRetryDelaysMs: [1, 1],
+            handlePrompt: (name, prompt, receipt, supplement, defer) =>
+              dispatcher.handlePrompt(name, { ...prompt, _workReceipt: receipt }, supplement, defer),
+          });
+          const send = async () => {
+            sub["schedulePromptDispatch"]("main", input, msg as never);
+            await sub["sessionDispatchTails"].get("main");
+          };
+          const move = () => {
+            if (change === "recreate") {
+              expect(deleteSession(SESSION_KEY)).toBeTrue();
+              getOrCreateSession(SESSION_KEY, "main", stateDir!, { name: "main" });
+              return;
+            }
+            renameSessionName(SESSION_KEY, "moved");
+            getOrCreateSession("agent:main:replacement", "main", stateDir!, { name: "main" });
+          };
+          const retries: number[] = [];
+          spyOn(nats, "emit").mockImplementation(async (_topic: string, data: Record<string, unknown>) => {
+            if (data.type !== "dispatch.start_retry") return;
+            retries.push(Number(data.attempt));
+            if (data.attempt !== wait || change === "after save") return;
+            move();
+            if (change === "free") dispatcher.streamingSessions.clear();
+            if (change === "pause") applyWorkControl("agent:main:replacement", "owner", "p", "!pause");
+          });
+          try {
+            dispatcher.streamingSessions.set("busy", {
+              turnActive: true,
+              pendingMessages: [],
+              lastActivity: Date.now(),
+              agentId: "main",
+              queryHandle: { provider: "codex" },
+            } as unknown as RuntimeHostStreamingSession);
+            await send();
+            expect(retries).toContain(wait);
+            if (change === "after save") move();
+            expect(launch).not.toHaveBeenCalled();
+            const items = listLocalInboxItems().filter((i) => i.sourceType === "runtime_start_rejected");
+            expect(items).toHaveLength(1);
+            const item = items[0]!;
+            expect(item.metadata.sessionKey).toBe(SESSION_KEY);
+            expect(item.metadata.sessionCreatedAt).toBe(original.createdAt);
+            expect(msg.ack).toHaveBeenCalledTimes(1);
+            dispatcher.streamingSessions.clear();
+            await send();
+            expect(msg.ack).toHaveBeenCalledTimes(2);
+            expect(launch).not.toHaveBeenCalled();
+            if (resume === "manual") {
+              const { SessionRetainedCommands } = await import("../cli/commands/sessions-retained.js");
+              const { runWithContext } = await import("../cli/context.js");
+              const publishSessionPrompt = mock(async () => {});
+              const cmd = new SessionRetainedCommands({ publishSessionPrompt });
+              const result = await runWithContext({}, () => cmd.resume(item.id, true, true, true)).catch((e) => e.code);
+              if (change === "recreate") expect(result).toBe("RETAINED_START_INVALID");
+              else expect(result).toMatchObject({ ok: true, sessionName: "moved" });
+              expect(publishSessionPrompt).not.toHaveBeenCalled();
+            }
+            for (let i = 0; i < 2; i++) {
+              await sub.resumeRetainedStarts();
+              await sub["drainReleased"]();
+            }
+            await send();
+            expect(launch.mock.calls.map(([opts]) => opts.sessionName)).toEqual(change === "recreate" ? [] : ["moved"]);
+            if (change !== "recreate") expect(launch.mock.calls[0]![0].prompt.prompt).toContain(input.prompt);
+          } finally {
+            dispatcher.streamingSessions.clear();
+            dispatcher.shutdownAll();
+          }
+        });
+      }
+    }
+  }
+
   for (const owner of ["timer", "release", "inbox", "manual", "preset", "ordinary inbox", "ordinary manual"]) {
     it(`keeps the recovered target through broker planning — ${owner}`, async () => {
       const dispatcher = dispatcherForRecovery();
@@ -5292,6 +5386,32 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         writeFileSync(testFile, await Bun.file(import.meta.path).text());
         return testFile;
       };
+      const intakeDir = mkdtempSync(join(import.meta.dir, "../../recovery-intake-"));
+      try {
+        const historical = await historicalSuite(intakeDir, "33efec70ddcb77b069c716486c0d531a971d0417");
+        const cli = "src/cli/commands/sessions-retained.test.ts";
+        const currentCli = join(import.meta.dir, "../..", cli);
+        const oldCli = join(intakeDir, cli);
+        writeFileSync(oldCli, await Bun.file(currentCli).text());
+        for (const status of ["open", "seen"]) {
+          const filter = "isolates pre-upgrade refusals without identity — " + status;
+          const label = "B8-33efec7-" + status;
+          check(intakeDir, oldCli, label, filter, "toHaveBeenCalled", false);
+          check(intakeDir, currentCli, label, filter, "", true);
+        }
+        for (const wait of [1, 2]) {
+          for (const resume of ["auto", "manual"]) {
+            for (const change of ["free", "full", "recreate", "pause"]) {
+              const filter = "binds live capacity retry — " + [wait, resume, change].join(" — ");
+              const label = ["B9-33efec7", wait, resume, change].join("-");
+              check(intakeDir, historical, label, filter, "error: expect(", false);
+              check(intakeDir, import.meta.path, label, filter, "", true);
+            }
+          }
+        }
+      } finally {
+        rmSync(intakeDir, { recursive: true, force: true });
+      }
       const beforeBrokerFix = "eff6b08400a5384e7920c9c790b9199836396c3f";
       const brokerDir = mkdtempSync(join(import.meta.dir, "../../recovery-broker-"));
       try {
@@ -5400,7 +5520,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         "ordinary-auto",
         "start-admission-inbox",
         "...(target ? { sessionCreatedAt: target.createdAt } : {}),",
-        "",
+        "...(target ? { coldStart: true } : {}),",
         "through broker planning — ordinary inbox",
         "toHaveBeenCalled",
       ],
@@ -5408,7 +5528,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         "ordinary-manual",
         "start-admission-inbox",
         "...(target ? { sessionCreatedAt: target.createdAt } : {}),",
-        "",
+        "...(target ? { coldStart: true } : {}),",
         "through broker planning — ordinary manual",
         "toHaveBeenCalled",
       ],

@@ -13,7 +13,7 @@ import { resolveRuntimePendingStartTimeoutMs } from "./session-pool.js";
 import { RETAINED_START_FENCE } from "./start-admission-resume.js";
 import { RETAINED_REQUEST_TTL_MS } from "./retained-request-expiry.js";
 import { resolveRuntimeTurnOrigin } from "./turn-origin.js";
-import { getSessionByName } from "../router/sessions.js";
+import { getSession, getSessionByName } from "../router/sessions.js";
 import type { RuntimeLaunchPrompt } from "./message-types.js";
 import type { RuntimeStartCapacitySnapshot } from "./start-admission.js";
 
@@ -53,21 +53,34 @@ export function findRejectedRuntimeStart(key: string) {
   return findLocalInboxItemByDedupeKey(key);
 }
 
+// Capture before yielding to the session lane. A missing row is an explicit
+// cold start, distinct from older receipts which never recorded this fact.
+export function captureStartTarget(name: string) {
+  const session = getSessionByName(name) ?? getSession(name);
+  return session ? { sessionKey: session.sessionKey, createdAt: session.createdAt, agentId: session.agentId } : null;
+}
+
 /** Failure propagates: the caller must not ACK unless the full envelope is durable. */
 export function preserveRejectedRuntimeStart(input: {
   key: string;
   sessionName: string;
   prompt: RuntimeLaunchPrompt;
   capacity?: RuntimeStartCapacitySnapshot;
+  intakeTarget?: ReturnType<typeof captureStartTarget>;
   debounceTarget?: { sessionKey: string; createdAt: number };
   waitingForBootstrap?: string;
   bootstrapTransfer?: { receipt: string; since: number; forcedTransferAt?: number };
 }) {
   const existing = findRejectedRuntimeStart(input.key);
   if (existing) return { item: existing, created: false };
-  const session = getSessionByName(input.sessionName);
-  // First instructions and supplements use the bootstrap receipt and transfer protocol.
-  const target = input.debounceTarget ?? (input.waitingForBootstrap || isBootstrap(input.prompt) ? undefined : session);
+  const bootstrap = input.waitingForBootstrap || isBootstrap(input.prompt);
+  const session =
+    input.intakeTarget !== undefined
+      ? input.intakeTarget
+      : input.debounceTarget
+        ? getSession(input.debounceTarget.sessionKey)
+        : captureStartTarget(input.sessionName);
+  const target = input.debounceTarget ?? (bootstrap ? undefined : session);
   const save = input.debounceTarget ? upsertLocalInboxItemInTransaction : upsertLocalInboxItem;
   return save({
     sourceDomain: "system",
@@ -86,6 +99,7 @@ export function preserveRejectedRuntimeStart(input: {
     metadata: {
       sessionKey: target?.sessionKey ?? session?.sessionKey ?? input.sessionName,
       ...(target ? { sessionCreatedAt: target.createdAt } : {}),
+      ...(target === null ? { coldStart: true } : {}),
       sessionName: input.sessionName,
       prompt: input.prompt,
       ...(input.capacity ? { capacity: input.capacity } : {}),

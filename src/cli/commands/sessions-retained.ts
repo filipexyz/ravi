@@ -15,6 +15,7 @@ import {
   classifyRetainedStart,
   isRetainedStartClaimed,
   listRetainedStarts,
+  needsIdentityReview,
   resolveRetainedStartTarget,
 } from "../../runtime/start-admission-resume.js";
 
@@ -94,7 +95,9 @@ function describe(item: ReturnType<typeof listRetainedStarts>[number], now: numb
     ageMinutes: Math.round((now - decision.occurredAt) / 60_000),
     // A claimed item may already have reached the provider; it is listed but never run again.
     plan: item.status === "assigned" || isRetainedStartClaimed(item.id) ? ("claimed" as const) : decision.outcome,
-    preview: prompt.replace(/\s+/g, " ").slice(0, 120),
+    preview:
+      (needsIdentityReview(item) ? "[Verify original session before resubmitting] " : "") +
+      prompt.replace(/\s+/g, " ").slice(0, 120),
   };
 }
 
@@ -177,6 +180,15 @@ export class SessionRetainedCommands {
       refuse(
         "RETAINED_START_NOT_FOUND",
         `No saved capacity refusal with id ${itemId}.`,
+        itemId,
+        asJson,
+        "ravi sessions retained list",
+      );
+    }
+    if (needsIdentityReview(item)) {
+      refuse(
+        "RETAINED_START_UNVERIFIED",
+        "The original session cannot be verified. Check the saved request and destination before submitting a new request. Archive the old receipt after review.",
         itemId,
         asJson,
         "ravi sessions retained list",

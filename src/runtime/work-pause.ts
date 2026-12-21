@@ -4,7 +4,7 @@ import { RecoveryTargetChanged, RuntimeStartCapacityError } from "./start-admiss
 import { getDb, dbListWorkSessionTree } from "../router/router-db.js";
 import { classifyTurnProvenance } from "./turn-provenance.js";
 import type { RuntimeUserMessage } from "./host-session.js";
-import type { RuntimeLaunchPrompt } from "./message-types.js";
+import { recoveryTarget, type RuntimeLaunchPrompt } from "./message-types.js";
 
 type Pause = { surface?: string; id: string; root: string; owner: string; since: number; scope: "all" | "here" };
 type Result = { id?: string; reply: string; stopped?: string[]; resumed?: boolean };
@@ -245,6 +245,8 @@ export function holdPausedInput(
   prompt: RuntimeLaunchPrompt,
   opts: { receipt?: string; attempted?: boolean; admitted?: boolean } = {},
 ): boolean {
+  const target = prompt[recoveryTarget];
+  if (target && key !== target.sessionKey) throw new RecoveryTargetChanged();
   const pause = blockingPause(key, prompt);
   if (!pause) return false;
   storeInput(key, prompt, pause.id, opts);
@@ -293,7 +295,7 @@ function storeInput(
       .digest("hex");
   getDb()
     .query(`INSERT OR IGNORE INTO work_pause_inputs(receipt,pause_id,session_key,payload,state,admitted,session_created_at)
-    VALUES(?,?,?,?,?,?,(SELECT created_at FROM sessions WHERE session_key=?))`)
+    VALUES(?,?,?,?,?,?,coalesce(?,(SELECT created_at FROM sessions WHERE session_key=?)))`)
     .run(
       receipt,
       pauseId,
@@ -301,6 +303,7 @@ function storeInput(
       payload,
       opts.attempted || (pauseId !== null && notice) ? "recorded" : "waiting",
       opts.admitted ? 1 : 0,
+      prompt[recoveryTarget]?.createdAt ?? null,
       key,
     );
 }

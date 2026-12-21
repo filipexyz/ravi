@@ -20,12 +20,23 @@ export function ownsWaitingDebounce(receipt: string, name: string): boolean {
 
 // The producer envelope is untrusted. Always release with admitted=0 through dispatcher.handlePrompt.
 export function stageDebounce(sessionKey: string, receipt: string, prompt: RuntimeLaunchPrompt) {
+  const expected = prompt[recoveryTarget];
   const target = getDb()
     .query(`INSERT INTO runtime_debounce_inputs
     (receipt,session_key,session_created_at,payload,state,updated_at)
     SELECT ?,session_key,created_at,?,'waiting',? FROM sessions WHERE session_key=?
+      AND (? IS NULL OR (session_key=? AND created_at=?))
     RETURNING session_key AS sessionKey,session_created_at AS createdAt`)
-    .get(receipt, JSON.stringify(prompt), Date.now(), sessionKey) as { sessionKey: string; createdAt: number } | null;
+    .get(
+      receipt,
+      JSON.stringify(prompt),
+      Date.now(),
+      sessionKey,
+      expected?.sessionKey ?? null,
+      expected?.sessionKey ?? null,
+      expected?.createdAt ?? null,
+    ) as { sessionKey: string; createdAt: number } | null;
+  if (!target && expected) throw new RecoveryTargetChanged();
   if (!target) throw new Error("Debounce needs a persisted session");
   return target;
 }

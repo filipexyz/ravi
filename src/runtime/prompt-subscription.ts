@@ -5,6 +5,7 @@ import { dbGetDaemonRestartPendingMessages } from "../router/router-db.js";
 import type { RuntimeUserMessage } from "./host-session.js";
 import { getSessionByName } from "../router/sessions.js";
 import {
+  captureStartTarget,
   findRejectedRuntimeStart,
   retainedBootstrap,
   firstBootstrapDependent,
@@ -13,8 +14,9 @@ import {
   preserveRejectedRuntimeStart,
   runtimeStartReceiptKey,
 } from "./start-admission-inbox.js";
-import { RuntimePlanningFailure, RuntimeStartCapacityError } from "./start-admission.js";
+import { RecoveryTargetChanged, RuntimePlanningFailure, RuntimeStartCapacityError } from "./start-admission.js";
 import {
+  assertRecoveryTarget,
   attachDebounceNote,
   holdDebounceBatch,
   debounceRecorded,
@@ -450,6 +452,7 @@ export class RuntimePromptSubscription {
   }
 
   private schedulePromptDispatch(sessionName: string, prompt: RuntimeLaunchPrompt, msg: JsMsg): void {
+    const intake = captureStartTarget(sessionName);
     // Capture once per delivery. Admission can replace the prompt before a refusal.
     const provenance = classifyTurnProvenance({ prompt });
     const presence = promptPresence(prompt, provenance.background);
@@ -476,7 +479,7 @@ export class RuntimePromptSubscription {
           return;
         }
         this.awaitingDispatch.delete(msg);
-        await this.dispatchPrompt(sessionName, prompt, msg, presence);
+        await this.dispatchPrompt(sessionName, prompt, msg, presence, intake);
       })
       .catch(async (error) => {
         this.awaitingDispatch.delete(msg);
@@ -666,6 +669,7 @@ export class RuntimePromptSubscription {
     batchReceipts?: string[],
   ): Promise<void> {
     const hold = () => {
+      assertRecoveryTarget(prompt, sessionName);
       const transfer = () => holdPausedInput(sessionKeyForWork(sessionName), prompt, { admitted: true, receipt });
       return batchReceipts ? holdDebounceBatch(batchReceipts, sessionName, transfer) : transfer();
     };
@@ -723,6 +727,7 @@ export class RuntimePromptSubscription {
     prompt: RuntimeLaunchPrompt,
     msg: JsMsg,
     presence = promptPresence(prompt),
+    intake = captureStartTarget(sessionName),
   ): Promise<void> {
     const info = msg.info;
     const key = runtimeStartReceiptKey(
@@ -747,6 +752,17 @@ export class RuntimePromptSubscription {
         retainedBy: "inbox",
       });
       return;
+    }
+    // The host owns the binding. Never accept a generation from the transport.
+    const ordinary = !isBootstrap(prompt) && !prompt._decisionDeliveryId;
+    if (ordinary && intake) {
+      prompt = { ...prompt, [recoveryTarget]: intake };
+      try {
+        assertRecoveryTarget(prompt, sessionName);
+      } catch (error) {
+        if (!(error instanceof RecoveryTargetChanged)) throw error;
+        return this.rejectPrompt(sessionName, prompt, msg, key, error, presence, false, intake);
+      }
     }
     // A later delivery may find a free slot before the periodic resume pass. Save it
     // behind the original bootstrap instead of letting it supersede the very first turn.
@@ -935,14 +951,16 @@ export class RuntimePromptSubscription {
           },
         };
       };
-      await this.admitAndRun(sessionName, prompt, (accepted) =>
-        this.handlePromptWithCapacityRetry(sessionName, accepted, presence, key, () =>
-          this.options.handlePrompt(sessionName, accepted, key, undefined, defer),
-        ),
-      );
+      await this.admitAndRun(sessionName, prompt, (accepted) => {
+        if (ordinary && intake) accepted = { ...accepted, [recoveryTarget]: intake };
+        return this.handlePromptWithCapacityRetry(sessionName, accepted, presence, key, () => {
+          assertRecoveryTarget(accepted, sessionName);
+          return this.options.handlePrompt(sessionName, accepted, key, undefined, defer);
+        });
+      });
       if (!deferred) this.acceptPrompt(sessionName, msg);
     } catch (error) {
-      await this.rejectPrompt(sessionName, prompt, msg, key, error, presence);
+      await this.rejectPrompt(sessionName, prompt, msg, key, error, presence, false, ordinary ? intake : undefined);
     }
   }
 
@@ -954,7 +972,17 @@ export class RuntimePromptSubscription {
     error: unknown,
     presence: PromptPresence,
     deferred = false,
+    intakeTarget?: ReturnType<typeof captureStartTarget>,
   ): Promise<void> {
+    if (!deferred && error instanceof RecoveryTargetChanged && intakeTarget) {
+      const { item } = preserveRejectedRuntimeStart({ key, sessionName, prompt, intakeTarget });
+      msg.ack();
+      await this.emitAdmissionRejected(sessionName, presence, "retained_in_inbox", {
+        receipt: item.id,
+        retainedBy: "inbox",
+      });
+      return;
+    }
     if (error instanceof RuntimeStartCapacityError) {
       if (prompt._decisionDeliveryId) {
         // Decisions already own a durable, idempotent answer and retry scheduler.
@@ -968,7 +996,7 @@ export class RuntimePromptSubscription {
         });
         return;
       }
-      const input = { key, sessionName, prompt, capacity: error.capacity };
+      const input = { key, sessionName, prompt, capacity: error.capacity, intakeTarget };
       const saved = deferred
         ? transferDebounceToInbox(key, sessionName, (debounceTarget) =>
             preserveRejectedRuntimeStart({ ...input, debounceTarget }),
