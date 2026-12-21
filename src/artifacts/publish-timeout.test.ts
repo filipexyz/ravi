@@ -327,6 +327,41 @@ describe("pages ship: cancel and real outage stay distinct from the local deadli
     expect(error).toMatchObject({ code: "SERVER_UNAVAILABLE" });
   });
 
+  it("a login exchange that times out stays retryable: repeating it is part of its contract", async () => {
+    // A Console that answers after the 50 ms wait: the wait ends first, whatever the answer would have been.
+    const slow = serve({
+      port: 0,
+      fetch: () => new Promise<Response>((resolve) => setTimeout(() => resolve(new Response("{}")), 400)),
+    });
+    try {
+      const slowClient = new ConsoleApiClient({
+        consoleUrl: `http://127.0.0.1:${slow.port}`,
+        timeoutMs: 50,
+        actorContact: () => null,
+      });
+
+      const exchange = await slowClient.exchange({} as never).then(
+        () => null,
+        (e: unknown) => e,
+      );
+      const refresh = await slowClient.refresh({} as never).then(
+        () => null,
+        (e: unknown) => e,
+      );
+      const logout = await slowClient.logout({} as never, "access-secret").then(
+        () => null,
+        (e: unknown) => e,
+      );
+
+      expect(exchange).toMatchObject({ code: "CONSOLE_REQUEST_TIMEOUT", mayHaveRun: true, retryable: true });
+      expect(refresh).toMatchObject({ code: "CONSOLE_REQUEST_TIMEOUT", mayHaveRun: true, retryable: true });
+      // No retry contract: a change that stopped waiting is not repeated blindly.
+      expect(logout).toMatchObject({ code: "CONSOLE_REQUEST_TIMEOUT", mayHaveRun: true, retryable: false });
+    } finally {
+      await slow.stop(true);
+    }
+  });
+
   it("a read that times out says nothing ran and may be repeated", async () => {
     console_.delayMs.me = 500;
     const { deps: d } = deps();

@@ -199,7 +199,15 @@ export class ConsoleRequestInterruptedError extends CloudAuthError {
 
   constructor(
     reason: "timeout" | "cancelled",
-    input: { method: string; timeoutMs?: number; cause?: unknown; mayHaveRun?: boolean; beforeSend?: boolean },
+    input: {
+      method: string;
+      timeoutMs?: number;
+      cause?: unknown;
+      mayHaveRun?: boolean;
+      beforeSend?: boolean;
+      /** Repeating the request is part of its contract (the login exchange reuses its token), so it stays retryable. */
+      repeatable?: boolean;
+    },
   ) {
     const method = /^[A-Z]{3,7}$/.test(input.method.toUpperCase()) ? input.method.toUpperCase() : "REQUEST";
     const mayHaveRun = input.mayHaveRun ?? !isReadMethod(method);
@@ -212,7 +220,7 @@ export class ConsoleRequestInterruptedError extends CloudAuthError {
           : `The ${method} request to the Console was cancelled before it answered.`,
       {
         cause: input.cause,
-        retryable: !mayHaveRun,
+        retryable: !mayHaveRun || input.repeatable === true,
       },
     );
     this.name = "ConsoleRequestInterruptedError";
@@ -291,7 +299,7 @@ export function cloudAuthErrorFromUnknown(error: unknown): CloudAuthError {
 export function classifyConsoleNetworkError(
   error: unknown,
   isolation: Pick<ExecutionPlaneSnapshot, "plane"> = { plane: "host" },
-  request: { method?: string } = {},
+  request: { method?: string; repeatable?: boolean } = {},
 ): CloudAuthError {
   if (isCloudAuthError(error)) return error;
   // This process stopped waiting: not "the Console is down". The deadline wins over the isolation check, which only
@@ -301,10 +309,15 @@ export function classifyConsoleNetworkError(
       method: request.method ?? "GET",
       timeoutMs: error.timeoutMs,
       cause: error,
+      repeatable: request.repeatable,
     });
   }
   if (isCallerAbort(error)) {
-    return new ConsoleRequestInterruptedError("cancelled", { method: request.method ?? "GET", cause: error });
+    return new ConsoleRequestInterruptedError("cancelled", {
+      method: request.method ?? "GET",
+      cause: error,
+      repeatable: request.repeatable,
+    });
   }
   if (isolation.plane === "provider-sandbox" && isNetworkIsolationError(error)) {
     return new CloudAuthError(

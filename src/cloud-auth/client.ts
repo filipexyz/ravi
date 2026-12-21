@@ -45,6 +45,8 @@ export interface ConsoleRequestLimits {
   timeoutMs?: number;
   /** The caller's cancel: it ends the wait as `CONSOLE_REQUEST_CANCELLED`, not as a timeout or an outage. */
   signal?: AbortSignal;
+  /** Repeating this request is safe by its own contract (the login exchange and refresh): a timeout stays retryable. */
+  repeatable?: boolean;
 }
 
 /** Same name as `ACTOR_CONTACT_HEADER` in `turn-actor.ts`, kept here so this module never loads it eagerly. */
@@ -141,12 +143,30 @@ export class ConsoleApiClient {
   }
 
   async exchange(input: CredentialExchangeInput): Promise<CloudCredentials> {
-    const response = await this.requestJson<unknown>("POST", "/api/cli/auth/exchange", input);
+    const response = await this.requestJson<unknown>(
+      "POST",
+      "/api/cli/auth/exchange",
+      input,
+      undefined,
+      {},
+      {
+        repeatable: true,
+      },
+    );
     return credentialsFromConsoleResponse(response, this.consoleUrl, input.installationId);
   }
 
   async refresh(input: CredentialRefreshInput, previous?: CloudCredentials | null): Promise<CloudCredentials> {
-    const response = await this.requestJson<unknown>("POST", "/api/cli/auth/refresh", input);
+    const response = await this.requestJson<unknown>(
+      "POST",
+      "/api/cli/auth/refresh",
+      input,
+      undefined,
+      {},
+      {
+        repeatable: true,
+      },
+    );
     return credentialsFromConsoleResponse(response, this.consoleUrl, input.installationId, previous);
   }
 
@@ -360,7 +380,7 @@ export class ConsoleApiClient {
         limits.timeoutMs,
       );
     } catch (error) {
-      throw classifyConsoleNetworkError(error, inspectExecutionPlane(), { method });
+      throw classifyConsoleNetworkError(error, inspectExecutionPlane(), { method, repeatable: limits.repeatable });
     }
 
     if (response.status === 402) throw await consolePaymentRequiredError(response);
