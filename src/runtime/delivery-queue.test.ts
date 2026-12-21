@@ -3010,6 +3010,40 @@ describe("runtime delivery queue", () => {
       },
     );
 
+    it("CR 5005092572: the turn counts as replayed when only an older folded input goes back", async () => {
+      const {
+        countSilentTurnReplays,
+        currentTurnInputIds,
+        stashPendingRuntimeMessages: stashMessages,
+      } = await import("./host-session.js");
+      const old = { ...createQueuedRuntimeUserMessage({ prompt: "A" }), silentTurnReplays: 1 };
+      const fresh = createQueuedRuntimeUserMessage({ prompt: "C" });
+      const carrier: RuntimeUserMessage = {
+        ...fresh,
+        foldedFrom: [old, { ...fresh, foldedPendingIds: undefined }],
+        foldedPendingIds: [old.pendingId!],
+      };
+      const session = makeStreamingSession({ pendingMessages: [carrier], currentTurnPendingIds: [fresh.pendingId!] });
+      expect([...currentTurnInputIds(session)].sort()).toEqual([fresh.pendingId!, old.pendingId!].sort());
+      // The watchdog finds the turn's input in the stash by these IDs: the group came back as C alone, still one of them.
+      const stash = new Map<string, RuntimeUserMessage[]>();
+      stashMessages("dev", session, stash, { replaySilentTurn: true });
+      const ids = currentTurnInputIds(session);
+      expect(
+        (stash.get("dev") ?? []).some((message) => message.pendingId !== undefined && ids.has(message.pendingId)),
+      ).toBe(true);
+      // The watchdog never asks for a group whose every input is spent (the budget is the least-replayed input).
+      const spentOnly = {
+        ...carrier,
+        foldedFrom: [old, { ...fresh, silentTurnReplays: 1, foldedPendingIds: undefined }],
+      };
+      expect(
+        countSilentTurnReplays(
+          makeStreamingSession({ pendingMessages: [spentOnly], currentTurnPendingIds: [fresh.pendingId!] }),
+        ),
+      ).toBe(1);
+    });
+
     it("N2 (review 1461553): the replay budget is each input's, and a folded group is as spent as its freshest input", async () => {
       const { countSilentTurnReplays } = await import("./host-session.js");
       const spent = { ...createQueuedRuntimeUserMessage({ prompt: "A" }), silentTurnReplays: 1 };

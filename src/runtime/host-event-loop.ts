@@ -121,6 +121,7 @@ import {
 import {
   LEGACY_RUNTIME_PROVIDER_ID,
   countSilentTurnReplays,
+  currentTurnInputIds,
   getCrashRecoveryReplayablePendingRuntimeMessages,
   getPendingRuntimeTurnSuccessors,
   getRuntimeTurnReplaySafety,
@@ -3297,7 +3298,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
           volatileInputMutated: streaming.currentTurnInputMutated === true,
           priorReplays: countSilentTurnReplays(streaming),
         });
-        const currentTurnIds = new Set(streaming.currentTurnPendingIds ?? []);
+        const currentTurnIds = currentTurnInputIds(streaming);
         const stashedCount = stashOwnedPendingMessages({
           crashRecovery,
           reconcileCurrentTurn,

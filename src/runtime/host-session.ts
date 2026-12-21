@@ -502,6 +502,18 @@ function isCurrentTurnMessage(message: RuntimeUserMessage, currentTurnIds: Reado
 }
 
 /** How many times the current turn's input was already re-run after a silent turn. */
+/** The IDs of every input of the turn in flight: the atoms it was handed, and the inputs folded into them. */
+export function currentTurnInputIds(
+  session: Pick<RuntimeHostStreamingSession, "pendingMessages" | "currentTurnPendingIds">,
+): Set<string> {
+  const ids = new Set(session.currentTurnPendingIds ?? []);
+  for (const message of session.pendingMessages ?? []) {
+    if (message.pendingId && ids.has(message.pendingId))
+      for (const folded of message.foldedPendingIds ?? []) ids.add(folded);
+  }
+  return ids;
+}
+
 export function countSilentTurnReplays(
   session: Pick<RuntimeHostStreamingSession, "pendingMessages" | "currentTurnPendingIds">,
 ): number {
