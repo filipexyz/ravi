@@ -103,4 +103,57 @@ describe("fetchWithTimeout", () => {
     expect(response.headers.get("x-k")).toBe("v");
     expect(await response.text()).toBe("hello");
   });
+
+  function trickleServer(chunks: number, gapMs: number): string {
+    const server = serve({
+      port: 0,
+      fetch() {
+        const encoder = new TextEncoder();
+        return new Response(
+          new ReadableStream({
+            async start(controller) {
+              for (let i = 0; i < chunks; i += 1) {
+                controller.enqueue(encoder.encode(`chunk-${i};`));
+                await new Promise((resolve) => setTimeout(resolve, gapMs));
+              }
+              controller.close();
+            },
+          }),
+        );
+      },
+    });
+    servers.push(server);
+    return `http://127.0.0.1:${server.port}/`;
+  }
+
+  it("a body that keeps arriving but is slower than the deadline in total fails in the default (total) mode", async () => {
+    // 8 chunks, 100 ms apart: ~800 ms in all, against a 300 ms deadline for the whole exchange.
+    const response = await fetchWithTimeout(trickleServer(8, 100), {}, 300);
+
+    const error = await response.text().then(
+      () => null,
+      (e: unknown) => e,
+    );
+
+    expect(isFetchTimeoutError(error)).toBe(true);
+  });
+
+  it("the same body is delivered whole in idle mode (a download that keeps arriving never times out)", async () => {
+    const response = await fetchWithTimeout(trickleServer(8, 100), {}, 300, "idle");
+
+    expect(await response.text()).toBe("chunk-0;chunk-1;chunk-2;chunk-3;chunk-4;chunk-5;chunk-6;chunk-7;");
+  });
+
+  it("a body that stalls ends in idle mode too, one deadline after its last chunk", async () => {
+    const response = await fetchWithTimeout(trickleServer(2, 2_000), {}, 300, "idle");
+    const started = Date.now();
+
+    const error = await response.text().then(
+      () => null,
+      (e: unknown) => e,
+    );
+
+    expect(isFetchTimeoutError(error)).toBe(true);
+    expect(Date.now() - started).toBeLessThan(1_500);
+  });
 });

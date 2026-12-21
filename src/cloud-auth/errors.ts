@@ -194,6 +194,8 @@ export class ConsoleRequestInterruptedError extends CloudAuthError {
   readonly timeoutMs?: number;
   /** Repeating the request is part of its contract (set by the call, never by a response). */
   readonly repeatable: boolean;
+  /** Set when the request renewed the saved login (see `ConsoleRequestLimits.purpose`). */
+  readonly purpose?: "login_refresh";
   /** The request never left this machine (the time budget was already spent), so nothing can have run. */
   readonly beforeSend: boolean;
   /** HTTP method of the request that was interrupted (upper case, no path). */
@@ -211,17 +213,25 @@ export class ConsoleRequestInterruptedError extends CloudAuthError {
       repeatable?: boolean;
       /** A request that only reads, whatever its verb (a query sent as POST): nothing can have run. */
       readOnly?: boolean;
+      /** The request renews the saved login: the command that needed it did not run (see `ConsoleRequestLimits`). */
+      purpose?: "login_refresh";
     },
   ) {
     const method = /^[A-Z]{3,7}$/.test(input.method.toUpperCase()) ? input.method.toUpperCase() : "REQUEST";
-    const mayHaveRun = input.mayHaveRun ?? !(input.readOnly === true || isReadMethod(method));
+    const mayHaveRun =
+      input.mayHaveRun ??
+      (input.purpose === "login_refresh" ? false : !(input.readOnly === true || isReadMethod(method)));
     super(
       reason === "timeout" ? "CONSOLE_REQUEST_TIMEOUT" : "CONSOLE_REQUEST_CANCELLED",
-      input.beforeSend
-        ? `The final ${method} request to the Console was not sent: too little of the time budget was left. Earlier steps of the command (host, upload session, files) may have run.`
-        : reason === "timeout"
-          ? `Console did not answer the ${method} request within ${formatDeadline(input.timeoutMs)}.`
-          : `The ${method} request to the Console was cancelled before it answered.`,
+      input.purpose === "login_refresh"
+        ? reason === "timeout"
+          ? `Console did not answer the login renewal within ${formatDeadline(input.timeoutMs)}.`
+          : "The login renewal was cancelled before the Console answered."
+        : input.beforeSend
+          ? `The final ${method} request to the Console was not sent: too little of the time budget was left. Earlier steps of the command (host, upload session, files) may have run.`
+          : reason === "timeout"
+            ? `Console did not answer the ${method} request within ${formatDeadline(input.timeoutMs)}.`
+            : `The ${method} request to the Console was cancelled before it answered.`,
       {
         cause: input.cause,
         retryable: !mayHaveRun || input.repeatable === true,
@@ -231,6 +241,7 @@ export class ConsoleRequestInterruptedError extends CloudAuthError {
     this.method = method;
     this.beforeSend = input.beforeSend === true;
     this.repeatable = input.repeatable === true;
+    this.purpose = input.purpose;
     this.mayHaveRun = mayHaveRun;
     if (input.timeoutMs !== undefined) this.timeoutMs = input.timeoutMs;
   }
@@ -304,7 +315,7 @@ export function cloudAuthErrorFromUnknown(error: unknown): CloudAuthError {
 export function classifyConsoleNetworkError(
   error: unknown,
   isolation: Pick<ExecutionPlaneSnapshot, "plane"> = { plane: "host" },
-  request: { method?: string; repeatable?: boolean; readOnly?: boolean } = {},
+  request: { method?: string; repeatable?: boolean; readOnly?: boolean; purpose?: "login_refresh" } = {},
 ): CloudAuthError {
   if (isCloudAuthError(error)) return error;
   if (
@@ -326,6 +337,7 @@ export function classifyConsoleNetworkError(
       cause: error,
       repeatable: request.repeatable,
       readOnly: request.readOnly,
+      purpose: request.purpose,
     });
   }
   if (isCallerAbort(error)) {
@@ -334,6 +346,7 @@ export function classifyConsoleNetworkError(
       cause: error,
       repeatable: request.repeatable,
       readOnly: request.readOnly,
+      purpose: request.purpose,
     });
   }
   return new CloudAuthError("SERVER_UNAVAILABLE", `Console request failed: ${consoleErrorMessage(error)}`, {

@@ -23,6 +23,12 @@ interface FakeConsole {
   requests: Array<{ path: string; ids: string[] }>;
   /** Ids the Console has stored (once each). */
   stored: Set<string>;
+  /** Refuse every upload with 401 AUTH_EXPIRED (the access token expired), so the client has to renew the login. */
+  expireUploads: boolean;
+  /** How long the login renewal takes to answer. */
+  refreshDelayMs: number;
+  /** Renewals that reached the Console. */
+  refreshes: number;
   stop: () => Promise<void>;
 }
 
@@ -32,12 +38,30 @@ function startFakeConsole(): FakeConsole {
     delayMs: 0,
     requests: [],
     stored: new Set(),
+    expireUploads: false,
+    refreshDelayMs: 0,
+    refreshes: 0,
     stop: async () => {},
   };
   const server = serve({
     port: 0,
     async fetch(request) {
       const path = new URL(request.url).pathname;
+      if (path === "/api/cli/auth/refresh") {
+        fake.refreshes += 1;
+        if (fake.refreshDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, fake.refreshDelayMs));
+        return Response.json({
+          accessToken: "access-2",
+          refreshToken: "refresh-2",
+          accessTokenExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+          refreshTokenExpiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+          installationId: "install_1",
+        });
+      }
+      if (fake.expireUploads && (path === "/api/cli/sync/events" || path === "/api/cli/runtime-traces/events")) {
+        fake.requests.push({ path, ids: [] });
+        return Response.json({ error: { code: "AUTH_EXPIRED", message: "expired" } }, { status: 401 });
+      }
       const body = (await request.json()) as {
         events?: Array<{ eventId: string }>;
         eventId?: string;
@@ -193,5 +217,71 @@ describe("a Console timeout in the automatic outboxes", () => {
     );
 
     expect(error).toMatchObject({ code: "CONSOLE_REQUEST_TIMEOUT", mayHaveRun: true, retryable: false });
+  });
+
+  it("keeps a sync batch failed when the login renewal after a 401 is slow, and does not renew twice in one attempt", async () => {
+    const events = ["a", "b"].map(
+      (entity) =>
+        enqueueSyncEvent({
+          domain: "crm",
+          eventType: "crm.test",
+          entityType: "item",
+          entityId: entity,
+          idempotencyKey: `r-${entity}`,
+          payload: { entity },
+        })!,
+    );
+    fake.expireUploads = true;
+    fake.refreshDelayMs = 500;
+
+    const first = await bridge().push();
+
+    expect(first).toMatchObject({ status: "failed", failed: 2 });
+    for (const event of events) {
+      const record = inspectSyncRecord(event.id)!.record as { status: string; nextAttemptAt: number };
+      expect(record.status).toBe("failed");
+      expect(record.nextAttemptAt).toBeGreaterThan(Date.now());
+    }
+    // One refused upload and one renewal, nothing repeated inside the attempt; the batch never reached storage.
+    expect(fake.requests).toHaveLength(1);
+    expect(fake.refreshes).toBe(1);
+    expect(fake.stored.size).toBe(0);
+
+    fake.expireUploads = false;
+    fake.refreshDelayMs = 0;
+    letBackoffPass();
+    const second = await bridge().push();
+
+    expect(second).toMatchObject({ status: "uploaded", acked: 2, failed: 0 });
+    expect([...fake.stored].sort()).toEqual(events.map((event) => event.eventId).sort());
+  });
+
+  it("keeps a trace export failed when the login renewal after a 401 is slow", async () => {
+    const row = enqueueSyncEvent({
+      domain: "runtime_trace",
+      eventType: "runtime.trace.export",
+      entityType: "trace_batch",
+      entityId: "batch-r",
+      idempotencyKey: "batch-r",
+      payload: { eventId: "trace-batch-r", events: [{ n: 1 }] },
+    })!;
+    fake.expireUploads = true;
+    fake.refreshDelayMs = 500;
+
+    const first = await pushTraceExportBatch({ bridge: bridge(), limit: 1 });
+
+    expect(first).toMatchObject({ status: "failed", attempted: 1, failed: 1 });
+    expect(inspectSyncRecord(row.id)!.record.status).toBe("failed");
+    expect(fake.refreshes).toBe(1);
+    expect(fake.stored.size).toBe(0);
+
+    fake.expireUploads = false;
+    fake.refreshDelayMs = 0;
+    letBackoffPass();
+    const second = await pushTraceExportBatch({ bridge: bridge(), limit: 1 });
+
+    expect(second).toMatchObject({ status: "uploaded", acked: 1, failed: 0 });
+    expect(inspectSyncRecord(row.id)!.record.status).toBe("acked");
+    expect(fake.stored.size).toBe(1);
   });
 });

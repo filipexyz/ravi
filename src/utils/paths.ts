@@ -52,12 +52,14 @@ export class FetchCallerAbortError extends Error {
  * has been read (or discarded), so a response that sends its headers and then stalls ends in a
  * {@link FetchTimeoutError} too, and a caller `signal` ends a body read as well. A caller signal is honored and
  * reaches the caller as an `AbortError` whatever reason it carried (never as a timeout); when both end the wait, the
- * one that came first decides. An already aborted signal sends nothing.
+ * one that came first decides. An already aborted signal sends nothing. With `bodyDeadline: "idle"` (downloads) the wait
+ * for each chunk of the body gets the whole deadline again, instead of the exchange as a whole.
  */
 export async function fetchWithTimeout(
   url: string,
   options: RequestInit = {},
   timeoutMs: number = DEFAULT_FETCH_TIMEOUT_MS,
+  bodyDeadline: "total" | "idle" = "total",
 ): Promise<Response> {
   const callerSignal = options.signal ?? undefined;
   if (callerSignal?.aborted) throw new FetchCallerAbortError({ cause: callerSignal.reason });
@@ -69,13 +71,21 @@ export async function fetchWithTimeout(
     controller.abort(callerSignal?.reason);
   };
   callerSignal?.addEventListener("abort", onCallerAbort, { once: true });
-  const timeoutId = setTimeout(() => {
+  const onTimeout = () => {
     if (endedBy) return;
     endedBy = "timeout";
     controller.abort();
-  }, timeoutMs);
+  };
+  let timeoutId = setTimeout(onTimeout, timeoutMs);
   // A body nobody reads must not keep a short-lived process alive until the deadline.
   (timeoutId as { unref?: () => void }).unref?.();
+  // "idle": the wait for each chunk of the body gets the whole deadline again, so a download that keeps arriving never
+  // times out, while one that stalls does.
+  const rearm = () => {
+    clearTimeout(timeoutId);
+    timeoutId = setTimeout(onTimeout, timeoutMs);
+    (timeoutId as { unref?: () => void }).unref?.();
+  };
   const cleanup = () => {
     clearTimeout(timeoutId);
     callerSignal?.removeEventListener("abort", onCallerAbort);
@@ -102,6 +112,7 @@ export async function fetchWithTimeout(
   const body = new ReadableStream<Uint8Array>({
     async pull(streamController) {
       try {
+        if (bodyDeadline === "idle" && endedBy === null) rearm();
         const { done, value } = await reader.read();
         if (done) {
           cleanup();

@@ -37,7 +37,12 @@ import { readCloudCredentials } from "./storage.js";
 import type { TurnLinkFlow } from "../identity-link/turn-link-copy.js";
 
 /** `timeoutMs` is the deadline of this one call; a fetch without a deadline of its own (a test double) ignores it. */
-type FetchLike = (url: string, init?: RequestInit, timeoutMs?: number) => Promise<Response>;
+type FetchLike = (
+  url: string,
+  init?: RequestInit,
+  timeoutMs?: number,
+  bodyDeadline?: "total" | "idle",
+) => Promise<Response>;
 
 /** Per-call limits of one Console request. Omitted fields keep the client defaults (`timeoutMs`: 30 s, no signal). */
 export interface ConsoleRequestLimits {
@@ -53,6 +58,12 @@ export interface ConsoleRequestLimits {
    * rotated it.
    */
   repeatable?: boolean;
+  /**
+   * What the request is for, when the words of an interruption must say so. `login_refresh`: renewing the saved login
+   * after the Console refused the access token. The command that needed it did not run, so a wait that ended says that
+   * (`mayHaveRun: false`) and what to do about the login; the refresh itself is never repeated by the code.
+   */
+  purpose?: "login_refresh";
 }
 
 /** Same name as `ACTOR_CONTACT_HEADER` in `turn-actor.ts`, kept here so this module never loads it eagerly. */
@@ -98,8 +109,8 @@ export class ConsoleApiClient {
     this.consoleUrl = normalizeConsoleUrl(options.consoleUrl ?? DEFAULT_CONSOLE_URL);
     this.fetchImpl =
       options.fetch ??
-      ((url, init, timeoutMs) => {
-        return fetchWithTimeout(url, init, timeoutMs ?? options.timeoutMs);
+      ((url, init, timeoutMs, bodyDeadline) => {
+        return fetchWithTimeout(url, init, timeoutMs ?? options.timeoutMs, bodyDeadline);
       });
     this.actorContact =
       options.actorContact ??
@@ -163,7 +174,16 @@ export class ConsoleApiClient {
   }
 
   async refresh(input: CredentialRefreshInput, previous?: CloudCredentials | null): Promise<CloudCredentials> {
-    const response = await this.requestJson<unknown>("POST", "/api/cli/auth/refresh", input, undefined, {});
+    const response = await this.requestJson<unknown>(
+      "POST",
+      "/api/cli/auth/refresh",
+      input,
+      undefined,
+      {},
+      {
+        purpose: "login_refresh",
+      },
+    );
     return credentialsFromConsoleResponse(response, this.consoleUrl, input.installationId, previous);
   }
 
@@ -381,6 +401,7 @@ export class ConsoleApiClient {
         method,
         repeatable: limits.repeatable,
         readOnly: limits.readOnly,
+        purpose: limits.purpose,
       });
     }
 
@@ -390,6 +411,7 @@ export class ConsoleApiClient {
       method,
       repeatable: limits.repeatable,
       readOnly: limits.readOnly,
+      purpose: limits.purpose,
     });
     if (!response.ok) {
       const error = mapConsoleError(response.status, payload, response.headers, path);
@@ -413,7 +435,8 @@ export class ConsoleApiClient {
     if (contactId) headers[ACTOR_CONTACT_HEADER] = contactId;
     let response: Response;
     try {
-      response = await this.fetchImpl(`${this.consoleUrl}${path}`, { method: "GET", headers });
+      // A download keeps arriving for as long as it takes: the deadline of the body is per chunk, not for the whole file.
+      response = await this.fetchImpl(`${this.consoleUrl}${path}`, { method: "GET", headers }, undefined, "idle");
     } catch (error) {
       throw classifyConsoleNetworkError(error, inspectExecutionPlane());
     }
@@ -837,7 +860,7 @@ function mapRefreshFailure(error: unknown): CloudAuthError {
 /** Reads a JSON body inside the request's wait: a deadline or a cancel that ends the read is classified like one on the headers. */
 async function readJsonBodyOfRequest(
   response: Response,
-  request: { method: string; repeatable?: boolean; readOnly?: boolean },
+  request: { method: string; repeatable?: boolean; readOnly?: boolean; purpose?: "login_refresh" },
 ): Promise<unknown> {
   try {
     return await readJsonBody(response);

@@ -489,8 +489,22 @@ describe("pages ship: cancel and real outage stay distinct from the local deadli
       );
 
       expect(exchange).toMatchObject({ code: "CONSOLE_REQUEST_TIMEOUT", mayHaveRun: true, retryable: true });
-      // The Console rotates the refresh token on use: one that timed out may have rotated it, so it is not repeatable.
-      expect(refresh).toMatchObject({ code: "CONSOLE_REQUEST_TIMEOUT", mayHaveRun: true, retryable: false });
+      // The refresh is never marked repeatable (the Console rotates the token on use). A timeout of it says the command
+      // that needed the login did not run, so the command may be repeated; the code never repeats the refresh itself.
+      expect(refresh).toMatchObject({
+        code: "CONSOLE_REQUEST_TIMEOUT",
+        purpose: "login_refresh",
+        repeatable: false,
+        mayHaveRun: false,
+        retryable: true,
+      });
+      const refreshEnvelope = cloudErrorToContractError(
+        "pages ship",
+        refresh as ConsoleRequestInterruptedError,
+      ).envelope();
+      expect(String(refreshEnvelope.error.message)).toContain("login renewal");
+      expect(String(refreshEnvelope.error.suggestedAction)).toContain("ravi login");
+      expect(String(refreshEnvelope.error.suggestedAction)).not.toContain("pages published");
       expect(exchange).toMatchObject({ repeatable: true });
       const exchangeEnvelope = cloudErrorToContractError(
         "login",
