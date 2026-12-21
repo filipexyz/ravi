@@ -2699,6 +2699,71 @@ describe("runtime delivery queue", () => {
       }
     });
 
+    it("B1 (review f2d1a135): a watchdog replay folded under a new carrier is judged by its own host mark", async () => {
+      const t = await fixture();
+      try {
+        const w = createQueuedRuntimeUserMessage({ prompt: "restored W" });
+        const session = makeStreamingSession({ pendingMessages: [w] });
+        t.handoff.registerRestartHandoff(session.sessionKey, w.pendingId!, "e1");
+        const generator = createRuntimeMessageGenerator({ sessionName: "dev", session, stashedMessages: new Map() });
+        await generator.next();
+        // The provider took the turn (the epoch is settled) and then went silent: the watchdog stashes a replay.
+        t.handoff.acknowledgeRestartHandoffs(session);
+        finish(session);
+        const replay = { ...copy(w), silentTurnReplays: 1 };
+        expect((await arriveLater(session, generator, replay)).value?.message.content).toBe("restored W");
+        // Before the replayed turn has an event, a compatible message interrupts and carries the replay forward.
+        const delivered = copy(session.pendingMessages.find((message) => message.pendingId === w.pendingId) ?? replay);
+        const s = createQueuedRuntimeUserMessage(channelPrompt("S arrives", "turn-s"));
+        const carrier: RuntimeUserMessage = {
+          ...copy(s),
+          message: { ...s.message, content: "restored W\n\nS arrives" },
+          foldedFrom: [delivered, copy(s)],
+        };
+        finish(session);
+        const again = await arriveLater(session, generator, carrier);
+        expect(again.value?.message.content).toContain("restored W");
+        expect(again.value?.message.content).toContain("S arrives");
+        session.done = true;
+      } finally {
+        await cleanupIsolatedRaviState(t.state);
+      }
+    });
+
+    it("N1 (review f2d1a135): a folded part is judged for the epoch of its carrier, not the one it was saved with", async () => {
+      const t = await fixture();
+      try {
+        const a = createQueuedRuntimeUserMessage(channelPrompt("A old epoch", "turn-oa"));
+        const b = createQueuedRuntimeUserMessage(channelPrompt("B old epoch", "turn-ob"));
+        const first = makeStreamingSession({ pendingMessages: [a] });
+        t.handoff.registerRestartHandoff(first.sessionKey, a.pendingId!, "e1");
+        const g1 = createRuntimeMessageGenerator({ sessionName: "dev", session: first, stashedMessages: new Map() });
+        await g1.next();
+        t.handoff.acknowledgeRestartHandoffs(first);
+        first.done = true;
+        // A later restart restores the same input again, folded with another one, saved under the old epoch.
+        const second = makeStreamingSession({ pendingMessages: [] });
+        for (const message of [a, b]) t.handoff.registerRestartHandoff(second.sessionKey, message.pendingId!, "e2");
+        const carrier: RuntimeUserMessage = {
+          ...copy(a),
+          restartEpoch: "e2",
+          message: { ...a.message, content: "A old epoch\n\nB old epoch" },
+          foldedFrom: [
+            { ...copy(a), restartEpoch: "e1" },
+            { ...copy(b), restartEpoch: "e1" },
+          ],
+        };
+        second.pendingMessages.push(carrier);
+        const g2 = createRuntimeMessageGenerator({ sessionName: "dev", session: second, stashedMessages: new Map() });
+        const out = await g2.next();
+        expect(out.value?.message.content).toContain("A old epoch");
+        expect(out.value?.message.content).toContain("B old epoch");
+        second.done = true;
+      } finally {
+        await cleanupIsolatedRaviState(t.state);
+      }
+    });
+
     it("CR 4996509106: the parts a composed atom gives back are fenced like the carrier when the hook is on", async () => {
       const { fenceRestoredMessages } = await import("./session-dispatcher.js");
       const part = createQueuedRuntimeUserMessage({ prompt: "second of two [app x] typed fence" });

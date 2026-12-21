@@ -1215,10 +1215,15 @@ function isRestartInputTaken(
   carrier?: RuntimeUserMessage,
 ): boolean {
   const marked = carrier ?? message;
+  const carrierIsReplay = retainsAttemptInput(marked) || marked.silentTurnReplays !== undefined;
+  // A part the host itself marked as a replay keeps that mark under a new carrier: it is the same delivery of the
+  // turn that carried it, and the carrier's nonce is not the nonce of that turn.
+  const partIsReplay = carrier !== undefined && message.silentTurnReplays !== undefined;
   const copy = {
-    restartEpoch: message.restartEpoch,
-    replay: retainsAttemptInput(marked) || marked.silentTurnReplays !== undefined,
-    attempt,
+    // The epoch the host restored the carrier for is the one the part is owed in; the part's own is the one saved.
+    restartEpoch: carrier?.restartEpoch ?? message.restartEpoch,
+    replay: carrierIsReplay || partIsReplay,
+    attempt: !carrierIsReplay && partIsReplay ? message.restartAttempt : attempt,
   };
   const ids = restartInputIds(message);
   return ids.length > 0 && ids.every((id) => isRestartHandoffTaken(session.sessionKey, id, copy));
