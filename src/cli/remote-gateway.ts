@@ -374,6 +374,8 @@ export function gatewayRequiredError(
     ...{
       retryable: true,
       transient: true,
+      // The command never left this process: no gateway was reachable, so nothing was sent (not a guess).
+      mayHaveRun: false,
       suggestedAction: `Retry the command; nothing was run. Operator: start the Ravi daemon so its host CLI gateway socket is available, or set ${REMOTE_GATEWAY_URL_ENV}`,
     },
   });

@@ -83,7 +83,7 @@ import {
   type BasesUserRef,
   type BaseView,
 } from "../../bases/schemas.js";
-import { CloudAuthError, isCloudAuthError } from "../../cloud-auth/errors.js";
+import { CloudAuthError, ConsoleRequestInterruptedError, isCloudAuthError } from "../../cloud-auth/errors.js";
 import { readCloudCredentials } from "../../cloud-auth/storage.js";
 import { INBOX_NATS_SUBJECT } from "../../inbox/types.js";
 import { nats } from "../../nats.js";
@@ -3061,6 +3061,24 @@ function normalizeChartBody(input: BasesJsonObject): BasesJsonObject {
 }
 
 export function withImportProgress(error: CloudAuthError, progress: Record<string, unknown>): CloudAuthError {
+  // A wait that ended here is this process's own outcome (the contract reads the class, never a field of a response):
+  // keep the class, with `mayHaveRun`, `retryable` and the words of the interruption, and add only the progress.
+  if (error instanceof ConsoleRequestInterruptedError) {
+    const kept = new ConsoleRequestInterruptedError(
+      error.code === "CONSOLE_REQUEST_TIMEOUT" ? "timeout" : "cancelled",
+      {
+        method: error.method,
+        timeoutMs: error.timeoutMs,
+        cause: error.cause,
+        mayHaveRun: error.mayHaveRun,
+        beforeSend: error.beforeSend,
+        repeatable: error.repeatable,
+        purpose: error.purpose,
+        deferred: error.deferred,
+      },
+    );
+    return Object.assign(kept, { details: { ...(error.details ?? {}), importProgress: progress } });
+  }
   return new CloudAuthError(error.code, error.message, {
     status: error.status,
     issues: error.issues,

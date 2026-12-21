@@ -3,7 +3,8 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ConsoleApiClient } from "../../cloud-auth/client.js";
-import { CloudAuthError } from "../../cloud-auth/errors.js";
+import { CloudAuthError, ConsoleRequestInterruptedError } from "../../cloud-auth/errors.js";
+import { cloudErrorToContractError } from "../cloud-error-contract.js";
 import type { CloudCredentials } from "../../cloud-auth/types.js";
 import type { ContextRecord } from "../../router/router-db.js";
 import { runWithContext } from "../context.js";
@@ -514,6 +515,22 @@ describe("the import progress wrapper keeps what the Console said about the fail
     expect(wrapped.consoleCode).toBe("A_NEW_CONSOLE_CODE");
     expect(wrapped.details?.importProgress).toEqual({ batch: 2 });
     expect(wrapped.status).toBe(422);
+  });
+
+  it("keeps a wait that ended as the interruption it is, with what may have run, and adds the progress", () => {
+    const original = new ConsoleRequestInterruptedError("timeout", { method: "POST", timeoutMs: 30_000 });
+    const wrapped = withImportProgress(original, { batch: 2 });
+    expect(wrapped).toBeInstanceOf(ConsoleRequestInterruptedError);
+    expect((wrapped as ConsoleRequestInterruptedError).mayHaveRun).toBe(true);
+    expect(wrapped.code).toBe("CONSOLE_REQUEST_TIMEOUT");
+    expect(wrapped.retryable).toBe(false);
+    expect(wrapped.details?.importProgress).toEqual({ batch: 2 });
+    // The contract still says transient and may-have-run: the batch carries an idempotency key, but the words are the
+    // interruption's, not the generic ones of a plain Console error.
+    const contract = cloudErrorToContractError("bases rows import", wrapped);
+    expect(contract.details.transient).toBe(true);
+    expect(contract.details.mayHaveRun).toBe(true);
+    expect(contract.details.retryable).toBe(false);
   });
 });
 

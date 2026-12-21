@@ -2814,6 +2814,8 @@ describe("gateway requirement for runtime context keys", () => {
     expect(error.exitCode).toBe(1);
     expect(error.details.retryable).toBe(true);
     expect(error.details.transient).toBe(true);
+    // Nothing was sent: said as a fact, not left absent for the agent's text to guess ("it is not known if it ran").
+    expect(error.details.mayHaveRun).toBe(false);
     expect(error.details.suggestedAction).toStartWith("Retry the command; nothing was run.");
     expect(error.message).not.toContain("rctx_");
   });
