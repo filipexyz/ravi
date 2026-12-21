@@ -330,8 +330,8 @@ afterEach(async () => {
     if (id) dbDeleteAgent(id);
   }
 
-  const activeStateDir = process.env.RAVI_STATE_DIR ?? stateDir;
-  await cleanupIsolatedRaviState(activeStateDir);
+  // Cases may switch to a temporary root. Only the beforeEach fixture owns the lock.
+  await cleanupIsolatedRaviState(stateDir);
   stateDir = null;
   setTaskSessionPromptPublisherForTests();
 
