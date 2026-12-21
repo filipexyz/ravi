@@ -2382,6 +2382,79 @@ describe("runtime delivery queue", () => {
       }
     });
 
+    it("a watchdog replay of an input the provider already took is not vetoed", async () => {
+      const t = await fixture();
+      try {
+        const x = createQueuedRuntimeUserMessage({ prompt: "restored" });
+        const session = makeStreamingSession({ pendingMessages: [x] });
+        t.handoff.registerRestartHandoff(session.sessionKey, x.pendingId!, "e1");
+        const generator = createRuntimeMessageGenerator({ sessionName: "dev", session, stashedMessages: new Map() });
+        await generator.next();
+        t.handoff.acknowledgeRestartHandoffs(session);
+        finish(session);
+        const replay = { ...copy(x), silentTurnReplays: 1 };
+        expect((await arriveLater(session, generator, replay)).value?.message.content).toBe("restored");
+        session.done = true;
+      } finally {
+        await cleanupIsolatedRaviState(t.state);
+      }
+    });
+
+    it("a taken input is dropped before it can be composed with an independent one", async () => {
+      const t = await fixture();
+      try {
+        const taken = createQueuedRuntimeUserMessage(channelPrompt("already out", "turn-x"));
+        const other = createQueuedRuntimeUserMessage(channelPrompt("independent request", "turn-y"));
+        const holder = makeStreamingSession({ pendingMessages: [copy(taken)] });
+        const loser = makeStreamingSession({ pendingMessages: [copy(taken), other] });
+        t.handoff.registerRestartHandoff(holder.sessionKey, taken.pendingId!, "e1");
+        const first = createRuntimeMessageGenerator({
+          sessionName: "dev",
+          session: holder,
+          stashedMessages: new Map(),
+        });
+        await first.next();
+        const second = createRuntimeMessageGenerator({
+          sessionName: "dev",
+          session: loser,
+          stashedMessages: new Map(),
+        });
+        const next = await second.next();
+        expect(next.value?.message.content).toBe("independent request");
+        expect(next.value?.message.content).not.toContain("already out");
+        holder.done = true;
+        loser.done = true;
+      } finally {
+        await cleanupIsolatedRaviState(t.state);
+      }
+    });
+
+    it("keeps the pending IDs when the receipt write is refused, so a later event or the turn end can settle them", async () => {
+      const t = await fixture();
+      try {
+        const { getDb } = await import("../router/router-db.js");
+        const { ensureLocalInboxSchema } = await import("../inbox/local-db.js");
+        ensureLocalInboxSchema();
+        const x = createQueuedRuntimeUserMessage({ prompt: "restored" });
+        const session = makeStreamingSession({ pendingMessages: [x] });
+        t.handoff.registerRestartHandoff(session.sessionKey, x.pendingId!, "e1");
+        const generator = createRuntimeMessageGenerator({ sessionName: "dev", session, stashedMessages: new Map() });
+        await generator.next();
+        getDb().exec(`CREATE TRIGGER refuse_receipt BEFORE INSERT ON inbox_item_events
+          WHEN NEW.event_type = 'bootstrap_restart_yielded' BEGIN SELECT RAISE(ABORT, 'write refused'); END`);
+        t.handoff.acknowledgeRestartHandoffs(session);
+        expect(session.restartReceiptPendingIds).toEqual([x.pendingId]);
+        expect(t.delivered(session.sessionKey, x)).toBe(false);
+        getDb().exec("DROP TRIGGER refuse_receipt");
+        t.handoff.acknowledgeRestartHandoffs(session);
+        expect(session.restartReceiptPendingIds).toBeUndefined();
+        expect(t.delivered(session.sessionKey, x)).toBe(true);
+        session.done = true;
+      } finally {
+        await cleanupIsolatedRaviState(t.state);
+      }
+    });
+
     it("N1: a settle writes the receipt of every epoch that listed the input", async () => {
       const t = await fixture();
       try {

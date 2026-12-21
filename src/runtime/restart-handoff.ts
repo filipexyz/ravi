@@ -95,10 +95,11 @@ export function acknowledgeRestartHandoffs(session: {
 }): void {
   const ids = session.restartReceiptPendingIds;
   if (!ids) return;
-  session.restartReceiptPendingIds = undefined;
   try {
     settleRestartHandoffs(session.sessionKey, ids);
+    session.restartReceiptPendingIds = undefined;
   } catch (error) {
+    // The IDs stay: the next provider event tries again, and the end of the turn still releases the claim.
     log.error("Could not record restart handoff receipts", { sessionKey: session.sessionKey, error });
   }
 }
