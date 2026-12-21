@@ -13,16 +13,17 @@ interface Entry {
   settledEpochs: Set<string>;
   /** The streaming session whose turn holds the input until the provider's first event. */
   claim?: object;
-  /** The delivery ID the held (or last settled) turn gave the input: a replay of that exact attempt carries it. */
-  deliveredAs?: string;
+  /** The attempt nonce the held (or last settled) turn gave the input: a replay of that exact attempt carries it. */
+  attempt?: string;
 }
 
 /** What identifies one copy of an input: the epoch it was restored for, whether the host marked it a replay and
- * the delivery ID it carries. */
+ * the attempt nonce it carries. The nonce is made by the host at each handoff, so a copy that came out of a
+ * snapshot never carries the one of this process, whatever delivery ID it persisted. */
 export interface RestartCopy {
   restartEpoch?: string;
   replay: boolean;
-  clientMessageId?: string;
+  attempt?: string;
 }
 
 const MAX_ENTRIES_PER_SESSION = 2000;
@@ -53,7 +54,7 @@ export function registerRestartHandoff(sessionKey: string, pendingId: string, re
 export function isRestartHandoffTaken(sessionKey: string, pendingId: string | undefined, copy: RestartCopy): boolean {
   const entry = pendingId ? pending.get(sessionKey)?.get(pendingId) : undefined;
   if (!entry) return false;
-  if (copy.replay && copy.clientMessageId !== undefined && copy.clientMessageId === entry.deliveredAs) return false;
+  if (copy.replay && copy.attempt !== undefined && copy.attempt === entry.attempt) return false;
   if (entry.claim !== undefined && !(entry.claim as { done?: boolean }).done) return true;
   return copy.restartEpoch ? entry.settledEpochs.has(copy.restartEpoch) : entry.settledEpochs.size > 0;
 }
@@ -63,14 +64,16 @@ export function claimRestartHandoffs(
   sessionKey: string,
   pendingIds: ReadonlyArray<string | undefined>,
   turn: object,
-  clientMessageId: string,
+  attempt: string,
 ) {
   const session = pending.get(sessionKey);
   for (const id of pendingIds) {
     const entry = id ? session?.get(id) : undefined;
     if (!entry) continue;
+    // A live turn that holds the input keeps it: a second turn that delivers it whole does not take it over.
+    if (entry.claim !== undefined && entry.claim !== turn && !(entry.claim as { done?: boolean }).done) continue;
     entry.claim = turn;
-    entry.deliveredAs = clientMessageId;
+    entry.attempt = attempt;
   }
 }
 

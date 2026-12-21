@@ -104,8 +104,12 @@ export interface RuntimeUserMessage extends RuntimePromptMessage {
   retainsInputCohort?: boolean;
   /** Pending IDs of the inputs folded into this one, so each keeps its own delivery receipt. */
   foldedPendingIds?: string[];
+  /** The inputs this atom was composed from, in order, so one of them can be taken out again later. */
+  foldedFrom?: RuntimeUserMessage[];
   /** The restart epoch this copy was restored for, when it came from a snapshot. */
   restartEpoch?: string;
+  /** Nonce the host gave the handoff that last held this input: a replay of that attempt carries it. */
+  restartAttempt?: string;
 }
 
 export function runtimeTurnAttemptTerminalEventType(

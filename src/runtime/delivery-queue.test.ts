@@ -2466,6 +2466,26 @@ describe("runtime delivery queue", () => {
           "A restored first\n\nB restored second\n\nC new while stopped",
           "D new after",
         ]);
+        // One event per restored ID and epoch, none for C or D, and nothing is left queued.
+        t.handoff.acknowledgeRestartHandoffs(session);
+        const { getDb } = await import("../router/router-db.js");
+        const events = (
+          getDb()
+            .prepare(
+              `SELECT json_extract(e.payload_json, '$.pendingId') AS id, COUNT(*) AS n FROM inbox_item_events e
+               JOIN inbox_items i ON i.id = e.item_id
+               WHERE i.dedupe_key = ? AND e.event_type = 'bootstrap_restart_yielded' GROUP BY 1`,
+            )
+            .all(`restart-input-ledger:${JSON.stringify([session.sessionKey, "e1"])}`) as { id: string; n: number }[]
+        ).sort((x, y) => x.id.localeCompare(y.id));
+        expect(events).toEqual([a.pendingId!, b.pendingId!].sort().map((id) => ({ id, n: 1 })));
+        finish(session);
+        const idle = await Promise.race([
+          generator.next().then(() => "pulled"),
+          new Promise((resolve) => setTimeout(() => resolve("idle"), 300)),
+        ]);
+        expect(idle).toBe("idle");
+        expect(session.pendingMessages).toEqual([]);
         session.done = true;
       } finally {
         await cleanupIsolatedRaviState(t.state);
@@ -2547,6 +2567,171 @@ describe("runtime delivery queue", () => {
         );
         holder.done = true;
         session.done = true;
+      } finally {
+        await cleanupIsolatedRaviState(t.state);
+      }
+    });
+
+    // CR2: S2 composes a group while a winner takes one of its inputs during S2's own preparation. Only the inputs
+    // still owed may reach the provider, once and in order, and nothing the winner delivered goes out again.
+    const composeWhileTaken = async (
+      t: Awaited<ReturnType<typeof fixture>>,
+      order: "A first" | "B first" | "both restored",
+      take: "claimed" | "acknowledged",
+    ) => {
+      const active = createQueuedRuntimeUserMessage(channelPrompt("old active work", "turn-a"));
+      const a = createQueuedRuntimeUserMessage(channelPrompt("A restored", "turn-ra"));
+      const b = createQueuedRuntimeUserMessage(
+        channelPrompt(order === "both restored" ? "B restored" : "B new", "turn-rb"),
+      );
+      const d = createQueuedRuntimeUserMessage(channelPrompt("D new after", "turn-d"));
+      const winner = makeStreamingSession({ pendingMessages: [] });
+      const loser = makeStreamingSession({ pendingMessages: [active] });
+      const restored = order === "both restored" ? [a, b] : [a];
+      for (const message of restored) t.handoff.registerRestartHandoff(loser.sessionKey, message.pendingId!, "e1");
+      const taking = order === "both restored" ? [copy(a), copy(b)] : [copy(a)];
+      let raced = false;
+      const winnerGen = createRuntimeMessageGenerator({
+        sessionName: "dev",
+        session: winner,
+        stashedMessages: new Map(),
+      });
+      const loserGen = createRuntimeMessageGenerator({
+        sessionName: "dev",
+        session: loser,
+        stashedMessages: new Map(),
+        traceTurnStart: async ({ deliverableMessages }) => {
+          if (raced || !deliverableMessages.some((message) => message.message.content.includes("A restored"))) return;
+          raced = true;
+          // The winner takes the input while the loser is still preparing the composed text.
+          winner.pendingMessages.push(...taking);
+          expect((await winnerGen.next()).value?.message.content).toContain("A restored");
+          if (take === "acknowledged") t.handoff.acknowledgeRestartHandoffs(winner);
+          return undefined;
+        },
+      });
+      const pulls: string[] = [];
+      pulls.push((await loserGen.next()).value!.message.content as string);
+      loser.currentTurnProviderAcknowledged = true;
+      loser.pendingMessages.push(...(order === "B first" ? [b, a] : [a, b]), d);
+      finish(loser);
+      // The composed text carries A (and B, the independent D follows on its own turn). Each pull is recorded.
+      for (let i = 0; i < 3 && !loser.done; i++) {
+        const next = await Promise.race([
+          loserGen.next(),
+          new Promise<{ value: undefined }>((resolve) => setTimeout(() => resolve({ value: undefined }), 400)),
+        ]);
+        if (!next.value) break;
+        pulls.push(next.value.message.content as string);
+        t.handoff.acknowledgeRestartHandoffs(loser);
+        finish(loser);
+      }
+      winner.done = true;
+      loser.done = true;
+      return { pulls, a, b };
+    };
+
+    it("CR2: A taken after A+B were composed leaves B once, and A was delivered once", async () => {
+      for (const take of ["claimed", "acknowledged"] as const) {
+        const t = await fixture();
+        try {
+          const { pulls } = await composeWhileTaken(t, "A first", take);
+          // B and D were queued together, so they are composed again without A: one turn, B once, then D.
+          expect(pulls).toHaveLength(2);
+          expect(pulls[1]!.split("\n\n[queued messages]")[0]).toBe("B new\n\nD new after");
+          expect(pulls[1]).not.toContain("A restored");
+        } finally {
+          await cleanupIsolatedRaviState(t.state);
+        }
+      }
+    });
+
+    it("CR2: the same race in the reverse order leaves B once", async () => {
+      for (const take of ["claimed", "acknowledged"] as const) {
+        const t = await fixture();
+        try {
+          const { pulls } = await composeWhileTaken(t, "B first", take);
+          expect(pulls).toHaveLength(2);
+          expect(pulls[1]!.split("\n\n[queued messages]")[0]).toBe("B new\n\nD new after");
+          expect(pulls[1]).not.toContain("A restored");
+        } finally {
+          await cleanupIsolatedRaviState(t.state);
+        }
+      }
+    });
+
+    it("CR2: every input of the group taken by the winner leaves nothing of the group, only D", async () => {
+      for (const take of ["claimed", "acknowledged"] as const) {
+        const t = await fixture();
+        try {
+          const { pulls } = await composeWhileTaken(t, "both restored", take);
+          expect(pulls.slice(1)).toEqual(["D new after"]);
+        } finally {
+          await cleanupIsolatedRaviState(t.state);
+        }
+      }
+    });
+
+    it("N6: two hydrations of a snapshot with a reconciliation replay and its persisted delivery ID: the second is dropped, the replay runs", async () => {
+      const t = await fixture();
+      try {
+        const base = {
+          ...createQueuedRuntimeUserMessage({ prompt: "restored" }),
+          replay: true,
+          clientMessageId: "ravi:persisted",
+        };
+        const first = copy(base);
+        const second = copy(base);
+        const y = createQueuedRuntimeUserMessage({ prompt: "independent" });
+        const session = makeStreamingSession({ pendingMessages: [first] });
+        t.handoff.registerRestartHandoff(session.sessionKey, base.pendingId!, "e1");
+        const generator = createRuntimeMessageGenerator({ sessionName: "dev", session, stashedMessages: new Map() });
+        const out = await generator.next();
+        expect(out.value?.message.content).toBe("restored");
+        // The persisted delivery ID is reused by the replay, but the host's attempt nonce is new in this process.
+        expect(out.value?.clientMessageId).toBe("ravi:persisted");
+        t.handoff.acknowledgeRestartHandoffs(session);
+        expect(t.delivered(session.sessionKey, base)).toBe(true);
+        finish(session);
+        const pullsOfX: string[] = [out.value!.message.content as string];
+        // The second hydration carries the same persisted delivery ID and the replay mark, and is a second copy.
+        const afterSecond = (await arriveLater(session, generator, second, y)).value!.message.content as string;
+        expect(afterSecond).toBe("independent");
+        pullsOfX.push(afterSecond);
+        // The provider took X once, the reason is on the trace and the ledger holds one event for X and E1.
+        expect(pullsOfX.filter((text) => text === "restored")).toHaveLength(1);
+        const dropped = listSessionEventsForTest(session.sessionKey).filter(
+          (event) => event.eventType === "dispatch.restart_input_dropped",
+        );
+        expect(dropped.at(-1)?.payloadJson).toMatchObject({
+          reason: "restart_input_already_delivered",
+          pendingIds: [base.pendingId],
+        });
+        finish(session);
+        // Control: the host's own replay of the delivered attempt, a clone made after the handoff, still runs.
+        expect((await arriveLater(session, generator, copy(first))).value?.message.content).toBe("restored");
+        session.done = true;
+      } finally {
+        await cleanupIsolatedRaviState(t.state);
+      }
+    });
+
+    it("N7: a live turn that holds an input keeps it when another turn delivers it whole", async () => {
+      const t = await fixture();
+      try {
+        const key = "agent:dev:n7";
+        const holder = { done: false };
+        const other = { done: false };
+        const copyOf = (attempt: string) => ({ restartEpoch: "e1", replay: true, attempt });
+        t.handoff.registerRestartHandoff(key, "xx", "e1");
+        t.handoff.claimRestartHandoffs(key, ["xx"], holder, "attempt-holder");
+        t.handoff.claimRestartHandoffs(key, ["xx"], other, "attempt-other");
+        expect(t.handoff.isRestartHandoffTaken(key, "xx", copyOf("attempt-holder"))).toBe(false);
+        expect(t.handoff.isRestartHandoffTaken(key, "xx", copyOf("attempt-other"))).toBe(true);
+        // Once the holder has ended, the next turn that delivers the input takes it.
+        holder.done = true;
+        t.handoff.claimRestartHandoffs(key, ["xx"], other, "attempt-other");
+        expect(t.handoff.isRestartHandoffTaken(key, "xx", copyOf("attempt-other"))).toBe(false);
       } finally {
         await cleanupIsolatedRaviState(t.state);
       }

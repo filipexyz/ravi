@@ -2597,7 +2597,29 @@ export class RuntimeSessionDispatcher {
     const live = this.streamingSessions.get(sessionName);
     let alreadyDelivered = 0;
     const deferred = this.deferredAfterTaskStarts.get(sessionName);
-    const restored = candidates.filter((message) => {
+    // A composed atom whose inputs were partly delivered gives back the ones still owed, each as an input of its own.
+    const restoredInputs = new Set(pendingMessages);
+    const owedCandidates = candidates.flatMap((message) => {
+      const parts =
+        restoredInputs.has(message) && !message.launchPrompt?.[bootstrapBinding] ? message.foldedFrom : undefined;
+      if (!parts?.length) return [message];
+      const delivered = (part: RuntimeUserMessage) =>
+        restartInputIds(part).every((pendingId) =>
+          restartLedgerDelivered({ sessionKey, restartEpoch: restartResume.restartEpoch, pendingId }),
+        );
+      const owed = parts.filter((part) => !delivered(part));
+      if (owed.length === parts.length) return [message];
+      if (!owed.length) {
+        alreadyDelivered++;
+        return [];
+      }
+      return owed.map((part) => {
+        const separate = cloneRuntimeUserMessage(part);
+        restoredInputs.add(separate);
+        return separate;
+      });
+    });
+    const restored = owedCandidates.filter((message) => {
       if (!message.pendingId) return true;
       const sameInput = (other: RuntimeUserMessage) => other.pendingId === message.pendingId;
       // An accepted task wait owns even ordinary successors for this epoch.
@@ -2613,7 +2635,7 @@ export class RuntimeSessionDispatcher {
       const binding = message.launchPrompt?.[bootstrapBinding];
       if (!binding?.dependency) {
         // The wake itself is not a restored input, and a first instruction with its own receipt keeps it.
-        if (binding || !pendingMessages.includes(message)) return true;
+        if (binding || !restoredInputs.has(message)) return true;
         // An ordinary successor has no root of its own, but a redelivered
         // snapshot restores it all the same once it has been drained. Its
         // handoff is recorded per session, epoch and pending ID.
@@ -4854,15 +4876,17 @@ export function appendUniqueRuntimeMessages(
   queued: RuntimeUserMessage[],
   messages: RuntimeUserMessage[],
 ): RuntimeUserMessage[] {
-  // An input folded into a queued atom is queued: its own copy is the same input.
-  const seenPendingIds = new Set(queued.flatMap(restartInputIds));
+  // An input folded into a queued atom is queued: its own copy is the same input. A copy restored for another
+  // restart epoch is another delivery of it and is not the same copy.
+  const key = (id: string, message: RuntimeUserMessage) => `${id}\u0000${message.restartEpoch ?? ""}`;
+  const seen = new Set(queued.flatMap((message) => restartInputIds(message).map((id) => key(id, message))));
   for (const message of messages) {
     const ids = restartInputIds(message);
-    if (ids.length > 0 && ids.every((id) => seenPendingIds.has(id))) {
+    if (ids.length > 0 && ids.every((id) => seen.has(key(id, message)))) {
       continue;
     }
     queued.push(cloneRuntimeUserMessage(message));
-    for (const id of ids) seenPendingIds.add(id);
+    for (const id of ids) seen.add(key(id, message));
   }
   return queued;
 }

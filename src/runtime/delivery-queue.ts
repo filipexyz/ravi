@@ -397,8 +397,11 @@ function mergeRuntimeSteeringCohort(
     .filter((message) => message !== interrupting)
     .flatMap((message) => [message.pendingId, ...(message.foldedPendingIds ?? [])])
     .filter((id): id is string => Boolean(id));
+  // Keep the parts: a composed text cannot be split, but its inputs can be put back one by one.
+  const foldedFrom = cohort.flatMap((message) => message.foldedFrom ?? [{ ...message, foldedPendingIds: undefined }]);
   return {
     ...interrupting,
+    foldedFrom,
     foldedPendingIds: [...new Set([...(interrupting.foldedPendingIds ?? []), ...folded])],
     message: {
       ...interrupting.message,
@@ -1206,25 +1209,55 @@ function findRuntimeTurnSource(deliverable: RuntimeUserMessage[]): RuntimeMessag
 function isRestartInputTaken(
   session: RuntimeHostStreamingSession,
   message: RuntimeUserMessage,
-  clientMessageId = message.clientMessageId,
+  attempt = message.restartAttempt,
 ): boolean {
   const copy = {
     restartEpoch: message.restartEpoch,
     replay: retainsAttemptInput(message) || message.silentTurnReplays !== undefined,
-    clientMessageId,
+    attempt,
   };
   const ids = restartInputIds(message);
   return ids.length > 0 && ids.every((id) => isRestartHandoffTaken(session.sessionKey, id, copy));
+}
+
+/** What a queue holds that must not reach the provider again, by atom: an empty list drops the atom, otherwise the
+ * inputs of a composed atom that are still owed take its place, in order. */
+function reconcileRestartInputs(
+  session: RuntimeHostStreamingSession,
+  atoms: readonly RuntimeUserMessage[],
+  arrivedAs?: ReadonlyMap<RuntimeUserMessage, string | undefined>,
+): Map<RuntimeUserMessage, RuntimeUserMessage[]> {
+  const replacements = new Map<RuntimeUserMessage, RuntimeUserMessage[]>();
+  for (const atom of atoms) {
+    const parts = atom.foldedFrom;
+    if (!parts?.length) {
+      if (isRestartInputTaken(session, atom, arrivedAs?.get(atom))) replacements.set(atom, []);
+      continue;
+    }
+    const owed = parts.filter((part) => !isRestartInputTaken(session, part));
+    if (owed.length !== parts.length) replacements.set(atom, owed);
+  }
+  return replacements;
+}
+
+function applyRestartReplacements(
+  queue: RuntimeUserMessage[],
+  replacements: ReadonlyMap<RuntimeUserMessage, RuntimeUserMessage[]>,
+): RuntimeUserMessage[] {
+  return queue.flatMap((message) => replacements.get(message) ?? [message]);
 }
 
 /** The reason a restored input was dropped, with its IDs and never its text. */
 function recordRestartInputDropped(
   session: RuntimeHostStreamingSession,
   sessionName: string,
-  dropped: RuntimeUserMessage[],
+  replacements: ReadonlyMap<RuntimeUserMessage, RuntimeUserMessage[]>,
   stage: "queue" | "handoff",
 ): void {
-  const pendingIds = dropped.flatMap(restartInputIds);
+  const kept = new Set([...replacements.values()].flat().flatMap(restartInputIds));
+  const pendingIds = [...replacements.keys()].flatMap((atom) =>
+    (atom.foldedFrom?.length ? atom.foldedFrom : [atom]).flatMap(restartInputIds).filter((id) => !kept.has(id)),
+  );
   log.info("Generator: dropped restored input already delivered", { sessionName, stage, pendingIds });
   recordRuntimeTraceEvent({
     sessionKey: session.sessionKey ?? sessionName,
@@ -1234,7 +1267,12 @@ function recordRestartInputDropped(
     eventType: "dispatch.restart_input_dropped",
     eventGroup: "dispatch",
     status: "skipped",
-    payloadJson: { reason: "restart_input_already_delivered", stage, pendingIds },
+    payloadJson: {
+      reason: "restart_input_already_delivered",
+      stage,
+      pendingIds,
+      recomposed: [...replacements.values()].some((owed) => owed.length > 0),
+    },
   });
 }
 
@@ -1315,10 +1353,10 @@ export async function* createRuntimeMessageGenerator({
       session.pendingMessages = session.pendingMessages.filter(keepCurrentInput);
     }
     // A restored input another turn holds is dropped before it can be composed with an independent one.
-    const taken = session.pendingMessages.filter((message) => isRestartInputTaken(session, message));
-    if (taken.length) {
-      recordRestartInputDropped(session, sessionName, taken, "queue");
-      session.pendingMessages = session.pendingMessages.filter((message) => !taken.includes(message));
+    const takenInQueue = reconcileRestartInputs(session, session.pendingMessages);
+    if (takenInQueue.size) {
+      recordRestartInputDropped(session, sessionName, takenInQueue, "queue");
+      session.pendingMessages = applyRestartReplacements(session.pendingMessages, takenInQueue);
     }
     const deliverable = getDeliverableRuntimeMessages(sessionName, session);
 
@@ -1440,10 +1478,12 @@ export async function* createRuntimeMessageGenerator({
       ? (deliverable[0]?.clientMessageId ?? `ravi:${randomUUID()}`)
       : `ravi:${randomUUID()}`;
     const terminalReplayAllowed = deliverable.every((message) => message.terminalReplayAllowed !== false);
-    // The delivery ID a copy arrived with identifies the attempt it replays, before this handoff gives it a new one.
-    const arrivedAs = new Map(deliverable.map((message) => [message, message.clientMessageId]));
+    // The attempt nonce a copy arrived with identifies the attempt it replays, before this handoff gives it a new one.
+    const arrivedAs = new Map(deliverable.map((message) => [message, message.restartAttempt]));
+    const restartAttempt = randomUUID();
     for (const message of deliverable) {
       message.clientMessageId = clientMessageId;
+      message.restartAttempt = restartAttempt;
     }
     session.currentTurnHandedOff = false;
     session.currentTurnPendingIds = [...yieldedIds];
@@ -1630,22 +1670,20 @@ export async function* createRuntimeMessageGenerator({
         cancelled = bootstrapInputRejection(message);
         if (cancelled) break;
       }
-      // A restored input the provider already took, or another turn holds, never goes out twice. Only an atom whose
-      // every ID is taken is vetoed: the survivors stay queued and the next pass composes them again. A replay of a
-      // retained attempt is the same delivery and is never vetoed.
-      const restartVetoed = cancelled
-        ? []
-        : deliverable.filter((message) => isRestartInputTaken(session, message, arrivedAs.get(message)));
-      if (restartVetoed.length) {
-        recordRestartInputDropped(session, sessionName, restartVetoed, "handoff");
-        session.pendingMessages = session.pendingMessages.filter((message) => !restartVetoed.includes(message));
+      // A restored input the provider already took, or another turn holds, never goes out twice. A composed atom
+      // gives back only the inputs still owed, in their order; the next pass composes them again. A replay the host
+      // marked, with the attempt nonce of the turn that holds or took the input, is the same delivery.
+      const restartTaken = cancelled ? new Map() : reconcileRestartInputs(session, deliverable, arrivedAs);
+      if (restartTaken.size) {
+        recordRestartInputDropped(session, sessionName, restartTaken, "handoff");
+        session.pendingMessages = applyRestartReplacements(session.pendingMessages, restartTaken);
         cancelled = "restart_input_already_delivered";
       }
       const notesChanged = !cancelled && deliverable.some((message) => message.refreshBoundNotes?.(message));
       if (cancelled || notesChanged) {
         // An invalid supplement is terminal. A changed note set leaves the
         // carrier queued for fresh preparation, never yield the stale attempt.
-        if (cancelled && !restartVetoed.length) discardRetryCohort();
+        if (cancelled && !restartTaken.size) discardRetryCohort();
         settlePromptTransform(sessionName, promptTransform, "release", cancelled ?? "notes changed");
         if (session.currentCrashRecoveryAttemptId) {
           if (!onBootstrapCancelled) return;
@@ -1731,7 +1769,7 @@ export async function* createRuntimeMessageGenerator({
       // provider acknowledges the turn (`acknowledgeRestartHandoffs`), never here: a stop before that must
       // restore them again, and nothing written here can fail the handoff or be left behind by it.
       session.restartReceiptPendingIds = deliverable.flatMap(restartInputIds);
-      claimRestartHandoffs(session.sessionKey, session.restartReceiptPendingIds, session, clientMessageId);
+      claimRestartHandoffs(session.sessionKey, session.restartReceiptPendingIds, session, restartAttempt);
       session.currentTurnHandedOff = true;
       yield output;
       await turnCompleted;

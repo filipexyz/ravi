@@ -4,7 +4,7 @@
 // restart snapshot: after a graceful restart they must still be redelivered, with their text.
 import { spawnSync } from "node:child_process";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { dbListEligibleDaemonRestartSessionSnapshots, dbUpsertDaemonRestartEpoch } from "../router/router-db.js";
+import { dbListEligibleDaemonRestartSessionSnapshots, dbUpsertDaemonRestartEpoch, getDb } from "../router/router-db.js";
 import { getOrCreateSession } from "../router/sessions.js";
 import { settleRestartHandoffs } from "./restart-handoff.js";
 import { restartLedgerDelivered } from "./start-admission-inbox.js";
@@ -306,9 +306,11 @@ describe("snapshots of sessions without a live runtime survive a graceful restar
     };
     const dispatcher = new RuntimeSessionDispatcher(options);
     const folded = createQueuedRuntimeUserMessage({ prompt: "first of two" });
+    const second = createQueuedRuntimeUserMessage({ prompt: "second of two" });
     const composed = {
       ...createQueuedRuntimeUserMessage({ prompt: "first of two\n\nsecond of two" }),
       foldedPendingIds: [folded.pendingId!],
+      foldedFrom: [folded, second],
     };
     (dispatcher as unknown as { stashedMessages: Map<string, unknown[]> }).stashedMessages.set(sessionName, [composed]);
     dispatcher.recordDaemonRestartSnapshot({ restartEpoch, reason: "test", stoppedAt: now });
@@ -330,16 +332,33 @@ describe("snapshots of sessions without a live runtime survive a graceful restar
     );
     const restored = (d: RuntimeSessionDispatcher) =>
       hydrate(d, sessionName, published[0]!)?.messages.map((message) => message.pendingId) ?? [];
-    // The folded input travels in the saved atom, so the atom is restored and both IDs are registered.
+    // Nothing delivered yet: the saved atom is restored whole and both IDs are registered.
     expect(restored(dispatcher)).toContain(composed.pendingId);
-    // Only the folded input was delivered, on its own: the atom still carries text that was not, so it is restored.
+    // Only the folded input was delivered, on its own: the atom gives back the input still owed, as an input of its
+    // own, and its text is not sent again. The receipt of the delivered one is not written a second time.
     settleRestartHandoffs(sessionKey, [folded.pendingId]);
-    expect(restored(new RuntimeSessionDispatcher(options))).toContain(composed.pendingId);
-    // Once the atom itself is delivered too, every ID it stands for has a receipt and a redelivery restores nothing.
-    settleRestartHandoffs(sessionKey, [composed.pendingId]);
-    expect(restartLedgerDelivered({ sessionKey, restartEpoch, pendingId: folded.pendingId! })).toBe(true);
-    expect(restartLedgerDelivered({ sessionKey, restartEpoch, pendingId: composed.pendingId! })).toBe(true);
+    const partial = hydrate(new RuntimeSessionDispatcher(options), sessionName, published[0]!)?.messages ?? [];
+    // The wake's own continue notice may ride along; the inputs are the ones with a pending ID of the saved group.
+    expect(partial.some((message) => message.message.content === "first of two\n\nsecond of two")).toBe(false);
+    expect(partial.some((message) => message.message.content === "first of two")).toBe(false);
+    expect(partial.filter((message) => message.pendingId === second.pendingId).map((m) => m.message.content)).toEqual([
+      "second of two",
+    ]);
+    expect(partial.some((message) => message.pendingId === composed.pendingId)).toBe(false);
+    settleRestartHandoffs(sessionKey, [second.pendingId]);
+    const written = (pendingId: string) =>
+      getDb()
+        .prepare(
+          `SELECT COUNT(*) AS n FROM inbox_item_events e JOIN inbox_items i ON i.id = e.item_id
+           WHERE i.dedupe_key = ? AND e.event_type = 'bootstrap_restart_yielded'
+           AND json_extract(e.payload_json, '$.pendingId') = ?`,
+        )
+        .get(`restart-input-ledger:${JSON.stringify([sessionKey, restartEpoch])}`, pendingId) as { n: number };
+    expect(written(folded.pendingId!).n).toBe(1);
+    expect(written(second.pendingId!).n).toBe(1);
+    // With every input it folded delivered, a redelivery restores nothing.
     expect(restored(new RuntimeSessionDispatcher(options))).not.toContain(composed.pendingId);
+    expect(restored(new RuntimeSessionDispatcher(options))).not.toContain(second.pendingId);
   }, 30_000);
 
   it("B1: a copy of an input that a queued composed atom folded is not queued again", () => {
@@ -351,5 +370,59 @@ describe("snapshots of sessions without a live runtime survive a graceful restar
     const independent = createQueuedRuntimeUserMessage({ prompt: "independent" });
     const queue = appendUniqueRuntimeMessages([composed], [folded, independent, JSON.parse(JSON.stringify(composed))]);
     expect(queue.map((message) => message.message.content)).toEqual(["first of two\n\nsecond of two", "independent"]);
+  });
+
+  it("a group saved before this change carries no folded IDs: it is restored once, and not again after the provider took it", async () => {
+    const now = Date.now();
+    const sessionKey = "agent:dev:test:legacy-group";
+    const sessionName = "legacy-group";
+    const restartEpoch = "epoch-legacy-group";
+    getOrCreateSession(sessionKey, "dev", stateDir!, { name: sessionName });
+    dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: now });
+    const options = {
+      instanceId: "test",
+      maxConcurrentSessions: 10,
+      interactiveReservedSessions: 0,
+      safeEmit: async () => {},
+      notifyRuntimeRecoveryExhausted: async () => {},
+      getConfigModel: () => "test-model",
+      crashRecovery: { acceptingDeliveries: true } as never,
+    };
+    const dispatcher = new RuntimeSessionDispatcher(options);
+    // The text holds two inputs, the record knows one ID: what an older run saved.
+    const legacy = createQueuedRuntimeUserMessage({ prompt: "first old\n\nsecond old" });
+    (dispatcher as unknown as { stashedMessages: Map<string, unknown[]> }).stashedMessages.set(sessionName, [legacy]);
+    dispatcher.recordDaemonRestartSnapshot({ restartEpoch, reason: "test", stoppedAt: now });
+    const snapshot = dbListEligibleDaemonRestartSessionSnapshots({ restartEpoch, now: now + 1_000 }).find(
+      (candidate) => candidate.sessionName === sessionName,
+    );
+    const published: RuntimeLaunchPrompt[] = [];
+    await deliverDaemonRestartSessionEvent(
+      { restartEpoch, reason: "supervised_restart", sessionName, sessionKey, kind: "active", snapshot },
+      {
+        hasDelivery: () => false,
+        markDelivered: () => undefined,
+        isTerminalTaskSession: () => false,
+        publish: async (_sessionName, payload) => {
+          published.push(payload);
+        },
+        resolveSource: () => undefined,
+      },
+    );
+    const texts = (d: RuntimeSessionDispatcher) =>
+      hydrate(d, sessionName, published[0]!)?.messages.map((message) => message.message.content) ?? [];
+    expect(texts(dispatcher)).toContain("first old\n\nsecond old");
+    expect(texts(new RuntimeSessionDispatcher(options))).toContain("first old\n\nsecond old");
+    settleRestartHandoffs(sessionKey, [legacy.pendingId]);
+    expect(texts(new RuntimeSessionDispatcher(options))).not.toContain("first old\n\nsecond old");
+  }, 30_000);
+
+  it("a copy restored for another epoch is not the same copy as one already queued", () => {
+    const x = createQueuedRuntimeUserMessage({ prompt: "restored" });
+    const queued = [{ ...x, restartEpoch: "e1" }];
+    appendUniqueRuntimeMessages(queued, [{ ...x, restartEpoch: "e1" }]);
+    expect(queued).toHaveLength(1);
+    appendUniqueRuntimeMessages(queued, [{ ...x, restartEpoch: "e2" }]);
+    expect(queued.map((message) => message.restartEpoch)).toEqual(["e1", "e2"]);
   });
 });
