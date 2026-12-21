@@ -473,4 +473,38 @@ describe("one Console login refresh per machine", () => {
     expect(isRefreshUncertain("refresh-old")).toBe(true);
     expect(isRefreshUncertain("refresh-future")).toBe(true);
   });
+
+  test("a process holding another account's login does not report a lost login while a different account is the saved one", async () => {
+    consoleServer = startRotatingConsole({ refreshToken: "refresh-0", installationId: INSTALLATION, delayMs: 600 });
+    const accountA = login(consoleServer.url, "refresh-0");
+    const accountB = {
+      ...login(consoleServer.url, "refresh-b0", "access-b0"),
+      user: { id: "user-2", email: "b@example.test" },
+    };
+    writeCloudCredentials(accountA);
+    writeCloudCredentials(accountB);
+    expect(readCloudCredentials()?.user?.id).toBe("user-2");
+    const slowClient = new ConsoleApiClient({
+      consoleUrl: consoleServer.url,
+      timeoutMs: 150,
+      actorContact: () => null,
+    });
+
+    const error = await refreshCredentialsForStore({
+      client: slowClient,
+      credentials: accountA,
+      write: writeCloudCredentials,
+      delete: deleteCloudCredentials,
+    }).then(
+      () => null,
+      (caught: unknown) => caught as CloudAuthError,
+    );
+
+    // The caller still gets the interruption and the old token stays on hold, but no loss is recorded for the owner
+    // (no approval link for account A while B works), and the active login is still B.
+    expect(error).toMatchObject({ code: "CONSOLE_REQUEST_TIMEOUT" });
+    expect(isRefreshUncertain("refresh-0")).toBe(true);
+    expect(readCloudLoginLost()).toBeNull();
+    expect(readCloudCredentials()?.user?.id).toBe("user-2");
+  });
 });

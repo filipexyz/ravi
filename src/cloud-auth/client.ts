@@ -807,6 +807,11 @@ function noteLoginLost(
   read: () => CloudCredentials | null,
 ): void {
   try {
+    // Another account is the saved login now (the operator logged in as someone else while this process still held
+    // the old one): nothing was lost for the owner, and an approval link for the old account would swap the active
+    // one back. Only the interruption below reaches the caller.
+    const saved = read();
+    if (saved && !sameCloudLogin(saved, credentials)) return;
     (input.onLoginLost ?? recordLoginLostDefault)(error, credentials);
     if (input.onLoginLost) return;
     const after = read();
