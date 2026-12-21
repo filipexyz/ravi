@@ -76,6 +76,7 @@ import {
   settleFailureRecovery,
 } from "./failure-notice.js";
 import {
+  closeSessionStore,
   deleteSession,
   getOrCreateSession,
   renameSessionName,
@@ -114,30 +115,33 @@ let stateDir: string | null = null;
 let responses: Array<Record<string, unknown>>;
 let runtimeEvents: Array<Record<string, unknown>>;
 
-beforeEach(async () => {
-  stateDir = await createIsolatedRaviState("ravi-credential-wait-dispatcher-");
-  getOrCreateSession(SESSION_KEY, "main", stateDir, { name: "main" });
-  configStore.refresh();
-  const config = configStore.getConfig();
-  spyOn(configStore, "getConfig").mockReturnValue({
-    ...config,
-    defaultAgent: "main",
-    agents: { main: { id: "main", cwd: stateDir, provider: "claude", model: "sonnet" } },
+function useDispatcherState() {
+  beforeEach(async () => {
+    stateDir = await createIsolatedRaviState("ravi-credential-wait-dispatcher-");
+    getOrCreateSession(SESSION_KEY, "main", stateDir, { name: "main" });
+    configStore.refresh();
+    const config = configStore.getConfig();
+    spyOn(configStore, "getConfig").mockReturnValue({
+      ...config,
+      defaultAgent: "main",
+      agents: { main: { id: "main", cwd: stateDir, provider: "claude", model: "sonnet" } },
+    });
+    responses = [];
+    runtimeEvents = [];
+    spyOn(nats, "emit").mockImplementation(async (topic: string, data: Record<string, unknown>) => {
+      if (topic.endsWith(".response")) responses.push(data);
+    });
   });
-  responses = [];
-  runtimeEvents = [];
-  spyOn(nats, "emit").mockImplementation(async (topic: string, data: Record<string, unknown>) => {
-    if (topic.endsWith(".response")) responses.push(data);
-  });
-});
 
-afterEach(async () => {
-  mock.restore();
-  await cleanupIsolatedRaviState(stateDir);
-  stateDir = null;
-});
+  afterEach(async () => {
+    mock.restore();
+    await cleanupIsolatedRaviState(stateDir);
+    stateDir = null;
+  });
+}
 
 describe("failure notices across runtime owners", () => {
+  useDispatcherState();
   function publishFailureNotice(
     input: { source: ReturnType<typeof failureNoticeSource>; provider: string; error: string; held?: boolean },
     send: (id: string) => Promise<void>,
@@ -443,6 +447,7 @@ function exhaustedClaudeCredential(): string {
 }
 
 describe("a session whose start finds the credential pool empty", () => {
+  useDispatcherState();
   it("B5 keeps the launcher reservation across an uncertain gateway save and a late receipt", async () => {
     exhaustedClaudeCredential();
     const dispatcher = heldDispatcher();
@@ -3411,6 +3416,7 @@ describe("a session whose start finds the credential pool empty", () => {
 });
 
 describe("start failure without a credential hold", () => {
+  useDispatcherState();
   it("does not announce registration when broker preflight fails", async () => {
     const registered = mock(() => {});
     const streamingSessions = new Map<string, RuntimeHostStreamingSession>();
@@ -3463,6 +3469,7 @@ describe("start failure without a credential hold", () => {
 });
 
 describe("startRuntimeSession with an empty credential pool", () => {
+  useDispatcherState();
   it("holds a message appended to the starting session's own queue (backoff hand-off, restart resume)", async () => {
     spyOn(runtimeRequestBuilder, "buildRuntimeStartRequest").mockImplementation(async (options) => {
       // What appendUniqueRuntimeMessages does for a live, not-done session while it starts.
@@ -3538,6 +3545,7 @@ describe("startRuntimeSession with an empty credential pool", () => {
 // the cause of a failed start; a group the owner writes in and a client's direct chat get the
 // sentence only (review N3 of #1225).
 describe("who reads a failed start's cause, through the real dispatcher", () => {
+  useDispatcherState();
   it.each([
     { name: "the operator's own direct chat", who: "owner", group: false, cause: true },
     { name: "a group the owner writes in", who: "owner", group: true, cause: false },
@@ -3607,6 +3615,7 @@ describe("who reads a failed start's cause, through the real dispatcher", () => 
 });
 
 describe("inspectRuntimeCredentialPools", () => {
+  useDispatcherState();
   it("counts a credential refused only for its allowlists as usable (the probe has no agent)", () => {
     createRuntimeCredential({
       id: "rcred_scoped_claude",
@@ -3684,6 +3693,7 @@ async function deliveredText({
 }
 
 describe("recovery admission under contention", () => {
+  useDispatcherState();
   it("keeps a paused input accepted even if its journal fails", async () => {
     const dispatcher = dispatcherForRecovery();
     const journal = mock(() => {
@@ -3810,7 +3820,9 @@ describe("recovery admission under contention", () => {
     const failure = new Error("broker unavailable");
     const plan = spyOn(modelBrokerPlanning, "planRuntimeModelBrokerRoute").mockRejectedValueOnce(failure);
     try {
-      await expect(dispatcher.handlePrompt("main", { prompt: "direct" })).rejects.toBe(failure);
+      const result = await dispatcher.handlePrompt("main", { prompt: "direct" }).catch((error: unknown) => error);
+      expect(result instanceof Error && result.name).toBe("Error");
+      expect(result).toBe(failure);
       expect(plan).toHaveBeenCalledTimes(1);
     } finally {
       dispatcher.shutdownAll();
@@ -3879,6 +3891,7 @@ describe("recovery admission under contention", () => {
       expect(live.dispatcher.debounceStates.get(name)?.messages).toHaveLength(2);
       expect(delivered).toEqual([]);
       for (const state of live.dispatcher.debounceStates.values()) clearTimeout(state.timer);
+      closeSessionStore();
       closeRouterDb();
       releaseDebounce();
     } finally {
@@ -4118,6 +4131,7 @@ describe("recovery admission under contention", () => {
             } else {
               for (const state of dispatcher.debounceStates.values()) clearTimeout(state.timer);
             }
+            closeSessionStore();
             closeRouterDb();
             releaseDebounce();
             // Discard old host timers only after recovery has won the durable receipts.
@@ -4862,29 +4876,65 @@ describe("recovery admission under contention", () => {
   }
 });
 
-// Temporary PR CI experiment. Only disposable sibling copies are mutated.
+// Disposable CI copies exercise the production guards. This parent must not
+// acquire the state lock needed by the child suite's own fixture.
 if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credential-wait-dispatcher.test.ts")) {
-  it("checks the two planning mutants in isolated processes", async () => {
+  it("checks planning and recovery mutants in isolated processes", async () => {
     const { writeFileSync, unlinkSync } = await import("node:fs");
     const Bun = await import("bun");
-    const original = await Bun.file(import.meta.dir + "/session-dispatcher.ts").text();
-    const suite = await Bun.file(import.meta.path).text();
     const guard =
       "if (prompt._workReceipt && !(error instanceof RuntimeStartCapacityError)) throw new RuntimePlanningFailure(error);";
-    expect(original.split(guard)).toHaveLength(2);
-    for (const [label, replacement, filter] of [
-      ["unwrap", "", "recovers a real broker planning rejection"],
-      ["unconditional", guard.replace("prompt._workReceipt && ", ""), "preserves the original broker error"],
-      ["restored", guard, "recovers a real broker planning rejection|preserves the original broker error"],
-    ] as const) {
+    const note = "delivery?.attachNote(prompt._workReceipt, joined);";
+    const sweep = "for (const receipt of this.failedTransfers) {";
+    const generation =
+      'if (starting && !ownsWaitingDebounce(receipt, name)) throw new Error("Debounce target changed");';
+    const cases = [
+      ["unwrap", "session-dispatcher", guard, "", "recovers a real broker planning rejection", "waiting"],
+      [
+        "unconditional",
+        "session-dispatcher",
+        guard,
+        guard.replace("prompt._workReceipt && ", ""),
+        "preserves the original broker error",
+        "RuntimePlanningFailure",
+      ],
+      ["note", "session-dispatcher", note, "if (prompt._workReceipt) " + note, "debounce — released note", "carrier"],
+      ["rename", "session-dispatcher", "this.detachStaleDebounce(sessionName);", "", "debounce — reused name", "later"],
+      [
+        "timer",
+        "prompt-subscription",
+        sweep,
+        "for (const receipt of [] as string[]) {",
+        "debounce — transfer timer",
+        "waiting",
+      ],
+      ["page", "prompt-subscription", "cursor: this.releaseCursor,", "", "reaches release 101", "100"],
+      ["generation", "debounce-store", generation, "", "debounce — renamed before flush", "toHaveBeenCalled"],
+    ] as const;
+    for (const [label, source, before, after, filter, evidence] of cases) {
+      const original = await Bun.file(import.meta.dir + "/" + source + ".ts").text();
+      expect(original.split(before)).toHaveLength(2);
+      const suite = await Bun.file(
+        label === "page" ? import.meta.dir + "/prompt-subscription.test.ts" : import.meta.path,
+      ).text();
       const id = "probe-" + crypto.randomUUID();
       const file = import.meta.dir + "/" + id;
-      writeFileSync(file + ".ts", original.replace(guard, replacement), { flag: "wx" });
+      const files: string[] = [];
+      const copy = (name: string, text: string) => {
+        writeFileSync(name, text, { flag: "wx" });
+        files.push(name);
+      };
       try {
-        writeFileSync(file + ".test.ts", suite.replace('"./session-dispatcher.js"', '"./' + id + '.js"'), {
-          flag: "wx",
-        });
-        try {
+        copy(file + ".ts", original.replace(before, after));
+        let test = suite.replaceAll('"./' + source + '.js"', '"./' + id + '.js"');
+        if (source === "debounce-store") {
+          const intake = await Bun.file(import.meta.dir + "/prompt-subscription.ts").text();
+          copy(file + "-sub.ts", intake.replace('"./debounce-store.js"', '"./' + id + '.js"'));
+          test = test.replace('"./prompt-subscription.js"', '"./' + id + '-sub.js"');
+        }
+        expect(test).not.toBe(suite);
+        copy(file + ".test.ts", test);
+        for (const restored of [false, true]) {
           const run = Bun.spawnSync([
             process.execPath,
             "--no-env-file",
@@ -4896,15 +4946,19 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
             filter,
           ]);
           const output = run.stderr.toString() + run.stdout.toString();
-          console.log("B1 isolated " + label, output.slice(-1600));
-          expect(run.exitCode).toBe(label === "restored" ? 0 : 1);
-          expect(output).toContain(label === "restored" ? "2 pass" : "1 fail");
-          if (label !== "restored") expect(output).toContain(label === "unwrap" ? "waiting" : "RuntimePlanningFailure");
-        } finally {
-          unlinkSync(file + ".test.ts");
+          console.log("Recovery control", label, restored ? "restored" : "mutant", output.slice(-1600));
+          expect(output).not.toContain("timed out");
+          expect(output).toContain(filter);
+          expect(run.exitCode).toBe(restored ? 0 : 1);
+          expect(output).toContain(restored ? "1 pass" : "1 fail");
+          if (!restored) {
+            expect(output).toContain("expect(");
+            expect(output).toContain(evidence);
+            writeFileSync(file + ".ts", original);
+          }
         }
       } finally {
-        unlinkSync(file + ".ts");
+        for (const path of files) unlinkSync(path);
       }
     }
   }, 60000);
