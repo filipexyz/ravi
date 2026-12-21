@@ -24,7 +24,9 @@ bun test src/runtime/session-dispatcher.test.ts -t 'runtime recovery'
 RAVI_STATE_DIR="$(mktemp -d)" GITHUB_BASE_REF=dev bun src/ci/run-quality-gate.ts
 ```
 
-- In `src/test/ravi-state.test.ts`, release an injected cold response after removing its disposable state. Repeat host prewarm and accounting with isolated snapshots under both observed directory prefixes. Verify zero fallback fetches, distinct prices and no directory after settlement.
+- In `src/test/ravi-state.test.ts`, release an injected cold response after removing its disposable state. Repeat host prewarm and accounting with isolated snapshots under both observed directory prefixes. Verify zero fallback fetches, distinct prices and no directory after settlement. Reopen the same path after cleanup and require one injected fetch.
+- Force temporary directory creation to fail after acquisition, reacquire immediately, and verify null and mismatched cleanup leave the owner intact.
+- Run `bun scripts/test-direct-interrupted-retention.ts` in disposable CI. Require `networkDenied: []` even when every test passes.
 - Fake-home cleanup -> missing state -> `getSessionByName` fails before the guard and passes after it, without touching any real data. PR #768's fixture restoration remains integrated.
 - A subprocess representing the installed daemon opens fixture real state with no new env/confirmation flag when its actual PID/entrypoint match the fixture PM2 registry. Missing/mismatching identity refuses actionably.
 - `bun test src/daemon-stdin.test.ts` starts a private real PM2, removes only
