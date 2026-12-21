@@ -196,6 +196,8 @@ export class ConsoleRequestInterruptedError extends CloudAuthError {
   readonly repeatable: boolean;
   /** Set when the request renewed the saved login (see `ConsoleRequestLimits.purpose`). */
   readonly purpose?: "login_refresh";
+  /** The renewal was held back (nothing sent) because an earlier one of the same login did not finish. */
+  readonly deferred: boolean;
   /** The request never left this machine (the time budget was already spent), so nothing can have run. */
   readonly beforeSend: boolean;
   /** HTTP method of the request that was interrupted (upper case, no path). */
@@ -215,6 +217,8 @@ export class ConsoleRequestInterruptedError extends CloudAuthError {
       readOnly?: boolean;
       /** The request renews the saved login: the command that needed it did not run (see `ConsoleRequestLimits`). */
       purpose?: "login_refresh";
+      /** The renewal was not sent: an earlier one of the same login did not finish and is not repeated yet. */
+      deferred?: boolean;
     },
   ) {
     const method = /^[A-Z]{3,7}$/.test(input.method.toUpperCase()) ? input.method.toUpperCase() : "REQUEST";
@@ -223,17 +227,19 @@ export class ConsoleRequestInterruptedError extends CloudAuthError {
       (input.purpose === "login_refresh" ? false : !(input.readOnly === true || isReadMethod(method)));
     super(
       reason === "timeout" ? "CONSOLE_REQUEST_TIMEOUT" : "CONSOLE_REQUEST_CANCELLED",
-      input.beforeSend && reason === "cancelled"
-        ? `The ${method} request to the Console was cancelled before it was sent.`
-        : input.purpose === "login_refresh"
-          ? reason === "timeout"
-            ? `Console did not answer the login renewal within ${formatDeadline(input.timeoutMs)}.`
-            : "The login renewal was cancelled before the Console answered."
-          : input.beforeSend
-            ? `The final ${method} request to the Console was not sent: too little of the time budget was left. Earlier steps of the command (host, upload session, files) may have run.`
-            : reason === "timeout"
-              ? `Console did not answer the ${method} request within ${formatDeadline(input.timeoutMs)}.`
-              : `The ${method} request to the Console was cancelled before it answered.`,
+      input.deferred
+        ? "The login renewal is waiting: an earlier renewal of this login did not finish, and it is not repeated yet."
+        : input.beforeSend && reason === "cancelled"
+          ? `The ${method} request to the Console was cancelled before it was sent.`
+          : input.purpose === "login_refresh"
+            ? reason === "timeout"
+              ? `Console did not answer the login renewal within ${formatDeadline(input.timeoutMs)}.`
+              : "The login renewal was cancelled before the Console answered."
+            : input.beforeSend
+              ? `The final ${method} request to the Console was not sent: too little of the time budget was left. Earlier steps of the command (host, upload session, files) may have run.`
+              : reason === "timeout"
+                ? `Console did not answer the ${method} request within ${formatDeadline(input.timeoutMs)}.`
+                : `The ${method} request to the Console was cancelled before it answered.`,
       {
         cause: input.cause,
         // A cancel is a decision of the caller: it is never offered for a repeat by itself.
@@ -245,12 +251,14 @@ export class ConsoleRequestInterruptedError extends CloudAuthError {
     this.beforeSend = input.beforeSend === true;
     this.repeatable = input.repeatable === true;
     this.purpose = input.purpose;
+    this.deferred = input.deferred === true;
     this.mayHaveRun = mayHaveRun;
     if (input.timeoutMs !== undefined) this.timeoutMs = input.timeoutMs;
   }
 
   /** What is left of the cause for the diagnostic: fixed words and numbers made here, never the text of a response. */
   get causeSummary(): string {
+    if (this.deferred) return "an earlier login renewal did not finish, so this one was not sent";
     if (this.beforeSend && this.code === "CONSOLE_REQUEST_CANCELLED")
       return "the caller cancelled before the request was sent";
     if (this.beforeSend) return "the caller's time budget was spent before the request was sent";
@@ -267,7 +275,12 @@ export class ConsoleRequestInterruptedError extends CloudAuthError {
  */
 export function isReadTimeout(error: unknown): boolean {
   return (
-    error instanceof ConsoleRequestInterruptedError && error.code === "CONSOLE_REQUEST_TIMEOUT" && !error.mayHaveRun
+    error instanceof ConsoleRequestInterruptedError &&
+    error.code === "CONSOLE_REQUEST_TIMEOUT" &&
+    !error.mayHaveRun &&
+    // A login renewal that did not finish is not "the Console is unreachable": it may have rotated the login, and
+    // the person needs its own words (and `ravi login`), not a local answer or a plain "unavailable, retry".
+    error.purpose !== "login_refresh"
   );
 }
 

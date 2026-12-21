@@ -49,3 +49,23 @@ describe("a wait that ended on a Library request", () => {
     expect(isLibraryOfflineError(error)).toBe(false);
   });
 });
+
+describe("a wait that ended on the plan of a theme pointer", () => {
+  it("says nothing ran for the plan (dryRun) and keeps the real change uncertain", async () => {
+    const plan = await timingOutClient("theme")
+      .setThemeActive({ ref: "org/acme", dryRun: true } as never)
+      .then(
+        () => null,
+        (e: unknown) => e,
+      );
+    const apply = await timingOutClient("theme")
+      .setThemeActive({ ref: "org/acme", dryRun: false } as never)
+      .then(
+        () => null,
+        (e: unknown) => e,
+      );
+
+    expect(plan).toMatchObject({ code: "CONSOLE_REQUEST_TIMEOUT", mayHaveRun: false, retryable: true });
+    expect(apply).toMatchObject({ code: "CONSOLE_REQUEST_TIMEOUT", mayHaveRun: true, retryable: false });
+  });
+});

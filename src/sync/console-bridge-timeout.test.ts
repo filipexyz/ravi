@@ -6,6 +6,7 @@ import { pushTraceExportBatch } from "../session-trace/cloud-trace-export.js";
 import { getDb } from "../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { ConsoleSyncBridge } from "./console-bridge.js";
+import { recordUncertainRefresh } from "../cloud-auth/refresh-uncertain.js";
 import { enqueueSyncEvent, inspectSyncRecord } from "./db.js";
 
 /**
@@ -58,7 +59,12 @@ function startFakeConsole(): FakeConsole {
           installationId: "install_1",
         });
       }
-      if (fake.expireUploads && (path === "/api/cli/sync/events" || path === "/api/cli/runtime-traces/events")) {
+      const staleToken = request.headers.get("authorization") === "Bearer access";
+      if (
+        fake.expireUploads &&
+        staleToken &&
+        (path === "/api/cli/sync/events" || path === "/api/cli/runtime-traces/events")
+      ) {
         fake.requests.push({ path, ids: [] });
         return Response.json({ error: { code: "AUTH_EXPIRED", message: "expired" } }, { status: 401 });
       }
@@ -283,5 +289,51 @@ describe("a Console timeout in the automatic outboxes", () => {
     expect(second).toMatchObject({ status: "uploaded", acked: 1, failed: 0 });
     expect(inspectSyncRecord(row.id)!.record.status).toBe("acked");
     expect(fake.stored.size).toBe(1);
+  });
+
+  it("does not send the same login renewal twice in one pass over both queues, then renews once the hold has passed", async () => {
+    const syncEvent = enqueueSyncEvent({
+      domain: "crm",
+      eventType: "crm.test",
+      entityType: "item",
+      entityId: "pass",
+      idempotencyKey: "pass-1",
+      payload: { entity: "pass" },
+    })!;
+    const traceRow = enqueueSyncEvent({
+      domain: "runtime_trace",
+      eventType: "runtime.trace.export",
+      entityType: "trace_batch",
+      entityId: "batch-pass",
+      idempotencyKey: "batch-pass",
+      payload: { eventId: "trace-batch-pass", events: [{ n: 1 }] },
+    })!;
+    fake.expireUploads = true;
+    fake.refreshDelayMs = 500;
+
+    // One command, both queues, in the order of `ravi sync push --traces`: traces first, then the sync batch.
+    const traces = await pushTraceExportBatch({ bridge: bridge(), limit: 1 });
+    const sync = await bridge().push();
+
+    expect(traces).toMatchObject({ status: "failed" });
+    expect(sync).toMatchObject({ status: "failed", failed: 1 });
+    // The renewal went out once. The second queue found the first one unfinished and did not send it again.
+    expect(fake.refreshes).toBe(1);
+    expect(inspectSyncRecord(traceRow.id)!.record.status).toBe("failed");
+    expect(inspectSyncRecord(syncEvent.id)!.record.status).toBe("failed");
+    expect(fake.stored.size).toBe(0);
+
+    // The next scheduled pass, after the hold: one renewal again (the hold ages out), and the same ids go through once.
+    fake.refreshDelayMs = 0;
+    recordUncertainRefresh(credentials().refreshToken, Date.now() - 60_000);
+    letBackoffPass();
+    const nextSync = await bridge().push();
+    const nextTraces = await pushTraceExportBatch({ bridge: bridge(), limit: 1 });
+
+    expect(nextSync).toMatchObject({ status: "uploaded", acked: 1 });
+    expect(nextTraces).toMatchObject({ status: "uploaded", acked: 1 });
+    expect(fake.refreshes).toBe(2);
+    expect(fake.stored.has(syncEvent.eventId)).toBe(true);
+    expect(fake.stored.size).toBe(2);
   });
 });

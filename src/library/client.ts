@@ -373,7 +373,10 @@ export class LibraryClient {
   /** `POST themes/active`: plan (`dryRun`) or set an org or project pointer. */
   async setThemeActive(body: LibraryThemeUseBody): Promise<LibraryThemeUseResult> {
     this.assertKind("theme");
-    const payload = objectValue(await this.request<unknown>("POST", "/active", body));
+    // The plan (`dryRun`) changes nothing: a wait that ended on it says nothing ran. Setting the pointer is a change.
+    const payload = objectValue(
+      await this.request<unknown>("POST", "/active", body, body.dryRun === true ? { readOnly: true } : undefined),
+    );
     const plan = objectValue(payload?.plan);
     if (!payload || !plan) throw unexpected("theme pointer plan");
     return {

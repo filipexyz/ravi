@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { isCloudAuthError } from "../cloud-auth/errors.js";
 import { FetchTimeoutError } from "../utils/paths.js";
 import { toKnowledgeContractError } from "./errors.js";
+import { clearUncertainRefresh } from "../cloud-auth/refresh-uncertain.js";
 import type { CloudCredentials } from "../cloud-auth/types.js";
 import { decodeExecContextHeader, EXEC_CONTEXT_HEADER } from "../link/connector-turn.js";
 import {
@@ -235,5 +236,43 @@ describe("a wait that ended on a Knowledge request", () => {
     const contract = toKnowledgeContractError("knowledge propose", error);
     expect(contract.code).toBe("CONSOLE_REQUEST_TIMEOUT");
     expect(contract.envelope().error).toMatchObject({ transient: true, mayHaveRun: true, retryable: false });
+  });
+});
+
+describe("a login renewal that did not finish after a refused Knowledge request", () => {
+  function refusedThenSlowRenewal() {
+    return fakeConsole((call) => {
+      if (call.path === "/api/cli/auth/refresh") throw new FetchTimeoutError(30_000);
+      return json({ error: { code: "AUTH_EXPIRED", message: "expired" } }, 401);
+    });
+  }
+
+  it("is not an unreachable Console, for a proposal or a search: it keeps the words of the renewal and ravi login", async () => {
+    try {
+      for (const run of [
+        (client: NonNullable<Awaited<ReturnType<typeof openKnowledgeClient>>>) =>
+          client.createProposal({ kind: "note" } as never, OPERATOR_TURN),
+        (client: NonNullable<Awaited<ReturnType<typeof openKnowledgeClient>>>) =>
+          client.search({ query: "x" }, OPERATOR_TURN),
+      ]) {
+        clearUncertainRefresh();
+        const console = refusedThenSlowRenewal();
+        const client = await openKnowledgeClient({
+          readCredentials: () => credentials({ refreshToken: "refresh-timeout" }),
+          fetch: console.fetch,
+        });
+
+        const error = await capture(run(client!));
+
+        expect(error).toMatchObject({ code: "CONSOLE_REQUEST_TIMEOUT", purpose: "login_refresh" });
+        expect(isConsoleUnavailable(error)).toBe(false);
+        const contract = toKnowledgeContractError("knowledge propose", error);
+        expect(contract.code).toBe("CONSOLE_REQUEST_TIMEOUT");
+        expect(contract.code).not.toBe("KNOWLEDGE_CONSOLE_UNAVAILABLE");
+        expect(String(contract.envelope().error.suggestedAction)).toContain("ravi login");
+      }
+    } finally {
+      clearUncertainRefresh();
+    }
   });
 });

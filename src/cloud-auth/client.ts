@@ -6,7 +6,15 @@ import {
   type CloudAuthErrorCode,
   classifyConsoleNetworkError,
   normalizeCloudAuthErrorCode,
+  ConsoleRequestInterruptedError,
+  isConsoleRequestInterruptedError,
 } from "./errors.js";
+import {
+  CLOUD_REFRESH_UNCERTAIN_COOLDOWN_MS,
+  clearUncertainRefresh,
+  recordUncertainRefresh,
+  uncertainRefreshAgeMs,
+} from "./refresh-uncertain.js";
 import { parseActorBinding } from "./actor-bindings.js";
 import type {
   ActorBinding,
@@ -729,6 +737,17 @@ export async function refreshCredentialsForStore(input: RefreshCredentialsForSto
       if (!accessTokenExpiring(stored, now())) return stored;
       base = stored;
     }
+    // An earlier renewal of this same login did not finish and may have rotated it: it is not sent again right away
+    // (from the next queue or the next command of the same pass). The next scheduled attempt renews it.
+    const heldFor = uncertainRefreshAgeMs(base.refreshToken, now());
+    if (heldFor !== null && heldFor < CLOUD_REFRESH_UNCERTAIN_COOLDOWN_MS) {
+      throw new ConsoleRequestInterruptedError("timeout", {
+        method: "POST",
+        purpose: "login_refresh",
+        deferred: true,
+        mayHaveRun: false,
+      });
+    }
     try {
       const refreshed = await input.client.refresh(
         {
@@ -738,9 +757,13 @@ export async function refreshCredentialsForStore(input: RefreshCredentialsForSto
         base,
       );
       input.write(refreshed);
+      clearUncertainRefresh();
       return refreshed;
     } catch (error) {
       const cloudError = mapRefreshFailure(error);
+      if (isConsoleRequestInterruptedError(cloudError) && cloudError.purpose === "login_refresh") {
+        recordUncertainRefresh(base.refreshToken, now());
+      }
       const latest = read();
       if (latest && sameCloudLogin(latest, base) && latest.refreshToken !== base.refreshToken) {
         // A process outside this lock (an older Ravi) rotated it meanwhile: its login is the good one.
