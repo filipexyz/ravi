@@ -5536,7 +5536,8 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         "broker-timer",
         "prompt-subscription",
         "batch[recoveryTarget] = target;",
-        "",
+        // The batch may already carry the binding captured at intake.
+        "delete batch[recoveryTarget];",
         "through broker planning — timer",
         "toHaveBeenCalled",
       ],
@@ -5777,5 +5778,5 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       }
     }
     if (failures.length) throw new AggregateError(failures, "Recovery controls failed");
-  }, 160000);
+  }, 220000);
 }

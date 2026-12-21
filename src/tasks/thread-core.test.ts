@@ -16,7 +16,7 @@ import {
 } from "./task-db.js";
 import { migrateTaskThreads } from "./thread-state.js";
 import { setTaskSessionPromptPublisherForTests } from "./session-publisher.js";
-import type { RuntimeLaunchPrompt } from "../runtime/message-types.js";
+import { recoveryTarget, type RuntimeLaunchPrompt } from "../runtime/message-types.js";
 import { RuntimeStartCapacityError } from "../runtime/start-admission.js";
 import { listLocalInboxItems } from "../inbox/local-db.js";
 
@@ -324,7 +324,10 @@ describe("channel-independent task threads", () => {
     const { prompt, assignment, task } = fixture();
     let saturated = true;
     const handle = mock(async (_name: string, accepted: RuntimeLaunchPrompt) => {
-      expect(accepted).toEqual(prompt);
+      const { [recoveryTarget]: target, ...envelope } = accepted;
+      const original = resolveSession("offline-work")!;
+      expect(target).toMatchObject({ sessionKey: original.sessionKey, createdAt: original.createdAt });
+      expect(envelope).toEqual(prompt);
       if (saturated)
         throw new RuntimeStartCapacityError({
           lane: "background",
