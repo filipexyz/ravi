@@ -361,6 +361,57 @@ describe("snapshots of sessions without a live runtime survive a graceful restar
     expect(restored(new RuntimeSessionDispatcher(options))).not.toContain(second.pendingId);
   }, 30_000);
 
+  it("B4 (review f2d1a135): a group saved under an earlier epoch is restored for this one, the parts included", async () => {
+    const now = Date.now();
+    const sessionKey = "agent:dev:test:composed-second-restore";
+    const sessionName = "composed-second-restore";
+    const restartEpoch = "epoch-composed-second-restore";
+    getOrCreateSession(sessionKey, "dev", stateDir!, { name: sessionName });
+    dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: now });
+    const options = {
+      instanceId: "test",
+      maxConcurrentSessions: 10,
+      interactiveReservedSessions: 0,
+      safeEmit: async () => {},
+      notifyRuntimeRecoveryExhausted: async () => {},
+      getConfigModel: () => "test-model",
+      crashRecovery: { acceptingDeliveries: true } as never,
+    };
+    const dispatcher = new RuntimeSessionDispatcher(options);
+    // What the first restoration left in the saved group: every input stamped with the epoch it was restored for.
+    const stamp = (message: RuntimeUserMessage): RuntimeUserMessage => ({ ...message, restartEpoch: "epoch-before" });
+    const first = stamp(createQueuedRuntimeUserMessage({ prompt: "first of three" }));
+    const second = stamp(createQueuedRuntimeUserMessage({ prompt: "second of three" }));
+    const third = stamp(createQueuedRuntimeUserMessage({ prompt: "third of three" }));
+    const composed = {
+      ...third,
+      message: { ...third.message, content: "first of three\n\nsecond of three\n\nthird of three" },
+      foldedPendingIds: [first.pendingId!, second.pendingId!],
+      foldedFrom: [first, second, third],
+    };
+    (dispatcher as unknown as { stashedMessages: Map<string, unknown[]> }).stashedMessages.set(sessionName, [composed]);
+    dispatcher.recordDaemonRestartSnapshot({ restartEpoch, reason: "test", stoppedAt: now });
+    const snapshot = dbListEligibleDaemonRestartSessionSnapshots({ restartEpoch, now: now + 1_000 }).find(
+      (candidate) => candidate.sessionName === sessionName,
+    );
+    const published: RuntimeLaunchPrompt[] = [];
+    await deliverDaemonRestartSessionEvent(
+      { restartEpoch, reason: "supervised_restart", sessionName, sessionKey, kind: "active", snapshot },
+      {
+        hasDelivery: () => false,
+        markDelivered: () => undefined,
+        isTerminalTaskSession: () => false,
+        publish: async (_sessionName, payload) => {
+          published.push(payload);
+        },
+        resolveSource: () => undefined,
+      },
+    );
+    const group = hydrate(dispatcher, sessionName, published[0]!)?.messages.find((message) => message.foldedFrom);
+    expect(group?.restartEpoch).toBe(restartEpoch);
+    expect(group?.foldedFrom?.map((part) => part.restartEpoch)).toEqual([restartEpoch, restartEpoch, restartEpoch]);
+  }, 30_000);
+
   it("B1: a copy of an input that a queued composed atom folded is not queued again", () => {
     const folded = createQueuedRuntimeUserMessage({ prompt: "first of two" });
     const composed = {

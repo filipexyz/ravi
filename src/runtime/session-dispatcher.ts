@@ -2648,6 +2648,9 @@ export class RuntimeSessionDispatcher {
         }
         for (const pendingId of ids) registerRestartHandoff(sessionKey, pendingId, restartEpoch);
         message.restartEpoch = restartEpoch;
+        // Every input of a composed atom is restored for this epoch, the parts the same as the carrier: a part kept
+        // under the epoch it was saved with would be owed, and judged, in an epoch that no longer applies.
+        for (const part of message.foldedFrom ?? []) part.restartEpoch = restartEpoch;
         return true;
       }
       if (

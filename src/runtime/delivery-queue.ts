@@ -1220,10 +1220,12 @@ function isRestartInputTaken(
   // turn that carried it, and the carrier's nonce is not the nonce of that turn.
   const partIsReplay = carrier !== undefined && message.silentTurnReplays !== undefined;
   const copy = {
-    // The epoch the host restored the carrier for is the one the part is owed in; the part's own is the one saved.
-    restartEpoch: carrier?.restartEpoch ?? message.restartEpoch,
+    restartEpoch: message.restartEpoch,
     replay: carrierIsReplay || partIsReplay,
     attempt: !carrierIsReplay && partIsReplay ? message.restartAttempt : attempt,
+    // A part carried under a new carrier is the same delivery only until the provider confirms the attempt that
+    // carried it: after that the provider took it, and the carrier must not hand it over again.
+    ...(!carrierIsReplay && partIsReplay ? { requireUnconfirmed: true } : {}),
   };
   const ids = restartInputIds(message);
   return ids.length > 0 && ids.every((id) => isRestartHandoffTaken(session.sessionKey, id, copy));

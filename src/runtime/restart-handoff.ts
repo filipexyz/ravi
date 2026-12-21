@@ -15,6 +15,8 @@ interface Entry {
   claim?: object;
   /** The attempt nonce the held (or last settled) turn gave the input: a replay of that exact attempt carries it. */
   attempt?: string;
+  /** The provider confirmed `attempt`: it took the input in that attempt. */
+  attemptConfirmed?: boolean;
 }
 
 /** What identifies one copy of an input: the epoch it was restored for, whether the host marked it a replay and
@@ -24,6 +26,9 @@ export interface RestartCopy {
   restartEpoch?: string;
   replay: boolean;
   attempt?: string;
+  /** The copy is a replay the host marked on a part carried under a new carrier: it is the same delivery of the
+   * attempt only while the provider has not confirmed that attempt. */
+  requireUnconfirmed?: boolean;
 }
 
 const MAX_ENTRIES_PER_SESSION = 2000;
@@ -54,7 +59,13 @@ export function registerRestartHandoff(sessionKey: string, pendingId: string, re
 export function isRestartHandoffTaken(sessionKey: string, pendingId: string | undefined, copy: RestartCopy): boolean {
   const entry = pendingId ? pending.get(sessionKey)?.get(pendingId) : undefined;
   if (!entry) return false;
-  if (copy.replay && copy.attempt !== undefined && copy.attempt === entry.attempt) return false;
+  if (
+    copy.replay &&
+    copy.attempt !== undefined &&
+    copy.attempt === entry.attempt &&
+    !(copy.requireUnconfirmed && entry.attemptConfirmed)
+  )
+    return false;
   if (entry.claim !== undefined && !(entry.claim as { done?: boolean }).done) return true;
   return copy.restartEpoch ? entry.settledEpochs.has(copy.restartEpoch) : entry.settledEpochs.size > 0;
 }
@@ -73,6 +84,7 @@ export function claimRestartHandoffs(
     // A live turn that holds the input keeps it: a second turn that delivers it whole does not take it over.
     if (entry.claim !== undefined && entry.claim !== turn && !(entry.claim as { done?: boolean }).done) continue;
     entry.claim = turn;
+    if (entry.attempt !== attempt) entry.attemptConfirmed = false;
     entry.attempt = attempt;
   }
 }
@@ -111,7 +123,10 @@ export function settleRestartHandoffs(sessionKey: string, pendingIds: ReadonlyAr
   if (inputs.length) commitRestartLedgerReceipts(inputs);
   for (const entry of entries) for (const epoch of entry.epochs) entry.settledEpochs.add(epoch);
   // The provider took these inputs: no turn holds them any more, with or without a new receipt.
-  for (const entry of listed) entry.claim = undefined;
+  for (const entry of listed) {
+    entry.claim = undefined;
+    entry.attemptConfirmed = true;
+  }
 }
 
 /** The provider took the turn: its restored inputs are delivered now, and a redelivered wake must not restore
