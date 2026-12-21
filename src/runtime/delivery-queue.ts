@@ -1205,15 +1205,19 @@ function findRuntimeTurnSource(deliverable: RuntimeUserMessage[]): RuntimeMessag
 }
 
 /** A restored input another turn holds, or the provider already took, that this queue must not hand over again.
- * Every ID of the atom has to be taken: a folded atom with an untaken input is delivered whole. */
+ * Every ID of the atom has to be taken: a folded atom with an untaken input is delivered whole. A part of a composed
+ * atom is judged with the replay identity of the carrier that is being handed over: its own metadata is the one it
+ * had before any handoff. */
 function isRestartInputTaken(
   session: RuntimeHostStreamingSession,
   message: RuntimeUserMessage,
   attempt = message.restartAttempt,
+  carrier?: RuntimeUserMessage,
 ): boolean {
+  const marked = carrier ?? message;
   const copy = {
     restartEpoch: message.restartEpoch,
-    replay: retainsAttemptInput(message) || message.silentTurnReplays !== undefined,
+    replay: retainsAttemptInput(marked) || marked.silentTurnReplays !== undefined,
     attempt,
   };
   const ids = restartInputIds(message);
@@ -1234,7 +1238,8 @@ function reconcileRestartInputs(
       if (isRestartInputTaken(session, atom, arrivedAs?.get(atom))) replacements.set(atom, []);
       continue;
     }
-    const owed = parts.filter((part) => !isRestartInputTaken(session, part));
+    const carrierAttempt = arrivedAs?.has(atom) ? arrivedAs.get(atom) : atom.restartAttempt;
+    const owed = parts.filter((part) => !isRestartInputTaken(session, part, carrierAttempt, atom));
     if (owed.length !== parts.length) replacements.set(atom, owed);
   }
   return replacements;
@@ -1274,6 +1279,17 @@ function recordRestartInputDropped(
       recomposed: [...replacements.values()].some((owed) => owed.length > 0),
     },
   });
+}
+
+/** The inputs a queued atom stands for with the restart epoch each one was restored for: the parts of a composed
+ * atom keep their own, the carrier has the identity of the newest input only. */
+export function restartInputKeys(
+  message: Pick<RuntimeUserMessage, "pendingId" | "foldedPendingIds" | "foldedFrom" | "restartEpoch">,
+): { id: string; epoch: string | undefined }[] {
+  if (message.foldedFrom?.length) {
+    return message.foldedFrom.flatMap((part) => restartInputIds(part).map((id) => ({ id, epoch: part.restartEpoch })));
+  }
+  return restartInputIds(message).map((id) => ({ id, epoch: message.restartEpoch }));
 }
 
 /** Every pending ID a queued atom stands for: its own and the inputs folded into it. */
@@ -1483,7 +1499,6 @@ export async function* createRuntimeMessageGenerator({
     const restartAttempt = randomUUID();
     for (const message of deliverable) {
       message.clientMessageId = clientMessageId;
-      message.restartAttempt = restartAttempt;
     }
     session.currentTurnHandedOff = false;
     session.currentTurnPendingIds = [...yieldedIds];
@@ -1769,6 +1784,8 @@ export async function* createRuntimeMessageGenerator({
       // provider acknowledges the turn (`acknowledgeRestartHandoffs`), never here: a stop before that must
       // restore them again, and nothing written here can fail the handoff or be left behind by it.
       session.restartReceiptPendingIds = deliverable.flatMap(restartInputIds);
+      // The new attempt nonce replaces the old one only now: a failure before this point leaves the replay as it was.
+      for (const message of deliverable) message.restartAttempt = restartAttempt;
       claimRestartHandoffs(session.sessionKey, session.restartReceiptPendingIds, session, restartAttempt);
       session.currentTurnHandedOff = true;
       yield output;

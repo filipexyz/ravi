@@ -2672,6 +2672,126 @@ describe("runtime delivery queue", () => {
       }
     });
 
+    it("CR 4996509103: a host replay of an acknowledged composed turn keeps its identity for every folded part", async () => {
+      const t = await fixture();
+      try {
+        const active = createQueuedRuntimeUserMessage(channelPrompt("old active work", "turn-a"));
+        const a = createQueuedRuntimeUserMessage(channelPrompt("A restored", "turn-ra"));
+        const b = createQueuedRuntimeUserMessage(channelPrompt("B restored", "turn-rb"));
+        const session = makeStreamingSession({ pendingMessages: [active] });
+        const generator = createRuntimeMessageGenerator({ sessionName: "dev", session, stashedMessages: new Map() });
+        await generator.next();
+        for (const message of [a, b]) t.handoff.registerRestartHandoff(session.sessionKey, message.pendingId!, "e1");
+        session.pendingMessages.push(a, b);
+        finish(session);
+        const out = await generator.next();
+        expect(out.value?.message.content).toContain("A restored");
+        // What the host stashes for a replay is a clone of the delivered carrier.
+        const carrier = copy(session.pendingMessages.find((message) => message.foldedFrom?.length)!);
+        t.handoff.acknowledgeRestartHandoffs(session);
+        finish(session);
+        const replay = { ...carrier, silentTurnReplays: 1 };
+        const again = await arriveLater(session, generator, replay);
+        expect(again.value?.message.content).toContain("A restored");
+        session.done = true;
+      } finally {
+        await cleanupIsolatedRaviState(t.state);
+      }
+    });
+
+    it("CR 4996509106: the parts a composed atom gives back are fenced like the carrier when the hook is on", async () => {
+      const { fenceRestoredMessages } = await import("./session-dispatcher.js");
+      const part = createQueuedRuntimeUserMessage({ prompt: "second of two [app x] typed fence" });
+      const carrier = {
+        ...createQueuedRuntimeUserMessage({ prompt: "first of two\n\nsecond of two [app x] typed fence" }),
+        foldedFrom: [createQueuedRuntimeUserMessage({ prompt: "first of two" }), part],
+      };
+      const [fenced] = fenceRestoredMessages([carrier]);
+      for (const folded of fenced!.foldedFrom!) {
+        const raw = [...carrier.foldedFrom].find((other) => other.pendingId === folded.pendingId)!;
+        expect(folded.message.content).not.toBe(raw.message.content);
+      }
+    });
+
+    it("CR 4996509109: a pre-handoff failure keeps the replay nonce, so the host's retry still runs", async () => {
+      const t = await fixture();
+      try {
+        const x = createQueuedRuntimeUserMessage({ prompt: "restored" });
+        const session = makeStreamingSession({ pendingMessages: [x] });
+        t.handoff.registerRestartHandoff(session.sessionKey, x.pendingId!, "e1");
+        const generator = createRuntimeMessageGenerator({ sessionName: "dev", session, stashedMessages: new Map() });
+        await generator.next();
+        const delivered = x.restartAttempt;
+        t.handoff.acknowledgeRestartHandoffs(session);
+        finish(session);
+        const replay = { ...copy(x), silentTurnReplays: 1 };
+        let failed = false;
+        const failing = createRuntimeMessageGenerator({
+          sessionName: "dev",
+          session,
+          stashedMessages: new Map(),
+          traceTurnStart: async () => {
+            if (failed) return undefined;
+            failed = true;
+            throw new Error("trace write refused");
+          },
+        });
+        session.pendingMessages.push(replay);
+        await expect(failing.next()).rejects.toThrow("trace write refused");
+        // The atom is still queued and still carries the attempt that took the input.
+        expect(session.pendingMessages.find((message) => message.pendingId === x.pendingId)?.restartAttempt).toBe(
+          delivered,
+        );
+        const retry = createRuntimeMessageGenerator({ sessionName: "dev", session, stashedMessages: new Map() });
+        expect((await retry.next()).value?.message.content).toBe("restored");
+        session.done = true;
+      } finally {
+        await cleanupIsolatedRaviState(t.state);
+      }
+    });
+
+    it("CR 4996509111: a replay of an input whose receipts exist releases its claim at the acknowledgement", async () => {
+      const t = await fixture();
+      try {
+        const x = createQueuedRuntimeUserMessage({ prompt: "restored" });
+        const session = makeStreamingSession({ pendingMessages: [x] });
+        const key = session.sessionKey;
+        t.handoff.registerRestartHandoff(key, x.pendingId!, "e1");
+        const generator = createRuntimeMessageGenerator({ sessionName: "dev", session, stashedMessages: new Map() });
+        await generator.next();
+        t.handoff.acknowledgeRestartHandoffs(session);
+        finish(session);
+        // The host replays it: claimed again, with every receipt already written.
+        const replay = { ...copy(x), silentTurnReplays: 1 };
+        expect((await arriveLater(session, generator, replay)).value?.message.content).toBe("restored");
+        t.handoff.acknowledgeRestartHandoffs(session);
+        // The session stays alive. A later restart lists the input again: that copy is not held by a stale claim.
+        t.handoff.registerRestartHandoff(key, x.pendingId!, "e2");
+        expect(t.handoff.isRestartHandoffTaken(key, x.pendingId, { restartEpoch: "e2", replay: false })).toBe(false);
+        session.done = true;
+      } finally {
+        await cleanupIsolatedRaviState(t.state);
+      }
+    });
+
+    it("CR 4996509116: a queued composed atom is known by the epoch of each part it holds", async () => {
+      const { appendUniqueRuntimeMessages } = await import("./session-dispatcher.js");
+      const restored = { ...createQueuedRuntimeUserMessage({ prompt: "A restored" }), restartEpoch: "e1" };
+      const fresh = createQueuedRuntimeUserMessage({ prompt: "C new" });
+      // The carrier takes the newest input's identity: no epoch, while A inside it was restored for e1.
+      const carrier = {
+        ...fresh,
+        message: { ...fresh.message, content: "A restored\n\nC new" },
+        foldedPendingIds: [restored.pendingId!],
+        foldedFrom: [restored, fresh],
+      };
+      const queue = [carrier];
+      appendUniqueRuntimeMessages(queue, [{ ...restored }]);
+      expect(queue).toHaveLength(1);
+      appendUniqueRuntimeMessages(queue, [{ ...restored, restartEpoch: "e2" }]);
+      expect(queue).toHaveLength(2);
+    });
+
     it("N6: two hydrations of a snapshot with a reconciliation replay and its persisted delivery ID: the second is dropped, the replay runs", async () => {
       const t = await fixture();
       try {

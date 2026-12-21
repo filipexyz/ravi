@@ -98,20 +98,20 @@ export function settleRestartHandoffs(sessionKey: string, pendingIds: ReadonlyAr
   if (!session) return;
   const entries: Entry[] = [];
   const inputs: RestartLedgerInput[] = [];
+  const listed: Entry[] = [];
   for (const pendingId of new Set(pendingIds)) {
     const entry = pendingId ? session.get(pendingId) : undefined;
     if (!pendingId || !entry) continue;
+    listed.push(entry);
     const owed = [...entry.epochs].filter((epoch) => !entry.settledEpochs.has(epoch));
     if (!owed.length) continue;
     entries.push(entry);
     for (const restartEpoch of owed) inputs.push({ sessionKey, restartEpoch, pendingId });
   }
-  if (!inputs.length) return;
-  commitRestartLedgerReceipts(inputs);
-  for (const entry of entries) {
-    for (const epoch of entry.epochs) entry.settledEpochs.add(epoch);
-    entry.claim = undefined;
-  }
+  if (inputs.length) commitRestartLedgerReceipts(inputs);
+  for (const entry of entries) for (const epoch of entry.epochs) entry.settledEpochs.add(epoch);
+  // The provider took these inputs: no turn holds them any more, with or without a new receipt.
+  for (const entry of listed) entry.claim = undefined;
 }
 
 /** The provider took the turn: its restored inputs are delivered now, and a redelivered wake must not restore

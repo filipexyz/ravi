@@ -39,7 +39,7 @@ import {
   isThreadAttentionPrompt,
   assertThreadAttentionSession,
 } from "./message-types.js";
-import { restartInputIds, turnHasOpenApprovalRequest } from "./delivery-queue.js";
+import { restartInputIds, restartInputKeys, turnHasOpenApprovalRequest } from "./delivery-queue.js";
 import {
   scheduleWorkSuccessors,
   hasPausedWork,
@@ -4877,16 +4877,17 @@ export function appendUniqueRuntimeMessages(
   messages: RuntimeUserMessage[],
 ): RuntimeUserMessage[] {
   // An input folded into a queued atom is queued: its own copy is the same input. A copy restored for another
-  // restart epoch is another delivery of it and is not the same copy.
-  const key = (id: string, message: RuntimeUserMessage) => `${id}\u0000${message.restartEpoch ?? ""}`;
-  const seen = new Set(queued.flatMap((message) => restartInputIds(message).map((id) => key(id, message))));
+  // restart epoch is another delivery of it and is not the same copy. The parts of a composed atom keep the epoch
+  // they were restored for, not the carrier's.
+  const key = (input: { id: string; epoch: string | undefined }) => `${input.id}\u0000${input.epoch ?? ""}`;
+  const seen = new Set(queued.flatMap((message) => restartInputKeys(message).map(key)));
   for (const message of messages) {
-    const ids = restartInputIds(message);
-    if (ids.length > 0 && ids.every((id) => seen.has(key(id, message)))) {
+    const keys = restartInputKeys(message).map(key);
+    if (keys.length > 0 && keys.every((one) => seen.has(one))) {
       continue;
     }
     queued.push(cloneRuntimeUserMessage(message));
-    for (const id of ids) seen.add(key(id, message));
+    for (const one of keys) seen.add(one);
   }
   return queued;
 }
@@ -4926,6 +4927,15 @@ export function fenceRestoredMessages(messages: RuntimeUserMessage[]): RuntimeUs
   return messages.map((message) => ({
     ...message,
     message: { ...message.message, content: fenceRestoredTurnText(message.message.content, nonce) },
+    // The parts of a composed atom may be given back one by one: they carry the same header.
+    ...(message.foldedFrom
+      ? {
+          foldedFrom: message.foldedFrom.map((part) => ({
+            ...part,
+            message: { ...part.message, content: fenceRestoredTurnText(part.message.content, nonce) },
+          })),
+        }
+      : {}),
   }));
 }
 
