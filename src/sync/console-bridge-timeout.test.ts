@@ -6,7 +6,11 @@ import { pushTraceExportBatch } from "../session-trace/cloud-trace-export.js";
 import { getDb } from "../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { ConsoleSyncBridge } from "./console-bridge.js";
-import { recordUncertainRefresh } from "../cloud-auth/refresh-uncertain.js";
+import {
+  CLOUD_REFRESH_UNCERTAIN_COOLDOWN_MS,
+  recordUncertainRefresh,
+  uncertainRefreshAgeMs,
+} from "../cloud-auth/refresh-uncertain.js";
 import { enqueueSyncEvent, inspectSyncRecord } from "./db.js";
 
 /**
@@ -335,5 +339,23 @@ describe("a Console timeout in the automatic outboxes", () => {
     expect(fake.refreshes).toBe(2);
     expect(fake.stored.has(syncEvent.eventId)).toBe(true);
     expect(fake.stored.size).toBe(2);
+  });
+
+  it("holds nothing for a renewal record dated ahead of the clock, and holds one that is only a few seconds ahead", () => {
+    const token = credentials().refreshToken;
+    const now = Date.now();
+    // The clock moved back an hour: the record says "the future" and must not block the login renewal for that hour.
+    recordUncertainRefresh(token, now + 3_600_000);
+    expect(uncertainRefreshAgeMs(token, now)).toBeNull();
+    // A few seconds of skew is still the same pass: held, at age 0.
+    recordUncertainRefresh(token, now + 2_000);
+    expect(uncertainRefreshAgeMs(token, now)).toBe(0);
+    // An ordinary record is held while it is younger than the hold and ages out after it.
+    recordUncertainRefresh(token, now - 10_000);
+    expect(uncertainRefreshAgeMs(token, now)).toBe(10_000);
+    expect(uncertainRefreshAgeMs(token, now)! < CLOUD_REFRESH_UNCERTAIN_COOLDOWN_MS).toBe(true);
+    expect(uncertainRefreshAgeMs(token, now + 60_000)! >= CLOUD_REFRESH_UNCERTAIN_COOLDOWN_MS).toBe(true);
+    // Another refresh token is never held by it.
+    expect(uncertainRefreshAgeMs(`${token}-other`, now)).toBeNull();
   });
 });
