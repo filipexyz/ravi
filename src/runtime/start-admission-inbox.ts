@@ -37,6 +37,38 @@ export function restartInputReceipt(root: string, sessionKey: string, restartEpo
   };
 }
 
+/** The same receipt for a restored atom that no retained root owns, such as an
+ * ordinary successor queued behind the interrupted turn. One closed system
+ * item per session and epoch holds its events; it is created on the first
+ * handoff, never by a read. A later epoch, or a distinct request with its own
+ * pending ID, never matches it. */
+export function restartLedgerInputReceipt(sessionKey: string, restartEpoch: string, pendingId: string) {
+  const dedupeKey = `restart-input-ledger:${JSON.stringify([sessionKey, restartEpoch])}`;
+  return {
+    delivered: () => {
+      const ledger = findLocalInboxItemByDedupeKey(dedupeKey);
+      return ledger ? restartInputReceipt(ledger.id, sessionKey, restartEpoch, pendingId).delivered() : false;
+    },
+    commit: () => {
+      const ledger =
+        findLocalInboxItemByDedupeKey(dedupeKey) ??
+        upsertLocalInboxItem({
+          sourceDomain: "system",
+          sourceType: "restart_input_ledger",
+          sourceId: dedupeKey,
+          dedupeKey,
+          title: "Restart input handoffs",
+          summary: "Host-only receipts of restored inputs already handed to the provider in this restart epoch.",
+          status: "done",
+          priority: "low",
+          actorType: "system",
+          metadata: { sessionKey, restartEpoch },
+        }).item;
+      restartInputReceipt(ledger.id, sessionKey, restartEpoch, pendingId).commit();
+    },
+  };
+}
+
 export function runtimeStartReceiptKey(
   sessionName: string,
   prompt: RuntimeLaunchPrompt,

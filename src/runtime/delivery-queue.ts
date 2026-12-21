@@ -1,4 +1,5 @@
 import { transferBootstrapNotes } from "./start-admission-inbox.js";
+import { commitRestartHandoff } from "./restart-handoff.js";
 import { getSessionByName } from "../router/sessions.js";
 import { saveMessage } from "../db.js";
 import { recordLocalInboxSystemEvent } from "../inbox/local-db.js";
@@ -1611,6 +1612,8 @@ export async function* createRuntimeMessageGenerator({
       };
       // Nothing asynchronous may separate this receipt from the first adapter pull.
       for (const message of deliverable) {
+        // A restored atom owns its own receipt, bound to a root or not.
+        commitRestartHandoff(session.sessionKey, message.pendingId);
         const binding = message.launchPrompt?.[bootstrapBinding];
         if (!binding && !message.boundNotes) continue;
         binding?.onRestartYield?.();

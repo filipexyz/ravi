@@ -14,9 +14,11 @@ import {
   type BackgroundWakePublisher,
 } from "./background-work.js";
 import { ensureLocalInboxSchema } from "../inbox/local-db.js";
+import { registerRestartHandoff } from "./restart-handoff.js";
 import {
   holdBootstrapNote,
   restartInputReceipt,
+  restartLedgerInputReceipt,
   isBootstrap,
   isHeldNoteAvailable,
   retainedBootstrap,
@@ -2609,7 +2611,20 @@ export class RuntimeSessionDispatcher {
       )
         return false;
       const binding = message.launchPrompt?.[bootstrapBinding];
-      if (!binding?.dependency) return true;
+      if (!binding?.dependency) {
+        // The wake itself is not a restored input.
+        if (!pendingMessages.includes(message)) return true;
+        // An ordinary successor has no root of its own, but a redelivered
+        // snapshot restores it all the same once it has been drained. Its
+        // handoff is recorded per session, epoch and pending ID.
+        const ledger = restartLedgerInputReceipt(sessionKey, restartResume.restartEpoch, message.pendingId);
+        if (ledger.delivered()) {
+          alreadyDelivered++;
+          return false;
+        }
+        registerRestartHandoff(sessionKey, message.pendingId, () => ledger.commit());
+        return true;
+      }
       if (
         this.stashedMessages.get(sessionName)?.some(sameInput) ||
         (live && !live.done && live.pendingMessages.some(sameInput))

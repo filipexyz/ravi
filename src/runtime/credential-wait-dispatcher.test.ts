@@ -30,10 +30,20 @@ import {
   dbRecordDaemonRestartSessionSnapshot,
   dbUpsertDaemonRestartEpoch,
 } from "../router/router-db.js";
-import { preserveRejectedRuntimeStart, retainedBootstrap, waitingBootstrapNotes } from "./start-admission-inbox.js";
+import {
+  preserveRejectedRuntimeStart,
+  restartLedgerInputReceipt,
+  retainedBootstrap,
+  waitingBootstrapNotes,
+} from "./start-admission-inbox.js";
 import { listSessionEventsForTest } from "../test/session-trace-events.js";
 import { getRecentHistory } from "../db.js";
-import { listLocalInboxItems, markLocalInboxItem, recordLocalInboxSystemEvent } from "../inbox/local-db.js";
+import {
+  findLocalInboxItemByDedupeKey,
+  listLocalInboxItems,
+  markLocalInboxItem,
+  recordLocalInboxSystemEvent,
+} from "../inbox/local-db.js";
 import { bootstrapBinding, type RuntimeLaunchPrompt } from "./message-types.js";
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { listRecentSessionEventsByType } from "../session-trace/session-trace-db.js";
@@ -2021,6 +2031,8 @@ describe("a session whose start finds the credential pool empty", () => {
     "empty closed",
     "empty mismatched",
     "independent",
+    "independent duplicate drained",
+    "independent twins duplicate drained",
   ] as const)("continues an admitted root exactly once without replaying it, %s", async (mode) => {
     const receipt = admittedRoot();
     const closed = mode === "closed" || mode === "alone closed" || mode === "empty closed";
@@ -2059,8 +2071,13 @@ describe("a session whose start finds the credential pool empty", () => {
         ? []
         : mode === "continue"
           ? [root, successor]
-          : mode === "independent"
-            ? [root, createQueuedRuntimeUserMessage({ prompt: "independent" })]
+          : mode.startsWith("independent")
+            ? [
+                root,
+                createQueuedRuntimeUserMessage({ prompt: "independent" }),
+                // Another request with the same words owns its own pending ID.
+                ...(mode.includes("twins") ? [createQueuedRuntimeUserMessage({ prompt: "independent" })] : []),
+              ]
             : mode.startsWith("alone") || mode === "mismatch"
               ? [root]
               : [successor],
@@ -2182,8 +2199,16 @@ describe("a session whose start finds the credential pool empty", () => {
         expect(dispatcher.stashedMessages.get("main")).toBe(messages);
         expect(start).toHaveBeenCalledTimes(1);
       }
-      const hasSuccessor = !mode.startsWith("alone") && mode !== "independent" && mode !== "empty";
-      const preceding = hasSuccessor ? [follow.prompt] : mode === "independent" ? ["independent"] : [];
+      const independent = mode.startsWith("independent");
+      const hasSuccessor = !mode.startsWith("alone") && !independent && mode !== "empty";
+      const twins = mode.includes("twins");
+      const preceding = hasSuccessor
+        ? [follow.prompt]
+        : independent
+          ? twins
+            ? ["independent", "independent"]
+            : ["independent"]
+          : [];
       expect(texts).toEqual(mode === "pending_only" ? preceding : [...preceding, wake.prompt]);
       if (hasSuccessor) expect(messages[0]?.pendingId).toBe(successor.pendingId);
       if (mode !== "pending_only") {
@@ -2236,7 +2261,12 @@ describe("a session whose start finds the credential pool empty", () => {
           contender.stopPoolReclaimer();
         }
       }
-      const expected = task ? [wake.prompt, follow.prompt] : texts;
+      // Two ordinary inputs are one provider turn, each still its own atom.
+      const expected = task
+        ? [wake.prompt, follow.prompt]
+        : twins
+          ? [texts.slice(0, 2).join("\n\n"), texts[2]!]
+          : texts;
       for (const [index, content] of expected.entries()) {
         expect((await (index === 0 && winnerPull ? winnerPull : generator.next())).value?.message.content).toBe(
           content,
@@ -2289,11 +2319,27 @@ describe("a session whose start finds the credential pool empty", () => {
       }
       markLocalInboxItem(receipt, "archived");
       expect(messages.filter(isCurrentBootstrapInput).map((m) => m.message.content)).toEqual(
-        mode === "independent" ? ["independent"] : [],
+        independent ? (twins ? ["independent", "independent"] : ["independent"]) : [],
       );
     } finally {
       dispatcher.stopPoolReclaimer();
     }
+  });
+
+  it("scopes an ordinary restart handoff to its session, epoch and pending ID", () => {
+    const first = restartLedgerInputReceipt(SESSION_KEY, "epoch-1", "pending-a");
+    expect(first.delivered()).toBe(false);
+    first.commit();
+    expect(restartLedgerInputReceipt(SESSION_KEY, "epoch-1", "pending-a").delivered()).toBe(true);
+    // A distinct request, a later restart and another session each start unrecorded.
+    expect(restartLedgerInputReceipt(SESSION_KEY, "epoch-1", "pending-b").delivered()).toBe(false);
+    expect(restartLedgerInputReceipt(SESSION_KEY, "epoch-2", "pending-a").delivered()).toBe(false);
+    expect(restartLedgerInputReceipt("agent:other:main", "epoch-1", "pending-a").delivered()).toBe(false);
+    // Reading never creates the ledger.
+    expect(restartLedgerInputReceipt(SESSION_KEY, "epoch-3", "pending-a").delivered()).toBe(false);
+    expect(
+      findLocalInboxItemByDedupeKey(`restart-input-ledger:${JSON.stringify([SESSION_KEY, "epoch-3"])}`),
+    ).toBeNull();
   });
 
   it("keeps only the unaccepted suffix when task release fails after the first start", async () => {
