@@ -13,7 +13,7 @@ import {
 } from "../inbox/local-db.js";
 import { logger } from "../utils/logger.js";
 import type { RuntimeLaunchPrompt } from "./message-types.js";
-import { RecoveryTargetChanged, RuntimeStartCapacityError } from "./start-admission.js";
+import { RecoveryTargetChanged, RuntimePlanningFailure, isRetryableStartRefusal } from "./start-admission.js";
 import { notifyRetainedRequestExpired, RETAINED_REQUEST_TTL_MS } from "./retained-request-expiry.js";
 import { classifyRuntimeSessionStartLane } from "./session-pool.js";
 
@@ -56,7 +56,7 @@ export interface RetainedStartResumeDeps {
   beforeClaim?(item: LocalInboxItem, envelope: RetainedEnvelope): "deferred" | "invalid" | undefined;
   ttlMs?: number;
   /**
-   * Runs the saved prompt once inside the session's dispatch lane. A RuntimeStartCapacityError means no
+   * Runs the saved prompt once inside the session's dispatch lane. A typed capacity or planning refusal means no
    * provider handoff happened; any other error means the turn may have started and must not run again.
    */
   runOnce(
@@ -421,15 +421,20 @@ export async function resumeRetainedStarts(deps: RetainedStartResumeDeps): Promi
         log.warn("Saved request lane work failed before its claim; left for the next pass", { itemId: item.id, error });
         continue;
       }
-      if (error instanceof RuntimeStartCapacityError || error instanceof RecoveryTargetChanged) {
-        const reason = error instanceof RecoveryTargetChanged ? "session_changed" : error.capacity.reason;
+      if (isRetryableStartRefusal(error)) {
+        const reason =
+          error instanceof RecoveryTargetChanged
+            ? "session_changed"
+            : error instanceof RuntimePlanningFailure
+              ? "planning_failed"
+              : error.capacity.reason;
         markLocalInboxItem(item.id, "open", {
           preserveAbandonment: true,
           eventType: "resume_deferred",
           payload: { status: "open", outcome: "deferred", reason },
         });
         decisions.push({ ...report, outcome: "deferred", reason });
-        if (error instanceof RecoveryTargetChanged) continue;
+        if (error instanceof RuntimePlanningFailure) continue;
         blocked.add(error.capacity.lane === "background" ? "background" : "interactive");
         continue;
       }

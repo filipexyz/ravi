@@ -17,7 +17,11 @@ import {
 import { migrateTaskThreads } from "./thread-state.js";
 import { setTaskSessionPromptPublisherForTests } from "./session-publisher.js";
 import { recoveryTarget, type RuntimeLaunchPrompt } from "../runtime/message-types.js";
-import { RuntimeStartCapacityError } from "../runtime/start-admission.js";
+import {
+  RuntimeStartCapacityError,
+  RuntimePlanningFailure,
+  RecoveryTargetChanged,
+} from "../runtime/start-admission.js";
 import { listLocalInboxItems } from "../inbox/local-db.js";
 
 const actualNats = { ...(await import("../nats.js")) };
@@ -319,6 +323,25 @@ describe("channel-independent task threads", () => {
       expect(execution(assignment.id)).toEqual({ execution_status: "admitted" });
     },
   );
+
+  for (const failure of [new RecoveryTargetChanged(), new RuntimePlanningFailure(new Error("before handoff"))]) {
+    it(`allows one retry after ${failure.name} before provider delivery`, async () => {
+      const { prompt, assignment } = fixture();
+      await expect(
+        admitTaskDispatch("offline-work", prompt, async () => {
+          throw failure;
+        }),
+      ).rejects.toBe(failure);
+      expect(execution(assignment.id)).toEqual({ execution_status: "refused" });
+      closeSessionStore();
+      closeRouterDb();
+      const handle = mock(async () => {});
+      await admitTaskDispatch("offline-work", prompt, handle);
+      await admitTaskDispatch("offline-work", prompt, handle);
+      expect(handle).toHaveBeenCalledTimes(1);
+      expect(execution(assignment.id)).toEqual({ execution_status: "admitted" });
+    });
+  }
 
   it("retains a capacity-refused task across restart and admits only its explicit transport resumption", async () => {
     const { prompt, assignment, task } = fixture();

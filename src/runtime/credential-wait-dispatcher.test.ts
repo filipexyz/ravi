@@ -3417,6 +3417,42 @@ describe("a session whose start finds the credential pool empty", () => {
 
 describe("start failure without a credential hold", () => {
   useDispatcherState();
+  it("abandons a prepared request if the original name moves before provider start", async () => {
+    // Historical comparison trees predate both host-only markers.
+    const { recoveryTarget } = await import("./message-types.js");
+    const { RecoveryTargetChanged } = await import("./start-admission.js");
+    const original = getOrCreateSession(SESSION_KEY, "main", stateDir!, { name: "main" });
+    const streamingSessions = new Map<string, RuntimeHostStreamingSession>();
+    const started = mock((): never => {
+      throw new Error("unexpected provider start");
+    });
+    const build = spyOn(runtimeRequestBuilder, "buildRuntimeStartRequest").mockImplementation(async (options) => {
+      spyOn(options.runtimeProvider, "startSession").mockImplementation(started);
+      renameSessionName(SESSION_KEY, "moved");
+      getOrCreateSession("agent:main:other", "main", stateDir!, { name: "main" });
+      return { runtimeRequest: {} } as never;
+    });
+    await expect(
+      startRuntimeSession({
+        sessionName: "main",
+        prompt: {
+          prompt: "only original",
+          [recoveryTarget]: { sessionKey: SESSION_KEY, createdAt: original.createdAt },
+        },
+        configModel: "sonnet",
+        instanceId: "test",
+        streamingSessions,
+        stashedMessages: new Map(),
+        safeEmit: async () => {},
+        drainPendingStarts: () => {},
+        crashRecovery: crashRecoveryStub,
+      }),
+    ).rejects.toBeInstanceOf(RecoveryTargetChanged);
+    expect(build).toHaveBeenCalledTimes(1);
+    expect(started).not.toHaveBeenCalled();
+    expect(streamingSessions.size).toBe(0);
+  });
+
   it("does not announce registration when broker preflight fails", async () => {
     const registered = mock(() => {});
     const streamingSessions = new Map<string, RuntimeHostStreamingSession>();
@@ -4080,6 +4116,56 @@ describe("recovery admission under contention", () => {
         });
       }
     }
+  }
+
+  for (const change of ["rename", "planning failure", "recreate"]) {
+    it(`recovers a released carrier and its notes after ${change}`, async () => {
+      const dispatcher = dispatcherForRecovery();
+      const launch = spyOn(dispatcher, "startStreamingSession").mockResolvedValue();
+      const plan = spyOn(modelBrokerPlanning, "planRuntimeModelBrokerRoute").mockResolvedValue(undefined);
+      const sub = new RuntimePromptSubscription({
+        isRunning: () => true,
+        canAcceptPrompt: () => true,
+        getStreamingSessionCount: () => 0,
+        markConsumerReady: () => {},
+        handlePrompt: (name, prompt) => dispatcher.handlePrompt(name, prompt),
+      });
+      try {
+        const key = "carrier-retry";
+        stageDebounce(SESSION_KEY, key, { prompt: "carrier" });
+        releaseDebounce();
+        dispatcher.heldSkipTurnMessages.set("main", ["private-note", "second-note"]);
+        plan.mockImplementationOnce(async () => {
+          if (change === "planning failure") throw new Error("broker offline");
+          if (change === "recreate") deleteSession(SESSION_KEY);
+          else renameSessionName(SESSION_KEY, "moved");
+          getOrCreateSession(change === "recreate" ? SESSION_KEY : "agent:main:other", "main", stateDir!, {
+            name: "main",
+          });
+          return undefined;
+        });
+        await sub["drainReleased"]();
+        expect(launch).not.toHaveBeenCalled();
+        expect(getDb().query("SELECT state FROM work_pause_inputs").all()).toEqual([{ state: "waiting" }]);
+        if (change !== "planning failure") {
+          await dispatcher.handlePrompt("main", { prompt: "other" });
+          expect(launch).toHaveBeenCalledTimes(1);
+          expect(JSON.stringify(launch.mock.calls[0]![1])).not.toContain("private-note");
+          launch.mockClear();
+        }
+        await sub["drainReleased"]();
+        await sub["drainReleased"]();
+        expect(launch.mock.calls.map(([name]) => name)).toEqual(
+          change === "recreate" ? [] : [change === "rename" ? "moved" : "main"],
+        );
+        if (change !== "recreate") {
+          const text = launch.mock.calls[0]![1]._runtimePrompt!;
+          expect(text.match(/private-note|second-note|carrier/g)).toEqual(["private-note", "second-note", "carrier"]);
+        }
+      } finally {
+        dispatcher.shutdownAll();
+      }
+    });
   }
 
   for (const owner of ["timer", "release", "inbox", "manual", "preset", "ordinary inbox", "ordinary manual"]) {
@@ -5451,7 +5537,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       }
     }
     const guard =
-      "if (prompt._workReceipt && !(error instanceof RuntimeStartCapacityError)) throw new RuntimePlanningFailure(error);";
+      "if (recoverable && !(error instanceof RuntimeStartCapacityError)) throw new RuntimePlanningFailure(error);";
     const note = "delivery?.attachNote(prompt._workReceipt, joined);";
     const sweep = "for (const receipt of this.failedTransfers) {";
     const generation =
@@ -5716,7 +5802,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         "unconditional",
         "session-dispatcher",
         guard,
-        guard.replace("prompt._workReceipt && ", ""),
+        guard.replace("recoverable && ", ""),
         "preserves the original broker error",
         "RuntimePlanningFailure",
       ],

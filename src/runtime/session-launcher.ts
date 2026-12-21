@@ -46,6 +46,7 @@ import { bootstrapBinding, isThreadAttentionPrompt, type RuntimeLaunchPrompt } f
 import type { RuntimeSessionStartLane } from "./session-pool.js";
 import { shouldUseTurnScopedAuthorityForPrompt } from "./runtime-request-context.js";
 import { buildRuntimeStartRequest, resolveRuntimePromptSource } from "./runtime-request-builder.js";
+import { RecoveryTargetChanged } from "./start-admission.js";
 import { assertRecoveryTarget } from "./debounce-store.js";
 import { resolveRuntimeSession, resolveRuntimeSessionIdentity } from "./session-resolver.js";
 import { markRuntimeTaskAcceptedForPrompt, resolveRuntimeForPrompt } from "./task-runtime-context.js";
@@ -404,6 +405,7 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
   // Liveness mark for the commands this runtime's tools start (runtime-tree.ts):
   // released when the runtime ends, so the jobs wrapper ends its tool calls.
   let runtimeTree: RuntimeTreeMark | null = null;
+  let providerInvoked = false;
 
   const launchAtom = resumeStashedMessages ? undefined : createQueuedRuntimeUserMessage(prompt);
   const streamingSession: RuntimeHostStreamingSession = {
@@ -547,6 +549,9 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     runtimeCredentialAttempt = builtRuntimeRequest.runtimeCredentialAttempt;
     const { runtimeRequest, toolContext } = builtRuntimeRequest;
 
+    // Request preparation can outlive the name binding. Never transfer
+    // a stale attempt to a pause or call the provider on its behalf.
+    assertRecoveryTarget(prompt, sessionName, dbSessionKey);
     const staleTask = !isCurrentTaskDispatch(dbSessionKey, prompt);
     if (
       staleTask ||
@@ -570,6 +575,8 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     }
     prompt[bootstrapBinding]?.validate?.();
     const original = resumeStashedMessages ? stashedMessages.get(sessionName)?.[0]?.launchPrompt : prompt;
+    assertRecoveryTarget(prompt, sessionName, dbSessionKey);
+    providerInvoked = true;
     const runtimeSession = runtimeProvider.startSession(runtimeRequest);
     markRuntimeCredentialAttemptStarted(runtimeCredentialAttempt?.attemptId);
     streamingSession.currentRuntimeCredential = runtimeCredentialAttempt;
@@ -665,6 +672,20 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     runtimeTree?.release("runtime_start_failed");
     const errorMessage = err instanceof Error ? err.message : String(err);
     await abandonRuntimeStartAttempt(runtimeCredentialAttempt, errorMessage);
+    if (!providerInvoked && err instanceof RecoveryTargetChanged) {
+      // The original receipt still owns launchAtom. Only separately queued
+      // successors need to be released. Do not signal failure to the new owner.
+      streamingSession.done = true;
+      streamingSession.starting = false;
+      streamingSession.abortController.abort();
+      if (streamingSessions.get(sessionName) === streamingSession) streamingSessions.delete(sessionName);
+      scheduleWorkSuccessors(
+        dbSessionKey,
+        streamingSession.pendingMessages.filter((atom) => atom !== launchAtom),
+      );
+      drainPendingStarts();
+      throw err;
+    }
     // Snapshot both queues before hold mutates the stash and drain can start another owner.
     const queuedAtFailure = streamingSession.pendingMessages.slice();
     const alreadyStashed = [...(stashedMessages.get(sessionName) ?? [])];

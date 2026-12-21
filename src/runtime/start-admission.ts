@@ -47,6 +47,11 @@ export class RecoveryTargetChanged extends RuntimePlanningFailure {
   }
 }
 
+/** Only a proven refusal before provider handoff may release an admission claim. */
+export function isRetryableStartRefusal(error: unknown): error is RuntimeStartCapacityError | RuntimePlanningFailure {
+  return error instanceof RuntimeStartCapacityError || error instanceof RuntimePlanningFailure;
+}
+
 /** Rejection before provider handoff: the transport must retain the original delivery. */
 export class RuntimeStartCapacityError extends Error {
   readonly code = "RUNTIME_START_CAPACITY";

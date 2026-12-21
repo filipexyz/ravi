@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { isScheduledProviderCapacityRetry } from "./provider-capacity-retry.js";
-import { RecoveryTargetChanged, RuntimeStartCapacityError } from "./start-admission.js";
+import { RecoveryTargetChanged, isRetryableStartRefusal } from "./start-admission.js";
 import { getDb, dbListWorkSessionTree } from "../router/router-db.js";
 import { classifyTurnProvenance } from "./turn-provenance.js";
 import type { RuntimeUserMessage } from "./host-session.js";
@@ -486,7 +486,7 @@ export async function drainReleasedWork(
       try {
         await run(name, prompt, !!row.admitted, row.session_key, row.session_created_at);
       } catch (error) {
-        if (!(error instanceof RuntimeStartCapacityError || error instanceof RecoveryTargetChanged)) throw error;
+        if (!isRetryableStartRefusal(error)) throw error;
         refusals++;
         db.query("UPDATE work_pause_inputs SET state='waiting' WHERE receipt=? AND state='claimed'").run(row.receipt);
         return;

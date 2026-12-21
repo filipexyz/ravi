@@ -2,6 +2,7 @@ import type { DeferredPromptDelivery } from "./prompt-subscription.js";
 import { activeQuotaWindow, beginQuotaEpisode } from "./credential-episode.js";
 import {
   isRuntimeSessionServing,
+  RecoveryTargetChanged,
   RuntimePlanningFailure,
   RuntimeStartCapacityError,
   type RuntimeStartCapacitySnapshot,
@@ -33,6 +34,7 @@ import {
   bootstrapBinding,
   boundNotes,
   heldNoteId,
+  recoveryTarget,
   type BootstrapInput,
   CancelledBootstrapInput,
   retainedSupplement,
@@ -354,6 +356,8 @@ export class RuntimeSessionDispatcher {
   readonly pendingStartSessions = new Set<string>();
   readonly startingSessions = new Set<string>();
   readonly deferredBootstraps = new Map<string, RuntimeLaunchPrompt>();
+  // Never restore a renamed session's consumed notes under its reusable name.
+  private readonly retryNotes = new Map<string, { createdAt: number; notes: (string | RuntimeLaunchPrompt)[] }>();
   private readonly restoredNoteSessions = new Set<string>();
   readonly heldSkipTurnMessages = new Map<string, (string | RuntimeLaunchPrompt)[]>();
   /** Stateless observer deliveries waiting for the observer's live turn to end, per session. */
@@ -900,6 +904,7 @@ export class RuntimeSessionDispatcher {
       log.info("Clearing deferred session bootstraps", { count: this.deferredBootstraps.size });
       this.deferredBootstraps.clear();
     }
+    this.retryNotes.clear();
     if (this.heldSkipTurnMessages.size > 0) {
       log.info("Clearing held skip-turn messages", { count: this.heldSkipTurnMessages.size });
       this.heldSkipTurnMessages.clear();
@@ -1660,6 +1665,41 @@ export class RuntimeSessionDispatcher {
     sessionKeyOverride?: string,
     deferredRestartMessages?: RuntimeUserMessage[],
   ): Promise<void> {
+    const consumedNotes: { index: number; note: string | RuntimeLaunchPrompt }[] = [];
+    try {
+      await this.dispatchImmediate(sessionName, prompt, consumedNotes, sessionKeyOverride, deferredRestartMessages);
+    } catch (error) {
+      const target = prompt[recoveryTarget];
+      if (error instanceof RecoveryTargetChanged && target && consumedNotes.length) {
+        this.restoreRetryNotes(
+          target,
+          consumedNotes.map(({ note }) => note),
+        );
+      }
+      throw error;
+    }
+  }
+
+  private restoreRetryNotes(
+    target: NonNullable<RuntimeLaunchPrompt[typeof recoveryTarget]>,
+    notes: (string | RuntimeLaunchPrompt)[],
+  ) {
+    const { sessionKey, createdAt } = target;
+    if (getSession(sessionKey)?.createdAt !== createdAt) return;
+    const prior = this.retryNotes.get(sessionKey);
+    this.retryNotes.set(sessionKey, {
+      createdAt,
+      notes: [...notes, ...(prior?.createdAt === createdAt ? prior.notes : [])],
+    });
+  }
+
+  private async dispatchImmediate(
+    sessionName: string,
+    prompt: RuntimeLaunchPrompt,
+    consumedNotes: { index: number; note: string | RuntimeLaunchPrompt }[],
+    sessionKeyOverride?: string,
+    deferredRestartMessages?: RuntimeUserMessage[],
+  ): Promise<void> {
     assertRecoveryTarget(prompt, sessionName, this.streamingSessions.get(sessionName)?.sessionKey);
     if (holdPausedInput(sessionKeyOverride ?? sessionKeyForWork(sessionName), prompt, { admitted: true })) return;
     if (!prompt._resumeStashedMessages) {
@@ -1764,9 +1804,19 @@ export class RuntimeSessionDispatcher {
       this.reportPromptIntakeFailure(sessionName, prompt, agentId);
       return;
     }
-    const consumedNotes: { index: number; note: string | RuntimeLaunchPrompt }[] = [];
     const restoreConsumedNotes = () => {
       if (consumedNotes.length) {
+        const target = prompt[recoveryTarget];
+        if (target) {
+          const current = getSessionByName(sessionName) ?? getSession(sessionName);
+          if (current?.sessionKey !== target.sessionKey || current.createdAt !== target.createdAt) {
+            this.restoreRetryNotes(
+              target,
+              consumedNotes.splice(0).map(({ note }) => note),
+            );
+            return;
+          }
+        }
         const held = [...(this.heldSkipTurnMessages.get(sessionName) ?? [])];
         for (const { index, note } of consumedNotes) held.splice(index, 0, note);
         const current = held.filter(
@@ -1939,7 +1989,8 @@ export class RuntimeSessionDispatcher {
       });
     } catch (error) {
       restoreConsumedNotes();
-      if (prompt._workReceipt && !(error instanceof RuntimeStartCapacityError)) throw new RuntimePlanningFailure(error);
+      const recoverable = prompt._workReceipt || prompt[recoveryTarget];
+      if (recoverable && !(error instanceof RuntimeStartCapacityError)) throw new RuntimePlanningFailure(error);
       throw error;
     }
     // Planning crosses the session lane. Do not push into the new owner of a reused name.
@@ -2043,7 +2094,7 @@ export class RuntimeSessionDispatcher {
           });
         } catch (error) {
           restoreConsumedNotes();
-          if (prompt._workReceipt && error instanceof UnusableAgentModelPresetError)
+          if ((prompt._workReceipt || prompt[recoveryTarget]) && error instanceof UnusableAgentModelPresetError)
             throw new RuntimePlanningFailure(error);
           throw error;
         }
@@ -4082,7 +4133,15 @@ export class RuntimeSessionDispatcher {
       return prompt;
     }
     this.restoreWaitingNotes(sessionName);
-    const held = this.heldSkipTurnMessages.get(sessionName);
+    let held = this.heldSkipTurnMessages.get(sessionName);
+    if (this.retryNotes.size) {
+      const session = getSessionByName(sessionName) ?? getSession(sessionName);
+      const retry = session && this.retryNotes.get(session.sessionKey);
+      if (session && retry) {
+        this.retryNotes.delete(session.sessionKey);
+        if (session.createdAt === retry.createdAt) held = [...retry.notes, ...(held ?? [])];
+      }
+    }
     if (!held) {
       return prompt;
     }
