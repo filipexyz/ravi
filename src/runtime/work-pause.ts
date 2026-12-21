@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { isScheduledProviderCapacityRetry } from "./provider-capacity-retry.js";
-import { RuntimeStartCapacityError } from "./start-admission.js";
+import { RecoveryTargetChanged, RuntimeStartCapacityError } from "./start-admission.js";
 import { getDb, dbListWorkSessionTree } from "../router/router-db.js";
 import { classifyTurnProvenance } from "./turn-provenance.js";
 import type { RuntimeUserMessage } from "./host-session.js";
@@ -391,6 +391,7 @@ export function reconcilePausedSnapshot(
 }
 
 type HeldInput = {
+  session_created_at: number;
   receipt: string;
   session_key: string;
   name: string;
@@ -398,7 +399,7 @@ type HeldInput = {
   admitted: number;
 };
 export async function drainReleasedWork(
-  run: (name: string, prompt: RuntimeLaunchPrompt, admitted: boolean, key: string) => Promise<void>,
+  run: (name: string, prompt: RuntimeLaunchPrompt, admitted: boolean, key: string, createdAt: number) => Promise<void>,
   lane?: {
     inLane(name: string, work: () => Promise<void>): Promise<void>;
     busy(name: string): boolean;
@@ -416,7 +417,9 @@ export async function drainReleasedWork(
     JOIN sessions s ON s.session_key=i.session_key AND s.created_at=i.session_created_at
     WHERE (i.pause_id IS NULL OR p.ended IS NOT NULL) AND i.state='waiting'
   ) SELECT id,name,position FROM ranked ORDER BY position,id`);
-  const load = db.query("SELECT receipt,session_key,payload,admitted FROM work_pause_inputs WHERE rowid=?");
+  const load = db.query(
+    "SELECT receipt,session_key,session_created_at,payload,admitted FROM work_pause_inputs WHERE rowid=?",
+  );
   const selected: { row: HeldInput; prompt: RuntimeLaunchPrompt }[] = [];
   // Finish the read before scheduling any writes. Stream past paused inputs
   // without sorting the same backlog again for each page.
@@ -478,9 +481,9 @@ export async function drainReleasedWork(
       }
       // A crash or uncertain handoff stays claimed for inspection, never a blind retry.
       try {
-        await run(name, prompt, !!row.admitted, row.session_key);
+        await run(name, prompt, !!row.admitted, row.session_key, row.session_created_at);
       } catch (error) {
-        if (!(error instanceof RuntimeStartCapacityError)) throw error;
+        if (!(error instanceof RuntimeStartCapacityError || error instanceof RecoveryTargetChanged)) throw error;
         refusals++;
         db.query("UPDATE work_pause_inputs SET state='waiting' WHERE receipt=? AND state='claimed'").run(row.receipt);
         return;

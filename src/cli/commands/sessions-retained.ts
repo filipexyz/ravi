@@ -273,12 +273,13 @@ export class SessionRetainedCommands {
         asJson,
       );
     }
-    // Requeue through normal intake: admission, ordering and a fresh refusal receipt all behave as for a new prompt.
+    // Bound generations were requeued atomically by the claim. Other inputs use normal transport intake.
     try {
-      await this.dependencies.publishSessionPrompt(
-        target.sessionName,
-        envelope.prompt as unknown as Record<string, unknown>,
-      );
+      if (envelope.sessionCreatedAt === undefined)
+        await this.dependencies.publishSessionPrompt(
+          target.sessionName,
+          envelope.prompt as unknown as Record<string, unknown>,
+        );
     } catch (error) {
       // The publish may have reached the broker: keep the claim so nothing runs the request a second time.
       markLocalInboxItem(item.id, "assigned", {

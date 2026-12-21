@@ -53,7 +53,13 @@ import {
 } from "../omni/session-stream.js";
 import { isSqliteCapacityError, SQLITE_CAPACITY_USER_MESSAGE } from "../db/write-retry.js";
 import { logger } from "../utils/logger.js";
-import { bootstrapBinding, heldNoteId, isThreadAttentionPrompt, type RuntimeLaunchPrompt } from "./message-types.js";
+import {
+  bootstrapBinding,
+  recoveryTarget,
+  heldNoteId,
+  isThreadAttentionPrompt,
+  type RuntimeLaunchPrompt,
+} from "./message-types.js";
 import { classifyTurnProvenance } from "./turn-provenance.js";
 import type { RuntimeSessionPoolSnapshot } from "./session-pool.js";
 import { formatUserFacingTurnFailure } from "./public-failure.js";
@@ -332,13 +338,14 @@ export class RuntimePromptSubscription {
 
   private drainReleased(): Promise<void> {
     return drainReleasedWork(
-      async (name, prompt, admitted) => {
+      async (name, prompt, admitted, sessionKey, createdAt) => {
         // This queue owns the next retry. Never wait out live intake backoff.
         const run = (accepted: RuntimeLaunchPrompt) =>
-          this.options.handlePrompt(
-            name,
-            prompt._workRetry ? { ...accepted, _workRetry: prompt._workRetry } : accepted,
-          );
+          this.options.handlePrompt(name, {
+            ...accepted,
+            ...(prompt._workRetry ? { _workRetry: prompt._workRetry } : {}),
+            [recoveryTarget]: { sessionKey, createdAt },
+          });
         if (admitted && prompt._taskAssignmentId) await admitTaskDispatch(name, prompt, run, "resume_admitted");
         else if (admitted) await run(prompt);
         else await this.admitAndRun(name, prompt, run);
@@ -576,6 +583,15 @@ export class RuntimePromptSubscription {
       },
       runOnce: async (sessionName, prompt, item) => {
         const admission = await this.admitAndRun(sessionName, prompt, (accepted) => {
+          if (typeof item.metadata.sessionCreatedAt === "number") {
+            accepted = {
+              ...accepted,
+              [recoveryTarget]: {
+                sessionKey: String(item.metadata.sessionKey),
+                createdAt: item.metadata.sessionCreatedAt,
+              },
+            };
+          }
           if (typeof item.metadata.waitingForBootstrap === "string")
             return this.options.handlePrompt(
               sessionName,
@@ -850,7 +866,7 @@ export class RuntimePromptSubscription {
       // acknowledging earlier loses the only retryable copy.
       let deferred = false;
       const defer = (): DeferredPromptDelivery => {
-        stageDebounce(sessionKeyForWork(sessionName), key, prompt);
+        const target = stageDebounce(sessionKeyForWork(sessionName), key, prompt);
         deferred = true;
         // Release the lane for compatible arrivals, but keep renewing this
         // delivery. The timer will rejoin the same lane for the whole flush.
@@ -868,6 +884,7 @@ export class RuntimePromptSubscription {
               async () => {
                 if (!this.options.isRunning() || !this.options.canAcceptPrompt(sessionName))
                   throw new Error("Debounce lost runtime ownership");
+                batch[recoveryTarget] = target;
                 markDebounceAttempt(receipts, true, sessionName);
                 try {
                   await run();

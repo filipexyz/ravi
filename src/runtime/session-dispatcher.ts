@@ -150,7 +150,7 @@ import {
   type RuntimeUserMessage,
 } from "./host-session.js";
 import { applyDirectRuntimeModelSwitch, resolveRuntimeModelSwitchStrategy } from "./model-switch.js";
-import { resolveRequestedRuntimeProvider } from "./runtime-selection.js";
+import { resolveRequestedRuntimeProvider, UnusableAgentModelPresetError } from "./runtime-selection.js";
 import {
   MODEL_BROKER_REQUIRED_SETTING,
   buildRuntimeModelBrokerPhysicalFingerprint,
@@ -160,7 +160,7 @@ import {
 import { planRuntimeModelBrokerRoute, type RuntimeModelBrokerPlan } from "./model-broker-planning.js";
 import type { RuntimeProviderId } from "./types.js";
 import type { RuntimeSafeEmit } from "./host-event-loop.js";
-import { ownsWaitingDebounce } from "./debounce-store.js";
+import { ownsWaitingDebounce, assertRecoveryTarget } from "./debounce-store.js";
 import { markRuntimeLiveIdle, updateRuntimeLiveState } from "./live-state.js";
 import {
   PROVIDER_TRANSPORT_FAILURE_REASON,
@@ -1365,6 +1365,7 @@ export class RuntimeSessionDispatcher {
     supplement?: string,
     defer?: () => DeferredPromptDelivery,
   ): Promise<void> {
+    assertRecoveryTarget(prompt, sessionName, this.streamingSessions.get(sessionName)?.sessionKey);
     // Only the dispatcher can attest inheritance. Clear producer claims before
     // debounce or intake. Trusted queued retries keep their original classification.
     if (prompt._inheritedTaskBarrierTaskId !== undefined) {
@@ -1659,6 +1660,7 @@ export class RuntimeSessionDispatcher {
     sessionKeyOverride?: string,
     deferredRestartMessages?: RuntimeUserMessage[],
   ): Promise<void> {
+    assertRecoveryTarget(prompt, sessionName, this.streamingSessions.get(sessionName)?.sessionKey);
     if (holdPausedInput(sessionKeyOverride ?? sessionKeyForWork(sessionName), prompt, { admitted: true })) return;
     if (!prompt._resumeStashedMessages) {
       this.runtimeRecoveryRestartAttempts.delete(sessionName);
@@ -1813,6 +1815,7 @@ export class RuntimeSessionDispatcher {
       existing = this.streamingSessions.get(sessionName);
     }
     prompt[bootstrapBinding]?.validate?.();
+    assertRecoveryTarget(prompt, sessionName, existing?.sessionKey);
     const sessionRuntimeProviderOverride =
       prompt._observation && prompt._runtimeProviderId ? undefined : sessionEntry?.runtimeProviderOverride;
     let modelBrokerPlan: RuntimeModelBrokerPlan | undefined;
@@ -1939,6 +1942,8 @@ export class RuntimeSessionDispatcher {
       if (prompt._workReceipt && !(error instanceof RuntimeStartCapacityError)) throw new RuntimePlanningFailure(error);
       throw error;
     }
+    // Planning crosses the session lane. Do not push into the new owner of a reused name.
+    assertRecoveryTarget(prompt, sessionName, this.streamingSessions.get(sessionName)?.sessionKey);
     if (modelBrokerPlan && prompt._modelBrokerTurnId !== modelBrokerTurnId) {
       prompt = { ...prompt, _modelBrokerTurnId: modelBrokerTurnId };
     }
@@ -2027,13 +2032,21 @@ export class RuntimeSessionDispatcher {
         return true;
       };
       if (!retireForRuntimeIdentityChange(existing)) {
-        const requestedRuntime = resolveRuntimeForPrompt({
-          sessionName,
-          prompt,
-          session: sessionEntry,
-          agent,
-          configModel: this.options.getConfigModel(),
-        });
+        let requestedRuntime;
+        try {
+          requestedRuntime = resolveRuntimeForPrompt({
+            sessionName,
+            prompt,
+            session: sessionEntry,
+            agent,
+            configModel: this.options.getConfigModel(),
+          });
+        } catch (error) {
+          restoreConsumedNotes();
+          if (prompt._workReceipt && error instanceof UnusableAgentModelPresetError)
+            throw new RuntimePlanningFailure(error);
+          throw error;
+        }
         const requestedModel =
           modelBrokerPlan?.lease.model ?? requestedRuntime.options.model ?? this.options.getConfigModel();
         const modelBrokerConfigurationChanged = runtimeModelBrokerConfigurationRequiresRestart(existing, agent);
@@ -2095,6 +2108,7 @@ export class RuntimeSessionDispatcher {
           });
           refreshProviderSelection();
           const afterModelChange = this.streamingSessions.get(sessionName);
+          assertRecoveryTarget(prompt, sessionName, afterModelChange?.sessionKey);
           if (modelStatus === "restart-next-turn" && !afterModelChange) {
             await startForPrompt(true);
             return;
@@ -2156,6 +2170,7 @@ export class RuntimeSessionDispatcher {
               recordLiveInput,
             );
         if (nativeSteer === "fallback") {
+          assertRecoveryTarget(prompt, sessionName, this.streamingSessions.get(sessionName)?.sessionKey);
           refreshProviderSelection();
           existing = this.streamingSessions.get(sessionName);
           if (
@@ -2823,6 +2838,7 @@ export class RuntimeSessionDispatcher {
       if (!reserved) {
         return;
       }
+      assertRecoveryTarget(prompt, sessionName, this.streamingSessions.get(sessionName)?.sessionKey);
       this.capacityBlockedRestarts.delete(sessionName);
       if (holdPausedInput(sessionKeyForWork(sessionName), prompt, { admitted: true })) return;
       prompt[bootstrapBinding]?.validate?.();
@@ -2920,6 +2936,7 @@ export class RuntimeSessionDispatcher {
         }
       }
       if (options.retryLeader && this.stashedMessages.get(sessionName)?.[0] !== options.retryLeader) return;
+      assertRecoveryTarget(prompt, sessionName, this.streamingSessions.get(sessionName)?.sessionKey);
       this.inFlightStartPrompts.set(sessionName, prompt);
       await startRuntimeSession({
         sessionName,
@@ -4483,6 +4500,7 @@ export class RuntimeSessionDispatcher {
     },
   ): Promise<void> {
     const { sessionEntry, agentId, daemonRestartMessages } = options;
+    assertRecoveryTarget(prompt, sessionName, existing.sessionKey);
     this.assertThreadAttentionRuntime(sessionName, prompt, existing);
     log.info("Streaming: pushing message to existing session", { sessionName, reason: "live_session_queue" });
     if (sessionEntry) {

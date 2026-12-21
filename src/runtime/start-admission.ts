@@ -39,6 +39,14 @@ export class RuntimePlanningFailure extends Error {
   }
 }
 
+/** A pre-handoff target change returns the receipt to its current recovery owner. */
+export class RecoveryTargetChanged extends RuntimePlanningFailure {
+  constructor() {
+    super(new Error("Recovery session changed before handoff"));
+    this.name = "RecoveryTargetChanged";
+  }
+}
+
 /** Rejection before provider handoff: the transport must retain the original delivery. */
 export class RuntimeStartCapacityError extends Error {
   readonly code = "RUNTIME_START_CAPACITY";

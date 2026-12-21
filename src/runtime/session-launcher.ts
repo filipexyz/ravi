@@ -46,6 +46,7 @@ import { bootstrapBinding, isThreadAttentionPrompt, type RuntimeLaunchPrompt } f
 import type { RuntimeSessionStartLane } from "./session-pool.js";
 import { shouldUseTurnScopedAuthorityForPrompt } from "./runtime-request-context.js";
 import { buildRuntimeStartRequest, resolveRuntimePromptSource } from "./runtime-request-builder.js";
+import { assertRecoveryTarget } from "./debounce-store.js";
 import { resolveRuntimeSession, resolveRuntimeSessionIdentity } from "./session-resolver.js";
 import { markRuntimeTaskAcceptedForPrompt, resolveRuntimeForPrompt } from "./task-runtime-context.js";
 import { updateRuntimeLiveState } from "./live-state.js";
@@ -286,6 +287,7 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
   try {
     // A broker cache miss can yield after identity resolution. An attention
     // receipt still belongs to the exact parent and executor captured upstream.
+    assertRecoveryTarget(prompt, sessionName, sessionIdentity.dbSessionKey);
     if (isThreadAttentionPrompt(prompt)) resolveRuntimeSessionIdentity({ sessionName, prompt });
     resolvedSession = resolveRuntimeSession({
       sessionName,

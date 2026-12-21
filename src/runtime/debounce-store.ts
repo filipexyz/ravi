@@ -1,6 +1,7 @@
 import { getDb } from "../router/router-db.js";
 import { ensureLocalInboxSchema } from "../inbox/local-db.js";
-import type { RuntimeLaunchPrompt } from "./message-types.js";
+import { RecoveryTargetChanged } from "./start-admission.js";
+import { recoveryTarget, type RuntimeLaunchPrompt } from "./message-types.js";
 
 // A timer can outlive SESSION_PROMPTS. Keep the receipt separate from
 // work_pause_inputs so the release sweep cannot race the live timer.
@@ -18,13 +19,28 @@ export function ownsWaitingDebounce(receipt: string, name: string): boolean {
 }
 
 // The producer envelope is untrusted. Always release with admitted=0 through dispatcher.handlePrompt.
-export function stageDebounce(sessionKey: string, receipt: string, prompt: RuntimeLaunchPrompt): void {
-  const changed = getDb()
+export function stageDebounce(sessionKey: string, receipt: string, prompt: RuntimeLaunchPrompt) {
+  const target = getDb()
     .query(`INSERT INTO runtime_debounce_inputs
     (receipt,session_key,session_created_at,payload,state,updated_at)
-    SELECT ?,session_key,created_at,?,'waiting',? FROM sessions WHERE session_key=?`)
-    .run(receipt, JSON.stringify(prompt), Date.now(), sessionKey).changes;
-  if (!changed) throw new Error("Debounce needs a persisted session");
+    SELECT ?,session_key,created_at,?,'waiting',? FROM sessions WHERE session_key=?
+    RETURNING session_key AS sessionKey,session_created_at AS createdAt`)
+    .get(receipt, JSON.stringify(prompt), Date.now(), sessionKey) as { sessionKey: string; createdAt: number } | null;
+  if (!target) throw new Error("Debounce needs a persisted session");
+  return target;
+}
+
+// Only before handoff. After a provider accepts input, a rename must never cause replay.
+export function assertRecoveryTarget(prompt: RuntimeLaunchPrompt, name: string, liveKey?: string): void {
+  const target = prompt[recoveryTarget];
+  if (!target) return;
+  if (
+    (liveKey && liveKey !== target.sessionKey) ||
+    !getDb()
+      .query("SELECT 1 FROM sessions WHERE session_key=? AND created_at=? AND coalesce(name,session_key)=?")
+      .get(target.sessionKey, target.createdAt, name)
+  )
+    throw new RecoveryTargetChanged();
 }
 
 // The note never becomes a separate turn. Its receipt and the revised

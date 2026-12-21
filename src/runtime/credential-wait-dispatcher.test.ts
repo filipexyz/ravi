@@ -3932,8 +3932,98 @@ describe("recovery admission under contention", () => {
     }
   });
 
+  for (const owner of ["timer", "release", "inbox", "manual", "preset"]) {
+    it(`keeps the recovered target through broker planning — ${owner}`, async () => {
+      const dispatcher = dispatcherForRecovery();
+      const launch = spyOn(dispatcher, "startStreamingSession").mockResolvedValue();
+      const plan = spyOn(modelBrokerPlanning, "planRuntimeModelBrokerRoute").mockResolvedValue(undefined);
+      const input: RuntimeLaunchPrompt = {
+        prompt: "only for A",
+        source: { ...SOURCE, actorType: "contact", contactId: "p" },
+        deliveryBarrier: "after_tool",
+      };
+      const msg = { info: { streamSequence: 9 }, ack: mock(() => {}), nak: mock(() => {}), working: mock(() => {}) };
+      const sub = new RuntimePromptSubscription({
+        isRunning: () => true,
+        canAcceptPrompt: () => true,
+        getStreamingSessionCount: () => dispatcher.streamingSessions.size,
+        markConsumerReady: () => {},
+        handlePrompt: (name, prompt, receipt, supplement, defer) =>
+          dispatcher.handlePrompt(name, receipt ? { ...prompt, _workReceipt: receipt } : prompt, supplement, defer),
+      });
+      try {
+        const retained = owner === "inbox" || owner === "manual";
+        if (retained) {
+          const { transferDebounceToInbox } = await import("./debounce-store.js");
+          stageDebounce(SESSION_KEY, "test-receipt", input);
+          const saved = transferDebounceToInbox("test-receipt", "main", (debounceTarget) =>
+            preserveRejectedRuntimeStart({ key: "test-receipt", sessionName: "main", prompt: input, debounceTarget }),
+          );
+          expect(saved?.created).toBe(true);
+          if (owner === "manual") {
+            const { SessionRetainedCommands } = await import("../cli/commands/sessions-retained.js");
+            const publishSessionPrompt = mock(async () => {});
+            await new SessionRetainedCommands({ publishSessionPrompt }).resume(saved!.item.id, false, true, true);
+            expect(publishSessionPrompt).not.toHaveBeenCalled();
+          }
+        } else if (owner === "release") {
+          stageDebounce(SESSION_KEY, "test-receipt", input);
+          releaseDebounce();
+        } else {
+          configStore.getConfig().agents.main!.debounceMs = 90_000;
+          dispatcher.streamingSessions.set("main", {
+            sessionKey: SESSION_KEY,
+            agentId: "main",
+            currentModel: "sonnet",
+            turnActive: true,
+            done: false,
+            lastActivity: Date.now(),
+            currentSource: input.source,
+            currentCrashRecoveryAttemptId: "active",
+            queryHandle: { provider: "claude", concurrentInputStrategy: "native_steer", control: mock(() => {}) },
+            pendingMessages: [],
+          } as unknown as RuntimeHostStreamingSession);
+          sub["schedulePromptDispatch"]("main", input, msg as never);
+          await sub["sessionDispatchTails"].get("main");
+          expect(dispatcher.debounceStates.has("main")).toBe(true);
+        }
+        if (owner === "preset") {
+          const task = await import("./task-runtime-context.js");
+          const { UnusableAgentModelPresetError } = await import("./runtime-selection.js");
+          spyOn(task, "resolveRuntimeForPrompt").mockImplementationOnce(() => {
+            throw new UnusableAgentModelPresetError("preset unavailable");
+          });
+        } else {
+          plan.mockImplementationOnce(async () => {
+            await Promise.resolve();
+            dispatcher.streamingSessions.clear();
+            renameSessionName(SESSION_KEY, "moved");
+            getOrCreateSession("agent:main:other", "main", stateDir!, { name: "main" });
+            return undefined;
+          });
+        }
+        const retry = async () => {
+          if (owner === "inbox") await sub.resumeRetainedStarts();
+          else await sub["drainReleased"]();
+        };
+        if (owner === "timer" || owner === "preset") await dispatcher.flushDebounce("main");
+        else await retry();
+        expect(plan).toHaveBeenCalledTimes(1);
+        expect(launch).not.toHaveBeenCalled();
+        dispatcher.streamingSessions.clear();
+        await retry();
+        await retry();
+        expect(launch.mock.calls.map(([name]) => name)).toEqual([owner === "preset" ? "main" : "moved"]);
+        expect(launch.mock.calls[0]![1].prompt).toContain(input.prompt);
+      } finally {
+        dispatcher.streamingSessions.clear();
+        dispatcher.shutdownAll();
+      }
+    });
+  }
+
   for (const order of ["inbox first", "release first"]) {
-    for (const change of ["boot", "rename", "recreate", "after notice", "rename in lane"]) {
+    for (const change of ["boot", "rename", "recreate", "after notice", "boot at notice", "rename in lane"]) {
       it(`settles each refused debounce receipt once — ${change} — ${order}`, async () => {
         const dispatcher = dispatcherForRecovery();
         configStore.getConfig().agents.main!.debounceMs = 90_000;
@@ -3987,10 +4077,15 @@ describe("recovery admission under contention", () => {
         const notice = new Promise<void>((resolve) => {
           unblock = resolve;
         });
+        let arrive!: () => void;
+        const reached = new Promise<void>((resolve) => {
+          arrive = resolve;
+        });
         let notifying = false;
         spyOn(nats, "emit").mockImplementation(async (_topic, data) => {
           if (!notifying && (data as { type?: string }).type === "dispatch.start_rejected") {
             notifying = true;
+            arrive();
             await notice;
           }
         });
@@ -4003,22 +4098,25 @@ describe("recovery admission under contention", () => {
             if (change === "rename") rename();
           });
           const flush = dispatcher.flushDebounce("main");
-          for (let i = 0; i < 200 && !notifying; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+          await Promise.race([reached, flush]);
           expect(notifying).toBe(true);
           const released = change === "boot" || change === "rename";
-          expect(inbox()).toHaveLength(released ? 1 : 2);
+          const historical = change === "after notice" || change === "boot at notice";
+          const committedBeforeNotice = inbox().length;
+          if (!historical) expect(inbox()).toHaveLength(released ? 1 : 2);
           if (change === "after notice") rename();
           if (change === "recreate") {
             expect(deleteSession(SESSION_KEY)).toBeTrue();
             getOrCreateSession(SESSION_KEY, "main", stateDir!, { name: "main" });
           }
-          releaseDebounce();
+          if (change !== "after notice") releaseDebounce();
           unblock();
           await flush;
+          releaseDebounce();
           expect(refuse).toHaveBeenCalledTimes(3);
           expect(receipts.map((r) => r.ack.mock.calls.length)).toEqual([1, 1]);
-          expect(inbox().every((i) => i.metadata.sessionKey === SESSION_KEY)).toBe(true);
-          expect(getDb().query("SELECT count(*) AS n FROM work_pause_inputs").get()).toEqual({ n: released ? 1 : 0 });
+          const owners = inbox().map((i) => i.metadata.sessionKey);
+          const releases = getDb().query("SELECT count(*) AS n FROM work_pause_inputs").get();
           const next = subscription(true);
           if (change === "rename in lane") {
             let unlock!: () => void;
@@ -4039,8 +4137,12 @@ describe("recovery admission under contention", () => {
           await drain();
           await send(next);
           await drain();
-          const target = change === "boot" ? "main" : "moved";
+          const target = change === "boot" || change === "boot at notice" ? "main" : "moved";
+          if (historical) console.log("Receipt trace", change, order, JSON.stringify(deliveries.slice().sort()));
           expect(deliveries.sort()).toEqual(change === "recreate" ? [] : [target + "/first", target + "/second"]);
+          expect(committedBeforeNotice).toBe(released ? 1 : 2);
+          expect(owners).toEqual(released ? [SESSION_KEY] : [SESSION_KEY, SESSION_KEY]);
+          expect(releases).toEqual({ n: released ? 1 : 0 });
         } finally {
           unblock();
           dispatcher.streamingSessions.clear();
@@ -5040,6 +5142,75 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
     const { hasReviewContext } = await import("../test/review-context.js");
     expect(hasReviewContext(process.env)).toBe(false);
     const Bun = await import("bun");
+    function check(dir: string, testFile: string, label: string, filter: string, evidence: string, restored: boolean) {
+      const run = Bun.spawnSync(
+        [process.execPath, "--no-env-file", "test", "--timeout", "20000", testFile, "-t", filter],
+        { env: { PATH: process.env.PATH, HOME: dir, CI: "true" } },
+      );
+      const output = run.stderr.toString() + run.stdout.toString();
+      const summary = output
+        .split("\n")
+        .filter((line) =>
+          /\(pass\)|\(fail\)|Receipt trace|error: expect|Expected:|Received:|\d+ (pass|fail)$/.test(line),
+        );
+      console.log("Recovery control", label, restored ? "restored" : "mutant", summary.join("\n"));
+      if (
+        run.exitCode !== (restored ? 0 : 1) ||
+        !output.includes(filter) ||
+        ((!restored || label.includes("b6d3c92")) && !output.includes(evidence))
+      )
+        throw new Error(`Unexpected result in ${label} (${filter}): ${output.slice(-2000)}`);
+      expect(output).not.toContain("timed out");
+      expect(output).not.toContain("REVIEW_CONTEXT_REFUSED");
+      expect(output).toContain(restored ? "1 pass" : "1 fail");
+      expect(output).toContain(restored ? "0 fail" : "0 pass");
+      if (!restored) expect(output).toContain("error: expect(");
+    }
+    // The PR CI checkout has full history. Compare the same regression fixture
+    // with the exact reviewed production tree, without rewriting the checkout.
+    if (process.env.GITHUB_HEAD_REF === "fix/recovery-load-2012") {
+      const base = "b6d3c92ef8dabf6b47f9c19b45f9e80c49585019";
+      const dir = mkdtempSync(join(import.meta.dir, "../../recovery-history-"));
+      try {
+        const archive = join(dir, "baseline.tar");
+        expect(
+          Bun.spawnSync([
+            "git",
+            "archive",
+            "--format=tar",
+            "--output=" + archive,
+            base,
+            "src",
+            "package.json",
+            "tsconfig.json",
+            "scripts",
+          ]).exitCode,
+        ).toBe(0);
+        expect(Bun.spawnSync(["tar", "-xf", archive, "-C", dir]).exitCode).toBe(0);
+        const testFile = join(dir, "src/runtime/receipt-comparison.test.ts");
+        writeFileSync(testFile, await Bun.file(import.meta.path).text());
+        for (const order of ["inbox first", "release first"]) {
+          for (const [finding, change, wrong] of [
+            ["B6", "after notice", '["main/second","moved/first"]'],
+            ["B7", "boot at notice", '["main/first","main/second","main/second"]'],
+          ] as const) {
+            const label = finding + "-b6d3c92-" + order.split(" ")[0];
+            const filter = "once — " + change + " — " + order;
+            check(dir, testFile, label, filter, wrong, false);
+            check(
+              dir,
+              import.meta.path,
+              label,
+              filter,
+              change === "after notice" ? '["moved/first","moved/second"]' : '["main/first","main/second"]',
+              true,
+            );
+          }
+        }
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
     const guard =
       "if (prompt._workReceipt && !(error instanceof RuntimeStartCapacityError)) throw new RuntimePlanningFailure(error);";
     const note = "delivery?.attachNote(prompt._workReceipt, joined);";
@@ -5047,6 +5218,38 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
     const generation =
       'if (starting && !ownsWaitingDebounce(receipt, name)) throw new Error("Debounce target changed");';
     const cases = [
+      [
+        "broker-timer",
+        "prompt-subscription",
+        "batch[recoveryTarget] = target;",
+        "",
+        "through broker planning — timer",
+        "toHaveBeenCalled",
+      ],
+      [
+        "broker-inbox",
+        "prompt-subscription",
+        'if (typeof item.metadata.sessionCreatedAt === "number")',
+        "if (false)",
+        "through broker planning — inbox",
+        "toHaveBeenCalled",
+      ],
+      [
+        "broker-release",
+        "prompt-subscription",
+        "[recoveryTarget]: { sessionKey, createdAt },",
+        "",
+        "through broker planning — release",
+        "toHaveBeenCalled",
+      ],
+      [
+        "preset",
+        "session-dispatcher",
+        "error instanceof UnusableAgentModelPresetError",
+        "false",
+        "through broker planning — preset",
+        "toEqual",
+      ],
       [
         "defer",
         "prompt-subscription",
@@ -5246,26 +5449,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         copy("case.test", await read(suite + ".test"));
         for (const restored of [false, true]) {
           copy(source, restored ? original : original.replace(before, after));
-          const run = Bun.spawnSync(
-            [process.execPath, "--no-env-file", "test", "--timeout", "20000", join(dir, "case.test.ts"), "-t", filter],
-            { env: { PATH: process.env.PATH, HOME: dir, CI: "true" } },
-          );
-          const output = run.stderr.toString() + run.stdout.toString();
-          const summary = output
-            .split("\n")
-            .filter((line) => /\(pass\)|\(fail\)|error: expect|Expected:|Received:|\d+ (pass|fail)$/.test(line));
-          console.log("Recovery control", label, restored ? "restored" : "mutant", summary.join("\n"));
-          if (
-            run.exitCode !== (restored ? 0 : 1) ||
-            !output.includes(filter) ||
-            (!restored && !output.includes(evidence))
-          )
-            throw new Error(`Unexpected result in ${label} (${filter}): ${output.slice(-2000)}`);
-          expect(output).not.toContain("timed out");
-          expect(output).not.toContain("REVIEW_CONTEXT_REFUSED");
-          expect(output).toContain(restored ? "1 pass" : "1 fail");
-          expect(output).toContain(restored ? "0 fail" : "0 pass");
-          if (!restored) expect(output).toContain("error: expect(");
+          check(dir, join(dir, "case.test.ts"), label, filter, evidence, restored);
         }
       } finally {
         rmSync(dir, { recursive: true, force: true });

@@ -386,6 +386,7 @@ export function claimLocalInboxItem(
      */
     fence?: { claimEvents: readonly string[]; releaseEvents: readonly string[] };
     canClaim?: () => boolean;
+    onClaim?: () => void;
   } = {},
 ): boolean {
   ensureLocalInboxSchema();
@@ -403,6 +404,7 @@ export function claimLocalInboxItem(
         )
         .run(to, now, id, ...from);
       if (Number(result.changes ?? 0) !== 1) return false;
+      options.onClaim?.();
       appendInboxEvent(id, options.eventType ?? to, {
         actorType: "system",
         actorId: null,

@@ -12,7 +12,7 @@ import {
 } from "../inbox/local-db.js";
 import { logger } from "../utils/logger.js";
 import type { RuntimeLaunchPrompt } from "./message-types.js";
-import { RuntimeStartCapacityError } from "./start-admission.js";
+import { RecoveryTargetChanged, RuntimeStartCapacityError } from "./start-admission.js";
 import { notifyRetainedRequestExpired, RETAINED_REQUEST_TTL_MS } from "./retained-request-expiry.js";
 import { classifyRuntimeSessionStartLane } from "./session-pool.js";
 
@@ -136,6 +136,18 @@ export function claimRetainedStart(
     eventType,
     payload,
     fence: RETAINED_START_FENCE,
+    // Manual recovery must not serialize a host-only binding onto a name-only transport.
+    // Move generation-bound input to normal readmission in the same commit as the claim.
+    onClaim: () => {
+      if (eventType !== "resume_requeue_claimed") return;
+      const item = peekLocalInboxItem(itemId);
+      const saved = item && retainedStartEnvelope(item);
+      if (saved?.sessionCreatedAt === undefined) return;
+      getDb()
+        .query(`INSERT INTO work_pause_inputs(receipt,session_key,session_created_at,payload,state,admitted)
+        VALUES(?,?,?,?,'waiting',0)`)
+        .run("manual-retained:" + itemId, saved.sessionKey, saved.sessionCreatedAt, JSON.stringify(saved.prompt));
+    },
     // A rename can race the lane wait or the SQLite write lock. Let the next pass resolve the new name.
     canClaim: () => {
       const item = peekLocalInboxItem(itemId);
@@ -390,13 +402,15 @@ export async function resumeRetainedStarts(deps: RetainedStartResumeDeps): Promi
         log.warn("Saved request lane work failed before its claim; left for the next pass", { itemId: item.id, error });
         continue;
       }
-      if (error instanceof RuntimeStartCapacityError) {
+      if (error instanceof RuntimeStartCapacityError || error instanceof RecoveryTargetChanged) {
+        const reason = error instanceof RecoveryTargetChanged ? "session_changed" : error.capacity.reason;
         markLocalInboxItem(item.id, "open", {
           preserveAbandonment: true,
           eventType: "resume_deferred",
-          payload: { status: "open", outcome: "deferred", reason: error.capacity.reason },
+          payload: { status: "open", outcome: "deferred", reason },
         });
-        decisions.push({ ...report, outcome: "deferred", reason: error.capacity.reason });
+        decisions.push({ ...report, outcome: "deferred", reason });
+        if (error instanceof RecoveryTargetChanged) continue;
         blocked.add(error.capacity.lane === "background" ? "background" : "interactive");
         continue;
       }
