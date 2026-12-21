@@ -405,7 +405,7 @@ export class RuntimeSessionDispatcher {
 
   constructor(private readonly options: RuntimeSessionDispatcherOptions) {
     this.credentialWaiter = new RuntimeCredentialWaiter({
-      reconcileTargets: () => this.reconcileCredentialHolds(),
+      reconcileTargets: (name) => this.reconcileCredentialHolds(name),
       hasHeldMessages: (sessionName) => (this.stashedMessages.get(sessionName)?.length ?? 0) > 0,
       isSessionBusy: (sessionName) => {
         const live = this.streamingSessions.get(sessionName);
@@ -516,7 +516,23 @@ export class RuntimeSessionDispatcher {
 
   // Resolve every atom before touching the maps. A swap of two names must
   // not merge the queues or cancel the timer we just moved to the other name.
-  private reconcileCredentialHolds(): void {
+  private reconcileCredentialHolds(name?: string): void {
+    // Each wait has its own timer. Reading every other queue on each tick
+    // would make an outage quadratic. Only a move or snapshot needs the full pass.
+    if (name !== undefined) {
+      const queue = this.stashedMessages.get(name);
+      if (!queue?.some((m) => m.launchPrompt?.[recoveryTarget])) return;
+      const current = getSessionByName(name) ?? getSession(name);
+      if (
+        current &&
+        (current.name ?? current.sessionKey) === name &&
+        queue.every((m) => {
+          const target = m.launchPrompt?.[recoveryTarget];
+          return !target || (target.sessionKey === current.sessionKey && target.createdAt === current.createdAt);
+        })
+      )
+        return;
+    }
     const moves: {
       from: string;
       to?: string;
@@ -1470,7 +1486,7 @@ export class RuntimeSessionDispatcher {
         [retainedSupplement]: true,
         [bootstrapBinding]: { original: prompt, dependency: supplement },
       };
-    if (this.credentialWaiter.has(sessionName)) this.reconcileCredentialHolds();
+    if (this.credentialWaiter.has(sessionName)) this.reconcileCredentialHolds(sessionName);
     if (this.credentialWaiter.has(sessionName)) this.dropCancelledCredentialBootstrap(sessionName);
     // An owner claim code a person sends in a direct message is read here, before any agent
     // or debounce sees it (spec permissions/owner-claim). Everything else goes on untouched.
@@ -2965,7 +2981,7 @@ export class RuntimeSessionDispatcher {
         return;
       }
       assertRecoveryTarget(prompt, sessionName, this.streamingSessions.get(sessionName)?.sessionKey);
-      if (this.credentialWaiter.has(sessionName)) this.reconcileCredentialHolds();
+      if (this.credentialWaiter.has(sessionName)) this.reconcileCredentialHolds(sessionName);
       this.capacityBlockedRestarts.delete(sessionName);
       if (holdPausedInput(sessionKeyForWork(sessionName), prompt, { admitted: true })) return;
       prompt[bootstrapBinding]?.validate?.();

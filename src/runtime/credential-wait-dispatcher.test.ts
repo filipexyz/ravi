@@ -4312,6 +4312,25 @@ describe("recovery admission under contention", () => {
     });
   }
 
+  it("B11 stable credential checks visit only their own queue", async () => {
+    const { recoveryTarget } = await import("./message-types.js");
+    const dispatcher = dispatcherForRecovery({ isRuntimeCredentialAvailable: async () => false });
+    try {
+      for (const name of ["main", "neighbor"]) {
+        const sessionKey = name === "main" ? SESSION_KEY : "agent:main:neighbor";
+        const { createdAt } = getOrCreateSession(sessionKey, "main", stateDir!, { name });
+        const atom = createQueuedRuntimeUserMessage({ prompt: name, [recoveryTarget]: { sessionKey, createdAt } });
+        dispatcher.stashedMessages.set(name, [atom]);
+        dispatcher.credentialWaiter.arm(name, { runtimeProvider: "codex" });
+      }
+      const fullScan = spyOn(dispatcher.credentialWaiter, "snapshot");
+      expect(await dispatcher.credentialWaiter.check("main")).toBe("waiting");
+      expect(fullScan).not.toHaveBeenCalled();
+    } finally {
+      dispatcher.shutdownAll();
+    }
+  });
+
   it("B11 checks each atom when a replacement opens the generator before a sweep", async () => {
     const { recoveryTarget } = await import("./message-types.js");
     const original = getOrCreateSession(SESSION_KEY, "main", stateDir!, { name: "main" });
