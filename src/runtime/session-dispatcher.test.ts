@@ -3982,11 +3982,13 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
         expect(resolveCrashRecoveryRestartResumeMode(snapshot?.metadata)).toBe("skip");
         return;
       }
-      expect(persistedAgain).toEqual(restored!.messages);
+      // Each restoration stamps the epoch it was made for: that is the only thing that differs between two of them.
+      const unstamped = (messages: RuntimeUserMessage[]) => messages.map(({ restartEpoch: _epoch, ...rest }) => rest);
+      expect(unstamped(persistedAgain)).toEqual(unstamped(restored!.messages));
       expect(resolveCrashRecoveryRestartResumeMode(snapshot?.metadata)).toBe("pending_only");
       expect(snapshot?.metadata?.crashRecoveryTerminalStatus).toBeNull();
       const restoredAgain = prepare(secondEpoch);
-      expect(restoredAgain?.messages).toEqual(restored!.messages);
+      expect(unstamped(restoredAgain!.messages)).toEqual(unstamped(restored!.messages));
       expect(restoredAgain?.messages.map((message) => message.providerCapacityRetry)).toEqual([schedule, schedule]);
       expect(restoredAgain?.prompt.prompt).toBe(restored!.prompt.prompt);
       expect(restoredAgain?.prompt.prompt).not.toContain("Daemon reiniciou");

@@ -39,7 +39,7 @@ import {
   isThreadAttentionPrompt,
   assertThreadAttentionSession,
 } from "./message-types.js";
-import { turnHasOpenApprovalRequest } from "./delivery-queue.js";
+import { restartInputIds, turnHasOpenApprovalRequest } from "./delivery-queue.js";
 import {
   scheduleWorkSuccessors,
   hasPausedWork,
@@ -2617,13 +2617,15 @@ export class RuntimeSessionDispatcher {
         // An ordinary successor has no root of its own, but a redelivered
         // snapshot restores it all the same once it has been drained. Its
         // handoff is recorded per session, epoch and pending ID.
-        if (
-          restartLedgerDelivered({ sessionKey, restartEpoch: restartResume.restartEpoch, pendingId: message.pendingId })
-        ) {
+        // A composed atom stands for several inputs: it is delivered only when every one of them was.
+        const ids = restartInputIds(message);
+        const restartEpoch = restartResume.restartEpoch;
+        if (ids.every((pendingId) => restartLedgerDelivered({ sessionKey, restartEpoch, pendingId }))) {
           alreadyDelivered++;
           return false;
         }
-        registerRestartHandoff(sessionKey, message.pendingId, restartResume.restartEpoch);
+        for (const pendingId of ids) registerRestartHandoff(sessionKey, pendingId, restartEpoch);
+        message.restartEpoch = restartEpoch;
         return true;
       }
       if (
@@ -4848,19 +4850,19 @@ export function stashPromptForStartingSession(
   return queued;
 }
 
-function appendUniqueRuntimeMessages(
+export function appendUniqueRuntimeMessages(
   queued: RuntimeUserMessage[],
   messages: RuntimeUserMessage[],
 ): RuntimeUserMessage[] {
-  const seenPendingIds = new Set(queued.map((message) => message.pendingId).filter(Boolean));
+  // An input folded into a queued atom is queued: its own copy is the same input.
+  const seenPendingIds = new Set(queued.flatMap(restartInputIds));
   for (const message of messages) {
-    if (message.pendingId && seenPendingIds.has(message.pendingId)) {
+    const ids = restartInputIds(message);
+    if (ids.length > 0 && ids.every((id) => seenPendingIds.has(id))) {
       continue;
     }
     queued.push(cloneRuntimeUserMessage(message));
-    if (message.pendingId) {
-      seenPendingIds.add(message.pendingId);
-    }
+    for (const id of ids) seenPendingIds.add(id);
   }
   return queued;
 }

@@ -1,5 +1,6 @@
 import { dbBlockTask, dbCompleteTask, dbCreateTask, dbDispatchTask } from "../tasks/task-db.js";
 import { createIsolatedRaviState, cleanupIsolatedRaviState } from "../test/ravi-state.js";
+import { listSessionEventsForTest } from "../test/session-trace-events.js";
 import { describe, expect, it } from "bun:test";
 import {
   canReleaseRuntimeDeliveryBarrier,
@@ -2085,9 +2086,9 @@ describe("runtime delivery queue", () => {
 
       const next = await generator.next();
       expect(next.value?.message.content).toContain("do not repeat completed actions");
-      // The newest atom carries the turn and the older ones are folded into it. Handing the turn over writes no
-      // receipt: the provider has not taken it yet.
+      // The newest atom carries the turn and the older ones are folded into it, each keeping its own ID.
       expect(session.currentTurnPendingIds).toEqual([questions[2]!.pendingId!]);
+      // Handing the turn over writes no receipt: the provider has not taken it yet.
       for (const question of questions) expect(receipt(question.pendingId!)).toBe(false);
       // The provider's acknowledgement settles all three together.
       acknowledgeRestartHandoffs(session);
@@ -2251,6 +2252,7 @@ describe("runtime delivery queue", () => {
           active.pendingId,
           second.pendingId,
         ]);
+        expect(session.pendingMessages.at(-1)?.foldedPendingIds).toEqual([first.pendingId!]);
         session.currentTurnSuperseded = true;
         session.interrupted = true;
         finish(session);
@@ -2258,6 +2260,33 @@ describe("runtime delivery queue", () => {
         t.handoff.acknowledgeRestartHandoffs(session);
         expect(t.delivered(session.sessionKey, first)).toBe(true);
         expect(t.delivered(session.sessionKey, second)).toBe(true);
+        session.done = true;
+      } finally {
+        await cleanupIsolatedRaviState(t.state);
+      }
+    });
+
+    it("B1: a copy of an input that a queued composed atom already stands for is the same input", async () => {
+      const t = await fixture();
+      try {
+        const a = createQueuedRuntimeUserMessage({ prompt: "first" });
+        const composed = { ...createQueuedRuntimeUserMessage({ prompt: "second" }), foldedPendingIds: [a.pendingId!] };
+        const { restartInputIds } = await import("./delivery-queue.js");
+        expect(restartInputIds(composed)).toEqual([composed.pendingId!, a.pendingId!]);
+        // The composed atom is delivered and acknowledged: both IDs are owed a receipt and get one.
+        const session = makeStreamingSession({ pendingMessages: [composed] });
+        for (const id of restartInputIds(composed)) t.handoff.registerRestartHandoff(session.sessionKey, id, "e1");
+        const generator = createRuntimeMessageGenerator({ sessionName: "dev", session, stashedMessages: new Map() });
+        await generator.next();
+        t.handoff.acknowledgeRestartHandoffs(session);
+        expect(t.delivered(session.sessionKey, a)).toBe(true);
+        expect(t.delivered(session.sessionKey, composed)).toBe(true);
+        finish(session);
+        // A late copy of the first input alone is vetoed even though the queue no longer has its ID as an atom.
+        const independent = createQueuedRuntimeUserMessage({ prompt: "independent" });
+        expect((await arriveLater(session, generator, copy(a), independent)).value?.message.content).toBe(
+          "independent",
+        );
         session.done = true;
       } finally {
         await cleanupIsolatedRaviState(t.state);
@@ -2362,9 +2391,18 @@ describe("runtime delivery queue", () => {
         finish(session);
         expect(receipts("e1")).toBe(1);
 
-        // A later restart lists the same input: a legitimate new delivery in the same process and session.
+        // A later restart lists the same input: a legitimate new delivery in the same process and session. A copy
+        // prepared for E1 that was still suspended is not that delivery.
         t.handoff.registerRestartHandoff(key, x.pendingId!, "e2");
-        expect((await arriveLater(session, generator, copy(x))).value?.message.content).toBe("restored");
+        const independent = createQueuedRuntimeUserMessage({ prompt: "independent" });
+        expect(
+          (await arriveLater(session, generator, { ...copy(x), restartEpoch: "e1" }, independent)).value?.message
+            .content,
+        ).toBe("independent");
+        finish(session);
+        expect((await arriveLater(session, generator, { ...copy(x), restartEpoch: "e2" })).value?.message.content).toBe(
+          "restored",
+        );
         // Nothing is recorded for E2 before the provider takes it, and E1 is never written again.
         expect(t.delivered(key, x, "e2")).toBe(false);
         expect(receipts("e2")).toBe(0);
@@ -2377,6 +2415,217 @@ describe("runtime delivery queue", () => {
         // A late copy of E1 is still the same delivery: the ledger of E1 stops it before it registers again.
         expect(t.delivered(key, x, "e1")).toBe(true);
         session.done = true;
+      } finally {
+        await cleanupIsolatedRaviState(t.state);
+      }
+    });
+
+    it("A and B restored, folded by an interruption with a new C, redelivered in between: one turn, one text, one receipt each", async () => {
+      const t = await fixture();
+      try {
+        const { appendUniqueRuntimeMessages } = await import("./session-dispatcher.js");
+        const active = createQueuedRuntimeUserMessage(channelPrompt("old active work", "turn-a"));
+        const a = createQueuedRuntimeUserMessage(channelPrompt("A restored first", "turn-ra"));
+        const b = createQueuedRuntimeUserMessage(channelPrompt("B restored second", "turn-rb"));
+        const c = createQueuedRuntimeUserMessage(channelPrompt("C new while stopped", "turn-c"));
+        const d = createQueuedRuntimeUserMessage(channelPrompt("D new after", "turn-d"));
+        const session = makeStreamingSession({ pendingMessages: [active] });
+        const generator = createRuntimeMessageGenerator({ sessionName: "dev", session, stashedMessages: new Map() });
+        const pulls: string[] = [];
+        pulls.push((await generator.next()).value!.message.content as string);
+        session.currentTurnProviderAcknowledged = true;
+        for (const message of [a, b]) t.handoff.registerRestartHandoff(session.sessionKey, message.pendingId!, "e1");
+        session.pendingMessages.push(a, b, c);
+
+        // The interruption folds them in contract order into one atom that keeps every ID.
+        expect(prepareRuntimeInterruptSuccessor("dev", session)?.coalescedMessages.length).toBe(2);
+        const atom = session.pendingMessages.at(-1)!;
+        expect(atom.message.content).toBe("A restored first\n\nB restored second\n\nC new while stopped");
+        expect(atom.foldedPendingIds).toEqual([a.pendingId!, b.pendingId!]);
+
+        // The wake is delivered again between the interruption and the turn: nothing is queued twice.
+        const before = session.pendingMessages.length;
+        appendUniqueRuntimeMessages(session.pendingMessages, [copy(a), copy(b)]);
+        expect(session.pendingMessages).toHaveLength(before);
+
+        session.currentTurnSuperseded = true;
+        session.interrupted = true;
+        finish(session);
+        pulls.push((await generator.next()).value!.message.content as string);
+        t.handoff.acknowledgeRestartHandoffs(session);
+        expect(t.delivered(session.sessionKey, a)).toBe(true);
+        expect(t.delivered(session.sessionKey, b)).toBe(true);
+        // C was never restored: it is not in the ledger.
+        expect(t.delivered(session.sessionKey, c)).toBe(false);
+        finish(session);
+
+        // After the drain a late redelivery of A and B finds nothing owed: only the new D reaches the provider.
+        pulls.push((await arriveLater(session, generator, copy(a), copy(b), d)).value!.message.content as string);
+        expect(pulls).toEqual([
+          "old active work",
+          "A restored first\n\nB restored second\n\nC new while stopped",
+          "D new after",
+        ]);
+        session.done = true;
+      } finally {
+        await cleanupIsolatedRaviState(t.state);
+      }
+    });
+
+    it("a group saved before this change carries no folded IDs: it is restored as one input, as before", async () => {
+      const t = await fixture();
+      try {
+        // An atom composed by an older run: its text holds two inputs, its record knows one ID.
+        const legacy = createQueuedRuntimeUserMessage(channelPrompt("A old\n\nB old", "turn-legacy"));
+        expect(legacy.foldedPendingIds).toBeUndefined();
+        const { restartInputIds } = await import("./delivery-queue.js");
+        expect(restartInputIds(legacy)).toEqual([legacy.pendingId!]);
+        const session = makeStreamingSession({ pendingMessages: [legacy] });
+        t.handoff.registerRestartHandoff(session.sessionKey, legacy.pendingId!, "e1");
+        const generator = createRuntimeMessageGenerator({ sessionName: "dev", session, stashedMessages: new Map() });
+        expect((await generator.next()).value?.message.content).toBe("A old\n\nB old");
+        t.handoff.acknowledgeRestartHandoffs(session);
+        expect(t.delivered(session.sessionKey, legacy)).toBe(true);
+        session.done = true;
+      } finally {
+        await cleanupIsolatedRaviState(t.state);
+      }
+    });
+
+    it("B3: a capacity-retry copy restored from a snapshot is a second copy, not the retry of the delivered attempt", async () => {
+      const t = await fixture();
+      try {
+        const x = createQueuedRuntimeUserMessage({ prompt: "restored" });
+        const y = createQueuedRuntimeUserMessage({ prompt: "independent" });
+        const session = makeStreamingSession({ pendingMessages: [x] });
+        // The second hydration of the same snapshot was cloned before the first delivery, with the retry schedule.
+        const hydrated = { ...copy(x), providerCapacityRetry: { startedAt: Date.now(), retries: 1 } };
+        t.handoff.registerRestartHandoff(session.sessionKey, x.pendingId!, "e1");
+        const generator = createRuntimeMessageGenerator({ sessionName: "dev", session, stashedMessages: new Map() });
+        await generator.next();
+        t.handoff.acknowledgeRestartHandoffs(session);
+        finish(session);
+        expect((await arriveLater(session, generator, hydrated, y)).value?.message.content).toBe("independent");
+        // The reason is on the trace, with the IDs and never the text.
+        const dropped = listSessionEventsForTest(session.sessionKey).filter(
+          (event) => event.eventType === "dispatch.restart_input_dropped",
+        );
+        expect(dropped.at(-1)?.payloadJson).toMatchObject({
+          reason: "restart_input_already_delivered",
+          pendingIds: [x.pendingId],
+        });
+        expect(JSON.stringify(dropped.at(-1)?.payloadJson)).not.toContain("restored");
+        session.done = true;
+      } finally {
+        await cleanupIsolatedRaviState(t.state);
+      }
+    });
+
+    it("CR2: an interruption never folds an input another turn already holds into an independent one", async () => {
+      const t = await fixture();
+      try {
+        const active = createQueuedRuntimeUserMessage(channelPrompt("old active work", "turn-a"));
+        const held = createQueuedRuntimeUserMessage(channelPrompt("already out", "turn-x"));
+        const fresh = createQueuedRuntimeUserMessage(channelPrompt("independent request", "turn-y"));
+        const holder = makeStreamingSession({ pendingMessages: [copy(held)] });
+        t.handoff.registerRestartHandoff(holder.sessionKey, held.pendingId!, "e1");
+        const first = createRuntimeMessageGenerator({
+          sessionName: "dev",
+          session: holder,
+          stashedMessages: new Map(),
+        });
+        await first.next();
+        const session = makeStreamingSession({ pendingMessages: [active] });
+        const generator = createRuntimeMessageGenerator({ sessionName: "dev", session, stashedMessages: new Map() });
+        await generator.next();
+        session.currentTurnProviderAcknowledged = true;
+        session.pendingMessages.push(copy(held), fresh);
+        const prepared = prepareRuntimeInterruptSuccessor("dev", session);
+        expect(prepared?.coalescedMessages ?? []).toEqual([]);
+        expect(JSON.stringify(session.pendingMessages.map((message) => message.message.content))).not.toContain(
+          "already out\\n\\nindependent",
+        );
+        holder.done = true;
+        session.done = true;
+      } finally {
+        await cleanupIsolatedRaviState(t.state);
+      }
+    });
+
+    it("N1: a claim of a session that ended without releasing it never blocks a re-run in its replacement", async () => {
+      const t = await fixture();
+      try {
+        const x = createQueuedRuntimeUserMessage({ prompt: "restored" });
+        const dead = makeStreamingSession({ pendingMessages: [x] });
+        t.handoff.registerRestartHandoff(dead.sessionKey, x.pendingId!, "e1");
+        const first = createRuntimeMessageGenerator({ sessionName: "dev", session: dead, stashedMessages: new Map() });
+        await first.next();
+        // The provider stalled before its first event. The old generator never resumes, so its finally never runs.
+        dead.done = true;
+        const live = makeStreamingSession({ pendingMessages: [copy(x)] });
+        const second = createRuntimeMessageGenerator({ sessionName: "dev", session: live, stashedMessages: new Map() });
+        expect((await second.next()).value?.message.content).toBe("restored");
+        // The late acknowledgement of the dead session settles an entry that is already taken: no second receipt.
+        t.handoff.acknowledgeRestartHandoffs(live);
+        t.handoff.acknowledgeRestartHandoffs(dead);
+        expect(t.delivered(live.sessionKey, x)).toBe(true);
+        live.done = true;
+      } finally {
+        await cleanupIsolatedRaviState(t.state);
+      }
+    });
+
+    it("N1: a claim of a session that is still alive vetoes the same input in another session", async () => {
+      const t = await fixture();
+      try {
+        const x = createQueuedRuntimeUserMessage({ prompt: "restored" });
+        const y = createQueuedRuntimeUserMessage({ prompt: "independent" });
+        const holder = makeStreamingSession({ pendingMessages: [x] });
+        t.handoff.registerRestartHandoff(holder.sessionKey, x.pendingId!, "e1");
+        const first = createRuntimeMessageGenerator({
+          sessionName: "dev",
+          session: holder,
+          stashedMessages: new Map(),
+        });
+        await first.next();
+        const other = makeStreamingSession({ pendingMessages: [copy(x), y] });
+        const second = createRuntimeMessageGenerator({
+          sessionName: "dev",
+          session: other,
+          stashedMessages: new Map(),
+        });
+        expect((await second.next()).value?.message.content).toBe("independent");
+        holder.done = true;
+        other.done = true;
+      } finally {
+        await cleanupIsolatedRaviState(t.state);
+      }
+    });
+
+    it("N3: a flagged copy restored into another consumer is a second copy, not the replay of the first", async () => {
+      const t = await fixture();
+      try {
+        const x = createQueuedRuntimeUserMessage({ prompt: "restored" });
+        const y = createQueuedRuntimeUserMessage({ prompt: "independent" });
+        const winner = makeStreamingSession({ pendingMessages: [{ ...copy(x), retainsInputCohort: true }] });
+        t.handoff.registerRestartHandoff(winner.sessionKey, x.pendingId!, "e1");
+        const first = createRuntimeMessageGenerator({
+          sessionName: "dev",
+          session: winner,
+          stashedMessages: new Map(),
+        });
+        await first.next();
+        t.handoff.acknowledgeRestartHandoffs(winner);
+        // The snapshot kept the flag: another consumer restores the same input flagged, after the provider took it.
+        const other = makeStreamingSession({ pendingMessages: [{ ...copy(x), retainsInputCohort: true }, y] });
+        const second = createRuntimeMessageGenerator({
+          sessionName: "dev",
+          session: other,
+          stashedMessages: new Map(),
+        });
+        expect((await second.next()).value?.message.content).toBe("independent");
+        winner.done = true;
+        other.done = true;
       } finally {
         await cleanupIsolatedRaviState(t.state);
       }
@@ -2468,7 +2717,8 @@ describe("runtime delivery queue", () => {
         expect(t.delivered(key, x, "e3")).toBe(false);
         // A later restart listing the same input again is a new delivery with its own receipt.
         t.handoff.registerRestartHandoff(key, x.pendingId!, "e3");
-        expect(t.handoff.isRestartHandoffTaken(key, x.pendingId, {})).toBe(false);
+        expect(t.handoff.isRestartHandoffTaken(key, x.pendingId, { restartEpoch: "e3", replay: false })).toBe(false);
+        expect(t.handoff.isRestartHandoffTaken(key, x.pendingId, { restartEpoch: "e1", replay: false })).toBe(true);
         t.handoff.settleRestartHandoffs(key, [x.pendingId]);
         expect(t.delivered(key, x, "e3")).toBe(true);
       } finally {

@@ -4,15 +4,25 @@ import { commitRestartLedgerReceipts, type RestartLedgerInput } from "./start-ad
 const log = logger.child("runtime:restart-handoff");
 
 /** What the host knows, in memory only, about one restored input of a session: the restart epochs whose
- * snapshots listed it, whether a turn has claimed it for the provider, and whether the provider has taken it.
- * A message is copied, spread and compared as data on its way to the provider, so none of this lives on it:
- * the queue looks the entry up by pending ID. Nothing here is serialized. */
+ * snapshots listed it, which of them the provider already settled, and the turn that holds it between the
+ * handoff and the provider's first event. A message is copied, spread and compared as data on its way to the
+ * provider, so none of this lives on it: the queue looks the entry up by pending ID. Nothing here is serialized. */
 interface Entry {
   epochs: Set<string>;
-  /** The streaming session whose turn holds the input between the handoff and the provider's first event. */
+  /** Epochs whose ledger receipt is written: the provider took the input. */
+  settledEpochs: Set<string>;
+  /** The streaming session whose turn holds the input until the provider's first event. */
   claim?: object;
-  /** The ledger receipts are written: the provider took the input. */
-  settled: boolean;
+  /** The delivery ID the held (or last settled) turn gave the input: a replay of that exact attempt carries it. */
+  deliveredAs?: string;
+}
+
+/** What identifies one copy of an input: the epoch it was restored for, whether the host marked it a replay and
+ * the delivery ID it carries. */
+export interface RestartCopy {
+  restartEpoch?: string;
+  replay: boolean;
+  clientMessageId?: string;
 }
 
 const MAX_ENTRIES_PER_SESSION = 2000;
@@ -22,34 +32,45 @@ export function registerRestartHandoff(sessionKey: string, pendingId: string, re
   let session = pending.get(sessionKey);
   if (!session) pending.set(sessionKey, (session = new Map()));
   const entry = session.get(pendingId);
-  if (!entry) {
-    session.set(pendingId, { epochs: new Set([restartEpoch]), settled: false });
-    // Forget the oldest settled inputs first. An unsettled one is still owed its receipt.
-    for (const [id, old] of session) {
-      if (session.size <= MAX_ENTRIES_PER_SESSION) break;
-      if (old.settled) session.delete(id);
-    }
-  } else if (entry.settled && !entry.epochs.has(restartEpoch)) {
-    // A later restart listed the same input again: it is a new delivery, owed its own receipt.
-    session.set(pendingId, { epochs: new Set([restartEpoch]), settled: false });
-  } else {
+  if (entry) {
     entry.epochs.add(restartEpoch);
+    return;
+  }
+  session.set(pendingId, { epochs: new Set([restartEpoch]), settledEpochs: new Set() });
+  // Forget the oldest fully settled inputs first. An unsettled one is still owed its receipt.
+  for (const [id, old] of session) {
+    if (session.size <= MAX_ENTRIES_PER_SESSION) break;
+    if (old.settledEpochs.size > 0 && [...old.epochs].every((epoch) => old.settledEpochs.has(epoch)))
+      session.delete(id);
   }
 }
 
-/** True when the same input must not reach the provider again through this turn: another turn holds it, or the
- * provider already took it. A replay of the turn that holds it is not another delivery. */
-export function isRestartHandoffTaken(sessionKey: string, pendingId: string | undefined, turn: object): boolean {
+/** True when this copy of the input must not reach the provider: a live turn holds it, or the provider already
+ * took it for the epoch this copy was restored for. The replay the host marked is the same delivery only when it
+ * carries the delivery ID of the attempt that holds or took the input; a marked copy restored from a snapshot
+ * has none, and is a second copy. A claim of a session that has ended holds nothing: its generator may never
+ * resume to release it. */
+export function isRestartHandoffTaken(sessionKey: string, pendingId: string | undefined, copy: RestartCopy): boolean {
   const entry = pendingId ? pending.get(sessionKey)?.get(pendingId) : undefined;
-  return !!entry && (entry.settled || (entry.claim !== undefined && entry.claim !== turn));
+  if (!entry) return false;
+  if (copy.replay && copy.clientMessageId !== undefined && copy.clientMessageId === entry.deliveredAs) return false;
+  if (entry.claim !== undefined && !(entry.claim as { done?: boolean }).done) return true;
+  return copy.restartEpoch ? entry.settledEpochs.has(copy.restartEpoch) : entry.settledEpochs.size > 0;
 }
 
 /** The turn holds these inputs from the handoff until the provider's first event. */
-export function claimRestartHandoffs(sessionKey: string, pendingIds: ReadonlyArray<string | undefined>, turn: object) {
+export function claimRestartHandoffs(
+  sessionKey: string,
+  pendingIds: ReadonlyArray<string | undefined>,
+  turn: object,
+  clientMessageId: string,
+) {
   const session = pending.get(sessionKey);
   for (const id of pendingIds) {
     const entry = id ? session?.get(id) : undefined;
-    if (entry && !entry.settled) entry.claim = turn;
+    if (!entry) continue;
+    entry.claim = turn;
+    entry.deliveredAs = clientMessageId;
   }
 }
 
@@ -66,8 +87,9 @@ export function releaseRestartHandoffs(
   }
 }
 
-/** Records the receipts of every input of one provider turn in one write, for every epoch that listed it. The
- * entries are marked settled only after the write succeeds, so a failed write leaves them for the next attempt. */
+/** Records the receipts of every input of one provider turn in one write, for every epoch that listed it and has
+ * no receipt yet. The entries change only after the write succeeds, so a failed write leaves them for the next
+ * attempt. */
 export function settleRestartHandoffs(sessionKey: string, pendingIds: ReadonlyArray<string | undefined>): void {
   const session = pending.get(sessionKey);
   if (!session) return;
@@ -75,14 +97,16 @@ export function settleRestartHandoffs(sessionKey: string, pendingIds: ReadonlyAr
   const inputs: RestartLedgerInput[] = [];
   for (const pendingId of new Set(pendingIds)) {
     const entry = pendingId ? session.get(pendingId) : undefined;
-    if (!pendingId || !entry || entry.settled) continue;
+    if (!pendingId || !entry) continue;
+    const owed = [...entry.epochs].filter((epoch) => !entry.settledEpochs.has(epoch));
+    if (!owed.length) continue;
     entries.push(entry);
-    for (const restartEpoch of entry.epochs) inputs.push({ sessionKey, restartEpoch, pendingId });
+    for (const restartEpoch of owed) inputs.push({ sessionKey, restartEpoch, pendingId });
   }
   if (!inputs.length) return;
   commitRestartLedgerReceipts(inputs);
   for (const entry of entries) {
-    entry.settled = true;
+    for (const epoch of entry.epochs) entry.settledEpochs.add(epoch);
     entry.claim = undefined;
   }
 }
