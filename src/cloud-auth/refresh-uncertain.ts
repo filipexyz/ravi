@@ -9,12 +9,30 @@ import { getRaviStateDir } from "../utils/paths.js";
  * rotation (ravi-console `src/server/cli/auth.ts`, refresh reuse): within 2 minutes it answers 409 `AUTH_PENDING` and
  * leaves the login alone; after 2 minutes it revokes the login (401 `AUTH_EXPIRED`). No wait is safe, so there is no
  * wait: once a renewal with a refresh token did not finish, that refresh token is NOT sent again, by this process or
- * any other on this machine, until the saved login is a different one (`ravi login`, or a login another process
- * saved). Work that needed the login (sync and trace batches) stays queued and goes out after it.
+ * any other on this machine, until the saved login is a different one (a new login, or a login another process saved).
+ * Work that needed the login (sync and trace batches) stays queued and goes out after it.
  *
- * This file keeps that fact across processes: a hash of the refresh token (never the token) and when it happened. The
- * time is for the diagnostic only; it never decides anything.
+ * One entry per credential: this machine keeps several logins (accounts), and a renewal that did not finish for one of
+ * them must not be forgotten when another is renewed, logged in or logged out. An entry is a hash of the refresh token
+ * (never the token) and when it happened (for the diagnostic only: no clock decides anything). Only the entry of a
+ * renewal that finished is removed.
+ *
+ * Failures are told apart from "nothing remembered": a store that exists and cannot be read holds every renewal (fail
+ * closed) until a new login repairs it; a write that fails still holds in this process (memory), and only another
+ * process can send that token (the limit of a best-effort file).
  */
+const MAX_ENTRIES = 32;
+
+interface Entry {
+  tokenHash: string;
+  at: number;
+}
+
+type Store = { state: "absent" } | { state: "unreadable" } | { state: "ok"; entries: Entry[] };
+
+/** Entries this process wrote or learned of, so a failed write does not let this same process send the token again. */
+const remembered = new Set<string>();
+
 export function uncertainRefreshPath(env: NodeJS.ProcessEnv = process.env): string {
   return join(getRaviStateDir(env), "cloud-auth", "refresh-uncertain.json");
 }
@@ -23,35 +41,101 @@ function tokenHash(refreshToken: string): string {
   return createHash("sha256").update(refreshToken).digest("hex").slice(0, 32);
 }
 
-/** Remember that a renewal with this refresh token did not finish. Best effort: a failed write is no fact. */
-export function recordUncertainRefresh(refreshToken: string, now: number, env: NodeJS.ProcessEnv = process.env): void {
-  const path = uncertainRefreshPath(env);
+/** The memory is per store: the same token under another state directory is another fact. */
+function memoryKey(hash: string, env: NodeJS.ProcessEnv): string {
+  return `${uncertainRefreshPath(env)}|${hash}`;
+}
+
+function readStore(env: NodeJS.ProcessEnv): Store {
+  let text: string;
   try {
-    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-    const temp = `${path}.${process.pid}.tmp`;
-    writeFileSync(temp, JSON.stringify({ tokenHash: tokenHash(refreshToken), at: now }), { mode: 0o600 });
-    renameSync(temp, path);
+    text = readFileSync(uncertainRefreshPath(env), "utf8");
+  } catch (error) {
+    // no-cause: the cause decides the state here: no file is "nothing remembered", any other failure is "unreadable".
+    return (error as NodeJS.ErrnoException)?.code === "ENOENT" ? { state: "absent" } : { state: "unreadable" };
+  }
+  try {
+    const parsed = JSON.parse(text) as { version?: unknown; entries?: unknown };
+    if (parsed?.version !== 2 || !Array.isArray(parsed.entries)) return { state: "unreadable" };
+    const entries: Entry[] = [];
+    for (const item of parsed.entries as Array<Record<string, unknown>>) {
+      if (typeof item?.tokenHash !== "string" || typeof item?.at !== "number") return { state: "unreadable" };
+      entries.push({ tokenHash: item.tokenHash, at: item.at });
+    }
+    return { state: "ok", entries };
   } catch {
-    // no-cause: the record only holds back a repeat; without it the renewal behaves as it did before the record existed.
+    // no-cause: an unparsable store is "unreadable" (fail closed), not "nothing remembered".
+    return { state: "unreadable" };
   }
 }
 
-/** Whether a renewal with this refresh token did not finish and is therefore not sent again. */
-export function isRefreshUncertain(refreshToken: string, env: NodeJS.ProcessEnv = process.env): boolean {
+function writeStore(entries: Entry[], env: NodeJS.ProcessEnv): boolean {
+  const path = uncertainRefreshPath(env);
   try {
-    const record = JSON.parse(readFileSync(uncertainRefreshPath(env), "utf8")) as { tokenHash?: unknown };
-    return record.tokenHash === tokenHash(refreshToken);
+    if (entries.length === 0) {
+      rmSync(path, { force: true });
+      return true;
+    }
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    const temp = `${path}.${process.pid}.tmp`;
+    writeFileSync(temp, JSON.stringify({ version: 2, entries: entries.slice(-MAX_ENTRIES) }), { mode: 0o600 });
+    renameSync(temp, path);
+    return true;
   } catch {
-    // no-cause: no readable record means no renewal is on hold.
+    // no-cause: the caller is told the write failed; this process keeps the fact in memory.
     return false;
   }
 }
 
-/** The renewal finished (the login was replaced or refused): nothing is on hold any more. */
-export function clearUncertainRefresh(env: NodeJS.ProcessEnv = process.env): void {
+/**
+ * Remember that a renewal with this refresh token did not finish. Returns whether it reached the file: false still
+ * holds in this process, and another process cannot know.
+ */
+export function recordUncertainRefresh(
+  refreshToken: string,
+  now: number,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  const hash = tokenHash(refreshToken);
+  remembered.add(memoryKey(hash, env));
+  const store = readStore(env);
+  const kept = store.state === "ok" ? store.entries.filter((entry) => entry.tokenHash !== hash) : [];
+  return writeStore([...kept, { tokenHash: hash, at: now }], env);
+}
+
+/** Whether a renewal with this refresh token did not finish and is therefore not sent again. */
+export function isRefreshUncertain(refreshToken: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  const hash = tokenHash(refreshToken);
+  if (remembered.has(memoryKey(hash, env))) return true;
+  const store = readStore(env);
+  if (store.state === "unreadable") return true;
+  return store.state === "ok" && store.entries.some((entry) => entry.tokenHash === hash);
+}
+
+/** The renewal with this refresh token finished: only its entry is removed. */
+export function clearUncertainRefresh(refreshToken: string, env: NodeJS.ProcessEnv = process.env): void {
+  const hash = tokenHash(refreshToken);
+  remembered.delete(memoryKey(hash, env));
+  const store = readStore(env);
+  if (store.state !== "ok" || !store.entries.some((entry) => entry.tokenHash === hash)) return;
+  writeStore(
+    store.entries.filter((entry) => entry.tokenHash !== hash),
+    env,
+  );
+}
+
+/** A new login repairs a store that cannot be read (it would hold every renewal for good); a readable one stays. */
+export function repairUnreadableUncertainRefresh(env: NodeJS.ProcessEnv = process.env): void {
+  if (readStore(env).state !== "unreadable") return;
   try {
     rmSync(uncertainRefreshPath(env), { force: true });
   } catch {
-    // no-cause: a record that cannot be removed only matches a refresh token that is no longer the saved one.
+    // no-cause: a store that cannot even be removed keeps holding; the next new login tries again.
   }
+}
+
+/** Tests only: forget everything this process and the file remember. */
+export function resetUncertainRefreshForTests(env: NodeJS.ProcessEnv = process.env): void {
+  remembered.clear();
+  rmSync(uncertainRefreshPath(env), { force: true });
 }

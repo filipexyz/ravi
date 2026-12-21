@@ -4,6 +4,7 @@ import { getRaviStateDir } from "../utils/paths.js";
 import { CloudAuthError } from "./errors.js";
 import { rememberCloudIdentity } from "./last-identity.js";
 import { clearCloudLoginLost } from "./login-lost.js";
+import { repairUnreadableUncertainRefresh } from "./refresh-uncertain.js";
 import {
   CLOUD_AUTH_BACKEND_ENV,
   getCloudUserCredentialsPath,
@@ -93,6 +94,7 @@ export function writeCloudCredentials(credentials: CloudCredentials, env: NodeJS
       maybeDeletePromotedLegacy(userId, previousActive, env);
       removeLegacyCredentialsFile(env);
       clearCloudLoginLost(env);
+      repairUnreadableUncertainRefresh(env);
       rememberIdentitySafely(credentials, env);
       return;
     }
@@ -104,6 +106,7 @@ export function writeCloudCredentials(credentials: CloudCredentials, env: NodeJS
   removeLegacyCredentialsFile(env);
   // A working login is stored again: the loss the owner was warned about is over.
   clearCloudLoginLost(env);
+  repairUnreadableUncertainRefresh(env);
   rememberIdentitySafely(credentials, env);
 }
 

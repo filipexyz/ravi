@@ -1,6 +1,6 @@
 import { spawn } from "bun";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ConsoleApiClient, refreshCredentialsForStore } from "./client.js";
@@ -8,6 +8,13 @@ import { CloudAuthError } from "./errors.js";
 import { readCloudLastIdentity, rememberCloudIdentity } from "./last-identity.js";
 import { cloudLoginLostPath, readCloudLoginLost, recordCloudLoginLost } from "./login-lost.js";
 import { cloudRefreshLockPath } from "./refresh-lock.js";
+import {
+  clearUncertainRefresh,
+  isRefreshUncertain,
+  recordUncertainRefresh,
+  repairUnreadableUncertainRefresh,
+  uncertainRefreshPath,
+} from "./refresh-uncertain.js";
 import { deleteCloudCredentials, readCloudCredentials, writeCloudCredentials } from "./storage.js";
 import { type RotatingConsole, startRotatingConsole } from "./test-fixtures/rotating-console.js";
 import type { CloudCredentials } from "./types.js";
@@ -314,5 +321,156 @@ describe("one Console login refresh per machine", () => {
     expect(error?.code).toBe("AUTH_PENDING");
     expect(error?.retryable).toBe(true);
     expect(error?.message).toContain("newest stored login");
+  });
+
+  test("a renewal that does not finish is a lost login for the owner, once, and is never sent again", async () => {
+    consoleServer = startRotatingConsole({ refreshToken: "refresh-0", installationId: INSTALLATION, delayMs: 600 });
+    const held = login(consoleServer.url, "refresh-0");
+    writeCloudCredentials(held);
+    const slowClient = new ConsoleApiClient({
+      consoleUrl: consoleServer.url,
+      timeoutMs: 150,
+      actorContact: () => null,
+    });
+    const renew = () =>
+      refreshCredentialsForStore({
+        client: slowClient,
+        credentials: held,
+        write: writeCloudCredentials,
+        delete: deleteCloudCredentials,
+      }).then(
+        () => null,
+        (caught: unknown) => caught as CloudAuthError & { deferred?: boolean; purpose?: string },
+      );
+
+    const first = await renew();
+    expect(first).toMatchObject({ code: "CONSOLE_REQUEST_TIMEOUT", purpose: "login_refresh", retryable: false });
+    // The login stays stored (the Console may or may not have rotated it) and the owner is told: one loss, with the
+    // account, no token, and a way out that is not a terminal.
+    expect(readCloudCredentials()?.refreshToken).toBe("refresh-0");
+    const lost = readCloudLoginLost();
+    expect(lost).toMatchObject({ code: "CONSOLE_REQUEST_TIMEOUT", userEmail: "owner@example.test" });
+    expect(JSON.stringify(lost)).not.toContain("refresh-0");
+    expect(isRefreshUncertain("refresh-0")).toBe(true);
+
+    const second = await renew();
+    expect(second).toMatchObject({ code: "CONSOLE_REQUEST_TIMEOUT", deferred: true, retryable: false });
+    expect(consoleServer.refreshCalls()).toBe(1);
+    expect(readCloudLoginLost()?.id).toBe(lost?.id);
+
+    // A new login removes the loss and is not held by the old token's record.
+    writeCloudCredentials(login(consoleServer.url, "refresh-new", "access-new"));
+    expect(readCloudLoginLost()).toBeNull();
+    expect(isRefreshUncertain("refresh-new")).toBe(false);
+  });
+
+  test("a login stored while the renewal waited is kept: no record of the old token, no loss reported", async () => {
+    consoleServer = startRotatingConsole({ refreshToken: "refresh-0", installationId: INSTALLATION, delayMs: 600 });
+    const held = login(consoleServer.url, "refresh-0");
+    const newer = login(consoleServer.url, "refresh-1", "access-1");
+    writeCloudCredentials(held);
+    let reads = 0;
+    const slowClient = new ConsoleApiClient({
+      consoleUrl: consoleServer.url,
+      timeoutMs: 150,
+      actorContact: () => null,
+    });
+
+    const result = await refreshCredentialsForStore({
+      client: slowClient,
+      credentials: held,
+      write: writeCloudCredentials,
+      delete: deleteCloudCredentials,
+      // The first read (before the send) still sees the old login; by the time the wait ended another process (or the
+      // owner, approving a new login) had stored the newer one.
+      read: () => {
+        reads += 1;
+        return reads === 1 ? held : newer;
+      },
+    });
+
+    expect(result.refreshToken).toBe("refresh-1");
+    expect(isRefreshUncertain("refresh-0")).toBe(false);
+    expect(readCloudLoginLost()).toBeNull();
+  });
+
+  test("the memory of an unfinished renewal is per account: another login, its renewal and its logout forget nothing", async () => {
+    consoleServer = startRotatingConsole({ refreshToken: "refresh-0", installationId: INSTALLATION, delayMs: 600 });
+    const second = startRotatingConsole({ refreshToken: "refresh-b0", installationId: "inst-b", delayMs: 600 });
+    try {
+      const accountA = login(consoleServer.url, "refresh-0");
+      const accountB = {
+        ...login(second.url, "refresh-b0", "access-b0"),
+        installationId: "inst-b",
+        user: { id: "user-2", email: "b@example.test" },
+      };
+      const renew = (consoleUrl: string, held: CloudCredentials) =>
+        refreshCredentialsForStore({
+          client: new ConsoleApiClient({ consoleUrl, timeoutMs: 150, actorContact: () => null }),
+          credentials: held,
+          write: writeCloudCredentials,
+          delete: deleteCloudCredentials,
+        }).then(
+          () => null,
+          (caught: unknown) => caught as CloudAuthError & { deferred?: boolean },
+        );
+
+      // A: the renewal does not finish. Then the operator logs in as B, whose renewal does not finish either.
+      writeCloudCredentials(accountA);
+      expect(await renew(consoleServer.url, accountA)).toMatchObject({ code: "CONSOLE_REQUEST_TIMEOUT" });
+      writeCloudCredentials(accountB);
+      expect(await renew(second.url, accountB)).toMatchObject({ code: "CONSOLE_REQUEST_TIMEOUT" });
+      // The second record did not replace the first: both are remembered, in the file and not only in memory.
+      const stored = JSON.parse(readFileSync(uncertainRefreshPath(), "utf8")) as { entries: unknown[] };
+      expect(stored.entries).toHaveLength(2);
+      expect(isRefreshUncertain("refresh-0")).toBe(true);
+      expect(isRefreshUncertain("refresh-b0")).toBe(true);
+
+      // B logs out: A is the saved login again, and its renewal is still not sent (the Console saw one request).
+      deleteCloudCredentials();
+      expect(readCloudCredentials()?.refreshToken).toBe("refresh-0");
+      const again = await renew(consoleServer.url, readCloudCredentials() as CloudCredentials);
+      expect(again).toMatchObject({ code: "CONSOLE_REQUEST_TIMEOUT", deferred: true });
+      expect(consoleServer.refreshCalls()).toBe(1);
+
+      // A renewal that finishes for another token removes only its own entry.
+      clearUncertainRefresh("refresh-b0");
+      expect(isRefreshUncertain("refresh-b0")).toBe(false);
+      expect(isRefreshUncertain("refresh-0")).toBe(true);
+    } finally {
+      second.stop();
+    }
+  });
+
+  test("a store that cannot be read holds every renewal until a new login repairs it, and a write that fails still holds here", () => {
+    const path = uncertainRefreshPath();
+    recordUncertainRefresh("refresh-x", 1);
+    expect(isRefreshUncertain("refresh-x")).toBe(true);
+    expect(isRefreshUncertain("refresh-other")).toBe(false);
+
+    // Unreadable is not "nothing remembered": it fails closed, for any token.
+    writeFileSync(path, "{ not json");
+    expect(isRefreshUncertain("refresh-other")).toBe(true);
+    // A readable store is left alone by the repair; an unreadable one is removed.
+    repairUnreadableUncertainRefresh();
+    expect(existsSync(path)).toBe(false);
+    expect(isRefreshUncertain("refresh-other")).toBe(false);
+    recordUncertainRefresh("refresh-y", 2);
+    repairUnreadableUncertainRefresh();
+    expect(existsSync(path)).toBe(true);
+
+    // The write cannot happen (the state directory sits under a plain file): it says so, and this process still holds.
+    const blocker = join(stateDir, "plain-file");
+    writeFileSync(blocker, "x");
+    const env = { ...process.env, RAVI_STATE_DIR: join(blocker, "state") };
+    expect(recordUncertainRefresh("refresh-z", 3, env)).toBe(false);
+    expect(isRefreshUncertain("refresh-z", env)).toBe(true);
+  });
+
+  test("no clock takes part: an entry stamped long ago or far ahead holds the same", () => {
+    recordUncertainRefresh("refresh-old", 0);
+    recordUncertainRefresh("refresh-future", Date.now() + 10 * 365 * 86_400_000);
+    expect(isRefreshUncertain("refresh-old")).toBe(true);
+    expect(isRefreshUncertain("refresh-future")).toBe(true);
   });
 });

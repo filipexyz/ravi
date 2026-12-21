@@ -5,8 +5,13 @@ import type { CloudCredentials } from "../cloud-auth/types.js";
 import { pushTraceExportBatch } from "../session-trace/cloud-trace-export.js";
 import { getDb } from "../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
-import { ConsoleSyncBridge } from "./console-bridge.js";
+import { ConsoleSyncBridge, LOGIN_WAIT_NEXT_STEP } from "./console-bridge.js";
+import { readCloudLoginLost } from "../cloud-auth/login-lost.js";
 import { isRefreshUncertain, recordUncertainRefresh } from "../cloud-auth/refresh-uncertain.js";
+import {
+  resetCloudLoginOwnerAlertForTests,
+  runCloudLoginOwnerAlert,
+} from "../signals/watch/cloud-login-owner-alert.js";
 import { enqueueSyncEvent, inspectSyncRecord } from "./db.js";
 
 /**
@@ -26,6 +31,10 @@ interface FakeConsole {
   stored: Set<string>;
   /** Refuse every upload with 401 AUTH_EXPIRED (the access token expired), so the client has to renew the login. */
   expireUploads: boolean;
+  /** With `expireUploads`: only the upload requests from this number on (1 based) are refused; null = all. */
+  refuseFrom: number | null;
+  /** Upload requests seen so far (refused or not). */
+  uploadCount: number;
   /** How long the login renewal takes to answer. */
   refreshDelayMs: number;
   /** Renewals that reached the Console. */
@@ -40,6 +49,8 @@ function startFakeConsole(): FakeConsole {
     requests: [],
     stored: new Set(),
     expireUploads: false,
+    refuseFrom: null,
+    uploadCount: 0,
     refreshDelayMs: 0,
     refreshes: 0,
     stop: async () => {},
@@ -60,10 +71,13 @@ function startFakeConsole(): FakeConsole {
         });
       }
       const staleToken = request.headers.get("authorization") === "Bearer access";
+      const isUpload = path === "/api/cli/sync/events" || path === "/api/cli/runtime-traces/events";
+      if (isUpload) fake.uploadCount += 1;
       if (
         fake.expireUploads &&
         staleToken &&
-        (path === "/api/cli/sync/events" || path === "/api/cli/runtime-traces/events")
+        isUpload &&
+        (fake.refuseFrom === null || fake.uploadCount >= fake.refuseFrom)
       ) {
         fake.requests.push({ path, ids: [] });
         return Response.json({ error: { code: "AUTH_EXPIRED", message: "expired" } }, { status: 401 });
@@ -130,7 +144,7 @@ function credentials(): CloudCredentials {
     accessTokenExpiresAt: null,
     refreshTokenExpiresAt: null,
     scopes: [],
-    user: null,
+    user: { id: "user-1", email: "owner@example.test", name: "Owner" },
     organization: null,
     createdAt: new Date(0).toISOString(),
     updatedAt: new Date(0).toISOString(),
@@ -320,9 +334,36 @@ describe("a Console timeout in the automatic outboxes", () => {
 
     expect(traces).toMatchObject({ status: "failed" });
     expect(sync).toMatchObject({ status: "failed", failed: 1 });
+    // Both results say why they wait and what to do, not only a timeout code (a plain slow upload says neither).
+    expect(traces).toMatchObject({ awaitingLogin: true, nextStep: LOGIN_WAIT_NEXT_STEP });
+    expect(sync).toMatchObject({ awaitingLogin: true, nextStep: LOGIN_WAIT_NEXT_STEP });
+    expect(LOGIN_WAIT_NEXT_STEP).toContain("ravi login");
     // The renewal went out once. The second queue found the first one unfinished and did not send it again.
     expect(fake.refreshes).toBe(1);
     expect(isRefreshUncertain("refresh")).toBe(true);
+    // The owner is told: the unfinished renewal is a lost login (one record, the account, no token), and the daemon
+    // sweep sends the approval link in the chat, with no terminal in the message.
+    expect(readCloudLoginLost()).toMatchObject({ code: "CONSOLE_REQUEST_TIMEOUT", userEmail: "owner@example.test" });
+    resetCloudLoginOwnerAlertForTests();
+    const told: string[] = [];
+    const alert = await runCloudLoginOwnerAlert({
+      execute: true,
+      startRelogin: async () => ({
+        authUrl: "https://console.example.test/device?code=ABCD",
+        userCode: "ABCD",
+        validMinutes: 15,
+        outcome: new Promise(() => {}),
+      }),
+      notifyOwner: async (text: string) => {
+        told.push(text);
+        return true;
+      },
+    });
+    expect(alert).toMatchObject({ notified: true, withLink: true });
+    expect(told[0]).toContain("https://console.example.test/device?code=ABCD");
+    expect(told[0]).toContain("não terminou");
+    expect(told[0]).not.toContain("terminal");
+    expect(told[0]).not.toContain("ravi login");
     expect(inspectSyncRecord(traceRow.id)!.record.status).toBe("failed");
     expect(inspectSyncRecord(syncEvent.id)!.record.status).toBe("failed");
     expect(fake.stored.size).toBe(0);
@@ -356,6 +397,41 @@ describe("a Console timeout in the automatic outboxes", () => {
     expect(fake.stored.size).toBe(2);
   });
 
+  it("keeps every trace item of a lease waiting for the new login, not only the first, and spends none of their attempts", async () => {
+    const rows = ["t1", "t2", "t3"].map(
+      (entity) =>
+        enqueueSyncEvent({
+          domain: "runtime_trace",
+          eventType: "runtime.trace.export",
+          entityType: "trace_batch",
+          entityId: `batch-${entity}`,
+          idempotencyKey: `batch-${entity}`,
+          payload: { eventId: `trace-${entity}`, events: [{ n: 1 }] },
+        })!,
+    );
+    // The last item of the lease is already on its seventh attempt: the next failure that counts would be final.
+    getDb().prepare("UPDATE sync_outbox SET attempt_count = 7 WHERE id = ?").run(rows[2]!.id);
+    fake.expireUploads = true;
+    fake.refreshDelayMs = 500;
+
+    for (let pass = 0; pass < 4; pass += 1) {
+      letBackoffPass();
+      await pushTraceExportBatch({ bridge: bridge(), limit: 3 });
+    }
+
+    const waiting = rows.map((row) => inspectSyncRecord(row.id)!.record as { status: string; attemptCount: number });
+    expect(waiting.map((record) => record.status)).toEqual(["failed", "failed", "failed"]);
+    // None of them spent an attempt (the tail used to be leased again at every pass, one attempt more each time).
+    expect(waiting.map((record) => record.attemptCount)).toEqual([0, 0, 7]);
+    expect(fake.refreshes).toBe(1);
+
+    savedLogin = { access: "access-b", refresh: "refresh-b" };
+    letBackoffPass();
+    const sent = await pushTraceExportBatch({ bridge: bridge(), limit: 3 });
+    expect(sent).toMatchObject({ status: "uploaded", acked: 3, failed: 0 });
+    expect(fake.stored.size).toBe(3);
+  });
+
   it("does not send a batch on its last attempt to the dead letters while it waits for a new login", async () => {
     const event = enqueueSyncEvent({
       domain: "crm",
@@ -386,6 +462,67 @@ describe("a Console timeout in the automatic outboxes", () => {
     const delivered = await bridge().push();
     expect(delivered).toMatchObject({ status: "uploaded", acked: 1 });
     expect(fake.stored.has(event.eventId)).toBe(true);
+  });
+
+  it("says it waits for a new login in a pull too, and a plain slow upload says nothing of the kind", async () => {
+    fake.expireUploads = true;
+    fake.refreshDelayMs = 500;
+    const pull = await bridge().pull({ domain: "crm" });
+    expect(pull).toMatchObject({ status: "failed", awaitingLogin: true, nextStep: LOGIN_WAIT_NEXT_STEP });
+    const held = await bridge().pull({ domain: "crm" });
+    expect(held).toMatchObject({ status: "failed", awaitingLogin: true });
+    expect(fake.refreshes).toBe(1);
+  });
+
+  it("does not call a slow upload a wait for a login", async () => {
+    enqueueSyncEvent({
+      domain: "crm",
+      eventType: "crm.test",
+      entityType: "item",
+      entityId: "slow",
+      idempotencyKey: "slow-1",
+      payload: { entity: "slow" },
+    });
+    fake.delayMs = 400;
+    const result = await bridge().push();
+    expect(result).toMatchObject({ status: "failed", errorCode: "CONSOLE_REQUEST_TIMEOUT" });
+    expect(result.awaitingLogin).toBeUndefined();
+    expect(result.nextStep).toBeUndefined();
+  });
+
+  it("keeps the whole lease waiting when the login wall is met in the middle: the first is acked, the rest spend nothing", async () => {
+    const rows = Array.from(
+      { length: 5 },
+      (_, index) =>
+        enqueueSyncEvent({
+          domain: "runtime_trace",
+          eventType: "runtime.trace.export",
+          entityType: "trace_batch",
+          entityId: `batch-m${index}`,
+          idempotencyKey: `batch-m${index}`,
+          payload: { eventId: `trace-m${index}`, events: [{ n: index }] },
+        })!,
+    );
+    // The first upload is accepted, the second meets an expired access and the renewal does not finish.
+    getDb().prepare("UPDATE sync_outbox SET attempt_count = 6 WHERE id = ?").run(rows[4]!.id);
+    fake.expireUploads = true;
+    fake.refuseFrom = 2;
+    fake.refreshDelayMs = 500;
+
+    const result = await pushTraceExportBatch({ bridge: bridge(), limit: 25 });
+
+    expect(result).toMatchObject({ status: "failed", attempted: 2, acked: 1, failed: 4, awaitingLogin: true });
+    const states = rows.map((row) => inspectSyncRecord(row.id)!.record as { status: string; attemptCount: number });
+    expect(states[0]!.status).toBe("acked");
+    expect(states.slice(1).map((record) => record.status)).toEqual(["failed", "failed", "failed", "failed"]);
+    // The attempt every lease took is given back (0, 0, 0) and the one at six stays six, not seven.
+    expect(states.slice(1).map((record) => record.attemptCount)).toEqual([0, 0, 0, 6]);
+
+    savedLogin = { access: "access-b", refresh: "refresh-b" };
+    letBackoffPass();
+    const rest = await pushTraceExportBatch({ bridge: bridge(), limit: 25 });
+    expect(rest).toMatchObject({ status: "uploaded", acked: 4, failed: 0 });
+    expect(fake.stored.size).toBe(5);
   });
 
   it("holds a renewal only for the refresh token that did not finish, and not for the next login", () => {

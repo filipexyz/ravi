@@ -30,6 +30,7 @@ const {
   BasesChartsCommands,
   subscriptionEventTypes,
   subscriptionTriggerFilter,
+  basesContractError,
   withImportProgress,
 } = await import("./bases.js");
 const { ContractError } = await import("../agent-contract.js");
@@ -531,6 +532,31 @@ describe("the import progress wrapper keeps what the Console said about the fail
     expect(contract.details.transient).toBe(true);
     expect(contract.details.mayHaveRun).toBe(true);
     expect(contract.details.retryable).toBe(false);
+  });
+
+  it("points a wait for a new login at the login, not at re-running the import that meets the same wall", () => {
+    const held = new ConsoleRequestInterruptedError("timeout", {
+      method: "POST",
+      purpose: "login_refresh",
+      deferred: true,
+      mayHaveRun: false,
+    });
+    const progress = { failedBatch: 2, batches: 3, rowsCreated: 1 };
+    const contract = basesContractError("bases rows import", withImportProgress(held, progress), {} as never);
+    const action = String(contract.details.suggestedAction);
+    // The login comes first; the import is re-run only once it is back, and the progress says it stopped part way.
+    expect(action).toContain("ravi login");
+    expect(action).toContain("once the login is back, re-run the same import");
+    expect(action.indexOf("ravi login")).toBeLessThan(action.indexOf("re-run the same import"));
+    expect(action).toContain("importProgress");
+    expect(contract.envelope().error.importProgress).toMatchObject(progress);
+    // Any other failure of a batch keeps the import advice (finished batches replay without duplicates).
+    const plain = basesContractError(
+      "bases rows import",
+      withImportProgress(new CloudAuthError("SERVER_UNAVAILABLE", "down"), { batch: 2 }),
+      {} as never,
+    );
+    expect(String(plain.details.suggestedAction)).toContain("re-run the same import");
   });
 });
 

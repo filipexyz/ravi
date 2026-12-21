@@ -83,7 +83,12 @@ import {
   type BasesUserRef,
   type BaseView,
 } from "../../bases/schemas.js";
-import { CloudAuthError, ConsoleRequestInterruptedError, isCloudAuthError } from "../../cloud-auth/errors.js";
+import {
+  CloudAuthError,
+  ConsoleRequestInterruptedError,
+  isAwaitingLoginError,
+  isCloudAuthError,
+} from "../../cloud-auth/errors.js";
 import { readCloudCredentials } from "../../cloud-auth/storage.js";
 import { INBOX_NATS_SUBJECT } from "../../inbox/types.js";
 import { nats } from "../../nats.js";
@@ -3120,7 +3125,7 @@ async function runBasesCommand<T>(
   }
 }
 
-function basesContractError(op: string, error: CloudAuthError, deps: BasesCommandDeps): ContractError {
+export function basesContractError(op: string, error: CloudAuthError, deps: BasesCommandDeps): ContractError {
   const base = cloudErrorToContractError(op, error);
   const details = (error.details ?? {}) as BaseApiErrorDetails & { importProgress?: Record<string, unknown> };
   const consoleError = typeof details.error === "string" ? details.error : undefined;
@@ -3149,10 +3154,24 @@ function basesContractError(op: string, error: CloudAuthError, deps: BasesComman
       ...(details.importProgress ? { importProgress: details.importProgress } : {}),
       ...(missingScopes.length > 0 ? { missingScopes } : {}),
       ...(issues ? { issues } : {}),
-      suggestedAction:
-        basesSuggestedAction(error.code, consoleError, details, missingScopes) ?? base.details.suggestedAction,
+      suggestedAction: isAwaitingLoginError(error)
+        ? awaitingLoginImportAction(base.details.suggestedAction, details.importProgress)
+        : (basesSuggestedAction(error.code, consoleError, details, missingScopes) ?? base.details.suggestedAction),
     },
   });
+}
+
+/**
+ * A wait for a new login: the login comes first (re-running the import meets the same wall), and the progress says where
+ * to resume (finished batches replay without duplicates, their idempotency keys are stable).
+ */
+function awaitingLoginImportAction(
+  loginStep: unknown,
+  progress: Record<string, unknown> | undefined,
+): string | undefined {
+  if (typeof loginStep !== "string") return undefined;
+  if (!progress) return loginStep;
+  return `${loginStep}. The import stopped part way (see importProgress): once the login is back, re-run the same import command with the same file, --map, and --batch; finished batches replay without duplicates`;
 }
 
 function basesSuggestedAction(

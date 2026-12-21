@@ -3,7 +3,7 @@ import { isCloudAuthError } from "../cloud-auth/errors.js";
 import { FetchTimeoutError } from "../utils/paths.js";
 import { toKnowledgeContractError } from "./errors.js";
 import { renderContractError } from "../cli/agent-contract.js";
-import { clearUncertainRefresh } from "../cloud-auth/refresh-uncertain.js";
+import { resetUncertainRefreshForTests } from "../cloud-auth/refresh-uncertain.js";
 import type { CloudCredentials } from "../cloud-auth/types.js";
 import { decodeExecContextHeader, EXEC_CONTEXT_HEADER } from "../link/connector-turn.js";
 import {
@@ -270,7 +270,7 @@ describe("a login renewal that did not finish after a refused Knowledge request"
         (client: NonNullable<Awaited<ReturnType<typeof openKnowledgeClient>>>) =>
           client.search({ query: "x" }, OPERATOR_TURN),
       ]) {
-        clearUncertainRefresh();
+        resetUncertainRefreshForTests();
         const console = refusedThenSlowRenewal();
         const client = await openKnowledgeClient({
           readCredentials: () => credentials({ refreshToken: "refresh-timeout" }),
@@ -300,7 +300,7 @@ describe("a login renewal that did not finish after a refused Knowledge request"
         expect(shownAgain).not.toContain("retry the command");
       }
     } finally {
-      clearUncertainRefresh();
+      resetUncertainRefreshForTests();
     }
   });
 });

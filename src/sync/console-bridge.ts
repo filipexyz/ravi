@@ -51,6 +51,9 @@ export interface ConsoleSyncPushResult {
   acked: number;
   failed: number;
   errorCode?: string;
+  /** The batch waits for a new login (a login renewal did not finish): the next step says what to do. */
+  awaitingLogin?: true;
+  nextStep?: string;
 }
 
 export interface ConsoleSyncPullResult {
@@ -63,7 +66,13 @@ export interface ConsoleSyncPullResult {
   failed: number;
   cursor: string | null;
   errorCode?: string;
+  awaitingLogin?: true;
+  nextStep?: string;
 }
+
+/** What a sync or trace result says while the saved login is not renewed again (one text for every consumer). */
+export const LOGIN_WAIT_NEXT_STEP =
+  "the saved login is not renewed again: the owner approves a new login (the link sent in the chat, or `ravi login` in a terminal); what is queued stays and goes out after it";
 
 interface RemoteSyncEvent {
   remoteSequence?: string | number | null;
@@ -170,6 +179,7 @@ export class ConsoleSyncBridge {
         acked: 0,
         failed: batch.items.length,
         errorCode: code,
+        ...(awaitingLogin ? { awaitingLogin: true as const, nextStep: LOGIN_WAIT_NEXT_STEP } : {}),
       };
     }
   }
@@ -254,6 +264,7 @@ export class ConsoleSyncBridge {
         failed: 0,
         cursor,
         errorCode: code,
+        ...(isAwaitingLoginError(error) ? { awaitingLogin: true as const, nextStep: LOGIN_WAIT_NEXT_STEP } : {}),
       };
     }
   }

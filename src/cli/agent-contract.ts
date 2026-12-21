@@ -979,7 +979,9 @@ export function renderContractError(error: ContractError, asJson: boolean | unde
       typeof action === "string" &&
       action.length > 0
     ) {
-      console.error(`${envelope.error.code}: this process stopped waiting for the Console. Next step: ${action}`);
+      console.error(
+        `${envelope.error.code}: transient Ravi failure, not a permission or a read-only mode. Next step: ${action}`,
+      );
     } else {
       console.error(transientFailureNotice(envelope.error.code, envelope.error.mayHaveRun === true));
     }

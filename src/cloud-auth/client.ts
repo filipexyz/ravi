@@ -34,7 +34,7 @@ import type {
 import { DEFAULT_CONSOLE_URL } from "./types.js";
 import { completeVerificationUri } from "./verification-uri.js";
 import { readCloudLastIdentity } from "./last-identity.js";
-import { recordCloudLoginLost } from "./login-lost.js";
+import { clearCloudLoginLost, recordCloudLoginLost } from "./login-lost.js";
 import { withCloudRefreshLock } from "./refresh-lock.js";
 import { readCloudCredentials } from "./storage.js";
 import type { TurnLinkFlow } from "../identity-link/turn-link-copy.js";
@@ -736,12 +736,16 @@ export async function refreshCredentialsForStore(input: RefreshCredentialsForSto
     // sent again (by any queue, command or process) until the saved login is a different one. Whatever needed the login
     // stays queued; `ravi login` is the way out.
     if (isRefreshUncertain(base.refreshToken)) {
-      throw new ConsoleRequestInterruptedError("timeout", {
+      const held = new ConsoleRequestInterruptedError("timeout", {
         method: "POST",
         purpose: "login_refresh",
         deferred: true,
         mayHaveRun: false,
       });
+      // The owner was told when the renewal did not finish; if that record is gone (a failed write), it is made again,
+      // and the same loss keeps its one notice.
+      noteLoginLost(input, held, base, read);
+      throw held;
     }
     try {
       const refreshed = await input.client.refresh(
@@ -752,17 +756,21 @@ export async function refreshCredentialsForStore(input: RefreshCredentialsForSto
         base,
       );
       input.write(refreshed);
-      clearUncertainRefresh();
+      clearUncertainRefresh(base.refreshToken);
       return refreshed;
     } catch (error) {
       const cloudError = mapRefreshFailure(error);
-      if (isConsoleRequestInterruptedError(cloudError) && cloudError.purpose === "login_refresh") {
-        recordUncertainRefresh(base.refreshToken, now());
-      }
       const latest = read();
       if (latest && sameCloudLogin(latest, base) && latest.refreshToken !== base.refreshToken) {
-        // A process outside this lock (an older Ravi) rotated it meanwhile: its login is the good one.
+        // A process outside this lock (an older Ravi) rotated it meanwhile: its login is the good one, and nothing
+        // about the token this caller held is remembered or reported.
         return latest;
+      }
+      if (isConsoleRequestInterruptedError(cloudError) && cloudError.purpose === "login_refresh") {
+        recordUncertainRefresh(base.refreshToken, now());
+        // The saved login is unusable until a new one is approved: that is a lost login for the owner, who is told
+        // once, in the chat, with the approval link (never a terminal-only way out).
+        noteLoginLost(input, cloudError, base, read);
       }
       if (cloudError.code === "AUTH_PENDING") {
         throw new CloudAuthError(
@@ -784,6 +792,30 @@ export async function refreshCredentialsForStore(input: RefreshCredentialsForSto
       throw lost;
     }
   });
+}
+
+/**
+ * Record, for the owner notice, that this login cannot be renewed any more because a renewal did not finish. The record
+ * is the one a refused login leaves (`login-lost.json`), so the daemon sweep tells the owner once with the approval link
+ * and any new login removes it. A login stored meanwhile (the store no longer holds this token) is the good one: the
+ * record is taken back, so a late write never reports a loss over a working login.
+ */
+function noteLoginLost(
+  input: RefreshCredentialsForStoreInput,
+  error: CloudAuthError,
+  credentials: CloudCredentials,
+  read: () => CloudCredentials | null,
+): void {
+  try {
+    (input.onLoginLost ?? recordLoginLostDefault)(error, credentials);
+    if (input.onLoginLost) return;
+    const after = read();
+    if (after && sameCloudLogin(after, credentials) && after.refreshToken !== credentials.refreshToken) {
+      clearCloudLoginLost();
+    }
+  } catch {
+    // no-cause: the notice record is best effort; the interruption below still reaches the caller.
+  }
 }
 
 function readStoredCredentialsSafely(): CloudCredentials | null {

@@ -11,7 +11,7 @@ import {
 } from "../sync/db.js";
 import { sanitizeSyncError, sanitizeSyncPayload } from "../sync/redaction.js";
 import { isAwaitingLoginError, isConsoleRequestInterruptedError } from "../cloud-auth/errors.js";
-import { createConsoleSyncBridge, type ConsoleSyncBridge } from "../sync/console-bridge.js";
+import { createConsoleSyncBridge, LOGIN_WAIT_NEXT_STEP, type ConsoleSyncBridge } from "../sync/console-bridge.js";
 
 const TRACE_CURSOR_DOMAIN = "runtime_trace";
 const SESSION_EVENTS_CURSOR = "session_events_enqueued";
@@ -139,6 +139,8 @@ export interface PushTraceExportBatchResult {
   acked: number;
   failed: number;
   errorCode?: string;
+  awaitingLogin?: true;
+  nextStep?: string;
 }
 
 export function enqueueTraceExportBatch(input: EnqueueTraceExportBatchInput = {}): EnqueueTraceExportBatchResult {
@@ -221,8 +223,9 @@ export async function pushTraceExportBatch(
   let acked = 0;
   let failed = 0;
   let firstErrorCode: string | undefined;
+  let awaitingLoginSeen = false;
 
-  for (const item of batch.items) {
+  for (const [position, item] of batch.items.entries()) {
     attempted += 1;
     try {
       await bridge.uploadRuntimeTraceEvents(item.payload);
@@ -233,19 +236,40 @@ export async function pushTraceExportBatch(
       const awaitingLogin = isAwaitingLoginError(error);
       const retryable = awaitingLogin || isRetryableTraceExportError(error);
       firstErrorCode ??= code;
+      if (awaitingLogin) {
+        awaitingLoginSeen = true;
+        // Every item this lease took waits for the new login, not only the one that met the wall: the rest would be
+        // leased again at each tick, each time one attempt more.
+        const waiting = batch.items.slice(position);
+        failed += waiting.length;
+        markOutboxFailed({
+          ids: waiting.map((entry) => entry.id),
+          errorCode: code,
+          retryable: true,
+          awaitingLogin: true,
+        });
+        break;
+      }
       failed += 1;
       markOutboxFailed({
         ids: [item.id],
         errorCode: code,
         retryable,
-        awaitingLogin,
       });
       if (retryable) break;
     }
   }
 
   if (failed > 0) {
-    return { linked: true, status: "failed", attempted, acked, failed, errorCode: firstErrorCode };
+    return {
+      linked: true,
+      status: "failed",
+      attempted,
+      acked,
+      failed,
+      errorCode: firstErrorCode,
+      ...(awaitingLoginSeen ? { awaitingLogin: true as const, nextStep: LOGIN_WAIT_NEXT_STEP } : {}),
+    };
   }
   return { linked: true, status: "uploaded", attempted, acked, failed };
 }

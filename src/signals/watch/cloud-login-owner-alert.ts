@@ -61,8 +61,13 @@ export function cloudLoginOwnerAlertText(
   linkError?: string,
 ): string {
   const who = [lost.userEmail, lost.organizationName].filter(Boolean).join(", ");
+  // A renewal that did not finish is recorded as a loss with the code of the wait that ended: the Console may have
+  // changed the login, a repeat could revoke it, so the Ravi stopped trying and the owner approves a new one.
+  const unfinished = lost.code === "CONSOLE_REQUEST_TIMEOUT" || lost.code === "CONSOLE_REQUEST_CANCELLED";
   const lines = [
-    `O login do Console nesta máquina caiu${who ? ` (${who})` : ""} em ${lost.at || "horário desconhecido"} (${lost.code}).`,
+    unfinished
+      ? `A renovação do login do Console nesta máquina não terminou${who ? ` (${who})` : ""} em ${lost.at || "horário desconhecido"}: o Console pode ter trocado o login, e tentar de novo poderia derrubá-lo, então o Ravi parou de renovar.`
+      : `O login do Console nesta máquina caiu${who ? ` (${who})` : ""} em ${lost.at || "horário desconhecido"} (${lost.code}).`,
     "Enquanto isso, blog, Pages, Bases e conhecimento ficam parados; o Ravi volta a usá-los sozinho assim que o login voltar.",
   ];
   if (relogin) {
