@@ -236,6 +236,7 @@ function createDispatcher(
     backgroundTaskTtlMs?: number;
     turnInactivityMs?: number;
     publishBackgroundWake?: (sessionName: string, payload: Record<string, unknown>) => Promise<void>;
+    isRuntimeSessionHeld?: (sessionName: string) => boolean;
   } = {},
 ) {
   return new RuntimeSessionDispatcher({
@@ -7132,6 +7133,45 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
     } finally {
       await cleanupIsolatedRaviState(stateDir);
     }
+  });
+
+  it("keeps the runtime of a session someone is on a call with, past the idle TTL and under pool pressure", async () => {
+    const dispatcher = createDispatcher(4, 0, crashRecoveryStub, {
+      idleSessionTtlMs: 60_000,
+      turnInactivityMs: 60_000,
+      isRuntimeSessionHeld: (sessionName) => sessionName === "on-a-call",
+    });
+    const now = Date.now();
+    const onCall = createActiveSession({ lastActivity: now - 120_000, turnActive: false });
+    const idle = createActiveSession({ lastActivity: now - 120_000, turnActive: false });
+    dispatcher.streamingSessions.set("on-a-call", onCall);
+    dispatcher.streamingSessions.set("idle-demo", idle);
+    const reclaimable = (name: string, session: unknown) =>
+      (
+        dispatcher as unknown as { isReclaimableForStart(name: string, session: unknown): boolean }
+      ).isReclaimableForStart(name, session);
+    expect(reclaimable("on-a-call", onCall)).toBe(false);
+    expect(reclaimable("idle-demo", idle)).toBe(true);
+
+    const result = dispatcher.reclaimNonServingRuntimeSessions(now);
+
+    expect(result.idleEvicted).toEqual(["idle-demo"]);
+    expect(dispatcher.streamingSessions.has("on-a-call")).toBe(true);
+  });
+
+  it("a hold check that throws holds nothing", () => {
+    const dispatcher = createDispatcher(4, 0, crashRecoveryStub, {
+      isRuntimeSessionHeld: () => {
+        throw new Error("voice store unavailable");
+      },
+    });
+    const idle = createActiveSession({ lastActivity: Date.now() - 120_000, turnActive: false });
+    dispatcher.streamingSessions.set("idle-demo", idle);
+    expect(
+      (
+        dispatcher as unknown as { isReclaimableForStart(name: string, session: unknown): boolean }
+      ).isReclaimableForStart("idle-demo", idle),
+    ).toBe(true);
   });
 
   it("restarts a reclaimed stuck session so prompts queued behind the stuck turn get an answer", async () => {

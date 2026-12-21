@@ -29,6 +29,7 @@ export type {
   PromptMessage,
   ResponseMessage,
 } from "./runtime/message-types.js";
+import { sessionHasLiveVoiceCall } from "./voice/store.js";
 
 const log = logger.child("bot");
 
@@ -84,6 +85,8 @@ export class RaviBot {
     this.sessionDispatcher = new RuntimeSessionDispatcher({
       instanceId: this.instanceId,
       bootstrapState: threadBootstrapState,
+      // A session with a live voice call keeps its runtime between turns: the person is waiting on the line.
+      isRuntimeSessionHeld: (sessionName) => sessionHasLiveVoiceCall(sessionName),
       maxConcurrentSessions,
       interactiveReservedSessions,
       safeEmit,

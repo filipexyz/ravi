@@ -14,7 +14,6 @@ import { startRuntimeSession } from "./session-launcher.js";
 import { RuntimeCredentialUnavailableError } from "./credential-unavailable.js";
 import { failureNoticeSource } from "./failure-notice.js";
 import { observeFailureNoticeDelivery, trackFailureRecovery } from "./failure-notice.js";
-import { DEFAULT_PRICING_CATALOG_URL } from "../costs/pricing-catalog.js";
 import {
   attachChatToSession,
   detachChatFromSession,
@@ -39,7 +38,7 @@ import {
 } from "../router/index.js";
 import { getSessionTurnUsageSummary } from "../router/sessions.js";
 import { dbCreateAgent, dbDeleteAgent, dbGetContext, dbSetSetting, dbUpsertChat, getDb } from "../router/router-db.js";
-import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
+import { cleanupIsolatedRuntimeState, createIsolatedRuntimeState } from "../test/runtime-state.js";
 import { listSessionEventsForTest } from "../test/session-trace-events.js";
 import { getSessionTraceBlob, getSessionTurn } from "../session-trace/session-trace-db.js";
 import { recordAdapterRequestTrace } from "../session-trace/runtime-trace.js";
@@ -598,7 +597,14 @@ describe("runtime session trace instrumentation", () => {
   let natsEmitSpy: ReturnType<typeof spyOn> | undefined;
 
   beforeEach(async () => {
-    stateDir = await createIsolatedRaviState("ravi-runtime-trace-test-");
+    stateDir = await createIsolatedRuntimeState("ravi-runtime-trace-test-", {
+      [MODEL]: {
+        input_cost_per_token: 0.000001,
+        output_cost_per_token: 0.000002,
+        cache_read_input_token_cost: 0.0000005,
+        cache_creation_input_token_cost: 0.00000125,
+      },
+    });
     getOrCreateSession(SESSION_KEY, AGENT_ID, stateDir ?? "/tmp");
     crashRecovery = new RuntimeCrashRecoveryCoordinator({ instanceId: "trace-test" });
     crashRecovery.start();
@@ -611,7 +617,7 @@ describe("runtime session trace instrumentation", () => {
     if (crashRecovery.acceptingDeliveries) {
       crashRecovery.stopGracefully("test_cleanup");
     }
-    await cleanupIsolatedRaviState(stateDir);
+    await cleanupIsolatedRuntimeState(stateDir);
     stateDir = null;
   });
 
@@ -673,25 +679,6 @@ describe("runtime session trace instrumentation", () => {
     const closeReplacement = runtimeRaceLatch();
     const feedback: ModelBrokerAttemptFeedback[] = [];
     updateSessionName(SESSION_KEY, SESSION_NAME);
-    const pricingDir = join(stateDir!, "pricing");
-    mkdirSync(pricingDir, { recursive: true });
-    writeFileSync(
-      join(pricingDir, "model_prices_and_context_window.json"),
-      JSON.stringify({
-        source: "test",
-        sourceUrl: DEFAULT_PRICING_CATALOG_URL,
-        sourceVersion: "ownership-race-fixture",
-        fetchedAt: Date.now(),
-        entries: {
-          [MODEL]: {
-            input_cost_per_token: 0.000001,
-            output_cost_per_token: 0.000002,
-            cache_read_input_token_cost: 0.0000005,
-            cache_creation_input_token_cost: 0.00000125,
-          },
-        },
-      }),
-    );
     registerModelBroker(brokerId, () => ({
       id: brokerId,
       async resolveRoute() {
@@ -957,6 +944,71 @@ describe("runtime session trace instrumentation", () => {
       releaseFeedback.release();
       await loop;
       unregisterModelBroker(brokerId);
+    }
+  });
+
+  it("the idle timer of the host does not evict a session someone is on a call with, and evicts once the call ends", async () => {
+    const previousTtl = process.env.RAVI_RUNTIME_IDLE_SESSION_TTL_MS;
+    process.env.RAVI_RUNTIME_IDLE_SESSION_TTL_MS = "10";
+    getOrCreateSession(SESSION_KEY, AGENT_ID, stateDir!, { name: SESSION_NAME });
+    updateSessionName(SESSION_KEY, SESSION_NAME);
+    const runtime = makeRuntimeSessionThenHang([
+      {
+        type: "turn.complete",
+        providerSessionId: "held-provider-session",
+        session: { displayId: "held-provider-session", params: {} },
+        usage: { inputTokens: 1, outputTokens: 1 },
+      },
+    ]);
+    const streaming = makeStreamingSession({ queryHandle: runtime });
+    const doneAtEachCheck: boolean[] = [];
+    try {
+      await runTraceLoop(streaming, runtime, {
+        isRuntimeSessionHeld: () => {
+          doneAtEachCheck.push(streaming.done);
+          // Three timer firings with the call open, then it ends.
+          return doneAtEachCheck.length <= 3;
+        },
+      });
+      // Held: the handle stayed up at every firing. The fourth firing, with no call, evicted it.
+      expect(doneAtEachCheck).toEqual([false, false, false, false]);
+      expect(
+        listSessionEventsForTest(SESSION_KEY).filter((event) => event.eventType === "session.idle_evicted"),
+      ).toHaveLength(1);
+    } finally {
+      streaming.abortController.abort();
+      if (previousTtl === undefined) delete process.env.RAVI_RUNTIME_IDLE_SESSION_TTL_MS;
+      else process.env.RAVI_RUNTIME_IDLE_SESSION_TTL_MS = previousTtl;
+    }
+  });
+
+  it("a hold check that throws does not keep the idle timer from evicting", async () => {
+    const previousTtl = process.env.RAVI_RUNTIME_IDLE_SESSION_TTL_MS;
+    process.env.RAVI_RUNTIME_IDLE_SESSION_TTL_MS = "10";
+    getOrCreateSession(SESSION_KEY, AGENT_ID, stateDir!, { name: SESSION_NAME });
+    updateSessionName(SESSION_KEY, SESSION_NAME);
+    const runtime = makeRuntimeSessionThenHang([
+      {
+        type: "turn.complete",
+        providerSessionId: "held-provider-session",
+        session: { displayId: "held-provider-session", params: {} },
+        usage: { inputTokens: 1, outputTokens: 1 },
+      },
+    ]);
+    const streaming = makeStreamingSession({ queryHandle: runtime });
+    try {
+      await runTraceLoop(streaming, runtime, {
+        isRuntimeSessionHeld: () => {
+          throw new Error("voice store unavailable");
+        },
+      });
+      expect(
+        listSessionEventsForTest(SESSION_KEY).filter((event) => event.eventType === "session.idle_evicted"),
+      ).toHaveLength(1);
+    } finally {
+      streaming.abortController.abort();
+      if (previousTtl === undefined) delete process.env.RAVI_RUNTIME_IDLE_SESSION_TTL_MS;
+      else process.env.RAVI_RUNTIME_IDLE_SESSION_TTL_MS = previousTtl;
     }
   });
 

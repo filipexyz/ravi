@@ -702,9 +702,11 @@ describe("a session whose start finds the credential pool empty", () => {
   function heldDispatcher(
     bootstrapState?: () => "active" | "cancelled" | "retired",
     crashRecovery = crashRecoveryStub,
+    isRuntimeSessionHeld?: (sessionName: string) => boolean,
   ) {
     return new RuntimeSessionDispatcher({
       bootstrapState,
+      isRuntimeSessionHeld,
       instanceId: "test",
       maxConcurrentSessions: 10,
       interactiveReservedSessions: 0,
@@ -736,6 +738,9 @@ describe("a session whose start finds the credential pool empty", () => {
 
   it.each([
     "idle",
+    // Someone is on a voice call with it. The hold keeps the handle out of pool
+    // reclaim, but the rejected account must still be retired for the next turn.
+    "held on a call",
     "active",
     "approval",
     "pending ids",
@@ -753,7 +758,7 @@ describe("a session whose start finds the credential pool empty", () => {
     "reset during preflight",
   ])("dispatches an ordinary message after a sibling account rejection (%s)", async (mode) => {
     const { id } = rejectedAccount();
-    const dispatcher = heldDispatcher();
+    const dispatcher = heldDispatcher(undefined, crashRecoveryStub, mode === "held on a call" ? () => true : undefined);
     const start = spyOn(dispatcher, "startStreamingSession").mockResolvedValue();
     const name = mode === "missing session" ? "no-such-session" : "main";
     const interrupt = mock(async () => {});
@@ -833,7 +838,7 @@ describe("a session whose start finds the credential pool empty", () => {
     };
     try {
       await dispatcher.handlePromptImmediate(name, prompt);
-      if (mode === "idle") {
+      if (mode === "idle" || mode === "held on a call") {
         expect(live.internalAbortReason).toBe("runtime_credential_limit");
         expect(interrupt).toHaveBeenCalledTimes(1);
         expect(live.abortController.signal.aborted).toBe(true);

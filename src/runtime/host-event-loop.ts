@@ -887,6 +887,12 @@ export interface RunRuntimeEventLoopOptions {
   restartNotices?: RuntimeRestartNotices;
   safeEmit: RuntimeSafeEmit;
   drainPendingStarts(): void;
+  /**
+   * Someone is on a live call with this session (see `RuntimeSessionDispatcherOptions.isRuntimeSessionHeld`).
+   * The idle eviction timer re-checks it when it fires and, while held, waits another idle TTL instead of
+   * evicting. A check that throws holds nothing.
+   */
+  isRuntimeSessionHeld?(sessionName: string): boolean;
   restartStashedSession?(input: {
     sessionName: string;
     reason: string;
@@ -1912,6 +1918,18 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
         streaming.toolRunning ||
         streaming.pendingMessages.length > 0
       ) {
+        return;
+      }
+
+      let held = false;
+      try {
+        held = options.isRuntimeSessionHeld?.(sessionName) === true;
+      } catch (error) {
+        log.warn("Runtime session hold check failed", { sessionName, error });
+      }
+      if (held) {
+        // A call is open: idle between turns is not idle. Look again after another TTL.
+        scheduleIdleSessionEviction();
         return;
       }
 

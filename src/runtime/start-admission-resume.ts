@@ -262,7 +262,7 @@ function closeRetainedStart(
   });
 }
 
-/** The lane a saved request asks for: the pass blocks each lane separately. */
+/** Retained and live inputs share the prompt classifier. Session-name guards still apply at launch. */
 export function promptLane(prompt: RuntimeLaunchPrompt): "background" | "interactive" {
   return classifyRuntimeSessionStartLane(undefined, prompt);
 }

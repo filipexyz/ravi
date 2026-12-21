@@ -682,6 +682,8 @@ export class RuntimePromptSubscription {
             retryDelayMs,
             providerHandoff: false,
             ...(prompt.source ? { _source: prompt.source } : {}),
+            // Who waits on this turn without a chat (a voice call) finds its own delay by this id.
+            ...(prompt._correlationId ? { _correlationId: prompt._correlationId } : {}),
             timestamp: new Date().toISOString(),
           })
           .catch((emitError) => log.warn("Failed to emit admission retry", { sessionName, error: emitError }));
@@ -1091,6 +1093,8 @@ export class RuntimePromptSubscription {
         type: "turn.failed",
         error: SQLITE_CAPACITY_USER_MESSAGE,
         _turnProvenance: classifyTurnProvenance({ prompt }),
+        // Whoever waits on this turn without a chat (a voice call) finds its own terminal by this id.
+        ...(prompt._correlationId ? { _correlationIds: [prompt._correlationId] } : {}),
         recoverable: false,
         sessionName,
         timestamp: new Date().toISOString(),
@@ -1142,6 +1146,8 @@ function promptPresence(prompt: RuntimeLaunchPrompt, background = classifyTurnPr
   const suppressPresence = source?.suppressPresence === true || background;
   return {
     ...(source ? { _source: { ...source, suppressPresence } } : {}),
+    // Who waits on this turn without a chat (a voice call) finds its own refusal by this id.
+    ...(prompt._correlationId ? { _correlationId: prompt._correlationId } : {}),
     // Transport message IDs may be shared or absent, including on a targetless cron.
     ...(suppressPresence ? { noticeReceiptId: crypto.randomUUID() } : {}),
   };
