@@ -50,8 +50,8 @@ export function installRefreshLockProbe(): () => void {
       if (restoreInner) expect(existsSync(lock(inner))).toBe(false);
     } finally {
       try {
+        // Restoring the selection is the helper's own job, proven by src/cloud-auth/fixture-cleanup.test.ts.
         restoreInner?.();
-        expect(process.env.RAVI_STATE_DIR).toBe(outer);
         expect(readFileSync(join(outer, "sentinel"), "utf8")).toBe("untouched");
       } finally {
         restoreInner = undefined;
