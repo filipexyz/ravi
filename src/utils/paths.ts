@@ -39,37 +39,85 @@ export function isFetchTimeoutError(error: unknown): error is FetchTimeoutError 
   return error instanceof FetchTimeoutError;
 }
 
+/** The caller's own signal ended the wait. Named `AbortError` so every classifier reads it as a cancel, never a timeout. */
+export class FetchCallerAbortError extends Error {
+  constructor(options?: { cause?: unknown }) {
+    super("The request was cancelled by its caller.", options);
+    this.name = "AbortError";
+  }
+}
+
 /**
- * Fetch with timeout to prevent hanging requests. A caller `signal` in `options` is honored: when the caller aborts,
- * the abort reaches the caller as it is (never as a timeout); when the local deadline elapses first, the rejection is
- * a {@link FetchTimeoutError}.
+ * Fetch with timeout to prevent hanging requests. The deadline covers the whole exchange: it stays armed until the body
+ * has been read (or discarded), so a response that sends its headers and then stalls ends in a
+ * {@link FetchTimeoutError} too, and a caller `signal` ends a body read as well. A caller signal is honored and
+ * reaches the caller as an `AbortError` whatever reason it carried (never as a timeout); when both end the wait, the
+ * one that came first decides. An already aborted signal sends nothing.
  */
 export async function fetchWithTimeout(
   url: string,
   options: RequestInit = {},
   timeoutMs: number = DEFAULT_FETCH_TIMEOUT_MS,
 ): Promise<Response> {
-  const controller = new AbortController();
   const callerSignal = options.signal ?? undefined;
-  const onCallerAbort = () => controller.abort(callerSignal?.reason);
-  if (callerSignal?.aborted) onCallerAbort();
-  else callerSignal?.addEventListener("abort", onCallerAbort, { once: true });
-  let timedOut = false;
+  if (callerSignal?.aborted) throw new FetchCallerAbortError({ cause: callerSignal.reason });
+  const controller = new AbortController();
+  let endedBy: "timeout" | "caller" | null = null;
+  const onCallerAbort = () => {
+    if (endedBy) return;
+    endedBy = "caller";
+    controller.abort(callerSignal?.reason);
+  };
+  callerSignal?.addEventListener("abort", onCallerAbort, { once: true });
   const timeoutId = setTimeout(() => {
-    timedOut = true;
+    if (endedBy) return;
+    endedBy = "timeout";
     controller.abort();
   }, timeoutMs);
-
-  try {
-    return await fetch(url, {
-      ...options,
-      signal: controller.signal,
-    });
-  } catch (error) {
-    if (timedOut && callerSignal?.aborted !== true) throw new FetchTimeoutError(timeoutMs, { cause: error });
-    throw error;
-  } finally {
+  // A body nobody reads must not keep a short-lived process alive until the deadline.
+  (timeoutId as { unref?: () => void }).unref?.();
+  const cleanup = () => {
     clearTimeout(timeoutId);
     callerSignal?.removeEventListener("abort", onCallerAbort);
+  };
+  const named = (error: unknown): unknown => {
+    if (endedBy === "timeout") return new FetchTimeoutError(timeoutMs, { cause: error });
+    if (endedBy === "caller") return new FetchCallerAbortError({ cause: error });
+    return error;
+  };
+
+  let response: Response;
+  try {
+    response = await fetch(url, { ...options, signal: controller.signal });
+  } catch (error) {
+    cleanup();
+    throw named(error);
   }
+  if (!response.body) {
+    cleanup();
+    return response;
+  }
+  // Keep the deadline and the signal armed until the body is done: the reader sees them as a named error.
+  const reader = response.body.getReader();
+  const body = new ReadableStream<Uint8Array>({
+    async pull(streamController) {
+      try {
+        const { done, value } = await reader.read();
+        if (done) {
+          cleanup();
+          streamController.close();
+        } else {
+          streamController.enqueue(value);
+        }
+      } catch (error) {
+        cleanup();
+        streamController.error(named(error));
+      }
+    },
+    cancel(reason) {
+      cleanup();
+      return reader.cancel(reason);
+    },
+  });
+  return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
 }

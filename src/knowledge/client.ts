@@ -16,7 +16,7 @@
 // A Console without these routes answers a 404 with no CLI error code; that
 // arrives as `KNOWLEDGE_UNAVAILABLE` (src/cloud-auth/client.ts).
 
-import { ConsoleApiClient, refreshCredentialsForStore } from "../cloud-auth/client.js";
+import { ConsoleApiClient, type ConsoleRequestLimits, refreshCredentialsForStore } from "../cloud-auth/client.js";
 import { CloudAuthError, classifyConsoleNetworkError, isCloudAuthError } from "../cloud-auth/errors.js";
 import { deleteCloudCredentials, readCloudCredentials, writeCloudCredentials } from "../cloud-auth/storage.js";
 import type { CloudCredentials } from "../cloud-auth/types.js";
@@ -160,11 +160,11 @@ class ConsoleKnowledgeClient implements KnowledgeClient {
   }
 
   search(body: ConsoleSearchRequest, ctx: KnowledgeTurn): Promise<ConsoleSearchResponse> {
-    return this.request<ConsoleSearchResponse>("POST", "/search", body, ctx);
+    return this.request<ConsoleSearchResponse>("POST", "/search", body, ctx, { readOnly: true });
   }
 
   read(body: { ref: string; around?: number }, ctx: KnowledgeTurn): Promise<ConsoleReadResponse> {
-    return this.request<ConsoleReadResponse>("POST", "/read", body, ctx);
+    return this.request<ConsoleReadResponse>("POST", "/read", body, ctx, { readOnly: true });
   }
 
   runs(
@@ -226,10 +226,16 @@ class ConsoleKnowledgeClient implements KnowledgeClient {
     return this.request<ConsoleMirror>("POST", "/mirror", body, ctx);
   }
 
-  private async request<T>(method: string, relativePath: string, body: unknown, ctx: KnowledgeTurn): Promise<T> {
+  private async request<T>(
+    method: string,
+    relativePath: string,
+    body: unknown,
+    ctx: KnowledgeTurn,
+    limits: ConsoleRequestLimits = {},
+  ): Promise<T> {
     const path = `${KNOWLEDGE_PATH}${relativePath}`;
     const headers = { [EXEC_CONTEXT_HEADER]: knowledgeExecContextHeader(ctx.execContext) };
-    const send = (token: string) => this.transport.requestJson<T>(method, path, body, token, headers);
+    const send = (token: string) => this.transport.requestJson<T>(method, path, body, token, headers, limits);
     try {
       try {
         return await send(this.credentials.accessToken);

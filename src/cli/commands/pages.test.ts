@@ -1551,6 +1551,86 @@ describe("pages agent-first contract", () => {
     );
   });
 
+  describe("ship time budget counts from the start of the command", () => {
+    async function shipWithClock(spentBeforePublish: number, spentInUploadSession: number) {
+      stateDir = await createIsolatedRaviState("ravi-pages-ship-budget-test-");
+      let clock = 5_000_000;
+      let finalizeCalls = 0;
+      let finalizeLimits: { timeoutMs?: number } | undefined;
+      const client = {
+        me: mock(async () => ({ user: { email: "alice@example.com" }, organization: { id: "org_1" } })),
+        requestJson: mock(async (method: string, path: string, body?: unknown) => {
+          // Listing the sites and applying the kit take time before the publish starts.
+          clock += spentBeforePublish / 2;
+          if (method === "GET" && path === "/api/cli/projects/proj/pages") {
+            return [{ id: "site_1", slug: "acme-proj", isDefault: true, defaultHostname: "acme-proj.ravi.page" }];
+          }
+          if (method === "POST" && path === KIT_PATH) return kitUnchanged(body);
+          throw new Error(`unexpected ${method} ${path}`);
+        }),
+        createPageUploadSession: mock(async () => {
+          clock += spentInUploadSession;
+          return { uploadSession: { id: "upl_budget" }, uploadPolicy: { directUpload: false } };
+        }),
+        finalizeArtifactPublish: mock(async (_input: unknown, _token: string, limits?: { timeoutMs?: number }) => {
+          finalizeCalls += 1;
+          finalizeLimits = limits;
+          return {
+            artifact: { id: "cloud_art_budget" },
+            artifactVersion: { id: "cloud_ver_budget", versionNumber: 1 },
+            site: { id: "site_1", slug: "acme-proj", isDefault: true, defaultHostname: "acme-proj.ravi.page" },
+            publish: { id: "pub_budget" },
+            release: { id: "rel_budget", url: "https://acme-proj.ravi.page/" },
+            routes: [{ id: "route_budget", path: "/" }],
+            url: "https://acme-proj.ravi.page/",
+          };
+        }),
+      } as unknown as ConsoleApiClient;
+      const command = new PagesCommands({ client, readCredentials: makeReadCredentials(), nowMs: () => clock });
+      const outcome = await captureConsole(() =>
+        command
+          .ship([], "proj", "Weekly report", "<h1>OK</h1>", undefined, undefined, undefined, undefined, undefined)
+          .then(
+            () => null,
+            (error: unknown) => error,
+          ),
+      );
+      return { outcome, finalizeCalls, finalizeLimits: () => finalizeLimits };
+    }
+
+    it("takes the preparation out of the publish wait: 70 s spent leaves 95 s, not 120 s", async () => {
+      const run = await shipWithClock(70_000, 0);
+
+      expect(run.finalizeCalls).toBe(1);
+      expect(run.finalizeLimits()?.timeoutMs).toBe(180_000 - 70_000 - 15_000);
+    });
+
+    it("does not send the final publish when preparation and upload left under 5 s", async () => {
+      // 70 s of preparation plus 91 s in the upload session: 180 - 161 - 15 < 5.
+      const run = await shipWithClock(70_000, 91_000);
+
+      expect(run.finalizeCalls).toBe(0);
+      expect(run.outcome.result).toMatchObject({
+        code: "CONSOLE_REQUEST_TIMEOUT",
+        mayHaveRun: false,
+        beforeSend: true,
+      });
+    });
+
+    it("sends at exactly 5 s left", async () => {
+      const atLimit = await shipWithClock(0, 160_000);
+
+      expect(atLimit.finalizeCalls).toBe(1);
+      expect(atLimit.finalizeLimits()?.timeoutMs).toBe(5_000);
+    });
+
+    it("does not send at 4.999 s left", async () => {
+      const justUnder = await shipWithClock(0, 160_001);
+
+      expect(justUnder.finalizeCalls).toBe(0);
+    });
+  });
+
   it("ship --execute creates one page-comment trigger for the creator and reuses it", async () => {
     stateDir = await createIsolatedRaviState("ravi-pages-ship-comment-follow-");
     dbCreateAgent({ id: "creator", cwd: "/tmp/page-creator-home" });

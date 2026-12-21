@@ -10,6 +10,7 @@ import {
   normalizeCloudAuthErrorCode,
 } from "../cloud-auth/errors.js";
 import { FetchTimeoutError } from "../utils/paths.js";
+import { remoteGatewayErrorToContractError } from "../cli/remote-gateway.js";
 import { isConsoleUnavailable } from "../knowledge/client.js";
 import { isLibraryOfflineError } from "../library/client.js";
 import type { CloudCredentials } from "../cloud-auth/types.js";
@@ -32,6 +33,8 @@ interface SimulatedConsole {
   delayMs: { me: number; uploadSession: number; publish: number };
   /** Answer the publish with this status instead of a success. */
   publishStatus: number;
+  /** Answer the publish with its headers and a first chunk at once, and the rest of the body this long after. */
+  publishBodyStallMs: number;
   stop: () => Promise<void>;
 }
 
@@ -41,6 +44,7 @@ function startSimulatedConsole(): SimulatedConsole {
     applied: false,
     delayMs: { me: 0, uploadSession: 0, publish: 0 },
     publishStatus: 200,
+    publishBodyStallMs: 0,
   };
   const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
   const server = serve({
@@ -61,6 +65,25 @@ function startSimulatedConsole(): SimulatedConsole {
         state.hits.publish += 1;
         if (state.publishStatus === 200) simulated.applied = true;
         await sleep(state.delayMs.publish);
+        if (state.publishBodyStallMs > 0) {
+          const encoder = new TextEncoder();
+          const stall = state.publishBodyStallMs;
+          return new Response(
+            new ReadableStream({
+              async start(controller) {
+                controller.enqueue(encoder.encode('{"artifact":'));
+                await sleep(stall);
+                try {
+                  controller.enqueue(encoder.encode('{"id":"art_1"},"routes":[]}'));
+                  controller.close();
+                } catch {
+                  // The reader left: nothing to deliver.
+                }
+              },
+            }),
+            { headers: { "content-type": "application/json" } },
+          );
+        }
         if (state.publishStatus !== 200) {
           return Response.json(
             { error: { code: "SERVER_UNAVAILABLE", message: "provider says: db host 10.0.0.7 is down" } },
@@ -82,6 +105,12 @@ function startSimulatedConsole(): SimulatedConsole {
     hits: state.hits,
     applied: false,
     delayMs: state.delayMs,
+    get publishBodyStallMs() {
+      return state.publishBodyStallMs;
+    },
+    set publishBodyStallMs(value: number) {
+      state.publishBodyStallMs = value;
+    },
     get publishStatus() {
       return state.publishStatus;
     },
@@ -238,7 +267,7 @@ describe("pages ship: a slow publish the Console accepted", () => {
 
   it("caps the mutation deadline by what is left of the caller's budget", async () => {
     let clock = 1_000_000;
-    const { deps: d, calls } = deps({ mutationTimeoutMs: 120_000, now: () => clock });
+    const { deps: d, calls } = deps({ mutationTimeoutMs: 120_000, nowMs: () => clock });
     // The upload steps spent 60 s of a 180 s budget before the mutation: 180 - 60 - margin is what is left.
     const original = d.client.createPageUploadSession.bind(d.client);
     d.client.createPageUploadSession = async (...args) => {
@@ -254,7 +283,7 @@ describe("pages ship: a slow publish the Console accepted", () => {
 
   it("counts the budget from the start of the command, not from the start of the publish", async () => {
     const clock = 1_000_000;
-    const { deps: d, calls } = deps({ mutationTimeoutMs: 120_000, now: () => clock });
+    const { deps: d, calls } = deps({ mutationTimeoutMs: 120_000, nowMs: () => clock });
 
     // The command spent 100 s on Console calls before it reached the publish.
     await publishArtifactToConsole(
@@ -269,7 +298,7 @@ describe("pages ship: a slow publish the Console accepted", () => {
 
   it("does not send the mutation when the command already spent the budget before the publish", async () => {
     const clock = 1_000_000;
-    const { deps: d } = deps({ now: () => clock });
+    const { deps: d } = deps({ nowMs: () => clock });
 
     const error = (await publishArtifactToConsole(
       source,
@@ -284,9 +313,9 @@ describe("pages ship: a slow publish the Console accepted", () => {
     expect(console_.hits.publish).toBe(0);
   });
 
-  it("does not send the mutation when the budget is already spent: nothing ran", async () => {
+  it("does not send the final publish when the budget is already spent", async () => {
     let clock = 1_000_000;
-    const { deps: d } = deps({ now: () => clock });
+    const { deps: d } = deps({ nowMs: () => clock });
     const original = d.client.createPageUploadSession.bind(d.client);
     d.client.createPageUploadSession = async (...args) => {
       clock += 170_000;
@@ -304,7 +333,74 @@ describe("pages ship: a slow publish the Console accepted", () => {
     expect(console_.hits.publish).toBe(0);
     const envelope = cloudErrorToContractError("pages ship", error).envelope();
     expect(envelope.error).toMatchObject({ transient: true, mayHaveRun: false, retryable: true });
-    expect(String(envelope.error.suggestedAction)).toContain("nothing was sent");
+    expect(String(envelope.error.suggestedAction)).toContain("final publish request was not sent");
+  });
+});
+
+describe("pages ship: the wait and the cancel cover the response body", () => {
+  it("headers and a first chunk at once, body stalled: the deadline ends the read as an uncertain result", async () => {
+    console_.publishBodyStallMs = 3_000;
+    const { deps: d } = deps({ mutationTimeoutMs: 200 });
+    const started = Date.now();
+
+    const error = (await publishArtifactToConsole(source, { ...shipOptions, externalBudgetMs: 180_000 }, d).then(
+      () => null,
+      (e: unknown) => e,
+    )) as ConsoleRequestInterruptedError;
+
+    expect(error).toBeInstanceOf(ConsoleRequestInterruptedError);
+    expect(error.code).toBe("CONSOLE_REQUEST_TIMEOUT");
+    expect(error.mayHaveRun).toBe(true);
+    expect(error.retryable).toBe(false);
+    // It ended at the deadline, not when the Console finished the body.
+    expect(Date.now() - started).toBeLessThan(2_500);
+    expect(console_.hits.publish).toBe(1);
+  });
+
+  it("a cancel after the headers ends the body read as CONSOLE_REQUEST_CANCELLED", async () => {
+    console_.publishBodyStallMs = 3_000;
+    const controller = new AbortController();
+    const { deps: d } = deps({ signal: controller.signal, mutationTimeoutMs: 10_000 });
+    const watcher = setInterval(() => {
+      if (console_.hits.publish > 0) {
+        // The headers are already here (the server answers them at once): cancel during the body.
+        setTimeout(() => controller.abort(new Error("owner gave up")), 100);
+        clearInterval(watcher);
+      }
+    }, 5);
+
+    const error = (await publishArtifactToConsole(source, { ...shipOptions, externalBudgetMs: 180_000 }, d).then(
+      () => null,
+      (e: unknown) => e,
+    )) as ConsoleRequestInterruptedError;
+
+    expect(error.code).toBe("CONSOLE_REQUEST_CANCELLED");
+    expect(error.mayHaveRun).toBe(true);
+    expect(console_.hits.publish).toBe(1);
+  });
+
+  it("a cancel with a reason of its own, or a signal that is already aborted, is a cancel and sends nothing", async () => {
+    const controller = new AbortController();
+    controller.abort(new Error("owner gave up"));
+    const { deps: d } = deps({ signal: controller.signal, mutationTimeoutMs: 10_000 });
+
+    const error = (await publishArtifactToConsole(source, { ...shipOptions, externalBudgetMs: 180_000 }, d).then(
+      () => null,
+      (e: unknown) => e,
+    )) as ConsoleRequestInterruptedError;
+
+    expect(error.code).toBe("CONSOLE_REQUEST_CANCELLED");
+    expect(console_.hits.publish).toBe(0);
+  });
+
+  it("a body that finishes inside the deadline still succeeds", async () => {
+    console_.publishBodyStallMs = 50;
+    const { deps: d } = deps({ mutationTimeoutMs: 3_000 });
+
+    const result = await publishArtifactToConsole(source, { ...shipOptions, externalBudgetMs: 180_000 }, d);
+
+    expect(result.success).toBe(true);
+    expect(console_.hits.publish).toBe(1);
   });
 });
 
@@ -445,6 +541,77 @@ describe("pages ship: success and the codes only this machine can make", () => {
   it("a Console body can never name the local interruption codes", () => {
     expect(normalizeCloudAuthErrorCode("CONSOLE_REQUEST_TIMEOUT", "SERVER_UNAVAILABLE")).toBe("SERVER_UNAVAILABLE");
     expect(normalizeCloudAuthErrorCode("CONSOLE_REQUEST_CANCELLED", "SERVER_UNAVAILABLE")).toBe("SERVER_UNAVAILABLE");
+  });
+});
+
+describe("the operation decides what a timeout may have run, not the verb", () => {
+  it("a query sent as POST is repeatable only when the call says it only reads; a plain POST is uncertain", async () => {
+    console_.delayMs.me = 500;
+    const client = new ConsoleApiClient({ consoleUrl: console_.url, timeoutMs: 100, actorContact: () => null });
+
+    const read = await client.requestJson("POST", "/api/cli/me", {}, "tok", {}, { readOnly: true }).then(
+      () => null,
+      (e: unknown) => e,
+    );
+    const change = await client.requestJson("POST", "/api/cli/me", {}, "tok").then(
+      () => null,
+      (e: unknown) => e,
+    );
+
+    expect(read).toMatchObject({ code: "CONSOLE_REQUEST_TIMEOUT", method: "POST", mayHaveRun: false, retryable: true });
+    expect(change).toMatchObject({
+      code: "CONSOLE_REQUEST_TIMEOUT",
+      method: "POST",
+      mayHaveRun: true,
+      retryable: false,
+    });
+  });
+});
+
+describe("the remote CLI keeps an explicit mayHaveRun false, true and an absent field apart", () => {
+  const remoteBody = (error: Record<string, unknown>) => ({
+    success: false as const,
+    op: "pages ship",
+    error: { code: "CONSOLE_REQUEST_TIMEOUT", message: "m", retryable: false, ...error },
+    exitCode: 1,
+    outcome: "failed" as const,
+  });
+  const project = (error: Record<string, unknown>) =>
+    remoteGatewayErrorToContractError("pages ship", {
+      status: 422,
+      ok: false,
+      body: JSON.stringify(remoteBody(error)),
+      contentType: "application/json",
+    } as never)?.envelope().error;
+
+  it("projects false, true and absent without turning one into another", () => {
+    expect(project({ transient: true, mayHaveRun: false })).toMatchObject({ transient: true, mayHaveRun: false });
+    expect(project({ transient: true, mayHaveRun: true })).toMatchObject({ transient: true, mayHaveRun: true });
+    expect(project({ transient: true })).not.toHaveProperty("mayHaveRun");
+    // Only booleans, and only on a transient failure.
+    expect(project({ transient: true, mayHaveRun: "false" })).not.toHaveProperty("mayHaveRun");
+    expect(project({ mayHaveRun: false })).not.toHaveProperty("mayHaveRun");
+  });
+
+  it("the daemon side serializes the local contract with the booleans intact (round trip)", () => {
+    const beforeSend = cloudErrorToContractError(
+      "pages ship",
+      new ConsoleRequestInterruptedError("timeout", { method: "POST", mayHaveRun: false, beforeSend: true }),
+    );
+    const uncertain = cloudErrorToContractError(
+      "pages ship",
+      new ConsoleRequestInterruptedError("timeout", { method: "POST", timeoutMs: 1000 }),
+    );
+
+    for (const [contract, expected] of [
+      [beforeSend, false],
+      [uncertain, true],
+    ] as const) {
+      const wire = JSON.parse(JSON.stringify(contract.envelope()));
+      expect(wire.error.mayHaveRun).toBe(expected);
+      const back = project({ ...wire.error });
+      expect(back).toMatchObject({ transient: true, mayHaveRun: expected });
+    }
   });
 });
 

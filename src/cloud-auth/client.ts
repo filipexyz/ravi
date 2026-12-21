@@ -45,6 +45,8 @@ export interface ConsoleRequestLimits {
   timeoutMs?: number;
   /** The caller's cancel: it ends the wait as `CONSOLE_REQUEST_CANCELLED`, not as a timeout or an outage. */
   signal?: AbortSignal;
+  /** The request only reads, whatever its verb (a query sent as POST): a wait that ended says nothing ran. */
+  readOnly?: boolean;
   /**
    * Repeating this request is safe by its own contract (the login exchange, which reuses its provider token): a timeout
    * stays retryable. Never the refresh: the Console rotates the refresh token on use, so one that timed out may have
@@ -330,7 +332,7 @@ export class ConsoleApiClient {
     }
     if (response.status === 304) return null;
     if (response.status === 402) throw await consolePaymentRequiredError(response);
-    const payload = await readJsonBody(response);
+    const payload = await readJsonBodyOfRequest(response, { method: "GET" });
     if (!response.ok) throw mapConsoleError(response.status, payload, response.headers, AUTHORITY_DOCUMENT_PATH);
     const jws = stringValue(objectValue(payload)?.document);
     if (!jws) throw new CloudAuthError("PAYLOAD_INVALID", "Console returned no authority document.");
@@ -375,11 +377,20 @@ export class ConsoleApiClient {
         limits.timeoutMs,
       );
     } catch (error) {
-      throw classifyConsoleNetworkError(error, inspectExecutionPlane(), { method, repeatable: limits.repeatable });
+      throw classifyConsoleNetworkError(error, inspectExecutionPlane(), {
+        method,
+        repeatable: limits.repeatable,
+        readOnly: limits.readOnly,
+      });
     }
 
     if (response.status === 402) throw await consolePaymentRequiredError(response);
-    const payload = await readJsonBody(response);
+    // The wait covers the body: a 200 whose body stalls ends as the same interruption as a silent Console.
+    const payload = await readJsonBodyOfRequest(response, {
+      method,
+      repeatable: limits.repeatable,
+      readOnly: limits.readOnly,
+    });
     if (!response.ok) {
       const error = mapConsoleError(response.status, payload, response.headers, path);
       // The person of the turn has no link: start it, so the refusal says what happens next.
@@ -408,10 +419,21 @@ export class ConsoleApiClient {
     }
     if (response.status === 402) throw await consolePaymentRequiredError(response);
     if (!response.ok) {
-      throw mapConsoleError(response.status, await readJsonBody(response), response.headers, path);
+      throw mapConsoleError(
+        response.status,
+        await readJsonBodyOfRequest(response, { method: "GET" }),
+        response.headers,
+        path,
+      );
+    }
+    let bytes: Uint8Array;
+    try {
+      bytes = new Uint8Array(await response.arrayBuffer());
+    } catch (error) {
+      throw classifyConsoleNetworkError(error, inspectExecutionPlane(), { method: "GET" });
     }
     return {
-      bytes: new Uint8Array(await response.arrayBuffer()),
+      bytes,
       contentType: response.headers.get("content-type"),
     };
   }
@@ -810,6 +832,18 @@ function mapRefreshFailure(error: unknown): CloudAuthError {
     return error;
   }
   return new CloudAuthError("SERVER_UNAVAILABLE", `Console refresh failed: ${errorMessage(error)}`, { cause: error });
+}
+
+/** Reads a JSON body inside the request's wait: a deadline or a cancel that ends the read is classified like one on the headers. */
+async function readJsonBodyOfRequest(
+  response: Response,
+  request: { method: string; repeatable?: boolean; readOnly?: boolean },
+): Promise<unknown> {
+  try {
+    return await readJsonBody(response);
+  } catch (error) {
+    throw classifyConsoleNetworkError(error, inspectExecutionPlane(), request);
+  }
 }
 
 async function readJsonBody(response: Response): Promise<unknown> {

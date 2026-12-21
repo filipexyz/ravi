@@ -139,7 +139,7 @@ import { sanitizePayloadInvalidMessage } from "../payload-error-message.js";
 import { readConfirmedSecret, type ConfirmedSecretInputOptions } from "../secret-input.js";
 import { artifactPublishReturnSchema, declareCommandReturns } from "./operational-return-schemas.js";
 
-export interface PagesCommandDeps extends PagesClientDeps, Pick<ArtifactPublishDeps, "fetch"> {
+export interface PagesCommandDeps extends PagesClientDeps, Pick<ArtifactPublishDeps, "fetch" | "nowMs"> {
   client?: ConsoleApiClient;
   getContext?: ConsoleScopeResolverDeps["getContext"];
   listProjects?: ConsoleScopeResolverDeps["listProjects"];
@@ -672,7 +672,7 @@ export class PagesCommands {
     execute?: boolean,
   ) {
     return runPagesCommand("pages ship", asJson, async () => {
-      const commandStartedAt = Date.now();
+      const commandStartedAt = (this.deps.nowMs ?? Date.now)();
       const parsed = parseShipArgs(args, projectOption);
       const title = requireShipTitle(titleOption);
       const resolvedRoute = stringValue(route) ?? "/";
@@ -857,7 +857,7 @@ export class PagesCommands {
     execute?: boolean,
   ) {
     return runPagesCommand("pages publish", asJson, async () => {
-      const commandStartedAt = Date.now();
+      const commandStartedAt = (this.deps.nowMs ?? Date.now)();
       const parsed = parsePublishArgs(args, projectOption, siteOption);
       const normalizedVisibility = normalizePageVisibility(visibility);
       const parsedArtifactVersion = artifactVersion ? parseInteger(artifactVersion, "--artifact-version") : undefined;

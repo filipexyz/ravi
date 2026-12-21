@@ -103,7 +103,7 @@ export interface ArtifactPublishDeps {
   /** The caller's cancel of the publish mutation (not of the file uploads). */
   signal?: AbortSignal;
   /** Clock for the external budget (default `Date.now`). */
-  now?: () => number;
+  nowMs?: () => number;
   /** Wait of the publish mutation when the caller gave a budget (default {@link CONSOLE_PUBLISH_MUTATION_TIMEOUT_MS}). */
   mutationTimeoutMs?: number;
   readCredentials?: typeof readCloudCredentials;
@@ -198,11 +198,11 @@ export type LocalReleaseActivationSyncResult =
 function publishMutationLimits(
   budgetMs: number | undefined,
   startedAt: number,
-  deps: Pick<ArtifactPublishDeps, "now" | "signal" | "mutationTimeoutMs">,
+  deps: Pick<ArtifactPublishDeps, "nowMs" | "signal" | "mutationTimeoutMs">,
 ): ConsoleRequestLimits {
   const signal = deps.signal ? { signal: deps.signal } : {};
   if (budgetMs === undefined || !Number.isFinite(budgetMs)) return { ...signal };
-  const elapsed = Math.max(0, (deps.now ?? Date.now)() - startedAt);
+  const elapsed = Math.max(0, (deps.nowMs ?? Date.now)() - startedAt);
   const left = budgetMs - elapsed - CONSOLE_PUBLISH_BUDGET_MARGIN_MS;
   if (left < CONSOLE_PUBLISH_MIN_WAIT_MS) {
     throw new ConsoleRequestInterruptedError("timeout", {
@@ -220,7 +220,7 @@ export async function publishArtifactToConsole(
   options: ArtifactPublishOptions = {},
   deps: ArtifactPublishDeps = {},
 ): Promise<ArtifactPublishResult> {
-  const startedAt = (deps.now ?? Date.now)();
+  const startedAt = (deps.nowMs ?? Date.now)();
   const credentials = requireStoredCredentials((deps.readCredentials ?? readCloudCredentials)(), options.console);
   const client = deps.client ?? new ConsoleApiClient({ consoleUrl: credentials.consoleUrl });
   const auth = await getMeWithAutoRefresh({

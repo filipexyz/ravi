@@ -262,7 +262,8 @@ function interruptedCopy(error: CloudAuthError): string | null {
 }
 
 function interruptedSuggestedAction(error: ConsoleRequestInterruptedError): string {
-  if (error.beforeSend) return "nothing was sent: repeat the command, with more time if the caller allows it";
+  if (error.beforeSend)
+    return "the final publish request was not sent (earlier steps may have run, and the page was not changed): repeat the command, with more time if the caller allows it";
   if (!error.mayHaveRun) return "the request only read data: repeat the command";
   if (error.repeatable)
     return "the Console may have applied it, but this request is safe to repeat: repeat the command";

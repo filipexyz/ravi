@@ -209,14 +209,16 @@ export class ConsoleRequestInterruptedError extends CloudAuthError {
       beforeSend?: boolean;
       /** Repeating the request is part of its contract (the login exchange reuses its token), so it stays retryable. */
       repeatable?: boolean;
+      /** A request that only reads, whatever its verb (a query sent as POST): nothing can have run. */
+      readOnly?: boolean;
     },
   ) {
     const method = /^[A-Z]{3,7}$/.test(input.method.toUpperCase()) ? input.method.toUpperCase() : "REQUEST";
-    const mayHaveRun = input.mayHaveRun ?? !isReadMethod(method);
+    const mayHaveRun = input.mayHaveRun ?? !(input.readOnly === true || isReadMethod(method));
     super(
       reason === "timeout" ? "CONSOLE_REQUEST_TIMEOUT" : "CONSOLE_REQUEST_CANCELLED",
       input.beforeSend
-        ? `The ${method} request to the Console was not sent: too little of the time budget was left.`
+        ? `The final ${method} request to the Console was not sent: too little of the time budget was left. Earlier steps of the command (host, upload session, files) may have run.`
         : reason === "timeout"
           ? `Console did not answer the ${method} request within ${formatDeadline(input.timeoutMs)}.`
           : `The ${method} request to the Console was cancelled before it answered.`,
@@ -302,7 +304,7 @@ export function cloudAuthErrorFromUnknown(error: unknown): CloudAuthError {
 export function classifyConsoleNetworkError(
   error: unknown,
   isolation: Pick<ExecutionPlaneSnapshot, "plane"> = { plane: "host" },
-  request: { method?: string; repeatable?: boolean } = {},
+  request: { method?: string; repeatable?: boolean; readOnly?: boolean } = {},
 ): CloudAuthError {
   if (isCloudAuthError(error)) return error;
   if (
@@ -323,6 +325,7 @@ export function classifyConsoleNetworkError(
       timeoutMs: error.timeoutMs,
       cause: error,
       repeatable: request.repeatable,
+      readOnly: request.readOnly,
     });
   }
   if (isCallerAbort(error)) {
@@ -330,6 +333,7 @@ export function classifyConsoleNetworkError(
       method: request.method ?? "GET",
       cause: error,
       repeatable: request.repeatable,
+      readOnly: request.readOnly,
     });
   }
   return new CloudAuthError("SERVER_UNAVAILABLE", `Console request failed: ${consoleErrorMessage(error)}`, {

@@ -1626,9 +1626,10 @@ function projectRemoteContractDetails(
   const details: ContractErrorDetails = {
     retryable: remote.retryable,
     // A transient failure that may have run (a busy daemon, a timeout after the effect) must reach the agent as
-    // such, or it treats the outcome as a plain failure and repeats a write blind. Booleans only.
+    // such, or it treats the outcome as a plain failure and repeats a write blind. Booleans only, and an explicit
+    // `false` ("nothing ran") stays `false`: it is a different decision from the field being absent.
     ...(remote.transient === true ? { transient: true } : {}),
-    ...(remote.transient === true && remote.mayHaveRun === true ? { mayHaveRun: true } : {}),
+    ...(remote.transient === true && typeof remote.mayHaveRun === "boolean" ? { mayHaveRun: remote.mayHaveRun } : {}),
     status,
     ...(typeof remote.cause === "string" ? { cause: redactDiagnosticText(remote.cause) } : {}),
     ...(remote.context ? { context: projectDiagnosticContext(remote.context) } : {}),
