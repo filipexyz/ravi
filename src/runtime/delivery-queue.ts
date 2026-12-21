@@ -120,7 +120,10 @@ export function createQueuedRuntimeUserMessage(prompt: RuntimePromptDeliveryMess
       : {}),
     ...(prompt[retainedSupplement] ? { retainedSupplement: true as const } : {}),
     pendingId:
-      prompt[bootstrapBinding]?.receipt ?? prompt._workRetry?.pendingId ?? Math.random().toString(36).slice(2, 10),
+      prompt[bootstrapBinding]?.receipt ??
+      prompt._workRetry?.pendingId ??
+      // The restart handoff ledger keys on this ID, so it must not repeat inside a session.
+      randomUUID().replaceAll("-", "").slice(0, 12),
     ...(prompt._workRetry
       ? {
           providerCapacityRetry: { ...prompt._workRetry.state },
