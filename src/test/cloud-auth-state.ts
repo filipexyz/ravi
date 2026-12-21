@@ -1,5 +1,5 @@
-import { afterEach, beforeEach } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { afterEach, beforeEach, expect } from "bun:test";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -29,4 +29,40 @@ export function installCloudAuthTestState(): void {
     restore = undefined;
     cleanup?.();
   });
+}
+
+/** Keep even the enclosing state disposable. Check release before deleting the inner directory. */
+export function installRefreshLockProbe(): () => void {
+  let outer: string;
+  let inner: string;
+  let restoreOuter: (() => void) | undefined;
+  let restoreInner: (() => void) | undefined;
+  const lock = (dir: string) => join(dir, "cloud-auth", "refresh.lock");
+  beforeEach(() => {
+    restoreOuter = isolateCloudAuthState();
+    outer = process.env.RAVI_STATE_DIR!;
+    writeFileSync(join(outer, "sentinel"), "untouched");
+    restoreInner = isolateCloudAuthState();
+    inner = process.env.RAVI_STATE_DIR!;
+  });
+  afterEach(() => {
+    try {
+      if (restoreInner) expect(existsSync(lock(inner))).toBe(false);
+    } finally {
+      try {
+        restoreInner?.();
+        expect(process.env.RAVI_STATE_DIR).toBe(outer);
+        expect(readFileSync(join(outer, "sentinel"), "utf8")).toBe("untouched");
+      } finally {
+        restoreInner = undefined;
+        restoreOuter?.();
+        restoreOuter = undefined;
+      }
+    }
+  });
+  return () => {
+    expect(inner).not.toBe(outer);
+    expect(existsSync(lock(inner))).toBe(true);
+    expect(existsSync(lock(outer))).toBe(false);
+  };
 }
