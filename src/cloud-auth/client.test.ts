@@ -1,6 +1,6 @@
 import { describe, expect, it, mock } from "bun:test";
 import { existsSync } from "node:fs";
-import { installCloudAuthTestState } from "../test/cloud-auth-state.js";
+import { installRefreshLockProbe } from "../test/cloud-auth-state.js";
 import {
   ConsoleApiClient,
   credentialsFromConsoleResponse,
@@ -13,7 +13,7 @@ import { CloudAuthError, isRetryableCloudAuthError } from "./errors.js";
 import { cloudLoginLostPath } from "./login-lost.js";
 import type { CloudCredentials } from "./types.js";
 
-installCloudAuthTestState();
+const expectRefreshLock = installRefreshLockProbe();
 
 interface FetchCall {
   url: string;
@@ -795,7 +795,10 @@ describe("ConsoleApiClient", () => {
     const client = new ConsoleApiClient({
       actorContact: () => null,
       consoleUrl: "https://console.example",
-      fetch: async () => jsonResponse({ error: { code: "INSTALLATION_REVOKED", message: "revoked" } }, 403),
+      fetch: async () => {
+        expectRefreshLock();
+        return jsonResponse({ error: { code: "INSTALLATION_REVOKED", message: "revoked" } }, 403);
+      },
     });
 
     try {
@@ -831,7 +834,10 @@ describe("ConsoleApiClient", () => {
     const client = new ConsoleApiClient({
       actorContact: () => null,
       consoleUrl: "https://console.example",
-      fetch: async () => jsonResponse({ error: { code: "NOT_FOUND", message: "unknown installation" } }, 404),
+      fetch: async () => {
+        expectRefreshLock();
+        return jsonResponse({ error: { code: "NOT_FOUND", message: "unknown installation" } }, 404);
+      },
     });
 
     try {

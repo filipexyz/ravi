@@ -1,27 +1,14 @@
-import { afterEach, describe, expect, it } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { describe, expect, it } from "bun:test";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
+import { installCloudAuthTestState } from "../test/cloud-auth-state.js";
 import { getCanonicalTaskDir, getTaskDocPath, readTaskDocFrontmatter, writeTaskDoc } from "./task-doc.js";
 import type { TaskRecord } from "./types.js";
 
-const tempStateDirs: string[] = [];
-
-afterEach(() => {
-  while (tempStateDirs.length > 0) {
-    const dir = tempStateDirs.pop();
-    if (dir) rmSync(dir, { recursive: true, force: true });
-  }
-
-  delete process.env.RAVI_STATE_DIR;
-});
+installCloudAuthTestState();
 
 describe("task-doc", () => {
   it("parses minimal structured frontmatter from TASK.md", () => {
-    const stateDir = mkdtempSync(join(tmpdir(), "ravi-task-doc-frontmatter-"));
-    tempStateDirs.push(stateDir);
-    process.env.RAVI_STATE_DIR = stateDir;
-
     const task = { id: "task-frontmatter", taskDir: getCanonicalTaskDir("task-frontmatter") };
     const docPath = getTaskDocPath(task);
     mkdirSync(task.taskDir, { recursive: true });
@@ -59,10 +46,6 @@ blocker_reason: "PR dependency"
   });
 
   it("preserves progress_note when the runtime rewrites TASK.md frontmatter", () => {
-    const stateDir = mkdtempSync(join(tmpdir(), "ravi-task-doc-preserve-"));
-    tempStateDirs.push(stateDir);
-    process.env.RAVI_STATE_DIR = stateDir;
-
     const taskDir = getCanonicalTaskDir("task-preserve-progress-note");
     const task: TaskRecord = {
       id: "task-preserve-progress-note",
@@ -111,10 +94,6 @@ blocker_reason: null
   });
 
   it("rejects TASK.md materialization for profiles without a task document policy", () => {
-    const stateDir = mkdtempSync(join(tmpdir(), "ravi-task-doc-runtime-only-"));
-    tempStateDirs.push(stateDir);
-    process.env.RAVI_STATE_DIR = stateDir;
-
     const taskDir = getCanonicalTaskDir("task-runtime-only");
     const task: TaskRecord = {
       id: "task-runtime-only",
