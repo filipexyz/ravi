@@ -755,10 +755,13 @@ export class RuntimePromptSubscription {
     }
     // The host owns the binding. Never accept a generation from the transport.
     const ordinary = !isBootstrap(prompt) && !prompt._decisionDeliveryId;
-    if (ordinary && intake) {
-      prompt = { ...prompt, [recoveryTarget]: intake };
+    // Admission owners compare the original envelope to a frozen copy.
+    // Keep host metadata separate until they have verified it.
+    const binding = ordinary && intake ? { sessionKey: intake.sessionKey, createdAt: intake.createdAt } : undefined;
+    const bound = binding ? { ...prompt, [recoveryTarget]: binding } : prompt;
+    if (binding) {
       try {
-        assertRecoveryTarget(prompt, sessionName);
+        assertRecoveryTarget(bound, sessionName);
       } catch (error) {
         if (!(error instanceof RecoveryTargetChanged)) throw error;
         return this.rejectPrompt(sessionName, prompt, msg, key, error, presence, false, intake);
@@ -873,7 +876,7 @@ export class RuntimePromptSubscription {
       }
     }
     try {
-      if (holdPausedInput(sessionKeyForWork(sessionName), prompt, { receipt: key })) {
+      if (holdPausedInput(sessionKeyForWork(sessionName), bound, { receipt: key })) {
         msg.ack();
         return;
       }
@@ -882,7 +885,7 @@ export class RuntimePromptSubscription {
       // acknowledging earlier loses the only retryable copy.
       let deferred = false;
       const defer = (): DeferredPromptDelivery => {
-        const target = stageDebounce(sessionKeyForWork(sessionName), key, prompt);
+        const target = stageDebounce(sessionKeyForWork(sessionName), key, bound);
         deferred = true;
         // Release the lane for compatible arrivals, but keep renewing this
         // delivery. The timer will rejoin the same lane for the whole flush.
@@ -952,7 +955,7 @@ export class RuntimePromptSubscription {
         };
       };
       await this.admitAndRun(sessionName, prompt, (accepted) => {
-        if (ordinary && intake) accepted = { ...accepted, [recoveryTarget]: intake };
+        if (binding) accepted = { ...accepted, [recoveryTarget]: binding };
         return this.handlePromptWithCapacityRetry(sessionName, accepted, presence, key, () => {
           assertRecoveryTarget(accepted, sessionName);
           return this.options.handlePrompt(sessionName, accepted, key, undefined, defer);

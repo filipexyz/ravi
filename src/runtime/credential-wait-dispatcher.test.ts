@@ -5503,7 +5503,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       [
         "stage",
         "prompt-subscription",
-        "const target = stageDebounce(sessionKeyForWork(sessionName), key, prompt);",
+        "const target = stageDebounce(sessionKeyForWork(sessionName), key, bound);",
         "const target = {sessionKey: sessionKeyForWork(sessionName), createdAt: Date.now()};",
         "debounce — lost host",
         "toEqual",
