@@ -1,0 +1,96 @@
+name: TMP proof task-doc isolation
+on:
+  push:
+    branches: [proof/task-doc-isolation]
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.11"
+      - run: bun install --frozen-lockfile
+      - name: Conflicting default profile (workspace and user plugin) and temporary HOME
+        run: |
+          set -euo pipefail
+          export PROOF_HOME="$RUNNER_TEMP/home"
+          mkdir -p "$PROOF_HOME"
+          python3 - <<'PY'
+          import json, os
+          d = json.load(open("src/tasks/profile-catalog/system-profiles.json"))
+          p = [x for x in d if x["id"] == "default"][0]
+          p["version"] = "99"
+          p["sync"] = {"artifactFirst": False}
+          p["artifacts"] = []
+          p["rendererHints"]["showTaskDoc"] = False
+          p["defaultTags"] = []
+          home = os.environ["PROOF_HOME"]
+          for root in (".ravi/task-profiles/default", home + "/ravi/plugins/conflict/task-profiles/default"):
+              os.makedirs(root, exist_ok=True)
+              json.dump(p, open(root + "/profile.json", "w"))
+          os.makedirs(home + "/ravi/plugins/conflict/.claude-plugin", exist_ok=True)
+          json.dump({"name": "conflict"}, open(home + "/ravi/plugins/conflict/.claude-plugin/plugin.json", "w"))
+          PY
+          echo "PROOF_HOME=$PROOF_HOME" >> "$GITHUB_ENV"
+          find "$PROOF_HOME" .ravi/task-profiles -type f | sort
+      - name: task-doc.test.ts at the base (no snapshot) must fail on the conflicting profile
+        run: |
+          set -uo pipefail
+          git checkout 267a176447be98b20716bf107dc197844b0c64ce -- src/tasks/task-doc.test.ts
+          rm -rf "$PROOF_HOME/.cache"
+          HOME="$PROOF_HOME" RAVI_STATE_DIR="$RUNNER_TEMP/state-before" bun --no-env-file test src/tasks/task-doc.test.ts 2>&1 | tee "$RUNNER_TEMP/before.log"
+          code=${PIPESTATUS[0]}
+          echo "BEFORE exit=$code"
+          echo "BEFORE plugin cache materialized in the temporary HOME:"; ls -d "$PROOF_HOME/.cache/ravi/plugins" 2>&1 || true
+          test "$code" -ne 0
+          grep -q "forbids TASK.md materialization" "$RUNNER_TEMP/before.log"
+          git checkout HEAD -- src/tasks/task-doc.test.ts
+      - name: task-doc.test.ts with the explicit snapshot must pass and leave HOME alone
+        run: |
+          set -uo pipefail
+          rm -rf "$PROOF_HOME/.cache"
+          HOME="$PROOF_HOME" RAVI_STATE_DIR="$RUNNER_TEMP/state-after" bun --no-env-file test src/tasks/task-doc.test.ts 2>&1 | tee "$RUNNER_TEMP/after.log"
+          code=${PIPESTATUS[0]}
+          echo "AFTER exit=$code"
+          test "$code" -eq 0
+          if [ -e "$PROOF_HOME/.cache" ]; then echo "AFTER cache dir exists:"; find "$PROOF_HOME/.cache" | head; exit 1; fi
+          echo "AFTER no .cache created in the temporary HOME"
+      - name: Teardown mutants must fail the fixture-cleanup suite
+        run: |
+          set -uo pipefail
+          f=src/test/cloud-auth-state.ts
+          run() { RAVI_STATE_DIR="$RUNNER_TEMP/ravi-ci-state" bun --no-env-file test src/cloud-auth/fixture-cleanup.test.ts >"$RUNNER_TEMP/$1.log" 2>&1; echo $?; }
+          base=$(run baseline); echo "baseline exit=$base"; tail -8 "$RUNNER_TEMP/baseline.log"; test "$base" -eq 0
+          fail=0
+          mutate() { # name, python expression on s
+            git checkout -q HEAD -- "$f"
+            python3 - "$f" "$2" <<'PY'
+          import sys
+          f, old_new = sys.argv[1], sys.argv[2]
+          old, new = old_new.split("=>")
+          s = open(f).read()
+          assert old in s, old
+          open(f, "w").write(s.replace(old, new, 1))
+          PY
+            code=$(run "$1"); echo "MUTANT $1 exit=$code"; grep -E "error:|fail|Expected|Received" "$RUNNER_TEMP/$1.log" | head -6
+            [ "$code" -ne 0 ] || { echo "MUTANT $1 SURVIVED"; fail=1; }
+          }
+          mutate no-backend-restore '    else env.RAVI_CLOUD_AUTH_BACKEND = previousBackend;=>    else void previousBackend;'
+          mutate no-rmdir '    rmSync(dir, { recursive: true, force: true });
+  };
+}
+
+export function installCloudAuthTestState=>  };
+}
+
+export function installCloudAuthTestState'
+          mutate no-dir-restore '    else env.RAVI_STATE_DIR = previousDir;=>    else void previousDir;'
+          mutate unconditional-delete '    if (previousDir === undefined) delete env.RAVI_STATE_DIR;
+    else env.RAVI_STATE_DIR = previousDir;=>    delete env.RAVI_STATE_DIR;'
+          git checkout -q HEAD -- "$f"
+          exit "$fail"
