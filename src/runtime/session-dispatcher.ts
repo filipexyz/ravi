@@ -1,3 +1,4 @@
+import { resolveRetainedStartTarget } from "./start-admission-resume.js";
 import type { DeferredPromptDelivery } from "./prompt-subscription.js";
 import { activeQuotaWindow, beginQuotaEpisode } from "./credential-episode.js";
 import {
@@ -339,6 +340,38 @@ function promptRunsOnlyItsOwnText(prompt: RuntimeLaunchPrompt): boolean {
   return triggerAuthorityLendsOwner(prompt._triggerAuthority) || prompt._observationNotice !== undefined;
 }
 
+type StartTarget = NonNullable<RuntimeLaunchPrompt[typeof recoveryTarget]>;
+type HeldNote = string | RuntimeLaunchPrompt;
+
+// A display name can change between any two operations, including after restoration.
+// Keep the original order of ordinary and bootstrap notes in one generation-owned queue.
+class HeldTurnNotes {
+  private readonly queues = new Map<string, HeldNote[]>();
+
+  private key(name: string, target?: StartTarget) {
+    const owner = target ?? getSessionByName(name) ?? getSession(name);
+    return owner ? JSON.stringify([owner.sessionKey, owner.createdAt]) : JSON.stringify([name]);
+  }
+
+  get size() {
+    return this.queues.size;
+  }
+  clear() {
+    this.queues.clear();
+  }
+  has(name: string) {
+    return this.queues.has(this.key(name));
+  }
+  get(name: string, target?: StartTarget) {
+    return this.queues.get(this.key(name, target));
+  }
+  set(name: string, notes: HeldNote[], target?: StartTarget) {
+    const key = this.key(name, target);
+    if (notes.length) this.queues.set(key, notes);
+    else this.queues.delete(key);
+  }
+}
+
 export class RuntimeSessionDispatcher {
   readonly streamingSessions = new Map<string, RuntimeHostStreamingSession>();
   readonly debounceStates = new Map<string, DebounceState>();
@@ -356,10 +389,8 @@ export class RuntimeSessionDispatcher {
   readonly pendingStartSessions = new Set<string>();
   readonly startingSessions = new Set<string>();
   readonly deferredBootstraps = new Map<string, RuntimeLaunchPrompt>();
-  // Never restore a renamed session's consumed notes under its reusable name.
-  private readonly retryNotes = new Map<string, { createdAt: number; notes: (string | RuntimeLaunchPrompt)[] }>();
   private readonly restoredNoteSessions = new Set<string>();
-  readonly heldSkipTurnMessages = new Map<string, (string | RuntimeLaunchPrompt)[]>();
+  readonly heldSkipTurnMessages = new HeldTurnNotes();
   /** Stateless observer deliveries waiting for the observer's live turn to end, per session. */
   readonly statelessObservationWaits = new Map<string, { prompts: RuntimeLaunchPrompt[]; since: number }>();
   private readonly runtimeRecoveryRestartAttempts = new Map<string, Readonly<Partial<Record<string, number>>>>();
@@ -374,6 +405,7 @@ export class RuntimeSessionDispatcher {
 
   constructor(private readonly options: RuntimeSessionDispatcherOptions) {
     this.credentialWaiter = new RuntimeCredentialWaiter({
+      reconcileTargets: () => this.reconcileCredentialHolds(),
       hasHeldMessages: (sessionName) => (this.stashedMessages.get(sessionName)?.length ?? 0) > 0,
       isSessionBusy: (sessionName) => {
         const live = this.streamingSessions.get(sessionName);
@@ -405,6 +437,7 @@ export class RuntimeSessionDispatcher {
           await this.restartStashedSession(sessionName, "runtime_credential_available");
           return "started";
         } catch (error) {
+          if (error instanceof RecoveryTargetChanged) return "target_changed";
           if (error instanceof ReviewResumeDeferred) return "review_deferred";
           if (error instanceof RuntimeStartCapacityError) return "capacity_full";
           throw error;
@@ -479,6 +512,60 @@ export class RuntimeSessionDispatcher {
     return messages?.find(
       ({ launchPrompt }) => launchPrompt?.[bootstrapBinding]?.original._turnOrigin === prompt._turnOrigin,
     )?.pendingId;
+  }
+
+  // Resolve every atom before touching the maps. A swap of two names must
+  // not merge the queues or cancel the timer we just moved to the other name.
+  private reconcileCredentialHolds(): void {
+    const moves: {
+      from: string;
+      to?: string;
+      message: RuntimeUserMessage;
+      selection: RuntimeCredentialWaitSelection;
+      since: number;
+    }[] = [];
+    const remaining = new Map<string, RuntimeUserMessage[]>();
+    for (const { sessionName, selection, since } of this.credentialWaiter.snapshot()) {
+      const held = this.stashedMessages.get(sessionName);
+      if (!held?.length) continue;
+      const keep = held.filter((message) => {
+        const prompt = message.launchPrompt;
+        const target = prompt?.[recoveryTarget];
+        if (!prompt || !target) return true;
+        const resolved = resolveRetainedStartTarget({
+          sessionName,
+          sessionKey: target.sessionKey,
+          sessionCreatedAt: target.createdAt,
+          prompt,
+        });
+        const to = "invalid" in resolved ? undefined : resolved.sessionName;
+        if (to === sessionName) return true;
+        moves.push({ from: sessionName, to, message, selection, since });
+        return false;
+      });
+      if (keep.length !== held.length) remaining.set(sessionName, keep);
+    }
+    for (const [name, keep] of remaining) {
+      if (keep.length) this.stashedMessages.set(name, keep);
+      else {
+        this.stashedMessages.delete(name);
+        this.credentialWaiter.cancel(name);
+      }
+    }
+    for (const { from, to, message, selection, since } of moves) {
+      if (!to) {
+        log.warn("Credential input target removed or frozen destination changed", {
+          sessionName: from,
+          pendingId: message.pendingId,
+        });
+        continue;
+      }
+      // Transfer the original object, including callbacks and host-only target.
+      const destination = this.stashedMessages.get(to) ?? [];
+      destination.push(message);
+      this.stashedMessages.set(to, destination);
+      this.credentialWaiter.arm(to, selection, since);
+    }
   }
 
   // A held bootstrap also belongs to its original lifecycle. Neither a new
@@ -667,6 +754,7 @@ export class RuntimeSessionDispatcher {
   }
 
   recordDaemonRestartSnapshot(options: DaemonRestartSnapshotOptions): number {
+    this.reconcileCredentialHolds();
     const stoppedAt = options.stoppedAt ?? Date.now();
     const snapshots = new Map<string, RestartSnapshotAccumulator>();
 
@@ -904,7 +992,6 @@ export class RuntimeSessionDispatcher {
       log.info("Clearing deferred session bootstraps", { count: this.deferredBootstraps.size });
       this.deferredBootstraps.clear();
     }
-    this.retryNotes.clear();
     if (this.heldSkipTurnMessages.size > 0) {
       log.info("Clearing held skip-turn messages", { count: this.heldSkipTurnMessages.size });
       this.heldSkipTurnMessages.clear();
@@ -1383,6 +1470,7 @@ export class RuntimeSessionDispatcher {
         [retainedSupplement]: true,
         [bootstrapBinding]: { original: prompt, dependency: supplement },
       };
+    if (this.credentialWaiter.has(sessionName)) this.reconcileCredentialHolds();
     if (this.credentialWaiter.has(sessionName)) this.dropCancelledCredentialBootstrap(sessionName);
     // An owner claim code a person sends in a direct message is read here, before any agent
     // or debounce sees it (spec permissions/owner-claim). Everything else goes on untouched.
@@ -1665,38 +1753,49 @@ export class RuntimeSessionDispatcher {
     sessionKeyOverride?: string,
     deferredRestartMessages?: RuntimeUserMessage[],
   ): Promise<void> {
-    const consumedNotes: { index: number; note: string | RuntimeLaunchPrompt }[] = [];
+    const consumedNotes: { index: number; note: HeldNote }[] = [];
+    const target =
+      prompt[recoveryTarget] ??
+      (sessionKeyOverride
+        ? getSession(sessionKeyOverride)
+        : (getSessionByName(sessionName) ?? getSession(sessionName))) ??
+      undefined;
     try {
-      await this.dispatchImmediate(sessionName, prompt, consumedNotes, sessionKeyOverride, deferredRestartMessages);
+      await this.dispatchImmediate(
+        sessionName,
+        prompt,
+        consumedNotes,
+        target,
+        sessionKeyOverride,
+        deferredRestartMessages,
+      );
     } catch (error) {
-      const target = prompt[recoveryTarget];
-      if (error instanceof RecoveryTargetChanged && target && consumedNotes.length) {
-        this.restoreRetryNotes(
-          target,
-          consumedNotes.map(({ note }) => note),
-        );
-      }
+      if (error instanceof RecoveryTargetChanged) this.restoreNotes(sessionName, target, consumedNotes);
       throw error;
     }
   }
 
-  private restoreRetryNotes(
-    target: NonNullable<RuntimeLaunchPrompt[typeof recoveryTarget]>,
-    notes: (string | RuntimeLaunchPrompt)[],
-  ) {
-    const { sessionKey, createdAt } = target;
-    if (getSession(sessionKey)?.createdAt !== createdAt) return;
-    const prior = this.retryNotes.get(sessionKey);
-    this.retryNotes.set(sessionKey, {
-      createdAt,
-      notes: [...notes, ...(prior?.createdAt === createdAt ? prior.notes : [])],
-    });
+  private restoreNotes(name: string, target: StartTarget | undefined, consumed: { index: number; note: HeldNote }[]) {
+    if (!consumed.length || (target && getSession(target.sessionKey)?.createdAt !== target.createdAt)) return;
+    const held = [...(this.heldSkipTurnMessages.get(name, target) ?? [])];
+    for (const { index, note } of consumed.splice(0)) held.splice(index, 0, note);
+    this.heldSkipTurnMessages.set(
+      name,
+      held.filter(
+        (note) =>
+          typeof note === "string" ||
+          (isCurrentBootstrapInput({ launchPrompt: note }) &&
+            (!note[heldNoteId] || isHeldNoteAvailable(note[heldNoteId]))),
+      ),
+      target,
+    );
   }
 
   private async dispatchImmediate(
     sessionName: string,
     prompt: RuntimeLaunchPrompt,
-    consumedNotes: { index: number; note: string | RuntimeLaunchPrompt }[],
+    consumedNotes: { index: number; note: HeldNote }[],
+    noteOwner: StartTarget | undefined,
     sessionKeyOverride?: string,
     deferredRestartMessages?: RuntimeUserMessage[],
   ): Promise<void> {
@@ -1804,31 +1903,7 @@ export class RuntimeSessionDispatcher {
       this.reportPromptIntakeFailure(sessionName, prompt, agentId);
       return;
     }
-    const restoreConsumedNotes = () => {
-      if (consumedNotes.length) {
-        const target = prompt[recoveryTarget];
-        if (target) {
-          const current = getSessionByName(sessionName) ?? getSession(sessionName);
-          if (current?.sessionKey !== target.sessionKey || current.createdAt !== target.createdAt) {
-            this.restoreRetryNotes(
-              target,
-              consumedNotes.splice(0).map(({ note }) => note),
-            );
-            return;
-          }
-        }
-        const held = [...(this.heldSkipTurnMessages.get(sessionName) ?? [])];
-        for (const { index, note } of consumedNotes) held.splice(index, 0, note);
-        const current = held.filter(
-          (note) =>
-            typeof note === "string" ||
-            (isCurrentBootstrapInput({ launchPrompt: note }) &&
-              (!note[heldNoteId] || isHeldNoteAvailable(note[heldNoteId]))),
-        );
-        if (current.length) this.heldSkipTurnMessages.set(sessionName, current);
-        else this.heldSkipTurnMessages.delete(sessionName);
-      }
-    };
+    const restoreConsumedNotes = () => this.restoreNotes(sessionName, noteOwner, consumedNotes);
     // A retry receives the original transport prompt. Restore only inputs
     // consumed by this invocation, including when model selection re-enters it.
     let consumedBootstrap: RuntimeLaunchPrompt | undefined;
@@ -1843,7 +1918,7 @@ export class RuntimeSessionDispatcher {
     };
     const startForPrompt = (retainReleasedSlot: boolean) =>
       startWithStagedInputs(retainReleasedSlot).catch((error) => restoreOnCapacityRefusal(error));
-    prompt = this.consumeHeldSkipTurnMessages(sessionName, prompt, consumedNotes);
+    prompt = this.consumeHeldSkipTurnMessages(sessionName, prompt, consumedNotes, noteOwner);
     // After held `!!` text joins the turn, so the Knowledge line sits right
     // under the surface hint, above everything the model reads this turn.
     prompt = withKnowledgePreamble(prompt, { agentId: agent.id, sessionName });
@@ -2890,6 +2965,7 @@ export class RuntimeSessionDispatcher {
         return;
       }
       assertRecoveryTarget(prompt, sessionName, this.streamingSessions.get(sessionName)?.sessionKey);
+      if (this.credentialWaiter.has(sessionName)) this.reconcileCredentialHolds();
       this.capacityBlockedRestarts.delete(sessionName);
       if (holdPausedInput(sessionKeyForWork(sessionName), prompt, { admitted: true })) return;
       prompt[bootstrapBinding]?.validate?.();
@@ -4094,11 +4170,12 @@ export class RuntimeSessionDispatcher {
         },
       );
     this.restoreWaitingNotes(sessionName);
+    const owner = prompt[recoveryTarget] ?? sessionEntry ?? getSession(sessionName) ?? undefined;
     const held = [
-      ...(this.heldSkipTurnMessages.get(sessionName) ?? []),
+      ...(this.heldSkipTurnMessages.get(sessionName, owner) ?? []),
       prompt[bootstrapBinding] ? prompt : prompt.prompt,
     ];
-    this.heldSkipTurnMessages.set(sessionName, held);
+    this.heldSkipTurnMessages.set(sessionName, held, owner);
     const receipt = prompt[bootstrapBinding]?.dependency;
     if (receipt && prompt[heldNoteId]) holdBootstrapNote(receipt, prompt[heldNoteId]);
     recordRuntimeTraceEvent({
@@ -4118,7 +4195,8 @@ export class RuntimeSessionDispatcher {
   private consumeHeldSkipTurnMessages(
     sessionName: string,
     prompt: RuntimeLaunchPrompt,
-    consumed: { index: number; note: string | RuntimeLaunchPrompt }[] = [],
+    consumed: { index: number; note: HeldNote }[] = [],
+    target?: StartTarget,
   ): RuntimeLaunchPrompt {
     // Deferred bootstraps are re-read from `prompt` only, and resume envelopes
     // replay already persisted atoms; the next real turn carries the text.
@@ -4133,15 +4211,7 @@ export class RuntimeSessionDispatcher {
       return prompt;
     }
     this.restoreWaitingNotes(sessionName);
-    let held = this.heldSkipTurnMessages.get(sessionName);
-    if (this.retryNotes.size) {
-      const session = getSessionByName(sessionName) ?? getSession(sessionName);
-      const retry = session && this.retryNotes.get(session.sessionKey);
-      if (session && retry) {
-        this.retryNotes.delete(session.sessionKey);
-        if (session.createdAt === retry.createdAt) held = [...retry.notes, ...(held ?? [])];
-      }
-    }
+    const held = this.heldSkipTurnMessages.get(sessionName, target);
     if (!held) {
       return prompt;
     }
@@ -4162,8 +4232,7 @@ export class RuntimeSessionDispatcher {
       consumed.push({ index: independent.length + text.length, note });
       text.push(typeof note === "string" ? note : note.prompt);
     }
-    if (independent.length) this.heldSkipTurnMessages.set(sessionName, independent);
-    else this.heldSkipTurnMessages.delete(sessionName);
+    this.heldSkipTurnMessages.set(sessionName, independent, target);
     if (!text.length) return prompt;
     const notes = consumed.flatMap(({ note }) => (typeof note === "string" ? [] : [note]));
     const carrier = resolveRuntimePromptText(prompt);
@@ -5385,6 +5454,8 @@ function cloneRuntimeUserMessage(message: RuntimeUserMessage): RuntimeUserMessag
   // JSON isolates mutable transport data but omits host-only callbacks and symbols.
   if (message.refreshBoundNotes) cloned.refreshBoundNotes = message.refreshBoundNotes;
   if (cloned.launchPrompt && message.launchPrompt) {
+    const target = message.launchPrompt[recoveryTarget];
+    if (target) cloned.launchPrompt[recoveryTarget] = target;
     const binding = message.launchPrompt[bootstrapBinding];
     if (binding) cloned.launchPrompt[bootstrapBinding] = binding;
     if (message.launchPrompt[retainedSupplement]) cloned.launchPrompt[retainedSupplement] = true;

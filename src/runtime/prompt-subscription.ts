@@ -977,7 +977,14 @@ export class RuntimePromptSubscription {
     deferred = false,
     intakeTarget?: ReturnType<typeof captureStartTarget>,
   ): Promise<void> {
-    if (!deferred && error instanceof RecoveryTargetChanged && intakeTarget) {
+    // A NAK would resolve the transport subject again and lose the original generation.
+    // Restart snapshots already have an epoch owner. Storage exhaustion has its own terminal path.
+    if (
+      !deferred &&
+      intakeTarget &&
+      error instanceof RuntimePlanningFailure &&
+      (error instanceof RecoveryTargetChanged || (!prompt._daemonRestartResume && !isSqliteCapacityError(error)))
+    ) {
       const { item } = preserveRejectedRuntimeStart({ key, sessionName, prompt, intakeTarget });
       msg.ack();
       await this.emitAdmissionRejected(sessionName, presence, "retained_in_inbox", {

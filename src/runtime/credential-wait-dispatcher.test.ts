@@ -3685,13 +3685,16 @@ describe("inspectRuntimeCredentialPools", () => {
 
 // Exercise the same two inputs as the launcher: a main prompt and the actual
 // queue drained by the generator. No adapter is started.
-async function deliveredText({
-  sessionName,
-  prompt,
-  stashedMessages,
-}: Pick<launcher.StartRuntimeSessionOptions, "sessionName" | "prompt" | "stashedMessages">) {
+async function deliveredText(
+  {
+    sessionName,
+    prompt,
+    stashedMessages,
+  }: Pick<launcher.StartRuntimeSessionOptions, "sessionName" | "prompt" | "stashedMessages">,
+  sessionKey = SESSION_KEY,
+) {
   const session: RuntimeHostStreamingSession = {
-    sessionKey: SESSION_KEY,
+    sessionKey,
     agentId: "main",
     queryHandle: { provider: "codex", events: (async function* () {})(), interrupt: async () => {} },
     starting: false,
@@ -4117,6 +4120,265 @@ describe("recovery admission under contention", () => {
       }
     }
   }
+
+  function liveIntake(dispatcher: RuntimeSessionDispatcher) {
+    const sub = new RuntimePromptSubscription({
+      isRunning: () => true,
+      canAcceptPrompt: () => true,
+      getStreamingSessionCount: () => dispatcher.streamingSessions.size,
+      markConsumerReady: () => {},
+      startCapacityRetryDelaysMs: [],
+      handlePrompt: (name, prompt, receipt, supplement, defer) =>
+        dispatcher.handlePrompt(name, receipt ? { ...prompt, _workReceipt: receipt } : prompt, supplement, defer),
+    });
+    const msg = {
+      subject: "session.main.prompt",
+      info: { streamSequence: 72 },
+      ack: mock(() => {}),
+      nak: mock(() => {}),
+      working: mock(() => {}),
+    };
+    const send = async (prompt: RuntimeLaunchPrompt, name = "main") => {
+      sub["schedulePromptDispatch"](name, structuredClone(prompt), msg as never);
+      await sub["sessionDispatchTails"].get(name);
+    };
+    return { sub, send, msg };
+  }
+
+  function changeOwner(change: string) {
+    if (change === "stable") return;
+    if (change === "recreate") {
+      expect(deleteSession(SESSION_KEY)).toBeTrue();
+      getOrCreateSession(SESSION_KEY, "main", stateDir!, { name: "main" });
+      // Make the control deterministic even within a single clock tick.
+      getDb().query("UPDATE sessions SET created_at=created_at+1000 WHERE session_key=?").run(SESSION_KEY);
+      return;
+    }
+    renameSessionName(SESSION_KEY, "moved");
+    if (change !== "vacant") getOrCreateSession("agent:main:other", "main", stateDir!, { name: "main" });
+  }
+
+  for (const change of ["stable", "vacant", "reuse", "recreate"]) {
+    for (const when of ["during", "after"]) {
+      it(`B9 direct redelivery — ${change} — ${when}`, async () => {
+        const dispatcher = dispatcherForRecovery();
+        const { sub, send, msg } = liveIntake(dispatcher);
+        const input = { prompt: "only-original" };
+        const launch = spyOn(launcher, "startRuntimeSession").mockResolvedValue();
+        let down = true;
+        let first = true;
+        spyOn(modelBrokerPlanning, "planRuntimeModelBrokerRoute").mockImplementation(async () => {
+          if (first && when === "during") changeOwner(change);
+          first = false;
+          if (down) throw new Error("broker offline");
+          return undefined;
+        });
+        try {
+          await send(input);
+          if (when === "after") changeOwner(change);
+          // There may never be another transport delivery. The first failure
+          // must already have an owner that survives stream expiry.
+          const saved = listLocalInboxItems().filter((item) => item.sourceType === "runtime_start_rejected");
+          expect(saved).toHaveLength(1);
+          expect(saved[0]!.metadata.sessionKey).toBe(SESSION_KEY);
+          expect(msg.ack).toHaveBeenCalledTimes(1);
+          expect(msg.nak).not.toHaveBeenCalled();
+          closeSessionStore();
+          closeRouterDb();
+          await send(input);
+          const later = Date.now() + 65_000;
+          const clock = spyOn(Date, "now").mockReturnValue(later);
+          try {
+            await sub.resumeRetainedStarts();
+            expect(launch).not.toHaveBeenCalled();
+            if (change !== "recreate")
+              expect(listLocalInboxItems().find((row) => row.id === saved[0]!.id)?.status).toBe("open");
+          } finally {
+            clock.mockRestore();
+          }
+          down = false;
+          await sub.resumeRetainedStarts();
+          await sub.resumeRetainedStarts();
+          await send(input);
+          expect(msg.ack).toHaveBeenCalledTimes(3);
+          expect(
+            launch.mock.calls.map(([o]) => [
+              o.sessionName,
+              o.prompt.prompt.includes(input.prompt) ? input.prompt : "missing",
+            ]),
+          ).toEqual(change === "recreate" ? [] : [[change === "stable" ? "main" : "moved", input.prompt]]);
+        } finally {
+          dispatcher.shutdownAll();
+        }
+      });
+    }
+  }
+
+  for (const change of ["stable", "reuse", "recreate"]) {
+    for (const order of ["replacement first", "original first"]) {
+      it(`B10 notes after failed plan — ${change} — ${order}`, async () => {
+        const dispatcher = dispatcherForRecovery();
+        const { sub } = liveIntake(dispatcher);
+        const plan = spyOn(modelBrokerPlanning, "planRuntimeModelBrokerRoute").mockResolvedValue(undefined);
+        const observed: string[] = [];
+        spyOn(dispatcher, "startStreamingSession").mockImplementation(async (name, prompt) => {
+          for (const word of (prompt._runtimePrompt ?? prompt.prompt).match(
+            /alpha-note|beta-note|carrier-A|replacement-B/g,
+          ) ?? [])
+            observed.push(name + "/" + word);
+        });
+        try {
+          for (const prompt of ["alpha-note", "beta-note"])
+            await dispatcher.handlePrompt("main", { prompt, _skipTurn: true });
+          stageDebounce(SESSION_KEY, "restore-before-rename", { prompt: "carrier-A" });
+          releaseDebounce();
+          plan.mockRejectedValueOnce(new Error("offline"));
+          await sub["drainReleased"]();
+          expect(observed).toEqual([]);
+          changeOwner(change);
+          const replacement = () => dispatcher.handlePrompt("main", { prompt: "replacement-B" });
+          if (order === "replacement first" && change !== "stable") await replacement();
+          await sub["drainReleased"]();
+          await sub["drainReleased"]();
+          if (order === "original first" && change !== "stable") await replacement();
+          const name = change === "stable" ? "main" : "moved";
+          const expected =
+            change === "recreate" ? [] : [name + "/alpha-note", name + "/beta-note", name + "/carrier-A"];
+          if (change !== "stable") {
+            if (order === "replacement first") expected.unshift("main/replacement-B");
+            else expected.push("main/replacement-B");
+          }
+          expect(observed).toEqual(expected);
+        } finally {
+          dispatcher.shutdownAll();
+        }
+      });
+    }
+  }
+
+  for (const change of ["stable", "reuse before", "reuse after", "recreate", "during check"]) {
+    it(`B11 login recovery — ${change}`, async () => {
+      const credential = exhaustedClaudeCredential();
+      const dispatcher = dispatcherForRecovery({
+        getConfigModel: () => "sonnet",
+        runtimeCredentialRecheckMs: 3_600_000,
+        ...(change === "during check"
+          ? {
+              isRuntimeCredentialAvailable: async () => {
+                if (dispatcher.credentialWaiter.has("main")) changeOwner(change);
+                return true;
+              },
+            }
+          : {}),
+      });
+      const { send, msg } = liveIntake(dispatcher);
+      const observed: string[] = [];
+      try {
+        await send({ prompt: "original-A", source: SOURCE });
+        expect(msg.ack).toHaveBeenCalledTimes(1);
+        expect(dispatcher.credentialWaiter.has("main")).toBe(true);
+        if (change !== "during check") changeOwner(change);
+        resetRuntimeCredentialHealth(credential);
+        spyOn(launcher, "startRuntimeSession").mockImplementation(async (options) => {
+          const key =
+            options.sessionName === "main" && change !== "stable" && change !== "recreate"
+              ? "agent:main:other"
+              : SESSION_KEY;
+          const text = await deliveredText(options, key);
+          for (const word of text.match(/original-A|replacement-B/g) ?? [])
+            observed.push(options.sessionName + "/" + word);
+        });
+        const replacement = () => dispatcher.handlePrompt("main", { prompt: "replacement-B" });
+        if (change === "reuse before") await replacement();
+        for (let sweep = 0; sweep < 2; sweep++) {
+          for (const wait of dispatcher.credentialWaiter.snapshot())
+            await dispatcher.credentialWaiter.check(wait.sessionName);
+        }
+        if (change !== "stable" && change !== "reuse before") await replacement();
+        const expected =
+          change === "stable"
+            ? ["main/original-A"]
+            : change === "recreate"
+              ? ["main/replacement-B"]
+              : change === "reuse before"
+                ? ["main/replacement-B", "moved/original-A"]
+                : ["moved/original-A", "main/replacement-B"];
+        expect(observed).toEqual(expected);
+        expect(dispatcher.stashedMessages.size).toBe(0);
+        expect(dispatcher.credentialWaiter.snapshot()).toHaveLength(0);
+      } finally {
+        dispatcher.shutdownAll();
+      }
+    });
+  }
+
+  it("B11 checks each atom when a replacement opens the generator before a sweep", async () => {
+    const { recoveryTarget } = await import("./message-types.js");
+    const original = getOrCreateSession(SESSION_KEY, "main", stateDir!, { name: "main" });
+    const atom = createQueuedRuntimeUserMessage({
+      prompt: "private-A",
+      [recoveryTarget]: { sessionKey: SESSION_KEY, createdAt: original.createdAt },
+    });
+    const stash = new Map([["main", [atom]]]);
+    changeOwner("reuse");
+    const session = {
+      sessionKey: "agent:main:other",
+      agentId: "main",
+      queryHandle: { provider: "codex" },
+      abortController: new AbortController(),
+      pendingMessages: [createQueuedRuntimeUserMessage({ prompt: "replacement-B" })],
+      starting: false,
+      done: false,
+      turnActive: false,
+    } as unknown as RuntimeHostStreamingSession;
+    const generator = createRuntimeMessageGenerator({ sessionName: "main", session, stashedMessages: stash });
+    try {
+      expect((await generator.next()).value?.message.content).toBe("replacement-B");
+      expect(stash.get("main")).toEqual([atom]);
+    } finally {
+      session.done = true;
+      session.onTurnComplete?.();
+      await generator.return(undefined);
+    }
+  });
+
+  it("SEC-N2 returns a prepared launch refusal to the task claim owner", async () => {
+    const { prepareTaskDispatch } = await import("../tasks/dispatch-admission.js");
+    const dispatcher = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
+    const { send, msg } = liveIntake(dispatcher);
+    const { task } = dbCreateTask({ title: "Owner", instructions: "Compute a result" });
+    const key = "agent:main:thread:" + task.threadId;
+    getOrCreateSession(key, "main", stateDir!, { name: "offline-work" });
+    const dispatched = dbDispatchTask(task.id, { agentId: "main", sessionName: "offline-work" });
+    const prompt = prepareTaskDispatch(dispatched.task, dispatched.assignment, "Compute a result");
+    const status = () =>
+      getDb().query("SELECT execution_status FROM task_assignments WHERE id=?").get(dispatched.assignment.id);
+    const started = mock((): never => {
+      throw new Error("unexpected provider start");
+    });
+    const seen: unknown[] = [];
+    spyOn(modelBrokerPlanning, "planRuntimeModelBrokerRoute").mockResolvedValue(undefined);
+    spyOn(runtimeRequestBuilder, "buildRuntimeStartRequest").mockImplementation(async (options) => {
+      spyOn(options.runtimeProvider, "startSession").mockImplementation(started);
+      dispatcher.drainPendingStarts();
+      seen.push(status());
+      getDb().query("UPDATE sessions SET created_at=created_at+1000 WHERE session_key=?").run(key);
+      return { runtimeRequest: {} } as never;
+    });
+    try {
+      await send(prompt, "offline-work");
+      expect(seen).toEqual([{ execution_status: "accepting" }]);
+      expect(status()).toEqual({ execution_status: "refused" });
+      expect(dispatcher.streamingSessions.size).toBe(0);
+      expect(dispatcher.startReservations.size).toBe(0);
+      expect(started).not.toHaveBeenCalled();
+      expect(msg.ack).toHaveBeenCalledTimes(1);
+      await send(prompt, "offline-work");
+      expect(seen).toHaveLength(1);
+    } finally {
+      dispatcher.shutdownAll();
+    }
+  });
 
   for (const change of ["rename", "planning failure", "recreate"]) {
     it(`recovers a released carrier and its notes after ${change}`, async () => {
@@ -5472,6 +5734,22 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         writeFileSync(testFile, await Bun.file(import.meta.path).text());
         return testFile;
       };
+      const previousDir = mkdtempSync(join(import.meta.dir, "../../recovery-original-"));
+      try {
+        const old = await historicalSuite(previousDir, "88ee694edd376c6d999ef58cf30de5d43f143af0");
+        for (const filter of [
+          "B9 direct redelivery — reuse — after",
+          "B10 notes after failed plan — reuse — replacement first",
+          "B11 login recovery — reuse after",
+          "B11 login recovery — reuse before",
+        ]) {
+          const label = "88ee694-" + filter;
+          check(previousDir, old, label, filter, filter.startsWith("B9") ? "toHaveLength" : "toEqual", false);
+          check(previousDir, import.meta.path, label, filter, "", true);
+        }
+      } finally {
+        rmSync(previousDir, { recursive: true, force: true });
+      }
       const intakeDir = mkdtempSync(join(import.meta.dir, "../../recovery-intake-"));
       try {
         const historical = await historicalSuite(intakeDir, "33efec70ddcb77b069c716486c0d531a971d0417");

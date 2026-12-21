@@ -194,6 +194,20 @@ describe("RuntimeCredentialWaiter", () => {
     expect(h.waiter.has("s1")).toBe(false);
   });
 
+  it("keeps the original deadline after a pre-handoff target refusal", async () => {
+    let attempts = 0;
+    const h = harness({ resume: async () => (++attempts === 1 ? "target_changed" : "started") });
+    h.setAvailable(true);
+    h.waiter.arm("s1", SELECTION);
+    const since = h.now();
+    h.advance(65_000);
+    expect(await h.waiter.check("s1")).toBe("waiting");
+    expect(h.waiter.snapshot()).toEqual([{ sessionName: "s1", since, selection: SELECTION }]);
+    expect(await h.waiter.check("s1")).toBe("resumed");
+    expect(await h.waiter.check("s1")).toBe("released");
+    expect(attempts).toBe(2);
+  });
+
   it("expires held messages past the deadline even when another start owns the session", async () => {
     const h = harness();
     h.holdAt([h.now()]);

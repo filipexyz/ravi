@@ -27,6 +27,8 @@ const log = logger.child("runtime:credential-wait");
 
 export const RUNTIME_CREDENTIAL_WAIT_RECHECK_MS = 60_000;
 export interface RuntimeCredentialWaitDeps {
+  /** Move held inputs to the current names of their original sessions before a sweep. */
+  reconcileTargets?(): void;
   /** True while the session still holds messages to run. */
   hasHeldMessages(sessionName: string): boolean;
   /** True while a runtime for the session is live or starting: that start owns the held messages. */
@@ -38,7 +40,7 @@ export interface RuntimeCredentialWaitDeps {
    * "capacity_full" means the runtime pool had no slot: nothing started and the
    * held messages stay, so the wait goes on.
    */
-  resume(sessionName: string): Promise<"started" | "capacity_full" | "review_deferred">;
+  resume(sessionName: string): Promise<"started" | "capacity_full" | "review_deferred" | "target_changed">;
   /**
    * Drop the held messages queued at or before `cutoff` (a message without a
    * queue time counts from `holdSince`) and tell whoever sent them. Nothing
@@ -78,15 +80,15 @@ export class RuntimeCredentialWaiter {
   constructor(private readonly deps: RuntimeCredentialWaitDeps) {}
 
   /** Schedule recovery independently of whether any conversation needs a notice. */
-  arm(sessionName: string, selection: RuntimeCredentialWaitSelection): void {
+  arm(sessionName: string, selection: RuntimeCredentialWaitSelection, since = this.now()): void {
     if (this.stopped) return;
-    const now = this.now();
     const existing = this.waits.get(sessionName);
     if (existing) {
+      existing.since = Math.min(existing.since, since);
       existing.selection = selection;
       return;
     }
-    const state: CredentialWaitState = { selection, since: now, checking: false };
+    const state: CredentialWaitState = { selection, since, checking: false };
     this.waits.set(sessionName, state);
     this.schedule(sessionName, state);
     log.info("Session held until a runtime credential is available", {
@@ -140,6 +142,8 @@ export class RuntimeCredentialWaiter {
       );
     let available = false;
     try {
+      this.deps.reconcileTargets?.();
+      if (this.waits.get(sessionName) !== state) return "released";
       // Expire first, even when another start owns the session: a start that
       // consumes the held messages later must not carry ones past the deadline.
       try {
@@ -159,6 +163,8 @@ export class RuntimeCredentialWaiter {
       // A sibling may expire while a notice is in flight. The last prune
       // must return synchronously, with no await before releasing the hold.
       while (available && this.waits.get(sessionName) === state && state.selection === selection) {
+        this.deps.reconcileTargets?.();
+        if (this.waits.get(sessionName) !== state) return "released";
         const notice = expire();
         if (!notice) break;
         await notice;
@@ -186,7 +192,7 @@ export class RuntimeCredentialWaiter {
       runtimeProvider: state.selection.runtimeProvider,
       waitedMs: this.now() - state.since,
     });
-    let outcome: "started" | "capacity_full" | "review_deferred";
+    let outcome: "started" | "capacity_full" | "review_deferred" | "target_changed";
     try {
       outcome = await this.deps.resume(sessionName);
     } catch (error) {

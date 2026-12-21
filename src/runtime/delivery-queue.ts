@@ -1,5 +1,5 @@
 import { transferBootstrapNotes } from "./start-admission-inbox.js";
-import { getSessionByName } from "../router/sessions.js";
+import { getSession, getSessionByName } from "../router/sessions.js";
 import { saveMessage } from "../db.js";
 import { recordLocalInboxSystemEvent } from "../inbox/local-db.js";
 import { isCurrentTaskDispatch } from "../tasks/dispatch-validity.js";
@@ -22,6 +22,7 @@ import {
 } from "./host-session.js";
 import {
   bootstrapBinding,
+  recoveryTarget,
   boundNotes,
   heldNoteId,
   CancelledBootstrapInput,
@@ -1223,10 +1224,19 @@ export async function* createRuntimeMessageGenerator({
   const stashed = stashedMessages.get(sessionName);
   if (stashed && stashed.length > 0) {
     log.info("Re-injecting stashed messages", { sessionName, count: stashed.length });
-    for (const message of [...stashed].reverse()) {
-      session.pendingMessages.unshift({ ...message });
-    }
-    stashedMessages.delete(sessionName);
+    // The envelope only proves the identity of the launching input. A
+    // credential waiter may still own other atoms under this reused name.
+    const current = stashed.some((m) => m.launchPrompt?.[recoveryTarget]) ? getSession(session.sessionKey) : undefined;
+    const deferred: RuntimeUserMessage[] = [];
+    const owned = stashed.filter((message) => {
+      const target = message.launchPrompt?.[recoveryTarget];
+      if (!target || (target.sessionKey === session.sessionKey && target.createdAt === current?.createdAt)) return true;
+      deferred.push(message);
+      return false;
+    });
+    for (const message of owned.reverse()) session.pendingMessages.unshift({ ...message });
+    if (deferred.length) stashedMessages.set(sessionName, deferred);
+    else stashedMessages.delete(sessionName);
   }
 
   const keepCurrentInput = (message: RuntimeUserMessage): boolean => {
