@@ -36,7 +36,16 @@ import { withCloudRefreshLock } from "./refresh-lock.js";
 import { readCloudCredentials } from "./storage.js";
 import type { TurnLinkFlow } from "../identity-link/turn-link-copy.js";
 
-type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
+/** `timeoutMs` is the deadline of this one call; a fetch without a deadline of its own (a test double) ignores it. */
+type FetchLike = (url: string, init?: RequestInit, timeoutMs?: number) => Promise<Response>;
+
+/** Per-call limits of one Console request. Omitted fields keep the client defaults (`timeoutMs`: 30 s, no signal). */
+export interface ConsoleRequestLimits {
+  /** Local deadline of this call alone; never changes the deadline of any other call of the client. */
+  timeoutMs?: number;
+  /** The caller's cancel: it ends the wait as `CONSOLE_REQUEST_CANCELLED`, not as a timeout or an outage. */
+  signal?: AbortSignal;
+}
 
 /** Same name as `ACTOR_CONTACT_HEADER` in `turn-actor.ts`, kept here so this module never loads it eagerly. */
 const ACTOR_CONTACT_HEADER = "x-ravi-actor-contact";
@@ -81,8 +90,8 @@ export class ConsoleApiClient {
     this.consoleUrl = normalizeConsoleUrl(options.consoleUrl ?? DEFAULT_CONSOLE_URL);
     this.fetchImpl =
       options.fetch ??
-      ((url, init) => {
-        return fetchWithTimeout(url, init, options.timeoutMs);
+      ((url, init, timeoutMs) => {
+        return fetchWithTimeout(url, init, timeoutMs ?? options.timeoutMs);
       });
     this.actorContact =
       options.actorContact ??
@@ -261,15 +270,31 @@ export class ConsoleApiClient {
   async finalizeArtifactPublish(
     input: ArtifactPublishFinalizeInput,
     accessToken: string,
+    limits: ConsoleRequestLimits = {},
   ): Promise<ArtifactPublishFinalizeResponse> {
-    return this.requestJson<ArtifactPublishFinalizeResponse>("POST", "/api/cli/artifacts/publish", input, accessToken);
+    return this.requestJson<ArtifactPublishFinalizeResponse>(
+      "POST",
+      "/api/cli/artifacts/publish",
+      input,
+      accessToken,
+      {},
+      limits,
+    );
   }
 
   async activatePageSiteRelease(
     input: PageSiteReleaseActivateInput,
     accessToken: string,
+    limits: ConsoleRequestLimits = {},
   ): Promise<PageSiteReleaseActivateResponse> {
-    return this.requestJson<PageSiteReleaseActivateResponse>("POST", "/api/cli/artifacts/publish", input, accessToken);
+    return this.requestJson<PageSiteReleaseActivateResponse>(
+      "POST",
+      "/api/cli/artifacts/publish",
+      input,
+      accessToken,
+      {},
+      limits,
+    );
   }
 
   /**
@@ -308,6 +333,7 @@ export class ConsoleApiClient {
     body?: unknown,
     accessToken?: string,
     extraHeaders: Record<string, string> = {},
+    limits: ConsoleRequestLimits = {},
   ): Promise<T> {
     const headers: Record<string, string> = {
       Accept: "application/json",
@@ -323,13 +349,18 @@ export class ConsoleApiClient {
 
     let response: Response;
     try {
-      response = await this.fetchImpl(`${this.consoleUrl}${path}`, {
-        method,
-        headers,
-        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-      });
+      response = await this.fetchImpl(
+        `${this.consoleUrl}${path}`,
+        {
+          method,
+          headers,
+          ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+          ...(limits.signal ? { signal: limits.signal } : {}),
+        },
+        limits.timeoutMs,
+      );
     } catch (error) {
-      throw classifyConsoleNetworkError(error, inspectExecutionPlane());
+      throw classifyConsoleNetworkError(error, inspectExecutionPlane(), { method });
     }
 
     if (response.status === 402) throw await consolePaymentRequiredError(response);

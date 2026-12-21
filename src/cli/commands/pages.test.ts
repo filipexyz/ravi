@@ -1457,34 +1457,38 @@ describe("pages agent-first contract", () => {
           uploadPolicy: { directUpload: false },
         };
       }),
-      finalizeArtifactPublish: mock(async (input: Record<string, unknown>) => {
-        expect(input).toMatchObject({
-          uploadSessionId: "upl_ship",
-          artifact: { name: "Weekly report" },
-          publish: {
-            activate: true,
-            siteRef: "acme-proj",
-            visibility: "private",
-            route: { path: "/", visibility: "private" },
-          },
-          source: { tool: "ravi pages ship" },
-        });
-        return {
-          artifact: { id: "cloud_art_ship" },
-          artifactVersion: { id: "cloud_ver_ship", versionNumber: 1 },
-          site: {
-            id: "site_1",
-            slug: "acme-proj",
-            isDefault: true,
-            defaultHostname: "acme-proj.ravi.page",
-            defaultVisibility: "private",
-          },
-          publish: { id: "pub_ship" },
-          release: { id: "rel_ship", url: "https://acme-proj.ravi.page/" },
-          routes: [{ id: "route_ship", path: "/" }],
-          url: "https://acme-proj.ravi.page/",
-        };
-      }),
+      finalizeArtifactPublish: mock(
+        async (input: Record<string, unknown>, _token: string, limits?: { timeoutMs?: number }) => {
+          // The ship hands the gateway's own wait to the publish, so the mutation gets the longer wait inside it.
+          expect(limits?.timeoutMs).toBe(120_000);
+          expect(input).toMatchObject({
+            uploadSessionId: "upl_ship",
+            artifact: { name: "Weekly report" },
+            publish: {
+              activate: true,
+              siteRef: "acme-proj",
+              visibility: "private",
+              route: { path: "/", visibility: "private" },
+            },
+            source: { tool: "ravi pages ship" },
+          });
+          return {
+            artifact: { id: "cloud_art_ship" },
+            artifactVersion: { id: "cloud_ver_ship", versionNumber: 1 },
+            site: {
+              id: "site_1",
+              slug: "acme-proj",
+              isDefault: true,
+              defaultHostname: "acme-proj.ravi.page",
+              defaultVisibility: "private",
+            },
+            publish: { id: "pub_ship" },
+            release: { id: "rel_ship", url: "https://acme-proj.ravi.page/" },
+            routes: [{ id: "route_ship", path: "/" }],
+            url: "https://acme-proj.ravi.page/",
+          };
+        },
+      ),
     } as unknown as ConsoleApiClient;
     const command = new PagesCommands({ client, readCredentials: makeReadCredentials() });
 

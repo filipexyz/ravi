@@ -1,4 +1,5 @@
 import { isNetworkIsolationError, type ExecutionPlaneSnapshot } from "../isolation/execution-plane.js";
+import { isFetchTimeoutError } from "../utils/paths.js";
 import type { PublicValidationIssue } from "../cli/redaction.js";
 
 export const CLOUD_AUTH_ERROR_CODES = [
@@ -15,6 +16,10 @@ export const CLOUD_AUTH_ERROR_CODES = [
   "CONSOLE_PAYMENT_REQUIRED",
   "RATE_LIMITED",
   "SERVER_UNAVAILABLE",
+  // This process stopped waiting (its own deadline elapsed, or its caller cancelled): the Console may have received and
+  // finished the request. Made only on this machine, never read from a Console response.
+  "CONSOLE_REQUEST_TIMEOUT",
+  "CONSOLE_REQUEST_CANCELLED",
   "HOST_UNREACHABLE",
   "CREDENTIALS_INVALID",
   "CLOUD_PUBLISH_NOT_IMPLEMENTED",
@@ -177,6 +182,70 @@ export class CloudAuthError extends Error {
   }
 }
 
+/**
+ * This process stopped waiting for the Console: its local deadline elapsed (`CONSOLE_REQUEST_TIMEOUT`) or its caller
+ * cancelled (`CONSOLE_REQUEST_CANCELLED`). The Console is not known to be down, and for a request that changes state
+ * it is not known to have refused or skipped it: `mayHaveRun` says whether the request was sent as a change.
+ * The class is the mark (the contract never trusts a Console body for these fields).
+ */
+export class ConsoleRequestInterruptedError extends CloudAuthError {
+  /** The request changes state, so the Console may have applied it before this process gave up. */
+  readonly mayHaveRun: boolean;
+  readonly timeoutMs?: number;
+  /** The request never left this machine (the time budget was already spent), so nothing can have run. */
+  readonly beforeSend: boolean;
+  /** HTTP method of the request that was interrupted (upper case, no path). */
+  readonly method: string;
+
+  constructor(
+    reason: "timeout" | "cancelled",
+    input: { method: string; timeoutMs?: number; cause?: unknown; mayHaveRun?: boolean; beforeSend?: boolean },
+  ) {
+    const method = /^[A-Z]{3,7}$/.test(input.method.toUpperCase()) ? input.method.toUpperCase() : "REQUEST";
+    const mayHaveRun = input.mayHaveRun ?? !isReadMethod(method);
+    super(
+      reason === "timeout" ? "CONSOLE_REQUEST_TIMEOUT" : "CONSOLE_REQUEST_CANCELLED",
+      input.beforeSend
+        ? `The ${method} request to the Console was not sent: too little of the time budget was left.`
+        : reason === "timeout"
+          ? `Console did not answer the ${method} request within ${formatDeadline(input.timeoutMs)}.`
+          : `The ${method} request to the Console was cancelled before it answered.`,
+      {
+        cause: input.cause,
+        retryable: !mayHaveRun,
+      },
+    );
+    this.name = "ConsoleRequestInterruptedError";
+    this.method = method;
+    this.beforeSend = input.beforeSend === true;
+    this.mayHaveRun = mayHaveRun;
+    if (input.timeoutMs !== undefined) this.timeoutMs = input.timeoutMs;
+  }
+
+  /** What is left of the cause for the diagnostic: fixed words and numbers made here, never the text of a response. */
+  get causeSummary(): string {
+    if (this.beforeSend) return "the caller's time budget was spent before the request was sent";
+    return this.code === "CONSOLE_REQUEST_TIMEOUT"
+      ? `local deadline of ${formatDeadline(this.timeoutMs)} elapsed while waiting for the Console (TimeoutError)`
+      : "the caller cancelled the request while waiting for the Console (AbortError)";
+  }
+}
+
+export function isConsoleRequestInterruptedError(error: unknown): error is ConsoleRequestInterruptedError {
+  return error instanceof ConsoleRequestInterruptedError;
+}
+
+function isReadMethod(method: string): boolean {
+  return method === "GET" || method === "HEAD";
+}
+
+function formatDeadline(timeoutMs: number | undefined): string {
+  if (timeoutMs === undefined || !Number.isFinite(timeoutMs) || timeoutMs < 0) return "its local deadline";
+  if (timeoutMs < 1000) return `${Math.round(timeoutMs)} ms`;
+  const seconds = timeoutMs / 1000;
+  return `${Number.isInteger(seconds) ? seconds : seconds.toFixed(1)} s`;
+}
+
 export function isCloudAuthError(error: unknown): error is CloudAuthError {
   return error instanceof CloudAuthError;
 }
@@ -199,6 +268,8 @@ export function normalizeCloudAuthErrorCode(
   // `CONSOLE_PAYMENT_REQUIRED` is only ever made by the HTTP status (402): a body that names it on another status, or
   // on a route with its own status table, is just an unknown code, and the status decides.
   if (mapped === "CONSOLE_PAYMENT_REQUIRED") return fallback;
+  // The two "this process stopped waiting" codes are made only by a local deadline or a local cancel, never by a body.
+  if (mapped === "CONSOLE_REQUEST_TIMEOUT" || mapped === "CONSOLE_REQUEST_CANCELLED") return fallback;
   return KNOWN_CODES.has(mapped) ? (mapped as CloudAuthErrorCode) : fallback;
 }
 
@@ -220,8 +291,21 @@ export function cloudAuthErrorFromUnknown(error: unknown): CloudAuthError {
 export function classifyConsoleNetworkError(
   error: unknown,
   isolation: Pick<ExecutionPlaneSnapshot, "plane"> = { plane: "host" },
+  request: { method?: string } = {},
 ): CloudAuthError {
   if (isCloudAuthError(error)) return error;
+  // This process stopped waiting: not "the Console is down". The deadline wins over the isolation check, which only
+  // reads errors a sandbox raises at once.
+  if (isFetchTimeoutError(error)) {
+    return new ConsoleRequestInterruptedError("timeout", {
+      method: request.method ?? "GET",
+      timeoutMs: error.timeoutMs,
+      cause: error,
+    });
+  }
+  if (isCallerAbort(error)) {
+    return new ConsoleRequestInterruptedError("cancelled", { method: request.method ?? "GET", cause: error });
+  }
   if (isolation.plane === "provider-sandbox" && isNetworkIsolationError(error)) {
     return new CloudAuthError(
       "HOST_UNREACHABLE",
@@ -232,6 +316,10 @@ export function classifyConsoleNetworkError(
   return new CloudAuthError("SERVER_UNAVAILABLE", `Console request failed: ${consoleErrorMessage(error)}`, {
     cause: error,
   });
+}
+
+function isCallerAbort(error: unknown): boolean {
+  return error instanceof Error && error.name === "AbortError";
 }
 
 function consoleErrorMessage(error: unknown): string {

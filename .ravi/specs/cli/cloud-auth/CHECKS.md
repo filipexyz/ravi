@@ -163,3 +163,16 @@ Expected:
   `SITE_NOT_FOUND`; a mutant that drops the guard fails.
 - `src/cloud-auth/errors.test.ts`: the public message is stable, not retryable, the suggested action points the operator
   to the Console and never says to correct the input; a mutant that restores that action fails.
+- `src/utils/fetch-timeout.test.ts`: a slower server rejects with `FetchTimeoutError` (`timeoutMs`, name `TimeoutError`);
+  a caller abort stays an `AbortError`, never a timeout; an already aborted signal sends nothing; a mutant that reports a
+  caller abort as a timeout fails.
+- `src/artifacts/publish-timeout.test.ts` (real HTTP server that applies the publish and answers late, real
+  `ConsoleApiClient`): the slow accepted mutation is `CONSOLE_REQUEST_TIMEOUT` with `mayHaveRun: true`, `retryable:
+  false`, the Console hit exactly once and the change applied; the contract envelope has `transient`, `mayHaveRun`, a
+  read-the-state suggested action and a cause naming the local deadline, with no token, no provider text and no
+  `[redacted:provider.body]`; only the publish call gets the longer wait (the other calls carry no per-call deadline) and
+  a slow upload-session still times out at the default; the wait is capped by what is left of the caller's budget; a
+  spent budget sends nothing (`beforeSend`, `mayHaveRun: false`); a caller cancel is `CONSOLE_REQUEST_CANCELLED`; HTTP
+  503 and a closed port stay `SERVER_UNAVAILABLE` (retryable, no `mayHaveRun`); a timed-out read is repeatable
+  (`mayHaveRun: false`); a body naming a local code does not make it. A mutant that sends the timeout to
+  `SERVER_UNAVAILABLE` fails four of them.

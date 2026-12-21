@@ -4,6 +4,7 @@ import { stripVTControlCharacters } from "node:util";
 import {
   CLOUD_AUTH_ERROR_CODES,
   CloudAuthError,
+  ConsoleRequestInterruptedError,
   isConnectorPolicyCode,
   isRetryableCloudAuthError,
 } from "../cloud-auth/errors.js";
@@ -77,6 +78,7 @@ export function cloudErrorToContractError(op: string, error: CloudAuthError): Co
   const turnLink = turnLinkErrorCopy(error);
   const turnRefusal = turnRefusalErrorCopy(error);
   const headline =
+    interruptedCopy(error) ??
     turnRefusal?.message ??
     turnLink?.message ??
     connectorTurn?.message ??
@@ -99,9 +101,16 @@ export function cloudErrorToContractError(op: string, error: CloudAuthError): Co
       ...cloudFailureDiagnostic(op, error, message, remoteRefusal),
       ...{
         retryable: isRetryableCloudAuthError(error),
+        // This process stopped waiting: a Ravi-side outcome, not a decision of the Console. `mayHaveRun` says whether
+        // the request was a change the Console may have applied; agents check the state before repeating one.
+        ...(error instanceof ConsoleRequestInterruptedError ? { transient: true, mayHaveRun: error.mayHaveRun } : {}),
         ...(error.status !== undefined ? { status: error.status } : {}),
         ...(issues ? { issues } : {}),
-        suggestedAction: (refusal && consoleRefusalNextStep(refusal)) ?? suggestedAction(error.code),
+        suggestedAction:
+          (refusal && consoleRefusalNextStep(refusal)) ??
+          (error instanceof ConsoleRequestInterruptedError
+            ? interruptedSuggestedAction(error)
+            : suggestedAction(error.code)),
         ...(domainSetup ? { domainSetup } : {}),
         // The structured fact that the Console refused this (whatever reason it named): what a reader of the envelope
         // decides on, never a phrase in the message.
@@ -143,6 +152,12 @@ function cloudFailureDiagnostic(
       break;
     }
     seen.add(current);
+    if (current instanceof ConsoleRequestInterruptedError) {
+      messages.push(interruptedCopy(current) ?? publicMessage(current.code, current.message));
+      messages.push(current.causeSummary);
+      current = undefined;
+      break;
+    }
     const local =
       turnRefusalErrorCopy(current)?.message ??
       turnLinkErrorCopy(current)?.message ??
@@ -236,6 +251,22 @@ function connectorTurnCopy(
   return { message, details, policy: error.exitCode === CONTRACT_EXIT_POLICY };
 }
 
+/**
+ * The words of an interruption this process made (the class is the mark: a Console body never builds one). They are made
+ * here from a method and a number, so they carry no provider text.
+ */
+function interruptedCopy(error: CloudAuthError): string | null {
+  return error instanceof ConsoleRequestInterruptedError
+    ? (sanitizePublicContractMessage(error.message) ?? null)
+    : null;
+}
+
+function interruptedSuggestedAction(error: ConsoleRequestInterruptedError): string {
+  if (error.beforeSend) return "nothing was sent: repeat the command, with more time if the caller allows it";
+  if (!error.mayHaveRun) return "the request only read data: repeat the command";
+  return "do not repeat it blindly: the Console may have applied the change; read the state first (for pages, `ravi pages published`), and repeat only if it is not there";
+}
+
 function publicMessage(code: CloudAuthError["code"], sourceMessage: string): string {
   switch (code) {
     case "AUTH_REQUIRED":
@@ -262,6 +293,10 @@ function publicMessage(code: CloudAuthError["code"], sourceMessage: string): str
       return "Console request was rate limited.";
     case "SERVER_UNAVAILABLE":
       return "Console service is unavailable.";
+    case "CONSOLE_REQUEST_TIMEOUT":
+      return "This process stopped waiting for the Console; the Console may still have received and finished the request.";
+    case "CONSOLE_REQUEST_CANCELLED":
+      return "The request to the Console was cancelled before the Console answered; it may still have been received.";
     case "HOST_UNREACHABLE":
       return "Console is unreachable from this provider sandbox. The host CLI can reach Console.";
     case "CREDENTIALS_INVALID":
@@ -383,6 +418,9 @@ function suggestedAction(code: CloudAuthError["code"]): string {
       return "wait for the provider rate limit to reset, then retry";
     case "SERVER_UNAVAILABLE":
       return "retry when the provider is available";
+    case "CONSOLE_REQUEST_TIMEOUT":
+    case "CONSOLE_REQUEST_CANCELLED":
+      return "check the state in the Console before repeating a command that changes it; a read can be repeated";
     case "HOST_UNREACHABLE":
       return "run the same `ravi pages` command on the host, or retry after the host CLI gateway socket is available";
     case "CLOUD_PUBLISH_NOT_IMPLEMENTED":
