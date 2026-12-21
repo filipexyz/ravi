@@ -828,7 +828,16 @@ describe("RuntimePromptSubscription", () => {
     expect(accepted).toEqual([]);
     await sub["drainReleased"]();
     expect(accepted).toEqual(["100"]);
+    // Refuse exactly the remaining page. With no item beyond the cursor,
+    // the next pass must wrap around, still respecting a busy lane.
+    await sub["drainReleased"]();
+    expect(sub["releaseCursor"].position).toBeGreaterThan(0);
     full = false;
+    sub["scheduledReleaseLanes"].add("backlog");
+    await sub["drainReleased"]();
+    expect(accepted).toEqual(["100"]);
+    expect(sub["releaseCursor"].position).toBe(0);
+    sub["scheduledReleaseLanes"].delete("backlog");
     await sub["drainReleased"]();
     expect(accepted).toEqual(["100", ...Array.from({ length: 100 }, (_, i) => String(i))]);
   });

@@ -3932,6 +3932,62 @@ describe("recovery admission under contention", () => {
     }
   });
 
+  it("stages live bot input before ACK and releases it on the next bot boot", async () => {
+    const { RaviBot } = await import("../bot.js");
+    const { logger } = await import("../utils/logger.js");
+    spyOn(logger, "setLevel").mockImplementation(() => {});
+    configStore.getConfig().agents.main!.debounceMs = 90_000;
+    const makeBot = () =>
+      new RaviBot({
+        config: { apiKey: "", model: "test-model", logLevel: "error" },
+        onFatalRuntimeError: mock(() => {}),
+      });
+    const original = makeBot();
+    const dispatcher = original["sessionDispatcher"];
+    const intake = original["promptSubscription"];
+    const immediate = spyOn(dispatcher, "handlePromptImmediate").mockResolvedValue();
+    const msg = { info: { streamSequence: 42 }, ack: mock(() => {}), nak: mock(() => {}), working: mock(() => {}) };
+    original["running"] = true;
+    spyOn(original["crashRecovery"], "admitDelivery").mockReturnValue(true);
+    dispatcher.streamingSessions.set("main", { sessionKey: SESSION_KEY } as RuntimeHostStreamingSession);
+    try {
+      intake["schedulePromptDispatch"]("main", { prompt: "survives host loss", source: SOURCE }, msg as never);
+      await intake["sessionDispatchTails"].get("main");
+      expect(immediate).not.toHaveBeenCalled();
+      expect(msg.ack).not.toHaveBeenCalled();
+      expect(msg.nak).not.toHaveBeenCalled();
+      expect(getDb().query("SELECT session_key,state FROM runtime_debounce_inputs").all()).toEqual([
+        { session_key: SESSION_KEY, state: "waiting" },
+      ]);
+      // Model a lost host without a graceful flush. Only the new bot owns recovery.
+      original["running"] = false;
+      for (const state of dispatcher.debounceStates.values()) clearTimeout(state.timer);
+      const next = makeBot();
+      const sub = next["promptSubscription"];
+      spyOn(sub, "subscribe").mockImplementation(() => {});
+      spyOn(sub, "startHealthCheck").mockImplementation(() => {});
+      spyOn(next["hostSubscriptions"], "startAll").mockImplementation(() => {});
+      spyOn(next["sessionDispatcher"], "startPoolReclaimer").mockImplementation(() => {});
+      try {
+        await next.start();
+        expect(getDb().query("SELECT session_key,state,admitted FROM work_pause_inputs").all()).toEqual([
+          { session_key: SESSION_KEY, state: "waiting", admitted: 0 },
+        ]);
+        const deliver = spyOn(next["sessionDispatcher"], "handlePromptImmediate").mockResolvedValue();
+        await sub["drainReleased"]();
+        await sub["drainReleased"]();
+        expect(deliver.mock.calls.map(([name, prompt]) => [name, prompt.prompt])).toEqual([
+          ["main", "survives host loss"],
+        ]);
+      } finally {
+        await next.stop();
+      }
+    } finally {
+      dispatcher.streamingSessions.clear();
+      dispatcher.shutdownAll();
+    }
+  });
+
   for (const owner of ["timer", "release", "inbox", "manual", "preset"]) {
     it(`keeps the recovered target through broker planning — ${owner}`, async () => {
       const dispatcher = dispatcherForRecovery();
@@ -4275,6 +4331,12 @@ describe("recovery admission under contention", () => {
           await live["drainReleased"]();
         } else {
           await send(live, 0);
+          if (mode === "lost host") {
+            // The original must already survive loss before a note can rewrite it.
+            expect(getDb().query("SELECT session_key,state FROM runtime_debounce_inputs").all()).toEqual([
+              { session_key: SESSION_KEY, state: "waiting" },
+            ]);
+          }
           await send(live, 1);
         }
         expect(receipts[0]!.ack).not.toHaveBeenCalled();
@@ -4844,6 +4906,35 @@ describe("recovery admission under contention", () => {
     });
   }
 
+  for (const paused of [false, true]) {
+    it(`drains deferred restarts in insertion order with one background slot, paused=${paused}`, () => {
+      const dispatcher = dispatcherForRecovery();
+      getOrCreateSession("agent:main:second", "main", stateDir!, { name: "second" });
+      for (const name of ["main", "second"]) {
+        dispatcher.stashedMessages.set(name, [createQueuedRuntimeUserMessage({ prompt: name, source: SOURCE })]);
+        dispatcher["capacityBlockedRestarts"].set(name, undefined);
+      }
+      const pause = paused ? applyWorkControl(SESSION_KEY, "owner", "stop-first", "!pause") : undefined;
+      const start = spyOn(dispatcher, "startStreamingSession").mockImplementation(async (name) => {
+        dispatcher.startReservations.add(name);
+      });
+      try {
+        dispatcher.drainPendingStarts();
+        const first = paused ? "second" : "main";
+        const second = paused ? "main" : "second";
+        expect(start.mock.calls.map(([name]) => name)).toEqual([first]);
+        expect([...dispatcher["capacityBlockedRestarts"].keys()]).toEqual([second]);
+        dispatcher.startReservations.delete(first);
+        if (pause) applyWorkControl(SESSION_KEY, "owner", "resume-first", `!resume ${pause.id}`);
+        dispatcher.drainPendingStarts();
+        expect(start.mock.calls.map(([name]) => name)).toEqual([first, second]);
+      } finally {
+        dispatcher.startReservations.clear();
+        dispatcher.stopPoolReclaimer();
+      }
+    });
+  }
+
   for (const owner of ["live", "waiter", "pendingStartSessions", "startingSessions", "startReservations"] as const) {
     it(`does not schedule a deferred restart retry after ownership passes to ${owner}`, async () => {
       const dispatcher = dispatcherForRecovery();
@@ -5142,7 +5233,24 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
     const { hasReviewContext } = await import("../test/review-context.js");
     expect(hasReviewContext(process.env)).toBe(false);
     const Bun = await import("bun");
-    function check(dir: string, testFile: string, label: string, filter: string, evidence: string, restored: boolean) {
+    const failures: unknown[] = [];
+    function check(...args: Parameters<typeof verifyControl>) {
+      try {
+        verifyControl(...args);
+      } catch (error) {
+        // Preserve the evidence for independent controls even if one comparison fails.
+        console.error("Failed recovery control", args[2], error);
+        failures.push(error);
+      }
+    }
+    function verifyControl(
+      dir: string,
+      testFile: string,
+      label: string,
+      filter: string,
+      evidence: string,
+      restored: boolean,
+    ) {
       const run = Bun.spawnSync(
         [process.execPath, "--no-env-file", "test", "--timeout", "20000", testFile, "-t", filter],
         { env: { PATH: process.env.PATH, HOME: dir, CI: "true" } },
@@ -5208,6 +5316,22 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
     const generation =
       'if (starting && !ownsWaitingDebounce(receipt, name)) throw new Error("Debounce target changed");';
     const cases = [
+      [
+        "stage",
+        "prompt-subscription",
+        "const target = stageDebounce(sessionKeyForWork(sessionName), key, prompt);",
+        "const target = {sessionKey: sessionKeyForWork(sessionName), createdAt: Date.now()};",
+        "debounce — lost host",
+        "toEqual",
+      ],
+      [
+        "leader-obsolete",
+        "session-dispatcher",
+        "retryLeader,\n        onRuntimeRegistered:",
+        "onRuntimeRegistered:",
+        "successor after the PR read — obsolete",
+        "toHaveBeenCalledTimes",
+      ],
       [
         "broker-timer",
         "prompt-subscription",
@@ -5445,5 +5569,6 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         rmSync(dir, { recursive: true, force: true });
       }
     }
+    if (failures.length) throw new AggregateError(failures, "Recovery controls failed");
   }, 120000);
 }
