@@ -267,46 +267,17 @@ export function createStoreLostBackgroundTaskDeps(publish: BackgroundWakePublish
   };
 }
 
-/** The durable decision of a restart turn per epoch and session key: it ran, or it lost every input (B26). */
+/** Durable record that a restart turn lost every input, per epoch and session key (B26). */
 export const RESTART_TASK_REPORT_RELEASED_EVENT = "background_task.restart_report_released";
 
-function restartTurnDecision(sessionKey: string, restartEpoch: string): "consumed" | "emptied" | undefined {
+function restartTurnDecision(sessionKey: string, restartEpoch: string): "emptied" | undefined {
   const row = getDb()
     .prepare(
-      `SELECT status FROM session_events WHERE session_key = ? AND event_type = ?
-         AND json_extract(payload_json, '$.restartEpoch') = ? ORDER BY id ASC LIMIT 1`,
+      `SELECT 1 FROM session_events WHERE session_key = ? AND event_type = ?
+         AND json_extract(payload_json, '$.restartEpoch') = ? LIMIT 1`,
     )
-    .get(sessionKey, RESTART_TASK_REPORT_RELEASED_EVENT, restartEpoch) as { status: string } | null;
-  return row?.status === "consumed" ? "consumed" : row ? "emptied" : undefined;
-}
-
-/** Was this restart turn already decided? A consumed turn is never refused or returned later (B26). */
-export function restartTurnConsumed(sessionKey: string, restartEpoch: string): boolean {
-  return restartTurnDecision(sessionKey, restartEpoch) === "consumed";
-}
-
-/** The restart turn reached its start: its receipt's task report stands, and no later copy may return it. */
-export function markRestartTurnConsumed(input: {
-  sessionKey: string;
-  sessionName: string;
-  agentId: string | null;
-  restartEpoch: string;
-  at: number;
-}): void {
-  const db = getDb();
-  db.transaction(() => {
-    if (restartTurnDecision(input.sessionKey, input.restartEpoch)) return;
-    recordSessionEvent({
-      sessionKey: input.sessionKey,
-      sessionName: input.sessionName,
-      agentId: input.agentId,
-      eventType: RESTART_TASK_REPORT_RELEASED_EVENT,
-      eventGroup: "session",
-      status: "consumed",
-      timestamp: input.at,
-      payloadJson: { restartEpoch: input.restartEpoch, taskIds: [] },
-    });
-  })();
+    .get(sessionKey, RESTART_TASK_REPORT_RELEASED_EVENT, restartEpoch);
+  return row ? "emptied" : undefined;
 }
 
 /**

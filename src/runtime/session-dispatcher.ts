@@ -105,8 +105,6 @@ import { RuntimeCredentialWaiter } from "./credential-wait.js";
 import { getReviewEndEvent } from "../session-trace/session-trace-db.js";
 import {
   buildRestartLostBackgroundTasksPrompt,
-  markRestartTurnConsumed,
-  restartTurnConsumed,
   returnRestartTaskReport,
   takeRestartTaskReport,
 } from "./restart-background-tasks.js";
@@ -803,20 +801,6 @@ export class RuntimeSessionDispatcher {
       if (!epoch || !sessionKey || left.has(epoch) || done.has(epoch)) continue;
       done.add(epoch);
       this.releaseDroppedRestart(sessionName, { restartEpoch: epoch, sessionKey });
-    }
-  }
-
-  private markRestartConsumed(sessionName: string, sessionKey: string, restartEpoch: string): void {
-    try {
-      markRestartTurnConsumed({
-        sessionKey,
-        sessionName,
-        agentId: getSessionByName(sessionName)?.agentId ?? null,
-        restartEpoch,
-        at: this.options.now?.() ?? Date.now(),
-      });
-    } catch (error) {
-      log.error("Could not record that a restart turn ran", { sessionName, restartEpoch, error });
     }
   }
 
@@ -2926,14 +2910,6 @@ export class RuntimeSessionDispatcher {
         );
     const destination = restartResume.destinationAgentId ?? restartResume.reservationOwner ?? prompt._agentId;
     if (saved.some((message) => !matchesRestoredOwner(message, sessionEntry))) return null;
-    // A copy of a restart turn that already ran is a duplicate: nothing to expire or return (B26).
-    if (!restartResume.noticeOnly && restartTurnConsumed(sessionKey, restartResume.restartEpoch)) {
-      log.info("Restart turn already ran; ignoring a later copy", {
-        sessionName,
-        restartEpoch: restartResume.restartEpoch,
-      });
-      return null;
-    }
     // A credential hold keeps its own deadline from when the request queued,
     // not from the snapshot stop. Apply it on every restore, live or cold (B25).
     const holds = this.takeExpiredRestartHolds(sessionName, saved);
@@ -3141,7 +3117,6 @@ export class RuntimeSessionDispatcher {
       // Confirmed into a live runtime: the queue takes the input now, and the turn ran.
       const admittedAt = this.options.now?.() ?? Date.now();
       for (const message of combined) if (message.credentialHeld) message.credentialAdmittedAt = admittedAt;
-      this.markRestartConsumed(sessionName, sessionKey, restartResume.restartEpoch);
     }
     log.info("Prepared daemon restart resume with persisted pending messages", {
       sessionName,
@@ -3335,9 +3310,6 @@ export class RuntimeSessionDispatcher {
           this.credentialWaiter.arm(heldSessionName, selection),
         crashRecovery: this.options.crashRecovery,
       });
-      const started = this.streamingSessions.get(sessionName);
-      if (restart && started && !started.done && !this.credentialWaiter.has(sessionName))
-        this.markRestartConsumed(sessionName, started.sessionKey, restart.restartEpoch);
     } finally {
       for (const leave of leaveReviewAttempts) leave();
       this.inFlightStartPrompts.delete(sessionName);
