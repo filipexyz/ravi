@@ -9103,8 +9103,11 @@ describe("runtime session trace instrumentation", () => {
     expect(emitted).toEqual([provenance]);
     const receipts = listSessionEventsForTest(SESSION_KEY).filter((event) => event.eventType === "cron.turn_terminal");
     expect(receipts).toMatchObject([{ status: "failed", payloadJson: { attemptId } }]);
-    expect(stashedMessages.get(SESSION_NAME)).toBeUndefined();
-    expect(restartRequests).toEqual([]);
+    // The stream closes after failure. Only the independent successors restart.
+    expect(stashedMessages.get(SESSION_NAME)?.map((message) => message.pendingId) ?? []).toEqual(
+      successors.map((message) => message.pendingId),
+    );
+    expect(restartRequests).toEqual(count ? [{ sessionName: SESSION_NAME, reason: "runtime_event_loop_closed" }] : []);
     expect(getRuntimeCredentialHealth("rcred_retry_after_tool")?.lastRequestId).toBe("req_after_tool");
     const attempt = getDb()
       .prepare("SELECT status, completed_at FROM runtime_credential_attempts WHERE credential_id = ?")
