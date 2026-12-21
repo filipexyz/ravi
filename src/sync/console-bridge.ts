@@ -1,5 +1,5 @@
-import { ConsoleApiClient, refreshCredentialsForStore } from "../cloud-auth/client.js";
-import { CloudAuthError, isCloudAuthError } from "../cloud-auth/errors.js";
+import { ConsoleApiClient, type ConsoleRequestLimits, refreshCredentialsForStore } from "../cloud-auth/client.js";
+import { CloudAuthError, isCloudAuthError, isConsoleRequestInterruptedError } from "../cloud-auth/errors.js";
 import { deleteCloudCredentials, readCloudCredentials, writeCloudCredentials } from "../cloud-auth/storage.js";
 import type { CloudCredentials } from "../cloud-auth/types.js";
 import { logger } from "../utils/logger.js";
@@ -275,7 +275,7 @@ export class ConsoleSyncBridge {
     body?: unknown,
   ): Promise<T> {
     try {
-      return await ctx.client.requestJson<T>(method, path, body, ctx.accessToken);
+      return await ctx.client.requestJson<T>(method, path, body, ctx.accessToken, {}, IDEMPOTENT_OUTBOX_LIMITS);
     } catch (error) {
       if (!isCloudAuthError(error) || error.code !== "AUTH_EXPIRED") throw error;
       const refreshed = await refreshCredentialsForStore({
@@ -286,7 +286,7 @@ export class ConsoleSyncBridge {
       });
       ctx.credentials = refreshed;
       ctx.accessToken = refreshed.accessToken;
-      return ctx.client.requestJson<T>(method, path, body, refreshed.accessToken);
+      return ctx.client.requestJson<T>(method, path, body, refreshed.accessToken, {}, IDEMPOTENT_OUTBOX_LIMITS);
     }
   }
 }
@@ -389,6 +389,13 @@ function cursorKey(domain: string | undefined, target: SyncTarget): string {
   return [scope, domain ?? "all"].join(":");
 }
 
+/**
+ * Every call of the bridge is idempotent by event id (the Console stores each id once and answers a repeat as a
+ * duplicate, or an ack of what was already acked), so repeating one that timed out is the contract: it is declared
+ * `repeatable` and the batch stays retryable with backoff instead of going to the dead letters.
+ */
+const IDEMPOTENT_OUTBOX_LIMITS: ConsoleRequestLimits = { repeatable: true };
+
 function bridgeErrorCode(error: unknown): string {
   if (isCloudAuthError(error)) return error.code;
   return (
@@ -401,5 +408,7 @@ function bridgeErrorCode(error: unknown): string {
 
 function isRetryableBridgeError(error: unknown): boolean {
   if (!isCloudAuthError(error)) return true;
+  // A timeout the call declared repeatable (these uploads are idempotent by event id) or a read that timed out: repeat.
+  if (isConsoleRequestInterruptedError(error)) return error.retryable === true;
   return error.code === "RATE_LIMITED" || error.code === "SERVER_UNAVAILABLE" || error.code === "AUTH_PENDING";
 }

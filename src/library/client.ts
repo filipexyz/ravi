@@ -116,6 +116,8 @@ export const LIBRARY_SEARCH_MAX_LIMIT = 50;
 /** Console failures that mean "could not reach it": the cache may answer instead. */
 export const LIBRARY_OFFLINE_CODES: ReadonlySet<string> = new Set([
   "SERVER_UNAVAILABLE",
+  // The Console did not answer in time: for a read, the same as "could not reach it".
+  "CONSOLE_REQUEST_TIMEOUT",
   "HOST_UNREACHABLE",
   "RATE_LIMITED",
 ]);

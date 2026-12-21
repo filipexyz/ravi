@@ -305,8 +305,18 @@ export function classifyConsoleNetworkError(
   request: { method?: string; repeatable?: boolean } = {},
 ): CloudAuthError {
   if (isCloudAuthError(error)) return error;
-  // This process stopped waiting: not "the Console is down". The deadline wins over the isolation check, which only
-  // reads errors a sandbox raises at once.
+  if (
+    isolation.plane === "provider-sandbox" &&
+    (isNetworkIsolationError(error) || isFetchTimeoutError(error) || isCallerAbort(error))
+  ) {
+    return new CloudAuthError(
+      "HOST_UNREACHABLE",
+      "Console is unreachable from this provider sandbox. The host CLI can reach Console.",
+      { cause: error, exitCode: 1 },
+    );
+  }
+  // This process stopped waiting: not "the Console is down". In a provider sandbox the isolation check above still
+  // wins, as before: there a wait that ends in an abort is a Console the sandbox cannot reach (HOST_UNREACHABLE).
   if (isFetchTimeoutError(error)) {
     return new ConsoleRequestInterruptedError("timeout", {
       method: request.method ?? "GET",
@@ -321,13 +331,6 @@ export function classifyConsoleNetworkError(
       cause: error,
       repeatable: request.repeatable,
     });
-  }
-  if (isolation.plane === "provider-sandbox" && isNetworkIsolationError(error)) {
-    return new CloudAuthError(
-      "HOST_UNREACHABLE",
-      "Console is unreachable from this provider sandbox. The host CLI can reach Console.",
-      { cause: error, exitCode: 1 },
-    );
   }
   return new CloudAuthError("SERVER_UNAVAILABLE", `Console request failed: ${consoleErrorMessage(error)}`, {
     cause: error,

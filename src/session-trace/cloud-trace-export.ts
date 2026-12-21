@@ -10,6 +10,7 @@ import {
   setSyncCursor,
 } from "../sync/db.js";
 import { sanitizeSyncError, sanitizeSyncPayload } from "../sync/redaction.js";
+import { isConsoleRequestInterruptedError } from "../cloud-auth/errors.js";
 import { createConsoleSyncBridge, type ConsoleSyncBridge } from "../sync/console-bridge.js";
 
 const TRACE_CURSOR_DOMAIN = "runtime_trace";
@@ -733,6 +734,8 @@ function traceExportErrorCode(error: unknown): string {
 
 function isRetryableTraceExportError(error: unknown): boolean {
   if (!(error instanceof Error) || !("code" in error)) return true;
+  // The bridge declares its upload repeatable (idempotent by id), so a timeout of it is retryable.
+  if (isConsoleRequestInterruptedError(error)) return error.retryable === true;
   const code = String((error as { code?: unknown }).code);
   return code === "RATE_LIMITED" || code === "SERVER_UNAVAILABLE" || code === "AUTH_PENDING";
 }

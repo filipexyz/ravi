@@ -42,6 +42,8 @@ export const KNOWLEDGE_PATH = "/api/cli/knowledge";
 /** Console failures that mean "could not reach Knowledge": local results may answer instead. */
 export const KNOWLEDGE_UNAVAILABLE_CODES: ReadonlySet<string> = new Set([
   "SERVER_UNAVAILABLE",
+  // The Console did not answer in time: local results may answer instead.
+  "CONSOLE_REQUEST_TIMEOUT",
   "HOST_UNREACHABLE",
   "RATE_LIMITED",
   "KNOWLEDGE_UNAVAILABLE",

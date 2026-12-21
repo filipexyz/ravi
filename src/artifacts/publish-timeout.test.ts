@@ -4,7 +4,14 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ConsoleApiClient } from "../cloud-auth/client.js";
-import { ConsoleRequestInterruptedError, normalizeCloudAuthErrorCode } from "../cloud-auth/errors.js";
+import {
+  ConsoleRequestInterruptedError,
+  classifyConsoleNetworkError,
+  normalizeCloudAuthErrorCode,
+} from "../cloud-auth/errors.js";
+import { FetchTimeoutError } from "../utils/paths.js";
+import { isConsoleUnavailable } from "../knowledge/client.js";
+import { isLibraryOfflineError } from "../library/client.js";
 import type { CloudCredentials } from "../cloud-auth/types.js";
 import { cloudErrorToContractError } from "../cli/cloud-error-contract.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
@@ -438,5 +445,48 @@ describe("pages ship: success and the codes only this machine can make", () => {
   it("a Console body can never name the local interruption codes", () => {
     expect(normalizeCloudAuthErrorCode("CONSOLE_REQUEST_TIMEOUT", "SERVER_UNAVAILABLE")).toBe("SERVER_UNAVAILABLE");
     expect(normalizeCloudAuthErrorCode("CONSOLE_REQUEST_CANCELLED", "SERVER_UNAVAILABLE")).toBe("SERVER_UNAVAILABLE");
+  });
+});
+
+describe("consumers that decide by error code keep their fallbacks on a timeout", () => {
+  it("a read that timed out still answers from the Library cache and from local Knowledge", () => {
+    const timedOutRead = classifyConsoleNetworkError(
+      new FetchTimeoutError(30_000),
+      { plane: "host" },
+      { method: "GET" },
+    );
+
+    expect(timedOutRead.code).toBe("CONSOLE_REQUEST_TIMEOUT");
+    expect(isLibraryOfflineError(timedOutRead)).toBe(true);
+    expect(isConsoleUnavailable(timedOutRead)).toBe(true);
+  });
+
+  it("a caller cancel is not an offline Console", () => {
+    const cancelled = classifyConsoleNetworkError(
+      Object.assign(new Error("aborted"), { name: "AbortError" }),
+      { plane: "host" },
+      { method: "GET" },
+    );
+
+    expect(cancelled.code).toBe("CONSOLE_REQUEST_CANCELLED");
+    expect(isLibraryOfflineError(cancelled)).toBe(false);
+    expect(isConsoleUnavailable(cancelled)).toBe(false);
+  });
+
+  it("in a provider sandbox a wait that times out is still HOST_UNREACHABLE, as before", () => {
+    const fromSandbox = classifyConsoleNetworkError(
+      new FetchTimeoutError(30_000),
+      { plane: "provider-sandbox" },
+      { method: "POST" },
+    );
+    const abortedFromSandbox = classifyConsoleNetworkError(
+      Object.assign(new Error("aborted"), { name: "AbortError" }),
+      { plane: "provider-sandbox" },
+      { method: "GET" },
+    );
+
+    expect(fromSandbox.code).toBe("HOST_UNREACHABLE");
+    expect(abortedFromSandbox.code).toBe("HOST_UNREACHABLE");
+    expect(isLibraryOfflineError(fromSandbox)).toBe(true);
   });
 });
