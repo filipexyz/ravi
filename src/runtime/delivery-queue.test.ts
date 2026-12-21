@@ -834,6 +834,26 @@ describe("runtime delivery queue", () => {
     expect(session.currentTurnPendingIds).toBeUndefined();
   });
 
+  it.each([false, true])("isolates a cron from adjacent non-cron input on the same surface (bound: %s)", (bound) => {
+    const { source, _channelBackend } = channelPrompt("scheduled", "cron-turn");
+    const cron = createQueuedRuntimeUserMessage({
+      prompt: "scheduled",
+      source,
+      _cron: true,
+      _jobId: "job",
+      _cronRunId: "run",
+      ...(bound ? { _channelBackend } : {}),
+    });
+    const other = createQueuedRuntimeUserMessage({ prompt: "independent", source, _heartbeat: true });
+    for (const pendingMessages of [
+      [cron, other],
+      [other, cron],
+    ]) {
+      const session = makeStreamingSession({ pendingMessages });
+      expect(getDeliverableRuntimeMessages("dev", session)).toEqual([pendingMessages[0]]);
+    }
+  });
+
   it("keeps admitted cron runs separate and preserves their identity in continuations", () => {
     const first = createQueuedRuntimeUserMessage({ prompt: "first", _cron: true, _jobId: "job", _cronRunId: "run-1" });
     const second = createQueuedRuntimeUserMessage({

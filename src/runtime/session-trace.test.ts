@@ -6479,6 +6479,63 @@ describe("runtime session trace instrumentation", () => {
     });
   });
 
+  it("settles an interrupted cron once when the response after completed tools throws", async () => {
+    const { dbCreateCronJob } = await import("../cron/cron-db.js");
+    const { admitCronRun, getCronRun, pendingCronTerminals, settleCronRun } = await import("../cron/run-db.js");
+    const { CronRunner } = await import("../cron/runner.js");
+    updateSessionName(SESSION_KEY, SESSION_NAME);
+    const job = dbCreateCronJob({
+      name: "interrupted",
+      schedule: { type: "every", every: 60_000 },
+      message: "cron input",
+      agentId: AGENT_ID,
+    });
+    const runId = "interrupted-admission";
+    admitCronRun(runId, job, SESSION_NAME, Date.now());
+    const prompt = { prompt: job.message, source, _agentId: AGENT_ID, _cron: true, _jobId: job.id, _cronRunId: runId };
+    const active = createQueuedRuntimeUserMessage(prompt);
+    const successor = createQueuedRuntimeUserMessage({ prompt: "next", source, _agentId: AGENT_ID });
+    const streaming = makeStreamingSession({
+      agentMode: "active",
+      currentReplyTarget: source,
+      currentTurnProvenance: classifyTurnProvenance({ prompt }),
+      currentTurnPendingIds: [active.pendingId!],
+      pendingMessages: [active, successor],
+    });
+    seedAdapterTrace(streaming, "turn-cron-response-failure");
+    const failure = new Error("response transport unavailable");
+    natsEmitSpy?.mockImplementation(async (topic: string) => {
+      if (topic === `ravi.session.${SESSION_NAME}.response`) throw failure;
+    });
+    const runtime = makeRuntimeSession([
+      { type: "tool.started", toolUse: { id: "read", name: "Read", input: { path: "README.md" } } },
+      { type: "tool.completed", toolUseId: "read", toolName: "Read", content: "ok" },
+      { type: "turn.interrupted" },
+    ]);
+    const stash = new Map<string, RuntimeUserMessage[]>();
+    const events: Array<{ topic: string; data: Record<string, unknown> }> = [];
+    await expect(
+      runTraceLoop(streaming, runtime, {
+        stashedMessages: stash,
+        restartStashedSession: async () => {},
+        safeEmit: async (topic, data) => {
+          if (topic.endsWith(".runtime") && data.type === "turn.interrupted") events.push({ topic, data });
+        },
+      }),
+    ).rejects.toThrow(failure);
+    expect(stash.get(SESSION_NAME)?.map((item) => item.pendingId)).toEqual([successor.pendingId]);
+    expect(events).toHaveLength(1);
+    expect(events[0]!.data.turnReplayed).not.toBe(true);
+    expect(pendingCronTerminals()).toEqual([
+      expect.objectContaining({ runId, jobId: job.id, sessionName: SESSION_NAME, kind: "interrupted" }),
+    ]);
+    await new CronRunner().handleRuntimeEvent(events[0]!);
+    expect(getCronRun(runId)?.status).toBe("error");
+    expect(pendingCronTerminals()).toEqual([]);
+    expect(settleCronRun(runId, SESSION_NAME, { lastStatus: "ok" })).toBeNull();
+    expect(getCronRun(runId)?.status).toBe("error");
+  });
+
   it.each(["stream", "provider", "transport", "successor-only"] as const)(
     "settles an interrupted cron only when its own input will not continue (%s)",
     async (path) => {

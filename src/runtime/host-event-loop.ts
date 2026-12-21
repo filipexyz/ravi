@@ -3683,6 +3683,15 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
       );
       const directInterruptedRequest =
         event.type === "turn.interrupted" ? captureDirectInterruptedRequest(streaming) : undefined;
+      const emitDirectCronInterruption =
+        event.type === "turn.interrupted" && streaming.currentTurnProvenance?.cronRunId
+          ? (replayed: boolean) =>
+              emitHostRuntimeTerminal({
+                ...stripRuntimeRawEvent(event),
+                provider: runtimeSession.provider,
+                ...(replayed ? { turnReplayed: true } : {}),
+              })
+          : undefined;
       const directInterruptedWitness =
         directInterruptedRequest && streaming.currentCrashRecoveryTerminal?.status === "interrupted"
           ? {
@@ -3782,8 +3791,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
       try {
         // Cron consumes both this live event and its durable receipt. Wait for
         // the post-interruption queue decision before producing either one.
-        const deferCronInterrupt = event.type === "turn.interrupted" && streaming.currentTurnProvenance?.cronRunId;
-        if (event.type !== "turn.failed" && event.type !== "assistant.message" && !deferCronInterrupt) {
+        if (event.type !== "turn.failed" && event.type !== "assistant.message" && !emitDirectCronInterruption) {
           await emitRuntimeEvent({ ...stripRuntimeRawEvent(event), provider: runtimeSession.provider });
         }
 
@@ -3793,7 +3801,10 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
         }
       } catch (error) {
         // No continuation was accepted when physical diagnostics aborted this path.
-        if (directInterruptedRequest) await projectDirectInterruption();
+        if (directInterruptedRequest) {
+          if (emitDirectCronInterruption) await emitDirectCronInterruption(false);
+          await projectDirectInterruption();
+        }
         throw error;
       }
 
@@ -4805,16 +4816,11 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
           if (!retainsAcceptedRequest()) {
             await projectDirectInterruption(() => !retainsAcceptedRequest());
           }
-          if (streaming.currentTurnProvenance?.cronRunId) {
-            // No yield between the retention witness and generator notification.
-            void emitHostRuntimeTerminal({
-              ...stripRuntimeRawEvent(event),
-              provider: runtimeSession.provider,
-              ...(retainsAcceptedRequest() ? { turnReplayed: true } : {}),
-            });
-          }
+          // No yield between the retention witness and generator notification.
+          void emitDirectCronInterruption?.(retainsAcceptedRequest());
         } catch (error) {
-          // A failed diagnostic/response did not release this request for replay.
+          // Replay was never released. Record the terminal before another fallible projection.
+          if (emitDirectCronInterruption) await emitDirectCronInterruption(false);
           await projectDirectInterruption();
           throw error;
         }
