@@ -1,5 +1,6 @@
 # Cron / CHECKS
 
+- `src/runtime/session-trace.test.ts` checks terminal failure after tool use with 0, 1 and 3 successors. `src/cron/runner-thread.test.ts` checks 35/50/65-minute turns, scheduled admission, concurrent and late terminals, and replay-safe reconciliation after DB reopen.
 - Router migration MUST create `cron_runs` without replaying existing jobs and preserve pending run identity and admitted notification owner across job deletion and DB reopen (`src/router/router.test.ts`).
 
 ## Test State MUST Be Isolated

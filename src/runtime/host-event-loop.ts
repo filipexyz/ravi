@@ -1074,6 +1074,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
       streaming.currentCrashRecoveryAttemptId = undefined;
     }
     const terminal = {
+      attemptId: crashRecoveryAttemptId,
       status,
       completedAt,
       startedTool: terminalAttempt?.startedTool === true || streaming.currentTurnToolStarted === true,
@@ -2238,6 +2239,25 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
   const emitRuntimeEvent = async (event: Record<string, unknown>) => {
     if (event.type === "turn.complete" || event.type === "turn.failed" || event.type === "turn.interrupted") {
       streaming.runtimeTerminalSseEmitted = true;
+      // A physical failure can be hidden by a retry. Record only a logical
+      // terminal, before best-effort transport, against its winning attempt.
+      const terminal = streaming.currentCrashRecoveryTerminal;
+      if (
+        streaming.currentTurnProvenance?.cronRunId &&
+        terminal?.attemptId &&
+        streaming.currentTraceTurnId &&
+        event.turnReplayed !== true &&
+        event.type === runtimeTurnAttemptTerminalEventType(terminal.status)
+      ) {
+        recordTraceEvent({
+          turnId: streaming.currentTraceTurnId,
+          eventType: "cron.turn_terminal",
+          eventGroup: "turn",
+          status: event.type.slice(5),
+          timestamp: terminal.completedAt,
+          payloadJson: { attemptId: terminal.attemptId },
+        });
+      }
     }
     const augmented = {
       ...event,
@@ -5231,13 +5251,16 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
           modelBrokerRetryApproved &&
           streaming.currentRuntimeCredential?.credentialId &&
           mayRecoverCurrentTurn() &&
+          // The stash also contains queued successors. Their presence cannot
+          // justify suppressing this turn's failure or replaying partial input.
+          currentTurnReplaySafety.replayable &&
+          !streaming.currentTurnSuperseded &&
+          currentPendingIds.size > 0 &&
+          new Set(ownMessages.map((message) => message.pendingId)).size === currentPendingIds.size &&
           (!accountLimit ||
             (currentTurnReplaySafety.durableBinding === "terminal" &&
-              currentTurnReplaySafety.replayable &&
               !streaming.interrupted &&
-              !streaming.currentTurnSuperseded &&
               !!streaming.currentTraceTurnId &&
-              ownMessages.length > 0 &&
               beginQuotaEpisode(
                 {
                   sessionKey: session.sessionKey,

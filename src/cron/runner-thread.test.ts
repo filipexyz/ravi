@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { getOrCreateSession, getSession, resolveSession } from "../router/sessions.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 
@@ -260,6 +260,117 @@ describe("cron thread mode", () => {
     expect(run.parentSessionKey).toBe("agent:test-agent:main");
     expect(getSession(run.parentSessionKey)?.agentId).toBe("test-agent");
   });
+
+  it.each([35, 50, 65])("frees the scheduled slot on the terminal minute after %i minutes", async (minutes) => {
+    const start = Date.now();
+    const clock = spyOn(Date, "now").mockReturnValue(start);
+    try {
+      createParent();
+      const job = createThreadJob();
+      const runner = new CronRunner();
+      await runner.triggerJob(job.id);
+      const first = runDispatch(job.id);
+      const finished = start + minutes * 60_000;
+      clock.mockReturnValue(finished - 1);
+      await runner.handleRuntimeEvent({
+        topic: `ravi.session.${first.sessionName}.runtime`,
+        data: { type: "turn.complete", _turnProvenance: { origin: "background" } },
+      });
+      await endTurn(runner, job.id, "turn.failed", { turnReplayed: true });
+      await runner["executeJob"](dbGetCronJob(job.id)!, true);
+      expect(runDispatch(job.id).runId).toBe(first.runId);
+      expect(getCronRun(first.runId)?.status).toBe("pending");
+
+      clock.mockReturnValue(finished);
+      await Promise.all([endTurn(runner, job.id, "turn.complete"), endTurn(new CronRunner(), job.id, "turn.failed")]);
+      expect(getCronRun(first.runId)).toMatchObject({ status: "ok", finished_at: finished });
+      expect(getChildRun(first.runId)).toMatchObject({ status: "closed", closedAt: finished });
+      expect(dbGetCronJob(job.id)?.lastDurationMs).toBe(minutes * 60_000);
+      expect(parentReturns()).toHaveLength(0);
+
+      clock.mockReturnValue(finished + 60_000);
+      await runner["executeJob"](dbGetCronJob(job.id)!, true);
+      const next = runDispatch(job.id);
+      expect(next.runId).not.toBe(first.runId);
+      await runner.handleRuntimeEvent({
+        topic: `ravi.session.${first.sessionName}.runtime`,
+        data: { type: "turn.interrupted", _turnProvenance: { automationId: `cron:${job.id}`, cronRunId: first.runId } },
+      });
+      expect(getCronRun(next.runId)?.status).toBe("pending");
+      expect(getCronRun(first.runId)?.status).toBe("ok");
+      await Promise.all([endTurn(runner, job.id, "turn.failed"), endTurn(new CronRunner(), job.id, "turn.failed")]);
+      expect(getCronRun(next.runId)).toMatchObject({ status: "error", finished_at: finished + 60_000 });
+      expect(getChildRun(next.runId)?.status).toBe("closed");
+      expect(parentReturns()).toHaveLength(1);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it.each(["complete", "failed", "interrupted"] as const)(
+    "recovers only a matching logical terminal after DB reopen (%s)",
+    async (status) => {
+      const { createRuntimeBootEpoch, createRuntimeTurnAttempt, terminalizeRuntimeTurnAttempt } = await import(
+        "../runtime/crash-recovery-store.js"
+      );
+      const { recordRuntimeTraceEventOrThrow } = await import("../session-trace/runtime-trace.js");
+      const { pendingCronTerminals } = await import("./run-db.js");
+      const { closeRouterDb } = await import("../router/router-db.js");
+      createParent();
+      const job = createThreadJob();
+      await new CronRunner().triggerJob(job.id);
+      const { runId, sessionName } = runDispatch(job.id);
+      const sessionKey = getChildRun(runId)!.childSessionKey;
+      const startedAt = getCronRun(runId)!.admitted_at;
+      const leaseExpiresAt = startedAt + 60_000;
+      const { bootEpoch } = createRuntimeBootEpoch({ startedAt, leaseExpiresAt, instanceId: "fixture", pid: 1 });
+      const identity = { sessionName, sessionKey, runId: "runtime-run", turnId: "physical", agentId: "test-agent" };
+      const { attemptId } = createRuntimeTurnAttempt({
+        ...identity,
+        bootEpoch,
+        startedAt,
+        leaseExpiresAt,
+        provider: "fixture",
+        model: "fixture",
+        checkpoint: { cursor: 1 },
+        deliveryBarrier: "after_tool",
+        originKind: "cron",
+        turnProvenance: { origin: "cron", automationId: `cron:${job.id}`, cronRunId: runId },
+      });
+      terminalizeRuntimeTurnAttempt({ attemptId, status, completedAt: startedAt });
+      const receipt = {
+        ...identity,
+        timestamp: startedAt,
+        status,
+        eventType: "cron.turn_terminal",
+        eventGroup: "turn",
+        payloadJson: { attemptId },
+      };
+      recordRuntimeTraceEventOrThrow({ ...receipt, turnId: "other" });
+      recordRuntimeTraceEventOrThrow({ ...receipt, payloadJson: { attemptId: "other" } });
+      recordRuntimeTraceEventOrThrow({ ...receipt, status: status === "complete" ? "failed" : "complete" });
+      expect(pendingCronTerminals()).toEqual([]);
+      recordRuntimeTraceEventOrThrow(receipt);
+      recordRuntimeTraceEventOrThrow(receipt);
+      closeRouterDb();
+      const restarted = new CronRunner();
+      await restarted.start();
+      try {
+        await restarted["childRunReconcile"];
+        await restarted["reconcileTurnOutcomes"]();
+        expect(getCronRun(runId)).toMatchObject({
+          status: status === "complete" ? "ok" : "error",
+          finished_at: startedAt,
+        });
+        expect(getChildRun(runId)?.status).toBe("closed");
+        expect(pendingCronTerminals()).toEqual([]);
+        expect(parentReturns()).toHaveLength(status === "complete" ? 0 : 1);
+        expect(publishCalls.filter((call) => call.payload._jobId === job.id)).toHaveLength(1);
+      } finally {
+        await restarted.stop();
+      }
+    },
+  );
 
   it("skips a scheduled run while the previous one is open; a manual run still goes", async () => {
     createParent();
