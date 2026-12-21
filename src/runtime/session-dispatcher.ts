@@ -160,6 +160,7 @@ import {
 import { planRuntimeModelBrokerRoute, type RuntimeModelBrokerPlan } from "./model-broker-planning.js";
 import type { RuntimeProviderId } from "./types.js";
 import type { RuntimeSafeEmit } from "./host-event-loop.js";
+import { ownsWaitingDebounce } from "./debounce-store.js";
 import { markRuntimeLiveIdle, updateRuntimeLiveState } from "./live-state.js";
 import {
   PROVIDER_TRANSPORT_FAILURE_REASON,
@@ -1423,6 +1424,10 @@ export class RuntimeSessionDispatcher {
       return;
     }
 
+    this.detachStaleDebounce(sessionName);
+    if (defer && liveSessionKey && targetSession && targetSession.sessionKey !== liveSessionKey)
+      throw new Error("Live runtime belongs to another session");
+
     if (prompt._skipTurn) {
       const input = prompt[bootstrapBinding];
       if (input) {
@@ -1460,10 +1465,23 @@ export class RuntimeSessionDispatcher {
     await this.handlePromptImmediate(sessionName, prompt);
   }
 
+  private detachStaleDebounce(name: string): void {
+    const pending = this.debounceStates.get(name);
+    if (!pending) return;
+    const first = pending.deliveries.values().next().value;
+    if (!first || ownsWaitingDebounce(first.receipt, name)) return;
+    clearTimeout(pending.timer);
+    this.debounceStates.delete(name);
+    for (const [prompt, delivery] of pending.deliveries) {
+      void delivery.reject(new Error("Debounce target changed"), prompt);
+    }
+  }
+
   stopPausedWork(keys: string[]): void {
     for (const key of keys) {
       if (!hasPausedWork(key)) continue;
       const name = getSession(key)?.name ?? key;
+      this.detachStaleDebounce(name);
       const debounce = this.debounceStates.get(name);
       if (debounce) {
         debounce.messages = debounce.messages.filter((prompt) => {
@@ -3953,7 +3971,7 @@ export class RuntimeSessionDispatcher {
       // holds, without extending its window.
       const joined = appendSkipTurnText(lastDebounced, prompt);
       const delivery = debounce.deliveries.get(lastDebounced);
-      if (delivery && prompt._workReceipt) delivery.attachNote(prompt._workReceipt, joined);
+      delivery?.attachNote(prompt._workReceipt, joined);
       debounce.messages[debounce.messages.length - 1] = joined;
       if (delivery) {
         debounce.deliveries.delete(lastDebounced);

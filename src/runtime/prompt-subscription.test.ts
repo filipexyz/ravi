@@ -758,6 +758,43 @@ describe("RuntimePromptSubscription", () => {
     },
   );
 
+  it("reaches release 101 behind a full page of capacity refusals", async () => {
+    const key = "agent:main:backlog";
+    getOrCreateSession(key, "main", "/tmp", { name: "backlog" });
+    const pause = applyWorkControl(key, "owner", "stop-101", "!pause");
+    for (let i = 0; i <= 100; i++) {
+      expect(holdPausedInput(key, { prompt: String(i) }, { admitted: true })).toBeTrue();
+    }
+    applyWorkControl(key, "owner", "release-101", `!resume ${pause.id}`);
+    const accepted: string[] = [];
+    let full = true;
+    const sub = subscriptionForLease(
+      () => true,
+      async (_, prompt) => {
+        if (full && prompt.prompt !== "100")
+          throw new RuntimeStartCapacityError({
+            lane: "background",
+            reason: "interactive_reserved_capacity",
+            active: 1,
+            reserved: 0,
+            max: 2,
+            backgroundLimit: 1,
+            queuePosition: null,
+            occupants: [],
+            largestConsumer: null,
+          });
+        accepted.push(prompt.prompt);
+      },
+    );
+    await sub["drainReleased"]();
+    expect(accepted).toEqual([]);
+    await sub["drainReleased"]();
+    expect(accepted).toEqual(["100"]);
+    full = false;
+    await sub["drainReleased"]();
+    expect(accepted).toEqual(["100", ...Array.from({ length: 100 }, (_, i) => String(i))]);
+  });
+
   it("rechecks ownership after the shared dispatch timer before claiming release nine", async () => {
     const clock = leaseClock();
     const accepted: string[] = [];

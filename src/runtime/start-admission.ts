@@ -31,7 +31,7 @@ export interface RuntimeStartCapacitySnapshot {
   largestConsumer: { agentId: string; slots: number } | null;
 }
 
-/** Rejection before provider handoff: the transport must retain the original delivery. */
+/** Broker planning failed before handoff, so a buffered delivery can return to waiting. */
 export class RuntimePlanningFailure extends Error {
   constructor(cause: unknown) {
     super(cause instanceof Error ? cause.message : "Runtime planning failed", { cause });
@@ -39,6 +39,7 @@ export class RuntimePlanningFailure extends Error {
   }
 }
 
+/** Rejection before provider handoff: the transport must retain the original delivery. */
 export class RuntimeStartCapacityError extends Error {
   readonly code = "RUNTIME_START_CAPACITY";
   constructor(readonly capacity: RuntimeStartCapacitySnapshot) {

@@ -404,6 +404,7 @@ export async function drainReleasedWork(
     busy(name: string): boolean;
     beforeNext(): Promise<void>;
     canClaim(name: string): boolean;
+    cursor?: { position: number; id: number };
   },
 ): Promise<void> {
   const db = getDb();
@@ -414,19 +415,30 @@ export async function drainReleasedWork(
     FROM work_pause_inputs i LEFT JOIN work_pauses p ON p.id=i.pause_id
     JOIN sessions s ON s.session_key=i.session_key AND s.created_at=i.session_created_at
     WHERE (i.pause_id IS NULL OR p.ended IS NOT NULL) AND i.state='waiting'
-  ) SELECT id,name FROM ranked ORDER BY position,id`);
+  ) SELECT id,name,position FROM ranked ORDER BY position,id`);
   const load = db.query("SELECT receipt,session_key,payload,admitted FROM work_pause_inputs WHERE rowid=?");
   const selected: { row: HeldInput; prompt: RuntimeLaunchPrompt }[] = [];
   // Finish the read before scheduling any writes. Stream past paused inputs
   // without sorting the same backlog again for each page.
-  for (const { id, name } of ranked.iterate() as Iterable<{ id: number; name: string }>) {
+  // A full page of repeat refusals must not hide the next eligible turn forever.
+  // This cursor is only a scheduling hint. Ownership always comes from SQLite.
+  const cursor = lane?.cursor;
+  let last = { position: 0, id: 0 };
+  for (const { id, name, position } of ranked.iterate() as Iterable<{ id: number; name: string; position: number }>) {
+    if (cursor && (position < cursor.position || (position === cursor.position && id <= cursor.id))) continue;
     if (lane?.busy(name)) continue;
     const row = { ...(load.get(id) as Omit<HeldInput, "name">), name };
     const prompt = JSON.parse(row.payload) as RuntimeLaunchPrompt;
     if (blockingPause(row.session_key, prompt)) continue;
     selected.push({ row, prompt });
+    last = { position, id };
     if (selected.length === 100) break;
   }
+  if (cursor && !selected.length && cursor.position) {
+    Object.assign(cursor, { position: 0, id: 0 });
+    return drainReleasedWork(run, lane);
+  }
+  let refusals = 0;
   let stopped = false;
   const lostClaim = new Error("Released work lost ownership during claim");
   const batches = new Map<string, (() => Promise<void>)[]>();
@@ -469,6 +481,7 @@ export async function drainReleasedWork(
         await run(name, prompt, !!row.admitted, row.session_key);
       } catch (error) {
         if (!(error instanceof RuntimeStartCapacityError)) throw error;
+        refusals++;
         db.query("UPDATE work_pause_inputs SET state='waiting' WHERE receipt=? AND state='claimed'").run(row.receipt);
         return;
       }
@@ -495,4 +508,6 @@ export async function drainReleasedWork(
       }),
     ),
   );
+  if (cursor && selected.length === 100 && refusals === selected.length) Object.assign(cursor, last);
+  else if (cursor && selected.length) Object.assign(cursor, { position: 0, id: 0 });
 }

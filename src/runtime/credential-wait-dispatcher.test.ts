@@ -12,7 +12,9 @@ import { createApprovalRequest } from "../approval/store.js";
 import { SessionPromptPublishTimeoutError } from "../omni/session-stream.js";
 import * as modelBrokerPlanning from "./model-broker-planning.js";
 import { RuntimePromptSubscription } from "./prompt-subscription.js";
-import { releaseDebounce } from "./debounce-store.js";
+import * as traceEvents from "../session-trace/runtime-trace.js";
+import * as liveState from "./live-state.js";
+import { markDebounceAttempt, pruneDebounceReceipts, releaseDebounce, stageDebounce } from "./debounce-store.js";
 import { applyWorkControl } from "./work-pause.js";
 import { buildChannelTurnOrigin, buildSessionRelayTurnOrigin } from "./turn-origin.js";
 import { createRuntimeBootEpoch, createRuntimeTurnAttempt, getRuntimeTurnAttempt } from "./crash-recovery-store.js";
@@ -73,7 +75,12 @@ import {
   trackFailureRecovery,
   settleFailureRecovery,
 } from "./failure-notice.js";
-import { getOrCreateSession, updateSessionRuntimeProviderOverride } from "../router/sessions.js";
+import {
+  deleteSession,
+  getOrCreateSession,
+  renameSessionName,
+  updateSessionRuntimeProviderOverride,
+} from "../router/sessions.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import * as hooks from "../apps/hooks/prompt-preamble.js";
 import { RuntimeCrashRecoveryCoordinator } from "./crash-recovery.js";
@@ -3672,6 +3679,55 @@ async function deliveredText({
 }
 
 describe("recovery admission under contention", () => {
+  it("keeps a paused input accepted even if its journal fails", async () => {
+    const dispatcher = dispatcherForRecovery();
+    const journal = mock(() => {
+      throw new Error("journal unavailable");
+    });
+    const control = mock(() => {});
+    const session = { sessionKey: SESSION_KEY, queryHandle: { control } } as unknown as RuntimeHostStreamingSession;
+    try {
+      applyWorkControl(SESSION_KEY, "owner", "hold", "!pause");
+      expect(
+        await dispatcher["tryNativeRuntimeSteer"](
+          "main",
+          session,
+          { prompt: "held" },
+          "after_tool",
+          SESSION_KEY,
+          journal,
+        ),
+      ).toBe("accepted");
+      expect(journal).toHaveBeenCalledTimes(1);
+      expect(control).not.toHaveBeenCalled();
+      expect(getDb().query("SELECT state FROM work_pause_inputs").all()).toEqual([{ state: "waiting" }]);
+    } finally {
+      dispatcher.shutdownAll();
+    }
+  });
+
+  it("erases uncertain text at 24 hours without making the receipt replayable", () => {
+    stageDebounce(SESSION_KEY, "waiting", { prompt: "pending" });
+    stageDebounce(SESSION_KEY, "unknown", { prompt: "private" });
+    markDebounceAttempt(["unknown"], true, "main");
+    const now = Date.now();
+    getDb().query("UPDATE runtime_debounce_inputs SET updated_at=?").run(now);
+    const clock = spyOn(Date, "now").mockReturnValue(now + 86_400_000 - 1);
+    try {
+      pruneDebounceReceipts();
+      expect(getDb().query("SELECT COUNT(payload) AS n FROM runtime_debounce_inputs").get()).toEqual({ n: 2 });
+      clock.mockReturnValue(now + 86_400_000);
+      pruneDebounceReceipts();
+      releaseDebounce();
+      expect(getDb().query("SELECT receipt,state,payload FROM runtime_debounce_inputs").all()).toEqual([
+        { receipt: "unknown", state: "attempting", payload: null },
+      ]);
+      expect(getDb().query("SELECT receipt FROM work_pause_inputs").all()).toEqual([{ receipt: "waiting" }]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it("recovers a real broker planning rejection exactly once after debounce", async () => {
     const dispatcher = dispatcherForRecovery();
     const launch = spyOn(dispatcher, "startStreamingSession").mockResolvedValue();
@@ -3864,12 +3920,20 @@ describe("recovery admission under contention", () => {
     "planning failure",
     "uncertain",
     "inbox failure",
+    "transfer timer",
+    "released note",
+    "overlapping boot",
+    "timer before boot",
+    "renamed before flush",
+    "reused name",
+    "missing session",
     "capacity",
     "pause",
     "retry pause",
     "lane",
   ] as const) {
     it(`keeps the original and its appended note exactly once across debounce — ${mode}`, async () => {
+      const failTransfer = mode === "inbox failure" || mode === "transfer timer";
       const name = "main";
       const source = { ...SOURCE, contactId: "same", actorType: "contact" as const };
       const dispatcher = dispatcherForRecovery();
@@ -3888,13 +3952,14 @@ describe("recovery admission under contention", () => {
         info: { streamSequence: i + 1, timestampNanos: sent * 1_000_000 },
       }));
       const delivered: string[] = [];
+      const recoveredNames: string[] = [];
       let pause: string | undefined;
       let attempts = 0;
       const immediate = spyOn(dispatcher, "handlePromptImmediate").mockImplementation(async (_, prompt) => {
         attempts++;
         if (mode === "planning failure") throw new RuntimePlanningFailure(new Error("planning before registration"));
         if (mode === "uncertain") throw new Error("unknown handoff");
-        if (mode === "capacity" || mode === "retry pause" || mode === "inbox failure") {
+        if (mode === "capacity" || mode === "retry pause" || failTransfer) {
           if (mode === "retry pause" && attempts === 1)
             setTimeout(() => {
               pause = applyWorkControl(SESSION_KEY, "owner", "pause", "!pause").id;
@@ -3919,9 +3984,11 @@ describe("recovery admission under contention", () => {
           canAcceptPrompt: () => true,
           getStreamingSessionCount: () => 1,
           markConsumerReady: () => {},
+          retainedStartResumeIntervalMs: 5,
           startCapacityRetryDelaysMs: mode === "retry pause" ? [15, 15] : [1, 1],
           handlePrompt: async (session, prompt, receipt, supplement, defer) => {
             if (restarted) {
+              recoveredNames.push(session);
               delivered.push(prompt.prompt);
               return;
             }
@@ -3934,8 +4001,43 @@ describe("recovery admission under contention", () => {
         await sub["sessionDispatchTails"].get(name);
       };
       try {
-        await send(live, 0);
-        await send(live, 1);
+        if (mode === "missing session") {
+          expect(deleteSession(SESSION_KEY)).toBeTrue();
+          await send(live, 0);
+          expect(receipts[0]!.nak).toHaveBeenCalledTimes(1);
+          expect(receipts[0]!.ack).not.toHaveBeenCalled();
+          expect(dispatcher.debounceStates.size).toBe(0);
+          expect(immediate).not.toHaveBeenCalled();
+          return;
+        }
+        if (mode === "reused name") {
+          await send(live, 0);
+          renameSessionName(SESSION_KEY, "original");
+          const replacement = "agent:main:replacement";
+          getOrCreateSession(replacement, "main", stateDir!, { name });
+          dispatcher.streamingSessions.set(name, { sessionKey: replacement } as RuntimeHostStreamingSession);
+          await send(live, 2);
+          await dispatcher.flushDebounce(name);
+          expect(delivered).toEqual(["later"]);
+          const next = subscription(true);
+          await next["drainReleased"]();
+          expect(delivered).toEqual(["later", "carrier"]);
+          expect(recoveredNames).toEqual(["original"]);
+          expect(getDb().query("SELECT session_key,state FROM work_pause_inputs").all()).toEqual([
+            { session_key: SESSION_KEY, state: "accepted" },
+          ]);
+          return;
+        }
+        if (mode === "released note") {
+          const held = applyWorkControl(SESSION_KEY, "owner", "pause-note", "!pause");
+          await send(live, 1);
+          applyWorkControl(SESSION_KEY, "owner", "resume-note", `!resume ${held.id}`);
+          await send(live, 0);
+          await live["drainReleased"]();
+        } else {
+          await send(live, 0);
+          await send(live, 1);
+        }
         expect(receipts[0]!.ack).not.toHaveBeenCalled();
         expect(receipts[1]!.ack).toHaveBeenCalledTimes(1);
         const rows = () =>
@@ -3943,6 +4045,42 @@ describe("recovery admission under contention", () => {
             payload: string;
           }[];
         expect(rows().map((r) => JSON.parse(r.payload).prompt)).toEqual(["carrier\n\nnote"]);
+        if (mode === "renamed before flush") {
+          renameSessionName(SESSION_KEY, "moved");
+          getOrCreateSession("agent:main:other", "main", stateDir!, { name });
+          await dispatcher.flushDebounce(name);
+          expect(immediate).not.toHaveBeenCalled();
+          const next = subscription(true);
+          await next["drainReleased"]();
+          expect(delivered).toEqual(["carrier\n\nnote"]);
+          expect(recoveredNames).toEqual(["moved"]);
+          return;
+        }
+        if (mode === "timer before boot") {
+          immediate.mockImplementationOnce(async (_, prompt) => {
+            releaseDebounce();
+            expect(getDb().query("SELECT state FROM work_pause_inputs").all()).toEqual([]);
+            delivered.push(prompt.prompt);
+          });
+          await dispatcher.flushDebounce(name);
+          await subscription(true)["drainReleased"]();
+          expect(delivered).toEqual(["carrier\n\nnote"]);
+          expect(receipts[0]!.ack).toHaveBeenCalledTimes(1);
+          return;
+        }
+        if (mode === "released note" || mode === "overlapping boot") {
+          // A second host takes the waiting row before the original timer fires.
+          const next = subscription(true);
+          releaseDebounce();
+          await dispatcher.flushDebounce(name);
+          expect(immediate).not.toHaveBeenCalled();
+          await next["drainReleased"]();
+          await send(next, 0);
+          await send(next, 1);
+          await next["drainReleased"]();
+          expect(delivered).toEqual(["carrier\n\nnote"]);
+          return;
+        }
         if (mode === "lane") {
           let unblock!: () => void;
           const wait = new Promise<void>((resolve) => {
@@ -3993,15 +4131,37 @@ describe("recovery admission under contention", () => {
           expect(dispatcher.debounceStates.has(name)).toBe(false);
           expect(receipts[0]!.ack).toHaveBeenCalledTimes(1);
         } else {
-          if (mode === "inbox failure")
+          if (failTransfer)
             getDb().exec(
               "CREATE TRIGGER refuse_inbox BEFORE INSERT ON inbox_items BEGIN SELECT RAISE(ABORT,'synthetic refusal'); END",
             );
           await dispatcher.flushDebounce(name);
-          if (mode === "inbox failure") {
+          if (failTransfer) {
             expect(receipts[0]!.nak).toHaveBeenCalledTimes(1);
             getDb().exec("DROP TRIGGER refuse_inbox");
-            await send(live, 0);
+            if (mode === "transfer timer") {
+              expect(rows()).toHaveLength(1);
+              // Observe the real timer before it drains the release queue. No transport redelivery.
+              live.active = true;
+              const resumed = spyOn(live, "resumeRetainedStarts").mockResolvedValue([]);
+              const drain = spyOn(
+                live as unknown as { drainReleased(): Promise<void> },
+                "drainReleased",
+              ).mockResolvedValue();
+              try {
+                live.startHealthCheck();
+                for (let i = 0; i < 100 && !drain.mock.calls.length; i++) {
+                  await new Promise((resolve) => setTimeout(resolve, 5));
+                }
+                expect(drain).toHaveBeenCalled();
+                expect(getDb().query("SELECT state FROM work_pause_inputs").all()).toEqual([{ state: "waiting" }]);
+              } finally {
+                live.stopHealthCheck();
+                live.active = false;
+                drain.mockRestore();
+                resumed.mockRestore();
+              }
+            } else await send(live, 0);
             expect(rows()).toHaveLength(0);
           }
           if (mode === "uncertain") {
@@ -4070,6 +4230,8 @@ describe("recovery admission under contention", () => {
     "accepted",
     "accepted history failure",
     "accepted buffered history failure",
+    "accepted trace failure",
+    "accepted live state failure",
     "identity",
     "idle neighbor",
     "notes direct",
@@ -4182,10 +4344,25 @@ describe("recovery admission under contention", () => {
       };
       const dispatch = () => dispatcher.handlePromptImmediate(name, incoming);
       try {
-        if (scenario.endsWith("history failure")) {
-          const journal = spyOn(historyStore, "saveMessage").mockImplementation(() => {
-            throw new Error("synthetic journal error");
+        if (scenario.startsWith("accepted ") && scenario.endsWith("failure")) {
+          const fail = mock((): never => {
+            throw new Error("synthetic post-acceptance error");
           });
+          const historyFailure = scenario.endsWith("history failure");
+          if (historyFailure) spyOn(historyStore, "saveMessage").mockImplementation(fail);
+          else if (scenario === "accepted trace failure") {
+            const record = traceEvents.recordRuntimeTraceEvent;
+            spyOn(traceEvents, "recordRuntimeTraceEvent").mockImplementation((event) => {
+              if (event.eventType === "dispatch.native_steer" && event.status === "accepted") return fail();
+              return record(event);
+            });
+          } else {
+            const update = liveState.updateRuntimeLiveState;
+            spyOn(liveState, "updateRuntimeLiveState").mockImplementation((session, patch) => {
+              if (patch.summary === "runtime control accepted") return fail();
+              return update(session, patch);
+            });
+          }
           const buffered = scenario.includes("buffered");
           configStore.getConfig().agents.main!.debounceMs = buffered ? 60000 : 0;
           const subscription = new RuntimePromptSubscription({
@@ -4205,14 +4382,14 @@ describe("recovery admission under contention", () => {
           subscription["schedulePromptDispatch"](name, incoming, receipt as never);
           await subscription["sessionDispatchTails"].get(name);
           if (buffered) await dispatcher.flushDebounce(name);
-          expect(journal).toHaveBeenCalledTimes(1);
+          expect(fail).toHaveBeenCalledTimes(1);
           expect(receipt.ack).toHaveBeenCalledTimes(1);
           expect(receipt.nak).not.toHaveBeenCalled();
           releaseDebounce();
           await subscription["drainReleased"]();
           expect(control).toHaveBeenCalledTimes(1);
           expect(build).not.toHaveBeenCalled();
-          expect(historyAtControlEvent).toEqual([0]);
+          expect(historyAtControlEvent).toEqual([historyFailure ? 0 : 1]);
           return;
         }
         if (scenario === "accepted") {

@@ -67,7 +67,7 @@ const START_CAPACITY_RETRY_DELAYS_MS = [1_000, 5_000] as const;
 /** A live delivery stays with the subscription until its debounce batch settles. */
 export interface DeferredPromptDelivery {
   receipt: string;
-  attachNote(receipt: string, joined: RuntimeLaunchPrompt): void;
+  attachNote(receipt: string | undefined, joined: RuntimeLaunchPrompt): void;
   inLane(work: () => Promise<void>): Promise<void>;
   admit(prompt: RuntimeLaunchPrompt, run: () => Promise<void>, receipts: string[]): Promise<void>;
   accept(): void;
@@ -115,6 +115,7 @@ export class RuntimePromptSubscription {
   private readonly awaitingDispatch = new Map<JsMsg, (() => Promise<void>) | null>();
   private fenceFlush: Promise<void> | undefined;
   private readonly failedTransfers = new Set<string>();
+  private readonly releaseCursor = { position: 0, id: 0 };
   private readonly scheduledReleaseLanes = new Set<string>();
   private readonly sessionDispatchTails = new Map<string, Promise<void>>();
 
@@ -342,6 +343,7 @@ export class RuntimePromptSubscription {
         else await this.admitAndRun(name, prompt, run);
       },
       {
+        cursor: this.releaseCursor,
         busy: (name) => this.scheduledReleaseLanes.has(name),
         beforeNext: () => this.waitForDispatchTurn(),
         inLane: async (name, work) => {
@@ -519,14 +521,18 @@ export class RuntimePromptSubscription {
     if (intervalMs <= 0 || this.resumeTimer) return;
     this.resumeTimer = setInterval(() => {
       if (!this.options.isRunning() || !this.active) return;
-      try {
-        for (const receipt of this.failedTransfers) {
+      for (const receipt of this.failedTransfers) {
+        try {
           releaseDebounce(receipt);
           this.failedTransfers.delete(receipt);
+        } catch (error) {
+          log.warn("Could not release deferred prompt after failed transfer", { error });
         }
+      }
+      try {
         pruneDebounceReceipts();
       } catch (error) {
-        log.warn("Could not prune settled debounce receipts", { error });
+        log.warn("Could not prune debounce receipts", { error });
       }
       void this.drainReleased();
       void this.resumeRetainedStarts().catch((error) => log.warn("Retained start resume pass failed", { error }));
@@ -644,7 +650,7 @@ export class RuntimePromptSubscription {
   ): Promise<void> {
     const hold = () => {
       const transfer = () => holdPausedInput(sessionKeyForWork(sessionName), prompt, { admitted: true, receipt });
-      return batchReceipts ? holdDebounceBatch(batchReceipts, transfer) : transfer();
+      return batchReceipts ? holdDebounceBatch(batchReceipts, sessionName, transfer) : transfer();
     };
     const delays = this.options.startCapacityRetryDelaysMs ?? START_CAPACITY_RETRY_DELAYS_MS;
     for (let attempt = 0; ; attempt++) {
@@ -848,7 +854,7 @@ export class RuntimePromptSubscription {
         const progress = this.renewAck(sessionName, msg);
         return {
           receipt: key,
-          attachNote: (note, joined) => attachDebounceNote(key, note, joined),
+          attachNote: (note, joined) => attachDebounceNote(key, sessionName, note, joined),
           inLane: (work) => this.runInSessionLane(sessionName, work),
           admit: (batch, run, receipts) =>
             this.handlePromptWithCapacityRetry(
@@ -859,12 +865,12 @@ export class RuntimePromptSubscription {
               async () => {
                 if (!this.options.isRunning() || !this.options.canAcceptPrompt(sessionName))
                   throw new Error("Debounce lost runtime ownership");
-                markDebounceAttempt(receipts, true);
+                markDebounceAttempt(receipts, true, sessionName);
                 try {
                   await run();
                 } catch (error) {
                   if (error instanceof RuntimeStartCapacityError || error instanceof RuntimePlanningFailure)
-                    markDebounceAttempt(receipts, false);
+                    markDebounceAttempt(receipts, false, sessionName);
                   throw error;
                 }
               },

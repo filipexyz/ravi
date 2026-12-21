@@ -8,6 +8,15 @@ export function debounceRecorded(receipt: string): boolean {
   return !!getDb().query("SELECT 1 FROM runtime_debounce_inputs WHERE receipt=?").get(receipt);
 }
 
+// A timer is addressed by a reusable name. Only the original session generation owns its text.
+export function ownsWaitingDebounce(receipt: string, name: string): boolean {
+  return !!getDb()
+    .query(`SELECT 1 FROM runtime_debounce_inputs d
+    JOIN sessions s ON s.session_key=d.session_key AND s.created_at=d.session_created_at
+    WHERE d.receipt=? AND d.state='waiting' AND coalesce(s.name,s.session_key)=?`)
+    .get(receipt, name);
+}
+
 export function stageDebounce(sessionKey: string, receipt: string, prompt: RuntimeLaunchPrompt): void {
   const changed = getDb()
     .query(`INSERT INTO runtime_debounce_inputs
@@ -19,14 +28,22 @@ export function stageDebounce(sessionKey: string, receipt: string, prompt: Runti
 
 // The note never becomes a separate turn. Its receipt and the revised
 // carrier commit together, before the note can be acknowledged.
-export function attachDebounceNote(carrier: string, note: string, joined: RuntimeLaunchPrompt): void {
+export function attachDebounceNote(
+  carrier: string,
+  name: string,
+  note: string | undefined,
+  joined: RuntimeLaunchPrompt,
+): void {
   const db = getDb();
   db.transaction(() => {
+    if (!ownsWaitingDebounce(carrier, name)) throw new Error("Debounce target changed");
     const changed = db
       .query(`UPDATE runtime_debounce_inputs SET payload=?,updated_at=?
       WHERE receipt=? AND state='waiting'`)
       .run(JSON.stringify({ ...joined, _workReceipt: undefined }), Date.now(), carrier).changes;
     if (!changed) throw new Error("Debounce carrier no longer waiting");
+    // A note replayed from pause already has a durable receipt in the release queue.
+    if (!note) return;
     db.query(`INSERT INTO runtime_debounce_inputs(receipt,session_key,session_created_at,state,updated_at)
       SELECT ?,session_key,session_created_at,'settled',? FROM runtime_debounce_inputs WHERE receipt=?`).run(
       note,
@@ -36,11 +53,12 @@ export function attachDebounceNote(carrier: string, note: string, joined: Runtim
   }).immediate();
 }
 
-export function markDebounceAttempt(receipts: string[], starting: boolean): void {
+export function markDebounceAttempt(receipts: string[], starting: boolean, name: string): void {
   const db = getDb();
   db.transaction(() => {
     const update = db.query(`UPDATE runtime_debounce_inputs SET state=?,updated_at=? WHERE receipt=? AND state=?`);
     for (const receipt of receipts) {
+      if (starting && !ownsWaitingDebounce(receipt, name)) throw new Error("Debounce target changed");
       if (
         !update.run(starting ? "attempting" : "waiting", Date.now(), receipt, starting ? "waiting" : "attempting")
           .changes
@@ -58,9 +76,10 @@ export function settleDebounce(receipt: string): void {
 
 // If a pause takes the combined envelope during backoff, the release
 // queue and all original receipts must change ownership together.
-export function holdDebounceBatch(receipts: string[], transfer: () => boolean): boolean {
+export function holdDebounceBatch(receipts: string[], name: string, transfer: () => boolean): boolean {
   return getDb()
     .transaction(() => {
+      if (!receipts.every((receipt) => ownsWaitingDebounce(receipt, name))) throw new Error("Debounce target changed");
       if (!transfer()) return false;
       for (const receipt of receipts) settleDebounce(receipt);
       return true;
@@ -87,6 +106,12 @@ export function releaseDebounce(receipt?: string): void {
 }
 
 export function pruneDebounceReceipts(): void {
+  // Ambiguous handoffs must never replay. Retain their fence without user text.
+  getDb()
+    .query(
+      "UPDATE runtime_debounce_inputs SET payload=NULL WHERE state='attempting' AND payload IS NOT NULL AND updated_at<=?",
+    )
+    .run(Date.now() - 24 * 60 * 60_000);
   // Keep empty receipts for longer than both stream retention and ack_wait.
   getDb()
     .query("DELETE FROM runtime_debounce_inputs WHERE state='settled' AND updated_at<?")
