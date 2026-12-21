@@ -40,7 +40,7 @@ jobs:
           find "$PROOF_HOME" .ravi/task-profiles -type f | sort
       - name: task-doc.test.ts at the base (no snapshot) must fail on the conflicting profile
         run: |
-          set -uo pipefail
+          set +e; set -u -o pipefail
           git checkout 267a176447be98b20716bf107dc197844b0c64ce -- src/tasks/task-doc.test.ts
           rm -rf "$PROOF_HOME/.cache"
           HOME="$PROOF_HOME" RAVI_STATE_DIR="$RUNNER_TEMP/state-before" bun --no-env-file test src/tasks/task-doc.test.ts 2>&1 | tee "$RUNNER_TEMP/before.log"
@@ -52,7 +52,7 @@ jobs:
           git checkout HEAD -- src/tasks/task-doc.test.ts
       - name: task-doc.test.ts with the explicit snapshot must pass and leave HOME alone
         run: |
-          set -uo pipefail
+          set +e; set -u -o pipefail
           rm -rf "$PROOF_HOME/.cache"
           HOME="$PROOF_HOME" RAVI_STATE_DIR="$RUNNER_TEMP/state-after" bun --no-env-file test src/tasks/task-doc.test.ts 2>&1 | tee "$RUNNER_TEMP/after.log"
           code=${PIPESTATUS[0]}
@@ -62,7 +62,7 @@ jobs:
           echo "AFTER no .cache created in the temporary HOME"
       - name: Teardown mutants must fail the fixture-cleanup suite
         run: |
-          set -uo pipefail
+          set +e; set -u -o pipefail
           f=src/test/cloud-auth-state.ts
           run() { RAVI_STATE_DIR="$RUNNER_TEMP/ravi-ci-state" bun --no-env-file test src/cloud-auth/fixture-cleanup.test.ts >"$RUNNER_TEMP/$1.log" 2>&1; echo $?; }
           base=$(run baseline); echo "baseline exit=$base"; tail -8 "$RUNNER_TEMP/baseline.log"; test "$base" -eq 0
