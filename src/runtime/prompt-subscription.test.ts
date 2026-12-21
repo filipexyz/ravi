@@ -833,13 +833,21 @@ describe("RuntimePromptSubscription", () => {
     await sub["drainReleased"]();
     expect(sub["releaseCursor"].position).toBeGreaterThan(0);
     full = false;
+    // At the wrap, 51 ready rows compete with 100 busy rows. Without
+    // skipping the busy lane during selection only 50 fit on the page.
+    const ready = "agent:main:ready";
+    getOrCreateSession(ready, "main", "/tmp", { name: "ready" });
+    const paused = applyWorkControl(ready, "owner", "stop-ready", "!pause");
+    const prompts = Array.from({ length: 51 }, (_, i) => "ready-" + i);
+    for (const prompt of prompts) expect(holdPausedInput(ready, { prompt }, { admitted: true })).toBeTrue();
+    applyWorkControl(ready, "owner", "release-ready", `!resume ${paused.id}`);
     sub["scheduledReleaseLanes"].add("backlog");
     await sub["drainReleased"]();
-    expect(accepted).toEqual(["100"]);
+    expect(accepted).toEqual(["100", ...prompts]);
     expect(sub["releaseCursor"].position).toBe(0);
     sub["scheduledReleaseLanes"].delete("backlog");
     await sub["drainReleased"]();
-    expect(accepted).toEqual(["100", ...Array.from({ length: 100 }, (_, i) => String(i))]);
+    expect(accepted).toEqual(["100", ...prompts, ...Array.from({ length: 100 }, (_, i) => String(i))]);
   });
 
   it("rechecks ownership after the shared dispatch timer before claiming release nine", async () => {

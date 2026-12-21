@@ -5316,6 +5316,49 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
     const generation =
       'if (starting && !ownsWaitingDebounce(receipt, name)) throw new Error("Debounce target changed");';
     const cases = [
+      ["bot-boot", "bot", "releaseDebounce();", "", "stages live bot input before ACK", "toEqual"],
+      [
+        "bot-defer",
+        "bot",
+        ": prompt, supplement, defer),",
+        ": prompt, supplement),",
+        "stages live bot input before ACK",
+        "toHaveBeenCalled",
+      ],
+      [
+        "accept",
+        "prompt-subscription",
+        "            this.acceptPrompt(sessionName, msg);",
+        "",
+        "debounce — timer before boot",
+        "toHaveBeenCalledTimes",
+      ],
+      [
+        "reject",
+        "prompt-subscription",
+        "await this.rejectPrompt(sessionName, saved, msg, key, error, presence, true);",
+        "",
+        "debounce — capacity",
+        "toHaveLength",
+      ],
+      ["page-wrap", "work-pause", "return drainReleasedWork(run, lane);", "return;", "reaches release 101", "toEqual"],
+      ["page-busy", "work-pause", "if (lane?.busy(name)) continue;", "", "reaches release 101", "toEqual"],
+      [
+        "restart-order",
+        "session-dispatcher",
+        "of this.capacityBlockedRestarts) {",
+        "of [...this.capacityBlockedRestarts].reverse()) {",
+        "one background slot, paused=false",
+        "toEqual",
+      ],
+      [
+        "restart-pause",
+        "session-dispatcher",
+        "if (isWorkPaused(sessionKeyForWork(name))) continue;",
+        "if (isWorkPaused(sessionKeyForWork(name))) break;",
+        "one background slot, paused=true",
+        "toEqual",
+      ],
       [
         "stage",
         "prompt-subscription",
@@ -5533,16 +5576,20 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       ["generation", "debounce-store", generation, "", "debounce — renamed before flush", "toHaveBeenCalled"],
     ] as const;
     for (const [label, source, before, after, filter, evidence] of cases) {
-      const read = (name: string) => Bun.file(join(import.meta.dir, name + ".ts")).text();
+      const baseDir = (name: string) => (name === "bot" ? join(import.meta.dir, "..") : import.meta.dir);
+      const read = (name: string) => Bun.file(join(baseDir(name), name + ".ts")).text();
       const original = await read(source);
       if (original.split(before).length !== 2)
         throw new Error(`Recovery control ${label} needs one match in ${source}.ts for ${JSON.stringify(before)}`);
-      const suite =
-        label === "page" ? "prompt-subscription" : source.startsWith("codex-") ? source : "credential-wait-dispatcher";
+      const suite = label.startsWith("page")
+        ? "prompt-subscription"
+        : source.startsWith("codex-")
+          ? source
+          : "credential-wait-dispatcher";
       const bridge =
         source === "session-launcher"
           ? "session-dispatcher"
-          : source === "debounce-store" || source === "start-admission-resume"
+          : source === "debounce-store" || source === "start-admission-resume" || source === "work-pause"
             ? "prompt-subscription"
             : undefined;
       // Mirror just the path under test outside src. All other imports point at the
@@ -5552,8 +5599,11 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         const linked = text.replace(
           /(from |import\(|import |mock\.module\()"(\.\.?\/[^"]+)"/g,
           (match, prefix, path) => {
-            if (path === "./" + source + ".js" || (bridge && path === "./" + bridge + ".js")) return match;
-            return prefix + JSON.stringify(join(import.meta.dir, path));
+            const absolute = join(baseDir(name), path);
+            if (absolute === join(baseDir(source), source + ".js"))
+              return prefix + JSON.stringify("./" + source + ".js");
+            if (bridge && path === "./" + bridge + ".js") return match;
+            return prefix + JSON.stringify(absolute);
           },
         );
         writeFileSync(join(dir, name + ".ts"), linked);
