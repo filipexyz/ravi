@@ -12,6 +12,9 @@ normative: true
 
 ```bash
 # Disposable CI only. Review sessions use the static policy in CONTRIBUTING.md.
+# Shard 1: the storage fixture restores the outer directory and backend (also empty or absent).
+# Revocation and stale credentials report to a local spy under private file state.
+bun --no-env-file test src/cloud-auth/storage.test.ts src/cloud-auth/client.test.ts
 # Shard 5
 bun --no-env-file test src/nats-target.test.ts
 # Shard 4

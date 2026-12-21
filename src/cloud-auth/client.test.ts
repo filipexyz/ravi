@@ -1,4 +1,6 @@
 import { describe, expect, it, mock } from "bun:test";
+import { existsSync } from "node:fs";
+import { installCloudAuthTestState } from "../test/cloud-auth-state.js";
 import {
   ConsoleApiClient,
   credentialsFromConsoleResponse,
@@ -8,7 +10,10 @@ import {
 } from "./client.js";
 import { cloudAgentsErrorToContract } from "../cli/cloud-agents-contract.js";
 import { CloudAuthError, isRetryableCloudAuthError } from "./errors.js";
+import { cloudLoginLostPath } from "./login-lost.js";
 import type { CloudCredentials } from "./types.js";
+
+installCloudAuthTestState();
 
 interface FetchCall {
   url: string;
@@ -597,6 +602,7 @@ describe("ConsoleApiClient", () => {
     let deleted = false;
     let lost = 0;
     const client = new ConsoleApiClient({
+      actorContact: () => null,
       consoleUrl: "https://console.example",
       fetch: async () => jsonResponse({ message: "billing" }, 402),
     });
@@ -723,6 +729,7 @@ describe("ConsoleApiClient", () => {
     let written: CloudCredentials | null = null;
     let deleted = false;
     const client = new ConsoleApiClient({
+      actorContact: () => null,
       consoleUrl: "https://console.example",
       fetch: async (url, init) => {
         calls.push(recordFetchCall(url, init));
@@ -783,8 +790,10 @@ describe("ConsoleApiClient", () => {
 
   it("deletes local credentials when refresh is revoked", async () => {
     let deleted = false;
+    const onLoginLost = mock((_error: CloudAuthError, _credentials: CloudCredentials) => {});
     let wrote = false;
     const client = new ConsoleApiClient({
+      actorContact: () => null,
       consoleUrl: "https://console.example",
       fetch: async () => jsonResponse({ error: { code: "INSTALLATION_REVOKED", message: "revoked" } }, 403),
     });
@@ -792,6 +801,7 @@ describe("ConsoleApiClient", () => {
     try {
       await refreshCredentialsForStore({
         client,
+        onLoginLost,
         credentials: makeCredentials(),
         // The store still holds the refused login, so the refusal removes it.
         read: () => makeCredentials(),
@@ -810,11 +820,16 @@ describe("ConsoleApiClient", () => {
 
     expect(wrote).toBe(false);
     expect(deleted).toBe(true);
+    expect(existsSync(cloudLoginLostPath())).toBe(false);
+    expect(onLoginLost).toHaveBeenCalledTimes(1);
+    expect(onLoginLost.mock.calls[0]?.[0].code).toBe("INSTALLATION_REVOKED");
   });
 
   it("deletes local credentials when refresh returns 404 NOT_FOUND", async () => {
     let deleted = false;
+    const onLoginLost = mock((_error: CloudAuthError, _credentials: CloudCredentials) => {});
     const client = new ConsoleApiClient({
+      actorContact: () => null,
       consoleUrl: "https://console.example",
       fetch: async () => jsonResponse({ error: { code: "NOT_FOUND", message: "unknown installation" } }, 404),
     });
@@ -822,6 +837,7 @@ describe("ConsoleApiClient", () => {
     try {
       await refreshCredentialsForStore({
         client,
+        onLoginLost,
         credentials: makeCredentials(),
         read: () => makeCredentials(),
         write: () => {},
@@ -836,6 +852,9 @@ describe("ConsoleApiClient", () => {
     }
 
     expect(deleted).toBe(true);
+    expect(existsSync(cloudLoginLostPath())).toBe(false);
+    expect(onLoginLost).toHaveBeenCalledTimes(1);
+    expect(onLoginLost.mock.calls[0]?.[0].code).toBe("CREDENTIALS_INVALID");
   });
 
   it("creates, polls and cancels link requests without sending installation ids", async () => {
