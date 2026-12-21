@@ -547,6 +547,7 @@ Ravi MUST NOT cross-provider fallback for `invalid_request`, `context_limit`, sa
 
 - Success moves a credential toward `healthy`, clears transient failure counters, and records last success.
 - `rate_limited` sets `cooldown` until `retryAfterMs` or `resetAt`.
+- Automatic expiry recovery MUST wait until all present credential and health deadlines have elapsed. A shorter cooldown does not cancel a later reset or an active account window. Recheck the same state under the write lock before changing health.
 - `quota_exhausted` sets `exhausted` or long cooldown depending on provider details.
 - `billing_blocked` sets `exhausted` until operator action.
 - `auth_invalid` sets `invalid` until operator action or successful preflight.

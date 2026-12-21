@@ -23,6 +23,7 @@ import {
   releaseDebounce,
   settleDebounce,
   stageDebounce,
+  transferDebounceToInbox,
 } from "./debounce-store.js";
 import {
   RETAINED_START_RESUME_INTERVAL_MS,
@@ -902,7 +903,7 @@ export class RuntimePromptSubscription {
                       ...(buffered._runtimePrompt === undefined ? {} : { _runtimePrompt: buffered._runtimePrompt }),
                     };
               if (!(error instanceof RuntimeStartCapacityError) && !isSqliteCapacityError(error)) releaseDebounce(key);
-              await this.rejectPrompt(sessionName, saved, msg, key, error, presence);
+              await this.rejectPrompt(sessionName, saved, msg, key, error, presence, true);
             } catch (failure) {
               this.failedTransfers.add(key);
               log.error("Could not retain deferred prompt", { sessionName, error: failure });
@@ -935,6 +936,7 @@ export class RuntimePromptSubscription {
     key: string,
     error: unknown,
     presence: PromptPresence,
+    deferred = false,
   ): Promise<void> {
     if (error instanceof RuntimeStartCapacityError) {
       if (prompt._decisionDeliveryId) {
@@ -949,9 +951,15 @@ export class RuntimePromptSubscription {
         });
         return;
       }
-      const { item, created } = preserveRejectedRuntimeStart({ key, sessionName, prompt, capacity: error.capacity });
-      if (debounceRecorded(key)) settleDebounce(key);
+      const input = { key, sessionName, prompt, capacity: error.capacity };
+      const saved = deferred
+        ? transferDebounceToInbox(key, sessionName, (debounceTarget) =>
+            preserveRejectedRuntimeStart({ ...input, debounceTarget }),
+          )
+        : preserveRejectedRuntimeStart(input);
       msg.ack();
+      if (!saved) return;
+      const { item, created } = saved;
       await this.emitAdmissionRejected(sessionName, presence, error.capacity.reason, {
         ...error.capacity,
         receipt: item.id,

@@ -714,6 +714,18 @@ it("retries just one timed-out status page before handoff, retaining earlier den
   expect(reads).toBe(2);
 });
 
+it("spends a single status retry across different pages", async () => {
+  const calls: unknown[] = [];
+  await expect(
+    verifyCodexMcpServersDisabled(async (method, params) => {
+      calls.push(params.cursor);
+      if (calls.length === 2) return { data: [], nextCursor: "page2" };
+      throw new CodexAppServerRequestTimeoutError(method);
+    }, "t"),
+  ).rejects.toMatchObject({ code: "status_failed" });
+  expect(calls).toEqual([undefined, undefined, "page2"]);
+});
+
 it("does not retry another method's timeout during status verification", async () => {
   let calls = 0;
   await expect(

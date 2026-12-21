@@ -3,6 +3,7 @@ import { getDb } from "../router/router-db.js";
 import { getSession } from "../router/sessions.js";
 import {
   claimLocalInboxItem,
+  peekLocalInboxItem,
   latestLocalInboxEventIsClaim,
   listLocalInboxItemsBySourceType,
   markLocalInboxItem,
@@ -71,6 +72,7 @@ export interface RetainedStartResumeDeps {
 }
 
 interface RetainedStartMetadata {
+  sessionCreatedAt?: unknown;
   sessionKey?: unknown;
   sessionName?: unknown;
   prompt?: unknown;
@@ -130,7 +132,21 @@ export function claimRetainedStart(
   eventType: (typeof RETAINED_START_FENCE.claimEvents)[number],
   payload?: Record<string, unknown>,
 ): boolean {
-  return claimLocalInboxItem(itemId, from, "assigned", { eventType, payload, fence: RETAINED_START_FENCE });
+  return claimLocalInboxItem(itemId, from, "assigned", {
+    eventType,
+    payload,
+    fence: RETAINED_START_FENCE,
+    // A rename can race the lane wait or the SQLite write lock. Let the next pass resolve the new name.
+    canClaim: () => {
+      const item = peekLocalInboxItem(itemId);
+      if (!item) return false;
+      if (item.metadata.sessionCreatedAt === undefined) return true;
+      const envelope = retainedStartEnvelope(item);
+      if (!envelope) return false;
+      const current = resolveRetainedStartTarget(envelope);
+      return !("invalid" in current) && current.sessionName === payload?.sessionName;
+    },
+  });
 }
 
 type RetainedEnvelope = NonNullable<ReturnType<typeof retainedStartEnvelope>>;
@@ -155,7 +171,10 @@ function isBoundToSessionName(prompt: RuntimeLaunchPrompt): boolean {
 export function resolveRetainedStartTarget(
   envelope: RetainedEnvelope,
 ): { sessionName: string; renamedFrom?: string } | { invalid: string } {
-  const current = getSession(envelope.sessionKey)?.name;
+  const session = getSession(envelope.sessionKey);
+  if (envelope.sessionCreatedAt !== undefined && session?.createdAt !== envelope.sessionCreatedAt)
+    return { invalid: "original debounce session no longer exists" };
+  const current = session?.name ?? (envelope.sessionCreatedAt !== undefined ? envelope.sessionKey : undefined);
   if (!current || current === envelope.sessionName) return { sessionName: envelope.sessionName };
   if (isBoundToSessionName(envelope.prompt)) {
     return {
@@ -167,7 +186,7 @@ export function resolveRetainedStartTarget(
 
 export function retainedStartEnvelope(
   item: LocalInboxItem,
-): { sessionName: string; sessionKey: string; prompt: RuntimeLaunchPrompt } | null {
+): { sessionName: string; sessionKey: string; sessionCreatedAt?: number; prompt: RuntimeLaunchPrompt } | null {
   const metadata = (item.metadata ?? {}) as RetainedStartMetadata;
   const sessionName = typeof metadata.sessionName === "string" ? metadata.sessionName : null;
   const prompt =
@@ -178,7 +197,9 @@ export function retainedStartEnvelope(
       : null;
   if (!sessionName || !prompt) return null;
   const sessionKey = typeof metadata.sessionKey === "string" ? metadata.sessionKey : sessionName;
-  return { sessionName, sessionKey, prompt };
+  const sessionCreatedAt = metadata.sessionCreatedAt;
+  if (sessionCreatedAt !== undefined && typeof sessionCreatedAt !== "number") return null;
+  return { sessionName, sessionKey, prompt, ...(sessionCreatedAt !== undefined ? { sessionCreatedAt } : {}) };
 }
 
 /**

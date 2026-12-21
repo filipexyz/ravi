@@ -3,7 +3,7 @@ import { getDb } from "../router/router-db.js";
 import { refreshRuntimeCredential } from "./credential-refresh.js";
 import { afterEach, beforeEach, expect, it, spyOn } from "bun:test";
 import { join } from "node:path";
-import { existsSync, readFileSync, writeFileSync, utimesSync, chmodSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, utimesSync, chmodSync, symlinkSync, lstatSync } from "node:fs";
 import { createIsolatedRaviState, cleanupIsolatedRaviState } from "../test/ravi-state.js";
 import {
   createRuntimeCredential,
@@ -76,6 +76,25 @@ beforeEach(async () => {
 afterEach(async () => {
   await cleanupIsolatedRaviState(home);
 });
+
+for (const kind of ["symlink", "empty", "equal timestamp"]) {
+  it(`rejects an ineligible login revision before probing — ${kind}`, async () => {
+    const target = kind === "symlink" ? join(home, "target") : path;
+    writeFileSync(target, kind === "empty" ? "" : "synthetic");
+    const time = Math.ceil(now / 1000) + 1;
+    utimesSync(target, time, time);
+    if (kind === "symlink") symlinkSync(target, path);
+    if (kind === "equal timestamp") reject(Math.floor(lstatSync(path).mtimeMs));
+    let probes = 0;
+    const recovered = await attempt(async () => {
+      probes++;
+      return true;
+    }, now + 3000);
+    expect(probes).toBe(0);
+    expect(recovered).toBe(false);
+    expect(getRuntimeCredential(id)?.status).toBe("invalid");
+  });
+}
 
 it("never probes missing or unchanged profiles and coalesces failed reads with persistent backoff", async () => {
   let reads = 0;

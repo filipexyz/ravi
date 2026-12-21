@@ -1623,9 +1623,8 @@ export class RuntimeSessionDispatcher {
           if (!owner) throw error;
           // Each original receipt must settle independently, even on a
           // write failure. Never abandon the later incompatible batches.
-          for (const message of batch) {
-            await state.deliveries.get(message)?.reject(error, message);
-          }
+          // Each rejection commits synchronously before its first notification await.
+          await Promise.all(batch.map((message) => state.deliveries.get(message)?.reject(error, message)));
           continue;
         }
         for (const message of batch) state.deliveries.get(message)?.accept();

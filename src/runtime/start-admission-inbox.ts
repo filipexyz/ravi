@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import {
   findLocalInboxItemByDedupeKey,
   upsertLocalInboxItem,
+  upsertLocalInboxItemInTransaction,
   peekLocalInboxItem,
   recordLocalInboxSystemEvent,
   latestLocalInboxEventOf,
@@ -58,13 +59,15 @@ export function preserveRejectedRuntimeStart(input: {
   sessionName: string;
   prompt: RuntimeLaunchPrompt;
   capacity?: RuntimeStartCapacitySnapshot;
+  debounceTarget?: { sessionKey: string; createdAt: number };
   waitingForBootstrap?: string;
   bootstrapTransfer?: { receipt: string; since: number; forcedTransferAt?: number };
 }) {
   const existing = findRejectedRuntimeStart(input.key);
   if (existing) return { item: existing, created: false };
   const session = getSessionByName(input.sessionName);
-  return upsertLocalInboxItem({
+  const save = input.debounceTarget ? upsertLocalInboxItemInTransaction : upsertLocalInboxItem;
+  return save({
     sourceDomain: "system",
     sourceType: "runtime_start_rejected",
     sourceId: input.key,
@@ -79,7 +82,8 @@ export function preserveRejectedRuntimeStart(input: {
     occurredAt: input.bootstrapTransfer?.since ?? Date.now(),
     actorType: "system",
     metadata: {
-      sessionKey: session?.sessionKey ?? input.sessionName,
+      sessionKey: input.debounceTarget?.sessionKey ?? session?.sessionKey ?? input.sessionName,
+      ...(input.debounceTarget ? { sessionCreatedAt: input.debounceTarget.createdAt } : {}),
       sessionName: input.sessionName,
       prompt: input.prompt,
       ...(input.capacity ? { capacity: input.capacity } : {}),

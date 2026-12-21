@@ -148,15 +148,18 @@ export function ensureLocalInboxSchema(): void {
 
 export function upsertLocalInboxItem(input: UpsertLocalInboxItemInput): { item: LocalInboxItem; created: boolean } {
   ensureLocalInboxSchema();
+  return executeWrite(getDb(), () => upsertLocalInboxItemInTransaction(input), { label: "local_inbox_upsert" });
+}
+
+/** For ownership transfers that must commit the source receipt and inbox event together. */
+export function upsertLocalInboxItemInTransaction(input: UpsertLocalInboxItemInput) {
+  const db = getDb();
+  if (!db.inTransaction) throw new Error("Inbox transfer requires a write transaction");
   const now = input.now ?? Date.now();
   const id = input.id?.trim() || uniqueId("inbox_item");
-
-  return executeWrite(
-    getDb(),
-    (db) => {
-      const existing = getItemRowByDedupe(input.dedupeKey);
-      db.prepare(
-        `
+  const existing = getItemRowByDedupe(input.dedupeKey);
+  db.prepare(
+    `
         INSERT INTO inbox_items (
           id, source_domain, source_type, source_id, dedupe_key, title, summary,
           status, priority, assigned_to_agent_id, assigned_to_contact_id,
@@ -173,38 +176,35 @@ export function upsertLocalInboxItem(input: UpsertLocalInboxItemInput): { item: 
           metadata_json = excluded.metadata_json,
           updated_at = excluded.updated_at
       `,
-      ).run(
-        id,
-        requireText(input.sourceDomain, "sourceDomain"),
-        requireText(input.sourceType, "sourceType"),
-        requireText(input.sourceId, "sourceId"),
-        requireText(input.dedupeKey, "dedupeKey"),
-        nullableText(input.title),
-        nullableText(input.summary),
-        input.status ?? "open",
-        input.priority ?? "normal",
-        nullableText(input.assignedToAgentId),
-        nullableText(input.assignedToContactId),
-        input.snoozedUntil ?? null,
-        input.occurredAt ?? null,
-        stableJson(input.metadata ?? {}),
-        now,
-        now,
-      );
-
-      const row = getItemRowByDedupe(input.dedupeKey);
-      if (!row) throw new Error("Failed to upsert inbox item.");
-      const created = !existing;
-      appendInboxEvent(row.id, created ? "created" : "updated", {
-        actorType: input.actorType ?? "system",
-        actorId: input.actorId ?? null,
-        payload: { sourceDomain: input.sourceDomain, sourceType: input.sourceType, sourceId: input.sourceId },
-        now,
-      });
-      return { item: rowToItem(row), created };
-    },
-    { label: "local_inbox_upsert" },
+  ).run(
+    id,
+    requireText(input.sourceDomain, "sourceDomain"),
+    requireText(input.sourceType, "sourceType"),
+    requireText(input.sourceId, "sourceId"),
+    requireText(input.dedupeKey, "dedupeKey"),
+    nullableText(input.title),
+    nullableText(input.summary),
+    input.status ?? "open",
+    input.priority ?? "normal",
+    nullableText(input.assignedToAgentId),
+    nullableText(input.assignedToContactId),
+    input.snoozedUntil ?? null,
+    input.occurredAt ?? null,
+    stableJson(input.metadata ?? {}),
+    now,
+    now,
   );
+
+  const row = getItemRowByDedupe(input.dedupeKey);
+  if (!row) throw new Error("Failed to upsert inbox item.");
+  const created = !existing;
+  appendInboxEvent(row.id, created ? "created" : "updated", {
+    actorType: input.actorType ?? "system",
+    actorId: input.actorId ?? null,
+    payload: { sourceDomain: input.sourceDomain, sourceType: input.sourceType, sourceId: input.sourceId },
+    now,
+  });
+  return { item: rowToItem(row), created };
 }
 
 export function projectMailMessageToInbox(
@@ -385,6 +385,7 @@ export function claimLocalInboxItem(
      * latest of `claimEvents` + `releaseEvents` is a claim, even if someone reset the status (inbox read, mark).
      */
     fence?: { claimEvents: readonly string[]; releaseEvents: readonly string[] };
+    canClaim?: () => boolean;
   } = {},
 ): boolean {
   ensureLocalInboxSchema();
@@ -393,6 +394,7 @@ export function claimLocalInboxItem(
   return executeWrite(
     getDb(),
     (db) => {
+      if (options.canClaim && !options.canClaim()) return false;
       if (options.fence && latestLocalInboxEventIsClaim(id, options.fence)) return false;
       const result = db
         .prepare(

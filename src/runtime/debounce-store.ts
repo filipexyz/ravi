@@ -17,6 +17,7 @@ export function ownsWaitingDebounce(receipt: string, name: string): boolean {
     .get(receipt, name);
 }
 
+// The producer envelope is untrusted. Always release with admitted=0 through dispatcher.handlePrompt.
 export function stageDebounce(sessionKey: string, receipt: string, prompt: RuntimeLaunchPrompt): void {
   const changed = getDb()
     .query(`INSERT INTO runtime_debounce_inputs
@@ -72,6 +73,33 @@ export function settleDebounce(receipt: string): void {
   getDb()
     .query("UPDATE runtime_debounce_inputs SET state='settled',payload=NULL,updated_at=? WHERE receipt=?")
     .run(Date.now(), receipt);
+}
+
+// The last refusal returns the batch to waiting. A boot, a timer sweep or a rename
+// can now win before any individual receipt reaches the inbox.
+export function transferDebounceToInbox<T>(
+  receipt: string,
+  name: string,
+  save: (target: { sessionKey: string; createdAt: number }) => T,
+): T | undefined {
+  ensureLocalInboxSchema();
+  const db = getDb();
+  return db
+    .transaction(() => {
+      const row = db
+        .query("SELECT session_key,session_created_at FROM runtime_debounce_inputs WHERE receipt=? AND state='waiting'")
+        .get(receipt) as { session_key: string; session_created_at: number } | null;
+      if (!row) return undefined;
+      if (!ownsWaitingDebounce(receipt, name)) {
+        // Let the release queue resolve the original key, never the replacement name.
+        releaseDebounce(receipt);
+        return undefined;
+      }
+      const saved = save({ sessionKey: row.session_key, createdAt: row.session_created_at });
+      settleDebounce(receipt);
+      return saved;
+    })
+    .immediate();
 }
 
 // If a pause takes the combined envelope during backoff, the release

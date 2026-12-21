@@ -3932,6 +3932,124 @@ describe("recovery admission under contention", () => {
     }
   });
 
+  for (const order of ["inbox first", "release first"]) {
+    for (const change of ["boot", "rename", "recreate", "after notice", "rename in lane"]) {
+      it(`settles each refused debounce receipt once — ${change} — ${order}`, async () => {
+        const dispatcher = dispatcherForRecovery();
+        configStore.getConfig().agents.main!.debounceMs = 90_000;
+        dispatcher.streamingSessions.set("main", { sessionKey: SESSION_KEY } as RuntimeHostStreamingSession);
+        const source = { ...SOURCE, contactId: "same", actorType: "contact" as const };
+        const prompts = ["first", "second"].map((prompt) => ({ prompt, source }));
+        const deliveries: string[] = [];
+        const sent = Date.now();
+        const receipts = prompts.map((_, i) => ({
+          ack: mock(() => {}),
+          nak: mock(() => {}),
+          working: mock(() => {}),
+          info: { streamSequence: i + 1, timestampNanos: sent * 1_000_000 },
+        }));
+        const refuse = spyOn(dispatcher, "handlePromptImmediate").mockImplementation(async () => {
+          throw new RuntimeStartCapacityError({
+            lane: "interactive",
+            reason: "concurrency_limit",
+            active: 2,
+            max: 2,
+            reserved: 0,
+            backgroundLimit: 1,
+            queuePosition: null,
+            occupants: [],
+            largestConsumer: null,
+          });
+        });
+        const subscription = (recovered: boolean) =>
+          new RuntimePromptSubscription({
+            isRunning: () => true,
+            canAcceptPrompt: () => true,
+            getStreamingSessionCount: () => 1,
+            markConsumerReady: () => {},
+            startCapacityRetryDelaysMs: [1, 1],
+            handlePrompt: async (name, prompt, receipt, supplement, defer) => {
+              if (recovered) deliveries.push(name + "/" + prompt.prompt);
+              else await dispatcher.handlePrompt(name, { ...prompt, _workReceipt: receipt }, supplement, defer);
+            },
+          });
+        const send = async (sub: RuntimePromptSubscription) => {
+          for (const [i, prompt] of prompts.entries())
+            sub["schedulePromptDispatch"]("main", prompt, receipts[i] as never);
+          await sub["sessionDispatchTails"].get("main");
+        };
+        const rename = () => {
+          renameSessionName(SESSION_KEY, "moved");
+          getOrCreateSession("agent:main:other", "main", stateDir!, { name: "main" });
+        };
+        const inbox = () => listLocalInboxItems().filter((i) => i.sourceType === "runtime_start_rejected");
+        let unblock!: () => void;
+        const notice = new Promise<void>((resolve) => {
+          unblock = resolve;
+        });
+        let notifying = false;
+        spyOn(nats, "emit").mockImplementation(async (_topic, data) => {
+          if (!notifying && (data as { type?: string }).type === "dispatch.start_rejected") {
+            notifying = true;
+            await notice;
+          }
+        });
+        try {
+          const live = subscription(false);
+          await send(live);
+          // A second writer can run between commits even without an await.
+          receipts[0]!.ack.mockImplementationOnce(() => {
+            if (change === "boot") releaseDebounce();
+            if (change === "rename") rename();
+          });
+          const flush = dispatcher.flushDebounce("main");
+          for (let i = 0; i < 200 && !notifying; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+          expect(notifying).toBe(true);
+          const released = change === "boot" || change === "rename";
+          expect(inbox()).toHaveLength(released ? 1 : 2);
+          if (change === "after notice") rename();
+          if (change === "recreate") {
+            expect(deleteSession(SESSION_KEY)).toBeTrue();
+            getOrCreateSession(SESSION_KEY, "main", stateDir!, { name: "main" });
+          }
+          releaseDebounce();
+          unblock();
+          await flush;
+          expect(refuse).toHaveBeenCalledTimes(3);
+          expect(receipts.map((r) => r.ack.mock.calls.length)).toEqual([1, 1]);
+          expect(inbox().every((i) => i.metadata.sessionKey === SESSION_KEY)).toBe(true);
+          expect(getDb().query("SELECT count(*) AS n FROM work_pause_inputs").get()).toEqual({ n: released ? 1 : 0 });
+          const next = subscription(true);
+          if (change === "rename in lane") {
+            let unlock!: () => void;
+            const wait = new Promise<void>((resolve) => {
+              unlock = resolve;
+            });
+            const busy = next["runInSessionLane"]("main", () => wait);
+            const resume = next.resumeRetainedStarts();
+            rename();
+            unlock();
+            await Promise.all([busy, resume]);
+          }
+          const drain = async () => {
+            if (order === "inbox first") await next.resumeRetainedStarts();
+            await next["drainReleased"]();
+            if (order === "release first") await next.resumeRetainedStarts();
+          };
+          await drain();
+          await send(next);
+          await drain();
+          const target = change === "boot" ? "main" : "moved";
+          expect(deliveries.sort()).toEqual(change === "recreate" ? [] : [target + "/first", target + "/second"]);
+        } finally {
+          unblock();
+          dispatcher.streamingSessions.clear();
+          dispatcher.shutdownAll();
+        }
+      });
+    }
+  }
+
   for (const mode of [
     "restart",
     "lost host",
@@ -3939,6 +4057,7 @@ describe("recovery admission under contention", () => {
     "uncertain",
     "inbox failure",
     "transfer timer",
+    "boot before sweep",
     "released note",
     "overlapping boot",
     "timer before boot",
@@ -3951,7 +4070,7 @@ describe("recovery admission under contention", () => {
     "lane",
   ] as const) {
     it(`keeps the original and its appended note exactly once across debounce — ${mode}`, async () => {
-      const failTransfer = mode === "inbox failure" || mode === "transfer timer";
+      const failTransfer = mode === "inbox failure" || mode === "transfer timer" || mode === "boot before sweep";
       const name = "main";
       const source = { ...SOURCE, contactId: "same", actorType: "contact" as const };
       const dispatcher = dispatcherForRecovery();
@@ -4077,10 +4196,10 @@ describe("recovery admission under contention", () => {
         if (mode === "timer before boot") {
           immediate.mockImplementationOnce(async (_, prompt) => {
             releaseDebounce();
-            expect(getDb().query("SELECT state FROM work_pause_inputs").all()).toEqual([]);
             delivered.push(prompt.prompt);
           });
           await dispatcher.flushDebounce(name);
+          expect(getDb().query("SELECT state FROM work_pause_inputs").all()).toEqual([]);
           await subscription(true)["drainReleased"]();
           expect(delivered).toEqual(["carrier\n\nnote"]);
           expect(receipts[0]!.ack).toHaveBeenCalledTimes(1);
@@ -4158,8 +4277,9 @@ describe("recovery admission under contention", () => {
           if (failTransfer) {
             expect(receipts[0]!.nak).toHaveBeenCalledTimes(1);
             getDb().exec("DROP TRIGGER refuse_inbox");
-            if (mode === "transfer timer") {
+            if (mode === "transfer timer" || mode === "boot before sweep") {
               expect(rows()).toHaveLength(1);
+              if (mode === "boot before sweep") releaseDebounce();
               // Observe the real timer before it drains the release queue. No transport redelivery.
               live.active = true;
               const resumed = spyOn(live, "resumeRetainedStarts").mockResolvedValue([]);
@@ -4173,6 +4293,8 @@ describe("recovery admission under contention", () => {
                   await new Promise((resolve) => setTimeout(resolve, 5));
                 }
                 expect(drain).toHaveBeenCalled();
+                expect(rows()).toHaveLength(0);
+                releaseDebounce();
                 expect(getDb().query("SELECT state FROM work_pause_inputs").all()).toEqual([{ state: "waiting" }]);
               } finally {
                 live.stopHealthCheck();
@@ -4680,6 +4802,7 @@ describe("recovery admission under contention", () => {
           dispatcher.drainPendingStarts();
           await new Promise((resolve) => setTimeout(resolve, 0));
           if (i === 0) {
+            expect(attempts.length).toBe(1);
             expect(attempts).toEqual([input]);
             if (failure === "invalidated after retry scheduled") {
               input.launchPrompt![bootstrapBinding] = {
@@ -4693,10 +4816,12 @@ describe("recovery admission under contention", () => {
           }
         }
         if (failure === "invalidated after retry scheduled") {
+          expect(attempts.length).toBe(1);
           expect(attempts).toEqual([input]);
           expect(dispatcher.stashedMessages.get("main")).toEqual([replacement]);
           return;
         }
+        expect(attempts.length).toBe(failure === "registered" || failure === "replaced" ? 1 : 2);
         expect(attempts).toEqual(failure === "registered" || failure === "replaced" ? [input] : [input, input]);
         expect(delivered).toEqual(failure === "transient" ? [input] : []);
         if (failure === "replaced") expect(dispatcher.stashedMessages.get("main")).toEqual([replacement]);
@@ -4755,6 +4880,36 @@ describe("recovery admission under contention", () => {
         await Promise.resolve();
         expect(launch).toHaveBeenCalledTimes(1);
         expect(launch.mock.calls[0]?.[0].sessionName).toBe(name);
+      } finally {
+        dispatcher.stopPoolReclaimer();
+      }
+    });
+  }
+
+  for (const flag of ["_daemonRestartResume", "_resumeStashedMessages"] as const) {
+    it(`refuses inherited slot for ${flag} while preserving the interactive reserve`, async () => {
+      const dispatcher = dispatcherForRecovery();
+      const launch = spyOn(launcher, "startRuntimeSession").mockResolvedValue(undefined);
+      dispatcher.startReservations.add("busy");
+      try {
+        const refusal = await dispatcher
+          .startStreamingSession(
+            "main",
+            {
+              prompt: "held",
+              source: SOURCE,
+              ...(flag === "_daemonRestartResume"
+                ? { _daemonRestartResume: { restartEpoch: "original" } }
+                : { _resumeStashedMessages: true }),
+            },
+            { retainReleasedSlot: true },
+          )
+          .catch((error) => error);
+        expect(refusal instanceof RuntimeStartCapacityError).toBe(true);
+        expect(launch).not.toHaveBeenCalled();
+        expect([...dispatcher.startReservations]).toEqual(["busy"]);
+        await dispatcher.startStreamingSession("main", { prompt: "fresh", source: SOURCE });
+        expect(launch).toHaveBeenCalledTimes(1);
       } finally {
         dispatcher.stopPoolReclaimer();
       }
@@ -4880,7 +5035,10 @@ describe("recovery admission under contention", () => {
 // acquire the state lock needed by the child suite's own fixture.
 if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credential-wait-dispatcher.test.ts")) {
   it("checks planning and recovery mutants in isolated processes", async () => {
-    const { writeFileSync, unlinkSync } = await import("node:fs");
+    const { writeFileSync, mkdtempSync, rmSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const { hasReviewContext } = await import("../test/review-context.js");
+    expect(hasReviewContext(process.env)).toBe(false);
     const Bun = await import("bun");
     const guard =
       "if (prompt._workReceipt && !(error instanceof RuntimeStartCapacityError)) throw new RuntimePlanningFailure(error);";
@@ -4889,6 +5047,152 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
     const generation =
       'if (starting && !ownsWaitingDebounce(receipt, name)) throw new Error("Debounce target changed");';
     const cases = [
+      [
+        "defer",
+        "prompt-subscription",
+        "deferred = true;",
+        "deferred = false;",
+        "debounce — overlapping boot",
+        "toHaveBeenCalled",
+      ],
+      [
+        "admit",
+        "prompt-subscription",
+        "markDebounceAttempt(receipts, true, sessionName);",
+        "",
+        "debounce — overlapping boot",
+        "toHaveBeenCalled",
+      ],
+      [
+        "boot",
+        "debounce-store",
+        `: "state='waiting'";`,
+        `: "state IN ('waiting','attempting')";`,
+        "debounce — timer before boot",
+        "waiting",
+      ],
+      [
+        "transfer-owner",
+        "prompt-subscription",
+        "const saved = deferred",
+        "const saved = false",
+        "once — boot — inbox first",
+        "toHaveLength",
+      ],
+      [
+        "transfer-name",
+        "debounce-store",
+        "if (!ownsWaitingDebounce(receipt, name))",
+        "if (false)",
+        "once — rename — release first",
+        "toHaveLength",
+      ],
+      [
+        "recreated",
+        "start-admission-resume",
+        "session?.createdAt !== envelope.sessionCreatedAt",
+        "false",
+        "once — recreate — inbox first",
+        "main/",
+      ],
+      [
+        "claim-name",
+        "start-admission-resume",
+        "current.sessionName === payload?.sessionName",
+        "true",
+        "once — rename in lane — inbox first",
+        "main/",
+      ],
+      [
+        "order",
+        "session-launcher",
+        "held.push(message);",
+        "held.unshift(message);",
+        "native steering — reserve",
+        "earlier",
+      ],
+      [
+        "steer",
+        "session-dispatcher",
+        "await startForPrompt(false);",
+        "await startForPrompt(true);",
+        "native steering — full",
+        "toBe",
+      ],
+      [
+        "reserve",
+        "session-dispatcher",
+        " && !prompt._daemonRestartResume && !prompt._resumeStashedMessages)",
+        ")",
+        "refuses inherited slot for _daemonRestartResume",
+        "toBe",
+      ],
+      [
+        "background",
+        "session-dispatcher",
+        "return used < this.getBackgroundStartLimit();",
+        "return true;",
+        "interactive capacity — arrival during backoff",
+        "toEqual",
+      ],
+      [
+        "capacity",
+        "session-dispatcher",
+        "if (options.deferStashOnCapacity)",
+        "if (true)",
+        "refuses inherited slot for _resumeStashedMessages",
+        "toBe",
+      ],
+      [
+        "blocked",
+        "session-dispatcher",
+        "this.capacityBlockedRestarts.set(sessionName, options.retryLeader);",
+        "",
+        "interactive capacity — immediate credential rotation",
+        "main",
+      ],
+      [
+        "leader",
+        "session-dispatcher",
+        "retryLeader,\n        onRuntimeRegistered:",
+        "onRuntimeRegistered:",
+        "successor after the PR read — expired",
+        "toHaveBeenCalledTimes",
+      ],
+      ["registered", "session-dispatcher", "!registered &&", "", "before registration — registered", "toBe"],
+      [
+        "retry-once",
+        "session-dispatcher",
+        "!this.retriedRestartInputs.has(first) &&",
+        "",
+        "before registration — persistent",
+        "toBe",
+      ],
+      [
+        "status-pages",
+        "codex-mcp-isolation",
+        "retried = true;",
+        "retried = false;",
+        "single status retry across different pages",
+        "page2",
+      ],
+      [
+        "symlink",
+        "codex-profile-recovery",
+        "import { lstatSync }",
+        "import { statSync as lstatSync }",
+        "before probing — symlink",
+        "toBe",
+      ],
+      ["empty", "codex-profile-recovery", "file.size > 0 &&", "", "before probing — empty", "toBe"],
+      [
+        "equal",
+        "codex-profile-recovery",
+        "Math.floor(file.mtimeMs) > failedAt",
+        "Math.floor(file.mtimeMs) >= failedAt",
+        "before probing — equal timestamp",
+        "toBe",
+      ],
       ["unwrap", "session-dispatcher", guard, "", "recovers a real broker planning rejection", "waiting"],
       [
         "unconditional",
@@ -4906,60 +5210,66 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         sweep,
         "for (const receipt of [] as string[]) {",
         "debounce — transfer timer",
-        "waiting",
+        "toHaveLength",
       ],
       ["page", "prompt-subscription", "cursor: this.releaseCursor,", "", "reaches release 101", "100"],
       ["generation", "debounce-store", generation, "", "debounce — renamed before flush", "toHaveBeenCalled"],
     ] as const;
     for (const [label, source, before, after, filter, evidence] of cases) {
-      const original = await Bun.file(import.meta.dir + "/" + source + ".ts").text();
-      expect(original.split(before)).toHaveLength(2);
-      const suite = await Bun.file(
-        label === "page" ? import.meta.dir + "/prompt-subscription.test.ts" : import.meta.path,
-      ).text();
-      const id = "probe-" + crypto.randomUUID();
-      const file = import.meta.dir + "/" + id;
-      const files: string[] = [];
+      const read = (name: string) => Bun.file(join(import.meta.dir, name + ".ts")).text();
+      const original = await read(source);
+      if (original.split(before).length !== 2)
+        throw new Error(`Recovery control ${label} needs one match in ${source}.ts for ${JSON.stringify(before)}`);
+      const suite =
+        label === "page" ? "prompt-subscription" : source.startsWith("codex-") ? source : "credential-wait-dispatcher";
+      const bridge =
+        source === "session-launcher"
+          ? "session-dispatcher"
+          : source === "debounce-store" || source === "start-admission-resume"
+            ? "prompt-subscription"
+            : undefined;
+      // Mirror just the path under test outside src. All other imports point at the
+      // same real modules so spies, error identities and fixture state stay shared.
+      const dir = mkdtempSync(join(import.meta.dir, "../../recovery-probe-"));
       const copy = (name: string, text: string) => {
-        writeFileSync(name, text, { flag: "wx" });
-        files.push(name);
+        const linked = text.replace(
+          /(from |import\(|import |mock\.module\()"(\.\.?\/[^"]+)"/g,
+          (match, prefix, path) => {
+            if (path === "./" + source + ".js" || (bridge && path === "./" + bridge + ".js")) return match;
+            return prefix + JSON.stringify(join(import.meta.dir, path));
+          },
+        );
+        writeFileSync(join(dir, name + ".ts"), linked);
       };
       try {
-        copy(file + ".ts", original.replace(before, after));
-        let test = suite.replaceAll('"./' + source + '.js"', '"./' + id + '.js"');
-        if (source === "debounce-store") {
-          const intake = await Bun.file(import.meta.dir + "/prompt-subscription.ts").text();
-          copy(file + "-sub.ts", intake.replace('"./debounce-store.js"', '"./' + id + '.js"'));
-          test = test.replace('"./prompt-subscription.js"', '"./' + id + '-sub.js"');
-        }
-        expect(test).not.toBe(suite);
-        copy(file + ".test.ts", test);
+        if (bridge) copy(bridge, await read(bridge));
+        copy("case.test", await read(suite + ".test"));
         for (const restored of [false, true]) {
-          const run = Bun.spawnSync([
-            process.execPath,
-            "--no-env-file",
-            "test",
-            "--timeout",
-            "20000",
-            file + ".test.ts",
-            "-t",
-            filter,
-          ]);
+          copy(source, restored ? original : original.replace(before, after));
+          const run = Bun.spawnSync(
+            [process.execPath, "--no-env-file", "test", "--timeout", "20000", join(dir, "case.test.ts"), "-t", filter],
+            { env: { PATH: process.env.PATH, HOME: dir, CI: "true" } },
+          );
           const output = run.stderr.toString() + run.stdout.toString();
-          console.log("Recovery control", label, restored ? "restored" : "mutant", output.slice(-1600));
+          const summary = output
+            .split("\n")
+            .filter((line) => /\(pass\)|\(fail\)|error: expect|Expected:|Received:|\d+ (pass|fail)$/.test(line));
+          console.log("Recovery control", label, restored ? "restored" : "mutant", summary.join("\n"));
+          if (
+            run.exitCode !== (restored ? 0 : 1) ||
+            !output.includes(filter) ||
+            (!restored && !output.includes(evidence))
+          )
+            throw new Error(`Unexpected result in ${label} (${filter}): ${output.slice(-2000)}`);
           expect(output).not.toContain("timed out");
-          expect(output).toContain(filter);
-          expect(run.exitCode).toBe(restored ? 0 : 1);
+          expect(output).not.toContain("REVIEW_CONTEXT_REFUSED");
           expect(output).toContain(restored ? "1 pass" : "1 fail");
-          if (!restored) {
-            expect(output).toContain("expect(");
-            expect(output).toContain(evidence);
-            writeFileSync(file + ".ts", original);
-          }
+          expect(output).toContain(restored ? "0 fail" : "0 pass");
+          if (!restored) expect(output).toContain("error: expect(");
         }
       } finally {
-        for (const path of files) unlinkSync(path);
+        rmSync(dir, { recursive: true, force: true });
       }
     }
-  }, 60000);
+  }, 120000);
 }
