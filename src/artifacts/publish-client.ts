@@ -64,6 +64,11 @@ export interface ArtifactPublishOptions {
    * left of this budget minus {@link CONSOLE_PUBLISH_BUDGET_MARGIN_MS}. Omitted: the mutation keeps the client default.
    */
   externalBudgetMs?: number;
+  /**
+   * When the caller's wait began (`Date.now()` at the start of the command, before any Console call it makes ahead of the
+   * publish). Omitted: the budget counts from the start of the publish itself.
+   */
+  externalBudgetStartedAt?: number;
   idempotencyKey?: string;
   name?: string;
   slug?: string;
@@ -300,7 +305,7 @@ export async function publishArtifactToConsole(
       },
     },
     auth.credentials.accessToken,
-    publishMutationLimits(options.externalBudgetMs, startedAt, deps),
+    publishMutationLimits(options.externalBudgetMs, options.externalBudgetStartedAt ?? startedAt, deps),
   );
 
   const payload = objectValue(finalizePayload) ?? {};

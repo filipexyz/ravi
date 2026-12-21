@@ -192,6 +192,8 @@ export class ConsoleRequestInterruptedError extends CloudAuthError {
   /** The request changes state, so the Console may have applied it before this process gave up. */
   readonly mayHaveRun: boolean;
   readonly timeoutMs?: number;
+  /** Repeating the request is part of its contract (set by the call, never by a response). */
+  readonly repeatable: boolean;
   /** The request never left this machine (the time budget was already spent), so nothing can have run. */
   readonly beforeSend: boolean;
   /** HTTP method of the request that was interrupted (upper case, no path). */
@@ -226,6 +228,7 @@ export class ConsoleRequestInterruptedError extends CloudAuthError {
     this.name = "ConsoleRequestInterruptedError";
     this.method = method;
     this.beforeSend = input.beforeSend === true;
+    this.repeatable = input.repeatable === true;
     this.mayHaveRun = mayHaveRun;
     if (input.timeoutMs !== undefined) this.timeoutMs = input.timeoutMs;
   }

@@ -174,5 +174,5 @@ Expected:
   a slow upload-session still times out at the default; the wait is capped by what is left of the caller's budget; a
   spent budget sends nothing (`beforeSend`, `mayHaveRun: false`); a caller cancel is `CONSOLE_REQUEST_CANCELLED`; HTTP
   503 and a closed port stay `SERVER_UNAVAILABLE` (retryable, no `mayHaveRun`); a timed-out read is repeatable
-  (`mayHaveRun: false`); a login exchange and refresh that time out stay retryable while a logout does not; a body naming a local code does not make it. A mutant that sends the timeout to
+  (`mayHaveRun: false`); a login exchange that times out stays retryable and says it is safe to repeat, while a refresh and a logout do not; a body naming a local code does not make it. A mutant that sends the timeout to
   `SERVER_UNAVAILABLE` fails four of them.

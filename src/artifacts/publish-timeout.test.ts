@@ -245,6 +245,38 @@ describe("pages ship: a slow publish the Console accepted", () => {
     expect(publishCall?.timeoutMs).toBe(180_000 - 60_000 - CONSOLE_PUBLISH_BUDGET_MARGIN_MS);
   });
 
+  it("counts the budget from the start of the command, not from the start of the publish", async () => {
+    const clock = 1_000_000;
+    const { deps: d, calls } = deps({ mutationTimeoutMs: 120_000, now: () => clock });
+
+    // The command spent 100 s on Console calls before it reached the publish.
+    await publishArtifactToConsole(
+      source,
+      { ...shipOptions, externalBudgetMs: 180_000, externalBudgetStartedAt: clock - 100_000 },
+      d,
+    );
+
+    const publishCall = calls.find((call) => call.path === "/api/cli/artifacts/publish");
+    expect(publishCall?.timeoutMs).toBe(180_000 - 100_000 - CONSOLE_PUBLISH_BUDGET_MARGIN_MS);
+  });
+
+  it("does not send the mutation when the command already spent the budget before the publish", async () => {
+    const clock = 1_000_000;
+    const { deps: d } = deps({ now: () => clock });
+
+    const error = (await publishArtifactToConsole(
+      source,
+      { ...shipOptions, externalBudgetMs: 180_000, externalBudgetStartedAt: clock - 170_000 },
+      d,
+    ).then(
+      () => null,
+      (e: unknown) => e,
+    )) as ConsoleRequestInterruptedError;
+
+    expect(error.beforeSend).toBe(true);
+    expect(console_.hits.publish).toBe(0);
+  });
+
   it("does not send the mutation when the budget is already spent: nothing ran", async () => {
     let clock = 1_000_000;
     const { deps: d } = deps({ now: () => clock });
@@ -354,7 +386,16 @@ describe("pages ship: cancel and real outage stay distinct from the local deadli
       );
 
       expect(exchange).toMatchObject({ code: "CONSOLE_REQUEST_TIMEOUT", mayHaveRun: true, retryable: true });
-      expect(refresh).toMatchObject({ code: "CONSOLE_REQUEST_TIMEOUT", mayHaveRun: true, retryable: true });
+      // The Console rotates the refresh token on use: one that timed out may have rotated it, so it is not repeatable.
+      expect(refresh).toMatchObject({ code: "CONSOLE_REQUEST_TIMEOUT", mayHaveRun: true, retryable: false });
+      expect(exchange).toMatchObject({ repeatable: true });
+      const exchangeEnvelope = cloudErrorToContractError(
+        "login",
+        exchange as ConsoleRequestInterruptedError,
+      ).envelope();
+      expect(exchangeEnvelope.error.retryable).toBe(true);
+      expect(String(exchangeEnvelope.error.suggestedAction)).toContain("safe to repeat");
+      expect(String(exchangeEnvelope.error.suggestedAction)).not.toContain("do not repeat");
       // No retry contract: a change that stopped waiting is not repeated blindly.
       expect(logout).toMatchObject({ code: "CONSOLE_REQUEST_TIMEOUT", mayHaveRun: true, retryable: false });
     } finally {

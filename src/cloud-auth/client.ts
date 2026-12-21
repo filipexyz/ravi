@@ -45,7 +45,11 @@ export interface ConsoleRequestLimits {
   timeoutMs?: number;
   /** The caller's cancel: it ends the wait as `CONSOLE_REQUEST_CANCELLED`, not as a timeout or an outage. */
   signal?: AbortSignal;
-  /** Repeating this request is safe by its own contract (the login exchange and refresh): a timeout stays retryable. */
+  /**
+   * Repeating this request is safe by its own contract (the login exchange, which reuses its provider token): a timeout
+   * stays retryable. Never the refresh: the Console rotates the refresh token on use, so one that timed out may have
+   * rotated it.
+   */
   repeatable?: boolean;
 }
 
@@ -157,16 +161,7 @@ export class ConsoleApiClient {
   }
 
   async refresh(input: CredentialRefreshInput, previous?: CloudCredentials | null): Promise<CloudCredentials> {
-    const response = await this.requestJson<unknown>(
-      "POST",
-      "/api/cli/auth/refresh",
-      input,
-      undefined,
-      {},
-      {
-        repeatable: true,
-      },
-    );
+    const response = await this.requestJson<unknown>("POST", "/api/cli/auth/refresh", input, undefined, {});
     return credentialsFromConsoleResponse(response, this.consoleUrl, input.installationId, previous);
   }
 

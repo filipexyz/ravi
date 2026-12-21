@@ -672,6 +672,7 @@ export class PagesCommands {
     execute?: boolean,
   ) {
     return runPagesCommand("pages ship", asJson, async () => {
+      const commandStartedAt = Date.now();
       const parsed = parseShipArgs(args, projectOption);
       const title = requireShipTitle(titleOption);
       const resolvedRoute = stringValue(route) ?? "/";
@@ -763,6 +764,7 @@ export class PagesCommands {
             project: resolved.projectRef,
             publishToPages: true,
             externalBudgetMs: PAGES_UPLOAD_REMOTE_TIMEOUT_MS,
+            externalBudgetStartedAt: commandStartedAt,
             route: resolvedRoute,
             site: slug,
             tool: "ravi pages ship",
@@ -855,6 +857,7 @@ export class PagesCommands {
     execute?: boolean,
   ) {
     return runPagesCommand("pages publish", asJson, async () => {
+      const commandStartedAt = Date.now();
       const parsed = parsePublishArgs(args, projectOption, siteOption);
       const normalizedVisibility = normalizePageVisibility(visibility);
       const parsedArtifactVersion = artifactVersion ? parseInteger(artifactVersion, "--artifact-version") : undefined;
@@ -905,6 +908,7 @@ export class PagesCommands {
           tool: "ravi pages publish",
           publishToPages: true,
           externalBudgetMs: PAGES_UPLOAD_REMOTE_TIMEOUT_MS,
+          externalBudgetStartedAt: commandStartedAt,
           json: asJson,
         },
         this.deps,

@@ -255,7 +255,7 @@ route.
 The publish mutation (`POST /api/cli/artifacts/publish`: finalize the upload, create and activate the release) MAY wait
 up to 120 s for the Console (`CONSOLE_PUBLISH_MUTATION_TIMEOUT_MS`); every other Console call of the command keeps the
 client's 30 s. The wait is capped by the caller's own budget (`externalBudgetMs`, the gateway wait of
-`PAGES_UPLOAD_REMOTE_TIMEOUT_MS`) minus the time already spent and a 15 s margin, so the answer reaches the caller
+`PAGES_UPLOAD_REMOTE_TIMEOUT_MS`), counted from the start of the command (the Console calls that run before the publish count), minus the time already spent and a 15 s margin, so the answer reaches the caller
 before the caller gives up; with under 5 s left the mutation is not sent. When the wait still elapses, the result is
 uncertain: the Console may have published (21/12/2026: 194 of 194 reported `SERVER_UNAVAILABLE` on `ship` had gone live).
 The command reports `CONSOLE_REQUEST_TIMEOUT` with `mayHaveRun: true`, does not retry, and tells the reader to check the

@@ -264,6 +264,8 @@ function interruptedCopy(error: CloudAuthError): string | null {
 function interruptedSuggestedAction(error: ConsoleRequestInterruptedError): string {
   if (error.beforeSend) return "nothing was sent: repeat the command, with more time if the caller allows it";
   if (!error.mayHaveRun) return "the request only read data: repeat the command";
+  if (error.repeatable)
+    return "the Console may have applied it, but this request is safe to repeat: repeat the command";
   return "do not repeat it blindly: the Console may have applied the change; read the state first (for pages, `ravi pages published`), and repeat only if it is not there";
 }
 
