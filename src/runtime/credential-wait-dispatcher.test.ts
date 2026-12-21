@@ -4686,7 +4686,7 @@ describe("recovery admission under contention", () => {
           abortController: new AbortController(),
           queryHandle: { provider: "claude", interrupt: async () => {} },
         }) as unknown as RuntimeHostStreamingSession;
-      const target = busy();
+      const target = { ...busy(), sessionKey: name === "main" ? SESSION_KEY : "agent:main:test:task" };
       const earlier = createQueuedRuntimeUserMessage({ prompt: "earlier", source });
       if (notes.length) dispatcher.heldSkipTurnMessages.set(name, [...notes]);
       const fillVacancy = () => {
