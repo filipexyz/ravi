@@ -6,11 +6,7 @@ import { pushTraceExportBatch } from "../session-trace/cloud-trace-export.js";
 import { getDb } from "../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { ConsoleSyncBridge } from "./console-bridge.js";
-import {
-  CLOUD_REFRESH_UNCERTAIN_COOLDOWN_MS,
-  recordUncertainRefresh,
-  uncertainRefreshAgeMs,
-} from "../cloud-auth/refresh-uncertain.js";
+import { isRefreshUncertain, recordUncertainRefresh } from "../cloud-auth/refresh-uncertain.js";
 import { enqueueSyncEvent, inspectSyncRecord } from "./db.js";
 
 /**
@@ -110,8 +106,11 @@ function startFakeConsole(): FakeConsole {
 
 let stateDir: string;
 let fake: FakeConsole;
+/** The saved login: a new `ravi login` (or another process saving one) replaces it. */
+let savedLogin = { access: "access", refresh: "refresh" };
 
 beforeEach(async () => {
+  savedLogin = { access: "access", refresh: "refresh" };
   stateDir = await createIsolatedRaviState("ravi-sync-timeout-test-");
   fake = startFakeConsole();
 });
@@ -126,8 +125,8 @@ function credentials(): CloudCredentials {
     version: 1,
     consoleUrl: fake.url,
     installationId: "install_1",
-    accessToken: "access",
-    refreshToken: "refresh",
+    accessToken: savedLogin.access,
+    refreshToken: savedLogin.refresh,
     accessTokenExpiresAt: null,
     refreshTokenExpiresAt: null,
     scopes: [],
@@ -295,7 +294,7 @@ describe("a Console timeout in the automatic outboxes", () => {
     expect(fake.stored.size).toBe(1);
   });
 
-  it("does not send the same login renewal twice in one pass over both queues, then renews once the hold has passed", async () => {
+  it("does not send the same login renewal again, in the pass or later, and keeps both batches until a new login", async () => {
     const syncEvent = enqueueSyncEvent({
       domain: "crm",
       eventType: "crm.test",
@@ -323,39 +322,75 @@ describe("a Console timeout in the automatic outboxes", () => {
     expect(sync).toMatchObject({ status: "failed", failed: 1 });
     // The renewal went out once. The second queue found the first one unfinished and did not send it again.
     expect(fake.refreshes).toBe(1);
+    expect(isRefreshUncertain("refresh")).toBe(true);
     expect(inspectSyncRecord(traceRow.id)!.record.status).toBe("failed");
     expect(inspectSyncRecord(syncEvent.id)!.record.status).toBe("failed");
     expect(fake.stored.size).toBe(0);
 
-    // The next scheduled pass, after the hold: one renewal again (the hold ages out), and the same ids go through once.
+    // Far beyond the 2 minutes the Console allows for a reused refresh token (and more passes than the eight attempts):
+    // the same refresh token is never sent again, and nothing is spent or lost while the batches wait for a login.
+    for (let pass = 0; pass < 10; pass += 1) {
+      letBackoffPass();
+      await pushTraceExportBatch({ bridge: bridge(), limit: 1 });
+      await bridge().push();
+    }
+    expect(fake.refreshes).toBe(1);
+    for (const id of [traceRow.id, syncEvent.id]) {
+      const record = inspectSyncRecord(id)!.record as { status: string; attemptCount: number };
+      expect(record.status).toBe("failed");
+      expect(record.attemptCount).toBeLessThanOrEqual(1);
+    }
+    expect(fake.stored.size).toBe(0);
+
+    // A new login: no renewal is needed, and the same ids go through once.
+    savedLogin = { access: "access-b", refresh: "refresh-b" };
     fake.refreshDelayMs = 0;
-    recordUncertainRefresh(credentials().refreshToken, Date.now() - 60_000);
     letBackoffPass();
     const nextSync = await bridge().push();
     const nextTraces = await pushTraceExportBatch({ bridge: bridge(), limit: 1 });
 
     expect(nextSync).toMatchObject({ status: "uploaded", acked: 1 });
     expect(nextTraces).toMatchObject({ status: "uploaded", acked: 1 });
-    expect(fake.refreshes).toBe(2);
+    expect(fake.refreshes).toBe(1);
     expect(fake.stored.has(syncEvent.eventId)).toBe(true);
     expect(fake.stored.size).toBe(2);
   });
 
-  it("holds nothing for a renewal record dated ahead of the clock, and holds one that is only a few seconds ahead", () => {
-    const token = credentials().refreshToken;
-    const now = Date.now();
-    // The clock moved back an hour: the record says "the future" and must not block the login renewal for that hour.
-    recordUncertainRefresh(token, now + 3_600_000);
-    expect(uncertainRefreshAgeMs(token, now)).toBeNull();
-    // A few seconds of skew is still the same pass: held, at age 0.
-    recordUncertainRefresh(token, now + 2_000);
-    expect(uncertainRefreshAgeMs(token, now)).toBe(0);
-    // An ordinary record is held while it is younger than the hold and ages out after it.
-    recordUncertainRefresh(token, now - 10_000);
-    expect(uncertainRefreshAgeMs(token, now)).toBe(10_000);
-    expect(uncertainRefreshAgeMs(token, now)! < CLOUD_REFRESH_UNCERTAIN_COOLDOWN_MS).toBe(true);
-    expect(uncertainRefreshAgeMs(token, now + 60_000)! >= CLOUD_REFRESH_UNCERTAIN_COOLDOWN_MS).toBe(true);
-    // Another refresh token is never held by it.
-    expect(uncertainRefreshAgeMs(`${token}-other`, now)).toBeNull();
+  it("does not send a batch on its last attempt to the dead letters while it waits for a new login", async () => {
+    const event = enqueueSyncEvent({
+      domain: "crm",
+      eventType: "crm.test",
+      entityType: "item",
+      entityId: "last",
+      idempotencyKey: "last-1",
+      payload: { entity: "last" },
+    })!;
+    // Seven attempts already spent: the next lease is the eighth, where any other failure is final.
+    getDb().prepare("UPDATE sync_outbox SET attempt_count = 7 WHERE id = ?").run(event.id);
+    fake.expireUploads = true;
+    fake.refreshDelayMs = 500;
+
+    await bridge().push();
+    for (let pass = 0; pass < 3; pass += 1) {
+      letBackoffPass();
+      await bridge().push();
+    }
+
+    const waiting = inspectSyncRecord(event.id)!.record as { status: string; attemptCount: number };
+    expect(waiting.status).toBe("failed");
+    expect(waiting.attemptCount).toBe(7);
+    expect(fake.refreshes).toBe(1);
+
+    savedLogin = { access: "access-b", refresh: "refresh-b" };
+    letBackoffPass();
+    const delivered = await bridge().push();
+    expect(delivered).toMatchObject({ status: "uploaded", acked: 1 });
+    expect(fake.stored.has(event.eventId)).toBe(true);
+  });
+
+  it("holds a renewal only for the refresh token that did not finish, and not for the next login", () => {
+    recordUncertainRefresh("refresh-a", Date.now());
+    expect(isRefreshUncertain("refresh-a")).toBe(true);
+    expect(isRefreshUncertain("refresh-b")).toBe(false);
   });
 });

@@ -1,5 +1,10 @@
 import { ConsoleApiClient, type ConsoleRequestLimits, refreshCredentialsForStore } from "../cloud-auth/client.js";
-import { CloudAuthError, isCloudAuthError, isConsoleRequestInterruptedError } from "../cloud-auth/errors.js";
+import {
+  CloudAuthError,
+  isAwaitingLoginError,
+  isCloudAuthError,
+  isConsoleRequestInterruptedError,
+} from "../cloud-auth/errors.js";
 import { deleteCloudCredentials, readCloudCredentials, writeCloudCredentials } from "../cloud-auth/storage.js";
 import type { CloudCredentials } from "../cloud-auth/types.js";
 import { logger } from "../utils/logger.js";
@@ -148,11 +153,13 @@ export class ConsoleSyncBridge {
       };
     } catch (error) {
       const code = bridgeErrorCode(error);
-      const retryable = isRetryableBridgeError(error);
+      const awaitingLogin = isAwaitingLoginError(error);
+      const retryable = awaitingLogin || isRetryableBridgeError(error);
       markOutboxFailed({
         ids: batch.items.map((item) => item.id),
         errorCode: code,
         retryable,
+        awaitingLogin,
       });
       log.warn("Console sync push failed", { code });
       return {

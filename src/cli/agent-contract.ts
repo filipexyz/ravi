@@ -971,7 +971,18 @@ export function renderContractError(error: ContractError, asJson: boolean | unde
   }
   console.error(envelope.error.message);
   if (envelope.error.transient === true) {
-    console.error(transientFailureNotice(envelope.error.code, envelope.error.mayHaveRun === true));
+    const action = envelope.error.suggestedAction;
+    // This process stopped waiting for the Console (a timeout or a cancel): its own next step says what may have run
+    // and what to do (read the state, or `ravi login` for a login renewal). The generic line would say "retry".
+    if (
+      (envelope.error.code === "CONSOLE_REQUEST_TIMEOUT" || envelope.error.code === "CONSOLE_REQUEST_CANCELLED") &&
+      typeof action === "string" &&
+      action.length > 0
+    ) {
+      console.error(`${envelope.error.code}: this process stopped waiting for the Console. Next step: ${action}`);
+    } else {
+      console.error(transientFailureNotice(envelope.error.code, envelope.error.mayHaveRun === true));
+    }
   }
   if (typeof envelope.error.cause === "string" && envelope.error.cause !== envelope.error.message) {
     console.error(`Cause: ${envelope.error.cause}`);

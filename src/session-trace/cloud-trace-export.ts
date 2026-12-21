@@ -10,7 +10,7 @@ import {
   setSyncCursor,
 } from "../sync/db.js";
 import { sanitizeSyncError, sanitizeSyncPayload } from "../sync/redaction.js";
-import { isConsoleRequestInterruptedError } from "../cloud-auth/errors.js";
+import { isAwaitingLoginError, isConsoleRequestInterruptedError } from "../cloud-auth/errors.js";
 import { createConsoleSyncBridge, type ConsoleSyncBridge } from "../sync/console-bridge.js";
 
 const TRACE_CURSOR_DOMAIN = "runtime_trace";
@@ -230,13 +230,15 @@ export async function pushTraceExportBatch(
       acked += 1;
     } catch (error) {
       const code = traceExportErrorCode(error);
-      const retryable = isRetryableTraceExportError(error);
+      const awaitingLogin = isAwaitingLoginError(error);
+      const retryable = awaitingLogin || isRetryableTraceExportError(error);
       firstErrorCode ??= code;
       failed += 1;
       markOutboxFailed({
         ids: [item.id],
         errorCode: code,
         retryable,
+        awaitingLogin,
       });
       if (retryable) break;
     }

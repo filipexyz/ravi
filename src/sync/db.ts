@@ -18,6 +18,8 @@ const DEFAULT_BATCH_LIMIT = 50;
 const DEFAULT_BATCH_BYTES = 256 * 1024;
 const DEFAULT_LEASE_MS = 60_000;
 const DEFAULT_MAX_ATTEMPTS = 8;
+/** How far off the next look is for a batch that waits for a new login (the renewal is not sent again meanwhile). */
+const AWAITING_LOGIN_RETRY_MS = 5 * 60_000;
 
 interface SyncOutboxRow {
   id: string;
@@ -101,6 +103,11 @@ export interface MarkOutboxFailedInput {
   ids: string[];
   errorCode: string;
   retryable?: boolean;
+  /**
+   * The batch waits for a new login (a login renewal did not finish and is not sent again): the attempt this lease
+   * took is given back, the batch never goes to the dead letters for it, and the next look is far off.
+   */
+  awaitingLogin?: boolean;
   now?: number;
   maxAttempts?: number;
 }
@@ -293,8 +300,16 @@ export function markOutboxFailed(input: MarkOutboxFailedInput): number {
         WHERE id = ?
       `,
       );
+      const giveBack = db.prepare("UPDATE sync_outbox SET attempt_count = MAX(attempt_count - 1, 0) WHERE id = ?");
       let changed = 0;
       for (const row of rows) {
+        if (input.awaitingLogin === true) {
+          // Nothing was applied and the attempt was not the batch's fault: keep its attempts, keep it recoverable.
+          giveBack.run(row.id);
+          update.run("failed", now + AWAITING_LOGIN_RETRY_MS, safeCode, now, row.id);
+          changed += 1;
+          continue;
+        }
         const dead = !retryable || row.attempt_count >= maxAttempts;
         const nextAttemptAt = dead ? 0 : now + retryDelayMs(row.attempt_count);
         update.run(dead ? "dead" : "failed", nextAttemptAt, safeCode, now, row.id);

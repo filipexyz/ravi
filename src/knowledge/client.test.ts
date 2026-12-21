@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { isCloudAuthError } from "../cloud-auth/errors.js";
 import { FetchTimeoutError } from "../utils/paths.js";
 import { toKnowledgeContractError } from "./errors.js";
+import { renderContractError } from "../cli/agent-contract.js";
 import { clearUncertainRefresh } from "../cloud-auth/refresh-uncertain.js";
 import type { CloudCredentials } from "../cloud-auth/types.js";
 import { decodeExecContextHeader, EXEC_CONTEXT_HEADER } from "../link/connector-turn.js";
@@ -239,6 +240,20 @@ describe("a wait that ended on a Knowledge request", () => {
   });
 });
 
+function captureStderr(run: () => void): string {
+  const lines: string[] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => {
+    lines.push(args.map(String).join(" "));
+  };
+  try {
+    run();
+  } finally {
+    console.error = original;
+  }
+  return lines.join("\n");
+}
+
 describe("a login renewal that did not finish after a refused Knowledge request", () => {
   function refusedThenSlowRenewal() {
     return fakeConsole((call) => {
@@ -270,6 +285,19 @@ describe("a login renewal that did not finish after a refused Knowledge request"
         expect(contract.code).toBe("CONSOLE_REQUEST_TIMEOUT");
         expect(contract.code).not.toBe("KNOWLEDGE_CONSOLE_UNAVAILABLE");
         expect(String(contract.envelope().error.suggestedAction)).toContain("ravi login");
+        // What the person reads in the terminal, not only the envelope: the next step (`ravi login`) and no "retry".
+        const shown = captureStderr(() => renderContractError(contract, false));
+        expect(shown).toContain("ravi login");
+        expect(shown).not.toContain("retry the command");
+        // The same saved login asking again does not send the renewal a second time: same words, one renewal in all.
+        const again = await capture(run(client!));
+        expect(again).toMatchObject({ code: "CONSOLE_REQUEST_TIMEOUT", purpose: "login_refresh", deferred: true });
+        expect(console.calls.filter((call) => call.path === "/api/cli/auth/refresh")).toHaveLength(1);
+        const shownAgain = captureStderr(() =>
+          renderContractError(toKnowledgeContractError("knowledge propose", again), false),
+        );
+        expect(shownAgain).toContain("ravi login");
+        expect(shownAgain).not.toContain("retry the command");
       }
     } finally {
       clearUncertainRefresh();

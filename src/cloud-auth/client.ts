@@ -9,12 +9,7 @@ import {
   ConsoleRequestInterruptedError,
   isConsoleRequestInterruptedError,
 } from "./errors.js";
-import {
-  CLOUD_REFRESH_UNCERTAIN_COOLDOWN_MS,
-  clearUncertainRefresh,
-  recordUncertainRefresh,
-  uncertainRefreshAgeMs,
-} from "./refresh-uncertain.js";
+import { clearUncertainRefresh, isRefreshUncertain, recordUncertainRefresh } from "./refresh-uncertain.js";
 import { parseActorBinding } from "./actor-bindings.js";
 import type {
   ActorBinding,
@@ -737,10 +732,10 @@ export async function refreshCredentialsForStore(input: RefreshCredentialsForSto
       if (!accessTokenExpiring(stored, now())) return stored;
       base = stored;
     }
-    // An earlier renewal of this same login did not finish and may have rotated it: it is not sent again right away
-    // (from the next queue or the next command of the same pass). The next scheduled attempt renews it.
-    const heldFor = uncertainRefreshAgeMs(base.refreshToken, now());
-    if (heldFor !== null && heldFor < CLOUD_REFRESH_UNCERTAIN_COOLDOWN_MS) {
+    // An earlier renewal with this same refresh token did not finish and may have rotated it at the Console: it is not
+    // sent again (by any queue, command or process) until the saved login is a different one. Whatever needed the login
+    // stays queued; `ravi login` is the way out.
+    if (isRefreshUncertain(base.refreshToken)) {
       throw new ConsoleRequestInterruptedError("timeout", {
         method: "POST",
         purpose: "login_refresh",

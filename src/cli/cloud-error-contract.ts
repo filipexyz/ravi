@@ -263,9 +263,14 @@ function interruptedCopy(error: CloudAuthError): string | null {
 
 function interruptedSuggestedAction(error: ConsoleRequestInterruptedError): string {
   if (error.purpose === "login_refresh")
-    return "the command did not run: the login renewal did not finish and the Console may have applied it, so it is not sent again right away: wait about a minute and run the command again; if the Console then says the login expired, run `ravi login`";
-  if (error.beforeSend && error.code === "CONSOLE_REQUEST_CANCELLED")
-    return "the request was cancelled before it was sent, so nothing changed: run the command again only if the cancel was not intended";
+    return "the command did not run: the login renewal did not finish and the Console may have changed the saved login, so it is not sent again with the same login: run `ravi login`; what was queued for the Console (sync, traces) is kept and goes out after it";
+  if (error.code === "CONSOLE_REQUEST_CANCELLED") {
+    if (error.beforeSend)
+      return "the request was cancelled before it was sent, so nothing changed: run the command again only if the cancel was not intended";
+    return error.mayHaveRun
+      ? "the request was cancelled after it was sent and the Console may have applied it: read the state first (for pages, `ravi pages published`) before repeating it"
+      : "the request was cancelled after it was sent; it only reads data: run the command again only if the cancel was not intended";
+  }
   if (error.beforeSend)
     return "the final publish request was not sent (earlier steps may have run, and the page was not changed): repeat the command, with more time if the caller allows it";
   if (!error.mayHaveRun) return "the request only read data: repeat the command";

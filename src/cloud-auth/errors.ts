@@ -196,7 +196,7 @@ export class ConsoleRequestInterruptedError extends CloudAuthError {
   readonly repeatable: boolean;
   /** Set when the request renewed the saved login (see `ConsoleRequestLimits.purpose`). */
   readonly purpose?: "login_refresh";
-  /** The renewal was held back (nothing sent) because an earlier one of the same login did not finish. */
+  /** The renewal was not sent (nothing left this machine) because an earlier one with the same refresh token did not finish. */
   readonly deferred: boolean;
   /** The request never left this machine (the time budget was already spent), so nothing can have run. */
   readonly beforeSend: boolean;
@@ -217,7 +217,7 @@ export class ConsoleRequestInterruptedError extends CloudAuthError {
       readOnly?: boolean;
       /** The request renews the saved login: the command that needed it did not run (see `ConsoleRequestLimits`). */
       purpose?: "login_refresh";
-      /** The renewal was not sent: an earlier one of the same login did not finish and is not repeated yet. */
+      /** The renewal was not sent: an earlier one with the same refresh token did not finish and is not repeated. */
       deferred?: boolean;
     },
   ) {
@@ -228,7 +228,7 @@ export class ConsoleRequestInterruptedError extends CloudAuthError {
     super(
       reason === "timeout" ? "CONSOLE_REQUEST_TIMEOUT" : "CONSOLE_REQUEST_CANCELLED",
       input.deferred
-        ? "The login renewal is waiting: an earlier renewal of this login did not finish, and it is not repeated yet."
+        ? "The login renewal is not sent again: an earlier renewal of this saved login did not finish and the Console may have changed it."
         : input.beforeSend && reason === "cancelled"
           ? `The ${method} request to the Console was cancelled before it was sent.`
           : input.purpose === "login_refresh"
@@ -243,7 +243,12 @@ export class ConsoleRequestInterruptedError extends CloudAuthError {
       {
         cause: input.cause,
         // A cancel is a decision of the caller: it is never offered for a repeat by itself.
-        retryable: reason === "cancelled" ? false : !mayHaveRun || input.repeatable === true,
+        // A renewal that did not finish is not offered for a blind repeat either: the saved login may have been
+        // rotated, and only a new login (`ravi login`) gets out of it.
+        retryable:
+          reason === "cancelled" || input.purpose === "login_refresh"
+            ? false
+            : !mayHaveRun || input.repeatable === true,
       },
     );
     this.name = "ConsoleRequestInterruptedError";
@@ -269,9 +274,10 @@ export class ConsoleRequestInterruptedError extends CloudAuthError {
 }
 
 /**
- * The Console did not answer in time and the request that waited is known to have changed nothing (a read, or a login
- * renewal after which the command did not run): for a consumer with a local fallback, the same as "could not reach it".
- * A wait that ended on a request that may have changed state is not: the fallback would hide an uncertain write.
+ * The Console did not answer in time and the request that waited is known to have changed nothing (a read): for a
+ * consumer with a local fallback, the same as "could not reach it". A wait that ended on a request that may have
+ * changed state is not: the fallback would hide an uncertain write. A login renewal that did not finish is not either
+ * (see below): it did not change the command, but it may have changed the saved login.
  */
 export function isReadTimeout(error: unknown): boolean {
   return (
@@ -282,6 +288,15 @@ export function isReadTimeout(error: unknown): boolean {
     // the person needs its own words (and `ravi login`), not a local answer or a plain "unavailable, retry".
     error.purpose !== "login_refresh"
   );
+}
+
+/**
+ * The wait that ended was a login renewal (or the refusal to send it again): the command that needed the login did not
+ * run, and whatever was queued for the Console (sync and trace batches) must wait for a new login, without spending
+ * its attempts.
+ */
+export function isAwaitingLoginError(error: unknown): boolean {
+  return error instanceof ConsoleRequestInterruptedError && error.purpose === "login_refresh";
 }
 
 export function isConsoleRequestInterruptedError(error: unknown): error is ConsoleRequestInterruptedError {
