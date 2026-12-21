@@ -237,9 +237,13 @@ machine (`refreshCredentialsForStore`, `src/cloud-auth/client.ts`):
 
 ### Lost Login Notice
 
-When a refusal loses the login, the CLI MUST record it in
+When a refusal loses the login, or a renewal does not finish and is not sent again
+(the local interruption `CONSOLE_REQUEST_TIMEOUT` or `CONSOLE_REQUEST_CANCELLED`, see
+the cloud error codes below), the CLI MUST record it in
 `<state>/cloud-auth/login-lost.json` (code, time, user id, user email,
-organization; no token). The first refusal records the loss; later refusals
+organization; no token). No record is made while another account is the saved
+login: nothing was lost for the owner, and the link would make the old account
+active again. The first refusal records the loss; later refusals
 (other processes that still held the login) MUST keep that record, so one loss
 is one notice. Any successful write of credentials (a new login, a refresh)
 MUST remove the record.

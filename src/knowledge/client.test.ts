@@ -289,6 +289,8 @@ describe("a login renewal that did not finish after a refused Knowledge request"
         const shown = captureStderr(() => renderContractError(contract, false));
         expect(shown).toContain("ravi login");
         expect(shown).not.toContain("retry the command");
+        // A wait for a new login is not "a temporary failure": it lasts until the owner approves one.
+        expect(shown).not.toContain("transient");
         // The same saved login asking again does not send the renewal a second time: same words, one renewal in all.
         const again = await capture(run(client!));
         expect(again).toMatchObject({ code: "CONSOLE_REQUEST_TIMEOUT", purpose: "login_refresh", deferred: true });

@@ -970,21 +970,22 @@ export function renderContractError(error: ContractError, asJson: boolean | unde
     return;
   }
   console.error(envelope.error.message);
-  if (envelope.error.transient === true) {
-    const action = envelope.error.suggestedAction;
-    // This process stopped waiting for the Console (a timeout or a cancel): its own next step says what may have run
-    // and what to do (read the state, or `ravi login` for a login renewal). The generic line would say "retry".
-    if (
-      (envelope.error.code === "CONSOLE_REQUEST_TIMEOUT" || envelope.error.code === "CONSOLE_REQUEST_CANCELLED") &&
-      typeof action === "string" &&
-      action.length > 0
-    ) {
-      console.error(
-        `${envelope.error.code}: transient Ravi failure, not a permission or a read-only mode. Next step: ${action}`,
-      );
-    } else {
-      console.error(transientFailureNotice(envelope.error.code, envelope.error.mayHaveRun === true));
-    }
+  const interruptionAction = envelope.error.suggestedAction;
+  // This process stopped waiting for the Console (a timeout or a cancel): its own next step says what may have run and
+  // what to do (read the state, or a new login for a login renewal). The generic line would say "retry".
+  const isInterruption =
+    (envelope.error.code === "CONSOLE_REQUEST_TIMEOUT" || envelope.error.code === "CONSOLE_REQUEST_CANCELLED") &&
+    typeof interruptionAction === "string" &&
+    interruptionAction.length > 0;
+  if (isInterruption) {
+    // Not `transient` means a wait for a new login (it lasts until one): not "a temporary failure", no "retry".
+    const kind =
+      envelope.error.transient === true
+        ? "transient Ravi failure, not a permission or a read-only mode"
+        : "waiting for a new login, not a permission or a read-only mode";
+    console.error(`${envelope.error.code}: ${kind}. Next step: ${interruptionAction}`);
+  } else if (envelope.error.transient === true) {
+    console.error(transientFailureNotice(envelope.error.code, envelope.error.mayHaveRun === true));
   }
   if (typeof envelope.error.cause === "string" && envelope.error.cause !== envelope.error.message) {
     console.error(`Cause: ${envelope.error.cause}`);

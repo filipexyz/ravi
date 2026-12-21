@@ -505,6 +505,8 @@ describe("pages ship: cancel and real outage stay distinct from the local deadli
         refresh as ConsoleRequestInterruptedError,
       ).envelope();
       expect(String(refreshEnvelope.error.message)).toContain("login renewal");
+      // Not a temporary failure: a renewal that did not finish waits for a new login.
+      expect(refreshEnvelope.error.transient).toBe(false);
       expect(String(refreshEnvelope.error.suggestedAction)).toContain("ravi login");
       expect(String(refreshEnvelope.error.suggestedAction)).not.toContain("pages published");
       expect(exchange).toMatchObject({ repeatable: true });

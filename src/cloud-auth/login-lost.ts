@@ -5,7 +5,8 @@ import { writeUserOnlyFile } from "./secret-backends.js";
 
 /**
  * A record that the Console login of this machine was lost: a refresh was
- * refused for good (the session was revoked or expired), so every Console
+ * refused for good (the session was revoked or expired), or a renewal did not
+ * finish and is not sent again (it may have rotated the login), so every Console
  * command fails until the operator logs in again. The daemon reads it to warn
  * the owner once; a new login (any successful write of credentials) removes it.
  * No token is ever written here.
@@ -16,7 +17,10 @@ export interface CloudLoginLost {
   id: string;
   /** When the refusal happened (ISO). */
   at: string;
-  /** The Console code of the refusal (AUTH_EXPIRED, INSTALLATION_REVOKED, ...). */
+  /**
+   * The Console code of the refusal (AUTH_EXPIRED, INSTALLATION_REVOKED, ...), or the local code of a renewal that did
+   * not finish (CONSOLE_REQUEST_TIMEOUT, CONSOLE_REQUEST_CANCELLED): made on this machine, never from a response.
+   */
   code: string;
   /** Why it happened, in a sentence, with no secret. */
   reason: string;

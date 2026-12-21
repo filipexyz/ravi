@@ -507,4 +507,37 @@ describe("one Console login refresh per machine", () => {
     expect(readCloudLoginLost()).toBeNull();
     expect(readCloudCredentials()?.user?.id).toBe("user-2");
   });
+
+  test("a loss recorded just before another login was stored is taken back", async () => {
+    consoleServer = startRotatingConsole({ refreshToken: "refresh-0", installationId: INSTALLATION, delayMs: 600 });
+    const held = login(consoleServer.url, "refresh-0");
+    const newer = login(consoleServer.url, "refresh-1", "access-1");
+    writeCloudCredentials(held);
+    let reads = 0;
+    const slowClient = new ConsoleApiClient({
+      consoleUrl: consoleServer.url,
+      timeoutMs: 150,
+      actorContact: () => null,
+    });
+
+    const error = await refreshCredentialsForStore({
+      client: slowClient,
+      credentials: held,
+      write: writeCloudCredentials,
+      delete: deleteCloudCredentials,
+      // The first two reads (before the send, and after the wait) still see the old login, so the loss is recorded; the
+      // third (after the record) sees the login another process stored in that gap, and the record is taken back.
+      read: () => {
+        reads += 1;
+        return reads <= 2 ? held : newer;
+      },
+    }).then(
+      () => null,
+      (caught: unknown) => caught as CloudAuthError,
+    );
+
+    expect(error).toMatchObject({ code: "CONSOLE_REQUEST_TIMEOUT" });
+    expect(reads).toBeGreaterThanOrEqual(3);
+    expect(readCloudLoginLost()).toBeNull();
+  });
 });

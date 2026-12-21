@@ -7,6 +7,7 @@ import {
   ConsoleRequestInterruptedError,
   isConnectorPolicyCode,
   isRetryableCloudAuthError,
+  isAwaitingLoginError,
 } from "../cloud-auth/errors.js";
 import {
   ContractError,
@@ -103,7 +104,10 @@ export function cloudErrorToContractError(op: string, error: CloudAuthError): Co
         retryable: isRetryableCloudAuthError(error),
         // This process stopped waiting: a Ravi-side outcome, not a decision of the Console. `mayHaveRun` says whether
         // the request was a change the Console may have applied; agents check the state before repeating one.
-        ...(error instanceof ConsoleRequestInterruptedError ? { transient: true, mayHaveRun: error.mayHaveRun } : {}),
+        // A wait for a new login is not a temporary failure: it lasts until a new login, so it is not `transient`.
+        ...(error instanceof ConsoleRequestInterruptedError
+          ? { transient: !isAwaitingLoginError(error), mayHaveRun: error.mayHaveRun }
+          : {}),
         ...(error.status !== undefined ? { status: error.status } : {}),
         ...(issues ? { issues } : {}),
         suggestedAction:
