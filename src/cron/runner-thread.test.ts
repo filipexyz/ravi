@@ -307,45 +307,80 @@ describe("cron thread mode", () => {
     }
   });
 
+  async function terminalFixture(status: "complete" | "failed" | "interrupted") {
+    const { createRuntimeBootEpoch, createRuntimeTurnAttempt, terminalizeRuntimeTurnAttempt } = await import(
+      "../runtime/crash-recovery-store.js"
+    );
+    const { recordRuntimeTraceEventOrThrow } = await import("../session-trace/runtime-trace.js");
+    const job = createThreadJob();
+    await new CronRunner().triggerJob(job.id);
+    const { runId, sessionName } = runDispatch(job.id);
+    const sessionKey = getChildRun(runId)!.childSessionKey;
+    const startedAt = getCronRun(runId)!.admitted_at;
+    const leaseExpiresAt = startedAt + 60_000;
+    const { bootEpoch } = createRuntimeBootEpoch({ startedAt, leaseExpiresAt, instanceId: "fixture", pid: 1 });
+    const identity = {
+      sessionName,
+      sessionKey,
+      runId: "runtime-" + runId,
+      turnId: "physical-" + runId,
+      agentId: "test-agent",
+    };
+    const { attemptId } = createRuntimeTurnAttempt({
+      ...identity,
+      bootEpoch,
+      startedAt,
+      leaseExpiresAt,
+      provider: "fixture",
+      model: "fixture",
+      checkpoint: { cursor: 1 },
+      deliveryBarrier: "after_tool",
+      originKind: "cron",
+      turnProvenance: { origin: "cron", automationId: `cron:${job.id}`, cronRunId: runId },
+    });
+    terminalizeRuntimeTurnAttempt({ attemptId, status, completedAt: startedAt });
+    const receipt = {
+      ...identity,
+      timestamp: startedAt,
+      status,
+      eventType: "cron.turn_terminal",
+      eventGroup: "turn",
+      payloadJson: { attemptId },
+    };
+    return { runId, job, startedAt, receipt, recordRuntimeTraceEventOrThrow };
+  }
+
+  it("settles a later terminal even when the first update fails", async () => {
+    createParent();
+    const first = await terminalFixture("complete");
+    first.recordRuntimeTraceEventOrThrow(first.receipt);
+    const second = await terminalFixture("complete");
+    second.recordRuntimeTraceEventOrThrow(second.receipt);
+    getDb().exec(`CREATE TEMP TRIGGER block_first BEFORE UPDATE OF status ON cron_runs
+      WHEN OLD.id = (SELECT id FROM cron_runs ORDER BY rowid LIMIT 1)
+      BEGIN SELECT RAISE(ABORT, 'one broken row'); END`);
+    const runner = new CronRunner();
+    await runner.start();
+    try {
+      await runner["childRunReconcile"];
+      expect(getCronRun(first.runId)?.status).toBe("pending");
+      expect(getCronRun(second.runId)?.status).toBe("ok");
+      getDb().exec("DROP TRIGGER block_first");
+      await runner["reconcileTurnOutcomes"]();
+      expect(getCronRun(first.runId)?.status).toBe("ok");
+      expect(parentReturns()).toHaveLength(0);
+    } finally {
+      await runner.stop();
+    }
+  });
+
   it.each(["complete", "failed", "interrupted"] as const)(
     "recovers only a matching logical terminal after DB reopen (%s)",
     async (status) => {
-      const { createRuntimeBootEpoch, createRuntimeTurnAttempt, terminalizeRuntimeTurnAttempt } = await import(
-        "../runtime/crash-recovery-store.js"
-      );
-      const { recordRuntimeTraceEventOrThrow } = await import("../session-trace/runtime-trace.js");
       const { pendingCronTerminals } = await import("./run-db.js");
       const { closeRouterDb } = await import("../router/router-db.js");
       createParent();
-      const job = createThreadJob();
-      await new CronRunner().triggerJob(job.id);
-      const { runId, sessionName } = runDispatch(job.id);
-      const sessionKey = getChildRun(runId)!.childSessionKey;
-      const startedAt = getCronRun(runId)!.admitted_at;
-      const leaseExpiresAt = startedAt + 60_000;
-      const { bootEpoch } = createRuntimeBootEpoch({ startedAt, leaseExpiresAt, instanceId: "fixture", pid: 1 });
-      const identity = { sessionName, sessionKey, runId: "runtime-run", turnId: "physical", agentId: "test-agent" };
-      const { attemptId } = createRuntimeTurnAttempt({
-        ...identity,
-        bootEpoch,
-        startedAt,
-        leaseExpiresAt,
-        provider: "fixture",
-        model: "fixture",
-        checkpoint: { cursor: 1 },
-        deliveryBarrier: "after_tool",
-        originKind: "cron",
-        turnProvenance: { origin: "cron", automationId: `cron:${job.id}`, cronRunId: runId },
-      });
-      terminalizeRuntimeTurnAttempt({ attemptId, status, completedAt: startedAt });
-      const receipt = {
-        ...identity,
-        timestamp: startedAt,
-        status,
-        eventType: "cron.turn_terminal",
-        eventGroup: "turn",
-        payloadJson: { attemptId },
-      };
+      const { runId, job, startedAt, receipt, recordRuntimeTraceEventOrThrow } = await terminalFixture(status);
       recordRuntimeTraceEventOrThrow({ ...receipt, turnId: "other" });
       recordRuntimeTraceEventOrThrow({ ...receipt, payloadJson: { attemptId: "other" } });
       recordRuntimeTraceEventOrThrow({ ...receipt, status: status === "complete" ? "failed" : "complete" });

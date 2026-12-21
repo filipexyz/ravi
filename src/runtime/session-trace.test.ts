@@ -6479,6 +6479,64 @@ describe("runtime session trace instrumentation", () => {
     });
   });
 
+  it.each(["stream", "provider", "transport", "successor-only"] as const)(
+    "settles an interrupted cron only when its own input will not continue (%s)",
+    async (path) => {
+      const message = (prompt: string) =>
+        createQueuedRuntimeUserMessage({
+          prompt,
+          deliveryBarrier: "after_tool",
+          source,
+          _agentId: AGENT_ID,
+        });
+      const original = message("cron input");
+      const successor = message("independent input");
+      const replay = path !== "successor-only";
+      const streaming = makeStreamingSession({
+        currentTurnProvenance: classifyTurnProvenance({
+          prompt: { _cron: true, _jobId: "job", _cronRunId: "admission" },
+        }),
+        currentTurnPendingIds: [original.pendingId!],
+        pendingMessages: [original, successor],
+        currentTurnToolStarted: !replay,
+        toolRunning: false,
+      });
+      seedAdapterTrace(streaming, "turn-cron-interrupt");
+      const runtime =
+        path === "provider"
+          ? makeRuntimeSession([{ type: "turn.interrupted" }])
+          : path === "transport"
+            ? makeRuntimeSession([
+                {
+                  type: "turn.failed",
+                  error: "Codex CLI exited without a terminal event (code 0)",
+                  recoverable: true,
+                  failureKind: "transport",
+                },
+              ])
+            : makeRuntimeSession([]);
+      const replayed: boolean[] = [];
+      const stash = new Map<string, RuntimeUserMessage[]>();
+      await runTraceLoop(streaming, runtime, {
+        stashedMessages: stash,
+        restartStashedSession: async () => {},
+        safeEmit: async (topic, data) => {
+          if (topic.endsWith(".runtime") && data.type === "turn.interrupted") replayed.push(data.turnReplayed === true);
+        },
+      });
+      expect(replayed).toEqual([replay]);
+      const receipts = listSessionEventsForTest(SESSION_KEY).filter(
+        (event) => event.eventType === "cron.turn_terminal",
+      );
+      expect(receipts.map((event) => event.status)).toEqual(replay ? [] : ["interrupted"]);
+      if (path !== "provider") {
+        expect(stash.get(SESSION_NAME)?.map((item) => item.pendingId)).toEqual(
+          replay ? [original.pendingId, successor.pendingId] : [successor.pendingId],
+        );
+      }
+    },
+  );
+
   it("replays a pending user turn when the provider stream closes without a terminal event before tools", async () => {
     const queued = createQueuedRuntimeUserMessage({
       prompt: "received from slack",

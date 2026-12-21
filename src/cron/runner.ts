@@ -532,7 +532,12 @@ export class CronRunner {
   private async reconcileTurnOutcomes(): Promise<void> {
     for (const { finishedAt, ...outcome } of pendingCronTerminals()) {
       if (!this.running) return;
-      await this.recordTurnOutcome({ ...outcome, provenance: "cron" }, finishedAt);
+      try {
+        await this.recordTurnOutcome({ ...outcome, provenance: "cron" }, finishedAt);
+      } catch (error) {
+        // Keep processing before the stale sweep can time out later, already completed runs.
+        log.error("Failed to reconcile cron terminal", { runId: outcome.runId, jobId: outcome.jobId, error });
+      }
     }
   }
 
