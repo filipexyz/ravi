@@ -18,7 +18,7 @@ import { registerRestartHandoff } from "./restart-handoff.js";
 import {
   holdBootstrapNote,
   restartInputReceipt,
-  restartLedgerInputReceipt,
+  restartLedgerDelivered,
   isBootstrap,
   isHeldNoteAvailable,
   retainedBootstrap,
@@ -2617,12 +2617,13 @@ export class RuntimeSessionDispatcher {
         // An ordinary successor has no root of its own, but a redelivered
         // snapshot restores it all the same once it has been drained. Its
         // handoff is recorded per session, epoch and pending ID.
-        const ledger = restartLedgerInputReceipt(sessionKey, restartResume.restartEpoch, message.pendingId);
-        if (ledger.delivered()) {
+        if (
+          restartLedgerDelivered({ sessionKey, restartEpoch: restartResume.restartEpoch, pendingId: message.pendingId })
+        ) {
           alreadyDelivered++;
           return false;
         }
-        registerRestartHandoff(sessionKey, message.pendingId, () => ledger.commit());
+        registerRestartHandoff(sessionKey, message.pendingId, restartResume.restartEpoch);
         return true;
       }
       if (

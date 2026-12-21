@@ -568,6 +568,25 @@ export function recordLocalInboxSystemEvent(itemId: string, eventType: string, p
   );
 }
 
+/** Appends several system events in one transaction: all of them are recorded or none is. */
+export function recordLocalInboxSystemEvents(
+  events: ReadonlyArray<{ itemId: string; eventType: string; payload: Record<string, unknown> }>,
+): void {
+  if (!events.length) return;
+  ensureLocalInboxSchema();
+  executeWrite(getDb(), () => {
+    const now = Date.now();
+    for (const event of events) {
+      appendInboxEvent(event.itemId, event.eventType, {
+        actorType: "system",
+        actorId: null,
+        payload: event.payload,
+        now,
+      });
+    }
+  });
+}
+
 function appendInboxEvent(
   itemId: string,
   eventType: string,

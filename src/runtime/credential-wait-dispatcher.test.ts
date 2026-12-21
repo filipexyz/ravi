@@ -32,13 +32,16 @@ import {
 } from "../router/router-db.js";
 import {
   preserveRejectedRuntimeStart,
-  restartLedgerInputReceipt,
+  commitRestartLedgerReceipts,
+  restartLedgerDelivered,
   retainedBootstrap,
   waitingBootstrapNotes,
 } from "./start-admission-inbox.js";
+import { registerRestartHandoff, settleRestartHandoffs } from "./restart-handoff.js";
 import { listSessionEventsForTest } from "../test/session-trace-events.js";
 import { getRecentHistory } from "../db.js";
 import {
+  ensureLocalInboxSchema,
   findLocalInboxItemByDedupeKey,
   listLocalInboxItems,
   markLocalInboxItem,
@@ -2327,19 +2330,50 @@ describe("a session whose start finds the credential pool empty", () => {
   });
 
   it("scopes an ordinary restart handoff to its session, epoch and pending ID", () => {
-    const first = restartLedgerInputReceipt(SESSION_KEY, "epoch-1", "pending-a");
-    expect(first.delivered()).toBe(false);
-    first.commit();
-    expect(restartLedgerInputReceipt(SESSION_KEY, "epoch-1", "pending-a").delivered()).toBe(true);
+    const input = (sessionKey: string, restartEpoch: string, pendingId: string) => ({
+      sessionKey,
+      restartEpoch,
+      pendingId,
+    });
+    expect(restartLedgerDelivered(input(SESSION_KEY, "epoch-1", "pending-a"))).toBe(false);
+    commitRestartLedgerReceipts([input(SESSION_KEY, "epoch-1", "pending-a")]);
+    expect(restartLedgerDelivered(input(SESSION_KEY, "epoch-1", "pending-a"))).toBe(true);
     // A distinct request, a later restart and another session each start unrecorded.
-    expect(restartLedgerInputReceipt(SESSION_KEY, "epoch-1", "pending-b").delivered()).toBe(false);
-    expect(restartLedgerInputReceipt(SESSION_KEY, "epoch-2", "pending-a").delivered()).toBe(false);
-    expect(restartLedgerInputReceipt("agent:other:main", "epoch-1", "pending-a").delivered()).toBe(false);
+    expect(restartLedgerDelivered(input(SESSION_KEY, "epoch-1", "pending-b"))).toBe(false);
+    expect(restartLedgerDelivered(input(SESSION_KEY, "epoch-2", "pending-a"))).toBe(false);
+    expect(restartLedgerDelivered(input("agent:other:main", "epoch-1", "pending-a"))).toBe(false);
     // Reading never creates the ledger.
-    expect(restartLedgerInputReceipt(SESSION_KEY, "epoch-3", "pending-a").delivered()).toBe(false);
+    expect(restartLedgerDelivered(input(SESSION_KEY, "epoch-3", "pending-a"))).toBe(false);
     expect(
       findLocalInboxItemByDedupeKey(`restart-input-ledger:${JSON.stringify([SESSION_KEY, "epoch-3"])}`),
     ).toBeNull();
+  });
+
+  it("settles every input of one turn together, and a failed write marks none and keeps the registrations", () => {
+    const epoch = "epoch-settle";
+    const ids = ["older", "newest"];
+    for (const id of ids) registerRestartHandoff(SESSION_KEY, id, epoch);
+    ensureLocalInboxSchema();
+    const real = getDb();
+    // The second event of the batch cannot be written: the whole turn must roll back.
+    real.exec(`CREATE TRIGGER fail_second_receipt BEFORE INSERT ON inbox_item_events
+      WHEN NEW.event_type = 'bootstrap_restart_yielded' AND json_extract(NEW.payload_json, '$.pendingId') = 'newest'
+      BEGIN SELECT RAISE(ABORT, 'receipt write refused'); END`);
+    try {
+      expect(() => settleRestartHandoffs(SESSION_KEY, ["older", "newest"])).toThrow();
+      for (const id of ids) {
+        expect(restartLedgerDelivered({ sessionKey: SESSION_KEY, restartEpoch: epoch, pendingId: id })).toBe(false);
+      }
+    } finally {
+      real.exec("DROP TRIGGER fail_second_receipt");
+    }
+    // The registrations survived, so the next attempt settles the folded and the newest input alike.
+    settleRestartHandoffs(SESSION_KEY, ["older", "newest", undefined]);
+    for (const id of ids) {
+      expect(restartLedgerDelivered({ sessionKey: SESSION_KEY, restartEpoch: epoch, pendingId: id })).toBe(true);
+    }
+    // Settled once: nothing is left to write.
+    expect(() => settleRestartHandoffs(SESSION_KEY, ids)).not.toThrow();
   });
 
   it("keeps only the unaccepted suffix when task release fails after the first start", async () => {

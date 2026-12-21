@@ -4,6 +4,7 @@ import {
   upsertLocalInboxItem,
   peekLocalInboxItem,
   recordLocalInboxSystemEvent,
+  recordLocalInboxSystemEvents,
   latestLocalInboxEventOf,
   listLocalInboxEvents,
 } from "../inbox/local-db.js";
@@ -37,36 +38,58 @@ export function restartInputReceipt(root: string, sessionKey: string, restartEpo
   };
 }
 
-/** The same receipt for a restored atom that no retained root owns, such as an
- * ordinary successor queued behind the interrupted turn. One closed system
- * item per session and epoch holds its events; it is created on the first
- * handoff, never by a read. A later epoch, or a distinct request with its own
- * pending ID, never matches it. */
-export function restartLedgerInputReceipt(sessionKey: string, restartEpoch: string, pendingId: string) {
-  const dedupeKey = `restart-input-ledger:${JSON.stringify([sessionKey, restartEpoch])}`;
-  return {
-    delivered: () => {
-      const ledger = findLocalInboxItemByDedupeKey(dedupeKey);
-      return ledger ? restartInputReceipt(ledger.id, sessionKey, restartEpoch, pendingId).delivered() : false;
-    },
-    commit: () => {
-      const ledger =
-        findLocalInboxItemByDedupeKey(dedupeKey) ??
+export interface RestartLedgerInput {
+  sessionKey: string;
+  restartEpoch: string;
+  pendingId: string;
+}
+
+const restartLedgerKey = (sessionKey: string, restartEpoch: string) =>
+  `restart-input-ledger:${JSON.stringify([sessionKey, restartEpoch])}`;
+
+/** Receipts for restored atoms that no retained root owns, such as an ordinary
+ * successor queued behind the interrupted turn. One closed system item per
+ * session and epoch holds their events; it is created by the first handoff,
+ * never by a read. A later epoch, or a distinct request with its own pending
+ * ID, never matches. */
+export function restartLedgerDelivered({ sessionKey, restartEpoch, pendingId }: RestartLedgerInput): boolean {
+  const ledger = findLocalInboxItemByDedupeKey(restartLedgerKey(sessionKey, restartEpoch));
+  return ledger ? restartInputReceipt(ledger.id, sessionKey, restartEpoch, pendingId).delivered() : false;
+}
+
+/** Records every handoff of one provider turn in a single transaction. A failed
+ * write leaves none of them marked delivered. */
+export function commitRestartLedgerReceipts(inputs: readonly RestartLedgerInput[]): void {
+  const ledgers = new Map<string, string>();
+  const events: Array<{ itemId: string; eventType: string; payload: Record<string, unknown> }> = [];
+  for (const input of inputs) {
+    const key = restartLedgerKey(input.sessionKey, input.restartEpoch);
+    let itemId = ledgers.get(key);
+    if (!itemId) {
+      itemId = (
+        findLocalInboxItemByDedupeKey(key) ??
         upsertLocalInboxItem({
           sourceDomain: "system",
           sourceType: "restart_input_ledger",
-          sourceId: dedupeKey,
-          dedupeKey,
+          sourceId: key,
+          dedupeKey: key,
           title: "Restart input handoffs",
           summary: "Host-only receipts of restored inputs already handed to the provider in this restart epoch.",
           status: "done",
           priority: "low",
           actorType: "system",
-          metadata: { sessionKey, restartEpoch },
-        }).item;
-      restartInputReceipt(ledger.id, sessionKey, restartEpoch, pendingId).commit();
-    },
-  };
+          metadata: { sessionKey: input.sessionKey, restartEpoch: input.restartEpoch },
+        }).item
+      ).id;
+      ledgers.set(key, itemId);
+    }
+    events.push({
+      itemId,
+      eventType: "bootstrap_restart_yielded",
+      payload: { sessionKey: input.sessionKey, restartEpoch: input.restartEpoch, pendingId: input.pendingId },
+    });
+  }
+  recordLocalInboxSystemEvents(events);
 }
 
 export function runtimeStartReceiptKey(

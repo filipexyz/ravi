@@ -2057,6 +2057,46 @@ describe("runtime delivery queue", () => {
     expect(afterDrain.get("dev")).toEqual([successor]);
   });
 
+  it("settles the restart receipt of every atom folded into one steering turn", async () => {
+    const state = await createIsolatedRaviState("ravi-fold-receipts-");
+    try {
+      const { registerRestartHandoff } = await import("./restart-handoff.js");
+      const { restartLedgerDelivered } = await import("./start-admission-inbox.js");
+      const active = createQueuedRuntimeUserMessage(channelPrompt("already answered", "active"));
+      const questions = Array.from({ length: 3 }, (_, i) =>
+        createQueuedRuntimeUserMessage(channelPrompt(`request ${i}`, `question-${i}`)),
+      );
+      const session = makeStreamingSession({ pendingMessages: [active] });
+      const generator = createRuntimeMessageGenerator({
+        sessionName: "queue-fixture",
+        session,
+        stashedMessages: new Map(),
+        beforeTurnStart: ({ deliverableMessages }) => {
+          session.currentSource = deliverableMessages[0]?.launchPrompt?.source;
+        },
+      });
+      await generator.next();
+      for (const question of questions) registerRestartHandoff(session.sessionKey, question.pendingId!, "epoch-fold");
+      const receipt = (pendingId: string) =>
+        restartLedgerDelivered({ sessionKey: session.sessionKey, restartEpoch: "epoch-fold", pendingId });
+      session.pendingMessages.push(...questions);
+      session.turnActive = false;
+      session.onTurnComplete?.();
+
+      const next = await generator.next();
+      expect(next.value?.message.content).toContain("do not repeat completed actions");
+      // The newest atom carries the turn and the older ones are folded into it: all three are delivered.
+      expect(session.currentTurnPendingIds).toEqual([questions[2]!.pendingId!]);
+      for (const question of questions) expect(receipt(question.pendingId!)).toBe(true);
+      session.done = true;
+      session.turnActive = false;
+      session.onTurnComplete?.();
+      await generator.next();
+    } finally {
+      await cleanupIsolatedRaviState(state);
+    }
+  });
+
   it("folds human steering after a surface boundary kept it behind a long turn", async () => {
     const active = createQueuedRuntimeUserMessage(channelPrompt("already answered", "active"));
     const relay = createQueuedRuntimeUserMessage({

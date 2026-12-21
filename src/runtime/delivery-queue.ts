@@ -1,5 +1,5 @@
 import { transferBootstrapNotes } from "./start-admission-inbox.js";
-import { commitRestartHandoff } from "./restart-handoff.js";
+import { settleRestartHandoffs } from "./restart-handoff.js";
 import { getSessionByName } from "../router/sessions.js";
 import { saveMessage } from "../db.js";
 import { recordLocalInboxSystemEvent } from "../inbox/local-db.js";
@@ -1612,8 +1612,6 @@ export async function* createRuntimeMessageGenerator({
       };
       // Nothing asynchronous may separate this receipt from the first adapter pull.
       for (const message of deliverable) {
-        // A restored atom owns its own receipt, bound to a root or not.
-        commitRestartHandoff(session.sessionKey, message.pendingId);
         const binding = message.launchPrompt?.[bootstrapBinding];
         if (!binding && !message.boundNotes) continue;
         binding?.onRestartYield?.();
@@ -1656,6 +1654,12 @@ export async function* createRuntimeMessageGenerator({
         }
         if (binding) saveInput(message.launchPrompt!, message.pendingId);
       }
+      // A restored atom owns a receipt, bound to a root or not, and so does every atom folded into this
+      // turn. They settle together before the handoff: a failed write leaves none of them delivered.
+      settleRestartHandoffs(
+        session.sessionKey,
+        [...(fold?.older ?? []), ...deliverable].map((m) => m.pendingId),
+      );
       session.currentTurnHandedOff = true;
       yield output;
       await turnCompleted;
