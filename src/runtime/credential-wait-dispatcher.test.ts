@@ -3421,13 +3421,28 @@ describe("start failure without a credential hold", () => {
     // Historical comparison trees predate both host-only markers.
     const { recoveryTarget } = await import("./message-types.js");
     const { RecoveryTargetChanged } = await import("./start-admission.js");
+    const { drainReleasedWork } = await import("./work-pause.js");
     const original = getOrCreateSession(SESSION_KEY, "main", stateDir!, { name: "main" });
     const streamingSessions = new Map<string, RuntimeHostStreamingSession>();
+    const queued = () =>
+      getDb()
+        .query(`SELECT session_key, session_created_at, state, admitted, json_extract(payload, '$.prompt') AS text
+        FROM work_pause_inputs`)
+        .all();
+    const drain = mock(() => ({ handles: streamingSessions.size, rows: queued() }));
     const started = mock((): never => {
       throw new Error("unexpected provider start");
     });
     const build = spyOn(runtimeRequestBuilder, "buildRuntimeStartRequest").mockImplementation(async (options) => {
       spyOn(options.runtimeProvider, "startSession").mockImplementation(started);
+      // The first delivery still has a transport owner. Only the already
+      // accepted successor needs a new owner when preparation is abandoned.
+      options.streamingSession.pendingMessages.push(
+        createQueuedRuntimeUserMessage({
+          prompt: "accepted successor",
+          [recoveryTarget]: { sessionKey: SESSION_KEY, createdAt: original.createdAt },
+        }),
+      );
       renameSessionName(SESSION_KEY, "moved");
       getOrCreateSession("agent:main:other", "main", stateDir!, { name: "main" });
       return { runtimeRequest: {} } as never;
@@ -3444,13 +3459,39 @@ describe("start failure without a credential hold", () => {
         streamingSessions,
         stashedMessages: new Map(),
         safeEmit: async () => {},
-        drainPendingStarts: () => {},
+        drainPendingStarts: drain,
         crashRecovery: crashRecoveryStub,
       }),
     ).rejects.toBeInstanceOf(RecoveryTargetChanged);
     expect(build).toHaveBeenCalledTimes(1);
     expect(started).not.toHaveBeenCalled();
     expect(streamingSessions.size).toBe(0);
+    expect(drain).toHaveBeenCalledTimes(1);
+    const waiting = {
+      session_key: SESSION_KEY,
+      session_created_at: original.createdAt,
+      state: "waiting",
+      admitted: 1,
+      text: "accepted successor",
+    };
+    expect(drain.mock.results[0]?.value).toEqual({ handles: 0, rows: [waiting] });
+    closeSessionStore();
+    closeRouterDb();
+    expect(queued()).toEqual([waiting]);
+    const deliver = mock(
+      async (_name: string, _prompt: RuntimeLaunchPrompt, _admitted: boolean, _key: string, _createdAt: number) => {},
+    );
+    await drainReleasedWork(deliver);
+    await drainReleasedWork(deliver);
+    expect(deliver).toHaveBeenCalledTimes(1);
+    expect(deliver).toHaveBeenCalledWith(
+      "moved",
+      expect.objectContaining({ prompt: "accepted successor" }),
+      true,
+      SESSION_KEY,
+      original.createdAt,
+    );
+    expect(queued()).toEqual([{ ...waiting, state: "accepted" }]);
   });
 
   it("does not announce registration when broker preflight fails", async () => {
@@ -6003,6 +6044,22 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         "true",
         "once — rename in lane — inbox first",
         "main/",
+      ],
+      [
+        "successor-transfer",
+        "session-launcher",
+        "scheduleWorkSuccessors(\n        dbSessionKey,\n        streamingSession.pendingMessages.filter((atom) => atom !== launchAtom),\n      );",
+        "",
+        "abandons a prepared request if the original name moves",
+        "toEqual",
+      ],
+      [
+        "successor-drain",
+        "session-launcher",
+        "drainPendingStarts();\n      throw err;",
+        "throw err;",
+        "abandons a prepared request if the original name moves",
+        "toHaveBeenCalledTimes",
       ],
       [
         "order",
