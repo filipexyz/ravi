@@ -53,6 +53,7 @@ import type { RuntimeRecoveryExhaustedAlertInput } from "./runtime-recovery-aler
 import type { PendingRuntimeSessionStart } from "./session-launcher.js";
 import * as launcherModule from "./session-launcher.js";
 import { recordSessionEvent } from "../session-trace/session-trace-db.js";
+import { getDb } from "../router/router-db.js";
 import {
   deleteSession,
   getOrCreateSession,
@@ -61,6 +62,7 @@ import {
   setSessionEphemeral,
   updateSessionRuntimeProviderOverride,
   updateSessionName,
+  renameSessionName,
   updateRuntimeProviderState,
   bumpSessionRuntimeProviderConfigRevision,
 } from "../router/sessions.js";
@@ -8341,6 +8343,53 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
         }
       });
     });
+
+  it.each(["nameMoved", "agentChanged"] as const)(
+    "B26 never gives an expired restart's task report to a session whose owner changed (security N1, %s)",
+    async (mode) => {
+      await withTaskSession("ravi-cred-owner-", async ({ sessionName, stateDir }) => {
+        const sessionKey = `agent:main:test:${sessionName}`;
+        const restartEpoch = `owner-${mode}`;
+        recordSessionEvent({
+          sessionKey,
+          sessionName,
+          agentId: "main",
+          eventType: "background_task.lost",
+          eventGroup: "session",
+          timestamp: Date.now(),
+          payloadJson: { taskId: "lost-1", restartEpoch, reason: "reported_by_restart_turn" },
+        });
+        const wakes: Array<{ name: string; taskIds: unknown }> = [];
+        const dispatcher = createDispatcher(10, 0, crashRecoveryStub, {
+          publishBackgroundWake: async (name, data) => {
+            wakes.push({ name, taskIds: (data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds });
+          },
+        });
+        const release = (name: string) =>
+          (
+            dispatcher as unknown as {
+              releaseDroppedRestart(name: string, restart: { restartEpoch: string; sessionKey: string }): void;
+            }
+          ).releaseDroppedRestart(name, { restartEpoch, sessionKey });
+        // While the start awaited, the name moved to another session or the session got another agent.
+        if (mode === "nameMoved") {
+          renameSessionName(sessionKey, `${sessionName}-old`);
+          getOrCreateSession(`agent:main:test:other-${sessionName}`, "main", stateDir, { name: sessionName });
+        } else {
+          getDb().query("UPDATE sessions SET agent_id='other' WHERE session_key=?").run(sessionKey);
+        }
+        release(sessionName);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(wakes).toEqual([]);
+        if (mode === "nameMoved") {
+          // Nothing was claimed: the original owner, under its current name, still gets its own report.
+          release(`${sessionName}-old`);
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          expect(wakes).toEqual([{ name: `${sessionName}-old`, taskIds: ["lost-1"] }]);
+        }
+      });
+    },
+  );
 
   it.each([1, 2])("keeps %i distinct identical after-task inputs through two planned updates", async (count) => {
     await withTaskSession("ravi-task-repeat-", async ({ sessionName }) => {

@@ -671,11 +671,20 @@ export class RuntimeSessionDispatcher {
   ) {
     const sessionKey = restart?.sessionKey ?? getSessionByName(sessionName)?.sessionKey;
     if (!restart || !sessionKey) return;
+    // Checked here, right before the claim: an earlier await may have let the name
+    // move to another owner. Only the current, unexpired owner of the same key and
+    // agent gets the report back; otherwise nothing is claimed (security N1).
+    const owner = getUnexpiredSession(sessionKey);
+    if (!owner || owner.name !== sessionName || !owner.agentId) {
+      log.warn("Not giving an expired restart's task report to a session that changed owner", { sessionName });
+      return;
+    }
     let tasks: ReturnType<typeof takeRestartTaskReport>;
     try {
       tasks = takeRestartTaskReport({
         sessionKey,
         sessionName,
+        agentId: owner.agentId,
         restartEpoch: restart.restartEpoch,
         at: this.options.now?.() ?? Date.now(),
       });

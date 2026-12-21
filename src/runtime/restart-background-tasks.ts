@@ -277,6 +277,8 @@ export const RESTART_TASK_REPORT_RELEASED_EVENT = "background_task.restart_repor
 export function takeRestartTaskReport(input: {
   sessionKey: string;
   sessionName: string;
+  /** Only this agent's report: a different owner never inherits another's wake. */
+  agentId: string;
   restartEpoch: string;
   at: number;
 }): OpenBackgroundTask[] {
@@ -294,12 +296,12 @@ export function takeRestartTaskReport(input: {
         `SELECT l.agent_id, json_extract(l.payload_json, '$.taskId') AS task_id,
                 json_extract(l.payload_json, '$.description') AS description, l.timestamp
            FROM session_events l
-          WHERE l.session_key = ? AND l.event_type = ?
+          WHERE l.session_key = ? AND l.event_type = ? AND l.agent_id = ?
             AND json_extract(l.payload_json, '$.restartEpoch') = ?
             AND json_extract(l.payload_json, '$.reason') = 'reported_by_restart_turn'
           ORDER BY l.id ASC`,
       )
-      .all(input.sessionKey, BACKGROUND_TASK_LOST_EVENT, input.restartEpoch) as Array<{
+      .all(input.sessionKey, BACKGROUND_TASK_LOST_EVENT, input.agentId, input.restartEpoch) as Array<{
       agent_id: string | null;
       task_id: string;
       description: string | null;
