@@ -5173,20 +5173,10 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       const dir = mkdtempSync(join(import.meta.dir, "../../recovery-history-"));
       try {
         const archive = join(dir, "baseline.tar");
-        expect(
-          Bun.spawnSync([
-            "git",
-            "archive",
-            "--format=tar",
-            "--output=" + archive,
-            base,
-            "src",
-            "package.json",
-            "tsconfig.json",
-            "scripts",
-          ]).exitCode,
-        ).toBe(0);
+        // Keep all tracked imports, including workspace SDKs reached by the logger.
+        expect(Bun.spawnSync(["git", "archive", "--format=tar", "--output=" + archive, base]).exitCode).toBe(0);
         expect(Bun.spawnSync(["tar", "-xf", archive, "-C", dir]).exitCode).toBe(0);
+        expect(await Bun.file(join(dir, "packages/ravi-os-sdk/src/diagnostic-redactor.ts")).exists()).toBe(true);
         const testFile = join(dir, "src/runtime/receipt-comparison.test.ts");
         writeFileSync(testFile, await Bun.file(import.meta.path).text());
         for (const order of ["inbox first", "release first"]) {
