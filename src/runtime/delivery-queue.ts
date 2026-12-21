@@ -386,6 +386,14 @@ function cloneRuntimeLaunchPrompt(prompt: RuntimePromptDeliveryMessage): Runtime
   };
 }
 
+/** The marks the host puts on an input it runs again, which its parts inherit when the carrier is folded. */
+function hostReplayMarks(message: RuntimeUserMessage): Partial<RuntimeUserMessage> {
+  return {
+    ...(message.silentTurnReplays !== undefined ? { silentTurnReplays: message.silentTurnReplays } : {}),
+    ...(message.retainsInputCohort ? { retainsInputCohort: true } : {}),
+  };
+}
+
 function mergeRuntimeSteeringCohort(
   cohort: RuntimeUserMessage[],
   interrupting: RuntimeUserMessage,
@@ -402,9 +410,7 @@ function mergeRuntimeSteeringCohort(
   // or each part would be judged as a first delivery of the old attempt.
   const foldedFrom = cohort.flatMap((message) =>
     message.foldedFrom
-      ? message.silentTurnReplays === undefined
-        ? message.foldedFrom
-        : message.foldedFrom.map((part) => ({ ...part, silentTurnReplays: message.silentTurnReplays }))
+      ? message.foldedFrom.map((part) => ({ ...part, ...hostReplayMarks(message) }))
       : [{ ...message, foldedPendingIds: undefined }],
   );
   return {
@@ -1226,7 +1232,8 @@ function isRestartInputTaken(
   const carrierIsReplay = retainsAttemptInput(marked) || marked.silentTurnReplays !== undefined;
   // A part the host itself marked as a replay keeps that mark under a new carrier: it is the same delivery of the
   // turn that carried it, and the carrier's nonce is not the nonce of that turn.
-  const partIsReplay = carrier !== undefined && message.silentTurnReplays !== undefined;
+  const partIsReplay =
+    carrier !== undefined && (message.silentTurnReplays !== undefined || retainsAttemptInput(message));
   const copy = {
     restartEpoch: message.restartEpoch,
     replay: carrierIsReplay || partIsReplay,

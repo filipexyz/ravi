@@ -2932,6 +2932,21 @@ describe("runtime delivery queue", () => {
           // Before the provider confirmed the replayed attempt the group goes along once, in order; after it, never.
           expect(count("A in group")).toBe(confirmed ? 0 : 1);
           expect(count("B in group")).toBe(confirmed ? 0 : 1);
+          // Each input of the group has its receipt, and a dropped copy is on the trace with its IDs and no text.
+          expect(t.delivered(session.sessionKey, a)).toBe(true);
+          expect(t.delivered(session.sessionKey, b)).toBe(true);
+          const dropped = listSessionEventsForTest(session.sessionKey).filter(
+            (event) => event.eventType === "dispatch.restart_input_dropped",
+          );
+          if (confirmed) {
+            expect(dropped.at(-1)?.payloadJson).toMatchObject({ reason: "restart_input_already_delivered" });
+            expect(dropped.at(-1)?.payloadJson).toMatchObject({
+              pendingIds: expect.arrayContaining([a.pendingId, b.pendingId]),
+            });
+            expect(JSON.stringify(dropped.at(-1)?.payloadJson)).not.toContain("in group");
+          } else {
+            expect(dropped).toHaveLength(0);
+          }
           if (!confirmed) {
             expect(out.indexOf("A in group")).toBeLessThan(out.indexOf("B in group"));
             expect(out.indexOf("B in group")).toBeLessThan(out.indexOf("C1 interrupts"));
@@ -2943,6 +2958,277 @@ describe("runtime delivery queue", () => {
         }
       },
     );
+
+    it.each([
+      { mark: "retainsInputCohort", interruptions: 1, confirmed: false },
+      { mark: "retainsInputCohort", interruptions: 1, confirmed: true },
+      { mark: "retainsInputCohort", interruptions: 2, confirmed: false },
+      { mark: "retainsInputCohort", interruptions: 2, confirmed: true },
+    ])(
+      "N1 (review 1461553): an input re-run after a failure ($mark) carried through $interruptions interruption(s), confirmed=$confirmed",
+      async ({ interruptions, confirmed }) => {
+        const t = await fixture();
+        try {
+          const w = createQueuedRuntimeUserMessage(channelPrompt("restored W", "turn-nw"));
+          const stash = new Map<string, RuntimeUserMessage[]>();
+          const session = makeStreamingSession({ pendingMessages: [w] });
+          t.handoff.registerRestartHandoff(session.sessionKey, w.pendingId!, "e1");
+          const generator = createRuntimeMessageGenerator({ sessionName: "dev", session, stashedMessages: stash });
+          expect((await generator.next()).value?.message.content).toContain("restored W");
+          // The provider took the turn, then the turn failed before any effect: the host stashes it to run again.
+          t.handoff.acknowledgeRestartHandoffs(session);
+          session.durableTurnPreparationFailed = true;
+          expect(stashCurrentTurnRuntimeMessages("dev", session, stash)).toBe(1);
+          const rerun = stash.get("dev")!.filter((message) => message.pendingId === w.pendingId);
+          expect(rerun[0]?.retainsInputCohort).toBe(true);
+          stash.delete("dev");
+          finish(session);
+          const first = await arriveLater(session, generator, ...rerun);
+          expect(first.value?.message.content).toContain("restored W");
+          let out = "";
+          for (let n = 1; n <= interruptions; n++) {
+            session.currentTurnProviderAcknowledged = false;
+            session.pushMessage = null;
+            session.pendingMessages.push(
+              createQueuedRuntimeUserMessage(channelPrompt(`Y${n} interrupts`, `turn-ny${n}`)),
+            );
+            expect(prepareRuntimeInterruptSuccessor("dev", session)).not.toBeNull();
+            session.currentTurnSuperseded = true;
+            session.interrupted = true;
+            finish(session);
+            if (confirmed && n === interruptions) t.handoff.acknowledgeRestartHandoffs(session);
+            out = (await generator.next()).value?.message.content ?? "";
+          }
+          const count = (text: string) => out.split(text).length - 1;
+          expect(count(`Y${interruptions} interrupts`)).toBe(1);
+          expect(count("restored W")).toBe(confirmed ? 0 : 1);
+          if (!confirmed) expect(out.indexOf("restored W")).toBeLessThan(out.indexOf("Y1 interrupts"));
+          session.done = true;
+        } finally {
+          await cleanupIsolatedRaviState(t.state);
+        }
+      },
+    );
+
+    it("N2 (review 1461553): the replay budget is each input's, and a folded group is as spent as its freshest input", async () => {
+      const { countSilentTurnReplays } = await import("./host-session.js");
+      const spent = { ...createQueuedRuntimeUserMessage({ prompt: "A" }), silentTurnReplays: 1 };
+      const fresh = createQueuedRuntimeUserMessage({ prompt: "C" });
+      const group = (parts: RuntimeUserMessage[]): RuntimeUserMessage => ({
+        ...fresh,
+        foldedFrom: parts,
+        foldedPendingIds: parts.map((part) => part.pendingId!).filter((id) => id !== fresh.pendingId),
+      });
+      const count = (message: RuntimeUserMessage) =>
+        countSilentTurnReplays(
+          makeStreamingSession({ pendingMessages: [message], currentTurnPendingIds: [fresh.pendingId!] }),
+        );
+      // An input with budget left keeps the group replayable; every input spent does not.
+      expect(count(group([spent, { ...fresh, foldedPendingIds: undefined }]))).toBe(0);
+      expect(count(group([spent, { ...spent, pendingId: fresh.pendingId }]))).toBe(1);
+      expect(count(fresh)).toBe(0);
+    });
+
+    it("B6 (review 1461553): after a second silence only the input with budget left runs again, once", async () => {
+      const { countSilentTurnReplays } = await import("./host-session.js");
+      const { decideSilentTurnReplay } = await import("./turn-liveness.js");
+      const t = await fixture();
+      try {
+        const x = createQueuedRuntimeUserMessage(channelPrompt("X active", "turn-6x"));
+        const a = createQueuedRuntimeUserMessage(channelPrompt("A in group", "turn-6a"));
+        const b = createQueuedRuntimeUserMessage(channelPrompt("B in group", "turn-6b"));
+        const stash = new Map<string, RuntimeUserMessage[]>();
+        const session = makeStreamingSession({ pendingMessages: [x] });
+        const generator = createRuntimeMessageGenerator({ sessionName: "dev", session, stashedMessages: stash });
+        await generator.next();
+        for (const message of [a, b]) t.handoff.registerRestartHandoff(session.sessionKey, message.pendingId!, "e1");
+        session.currentTurnProviderAcknowledged = true;
+        session.pushMessage = null;
+        session.pendingMessages.push(a, b);
+        expect(prepareRuntimeInterruptSuccessor("dev", session)?.coalescedMessages).toEqual([a]);
+        session.currentTurnSuperseded = true;
+        session.interrupted = true;
+        finish(session);
+        expect((await generator.next()).value?.message.content).toContain("A in group");
+        // First silence: the provider took the group, then went quiet; the group is replayed once.
+        const silence = () => {
+          t.handoff.acknowledgeRestartHandoffs(session);
+          session.currentTurnSuperseded = false;
+          session.interrupted = false;
+          const decision = decideSilentTurnReplay({
+            liveness: { toolGate: "durable_before_execute" } as never,
+            safety: { startedTool: false, materializedOutput: false, inputMutated: false, durableBinding: "active" },
+            volatileToolStarted: false,
+            volatileInputMutated: false,
+            priorReplays: countSilentTurnReplays(session),
+          });
+          return decision;
+        };
+        const first = silence();
+        expect(first.replay).toBe(true);
+        stashPendingRuntimeMessages("dev", session, stash, { replaySilentTurn: true });
+        const replayed = (stash.get("dev") ?? []).filter((message) => message.pendingId === b.pendingId);
+        stash.delete("dev");
+        finish(session);
+        expect((await arriveLater(session, generator, ...replayed)).value?.message.content).toContain("A in group");
+        // C arrives before the replayed turn has any event and interrupts it without confirmation.
+        session.currentTurnProviderAcknowledged = false;
+        session.pushMessage = null;
+        session.pendingMessages.push(createQueuedRuntimeUserMessage(channelPrompt("C interrupts", "turn-6c")));
+        expect(prepareRuntimeInterruptSuccessor("dev", session)).not.toBeNull();
+        session.currentTurnSuperseded = true;
+        session.interrupted = true;
+        finish(session);
+        const third = (await generator.next()).value?.message.content ?? "";
+        expect(third).toContain("A in group");
+        expect(third).toContain("C interrupts");
+        // Second silence: A and B already had their one replay, C had none. Only C may run again.
+        const second = silence();
+        expect(second.replay).toBe(true);
+        stashPendingRuntimeMessages("dev", session, stash, { replaySilentTurn: true });
+        const again = stash.get("dev") ?? [];
+        stash.delete("dev");
+        expect(again.map((message) => message.message.content)).toEqual([expect.stringContaining("C interrupts")]);
+        expect(JSON.stringify(again)).not.toContain("A in group");
+        finish(session);
+        const fourth = (await arriveLater(session, generator, ...again)).value?.message.content ?? "";
+        expect(fourth).toContain("C interrupts");
+        expect(fourth).not.toContain("A in group");
+        expect(fourth).not.toContain("B in group");
+        // Third silence: nothing has budget left.
+        const last = silence();
+        expect(last).toEqual({ replay: false, reason: "replay_budget_spent" });
+        // One receipt for each restored input.
+        expect(t.delivered(session.sessionKey, a)).toBe(true);
+        expect(t.delivered(session.sessionKey, b)).toBe(true);
+        session.done = true;
+      } finally {
+        await cleanupIsolatedRaviState(t.state);
+      }
+    });
+
+    it.each([{ interruptions: 1 }, { interruptions: 2 }])(
+      "B6 W+S (review 1461553): a replayed input folded under $interruptions new message(s) is not replayed twice",
+      async ({ interruptions }) => {
+        const { countSilentTurnReplays } = await import("./host-session.js");
+        const { decideSilentTurnReplay } = await import("./turn-liveness.js");
+        const t = await fixture();
+        try {
+          const w = createQueuedRuntimeUserMessage(channelPrompt("restored W", "turn-6w"));
+          const stash = new Map<string, RuntimeUserMessage[]>();
+          const session = makeStreamingSession({ pendingMessages: [w] });
+          t.handoff.registerRestartHandoff(session.sessionKey, w.pendingId!, "e1");
+          const generator = createRuntimeMessageGenerator({ sessionName: "dev", session, stashedMessages: stash });
+          await generator.next();
+          const silence = () => {
+            t.handoff.acknowledgeRestartHandoffs(session);
+            session.currentTurnSuperseded = false;
+            session.interrupted = false;
+            return decideSilentTurnReplay({
+              liveness: { toolGate: "durable_before_execute" } as never,
+              safety: { startedTool: false, materializedOutput: false, inputMutated: false, durableBinding: "active" },
+              volatileToolStarted: false,
+              volatileInputMutated: false,
+              priorReplays: countSilentTurnReplays(session),
+            });
+          };
+          expect(silence().replay).toBe(true);
+          stashPendingRuntimeMessages("dev", session, stash, { replaySilentTurn: true });
+          const replayed = (stash.get("dev") ?? []).filter((message) => message.pendingId === w.pendingId);
+          stash.delete("dev");
+          finish(session);
+          expect((await arriveLater(session, generator, ...replayed)).value?.message.content).toContain("restored W");
+          let out = "";
+          for (let n = 1; n <= interruptions; n++) {
+            session.currentTurnProviderAcknowledged = false;
+            session.pushMessage = null;
+            session.pendingMessages.push(createQueuedRuntimeUserMessage(channelPrompt(`S${n} arrives`, `turn-6s${n}`)));
+            expect(prepareRuntimeInterruptSuccessor("dev", session)).not.toBeNull();
+            session.currentTurnSuperseded = true;
+            session.interrupted = true;
+            finish(session);
+            out = (await generator.next()).value?.message.content ?? "";
+          }
+          expect(out).toContain("restored W");
+          // Second silence: W already had its replay, the new messages had none.
+          expect(silence().replay).toBe(true);
+          stashPendingRuntimeMessages("dev", session, stash, { replaySilentTurn: true });
+          const again = stash.get("dev") ?? [];
+          stash.delete("dev");
+          expect(JSON.stringify(again)).not.toContain("restored W");
+          expect(again).toHaveLength(interruptions);
+          finish(session);
+          // The messages may go in one turn or one after the other: read until every one of them was sent.
+          let next = (await arriveLater(session, generator, ...again)).value?.message.content ?? "";
+          for (let pulls = 1; pulls < interruptions; pulls++) {
+            finish(session);
+            next += (await generator.next()).value?.message.content ?? "";
+          }
+          expect(next).not.toContain("restored W");
+          for (let n = 1; n <= interruptions; n++) expect(next.split(`S${n} arrives`).length - 1).toBe(1);
+          expect(silence()).toEqual({ replay: false, reason: "replay_budget_spent" });
+          session.done = true;
+        } finally {
+          await cleanupIsolatedRaviState(t.state);
+        }
+      },
+    );
+
+    it("N6 (review 1461553): a fresh input folded with a restored one is given back alone, with its budget, once the restored one was taken", async () => {
+      const t = await fixture();
+      try {
+        const x = createQueuedRuntimeUserMessage(channelPrompt("X active", "turn-n6x"));
+        const a = createQueuedRuntimeUserMessage(channelPrompt("A restored", "turn-n6a"));
+        const b = createQueuedRuntimeUserMessage(channelPrompt("B fresh", "turn-n6b"));
+        const stash = new Map<string, RuntimeUserMessage[]>();
+        const session = makeStreamingSession({ pendingMessages: [x] });
+        const generator = createRuntimeMessageGenerator({ sessionName: "dev", session, stashedMessages: stash });
+        await generator.next();
+        // Only A was restored from a snapshot: B is a new message with no entry in the ledger.
+        t.handoff.registerRestartHandoff(session.sessionKey, a.pendingId!, "e1");
+        session.currentTurnProviderAcknowledged = true;
+        session.pushMessage = null;
+        session.pendingMessages.push(a, b);
+        expect(prepareRuntimeInterruptSuccessor("dev", session)).not.toBeNull();
+        session.currentTurnSuperseded = true;
+        session.interrupted = true;
+        finish(session);
+        expect((await generator.next()).value?.message.content).toContain("A restored");
+        t.handoff.acknowledgeRestartHandoffs(session);
+        session.currentTurnSuperseded = false;
+        session.interrupted = false;
+        stashPendingRuntimeMessages("dev", session, stash, { replaySilentTurn: true });
+        const replayed = (stash.get("dev") ?? []).filter((message) => message.pendingId === b.pendingId);
+        stash.delete("dev");
+        finish(session);
+        expect((await arriveLater(session, generator, ...replayed)).value?.message.content).toContain("A restored");
+        // C interrupts the replayed turn, and the provider confirms the replay while C is being composed.
+        session.currentTurnProviderAcknowledged = false;
+        session.pushMessage = null;
+        session.pendingMessages.push(createQueuedRuntimeUserMessage(channelPrompt("C interrupts", "turn-n6c")));
+        expect(prepareRuntimeInterruptSuccessor("dev", session)).not.toBeNull();
+        session.currentTurnSuperseded = true;
+        session.interrupted = true;
+        finish(session);
+        t.handoff.acknowledgeRestartHandoffs(session);
+        const first = (await generator.next()).value?.message.content ?? "";
+        // A, the restored input the provider took, does not go again. B and C each go once: B alone keeps the
+        // replay it already used, so it is not composed with C (a documented exception to "grouping is unchanged").
+        expect(first).not.toContain("A restored");
+        const all = [first];
+        if (!first.includes("C interrupts") || !first.includes("B fresh")) {
+          finish(session);
+          all.push((await generator.next()).value?.message.content ?? "");
+        }
+        const joined = all.join("\n");
+        expect(joined.split("B fresh").length - 1).toBe(1);
+        expect(joined.split("C interrupts").length - 1).toBe(1);
+        expect(joined).not.toContain("A restored");
+        session.done = true;
+      } finally {
+        await cleanupIsolatedRaviState(t.state);
+      }
+    });
 
     it("CR 4996509106: the parts a composed atom gives back are fenced like the carrier when the hook is on", async () => {
       const { fenceRestoredMessages } = await import("./session-dispatcher.js");

@@ -1,4 +1,5 @@
 import type { RuntimeRestartNoticeInFlight } from "./restart-notice.js";
+import { MAX_SILENT_TURN_REPLAYS } from "./turn-liveness.js";
 import type { NativeBackgroundTask, UndeliveredBackgroundWake } from "./background-work.js";
 import type { DeliveryBarrier, DeliveryBarrierSource } from "../delivery-barriers.js";
 import type { SessionEntry } from "../router/index.js";
@@ -413,16 +414,36 @@ export function stashPendingRuntimeMessages(
   const replayedTurnIds = replaySilentTurn ? new Set(session.currentTurnPendingIds ?? []) : undefined;
   stashedMessages.set(
     sessionName,
-    replayableMessages.map((message) => {
+    replayableMessages.flatMap((message) => {
       const cloned = cloneRuntimeMessageForStash(message, reconciliationIds, safety.replayable || replaySilentTurn);
+      const parts = message.foldedFrom;
+      if (isCurrentTurnMessage(message, replayedTurnIds) && parts?.length) {
+        // The replay budget is each input's, not the group's: an input already re-run once does not run again
+        // because it was folded under a new message, and the group goes back whole only if every input may.
+        const eligible = parts.filter((part) => (part.silentTurnReplays ?? 0) < MAX_SILENT_TURN_REPLAYS);
+        if (eligible.length < parts.length) {
+          return eligible.map((part) => ({
+            ...part,
+            foldedPendingIds: undefined,
+            silentTurnReplays: (part.silentTurnReplays ?? 0) + 1,
+          }));
+        }
+        return [
+          {
+            ...cloned,
+            silentTurnReplays: (message.silentTurnReplays ?? 0) + 1,
+            foldedFrom: parts.map((part) => ({ ...part, silentTurnReplays: (part.silentTurnReplays ?? 0) + 1 })),
+          },
+        ];
+      }
       const stashed = isCurrentTurnMessage(message, replayedTurnIds)
         ? { ...cloned, silentTurnReplays: (message.silentTurnReplays ?? 0) + 1 }
         : cloned;
       // The recovered turn runs as its own turn: without the cohort marker an idle restored runtime would
       // fold a compatible follow-up from the same chat into it.
-      return message.pendingId && keptTurnIds?.has(message.pendingId)
-        ? { ...stashed, retainsInputCohort: true }
-        : stashed;
+      return [
+        message.pendingId && keptTurnIds?.has(message.pendingId) ? { ...stashed, retainsInputCohort: true } : stashed,
+      ];
     }),
   );
   return replayableMessages.length;
@@ -487,7 +508,11 @@ export function countSilentTurnReplays(
   const ids = new Set(session.currentTurnPendingIds ?? []);
   let replays = 0;
   for (const message of session.pendingMessages ?? []) {
-    if (isCurrentTurnMessage(message, ids)) replays = Math.max(replays, message.silentTurnReplays ?? 0);
+    if (!isCurrentTurnMessage(message, ids)) continue;
+    // The budget is the input's: a group is as spent as its least-replayed input, since only the inputs with
+    // budget left go back (see `stashPendingRuntimeMessages`).
+    const inputs = message.foldedFrom?.length ? message.foldedFrom : [message];
+    replays = Math.max(replays, Math.min(...inputs.map((input) => input.silentTurnReplays ?? 0)));
   }
   return replays;
 }
