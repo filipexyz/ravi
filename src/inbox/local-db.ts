@@ -568,22 +568,22 @@ export function recordLocalInboxSystemEvent(itemId: string, eventType: string, p
   );
 }
 
-/** Appends several system events in one transaction: all of them are recorded or none is. */
+/** Appends several system events in one transaction: all of them are recorded or none is. Returns their ids. */
 export function recordLocalInboxSystemEvents(
   events: ReadonlyArray<{ itemId: string; eventType: string; payload: Record<string, unknown> }>,
-): void {
-  if (!events.length) return;
+): string[] {
+  if (!events.length) return [];
   ensureLocalInboxSchema();
-  executeWrite(getDb(), () => {
+  return executeWrite(getDb(), () => {
     const now = Date.now();
-    for (const event of events) {
+    return events.map((event) =>
       appendInboxEvent(event.itemId, event.eventType, {
         actorType: "system",
         actorId: null,
         payload: event.payload,
         now,
-      });
-    }
+      }),
+    );
   });
 }
 
@@ -591,7 +591,8 @@ function appendInboxEvent(
   itemId: string,
   eventType: string,
   input: { actorType: LocalInboxActorType; actorId: string | null; payload: Record<string, unknown>; now: number },
-): void {
+): string {
+  const id = uniqueId("inbox_evt");
   getDb()
     .prepare(
       `
@@ -600,15 +601,8 @@ function appendInboxEvent(
       ) VALUES (?, ?, ?, ?, ?, ?, ?)
     `,
     )
-    .run(
-      uniqueId("inbox_evt"),
-      itemId,
-      eventType,
-      input.actorType,
-      input.actorId,
-      stableJson(input.payload),
-      input.now,
-    );
+    .run(id, itemId, eventType, input.actorType, input.actorId, stableJson(input.payload), input.now);
+  return id;
 }
 
 function getItemRowByDedupe(dedupeKey: string): LocalInboxItemRow | null {

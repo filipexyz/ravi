@@ -2,9 +2,11 @@
 // reviews/probe-ravi-987-b3da4d9-nonlive-snapshots.test.ts). Prompts that wait without a live
 // runtime (stashed, debounced, starting, deferred after a task) are only durable through the
 // restart snapshot: after a graceful restart they must still be redelivered, with their text.
+import { spawnSync } from "node:child_process";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { dbListEligibleDaemonRestartSessionSnapshots, dbUpsertDaemonRestartEpoch } from "../router/router-db.js";
 import { getOrCreateSession } from "../router/sessions.js";
+import { restartLedgerDelivered } from "./start-admission-inbox.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { deliverDaemonRestartSessionEvent, RESTART_TURN_AUTHORITY_METADATA_KEY } from "./daemon-restart-resume.js";
 import { createQueuedRuntimeUserMessage } from "./delivery-queue.js";
@@ -158,4 +160,81 @@ describe("snapshots of sessions without a live runtime survive a graceful restar
     const hydrated = hydrate(dispatcher, sessionName, published[0]!);
     expect(hydrated?.messages.map((message) => message.message.content)).toEqual([text]);
   }, 20_000);
+
+  // Abrupt death at either side of the provider's acknowledgement, with a real child process killed by SIGKILL and
+  // this process standing in for the reopened daemon, which receives the same wake again (a lost ACK keeps its epoch).
+  // Before the acknowledgement nothing is recorded, so the input is restored again, as before the ledger existed.
+  // After it the provider has the input, so a redelivered wake must not restore it a second time.
+  for (const dies of ["before the provider acknowledges the turn", "right after the receipts are written"] as const) {
+    it(`an abrupt death ${dies} ${dies.startsWith("before") ? "restores" : "does not restore"} the input from the same wake`, async () => {
+      const now = Date.now();
+      const sessionKey = "agent:dev:test:crash-window";
+      const sessionName = "crash-window";
+      const restartEpoch = "epoch-crash-window";
+      getOrCreateSession(sessionKey, "dev", stateDir!, { name: sessionName });
+      dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: now });
+      const options = {
+        instanceId: "test",
+        maxConcurrentSessions: 10,
+        interactiveReservedSessions: 0,
+        safeEmit: async () => {},
+        notifyRuntimeRecoveryExhausted: async () => {},
+        getConfigModel: () => "test-model",
+        crashRecovery: { acceptingDeliveries: true } as never,
+      };
+      const dispatcher = new RuntimeSessionDispatcher(options);
+      const text = "ordinary message queued behind the interrupted turn";
+      queueWithoutRuntime(dispatcher, "stashed", sessionName, { prompt: text });
+      dispatcher.recordDaemonRestartSnapshot({ restartEpoch, reason: "test", stoppedAt: now });
+      const snapshot = dbListEligibleDaemonRestartSessionSnapshots({ restartEpoch, now: now + 1_000 }).find(
+        (candidate) => candidate.sessionName === sessionName,
+      );
+      const published: RuntimeLaunchPrompt[] = [];
+      await deliverDaemonRestartSessionEvent(
+        { restartEpoch, reason: "supervised_restart", sessionName, sessionKey, kind: "active", snapshot },
+        {
+          hasDelivery: () => false,
+          markDelivered: () => undefined,
+          isTerminalTaskSession: () => false,
+          publish: async (_sessionName, payload) => {
+            published.push(payload);
+          },
+          resolveSource: () => undefined,
+        },
+      );
+      // First boot: the input is restored and registered for its handoff.
+      const first = hydrate(dispatcher, sessionName, published[0]!);
+      const pendingId = first!.messages.find((message) => message.message.content === text)!.pendingId!;
+      expect(restartLedgerDelivered({ sessionKey, restartEpoch, pendingId })).toBe(false);
+
+      const settles = dies === "right after the receipts are written";
+      const child = spawnSync(
+        "bun",
+        [
+          "-e",
+          `const m = await import(process.env.FU9_MODULE);
+           m.registerRestartHandoff(process.env.FU9_KEY, process.env.FU9_ID, process.env.FU9_EPOCH);
+           if (process.env.FU9_SETTLE === "1") m.settleRestartHandoffs(process.env.FU9_KEY, [process.env.FU9_ID]);
+           process.kill(process.pid, "SIGKILL");`,
+        ],
+        {
+          env: {
+            ...process.env,
+            FU9_MODULE: new URL("./restart-handoff.ts", import.meta.url).pathname,
+            FU9_KEY: sessionKey,
+            FU9_ID: pendingId,
+            FU9_EPOCH: restartEpoch,
+            FU9_SETTLE: settles ? "1" : "0",
+          },
+          stdio: "ignore",
+        },
+      );
+      expect(child.signal).toBe("SIGKILL");
+      expect(restartLedgerDelivered({ sessionKey, restartEpoch, pendingId })).toBe(settles);
+
+      const again = hydrate(new RuntimeSessionDispatcher(options), sessionName, published[0]!);
+      const restored = again?.messages.map((message) => message.message.content) ?? [];
+      expect(restored.includes(text)).toBe(!settles);
+    }, 30_000);
+  }
 });

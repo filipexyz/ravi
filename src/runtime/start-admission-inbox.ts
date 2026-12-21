@@ -59,7 +59,7 @@ export function restartLedgerDelivered({ sessionKey, restartEpoch, pendingId }: 
 
 /** Records every handoff of one provider turn in a single transaction. A failed
  * write leaves none of them marked delivered. */
-export function commitRestartLedgerReceipts(inputs: readonly RestartLedgerInput[]): void {
+export function commitRestartLedgerReceipts(inputs: readonly RestartLedgerInput[]): string[] {
   const ledgers = new Map<string, string>();
   const events: Array<{ itemId: string; eventType: string; payload: Record<string, unknown> }> = [];
   for (const input of inputs) {
@@ -89,7 +89,7 @@ export function commitRestartLedgerReceipts(inputs: readonly RestartLedgerInput[
       payload: { sessionKey: input.sessionKey, restartEpoch: input.restartEpoch, pendingId: input.pendingId },
     });
   }
-  recordLocalInboxSystemEvents(events);
+  return recordLocalInboxSystemEvents(events);
 }
 
 export function runtimeStartReceiptKey(

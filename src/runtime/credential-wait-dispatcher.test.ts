@@ -37,7 +37,7 @@ import {
   retainedBootstrap,
   waitingBootstrapNotes,
 } from "./start-admission-inbox.js";
-import { registerRestartHandoff, settleRestartHandoffs } from "./restart-handoff.js";
+import { acknowledgeRestartHandoffs, registerRestartHandoff, settleRestartHandoffs } from "./restart-handoff.js";
 import { listSessionEventsForTest } from "../test/session-trace-events.js";
 import { getRecentHistory } from "../db.js";
 import {
@@ -2280,6 +2280,8 @@ describe("a session whose start finds the credential pool empty", () => {
           expect(content).toContain("confira o estado real");
           dbCompleteTask(task.id, { ...assignment, message: "done" });
         }
+        // The provider took the turn: only now a redelivered wake must not restore its inputs again.
+        acknowledgeRestartHandoffs(session);
         session.turnActive = false;
         session.onTurnComplete?.();
       }
@@ -2299,6 +2301,25 @@ describe("a session whose start finds the credential pool empty", () => {
           .all(receipt);
         expect(delivered).toHaveLength(2);
         expect(delivered).toEqual(expect.arrayContaining(messages.map((message) => ({ id: message.pendingId, n: 1 }))));
+      }
+      if (independent) {
+        // The ledger holds exactly the restored ordinary inputs: not the wake, not the root.
+        const ledger = findLocalInboxItemByDedupeKey(
+          `restart-input-ledger:${JSON.stringify([SESSION_KEY, restartEpoch])}`,
+        );
+        const recorded = getDb()
+          .prepare(
+            "SELECT json_extract(payload_json, '$.pendingId') AS id FROM inbox_item_events WHERE item_id = ? AND event_type = 'bootstrap_restart_yielded'",
+          )
+          .all(ledger!.id)
+          .map((row) => (row as { id: string }).id)
+          .sort();
+        expect(recorded).toEqual(
+          messages
+            .slice(0, twins ? 2 : 1)
+            .map((message) => message.pendingId!)
+            .sort(),
+        );
       }
       if (mode.endsWith("duplicate drained")) {
         // A fresh consumer has no in-memory record of the previous handoff.
@@ -2374,6 +2395,57 @@ describe("a session whose start finds the credential pool empty", () => {
     }
     // Settled once: nothing is left to write.
     expect(() => settleRestartHandoffs(SESSION_KEY, ids)).not.toThrow();
+  });
+
+  it("B2: a retained first instruction that was never admitted keeps its own receipt and never enters the ledger", async () => {
+    // The saved root is resumed but the provider has not taken it: no first-yield event.
+    const saved = preserveRejectedRuntimeStart({ key: "root-b2", sessionName: "main", prompt: liveRoot }).item;
+    markLocalInboxItem(saved.id, "done", { eventType: "resume_resumed", payload: { bootstrapPendingId: saved.id } });
+    expect(retainedBootstrap(SESSION_KEY)?.admitted).toBe(false);
+    const dispatcher = heldDispatcher(() => "active" as const);
+    const now = Date.now();
+    const restartEpoch = "during-unadmitted-root";
+    const root = {
+      ...createQueuedRuntimeUserMessage(liveRoot),
+      pendingId: saved.id,
+      bootstrapInput: { original: liveRoot, receipt: saved.id },
+    };
+    dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: now });
+    dbRecordDaemonRestartSessionSnapshot({
+      restartEpoch,
+      sessionName: "main",
+      sessionKey: SESSION_KEY,
+      activity: "running",
+      nonIdle: true,
+      stoppedAt: now,
+      lastActivityAt: now,
+      metadata: {},
+      pendingMessages: [root, createQueuedRuntimeUserMessage({ prompt: "independent" })],
+    });
+    try {
+      const wake = {
+        ...buildDaemonRestartResumePrompt({
+          restartEpoch,
+          sessionKey: SESSION_KEY,
+          reason: "test",
+          mode: "pending_only",
+          evidence: [],
+        }),
+        _turnOrigin: liveRoot._turnOrigin,
+      };
+      const prepared = (dispatcher as any).prepareDaemonRestartResumePrompt("main", wake, null);
+      const ids = prepared.messages.map((message: RuntimeUserMessage) => message.pendingId as string);
+      expect(ids).toContain(saved.id);
+      expect(ids).toHaveLength(2);
+      // The provider takes the turn: the independent input is owed a ledger receipt, the root is not.
+      settleRestartHandoffs(SESSION_KEY, ids);
+      const delivered = (pendingId: string) =>
+        restartLedgerDelivered({ sessionKey: SESSION_KEY, restartEpoch, pendingId });
+      expect(delivered(saved.id)).toBe(false);
+      expect(ids.filter((id: string) => id !== saved.id).map(delivered)).toEqual([true]);
+    } finally {
+      dispatcher.stopPoolReclaimer();
+    }
   });
 
   it("keeps only the unaccepted suffix when task release fails after the first start", async () => {

@@ -1,5 +1,5 @@
 import { transferBootstrapNotes } from "./start-admission-inbox.js";
-import { settleRestartHandoffs } from "./restart-handoff.js";
+import { claimRestartHandoffs, isRestartHandoffTaken, releaseRestartHandoffs } from "./restart-handoff.js";
 import { getSessionByName } from "../router/sessions.js";
 import { saveMessage } from "../db.js";
 import { recordLocalInboxSystemEvent } from "../inbox/local-db.js";
@@ -391,8 +391,13 @@ function mergeRuntimeSteeringCohort(
   if (cohort.length <= 1) return interrupting;
 
   const content = cohort.map((message) => message.message.content).join("\n\n");
+  const folded = cohort
+    .filter((message) => message !== interrupting)
+    .flatMap((message) => [message.pendingId, ...(message.foldedPendingIds ?? [])])
+    .filter((id): id is string => Boolean(id));
   return {
     ...interrupting,
+    foldedPendingIds: [...new Set([...(interrupting.foldedPendingIds ?? []), ...folded])],
     message: {
       ...interrupting.message,
       content,
@@ -1192,6 +1197,11 @@ function findRuntimeTurnSource(deliverable: RuntimeUserMessage[]): RuntimeMessag
   return [...deliverable].reverse().find((message) => message.launchPrompt)?.launchPrompt?.source;
 }
 
+/** Every pending ID a queued atom stands for: its own and the inputs folded into it. */
+function restartInputIds(message: Pick<RuntimeUserMessage, "pendingId" | "foldedPendingIds">): string[] {
+  return [message.pendingId, ...(message.foldedPendingIds ?? [])].filter((id): id is string => Boolean(id));
+}
+
 // Only a producer/receipt veto is terminal. A storage error must propagate.
 function bootstrapInputRejection(
   message: Pick<RuntimeUserMessage, "launchPrompt">,
@@ -1571,11 +1581,29 @@ export async function* createRuntimeMessageGenerator({
         cancelled = bootstrapInputRejection(message);
         if (cancelled) break;
       }
+      // A restored input the provider already took, or another turn holds, never goes out twice. Only an atom whose
+      // every ID is taken is vetoed: the survivors stay queued and the next pass composes them again. A replay of a
+      // retained attempt is the same delivery and is never vetoed.
+      const restartVetoed = cancelled
+        ? []
+        : deliverable.filter((message) => {
+            if (retainsAttemptInput(message)) return false;
+            const ids = restartInputIds(message);
+            return ids.length > 0 && ids.every((id) => isRestartHandoffTaken(session.sessionKey, id, session));
+          });
+      if (restartVetoed.length) {
+        log.info("Generator: dropped restored input already delivered", {
+          sessionName,
+          pendingIds: restartVetoed.flatMap(restartInputIds),
+        });
+        session.pendingMessages = session.pendingMessages.filter((message) => !restartVetoed.includes(message));
+        cancelled = "restart_input_already_delivered";
+      }
       const notesChanged = !cancelled && deliverable.some((message) => message.refreshBoundNotes?.(message));
       if (cancelled || notesChanged) {
         // An invalid supplement is terminal. A changed note set leaves the
         // carrier queued for fresh preparation, never yield the stale attempt.
-        if (cancelled) discardRetryCohort();
+        if (cancelled && !restartVetoed.length) discardRetryCohort();
         settlePromptTransform(sessionName, promptTransform, "release", cancelled ?? "notes changed");
         if (session.currentCrashRecoveryAttemptId) {
           if (!onBootstrapCancelled) return;
@@ -1657,17 +1685,21 @@ export async function* createRuntimeMessageGenerator({
         }
         if (binding) saveInput(message.launchPrompt!, message.pendingId);
       }
-      // A restored atom owns a receipt, bound to a root or not, and so does every atom folded into this
-      // turn. They settle together before the handoff: a failed write leaves none of them delivered.
-      settleRestartHandoffs(
-        session.sessionKey,
-        [...(fold?.older ?? []), ...deliverable].map((m) => m.pendingId),
-      );
+      // The ledger receipts of the restored atoms of this turn, folded ones included, are written when the
+      // provider acknowledges the turn (`acknowledgeRestartHandoffs`), never here: a stop before that must
+      // restore them again, and nothing written here can fail the handoff or be left behind by it.
+      session.restartReceiptPendingIds = deliverable.flatMap(restartInputIds);
+      claimRestartHandoffs(session.sessionKey, session.restartReceiptPendingIds, session);
       session.currentTurnHandedOff = true;
       yield output;
       await turnCompleted;
     } finally {
       session.restartNoticeInFlight = undefined;
+      // Taken by the provider, the inputs were settled at its first event. Otherwise they stay restorable.
+      if (session.restartReceiptPendingIds) {
+        releaseRestartHandoffs(session.sessionKey, session.restartReceiptPendingIds, session);
+        session.restartReceiptPendingIds = undefined;
+      }
       endTurn();
     }
 

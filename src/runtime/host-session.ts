@@ -102,6 +102,8 @@ export interface RuntimeUserMessage extends RuntimePromptMessage {
    * to reconcile nothing, and the retry is a fresh physical delivery.
    */
   retainsInputCohort?: boolean;
+  /** Pending IDs of the inputs folded into this one, so each keeps its own delivery receipt. */
+  foldedPendingIds?: string[];
 }
 
 export function runtimeTurnAttemptTerminalEventType(
@@ -233,6 +235,8 @@ export interface RuntimeHostStreamingSession {
   traceRunId?: string;
   /** Pending message ids yielded to the currently active provider turn. */
   currentTurnPendingIds?: string[];
+  /** Pending IDs of the restored atoms of the turn in flight whose ledger receipts wait for the provider. */
+  restartReceiptPendingIds?: (string | undefined)[];
   /** Set synchronously at the actual provider handoff, after asynchronous preparation. */
   currentTurnHandedOff?: boolean;
   /**

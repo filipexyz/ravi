@@ -2612,8 +2612,8 @@ export class RuntimeSessionDispatcher {
         return false;
       const binding = message.launchPrompt?.[bootstrapBinding];
       if (!binding?.dependency) {
-        // The wake itself is not a restored input.
-        if (!pendingMessages.includes(message)) return true;
+        // The wake itself is not a restored input, and a first instruction with its own receipt keeps it.
+        if (binding || !pendingMessages.includes(message)) return true;
         // An ordinary successor has no root of its own, but a redelivered
         // snapshot restores it all the same once it has been drained. Its
         // handoff is recorded per session, epoch and pending ID.

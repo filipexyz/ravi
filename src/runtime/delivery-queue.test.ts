@@ -2060,7 +2060,7 @@ describe("runtime delivery queue", () => {
   it("settles the restart receipt of every atom folded into one steering turn", async () => {
     const state = await createIsolatedRaviState("ravi-fold-receipts-");
     try {
-      const { registerRestartHandoff } = await import("./restart-handoff.js");
+      const { registerRestartHandoff, acknowledgeRestartHandoffs } = await import("./restart-handoff.js");
       const { restartLedgerDelivered } = await import("./start-admission-inbox.js");
       const active = createQueuedRuntimeUserMessage(channelPrompt("already answered", "active"));
       const questions = Array.from({ length: 3 }, (_, i) =>
@@ -2085,8 +2085,12 @@ describe("runtime delivery queue", () => {
 
       const next = await generator.next();
       expect(next.value?.message.content).toContain("do not repeat completed actions");
-      // The newest atom carries the turn and the older ones are folded into it: all three are delivered.
+      // The newest atom carries the turn and the older ones are folded into it. Handing the turn over writes no
+      // receipt: the provider has not taken it yet.
       expect(session.currentTurnPendingIds).toEqual([questions[2]!.pendingId!]);
+      for (const question of questions) expect(receipt(question.pendingId!)).toBe(false);
+      // The provider's acknowledgement settles all three together.
+      acknowledgeRestartHandoffs(session);
       for (const question of questions) expect(receipt(question.pendingId!)).toBe(true);
       session.done = true;
       session.turnActive = false;
@@ -2095,6 +2099,309 @@ describe("runtime delivery queue", () => {
     } finally {
       await cleanupIsolatedRaviState(state);
     }
+  });
+
+  describe("restart receipts and a note carrier sharing one provider turn", () => {
+    const setup = async () => {
+      const state = await createIsolatedRaviState("ravi-carrier-receipts-");
+      const { registerRestartHandoff, acknowledgeRestartHandoffs } = await import("./restart-handoff.js");
+      const { restartLedgerDelivered } = await import("./start-admission-inbox.js");
+      const { upsertLocalInboxItem, recordLocalInboxSystemEvent, ensureLocalInboxSchema, listLocalInboxEvents } =
+        await import("../inbox/local-db.js");
+      const { getDb } = await import("../router/router-db.js");
+      const { boundNotes, heldNoteId, bootstrapBinding } = await import("./message-types.js");
+      ensureLocalInboxSchema();
+      const root = upsertLocalInboxItem({
+        sourceDomain: "system",
+        sourceType: "runtime_start_rejected",
+        sourceId: "root",
+        dedupeKey: "root-carrier-fixture",
+        status: "open",
+      }).item;
+      recordLocalInboxSystemEvent(root.id, "bootstrap_notes_waiting", { ids: ["note-1"] });
+      const note = {
+        prompt: "note one",
+        [heldNoteId]: "note-1",
+        [bootstrapBinding]: { original: { prompt: "note one" }, dependency: root.id },
+      };
+      const carrier = createQueuedRuntimeUserMessage({
+        prompt: "carrier",
+        [boundNotes]: { notes: [note], parts: [null, "carrier"], refresh: () => false },
+      } as never);
+      const ordinary = createQueuedRuntimeUserMessage({ prompt: "ordinary" });
+      const session = makeStreamingSession({ pendingMessages: [ordinary, carrier] });
+      for (const message of [ordinary, carrier]) registerRestartHandoff(session.sessionKey, message.pendingId!, "e1");
+      const delivered = (message: RuntimeUserMessage) =>
+        restartLedgerDelivered({ sessionKey: session.sessionKey, restartEpoch: "e1", pendingId: message.pendingId! });
+      const waiting = () =>
+        listLocalInboxEvents(root.id)
+          .filter((event) => event.eventType === "bootstrap_notes_waiting")
+          .at(-1)?.payload;
+      const generator = createRuntimeMessageGenerator({
+        sessionName: "queue-fixture",
+        session,
+        stashedMessages: new Map(),
+      });
+      return { state, ordinary, carrier, session, delivered, waiting, generator, getDb, acknowledgeRestartHandoffs };
+    };
+
+    it("transfers the note at the handoff and settles both receipts only at the provider's acknowledgement", async () => {
+      const t = await setup();
+      try {
+        const next = await t.generator.next();
+        expect(next.value?.message.content).toContain("ordinary");
+        expect(next.value?.message.content).toContain("carrier");
+        // Handed over, not yet taken: the note moved with the carrier and no input has a receipt.
+        expect(t.waiting()).toEqual({ ids: [] });
+        expect(t.delivered(t.ordinary)).toBe(false);
+        expect(t.delivered(t.carrier)).toBe(false);
+        t.acknowledgeRestartHandoffs(t.session);
+        expect(t.delivered(t.ordinary)).toBe(true);
+        expect(t.delivered(t.carrier)).toBe(true);
+      } finally {
+        t.session.done = true;
+        await cleanupIsolatedRaviState(t.state);
+      }
+    });
+
+    it("keeps the registrations and the turn alive when the receipt write is refused at the acknowledgement", async () => {
+      const t = await setup();
+      try {
+        await t.generator.next();
+        t.getDb().exec(`CREATE TRIGGER refuse_event BEFORE INSERT ON inbox_item_events
+          WHEN NEW.event_type = 'bootstrap_restart_yielded' BEGIN SELECT RAISE(ABORT, 'write refused'); END`);
+        // The running turn is not failed by a missing receipt.
+        expect(() => t.acknowledgeRestartHandoffs(t.session)).not.toThrow();
+        expect(t.delivered(t.ordinary)).toBe(false);
+        expect(t.delivered(t.carrier)).toBe(false);
+        // The ids were consumed with that acknowledgement, but a later settle still finds the registrations.
+        t.getDb().exec("DROP TRIGGER refuse_event");
+        const { settleRestartHandoffs } = await import("./restart-handoff.js");
+        settleRestartHandoffs(t.session.sessionKey, [t.ordinary.pendingId, t.carrier.pendingId]);
+        expect(t.delivered(t.ordinary)).toBe(true);
+        expect(t.delivered(t.carrier)).toBe(true);
+      } finally {
+        t.getDb().exec("DROP TRIGGER IF EXISTS refuse_event");
+        t.session.done = true;
+        await cleanupIsolatedRaviState(t.state);
+      }
+    });
+
+    it("leaves no receipt for a turn the provider never acknowledged", async () => {
+      const t = await setup();
+      try {
+        await t.generator.next();
+        // A stop here is the window between the handoff and the provider's first event.
+        expect(t.delivered(t.ordinary)).toBe(false);
+        expect(t.delivered(t.carrier)).toBe(false);
+        expect(new Set(t.session.restartReceiptPendingIds)).toEqual(
+          new Set([t.ordinary.pendingId, t.carrier.pendingId]),
+        );
+      } finally {
+        t.session.done = true;
+        await cleanupIsolatedRaviState(t.state);
+      }
+    });
+  });
+
+  describe("a restored input reaches the provider once", () => {
+    const fixture = async () => {
+      const state = await createIsolatedRaviState("ravi-restored-once-");
+      const handoff = await import("./restart-handoff.js");
+      const { restartLedgerDelivered } = await import("./start-admission-inbox.js");
+      const delivered = (sessionKey: string, message: RuntimeUserMessage, epoch = "e1") =>
+        restartLedgerDelivered({ sessionKey, restartEpoch: epoch, pendingId: message.pendingId! });
+      return { state, handoff, delivered };
+    };
+    const copy = (message: RuntimeUserMessage): RuntimeUserMessage => JSON.parse(JSON.stringify(message));
+    const finish = (session: RuntimeHostStreamingSession) => {
+      session.turnActive = false;
+      session.onTurnComplete?.();
+    };
+    // The next pull ends the drained turn first: a message queued before it shares the yielded ID and is
+    // dropped with the turn. A copy that arrives later, once the queue is empty, is the one under test.
+    const arriveLater = async (
+      session: RuntimeHostStreamingSession,
+      generator: AsyncGenerator<RuntimeUserMessage | { message: { content: string } }, void, unknown>,
+      ...messages: RuntimeUserMessage[]
+    ) => {
+      const next = generator.next();
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      session.pendingMessages.push(...messages);
+      session.pushMessage?.(null);
+      return next;
+    };
+
+    it("B1: two inputs folded by an interruption each get a receipt", async () => {
+      const t = await fixture();
+      try {
+        const active = createQueuedRuntimeUserMessage(channelPrompt("old active work", "turn-a"));
+        const first = createQueuedRuntimeUserMessage(channelPrompt("first steering detail", "turn-b"));
+        const second = createQueuedRuntimeUserMessage(channelPrompt("latest steering direction", "turn-c"));
+        const session = makeStreamingSession({ pendingMessages: [active] });
+        const generator = createRuntimeMessageGenerator({ sessionName: "dev", session, stashedMessages: new Map() });
+        await generator.next();
+        session.currentTurnProviderAcknowledged = true;
+        session.pendingMessages.push(first, second);
+        for (const message of [first, second])
+          t.handoff.registerRestartHandoff(session.sessionKey, message.pendingId!, "e1");
+        expect(prepareRuntimeInterruptSuccessor("dev", session)?.coalescedMessages).toEqual([first]);
+        // The first input left the queue: only the folded ID remembers it.
+        expect(session.pendingMessages.map((message) => message.pendingId)).toEqual([
+          active.pendingId,
+          second.pendingId,
+        ]);
+        session.currentTurnSuperseded = true;
+        session.interrupted = true;
+        finish(session);
+        await generator.next();
+        t.handoff.acknowledgeRestartHandoffs(session);
+        expect(t.delivered(session.sessionKey, first)).toBe(true);
+        expect(t.delivered(session.sessionKey, second)).toBe(true);
+        session.done = true;
+      } finally {
+        await cleanupIsolatedRaviState(t.state);
+      }
+    });
+
+    it("B3: a competing consumer prepared before the first pull is vetoed and its survivors still run", async () => {
+      const t = await fixture();
+      try {
+        const x = createQueuedRuntimeUserMessage({ prompt: "restored" });
+        const y = createQueuedRuntimeUserMessage({ prompt: "independent" });
+        const winner = makeStreamingSession({ pendingMessages: [copy(x)] });
+        const loser = makeStreamingSession({ pendingMessages: [copy(x), y] });
+        t.handoff.registerRestartHandoff(winner.sessionKey, x.pendingId!, "e1");
+        const first = createRuntimeMessageGenerator({
+          sessionName: "dev",
+          session: winner,
+          stashedMessages: new Map(),
+        });
+        let raced = false;
+        const second = createRuntimeMessageGenerator({
+          sessionName: "dev",
+          session: loser,
+          stashedMessages: new Map(),
+          traceTurnStart: async () => {
+            if (!raced) {
+              raced = true;
+              // The other consumer takes the input while this one is still preparing it.
+              expect((await first.next()).value?.message.content).toBe("restored");
+            }
+            return undefined;
+          },
+        });
+        const next = await second.next();
+        expect(next.value?.message.content).toBe("independent");
+        expect(loser.pendingMessages.some((message) => message.pendingId === x.pendingId)).toBe(false);
+        winner.done = true;
+        loser.done = true;
+      } finally {
+        await cleanupIsolatedRaviState(t.state);
+      }
+    });
+
+    it("B3: a stale prepared copy that arrives after the provider took the input is vetoed", async () => {
+      const t = await fixture();
+      try {
+        const x = createQueuedRuntimeUserMessage({ prompt: "restored" });
+        const y = createQueuedRuntimeUserMessage({ prompt: "independent" });
+        const session = makeStreamingSession({ pendingMessages: [x] });
+        t.handoff.registerRestartHandoff(session.sessionKey, x.pendingId!, "e1");
+        const generator = createRuntimeMessageGenerator({ sessionName: "dev", session, stashedMessages: new Map() });
+        expect((await generator.next()).value?.message.content).toBe("restored");
+        t.handoff.acknowledgeRestartHandoffs(session);
+        finish(session);
+        // The drained queue accepts the late copy prepared before the first pull.
+        t.handoff.registerRestartHandoff(session.sessionKey, x.pendingId!, "e1");
+        expect((await arriveLater(session, generator, copy(x), y)).value?.message.content).toBe("independent");
+        session.done = true;
+      } finally {
+        await cleanupIsolatedRaviState(t.state);
+      }
+    });
+
+    it("never vetoes the replay of a retained attempt of an input the provider already took", async () => {
+      const t = await fixture();
+      try {
+        const x = createQueuedRuntimeUserMessage({ prompt: "restored" });
+        const session = makeStreamingSession({ pendingMessages: [x] });
+        t.handoff.registerRestartHandoff(session.sessionKey, x.pendingId!, "e1");
+        const generator = createRuntimeMessageGenerator({ sessionName: "dev", session, stashedMessages: new Map() });
+        await generator.next();
+        t.handoff.acknowledgeRestartHandoffs(session);
+        finish(session);
+        const retry = { ...copy(x), providerCapacityRetry: { startedAt: Date.now(), retries: 1 } };
+        expect((await arriveLater(session, generator, retry)).value?.message.content).toBe("restored");
+        session.done = true;
+      } finally {
+        await cleanupIsolatedRaviState(t.state);
+      }
+    });
+
+    it("N1: the same input listed by E2 after E1 was acknowledged is delivered again and owes only its own receipt", async () => {
+      const t = await fixture();
+      try {
+        const { getDb } = await import("../router/router-db.js");
+        const x = createQueuedRuntimeUserMessage({ prompt: "restored" });
+        const session = makeStreamingSession({ pendingMessages: [x] });
+        const key = session.sessionKey;
+        const receipts = (epoch: string) =>
+          (
+            getDb()
+              .prepare(
+                `SELECT COUNT(*) AS n FROM inbox_item_events e JOIN inbox_items i ON i.id = e.item_id
+                 WHERE i.dedupe_key = ? AND e.event_type = 'bootstrap_restart_yielded'`,
+              )
+              .get(`restart-input-ledger:${JSON.stringify([key, epoch])}`) as { n: number }
+          ).n;
+        t.handoff.registerRestartHandoff(key, x.pendingId!, "e1");
+        const generator = createRuntimeMessageGenerator({ sessionName: "dev", session, stashedMessages: new Map() });
+        expect((await generator.next()).value?.message.content).toBe("restored");
+        t.handoff.acknowledgeRestartHandoffs(session);
+        finish(session);
+        expect(receipts("e1")).toBe(1);
+
+        // A later restart lists the same input: a legitimate new delivery in the same process and session.
+        t.handoff.registerRestartHandoff(key, x.pendingId!, "e2");
+        expect((await arriveLater(session, generator, copy(x))).value?.message.content).toBe("restored");
+        // Nothing is recorded for E2 before the provider takes it, and E1 is never written again.
+        expect(t.delivered(key, x, "e2")).toBe(false);
+        expect(receipts("e2")).toBe(0);
+        t.handoff.acknowledgeRestartHandoffs(session);
+        expect(t.delivered(key, x, "e2")).toBe(true);
+        expect(receipts("e1")).toBe(1);
+        expect(receipts("e2")).toBe(1);
+        finish(session);
+
+        // A late copy of E1 is still the same delivery: the ledger of E1 stops it before it registers again.
+        expect(t.delivered(key, x, "e1")).toBe(true);
+        session.done = true;
+      } finally {
+        await cleanupIsolatedRaviState(t.state);
+      }
+    });
+
+    it("N1: a settle writes the receipt of every epoch that listed the input", async () => {
+      const t = await fixture();
+      try {
+        const x = createQueuedRuntimeUserMessage({ prompt: "restored" });
+        const key = "agent:dev:overlap";
+        t.handoff.registerRestartHandoff(key, x.pendingId!, "e1");
+        t.handoff.registerRestartHandoff(key, x.pendingId!, "e2");
+        t.handoff.settleRestartHandoffs(key, [x.pendingId]);
+        expect(t.delivered(key, x, "e1")).toBe(true);
+        expect(t.delivered(key, x, "e2")).toBe(true);
+        expect(t.delivered(key, x, "e3")).toBe(false);
+        // A later restart listing the same input again is a new delivery with its own receipt.
+        t.handoff.registerRestartHandoff(key, x.pendingId!, "e3");
+        expect(t.handoff.isRestartHandoffTaken(key, x.pendingId, {})).toBe(false);
+        t.handoff.settleRestartHandoffs(key, [x.pendingId]);
+        expect(t.delivered(key, x, "e3")).toBe(true);
+      } finally {
+        await cleanupIsolatedRaviState(t.state);
+      }
+    });
   });
 
   it("folds human steering after a surface boundary kept it behind a long turn", async () => {

@@ -89,6 +89,7 @@ import type { RuntimeProviderLimitRejection } from "./types.js";
 import type { RuntimeCrashRecoveryCoordinator } from "./crash-recovery.js";
 import { hasRuntimeTurnAttemptInputMutation, type RuntimeTurnAttemptTerminalStatus } from "./crash-recovery-store.js";
 import { createQueuedRuntimeUserMessage, withoutTriggerAuthority } from "./delivery-queue.js";
+import { acknowledgeRestartHandoffs } from "./restart-handoff.js";
 import {
   acknowledgeRuntimeRestartNotice,
   dropRuntimeRestartNotices,
@@ -3390,7 +3391,10 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
 
       if (event.type !== "turn.interrupted") streaming.currentTurnProviderAcknowledged = true;
       // The provider took the turn: only now is a restart notice written into it consumed.
-      if (runtimeEventAcknowledgesTurn(event.type)) acknowledgeRuntimeRestartNotice(streaming);
+      if (runtimeEventAcknowledgesTurn(event.type)) {
+        acknowledgeRuntimeRestartNotice(streaming);
+        acknowledgeRestartHandoffs(streaming);
+      }
       if (event.type === "turn.complete") {
         const blockedComplete = resolveHostTurnCompleteAfterTools({
           provider: runtimeSession.provider,
