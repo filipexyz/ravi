@@ -191,14 +191,12 @@ describe("resumeRetainedStarts", () => {
 
   it("a waiting turn's pass lane is the one admission gives it, and nothing else's", () => {
     const relay = buildSessionRelayTurnOrigin("send", { contextId: "ctx_device" });
-    const waiting = { prompt: "v", _interactiveWait: true, _turnOrigin: relay };
-    expect(promptLane(waiting as unknown as RuntimeLaunchPrompt)).toBe("interactive");
+    const waiting: RuntimeLaunchPrompt = { prompt: "v", _interactiveWait: true, _turnOrigin: relay };
+    expect(promptLane(waiting)).toBe("interactive");
     expect(promptLane({ ...waiting, _resumeStashedMessages: true })).toBe("background");
-    expect(promptLane({ ...waiting, _interactiveWait: undefined } as unknown as RuntimeLaunchPrompt)).toBe(
-      "background",
-    );
+    expect(promptLane({ ...waiting, _interactiveWait: undefined })).toBe("background");
     const ask = { ...waiting, _turnOrigin: buildSessionRelayTurnOrigin("ask", { contextId: "ctx_device" }) };
-    expect(promptLane(ask as unknown as RuntimeLaunchPrompt)).toBe("background");
+    expect(promptLane(ask)).toBe("background");
   });
 
   it("reads only saved refusals oldest first, however many other system items exist", async () => {
