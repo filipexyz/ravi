@@ -1,5 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { isCloudAuthError } from "../cloud-auth/errors.js";
+import { FetchTimeoutError } from "../utils/paths.js";
+import { toKnowledgeContractError } from "./errors.js";
 import type { CloudCredentials } from "../cloud-auth/types.js";
 import { decodeExecContextHeader, EXEC_CONTEXT_HEADER } from "../link/connector-turn.js";
 import {
@@ -204,5 +206,34 @@ describe("knowledge client", () => {
     const error = await capture(client!.digest({}, OPERATOR_TURN));
     expect(isCloudAuthError(error) && error.code).toBe("AUTH_EXPIRED");
     expect(refreshes).toBe(1);
+  });
+});
+
+describe("a wait that ended on a Knowledge request", () => {
+  const timingOut = () => {
+    throw new FetchTimeoutError(30_000);
+  };
+
+  it("counts as an unreachable Console for a search (nothing ran), so local results may answer", async () => {
+    const console = fakeConsole(timingOut);
+    const client = await openKnowledgeClient({ readCredentials: () => credentials(), fetch: console.fetch });
+
+    const error = await capture(client!.search({ query: "x" }, OPERATOR_TURN));
+
+    expect(isCloudAuthError(error) && error.code).toBe("CONSOLE_REQUEST_TIMEOUT");
+    expect(isConsoleUnavailable(error)).toBe(true);
+  });
+
+  it("does not count as unreachable for a proposal (a write that may have been received): the uncertain write is reported as it is", async () => {
+    const console = fakeConsole(timingOut);
+    const client = await openKnowledgeClient({ readCredentials: () => credentials(), fetch: console.fetch });
+
+    const error = await capture(client!.createProposal({ kind: "note" } as never, OPERATOR_TURN));
+
+    expect(error).toMatchObject({ code: "CONSOLE_REQUEST_TIMEOUT", mayHaveRun: true, retryable: false });
+    expect(isConsoleUnavailable(error)).toBe(false);
+    const contract = toKnowledgeContractError("knowledge propose", error);
+    expect(contract.code).toBe("CONSOLE_REQUEST_TIMEOUT");
+    expect(contract.envelope().error).toMatchObject({ transient: true, mayHaveRun: true, retryable: false });
   });
 });

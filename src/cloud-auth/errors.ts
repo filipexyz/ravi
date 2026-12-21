@@ -1,5 +1,5 @@
 import { isNetworkIsolationError, type ExecutionPlaneSnapshot } from "../isolation/execution-plane.js";
-import { isFetchTimeoutError } from "../utils/paths.js";
+import { FetchCallerAbortError, isFetchTimeoutError } from "../utils/paths.js";
 import type { PublicValidationIssue } from "../cli/redaction.js";
 
 export const CLOUD_AUTH_ERROR_CODES = [
@@ -223,18 +223,21 @@ export class ConsoleRequestInterruptedError extends CloudAuthError {
       (input.purpose === "login_refresh" ? false : !(input.readOnly === true || isReadMethod(method)));
     super(
       reason === "timeout" ? "CONSOLE_REQUEST_TIMEOUT" : "CONSOLE_REQUEST_CANCELLED",
-      input.purpose === "login_refresh"
-        ? reason === "timeout"
-          ? `Console did not answer the login renewal within ${formatDeadline(input.timeoutMs)}.`
-          : "The login renewal was cancelled before the Console answered."
-        : input.beforeSend
-          ? `The final ${method} request to the Console was not sent: too little of the time budget was left. Earlier steps of the command (host, upload session, files) may have run.`
-          : reason === "timeout"
-            ? `Console did not answer the ${method} request within ${formatDeadline(input.timeoutMs)}.`
-            : `The ${method} request to the Console was cancelled before it answered.`,
+      input.beforeSend && reason === "cancelled"
+        ? `The ${method} request to the Console was cancelled before it was sent.`
+        : input.purpose === "login_refresh"
+          ? reason === "timeout"
+            ? `Console did not answer the login renewal within ${formatDeadline(input.timeoutMs)}.`
+            : "The login renewal was cancelled before the Console answered."
+          : input.beforeSend
+            ? `The final ${method} request to the Console was not sent: too little of the time budget was left. Earlier steps of the command (host, upload session, files) may have run.`
+            : reason === "timeout"
+              ? `Console did not answer the ${method} request within ${formatDeadline(input.timeoutMs)}.`
+              : `The ${method} request to the Console was cancelled before it answered.`,
       {
         cause: input.cause,
-        retryable: !mayHaveRun || input.repeatable === true,
+        // A cancel is a decision of the caller: it is never offered for a repeat by itself.
+        retryable: reason === "cancelled" ? false : !mayHaveRun || input.repeatable === true,
       },
     );
     this.name = "ConsoleRequestInterruptedError";
@@ -248,11 +251,24 @@ export class ConsoleRequestInterruptedError extends CloudAuthError {
 
   /** What is left of the cause for the diagnostic: fixed words and numbers made here, never the text of a response. */
   get causeSummary(): string {
+    if (this.beforeSend && this.code === "CONSOLE_REQUEST_CANCELLED")
+      return "the caller cancelled before the request was sent";
     if (this.beforeSend) return "the caller's time budget was spent before the request was sent";
     return this.code === "CONSOLE_REQUEST_TIMEOUT"
       ? `local deadline of ${formatDeadline(this.timeoutMs)} elapsed while waiting for the Console (TimeoutError)`
       : "the caller cancelled the request while waiting for the Console (AbortError)";
   }
+}
+
+/**
+ * The Console did not answer in time and the request that waited is known to have changed nothing (a read, or a login
+ * renewal after which the command did not run): for a consumer with a local fallback, the same as "could not reach it".
+ * A wait that ended on a request that may have changed state is not: the fallback would hide an uncertain write.
+ */
+export function isReadTimeout(error: unknown): boolean {
+  return (
+    error instanceof ConsoleRequestInterruptedError && error.code === "CONSOLE_REQUEST_TIMEOUT" && !error.mayHaveRun
+  );
 }
 
 export function isConsoleRequestInterruptedError(error: unknown): error is ConsoleRequestInterruptedError {
@@ -341,9 +357,12 @@ export function classifyConsoleNetworkError(
     });
   }
   if (isCallerAbort(error)) {
+    // An already aborted signal never reached the Console: nothing ran.
+    const notSent = error instanceof FetchCallerAbortError && error.beforeSend;
     return new ConsoleRequestInterruptedError("cancelled", {
       method: request.method ?? "GET",
       cause: error,
+      ...(notSent ? { mayHaveRun: false, beforeSend: true } : {}),
       repeatable: request.repeatable,
       readOnly: request.readOnly,
       purpose: request.purpose,

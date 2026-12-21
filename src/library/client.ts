@@ -44,8 +44,13 @@
 //   POST /api/cli/library/widgets/preview
 //   POST /api/cli/library/widgets/scaffold
 
-import { ConsoleApiClient, normalizeConsoleUrl, refreshCredentialsForStore } from "../cloud-auth/client.js";
-import { CloudAuthError, classifyConsoleNetworkError, isCloudAuthError } from "../cloud-auth/errors.js";
+import {
+  ConsoleApiClient,
+  type ConsoleRequestLimits,
+  normalizeConsoleUrl,
+  refreshCredentialsForStore,
+} from "../cloud-auth/client.js";
+import { CloudAuthError, classifyConsoleNetworkError, isCloudAuthError, isReadTimeout } from "../cloud-auth/errors.js";
 import { deleteCloudCredentials, readCloudCredentials, writeCloudCredentials } from "../cloud-auth/storage.js";
 import type { CloudCredentials } from "../cloud-auth/types.js";
 import { resolveConsoleScope, type ConsoleScopeResolverDeps } from "../console-scope/resolver.js";
@@ -123,7 +128,10 @@ export const LIBRARY_OFFLINE_CODES: ReadonlySet<string> = new Set([
 ]);
 
 export function isLibraryOfflineError(error: unknown): error is CloudAuthError {
-  return isCloudAuthError(error) && LIBRARY_OFFLINE_CODES.has(error.code);
+  if (!isCloudAuthError(error)) return false;
+  // The timeout counts only for a request that changed nothing; an uncertain write keeps its own interruption.
+  if (error.code === "CONSOLE_REQUEST_TIMEOUT") return isReadTimeout(error);
+  return LIBRARY_OFFLINE_CODES.has(error.code);
 }
 
 export function isLibraryNotFoundError(error: unknown): error is CloudAuthError {
@@ -325,7 +333,9 @@ export class LibraryClient {
   /** `POST themes/check`: compile and measure contrast; writes nothing. */
   async checkTheme(files: readonly LibraryFileText[]): Promise<LibraryThemeCheck> {
     this.assertKind("theme");
-    const payload = objectValue(await this.request<unknown>("POST", "/check", { files: fileTexts(files) }));
+    const payload = objectValue(
+      await this.request<unknown>("POST", "/check", { files: fileTexts(files) }, { readOnly: true }),
+    );
     if (!payload) throw unexpected("theme check");
     const diagnostics = normalizeDiagnostics(payload.diagnostics);
     return {
@@ -422,7 +432,9 @@ export class LibraryClient {
   /** `POST widgets/check`: compile; writes nothing. */
   async checkWidget(files: readonly LibraryFileText[]): Promise<LibraryWidgetCheck> {
     this.assertKind("widget");
-    const payload = objectValue(await this.request<unknown>("POST", "/check", { files: fileTexts(files) }));
+    const payload = objectValue(
+      await this.request<unknown>("POST", "/check", { files: fileTexts(files) }, { readOnly: true }),
+    );
     if (!payload) throw unexpected("widget check");
     return {
       ok: payload.ok === true,
@@ -561,14 +573,19 @@ export class LibraryClient {
     return readPulledRequests(await this.requestAt<unknown>("POST", `${LIBRARY_PATH}/requests/replies/pull`, {}));
   }
 
-  private request<T>(method: string, relativePath: string, body?: unknown): Promise<T> {
-    return this.requestAt<T>(method, `${this.kindPath}${relativePath}`, body);
+  private request<T>(method: string, relativePath: string, body?: unknown, limits?: ConsoleRequestLimits): Promise<T> {
+    return this.requestAt<T>(method, `${this.kindPath}${relativePath}`, body, limits);
   }
 
-  private async requestAt<T>(method: string, path: string, body?: unknown): Promise<T> {
+  private async requestAt<T>(
+    method: string,
+    path: string,
+    body?: unknown,
+    limits: ConsoleRequestLimits = {},
+  ): Promise<T> {
     try {
       try {
-        return await this.session.client.requestJson<T>(method, path, body, this.credentials.accessToken);
+        return await this.session.client.requestJson<T>(method, path, body, this.credentials.accessToken, {}, limits);
       } catch (error) {
         if (!isCloudAuthError(error) || error.code !== "AUTH_EXPIRED") throw error;
       }
@@ -578,7 +595,7 @@ export class LibraryClient {
       if (stored && stored.refreshToken !== this.credentials.refreshToken) {
         this.holder.current = stored;
         try {
-          return await this.session.client.requestJson<T>(method, path, body, stored.accessToken);
+          return await this.session.client.requestJson<T>(method, path, body, stored.accessToken, {}, limits);
         } catch (error) {
           if (!isCloudAuthError(error) || error.code !== "AUTH_EXPIRED") throw error;
         }
@@ -589,7 +606,7 @@ export class LibraryClient {
         write: this.session.write,
         delete: this.session.delete,
       });
-      return await this.session.client.requestJson<T>(method, path, body, this.credentials.accessToken);
+      return await this.session.client.requestJson<T>(method, path, body, this.credentials.accessToken, {}, limits);
     } catch (error) {
       if (error instanceof CloudAuthError) throw error;
       throw classifyConsoleNetworkError(error, inspectExecutionPlane());

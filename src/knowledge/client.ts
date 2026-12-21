@@ -17,7 +17,7 @@
 // arrives as `KNOWLEDGE_UNAVAILABLE` (src/cloud-auth/client.ts).
 
 import { ConsoleApiClient, type ConsoleRequestLimits, refreshCredentialsForStore } from "../cloud-auth/client.js";
-import { CloudAuthError, classifyConsoleNetworkError, isCloudAuthError } from "../cloud-auth/errors.js";
+import { CloudAuthError, classifyConsoleNetworkError, isCloudAuthError, isReadTimeout } from "../cloud-auth/errors.js";
 import { deleteCloudCredentials, readCloudCredentials, writeCloudCredentials } from "../cloud-auth/storage.js";
 import type { CloudCredentials } from "../cloud-auth/types.js";
 import { inspectExecutionPlane } from "../isolation/execution-plane.js";
@@ -50,7 +50,11 @@ export const KNOWLEDGE_UNAVAILABLE_CODES: ReadonlySet<string> = new Set([
 ]);
 
 export function isConsoleUnavailable(error: unknown): error is CloudAuthError {
-  return isCloudAuthError(error) && KNOWLEDGE_UNAVAILABLE_CODES.has(error.code);
+  if (!isCloudAuthError(error)) return false;
+  // The timeout counts only for a request that changed nothing (a search, a read): a `propose` that stopped waiting may
+  // have been received, and is reported as the uncertain write it is.
+  if (error.code === "CONSOLE_REQUEST_TIMEOUT") return isReadTimeout(error);
+  return KNOWLEDGE_UNAVAILABLE_CODES.has(error.code);
 }
 
 /**

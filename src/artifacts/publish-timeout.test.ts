@@ -9,7 +9,8 @@ import {
   classifyConsoleNetworkError,
   normalizeCloudAuthErrorCode,
 } from "../cloud-auth/errors.js";
-import { FetchTimeoutError } from "../utils/paths.js";
+import { FetchCallerAbortError, FetchTimeoutError } from "../utils/paths.js";
+import { renderAgentErrorText } from "../cli/agent-text.js";
 import { remoteGatewayErrorToContractError } from "../cli/remote-gateway.js";
 import { isConsoleUnavailable } from "../knowledge/client.js";
 import { isLibraryOfflineError } from "../library/client.js";
@@ -669,5 +670,81 @@ describe("consumers that decide by error code keep their fallbacks on a timeout"
     expect(fromSandbox.code).toBe("HOST_UNREACHABLE");
     expect(abortedFromSandbox.code).toBe("HOST_UNREACHABLE");
     expect(isLibraryOfflineError(fromSandbox)).toBe(true);
+  });
+});
+
+describe("cancel: before the send, with a reason of its own, and against the deadline", () => {
+  it("an already aborted signal sends nothing and says so (mayHaveRun false), without offering a repeat", () => {
+    const aborted = classifyConsoleNetworkError(
+      new FetchCallerAbortError({ cause: new Error("owner gave up"), beforeSend: true }),
+      { plane: "host" },
+      { method: "POST" },
+    ) as ConsoleRequestInterruptedError;
+
+    expect(aborted.code).toBe("CONSOLE_REQUEST_CANCELLED");
+    expect(aborted.mayHaveRun).toBe(false);
+    expect(aborted.beforeSend).toBe(true);
+    expect(aborted.retryable).toBe(false);
+    const envelope = cloudErrorToContractError("pages ship", aborted).envelope();
+    expect(envelope.error).toMatchObject({ transient: true, mayHaveRun: false, retryable: false });
+    expect(String(envelope.error.suggestedAction)).toContain("cancelled before it was sent");
+    expect(String(envelope.error.suggestedAction)).not.toContain("repeat the command, with more time");
+  });
+
+  it("a cancel after the send keeps mayHaveRun true and is not retryable", () => {
+    const cancelled = classifyConsoleNetworkError(
+      new FetchCallerAbortError({ cause: new Error("owner gave up") }),
+      { plane: "host" },
+      { method: "POST" },
+    ) as ConsoleRequestInterruptedError;
+
+    expect(cancelled).toMatchObject({ code: "CONSOLE_REQUEST_CANCELLED", mayHaveRun: true, retryable: false });
+  });
+
+  it("a caller's AbortSignal.timeout shorter than the deadline is the caller's cancel; a shorter deadline is the timeout", async () => {
+    console_.delayMs.me = 800;
+    const callerFirst = new ConsoleApiClient({ consoleUrl: console_.url, timeoutMs: 5_000, actorContact: () => null });
+    const deadlineFirst = new ConsoleApiClient({ consoleUrl: console_.url, timeoutMs: 100, actorContact: () => null });
+
+    const byCaller = await callerFirst
+      .requestJson("GET", "/api/cli/me", undefined, "tok", {}, { signal: AbortSignal.timeout(100) })
+      .then(
+        () => null,
+        (e: unknown) => e,
+      );
+    const byDeadline = await deadlineFirst
+      .requestJson("GET", "/api/cli/me", undefined, "tok", {}, { signal: AbortSignal.timeout(5_000) })
+      .then(
+        () => null,
+        (e: unknown) => e,
+      );
+
+    expect(byCaller).toMatchObject({ code: "CONSOLE_REQUEST_CANCELLED" });
+    expect(byDeadline).toMatchObject({ code: "CONSOLE_REQUEST_TIMEOUT" });
+  });
+});
+
+describe("the agent text says only what is known", () => {
+  const render = (error: Record<string, unknown>) =>
+    renderAgentErrorText({
+      success: false,
+      op: "x",
+      error: { code: "C", message: "m", retryable: false, ...error },
+    } as never);
+
+  it("an explicit false names the failed request, not the whole command", () => {
+    expect(render({ transient: true, mayHaveRun: false, retryable: true })).toContain(
+      "o pedido que falhou não rodou; pode repetir",
+    );
+  });
+
+  it("an absent field is not read as 'did not run'", () => {
+    const text = render({ transient: true });
+    expect(text).not.toContain("não rodou");
+    expect(text).toContain("não se sabe se rodou");
+  });
+
+  it("true keeps the warning to check the state", () => {
+    expect(render({ transient: true, mayHaveRun: true })).toContain("pode ter rodado");
   });
 });

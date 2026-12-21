@@ -41,9 +41,13 @@ export function isFetchTimeoutError(error: unknown): error is FetchTimeoutError 
 
 /** The caller's own signal ended the wait. Named `AbortError` so every classifier reads it as a cancel, never a timeout. */
 export class FetchCallerAbortError extends Error {
-  constructor(options?: { cause?: unknown }) {
+  /** The signal was already aborted: nothing was sent. */
+  readonly beforeSend: boolean;
+
+  constructor(options?: { cause?: unknown; beforeSend?: boolean }) {
     super("The request was cancelled by its caller.", options);
     this.name = "AbortError";
+    this.beforeSend = options?.beforeSend === true;
   }
 }
 
@@ -62,7 +66,7 @@ export async function fetchWithTimeout(
   bodyDeadline: "total" | "idle" = "total",
 ): Promise<Response> {
   const callerSignal = options.signal ?? undefined;
-  if (callerSignal?.aborted) throw new FetchCallerAbortError({ cause: callerSignal.reason });
+  if (callerSignal?.aborted) throw new FetchCallerAbortError({ cause: callerSignal.reason, beforeSend: true });
   const controller = new AbortController();
   let endedBy: "timeout" | "caller" | null = null;
   const onCallerAbort = () => {

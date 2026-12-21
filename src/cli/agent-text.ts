@@ -545,8 +545,18 @@ export function renderAgentErrorText(
       lines.push(
         "pode ter rodado: antes de repetir um comando que muda estado, confira o estado (show, list, read); um comando de leitura pode repetir",
       );
-    else if (error.mayHaveRun === false || error.transient === true)
-      lines.push(error.retryable === true ? "não rodou; pode repetir" : "não rodou");
+    else if (error.mayHaveRun === false)
+      // Only the request that failed is said not to have run: steps before it (a host, an upload session) may have.
+      lines.push(
+        error.retryable === true ? "o pedido que falhou não rodou; pode repetir" : "o pedido que falhou não rodou",
+      );
+    else if (error.transient === true)
+      // The field is absent: nothing is known, and "did not run" is not said.
+      lines.push(
+        error.retryable === true
+          ? "não se sabe se rodou: confira o estado antes de repetir um comando que muda estado; um comando de leitura pode repetir"
+          : "não se sabe se rodou: confira o estado antes de repetir um comando que muda estado",
+      );
     else if (error.retryable === true) lines.push("pode repetir");
     // #1075: a transient failure must not be read as a rule about what the caller may do.
     if (error.transient === true)
