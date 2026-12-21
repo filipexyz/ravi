@@ -156,7 +156,7 @@ export function claimRetainedStart(
       const envelope = retainedStartEnvelope(item);
       if (!envelope) return false;
       const current = resolveRetainedStartTarget(envelope);
-      return !("invalid" in current) && current.sessionName === payload?.sessionName;
+      return !("invalid" in current) && current.sessionName === (payload?.sessionName ?? envelope.sessionName);
     },
   });
 }
@@ -185,7 +185,7 @@ export function resolveRetainedStartTarget(
 ): { sessionName: string; renamedFrom?: string } | { invalid: string } {
   const session = getSession(envelope.sessionKey);
   if (envelope.sessionCreatedAt !== undefined && session?.createdAt !== envelope.sessionCreatedAt)
-    return { invalid: "original debounce session no longer exists" };
+    return { invalid: "original session generation no longer exists" };
   const current = session?.name ?? (envelope.sessionCreatedAt !== undefined ? envelope.sessionKey : undefined);
   if (!current || current === envelope.sessionName) return { sessionName: envelope.sessionName };
   if (isBoundToSessionName(envelope.prompt)) {

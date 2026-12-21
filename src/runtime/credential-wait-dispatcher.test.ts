@@ -3988,7 +3988,7 @@ describe("recovery admission under contention", () => {
     }
   });
 
-  for (const owner of ["timer", "release", "inbox", "manual", "preset"]) {
+  for (const owner of ["timer", "release", "inbox", "manual", "preset", "ordinary inbox", "ordinary manual"]) {
     it(`keeps the recovered target through broker planning — ${owner}`, async () => {
       const dispatcher = dispatcherForRecovery();
       const launch = spyOn(dispatcher, "startStreamingSession").mockResolvedValue();
@@ -4008,15 +4008,20 @@ describe("recovery admission under contention", () => {
           dispatcher.handlePrompt(name, receipt ? { ...prompt, _workReceipt: receipt } : prompt, supplement, defer),
       });
       try {
-        const retained = owner === "inbox" || owner === "manual";
-        if (retained) {
+        const inbox = owner.endsWith("inbox");
+        const manual = owner.endsWith("manual");
+        if (inbox || manual) {
           const { transferDebounceToInbox } = await import("./debounce-store.js");
-          stageDebounce(SESSION_KEY, "test-receipt", input);
-          const saved = transferDebounceToInbox("test-receipt", "main", (debounceTarget) =>
-            preserveRejectedRuntimeStart({ key: "test-receipt", sessionName: "main", prompt: input, debounceTarget }),
-          );
+          const refusal = { key: "test-receipt", sessionName: "main", prompt: input };
+          const fromTimer = () => {
+            stageDebounce(SESSION_KEY, refusal.key, input);
+            return transferDebounceToInbox(refusal.key, refusal.sessionName, (debounceTarget) =>
+              preserveRejectedRuntimeStart({ ...refusal, debounceTarget }),
+            );
+          };
+          const saved = owner.startsWith("ordinary") ? preserveRejectedRuntimeStart(refusal) : fromTimer();
           expect(saved?.created).toBe(true);
-          if (owner === "manual") {
+          if (manual) {
             const { SessionRetainedCommands } = await import("../cli/commands/sessions-retained.js");
             const publishSessionPrompt = mock(async () => {});
             await new SessionRetainedCommands({ publishSessionPrompt }).resume(saved!.item.id, false, true, true);
@@ -4059,7 +4064,7 @@ describe("recovery admission under contention", () => {
           });
         }
         const retry = async () => {
-          if (owner === "inbox") await sub.resumeRetainedStarts();
+          if (inbox) await sub.resumeRetainedStarts();
           else await sub["drainReleased"]();
         };
         if (owner === "timer" || owner === "preset") await dispatcher.flushDebounce("main");
@@ -5277,16 +5282,32 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
     // The PR CI checkout has full history. Compare the same regression fixture
     // with the exact reviewed production tree, without rewriting the checkout.
     if (process.env.GITHUB_HEAD_REF === "fix/recovery-load-2012") {
-      const base = "b6d3c92ef8dabf6b47f9c19b45f9e80c49585019";
-      const dir = mkdtempSync(join(import.meta.dir, "../../recovery-history-"));
-      try {
+      const historicalSuite = async (dir: string, sha: string) => {
+        // Include workspace SDKs reached by the logger, then overlay only the regression fixture.
         const archive = join(dir, "baseline.tar");
-        // Keep all tracked imports, including workspace SDKs reached by the logger.
-        expect(Bun.spawnSync(["git", "archive", "--format=tar", "--output=" + archive, base]).exitCode).toBe(0);
+        expect(Bun.spawnSync(["git", "archive", "--format=tar", "--output=" + archive, sha]).exitCode).toBe(0);
         expect(Bun.spawnSync(["tar", "-xf", archive, "-C", dir]).exitCode).toBe(0);
         expect(await Bun.file(join(dir, "packages/ravi-os-sdk/src/diagnostic-redactor.ts")).exists()).toBe(true);
         const testFile = join(dir, "src/runtime/receipt-comparison.test.ts");
         writeFileSync(testFile, await Bun.file(import.meta.path).text());
+        return testFile;
+      };
+      const beforeBrokerFix = "eff6b08400a5384e7920c9c790b9199836396c3f";
+      const brokerDir = mkdtempSync(join(import.meta.dir, "../../recovery-broker-"));
+      try {
+        const historical = await historicalSuite(brokerDir, beforeBrokerFix);
+        for (const owner of ["timer", "release", "inbox", "manual", "preset"]) {
+          const filter = "through broker planning — " + owner;
+          const label = "eff6b08-" + owner;
+          check(brokerDir, historical, label, filter, owner === "preset" ? "toEqual" : "toHaveBeenCalled", false);
+          check(brokerDir, import.meta.path, label, filter, "", true);
+        }
+      } finally {
+        rmSync(brokerDir, { recursive: true, force: true });
+      }
+      const dir = mkdtempSync(join(import.meta.dir, "../../recovery-history-"));
+      try {
+        const testFile = await historicalSuite(dir, "b6d3c92ef8dabf6b47f9c19b45f9e80c49585019");
         for (const order of ["inbox first", "release first"]) {
           for (const [finding, change, wrong] of [
             ["B6", "after notice", '["main/second","moved/first"]'],
@@ -5376,6 +5397,22 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         "toHaveBeenCalledTimes",
       ],
       [
+        "ordinary-auto",
+        "start-admission-inbox",
+        "...(target ? { sessionCreatedAt: target.createdAt } : {}),",
+        "",
+        "through broker planning — ordinary inbox",
+        "toHaveBeenCalled",
+      ],
+      [
+        "ordinary-manual",
+        "start-admission-inbox",
+        "...(target ? { sessionCreatedAt: target.createdAt } : {}),",
+        "",
+        "through broker planning — ordinary manual",
+        "toHaveBeenCalled",
+      ],
+      [
         "broker-timer",
         "prompt-subscription",
         "batch[recoveryTarget] = target;",
@@ -5458,7 +5495,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       [
         "claim-name",
         "start-admission-resume",
-        "current.sessionName === payload?.sessionName",
+        "current.sessionName === (payload?.sessionName ?? envelope.sessionName)",
         "true",
         "once — rename in lane — inbox first",
         "main/",
@@ -5620,5 +5657,5 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       }
     }
     if (failures.length) throw new AggregateError(failures, "Recovery controls failed");
-  }, 120000);
+  }, 160000);
 }

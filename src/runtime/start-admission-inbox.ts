@@ -66,6 +66,8 @@ export function preserveRejectedRuntimeStart(input: {
   const existing = findRejectedRuntimeStart(input.key);
   if (existing) return { item: existing, created: false };
   const session = getSessionByName(input.sessionName);
+  // First instructions and supplements use the bootstrap receipt and transfer protocol.
+  const target = input.debounceTarget ?? (input.waitingForBootstrap || isBootstrap(input.prompt) ? undefined : session);
   const save = input.debounceTarget ? upsertLocalInboxItemInTransaction : upsertLocalInboxItem;
   return save({
     sourceDomain: "system",
@@ -82,8 +84,8 @@ export function preserveRejectedRuntimeStart(input: {
     occurredAt: input.bootstrapTransfer?.since ?? Date.now(),
     actorType: "system",
     metadata: {
-      sessionKey: input.debounceTarget?.sessionKey ?? session?.sessionKey ?? input.sessionName,
-      ...(input.debounceTarget ? { sessionCreatedAt: input.debounceTarget.createdAt } : {}),
+      sessionKey: target?.sessionKey ?? session?.sessionKey ?? input.sessionName,
+      ...(target ? { sessionCreatedAt: target.createdAt } : {}),
       sessionName: input.sessionName,
       prompt: input.prompt,
       ...(input.capacity ? { capacity: input.capacity } : {}),
