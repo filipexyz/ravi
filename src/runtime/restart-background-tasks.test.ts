@@ -5,7 +5,11 @@ import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-
 import {
   BACKGROUND_TASK_LOST_EVENT,
   createStoreLostBackgroundTaskDeps,
+  markRestartTurnConsumed,
   recoverLostBackgroundTasks,
+  reportRestartTasks,
+  restartTurnConsumed,
+  takeRestartTaskReport,
 } from "./restart-background-tasks.js";
 
 let stateDir: string | null = null;
@@ -157,4 +161,49 @@ describe("background tasks lost in a daemon restart", () => {
   it("records the lost event the recovery uses to skip the task later", async () => {
     expect(BACKGROUND_TASK_LOST_EVENT).toBe("background_task.lost");
   });
+});
+
+describe("a restart turn that lost every input before its receipt (B26)", () => {
+  it.each(["emptiedFirst", "consumedFirst"] as const)(
+    "keeps the session's open tasks for native recovery only when the turn was emptied first (%s)",
+    async (mode) => {
+      task("background_task.started", "recent", bootStartedAt - 60_000);
+      if (mode === "emptiedFirst") {
+        // Every input expired before the ACK wrote the receipt: no report to return yet.
+        expect(
+          takeRestartTaskReport({
+            sessionKey,
+            sessionName,
+            agentId: "main",
+            restartEpoch: "restart_test",
+            at: bootStartedAt,
+          }),
+        ).toEqual([]);
+      } else {
+        markRestartTurnConsumed({
+          sessionKey,
+          sessionName,
+          agentId: "main",
+          restartEpoch: "restart_test",
+          at: bootStartedAt,
+        });
+      }
+      // The receipt arrives afterwards.
+      reportRestartTasks(
+        createStoreLostBackgroundTaskDeps(publish),
+        bootStartedAt,
+        sessionKey,
+        "main",
+        "restart_test",
+        sessionName,
+        new Set(),
+      );
+      const outcome = await recover();
+      // Emptied: the receipt does not attribute the task and native recovery wakes it once.
+      // Consumed: the turn ran, the receipt reports the task and nothing else wakes it.
+      expect(outcome.woken).toEqual(mode === "emptiedFirst" ? [sessionName] : []);
+      expect(publish).toHaveBeenCalledTimes(mode === "emptiedFirst" ? 1 : 0);
+      expect(restartTurnConsumed(sessionKey, "restart_test")).toBe(mode === "consumedFirst");
+    },
+  );
 });

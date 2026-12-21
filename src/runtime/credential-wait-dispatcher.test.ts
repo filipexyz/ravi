@@ -1602,6 +1602,104 @@ describe("a session whose start finds the credential pool empty", () => {
     }
   });
 
+  it("gives the restart turn's report back when a credential wait expires its last restored hold (B26)", async () => {
+    exhaustedClaudeCredential();
+    const restartEpoch = "timer-epoch";
+    const wakes: Array<{ name: string; taskIds: unknown }> = [];
+    const dispatcher = new RuntimeSessionDispatcher({
+      instanceId: "test",
+      maxConcurrentSessions: 10,
+      interactiveReservedSessions: 0,
+      safeEmit: async () => {},
+      notifyRuntimeRecoveryExhausted: async () => {},
+      getConfigModel: () => "sonnet",
+      crashRecovery: crashRecoveryStub,
+      runtimeCredentialRecheckMs: 3_600_000,
+      publishBackgroundWake: async (name, data) => {
+        wakes.push({ name, taskIds: (data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds });
+      },
+    });
+    try {
+      recordSessionEvent({
+        sessionKey: SESSION_KEY,
+        sessionName: "main",
+        agentId: "main",
+        eventType: "background_task.lost",
+        eventGroup: "session",
+        timestamp: Date.now() - 60_000,
+        payloadJson: { taskId: "lost-1", restartEpoch, reason: "reported_by_restart_turn" },
+      });
+      // Confirmed and started, then the start found no credential: a new wait judged by the clock.
+      const restored = {
+        ...createQueuedRuntimeUserMessage({ prompt: "restored", source: SOURCE }),
+        credentialHeld: true as const,
+        queuedAt: Date.now() - 4 * 60 * 60_000 - 1,
+        restoredRestartEpoch: restartEpoch,
+        restoredFor: { sessionKey: SESSION_KEY, agentId: "main" },
+      };
+      dispatcher.stashedMessages.set("main", [restored]);
+      dispatcher.credentialWaiter.arm("main", { runtimeProvider: "claude", model: "sonnet", agentId: "main" } as never);
+      await dispatcher.credentialWaiter.check("main");
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(dispatcher.stashedMessages.has("main")).toBe(false);
+      expect(wakes).toEqual([{ name: "main", taskIds: ["lost-1"] }]);
+      // A second check finds nothing left and does not wake again.
+      await dispatcher.credentialWaiter.check("main");
+      expect(wakes).toHaveLength(1);
+    } finally {
+      dispatcher.stopPoolReclaimer();
+    }
+  });
+
+  it("never lets a restart grace keep an authenticated review past its deadline (B28)", async () => {
+    exhaustedClaudeCredential();
+    const sha = "e".repeat(40);
+    const binding = {
+      requestId: reviewThreadKey({ repo: "o/r", pr: 1484, sha }),
+      childSessionKey: SESSION_KEY,
+      parentSessionKey: "parent",
+      eventType: "thread.created",
+    };
+    const dispatcher = reviewDispatcher({
+      readThread: () => ({
+        ...binding,
+        createdAt: 1,
+        status: "open",
+        initialPrompt: `Revisão independente: o/r #1484 @ eeeeeee\n- SHA a revisar: ${sha}`,
+      }),
+      requestIdForKey: (_, key) => key,
+      followedRepositories: () => new Set(["o/r"]),
+      readPull: async () => ({ state: "open", headSha: sha }),
+    });
+    try {
+      // A real held review, then aged: confirmed 100 ms ago, past its deadline by the clock.
+      await dispatcher.handlePromptImmediate("main", {
+        prompt: "review",
+        source: SOURCE,
+        _slackThreadLifecycle: binding,
+      });
+      const now = Date.now();
+      const stamp = { queuedAt: now - 4 * 60 * 60_000 - 1, credentialAdmittedAt: now - 100 };
+      const review = { ...dispatcher.stashedMessages.get("main")![0]!, ...stamp };
+      const ordinary = {
+        ...createQueuedRuntimeUserMessage({ prompt: "ordinary", source: SOURCE }),
+        credentialHeld: true as const,
+        ...stamp,
+      };
+      const admission = dispatcher as unknown as {
+        expireCredentialHoldsAtAdmission(name: string): Array<{ pendingId?: string }>;
+        pruneHeldMessages(name: string): Array<{ pendingId?: string }>;
+      };
+      dispatcher.stashedMessages.set("main", [review, ordinary]);
+      expect(admission.expireCredentialHoldsAtAdmission("main").map((m) => m.pendingId)).toEqual([review.pendingId]);
+      dispatcher.stashedMessages.set("main", [{ ...review }, { ...ordinary }]);
+      expect(admission.pruneHeldMessages("main").map((m) => m.pendingId)).toEqual([review.pendingId]);
+      expect((dispatcher.stashedMessages.get("main") ?? []).map((m) => m.pendingId)).toEqual([ordinary.pendingId]);
+    } finally {
+      dispatcher.stopPoolReclaimer();
+    }
+  });
+
   async function obsoleteReviewHold(sha: string) {
     const id = exhaustedClaudeCredential();
     const binding = {

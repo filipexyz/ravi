@@ -193,6 +193,8 @@ export function reportRestartTasks(
   // inherits a previous owner's report or its authority to wake.
   const owner = getSession(sessionKey);
   if (!agentId || (owner && owner.agentId !== agentId)) return;
+  // The turn already lost every input before this receipt: the tasks stay open for native recovery (B26).
+  if (restartTurnDecision(sessionKey, restartEpoch) === "emptied") return;
   const sessionName = owner?.name ?? journalName;
   const tasks = deps
     .listOpenTasks({ since: bootStartedAt - DEFAULT_RUNTIME_BACKGROUND_TASK_TTL_MS, before: bootStartedAt, sessionKey })
@@ -265,14 +267,54 @@ export function createStoreLostBackgroundTaskDeps(publish: BackgroundWakePublish
   };
 }
 
-/** Marks that a restart turn's task report went back to the native wake (B26). */
+/** The durable decision of a restart turn per epoch and session key: it ran, or it lost every input (B26). */
 export const RESTART_TASK_REPORT_RELEASED_EVENT = "background_task.restart_report_released";
+
+function restartTurnDecision(sessionKey: string, restartEpoch: string): "consumed" | "emptied" | undefined {
+  const row = getDb()
+    .prepare(
+      `SELECT status FROM session_events WHERE session_key = ? AND event_type = ?
+         AND json_extract(payload_json, '$.restartEpoch') = ? ORDER BY id ASC LIMIT 1`,
+    )
+    .get(sessionKey, RESTART_TASK_REPORT_RELEASED_EVENT, restartEpoch) as { status: string } | null;
+  return row?.status === "consumed" ? "consumed" : row ? "emptied" : undefined;
+}
+
+/** Was this restart turn already decided? A consumed turn is never refused or returned later (B26). */
+export function restartTurnConsumed(sessionKey: string, restartEpoch: string): boolean {
+  return restartTurnDecision(sessionKey, restartEpoch) === "consumed";
+}
+
+/** The restart turn reached its start: its receipt's task report stands, and no later copy may return it. */
+export function markRestartTurnConsumed(input: {
+  sessionKey: string;
+  sessionName: string;
+  agentId: string | null;
+  restartEpoch: string;
+  at: number;
+}): void {
+  const db = getDb();
+  db.transaction(() => {
+    if (restartTurnDecision(input.sessionKey, input.restartEpoch)) return;
+    recordSessionEvent({
+      sessionKey: input.sessionKey,
+      sessionName: input.sessionName,
+      agentId: input.agentId,
+      eventType: RESTART_TASK_REPORT_RELEASED_EVENT,
+      eventGroup: "session",
+      status: "consumed",
+      timestamp: input.at,
+      payloadJson: { restartEpoch: input.restartEpoch, taskIds: [] },
+    });
+  })();
+}
 
 /**
  * A restart turn that will never run, because every input it carried expired,
- * gives back the task report its receipt took. Returns those tasks once per
- * restart epoch and session key: the claim is durable, so a redelivered envelope,
- * another admission or another process never wakes the session twice.
+ * gives back the task report its receipt took. The decision is durable per
+ * restart epoch and session key, even when the receipt comes later: a later
+ * receipt then leaves the tasks open for native recovery. Returns the tasks to
+ * wake, once; nothing when the turn already ran or was already decided.
  */
 export function takeRestartTaskReport(input: {
   sessionKey: string;
@@ -284,13 +326,7 @@ export function takeRestartTaskReport(input: {
 }): OpenBackgroundTask[] {
   const db = getDb();
   return db.transaction(() => {
-    const released = db
-      .prepare(
-        `SELECT 1 FROM session_events WHERE session_key = ? AND event_type = ?
-           AND json_extract(payload_json, '$.restartEpoch') = ? LIMIT 1`,
-      )
-      .get(input.sessionKey, RESTART_TASK_REPORT_RELEASED_EVENT, input.restartEpoch);
-    if (released) return [];
+    if (restartTurnDecision(input.sessionKey, input.restartEpoch)) return [];
     const rows = db
       .prepare(
         `SELECT l.agent_id, json_extract(l.payload_json, '$.taskId') AS task_id,
@@ -307,7 +343,6 @@ export function takeRestartTaskReport(input: {
       description: string | null;
       timestamp: number;
     }>;
-    if (!rows.length) return [];
     const tasks = rows.map((row) => ({
       sessionKey: input.sessionKey,
       sessionName: input.sessionName,
@@ -319,7 +354,7 @@ export function takeRestartTaskReport(input: {
     recordSessionEvent({
       sessionKey: input.sessionKey,
       sessionName: input.sessionName,
-      agentId: rows[0]!.agent_id,
+      agentId: input.agentId,
       eventType: RESTART_TASK_REPORT_RELEASED_EVENT,
       eventGroup: "session",
       status: "released",
