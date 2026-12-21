@@ -5400,6 +5400,8 @@ function cloneRuntimeUserMessage(message: RuntimeUserMessage): RuntimeUserMessag
   if (message[restartContact]) cloned[restartContact] = message[restartContact];
   if (message.refreshBoundNotes) cloned.refreshBoundNotes = message.refreshBoundNotes;
   if (cloned.launchPrompt && message.launchPrompt) {
+    const inherited = message.launchPrompt[inheritedContact];
+    if (inherited) cloned.launchPrompt[inheritedContact] = { ...inherited };
     const binding = message.launchPrompt[bootstrapBinding];
     if (binding) cloned.launchPrompt[bootstrapBinding] = binding;
     if (message.launchPrompt[retainedSupplement]) cloned.launchPrompt[retainedSupplement] = true;

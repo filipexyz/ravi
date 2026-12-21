@@ -56,7 +56,7 @@
 - Pause or recapture a restored contact before adapter pull, complete delivery, then repeat the original wake. Require one handoff under the original ID. Abort a receipt update and require transform release without commit.
 - Return from the successor without installing a consumer for both ordinary and restart producers. Drive two reclamation passes and verify one independent retry.
 - Compare inherited and explicit tasks during cleanup and capture. Close between capture and delivery of an interrupted turn with no pending input and compare human and producer outcomes.
-- Pause before publication or after restoration of a contact with an inherited task. Close the producer after capture. Drain through dispatcher intake, pull the original ID and binding once, complete the turn and repeat both drain and transport delivery. Verify no producer work, duplicate launch or pending copy.
+- Pause before publication, in transit or after restoration of a contact with an inherited task. Close the producer after capture. Drain through dispatcher intake, pull the original ID and binding once, complete the turn and repeat both drain and transport delivery. Verify no producer work, duplicate launch or pending copy.
 - Change both task fields during release. Require a recorded refusal without handoff, second attempt or producer restart. Reject explicit tasks and external inheritance claims even with a serialized receipt field.
 - With no restart, close a visible producer and pause an ordinary inherited contact during planning and from the live queue. Release through the subscription's dispatch lane. Pull once under the original ID and binding. Complete, release again and redeliver the same transport receipt. Expect no second launch or queued copy. Keep explicit tasks, external inheritance claims and the closed producer out.
 - Hold a serialized claim both before and after transport admission. Neither may start a turn. For a restored contact, test an existing live session with a positive debounce interval and a missing agent. Expect immediate queue ownership in the former case and a recorded refusal in the latter. Neither consumes a handoff receipt before adapter pull.
@@ -66,6 +66,10 @@
 - Remove the visible execution during release planning. The subscription drain records the refusal and a second drain starts nothing.
 
 ### Upgrade and reservation checks
+
+- Pause after the wake is published. Confirm that a notice or mismatched key or execution cannot claim the snapshot. Fail the contact insert, require a transport retry and an unclaimed snapshot, then redeliver twice and check for one waiting contact.
+- Send an ordinary inherited contact through the dispatcher into an already running session. Check that no start occurs at intake. Pause, reopen storage, release twice and replay the transport receipt. Require one adapter handoff under the original ID and no producer turn.
+- Under actual saturation the reservation throws a capacity error and leaves the row waiting. The pending-start tests inject a waiter to exercise a separate continuation. A late refusal must reach the drain, record the row and pass the slot to the next waiter once.
 
 - Start with an open visible execution. Close it behind a prior lane item or inside route planning. In both cases drain twice and replay the same receipt. An old unverified row must be recorded with the original payload and no turn. A verified contact must reach the adapter once with its original pending ID. The producer must stay closed.
 - Reopen the synthetic database with a paused contact written in the previous format. Drain the subscription twice and replay the transport envelope. With no independent proof of inheritance, require `inherited_run_id` to remain null, the original payload to remain recorded, and zero turns.

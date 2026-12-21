@@ -1535,6 +1535,51 @@ describe("admission follows execution identity through asynchronous boundaries",
     );
   }
 
+  it("B5 verifies the paused wake and retries a failed transfer before acknowledging", async () => {
+    const { run, wake, dispatch, events, contact, dispatcher } = await mixedContactWake("paused-retry");
+    const { applyWorkControl } = await import("../runtime/work-pause.js");
+    const { getDb } = await import("../router/router-db.js");
+    const key = run.childSessionKey;
+    const restart = wake._daemonRestartResume!;
+    const starts = spyOn(dispatcher, "startStreamingSession").mockResolvedValue(undefined);
+    applyWorkControl(key, "owner", "pause", "!pause");
+    const db = getDb();
+    const pending = () =>
+      db
+        .query(
+          "SELECT json_extract(payload,'$.savedRestartContact.pendingId') AS id FROM work_pause_inputs WHERE session_key=? AND state='waiting'",
+        )
+        .all(key);
+    const claimed = () =>
+      db
+        .query("SELECT 1 AS claimed FROM work_pause_snapshots WHERE restart_epoch=? AND session_key=?")
+        .get(restart.restartEpoch, key);
+    await dispatch({ ...wake, _daemonRestartResume: { ...restart, noticeOnly: true } }, 11);
+    await dispatch({ ...wake, _daemonRestartResume: { ...restart, sessionKey: key + "-other" } }, 12);
+    await dispatch({ ...wake, _automationChildRunId: run.id + "-other" }, 13);
+    expect(events).toEqual(["ack", "ack", "ack"]);
+    expect(claimed()).toBeNull();
+    expect(pending()).toEqual([]);
+    db.exec(`CREATE TEMP TRIGGER fail_pause BEFORE INSERT ON work_pause_inputs
+      WHEN json_extract(NEW.payload,'$.savedRestartContact') IS NOT NULL
+      BEGIN SELECT RAISE(ABORT, 'paused transfer failed'); END`);
+    try {
+      await dispatch();
+    } finally {
+      db.exec("DROP TRIGGER fail_pause");
+    }
+    expect(events.at(-1)).toBe("nak");
+    expect(claimed()).toBeNull();
+    expect(pending()).toEqual([]);
+    await closeChildRun(run, null);
+    await dispatch();
+    await dispatch(wake, 2);
+    expect(events.slice(-3)).toEqual(["nak", "ack", "ack"]);
+    expect(claimed()).toEqual({ claimed: 1 });
+    expect(pending()).toEqual([{ id: contact.pendingId }]);
+    expect(starts).not.toHaveBeenCalled();
+  });
+
   it("records a refused release without accepting it or consuming the original contact", async () => {
     const { run, dispatcher, dispatch, contact, snapshot } = await mixedContactWake(
       "changed-task",

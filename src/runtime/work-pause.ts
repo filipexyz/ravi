@@ -1,7 +1,12 @@
 import { createHash, randomBytes } from "node:crypto";
 import { isScheduledProviderCapacityRetry } from "./provider-capacity-retry.js";
 import { RuntimeStartCapacityError } from "./start-admission.js";
-import { getDb, dbListWorkSessionTree } from "../router/router-db.js";
+import {
+  dbGetDaemonRestartPendingMessages,
+  dbGetDaemonRestartSessionSnapshot,
+  getDb,
+  dbListWorkSessionTree,
+} from "../router/router-db.js";
 import { classifyTurnProvenance } from "./turn-provenance.js";
 import type { RuntimeUserMessage } from "./host-session.js";
 import { bindRestartContact, restartContactMarker, runAtKey } from "../automation/run-admission.js";
@@ -255,8 +260,33 @@ export function holdPausedInput(
 ): boolean {
   const pause = blockingPause(key, prompt);
   if (!pause) return false;
+  reconcilePausedWake(key, prompt);
   storeInput(key, prompt, pause.id, opts);
   return true;
+}
+
+// The pause can start after publication. Transfer the snapshot before
+// recording the transport receipt so a failed transfer remains retryable.
+function reconcilePausedWake(key: string, prompt: RuntimeLaunchPrompt): void {
+  const wake = prompt._daemonRestartResume;
+  if (!wake || wake.noticeOnly || wake.sessionKey !== key) return;
+  const run = runAtKey(key);
+  if (!run || run.surface === "headless") return;
+  if (prompt._automationChildRunId !== undefined && prompt._automationChildRunId !== run.id) return;
+
+  const snapshot = dbGetDaemonRestartSessionSnapshot(wake.restartEpoch, key);
+  if (!snapshot?.pendingMessageCount) return;
+  // A capture after closure records human continuation without a producer ID.
+  const metadata = snapshot.metadata;
+  const recorded = metadata?.automationChildRunId;
+  if (recorded === undefined ? metadata?.humanContinuation !== true : recorded !== run.id) return;
+  reconcilePausedSnapshot(
+    wake.restartEpoch,
+    key,
+    () => dbGetDaemonRestartPendingMessages(wake.restartEpoch, key),
+    metadata?.currentTurnPendingIds,
+    metadata?.currentTurnHandedOff,
+  );
 }
 
 // An unblocked successor recovered from an otherwise paused snapshot has no pause id.
