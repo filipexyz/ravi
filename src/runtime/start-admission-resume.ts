@@ -6,6 +6,7 @@ import {
   claimLocalInboxItem,
   peekLocalInboxItem,
   latestLocalInboxEventIsClaim,
+  listLocalInboxEvents,
   listLocalInboxItemsBySourceType,
   markLocalInboxItem,
   type LocalInboxItem,
@@ -293,6 +294,18 @@ export function classifyRetainedStart(
   const cutoff = typeof item.metadata.forcedTransferAt === "number" ? item.metadata.forcedTransferAt : refusedAt(item);
   if (sessionTurnStartedAfter(envelope.sessionKey, cutoff, item.id)) return { ...base, outcome: "superseded" };
   return { ...base, outcome: "resumed" };
+}
+
+// A manual transfer closes the inbox item before admission. Its claim
+// can override an earlier turn, never a later turn or the original TTL.
+export function manualNativeWakeValid(itemId: string, key: string): boolean {
+  const item = peekLocalInboxItem(itemId);
+  if (!item || item.dedupeKey !== key || (item.status !== "done" && item.status !== "assigned")) return false;
+  const events = listLocalInboxEvents(itemId);
+  const claim = events.reverse().find((e) => e.eventType === "resume_requeue_claimed");
+  if (!claim || events.some((e) => e.eventType === "archived" || e.eventType === "dismissed")) return false;
+  if (claim.payload.forced === true) item.metadata = { ...item.metadata, forcedTransferAt: claim.createdAt };
+  return classifyRetainedStart(item, Date.now()).outcome === "resumed";
 }
 
 function closeRetainedStart(

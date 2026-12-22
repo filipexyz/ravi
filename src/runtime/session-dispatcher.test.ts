@@ -664,6 +664,232 @@ describe("RuntimeSessionDispatcher debounce", () => {
     }
   });
 
+  for (const order of ["duplicate-first", "drain-first", "invalidated"] as const) {
+    it(`preserves the original wake across a live debounce rename and NAK (${order})`, async () => {
+      const stateDir = await createIsolatedRaviState("ravi-debounce-rename-");
+      const { boundTaskPublisher, readNativeWake, reconcileNativeWakes } = await import("./background-task-target.js");
+      const dispatcher = createDispatcher();
+      const emit = spyOn(nats, "emit").mockResolvedValue(undefined as never);
+      const plan = spyOn(modelBrokerPlanning, "planRuntimeModelBrokerRoute").mockResolvedValue(undefined);
+      const start = spyOn(dispatcher, "startStreamingSession").mockResolvedValue(undefined);
+      try {
+        dbUpdateAgent("main", { debounceMs: 60000 });
+        configStore.refresh();
+        const owner = getOrCreateSession("original-key", "main", stateDir, { name: "original" });
+        dispatcher.streamingSessions.set("original", attentionRuntime({ sessionKey: owner.sessionKey }));
+        const send = mock(async (_name: string, _wire: Record<string, unknown>) => {});
+        await boundTaskPublisher(
+          owner,
+          "original",
+          send,
+        )("original", {
+          prompt: "original result",
+          _backgroundTask: { kind: "native_task_finished", taskIds: ["one"], instanceId: "run" },
+        });
+        const wire = send.mock.calls[0]![1];
+        const id = String(wire._nativeWakeId);
+        const sub = new RuntimePromptSubscription({
+          isRunning: () => true,
+          canAcceptPrompt: () => true,
+          getStreamingSessionCount: () => dispatcher.streamingSessions.size,
+          markConsumerReady: () => {},
+          retainedStartResumeIntervalMs: 0,
+          handlePrompt: (name, prompt, receipt, supplement, defer) =>
+            dispatcher.handlePrompt(name, receipt ? { ...prompt, _workReceipt: receipt } : prompt, supplement, defer),
+        });
+        const deliver = async () => {
+          const msg = {
+            subject: "ravi.session.original.prompt",
+            data: new TextEncoder().encode(JSON.stringify(wire)),
+            ack: mock(() => {}),
+            nak: mock((_delay: number) => {}),
+            working: mock(() => {}),
+          };
+          const wake = readNativeWake(id);
+          await (sub as any).dispatchPrompt(wake?.name ?? "original", wake?.prompt ?? wire, msg);
+          return msg;
+        };
+        const first = await deliver();
+        expect(dispatcher.debounceStates.size).toBe(1);
+        updateSessionName(owner.sessionKey, "renamed");
+        getOrCreateSession("replacement-key", "main", stateDir, { name: "original" });
+        await dispatcher.flushDebounce("original");
+        expect(first.nak).toHaveBeenCalledWith(5000);
+        expect(readNativeWake(id)?.name).toBe("renamed");
+        expect(getDb().query("SELECT session_key, state FROM work_pause_inputs").all()).toEqual([
+          { session_key: owner.sessionKey, state: "waiting" },
+        ]);
+        // Drive both schedules explicitly, without a wall-clock sleep.
+        if (order === "drain-first") await sub["drainReleased"]();
+        expect((await deliver()).ack).toHaveBeenCalledTimes(1);
+        if (order !== "drain-first") expect(readNativeWake(id)?.prompt.prompt).toBe("original result");
+        if (order === "invalidated")
+          getDb().query("UPDATE sessions SET created_at=created_at+1 WHERE session_key=?").run(owner.sessionKey);
+        await sub["drainReleased"]();
+        await sub["drainReleased"]();
+        const publish = mock(async () => {});
+        await reconcileNativeWakes(publish, Date.now() + 20 * 60_000);
+        expect(publish).not.toHaveBeenCalled();
+        expect(start.mock.calls.map(([name]) => name)).toEqual(order === "invalidated" ? [] : ["renamed"]);
+        if (order !== "invalidated") expect(start.mock.calls[0]![1].prompt).toContain("original result");
+        expect(readNativeWake(id)).toBeUndefined();
+      } finally {
+        dispatcher.shutdownAll();
+        start.mockRestore();
+        plan.mockRestore();
+        emit.mockRestore();
+        await cleanupIsolatedRaviState(stateDir);
+      }
+    });
+  }
+
+  for (const origin of ["manual", "automatic", "debounce"] as const) {
+    for (const invalidate of [true, false]) {
+      it(`revalidates the ${origin} native receipt across broker planning (invalidate=${invalidate})`, async () => {
+        const stateDir = await createIsolatedRaviState("ravi-native-planning-");
+        const { boundTaskPublisher, readNativeWake, reconcileNativeWakes } = await import(
+          "./background-task-target.js"
+        );
+        const { runThreadMutation } = await import("../threads/schema-fence.js");
+        const { SessionRetainedCommands } = await import("../cli/commands/sessions-retained.js");
+        const { closeSessionStore } = await import("../router/sessions.js");
+        const { closeRouterDb } = await import("../router/router-db.js");
+        const emit = spyOn(nats, "emit").mockResolvedValue(undefined as never);
+        const dispatcher = createDispatcher();
+        const started = spyOn(dispatcher, "startStreamingSession").mockResolvedValue(undefined);
+        let planning = false;
+        const plan = spyOn(modelBrokerPlanning, "planRuntimeModelBrokerRoute").mockImplementation(async () => {
+          await Promise.resolve();
+          if (invalidate && planning)
+            runThreadMutation(getDb(), "UPDATE slack_thread_lifecycle SET status='closed' WHERE request_id='planning'");
+          return undefined;
+        });
+        try {
+          dbUpdateAgent("main", { debounceMs: 60000 });
+          configStore.refresh();
+          const parent = getOrCreateSession("parent", "main", stateDir, { name: "parent" });
+          const child = getOrCreateSession("child", "main", stateDir, { name: "child" });
+          runThreadMutation(
+            getDb(),
+            `INSERT INTO slack_thread_lifecycle (request_id, source, status, parent_session_key, parent_session_name,
+              account_id, instance_id, platform_chat_id, initial_prompt, child_session_key, child_session_name, created_at, updated_at)
+              VALUES ('planning','action','open',?,'parent','test','test','D1','test',?,'child',?,?)`,
+            parent.sessionKey,
+            child.sessionKey,
+            Date.now(),
+            Date.now(),
+          );
+          const send = mock(async (_name: string, _wire: Record<string, unknown>) => {});
+          await boundTaskPublisher(
+            child,
+            "child",
+            send,
+          )("parent", {
+            prompt: "deadline",
+            deliveryBarrier: "after_response",
+            _backgroundTask: { kind: "native_task_overdue", taskIds: ["one"], instanceId: "run" },
+          });
+          const wire = send.mock.calls[0]![1];
+          const id = String(wire._nativeWakeId);
+          const later = Date.now() + 20 * 60_000;
+          const publish = mock(async () => {});
+          let full = origin !== "debounce";
+          const create = (host: typeof dispatcher) =>
+            new RuntimePromptSubscription({
+              isRunning: () => true,
+              canAcceptPrompt: () => true,
+              getStreamingSessionCount: () => host.streamingSessions.size,
+              markConsumerReady: () => {},
+              startCapacityRetryDelaysMs: [],
+              retainedStartResumeIntervalMs: 0,
+              handlePrompt: async (name, prompt, receipt, supplement, defer) => {
+                if (full)
+                  throw new RuntimeStartCapacityError({
+                    lane: "background",
+                    reason: "concurrency_limit",
+                    active: 1,
+                    reserved: 0,
+                    max: 1,
+                    backgroundLimit: 1,
+                    queuePosition: null,
+                    occupants: [],
+                    largestConsumer: null,
+                  });
+                await host.handlePrompt(
+                  name,
+                  receipt ? { ...prompt, _workReceipt: receipt } : prompt,
+                  supplement,
+                  defer,
+                );
+              },
+            });
+          const deliver = async (sub: RuntimePromptSubscription) => {
+            const msg = {
+              subject: "ravi.session.parent.prompt",
+              data: new TextEncoder().encode(JSON.stringify(wire)),
+              ack: mock(() => {}),
+              nak: mock(() => {}),
+              working: mock(() => {}),
+            };
+            await (sub as any).dispatchPrompt("parent", readNativeWake(id)!.prompt, msg);
+            return msg;
+          };
+          const sub = create(dispatcher);
+          if (origin === "debounce") {
+            const prior = createDispatcher();
+            prior.streamingSessions.set("parent", attentionRuntime({ sessionKey: parent.sessionKey }));
+            try {
+              await deliver(create(prior));
+              expect(prior.debounceStates.size).toBe(1);
+            } finally {
+              prior.shutdownAll();
+            }
+            await Promise.resolve();
+            closeSessionStore();
+            closeRouterDb();
+            full = true;
+            await sub["drainReleased"]();
+            expect(getDb().query("SELECT state FROM work_pause_inputs").all()).toEqual([{ state: "waiting" }]);
+          } else {
+            await deliver(sub);
+            const item = listLocalInboxItems({ sourceDomain: "system" })[0]!;
+            if (origin === "manual") {
+              await new SessionRetainedCommands({ publishSessionPrompt: mock(async () => {}) }).resume(
+                item.id,
+                false,
+                true,
+                true,
+              );
+              await sub["drainReleased"]();
+            }
+          }
+          await reconcileNativeWakes(publish, later);
+          expect(publish).not.toHaveBeenCalled();
+          expect((await deliver(sub)).ack).toHaveBeenCalledTimes(1);
+          expect(readNativeWake(id)?.name).toBe("parent");
+          full = false;
+          planning = true;
+          for (let pass = 0; pass < 2; pass++) {
+            if (origin === "automatic") await sub.resumeRetainedStarts();
+            else await sub["drainReleased"]();
+          }
+          expect(plan).toHaveBeenCalledTimes(1);
+          expect(started).toHaveBeenCalledTimes(invalidate ? 0 : 1);
+          if (!invalidate) expect(started.mock.calls[0]![1].prompt).toContain("deadline");
+          expect(readNativeWake(id)).toBeUndefined();
+          await reconcileNativeWakes(publish, later + 60_000);
+          expect(publish).not.toHaveBeenCalled();
+        } finally {
+          dispatcher.shutdownAll();
+          started.mockRestore();
+          plan.mockRestore();
+          emit.mockRestore();
+          await cleanupIsolatedRaviState(stateDir);
+        }
+      });
+    }
+  }
+
   it("does not acknowledge thread attention in a live parent's volatile debounce buffer", async () => {
     const stateDir = await createIsolatedRaviState("ravi-attention-debounce-");
     try {

@@ -132,8 +132,32 @@ export function settleClosedNativeWake(item: LocalInboxItem) {
     const held = db
       .query("SELECT 1 FROM work_pause_inputs WHERE receipt=? AND state IN ('waiting','claimed')")
       .get(manualRetainedReceipt(item.id));
-    if (!held) acceptNativeWake(id);
+    if (!held || item.status !== "done") acceptNativeWake(id);
   }).immediate();
+}
+
+// A timer receipt can already be settled because its refusal moved to
+// the inbox. Check that owner first, in the same snapshot as the queues.
+export function nativeWakeAlreadyOwned(id: string, key: string): boolean {
+  const db = getDb();
+  return db
+    .transaction(() => {
+      const retained = findLocalInboxItemByDedupeKey(key);
+      if (retained) {
+        settleClosedNativeWake(retained);
+        return true;
+      }
+      const owner = db
+        .query(`SELECT state FROM work_pause_inputs WHERE receipt=?
+          UNION ALL SELECT state FROM runtime_debounce_inputs WHERE receipt=? LIMIT 1`)
+        .get(key, key) as { state: string } | null;
+      if (!owner) return false;
+      // Waiting, claimed and attempting still need the server envelope.
+      // A notification recorded during a pause is intentionally terminal.
+      if (["accepted", "recorded", "settled"].includes(owner.state)) acceptNativeWake(id);
+      return true;
+    })
+    .immediate();
 }
 
 // Only the active runtime drains this outbox. Reuse the original broker id
@@ -156,11 +180,7 @@ export async function reconcileNativeWakes(publish: BackgroundWakePublisher = pu
       if (!wake) continue;
       // Poll the durable owner instead of redelivering a known refusal.
       // This also covers external archive and a crash just after inbox close.
-      const retained = findLocalInboxItemByDedupeKey(runtimeStartReceiptKey(row.id, wake.prompt, row.id));
-      if (retained) {
-        settleClosedNativeWake(retained);
-        continue;
-      }
+      if (nativeWakeAlreadyOwned(row.id, runtimeStartReceiptKey(row.id, wake.prompt, row.id))) continue;
       await publish(wake.name, notice(row.id), { messageId: row.message_id ?? undefined });
     } catch (error) {
       log.warn("Native task wake remains pending", { error, id: row.id });

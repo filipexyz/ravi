@@ -3,7 +3,7 @@ import {
   nativeWakeDestination,
   acceptNativeWake,
   reconcileNativeWakes,
-  settleClosedNativeWake,
+  nativeWakeAlreadyOwned,
 } from "./background-task-target.js";
 import { loadRestartTransfers, removeRestartTransfer, saveRestartTransfer } from "./restart-transfer-store.js";
 import { DecisionDispatchRejectedError } from "../decisions/model.js";
@@ -24,6 +24,7 @@ import {
 } from "./start-admission-inbox.js";
 import {
   runtimeStartReceiptKey,
+  manualRetainedItem,
   RecoveryTargetChanged,
   RuntimePlanningFailure,
   RuntimeStartCapacityError,
@@ -41,6 +42,7 @@ import {
   transferDebounceToInbox,
 } from "./debounce-store.js";
 import {
+  manualNativeWakeValid,
   RETAINED_START_RESUME_INTERVAL_MS,
   resumeRetainedStarts,
   type RetainedStartDecision,
@@ -73,6 +75,7 @@ import { logger } from "../utils/logger.js";
 import {
   bootstrapBinding,
   recoveryTarget,
+  validateNativeWake,
   heldNoteId,
   isThreadAttentionPrompt,
   isBoundToSessionName,
@@ -88,6 +91,18 @@ const PROMPT_INTAKE_BATCH_SIZE = 8;
 const PROMPT_DISPATCH_RETRY_DELAY_MS = 5_000;
 const PROMPT_ACK_PROGRESS_INTERVAL_MS = 30_000;
 const START_CAPACITY_RETRY_DELAYS_MS = [1_000, 5_000] as const;
+
+// Keep the validator off the wire. The dispatcher and launcher already
+// check recovery targets after planning, before enqueue and before start.
+function nativeWakeGuard(id: string, key: string, manualItem?: string) {
+  return (name: string) => {
+    if (readNativeWake(id)?.name !== name) throw new RecoveryTargetChanged();
+    if (manualItem && !manualNativeWakeValid(manualItem, key)) {
+      acceptNativeWake(id);
+      throw new RecoveryTargetChanged();
+    }
+  };
+}
 
 /** A live delivery stays with the subscription until its debounce batch settles. */
 export interface DeferredPromptDelivery {
@@ -465,6 +480,7 @@ export class RuntimePromptSubscription {
     name: string,
     saved: RuntimeLaunchPrompt,
     run: (prompt: RuntimeLaunchPrompt) => Promise<void>,
+    receipt?: string,
   ): Promise<"accepted" | "superseded"> {
     if (!saved._backgroundTask && saved._nativeWakeId === undefined) return this.admitAndRun(name, saved, run);
     const id = saved._nativeWakeId;
@@ -472,19 +488,28 @@ export class RuntimePromptSubscription {
     const wake = readNativeWake(id);
     if (!wake) return "superseded";
     if (wake.name !== name) throw new RecoveryTargetChanged();
-    return this.admitAndRun(name, wake.prompt, async (accepted) => {
-      // Admission hooks can yield. A rename must retry under the new name.
-      if (nativeWakeDestination(accepted) !== name) throw new RecoveryTargetChanged();
-      await run(accepted);
+    const manual = manualRetainedItem(receipt);
+    const check = nativeWakeGuard(id, runtimeStartReceiptKey(id, wake.prompt, id), manual);
+    try {
+      check(name);
+      const outcome = await this.admitAndRun(name, wake.prompt, async (accepted) => {
+        check(name);
+        await run({ ...accepted, [validateNativeWake]: check });
+      });
       acceptNativeWake(id);
-    });
+      return outcome;
+    } catch (error) {
+      // Invalidated work is terminal. A rename still needs a fresh lane.
+      if (error instanceof RecoveryTargetChanged && !readNativeWake(id)) return "superseded";
+      throw error;
+    }
   }
 
   private drainReleased(): Promise<void> {
     this.retryPendingRestarts();
     this.options.retryPausedSuccessors?.();
     return drainReleasedWork(
-      async (name, prompt, admitted, sessionKey, createdAt) => {
+      async (name, prompt, admitted, sessionKey, createdAt, receipt) => {
         // This queue owns the next retry. Never wait out live intake backoff.
         const run = (accepted: RuntimeLaunchPrompt) =>
           this.options.handlePrompt(name, {
@@ -494,7 +519,7 @@ export class RuntimePromptSubscription {
           });
         if (admitted && prompt._taskAssignmentId) await admitTaskDispatch(name, prompt, run, "resume_admitted");
         else if (admitted) await run(prompt);
-        else await this.readmit(name, prompt, run);
+        else await this.readmit(name, prompt, run, receipt);
       },
       {
         cursor: this.releaseCursor,
@@ -937,18 +962,13 @@ export class RuntimePromptSubscription {
       releaseDebounce(key);
       this.failedTransfers.delete(key);
     }
-    if (workInputRecorded(key) || debounceRecorded(key)) {
-      if (prompt._nativeWakeId) acceptNativeWake(prompt._nativeWakeId);
+    const wakeId = prompt._nativeWakeId;
+    if (wakeId ? nativeWakeAlreadyOwned(wakeId, key) : workInputRecorded(key) || debounceRecorded(key)) {
       msg.ack();
       return;
     }
-    const retained = findRejectedRuntimeStart(key);
+    const retained = wakeId ? undefined : findRejectedRuntimeStart(key);
     if (retained) {
-      if (prompt._nativeWakeId) {
-        settleClosedNativeWake(retained);
-        msg.ack();
-        return;
-      }
       msg.ack();
       await this.emitAdmissionRejected(sessionName, presence, "retained_in_inbox", {
         receipt: retained.id,
@@ -1161,6 +1181,7 @@ export class RuntimePromptSubscription {
       };
       await this.admitAndRun(sessionName, prompt, (accepted) => {
         if (binding) accepted = { ...accepted, [recoveryTarget]: binding };
+        if (wakeId) accepted = { ...accepted, [validateNativeWake]: nativeWakeGuard(wakeId, key) };
         return this.handlePromptWithCapacityRetry(sessionName, accepted, presence, key, () => {
           if (prompt._backgroundTask && nativeWakeDestination(prompt) !== sessionName)
             throw new RecoveryTargetChanged();

@@ -603,7 +603,14 @@ type HeldInput = {
   admitted: number;
 };
 export async function drainReleasedWork(
-  run: (name: string, prompt: RuntimeLaunchPrompt, admitted: boolean, key: string, createdAt: number) => Promise<void>,
+  run: (
+    name: string,
+    prompt: RuntimeLaunchPrompt,
+    admitted: boolean,
+    key: string,
+    createdAt: number,
+    receipt: string,
+  ) => Promise<void>,
   lane?: {
     inLane(name: string, work: () => Promise<void>): Promise<void>;
     busy(name: string): boolean;
@@ -685,7 +692,7 @@ export async function drainReleasedWork(
       }
       // A crash or uncertain handoff stays claimed for inspection, never a blind retry.
       try {
-        await run(name, prompt, !!row.admitted, row.session_key, row.session_created_at);
+        await run(name, prompt, !!row.admitted, row.session_key, row.session_created_at, row.receipt);
       } catch (error) {
         if (!isRetryableStartRefusal(error)) throw error;
         refusals++;

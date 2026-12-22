@@ -74,6 +74,12 @@ export function runtimeStartReceiptKey(
   return `runtime-start:${digest}`;
 }
 
+const manualPrefix = "manual-retained:";
+
 export function manualRetainedReceipt(itemId: string): string {
-  return "manual-retained:" + itemId;
+  return manualPrefix + itemId;
+}
+
+export function manualRetainedItem(receipt?: string): string | undefined {
+  return receipt?.startsWith(manualPrefix) ? receipt.slice(manualPrefix.length) : undefined;
 }

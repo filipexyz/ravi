@@ -222,6 +222,8 @@ export const retainedSupplement = Symbol("retainedSupplement");
 
 /** Host-only. A recovered input may run only in the generation recorded before buffering. */
 export const recoveryTarget = Symbol("recoveryTarget");
+/** Host-only. Recheck a native receipt across asynchronous start preparation. */
+export const validateNativeWake = Symbol("validateNativeWake");
 /** Kept off the wire. Validate the original envelope, before host decoration. */
 export const bootstrapBinding = Symbol("bootstrapBinding");
 
@@ -249,6 +251,7 @@ export class CancelledBootstrapInput extends Error {
 /** Prompt message structure */
 export interface PromptMessage {
   [recoveryTarget]?: { sessionKey: string; createdAt: number };
+  [validateNativeWake]?: (name: string) => void;
   [retainedSupplement]?: true;
   [heldNoteId]?: string;
   [boundNotes]?: {

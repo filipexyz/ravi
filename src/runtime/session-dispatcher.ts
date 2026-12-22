@@ -5644,6 +5644,8 @@ function getDebounceCompatibilityKey(prompt: RuntimeLaunchPrompt): string {
     deliveryClass,
     source: prompt.source ? getMessageTargetKey(prompt.source) : "",
     approvalSource: prompt._approvalSource ? getMessageTargetKey(prompt._approvalSource) : "",
+    // Each native receipt must retain its own destination check through planning.
+    nativeWakeId: prompt._nativeWakeId,
     // The batch runs under the last message's actor, so it never mixes senders.
     actor: runtimeTurnActorKey(prompt) ?? "",
   });
