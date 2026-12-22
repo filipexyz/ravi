@@ -605,6 +605,20 @@ function stashForOwner(
   ]);
 }
 
+/** The restarts a held hold was restored for: the current one and the earlier ones it kept (B26.3). */
+export function restoredRestartEpochs(message: RuntimeUserMessage): string[] {
+  return [message.restoredRestartEpoch, ...(message.earlierRestartEpochs ?? [])].filter((e): e is string => Boolean(e));
+}
+
+/**
+ * Every restart epoch a queued input still owes: the restarts that restored it (held or ordinary) and, for a composed
+ * atom, those of each folded part. The boot and the dispatcher judge the same inputs with this one rule (COR-N2).
+ */
+export function restartEpochsOwedBy(message: RuntimeUserMessage): string[] {
+  const own = (m: RuntimeUserMessage) => [...restoredRestartEpochs(m), ...(m.restartEpoch ? [m.restartEpoch] : [])];
+  return [...own(message), ...(message.foldedFrom ?? []).flatMap(own)];
+}
+
 export function matchesRestoredOwner(
   message: RuntimeUserMessage,
   owner: { sessionKey: string; agentId: string } | null,

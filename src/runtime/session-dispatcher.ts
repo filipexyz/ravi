@@ -1,5 +1,5 @@
 import { getUnexpiredSession } from "../router/sessions.js";
-import { takeOwnedStash, matchesRestoredOwner } from "./host-session.js";
+import { takeOwnedStash, matchesRestoredOwner, restoredRestartEpochs, restartEpochsOwedBy } from "./host-session.js";
 import { activeQuotaWindow, beginQuotaEpisode } from "./credential-episode.js";
 import {
   isRuntimeSessionServing,
@@ -812,7 +812,11 @@ export class RuntimeSessionDispatcher {
     ) {
       if (admitting && wake.originRestartEpoch)
         try {
-          markRestartTaskReportDelivered({ sessionKey: wake.originSessionKey, restartEpoch: wake.originRestartEpoch });
+          markRestartTaskReportDelivered({
+            sessionKey: wake.originSessionKey,
+            restartEpoch: wake.originRestartEpoch,
+            taskIds: wake.taskIds,
+          });
         } catch (error) {
           log.error("Could not mark an admitted restart task report", { sessionName, error });
         }
@@ -846,14 +850,10 @@ export class RuntimeSessionDispatcher {
     expired: RuntimeUserMessage[],
     options: { sessionKey?: string; skip?: string[]; survivors?: RuntimeUserMessage[] } = {},
   ): void {
-    const epochsOf = (m: RuntimeUserMessage) =>
-      [m.restoredRestartEpoch, ...(m.earlierRestartEpochs ?? [])].filter((e): e is string => Boolean(e));
-    const owedBy = (m: RuntimeUserMessage) => [
-      ...epochsOf(m),
-      ...(m.restartEpoch ? [m.restartEpoch] : []),
-      ...(m.foldedFrom ?? []).flatMap((part) => [...epochsOf(part), ...(part.restartEpoch ? [part.restartEpoch] : [])]),
-    ];
-    const left = new Set((options.survivors ?? this.stashedMessages.get(sessionName) ?? []).flatMap(owedBy));
+    const epochsOf = restoredRestartEpochs;
+    const left = new Set(
+      (options.survivors ?? this.stashedMessages.get(sessionName) ?? []).flatMap(restartEpochsOwedBy),
+    );
     const done = new Set<string>(options.skip ?? []);
     for (const message of expired) {
       const sessionKey = message.restoredFor?.sessionKey ?? options.sessionKey;
@@ -2693,8 +2693,10 @@ export class RuntimeSessionDispatcher {
     }
 
     if (!existing && this.pendingStartSessions.has(sessionName)) {
-      // A returned restart report never joins a start of another owner of the name (B29, security N2).
-      if (this.refuseForeignRestartReport(sessionName, prompt, true)) return;
+      // A returned restart report never joins a start of another owner of the name (B29, security N2). The start
+      // under way may still be another owner's: the claim is marked delivered only when the origin's runtime takes
+      // the wake from the stash (security N2, c60927a).
+      if (this.refuseForeignRestartReport(sessionName, prompt)) return;
       log.info("Streaming: queueing while session start waits for runtime pool slot", { sessionName });
       persistQueuedPrompt(sessionName, prompt, sessionEntry, agent.id);
       const queued = daemonRestartMessages
@@ -2748,7 +2750,7 @@ export class RuntimeSessionDispatcher {
     }
 
     if (!existing && this.startingSessions.has(sessionName)) {
-      if (this.refuseForeignRestartReport(sessionName, prompt, true)) return;
+      if (this.refuseForeignRestartReport(sessionName, prompt)) return;
       log.info("Streaming: queueing during cold start", { sessionName });
       persistQueuedPrompt(sessionName, prompt, sessionEntry, agent.id);
       const queued = daemonRestartMessages

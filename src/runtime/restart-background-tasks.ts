@@ -425,12 +425,40 @@ export function reopenRestartReports(input: {
  * be given back. A later copy of the same wake (a forged one, or a redelivery after a rename) then undoes nothing
  * (security N1).
  */
-export function markRestartTaskReportDelivered(input: { sessionKey: string; restartEpoch: string }): void {
-  getDb()
-    .prepare(
-      `UPDATE session_events SET status = 'delivered'
-        WHERE session_key = ? AND event_type = ? AND status = 'released'
-          AND json_extract(payload_json, '$.restartEpoch') = ?`,
-    )
-    .run(input.sessionKey, RESTART_TASK_REPORT_RELEASED_EVENT, input.restartEpoch);
+export function markRestartTaskReportDelivered(input: {
+  sessionKey: string;
+  restartEpoch: string;
+  taskIds: string[];
+}): boolean {
+  // Only the claim of exactly these tasks is marked, with the same rule as `returnRestartTaskReport`: a wake that
+  // names other tasks (or none) leaves the claim returnable (security N1, c60927a).
+  const db = getDb();
+  return db.transaction(() => {
+    const markers = db
+      .prepare(
+        `SELECT id, json_extract(payload_json, '$.taskIds') AS task_ids FROM session_events
+          WHERE session_key = ? AND event_type = ? AND status = 'released'
+            AND json_extract(payload_json, '$.restartEpoch') = ?`,
+      )
+      .all(input.sessionKey, RESTART_TASK_REPORT_RELEASED_EVENT, input.restartEpoch) as Array<{
+      id: number;
+      task_ids: string | null;
+    }>;
+    const wanted = [...new Set(input.taskIds)].sort();
+    const match = markers.find((marker) => {
+      let ids: unknown;
+      try {
+        ids = JSON.parse(marker.task_ids ?? "null");
+      } catch {
+        // no-cause: An unreadable release marker is not the claim of these tasks, so it stays as it is.
+        return false;
+      }
+      if (!Array.isArray(ids) || !ids.every((id) => typeof id === "string")) return false;
+      const own = [...new Set(ids as string[])].sort();
+      return own.length === wanted.length && own.every((id, index) => id === wanted[index]);
+    });
+    if (!match) return false;
+    db.prepare(`UPDATE session_events SET status = 'delivered' WHERE id = ?`).run(match.id);
+    return true;
+  })();
 }

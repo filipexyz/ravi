@@ -1443,7 +1443,7 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
         },
       );
 
-      it.each(["onlyExpired", "boundary", "withSuccessor", "earlierEpoch"] as const)(
+      it.each(["onlyExpired", "boundary", "withSuccessor", "earlierEpoch", "foldedPartOwes"] as const)(
         "keeps the native task wake when the restored queue held only expired credential holds (B26, %s)",
         async (mode) => {
           const calls: string[] = [];
@@ -1470,10 +1470,23 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
               credentialHeld: true as const,
               queuedAt: s.now - 4 * 60 * 60_000 - (mode === "boundary" ? 0 : 1),
               // earlierEpoch (B26.3): an earlier restart restored this hold and its receipt took the task's report.
-              ...(mode === "earlierEpoch" ? { restoredRestartEpoch: "old-0" } : {}),
+              ...(mode === "earlierEpoch" || mode === "foldedPartOwes" ? { restoredRestartEpoch: "old-0" } : {}),
             };
             const successor = createQueuedRuntimeUserMessage({ prompt: "valid successor" });
-            if (mode === "earlierEpoch")
+            // COR-N2 (c60927a): an input restored by old-0 was later folded under a new carrier (a steering cohort);
+            // only the part keeps old-0, the carrier has no restart epoch.
+            const foldedPart = {
+              ...createQueuedRuntimeUserMessage({ prompt: "restored by old-0" }),
+              restartEpoch: "old-0",
+            };
+            const fresh = createQueuedRuntimeUserMessage({ prompt: "arrived after old-0" });
+            const composed = {
+              ...fresh,
+              message: { ...fresh.message, content: "restored by old-0\n\narrived after old-0" },
+              foldedFrom: [foldedPart, { ...fresh }],
+              foldedPendingIds: [foldedPart.pendingId!],
+            };
+            if (mode === "earlierEpoch" || mode === "foldedPartOwes")
               recordSessionEvent({
                 sessionKey,
                 sessionName,
@@ -1493,7 +1506,8 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
               nonIdle: true,
               stoppedAt: s.now,
               lastActivityAt: s.now,
-              pendingMessages: mode === "withSuccessor" ? [held, successor] : [held],
+              pendingMessages:
+                mode === "withSuccessor" ? [held, successor] : mode === "foldedPartOwes" ? [held, composed] : [held],
               metadata: { crashRecoveryRestartResumeMode: "pending_only" },
             });
             await s.boot("other");
@@ -1501,6 +1515,16 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
             const delivered = s.f.messages.map((m) => m.message.content);
             expect(delivered).not.toContainEqual(expect.stringContaining("held for a credential"));
             expect(expired).toEqual([expect.objectContaining({ receipt: held.pendingId, cause: "credential" })]);
+            if (mode === "foldedPartOwes") {
+              // The folded part still owes old-0: its report stays with old-0's receipt and the composed input's turn
+              // does not report the task a second time under new-1 (COR-N2, the dispatcher's rule).
+              expect(calls).toEqual(["queue"]);
+              expect(delivered).toContainEqual(expect.stringContaining("arrived after old-0"));
+              expect(reports()).toEqual([
+                { owner: sessionKey, id: "lost", epoch: "old-0", reason: "reported_by_restart_turn" },
+              ]);
+              return;
+            }
             if (mode === "withSuccessor") {
               // Only the valid successor wakes the session and it reports the task.
               expect(calls.filter((c) => c === "queue")).toHaveLength(1);

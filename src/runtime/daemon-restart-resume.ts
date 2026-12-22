@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { hasOpenTurnApprovalForSession } from "../approval/store.js";
-import type { RuntimeUserMessage } from "./host-session.js";
+import { restartEpochsOwedBy, restoredRestartEpochs, type RuntimeUserMessage } from "./host-session.js";
 import {
   dbDeferUpdateQueue,
   dbObserveUpdateApproval,
@@ -806,18 +806,13 @@ async function deliverRestartEventOnce(
       deps.notifyExpiredHolds?.(sessionName, expired);
       // Earlier restarts that restored these holds took the report through their receipts; with the holds gone,
       // those reports go back to this boot's native recovery, unless another queued input still owes them (B26.3).
-      const epochsOf = (m: (typeof queued)[number]) =>
-        [m.restoredRestartEpoch, ...(m.earlierRestartEpochs ?? [])].filter((e): e is string => Boolean(e));
-      // An ordinary input restored by an earlier restart carries that epoch as `restartEpoch`: it still owes it too.
-      const stillOwed = new Set(
-        queued
-          .filter((m) => !expired.includes(m))
-          .flatMap((m) => [...epochsOf(m), ...(m.restartEpoch ? [m.restartEpoch] : [])]),
-      );
+      // A surviving input owes the epochs it was restored for, held or ordinary, and so does each folded part of a
+      // composed atom: the same rule the dispatcher applies when a hold expires later (COR-N2).
+      const stillOwed = new Set(queued.filter((m) => !expired.includes(m)).flatMap(restartEpochsOwedBy));
       try {
         reopenRestartReports({
           sessionKey,
-          restartEpochs: expired.flatMap(epochsOf).filter((epoch) => !stillOwed.has(epoch)),
+          restartEpochs: expired.flatMap(restoredRestartEpochs).filter((epoch) => !stillOwed.has(epoch)),
           currentEpoch: restartEpoch,
         });
       } catch (error) {

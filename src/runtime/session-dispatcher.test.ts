@@ -47,7 +47,7 @@ import { enableAppHook } from "../apps/hooks/bindings.js";
 import { resolvePromptHookTarget } from "../apps/hooks/owner-command.js";
 import { mkdirSync as mkdirAppSync, writeFileSync as writeAppFileSync } from "node:fs";
 import { RuntimeHostSubscriptions } from "./host-subscriptions.js";
-import { stashPendingRuntimeMessages, type RuntimeUserMessage } from "./host-session.js";
+import { stashPendingRuntimeMessages, takeOwnedStash, type RuntimeUserMessage } from "./host-session.js";
 import type { RuntimeHostStreamingSession } from "./host-session.js";
 import type { RuntimeRecoveryExhaustedAlertInput } from "./runtime-recovery-alert.js";
 import type { PendingRuntimeSessionStart } from "./session-launcher.js";
@@ -9067,6 +9067,103 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
       expect(lost()).toBe(0);
     });
   });
+
+  // Security N2 (c60927a): a start under way for B, the name back to A, then A's wake. It passes the owner check and
+  // waits in the stash bound to A, while B's runtime is the one that will take the stash. It is not delivered yet: a
+  // refused copy still gives the report back, and only A's own runtime taking it marks the claim delivered.
+  it.each(["refusedCopyGivesBack", "originRuntimeTakes"] as const)(
+    "security N2: a wake stashed during another owner's start is delivered only when its origin takes it (%s)",
+    async (mode) => {
+      await withTaskSession("ravi-cred-n2-", async ({ sessionName, stateDir }) => {
+        const sessionKey = `agent:main:test:${sessionName}`;
+        const otherKey = `agent:main:test:other-${sessionName}`;
+        const restartEpoch = `n2-${mode}`;
+        recordSessionEvent({
+          sessionKey,
+          sessionName,
+          agentId: "main",
+          eventType: "background_task.lost",
+          eventGroup: "session",
+          timestamp: Date.now(),
+          payloadJson: { taskId: "lost-1", restartEpoch, reason: "reported_by_restart_turn" },
+        });
+        const accepted: Array<Record<string, unknown>> = [];
+        const dispatcher = createDispatcher(10, 0, crashRecoveryStub, {
+          backgroundWakeRetryDelaysMs: [0],
+          publishBackgroundWake: async (name, data) => {
+            accepted.push({ name, ...data });
+          },
+        });
+        const lost = () =>
+          (
+            getDb()
+              .query(
+                "SELECT COUNT(*) AS n FROM session_events WHERE session_key=? AND event_type='background_task.lost' AND json_extract(payload_json,'$.reason')='reported_by_restart_turn'",
+              )
+              .get(sessionKey) as { n: number }
+          ).n;
+        const claim = () =>
+          (
+            getDb()
+              .query(
+                "SELECT status FROM session_events WHERE session_key=? AND event_type='background_task.restart_report_released'",
+              )
+              .all(sessionKey) as Array<{ status: string }>
+          ).map((row) => row.status);
+        (dispatcher as unknown as { releaseDroppedRestart(n: string, r: unknown): void }).releaseDroppedRestart(
+          sessionName,
+          { restartEpoch, sessionKey },
+        );
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(accepted).toHaveLength(1);
+        expect(claim()).toEqual(["released"]);
+        // B takes the name and its start is under way; then the name goes back to A.
+        renameSessionName(sessionKey, `${sessionName}-a`);
+        getOrCreateSession(otherKey, "main", stateDir, { name: sessionName });
+        dispatcher.pendingStartSessions.add(sessionName);
+        renameSessionName(otherKey, `${sessionName}-b`);
+        renameSessionName(sessionKey, sessionName);
+        const { name: _n, ...wake } = accepted[0]!;
+        await dispatcher.handlePromptImmediate(sessionName, structuredClone(wake) as never);
+        // Stashed for A, not taken by anyone: the claim is not delivered.
+        expect(dispatcher.stashedMessages.get(sessionName) ?? []).toHaveLength(1);
+        expect(claim()).toEqual(["released"]);
+        // B's runtime takes the stash: the wake bound to A stays, and the claim stays undelivered.
+        expect(
+          takeOwnedStash(dispatcher.stashedMessages, sessionName, { sessionKey: otherKey, agentId: "main" }),
+        ).toEqual([]);
+        expect(claim()).toEqual(["released"]);
+        if (mode === "refusedCopyGivesBack") {
+          // The name moves to B again and a copy of the wake is refused: the report goes back to A's native recovery.
+          renameSessionName(sessionKey, `${sessionName}-a`);
+          renameSessionName(otherKey, sessionName);
+          dispatcher.pendingStartSessions.delete(sessionName);
+          const liveB = createTaskBoundSession({ turnActive: false, sessionKey: otherKey });
+          dispatcher.streamingSessions.set(sessionName, liveB);
+          await dispatcher.handlePromptImmediate(sessionName, structuredClone(wake) as never);
+          expect(liveB.pendingMessages).toEqual([]);
+          expect(lost()).toBe(0);
+          expect(claim()).toEqual([]);
+          return;
+        }
+        // A's own runtime takes the stash: only now is the claim delivered.
+        const liveA = createTaskBoundSession({ turnActive: false, sessionKey });
+        const generator = createRuntimeMessageGenerator({
+          sessionName,
+          session: liveA,
+          stashedMessages: dispatcher.stashedMessages,
+          restartNotices: dispatcher.restartNotices,
+        });
+        const first = generator.next();
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(claim()).toEqual(["delivered"]);
+        expect(lost()).toBeGreaterThan(0);
+        liveA.done = true;
+        liveA.pushMessage?.(null);
+        await Promise.race([first, new Promise((resolve) => setTimeout(resolve, 50))]);
+      });
+    },
+  );
 
   // B26.3: a hold restored by E1 and again by E2 expires in a wait. E1's receipt took the report: it goes back
   // too, not only E2's (which has none), and with or without a restart envelope.

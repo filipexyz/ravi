@@ -1,4 +1,5 @@
 import { transferBootstrapNotes } from "./start-admission-inbox.js";
+import { markRestartTaskReportDelivered } from "./restart-background-tasks.js";
 import {
   claimRestartHandoffs,
   isRestartHandoffHeldBy,
@@ -1503,6 +1504,32 @@ export function isCurrentBootstrapInput(message: Pick<RuntimeUserMessage, "launc
   return !bootstrapInputRejection(message);
 }
 
+/**
+ * A returned restart task report stashed during a start under way counts as delivered only when its origin's own
+ * runtime takes it: until then a refused copy can still give it back (security N2, c60927a).
+ */
+function markStashedRestartReportsDelivered(
+  sessionName: string,
+  session: { sessionKey?: string; agentId?: string },
+  stashed: RuntimeUserMessage[],
+): void {
+  for (const message of stashed) {
+    const wake = message.launchPrompt?._backgroundTask;
+    if (!wake?.originSessionKey || !wake.originRestartEpoch) continue;
+    if (wake.originSessionKey !== session.sessionKey) continue;
+    if (wake.originAgentId && wake.originAgentId !== session.agentId) continue;
+    try {
+      markRestartTaskReportDelivered({
+        sessionKey: wake.originSessionKey,
+        restartEpoch: wake.originRestartEpoch,
+        taskIds: wake.taskIds ?? [],
+      });
+    } catch (error) {
+      log.error("Could not mark a stashed restart task report delivered", { sessionName, error });
+    }
+  }
+}
+
 export async function* createRuntimeMessageGenerator({
   sessionName,
   session,
@@ -1521,6 +1548,7 @@ export async function* createRuntimeMessageGenerator({
   const stashed = takeOwnedStash(stashedMessages, sessionName, session);
   if (stashed && stashed.length > 0) {
     log.info("Re-injecting stashed messages", { sessionName, count: stashed.length });
+    markStashedRestartReportsDelivered(sessionName, session, stashed);
     // A recovery stash can hold a retained turn next to the group that folded the same input: it is sent once.
     for (const message of withoutRepeatedRestartInputs(stashed).reverse()) {
       session.pendingMessages.unshift({ ...message });

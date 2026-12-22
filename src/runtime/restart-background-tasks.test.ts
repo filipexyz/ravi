@@ -222,7 +222,15 @@ describe("giving a restart task report back needs the claim it undoes (security 
     );
   };
 
-  it.each(["forged", "otherTasks", "otherEpoch", "claimed", "deliveredThenReturned"] as const)("%s", (mode) => {
+  it.each([
+    "forged",
+    "otherTasks",
+    "otherEpoch",
+    "claimed",
+    "deliveredThenReturned",
+    "deliveredOtherTasksThenReturned",
+    "deliveredNoTasksThenReturned",
+  ] as const)("%s", (mode) => {
     attribute();
     const reported = count(BACKGROUND_TASK_LOST_EVENT);
     expect(reported).toBeGreaterThan(0);
@@ -238,16 +246,25 @@ describe("giving a restart task report back needs the claim it undoes (security 
       ).toEqual(["t1"]);
     }
     // The wake was admitted by its origin: a later copy of it (forged, or redelivered after a rename) undoes nothing.
-    if (mode === "deliveredThenReturned") markRestartTaskReportDelivered({ sessionKey, restartEpoch: "restart_test" });
+    if (mode === "deliveredThenReturned")
+      expect(markRestartTaskReportDelivered({ sessionKey, restartEpoch: "restart_test", taskIds: ["t1"] })).toBe(true);
+    // A wake for the same key and epoch that names other tasks (or none) is not the delivery of this claim: the
+    // claim stays returnable (security N1, c60927a).
+    if (mode === "deliveredOtherTasksThenReturned")
+      expect(markRestartTaskReportDelivered({ sessionKey, restartEpoch: "restart_test", taskIds: ["t2"] })).toBe(false);
+    if (mode === "deliveredNoTasksThenReturned")
+      expect(markRestartTaskReportDelivered({ sessionKey, restartEpoch: "restart_test", taskIds: [] })).toBe(false);
+    const delivered = mode === "deliveredThenReturned";
+    const returnable = mode === "claimed" || (mode.startsWith("delivered") && !delivered);
     const returned = returnRestartTaskReport({
       sessionKey,
       restartEpoch: mode === "otherEpoch" ? "restart_other" : "restart_test",
       taskIds: mode === "otherTasks" ? ["t1", "t2"] : ["t1"],
     });
     // Only the claim this key made for this epoch, with exactly these tasks, is undone.
-    expect(returned).toBe(mode === "claimed");
-    expect(count(RESTART_TASK_REPORT_RELEASED_EVENT)).toBe(mode === "forged" ? 0 : mode === "claimed" ? 0 : 1);
-    expect(count(BACKGROUND_TASK_LOST_EVENT)).toBe(mode === "claimed" ? reported - 1 : reported);
+    expect(returned).toBe(returnable);
+    expect(count(RESTART_TASK_REPORT_RELEASED_EVENT)).toBe(mode === "forged" ? 0 : returnable ? 0 : 1);
+    expect(count(BACKGROUND_TASK_LOST_EVENT)).toBe(returnable ? reported - 1 : reported);
   });
 });
 
