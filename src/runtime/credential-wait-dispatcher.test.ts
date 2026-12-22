@@ -5525,7 +5525,17 @@ describe("recovery admission under contention", () => {
     });
   }
 
-  for (const change of ["stable", "vacant", "reuse", "recreate", "recreate after snapshot", "expired"]) {
+  // "reuse unstamped": the held atom carries only its recovery target, without the owner stamp, so the target alone
+  // must keep it with its own generation.
+  for (const change of [
+    "stable",
+    "vacant",
+    "reuse",
+    "reuse unstamped",
+    "recreate",
+    "recreate after snapshot",
+    "expired",
+  ]) {
     it(`B11 stopped waiter restores only the saved generation — ${change}`, async () => {
       const credential = exhaustedClaudeCredential();
       const first = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
@@ -5533,7 +5543,7 @@ describe("recovery admission under contention", () => {
       const epoch = "held-epoch";
       const { createdAt } = getOrCreateSession(SESSION_KEY, "main", stateDir!, { name: "main" });
       const now = Date.now();
-      const moved = change === "reuse" || change === "vacant";
+      const moved = change === "reuse" || change === "reuse unstamped" || change === "vacant";
       const name = moved ? "moved" : "main";
       const next = dispatcherForRecovery({
         now: () => (change === "expired" ? now + RETAINED_REQUEST_TTL_MS + 60000 : Date.now()),
@@ -5543,6 +5553,10 @@ describe("recovery admission under contention", () => {
         expect(msg.ack).toHaveBeenCalledTimes(1);
         expect(first.credentialWaiter.has("main")).toBeTrue();
         const original = first.stashedMessages.get("main")![0]!;
+        if (change === "reuse unstamped") {
+          expect(original.restoredFor).toBeDefined();
+          delete original.restoredFor;
+        }
         if (moved || change === "recreate") changeOwner(change);
         dbUpsertDaemonRestartEpoch({ restartEpoch: epoch, reason: "test", createdAt: now });
         first.stopPoolReclaimer();
@@ -7486,7 +7500,14 @@ describe("recovery admission under contention", () => {
               if (published) {
                 expect(claimed("blocked-boot")).toEqual([secondId!]);
                 // Replan a fresh transport copy after release, without intake receipt deduplication.
-                expect(dispatcher["prepareDaemonRestartResumePrompt"](destination, publishedWake!, null)).toBeNull();
+                // With the destination's real entry, so only the claimed transfer refuses the copy.
+                expect(
+                  dispatcher["prepareDaemonRestartResumePrompt"](
+                    destination,
+                    publishedWake!,
+                    getSessionByName(destination) ?? null,
+                  ),
+                ).toBeNull();
               }
               expect(blockedTarget).toEqual({ sessionKey: owner.session_key, createdAt: owner.session_created_at });
               expect(dispatcher["capacityBlockedRestarts"].size).toBe(0);
@@ -7950,7 +7971,7 @@ describe("recovery admission under contention", () => {
   for (const fault of ["insert", "claim", "notice"]) {
     for (const change of ["stable", "reuse"]) {
       it(`B11 durable pause retry — ${fault} — ${change}`, async () => {
-        const { wake, epoch, id, deadline } = await publishedHold(change);
+        const { wake, epoch, id, deadline } = await publishedHold(change, false, false, true);
         let now = deadline - 120000;
         const dispatcher = dispatcherForRecovery({ now: () => now });
         const { send, msg, sub } = liveIntake(dispatcher);
@@ -8782,8 +8803,11 @@ describe("recovery admission under contention", () => {
     });
   }
 
-  for (const offset of [-1, 0, 1]) {
-    it(`arrival beats credential timer — offset ${offset} ms`, async () => {
+  // "preparation": the arrival is admitted 1 ms before the deadline, which passes while the provider prepares; only
+  // the check before the first stash pull can still drop the hold.
+  for (const offset of [-1, 0, 1, "preparation"] as const) {
+    const crossing = offset === "preparation";
+    it(`arrival beats credential timer — ${crossing ? "deadline crossed during preparation" : `offset ${offset} ms`}`, async () => {
       const credential = exhaustedClaudeCredential();
       let now = Date.now();
       const dispatcher = dispatcherForRecovery({ getConfigModel: () => "sonnet", now: () => now });
@@ -8795,16 +8819,18 @@ describe("recovery admission under contention", () => {
         resetRuntimeCredentialHealth(credential);
         const seen: string[] = [];
         spyOn(launcher, "startRuntimeSession").mockImplementation(async (options) => {
+          if (crossing) now++;
           seen.push(...((await deliveredText(options)).match(/first-held|second-new/g) ?? []));
         });
-        now = held.queuedAt! + RETAINED_REQUEST_TTL_MS + offset;
+        now = held.queuedAt! + RETAINED_REQUEST_TTL_MS + (crossing ? -1 : offset);
         responses.length = 0;
         intake.msg.info.streamSequence++;
         await intake.send({ prompt: "second-new", source: SOURCE }, "moved");
         await new Promise<void>((resolve) => setImmediate(resolve));
-        expect(seen).toEqual(offset < 0 ? ["first-held", "second-new"] : ["second-new"]);
-        expect(responses).toHaveLength(offset < 0 ? 0 : 1);
-        if (offset >= 0) expect(responses[0]?._emitId).toBe("credential-expired:" + held.pendingId);
+        const kept = !crossing && offset < 0;
+        expect(seen).toEqual(kept ? ["first-held", "second-new"] : ["second-new"]);
+        expect(responses).toHaveLength(kept ? 0 : 1);
+        if (!kept) expect(responses[0]?._emitId).toBe("credential-expired:" + held.pendingId);
         expect(dispatcher.stashedMessages.size).toBe(0);
       } finally {
         dispatcher.shutdownAll();
@@ -10122,11 +10148,15 @@ describe("recovery admission under contention", () => {
         expect(held?.[0]?.pendingId).toBe(earlier.pendingId);
         expect(held?.[1]?.pendingId).not.toBe(earlier.pendingId);
         dispatcher.credentialWaiter.cancel(name);
-        const text = await deliveredText({
-          sessionName: name,
-          prompt: { prompt: "resume", _resumeStashedMessages: true },
-          stashedMessages: dispatcher.stashedMessages,
-        });
+        // The stash belongs to this session's key; another session's runtime never takes it.
+        const text = await deliveredText(
+          {
+            sessionName: name,
+            prompt: { prompt: "resume", _resumeStashedMessages: true },
+            stashedMessages: dispatcher.stashedMessages,
+          },
+          target.sessionKey,
+        );
         expect(text.match(/earlier|note-alpha|note-beta|within-batch|fresh/g)).toEqual([
           "earlier",
           ...notes,
@@ -10396,7 +10426,13 @@ describe("recovery admission under contention", () => {
               prompt: "held",
               source: SOURCE,
               ...(flag === "_daemonRestartResume"
-                ? { _daemonRestartResume: { restartEpoch: "original" } }
+                ? {
+                    _daemonRestartResume: {
+                      restartEpoch: "original",
+                      sessionKey: SESSION_KEY,
+                      destinationAgentId: "main",
+                    },
+                  }
                 : { _resumeStashedMessages: true }),
             },
             { retainReleasedSlot: true },
@@ -11283,7 +11319,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         "session-dispatcher",
         "beforeStashPull: () => this.expireBeforeTransfer(sessionName),",
         "",
-        "arrival beats credential timer — offset 0 ms",
+        "arrival beats credential timer — deadline crossed during preparation",
         "toEqual",
       ],
       [
@@ -11372,7 +11408,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         "session-dispatcher",
         "const resolved = this.resolveStashedName(name, message);",
         "const resolved = name;",
-        "stopped waiter restores only the saved generation — reuse",
+        "stopped waiter restores only the saved generation — reuse unstamped",
         "toEqual",
       ],
       ["bot-boot", "bot", "releaseDebounce();", "", "stages live bot input before ACK", "toEqual"],
