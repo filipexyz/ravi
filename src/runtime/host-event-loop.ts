@@ -88,7 +88,7 @@ import type { RuntimeCredentialFailureSignal } from "./credential-types.js";
 import type { RuntimeProviderLimitRejection } from "./types.js";
 import type { RuntimeCrashRecoveryCoordinator } from "./crash-recovery.js";
 import { hasRuntimeTurnAttemptInputMutation, type RuntimeTurnAttemptTerminalStatus } from "./crash-recovery-store.js";
-import { createQueuedRuntimeUserMessage, withoutTriggerAuthority } from "./delivery-queue.js";
+import { createQueuedRuntimeUserMessage, owedActiveRestartAtoms, withoutTriggerAuthority } from "./delivery-queue.js";
 import { acknowledgeRestartHandoffs } from "./restart-handoff.js";
 import {
   acknowledgeRuntimeRestartNotice,
@@ -5170,6 +5170,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
               stashedCount = stashPendingRuntimeMessages(sessionName, streaming, stashedMessages, {
                 crashRecovery,
                 keepSupersededTurnWithoutEffects: true,
+                owedSupersededInputs: (successors) => owedActiveRestartAtoms(streaming, successors),
               });
               if (stashedCount > 0) {
                 // Selection, stash inspection and restart arming are synchronous.

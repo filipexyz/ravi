@@ -1252,6 +1252,27 @@ function findRuntimeTurnSource(deliverable: RuntimeUserMessage[]): RuntimeMessag
   return [...deliverable].reverse().find((message) => message.launchPrompt)?.launchPrompt?.source;
 }
 
+/** How the host marked this input for a replay, judged the way the delivery judges it: a carrier that is a replay
+ * lends its nonce, a part the host itself marked as a replay keeps that mark under a new carrier (it is the same
+ * delivery of the turn that carried it, and the carrier's nonce is not the nonce of that turn). A part carried
+ * under a new carrier is the same delivery only until the provider confirms the attempt that carried it: after
+ * that the provider took it, and the carrier must not hand it over again. */
+function restartReplayIdentity(
+  message: RuntimeUserMessage,
+  attempt: string | undefined,
+  carrier?: RuntimeUserMessage,
+): { replay: boolean; attempt?: string; requireUnconfirmed?: boolean } {
+  const marked = carrier ?? message;
+  const carrierIsReplay = retainsAttemptInput(marked) || marked.silentTurnReplays !== undefined;
+  const partIsReplay =
+    carrier !== undefined && (message.silentTurnReplays !== undefined || retainsAttemptInput(message));
+  return {
+    replay: carrierIsReplay || partIsReplay,
+    attempt: !carrierIsReplay && partIsReplay ? message.restartAttempt : attempt,
+    ...(!carrierIsReplay && partIsReplay ? { requireUnconfirmed: true } : {}),
+  };
+}
+
 /** A restored input another turn holds, or the provider already took, that this queue must not hand over again.
  * Every ID of the atom has to be taken: a folded atom with an untaken input is delivered whole. A part of a composed
  * atom is judged with the replay identity of the carrier that is being handed over: its own metadata is the one it
@@ -1262,19 +1283,9 @@ function isRestartInputTaken(
   attempt = message.restartAttempt,
   carrier?: RuntimeUserMessage,
 ): boolean {
-  const marked = carrier ?? message;
-  const carrierIsReplay = retainsAttemptInput(marked) || marked.silentTurnReplays !== undefined;
-  // A part the host itself marked as a replay keeps that mark under a new carrier: it is the same delivery of the
-  // turn that carried it, and the carrier's nonce is not the nonce of that turn.
-  const partIsReplay =
-    carrier !== undefined && (message.silentTurnReplays !== undefined || retainsAttemptInput(message));
   const copy = {
     restartEpoch: message.restartEpoch,
-    replay: carrierIsReplay || partIsReplay,
-    attempt: !carrierIsReplay && partIsReplay ? message.restartAttempt : attempt,
-    // A part carried under a new carrier is the same delivery only until the provider confirms the attempt that
-    // carried it: after that the provider took it, and the carrier must not hand it over again.
-    ...(!carrierIsReplay && partIsReplay ? { requireUnconfirmed: true } : {}),
+    ...restartReplayIdentity(message, attempt, carrier),
   };
   const ids = restartInputIds(message);
   return ids.length > 0 && ids.every((id) => isRestartHandoffTaken(session.sessionKey, id, copy));
@@ -1283,14 +1294,27 @@ function isRestartInputTaken(
 /** The restored inputs of these atoms the provider did not take, as atoms: a composed atom gives back its owed
  * parts, in order. Consumption is receipt, confirmed attempt or consumption seen in memory by the holding turn. */
 export function owedRestartAtoms(sessionKey: string, atoms: readonly RuntimeUserMessage[]): RuntimeUserMessage[] {
-  const consumed = (message: RuntimeUserMessage) => {
+  // A stalled turn the host stashed for a reconciliation replay is still owed: the replay reuses the delivery ID and
+  // the provider settles it, so a snapshot written before the replay reaches the provider keeps it, as the live
+  // queue does.
+  const consumed = (message: RuntimeUserMessage, carrier?: RuntimeUserMessage) => {
     const ids = restartInputIds(message);
-    return ids.length > 0 && ids.every((id) => isRestartInputConsumed(sessionKey, id, message));
+    const { replay, attempt, requireUnconfirmed } = restartReplayIdentity(
+      message,
+      carrier?.restartAttempt ?? message.restartAttempt,
+      carrier,
+    );
+    const copy = {
+      restartEpoch: message.restartEpoch,
+      restartAttempt: message.restartAttempt,
+      ...(replay ? { replayAttempt: attempt, requireUnconfirmed } : {}),
+    };
+    return ids.length > 0 && ids.every((id) => isRestartInputConsumed(sessionKey, id, copy));
   };
   return atoms.flatMap((atom): RuntimeUserMessage[] => {
     const parts = atom.foldedFrom;
     if (!parts?.length) return consumed(atom) ? [] : [atom];
-    const owed = parts.filter((part) => !consumed(part));
+    const owed = parts.filter((part) => !consumed(part, atom));
     return owed.length === parts.length ? [atom] : owed;
   });
 }
@@ -1316,7 +1340,9 @@ export function owedActiveRestartAtoms(
   };
   return owedRestartAtoms(
     session.sessionKey,
-    session.pendingMessages.filter((message) => message.pendingId !== undefined && activeIds.has(message.pendingId)),
+    (session.currentTurnActiveAtoms ?? session.pendingMessages).filter(
+      (message) => message.pendingId !== undefined && activeIds.has(message.pendingId),
+    ),
   ).flatMap((atom) => {
     const parts = atom.foldedFrom?.length ? atom.foldedFrom : undefined;
     if (!parts) return own(atom) ? [atom] : [];
@@ -1407,6 +1433,42 @@ export function restartInputKeys(
   return restartInputIds(message).map((id) => ({ id, epoch: message.restartEpoch }));
 }
 
+/**
+ * A queue that holds the same restored input twice (an isolated retained turn and the group that folded it, both
+ * kept by a recovery stash) sends it once: the first atom keeps it, and a later group brings only the inputs that are
+ * not queued before it, composed again in order. A copy restored for another epoch is another delivery and stays.
+ * Atoms that overlap nothing are returned as they are.
+ */
+export function withoutRepeatedRestartInputs(messages: readonly RuntimeUserMessage[]): RuntimeUserMessage[] {
+  const key = (input: { id: string; epoch: string | undefined }) => `${input.id}\u0000${input.epoch ?? ""}`;
+  const seen = new Set<string>();
+  return messages.flatMap((message): RuntimeUserMessage[] => {
+    const inputs = restartInputKeys(message);
+    const keys = inputs.map(key);
+    let entering: RuntimeUserMessage[] = [message];
+    if (keys.length > 0 && keys.some((one) => seen.has(one))) {
+      if (keys.every((one) => seen.has(one))) return [];
+      const parts = message.foldedFrom ?? [];
+      const owed = parts.filter(
+        (part) => !restartInputIds(part).every((id) => seen.has(key({ id, epoch: part.restartEpoch }))),
+      );
+      entering =
+        owed.length === 0 || owed.length === parts.length
+          ? [message]
+          : owed.length === 1
+            ? [{ ...owed[0]!, foldedFrom: undefined, foldedPendingIds: undefined }]
+            : [
+                mergeRuntimeSteeringCohort(
+                  owed.map((part) => ({ ...part })),
+                  owed[owed.length - 1]!,
+                ),
+              ];
+    }
+    for (const one of entering) for (const each of restartInputKeys(one)) seen.add(key(each));
+    return entering;
+  });
+}
+
 /** Every pending ID a queued atom stands for: its own and the inputs folded into it. */
 export function restartInputIds(message: Pick<RuntimeUserMessage, "pendingId" | "foldedPendingIds">): string[] {
   return [message.pendingId, ...(message.foldedPendingIds ?? [])].filter((id): id is string => Boolean(id));
@@ -1447,7 +1509,8 @@ export async function* createRuntimeMessageGenerator({
   const stashed = stashedMessages.get(sessionName);
   if (stashed && stashed.length > 0) {
     log.info("Re-injecting stashed messages", { sessionName, count: stashed.length });
-    for (const message of [...stashed].reverse()) {
+    // A recovery stash can hold a retained turn next to the group that folded the same input: it is sent once.
+    for (const message of withoutRepeatedRestartInputs(stashed).reverse()) {
       session.pendingMessages.unshift({ ...message });
     }
     stashedMessages.delete(sessionName);
@@ -1482,6 +1545,13 @@ export async function* createRuntimeMessageGenerator({
     // Prune before priority, task barriers and opening a thread in beforeTurnStart.
     if (session.pendingMessages.some((message) => message.launchPrompt?.[bootstrapBinding])) {
       session.pendingMessages = session.pendingMessages.filter(keepCurrentInput);
+    }
+    // No turn is in flight here: the same restored input queued twice (an owed turn and a group that folded it) is
+    // sent once, so the consumption of one copy can never leave the other to repeat it.
+    if ((session.currentTurnPendingIds?.length ?? 0) === 0) {
+      const unique = withoutRepeatedRestartInputs(session.pendingMessages);
+      if (unique.length !== session.pendingMessages.length || unique.some((m, i) => m !== session.pendingMessages[i]))
+        session.pendingMessages = unique;
     }
     // A restored input another turn holds is dropped before it can be composed with an independent one.
     const takenInQueue = reconcileRestartInputs(session, session.pendingMessages);
@@ -1902,6 +1972,10 @@ export async function* createRuntimeMessageGenerator({
       session.restartReceiptPendingIds = deliverable.flatMap(restartInputIds);
       session.restartReceiptAttempt = restartAttempt;
       session.restartTurnTaken = false;
+      const turnIds = new Set(session.currentTurnPendingIds ?? []);
+      session.currentTurnActiveAtoms = session.pendingMessages.filter(
+        (message) => message.pendingId !== undefined && turnIds.has(message.pendingId),
+      );
       // The new attempt nonce replaces the old one only now: a failure before this point leaves the replay as it was.
       for (const message of deliverable) {
         message.restartAttempt = restartAttempt;
@@ -1960,6 +2034,7 @@ export async function* createRuntimeMessageGenerator({
       });
     }
     session.currentTurnPendingIds = undefined;
+    session.currentTurnActiveAtoms = undefined;
     session.currentTurnSuperseded = false;
     session.currentTurnYieldContinuationId = undefined;
   }

@@ -96,10 +96,18 @@ export function isRestartHandoffHeldBy(sessionKey: string, pendingId: string | u
 export function isRestartInputConsumed(
   sessionKey: string,
   pendingId: string | undefined,
-  copy: { restartEpoch?: string; restartAttempt?: string },
+  copy: { restartEpoch?: string; restartAttempt?: string; replayAttempt?: string; requireUnconfirmed?: boolean },
 ): boolean {
   const entry = pendingId ? pending.get(sessionKey)?.get(pendingId) : undefined;
   if (!entry) return false;
+  // The replay the host marked is the same delivery as the attempt that holds or took the input: the provider
+  // reconciles it by the delivery ID, so it is still owed (see isRestartHandoffTaken).
+  if (
+    copy.replayAttempt !== undefined &&
+    copy.replayAttempt === entry.attempt &&
+    !(copy.requireUnconfirmed && entry.attemptConfirmed)
+  )
+    return false;
   if (copy.restartEpoch && entry.settledEpochs.has(copy.restartEpoch)) return true;
   return (
     copy.restartAttempt !== undefined &&

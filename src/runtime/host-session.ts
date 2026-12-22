@@ -249,6 +249,9 @@ export interface RuntimeHostStreamingSession {
   /** The provider emitted an event that proves it took the current turn. Kept in memory, whether or not the receipt
    * write succeeded: it is consumption, not a durable receipt. Cleared at every handoff. */
   restartTurnTaken?: boolean;
+  /** The queued atoms the turn in flight was handed, as they were at the handoff. The loop prunes the queue of an
+   * interrupted turn the provider cannot prove effect-free, so what the turn still owes is read from here. */
+  currentTurnActiveAtoms?: RuntimeUserMessage[];
   /** Set synchronously at the actual provider handoff, after asynchronous preparation. */
   currentTurnHandedOff?: boolean;
   /**
@@ -376,6 +379,13 @@ export interface RuntimeMessageStashOptions {
    * messages are kept and counted in `silentTurnReplays`, so the same input is not re-run forever.
    */
   replaySilentTurn?: boolean;
+  /**
+   * The restored inputs a superseded turn still owes that no successor carries (another participant interrupted it),
+   * given the successors that are kept. A turn that cannot be kept (no proof that it left no effect) loses its own
+   * queue entries, but the provider emitted nothing that proves it took these inputs, so they go with the stash as
+   * deliveries of their own, as the restart snapshot keeps them.
+   */
+  owedSupersededInputs?: (successors: RuntimeUserMessage[]) => RuntimeUserMessage[];
 }
 
 export function stashPendingRuntimeMessages(
@@ -408,16 +418,20 @@ export function stashPendingRuntimeMessages(
       : options.reconcileCurrentTurn
         ? getReplayablePendingRuntimeMessages(session)
         : getCrashRecoveryReplayablePendingRuntimeMessages(session, options.crashRecovery);
-  if (replayableMessages.length === 0) {
+  const owedActive =
+    !keepSupersededTurn && session.currentTurnSuperseded === true && options.owedSupersededInputs
+      ? options.owedSupersededInputs(replayableMessages).map((atom) => ({ ...atom, clientMessageId: undefined }))
+      : [];
+  if (replayableMessages.length === 0 && owedActive.length === 0) {
     return 0;
   }
   const reconciliationIds = options.reconcileCurrentTurn ? new Set(session.currentTurnPendingIds ?? []) : undefined;
 
   const keptTurnIds = keepSupersededTurn ? new Set(session.currentTurnPendingIds ?? []) : undefined;
   const replayedTurnIds = replaySilentTurn ? new Set(session.currentTurnPendingIds ?? []) : undefined;
-  stashedMessages.set(
-    sessionName,
-    replayableMessages.flatMap((message) => {
+  stashedMessages.set(sessionName, [
+    ...owedActive,
+    ...replayableMessages.flatMap((message) => {
       const cloned = cloneRuntimeMessageForStash(message, reconciliationIds, safety.replayable || replaySilentTurn);
       const parts = message.foldedFrom;
       if (isCurrentTurnMessage(message, replayedTurnIds) && parts?.length) {
@@ -448,8 +462,8 @@ export function stashPendingRuntimeMessages(
         message.pendingId && keptTurnIds?.has(message.pendingId) ? { ...stashed, retainsInputCohort: true } : stashed,
       ];
     }),
-  );
-  return replayableMessages.length;
+  ]);
+  return replayableMessages.length + owedActive.length;
 }
 
 export function stashCurrentTurnRuntimeMessages(

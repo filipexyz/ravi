@@ -10,6 +10,7 @@ import {
   getRuntimePromptDeliveryBarrier,
   getRuntimeMessagesAfterTurn,
   hasIsolatedRuntimeTurnEnvelope,
+  owedRestartAtoms,
   pickRuntimeTurnAuthorityEnvelope,
   prepareRuntimeInterruptSuccessor,
   shouldInterruptRuntimeForIncoming,
@@ -23,7 +24,7 @@ import {
   stashCurrentTurnRuntimeMessages,
   stashPendingRuntimeMessages,
 } from "./host-session.js";
-import type { RuntimeHostStreamingSession, RuntimeUserMessage } from "./host-session.js";
+import { type RuntimeHostStreamingSession, type RuntimeUserMessage } from "./host-session.js";
 import type { RuntimeCrashRecoveryCoordinator } from "./crash-recovery.js";
 import * as inbox from "./start-admission-inbox.js";
 import { runtimeEventAcknowledgesTurn } from "./restart-notice.js";
@@ -3597,6 +3598,73 @@ describe("runtime delivery queue", () => {
       }
     });
 
+    it("N17 residual (review 6ce53d8): a recovery stash with a retained input next to the group that folded it sends it once, even with the ledger refusing the write", async () => {
+      const t = await fixture();
+      try {
+        const a = createQueuedRuntimeUserMessage(channelPrompt("A text", "turn-n17ra"));
+        const c = createQueuedRuntimeUserMessage(channelPrompt("C text", "turn-n17rc"));
+        const first = makeStreamingSession({ pendingMessages: [a] });
+        t.handoff.registerRestartHandoff(first.sessionKey, a.pendingId!, "e1");
+        const generator = createRuntimeMessageGenerator({
+          sessionName: "dev",
+          session: first,
+          stashedMessages: new Map(),
+        });
+        expect((await generator.next()).value?.message.content).toContain("A text");
+        // A start signal only; the same contact interrupts, and the successor G(A,C) carries A forward.
+        first.pushMessage = null;
+        first.pendingMessages.push(c);
+        expect(prepareRuntimeInterruptSuccessor("dev", first)).not.toBeNull();
+        expect(first.pendingMessages.some((message) => message.foldedFrom?.length)).toBe(true);
+        first.currentTurnSuperseded = true;
+        first.interrupted = true;
+        first.toolEffectFence = "host_write_ahead";
+        // The recoverable failure moves the real queue to the recovery stash: the retained turn and the group.
+        const stashed = new Map<string, RuntimeUserMessage[]>();
+        expect(
+          stashPendingRuntimeMessages("dev", first, stashed, { keepSupersededTurnWithoutEffects: true }),
+        ).toBeGreaterThan(0);
+        const inStash = stashed.get("dev") ?? [];
+        expect(inStash.map((message) => message.retainsInputCohort === true)).toContain(true);
+        expect(inStash.some((message) => message.foldedFrom?.length)).toBe(true);
+        first.done = true;
+
+        // A new session of the same process takes the stash as it is, no deduplication of the test's own.
+        const second = makeStreamingSession({ pendingMessages: [] });
+        const refusing = spyOn(inbox, "commitRestartLedgerReceipts").mockImplementation(() => {
+          throw new Error("ledger write refused");
+        });
+        try {
+          const resumed = createRuntimeMessageGenerator({
+            sessionName: "dev",
+            session: second,
+            stashedMessages: stashed,
+          });
+          const sent: string[] = [];
+          for (let pull = 0; pull < 2; pull++) {
+            sent.push((await resumed.next()).value?.message.content ?? "");
+            // The provider takes the turn (its text is output) and the receipt write is refused.
+            second.currentTurnProviderAcknowledged = true;
+            t.handoff.acknowledgeRestartHandoffs(second);
+            finish(second);
+          }
+          const text = sent.join("\n");
+          expect(text.split("A text").length - 1).toBe(1);
+          expect(text.split("C text").length - 1).toBe(1);
+          expect(
+            second.pendingMessages.some((message) =>
+              (message.foldedFrom ?? [message]).some((part) => part.pendingId === a.pendingId),
+            ),
+          ).toBe(false);
+          second.done = true;
+        } finally {
+          refusing.mockRestore();
+        }
+      } finally {
+        await cleanupIsolatedRaviState(t.state);
+      }
+    });
+
     it("CR 4996509106: the parts a composed atom gives back are fenced like the carrier when the hook is on", async () => {
       const { fenceRestoredMessages } = await import("./session-dispatcher.js");
       const part = createQueuedRuntimeUserMessage({ prompt: "second of two [app x] typed fence" });
@@ -3643,6 +3711,49 @@ describe("runtime delivery queue", () => {
         const retry = createRuntimeMessageGenerator({ sessionName: "dev", session, stashedMessages: new Map() });
         expect((await retry.next()).value?.message.content).toBe("restored");
         session.done = true;
+      } finally {
+        await cleanupIsolatedRaviState(t.state);
+      }
+    });
+
+    it("N20: a snapshot keeps the reconciliation replay of a confirmed attempt, as the live queue delivers it", async () => {
+      const t = await fixture();
+      try {
+        const x = createQueuedRuntimeUserMessage({ prompt: "restored" });
+        const y = createQueuedRuntimeUserMessage({ prompt: "second" });
+        const session = makeStreamingSession({ pendingMessages: [x, y] });
+        const key = session.sessionKey;
+        t.handoff.registerRestartHandoff(key, x.pendingId!, "e1");
+        t.handoff.registerRestartHandoff(key, y.pendingId!, "e1");
+        const generator = createRuntimeMessageGenerator({ sessionName: "dev", session, stashedMessages: new Map() });
+        await generator.next();
+        t.handoff.acknowledgeRestartHandoffs(session);
+        finish(session);
+        const e1 = (message: RuntimeUserMessage): RuntimeUserMessage => ({ ...copy(message), restartEpoch: "e1" });
+        const ids = (atoms: RuntimeUserMessage[]) => atoms.map((atom) => atom.pendingId);
+
+        // The watchdog stashed the stalled turn for a replay that reuses the delivery ID; a stop before the next
+        // session pulls it must not drop the input the host still wants reconciled.
+        expect(ids(owedRestartAtoms(key, [{ ...e1(x), replay: true }]))).toEqual([x.pendingId]);
+        expect(ids(owedRestartAtoms(key, [{ ...e1(x), silentTurnReplays: 1 }]))).toEqual([x.pendingId]);
+        // A copy that is not a replay of the attempt is the consumed input again.
+        expect(owedRestartAtoms(key, [e1(x)])).toEqual([]);
+        expect(owedRestartAtoms(key, [{ ...e1(x), replay: true, restartAttempt: "another-attempt" }])).toEqual([]);
+
+        // Under a new carrier the same holds for a part the host marked, until the provider confirms the attempt
+        // that carried it; a carrier that is itself a replay lends its nonce.
+        const carrier = (parts: RuntimeUserMessage[]): RuntimeUserMessage => ({
+          ...createQueuedRuntimeUserMessage({ prompt: "carrier" }),
+          foldedFrom: parts,
+          foldedPendingIds: parts.map((part) => part.pendingId!),
+          restartAttempt: x.restartAttempt,
+        });
+        expect(
+          ids(
+            owedRestartAtoms(key, [{ ...carrier([e1(x), e1(y)]), replay: true }]).flatMap((a) => a.foldedFrom ?? [a]),
+          ),
+        ).toEqual([x.pendingId, y.pendingId]);
+        expect(owedRestartAtoms(key, [carrier([e1(x), e1(y)])])).toEqual([]);
       } finally {
         await cleanupIsolatedRaviState(t.state);
       }
