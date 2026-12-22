@@ -38,6 +38,7 @@ import { admitDecisionAnswer } from "../decisions/delivery.js";
 import { admitReviewBootstrap } from "../channels/slack/thread-review-admission.js";
 import { admitThreadAttention } from "../channels/slack/thread-attention-admission.js";
 import {
+  PendingRestartTransfer,
   completeWorkStop,
   drainReleasedWork,
   holdPausedInput,
@@ -124,6 +125,7 @@ export class RuntimePromptSubscription {
   // Remove each delivery synchronously on handoff. Started work owns its own ACK.
   private readonly awaitingDispatch = new Map<JsMsg, (() => Promise<void>) | null>();
   private fenceFlush: Promise<void> | undefined;
+  private readonly pendingRestarts = new Map<JsMsg, PendingRestartTransfer>();
   private readonly failedTransfers = new Set<string>();
   private readonly releaseCursor = { position: 0, id: 0 };
   private readonly scheduledReleaseLanes = new Set<string>();
@@ -340,6 +342,17 @@ export class RuntimePromptSubscription {
   }
 
   private drainReleased(): Promise<void> {
+    // Both owner release and periodic maintenance reach here. Even after
+    // stream retention expires we still have the exact snapshot identity.
+    for (const [msg, pending] of this.pendingRestarts) {
+      try {
+        pending.retry();
+        this.pendingRestarts.delete(msg);
+        msg.ack();
+      } catch (error) {
+        log.warn("Could not settle paused restart delivery", { error });
+      }
+    }
     return drainReleasedWork(
       async (name, prompt, admitted, sessionKey, createdAt) => {
         // This queue owns the next retry. Never wait out live intake backoff.
@@ -1014,6 +1027,11 @@ export class RuntimePromptSubscription {
     deferred = false,
     intakeTarget?: ReturnType<typeof captureStartTarget>,
   ): Promise<void> {
+    if (error instanceof PendingRestartTransfer) {
+      this.pendingRestarts.set(msg, error);
+      log.warn("Will retry paused restart before ACK", { error: error.cause });
+      return;
+    }
     // A NAK would resolve the transport subject again and lose the original generation.
     // Restart snapshots already have an epoch owner. Storage exhaustion has its own terminal path.
     if (

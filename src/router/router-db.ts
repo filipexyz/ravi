@@ -7883,7 +7883,19 @@ export function dbGetDaemonRestartPendingMessages(restartEpoch: string, sessionK
 }
 
 /** A published wake can be redelivered. A generator pull, expiry or durable pause transfer settles each ID once. */
-export function dbClaimRestartHeldInputs(claims: readonly { epoch: string; key: string; id: string }[]): void {
+type RestartClaim = { epoch: string; key: string; id: string };
+
+export function dbRestartHeldInputClaimed({ epoch, key, id }: RestartClaim): boolean {
+  return !!getDb()
+    .query(`SELECT 1 FROM daemon_restart_session_snapshots
+    WHERE restart_epoch=? AND session_key=? AND EXISTS
+      (SELECT 1 FROM json_each(metadata_json, '$.claimedHeldInputs') WHERE value=?)`)
+    .get(epoch, key, id);
+}
+
+// Call inside the same write transaction as the durable replacement.
+// Only a proven prior claim is a duplicate. A missing snapshot is an error.
+export function dbTryClaimRestartHeldInput({ epoch, key, id }: RestartClaim): boolean {
   const db = getDb();
   const claim = db.query(`
     UPDATE daemon_restart_session_snapshots
@@ -7893,11 +7905,19 @@ export function dbClaimRestartHeldInputs(claims: readonly { epoch: string; key: 
     WHERE restart_epoch = ? AND session_key = ?
       AND NOT EXISTS (SELECT 1 FROM json_each(metadata_json, '$.claimedHeldInputs') WHERE value = ?)
   `);
-  db.transaction(() => {
-    for (const { epoch, key, id } of claims) {
-      if (claim.run(id, epoch, key, id).changes !== 1) throw new Error("Restart input no longer available");
-    }
-  }).immediate();
+  if (claim.run(id, epoch, key, id).changes === 1) return true;
+  if (dbRestartHeldInputClaimed({ epoch, key, id })) return false;
+  throw new Error("Restart input no longer available");
+}
+
+export function dbClaimRestartHeldInputs(claims: readonly RestartClaim[]): void {
+  getDb()
+    .transaction(() => {
+      for (const claim of claims) {
+        if (!dbTryClaimRestartHeldInput(claim)) throw new Error("Restart input no longer available");
+      }
+    })
+    .immediate();
 }
 
 export function dbHasDaemonRestartResumeDelivery(restartEpoch: string, sessionKey: string): boolean {

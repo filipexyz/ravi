@@ -1,3 +1,4 @@
+import { completeRuntimeCredentialAttempt } from "./credential-store.js";
 import { logRef } from "../channels/log-ref.js";
 import { resolveRetainedStartTarget } from "./start-admission-resume.js";
 import type { DeferredPromptDelivery } from "./prompt-subscription.js";
@@ -73,7 +74,8 @@ import {
   withAppPromptHooks,
 } from "../apps/hooks/prompt-preamble.js";
 import {
-  dbClaimRestartHeldInputs,
+  dbTryClaimRestartHeldInput,
+  getDb,
   dbGetDaemonRestartPendingMessages,
   dbGetDaemonRestartSessionSnapshot,
   dbGetSetting,
@@ -375,6 +377,8 @@ class HeldTurnNotes {
   }
 }
 
+type ExpiryBatch = { name: string; expired: RuntimeUserMessage[]; notifiedChats?: Set<string> };
+
 export class RuntimeSessionDispatcher {
   readonly streamingSessions = new Map<string, RuntimeHostStreamingSession>();
   readonly debounceStates = new Map<string, DebounceState>();
@@ -401,6 +405,8 @@ export class RuntimeSessionDispatcher {
   private readonly barrierStuckAlerted = new Set<string>();
   /** Turn credential whose held messages were already told about the open approval. */
   private readonly pendingApprovalHoldNoticed = new Map<string, string>();
+  private readonly unsettledExpiries = new Set<ExpiryBatch>();
+  private readonly pendingAbandonments = new Set<string>();
   private readonly failedSuccessorTransfers = new Set<FailedSuccessorTransfer>();
   private reclaimTimer: ReturnType<typeof setInterval> | null = null;
   private reclaiming = false;
@@ -562,12 +568,34 @@ export class RuntimeSessionDispatcher {
     });
     if (!expired.length) return messages;
     const removed = new Set(expired);
-    const claims = expired.flatMap((m) => (m.restartReceipt && !m.restartReceipt.committed ? [m.restartReceipt] : []));
-    if (claims.length) dbClaimRestartHeldInputs(claims);
-    void this.notifyCredentialExpiry(name, expired, notifiedChats).catch((error) =>
-      log.warn("Could not report expired held input", { name, error }),
-    );
+    this.settleExpiry({ name, expired, notifiedChats });
     return messages.filter((m) => !removed.has(m));
+  }
+
+  // An unavailable ledger must neither run expired work nor block its valid siblings.
+  private settleExpiry(batch: ExpiryBatch): void {
+    const { name, expired, notifiedChats } = batch;
+    let settled = expired;
+    if (expired.some((m) => m.restartReceipt && !m.restartReceipt.committed)) {
+      try {
+        settled = getDb()
+          .transaction(() =>
+            expired.filter(
+              (m) => !m.restartReceipt || m.restartReceipt.committed || dbTryClaimRestartHeldInput(m.restartReceipt),
+            ),
+          )
+          .immediate();
+        this.unsettledExpiries.delete(batch);
+      } catch (error) {
+        this.unsettledExpiries.add(batch);
+        log.warn("Expired restart input awaiting storage", { error });
+        return;
+      }
+    }
+    if (settled.length)
+      void this.notifyCredentialExpiry(name, settled, notifiedChats).catch((error) =>
+        log.warn("Could not report expired held input", { name, error }),
+      );
   }
 
   private transferToLive(name: string, live: RuntimeHostStreamingSession, notifiedChats?: Set<string>): number {
@@ -817,6 +845,15 @@ export class RuntimeSessionDispatcher {
   // Retry once per maintenance pass, never during reservation release.
   // The original session generation survives name reuse even for unbound atoms.
   private retrySuccessorTransfers(): void {
+    for (const batch of this.unsettledExpiries) this.settleExpiry(batch);
+    for (const attemptId of this.pendingAbandonments) {
+      try {
+        completeRuntimeCredentialAttempt(attemptId, { status: "abandoned", metadata: { phase: "runtime.start" } });
+        this.pendingAbandonments.delete(attemptId);
+      } catch (error) {
+        log.warn("Credential reconciliation deferred", { attemptRef: logRef(attemptId), error });
+      }
+    }
     for (const batch of this.failedSuccessorTransfers) {
       try {
         scheduleWorkSuccessors(batch.key, batch.messages, undefined, batch.createdAt);
@@ -3037,6 +3074,12 @@ export class RuntimeSessionDispatcher {
       const binding = message.launchPrompt?.[bootstrapBinding];
       if (!binding?.dependency && !message.restartReceipt) return true;
       if (
+        (message.restartReceipt &&
+          Array.from(this.failedSuccessorTransfers).some(
+            (batch) =>
+              batch.key === sessionKey &&
+              batch.messages.some((m) => m.restartReceipt?.epoch === restartResume.restartEpoch && sameInput(m)),
+          )) ||
         this.stashedMessages.get(sessionName)?.some(sameInput) ||
         (live && !live.done && live.pendingMessages.some(sameInput))
       )
@@ -3252,6 +3295,7 @@ export class RuntimeSessionDispatcher {
         restartNotices: this.restartNotices,
         safeEmit: this.options.safeEmit,
         onRuntimeRegistered: options.onRuntimeRegistered,
+        deferAbandonment: (id) => this.pendingAbandonments.add(id),
         drainPendingStarts: (failedTransfer) => {
           if (failedTransfer) this.failedSuccessorTransfers.add(failedTransfer);
           this.drainPendingStarts();

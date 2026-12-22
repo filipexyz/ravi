@@ -102,6 +102,7 @@ export interface StartRuntimeSessionOptions {
   safeEmit: RuntimeSafeEmit;
   /** From registration onward, even a later exception cannot prove no handoff occurred. */
   onRuntimeRegistered?(): void;
+  deferAbandonment?(attemptId: string): void;
   drainPendingStarts(failedTransfer?: FailedSuccessorTransfer): void;
   /** Same predicate as the dispatcher's: a held session's idle eviction timer waits instead of evicting. */
   isRuntimeSessionHeld?: RunRuntimeEventLoopOptions["isRuntimeSessionHeld"];
@@ -679,7 +680,14 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     }
     runtimeTree?.release("runtime_start_failed");
     const errorMessage = err instanceof Error ? err.message : String(err);
-    await abandonRuntimeStartAttempt(runtimeCredentialAttempt, errorMessage);
+    try {
+      await abandonRuntimeStartAttempt(runtimeCredentialAttempt, errorMessage);
+    } catch (error) {
+      // Accounting must never replace the launch refusal or strand the slot.
+      const attemptId = runtimeCredentialAttempt?.attemptId;
+      if (attemptId && runtimeCredentialAttempt?.authMethod !== "model-broker") options.deferAbandonment?.(attemptId);
+      log.error("Start attempt requires reconciliation", { attemptRef: attemptId && logRef(attemptId), error });
+    }
     if (!providerInvoked && err instanceof RecoveryTargetChanged) {
       // The original receipt still owns launchAtom. Only separately queued
       // successors need to be released. Do not signal failure to the new owner.

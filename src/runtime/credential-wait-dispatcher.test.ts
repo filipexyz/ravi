@@ -4647,7 +4647,7 @@ describe("recovery admission under contention", () => {
     return text?.replace(/^\[session surface\] [^\n]*\n/, "").replace(/^\[knowledge\] [^\n]*\n/, "");
   }
 
-  async function publishedHold() {
+  async function publishedHold(change = "reuse") {
     const credential = exhaustedClaudeCredential();
     const first = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
     const epoch = "published-hold";
@@ -4680,12 +4680,263 @@ describe("recovery admission under contention", () => {
       );
       expect(sent).toHaveLength(1);
       expect(dbListEligibleDaemonRestartSessionSnapshots({ restartEpoch: epoch })).toHaveLength(0);
-      changeOwner("reuse");
+      changeOwner(change);
       return { wake: sent[0]!, epoch, id: held.pendingId!, deadline: held.queuedAt! + RETAINED_REQUEST_TTL_MS };
     } finally {
       first.shutdownAll();
     }
   }
+
+  function refuseClaim() {
+    getDb().exec(`CREATE TEMP TRIGGER refuse_claim BEFORE UPDATE OF metadata_json ON daemon_restart_session_snapshots
+      WHEN json_array_length(NEW.metadata_json,'$.claimedHeldInputs')>0
+      BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END`);
+  }
+
+  function claimed(epoch: string) {
+    return dbGetDaemonRestartSessionSnapshot(epoch, SESSION_KEY)?.metadata?.claimedHeldInputs ?? [];
+  }
+
+  function releasedTexts() {
+    const seen: string[] = [];
+    spyOn(launcher, "startRuntimeSession").mockImplementation(async (options) => {
+      seen.push(options.sessionName + "/" + restoredInputText(await deliveredText(options)));
+    });
+    return seen;
+  }
+
+  for (const fault of ["insert", "claim", "notice"]) {
+    for (const change of ["stable", "reuse"]) {
+      it(`B11 durable pause retry — ${fault} — ${change}`, async () => {
+        const { wake, epoch, id, deadline } = await publishedHold(change);
+        let now = deadline - 120000;
+        const dispatcher = dispatcherForRecovery({ now: () => now });
+        const { send, msg, sub } = liveIntake(dispatcher);
+        const seen = releasedTexts();
+        let pauseId: string | undefined;
+        const pause = () => {
+          pauseId = applyWorkControl(SESSION_KEY, "owner", "hold", "!pause").id;
+        };
+        if (change === "stable") pause();
+        spyOn(modelBrokerPlanning, "planRuntimeModelBrokerRoute").mockImplementation(async () => {
+          if (!pauseId) pause();
+          return undefined;
+        });
+        if (fault === "claim") refuseClaim();
+        else
+          getDb().exec(`CREATE TEMP TRIGGER refuse_input BEFORE INSERT ON work_pause_inputs
+          WHEN NEW.state='${fault === "insert" ? "waiting" : "recorded"}'
+          BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END`);
+        try {
+          await send(wake);
+          expect(pauseId).toBeDefined();
+          const committed = fault === "notice";
+          expect(claimed(epoch)).toEqual(committed ? [id] : []);
+          expect(getDb().query("SELECT state FROM work_pause_inputs").all()).toEqual(
+            committed ? [{ state: "waiting" }] : [],
+          );
+          expect(msg.ack).toHaveBeenCalledTimes(committed ? 1 : 0);
+          expect(msg.nak).not.toHaveBeenCalled();
+          await sub["drainReleased"]();
+          expect(seen).toEqual([]);
+          expect(msg.ack).toHaveBeenCalledTimes(committed ? 1 : 0);
+          // Withhold all redelivery beyond stream retention, even across owner release.
+          now += 61000;
+          expect(applyWorkControl(SESSION_KEY, "owner", "release", "!resume " + pauseId).resumed).toBeTrue();
+          getDb().exec("DROP TRIGGER IF EXISTS refuse_input; DROP TRIGGER IF EXISTS refuse_claim");
+          await sub["drainReleased"]();
+          await sub["drainReleased"]();
+          expect(claimed(epoch)).toEqual([id]);
+          expect(msg.ack).toHaveBeenCalledTimes(1);
+          expect(seen).toEqual([(change === "stable" ? "main" : "moved") + "/held-original"]);
+          await send(wake);
+          expect(msg.ack).toHaveBeenCalledTimes(2);
+          expect(seen).toHaveLength(1);
+          expect(getDb().query("SELECT state FROM work_pause_inputs WHERE state='accepted'").all()).toHaveLength(1);
+        } finally {
+          getDb().exec("DROP TRIGGER IF EXISTS refuse_input; DROP TRIGGER IF EXISTS refuse_claim");
+          dispatcher.shutdownAll();
+        }
+      });
+    }
+  }
+
+  for (const marker of ["prepared", "attempted", "absent", "other"]) {
+    it(`B11 client id after publication — ${marker}`, async () => {
+      const { wake, epoch, id } = await publishedHold();
+      const [saved] = dbGetDaemonRestartPendingMessages(epoch, SESSION_KEY) as RuntimeUserMessage[];
+      const atom = { ...saved!, clientMessageId: "prepared-client" };
+      const frozen = {
+        ...atom,
+        pendingId: "frozen",
+        clientMessageId: undefined,
+        launchPrompt: { prompt: "do not move", _decisionDeliveryId: "decision" },
+      };
+      const metadata = {
+        ...dbGetDaemonRestartSessionSnapshot(epoch, SESSION_KEY)?.metadata,
+        currentTurnPendingIds: [marker === "other" ? "sibling" : id],
+        currentTurnHandedOff: marker === "absent" ? undefined : marker === "attempted",
+      };
+      getDb()
+        .query(
+          "UPDATE daemon_restart_session_snapshots SET pending_messages_json=?, pending_message_count=2,metadata_json=? WHERE restart_epoch=? AND session_key=?",
+        )
+        .run(JSON.stringify([atom, frozen]), JSON.stringify(metadata), epoch, SESSION_KEY);
+      const dispatcher = dispatcherForRecovery();
+      const { send, msg, sub } = liveIntake(dispatcher);
+      const seen = releasedTexts();
+      const pause = applyWorkControl(SESSION_KEY, "owner", "hold", "!pause");
+      try {
+        await send(wake);
+        await send(wake);
+        expect(msg.ack).toHaveBeenCalledTimes(2);
+        expect(claimed(epoch)).toEqual([id]);
+        expect(applyWorkControl(SESSION_KEY, "owner", "release", "!resume " + pause.id).resumed).toBeTrue();
+        await sub["drainReleased"]();
+        await sub["drainReleased"]();
+        expect(seen).toEqual(marker === "prepared" ? ["moved/held-original"] : []);
+        expect(msg.nak).not.toHaveBeenCalled();
+      } finally {
+        dispatcher.shutdownAll();
+      }
+    });
+  }
+
+  function existingConsumer(messages: RuntimeUserMessage[] = []) {
+    return {
+      sessionKey: SESSION_KEY,
+      agentId: "main",
+      queryHandle: { provider: "claude" },
+      abortController: new AbortController(),
+      pendingMessages: messages,
+      starting: false,
+      done: false,
+      turnActive: false,
+      lastActivity: Date.now(),
+    } as unknown as RuntimeHostStreamingSession;
+  }
+
+  for (const path of ["pause", "successor", "rollback"]) {
+    it(`SEC-N9 divergent restart copies through final ACK — ${path}`, async () => {
+      const { scheduleWorkSuccessors } = await import("./work-pause.js");
+      const { wake, epoch, id } = await publishedHold();
+      const dispatcher = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
+      const { send, msg, sub } = liveIntake(dispatcher);
+      const live = existingConsumer();
+      dispatcher.streamingSessions.set("moved", live);
+      const seen = releasedTexts();
+      spyOn(modelBrokerPlanning, "planRuntimeModelBrokerRoute").mockResolvedValue(undefined);
+      try {
+        await send(wake);
+        expect(msg.ack).toHaveBeenCalledTimes(1);
+        expect(live.pendingMessages.map((m) => m.pendingId)).toEqual([id]);
+        const copy = live.pendingMessages[0]!;
+        expect(copy.restartReceipt).toMatchObject({ epoch, key: SESSION_KEY, id });
+        copy.launchPrompt = { ...copy.launchPrompt!, prompt: "held-original refreshed" };
+        copy.message = { ...copy.message, content: "held-original refreshed" };
+        let pauseId: string | undefined;
+        if (path === "pause") {
+          pauseId = applyWorkControl(SESSION_KEY, "owner", "hold", "!pause").id;
+          dispatcher.stopPausedWork([SESSION_KEY]);
+          expect(live.pendingMessages).toHaveLength(0);
+        } else {
+          live.pendingMessages = [];
+          if (path === "rollback") {
+            refuseClaim();
+            expect(() => scheduleWorkSuccessors(SESSION_KEY, [copy])).toThrow();
+            expect(getDb().query("SELECT 1 FROM work_pause_inputs").all()).toEqual([]);
+            const createdAt = copy.restartTarget!.createdAt;
+            dispatcher["failedSuccessorTransfers"].add({ key: SESSION_KEY, createdAt, messages: [copy] });
+            await send(wake);
+            expect(live.pendingMessages).toHaveLength(0);
+            getDb().exec("DROP TRIGGER refuse_claim");
+            dispatcher.reclaimNonServingRuntimeSessions();
+            expect(dispatcher["failedSuccessorTransfers"].size).toBe(0);
+          } else scheduleWorkSuccessors(SESSION_KEY, [copy]);
+        }
+        dispatcher.streamingSessions.clear();
+        expect(claimed(epoch)).toEqual([id]);
+        msg.info.streamSequence++;
+        await send(wake);
+        expect(seen).toEqual([]);
+        if (pauseId) expect(applyWorkControl(SESSION_KEY, "owner", "release", "!resume " + pauseId).resumed).toBeTrue();
+        await sub["drainReleased"]();
+        await sub["drainReleased"]();
+        msg.info.streamSequence++;
+        await send(wake);
+        expect(msg.ack).toHaveBeenCalledTimes(path === "rollback" ? 4 : 3);
+        expect(msg.nak).not.toHaveBeenCalled();
+        expect(seen).toEqual(["moved/held-original refreshed"]);
+        expect(getDb().query("SELECT state FROM work_pause_inputs WHERE state!='recorded'").all()).toEqual([
+          { state: "accepted" },
+        ]);
+      } finally {
+        getDb().exec("DROP TRIGGER IF EXISTS refuse_claim");
+        dispatcher.streamingSessions.clear();
+        dispatcher.shutdownAll();
+      }
+    });
+  }
+
+  it("COR-N3 retries a failed expiry claim without losing a valid sibling", async () => {
+    const { wake, epoch, id, deadline } = await publishedHold();
+    let now = deadline - 1;
+    const dispatcher = dispatcherForRecovery({ now: () => now });
+    try {
+      const expired = dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, null)!.messages[0]!;
+      const sibling = createQueuedRuntimeUserMessage({ prompt: "valid sibling" });
+      now = deadline;
+      responses.length = 0;
+      refuseClaim();
+      expect(dispatcher["readyForTransfer"]("moved", [expired, sibling])).toEqual([sibling]);
+      expect(claimed(epoch)).toEqual([]);
+      expect(responses).toHaveLength(0);
+      getDb().exec("DROP TRIGGER refuse_claim");
+      dispatcher.reclaimNonServingRuntimeSessions();
+      dispatcher.reclaimNonServingRuntimeSessions();
+      expect(claimed(epoch)).toEqual([id]);
+      expect(dispatcher["readyForTransfer"]("moved", [expired, sibling])).toEqual([sibling]);
+      expect(responses.map((m) => m._emitId)).toEqual(["credential-expired:" + id]);
+    } finally {
+      getDb().exec("DROP TRIGGER IF EXISTS refuse_claim");
+      dispatcher.shutdownAll();
+    }
+  });
+
+  it("COR-N3 retains the cohort on failed generator claim and prunes spent copies", async () => {
+    const { stashPendingRuntimeMessages } = await import("./host-session.js");
+    const { wake, epoch, id } = await publishedHold();
+    const dispatcher = dispatcherForRecovery();
+    const atom = dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, null)!.messages[0]!;
+    const stale = { ...atom, restartReceipt: { ...atom.restartReceipt! } };
+    const live = existingConsumer([atom]);
+    const stashedMessages = dispatcher.stashedMessages;
+    const run = (session: RuntimeHostStreamingSession) =>
+      createRuntimeMessageGenerator({ sessionName: "moved", session, stashedMessages });
+    try {
+      refuseClaim();
+      await expect(run(live).next()).rejects.toThrow("database or disk is full");
+      expect(live.durableTurnPreparationFailed).toBeTrue();
+      expect(claimed(epoch)).toEqual([]);
+      expect(stashPendingRuntimeMessages("moved", live, stashedMessages)).toBe(1);
+      getDb().exec("DROP TRIGGER refuse_claim");
+      const next = existingConsumer();
+      const retry = run(next);
+      expect(restoredInputText((await retry.next()).value?.message.content)).toBe("held-original");
+      next.onTurnComplete?.();
+      await retry.return(undefined);
+      expect(claimed(epoch)).toEqual([id]);
+      const last = existingConsumer([stale, createQueuedRuntimeUserMessage({ prompt: "valid sibling" })]);
+      const final = run(last);
+      expect((await final.next()).value?.message.content).toBe("valid sibling");
+      last.onTurnComplete?.();
+      await final.return(undefined);
+      expect(claimed(epoch)).toEqual([id]);
+    } finally {
+      getDb().exec("DROP TRIGGER IF EXISTS refuse_claim");
+      dispatcher.shutdownAll();
+    }
+  });
 
   for (const phase of ["intake", "planning", "recreated"]) {
     for (const offset of [-1, 1]) {
@@ -5211,7 +5462,7 @@ describe("recovery admission under contention", () => {
     });
   }
 
-  for (const recovery of ["maintenance", "shutdown", "recreated"]) {
+  for (const recovery of ["maintenance", "shutdown", "recreated", "abandon", "both"]) {
     it(`COR-N10 rolls back a failed successor transfer — ${recovery}`, async () => {
       const { recoveryTarget } = await import("./message-types.js");
       const { RecoveryTargetChanged } = await import("./start-admission.js");
@@ -5229,6 +5480,11 @@ describe("recovery admission under contention", () => {
         throw new Error("unexpected provider start");
       });
       const handle = dispatcher.handlePrompt.bind(dispatcher);
+      const badAttempt = recovery === "abandon" || recovery === "both";
+      const badInsert = recovery !== "abandon";
+      let attemptId: string | undefined;
+      const attemptStatus = () =>
+        getDb().query("SELECT status FROM runtime_credential_attempts WHERE id=?").get(attemptId!);
       let refusal: unknown;
       spyOn(dispatcher, "handlePrompt").mockImplementation(async (...args) => {
         try {
@@ -5247,11 +5503,29 @@ describe("recovery admission under contention", () => {
           createQueuedRuntimeUserMessage({ prompt: "second successor" }),
         );
         changeOwner("reuse");
-        // Fail only the second insert. The inbox and every other write remain available.
-        getDb().exec(`CREATE TEMP TRIGGER refuse_second BEFORE INSERT ON work_pause_inputs
+        if (badAttempt) {
+          const { reserveRuntimeCredentialAttempt } = await import("./credential-store.js");
+          const credentialId = exhaustedClaudeCredential();
+          resetRuntimeCredentialHealth(credentialId);
+          attemptId = reserveRuntimeCredentialAttempt({
+            credentialId,
+            sessionKey: SESSION_KEY,
+            runtimeProvider: "claude",
+          });
+          getDb().exec(`CREATE TEMP TRIGGER refuse_abandon BEFORE UPDATE OF status ON runtime_credential_attempts
+            WHEN NEW.status='abandoned' AND OLD.status='reserved'
+            BEGIN SELECT RAISE(ABORT,'isolated abandonment failure'); END`);
+        }
+        if (badInsert)
+          getDb().exec(`CREATE TEMP TRIGGER refuse_second BEFORE INSERT ON work_pause_inputs
           WHEN json_extract(NEW.payload, '$.prompt')='second successor'
           BEGIN SELECT RAISE(ABORT, 'isolated successor write failure'); END`);
-        return { runtimeRequest: {} } as never;
+        return {
+          runtimeRequest: {},
+          runtimeCredentialAttempt: attemptId
+            ? { attemptId, credentialId: "rcred_wait_claude", authMethod: "oauth" }
+            : undefined,
+        } as never;
       });
       const input = { prompt: "original receipt" };
       try {
@@ -5264,22 +5538,24 @@ describe("recovery admission under contention", () => {
         expect(dispatcher.startingSessions.size).toBe(0);
         expect(dispatcher.pendingStartSessions.size).toBe(0);
         expect(dispatcher.inFlightStartPrompts.size).toBe(0);
-        expect(rows()).toEqual([]);
+        expect(rows()).toHaveLength(badInsert ? 0 : 2);
+        if (badAttempt) expect(attemptStatus()).toEqual({ status: "reserved" });
         const receipts = () => listLocalInboxItems().filter((item) => item.sourceType === "runtime_start_rejected");
         expect(receipts()).toHaveLength(1);
         expect(receipts()[0]?.metadata.sessionKey).toBe(SESSION_KEY);
         expect(msg.ack).toHaveBeenCalledTimes(1);
         expect(msg.nak).not.toHaveBeenCalled();
         dispatcher.reclaimNonServingRuntimeSessions();
-        expect(rows()).toEqual([]);
-        expect(dispatcher["failedSuccessorTransfers"].size).toBe(1);
+        expect(rows()).toHaveLength(badInsert ? 0 : 2);
+        expect(dispatcher["failedSuccessorTransfers"].size).toBe(badInsert ? 1 : 0);
         if (recovery === "recreated") {
           getDb().query("UPDATE sessions SET created_at=created_at+1000 WHERE session_key=?").run(SESSION_KEY);
         }
-        getDb().exec("DROP TRIGGER refuse_second");
+        getDb().exec("DROP TRIGGER IF EXISTS refuse_second; DROP TRIGGER IF EXISTS refuse_abandon");
         if (recovery === "shutdown") dispatcher.stopPoolReclaimer();
         else dispatcher.reclaimNonServingRuntimeSessions();
         expect(dispatcher["failedSuccessorTransfers"].size).toBe(0);
+        if (badAttempt) expect(attemptStatus()).toEqual({ status: "abandoned" });
         dispatcher.reclaimNonServingRuntimeSessions();
         closeSessionStore();
         closeRouterDb();
@@ -5299,6 +5575,8 @@ describe("recovery admission under contention", () => {
         await sub.resumeRetainedStarts();
         await sub.resumeRetainedStarts();
         await send(input);
+        expect(msg.ack).toHaveBeenCalledTimes(2);
+        expect(msg.nak).not.toHaveBeenCalled();
         const release = async (name: string, prompt: RuntimeLaunchPrompt) => {
           delivered.push(name + "/" + prompt.prompt);
         };
@@ -5308,7 +5586,7 @@ describe("recovery admission under contention", () => {
           recovery === "recreated" ? [] : ["moved/original receipt", "moved/first successor", "moved/second successor"],
         );
       } finally {
-        getDb().exec("DROP TRIGGER IF EXISTS refuse_second");
+        getDb().exec("DROP TRIGGER IF EXISTS refuse_second; DROP TRIGGER IF EXISTS refuse_abandon");
         dispatcher.shutdownAll();
       }
     });
@@ -6708,6 +6986,26 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         writeFileSync(testFile, await Bun.file(import.meta.path).text());
         return testFile;
       };
+      const claimDir = mkdtempSync(join(import.meta.dir, "../../recovery-claim-"));
+      try {
+        const baseline = await historicalSuite(claimDir, "796a56e75d8f851b7146a8c2938a829ca71affb2");
+        for (const [filter, evidence] of [
+          ["B11 durable pause retry — insert — stable", "toHaveBeenCalledTimes"],
+          ["B11 durable pause retry — claim — reuse", "toHaveBeenCalledTimes"],
+          ["B11 client id after publication — prepared", "toEqual"],
+          ["COR-N10 rolls back a failed successor transfer — abandon", "toBeInstanceOf"],
+          ["COR-N10 rolls back a failed successor transfer — both", "toBeInstanceOf"],
+          ["SEC-N9 divergent restart copies through final ACK — pause", "toEqual"],
+          ["SEC-N9 divergent restart copies through final ACK — successor", "toEqual"],
+          ["COR-N3 retains the cohort on failed generator claim", "toBeTrue"],
+        ] as const) {
+          const label = "796a56e-" + filter;
+          check(claimDir, baseline, label, filter, evidence, false);
+          check(claimDir, import.meta.path, label, filter, "", true);
+        }
+      } finally {
+        rmSync(claimDir, { recursive: true, force: true });
+      }
       const transferDir = mkdtempSync(join(import.meta.dir, "../../recovery-transfer-"));
       try {
         const old = await historicalSuite(transferDir, "cbc971bf131fb37613da5c5ea0426abfedf789e7");
@@ -6847,6 +7145,62 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
     const generation =
       'if (starting && !ownsWaitingDebounce(receipt, name)) throw new Error("Debounce target changed");';
     const cases = [
+      [
+        "paused-retry",
+        "prompt-subscription",
+        "pending.retry();",
+        "",
+        "B11 durable pause retry — insert — stable",
+        "toHaveBeenCalledTimes",
+      ],
+      [
+        "paused-prepared",
+        "work-pause",
+        "active.has(atom.pendingId) ? handedOff !== false : !!atom.clientMessageId",
+        "!!atom.clientMessageId",
+        "B11 client id after publication — prepared",
+        "toEqual",
+      ],
+      [
+        "paused-frozen",
+        "work-pause",
+        "snapshot.sessionName !== session.name && isBoundToSessionName(atom.launchPrompt)",
+        "false",
+        "B11 client id after publication — prepared",
+        "toEqual",
+      ],
+      [
+        "successor-claim",
+        "work-pause",
+        "if (!dbTryClaimRestartHeldInput(receipt)) return true;",
+        "",
+        "SEC-N9 divergent restart copies through final ACK — successor",
+        "toEqual",
+      ],
+      [
+        "attempt-cleanup",
+        "session-launcher",
+        "options.deferAbandonment?.(attemptId);",
+        "throw error;",
+        "COR-N10 rolls back a failed successor transfer — abandon",
+        "toBeInstanceOf",
+      ],
+      [
+        "attempt-retry",
+        "session-dispatcher",
+        "this.pendingAbandonments.add(id)",
+        "undefined",
+        "COR-N10 rolls back a failed successor transfer — both",
+        "toEqual",
+      ],
+      [
+        "expiry-retry",
+        "session-dispatcher",
+        "this.unsettledExpiries.add(batch);",
+        "",
+        "COR-N3 retries a failed expiry claim",
+        "toEqual",
+      ],
       [
         "paused-wake",
         "work-pause",
@@ -7404,5 +7758,5 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       }
     }
     if (failures.length) throw new AggregateError(failures, "Recovery controls failed");
-  }, 390000);
+  }, 455000);
 }

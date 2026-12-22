@@ -8,7 +8,12 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { type ApprovalRequestType, openApprovalRequestTypesForCaller } from "../approval/store.js";
 import { DEFAULT_DELIVERY_BARRIER, type DeliveryBarrier } from "../delivery-barriers.js";
-import { dbGetContext, dbGetContextByKey, dbClaimRestartHeldInputs } from "../router/router-db.js";
+import {
+  dbGetContext,
+  dbGetContextByKey,
+  dbClaimRestartHeldInputs,
+  dbRestartHeldInputClaimed,
+} from "../router/router-db.js";
 import { recordRuntimeTraceEvent, type RuntimeTraceTurnStartResult } from "../session-trace/runtime-trace.js";
 import { dbHasActiveTaskForSession } from "../tasks/task-db.js";
 import { triggerAuthorityLendsOwner } from "../triggers/authority.js";
@@ -1263,11 +1268,23 @@ export async function* createRuntimeMessageGenerator({
     });
     return false;
   };
+  const settledElsewhere = (m: RuntimeUserMessage) =>
+    m.restartReceipt && !m.restartReceipt.committed && dbRestartHeldInputClaimed(m.restartReceipt);
   while (!session.done) {
-    session.pendingMessages = session.pendingMessages.filter(
-      (message) =>
-        isCurrentTaskDispatch(session.sessionKey, message.launchPrompt) && !holdPausedAtom(session.sessionKey, message),
-    );
+    const seen = new Set<string>();
+    session.pendingMessages = session.pendingMessages.filter((message) => {
+      if (
+        !isCurrentTaskDispatch(session.sessionKey, message.launchPrompt) ||
+        holdPausedAtom(session.sessionKey, message)
+      )
+        return false;
+      const receipt = message.restartReceipt;
+      if (!receipt || receipt.committed) return true;
+      const identity = JSON.stringify([receipt.epoch, receipt.key, receipt.id]);
+      if (seen.has(identity) || settledElsewhere(message)) return false;
+      seen.add(identity);
+      return true;
+    });
     // Prune before priority, task barriers and opening a thread in beforeTurnStart.
     if (session.pendingMessages.some((message) => message.launchPrompt?.[bootstrapBinding])) {
       session.pendingMessages = session.pendingMessages.filter(keepCurrentInput);
@@ -1550,6 +1567,7 @@ export async function* createRuntimeMessageGenerator({
         deliverable.filter(
           (message) =>
             !isCurrentTaskDispatch(session.sessionKey, message.launchPrompt) ||
+            settledElsewhere(message) ||
             holdPausedAtom(session.sessionKey, message),
         ),
       );
@@ -1601,6 +1619,21 @@ export async function* createRuntimeMessageGenerator({
       }
       session.pendingCapacityRetry = undefined;
       session.capacityRetrySnapshotSaved = false;
+      // A rollback proves the adapter never saw this turn. Let the existing
+      // preparation-failure path retain the entire cohort for another pull.
+      const claims = deliverable.flatMap((m) =>
+        m.restartReceipt && !m.restartReceipt.committed ? [m.restartReceipt] : [],
+      );
+      if (claims.length) {
+        try {
+          dbClaimRestartHeldInputs(claims);
+        } catch (error) {
+          session.durableTurnPreparationFailed = true;
+          settlePromptTransform(sessionName, promptTransform, "release", "restart claim failed");
+          throw error;
+        }
+        for (const claim of claims) claim.committed = true;
+      }
       settlePromptTransform(sessionName, promptTransform, "commit");
       // Not consumed here: the adapter can still fail before it sends the prompt. The host consumes it on the
       // provider's first event for this turn (`acknowledgeRuntimeRestartNotice`); a turn that fails to prepare,
@@ -1622,14 +1655,6 @@ export async function* createRuntimeMessageGenerator({
           thinking: session.currentThinking,
         },
       };
-      // Persist the whole restored cohort together, only at the adapter pull.
-      const claims = deliverable.flatMap((m) =>
-        m.restartReceipt && !m.restartReceipt.committed ? [m.restartReceipt] : [],
-      );
-      if (claims.length) {
-        dbClaimRestartHeldInputs(claims);
-        for (const claim of claims) claim.committed = true;
-      }
       // Nothing asynchronous may separate this receipt from the first adapter pull.
       for (const message of deliverable) {
         const binding = message.launchPrompt?.[bootstrapBinding];

@@ -6,7 +6,7 @@ import {
   dbListWorkSessionTree,
   dbGetDaemonRestartSessionSnapshot,
   dbGetDaemonRestartPendingMessages,
-  dbClaimRestartHeldInputs,
+  dbTryClaimRestartHeldInput,
 } from "../router/router-db.js";
 import { classifyTurnProvenance } from "./turn-provenance.js";
 import type { RuntimeUserMessage } from "./host-session.js";
@@ -259,10 +259,34 @@ export function holdPausedInput(
   if (wake && !wake.noticeOnly && wake.sessionKey === key) {
     // The publisher may already have marked the wake delivered before the
     // owner paused. Transfer the actual inputs before acknowledging the wake.
-    transferPausedRestartInputs(wake.restartEpoch, key);
+    try {
+      transferPausedRestartInputs(wake.restartEpoch, key);
+    } catch (cause) {
+      throw new PendingRestartTransfer(wake.restartEpoch, key, cause);
+    }
   }
   storeInput(key, prompt, pause.id, opts);
   return true;
+}
+
+// Publication is already marked in SQLite. The transport can expire before
+// space is available, so retain the transfer itself, never a new instruction.
+export class PendingRestartTransfer extends Error {
+  constructor(
+    readonly epoch: string,
+    readonly key: string,
+    cause: unknown,
+  ) {
+    super("Paused restart transfer awaiting storage", { cause });
+  }
+  retry(): void {
+    transferPausedRestartInputs(this.epoch, this.key);
+  }
+}
+
+function snapshotAttempted(atom: RuntimeUserMessage, active: Set<unknown>, handedOff: unknown): boolean {
+  // Preparation allocates the client id before provider handoff.
+  return active.has(atom.pendingId) ? handedOff !== false : !!atom.clientMessageId;
 }
 
 function transferPausedRestartInputs(epoch: string, key: string): void {
@@ -274,15 +298,13 @@ function transferPausedRestartInputs(epoch: string, key: string): void {
       .query("SELECT coalesce(name,session_key) AS name, created_at FROM sessions WHERE session_key=?")
       .get(key) as { name: string; created_at: number } | null;
     if (!session) return;
-    const claimed = snapshot.metadata?.claimedHeldInputs;
-    const seen = new Set(Array.isArray(claimed) ? claimed : []);
-    const claims = [];
+    const current = snapshot.metadata?.currentTurnPendingIds;
+    const active = new Set(Array.isArray(current) ? current : []);
     for (const raw of dbGetDaemonRestartPendingMessages(epoch, key)) {
       const atom = raw as RuntimeUserMessage;
       const id = atom?.pendingId;
       if (
         !id ||
-        seen.has(id) ||
         atom.credentialDeadline === undefined ||
         !atom.launchPrompt ||
         atom.restartTarget?.sessionKey !== key ||
@@ -291,11 +313,16 @@ function transferPausedRestartInputs(epoch: string, key: string): void {
       )
         continue;
       // A generator racing the pause competes for this same durable ID.
-      transferAtom(key, atom, !!atom.clientMessageId, "all", undefined, session.created_at);
-      claims.push({ epoch, key, id });
-      seen.add(id);
+      atom.restartReceipt = { epoch, key, id };
+      transferAtom(
+        key,
+        atom,
+        snapshotAttempted(atom, active, snapshot.metadata?.currentTurnHandedOff),
+        "all",
+        undefined,
+        atom.restartTarget.createdAt,
+      );
     }
-    if (claims.length) dbClaimRestartHeldInputs(claims);
   }).immediate();
 }
 
@@ -357,7 +384,11 @@ function storeInput(
 // A retry schedule represents the next logical attempt. The previous client id
 // only groups its inputs and is replaced by the generator at provider handoff.
 export function holdPausedAtom(key: string, atom: RuntimeUserMessage, attempted = false): boolean {
-  return transferAtom(key, atom, attempted, "blocked");
+  if (!atom.restartReceipt || atom.restartReceipt.committed) return transferAtom(key, atom, attempted, "blocked");
+  if (!blockingPause(key, atom.launchPrompt ?? { prompt: atom.message.content })) return false;
+  return getDb()
+    .transaction(() => transferAtom(key, atom, attempted, "blocked"))
+    .immediate();
 }
 
 function transferAtom(
@@ -371,6 +402,13 @@ function transferAtom(
   const prompt = atom.launchPrompt ?? { prompt: atom.message.content };
   const pause = blockingPause(key, prompt);
   if (!pause && mode === "blocked") return false;
+  // The in-memory envelope may have refreshed notes. Payload equality is
+  // insufficient to identify it. All three callers own a write transaction.
+  const receipt = atom.restartReceipt;
+  if (receipt && !receipt.committed) {
+    if (receipt.key !== key || receipt.id !== atom.pendingId) throw new RecoveryTargetChanged();
+    if (!dbTryClaimRestartHeldInput(receipt)) return true;
+  }
   const retry =
     atom.pendingId &&
     !atom.replay &&
@@ -427,16 +465,7 @@ export function reconcilePausedSnapshot(
         const atom = raw as RuntimeUserMessage;
         if (atom?.type !== "user" || atom.message?.role !== "user" || typeof atom.message.content !== "string")
           throw new Error("Invalid pending restart message");
-        // Preparation assigns a client id before handoff. Only an explicit pre-handoff marker
-        // on this cohort can disprove an attempt when that id is present.
-        const inCurrent = active.has(atom.pendingId);
-        transferAtom(
-          key,
-          atom,
-          inCurrent ? handedOff !== false : !!atom.clientMessageId,
-          "all",
-          JSON.stringify([epoch, index]),
-        );
+        transferAtom(key, atom, snapshotAttempted(atom, active, handedOff), "all", JSON.stringify([epoch, index]));
       }
       return true;
     })
