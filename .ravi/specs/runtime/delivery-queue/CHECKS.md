@@ -23,6 +23,7 @@
 ## Interrupt Safety
 
 - Check a pending restart receipt on the active input during preparation and on the first eligible successor before provider acknowledgement. Neither may supersede the active turn. Check selection after acknowledgement. Refuse the final active claim while a fresh interrupt is waiting, require both pending IDs in the stash, then read both bodies once in order and check the single claim.
+- Vary the active IDs and true, absent and false handoff states. Check the marker on prepared inputs only, exclude replay, yielded and committed inputs, and assert removal at the first successful adapter pull.
 
 - Slack DM X with default output Y MUST finish before Y's thread notification
   can run, including after tool completion and with an immediate barrier.

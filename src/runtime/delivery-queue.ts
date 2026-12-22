@@ -22,6 +22,7 @@ import { SESSION_CLONE_SEED_CONTEXT_KIND } from "../sessions/clone-seed-turn.js"
 import { logger } from "../utils/logger.js";
 import {
   getReplayablePendingRuntimeMessages,
+  markUnhandedAfterFailure,
   type RuntimeHostStreamingSession,
   type RuntimeMessageTarget,
   type RuntimeUserMessage,
@@ -1542,6 +1543,7 @@ export async function* createRuntimeMessageGenerator({
         }
       }
     } catch (error) {
+      markUnhandedAfterFailure(session, deliverable);
       endTurn();
       settlePromptTransform(sessionName, promptTransform, "release", "turn preparation failed");
       session.durableTurnPreparationFailed = true;

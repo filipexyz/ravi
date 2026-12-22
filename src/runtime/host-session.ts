@@ -368,6 +368,21 @@ export interface RuntimeMessageStashOptions {
   replaySilentTurn?: boolean;
 }
 
+// A client ID is allocated before the adapter can pull the turn. Capture the
+// exact group while its IDs still exist. A later stash may have no live turn.
+export function markUnhandedAfterFailure(
+  session: Pick<RuntimeHostStreamingSession, "currentTurnPendingIds" | "currentTurnHandedOff">,
+  messages: readonly RuntimeUserMessage[],
+): void {
+  const current = new Set(session.currentTurnPendingIds);
+  for (const atom of messages) {
+    if (!atom.launchPrompt || atom.replay || atom.yieldedRequest || atom.restartReceipt?.committed) continue;
+    const prepared = session.currentTurnHandedOff === false && atom.pendingId && current.has(atom.pendingId);
+    if (atom.clientMessageId && !prepared) continue;
+    atom.unhandedAfterFailure = true;
+  }
+}
+
 export function stashPendingRuntimeMessages(
   sessionName: string,
   session: RuntimeHostStreamingSession,

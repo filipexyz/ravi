@@ -5302,6 +5302,75 @@ describe("recovery admission under contention", () => {
     });
   }
 
+  it("SEC-N18 paused boot keeps the saved generation and rejects a foreign key", async () => {
+    const { markUnhandedAfterFailure } = await import("./host-session.js");
+    const { reconcilePausedSnapshot, drainReleasedWork } = await import("./work-pause.js");
+    const { created } = getDb()
+      .query("SELECT created_at AS created FROM sessions WHERE session_key=?")
+      .get(SESSION_KEY) as { created: number };
+    const prior = createQueuedRuntimeUserMessage(steeringPrompt("prior"));
+    prior.clientMessageId = "spent";
+    const old = createQueuedRuntimeUserMessage(steeringPrompt("old"));
+    old.clientMessageId = "prepared";
+    old.restartTarget = { sessionKey: SESSION_KEY, createdAt: created - 1 };
+    const foreign = createQueuedRuntimeUserMessage(steeringPrompt("foreign"));
+    foreign.restartTarget = { sessionKey: "different", createdAt: created };
+    const atoms = [prior, old, foreign];
+    markUnhandedAfterFailure({ currentTurnHandedOff: false, currentTurnPendingIds: [old.pendingId!] }, atoms);
+    const pause = applyWorkControl(SESSION_KEY, "owner", "hold", "!pause");
+    expect(reconcilePausedSnapshot("old-generation", SESSION_KEY, () => atoms, undefined, undefined)).toBeTrue();
+    const rows = getDb()
+      .query("SELECT state, session_created_at AS created FROM work_pause_inputs ORDER BY rowid")
+      .all();
+    expect(rows).toEqual([
+      { state: "recorded", created },
+      { state: "waiting", created: created - 1 },
+    ]);
+    expect(applyWorkControl(SESSION_KEY, "owner", "release", "!resume " + pause.id).resumed).toBeTrue();
+    const run = mock(async () => {});
+    await drainReleasedWork(run);
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it("SEC-N18 failed group evidence excludes prior attempts and ends at the first pull", async () => {
+    const { markUnhandedAfterFailure } = await import("./host-session.js");
+    const { snapshotAttempted } = await import("./work-pause.js");
+    const atom = (text: string) => createQueuedRuntimeUserMessage(steeringPrompt(text));
+    const prior = atom("prior");
+    prior.clientMessageId = "prior";
+    const prepared = atom("prepared");
+    prepared.clientMessageId = "prepared";
+    const replay = atom("replay");
+    replay.replay = true;
+    const yielded = atom("yielded");
+    yielded.yieldedRequest = "yielded";
+    const committed = atom("committed");
+    committed.restartReceipt = { epoch: "original", key: SESSION_KEY, id: committed.pendingId!, committed: true };
+    const group = [prior, prepared, replay, yielded, committed];
+    const currentTurnPendingIds = [prepared.pendingId!];
+    for (const currentTurnHandedOff of [true, undefined, false]) {
+      markUnhandedAfterFailure({ currentTurnPendingIds, currentTurnHandedOff }, group);
+      const marked = group.filter((m) => m.unhandedAfterFailure).map((m) => m.message.content);
+      expect("marked=" + marked.join(",")).toBe(currentTurnHandedOff === false ? "marked=prepared" : "marked=");
+    }
+    expect(snapshotAttempted(prior, false, false)).toBeTrue();
+    expect(snapshotAttempted(prepared, false, undefined)).toBeFalse();
+    expect(snapshotAttempted(prepared, true, true)).toBeTrue();
+    expect(snapshotAttempted(prepared, true, undefined)).toBeTrue();
+    expect(snapshotAttempted(prepared, true, false)).toBeFalse();
+    const session = existingConsumer([prepared]);
+    const input = createRuntimeMessageGenerator({ sessionName: "main", session, stashedMessages: new Map() });
+    try {
+      expect((await input.next()).done).toBeFalse();
+      expect(session.currentTurnPendingIds).toEqual(currentTurnPendingIds);
+      expect(prepared.unhandedAfterFailure).toBeUndefined();
+      expect(snapshotAttempted(prepared, false, undefined)).toBeTrue();
+    } finally {
+      session.onTurnComplete?.();
+      await input.return(undefined);
+    }
+  });
+
   for (const path of ["control", "host", "retry"]) {
     it(`SEC-N13 separates failed preparation from an unrelated client ID — ${path}`, () => {
       const dispatcher = dispatcherForRecovery();
@@ -5447,7 +5516,7 @@ describe("recovery admission under contention", () => {
         let { sub } = liveIntake(dispatcher);
         let secondId: string | undefined;
         let traceFailures = 0;
-        let savedSecond: RuntimeUserMessage | undefined;
+        let blockedTarget: RuntimeUserMessage["restartTarget"];
         const loop = spyOn(hostLoop, "runRuntimeEventLoop");
         const delivered: string[] = [];
         const release = mock(() => {});
@@ -5459,7 +5528,7 @@ describe("recovery admission under contention", () => {
         const firstClaims = late && order !== "fresh first" ? ids.slice(0, 1) : [];
         const owner = getDb()
           .query("SELECT session_key, created_at AS session_created_at FROM sessions WHERE session_key=?")
-          .get(SESSION_KEY);
+          .get(SESSION_KEY) as { session_key: string; session_created_at: number };
         const firstBody = order === "fresh first" ? "held-second" : "held-original";
         const markers = () => delivered.flatMap((body) => body.match(/held-original|held-second/g) ?? []);
         const pulls: string[][] = [];
@@ -5595,6 +5664,8 @@ describe("recovery admission under contention", () => {
               expect(dispatcher["failedSuccessorTransfers"].size).toBe(0);
               const stash = dispatcher.stashedMessages.get("moved")!;
               expect(stash.map((m) => m.pendingId)).toEqual([secondId!]);
+              const types = await import("./message-types.js");
+              blockedTarget = stash[0]!.launchPrompt?.[types.recoveryTarget];
               expect(!!stash[0]!.clientMessageId).toBe(phase === "second preparation");
               expect(traceFailures).toBe(traceFault ? 1 : 0);
               if (traceFault) {
@@ -5639,8 +5710,12 @@ describe("recovery admission under contention", () => {
                 SESSION_KEY,
               ) as RuntimeUserMessage[];
               expect(saved.map((m) => m.pendingId)).toEqual([secondId!]);
-              savedSecond = saved[0]!;
+              const savedSecond = saved[0]!;
               expect(savedSecond.unhandedAfterFailure).toBeTrue();
+              expect({
+                session_key: savedSecond.restartTarget?.sessionKey,
+                session_created_at: savedSecond.restartTarget?.createdAt,
+              }).toEqual(owner);
               expect(!!savedSecond.clientMessageId).toBe(phase === "second preparation");
               expect(snapshot.metadata?.currentTurnPendingIds ?? []).toEqual([]);
               const publish = mock(async () => {});
@@ -5690,6 +5765,7 @@ describe("recovery admission under contention", () => {
                 .map((row) => row.state)
                 .join(",")} bodies=${markers().join(",")}`;
               expect(result).toBe("B=waiting->accepted bodies=held-original,held-second");
+              expect(blockedTarget).toEqual({ sessionKey: owner.session_key, createdAt: owner.session_created_at });
               expect(dispatcher["capacityBlockedRestarts"].size).toBe(0);
               expect(dispatcher.pendingStartSessions.size).toBe(0);
             }
@@ -8751,6 +8827,18 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         writeFileSync(testFile, await Bun.file(import.meta.path).text());
         return testFile;
       };
+      const pressureDir = mkdtempSync(join(import.meta.dir, "../../recovery-pressure-"));
+      try {
+        const baseline = await historicalSuite(pressureDir, "fe507d4418eb65f9905f841f04cb3777e72749eb");
+        for (const phase of ["trace blocked", "boot prepared"]) {
+          const filter = `SEC-N18 occupied recovery slot — ${phase}`;
+          const label = "fe507d4-" + filter;
+          check(pressureDir, baseline, label, filter, 'Received: "B=recorded->recorded bodies=held-original"', false);
+          check(pressureDir, import.meta.path, label, filter, "", true);
+        }
+      } finally {
+        rmSync(pressureDir, { recursive: true, force: true });
+      }
       const successorDir = mkdtempSync(join(import.meta.dir, "../../recovery-successor-"));
       try {
         const baseline = await historicalSuite(successorDir, "1eef4aa54a6c85fc038538f6249c4077e184e190");
@@ -9002,8 +9090,72 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       'if (starting && !ownsWaitingDebounce(receipt, name)) throw new Error("Debounce target changed");';
     const cases = [
       [
+        "snapshot-generation",
+        "work-pause",
+        "atom.restartTarget?.createdAt,",
+        "undefined,",
+        "SEC-N18 paused boot keeps the saved generation",
+        "toEqual",
+      ],
+      [
+        "snapshot-key",
+        "work-pause",
+        "if (atom.restartTarget && atom.restartTarget.sessionKey !== key) continue;",
+        "",
+        "SEC-N18 paused boot keeps the saved generation",
+        "toEqual",
+      ],
+      [
+        "before-clear",
+        "delivery-queue",
+        "markUnhandedAfterFailure(session, deliverable);",
+        "",
+        "SEC-N18 occupied recovery slot — trace blocked",
+        'Received: "B=recorded->recorded bodies=held-original"',
+      ],
+      [
+        "snapshot-stash",
+        "work-pause",
+        "current ? handedOff !== false : stashedAttempted(atom)",
+        "current ? handedOff !== false : !!atom.clientMessageId",
+        "SEC-N18 occupied recovery slot — boot prepared",
+        'Received: "B=recorded->recorded bodies=held-original"',
+      ],
+      [
+        "clear-on-pull",
+        "delivery-queue",
+        "delete message.unhandedAfterFailure;",
+        "",
+        "SEC-N18 failed group evidence",
+        "toBeUndefined",
+      ],
+      [
+        "only-current",
+        "host-session",
+        " && atom.pendingId && current.has(atom.pendingId)",
+        "",
+        "SEC-N18 failed group evidence",
+        'Received: "marked=prior,prepared"',
+      ],
+      [
+        "explicit-handoff",
+        "host-session",
+        "session.currentTurnHandedOff === false && atom.pendingId",
+        "atom.pendingId",
+        "SEC-N18 failed group evidence",
+        'Received: "marked=prepared"',
+      ],
+      [
+        "attempt-fences",
+        "host-session",
+        " || atom.replay || atom.yieldedRequest || atom.restartReceipt?.committed",
+        "",
+        "SEC-N18 failed group evidence",
+        'Received: "marked=replay,yielded,committed"',
+      ],
+      [
         "prepared-attempt",
-        "session-dispatcher",
+        "work-pause",
         " && !message.unhandedAfterFailure",
         "",
         "SEC-N13 separates failed preparation from an unrelated client ID — control",
@@ -9228,7 +9380,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       [
         "paused-prepared",
         "work-pause",
-        "current ? handedOff !== false : !!atom.clientMessageId",
+        "current ? handedOff !== false : stashedAttempted(atom)",
         "!!atom.clientMessageId",
         "B11 client id after publication — prepared",
         "toEqual",
@@ -9943,15 +10095,17 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       const bridge =
         label === "epoch-spent"
           ? "bot"
-          : label === "restart-prepare-attempt"
-            ? "session-dispatcher"
-            : label === "paused-atomic"
-              ? "delivery-queue"
-              : source === "session-launcher" || (source === "credential-wait" && suite !== "credential-wait")
-                ? "session-dispatcher"
-                : source === "debounce-store" || source === "start-admission-resume" || source === "work-pause"
-                  ? "prompt-subscription"
-                  : undefined;
+          : label === "snapshot-stash"
+            ? "daemon-restart-resume"
+            : label === "restart-prepare-attempt" || label === "prepared-attempt"
+              ? "session-dispatcher"
+              : label === "paused-atomic"
+                ? "delivery-queue"
+                : source === "session-launcher" || (source === "credential-wait" && suite !== "credential-wait")
+                  ? "session-dispatcher"
+                  : source === "debounce-store" || source === "start-admission-resume" || source === "work-pause"
+                    ? "prompt-subscription"
+                    : undefined;
       // Mirror just the path under test outside src. All other imports point at the
       // same real modules so spies, error identities and fixture state stay shared.
       const dir = mkdtempSync(join(import.meta.dir, "../../recovery-probe-"));

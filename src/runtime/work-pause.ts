@@ -284,9 +284,14 @@ export class PendingRestartTransfer extends Error {
   }
 }
 
+// A blocked restart can reach a planned snapshot without a live host. Use
+// the same per-input evidence there as in the in-memory pause transfer.
+export function stashedAttempted(message: RuntimeUserMessage): boolean {
+  return !!message.clientMessageId && !message.unhandedAfterFailure;
+}
+
 export function snapshotAttempted(atom: RuntimeUserMessage, current: boolean, handedOff: unknown): boolean {
-  // Preparation allocates the client id before provider handoff.
-  return current ? handedOff !== false : !!atom.clientMessageId;
+  return current ? handedOff !== false : stashedAttempted(atom);
 }
 
 function transferPausedRestartInputs(epoch: string, key: string): void {
@@ -469,12 +474,16 @@ export function reconcilePausedSnapshot(
         const atom = raw as RuntimeUserMessage;
         if (atom?.type !== "user" || atom.message?.role !== "user" || typeof atom.message.content !== "string")
           throw new Error("Invalid pending restart message");
+        // JSON omits the host-only target symbol. A replacement session must
+        // never inherit a prepared input when the pause is reconciled at boot.
+        if (atom.restartTarget && atom.restartTarget.sessionKey !== key) continue;
         transferAtom(
           key,
           atom,
           snapshotAttempted(atom, active.has(atom.pendingId), handedOff),
           "all",
           JSON.stringify([epoch, index]),
+          atom.restartTarget?.createdAt,
         );
       }
       return true;

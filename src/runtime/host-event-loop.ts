@@ -127,6 +127,7 @@ import {
   isProviderEndedAfterCompletedTools,
   runtimeTurnAttemptTerminalEventType,
   shutdownRuntimeStreamingSession,
+  markUnhandedAfterFailure,
   stashCurrentTurnRuntimeMessages,
   stashPendingRuntimeMessages,
   type RuntimeHostStreamingSession,
@@ -2756,13 +2757,11 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
         if (stashOwnedPendingMessages({ crashRecovery })) {
           // A previous pull may have spent the last restart receipt. Carry
           // proof for the remaining inputs, even if a client ID was prepared.
-          const current = new Set(streaming.currentTurnPendingIds);
-          for (const atom of stashedMessages.get(sessionName) ?? []) {
+          const stash = stashedMessages.get(sessionName) ?? [];
+          markUnhandedAfterFailure(streaming, stash);
+          for (const atom of stash) {
             const prompt = atom.launchPrompt;
-            if (!prompt || atom.replay || atom.yieldedRequest || atom.restartReceipt?.committed) continue;
-            const prepared = streaming.currentTurnHandedOff === false && atom.pendingId && current.has(atom.pendingId);
-            if (atom.clientMessageId && !prepared) continue;
-            atom.unhandedAfterFailure = true;
+            if (!prompt || !atom.unhandedAfterFailure) continue;
             atom.launchPrompt = {
               ...prompt,
               [recoveryTarget]: prompt[recoveryTarget] ?? {

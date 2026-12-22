@@ -52,6 +52,7 @@ import {
   holdPausedInput,
   holdPausedAtom,
   snapshotAttempted,
+  stashedAttempted,
   sessionKeyForWork,
   isWorkPaused,
 } from "./work-pause.js";
@@ -5799,12 +5800,6 @@ function inferTaskIdFromDedicatedTaskSessionName(sessionName: string): string | 
   if (workIndex <= 0) return null;
   const taskId = sessionName.slice(0, workIndex);
   return taskId.startsWith("task-") ? taskId : null;
-}
-
-// Only the failed pre-handoff cohort disproves an ordinary prepared ID.
-// transferAtom checks the original snapshot decision for pending restart receipts.
-function stashedAttempted(message: RuntimeUserMessage): boolean {
-  return !!message.clientMessageId && !message.unhandedAfterFailure;
 }
 
 function cloneRuntimeUserMessage(message: RuntimeUserMessage): RuntimeUserMessage {
