@@ -207,6 +207,7 @@ import {
   THREAD_WAIT_CONFLICT_EVENT_PREFIX,
 } from "../../threads/wait.js";
 import { reconcileThreadWaitRule } from "../../threads/wait-reconcile.js";
+import { reconcileThreadWaitBlocked } from "../../threads/wait-blocked.js";
 import { threadCardStateKey } from "../../threads/card-state.js";
 import {
   decideThreadAutoClose,
@@ -777,6 +778,12 @@ async function reconcileThreadTurnHealth(dependencies: SlackThreadLifecycleDepen
       } catch (error) {
         failures++;
         log.warn("Failed to reconcile Slack thread wait rule", { requestId, error: errorMessage(error) });
+      }
+      try {
+        await reconcileThreadBlockedWait(record, now, dependencies);
+      } catch (error) {
+        failures++;
+        log.warn("Failed to reconcile Slack thread blocked-wait rule", { requestId, error: errorMessage(error) });
       }
       const health = getThreadTurnHealth(requestId)!;
       if (health.state !== "attention" || !health.turnId || !record.childSessionKey || !record.providerThreadId)
@@ -1416,6 +1423,96 @@ async function reconcileThreadWait(
       },
     },
     budget,
+  );
+}
+
+/**
+ * The wait the thread can no longer move because its latest turn failed: the parent is reminded, never the
+ * thread woken (src/threads/wait-blocked.ts). Its own rule, run after the wait rule in its own try: a wait
+ * notice that cannot be published (the settled-CI notice of a turn whose authority is gone fails on every tick)
+ * must not hide the thread's failure. Uses no part of the follow-up budget.
+ */
+async function reconcileThreadBlockedWait(
+  record: SlackThreadLifecycleRecord,
+  now: number,
+  dependencies: SlackThreadLifecycleDependencies,
+): Promise<void> {
+  if (!record.childSessionKey || !record.providerThreadId) return;
+  if (isChildRunSurfaceRef(record.requestId)) return;
+  const childSessionKey = record.childSessionKey;
+  const providerThreadId = record.providerThreadId;
+  const turn = record.status === "open" ? getLatestSessionTurn(childSessionKey) : null;
+  const parent = () => {
+    const found = getSession(record.parentSessionKey);
+    if (!found) throw new Error(`Slack thread parent session not found: ${record.parentSessionKey}`);
+    return found;
+  };
+  await reconcileThreadWaitBlocked(
+    {
+      requestId: record.requestId,
+      open: record.status === "open",
+      childSessionKey,
+      childSessionName: record.childSessionName,
+      turn,
+      health: getThreadTurnHealth(record.requestId),
+      queuedPrompt: threadHasQueuedPrompt(childSessionKey, turn?.startedAt ?? null, now),
+    },
+    {
+      now,
+      informParent: async ({ eventId, headline, wait, turnId, notices }) => {
+        const to = parent();
+        let callerContextId: string;
+        try {
+          callerContextId = observedTurnCallerContextId(childSessionKey, turnId);
+        } catch (error) {
+          if (!(error instanceof ThreadAttentionAuthorityUnavailableError)) throw error;
+          // The failed turn's evidence is gone and does not come back: settle it, never retry it every tick.
+          log.warn(
+            "Slack thread blocked-wait reminder settled without publishing: the turn's authority is unavailable",
+            {
+              requestId: record.requestId,
+              turnId: error.turnId,
+              code: error.code,
+              gap: error.gap,
+              nextStep: error.nextStep,
+            },
+          );
+          return "unavailable";
+        }
+        const lastMessage = readThreadTurnReplyPreview(turnId) ?? "(nenhum texto de resposta registrado)";
+        await publishChannelSessionPrompt(
+          {
+            sessionName: to.name ?? to.sessionKey,
+            action: "session.return",
+            principal: resolveChannelLifecyclePrincipal("session.return", childSessionKey),
+            callerContextId,
+            payload: {
+              prompt: buildSlackThreadParentNotice(record, headline, "Última mensagem da thread", lastMessage),
+              source: buildSlackThreadParentSource(record, providerThreadId),
+              deliveryBarrier: "after_response",
+              deliveryBarrierSource: "default",
+              _suppressFailureNotice: true,
+              _slackThreadLifecycle: {
+                eventId,
+                eventType: "thread.wait_blocked",
+                requestId: record.requestId,
+                parentSessionKey: record.parentSessionKey,
+                childSessionKey,
+                childSessionName: record.childSessionName,
+                providerThreadId,
+                turnId,
+                waitKind: wait.kind,
+                waitRef: wait.ref,
+                notices,
+              },
+            },
+            options: { messageId: eventId },
+          },
+          dependencies.publishPrompt,
+        );
+        return "sent";
+      },
+    },
   );
 }
 

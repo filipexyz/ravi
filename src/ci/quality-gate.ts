@@ -184,6 +184,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     // Waiting thread rule: the wait is visible, has a deadline per kind and is rechecked; 3 rechecks without progress tell the parent.
     "src/channels/slack/thread-stall.test.ts",
     "src/channels/slack/thread-wait.test.ts",
+    // A wait whose thread's latest turn failed: the parent is reminded on a bounded, persisted schedule; nothing is woken.
+    "src/channels/slack/thread-wait-blocked.test.ts",
     // Automation runs shown as Slack threads: the run's own launch at materialization, never the bootstrap.
     "src/channels/slack/automation-surface.test.ts",
     // Parent-owned thread runtime options: lifecycle authorization, validation and atomic configuration.

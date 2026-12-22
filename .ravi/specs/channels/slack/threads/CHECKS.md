@@ -367,3 +367,4 @@ bun run build
 ## Quota attention receipts
 
 In `thread-lifecycle.test.ts`, publish a no-signal occurrence without consumer admission, then fail and hold that same turn. Reconciliation MUST retry the identical frozen envelope, preserve a false quota receipt and admit it only once. Without a prior occurrence, the held notice must carry the reset and mark the episode notified. A restart decision in progress consumes no claim during grace.
+- `src/channels/slack/thread-wait-blocked.test.ts` checks that a thread whose latest turn stays failed while it waits gets bounded `thread.wait_blocked` reminders on the observed-turn authority, without touching the failed-turn receipt of `slack_thread_turn_health`.

@@ -1843,3 +1843,43 @@ describe("fatia 2: CodeRabbit and correctness review of 8f5dee6", () => {
     expect(pathAt).toContain("fonte https://example.com/@org/repo");
   });
 });
+
+describe("sessions threads: a wait whose thread's latest turn failed", () => {
+  const base = threads.threads[0]!;
+  const blocked = {
+    ...threads,
+    threads: [
+      {
+        ...base,
+        turnHealth: { turnId: "turn_f", state: "attention", reason: "failed", since: NOW - 4 * 60_000 },
+        wait: {
+          kind: "ci",
+          ref: "filipexyz/ravi#1500",
+          since: NOW - 10 * 60_000,
+          deadlineAt: NOW,
+          parentInformed: true,
+        },
+      },
+    ],
+  };
+
+  it('says the wait is BLOCKED, so "pai avisado" is not read as the thread being alive', () => {
+    const text = render("sessions threads", blocked);
+    expect(text).toContain("turno attention (failed)");
+    expect(text).toContain("(pai avisado) · BLOQUEADA: o último turno da thread falhou");
+  });
+
+  it("does not mark a wait whose latest turn did not fail", () => {
+    for (const turnHealth of [
+      { turnId: "t", state: "running", reason: null, since: NOW },
+      { turnId: "t", state: "attention", reason: "no_signal", since: NOW },
+      { turnId: "t", state: "interrupted", reason: null, since: NOW },
+    ]) {
+      const text = render("sessions threads", { ...blocked, threads: [{ ...blocked.threads[0]!, turnHealth }] });
+      expect(text).not.toContain("BLOQUEADA");
+    }
+    // A failed turn with no wait is not a blocked wait either.
+    const noWait = render("sessions threads", { ...blocked, threads: [{ ...blocked.threads[0]!, wait: null }] });
+    expect(noWait).not.toContain("BLOQUEADA");
+  });
+});

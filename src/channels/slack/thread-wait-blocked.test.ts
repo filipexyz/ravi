@@ -1,0 +1,338 @@
+import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
+import { answerDecisionRecord, askDecisionRecord, listDecisions } from "../../decisions/store.js";
+import type { PrCiState } from "../../hooks/gh-pr-ci-state.js";
+import { closeRouterDb, getDb } from "../../router/router-db.js";
+import { closeSessionStore, getOrCreateSession } from "../../router/sessions.js";
+import { createRuntimeContext } from "../../runtime/context-registry.js";
+import { applyWorkControl } from "../../runtime/work-pause.js";
+import { recordTerminalTurnTrace } from "../../session-trace/runtime-trace.js";
+import { recordSessionEvent, upsertSessionTurn } from "../../session-trace/session-trace-db.js";
+import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
+import { dbCreateTrigger } from "../../triggers/triggers-db.js";
+import { getThreadWaitBlocked } from "../../threads/wait-blocked.js";
+import { getSlackThreadLifecycle, registerInboundSlackThread } from "./thread-lifecycle-store.js";
+import { reconcileSlackThreadLifecycle } from "./thread-lifecycle.js";
+import { markThreadParentReturn } from "./thread-parent-return.js";
+import { getThreadTurnHealth } from "./thread-turn-health-store.js";
+
+/**
+ * 22/12: the thread of #1500 followed CI, its turns died on an exhausted model quota (16/12), the parent was told
+ * about each failed turn once and about the CI wait as settled ("pai avisado"). Nothing said again that the thread
+ * itself was stopped, for 5 days. These tests run the real gateway reconciliation on that shape.
+ */
+const H = 3_600_000;
+const CI_MS = 15 * 60_000;
+const GREEN: PrCiState = { pr: "open", headSha: "ceea6723139160fea91a2d0b594a1f13fcbb1b20", checks: "success" };
+
+describe("a wait whose thread's latest turn failed (through the gateway reconciliation)", () => {
+  let stateDir: string | null = null;
+  const parentKey = "blocked-parent";
+  const childKey = "blocked-parent:thread:1713000000.000500";
+  const childName = "blocked-child";
+  const requestId = "blocked-thread";
+  let now: number;
+  /** The first tick: past the CI wait's deadline, where the wait rule tells the parent the CI settled. */
+  let T0: number;
+  let publishPrompt: ReturnType<typeof mock>;
+
+  beforeEach(async () => {
+    stateDir = await createIsolatedRaviState("ravi-thread-blocked-");
+    now = Date.now();
+    T0 = now + CI_MS + 60_000;
+    getOrCreateSession(parentKey, "main", "/tmp/ravi", { name: parentKey });
+    getOrCreateSession(childKey, "main", "/tmp/ravi", { name: childName });
+    registerInboundSlackThread({
+      requestId,
+      parentSessionKey: parentKey,
+      parentSessionName: parentKey,
+      childSessionKey: childKey,
+      childSessionName: childName,
+      accountId: "test-slack",
+      instanceId: "test-slack",
+      platformChatId: "C_TEST",
+      threadCanonicalChatId: "chat-thread-blocked",
+      providerThreadId: "1713000000.000500",
+      seenAt: now - 200 * H,
+    });
+    publishPrompt = mock(async () => {});
+  });
+  afterEach(async () => {
+    closeSessionStore();
+    await cleanupIsolatedRaviState(stateDir);
+    stateDir = null;
+  });
+
+  function seedTurn(turnId: string, startedAt: number, completedAt: number, status: "complete" | "failed") {
+    upsertSessionTurn({
+      turnId,
+      sessionKey: childKey,
+      sessionName: childName,
+      runId: `run-${turnId}`,
+      provider: "codex",
+      status: "running",
+      startedAt,
+      updatedAt: startedAt,
+    });
+    const context = createRuntimeContext({
+      kind: "turn-runtime",
+      agentId: "main",
+      sessionKey: childKey,
+      sessionName: childName,
+      capabilities: [],
+      metadata: { actorAuthorizationMode: "invoke-only" },
+    });
+    recordSessionEvent({
+      sessionKey: childKey,
+      sessionName: childName,
+      turnId,
+      eventType: "adapter.request",
+      eventGroup: "runtime",
+      timestamp: startedAt,
+      payloadJson: { context_id: context.contextId, provider: "codex", turn_provenance: { origin: "agent" } },
+    });
+    if (status === "complete")
+      recordSessionEvent({
+        sessionKey: childKey,
+        sessionName: childName,
+        turnId,
+        eventType: "response.emitted",
+        eventGroup: "response",
+        timestamp: completedAt - 1,
+        payloadJson: { textLen: 12, mediaCount: 0, hasError: false, responsePhase: "final_answer" },
+        preview: "Aguardo o CI.",
+      });
+    recordTerminalTurnTrace({
+      sessionKey: childKey,
+      sessionName: childName,
+      turnId,
+      status,
+      eventType: status === "complete" ? "turn.complete" : "turn.failed",
+      outputState: status === "complete" ? "final" : undefined,
+      completedAt,
+      ...(status === "failed" ? { error: "You've hit your usage limit." } : {}),
+    });
+    // It reported, so the return rule has nothing to ask.
+    markThreadParentReturn(requestId, completedAt - 2);
+  }
+
+  function armCiFollow() {
+    dbCreateTrigger({
+      name: "gh-follow:filipexyz/ravi#1500",
+      topic: "ravi.watch.github.>",
+      message: "follow",
+      replySession: childName,
+    });
+  }
+
+  async function tick(at: number, state: PrCiState | null = GREEN, expectFailures = 0) {
+    const result = await reconcileSlackThreadLifecycle({
+      publishPrompt,
+      publishEvent: mock(async () => {}),
+      now: () => at,
+      probeCiWait: mock(async () => state),
+    });
+    expect(result.failures).toBe(expectFailures);
+  }
+
+  function events(): string[] {
+    return publishPrompt.mock.calls.map(
+      ([, payload]) =>
+        (payload as { _slackThreadLifecycle?: { eventType?: string } })._slackThreadLifecycle?.eventType ?? "",
+    );
+  }
+
+  function blockedCalls() {
+    return publishPrompt.mock.calls.filter(
+      ([, payload]) =>
+        (payload as { _slackThreadLifecycle?: { eventType?: string } })._slackThreadLifecycle?.eventType ===
+        "thread.wait_blocked",
+    );
+  }
+
+  /** The incident: a turn failed `failedAgoH` hours before the first tick, on a thread following CI. */
+  async function incident(failedAgoH: number) {
+    const failedAt = T0 - failedAgoH * H;
+    seedTurn("t-failed", failedAt - 5_000, failedAt, "failed");
+    armCiFollow();
+    return failedAt;
+  }
+
+  it("tells the parent that the wait cannot move, once, with the cause and the next step", async () => {
+    await incident(100);
+    // The wait rule tells the parent the CI settled (the "pai avisado" of the incident), then observes the failure.
+    await tick(T0);
+    expect(getThreadTurnHealth(requestId)).toMatchObject({ state: "attention", reason: "failed" });
+    expect(events()).toContain("thread.wait_resolved");
+    const blocked = blockedCalls();
+    expect(blocked).toHaveLength(1);
+    const [target, payload] = blocked[0]!;
+    expect(target).toBe(parentKey);
+    const prompt = (payload as { prompt: string }).prompt;
+    expect(prompt).toContain("o último turno da thread falhou");
+    expect(prompt).toContain("Lembrete 1 de 4");
+    expect(prompt).toContain(`ravi sessions trace ${childName} --explain`);
+    expect(prompt).toContain(`ravi sessions thread-send ${childName}`);
+    expect(prompt).not.toContain("You've hit your usage limit");
+    expect(
+      (payload as { _slackThreadLifecycle: { waitKind: string; turnId: string } })._slackThreadLifecycle,
+    ).toMatchObject({ waitKind: "ci", turnId: "t-failed" });
+  });
+
+  it("is told once per tick however often it is reconciled, and survives a restart of the reconciler", async () => {
+    await incident(100);
+    await tick(T0);
+    await tick(T0 + 30_000);
+    await tick(T0 + 60_000);
+    expect(blockedCalls()).toHaveLength(1);
+    // A restart is a reconciler with no memory: the record is the database's.
+    expect(getThreadWaitBlocked(requestId)).toMatchObject({ turnId: "t-failed", notices: 1 });
+    publishPrompt.mockClear();
+    await tick(T0 + 2 * H);
+    expect(blockedCalls()).toHaveLength(0);
+  });
+
+  it("a real restart (database closed and reopened) neither repeats the reminder nor loses its count", async () => {
+    await incident(100);
+    await tick(T0);
+    expect(blockedCalls()).toHaveLength(1);
+    closeRouterDb();
+    closeSessionStore();
+    publishPrompt.mockClear();
+    await tick(T0 + 30_000);
+    await tick(T0 + 2 * H);
+    expect(blockedCalls()).toHaveLength(0);
+    expect(getThreadWaitBlocked(requestId)).toMatchObject({ turnId: "t-failed", notices: 1 });
+    // The schedule goes on from the persisted count: the second reminder is the 12 h one.
+    await tick(T0 + 12 * H);
+    expect(blockedCalls()).toHaveLength(1);
+    expect((blockedCalls()[0]![1] as { prompt: string }).prompt).toContain("Lembrete 2 de 4");
+  });
+
+  it("is reminded on the doubling schedule and then stays quiet until the thread or the wait changes", async () => {
+    await incident(100);
+    await tick(T0);
+    expect(blockedCalls()).toHaveLength(1);
+    await tick(T0 + 12 * H - 1_000);
+    expect(blockedCalls()).toHaveLength(1);
+    await tick(T0 + 12 * H);
+    expect(blockedCalls()).toHaveLength(2);
+    await tick(T0 + 12 * H + 24 * H);
+    expect(blockedCalls()).toHaveLength(3);
+    await tick(T0 + 12 * H + 24 * H + 48 * H);
+    expect(blockedCalls()).toHaveLength(4);
+    expect((blockedCalls()[3]![1] as { prompt: string }).prompt).toContain("último");
+    await tick(T0 + 1_000 * H);
+    expect(blockedCalls()).toHaveLength(4);
+    // Event ids are one per reminder: a replay of a delivery is the same message, never a second one.
+    const ids = blockedCalls().map(([, , options]) => (options as { messageId: string }).messageId);
+    expect(new Set(ids).size).toBe(4);
+  });
+
+  it("an upgrade over a wait already told is one reminder, not a burst", async () => {
+    // A thread failed 5 days ago and its wait was told long before this rule existed (no record of ours).
+    await incident(120);
+    // A database from before this release has no such table: opening it creates it, empty.
+    getDb().exec("DROP TABLE slack_thread_wait_blocked");
+    closeRouterDb();
+    closeSessionStore();
+    expect(getThreadWaitBlocked(requestId)).toBeNull();
+    for (let i = 0; i < 5; i++) await tick(T0 + i * 30_000);
+    expect(blockedCalls()).toHaveLength(1);
+  });
+
+  it("retries a reminder that could not be published with the same event id, and tells it once", async () => {
+    await incident(100);
+    let fail = true;
+    publishPrompt.mockImplementation(async (_target: unknown, payload: unknown) => {
+      const type = (payload as { _slackThreadLifecycle?: { eventType?: string } })._slackThreadLifecycle?.eventType;
+      if (type === "thread.wait_blocked" && fail) throw new Error("transport down");
+    });
+    const result = await reconcileSlackThreadLifecycle({
+      publishPrompt,
+      publishEvent: mock(async () => {}),
+      now: () => T0,
+      probeCiWait: mock(async () => GREEN),
+    });
+    expect(result.failures).toBeGreaterThan(0);
+    expect(getThreadWaitBlocked(requestId)).toBeNull();
+    fail = false;
+    await tick(T0 + 30_000);
+    const ids = blockedCalls().map(([, , options]) => (options as { messageId: string }).messageId);
+    expect(ids).toHaveLength(2);
+    expect(ids[0]).toBe(ids[1]!);
+    publishPrompt.mockClear();
+    await tick(T0 + 60_000);
+    expect(blockedCalls()).toHaveLength(0);
+  });
+
+  it("says nothing before the failed-turn notice had time, nor when a newer turn replaced the failure", async () => {
+    await incident(1);
+    await tick(T0);
+    expect(blockedCalls()).toHaveLength(0);
+    // The thread ran again: no failure blocks the wait any more.
+    seedTurn("t-ok", T0 + 1_000, T0 + 2_000, "complete");
+    await tick(T0 + 100 * H);
+    expect(blockedCalls()).toHaveLength(0);
+  });
+
+  it("a thread stopped by a failure is only told about: not woken, no decision answered, no nudge", async () => {
+    await incident(100);
+    const origin = {
+      type: "thread" as const,
+      id: requestId,
+      chatId: "chat-thread-blocked",
+      sessionKey: childKey,
+    };
+    const { decision } = askDecisionRecord(origin, {
+      key: "k",
+      ask: "Qual caminho?\nOpções:\n- a\n- b\nRecomendação: a",
+    });
+    await tick(T0);
+    await tick(T0 + 13 * H);
+    const toThread = publishPrompt.mock.calls.filter(([target]) => target === childName || target === childKey);
+    expect(toThread).toHaveLength(0);
+    expect(events().filter((type) => type === "thread.wait_recheck" || type === "thread.stalled")).toEqual([]);
+    const open = listDecisions(origin, true).filter((entry) => entry.id === decision.id);
+    expect(open).toHaveLength(1);
+    expect(open[0]!.status).toBe("open");
+    expect(blockedCalls().length).toBeGreaterThan(0);
+    expect(typeof answerDecisionRecord).toBe("function");
+  });
+
+  it("a paused thread is left alone", async () => {
+    await incident(100);
+    applyWorkControl(parentKey, "owner", "stop", "!pause all");
+    await tick(T0);
+    expect(blockedCalls()).toHaveLength(0);
+    expect(getThreadWaitBlocked(requestId)).toBeNull();
+  });
+
+  it("a prompt waiting for the thread's runtime means it is about to run, not stopped", async () => {
+    const failedAt = await incident(100);
+    recordSessionEvent({
+      sessionKey: childKey,
+      sessionName: childName,
+      turnId: null,
+      eventType: "prompt.published",
+      eventGroup: "runtime",
+      timestamp: T0 - 60_000,
+      payloadJson: { messageId: "queued" },
+    });
+    expect(failedAt).toBeLessThan(T0);
+    await tick(T0);
+    expect(blockedCalls()).toHaveLength(0);
+  });
+
+  it("a failed turn whose authority evidence is gone settles without publishing, once", async () => {
+    await incident(100);
+    getDb().prepare("DELETE FROM session_events WHERE turn_id = 't-failed' AND event_type = 'adapter.request'").run();
+    // The failed-turn notice settles for the same reason, and the settled-CI notice of the wait rule (an older
+    // behaviour, not this rule's) fails on it too: two failures. The reminder is neither of them, and must not
+    // retry every tick.
+    await tick(T0, GREEN, 2);
+    expect(blockedCalls()).toHaveLength(0);
+    expect(getThreadWaitBlocked(requestId)).toMatchObject({ notices: 4 });
+    const state = getSlackThreadLifecycle(requestId)!;
+    expect(state.status).toBe("open");
+  });
+});

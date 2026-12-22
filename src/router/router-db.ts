@@ -2266,6 +2266,17 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
       updated_at INTEGER NOT NULL
     );
 
+    -- One episode per thread: the failed turn that blocks a wait, and how many reminders the parent got for it.
+    -- Additive and unfenced (a derived reminder record, like slack_thread_wait_watch); no row means none told.
+    CREATE TABLE IF NOT EXISTS slack_thread_wait_blocked (
+      request_id TEXT PRIMARY KEY REFERENCES slack_thread_lifecycle(request_id) ON DELETE CASCADE,
+      turn_id TEXT NOT NULL,
+      wait_key TEXT NOT NULL,
+      notices INTEGER NOT NULL DEFAULT 0 CHECK(notices >= 0),
+      notified_at INTEGER,
+      updated_at INTEGER NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS runtime_turn_progress (
       attempt_id TEXT PRIMARY KEY,
       turn_id TEXT NOT NULL,

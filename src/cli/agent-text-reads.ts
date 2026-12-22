@@ -204,6 +204,11 @@ function queueOf(queue: unknown, waitShown: boolean, now: number): string | null
   return `[fila: ${parts.join("; ")}]`;
 }
 
+/** An open wait whose thread's latest turn failed: the wait cannot move by itself (src/threads/wait-blocked.ts). */
+function blockedByFailedTurn(thread: Rec): boolean {
+  return isRec(thread.turnHealth) && thread.turnHealth.state === "attention" && thread.turnHealth.reason === "failed";
+}
+
 function threadLines(threads: Rec[]): string[] {
   const now = Date.now();
   const lines: string[] = [];
@@ -231,7 +236,7 @@ function threadLines(threads: Rec[]): string[] {
       const wait = thread.wait;
       const since = minutesSince(wait.since, now);
       parts.push(
-        `espera ${tok(wait.kind, 30)}${str(wait.ref) ? ` ${q(wait.ref, 80)}` : ""}${since ? ` ${since}` : ""}${utcDateTime(wait.deadlineAt) ? ` · prazo ${utcDateTime(wait.deadlineAt)}` : ""}${wait.parentInformed === true ? " (pai avisado)" : ""}`,
+        `espera ${tok(wait.kind, 30)}${str(wait.ref) ? ` ${q(wait.ref, 80)}` : ""}${since ? ` ${since}` : ""}${utcDateTime(wait.deadlineAt) ? ` · prazo ${utcDateTime(wait.deadlineAt)}` : ""}${wait.parentInformed === true ? " (pai avisado)" : ""}${blockedByFailedTurn(thread) ? ' · BLOQUEADA: o último turno da thread falhou, nada a acordará ("pai avisado" fala da espera, não da thread)' : ""}`,
       );
     }
     const decisions = count(thread.openDecisionCount);
