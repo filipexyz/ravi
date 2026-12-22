@@ -67,7 +67,7 @@ jobs:
           echo "$files"
           common='^(\.github/workflows/ci\.yml|package\.json|bun\.lock|tsconfig[^/]*\.json)$'
           match() { if echo "$files" | grep -Eq "$1|$common"; then echo true; else echo false; fi; }
-          launcher='^(src/daemon-stdin|src/cli/(operator-runtime|env-file)|src/utils/(account-home|paths)|src/managed-runtime|src/pm2|src/runtime-process-identity|src/db/state-boundary|src/threads/schema-fence|src/test/retained-|scripts/(supervise-tests|check-test-supervisor)\.py|scripts/test-(retained-preload|direct-interrupted-retention))'
+          launcher='^(src/daemon-stdin|src/cli/(operator-runtime|env-file)|src/utils/(account-home|paths)|src/managed-runtime|src/pm2|src/runtime-process-identity|src/db/state-boundary|src/threads/schema-fence|src/test/(retained-|isolated-pm2)|scripts/(supervise-tests|check-test-supervisor)\.py|scripts/test-(retained-preload|direct-interrupted-retention))'
           preload='^(src/daemon-stdin|src/cli/(operator-runtime|env-file)|src/utils/(account-home|paths)|src/managed-runtime|src/pm2|src/runtime-process-identity|src/db/state-boundary|src/threads/schema-fence|src/test/|scripts/test-(retained-preload|direct-interrupted-retention))'
           # Documentation only: EVERY changed file is a markdown file in one of these places, and nothing else. A single
           # file outside the list (code, JSON, a workflow, the lockfile, a script, a fixture) runs every job as before.
