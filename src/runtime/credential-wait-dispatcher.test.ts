@@ -11368,7 +11368,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         "session-dispatcher",
         "\n          ? this.readyForTransfer(sessionName, daemonRestartMessages)",
         " ? daemonRestartMessages",
-        "live restore at planning deadline — planned — offset 0 ms",
+        "live restore at planning deadline — planned — offset 300000 ms",
         "toEqual",
       ],
       [
@@ -11376,7 +11376,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         "session-dispatcher",
         "\n      ? this.readyForTransfer(sessionName, daemonRestartMessages)",
         " ? daemonRestartMessages",
-        "live restore at planning deadline — deferred — offset 0 ms",
+        "live restore at planning deadline — deferred — offset 300000 ms",
         "toEqual",
       ],
       [
