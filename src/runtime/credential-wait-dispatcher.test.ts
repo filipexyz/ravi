@@ -7333,10 +7333,19 @@ describe("recovery admission under contention", () => {
     });
   }
 
-  function expectOnlyRetained(id: string) {
+  function expectOnlyRetained(id: string, publishedEpoch?: string) {
+    // The published path also journals the wake itself. Count all rows and
+    // distinguish that non-runnable transport receipt from the user's input.
     expect(
-      getDb().query("SELECT state,admitted,json_extract(payload,'$.pendingId') AS id FROM work_pause_inputs").all(),
-    ).toEqual([{ state: "recorded", admitted: 0, id }]);
+      getDb()
+        .query(`SELECT state,admitted,json_extract(payload,'$.pendingId') AS id,
+      json_extract(payload,'$._daemonRestartResume.restartEpoch') AS wake
+      FROM work_pause_inputs ORDER BY rowid`)
+        .all(),
+    ).toEqual([
+      { state: "recorded", admitted: 0, id, wake: null },
+      ...(publishedEpoch ? [{ state: "recorded", admitted: 1, id: null, wake: publishedEpoch }] : []),
+    ]);
     const notices = listLocalInboxItems().filter((item) => item.sourceType === "runtime_agent_changed");
     expect(notices.map((item) => item.assignedToAgentId)).toEqual(["removed"]);
   }
@@ -7527,7 +7536,7 @@ describe("recovery admission under contention", () => {
           await sub["drainReleased"]();
           if (change === "return") {
             expect(start).not.toHaveBeenCalled();
-            expectOnlyRetained(id);
+            expectOnlyRetained(id, ingress === "published" ? restartEpoch : undefined);
           } else {
             expect(seen).toEqual([expect.stringContaining("held")]);
             expect(listLocalInboxItems().filter((item) => item.sourceType === "runtime_agent_changed")).toHaveLength(0);

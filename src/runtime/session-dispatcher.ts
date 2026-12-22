@@ -1834,7 +1834,7 @@ export class RuntimeSessionDispatcher {
     // goes by its key.
     const targetSession = sessionEntry ?? getSession(sessionName);
     const liveSessionKey = this.streamingSessions.get(sessionName)?.sessionKey;
-    if (!targetSession && liveSessionKey) this.checkRenamedHandle(sessionName, liveSessionKey);
+    if (!targetSession) this.checkRenamedHandle(sessionName);
     const targetKeys = targetSession || liveSessionKey ? [targetSession?.sessionKey, liveSessionKey] : [sessionName];
     const refusedKey = targetKeys.find((key) => key && !triggerOwnSessionAdmitsPrompt(key, prompt));
     if (refusedKey) {
@@ -2101,9 +2101,12 @@ export class RuntimeSessionDispatcher {
 
   // A delivery may reach intake after the route was renamed. A free
   // former name cannot retire the handle still running for its original key.
-  private checkRenamedHandle(name: string, key: string): void {
-    const current = getSession(key);
-    if (current && (current.name ?? current.sessionKey) !== name) throw new RecoveryTargetChanged();
+  private checkRenamedHandle(name: string): void {
+    const live = this.streamingSessions.get(name);
+    if (!live || live.sessionCreatedAt === undefined) return;
+    const current = getSession(live.sessionKey);
+    if (current?.createdAt === live.sessionCreatedAt && (current.name ?? current.sessionKey) !== name)
+      throw new RecoveryTargetChanged();
   }
 
   async handlePromptImmediate(
@@ -2171,7 +2174,7 @@ export class RuntimeSessionDispatcher {
     const canonicalSessionKey = sessionEntry?.sessionKey ?? sessionKeyOverride;
     let existing = this.streamingSessions.get(sessionName);
     this.assertThreadAttentionRuntime(sessionName, prompt, existing);
-    if (!sessionEntry && existing) this.checkRenamedHandle(sessionName, existing.sessionKey);
+    if (!sessionEntry && existing) this.checkRenamedHandle(sessionName);
     // A late bootstrap must not ride a sibling's active turn past a recorded cancellation.
     if (
       !prompt._resumeStashedMessages &&
@@ -2462,7 +2465,7 @@ export class RuntimeSessionDispatcher {
       }
       const retireForRuntimeIdentityChange = (live: RuntimeHostStreamingSession): boolean => {
         if (this.streamingSessions.get(sessionName) !== live || live.done) return false;
-        if (!sessionEntry) this.checkRenamedHandle(sessionName, live.sessionKey);
+        if (!sessionEntry) this.checkRenamedHandle(sessionName);
         const reassigned = agentChanged(live);
         let restartReason = reassigned ? "agent_change" : "provider_change";
         if (!reassigned && live.queryHandle.provider === requestedProvider) {
