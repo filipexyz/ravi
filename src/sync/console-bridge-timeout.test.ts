@@ -7,6 +7,7 @@ import { getDb } from "../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { ConsoleSyncBridge, LOGIN_WAIT_NEXT_STEP } from "./console-bridge.js";
 import { readCloudLoginLost } from "../cloud-auth/login-lost.js";
+import { writeCloudCredentials } from "../cloud-auth/storage.js";
 import { isRefreshUncertain, recordUncertainRefresh } from "../cloud-auth/refresh-uncertain.js";
 import {
   resetCloudLoginOwnerAlertForTests,
@@ -333,6 +334,8 @@ describe("a Console timeout in the automatic outboxes", () => {
     })!;
     fake.expireUploads = true;
     fake.refreshDelayMs = 500;
+    // The login the renewal is about is a saved one (an unfinished renewal of a login that is not saved tells nobody).
+    writeCloudCredentials(credentials());
 
     // One command, both queues, in the order of `ravi sync push --traces`: traces first, then the sync batch.
     const traces = await pushTraceExportBatch({ bridge: bridge(), limit: 1 });

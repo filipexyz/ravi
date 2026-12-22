@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { getRaviStateDir } from "../utils/paths.js";
 import { CloudAuthError } from "./errors.js";
 import { rememberCloudIdentity } from "./last-identity.js";
-import { clearCloudLoginLost, clearCloudLoginLostOf, readCloudLoginLost } from "./login-lost.js";
+import { clearCloudLoginLostOf, clearCloudLoginLostOfAccount, readCloudLoginLost } from "./login-lost.js";
 import { repairUnreadableUncertainRefresh } from "./refresh-uncertain.js";
 import {
   CLOUD_AUTH_BACKEND_ENV,
@@ -215,18 +215,6 @@ export function acquireStoreWriteLock(env: NodeJS.ProcessEnv): StoreWriteLock | 
   for (;;) {
     try {
       mkdirSync(lockDir, { mode: STORE_DIR_MODE });
-      const nonce = randomUUID();
-      writeFileSync(
-        join(lockDir, STORE_WRITE_LOCK_OWNER),
-        JSON.stringify({ pid: process.pid, nonce, at: Date.now() } satisfies StoreLockOwner),
-      );
-      return {
-        release: () => {
-          // Only the owner removes it: a lock broken as stale and taken by somebody else is not ours any more.
-          if (readLockOwner(lockDir)?.nonce === nonce) rmSync(lockDir, { recursive: true, force: true });
-        },
-        stillMine: () => readLockOwner(lockDir)?.nonce === nonce,
-      };
     } catch (error) {
       // Not "somebody holds it": the directory cannot be used here, so there is nothing to serialize against.
       if ((error as NodeJS.ErrnoException)?.code !== "EEXIST") return { release: () => {}, stillMine: () => true };
@@ -237,7 +225,28 @@ export function acquireStoreWriteLock(env: NodeJS.ProcessEnv): StoreWriteLock | 
       }
       if (Date.now() >= deadline) return null;
       sleepSync(15);
+      continue;
     }
+    // The directory is ours. Without a readable owner it is nobody's lock (another process would break it as an orphan and
+    // this holder would go on without a fence): a lock whose owner cannot be written is not taken.
+    const nonce = randomUUID();
+    try {
+      writeFileSync(
+        join(lockDir, STORE_WRITE_LOCK_OWNER),
+        JSON.stringify({ pid: process.pid, nonce, at: Date.now() } satisfies StoreLockOwner),
+      );
+    } catch {
+      // no-cause: the lock is given up and reported as not taken; the caller refuses the write and keeps its notice.
+      rmSync(lockDir, { recursive: true, force: true });
+      return null;
+    }
+    return {
+      release: () => {
+        // Only the owner removes it: a lock broken as stale and taken by somebody else is not ours any more.
+        if (readLockOwner(lockDir)?.nonce === nonce) rmSync(lockDir, { recursive: true, force: true });
+      },
+      stillMine: () => readLockOwner(lockDir)?.nonce === nonce,
+    };
   }
 }
 
@@ -287,7 +296,7 @@ function writeCloudCredentialsLocked(
       if (shouldActivate(options, env, lock)) writePointer({ version: 1, activeUserId: userId, backend: "file" }, env);
       maybeDeletePromotedLegacy(userId, previousActive, env);
       removeLegacyCredentialsFile(env);
-      clearCloudLoginLost(env);
+      clearCloudLoginLostOfAccount(credentials.user, env);
       repairUnreadableUncertainRefresh(env);
       rememberIdentitySafely(credentials, env);
       return;
@@ -299,8 +308,9 @@ function writeCloudCredentialsLocked(
     writePointer({ version: 1, activeUserId: userId, backend: backend.name }, env);
   maybeDeletePromotedLegacy(userId, previousActive, env);
   removeLegacyCredentialsFile(env);
-  // A working login is stored again: the loss the owner was warned about is over.
-  clearCloudLoginLost(env);
+  // A working login of this account is stored again: the loss the owner was warned about for THIS account is over. The loss
+  // of another account (one a refusal removed while this one stayed saved) is not.
+  clearCloudLoginLostOfAccount(credentials.user, env);
   repairUnreadableUncertainRefresh(env);
   rememberIdentitySafely(credentials, env);
 }
@@ -400,6 +410,30 @@ function deleteCloudCredentialsLocked(env: NodeJS.ProcessEnv): void {
     return;
   }
   rmSync(getActiveCloudAuthPointerPath(env), { force: true });
+}
+
+/**
+ * Removes the active login only if it still holds this refresh token (the login a refusal was about), decided inside the
+ * store lock. A login saved meanwhile (another account, a new login of the same one) is never the one removed. Returns
+ * whether something was removed; without the lock nothing is, and the refused login is tried again by the next renewal.
+ */
+export function deleteCloudCredentialsIfHolding(refreshToken: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  const lock = acquireStoreWriteLock(env);
+  if (!lock) return false;
+  try {
+    let active: CloudCredentials | null = null;
+    try {
+      active = readCloudCredentials(env);
+    } catch {
+      // no-cause: an unreadable active login cannot be shown to hold the refused token, so nothing is removed.
+      return false;
+    }
+    if (!active || active.refreshToken !== refreshToken) return false;
+    deleteCloudCredentialsLocked(env);
+    return true;
+  } finally {
+    lock.release();
+  }
 }
 
 export function deleteCloudCredentialsForUser(userId: string, env: NodeJS.ProcessEnv = process.env): void {

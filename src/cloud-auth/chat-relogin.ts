@@ -4,7 +4,7 @@ import type { CloudLoginResume } from "../cli/commands/cloud-auth.js";
 import { getRaviStateDir } from "../utils/paths.js";
 import { CloudAuthError } from "./errors.js";
 import { writeUserOnlyFile } from "./secret-backends.js";
-import { writeCloudCredentials } from "./storage.js";
+import { readCloudCredentialsForUser, writeCloudCredentials } from "./storage.js";
 import { type CloudLoginLost, readCloudLoginLost } from "./login-lost.js";
 import type { CloudCredentials } from "./types.js";
 
@@ -136,29 +136,47 @@ function accountCheck(lost: CloudLoginLost) {
  * nobody else is, or it already is: the check runs after the credentials are written, right before the pointer moves.
  */
 function restoredLoginWriter(lost: CloudLoginLost) {
-  let stored = false;
+  // The refresh token of the login this writer stored last: a later write of the same login (a renewal while the project
+  // default is read) is only the next version of THAT login.
+  let lastStoredToken: string | null = null;
   return (credentials: CloudCredentials): void => {
+    const userId = credentials.user?.id ?? null;
+    const previousToken = lastStoredToken;
     writeCloudCredentials(credentials, process.env, {
       // Revalidated INSIDE the store lock, in the same exclusion as the write: a logout or another account's loss that
-      // landed after the approval arrived cannot slip in between the check and the storing. For the FIRST write only:
-      // that write is what ends the loss, and the writes after it in the same login (a renewal while the project default
-      // is read) belong to the restored login.
-      validate: stored
-        ? undefined
-        : () => {
-            const current = readCloudLoginLost();
-            if (!current || current.id !== lost.id) {
-              throw new CloudAuthError("AUTH_EXPIRED", "This approval no longer applies: the loss it was for ended.", {
-                retryable: false,
-              });
+      // landed after the approval arrived cannot slip in between the check and the storing. The first write is what ends
+      // the loss; a later one belongs to the restored login only while the saved login still is the version stored last
+      // (a logout, or a new login of the same account meanwhile, is never written over by a late renewal).
+      validate:
+        previousToken === null
+          ? () => {
+              const current = readCloudLoginLost();
+              if (!current || current.id !== lost.id) {
+                throw new CloudAuthError(
+                  "AUTH_EXPIRED",
+                  "This approval no longer applies: the loss it was for ended.",
+                  {
+                    retryable: false,
+                  },
+                );
+              }
             }
-          },
+          : () => {
+              const saved = userId ? readCloudCredentialsForUser(userId) : null;
+              if (!saved || saved.refreshToken !== previousToken) {
+                throw new CloudAuthError(
+                  "AUTH_EXPIRED",
+                  "The restored login was removed or replaced before its renewal was stored; the renewal was not written.",
+                  { retryable: false },
+                );
+              }
+            },
       activateIf: (active) => {
         const activeId = active?.user?.id ?? null;
         return !activeId || !credentials.user?.id || activeId === credentials.user.id;
       },
     });
-    stored = true;
+    lastStoredToken = credentials.refreshToken;
   };
 }
 

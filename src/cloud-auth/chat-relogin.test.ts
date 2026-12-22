@@ -313,6 +313,43 @@ describe("an approved login is written only for the loss that is still recorded,
     expect(readCloudCredentials()?.refreshToken).toBe("refresh-renewed");
   });
 
+  test("B12: a renewal that comes after a logout of the restored login (or a new login of it) is not written over", async () => {
+    for (const interleave of ["logout", "newer login of the same account"] as const) {
+      writeCloudCredentials(creds("user-9", "z@example.test"));
+      deleteCloudCredentials();
+      const episode = record("user-1", "a@example.test");
+      const first = creds("user-1", "a@example.test");
+      const renewed = { ...first, accessToken: "access-renewed", refreshToken: "refresh-renewed" };
+      const newer = { ...first, accessToken: "access-newer", refreshToken: "refresh-newer" };
+      let late: unknown = null;
+      const relogin = await startChatRelogin(episode, {
+        startDeviceLogin: async (input) => ({
+          authUrl: "https://console.example.test/device?code=ABCD",
+          userCode: "ABCD",
+          expiresInSeconds: 900,
+          complete: async () => {
+            input.acceptCredentials(first);
+            input.writeCredentials(first);
+            // The restored login is stored; then it leaves (or is replaced) while a renewal of it is in flight.
+            if (interleave === "logout") deleteCloudCredentials();
+            else writeCloudCredentials(newer);
+            try {
+              input.writeCredentials(renewed);
+            } catch (error) {
+              late = error;
+            }
+            return { credentials: renewed };
+          },
+        }),
+      });
+      await relogin.outcome;
+      expect(late).toMatchObject({ code: "AUTH_EXPIRED" });
+      if (interleave === "logout") expect(readCloudCredentials()).toBeNull();
+      else expect(readCloudCredentials()?.refreshToken).toBe("refresh-newer");
+      deleteCloudCredentials();
+    }
+  });
+
   test("B1: a single account whose login a refusal removed: an approval that cannot take the lock is not a success, keeps the loss, and works once the lock is free", async () => {
     const previousWait = process.env[STORE_WRITE_LOCK_WAIT_ENV];
     process.env[STORE_WRITE_LOCK_WAIT_ENV] = "150";

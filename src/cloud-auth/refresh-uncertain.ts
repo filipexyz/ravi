@@ -109,9 +109,11 @@ export function recordUncertainRefresh(
     kept = kept.filter((entry) => live.has(entry.tokenHash));
   }
   const next = [...kept, { tokenHash: hash, at: now }];
-  // With the list of saved logins no entry of one is ever dropped (they are bounded by the saved logins themselves); the
-  // guard against a runaway file only applies when nothing is known about what is saved.
-  return writeStore(liveRefreshTokens ? next : next.slice(-MAX_ENTRIES), env);
+  // With the list of saved logins no entry of one is ever dropped (they are bounded by the saved logins themselves).
+  // Without it nothing says which entries are still of a saved login, so none is dropped either: at the guard against a
+  // runaway file the new entry is held in this process only, and the caller says so (it is not written over a live one).
+  if (!liveRefreshTokens && next.length > MAX_ENTRIES) return false;
+  return writeStore(next, env);
 }
 
 /** Whether a renewal with this refresh token did not finish and is therefore not sent again. */
@@ -145,13 +147,54 @@ export function repairUnreadableUncertainRefresh(env: NodeJS.ProcessEnv = proces
   }
 }
 
+/**
+ * A renewal the Console already rotated whose result could not be stored (the store lock did not come in time). Kept
+ * only in this process's memory, never on disk and never in the uncertain file (which holds hashes), keyed by the token
+ * the Console rotated away. At most a few: a process that renews has one login to store.
+ */
+const MAX_UNSTORED_RENEWALS = 8;
+const unstoredRenewals = new Map<string, unknown>();
+
+/** Per state directory: the same token string under another state directory is another login. */
+function unstoredKey(rotatedAwayToken: string, env: NodeJS.ProcessEnv): string {
+  return `${uncertainRefreshPath(env)}\u0000${tokenHash(rotatedAwayToken)}`;
+}
+
+/** Keeps the renewed login that could not be stored, so a later try in this process stores it instead of renewing again. */
+export function rememberUnstoredRenewal<T>(
+  rotatedAwayToken: string,
+  renewed: T,
+  env: NodeJS.ProcessEnv = process.env,
+): void {
+  const key = unstoredKey(rotatedAwayToken, env);
+  unstoredRenewals.delete(key);
+  unstoredRenewals.set(key, renewed);
+  while (unstoredRenewals.size > MAX_UNSTORED_RENEWALS) {
+    const oldest = unstoredRenewals.keys().next().value;
+    if (oldest === undefined) break;
+    unstoredRenewals.delete(oldest);
+  }
+}
+
+/** The renewed login kept for this rotated-away token, if this process holds one. */
+export function unstoredRenewalOf<T>(rotatedAwayToken: string, env: NodeJS.ProcessEnv = process.env): T | undefined {
+  return unstoredRenewals.get(unstoredKey(rotatedAwayToken, env)) as T | undefined;
+}
+
+/** Drops the kept renewal: it was stored, or the saved login is not the one it renews any more. */
+export function forgetUnstoredRenewal(rotatedAwayToken: string, env: NodeJS.ProcessEnv = process.env): void {
+  unstoredRenewals.delete(unstoredKey(rotatedAwayToken, env));
+}
+
 /** Tests only: a new process (nothing in memory) over the same file. */
 export function forgetProcessMemoryForTests(): void {
   remembered.clear();
+  unstoredRenewals.clear();
 }
 
 /** Tests only: forget everything this process and the file remember. */
 export function resetUncertainRefreshForTests(env: NodeJS.ProcessEnv = process.env): void {
   remembered.clear();
+  unstoredRenewals.clear();
   rmSync(uncertainRefreshPath(env), { force: true });
 }

@@ -9,7 +9,14 @@ import {
   ConsoleRequestInterruptedError,
   isConsoleRequestInterruptedError,
 } from "./errors.js";
-import { clearUncertainRefresh, isRefreshUncertain, recordUncertainRefresh } from "./refresh-uncertain.js";
+import {
+  clearUncertainRefresh,
+  forgetUnstoredRenewal,
+  isRefreshUncertain,
+  recordUncertainRefresh,
+  rememberUnstoredRenewal,
+  unstoredRenewalOf,
+} from "./refresh-uncertain.js";
 import { parseActorBinding } from "./actor-bindings.js";
 import type {
   ActorBinding,
@@ -38,6 +45,8 @@ import { clearCloudLoginLostIf, readCloudLoginLost, recordCloudLoginLost } from 
 import { withCloudRefreshLock } from "./refresh-lock.js";
 import {
   cloudAuthBackendEnumeratesLogins,
+  deleteCloudCredentials,
+  deleteCloudCredentialsIfHolding,
   listCloudAuthUserIds,
   readCloudCredentials,
   readCloudCredentialsForUser,
@@ -740,6 +749,21 @@ export async function refreshCredentialsForStore(input: RefreshCredentialsForSto
       if (!accessTokenExpiring(stored, now())) return stored;
       base = stored;
     }
+    // This process already renewed this login and the Console rotated the token, but the result could not be stored (the
+    // store lock did not come in its wait). The renewal in hand is stored now, and the token that was rotated away is not
+    // sent again. It is written only over the very login it renews: if another login (another account, a new login, or a
+    // logout) is saved now, the renewal in hand is dropped and nothing is written over it.
+    const unstored = unstoredRenewalOf<CloudCredentials>(base.refreshToken);
+    if (unstored) {
+      const current = read();
+      if (current && current.refreshToken === base.refreshToken && sameCloudLogin(current, unstored)) {
+        input.write(unstored);
+        forgetUnstoredRenewal(base.refreshToken);
+        clearUncertainRefresh(base.refreshToken);
+        return unstored;
+      }
+      forgetUnstoredRenewal(base.refreshToken);
+    }
     // An earlier renewal with this same refresh token did not finish and may have rotated it at the Console: it is not
     // sent again (by any queue, command or process) until the saved login is a different one. Whatever needed the login
     // stays queued; `ravi login` is the way out.
@@ -788,8 +812,17 @@ export async function refreshCredentialsForStore(input: RefreshCredentialsForSto
         );
       }
       if (!LOGIN_LOST_CODES.has(cloudError.code)) throw cloudError;
-      const deleted = !latest || latest.refreshToken === base.refreshToken;
-      if (deleted) input.delete();
+      // The refused login is removed only if it is still the saved one WHEN the removal runs: decided inside the store lock
+      // (a login saved between the read above and the removal, another account's or a new one of the same, is never the one
+      // removed). A removal another process already did removed nothing here, and nothing is recorded for it.
+      let deleted = false;
+      if (!latest || latest.refreshToken === base.refreshToken) {
+        if (input.delete === deleteCloudCredentials) deleted = deleteCloudCredentialsIfHolding(base.refreshToken);
+        else {
+          input.delete();
+          deleted = true;
+        }
+      }
       const lost = loginLostError(cloudError);
       // The loss is recorded only for a login this refusal really removed. A late answer for an account that is no longer
       // the saved one (another account is saved now) removed nothing: telling the owner to approve it would be a notice
@@ -805,7 +838,17 @@ export async function refreshCredentialsForStore(input: RefreshCredentialsForSto
     }
     // Outside the try: a failure to STORE the renewed login is not a refusal of the Console (it must not delete the login
     // or record a loss); it reaches the caller as what it is.
-    input.write(refreshed);
+    try {
+      input.write(refreshed);
+    } catch (storeFailure) {
+      // The Console already rotated the token it was sent: it is not sent again by anyone, and the renewed login is kept in
+      // this process to be stored by the next try. If this process ends first, the login is lost with an owner notice (the
+      // next holder of the old token is held back and records it). No wait is added and nothing is written without the lock.
+      const remembered = recordUncertainRefresh(base.refreshToken, now(), process.env, savedRefreshTokens(read));
+      if (!remembered) log.warn("A rotated login could not be stored and this could not be remembered on disk");
+      rememberUnstoredRenewal(base.refreshToken, refreshed);
+      throw storeFailure;
+    }
     clearUncertainRefresh(base.refreshToken);
     return refreshed;
   });
@@ -828,7 +871,8 @@ function noteLoginLost(
     // the old one): nothing was lost for the owner, and an approval link for the old account would swap the active
     // one back. Only the interruption below reaches the caller.
     const saved = read();
-    if (saved && !sameCloudLogin(saved, credentials)) return;
+    // No saved login (a logout) or another account's: nothing was lost for the owner here.
+    if (!saved || !sameCloudLogin(saved, credentials)) return;
     (input.onLoginLost ?? recordLoginLostDefault)(error, credentials);
     if (input.onLoginLost) return;
     const mine = readCloudLoginLost()?.id;
@@ -964,8 +1008,17 @@ async function readJsonBodyOfRequest(
   } catch (error) {
     const interrupted = classifyConsoleNetworkError(error, inspectExecutionPlane(), request);
     // A failure the Console already answered by status (a 503, a 429) stays that failure when its body is slow or cut:
-    // the status is known, the body is only its explanation. Only a body that was to carry the answer is an interruption.
-    if (!response.ok && interrupted.code === "CONSOLE_REQUEST_TIMEOUT") return null;
+    // the status is known, the body is only its explanation. Any other status is an interruption when its body does not come.
+    // The status alone decides only for an outage or a throttle (429, 5xx). A 401 or 403 is classified by the code in its
+    // body (an expired login renews, any other one does not), so a body that does not arrive stays an interruption, which
+    // keeps whatever was waiting on the answer.
+    if (
+      !response.ok &&
+      interrupted.code === "CONSOLE_REQUEST_TIMEOUT" &&
+      (response.status === 429 || response.status >= 500)
+    ) {
+      return null;
+    }
     throw interrupted;
   }
 }
