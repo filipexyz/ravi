@@ -469,7 +469,7 @@ export async function runLogout(options: CloudLogoutOptions = {}, deps: CloudAut
       console.log(
         incompleteReason === "unconfirmed"
           ? "Local removal incomplete: a saved login could not be read, so the logout cannot confirm that nothing of this login is left. Run `ravi whoami` to see which login is active; run `ravi logout` again only if that login is yours."
-          : "Local removal incomplete: a saved login that may be this one (renewed by another process, or saved with no name) was kept, and it was not logged out. Run `ravi whoami` to see which login is active; run `ravi logout` again only if that login is yours.",
+          : "Local removal incomplete: a saved login that may be this one (renewed by another process, or saved with no name) was kept, or this one moved where the logout could not look, and nothing was logged out for it. Run `ravi whoami` to see which login is active; run `ravi logout` again only if that login is yours.",
       );
     console.log(
       revoked ? "Console session: revoked" : `Console revoke did not complete: ${revokeError?.code ?? "UNKNOWN"}`,

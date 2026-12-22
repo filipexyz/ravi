@@ -5,9 +5,10 @@ import { isolateCloudAuthState, installCloudAuthTestState } from "../test/cloud-
 import { resolveCachedContactForConsoleUser, writeCachedActorBinding } from "./actor-bindings.js";
 import { CloudAuthError } from "./errors.js";
 import { getInstallationKeyPath, readOrCreateInstallationKey } from "./installation-key.js";
-import { detectCloudAuthBackends, selectCloudAuthBackend } from "./secret-backends.js";
+import { detectCloudAuthBackends, getCloudUserCredentialsPath, selectCloudAuthBackend } from "./secret-backends.js";
 import {
   deleteCloudCredentials,
+  deleteCloudCredentialsOfLogout,
   getActiveCloudAuthPointerPath,
   getActiveCloudCredentialsPath,
   getCloudAuthDir,
@@ -28,6 +29,55 @@ import {
 import type { CloudCredentials } from "./types.js";
 
 installCloudAuthTestState();
+
+describe("COR-N5: the order of the reasons a removal cannot be complete (names-nothing, then unconfirmed, then may-be-renewal)", () => {
+  // The logged-out login names no account and no e-mail; what was saved when its logout began is an empty record, so every
+  // saved login with no name of its own that is not the target counts as new.
+  const target = { refreshTokens: ["refresh-target"], userId: undefined, before: { slots: {} } };
+  const candidate = (slot: string) =>
+    writeCloudCredentials(makeCredentials({ user: { id: slot }, refreshToken: `refresh-${slot}` }), process.env, {
+      activateIf: () => false,
+    });
+  // A slot that cannot be read: a login saved there, then its file made unreadable.
+  const unreadable = (slot: string) => {
+    candidate(slot);
+    writeFileSync(getCloudUserCredentialsPath(getCloudAuthUsersDir(), slot), "{broken", { mode: 0o600 });
+  };
+  const reason = (): string | null => deleteCloudCredentialsOfLogout(target).ambiguousReason;
+
+  it("a login that may be a renewal alone: may-be-renewal (control)", () => {
+    candidate("user-z");
+    expect(reason()).toBe("may-be-renewal");
+  });
+
+  it("a slot that cannot be read and a login that may be a renewal, in both orders of the slots: unconfirmed", () => {
+    unreadable("user-a");
+    candidate("user-z");
+    expect(reason()).toBe("unconfirmed");
+  });
+
+  it("the same with the slots the other way round: unconfirmed", () => {
+    candidate("user-a");
+    unreadable("user-z");
+    expect(reason()).toBe("unconfirmed");
+  });
+
+  it("a saved login that names nothing and a login that may be a renewal: names-nothing", () => {
+    writeCloudCredentials(makeCredentials({ user: undefined, refreshToken: "refresh-nameless" }), process.env, {
+      activateIf: () => false,
+    });
+    candidate("user-z");
+    expect(reason()).toBe("names-nothing");
+  });
+
+  it("a saved login that names nothing and a slot that cannot be read: names-nothing", () => {
+    writeCloudCredentials(makeCredentials({ user: undefined, refreshToken: "refresh-nameless" }), process.env, {
+      activateIf: () => false,
+    });
+    unreadable("user-z");
+    expect(reason()).toBe("names-nothing");
+  });
+});
 
 describe("what kind of failure kept the selection from being read", () => {
   const errno = (code: string): NodeJS.ErrnoException => Object.assign(new Error(code), { code });
