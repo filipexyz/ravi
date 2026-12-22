@@ -3,31 +3,56 @@ import { getDb } from "../../router/router-db.js";
 import { resolveSession } from "../../router/sessions.js";
 import type { RuntimeLaunchPrompt } from "../../runtime/message-types.js";
 import { isRetryableStartRefusal } from "../../runtime/start-admission.js";
-import {
-  getThreadWaitBlocked,
-  THREAD_WAIT_BLOCKED_EVENT_PREFIX,
-  THREAD_WAIT_BLOCKED_MAX_NOTICES,
-} from "../../threads/wait-blocked.js";
+import { THREAD_WAIT_BLOCKED_EVENT_PREFIX } from "../../threads/wait-blocked.js";
 import { THREAD_WAIT_BLOCKED_EVENT_TYPE } from "../../threads/wait-blocked-event.js";
-import { getSlackThreadLifecycle } from "./thread-lifecycle-store.js";
 
 /**
- * Admission of a blocked-wait reminder at the parent (22/12 review of #1525, B1): one durable receipt per delivery
- * id, claimed before the session is handed the prompt.
+ * Emission and admission of a blocked-wait reminder (22/12 review of #1525, B1 and CX-B1).
  *
- * The publisher delivers at least once: a process that stops between publishing a reminder and confirming it
- * resumes the same reminder (same delivery id) after its lease. The transport only collapses a repeat inside its
- * duplicate window (60 s), shorter than that lease, so the parent would be admitted twice. This receipt is the
- * consumer's own memory, independent of the transport window, of a restart and of any later turn or close of the
- * thread: the same delivery id is admitted once; a different one (the next reminder, another episode) is its own.
- * A reminder that never reached the consumer has no receipt, so the republished one is admitted.
+ * One durable row per delivery id, from the moment the producer is about to publish it until the parent has handled
+ * it. The producer writes the row (`emitted`, with the parent it is addressed to) BEFORE publishing and again, as a
+ * no-op, on every resumed reservation: the identity of an emission therefore outlives the producer's own row, which
+ * moves on when a reservation is released, a wait changes or the episode is replaced. The parent claims the row
+ * (`emitted` to `accepting`) before the session is handed the prompt; a later copy of the same delivery id (a replay,
+ * the republication at the lease, an older copy read late, a copy saved in the inbox) finds a row that is no longer
+ * `emitted` and is consumed. Whichever copy arrives first is the admission; there is never a second.
+ *
+ * The transport only collapses a repeat inside its duplicate window (60 s), shorter than the 2 min lease, so this
+ * row is the consumer's own memory, independent of that window, of a restart and of any later turn or close of the
+ * thread. A delivery id nobody emitted (a prompt that only looks like a reminder) has no row: it is not recorded and
+ * goes the ordinary path with its own validations.
  *
  * Like the failed-turn notice, a handoff whose outcome is unknown (`accepting` left by a stopped consumer, or any
  * error that is not a typed refusal) is never replayed: a duplicate reminder is harmless, a lost one is told again
- * by the next in the schedule. Only a typed start refusal, which proves the runtime did not accept the work, gives
- * the receipt back so a republication can be admitted.
+ * by the next in the schedule (not the 4th, which nothing follows). Only a typed start refusal, which proves the
+ * runtime did not accept the work, gives the row back to `emitted` so a later copy is admitted.
  */
 export const THREAD_WAIT_BLOCKED_RECEIPT_RETENTION_MS = 30 * 24 * 3_600_000;
+
+/**
+ * Record, before publishing, that this delivery id is a reminder the producer emits to this parent. Idempotent: a
+ * resumed reservation repeats it and changes nothing, whatever the row's state. Rows older than the retention are
+ * forgotten here.
+ */
+export function recordThreadWaitBlockedEmission(
+  input: { eventId: string; requestId: string; parentSessionKey: string },
+  now: number = Date.now(),
+): void {
+  executeWrite(
+    getDb(),
+    (db) => {
+      db.prepare("DELETE FROM slack_thread_wait_blocked_admissions WHERE created_at < ?").run(
+        now - THREAD_WAIT_BLOCKED_RECEIPT_RETENTION_MS,
+      );
+      db.prepare(`
+        INSERT INTO slack_thread_wait_blocked_admissions
+          (event_id, request_id, parent_session_key, status, created_at)
+        VALUES (?, ?, ?, 'emitted', ?) ON CONFLICT(event_id) DO NOTHING
+      `).run(input.eventId, input.requestId, input.parentSessionKey, now);
+    },
+    { label: "thread-wait-blocked-emit" },
+  );
+}
 
 export function isThreadWaitBlockedPrompt(prompt: RuntimeLaunchPrompt): boolean {
   const meta = prompt._slackThreadLifecycle;
@@ -37,32 +62,7 @@ export function isThreadWaitBlockedPrompt(prompt: RuntimeLaunchPrompt): boolean 
   );
 }
 
-/**
- * The producer's own state binds the delivery id: the thread's lifecycle record names its parent, and its row names the turn, episode, wait and highest reminder
- * number it has reserved or confirmed. An id outside that (a forged prompt, a thread that was never reminded) is not
- * this producer's reminder.
- */
-function boundToProducer(requestId: string, parentSessionKey: string, eventId: string): boolean {
-  // The reminder goes to the thread's own parent: the session that records it must be that parent, whatever the
-  // prompt says about itself (22/12 review of #1525, N5).
-  if (getSlackThreadLifecycle(requestId)?.parentSessionKey !== parentSessionKey) return false;
-  const record = getThreadWaitBlocked(requestId);
-  if (!record) return false;
-  // Up to the reserved or confirmed number, and the one after it: a publication whose outcome was unknown and whose
-  // reservation was then released (the transport failed after it had stored the message) names the next number, and
-  // its copy that arrives later is the same reminder the producer retries under that same id (22/12, N2).
-  const top = Math.min(Math.max(record.notices, record.pendingNotice ?? 0) + 1, THREAD_WAIT_BLOCKED_MAX_NOTICES);
-  for (let n = 1; n <= top; n++) {
-    if (
-      eventId ===
-      `${THREAD_WAIT_BLOCKED_EVENT_PREFIX}${requestId}:${record.turnId}:${record.episodeAt}:${record.waitKey}:${n}`
-    )
-      return true;
-  }
-  return false;
-}
-
-/** The envelope the producer builds: a channel `session.return` carrying a caller context, and nothing of a task, a decision or another agent. */
+/** The envelope the producer builds: a channel `session.return` carrying a caller context, and nothing of a task, a decision, a task report or another agent. */
 function hasProducerEnvelope(prompt: RuntimeLaunchPrompt, agentId: string): boolean {
   const origin = prompt._turnOrigin as { producer?: string; action?: string; callerContextId?: string } | undefined;
   return (
@@ -73,6 +73,13 @@ function hasProducerEnvelope(prompt: RuntimeLaunchPrompt, agentId: string): bool
     !prompt._taskAssignmentId &&
     !prompt._taskAssigneeInput &&
     !prompt._decisionDeliveryId &&
+    !prompt.taskBarrierTaskId &&
+    !prompt._inheritedTaskBarrierTaskId &&
+    !prompt._taskSessionKey &&
+    !prompt._decisionSessionKey &&
+    !prompt._taskRuntime &&
+    !prompt._taskReportSourceSessionKey &&
+    !prompt._taskReportAssignmentId &&
     (prompt._agentId === undefined || prompt._agentId === agentId)
   );
 }
@@ -80,12 +87,12 @@ function hasProducerEnvelope(prompt: RuntimeLaunchPrompt, agentId: string): bool
 /**
  * True when this prompt is a blocked-wait reminder this function took over: handled (admitted now) or consumed as a
  * repeat of one already admitted. False for any other prompt, for a reminder that is not what the producer builds
- * (envelope, parent, thread, delivery id bound to the thread's own row: it is then handled like any prompt, with the
- * validations of any prompt, and never recorded), and for none that were never reserved.
+ * (envelope, or an id nobody emitted to this parent for this thread: it is then handled like any prompt, with the
+ * validations of any prompt, and never recorded).
  *
- * Residual, declared: a host agent that can publish to the parent's prompt subject can still build a prompt that
- * matches an id the thread has reserved before the real one arrives. The receipt validates identity and producer
- * state, not content.
+ * Residual, declared: a host agent that can publish to the parent's prompt subject and read the router database can
+ * still send the real id of a reminder that was emitted and not yet delivered. The row validates identity, parent
+ * and producer emission, not content.
  */
 export async function admitThreadWaitBlocked(
   sessionName: string,
@@ -106,32 +113,27 @@ export async function admitThreadWaitBlocked(
   const session = resolveSession(sessionName);
   if (!session || session.sessionKey !== parentSessionKey) return false;
   if (!hasProducerEnvelope(prompt, session.agentId)) return false;
-  // A receipt exists: this delivery id was admitted (or its outcome is unknown). Consumed, never run twice, even if
-  // the thread's row has moved on to a later reminder since.
-  const known = getDb()
-    .prepare("SELECT 1 AS found FROM slack_thread_wait_blocked_admissions WHERE event_id = ?")
-    .get(eventId);
-  if (known) return true;
-  if (!boundToProducer(meta.requestId, parentSessionKey, eventId)) return false;
+  // The emission the producer recorded: this id, for this thread, addressed to this very parent. None = not ours.
+  const emission = getDb()
+    .prepare(
+      "SELECT request_id, parent_session_key, status FROM slack_thread_wait_blocked_admissions WHERE event_id = ?",
+    )
+    .get(eventId) as { request_id: string; parent_session_key: string; status: string } | undefined;
+  if (!emission || emission.request_id !== meta.requestId || emission.parent_session_key !== session.sessionKey)
+    return false;
+  // Already admitted (or its outcome unknown): consumed, never run twice, whatever the producer's row says now.
+  if (emission.status !== "emitted") return true;
   const claimed = executeWrite(
     getDb(),
-    (db) => {
-      db.prepare("DELETE FROM slack_thread_wait_blocked_admissions WHERE created_at < ?").run(
-        now() - THREAD_WAIT_BLOCKED_RECEIPT_RETENTION_MS,
-      );
-      return (
-        db
-          .prepare(`
-        INSERT INTO slack_thread_wait_blocked_admissions
-          (event_id, request_id, parent_session_key, status, created_at)
-        VALUES (?, ?, ?, 'accepting', ?) ON CONFLICT(event_id) DO NOTHING
-      `)
-          .run(eventId, meta.requestId, parentSessionKey, now()).changes > 0
-      );
-    },
+    (db) =>
+      db
+        .prepare(
+          "UPDATE slack_thread_wait_blocked_admissions SET status = 'accepting' WHERE event_id = ? AND status = 'emitted'",
+        )
+        .run(eventId).changes > 0,
     { label: "thread-wait-blocked-admit" },
   );
-  // A receipt exists: this delivery id was admitted (or its outcome is unknown). Consumed, never run twice.
+  // Another consumer claimed it between the read and the write: it is that one's admission.
   if (!claimed) return true;
   try {
     await handle(prompt);
@@ -149,15 +151,13 @@ export async function admitThreadWaitBlocked(
     executeWrite(
       getDb(),
       (db) =>
-        isRetryableStartRefusal(error)
-          ? db
-              .prepare("DELETE FROM slack_thread_wait_blocked_admissions WHERE event_id = ? AND status = 'accepting'")
-              .run(eventId)
-          : db
-              .prepare(
-                "UPDATE slack_thread_wait_blocked_admissions SET status = 'uncertain' WHERE event_id = ? AND status = 'accepting'",
-              )
-              .run(eventId),
+        db
+          .prepare(
+            isRetryableStartRefusal(error)
+              ? "UPDATE slack_thread_wait_blocked_admissions SET status = 'emitted' WHERE event_id = ? AND status = 'accepting'"
+              : "UPDATE slack_thread_wait_blocked_admissions SET status = 'uncertain' WHERE event_id = ? AND status = 'accepting'",
+          )
+          .run(eventId),
       { label: "thread-wait-blocked-refused" },
     );
     throw error;

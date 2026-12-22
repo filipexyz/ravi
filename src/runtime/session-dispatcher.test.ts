@@ -90,6 +90,7 @@ import {
 import { buildChannelTurnOrigin, buildSessionRelayTurnOrigin } from "./turn-origin.js";
 import { RuntimePromptSubscription } from "./prompt-subscription.js";
 import { registerInboundSlackThread } from "../channels/slack/thread-lifecycle-store.js";
+import { recordThreadWaitBlockedEmission } from "../channels/slack/thread-wait-blocked-admission.js";
 import { listLocalInboxItems } from "../inbox/local-db.js";
 import { getDb } from "../router/router-db.js";
 import type { RuntimeCrashRecoveryCoordinator } from "./crash-recovery.js";
@@ -754,14 +755,6 @@ describe("RuntimeSessionDispatcher debounce", () => {
         seenAt: Date.now(),
       });
       const episodeAt = 1700000000000;
-      // Three reminders confirmed and the fourth, the last of the episode, reserved: nothing follows it.
-      getDb()
-        .prepare(
-          `INSERT INTO slack_thread_wait_blocked
-            (request_id, turn_id, wait_key, notices, notified_at, episode_at, pending_notice, pending_at, updated_at)
-           VALUES ('wb-chain', 't-failed', 'ci:filipexyz/ravi#1', 3, ?, ?, 4, ?, ?)`,
-        )
-        .run(Date.now(), episodeAt, Date.now(), Date.now());
       const reminder = (): RuntimeLaunchPrompt => ({
         prompt: "[System] Inform: lembrete 4 de 4",
         source: { channel: "slack", accountId: "test", chatId: "C1", actorType: "contact" },
@@ -774,6 +767,12 @@ describe("RuntimeSessionDispatcher debounce", () => {
           childSessionKey: "wb-child",
           turnId: "t-failed",
         },
+      });
+      // The producer records the emission of the 4th, and last, reminder before it publishes it.
+      recordThreadWaitBlockedEmission({
+        eventId: reminder()._slackThreadLifecycle!.eventId!,
+        requestId: "wb-chain",
+        parentSessionKey: parent.sessionKey,
       });
       const dispatcher = createDispatcher();
       dispatcher.streamingSessions.set("wb-parent", {} as RuntimeHostStreamingSession);
@@ -820,10 +819,10 @@ describe("RuntimeSessionDispatcher debounce", () => {
       };
       const receipts = () => getDb().prepare("SELECT status FROM slack_thread_wait_blocked_admissions").all();
       try {
-        // Capacity refuses the start: saved with no receipt, never entered the volatile buffer.
+        // Capacity refuses the start: saved and still not admitted (the emission is back to `emitted`), never entered the volatile buffer.
         await deliver(create(), 401);
         expect(buffered).not.toHaveBeenCalled();
-        expect(receipts()).toEqual([]);
+        expect(receipts()).toEqual([{ status: "emitted" }]);
         expect(listLocalInboxItems({ sourceDomain: "system" })).toHaveLength(1);
 
         // The daemon restarted with the reminder saved (it never had a timer: it is not buffered): a new subscription resumes it.
@@ -842,6 +841,11 @@ describe("RuntimeSessionDispatcher debounce", () => {
 
         // A live parent with the debounce on takes the reminder straight in, once.
         getDb().prepare("DELETE FROM slack_thread_wait_blocked_admissions").run();
+        recordThreadWaitBlockedEmission({
+          eventId: reminder()._slackThreadLifecycle!.eventId!,
+          requestId: "wb-chain",
+          parentSessionKey: parent.sessionKey,
+        });
         await deliver(create(), 404);
         expect(delivered).toBe(2);
         expect(buffered).not.toHaveBeenCalled();

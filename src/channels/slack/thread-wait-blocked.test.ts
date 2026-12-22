@@ -476,6 +476,60 @@ describe("a wait whose thread's latest turn failed (through the gateway reconcil
     expect(new Set(admitted).size).toBe(2);
   });
 
+  for (const order of ["original first", "republication first"] as const) {
+    it(`CX-B1: the 4th reminder published twice (confirmation lost), the episode replaced, ${order}: one admission`, async () => {
+      await incident(100);
+      const turnId = "t-failed";
+      const waitKey = "ci:filipexyz/ravi#1500";
+      const seed = (notices: number, at: number) => {
+        const previous = getThreadWaitBlocked(requestId);
+        const version = reserveThreadWaitBlocked(requestId, previous, { turnId, waitKey, notices }, at)!;
+        expect(confirmThreadWaitBlocked(requestId, version, at)).toBe(true);
+      };
+      seed(1, T0);
+      seed(2, T0 + 12 * H);
+      seed(3, T0 + 36 * H);
+      const due = T0 + 36 * H + 48 * H;
+      publishPrompt.mockClear();
+      await tick(due);
+      expect(blockedCalls()).toHaveLength(1);
+      // The confirmation was lost: the row is a reservation again, and the lease passes.
+      const row = getThreadWaitBlocked(requestId)!;
+      getDb()
+        .prepare(
+          "UPDATE slack_thread_wait_blocked SET notices = 3, pending_notice = 4, pending_at = ?, updated_at = ? WHERE request_id = ?",
+        )
+        .run(due, row.updatedAt + 1, requestId);
+      await tick(due + 120_000);
+      expect(blockedCalls()).toHaveLength(2);
+      const [original, republished] = blockedCalls();
+      expect((original![2] as { messageId: string }).messageId).toBe(
+        (republished![2] as { messageId: string }).messageId,
+      );
+      // Before either copy reaches the parent the wait changes: a new episode, and the producer's row no longer
+      // names the 4th reminder at all.
+      const moved = getThreadWaitBlocked(requestId)!;
+      getDb()
+        .prepare(
+          "UPDATE slack_thread_wait_blocked SET wait_key = 'decision:other', notices = 0, pending_notice = NULL, pending_at = NULL, episode_at = ?, updated_at = ? WHERE request_id = ?",
+        )
+        .run(moved.episodeAt + 1, moved.updatedAt + 1, requestId);
+      const admitted: string[] = [];
+      const consume = (call: unknown[]) =>
+        admitThreadWaitBlocked(parentKey, (call as [string, RuntimeLaunchPrompt])[1], async (accepted) => {
+          admitted.push(String(accepted._slackThreadLifecycle?.eventId));
+        });
+      const copies = order === "original first" ? [original!, republished!] : [republished!, original!];
+      for (const copy of copies) expect(await consume(copy)).toBe(true);
+      expect(admitted).toHaveLength(1);
+      closeRouterDb();
+      closeSessionStore();
+      getOrCreateSession(parentKey, "main", "/tmp/ravi", { name: parentKey });
+      for (const copy of copies) expect(await consume(copy)).toBe(true);
+      expect(admitted).toHaveLength(1);
+    });
+  }
+
   it("B1: a first reminder that was reserved and never published is told as the 1st, not the 2nd", async () => {
     await incident(100);
     const turnId = "t-failed";

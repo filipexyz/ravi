@@ -209,6 +209,7 @@ import {
 import { reconcileThreadWaitRule } from "../../threads/wait-reconcile.js";
 import { reconcileThreadWaitBlocked } from "../../threads/wait-blocked.js";
 import { THREAD_WAIT_BLOCKED_EVENT_TYPE } from "../../threads/wait-blocked-event.js";
+import { recordThreadWaitBlockedEmission } from "./thread-wait-blocked-admission.js";
 import { RETAINED_REQUEST_TTL_MS } from "../../runtime/retained-request-expiry.js";
 import { threadCardStateKey } from "../../threads/card-state.js";
 import {
@@ -1523,6 +1524,13 @@ async function reconcileThreadBlockedWait(
           return "unavailable";
         }
         const lastMessage = readThreadTurnReplyPreview(turnId) ?? "(nenhum texto de resposta registrado)";
+        // The emission is recorded BEFORE the first publication and again, as a no-op, on every resumed one: the
+        // parent recognises this delivery id by it, however the thread's row moves on afterwards (a released
+        // reservation, a wait that changed, a new episode).
+        recordThreadWaitBlockedEmission(
+          { eventId, requestId: record.requestId, parentSessionKey: record.parentSessionKey },
+          (dependencies.now ?? Date.now)(),
+        );
         await publishChannelSessionPrompt(
           {
             sessionName: to.name ?? to.sessionKey,
