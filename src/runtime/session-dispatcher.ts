@@ -66,6 +66,7 @@ import {
   stashedAttempted,
   sessionKeyForWork,
   isWorkPaused,
+  pausedRestartEpochsOwed,
 } from "./work-pause.js";
 import { terminalizePendingChannelMessages } from "./pending-channel-turns.js";
 import { saveMessage } from "../db.js";
@@ -426,6 +427,8 @@ type ExpiryBatch = {
   notifiedChats?: Set<string>;
   /** The inputs the prune keeps; without it, the name's current stash and live queue. */
   survivors?: RuntimeUserMessage[];
+  /** The session the expired inputs belong to, when they carry no owner of their own. */
+  sessionKey?: string;
 };
 
 export class RuntimeSessionDispatcher {
@@ -680,25 +683,67 @@ export class RuntimeSessionDispatcher {
    * grace, it is settled with one notice and never runs. `true` when settled.
    */
   private expireReleasedCredentialWait(sessionName: string, prompt: RuntimeLaunchPrompt): boolean {
+    return this.settleReleasedWait(sessionName, prompt, prompt[recoveryTarget]?.sessionKey);
+  }
+
+  /** The released wait as the atom the expiry settles, when its deadline has passed outside the grace; read only. */
+  private dueReleasedWait(sessionName: string, prompt: RuntimeLaunchPrompt): RuntimeUserMessage | undefined {
     const held = prompt._workOriginal;
     const deadline = held?.credentialDeadline;
-    if (deadline === undefined) return false;
+    if (deadline === undefined) return undefined;
     const now = this.options.now?.() ?? Date.now();
-    if (now < deadline) return false;
-    const admitted = held!.credentialAdmittedAt;
+    if (now < deadline) return undefined;
+    const atom = createQueuedRuntimeUserMessage(prompt);
+    // The same grace as the admission: a start confirmed before the deadline, at most five minutes ago, and never for
+    // an authenticated review (B28; COR-N2 of b3b94e5).
+    if (held!.credentialAdmittedAt !== undefined) atom.credentialAdmittedAt = held!.credentialAdmittedAt;
+    const admitted = this.graceBase(sessionName, atom);
     if (
       admitted !== undefined &&
       admitted < deadline &&
       admitted <= now &&
       now - admitted <= CREDENTIAL_ADMISSION_GRACE_MS
     )
-      return false;
-    const atom = createQueuedRuntimeUserMessage(prompt);
-    if (held!.pendingId) atom.pendingId = held!.pendingId;
-    // The restarts it owes are given back for the session it was accepted for, never for a new owner of the name.
-    const sessionKey = prompt[recoveryTarget]?.sessionKey ?? sessionKeyForWork(sessionName);
-    if (held!.agentId) atom.restoredFor = { sessionKey, agentId: held!.agentId };
-    this.settleExpiry({ name: sessionName, expired: [atom], notifiedChats: new Set() });
+      return undefined;
+    return atom;
+  }
+
+  /** Whether a released credential wait is past its deadline outside the grace (N5 of b3b94e5); read only. */
+  releasedWaitDue(sessionName: string, prompt: RuntimeLaunchPrompt): boolean {
+    return this.dueReleasedWait(sessionName, prompt) !== undefined;
+  }
+
+  /**
+   * Settles a due released wait: consumed with one notice to its origin and its owed restarts given back for the
+   * session it was accepted for, never run, whatever agent the session now runs (B25; N5 of b3b94e5). `true` when
+   * settled.
+   */
+  settleReleasedWait(sessionName: string, prompt: RuntimeLaunchPrompt, acceptedKey?: string): boolean {
+    const atom = this.dueReleasedWait(sessionName, prompt);
+    if (!atom) return false;
+    const held = prompt._workOriginal!;
+    if (held.pendingId) atom.pendingId = held.pendingId;
+    // The restarts it owes are given back for the session it was accepted for, never for a new owner of the name, even
+    // when the record names no agent (COR-N3 of b3b94e5).
+    const sessionKey = acceptedKey ?? sessionKeyForWork(sessionName);
+    if (held.agentId) atom.restoredFor = { sessionKey, agentId: held.agentId };
+    // Another paused input of the session that owes the same restart keeps its report, as a stashed sibling does
+    // (COR-N3, Codex N4 of b3b94e5).
+    const live = this.streamingSessions.get(sessionName);
+    const pausedOwed = pausedRestartEpochsOwed(sessionKey);
+    const survivors = [
+      ...(this.stashedMessages.get(sessionName) ?? []),
+      ...(live && !live.done ? live.pendingMessages : []),
+      ...(pausedOwed.length
+        ? [
+            {
+              earlierRestartEpochs: pausedOwed,
+              restoredFor: { sessionKey, agentId: held.agentId ?? "" },
+            } as RuntimeUserMessage,
+          ]
+        : []),
+    ];
+    this.settleExpiry({ name: sessionName, expired: [atom], notifiedChats: new Set(), sessionKey, survivors });
     return true;
   }
 
@@ -747,6 +792,7 @@ export class RuntimeSessionDispatcher {
     // does; an epoch still owed by a kept input, or whose turn the provider took, gives nothing (B26.1, Codex 8f29bbd).
     const live = this.streamingSessions.get(name);
     this.releaseRestartsLeftEmpty(name, settled, {
+      sessionKey: batch.sessionKey,
       survivors: batch.survivors ?? [
         ...(this.stashedMessages.get(name) ?? []).filter((m) => !settled.includes(m)),
         ...(live && !live.done ? live.pendingMessages : []),
@@ -1034,7 +1080,7 @@ export class RuntimeSessionDispatcher {
    */
   private releaseDroppedRestart(
     sessionName: string,
-    restart: { restartEpoch: string; sessionKey?: string } | undefined,
+    restart: { restartEpoch: string; sessionKey?: string; agentId?: string } | undefined,
   ) {
     const sessionKey = restart?.sessionKey ?? getSessionByName(sessionName)?.sessionKey;
     if (!restart || !sessionKey) return;
@@ -1046,6 +1092,13 @@ export class RuntimeSessionDispatcher {
     const owner = getUnexpiredSession(sessionKey);
     if (!owner || owner.name !== sessionName || !owner.agentId) {
       log.warn("Not giving an expired restart's task report to a session that changed owner", { sessionName });
+      return;
+    }
+    // An input restored for one agent, expired while the session runs another, leaves that agent's report unclaimed:
+    // claiming it for the current agent would record an empty release and lose it. A removed agent is not woken
+    // either: its wake would run as the default agent (N5, B24 of b3b94e5).
+    if ((restart.agentId && owner.agentId !== restart.agentId) || !configStore.getConfig().agents[owner.agentId]) {
+      log.warn("Not giving an expired restart's task report to another agent", { sessionName });
       return;
     }
     let tasks: ReturnType<typeof takeRestartTaskReport>;
@@ -1188,7 +1241,11 @@ export class RuntimeSessionDispatcher {
           continue;
         if ((options.skip ?? []).includes(epoch)) continue;
         done.add(pair(sessionKey, epoch));
-        this.releaseDroppedRestart(sessionName, { restartEpoch: epoch, sessionKey });
+        this.releaseDroppedRestart(sessionName, {
+          restartEpoch: epoch,
+          sessionKey,
+          ...(message.restoredFor?.agentId ? { agentId: message.restoredFor.agentId } : {}),
+        });
       }
     }
   }
@@ -2177,6 +2234,14 @@ export class RuntimeSessionDispatcher {
     // A credential wait released from a pause past its deadline never runs: the release consumes it, the person gets
     // the expiry notice once and an emptied restart gives its report back (B25, Codex 80a90e0).
     if (this.expireReleasedCredentialWait(sessionName, prompt)) return;
+    // From here on every start check judges it again by the same rule: a release that crosses the deadline while it is
+    // admitted, planned, reserved or prepared refuses before any delivery and the next release settles it (B25 of
+    // b3b94e5).
+    const releasedTarget = prompt[recoveryTarget];
+    if (releasedTarget && prompt._workOriginal?.credentialDeadline !== undefined && !releasedTarget.expired) {
+      const released = prompt;
+      releasedTarget.expired = () => this.releasedWaitDue(sessionName, released);
+    }
     const routerConfig = configStore.getConfig();
     const sessionEntry = getSessionByName(sessionName);
     assertThreadAttentionSession(prompt, sessionEntry);

@@ -121,6 +121,10 @@ export class RaviBot {
       markConsumerReady: () => this.markConsumerReady(),
       stopPausedWork: (keys) => this.sessionDispatcher.stopPausedWork(keys),
       retryPausedSuccessors: () => this.sessionDispatcher.retryPausedSuccessors(),
+      releasedWaitExpiry: {
+        due: (name, prompt) => this.sessionDispatcher.releasedWaitDue(name, prompt),
+        settle: (name, prompt, key) => this.sessionDispatcher.settleReleasedWait(name, prompt, key),
+      },
       // Preserve the exact admitted task envelope. Only the runtime copy carries transport metadata.
       handlePrompt: (sessionName, prompt, receipt, supplement, defer) =>
         this.handlePrompt(sessionName, receipt ? { ...prompt, _workReceipt: receipt } : prompt, supplement, defer),

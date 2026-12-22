@@ -42,6 +42,7 @@ import {
   PendingRestartTransfer,
   completeWorkStop,
   drainReleasedWork,
+  type ReleasedWaitExpiry,
   holdPausedInput,
   sessionKeyForWork,
   workInputRecorded,
@@ -105,6 +106,8 @@ export interface RuntimePromptSubscriptionOptions {
   markConsumerReady(): void;
   stopPausedWork?(keys: string[]): void;
   retryPausedSuccessors?(): void;
+  /** The deadline rule for a released credential wait held for an agent the session no longer runs (N5 of b3b94e5). */
+  releasedWaitExpiry?: ReleasedWaitExpiry;
   /** `receipt` is the local admission receipt; `supplement` binds a retained note to its bootstrap. */
   handlePrompt(
     sessionName: string,
@@ -458,6 +461,7 @@ export class RuntimePromptSubscription {
         },
         canClaim: (name) => this.options.isRunning() && this.options.canAcceptPrompt(name),
       },
+      this.options.releasedWaitExpiry,
     ).catch((error) => log.error("Held work dispatch failed", { error }));
   }
 

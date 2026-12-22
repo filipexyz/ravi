@@ -38,6 +38,11 @@ session key and the expected agent id. It does not take a slot from other sessio
 - It runs once the session runs the expected agent again. There is no command to move it to another agent or to
   discard it: do not edit the row by hand; escalate to the owner with the session key, the expected agent and the
   current one.
+- A credential wait (`_workOriginal.credentialDeadline` set) does not wait past its deadline: once the pause has ended
+  and the deadline has passed, the release consumes it (`accepted`) with the usual expiry notice and never runs it. Its
+  restart task report is left for the agent it was restored for, not given to the current one.
+- Its expiry notice is sent at most once: if that notice fails after the row was consumed, it is not sent again. Check
+  the daemon log for `Could not report expired held input` and tell the origin by hand if needed.
 
 ## Barrier Diagnosis
 

@@ -1,6 +1,7 @@
 import { getDb } from "../router/router-db.js";
 import { ensureLocalInboxSchema } from "../inbox/local-db.js";
 import { RecoveryTargetChanged } from "./start-admission.js";
+import { configStore } from "../config-store.js";
 import { recoveryTarget, type RuntimeLaunchPrompt } from "./message-types.js";
 
 // A timer can outlive SESSION_PROMPTS. Keep the receipt separate from
@@ -45,12 +46,24 @@ export function stageDebounce(sessionKey: string, receipt: string, prompt: Runti
 export function assertRecoveryTarget(prompt: RuntimeLaunchPrompt, name: string, liveKey?: string): void {
   const target = prompt[recoveryTarget];
   if (!target) return;
+  // A removed agent is never replaced by the default one, and a released credential wait never starts past its
+  // deadline: the input goes back to waiting and its release judges it again (B24, B25 of b3b94e5).
+  if (target.agentId && !configStore.getConfig().agents[target.agentId]) throw new RecoveryTargetChanged();
+  if (target.expired?.()) throw new RecoveryTargetChanged();
   if (
     (liveKey && liveKey !== target.sessionKey) ||
     !getDb()
+      // A released input runs only as the agent it was accepted for: the one the prompt names, else the session's.
       .query(`SELECT 1 FROM sessions WHERE session_key=? AND created_at=? AND coalesce(name,session_key)=?
-        AND (? IS NULL OR agent_id=?)`)
-      .get(target.sessionKey, target.createdAt, name, target.agentId ?? null, target.agentId ?? null)
+        AND (? IS NULL OR coalesce(?, agent_id)=?)`)
+      .get(
+        target.sessionKey,
+        target.createdAt,
+        name,
+        target.agentId ?? null,
+        prompt._agentId ?? null,
+        target.agentId ?? null,
+      )
   )
     throw new RecoveryTargetChanged();
 }

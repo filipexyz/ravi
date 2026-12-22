@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { join } from "node:path";
 import { writeFileSync } from "node:fs";
 import {
@@ -95,6 +95,47 @@ describe("runtime session resolver", () => {
         });
       if (current === "main") expect(resolve()?.agentId).toBe("main");
       else expect(resolve).toThrow(RecoveryTargetChanged);
+    },
+  );
+
+  // COR-N1 (Sonnet b3b94e5): a prompt that names its agent was accepted for that agent and runs as it; its release
+  // is checked against that agent, not the session's, and another target agent is still refused.
+  it.each([
+    ["other-agent", true],
+    ["main", false],
+  ] as const)(
+    "checks a released input that names its agent against that agent (target %s)",
+    async (targetAgent, passes) => {
+      const { recoveryTarget } = await import("./message-types.js");
+      const { RecoveryTargetChanged } = await import("./start-admission.js");
+      const { createdAt } = getOrCreateSession(SESSION_KEY, "main", stateDir ?? "/tmp", { name: SESSION_NAME });
+      // Both agents exist: only the bound agent decides (a removed one is refused, B24 of b3b94e5).
+      configStore.refresh();
+      const config = configStore.getConfig();
+      const configured = spyOn(configStore, "getConfig").mockReturnValue({
+        ...config,
+        agents: {
+          ...config.agents,
+          main: { id: "main", cwd: stateDir ?? "/tmp" },
+          "other-agent": { id: "other-agent", cwd: stateDir ?? "/tmp" },
+        },
+      });
+      const resolve = () =>
+        resolveRuntimeSession({
+          sessionName: SESSION_NAME,
+          prompt: {
+            prompt: "paused",
+            _agentId: "other-agent",
+            [recoveryTarget]: { sessionKey: SESSION_KEY, createdAt, agentId: targetAgent },
+          },
+          defaultRuntimeProviderId: "codex",
+        });
+      try {
+        if (passes) expect(resolve).not.toThrow();
+        else expect(resolve).toThrow(RecoveryTargetChanged);
+      } finally {
+        configured.mockRestore();
+      }
     },
   );
 

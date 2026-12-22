@@ -257,8 +257,12 @@ export class CancelledBootstrapInput extends Error {
 
 /** Prompt message structure */
 export interface PromptMessage {
-  /** agentId: a released paused input starts only for the agent it was accepted for (B24). */
-  [recoveryTarget]?: { sessionKey: string; createdAt: number; agentId?: string };
+  /**
+   * agentId: a released paused input starts only for the agent it was accepted for, and only while that agent exists
+   * (B24). expired: bound by the dispatcher to a released credential wait; every start check refuses it once its
+   * deadline passes outside the start's grace (B25 of b3b94e5). Local only, never serialized.
+   */
+  [recoveryTarget]?: { sessionKey: string; createdAt: number; agentId?: string; expired?: () => boolean };
   [retainedSupplement]?: true;
   [heldNoteId]?: string;
   [boundNotes]?: {

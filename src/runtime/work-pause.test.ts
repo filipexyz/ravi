@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, spyOn } from "bun:test";
 import { createIsolatedRaviState, cleanupIsolatedRaviState } from "../test/ravi-state.js";
+import { configStore } from "../config-store.js";
 import { closeRouterDb, getDb } from "../router/router-db.js";
 import { closeSessionStore, getOrCreateSession } from "../router/sessions.js";
 import { openHandoff, getHandoff } from "../handoffs/store.js";
@@ -527,4 +528,32 @@ it("never claims an input whose agent changed between its selection and its clai
   assign("main");
   await drainReleasedWork(run, lane);
   expect(ran).toEqual(["ordinary"]);
+});
+
+// COR-N1 (Sonnet b3b94e5): a paused prompt that names its agent records that agent; its release runs it as that
+// agent whatever the session's agent is now, instead of waiting for a change that never comes.
+it("releases a paused input that names its agent as that agent", async () => {
+  // The named agent exists; a removed one would keep the input waiting (B24 of b3b94e5).
+  const config = configStore.getConfig();
+  const configured = spyOn(configStore, "getConfig").mockReturnValue({
+    ...config,
+    agents: { ...config.agents, "other-agent": { id: "other-agent", cwd: "/tmp" } },
+  });
+  const pause = applyWorkControl(child, "owner", "hold-pinned", "!pause");
+  expect(holdPausedInput(child, { prompt: "pinned", _agentId: "other-agent" })).toBeTrue();
+  const row = getDb().query("SELECT payload FROM work_pause_inputs WHERE session_key=?").get(child) as {
+    payload: string;
+  };
+  expect((JSON.parse(row.payload) as RuntimeLaunchPrompt)._workOriginal?.agentId).toBe("other-agent");
+  applyWorkControl(child, "owner", "release-pinned", `!resume ${pause.id}`);
+  getDb().query("UPDATE sessions SET agent_id='third-agent' WHERE session_key=?").run(child);
+  const ran: Array<string | undefined> = [];
+  try {
+    await drainReleasedWork(async (_name, prompt) => {
+      ran.push(prompt._agentId);
+    });
+  } finally {
+    configured.mockRestore();
+  }
+  expect(ran).toEqual(["other-agent"]);
 });
