@@ -368,6 +368,7 @@ export function returnRestartTaskReport(input: {
       try {
         ids = JSON.parse(marker.task_ids ?? "null");
       } catch {
+        // no-cause: An unreadable release marker proves no claim of these tasks, so nothing is undone.
         return false;
       }
       if (!Array.isArray(ids) || !ids.every((id) => typeof id === "string")) return false;
