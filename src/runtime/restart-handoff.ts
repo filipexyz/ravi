@@ -17,6 +17,9 @@ interface Entry {
   attempt?: string;
   /** The provider confirmed `attempt`: it took the input in that attempt. */
   attemptConfirmed?: boolean;
+  /** The epochs that listed the input when `attempt` handed it over: a copy restored for a later epoch is another
+   * delivery and is not the copy that attempt consumed. */
+  attemptEpochs?: Set<string>;
 }
 
 /** What identifies one copy of an input: the epoch it was restored for, whether the host marked it a replay and
@@ -67,6 +70,15 @@ export function isRestartHandoffTaken(sessionKey: string, pendingId: string | un
   )
     return false;
   if (entry.claim !== undefined && !(entry.claim as { done?: boolean }).done) return true;
+  // A copy of the attempt the provider confirmed was taken, whatever the receipt write did: consumption is a fact
+  // of this process and outlives the turn that held the claim (a recovery queue or a new session sees it).
+  if (
+    copy.attempt !== undefined &&
+    copy.attempt === entry.attempt &&
+    entry.attemptConfirmed &&
+    servedByAttempt(entry, copy)
+  )
+    return true;
   return copy.restartEpoch ? entry.settledEpochs.has(copy.restartEpoch) : entry.settledEpochs.size > 0;
 }
 
@@ -78,22 +90,37 @@ export function isRestartHandoffHeldBy(sessionKey: string, pendingId: string | u
 }
 
 /** True when the provider took this input in the attempt that carried it: the ledger holds its receipt for the epoch
- * the copy was restored for, or the attempt that handed it over was confirmed, or the turn that still holds it saw
- * consumption in memory (the receipt write may have been refused: consumption is a fact of the running process, the
- * receipt is only its record). Nothing else proves consumption: a held claim alone, a start signal and an attempt
- * nobody confirmed leave the input owed. */
+ * the copy was restored for, or the provider confirmed the attempt that handed it over (consumption is a fact of the
+ * running process: the receipt write may have been refused, and the receipt is only its record). Nothing else proves
+ * consumption: a held claim alone, a start signal and an attempt nobody confirmed leave the input owed. */
 export function isRestartInputConsumed(
   sessionKey: string,
   pendingId: string | undefined,
   copy: { restartEpoch?: string; restartAttempt?: string },
-  turn: { restartTurnTaken?: boolean },
 ): boolean {
   const entry = pendingId ? pending.get(sessionKey)?.get(pendingId) : undefined;
   if (!entry) return false;
   if (copy.restartEpoch && entry.settledEpochs.has(copy.restartEpoch)) return true;
-  if (copy.restartAttempt === undefined || entry.attempt !== copy.restartAttempt) return false;
-  if (entry.attemptConfirmed) return true;
-  return entry.claim === turn && turn.restartTurnTaken === true;
+  return (
+    copy.restartAttempt !== undefined &&
+    entry.attempt === copy.restartAttempt &&
+    entry.attemptConfirmed === true &&
+    servedByAttempt(entry, copy)
+  );
+}
+
+/** The copy is for an epoch the attempt was serving when it handed the input over (or names no epoch). */
+function servedByAttempt(entry: Entry, copy: { restartEpoch?: string }): boolean {
+  return !copy.restartEpoch || entry.attemptEpochs === undefined || entry.attemptEpochs.has(copy.restartEpoch);
+}
+
+/** The provider took the turn of this attempt: its inputs are consumed from now on, with or without a receipt. */
+function confirmRestartAttempt(sessionKey: string, pendingIds: ReadonlyArray<string | undefined>, attempt: string) {
+  const session = pending.get(sessionKey);
+  for (const id of pendingIds) {
+    const entry = id ? session?.get(id) : undefined;
+    if (entry && entry.attempt === attempt) entry.attemptConfirmed = true;
+  }
 }
 
 /** The turn holds these inputs from the handoff until the provider's first event. */
@@ -112,6 +139,7 @@ export function claimRestartHandoffs(
     entry.claim = turn;
     if (entry.attempt !== attempt) entry.attemptConfirmed = false;
     entry.attempt = attempt;
+    entry.attemptEpochs = new Set(entry.epochs);
   }
 }
 
@@ -174,6 +202,9 @@ export function acknowledgeRestartHandoffs(session: {
   session.restartTurnTaken = true;
   const ids = session.restartReceiptPendingIds;
   if (!ids) return;
+  if (session.restartReceiptAttempt !== undefined) {
+    confirmRestartAttempt(session.sessionKey, ids, session.restartReceiptAttempt);
+  }
   try {
     settleRestartHandoffs(session.sessionKey, ids, session.restartReceiptAttempt);
     session.restartReceiptPendingIds = undefined;

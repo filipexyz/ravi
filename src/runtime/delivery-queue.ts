@@ -1280,50 +1280,63 @@ function isRestartInputTaken(
   return ids.length > 0 && ids.every((id) => isRestartHandoffTaken(session.sessionKey, id, copy));
 }
 
+/** The restored inputs of these atoms the provider did not take, as atoms: a composed atom gives back its owed
+ * parts, in order. Consumption is receipt, confirmed attempt or consumption seen in memory by the holding turn. */
+export function owedRestartAtoms(sessionKey: string, atoms: readonly RuntimeUserMessage[]): RuntimeUserMessage[] {
+  const consumed = (message: RuntimeUserMessage) => {
+    const ids = restartInputIds(message);
+    return ids.length > 0 && ids.every((id) => isRestartInputConsumed(sessionKey, id, message));
+  };
+  return atoms.flatMap((atom): RuntimeUserMessage[] => {
+    const parts = atom.foldedFrom;
+    if (!parts?.length) return consumed(atom) ? [] : [atom];
+    const owed = parts.filter((part) => !consumed(part));
+    return owed.length === parts.length ? [atom] : owed;
+  });
+}
+
 /**
- * What a restart snapshot keeps of a live session whose turn was interrupted. The successors lose the restored
+ * The restored inputs of the turn the provider holds that a superseded turn still owes and no successor carries: an
+ * interruption that cannot carry the active input (another participant of the conversation, a lot with notes) must
+ * not take them out of the next delivery. Only inputs the ledger holds for this turn count: an active input that
+ * never came from a snapshot keeps the assumption that the provider has it. Call it before the turn releases its
+ * claims.
+ */
+export function owedActiveRestartAtoms(
+  session: RuntimeHostStreamingSession,
+  successors: readonly RuntimeUserMessage[],
+): RuntimeUserMessage[] {
+  if (!session.currentTurnSuperseded || session.restartTurnTaken === true) return [];
+  const represented = new Set(successors.flatMap(restartInputIds));
+  const activeIds = new Set(session.currentTurnPendingIds ?? []);
+  const heldHere = (id: string) => isRestartHandoffHeldBy(session.sessionKey, id, session);
+  const own = (message: RuntimeUserMessage) => {
+    const ids = restartInputIds(message);
+    return ids.length > 0 && ids.some(heldHere) && !ids.some((id) => represented.has(id));
+  };
+  return owedRestartAtoms(
+    session.sessionKey,
+    session.pendingMessages.filter((message) => message.pendingId !== undefined && activeIds.has(message.pendingId)),
+  ).flatMap((atom) => {
+    const parts = atom.foldedFrom?.length ? atom.foldedFrom : undefined;
+    if (!parts) return own(atom) ? [atom] : [];
+    const owedParts = parts.filter(own);
+    return owedParts.length === parts.length ? [atom] : owedParts;
+  });
+}
+
+/**
+ * What a restart snapshot keeps of a live session whose turn was interrupted: the successors without the restored
  * inputs the provider already took (a late event can confirm them after the successor was composed, and the
- * snapshot is written later), and the superseded active turn comes along for the restored inputs it still holds
- * without consumption when no successor carries them: an interruption that cannot carry the active input (another
- * participant of the conversation, a lot with notes) must not take its pending inputs out of the next start.
- * Only the snapshot copy changes; the queue of the live session stays as it is.
+ * snapshot is written later, before or after the terminal event of the turn), and the owed restored inputs of the
+ * superseded turn that no successor carries. Only the snapshot copy changes; the queue of the live session stays.
  */
 export function selectRestartSnapshotMessages(
   session: RuntimeHostStreamingSession,
   successors: readonly RuntimeUserMessage[],
 ): RuntimeUserMessage[] {
-  const consumed = (message: RuntimeUserMessage) => {
-    const ids = restartInputIds(message);
-    return ids.length > 0 && ids.every((id) => isRestartInputConsumed(session.sessionKey, id, message, session));
-  };
-  const owedOf = (atom: RuntimeUserMessage): RuntimeUserMessage[] => {
-    const parts = atom.foldedFrom;
-    if (!parts?.length) return consumed(atom) ? [] : [atom];
-    const owed = parts.filter((part) => !consumed(part));
-    return owed.length === parts.length ? [atom] : owed;
-  };
-  const kept = successors.flatMap(owedOf);
-  if (!session.currentTurnSuperseded) return kept;
-  const represented = new Set(kept.flatMap(restartInputIds));
-  const activeIds = new Set(session.currentTurnPendingIds ?? []);
-  const heldHere = (id: string) => isRestartHandoffHeldBy(session.sessionKey, id, session);
-  const stillHeld = session.restartTurnTaken !== true;
-  const activeOwed = stillHeld
-    ? session.pendingMessages
-        .filter((message) => message.pendingId !== undefined && activeIds.has(message.pendingId))
-        .flatMap(owedOf)
-        .flatMap((atom) => {
-          const parts = atom.foldedFrom?.length ? atom.foldedFrom : undefined;
-          const own = (message: RuntimeUserMessage) => {
-            const ids = restartInputIds(message);
-            return ids.length > 0 && ids.some(heldHere) && !ids.some((id) => represented.has(id));
-          };
-          if (!parts) return own(atom) ? [atom] : [];
-          const owedParts = parts.filter(own);
-          return owedParts.length === parts.length ? [atom] : owedParts;
-        })
-    : [];
-  return [...activeOwed, ...kept];
+  const kept = owedRestartAtoms(session.sessionKey, successors);
+  return [...owedActiveRestartAtoms(session, kept), ...kept];
 }
 
 /** What a queue holds that must not reach the provider again, by atom: an empty list drops the atom, otherwise the
@@ -1723,6 +1736,7 @@ export async function* createRuntimeMessageGenerator({
       throw error;
     }
 
+    let owedByInterruptedTurn: RuntimeUserMessage[] = [];
     try {
       // Preparing a turn can itself await I/O. It must not extend the budget or
       // turn a cancellation during preparation into a provider delivery.
@@ -1901,6 +1915,11 @@ export async function* createRuntimeMessageGenerator({
       await turnCompleted;
     } finally {
       session.restartNoticeInFlight = undefined;
+      // What a superseded turn still owes and no successor carries is read before its claims are released.
+      owedByInterruptedTurn =
+        session.interrupted && session.currentTurnSuperseded
+          ? owedActiveRestartAtoms(session, getRuntimeMessagesAfterTurn(session, yieldedIds))
+          : [];
       // Taken by the provider, the inputs were settled at its first event. Otherwise they stay restorable.
       if (session.restartReceiptPendingIds) {
         releaseRestartHandoffs(session.sessionKey, session.restartReceiptPendingIds, session);
@@ -1913,7 +1932,12 @@ export async function* createRuntimeMessageGenerator({
     const pendingAfterTurn = getRuntimeMessagesAfterTurn(session, yieldedIds);
     if (session.interrupted && session.currentTurnSuperseded) {
       const queuedBefore = session.pendingMessages.length;
-      session.pendingMessages = pendingAfterTurn;
+      // The restored inputs the interrupted turn still owed go first, each under its own authority, as new
+      // deliveries of their own: the interruption could not carry them and the provider did not take them.
+      session.pendingMessages = [
+        ...owedByInterruptedTurn.map((atom) => ({ ...atom, clientMessageId: undefined })),
+        ...pendingAfterTurn,
+      ];
       log.info("Generator: superseded turn interrupted, releasing successor", {
         sessionName,
         cleared: queuedBefore - session.pendingMessages.length,

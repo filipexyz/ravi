@@ -695,6 +695,13 @@ describe("B8: a restored input survives a start signal, an interruption and a se
     participant: "same" | "other";
     consumption: Consumption;
     writeFails: boolean;
+    // The snapshot is written before the terminal event of the interrupted turn or after it (and before the next handoff).
+    snapshotAt: "before terminal" | "after terminal" | "after transfer";
+    // The next start restores the snapshot in a new process (e2) or the recovery queue goes to a new session of the
+    // same process (the daemon did not restart).
+    resume: "restart" | "in process";
+    // The inputs came from a snapshot (the ledger knows them) or are new (no entry in the ledger).
+    restored: boolean;
   }
   const scenarios: Scenario[] = [];
   const combos: Array<[Consumption, boolean]> = [
@@ -706,7 +713,16 @@ describe("B8: a restored input survives a start signal, an interruption and a se
   ];
   for (const [consumption, writeFails] of combos) {
     for (const order of ["part then group", "group then part"] as const) {
-      scenarios.push({ order, active: "grouped", participant: "same", consumption, writeFails });
+      scenarios.push({
+        order,
+        active: "grouped",
+        participant: "same",
+        consumption,
+        writeFails,
+        snapshotAt: "before terminal",
+        resume: "restart",
+        restored: true,
+      });
     }
     scenarios.push({
       order: "part then group",
@@ -714,6 +730,9 @@ describe("B8: a restored input survives a start signal, an interruption and a se
       participant: "same",
       consumption,
       writeFails,
+      snapshotAt: "before terminal",
+      resume: "restart",
+      restored: true,
     });
   }
   // Another participant of the conversation cannot share the turn: the interruption cannot carry the active input.
@@ -723,11 +742,77 @@ describe("B8: a restored input survives a start signal, an interruption and a se
     ["before", true],
     ["late", false],
   ] as Array<[Consumption, boolean]>) {
-    scenarios.push({ order: "part then group", active: "grouped", participant: "other", consumption, writeFails });
+    scenarios.push({
+      order: "part then group",
+      active: "grouped",
+      participant: "other",
+      consumption,
+      writeFails,
+      snapshotAt: "before terminal",
+      resume: "restart",
+      restored: true,
+    });
   }
+  // B10: the snapshot is written after the terminal event of the interrupted turn and before the next handoff.
+  for (const [consumption, writeFails] of combos) {
+    for (const participant of ["same", "other"] as const) {
+      for (const [order, active] of [
+        ["part then group", "grouped"],
+        ["group then part", "grouped"],
+        ["part then group", "isolated"],
+      ] as const) {
+        if (participant === "other" && active === "isolated") continue;
+        scenarios.push({
+          order,
+          active,
+          participant,
+          consumption,
+          writeFails,
+          snapshotAt: "after terminal",
+          resume: "restart",
+          restored: true,
+        });
+      }
+    }
+  }
+  // After the recoverable failure moved the queue to the recovery stash and before the new session pulls anything:
+  // the snapshot is written from the stash, and the same queue also goes to a new session without a restart.
+  for (const [consumption, writeFails] of combos) {
+    for (const resume of ["restart", "in process"] as const) {
+      for (const [order, active] of [
+        ["part then group", "grouped"],
+        ["group then part", "grouped"],
+        ["part then group", "isolated"],
+      ] as const) {
+        scenarios.push({
+          order,
+          active,
+          participant: "same",
+          consumption,
+          writeFails,
+          snapshotAt: "after transfer",
+          resume,
+          restored: true,
+        });
+      }
+    }
+  }
+  // N19: the superseded turn's inputs never came from a snapshot (no ledger entry): they keep the assumption that the
+  // provider has them and the snapshot holds only C.
+  scenarios.push({
+    order: "part then group",
+    active: "grouped",
+    participant: "other",
+    consumption: "none",
+    writeFails: false,
+    snapshotAt: "before terminal",
+    resume: "restart",
+    restored: false,
+  });
 
   /** What E2 must send and which durable receipts must exist afterwards, from what the provider took. */
-  const expected = ({ active, consumption, writeFails }: Scenario) => {
+  const expected = ({ active, consumption, writeFails, restored }: Scenario) => {
+    if (!restored) return { sends: ["C text"], a: [] as Array<"e1" | "e2">, b: [] as Array<"e1" | "e2"> };
     const taken = consumption === "none" ? [] : active === "grouped" ? ["A", "B"] : ["A"];
     const sends = ["A", "B", "C"].filter((letter) => !taken.includes(letter)).map((letter) => `${letter} text`);
     const receiptsOf = (letter: string): Array<"e1" | "e2"> =>
@@ -736,12 +821,21 @@ describe("B8: a restored input survives a start signal, an interruption and a se
   };
 
   it.each(scenarios)(
-    "$active active ($order), C from $participant participant, consumption $consumption, ledger write fails: $writeFails",
+    "$active active ($order), C from $participant participant, consumption $consumption, ledger write fails: $writeFails, snapshot $snapshotAt, resume $resume, restored: $restored",
     async (scenario) => {
-      const { order, active, participant, consumption, writeFails } = scenario;
+      const {
+        order,
+        active,
+        participant,
+        consumption,
+        writeFails,
+        snapshotAt,
+        resume,
+        restored: fromSnapshot,
+      } = scenario;
       const { sends, a: receiptsA, b: receiptsB } = expected(scenario);
       const now = Date.now();
-      const slug = `${order.replace(/ /g, "-")}-${active}-${participant}-${consumption}-${writeFails}`;
+      const slug = `${order.replace(/ /g, "-")}-${active}-${participant}-${consumption}-${writeFails}-${snapshotAt.replace(/ /g, "-")}-${resume.replace(/ /g, "-")}-${fromSnapshot}`;
       const sessionKey = `agent:agent-a:custom:loop-b8-${slug}`;
       const sessionName = `loop-b8-${slug}`;
       getOrCreateSession(sessionKey, "agent-a", stateDir!, { name: sessionName });
@@ -778,7 +872,7 @@ describe("B8: a restored input survives a start signal, an interruption and a se
       );
       const streaming = streamingFor(sessionKey, queue);
       dispatcher.streamingSessions.set(sessionName, streaming);
-      for (const message of [a, b]) registerRestartHandoff(sessionKey, message.pendingId!, "e1");
+      if (fromSnapshot) for (const message of [a, b]) registerRestartHandoff(sessionKey, message.pendingId!, "e1");
       const generator = createRuntimeMessageGenerator({
         sessionName,
         session: streaming,
@@ -792,14 +886,31 @@ describe("B8: a restored input survives a start signal, an interruption and a se
       // process stops while the interruption is pending, and the provider answers the interrupt.
       const providerEvents = (async function* () {
         yield { type: "provider.raw", rawEvent: { type: "system", subtype: "init" } } as const;
-        if (consumption === "before") yield { type: "text.delta", text: "working" } as const;
+        if (consumption === "before") {
+          yield { type: "text.delta", text: "working" } as const;
+          // A real provider's text is output: the turn can no longer be kept for a replay (the crash-recovery
+          // coordinator records it in production; this harness has none, so the same flag is set here).
+          streaming.currentTurnToolStarted = true;
+        }
         streaming.pushMessage = null;
         streaming.pendingMessages.push(c);
         expect(prepareRuntimeInterruptSuccessor(sessionName, streaming)).not.toBeNull();
         streaming.currentTurnSuperseded = true;
         streaming.interrupted = true;
-        if (consumption === "late") yield { type: "text.delta", text: "late" } as const;
-        dispatcher.recordDaemonRestartSnapshot({ restartEpoch: "e2", reason: "test", stoppedAt: Date.now() });
+        if (consumption === "late") {
+          yield { type: "text.delta", text: "late" } as const;
+          streaming.currentTurnToolStarted = true;
+        }
+        if (snapshotAt === "after terminal") {
+          // The provider answers the interrupt: the terminal latch is on, the generator has not moved to the next
+          // handoff yet, and the process stops in this window.
+          yield { type: "turn.interrupted" } as const;
+          dispatcher.recordDaemonRestartSnapshot({ restartEpoch: "e2", reason: "test", stoppedAt: Date.now() });
+          return;
+        }
+        if (snapshotAt === "before terminal") {
+          dispatcher.recordDaemonRestartSnapshot({ restartEpoch: "e2", reason: "test", stoppedAt: Date.now() });
+        }
         yield {
           type: "turn.failed",
           error: "[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=null",
@@ -859,6 +970,11 @@ describe("B8: a restored input survives a start signal, an interruption and a se
         drainPendingStarts() {},
       });
       refusing?.mockRestore();
+      if (snapshotAt === "after transfer" && resume === "restart") {
+        // The loop moved the queue to the recovery stash; the process stops before the new session pulls anything.
+        expect((dispatcher.stashedMessages.get(sessionName) ?? []).length).toBeGreaterThan(0);
+        dispatcher.recordDaemonRestartSnapshot({ restartEpoch: "e2", reason: "test", stoppedAt: Date.now() });
+      }
 
       // E2 restores from the snapshot the dispatcher recorded during the interruption.
       const snapshot = dbListEligibleDaemonRestartSessionSnapshots({ restartEpoch: "e2", now: now + 1_000 }).find(
@@ -887,7 +1003,13 @@ describe("B8: a restored input survives a start signal, an interruption and a se
       const persisted = (JSON.parse(snapshot?.pendingMessagesJson ?? "[]") as RuntimeUserMessage[]).flatMap((message) =>
         (message.foldedFrom ?? [message]).map((part) => letterOf.get(part.pendingId!)),
       );
-      expect([...persisted].sort()).toEqual([...sends].sort());
+      // After the transfer the recovery stash holds the retained turn next to the successor that carries its inputs;
+      // the restoration folds them (the queueing keeps each input once), so only the set of owed inputs is compared.
+      if (resume === "restart") {
+        const owedInputs = (list: Array<string | undefined>) => [...new Set(list)].sort();
+        expect(owedInputs(persisted)).toEqual(owedInputs(sends));
+        if (snapshotAt !== "after transfer") expect([...persisted].sort()).toEqual([...sends].sort());
+      }
       const restore = () => {
         const restored = hydrate(new RuntimeSessionDispatcher(options), sessionName, published[0]!)?.messages ?? [];
         return restored.filter((message) =>
@@ -896,7 +1018,13 @@ describe("B8: a restored input survives a start signal, an interruption and a se
           ),
         );
       };
-      const restored = appendUniqueRuntimeMessages([], restore());
+      const restored =
+        resume === "in process"
+          ? appendUniqueRuntimeMessages(
+              [],
+              (dispatcher.stashedMessages.get(sessionName) ?? []).map((message) => copy(message)),
+            )
+          : appendUniqueRuntimeMessages([], restore());
       // No restored atom mixes participants: each one keeps the authority of its own sender.
       for (const message of restored) {
         const senders = new Set(
@@ -931,16 +1059,29 @@ describe("B8: a restored input survives a start signal, an interruption and a se
       // Receipts are durable facts: a consumption seen only in memory (write refused) leaves none.
       const delivered = (message: RuntimeUserMessage, epoch: string) =>
         restartLedgerDelivered({ sessionKey, restartEpoch: epoch, pendingId: message.pendingId! });
-      expect(delivered(c, "e2")).toBe(true);
-      for (const [message, receipts] of [
-        [a, receiptsA],
-        [b, receiptsB],
-      ] as const) {
-        for (const each of ["e1", "e2"] as const) expect(delivered(message, each)).toBe(receipts.includes(each));
+      if (resume === "restart") {
+        expect(delivered(c, "e2")).toBe(true);
+        for (const [message, receipts] of [
+          [a, receiptsA],
+          [b, receiptsB],
+        ] as const) {
+          for (const each of ["e1", "e2"] as const) expect(delivered(message, each)).toBe(receipts.includes(each));
+        }
+        expect(delivered(c, "e1")).toBe(false);
+        // The wake of e2 is redelivered after the drain: nothing of A, B or C is restored again.
+        expect(restore()).toEqual([]);
+      } else {
+        // No restart: the only epoch of this process is e1. An input the provider took with a refused write has no
+        // receipt (the consumption was only in memory) and was not sent again; one it did not take gets its e1 receipt
+        // when the new session's turn is taken.
+        for (const [message, letter] of [
+          [a, "A text"],
+          [b, "B text"],
+        ] as const) {
+          expect(delivered(message, "e1")).toBe(sends.includes(letter) || (consumption !== "none" && !writeFails));
+          expect(delivered(message, "e2")).toBe(false);
+        }
       }
-      expect(delivered(c, "e1")).toBe(false);
-      // The wake of e2 is redelivered after the drain: nothing of A, B or C is restored again.
-      expect(restore()).toEqual([]);
     },
     60_000,
   );

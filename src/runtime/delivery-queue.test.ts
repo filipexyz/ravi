@@ -3517,6 +3517,86 @@ describe("runtime delivery queue", () => {
       }
     });
 
+    it("N18 (review f6b6278): what an interrupted turn still owes and the interruption could not carry goes next, under its own authority", async () => {
+      const t = await fixture();
+      try {
+        const a = createQueuedRuntimeUserMessage(channelPrompt("A text", "turn-n18a"));
+        const b = createQueuedRuntimeUserMessage(channelPrompt("B text", "turn-n18b"));
+        const c = createQueuedRuntimeUserMessage(channelPrompt("C text", "turn-n18c", "user-b"));
+        // The group G(A,B) of one contact is the restored active turn.
+        const scratch = makeStreamingSession({ pendingMessages: [a] });
+        const first = createRuntimeMessageGenerator({
+          sessionName: "dev",
+          session: scratch,
+          stashedMessages: new Map(),
+        });
+        await first.next();
+        scratch.currentTurnProviderAcknowledged = false;
+        scratch.pushMessage = null;
+        scratch.pendingMessages.push(b);
+        expect(prepareRuntimeInterruptSuccessor("dev", scratch)).not.toBeNull();
+        const group = scratch.pendingMessages.find((message) => message.foldedFrom?.length)!;
+        scratch.done = true;
+        const session = makeStreamingSession({ pendingMessages: [copy(group)] });
+        for (const message of [a, b]) t.handoff.registerRestartHandoff(session.sessionKey, message.pendingId!, "e1");
+        const generator = createRuntimeMessageGenerator({ sessionName: "dev", session, stashedMessages: new Map() });
+        const active = (await generator.next()).value?.message.content ?? "";
+        expect(active).toContain("A text");
+        expect(active).toContain("B text");
+        // Only a start signal. Another participant of the conversation interrupts: its successor cannot carry G.
+        session.currentTurnProviderAcknowledged = true;
+        session.pushMessage = null;
+        session.pendingMessages.push(c);
+        expect(prepareRuntimeInterruptSuccessor("dev", session)).not.toBeNull();
+        const successor = session.pendingMessages.find((message) => message.pendingId === c.pendingId)!;
+        expect(successor.message.content).not.toContain("A text");
+        session.currentTurnSuperseded = true;
+        session.interrupted = true;
+        finish(session);
+        // The interrupted turn's inputs were not taken: they go next as their own delivery, then C with its own sender.
+        const next = (await generator.next()).value;
+        expect(next?.message.content).toContain("A text");
+        expect(next?.message.content).toContain("B text");
+        expect(next?.message.content).not.toContain("C text");
+        const senderOfTurn = () =>
+          session.pendingMessages.find((message) => message.pendingId === session.currentTurnPendingIds?.at(-1))
+            ?.launchPrompt?.source?.contactId;
+        expect(senderOfTurn()).toBe("user-a");
+        finish(session);
+        const last = (await generator.next()).value;
+        expect(last?.message.content).toContain("C text");
+        expect(last?.message.content).not.toContain("A text");
+        expect(senderOfTurn()).toBe("user-b");
+        session.done = true;
+      } finally {
+        await cleanupIsolatedRaviState(t.state);
+      }
+    });
+
+    it("N18 (review f6b6278): an active input that never came from a snapshot is not kept (the provider is assumed to have it)", async () => {
+      const t = await fixture();
+      try {
+        const a = createQueuedRuntimeUserMessage(channelPrompt("A fresh text", "turn-n18fa"));
+        const c = createQueuedRuntimeUserMessage(channelPrompt("C text", "turn-n18fc", "user-b"));
+        const session = makeStreamingSession({ pendingMessages: [a] });
+        const generator = createRuntimeMessageGenerator({ sessionName: "dev", session, stashedMessages: new Map() });
+        await generator.next();
+        session.currentTurnProviderAcknowledged = true;
+        session.pushMessage = null;
+        session.pendingMessages.push(c);
+        expect(prepareRuntimeInterruptSuccessor("dev", session)).not.toBeNull();
+        session.currentTurnSuperseded = true;
+        session.interrupted = true;
+        finish(session);
+        const next = (await generator.next()).value;
+        expect(next?.message.content).toContain("C text");
+        expect(next?.message.content).not.toContain("A fresh text");
+        session.done = true;
+      } finally {
+        await cleanupIsolatedRaviState(t.state);
+      }
+    });
+
     it("CR 4996509106: the parts a composed atom gives back are fenced like the carrier when the hook is on", async () => {
       const { fenceRestoredMessages } = await import("./session-dispatcher.js");
       const part = createQueuedRuntimeUserMessage({ prompt: "second of two [app x] typed fence" });

@@ -41,6 +41,7 @@ import {
 } from "./message-types.js";
 import {
   mergeRuntimeSteeringCohort,
+  owedRestartAtoms,
   restartInputIds,
   restartInputKeys,
   selectRestartSnapshotMessages,
@@ -716,9 +717,7 @@ export class RuntimeSessionDispatcher {
             : session.pendingMessages
           : getCrashRecoveryReplayablePendingRuntimeMessages(session, this.options.crashRecovery));
       const pendingMessages = (
-        scheduledCapacityMessages || terminalTurnConsumed
-          ? snapshotBase
-          : selectRestartSnapshotMessages(session, snapshotBase)
+        scheduledCapacityMessages ? snapshotBase : selectRestartSnapshotMessages(session, snapshotBase)
       ).map(cloneRuntimeUserMessage);
       const durableReplaySafety = getRuntimeTurnReplaySafety(session, this.options.crashRecovery);
       // A provider-terminal physical turn has already been consumed even when
@@ -798,7 +797,12 @@ export class RuntimeSessionDispatcher {
         lastActivityAt: newestRuntimeMessageQueuedAt(messages, stoppedAt),
         metadata: { stashed: true },
       });
-      appendRestartPendingMessages(snapshot, messages.map(cloneRuntimeUserMessage));
+      // A queue handed to the next session (the recovery of an interrupted turn) holds successors that can carry
+      // inputs the provider already took: they stay out of the snapshot, by the attempt that consumed them.
+      appendRestartPendingMessages(
+        snapshot,
+        owedRestartAtoms(snapshot.sessionKey, messages).map(cloneRuntimeUserMessage),
+      );
     }
 
     for (const [sessionName, state] of this.debounceStates) {
