@@ -159,7 +159,7 @@ interface BlockedRow {
 }
 
 export function getThreadWaitBlocked(requestId: string): ThreadWaitBlockedRecord | null {
-  const row = getDb().prepare("SELECT * FROM slack_thread_wait_blocked WHERE request_id = ?").get(requestId) as
+  const row = getDb().prepare("SELECT * FROM thread_wait_blocked WHERE request_id = ?").get(requestId) as
     | BlockedRow
     | undefined;
   return row
@@ -201,7 +201,7 @@ export function reserveThreadWaitBlocked(
         return (
           db
             .prepare(`
-        INSERT INTO slack_thread_wait_blocked
+        INSERT INTO thread_wait_blocked
           (request_id, turn_id, wait_key, notices, notified_at, episode_at, pending_notice, pending_at, updated_at)
         VALUES (?, ?, ?, 0, NULL, ?, ?, ?, ?) ON CONFLICT(request_id) DO NOTHING
       `)
@@ -211,7 +211,7 @@ export function reserveThreadWaitBlocked(
       return (
         db
           .prepare(`
-        UPDATE slack_thread_wait_blocked
+        UPDATE thread_wait_blocked
         SET turn_id = ?, wait_key = ?, notices = ?, notified_at = ?, episode_at = ?, pending_notice = ?, pending_at = ?,
             updated_at = ?
         WHERE request_id = ? AND updated_at = ? AND turn_id = ? AND wait_key = ? AND notices = ?
@@ -245,7 +245,7 @@ export function confirmThreadWaitBlocked(requestId: string, version: number, now
     (db) =>
       db
         .prepare(`
-      UPDATE slack_thread_wait_blocked
+      UPDATE thread_wait_blocked
       SET notices = pending_notice, notified_at = ?, pending_notice = NULL, pending_at = NULL, updated_at = ?
       WHERE request_id = ? AND updated_at = ? AND pending_notice IS NOT NULL
     `)
@@ -264,7 +264,7 @@ export function releaseThreadWaitBlocked(requestId: string, version: number, now
     (db) =>
       db
         .prepare(`
-      UPDATE slack_thread_wait_blocked
+      UPDATE thread_wait_blocked
       SET pending_notice = NULL, pending_at = NULL, updated_at = ?
       WHERE request_id = ? AND updated_at = ?
     `)
@@ -280,7 +280,7 @@ function settleThreadWaitBlocked(requestId: string, version: number, now: number
     (db) =>
       db
         .prepare(`
-      UPDATE slack_thread_wait_blocked
+      UPDATE thread_wait_blocked
       SET notices = ?, pending_notice = NULL, pending_at = NULL, updated_at = ?
       WHERE request_id = ? AND updated_at = ?
     `)

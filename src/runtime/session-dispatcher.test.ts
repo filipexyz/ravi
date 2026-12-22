@@ -89,8 +89,7 @@ import {
 } from "../tasks/task-db.js";
 import { buildChannelTurnOrigin, buildSessionRelayTurnOrigin } from "./turn-origin.js";
 import { RuntimePromptSubscription } from "./prompt-subscription.js";
-import { registerInboundSlackThread } from "../channels/slack/thread-lifecycle-store.js";
-import { recordThreadWaitBlockedEmission } from "../channels/slack/thread-wait-blocked-admission.js";
+import { recordThreadWaitBlockedEmission } from "../threads/wait-blocked-admission.js";
 import { listLocalInboxItems } from "../inbox/local-db.js";
 import { getDb } from "../router/router-db.js";
 import type { RuntimeCrashRecoveryCoordinator } from "./crash-recovery.js";
@@ -707,13 +706,10 @@ describe("RuntimeSessionDispatcher debounce", () => {
         const prompt: RuntimeLaunchPrompt = {
           prompt: "Blocked wait",
           _agentId: "main",
-          _slackThreadLifecycle: {
-            eventType: "thread.wait_blocked",
-            eventId: "slack-thread-wait-blocked:fixture:turn:1:ci:x:1",
+          _threadWaitBlocked: {
+            eventId: "thread-wait-blocked:fixture:turn:1:ci:x:1",
             requestId: "fixture",
             parentSessionKey: "attention-parent",
-            childSessionKey: "attention-child",
-            turnId: "turn",
           },
           _turnOrigin: buildChannelTurnOrigin("session.return", { type: "agent", id: "main" }, "ctx_observed_turn"),
         };
@@ -741,36 +737,20 @@ describe("RuntimeSessionDispatcher debounce", () => {
       configStore.refresh();
       const parent = getOrCreateSession("wb-parent", "main", stateDir, { name: "wb-parent" });
       getOrCreateSession("wb-child", "main", stateDir, { name: "wb-child" });
-      registerInboundSlackThread({
-        requestId: "wb-chain",
-        parentSessionKey: parent.sessionKey,
-        parentSessionName: "wb-parent",
-        childSessionKey: "wb-child",
-        childSessionName: "wb-child",
-        accountId: "test-slack",
-        instanceId: "test-slack",
-        platformChatId: "C_TEST",
-        threadCanonicalChatId: "chat-wb-chain",
-        providerThreadId: "1713000000.001100",
-        seenAt: Date.now(),
-      });
       const episodeAt = 1700000000000;
       const reminder = (): RuntimeLaunchPrompt => ({
         prompt: "[System] Inform: lembrete 4 de 4",
-        source: { channel: "slack", accountId: "test", chatId: "C1", actorType: "contact" },
+        source: { channel: "whatsapp", accountId: "test", chatId: "C1", actorType: "contact" },
         _turnOrigin: buildChannelTurnOrigin("session.return", { type: "agent", id: "main" }, "ctx_observed_turn"),
-        _slackThreadLifecycle: {
-          eventId: `slack-thread-wait-blocked:wb-chain:t-failed:${episodeAt}:ci:filipexyz/ravi#1:4`,
-          eventType: "thread.wait_blocked",
+        _threadWaitBlocked: {
+          eventId: `thread-wait-blocked:wb-chain:t-failed:${episodeAt}:ci:filipexyz/ravi#1:4`,
           requestId: "wb-chain",
           parentSessionKey: parent.sessionKey,
-          childSessionKey: "wb-child",
-          turnId: "t-failed",
         },
       });
       // The producer records the emission of the 4th, and last, reminder before it publishes it.
       recordThreadWaitBlockedEmission({
-        eventId: reminder()._slackThreadLifecycle!.eventId!,
+        eventId: reminder()._threadWaitBlocked!.eventId,
         requestId: "wb-chain",
         parentSessionKey: parent.sessionKey,
       });
@@ -817,7 +797,7 @@ describe("RuntimeSessionDispatcher debounce", () => {
         };
         await (subscription as any).dispatchPrompt("wb-parent", reminder(), message);
       };
-      const receipts = () => getDb().prepare("SELECT status FROM slack_thread_wait_blocked_admissions").all();
+      const receipts = () => getDb().prepare("SELECT status FROM thread_wait_blocked_emissions").all();
       try {
         // Capacity refuses the start: saved and still not admitted (the emission is back to `emitted`), never entered the volatile buffer.
         await deliver(create(), 401);
@@ -840,9 +820,9 @@ describe("RuntimeSessionDispatcher debounce", () => {
         expect(receipts()).toEqual([{ status: "admitted" }]);
 
         // A live parent with the debounce on takes the reminder straight in, once.
-        getDb().prepare("DELETE FROM slack_thread_wait_blocked_admissions").run();
+        getDb().prepare("DELETE FROM thread_wait_blocked_emissions").run();
         recordThreadWaitBlockedEmission({
-          eventId: reminder()._slackThreadLifecycle!.eventId!,
+          eventId: reminder()._threadWaitBlocked!.eventId,
           requestId: "wb-chain",
           parentSessionKey: parent.sessionKey,
         });

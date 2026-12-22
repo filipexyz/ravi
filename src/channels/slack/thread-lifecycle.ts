@@ -209,7 +209,7 @@ import {
 import { reconcileThreadWaitRule } from "../../threads/wait-reconcile.js";
 import { reconcileThreadWaitBlocked } from "../../threads/wait-blocked.js";
 import { THREAD_WAIT_BLOCKED_EVENT_TYPE } from "../../threads/wait-blocked-event.js";
-import { recordThreadWaitBlockedEmission } from "./thread-wait-blocked-admission.js";
+import { recordThreadWaitBlockedEmission } from "../../threads/wait-blocked-admission.js";
 import { RETAINED_REQUEST_TTL_MS } from "../../runtime/retained-request-expiry.js";
 import { threadCardStateKey } from "../../threads/card-state.js";
 import {
@@ -1543,6 +1543,13 @@ async function reconcileThreadBlockedWait(
               deliveryBarrier: "after_response",
               deliveryBarrierSource: "default",
               _suppressFailureNotice: true,
+              // The core reminder's own metadata: all the parent's consumer reads (the Slack lifecycle below is this
+              // adapter's presentation and pause provenance, as for every thread notice).
+              _threadWaitBlocked: {
+                eventId,
+                requestId: record.requestId,
+                parentSessionKey: record.parentSessionKey,
+              },
               _slackThreadLifecycle: {
                 eventId,
                 eventType: THREAD_WAIT_BLOCKED_EVENT_TYPE,

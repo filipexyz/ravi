@@ -3,8 +3,7 @@ import { dbRecordDaemonRestartSessionSnapshot, dbUpsertDaemonRestartEpoch } from
 import { buildDaemonRestartResumePrompt } from "./daemon-restart-resume.js";
 import { DecisionDispatchRejectedError } from "../decisions/model.js";
 import { closeSessionStore, getOrCreateSession } from "../router/sessions.js";
-import { registerInboundSlackThread } from "../channels/slack/thread-lifecycle-store.js";
-import { recordThreadWaitBlockedEmission } from "../channels/slack/thread-wait-blocked-admission.js";
+import { recordThreadWaitBlockedEmission } from "../threads/wait-blocked-admission.js";
 import { closeRouterDb, getDb } from "../router/router-db.js";
 import { applyWorkControl, holdPausedInput } from "./work-pause.js";
 import { createIsolatedRaviState, cleanupIsolatedRaviState } from "../test/ravi-state.js";
@@ -1369,37 +1368,21 @@ describe("RuntimePromptSubscription", () => {
     const requestId = "wb-thread";
     getOrCreateSession("main", "main", "/tmp/ravi", { name: "main" });
     getOrCreateSession("wb-child", "main", "/tmp/ravi", { name: "wb-child" });
-    registerInboundSlackThread({
-      requestId,
-      parentSessionKey: "main",
-      parentSessionName: "main",
-      childSessionKey: "wb-child",
-      childSessionName: "wb-child",
-      accountId: "test-slack",
-      instanceId: "test-slack",
-      platformChatId: "C_TEST",
-      threadCanonicalChatId: "chat-wb",
-      providerThreadId: "1713000000.000900",
-      seenAt: Date.now(),
-    });
     const episodeAt = 1700000000000;
     const reminder = (n: number) => ({
       prompt: `[System] Inform: lembrete ${n}`,
       source: { channel: "slack", accountId: "test", chatId: "C1", actorType: "contact" },
       _turnOrigin: buildChannelTurnOrigin("session.return", { type: "agent", id: "main" }, "ctx_observed_turn"),
-      _slackThreadLifecycle: {
-        eventId: `slack-thread-wait-blocked:${requestId}:t-failed:${episodeAt}:ci:filipexyz/ravi#1:${n}`,
-        eventType: "thread.wait_blocked",
+      _threadWaitBlocked: {
+        eventId: `thread-wait-blocked:${requestId}:t-failed:${episodeAt}:ci:filipexyz/ravi#1:${n}`,
         requestId,
         parentSessionKey: "main",
-        childSessionKey: "wb-child",
-        turnId: "t-failed",
       },
     });
     // The producer records each emission before it publishes.
     const emit = (n: number) =>
       recordThreadWaitBlockedEmission({
-        eventId: reminder(n)._slackThreadLifecycle.eventId,
+        eventId: reminder(n)._threadWaitBlocked.eventId,
         requestId,
         parentSessionKey: "main",
       });
@@ -1435,7 +1418,7 @@ describe("RuntimePromptSubscription", () => {
       message.info = { stream: "SESSION_PROMPTS", streamSequence: seq, redeliveryCount: 1 };
       await (subscription as any).dispatchPrompt("main", reminder(n), message);
     };
-    const receipts = () => getDb().prepare("SELECT status FROM slack_thread_wait_blocked_admissions").all();
+    const receipts = () => getDb().prepare("SELECT status FROM thread_wait_blocked_emissions").all();
 
     // Capacity refuses: the reminder is saved and still not admitted; nothing ran.
     let subscription = create();

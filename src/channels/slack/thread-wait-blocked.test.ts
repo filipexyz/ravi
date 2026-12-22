@@ -19,7 +19,7 @@ import {
 import { getSlackThreadLifecycle, registerInboundSlackThread } from "./thread-lifecycle-store.js";
 import type { readRetainedStartsForQueue } from "../../runtime/session-queue-read.js";
 import { reconcileSlackThreadLifecycle } from "./thread-lifecycle.js";
-import { admitThreadWaitBlocked } from "./thread-wait-blocked-admission.js";
+import { admitThreadWaitBlocked } from "../../threads/wait-blocked-admission.js";
 import type { RuntimeLaunchPrompt } from "../../runtime/message-types.js";
 import { markThreadParentReturn } from "./thread-parent-return.js";
 import { getThreadTurnHealth } from "./thread-turn-health-store.js";
@@ -249,7 +249,7 @@ describe("a wait whose thread's latest turn failed (through the gateway reconcil
     // A thread failed 5 days ago and its wait was told long before this rule existed (no record of ours).
     await incident(120);
     // A database from before this release has no such table: opening it creates it, empty.
-    getDb().exec("DROP TABLE slack_thread_wait_blocked");
+    getDb().exec("DROP TABLE thread_wait_blocked");
     closeRouterDb();
     closeSessionStore();
     expect(getThreadWaitBlocked(requestId)).toBeNull();
@@ -417,9 +417,9 @@ describe("a wait whose thread's latest turn failed (through the gateway reconcil
     const admitted: string[] = [];
     const consume = () =>
       admitThreadWaitBlocked(parentKey, payload as RuntimeLaunchPrompt, async (accepted) => {
-        admitted.push(String(accepted._slackThreadLifecycle?.eventId));
+        admitted.push(String(accepted._threadWaitBlocked?.eventId));
       });
-    expect((payload as RuntimeLaunchPrompt)._slackThreadLifecycle?.eventId).toBe(
+    expect((payload as RuntimeLaunchPrompt)._threadWaitBlocked?.eventId).toBe(
       (options as { messageId: string }).messageId,
     );
     expect(await consume()).toBe(true);
@@ -436,7 +436,7 @@ describe("a wait whose thread's latest turn failed (through the gateway reconcil
     const consume = async (call: unknown[]) => {
       const [target, payload] = call as [string, RuntimeLaunchPrompt];
       return admitThreadWaitBlocked(target, payload, async (accepted) => {
-        admitted.push(String(accepted._slackThreadLifecycle?.eventId));
+        admitted.push(String(accepted._threadWaitBlocked?.eventId));
       });
     };
     await tick(T0);
@@ -497,7 +497,7 @@ describe("a wait whose thread's latest turn failed (through the gateway reconcil
       const row = getThreadWaitBlocked(requestId)!;
       getDb()
         .prepare(
-          "UPDATE slack_thread_wait_blocked SET notices = 3, pending_notice = 4, pending_at = ?, updated_at = ? WHERE request_id = ?",
+          "UPDATE thread_wait_blocked SET notices = 3, pending_notice = 4, pending_at = ?, updated_at = ? WHERE request_id = ?",
         )
         .run(due, row.updatedAt + 1, requestId);
       await tick(due + 120_000);
@@ -511,13 +511,13 @@ describe("a wait whose thread's latest turn failed (through the gateway reconcil
       const moved = getThreadWaitBlocked(requestId)!;
       getDb()
         .prepare(
-          "UPDATE slack_thread_wait_blocked SET wait_key = 'decision:other', notices = 0, pending_notice = NULL, pending_at = NULL, episode_at = ?, updated_at = ? WHERE request_id = ?",
+          "UPDATE thread_wait_blocked SET wait_key = 'decision:other', notices = 0, pending_notice = NULL, pending_at = NULL, episode_at = ?, updated_at = ? WHERE request_id = ?",
         )
         .run(moved.episodeAt + 1, moved.updatedAt + 1, requestId);
       const admitted: string[] = [];
       const consume = (call: unknown[]) =>
         admitThreadWaitBlocked(parentKey, (call as [string, RuntimeLaunchPrompt])[1], async (accepted) => {
-          admitted.push(String(accepted._slackThreadLifecycle?.eventId));
+          admitted.push(String(accepted._threadWaitBlocked?.eventId));
         });
       const copies = order === "original first" ? [original!, republished!] : [republished!, original!];
       for (const copy of copies) expect(await consume(copy)).toBe(true);
@@ -551,7 +551,7 @@ describe("a wait whose thread's latest turn failed (through the gateway reconcil
     const row = getThreadWaitBlocked(requestId)!;
     getDb()
       .prepare(
-        "UPDATE slack_thread_wait_blocked SET notices = 0, notified_at = NULL, pending_notice = 1, pending_at = ?, updated_at = ? WHERE request_id = ?",
+        "UPDATE thread_wait_blocked SET notices = 0, notified_at = NULL, pending_notice = 1, pending_at = ?, updated_at = ? WHERE request_id = ?",
       )
       .run(T0, row.updatedAt + 1, requestId);
     publishPrompt.mockClear();
@@ -566,7 +566,7 @@ describe("a wait whose thread's latest turn failed (through the gateway reconcil
     const consume = async (call: unknown[]) => {
       const [target, payload] = call as [string, RuntimeLaunchPrompt];
       await admitThreadWaitBlocked(target, payload, async (accepted) => {
-        admitted.push(String(accepted._slackThreadLifecycle?.eventId));
+        admitted.push(String(accepted._threadWaitBlocked?.eventId));
       });
     };
     await tick(T0);
@@ -577,7 +577,7 @@ describe("a wait whose thread's latest turn failed (through the gateway reconcil
     const row = getThreadWaitBlocked(requestId)!;
     getDb()
       .prepare(
-        "UPDATE slack_thread_wait_blocked SET notices = 0, notified_at = NULL, pending_notice = 1, pending_at = ?, updated_at = ? WHERE request_id = ?",
+        "UPDATE thread_wait_blocked SET notices = 0, notified_at = NULL, pending_notice = 1, pending_at = ?, updated_at = ? WHERE request_id = ?",
       )
       .run(T0, row.updatedAt + 1, requestId);
     closeRouterDb();
@@ -613,7 +613,7 @@ describe("a wait whose thread's latest turn failed (through the gateway reconcil
     const consume = async (call: unknown[]) => {
       const [target, payload] = call as [string, RuntimeLaunchPrompt];
       await admitThreadWaitBlocked(target, payload, async (accepted) => {
-        admitted.push(String(accepted._slackThreadLifecycle?.eventId));
+        admitted.push(String(accepted._threadWaitBlocked?.eventId));
       });
     };
     await tick(T0);
@@ -621,7 +621,7 @@ describe("a wait whose thread's latest turn failed (through the gateway reconcil
     const row = getThreadWaitBlocked(requestId)!;
     getDb()
       .prepare(
-        "UPDATE slack_thread_wait_blocked SET notices = 0, notified_at = NULL, pending_notice = 1, pending_at = ?, updated_at = ? WHERE request_id = ?",
+        "UPDATE thread_wait_blocked SET notices = 0, notified_at = NULL, pending_notice = 1, pending_at = ?, updated_at = ? WHERE request_id = ?",
       )
       .run(T0, row.updatedAt + 1, requestId);
     publishPrompt.mockClear();

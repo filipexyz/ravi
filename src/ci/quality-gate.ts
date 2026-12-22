@@ -186,8 +186,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/channels/slack/thread-wait.test.ts",
     // A wait whose thread's latest turn failed: the parent is reminded on a bounded, persisted schedule; nothing is woken.
     "src/channels/slack/thread-wait-blocked.test.ts",
-    // The parent admits a blocked-wait reminder once per delivery id, durably (the publisher resumes at least once).
-    "src/channels/slack/thread-wait-blocked-admission.test.ts",
+    // The Slack adapter records the reminder's emission before it publishes it (the core rule and receipt live in src/threads).
+    "src/threads/wait-blocked-admission.test.ts",
     // Automation runs shown as Slack threads: the run's own launch at materialization, never the bootstrap.
     "src/channels/slack/automation-surface.test.ts",
     // Parent-owned thread runtime options: lifecycle authorization, validation and atomic configuration.
@@ -376,7 +376,7 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
   "src/session-inbox/": ["src/session-inbox/session-inbox.test.ts"],
   "src/runtime/": [
     // The parent's durable receipt of a blocked-wait reminder, in the shared admission chain of the prompt consumer.
-    "src/channels/slack/thread-wait-blocked-admission.test.ts",
+    "src/threads/wait-blocked-admission.test.ts",
     // The host loop fires the tool-after app hook after tool.end, never awaited (real loop, deterministic agent).
     "src/whatsapp-native-loop/app-tool-after.test.ts",
     // A live runtime counts its compactions so an app's prompt-hook block goes whole again after one.

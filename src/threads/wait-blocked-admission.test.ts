@@ -1,17 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { closeRouterDb, getDb } from "../../router/router-db.js";
-import { closeSessionStore, getOrCreateSession, resolveSession } from "../../router/sessions.js";
-import type { RuntimeLaunchPrompt } from "../../runtime/message-types.js";
-import { RuntimeStartCapacityError } from "../../runtime/start-admission.js";
-import { buildChannelTurnOrigin } from "../../runtime/turn-origin.js";
-import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
-import { THREAD_WAIT_BLOCKED_EVENT_PREFIX } from "../../threads/wait-blocked.js";
+import { closeRouterDb, getDb } from "../router/router-db.js";
+import { closeSessionStore, getOrCreateSession, resolveSession } from "../router/sessions.js";
+import type { RuntimeLaunchPrompt } from "../runtime/message-types.js";
+import { RuntimeStartCapacityError } from "../runtime/start-admission.js";
+import { buildChannelTurnOrigin } from "../runtime/turn-origin.js";
+import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
+import { THREAD_WAIT_BLOCKED_EVENT_PREFIX } from "./wait-blocked-event.js";
 import {
   admitThreadWaitBlocked,
   isThreadWaitBlockedPrompt,
   recordThreadWaitBlockedEmission,
   THREAD_WAIT_BLOCKED_RECEIPT_RETENTION_MS,
-} from "./thread-wait-blocked-admission.js";
+} from "./wait-blocked-admission.js";
 
 const REQUEST = "adm-thread";
 const PARENT_KEY = "adm-parent";
@@ -24,13 +24,10 @@ function reminder(number: number, overrides: Record<string, unknown> = {}): Runt
   return {
     prompt: `[System] Inform: lembrete ${number}`,
     _turnOrigin: buildChannelTurnOrigin("session.return", { type: "agent", id: "main" }, "ctx_observed_turn"),
-    _slackThreadLifecycle: {
+    _threadWaitBlocked: {
       eventId: idOf(number),
-      eventType: "thread.wait_blocked",
       requestId: REQUEST,
       parentSessionKey: PARENT_KEY,
-      childSessionKey: "adm-child",
-      turnId: "t-failed",
       ...overrides,
     },
   } as unknown as RuntimeLaunchPrompt;
@@ -46,12 +43,12 @@ describe("admission of a blocked-wait reminder at the parent", () => {
   let stateDir: string | null = null;
   let handled: string[] = [];
   const handle = async (prompt: RuntimeLaunchPrompt) => {
-    handled.push(String(prompt._slackThreadLifecycle?.eventId));
+    handled.push(String(prompt._threadWaitBlocked?.eventId));
   };
   const emit = (number: number, parent = PARENT_KEY, episode = 1700000000000) =>
     recordThreadWaitBlockedEmission({ eventId: idOf(number, episode), requestId: REQUEST, parentSessionKey: parent });
   const rows = () =>
-    getDb().prepare("SELECT event_id, status FROM slack_thread_wait_blocked_admissions ORDER BY event_id").all();
+    getDb().prepare("SELECT event_id, status FROM thread_wait_blocked_emissions ORDER BY event_id").all();
 
   beforeEach(async () => {
     stateDir = await createIsolatedRaviState("ravi-thread-blocked-admission-");
@@ -145,7 +142,7 @@ describe("admission of a blocked-wait reminder at the parent", () => {
 
   it("an `accepting` row left by a consumer that stopped mid-handoff is not run a second time", async () => {
     emit(4);
-    getDb().prepare("UPDATE slack_thread_wait_blocked_admissions SET status = 'accepting'").run();
+    getDb().prepare("UPDATE thread_wait_blocked_emissions SET status = 'accepting'").run();
     expect(await admitThreadWaitBlocked(PARENT_KEY, reminder(4), handle)).toBe(true);
     expect(handled).toHaveLength(0);
   });
@@ -232,9 +229,9 @@ describe("admission of a blocked-wait reminder at the parent", () => {
 
   it("the emission outlives the producer's own row: nothing the thread does afterwards changes it (CX-B1)", async () => {
     // The producer's row is not consulted at all: emitted once, admitted by whichever copy arrives, with no
-    // `slack_thread_wait_blocked` row in existence.
+    // `thread_wait_blocked` row in existence.
     emit(4);
-    expect(getDb().prepare("SELECT count(*) AS n FROM slack_thread_wait_blocked").get()).toEqual({ n: 0 });
+    expect(getDb().prepare("SELECT count(*) AS n FROM thread_wait_blocked").get()).toEqual({ n: 0 });
     expect(await admitThreadWaitBlocked(PARENT_KEY, reminder(4), handle)).toBe(true);
     expect(await admitThreadWaitBlocked(PARENT_KEY, reminder(4), handle)).toBe(true);
     expect(handled).toHaveLength(1);

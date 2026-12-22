@@ -2268,9 +2268,9 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
 
     -- One episode per thread: the failed turn that blocks a wait, how many reminders were confirmed as published
     -- and the one reserved but not yet confirmed (a stopped process leaves it to be resumed).
-    -- Additive and unfenced (a derived reminder record, like slack_thread_wait_watch); no row means none told.
-    CREATE TABLE IF NOT EXISTS slack_thread_wait_blocked (
-      request_id TEXT PRIMARY KEY REFERENCES slack_thread_lifecycle(request_id) ON DELETE CASCADE,
+    -- Additive and unfenced (a derived reminder record); no row means none told. The request id is an opaque key minted by whoever opened the thread: the core stores no channel column and no foreign key into a channel's table.
+    CREATE TABLE IF NOT EXISTS thread_wait_blocked (
+      request_id TEXT PRIMARY KEY,
       turn_id TEXT NOT NULL,
       wait_key TEXT NOT NULL,
       notices INTEGER NOT NULL DEFAULT 0 CHECK(notices >= 0),
@@ -2283,7 +2283,7 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
 
     -- The emission and the parent's receipt of each blocked-wait reminder, by delivery id (written before publishing). Independent of the thread's rows (a close or a
     -- later turn must not erase it) and of the transport's duplicate window.
-    CREATE TABLE IF NOT EXISTS slack_thread_wait_blocked_admissions (
+    CREATE TABLE IF NOT EXISTS thread_wait_blocked_emissions (
       event_id TEXT PRIMARY KEY,
       request_id TEXT NOT NULL,
       parent_session_key TEXT NOT NULL,

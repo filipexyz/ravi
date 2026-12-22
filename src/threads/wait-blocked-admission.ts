@@ -1,10 +1,9 @@
-import { executeWrite } from "../../db/write-retry.js";
-import { getDb } from "../../router/router-db.js";
-import { resolveSession } from "../../router/sessions.js";
-import type { RuntimeLaunchPrompt } from "../../runtime/message-types.js";
-import { isRetryableStartRefusal } from "../../runtime/start-admission.js";
-import { THREAD_WAIT_BLOCKED_EVENT_PREFIX } from "../../threads/wait-blocked.js";
-import { THREAD_WAIT_BLOCKED_EVENT_TYPE } from "../../threads/wait-blocked-event.js";
+import { executeWrite } from "../db/write-retry.js";
+import { getDb } from "../router/router-db.js";
+import { resolveSession } from "../router/sessions.js";
+import type { RuntimeLaunchPrompt } from "../runtime/message-types.js";
+import { isRetryableStartRefusal } from "../runtime/start-admission.js";
+import { THREAD_WAIT_BLOCKED_EVENT_PREFIX } from "./wait-blocked-event.js";
 
 /**
  * Emission and admission of a blocked-wait reminder (22/12 review of #1525, B1 and CX-B1).
@@ -41,11 +40,11 @@ export function recordThreadWaitBlockedEmission(
   executeWrite(
     getDb(),
     (db) => {
-      db.prepare("DELETE FROM slack_thread_wait_blocked_admissions WHERE created_at < ?").run(
+      db.prepare("DELETE FROM thread_wait_blocked_emissions WHERE created_at < ?").run(
         now - THREAD_WAIT_BLOCKED_RECEIPT_RETENTION_MS,
       );
       db.prepare(`
-        INSERT INTO slack_thread_wait_blocked_admissions
+        INSERT INTO thread_wait_blocked_emissions
           (event_id, request_id, parent_session_key, status, created_at)
         VALUES (?, ?, ?, 'emitted', ?) ON CONFLICT(event_id) DO NOTHING
       `).run(input.eventId, input.requestId, input.parentSessionKey, now);
@@ -55,14 +54,11 @@ export function recordThreadWaitBlockedEmission(
 }
 
 export function isThreadWaitBlockedPrompt(prompt: RuntimeLaunchPrompt): boolean {
-  const meta = prompt._slackThreadLifecycle;
-  return (
-    meta?.eventType === THREAD_WAIT_BLOCKED_EVENT_TYPE &&
-    meta.eventId?.startsWith(THREAD_WAIT_BLOCKED_EVENT_PREFIX) === true
-  );
+  const meta = prompt._threadWaitBlocked;
+  return Boolean(meta?.eventId?.startsWith(THREAD_WAIT_BLOCKED_EVENT_PREFIX));
 }
 
-/** The envelope the producer builds: a channel `session.return` carrying a caller context, and nothing of a task, a decision, a task report or another agent. */
+/** The envelope the producer builds: a `session.return` from the channel layer carrying a caller context, and nothing of a task, a decision, a task report or another agent. */
 function hasProducerEnvelope(prompt: RuntimeLaunchPrompt, agentId: string): boolean {
   const origin = prompt._turnOrigin as { producer?: string; action?: string; callerContextId?: string } | undefined;
   return (
@@ -101,8 +97,8 @@ export async function admitThreadWaitBlocked(
   now: () => number = Date.now,
 ): Promise<boolean> {
   if (!isThreadWaitBlockedPrompt(prompt)) return false;
-  const meta = prompt._slackThreadLifecycle!;
-  const eventId = meta.eventId!;
+  const meta = prompt._threadWaitBlocked!;
+  const eventId = meta.eventId;
   const parentSessionKey = meta.parentSessionKey;
   if (
     !meta.requestId ||
@@ -115,9 +111,7 @@ export async function admitThreadWaitBlocked(
   if (!hasProducerEnvelope(prompt, session.agentId)) return false;
   // The emission the producer recorded: this id, for this thread, addressed to this very parent. None = not ours.
   const emission = getDb()
-    .prepare(
-      "SELECT request_id, parent_session_key, status FROM slack_thread_wait_blocked_admissions WHERE event_id = ?",
-    )
+    .prepare("SELECT request_id, parent_session_key, status FROM thread_wait_blocked_emissions WHERE event_id = ?")
     .get(eventId) as { request_id: string; parent_session_key: string; status: string } | undefined;
   if (!emission || emission.request_id !== meta.requestId || emission.parent_session_key !== session.sessionKey)
     return false;
@@ -128,7 +122,7 @@ export async function admitThreadWaitBlocked(
     (db) =>
       db
         .prepare(
-          "UPDATE slack_thread_wait_blocked_admissions SET status = 'accepting' WHERE event_id = ? AND status = 'emitted'",
+          "UPDATE thread_wait_blocked_emissions SET status = 'accepting' WHERE event_id = ? AND status = 'emitted'",
         )
         .run(eventId).changes > 0,
     { label: "thread-wait-blocked-admit" },
@@ -142,7 +136,7 @@ export async function admitThreadWaitBlocked(
       (db) =>
         db
           .prepare(
-            "UPDATE slack_thread_wait_blocked_admissions SET status = 'admitted', admitted_at = ? WHERE event_id = ? AND status = 'accepting'",
+            "UPDATE thread_wait_blocked_emissions SET status = 'admitted', admitted_at = ? WHERE event_id = ? AND status = 'accepting'",
           )
           .run(now(), eventId),
       { label: "thread-wait-blocked-admitted" },
@@ -154,8 +148,8 @@ export async function admitThreadWaitBlocked(
         db
           .prepare(
             isRetryableStartRefusal(error)
-              ? "UPDATE slack_thread_wait_blocked_admissions SET status = 'emitted' WHERE event_id = ? AND status = 'accepting'"
-              : "UPDATE slack_thread_wait_blocked_admissions SET status = 'uncertain' WHERE event_id = ? AND status = 'accepting'",
+              ? "UPDATE thread_wait_blocked_emissions SET status = 'emitted' WHERE event_id = ? AND status = 'accepting'"
+              : "UPDATE thread_wait_blocked_emissions SET status = 'uncertain' WHERE event_id = ? AND status = 'accepting'",
           )
           .run(eventId),
       { label: "thread-wait-blocked-refused" },
