@@ -162,6 +162,7 @@ import {
   getPendingRuntimeTurnSuccessors,
   getRuntimeTurnReplaySafety,
   isReleasableDoneRuntimeSession,
+  markUnhandedAfterFailure,
   runtimeTurnAttemptTerminalEventType,
   shutdownRuntimeStreamingSession,
   stashPendingRuntimeMessages,
@@ -1022,6 +1023,11 @@ export class RuntimeSessionDispatcher {
     };
 
     for (const [sessionName, session] of this.streamingSessions) {
+      // Deletion does not wait for the abort consumer. Never fall back to
+      // whatever session now holds the name, even if its key was recycled.
+      const liveOwner = getSession(session.sessionKey);
+      if (!liveOwner || liveOwner.createdAt !== session.sessionCreatedAt || liveOwner.agentId !== session.agentId)
+        continue;
       if (shouldSkipDaemonRestartTaskSessionSnapshot(sessionName, session)) {
         log.info("Skipping daemon restart snapshot for terminal task session", {
           sessionName,
@@ -1041,18 +1047,19 @@ export class RuntimeSessionDispatcher {
       const pendingMessages = (
         scheduledCapacityMessages ? snapshotBase : selectRestartSnapshotMessages(session, snapshotBase)
       ).map(cloneRuntimeUserMessage);
-      const liveOwner = getSession(session.sessionKey);
-      if (liveOwner && (liveOwner.name ?? liveOwner.sessionKey) !== sessionName) {
+      if ((liveOwner.name ?? liveOwner.sessionKey) !== sessionName) {
         // A stale handle cannot lend its continuation or authority to the new
         // occupant. Carry only independently bound inputs of the original key.
+        // Only the canonical handle owns the snapshot's current turn. Freeze
+        // preparation on these copies before a second handle contributes.
+        markUnhandedAfterFailure(
+          session,
+          pendingMessages.filter((atom) => atom.clientMessageId),
+        );
         for (const message of pendingMessages) {
           if (message.launchPrompt?.[recoveryTarget]?.sessionKey !== session.sessionKey) continue;
           const snapshot = queuedOwner(sessionName, message, "renamedLive");
           if (!snapshot) continue;
-          if (message.pendingId && session.currentTurnPendingIds?.includes(message.pendingId)) {
-            snapshot.metadata.currentTurnPendingIds = session.currentTurnPendingIds;
-            snapshot.metadata.currentTurnHandedOff = session.currentTurnHandedOff;
-          }
           appendRestartPendingMessages(snapshot, [message]);
         }
         continue;
@@ -1089,7 +1096,7 @@ export class RuntimeSessionDispatcher {
         attemptId: session.currentCrashRecoveryAttemptId,
       });
       const snapshot = getAccumulator(sessionName, {
-        sessionKey: liveOwner?.sessionKey,
+        sessionKey: liveOwner.sessionKey,
         agentId: session.agentId,
         runtimeProvider: session.queryHandle.provider,
         activity: describeDaemonRestartActivity(session),
@@ -1205,7 +1212,7 @@ export class RuntimeSessionDispatcher {
       });
       transferBootstrapNotes(snapshot.pendingMessages.flatMap((message) => message.boundNotes ?? []));
       const live = this.streamingSessions.get(snapshot.sessionName);
-      if (live) {
+      if (snapshot.metadata.live && live?.sessionKey === snapshot.sessionKey) {
         // Only a successful durable write authorizes the retiring runtime to
         // leave the logical channel request open for the next daemon.
         live.capacityRetrySnapshotSaved = snapshot.pendingMessages.some(

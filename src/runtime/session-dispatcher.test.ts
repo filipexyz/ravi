@@ -3053,6 +3053,10 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
     expect(dispatcher.canAcceptRuntimePrompt("queued")).toBe(true);
   });
 
+  function snapshotIdentity(sessionKey: string) {
+    return { sessionKey, sessionCreatedAt: getSession(sessionKey)!.createdAt };
+  }
+
   it("records daemon restart snapshots for non-idle runtime sessions with pending work", async () => {
     const stateDir = await createIsolatedRaviState("ravi-runtime-dispatcher-restart-snapshot-");
     try {
@@ -3073,6 +3077,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       dispatcher.streamingSessions.set(
         "restart-active",
         createActiveSession({
+          ...snapshotIdentity("agent:dev:test:restart-active"),
           turnActive: true,
           lastActivity: now - 1_000,
           currentSource: {
@@ -3094,6 +3099,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       dispatcher.streamingSessions.set(
         "restart-idle",
         createActiveSession({
+          ...snapshotIdentity("agent:dev:test:restart-idle"),
           turnActive: false,
           lastActivity: now - 1_000,
           pendingMessages: [],
@@ -3153,6 +3159,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       dispatcher.streamingSessions.set(
         sessionName,
         createActiveSession({
+          ...snapshotIdentity(sessionKey),
           turnActive: true,
           currentTraceTurnId: "turn-unsafe-snapshot",
           currentCrashRecoveryAttemptId: "attempt-unsafe-snapshot",
@@ -3216,6 +3223,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       dispatcher.streamingSessions.set(
         sessionName,
         createActiveSession({
+          ...snapshotIdentity(sessionKey),
           turnActive: false,
           pendingMessages: [createQueuedRuntimeUserMessage({ prompt: forged })],
         }),
@@ -3293,6 +3301,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       dispatcher.streamingSessions.set(
         sessionName,
         createActiveSession({
+          ...snapshotIdentity(sessionKey),
           turnActive: true,
           currentTraceTurnId: "turn-provider-native-snapshot",
           currentCrashRecoveryAttemptId: "attempt-provider-native-snapshot",
@@ -3343,6 +3352,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       dispatcher.streamingSessions.set(
         sessionName,
         createActiveSession({
+          ...snapshotIdentity(sessionKey),
           turnActive: true,
           currentTraceTurnId: "turn-unsafe-only",
           currentCrashRecoveryAttemptId: "attempt-unsafe-only",
@@ -3500,6 +3510,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       dispatcher.streamingSessions.set(
         sessionName,
         createActiveSession({
+          ...snapshotIdentity(sessionKey),
           turnActive: true,
           toolRunning: true,
           currentToolName: "bash",
@@ -3567,6 +3578,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       dispatcher.streamingSessions.set(
         sessionName,
         createActiveSession({
+          ...snapshotIdentity(sessionKey),
           turnActive: true,
           toolRunning: true,
           currentToolName: "bash",
@@ -3646,6 +3658,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       dispatcher.streamingSessions.set(
         sessionName,
         createActiveSession({
+          ...snapshotIdentity(sessionKey),
           turnActive: true,
           toolRunning: true,
           currentToolName: "bash",
@@ -3704,6 +3717,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       dispatcher.streamingSessions.set(
         sessionName,
         createActiveSession({
+          ...snapshotIdentity(sessionKey),
           turnActive: true,
           toolRunning: true,
           currentTraceTurnId: "turn-yielded-only",
@@ -3757,6 +3771,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
         dispatcher.streamingSessions.set(
           sessionName,
           createActiveSession({
+            ...snapshotIdentity(sessionKey),
             turnActive: true,
             currentTraceTurnId: "turn-capacity-backoff",
             currentCrashRecoveryTerminal: {
@@ -3969,6 +3984,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       dispatcher.streamingSessions.set(
         sessionName,
         createActiveSession({
+          ...snapshotIdentity(sessionKey),
           turnActive: preparing,
           pendingMessages: restored!.messages,
           currentTurnPendingIds: preparing ? pending.map((message) => message.pendingId!) : undefined,
@@ -4070,6 +4086,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
         pending.providerCapacityRetry = { ...retryState, notBefore };
       }
       const session = createActiveSession({
+        ...snapshotIdentity(sessionKey),
         turnActive: true,
         currentTraceTurnId: "turn-capacity-fenced",
         currentCrashRecoveryTerminal: {
@@ -4130,6 +4147,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
         dispatcher.streamingSessions.set(
           sessionName,
           createActiveSession({
+            ...snapshotIdentity(sessionKey),
             turnActive: false,
             currentTraceTurnId: "turn-terminal-snapshot",
             currentTraceTurnTerminalRecorded: true,
@@ -4178,6 +4196,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       dispatcher.streamingSessions.set(
         sessionName,
         createActiveSession({
+          ...snapshotIdentity(sessionKey),
           turnActive: false,
           currentTraceTurnId: "turn-terminal-post-drain",
           currentTraceTurnTerminalRecorded: true,
@@ -5806,6 +5825,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       dispatcher.streamingSessions.set(
         sessionName,
         createActiveSession({
+          ...snapshotIdentity(`agent:dev:${sessionName}`),
           turnActive: true,
           lastActivity: now - 1_000,
           currentTaskBarrierTaskId: created.task.id,

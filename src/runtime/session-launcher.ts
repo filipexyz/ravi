@@ -434,6 +434,7 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
   const launchAtom = resumeStashedMessages ? undefined : createQueuedRuntimeUserMessage(prompt);
   const streamingSession: RuntimeHostStreamingSession = {
     sessionKey: dbSessionKey,
+    sessionCreatedAt: session.createdAt,
     agentId: agent.id,
     queryHandle: createPendingRuntimeHandle(runtimeProviderId),
     runtimeProviderConfigRevision: session.runtimeProviderConfigRevision ?? 0,

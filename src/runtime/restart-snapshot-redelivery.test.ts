@@ -658,6 +658,7 @@ describe("B8: a restored input survives a start signal, an interruption and a se
 
   const streamingFor = (sessionKey: string, pendingMessages: RuntimeUserMessage[]): RuntimeHostStreamingSession => ({
     sessionKey,
+    sessionCreatedAt: resolveSession(sessionKey)!.createdAt,
     agentId: "agent-a",
     queryHandle: { provider: "claude", events: (async function* () {})(), async interrupt() {} },
     starting: false,

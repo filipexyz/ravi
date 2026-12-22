@@ -80,6 +80,8 @@ A session MUST NOT be eligible when all of the following are true:
 
 ## Stop Snapshot Requirements
 
+A live handle MUST still match the session key, creation time and agent captured at launch. If the owner is missing or changed, discard the handle before aggregating snapshots. A recycled name MUST NOT inherit its source, caller, pending work or continuation. After a rename within the same generation, only independently bound, movable inputs may follow the original key. Only the handle registered under the current name may supply live turn metadata.
+
 Before or during shutdown, Ravi SHOULD persist a best-effort runtime activity snapshot for live sessions. The snapshot SHOULD include:
 
 - session key and canonical session name.

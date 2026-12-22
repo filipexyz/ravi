@@ -91,6 +91,7 @@
 - Different actors or threads queued during one tool call retain isolated FIFO turns.
 - Human channel input that interrupts a turn is delivered next without replaying the superseded turn first.
 - Unexpected provider interruption without a newer prompt retains the active prompt for recovery replay.
+- SEC-N26 in `src/runtime/credential-wait-dispatcher.test.ts` suspends the real generator during preparation and admits another turn after rename. Exercise a single handle, an idle second handle, two prepared groups, both handoff orders and renaming back. Reconcile twice and drain twice. Verify each prepared input arrives once with its original key and generation, and no handed-off input repeats.
 - Intentional provider/model restart is not marked as ambiguous and retains normal batching behavior.
 - Edited-message rebase prompt can interrupt as a documented exception.
 - A system notice (`source.actorType=system`) published with a default `after_tool` or `immediate_interrupt` is queued as `after_response`: it neither cuts a long tool nor preempts text between tools (`delivery-queue.test.ts`, "never lets a default system notice interrupt a running turn"; mutant removing the guard fails it).

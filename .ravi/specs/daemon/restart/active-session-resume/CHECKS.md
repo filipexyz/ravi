@@ -2,6 +2,7 @@
 
 ## Regression Scenarios
 
+- SEC-N25 in `src/runtime/credential-wait-dispatcher.test.ts` exercises deletion with abort delivered before deletion, after deletion or still pending. Reuse the name under a different key, recreate the same key with a later generation and change the agent in place. Expect neither the replacement nor the deleted owner to receive a snapshot.
 - Active turn: start a long-running session turn, restart daemon, expect exactly one restart resume event after boot.
 - Multi-session fan-out: keep two sessions non-idle, restart daemon, expect each receives exactly one event.
 - Idle exclusion: leave a session idle with no pending work, restart daemon, expect no event.

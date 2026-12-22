@@ -1424,6 +1424,7 @@ async function withGeneratedClaudeTurn(
     let pushMessage: RuntimeHostStreamingSession["pushMessage"] = null;
     return {
       sessionKey: child.sessionKey,
+      sessionCreatedAt: child.createdAt,
       agentId: AGENT_ID,
       queryHandle: { provider, events: (async function* () {})(), interrupt: mock(async () => {}) },
       runtimeProviderConfigRevision: revision,

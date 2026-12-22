@@ -92,6 +92,7 @@ import {
   closeSessionStore,
   deleteSession,
   getOrCreateSession,
+  getSession,
   renameSessionName,
   updateSessionRuntimeProviderOverride,
 } from "../router/sessions.js";
@@ -2726,6 +2727,7 @@ describe("a session whose start finds the credential pool empty", () => {
       stoppedAt: now,
     };
     const session = {
+      sessionCreatedAt: getSession(SESSION_KEY)!.createdAt,
       sessionKey: SESSION_KEY,
       agentId: "main",
       queryHandle: { provider: "codex" },
@@ -7237,21 +7239,36 @@ describe("recovery admission under contention", () => {
     return { dispatcher, enter, close };
   }
 
-  for (const change of ["replacement", "recreate", "retired"]) {
-    it(`SEC-N25 delete before abort delivery excludes the old live snapshot — ${change}`, async () => {
+  for (const change of ["replacement", "recreate", "retired", "late abort", "agent"]) {
+    it(`SEC-N25 replacement excludes the old live snapshot — ${change}`, async () => {
       const { dispatcher, enter, close } = snapshotHost();
       const restartEpoch = "deleted-owner";
       dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: Date.now() });
       try {
         await enter("main", "old", "prepared");
-        if (change === "retired") expect(dispatcher.abortSession("main")).toBeTrue();
-        const key = change === "recreate" ? SESSION_KEY : "agent:main:replacement";
-        if (change === "recreate") changeOwner("recreate");
-        else {
-          expect(deleteSession(SESSION_KEY)).toBeTrue();
+        const key = change === "recreate" || change === "agent" ? SESSION_KEY : "agent:main:replacement";
+        if (change === "agent") {
+          getOrCreateSession(SESSION_KEY, "other", stateDir!);
+        } else {
+          const { SessionCommands } = await import("../cli/commands/sessions.js");
+          const { runWithContext } = await import("../cli/context.js");
+          // The transport can accept an abort without its consumer having run yet.
+          let aborts = 0;
+          spyOn(nats, "emit").mockImplementation(async (topic: string, data: Record<string, unknown>) => {
+            if (topic !== "ravi.session.abort" || data.sessionKey !== SESSION_KEY) return;
+            aborts++;
+            if (change === "retired") dispatcher.abortSession("main");
+          });
+          await runWithContext({}, () => new SessionCommands().delete("main", true, true));
+          expect(aborts).toBe(1);
+          expect(getSession(SESSION_KEY)).toBeNull();
+          if (change === "late abort") expect(dispatcher.abortSession("main")).toBeTrue();
           getOrCreateSession(key, "main", stateDir!, { name: "main" });
+          if (change === "recreate") {
+            getDb().query("UPDATE sessions SET created_at=created_at+1000 WHERE session_key=?").run(SESSION_KEY);
+          }
         }
-        expect(dispatcher.streamingSessions.has("main")).toBe(change !== "retired");
+        expect(dispatcher.streamingSessions.has("main")).toBe(change !== "retired" && change !== "late abort");
         dispatcher.recordDaemonRestartSnapshot({ restartEpoch, reason: "test" });
         expect(dbGetDaemonRestartSessionSnapshot(restartEpoch, key)).toBeNull();
         expect(dbGetDaemonRestartSessionSnapshot(restartEpoch, SESSION_KEY)).toBeNull();
@@ -7261,7 +7278,7 @@ describe("recovery admission under contention", () => {
     });
   }
 
-  for (const second of ["absent", "idle", "prepared", "sent", "reverse"]) {
+  for (const second of ["absent", "idle", "prepared", "sent", "reverse", "sent first"]) {
     it(`SEC-N26 live rename retains each prepared input exactly once — ${second}`, async () => {
       const { reconcilePausedSnapshot, drainReleasedWork } = await import("./work-pause.js");
       const { createdAt } = getOrCreateSession(SESSION_KEY, "main", stateDir!, { name: "main" });
@@ -7270,9 +7287,10 @@ describe("recovery admission under contention", () => {
       dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: Date.now() });
       const name = second === "reverse" ? "main" : "moved";
       try {
-        await enter("main", "first", "prepared");
+        await enter("main", "first", second === "sent first" ? "sent" : "prepared");
         renameSessionName(SESSION_KEY, "moved");
-        if (second !== "absent") await enter("moved", "second", second === "reverse" ? "sent" : second);
+        if (second !== "absent")
+          await enter("moved", "second", second === "reverse" ? "sent" : second === "sent first" ? "prepared" : second);
         // Put the canonical handle first in iteration, without seeding or sorting the map.
         if (second === "reverse") renameSessionName(SESSION_KEY, "main");
         expect([...dispatcher.streamingSessions.keys()]).toEqual(second === "absent" ? ["main"] : ["main", "moved"]);
@@ -7283,6 +7301,8 @@ describe("recovery admission under contention", () => {
       const saved = dbGetDaemonRestartSessionSnapshot(restartEpoch, SESSION_KEY)!;
       expect(saved.sessionName).toBe(name);
       const read = () => dbGetDaemonRestartPendingMessages(restartEpoch, SESSION_KEY) as RuntimeUserMessage[];
+      const canonical = name === "main" ? read()[0] : read()[1];
+      expect(saved.metadata?.currentTurnPendingIds ?? []).toEqual(canonical ? [canonical.pendingId!] : []);
       expect(read().map((m) => m.restartTarget)).toEqual(
         Array(second === "absent" || second === "idle" ? 1 : 2).fill({ sessionKey: SESSION_KEY, createdAt }),
       );
@@ -7311,12 +7331,15 @@ describe("recovery admission under contention", () => {
         });
       await drain();
       await drain();
-      expect(seen).toEqual(second === "prepared" ? ["first", "second"] : ["first"]);
+      expect(seen).toEqual(
+        second === "prepared" ? ["first", "second"] : second === "sent first" ? ["second"] : ["first"],
+      );
     });
   }
 
   function existingConsumer(messages: RuntimeUserMessage[] = []) {
     return {
+      sessionCreatedAt: getSession(SESSION_KEY)!.createdAt,
       sessionKey: SESSION_KEY,
       agentId: "main",
       queryHandle: { provider: "claude" },
@@ -9809,6 +9832,22 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
     const generation =
       'if (starting && !ownsWaitingDebounce(receipt, name)) throw new Error("Debounce target changed");';
     const cases = [
+      [
+        "snapshot-launch-generation",
+        "session-dispatcher",
+        "liveOwner.createdAt !== session.sessionCreatedAt ||",
+        "",
+        "SEC-N25 replacement excludes the old live snapshot — recreate",
+        "toBeNull",
+      ],
+      [
+        "snapshot-prepared-copy",
+        "session-dispatcher",
+        "pendingMessages.filter((atom) => atom.clientMessageId)",
+        "[]",
+        "SEC-N26 live rename retains each prepared input exactly once — idle",
+        "toEqual",
+      ],
       [
         "confirmed-replan",
         "session-dispatcher",

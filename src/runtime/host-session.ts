@@ -131,6 +131,8 @@ export function runtimeTurnAttemptTerminalEventType(
 export interface RuntimeHostStreamingSession {
   /** Canonical session captured at launch; a reused name cannot rebind this handle. */
   readonly sessionKey: string;
+  /** Launch generation. A handle without this binding cannot contribute to a stop snapshot. */
+  readonly sessionCreatedAt?: number;
   /** Agent config used to start this runtime process. Changing it requires restart. */
   agentId: string;
   /** The runtime query handle */
