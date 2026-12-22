@@ -348,6 +348,7 @@ export function recordReassignedInputs(
       const request =
         hint && prompt.prompt.startsWith(hint + "\n") ? prompt.prompt.slice(hint.length + 1) : prompt.prompt;
       const receipt =
+        atom.pauseReceipt ??
         prompt[releasedInput]?.receipt ??
         prompt._workReceipt ??
         "reassigned:" + JSON.stringify([key, createdAt, pendingId]);
@@ -429,6 +430,13 @@ export function retainReleasedInput(prompt?: RuntimeLaunchPrompt): boolean {
   const current = getSession(owner.sessionKey);
   if (!current || current.createdAt !== owner.createdAt) return true;
   if (matchesQueueOwner(owner, current.agentId)) return false;
+  if (binding.recoveryNotice) {
+    getDb()
+      .query(`UPDATE work_pause_inputs SET state='recorded', admitted=0, queue_binding=NULL, pause_id=NULL
+      WHERE receipt=? AND session_key=? AND session_created_at=? AND state IN ('claimed','accepted')`)
+      .run(binding.receipt, owner.sessionKey, owner.createdAt);
+    return true;
+  }
   const hint = prompt._sessionSurfaceHintText;
   const request = hint && prompt.prompt.startsWith(hint + "\n") ? prompt.prompt.slice(hint.length + 1) : prompt.prompt;
   commitRetainedInputs([
@@ -621,6 +629,7 @@ function storeInput(
     admitted?: boolean;
     originalCreatedAt?: number;
     binding?: Omit<ReleasedInput, "receipt">;
+    pauseReceipt?: string;
   },
 ): void {
   const origin = prompt._turnOrigin;
@@ -647,15 +656,27 @@ function storeInput(
       )) ||
     (origin?.producer === "session-relay" && ["answer", "inform"].includes(origin.action)) ||
     (origin?.producer === "channel" && origin.action === "session.return");
-  // The original receipt remains durable for redelivery. A later fresh hold after release gets its own row.
+  // Only a fresh intake gets a new receipt. A release paused again still owns its original row.
   const payload = JSON.stringify({ ...prompt, _workReceipt: undefined });
+  const previous = opts.pauseReceipt ?? prompt[releasedInput]?.receipt;
   const receipt =
+    previous ??
     prompt._workReceipt ??
     (opts.receipt && opts.receipt.startsWith("runtime-start:") ? opts.receipt : undefined) ??
     createHash("sha256")
       .update(JSON.stringify([pauseId, key, opts.receipt, payload]))
       .digest("hex");
   const binding = opts.binding ?? prompt[releasedInput];
+  const state = opts.attempted || (pauseId !== null && notice) ? "recorded" : "waiting";
+  if (previous && binding) {
+    // Do not reopen a recorded receipt, or a row from another launch.
+    getDb()
+      .query(`UPDATE work_pause_inputs SET pause_id=?, payload=?, state=?
+      WHERE receipt=? AND session_key=? AND session_created_at=? AND state IN ('claimed','accepted')
+      AND json_extract(queue_binding,'$.pendingId')=?`)
+      .run(pauseId, payload, state, previous, key, binding.owner.createdAt, binding.pendingId);
+    return;
+  }
   getDb()
     .query(`INSERT OR IGNORE INTO work_pause_inputs(receipt,pause_id,session_key,payload,state,admitted,session_created_at,queue_binding)
     VALUES(?,?,?,?,?,?,coalesce(?,(SELECT created_at FROM sessions WHERE session_key=?)),?)`)
@@ -664,11 +685,13 @@ function storeInput(
       pauseId,
       key,
       payload,
-      opts.attempted || (pauseId !== null && notice) ? "recorded" : "waiting",
+      state,
       opts.admitted ? 1 : 0,
       binding?.owner.createdAt ?? prompt[recoveryTarget]?.createdAt ?? opts.originalCreatedAt ?? null,
       key,
-      binding ? JSON.stringify({ owner: binding.owner, pendingId: binding.pendingId }) : null,
+      binding
+        ? JSON.stringify({ owner: binding.owner, pendingId: binding.pendingId, recoveryNotice: binding.recoveryNotice })
+        : null,
     );
 }
 
@@ -749,7 +772,11 @@ function storeTransferredAtom(
   storeInput(key, retry ? { ...prompt, _workRetry: retry } : prompt, pauseId, {
     admitted: true,
     attempted: !retry && (attempted || !!atom.replay || !!atom.yieldedRequest),
-    binding: atom.queueOwner && atom.pendingId ? { owner: atom.queueOwner, pendingId: atom.pendingId } : undefined,
+    binding:
+      atom.queueOwner && atom.pendingId
+        ? { owner: atom.queueOwner, pendingId: atom.pendingId, recoveryNotice: atom.recoveryNotice }
+        : undefined,
+    pauseReceipt: atom.pauseReceipt,
     receipt: atom.pendingId ?? fallback,
     originalCreatedAt,
   });
@@ -862,10 +889,10 @@ export async function drainReleasedWork(
     const row = { ...(load.get(id) as Omit<HeldInput, "name">), name };
     const prompt = JSON.parse(row.payload) as RuntimeLaunchPrompt;
     if (row.queue_binding) {
-      const { owner, pendingId } = JSON.parse(row.queue_binding) as ReleasedInput;
+      const { owner, pendingId, recoveryNotice } = JSON.parse(row.queue_binding) as ReleasedInput;
       if (!pendingId || owner.sessionKey !== row.session_key || owner.createdAt !== row.session_created_at)
         throw new RecoveryTargetChanged();
-      prompt[releasedInput] = { owner, pendingId, receipt: row.receipt };
+      prompt[releasedInput] = { owner, pendingId, receipt: row.receipt, recoveryNotice };
     }
     if (blockingPause(row.session_key, prompt)) continue;
     selected.push({ row, prompt });

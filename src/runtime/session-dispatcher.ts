@@ -40,6 +40,7 @@ import {
   boundNotes,
   heldNoteId,
   recoveryTarget,
+  releasedInput,
   type BootstrapInput,
   CancelledBootstrapInput,
   retainedSupplement,
@@ -678,7 +679,7 @@ export class RuntimeSessionDispatcher {
       );
     });
     if (!owned.length) return 0;
-    appendUniqueRuntimeMessages(live.pendingMessages, owned);
+    appendUniqueRuntimeMessages(live.pendingMessages, bindQueueOwner(live, owned));
     const taken = new Set(owned);
     const remaining = queue.filter((m) => !taken.has(m));
     if (remaining.length) this.stashedMessages.set(name, remaining);
@@ -2715,7 +2716,7 @@ export class RuntimeSessionDispatcher {
           ? this.readyForTransfer(sessionName, daemonRestartMessages)
           : [createQueuedRuntimeUserMessage(prompt)];
         if (!queuedMessages.length) return;
-        appendUniqueRuntimeMessages(existing.pendingMessages, queuedMessages);
+        appendUniqueRuntimeMessages(existing.pendingMessages, bindQueueOwner(existing, queuedMessages));
         updateRuntimeLiveState(sessionName, {
           activity: "thinking",
           summary: existing.turnActive ? `queued ${existing.pendingMessages.length}` : "prompt queued",
@@ -5252,7 +5253,7 @@ export class RuntimeSessionDispatcher {
       ? this.readyForTransfer(sessionName, daemonRestartMessages)
       : [createQueuedRuntimeUserMessage(prompt)];
     if (!queuedMessages.length) return;
-    appendUniqueRuntimeMessages(existing.pendingMessages, queuedMessages);
+    appendUniqueRuntimeMessages(existing.pendingMessages, bindQueueOwner(existing, queuedMessages));
     updateRuntimeLiveState(sessionName, {
       activity: "thinking",
       summary: existing.turnActive ? `queued ${existing.pendingMessages.length}` : "prompt queued",
@@ -6086,10 +6087,20 @@ function inferTaskIdFromDedicatedTaskSessionName(sessionName: string): string | 
 }
 
 function cloneRuntimeUserMessage(message: RuntimeUserMessage): RuntimeUserMessage {
-  const cloned = JSON.parse(JSON.stringify(message)) as RuntimeUserMessage;
+  const { foldedFrom, ...carrier } = message;
+  const cloned = JSON.parse(JSON.stringify(carrier)) as RuntimeUserMessage;
+  if (foldedFrom) cloned.foldedFrom = foldedFrom.map(cloneRuntimeUserMessage);
   // JSON isolates mutable transport data but omits host-only callbacks and symbols.
   if (message.refreshBoundNotes) cloned.refreshBoundNotes = message.refreshBoundNotes;
   if (cloned.launchPrompt && message.launchPrompt) {
+    if (cloned.pauseReceipt && cloned.queueOwner && cloned.pendingId) {
+      cloned.launchPrompt[releasedInput] = {
+        receipt: cloned.pauseReceipt,
+        owner: cloned.queueOwner,
+        pendingId: cloned.pendingId,
+        ...(cloned.recoveryNotice && { recoveryNotice: true }),
+      };
+    }
     const target = message.launchPrompt[recoveryTarget];
     if (target) cloned.launchPrompt[recoveryTarget] = target;
     const binding = message.launchPrompt[bootstrapBinding];

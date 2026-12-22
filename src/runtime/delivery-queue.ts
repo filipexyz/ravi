@@ -10,7 +10,7 @@ import { getSession, getSessionByName } from "../router/sessions.js";
 import { saveMessage } from "../db.js";
 import { recordLocalInboxSystemEvent } from "../inbox/local-db.js";
 import { isCurrentTaskDispatch } from "../tasks/dispatch-validity.js";
-import { holdPausedAtom, retainReleasedInput } from "./work-pause.js";
+import { holdPausedAtom, retainChangedOwner, retainReleasedInput } from "./work-pause.js";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { type ApprovalRequestType, openApprovalRequestTypesForCaller } from "../approval/store.js";
@@ -28,6 +28,7 @@ import { triggerAuthorityLendsOwner } from "../triggers/authority.js";
 import { SESSION_CLONE_SEED_CONTEXT_KIND } from "../sessions/clone-seed-turn.js";
 import { logger } from "../utils/logger.js";
 import {
+  bindQueueOwner,
   getReplayablePendingRuntimeMessages,
   markUnhandedAfterFailure,
   type RuntimeHostStreamingSession,
@@ -134,7 +135,11 @@ export function createQueuedRuntimeUserMessage(prompt: RuntimePromptDeliveryMess
         }
       : {}),
     ...(prompt[retainedSupplement] ? { retainedSupplement: true as const } : {}),
-    ...(prompt[releasedInput] && { queueOwner: prompt[releasedInput].owner }),
+    ...(prompt[releasedInput] && {
+      queueOwner: prompt[releasedInput].owner,
+      pauseReceipt: prompt[releasedInput].receipt,
+      ...(prompt[releasedInput].recoveryNotice && { recoveryNotice: true as const }),
+    }),
     pendingId:
       prompt[releasedInput]?.pendingId ??
       prompt[bootstrapBinding]?.receipt ??
@@ -1566,6 +1571,7 @@ export async function* createRuntimeMessageGenerator({
     else stashedMessages.delete(sessionName);
   }
 
+  bindQueueOwner(session, session.pendingMessages);
   const keepCurrentInput = (message: RuntimeUserMessage): boolean => {
     const reason = bootstrapInputRejection(message);
     if (!reason) return true;
@@ -1591,11 +1597,23 @@ export async function* createRuntimeMessageGenerator({
   // transaction must leave the unyielded input available to the host finalizer.
   const heldOrSettled = (message: RuntimeUserMessage) => {
     const receipt = message.restartReceipt;
-    return (
-      (!!receipt && !receipt.committed && dbRestartHeldInputClaimed(receipt)) ||
-      retainReleasedInput(message.launchPrompt) ||
-      holdPausedAtom(session.sessionKey, message)
-    );
+    if (receipt && !receipt.committed && dbRestartHeldInputClaimed(receipt)) return true;
+    const parts = message.foldedFrom;
+    if (parts?.length && parts.some((part) => part.pauseReceipt)) {
+      // The carrier can contain several original receipts. Never convert the
+      // combined text under just the last receipt or skip the earlier parts.
+      const changed = getDb()
+        .transaction(() => {
+          let retained = false;
+          for (const part of parts) {
+            if (part.pauseReceipt ? retainReleasedInput(part.launchPrompt) : retainChangedOwner(part)) retained = true;
+          }
+          return retained;
+        })
+        .deferred();
+      if (changed) return true;
+    } else if (retainReleasedInput(message.launchPrompt)) return true;
+    return holdPausedAtom(session.sessionKey, message);
   };
   const checkOwnership = <T>(check: () => T, transform?: RuntimeTurnPromptTransform): T => {
     try {

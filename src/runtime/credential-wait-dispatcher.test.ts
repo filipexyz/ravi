@@ -7201,14 +7201,13 @@ describe("recovery admission under contention", () => {
 
   // Freeze only the adapter boundary. Both handles must be registered by the
   // launcher, with queue IDs and host targets assigned by real intake.
-  function snapshotHost() {
+  function snapshotHost(onPrepare?: () => void, sequence = 0) {
     const dispatcher = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
     const { sub } = liveIntake(dispatcher);
     const loop = spyOn(hostLoop, "runRuntimeEventLoop");
     const finish = Promise.withResolvers<void>();
     const inputs = new Map<string, ReturnType<typeof createRuntimeMessageGenerator>>();
     const pulls: Promise<unknown>[] = [];
-    let sequence = 0;
     let preparing: (() => void) | undefined;
     spyOn(modelBrokerPlanning, "planRuntimeModelBrokerRoute").mockResolvedValue(undefined);
     spyOn(runtimeRequestBuilder, "buildRuntimeStartRequest").mockImplementation(async (options) => {
@@ -7224,6 +7223,7 @@ describe("recovery admission under contention", () => {
             session.turnActive = false;
           },
           transformTurnPrompt: async ({ combinedPrompt }) => {
+            onPrepare?.();
             if (preparing) {
               preparing();
               await finish.promise;
@@ -7288,8 +7288,206 @@ describe("recovery admission under contention", () => {
       for (const input of inputs.values()) await input.return(undefined);
       await Promise.all(loop.mock.results.map((result) => result.value));
     };
-    return { dispatcher, enter, send, close };
+    return { dispatcher, enter, send, close, inputs, sub };
   }
+
+  for (const phase of ["direct", "occupied", "repause", "handoff", "stable", "busy stable", "prepared"]) {
+    it(`REV-B2 live pause keeps its receipt — ${phase}`, async () => {
+      const { createdAt } = getOrCreateSession(SESSION_KEY, "removed", stateDir!);
+      const config = configStore.getConfig();
+      const configured = spyOn(configStore, "getConfig").mockReturnValue(config);
+      const change = () =>
+        configured.mockReturnValue({
+          ...config,
+          agents: { ...config.agents, removed: { ...config.agents.main!, id: "removed" } },
+        });
+      const first = snapshotHost();
+      const owner = { sessionKey: SESSION_KEY, createdAt, agentId: "removed", executorId: "main" };
+      const rows = () =>
+        getDb()
+          .query(`SELECT receipt,state,admitted,queue_binding,
+        json_extract(payload,'$.pendingId') AS id FROM work_pause_inputs ORDER BY rowid`)
+          .all() as {
+          receipt: string;
+          state: string;
+          admitted: number;
+          queue_binding: string | null;
+          id: string | null;
+        }[];
+      let id: string;
+      let receipt: string;
+      const prepared = phase === "prepared";
+      const request = { prompt: "owed live request", deliveryBarrier: "after_response" as const };
+      try {
+        if (prepared) await first.enter("main", "owed", "prepared", request);
+        else {
+          await first.enter("main", "sent", "sent", { prompt: "already sent", deliveryBarrier: "after_response" });
+          await first.send("main", request);
+        }
+        const live = first.dispatcher.streamingSessions.get("main")!;
+        const next = live.pendingMessages.at(-1)!;
+        id = next.pendingId!;
+        expect(next.queueOwner).toEqual(owner);
+        const control = await pauseMoved(first.sub, Date.now(), "main");
+        expect(control.nak).not.toHaveBeenCalled();
+        expect(control.ack).toHaveBeenCalledTimes(1);
+        const waiting = rows().filter((row) => row.state === "waiting");
+        expect(waiting).toHaveLength(1);
+        receipt = waiting[0]!.receipt;
+        expect(JSON.parse(waiting[0]!.queue_binding!)).toEqual({ owner, pendingId: id });
+        expect(first.dispatcher.streamingSessions.has("main")).toBeFalse();
+      } finally {
+        await first.close();
+      }
+      closeSessionStore();
+      closeRouterDb();
+      const busy = ["occupied", "repause", "handoff", "busy stable"].includes(phase);
+      const stable = phase === "stable" || phase === "busy stable";
+      if (!busy && !stable) change();
+      releaseMoved(Date.now());
+      let atHandoff = false;
+      const next = snapshotHost(() => {
+        if (atHandoff) change();
+      }, 100);
+      try {
+        if (busy) await next.enter("main", "busy", "sent", { prompt: "busy", deliveryBarrier: "after_response" });
+        const drain = () => next.sub["drainReleased"]();
+        await drain();
+        await drain();
+        const live = next.dispatcher.streamingSessions.get("main");
+        if (busy || stable) {
+          expect(live?.agentId).toBe("main");
+          const queued = live!.pendingMessages.at(-1)!;
+          expect(queued.pendingId).toBe(id);
+          expect(queued.pauseReceipt).toBe(receipt);
+          expect(rows().find((row) => row.receipt === receipt)?.state).toBe("accepted");
+          if (phase === "occupied") {
+            change();
+            const restartEpoch = "busy-receipt";
+            dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: Date.now() });
+            next.dispatcher.recordDaemonRestartSnapshot({ restartEpoch, reason: "test" });
+            expect(dbGetDaemonRestartSessionSnapshot(restartEpoch, SESSION_KEY)).toBeNull();
+          } else if (phase === "repause") {
+            const hold = applyWorkControl(SESSION_KEY, "owner", "hold-again", "!pause");
+            next.dispatcher.stopPausedWork([SESSION_KEY]);
+            expect(
+              rows()
+                .filter((row) => row.state === "waiting")
+                .map((row) => row.receipt),
+            ).toEqual([receipt]);
+            change();
+            expect(applyWorkControl(SESSION_KEY, "owner", "release-again", "!resume " + hold.id).resumed).toBeTrue();
+            await drain();
+          } else {
+            if (busy) live!.onTurnComplete!();
+            atHandoff = phase === "handoff";
+            const delivered = await next.inputs.get("main")!.next();
+            if (stable) {
+              expect(delivered.value?.message.content).toContain(request.prompt);
+              expect(live!.currentTurnPendingIds).toEqual([id]);
+              live!.onTurnComplete!();
+            } else expect(delivered.done).toBeTrue();
+          }
+        } else expect(live).toBeUndefined();
+        configured.mockReturnValue(config);
+        closeSessionStore();
+        closeRouterDb();
+        await drain();
+        const all = rows();
+        // Count the already delivered turn separately, including the second busy turn on another pause.
+        expect(all).toHaveLength(prepared ? 1 : phase === "repause" ? 3 : 2);
+        const other = all.filter((row) => row.receipt !== receipt);
+        expect(other.every((row) => row.state === "recorded" && row.admitted === 1)).toBeTrue();
+        const own = all.filter((row) => row.receipt === receipt);
+        if (stable) expect(own.map((row) => row.state)).toEqual(["accepted"]);
+        else expect(own).toEqual([{ receipt, state: "recorded", admitted: 0, id, queue_binding: null }]);
+        const notices = listLocalInboxItems().filter((item) => item.sourceType === "runtime_agent_changed");
+        expect(notices.map((item) => item.assignedToAgentId)).toEqual(stable ? [] : ["removed"]);
+        expect(JSON.stringify(notices)).not.toContain(request.prompt);
+      } finally {
+        await next.close();
+      }
+    });
+  }
+
+  it("REV-B2 converts the original receipts of both folded parts after preparation", async () => {
+    const { drainReleasedWork, scheduleWorkSuccessors } = await import("./work-pause.js");
+    const { mergeRuntimeSteeringCohort } = await import("./delivery-queue.js");
+    const { appendUniqueRuntimeMessages } = await import("./session-dispatcher.js");
+    const { createdAt } = getOrCreateSession(SESSION_KEY, "removed", stateDir!);
+    const owner = { sessionKey: SESSION_KEY, createdAt, agentId: "removed", executorId: "main" };
+    const parts = ["left", "right"].map((prompt) => ({
+      ...createQueuedRuntimeUserMessage({ prompt, _workReceipt: prompt }),
+      queueOwner: owner,
+    }));
+    scheduleWorkSuccessors(SESSION_KEY, parts);
+    const released: RuntimeUserMessage[] = [];
+    await drainReleasedWork(async (_name, prompt) => {
+      released.push(createQueuedRuntimeUserMessage(prompt));
+    });
+    const live = existingConsumer();
+    const folded = mergeRuntimeSteeringCohort(released, released[1]!);
+    appendUniqueRuntimeMessages(live.pendingMessages, [JSON.parse(JSON.stringify(folded))]);
+    const config = configStore.getConfig();
+    const input = createRuntimeMessageGenerator({
+      sessionName: "main",
+      session: live,
+      stashedMessages: new Map(),
+      transformTurnPrompt: async ({ combinedPrompt }) => {
+        spyOn(configStore, "getConfig").mockReturnValue({
+          ...config,
+          agents: { ...config.agents, removed: { ...config.agents.main!, id: "removed" } },
+        });
+        return combinedPrompt;
+      },
+    });
+    try {
+      expect((await input.next()).done).toBeTrue();
+      expect(
+        getDb()
+          .query(`SELECT receipt,state,admitted,json_extract(payload,'$.pendingId') AS id,
+        json_extract(payload,'$.request') AS request FROM work_pause_inputs ORDER BY rowid`)
+          .all(),
+      ).toEqual(
+        parts.map((part) => ({
+          receipt: part.launchPrompt!.prompt,
+          state: "recorded",
+          admitted: 0,
+          id: part.pendingId,
+          request: part.launchPrompt!.prompt,
+        })),
+      );
+      expect(listLocalInboxItems().filter((item) => item.sourceType === "runtime_agent_changed")).toHaveLength(2);
+    } finally {
+      await input.return(undefined);
+    }
+  });
+
+  it("REV-B2 claim fences changed owners and never notifies for recovery context", async () => {
+    const { drainReleasedWork, scheduleWorkSuccessors } = await import("./work-pause.js");
+    const { createdAt } = getOrCreateSession(SESSION_KEY, "removed", stateDir!);
+    const owner = { sessionKey: SESSION_KEY, createdAt, agentId: "removed", executorId: "main" };
+    const atoms = ["notice", "user"].map((prompt) => ({
+      ...createQueuedRuntimeUserMessage({ prompt }),
+      queueOwner: owner,
+      ...(prompt === "notice" && { recoveryNotice: true as const }),
+    }));
+    scheduleWorkSuccessors(SESSION_KEY, atoms);
+    const config = configStore.getConfig();
+    spyOn(configStore, "getConfig").mockReturnValue({
+      ...config,
+      agents: { ...config.agents, removed: { ...config.agents.main!, id: "removed" } },
+    });
+    const run = mock(async () => {});
+    await drainReleasedWork(run);
+    await drainReleasedWork(run);
+    expect(run).not.toHaveBeenCalled();
+    expect(getDb().query("SELECT state,admitted FROM work_pause_inputs ORDER BY rowid").all()).toEqual([
+      { state: "recorded", admitted: 0 },
+      { state: "recorded", admitted: 0 },
+    ]);
+    expect(listLocalInboxItems().filter((item) => item.sourceType === "runtime_agent_changed")).toHaveLength(1);
+  });
 
   it("REV-N1 snapshots a fallback executor while the persisted agent is unchanged", async () => {
     getOrCreateSession(SESSION_KEY, "removed", stateDir!);
@@ -7377,7 +7575,8 @@ describe("recovery admission under contention", () => {
             ...config,
             agents: { ...config.agents, removed: { ...config.agents.main!, id: "removed" } },
           });
-        const copies = hostLoop.copyTerminalQueue(live, [next]);
+        // Also exercise a successor synthesized by the host with no previous binding.
+        const copies = hostLoop.copyTerminalQueue(live, [{ ...next, queueOwner: undefined }]);
         expect(copies[0]?.queueOwner).toEqual({
           sessionKey: SESSION_KEY,
           createdAt: getSession(SESSION_KEY)!.createdAt,
@@ -10898,6 +11097,70 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       'if (starting && !ownsWaitingDebounce(receipt, name)) throw new Error("Debounce target changed");';
     const cases = [
       [
+        "live-parts",
+        "delivery-queue",
+        "if (parts?.length && parts.some((part) => part.pauseReceipt))",
+        "if (false)",
+        "REV-B2 converts the original receipts of both folded parts after preparation",
+        "toEqual",
+      ],
+      [
+        "live-append",
+        "session-dispatcher",
+        "        appendUniqueRuntimeMessages(existing.pendingMessages, bindQueueOwner(existing, queuedMessages));",
+        "        appendUniqueRuntimeMessages(existing.pendingMessages, queuedMessages);",
+        "REV-B2 live pause keeps its receipt — direct",
+        "toEqual",
+      ],
+      [
+        "live-receipt",
+        "delivery-queue",
+        "pauseReceipt: prompt[releasedInput].receipt,",
+        "",
+        "REV-B2 live pause keeps its receipt — occupied",
+        "toBe",
+      ],
+      [
+        "live-clone",
+        "session-dispatcher",
+        "if (cloned.pauseReceipt && cloned.queueOwner && cloned.pendingId)",
+        "if (false)",
+        "REV-B2 live pause keeps its receipt — handoff",
+        "toBeTrue",
+      ],
+      [
+        "reassigned-rehold",
+        "work-pause",
+        "if (previous && binding) {",
+        "if (false) {",
+        "REV-B2 live pause keeps its receipt — repause",
+        "toEqual",
+      ],
+      [
+        "reassigned-claim",
+        "work-pause",
+        "if (changed && retainReleasedInput(prompt)) return false;",
+        "",
+        "REV-B2 claim fences changed owners and never notifies for recovery context",
+        "toHaveBeenCalled",
+      ],
+      [
+        "live-handoff",
+        "delivery-queue",
+        "else if (retainReleasedInput(message.launchPrompt)) return true;",
+        "",
+        "REV-B2 live pause keeps its receipt — handoff",
+        "toBeTrue",
+      ],
+      [
+        "reassigned-notice",
+        "work-pause",
+        "if (binding.recoveryNotice) {",
+        "if (false) {",
+        "REV-B2 claim fences changed owners and never notifies for recovery context",
+        "toHaveLength",
+      ],
+      [
         "terminal-prior",
         "host-session",
         "message.queueOwner ??= { sessionKey,",
@@ -10956,8 +11219,8 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       [
         "credential-owner",
         "session-launcher",
-        "bindQueueOwner(streamingSession, streamingSession.pendingMessages.splice(0))",
-        "streamingSession.pendingMessages.splice(0)",
+        "bindQueueOwner(streamingSession, streamingSession.pendingMessages);",
+        "",
         "keeps the message, tells the chat once with the outage",
         "toEqual",
       ],
@@ -12269,13 +12532,15 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
                     ? "prompt-subscription"
                     : undefined;
       const bridges =
-        label.startsWith("reassigned-") && source === "work-pause"
-          ? ["session-dispatcher", "prompt-subscription"]
-          : source === "host-event-loop"
-            ? ["session-dispatcher", "session-launcher"]
-            : bridge
-              ? [bridge]
-              : [];
+        label === "live-receipt"
+          ? ["session-dispatcher", "session-launcher"]
+          : label.startsWith("reassigned-") && source === "work-pause"
+            ? ["session-dispatcher", "prompt-subscription"]
+            : source === "host-event-loop"
+              ? ["session-dispatcher", "session-launcher"]
+              : bridge
+                ? [bridge]
+                : [];
       // Mirror just the path under test outside src. All other imports point at the
       // same real modules so spies, error identities and fixture state stay shared.
       const dir = mkdtempSync(join(import.meta.dir, "../../recovery-probe-"));

@@ -224,6 +224,7 @@ export const recoveryTarget = Symbol("recoveryTarget");
 /** Only the pause reader restores this host-owned binding. */
 export const releasedInput = Symbol("releasedInput");
 export type ReleasedInput = {
+  recoveryNotice?: true;
   owner: { sessionKey: string; createdAt: number; agentId: string; executorId: string };
   pendingId: string;
   receipt: string;

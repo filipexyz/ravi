@@ -472,6 +472,7 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     traceRunId: runId,
     toolEffectFence: resolveRuntimeToolEffectFence(runtimeProviderId, runtimeCapabilities.tools.permissionMode),
   };
+  bindQueueOwner(streamingSession, streamingSession.pendingMessages);
   streamingSessions.set(sessionName, streamingSession);
   options.onRuntimeRegistered?.();
   updateRuntimeLiveState(sessionName, {
@@ -731,11 +732,7 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     const queuedAtFailure = streamingSession.pendingMessages.slice();
     const alreadyStashed = [...(stashedMessages.get(sessionName) ?? [])];
     const credentialHold = isRuntimeCredentialUnavailableError(err)
-      ? holdStartForRuntimeCredential(
-          options,
-          bindQueueOwner(streamingSession, streamingSession.pendingMessages.splice(0)),
-          err.selection,
-        )
+      ? holdStartForRuntimeCredential(options, streamingSession.pendingMessages.splice(0), err.selection)
       : undefined;
 
     if (credentialHold?.held && streamingSession.quotaEpisodeId && isRuntimeCredentialUnavailableError(err)) {

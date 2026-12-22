@@ -88,6 +88,8 @@ export interface RuntimeUserMessage extends RuntimePromptMessage {
   restartTarget?: { sessionKey: string; createdAt: number };
   /** Host binding of the queue, independent of the prompt's requested agent. */
   queueOwner?: { sessionKey: string; createdAt: number; agentId: string; executorId: string };
+  /** Durable reference to the exact pause row, including across JSON snapshots. */
+  pauseReceipt?: string;
   /** Generated recovery context is never a user request to retain. */
   recoveryNotice?: true;
   /** Stashed before the adapter could pull this input. Cleared at handoff. */
