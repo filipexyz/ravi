@@ -5,16 +5,16 @@ The earlier model documents (`first-migration*.md`, P0, residuals, fencing) and 
 removed on 22/12. Every guarantee below names the test that proves it (file › describe ›
 test). What this version does NOT guarantee is listed at the end.
 
-The operator runs ONE command from a release: `bun --no-env-file --config=/dev/null ravi-bootstrap.js --next
+The operator runs ONE command from a release: `bun --no-install --no-env-file --config=/dev/null ravi-bootstrap.js --next
 --execute` (written `bun ravi-bootstrap.js …` below, for short). Recovery, when needed:
-`bun --no-env-file --config=/dev/null ravi-bootstrap.js --recover --execute`. R is that bootstrap.
+`bun --no-install --no-env-file --config=/dev/null ravi-bootstrap.js --recover --execute`. R is that bootstrap.
 This spec is the MIGRATION of a machine that already runs a legacy Ravi (no `--fresh`). A machine without Ravi
 is a new installation instead: `--fresh`, by the release runbook (`design/release-ci-operator.md` §10).
 R does NOT authenticate itself. R, the importer (`ravi-stage-from-dir.js`) and
 the anchor are downloaded from the same release. Before running them the operator checks the attestation of
 both files (`gh attestation verify`, the exact command in the release runbook, `design/release-ci-operator.md`
 §10) and the anchor's fingerprint against the one noted at key generation; both run with
-`bun --no-env-file --config=/dev/null`, so a `.env` or `bunfig.toml` of the current directory never applies.
+`bun --no-install --no-env-file --config=/dev/null`, so a `.env` or `bunfig.toml` of the current directory never applies.
 
 ## 1. Eligibility (narrow, decided 22/12): refused before ANY effect
 Only the form the lab rehearses migrates: Linux x64, a regular user, the Bun global package
