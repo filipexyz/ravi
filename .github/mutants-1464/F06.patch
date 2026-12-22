@@ -1,0 +1,15 @@
+diff --git a/src/runtime/credential-wait.ts b/src/runtime/credential-wait.ts
+index f39d27b12..fa4d25e83 100644
+--- a/src/runtime/credential-wait.ts
++++ b/src/runtime/credential-wait.ts
+@@ -140,10 +140,6 @@ export class RuntimeCredentialWaiter {
+     if (!state) return "released";
+     // First move held inputs to their own sessions' current names (#1503, B11): a renamed session's input follows it
+     // to its own wait. Only then does a new owner of this name end the previous owner's wait here (B24).
+-    if (!state.checking) {
+-      this.deps.reconcileTargets?.(sessionName);
+-      if (this.waits.get(sessionName) !== state) return "released";
+-    }
+     const current = () => {
+       if (this.waits.get(sessionName) !== state) return false;
+       if (this.deps.ownerKey?.(sessionName) === state.ownerKey) return true;

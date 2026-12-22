@@ -1,0 +1,12 @@
+diff --git a/src/runtime/prompt-subscription.ts b/src/runtime/prompt-subscription.ts
+index fe7abf5cf..d2639ca1b 100644
+--- a/src/runtime/prompt-subscription.ts
++++ b/src/runtime/prompt-subscription.ts
+@@ -857,7 +857,6 @@ export class RuntimePromptSubscription {
+             sessionKey: current.sessionKey,
+             mode: "pending_only",
+           });
+-          prompt._daemonRestartResume!.destinationAgentId = owner;
+           presence = promptPresence(prompt);
+         }
+       }

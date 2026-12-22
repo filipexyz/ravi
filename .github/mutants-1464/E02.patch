@@ -1,0 +1,12 @@
+diff --git a/src/runtime/session-dispatcher.ts b/src/runtime/session-dispatcher.ts
+index 89215e944..6bd00a020 100644
+--- a/src/runtime/session-dispatcher.ts
++++ b/src/runtime/session-dispatcher.ts
+@@ -960,7 +960,6 @@ export class RuntimeSessionDispatcher {
+     const sessionKey = restart?.sessionKey ?? getSessionByName(sessionName)?.sessionKey;
+     if (!restart || !sessionKey) return;
+     // The provider took an input of this restart: its turn ran and delivered the report (B26.3).
+-    if (restartEpochTakenByProvider(sessionKey, restart.restartEpoch)) return;
+     // Checked here, right before the claim: an earlier await may have let the name
+     // move to another owner. Only the current, unexpired owner of the same key and
+     // agent gets the report back; otherwise nothing is claimed (security N1).

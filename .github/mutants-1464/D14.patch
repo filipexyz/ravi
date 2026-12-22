@@ -1,0 +1,14 @@
+diff --git a/src/runtime/session-dispatcher.ts b/src/runtime/session-dispatcher.ts
+index 89215e944..b114534ca 100644
+--- a/src/runtime/session-dispatcher.ts
++++ b/src/runtime/session-dispatcher.ts
+@@ -5728,8 +5728,7 @@ export class RuntimeSessionDispatcher {
+       : [createQueuedRuntimeUserMessage(prompt)];
+     if (!queuedMessages.length) return;
+     appendUniqueRuntimeMessages(existing.pendingMessages, queuedMessages);
+-    // Now in the origin's live queue: a returned report's claim can no longer be given back (security N1, B29).
+-    markRestartReportWakesAdmitted(sessionName, existing, queuedMessages);
++    // mutant D14
+     updateRuntimeLiveState(sessionName, {
+       activity: "thinking",
+       summary: existing.turnActive ? `queued ${existing.pendingMessages.length}` : "prompt queued",
