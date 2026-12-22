@@ -382,6 +382,22 @@ jobs:
     if: ${{ needs.changes.outputs.docs-only != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    # A disposable Postgres for the Console's database suites, created and thrown away with the job: trust auth, no
+    # password, reachable only from the runner. Same major version and user as the Console's own CI.
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: ravi_console
+          POSTGRES_USER: ravi_console
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -U ravi_console -d ravi_console"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
 
     steps:
       - uses: actions/checkout@v5
@@ -425,6 +441,22 @@ jobs:
       - name: Console tests that read from the app root
         if: ${{ !cancelled() && steps.install.conclusion == 'success' }}
         run: bun --no-env-file scripts/test-console-cwd.ts
+
+      - name: Migrate the Console test database
+        id: migrate
+        if: ${{ !cancelled() && steps.install.conclusion == 'success' }}
+        working-directory: apps/console
+        env:
+          DATABASE_URL: postgres://ravi_console@localhost:55432/ravi_console
+        run: bun x drizzle-kit migrate
+
+      # Every *.db.test.ts suite of the Console, from the app root, with every gate the suites name set to this database.
+      # The script fails on any skipped test and unless the platform-operator suite ran its five cases.
+      - name: Console database tests
+        if: ${{ !cancelled() && steps.migrate.conclusion == 'success' }}
+        env:
+          DATABASE_URL: postgres://ravi_console@localhost:55432/ravi_console
+        run: bun --no-env-file scripts/test-console-db.ts
 
   quality-gate:
     name: Quality Gate

@@ -30,6 +30,8 @@ export const DEDICATED_RUNNERS: Readonly<Record<string, readonly string[]>> = {
     "apps/console/src/server/console/operations/handlers.test.ts",
     "apps/console/src/server/mcp/scopes.test.ts",
   ],
+  // The Console database suites, run against a disposable Postgres; the script requires the platform-operator suite.
+  "scripts/test-console-db.ts": ["apps/console/src/server/console/operators.db.test.ts"],
 };
 
 export type PackageScripts = Readonly<Record<string, string>>;
