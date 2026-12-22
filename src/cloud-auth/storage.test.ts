@@ -1,7 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { describe, expect, it } from "bun:test";
+import { chmodSync, existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { isolateCloudAuthState, installCloudAuthTestState } from "../test/cloud-auth-state.js";
 import { resolveCachedContactForConsoleUser, writeCachedActorBinding } from "./actor-bindings.js";
 import { CloudAuthError } from "./errors.js";
 import { getInstallationKeyPath, readOrCreateInstallationKey } from "./installation-key.js";
@@ -24,19 +24,29 @@ import {
 } from "./storage.js";
 import type { CloudCredentials } from "./types.js";
 
-let stateDir: string | null = null;
+installCloudAuthTestState();
 
-beforeEach(() => {
-  stateDir = mkdtempSync(join(tmpdir(), "ravi-cloud-auth-storage-"));
-  process.env.RAVI_STATE_DIR = stateDir;
-  delete process.env.RAVI_CLOUD_AUTH_BACKEND;
-});
-
-afterEach(() => {
-  delete process.env.RAVI_STATE_DIR;
-  delete process.env.RAVI_CLOUD_AUTH_BACKEND;
-  if (stateDir) rmSync(stateDir, { recursive: true, force: true });
-  stateDir = null;
+it("restores the enclosing state and backend after a cloud auth fixture", () => {
+  const outerDir = getCloudAuthDir();
+  const cases: NodeJS.ProcessEnv[] = [
+    { RAVI_STATE_DIR: outerDir, RAVI_CLOUD_AUTH_BACKEND: "keychain" },
+    { RAVI_STATE_DIR: "", RAVI_CLOUD_AUTH_BACKEND: "" },
+    {},
+  ];
+  for (const initial of cases) {
+    const env = { ...initial };
+    const restore = isolateCloudAuthState(env);
+    const dir = env.RAVI_STATE_DIR;
+    try {
+      expect(dir).toBeTruthy();
+      expect(dir).not.toBe(initial.RAVI_STATE_DIR);
+      expect(env.RAVI_CLOUD_AUTH_BACKEND).toBe("file");
+    } finally {
+      restore();
+    }
+    expect(env).toStrictEqual(initial);
+    expect(existsSync(dir!)).toBe(false);
+  }
 });
 
 describe("cloud auth credential storage", () => {

@@ -510,7 +510,7 @@ function seedAdapterTrace(streaming: RuntimeHostStreamingSession, turnId = "turn
   streaming.currentTraceSystemPromptSha256 = trace.systemPromptSha256;
   streaming.currentTraceRequestBlobSha256 = trace.requestBlobSha256;
   streaming.currentTraceTurnTerminalRecorded = false;
-  const provenance = classifyTurnProvenance({ source: streaming.currentSource });
+  const provenance = streaming.currentTurnProvenance ?? classifyTurnProvenance({ source: streaming.currentSource });
   const attempt = crashRecovery.startTurnAttempt({
     turnId: trace.turnId,
     runId: streaming.traceRunId ?? "run-1",
@@ -6479,6 +6479,121 @@ describe("runtime session trace instrumentation", () => {
     });
   });
 
+  it("settles an interrupted cron once when the response after completed tools throws", async () => {
+    const { dbCreateCronJob } = await import("../cron/cron-db.js");
+    const { admitCronRun, getCronRun, pendingCronTerminals, settleCronRun } = await import("../cron/run-db.js");
+    const { CronRunner } = await import("../cron/runner.js");
+    updateSessionName(SESSION_KEY, SESSION_NAME);
+    const job = dbCreateCronJob({
+      name: "interrupted",
+      schedule: { type: "every", every: 60_000 },
+      message: "cron input",
+      agentId: AGENT_ID,
+    });
+    const runId = "interrupted-admission";
+    admitCronRun(runId, job, SESSION_NAME, Date.now());
+    const prompt = { prompt: job.message, source, _agentId: AGENT_ID, _cron: true, _jobId: job.id, _cronRunId: runId };
+    const active = createQueuedRuntimeUserMessage(prompt);
+    const successor = createQueuedRuntimeUserMessage({ prompt: "next", source, _agentId: AGENT_ID });
+    const streaming = makeStreamingSession({
+      agentMode: "active",
+      currentReplyTarget: source,
+      currentTurnProvenance: classifyTurnProvenance({ prompt }),
+      currentTurnPendingIds: [active.pendingId!],
+      pendingMessages: [active, successor],
+    });
+    seedAdapterTrace(streaming, "turn-cron-response-failure");
+    const failure = new Error("response transport unavailable");
+    natsEmitSpy?.mockImplementation(async (topic: string) => {
+      if (topic === `ravi.session.${SESSION_NAME}.response`) throw failure;
+    });
+    const runtime = makeRuntimeSession([
+      { type: "tool.started", toolUse: { id: "read", name: "Read", input: { path: "README.md" } } },
+      { type: "tool.completed", toolUseId: "read", toolName: "Read", content: "ok" },
+      { type: "turn.interrupted" },
+    ]);
+    const stash = new Map<string, RuntimeUserMessage[]>();
+    const events: Array<{ topic: string; data: Record<string, unknown> }> = [];
+    await expect(
+      runTraceLoop(streaming, runtime, {
+        stashedMessages: stash,
+        restartStashedSession: async () => {},
+        safeEmit: async (topic, data) => {
+          if (topic.endsWith(".runtime") && data.type === "turn.interrupted") events.push({ topic, data });
+        },
+      }),
+    ).rejects.toThrow(failure);
+    expect(stash.get(SESSION_NAME)?.map((item) => item.pendingId)).toEqual([successor.pendingId]);
+    expect(events).toHaveLength(1);
+    expect(events[0]!.data.turnReplayed).not.toBe(true);
+    expect(pendingCronTerminals()).toEqual([
+      expect.objectContaining({ runId, jobId: job.id, sessionName: SESSION_NAME, kind: "interrupted" }),
+    ]);
+    await new CronRunner().handleRuntimeEvent(events[0]!);
+    expect(getCronRun(runId)?.status).toBe("error");
+    expect(pendingCronTerminals()).toEqual([]);
+    expect(settleCronRun(runId, SESSION_NAME, { lastStatus: "ok" })).toBeNull();
+    expect(getCronRun(runId)?.status).toBe("error");
+  });
+
+  it.each(["stream", "provider", "transport", "successor-only"] as const)(
+    "settles an interrupted cron only when its own input will not continue (%s)",
+    async (path) => {
+      const message = (prompt: string) =>
+        createQueuedRuntimeUserMessage({
+          prompt,
+          deliveryBarrier: "after_tool",
+          source,
+          _agentId: AGENT_ID,
+        });
+      const original = message("cron input");
+      const successor = message("independent input");
+      const replay = path !== "successor-only";
+      const streaming = makeStreamingSession({
+        currentTurnProvenance: classifyTurnProvenance({
+          prompt: { _cron: true, _jobId: "job", _cronRunId: "admission" },
+        }),
+        currentTurnPendingIds: [original.pendingId!],
+        pendingMessages: [original, successor],
+        currentTurnToolStarted: !replay,
+        toolRunning: false,
+      });
+      seedAdapterTrace(streaming, "turn-cron-interrupt");
+      const runtime =
+        path === "provider"
+          ? makeRuntimeSession([{ type: "turn.interrupted" }])
+          : path === "transport"
+            ? makeRuntimeSession([
+                {
+                  type: "turn.failed",
+                  error: "Codex CLI exited without a terminal event (code 0)",
+                  recoverable: true,
+                  failureKind: "transport",
+                },
+              ])
+            : makeRuntimeSession([]);
+      const replayed: boolean[] = [];
+      const stash = new Map<string, RuntimeUserMessage[]>();
+      await runTraceLoop(streaming, runtime, {
+        stashedMessages: stash,
+        restartStashedSession: async () => {},
+        safeEmit: async (topic, data) => {
+          if (topic.endsWith(".runtime") && data.type === "turn.interrupted") replayed.push(data.turnReplayed === true);
+        },
+      });
+      expect(replayed).toEqual([replay]);
+      const receipts = listSessionEventsForTest(SESSION_KEY).filter(
+        (event) => event.eventType === "cron.turn_terminal",
+      );
+      expect(receipts.map((event) => event.status)).toEqual(replay ? [] : ["interrupted"]);
+      if (path !== "provider") {
+        expect(stash.get(SESSION_NAME)?.map((item) => item.pendingId)).toEqual(
+          replay ? [original.pendingId, successor.pendingId] : [successor.pendingId],
+        );
+      }
+    },
+  );
+
   it("replays a pending user turn when the provider stream closes without a terminal event before tools", async () => {
     const queued = createQueuedRuntimeUserMessage({
       prompt: "received from slack",
@@ -9039,19 +9154,26 @@ describe("runtime session trace instrumentation", () => {
     );
   });
 
-  it("does not auto-replay retryable credential failures after a tool started", async () => {
+  it.each([0, 1, 3])("emits the cron failure after a tool with %i queued successors", async (count) => {
     const queued = createQueuedRuntimeUserMessage({
       prompt: "do not replay after tool",
       deliveryBarrier: "after_tool",
       source,
       _agentId: AGENT_ID,
     });
+    const successors = Array.from({ length: count }, (_, i) =>
+      createQueuedRuntimeUserMessage({ prompt: "next " + i, deliveryBarrier: "after_response", _agentId: AGENT_ID }),
+    );
+    const provenance = classifyTurnProvenance({ prompt: { _cron: true, _jobId: "job", _cronRunId: "admission" } });
+    const emitted: unknown[] = [];
     const streaming = makeStreamingSession({
-      pendingMessages: [queued],
+      currentTurnProvenance: provenance,
+      pendingMessages: [queued, ...successors],
       currentTurnPendingIds: queued.pendingId ? [queued.pendingId] : [],
       currentRuntimeCredential: seedRuntimeCredentialAttempt("rcred_retry_after_tool"),
     });
     seedAdapterTrace(streaming, "turn-credential-no-replay");
+    const attemptId = streaming.currentCrashRecoveryAttemptId;
     const stashedMessages = new Map<string, RuntimeUserMessage[]>();
     const restartRequests: Array<{ sessionName: string; reason: string }> = [];
 
@@ -9070,11 +9192,11 @@ describe("runtime session trace instrumentation", () => {
         },
         {
           type: "turn.failed",
-          error: "rate limited",
+          error: count === 1 ? "authentication failed" : "rate limited",
           recoverable: true,
           rawEvent: {
             type: "error",
-            status: 429,
+            status: count === 1 ? 401 : 429,
             headers: {
               "retry-after": "2",
               "x-request-id": "req_after_tool",
@@ -9083,6 +9205,9 @@ describe("runtime session trace instrumentation", () => {
         },
       ]),
       {
+        safeEmit: async (topic, data) => {
+          if (topic.endsWith(".runtime") && data.type === "turn.failed") emitted.push(data._turnProvenance);
+        },
         stashedMessages,
         restartStashedSession: async (input) => {
           restartRequests.push({ sessionName: input.sessionName, reason: input.reason });
@@ -9090,8 +9215,14 @@ describe("runtime session trace instrumentation", () => {
       },
     );
 
-    expect(stashedMessages.get(SESSION_NAME)).toBeUndefined();
-    expect(restartRequests).toEqual([]);
+    expect(emitted).toEqual([provenance]);
+    const receipts = listSessionEventsForTest(SESSION_KEY).filter((event) => event.eventType === "cron.turn_terminal");
+    expect(receipts).toMatchObject([{ status: "failed", payloadJson: { attemptId } }]);
+    // The stream closes after failure. Only the independent successors restart.
+    expect(stashedMessages.get(SESSION_NAME)?.map((message) => message.pendingId) ?? []).toEqual(
+      successors.map((message) => message.pendingId),
+    );
+    expect(restartRequests).toEqual(count ? [{ sessionName: SESSION_NAME, reason: "runtime_event_loop_closed" }] : []);
     expect(getRuntimeCredentialHealth("rcred_retry_after_tool")?.lastRequestId).toBe("req_after_tool");
     const attempt = getDb()
       .prepare("SELECT status, completed_at FROM runtime_credential_attempts WHERE credential_id = ?")

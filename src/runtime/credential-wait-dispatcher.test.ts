@@ -44,7 +44,13 @@ import { preserveRejectedRuntimeStart, retainedBootstrap, waitingBootstrapNotes 
 import { listSessionEventsForTest } from "../test/session-trace-events.js";
 import { getRecentHistory } from "../db.js";
 import * as historyStore from "../db.js";
-import { listLocalInboxItems, markLocalInboxItem, recordLocalInboxSystemEvent } from "../inbox/local-db.js";
+import {
+  ensureLocalInboxSchema,
+  findLocalInboxItemByDedupeKey,
+  listLocalInboxItems,
+  markLocalInboxItem,
+  recordLocalInboxSystemEvent,
+} from "../inbox/local-db.js";
 import { bootstrapBinding, CancelledBootstrapInput, type RuntimeLaunchPrompt } from "./message-types.js";
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { listRecentSessionEventsByType } from "../session-trace/session-trace-db.js";
@@ -2041,7 +2047,12 @@ describe("a session whose start finds the credential pool empty", () => {
     "empty closed",
     "empty mismatched",
     "independent",
+    "independent duplicate drained",
+    "independent twins duplicate drained",
   ] as const)("continues an admitted root exactly once without replaying it, %s", async (mode) => {
+    // Load ledger helpers only in their tests. Historical controls also run this
+    // fixture on snapshots taken before the ledger module existed.
+    const { acknowledgeRestartHandoffs } = await import("./restart-handoff.js");
     const receipt = admittedRoot();
     const closed = mode === "closed" || mode === "alone closed" || mode === "empty closed";
     const bootstrapState = () => (closed ? ("cancelled" as const) : ("active" as const));
@@ -2079,8 +2090,13 @@ describe("a session whose start finds the credential pool empty", () => {
         ? []
         : mode === "continue"
           ? [root, successor]
-          : mode === "independent"
-            ? [root, createQueuedRuntimeUserMessage({ prompt: "independent" })]
+          : mode.startsWith("independent")
+            ? [
+                root,
+                createQueuedRuntimeUserMessage({ prompt: "independent" }),
+                // Another request with the same words owns its own pending ID.
+                ...(mode.includes("twins") ? [createQueuedRuntimeUserMessage({ prompt: "independent" })] : []),
+              ]
             : mode.startsWith("alone") || mode === "mismatch"
               ? [root]
               : [successor],
@@ -2202,8 +2218,16 @@ describe("a session whose start finds the credential pool empty", () => {
         expect(dispatcher.stashedMessages.get("main")).toBe(messages);
         expect(start).toHaveBeenCalledTimes(1);
       }
-      const hasSuccessor = !mode.startsWith("alone") && mode !== "independent" && mode !== "empty";
-      const preceding = hasSuccessor ? [follow.prompt] : mode === "independent" ? ["independent"] : [];
+      const independent = mode.startsWith("independent");
+      const hasSuccessor = !mode.startsWith("alone") && !independent && mode !== "empty";
+      const twins = mode.includes("twins");
+      const preceding = hasSuccessor
+        ? [follow.prompt]
+        : independent
+          ? twins
+            ? ["independent", "independent"]
+            : ["independent"]
+          : [];
       expect(texts).toEqual(mode === "pending_only" ? preceding : [...preceding, wake.prompt]);
       if (hasSuccessor) expect(messages[0]?.pendingId).toBe(successor.pendingId);
       if (mode !== "pending_only") {
@@ -2256,7 +2280,12 @@ describe("a session whose start finds the credential pool empty", () => {
           contender.stopPoolReclaimer();
         }
       }
-      const expected = task ? [wake.prompt, follow.prompt] : texts;
+      // Two ordinary inputs are one provider turn, each still its own atom.
+      const expected = task
+        ? [wake.prompt, follow.prompt]
+        : twins
+          ? [texts.slice(0, 2).join("\n\n"), texts[2]!]
+          : texts;
       for (const [index, content] of expected.entries()) {
         expect((await (index === 0 && winnerPull ? winnerPull : generator.next())).value?.message.content).toBe(
           content,
@@ -2267,6 +2296,8 @@ describe("a session whose start finds the credential pool empty", () => {
           expect(content).toContain("confira o estado real");
           dbCompleteTask(task.id, { ...assignment, message: "done" });
         }
+        // The provider took the turn: only now a redelivered wake must not restore its inputs again.
+        acknowledgeRestartHandoffs(session);
         session.turnActive = false;
         session.onTurnComplete?.();
       }
@@ -2286,6 +2317,25 @@ describe("a session whose start finds the credential pool empty", () => {
           .all(receipt);
         expect(delivered).toHaveLength(2);
         expect(delivered).toEqual(expect.arrayContaining(messages.map((message) => ({ id: message.pendingId, n: 1 }))));
+      }
+      if (independent) {
+        // The ledger holds exactly the restored ordinary inputs: not the wake, not the root.
+        const ledger = findLocalInboxItemByDedupeKey(
+          `restart-input-ledger:${JSON.stringify([SESSION_KEY, restartEpoch])}`,
+        );
+        const recorded = getDb()
+          .prepare(
+            "SELECT json_extract(payload_json, '$.pendingId') AS id FROM inbox_item_events WHERE item_id = ? AND event_type = 'bootstrap_restart_yielded'",
+          )
+          .all(ledger!.id)
+          .map((row) => (row as { id: string }).id)
+          .sort();
+        expect(recorded).toEqual(
+          messages
+            .slice(0, twins ? 2 : 1)
+            .map((message) => message.pendingId!)
+            .sort(),
+        );
       }
       if (mode.endsWith("duplicate drained")) {
         // A fresh consumer has no in-memory record of the previous handoff.
@@ -2309,8 +2359,111 @@ describe("a session whose start finds the credential pool empty", () => {
       }
       markLocalInboxItem(receipt, "archived");
       expect(messages.filter(isCurrentBootstrapInput).map((m) => m.message.content)).toEqual(
-        mode === "independent" ? ["independent"] : [],
+        independent ? (twins ? ["independent", "independent"] : ["independent"]) : [],
       );
+    } finally {
+      dispatcher.stopPoolReclaimer();
+    }
+  });
+
+  it("scopes an ordinary restart handoff to its session, epoch and pending ID", async () => {
+    const { commitRestartLedgerReceipts, restartLedgerDelivered } = await import("./start-admission-inbox.js");
+    const input = (sessionKey: string, restartEpoch: string, pendingId: string) => ({
+      sessionKey,
+      restartEpoch,
+      pendingId,
+    });
+    expect(restartLedgerDelivered(input(SESSION_KEY, "epoch-1", "pending-a"))).toBe(false);
+    commitRestartLedgerReceipts([input(SESSION_KEY, "epoch-1", "pending-a")]);
+    expect(restartLedgerDelivered(input(SESSION_KEY, "epoch-1", "pending-a"))).toBe(true);
+    // A distinct request, a later restart and another session each start unrecorded.
+    expect(restartLedgerDelivered(input(SESSION_KEY, "epoch-1", "pending-b"))).toBe(false);
+    expect(restartLedgerDelivered(input(SESSION_KEY, "epoch-2", "pending-a"))).toBe(false);
+    expect(restartLedgerDelivered(input("agent:other:main", "epoch-1", "pending-a"))).toBe(false);
+    // Reading never creates the ledger.
+    expect(restartLedgerDelivered(input(SESSION_KEY, "epoch-3", "pending-a"))).toBe(false);
+    expect(
+      findLocalInboxItemByDedupeKey(`restart-input-ledger:${JSON.stringify([SESSION_KEY, "epoch-3"])}`),
+    ).toBeNull();
+  });
+
+  it("settles every input of one turn together, and a failed write marks none and keeps the registrations", async () => {
+    const { registerRestartHandoff, settleRestartHandoffs } = await import("./restart-handoff.js");
+    const { restartLedgerDelivered } = await import("./start-admission-inbox.js");
+    const epoch = "epoch-settle";
+    const ids = ["older", "newest"];
+    for (const id of ids) registerRestartHandoff(SESSION_KEY, id, epoch);
+    ensureLocalInboxSchema();
+    const real = getDb();
+    // The second event of the batch cannot be written: the whole turn must roll back.
+    real.exec(`CREATE TRIGGER fail_second_receipt BEFORE INSERT ON inbox_item_events
+      WHEN NEW.event_type = 'bootstrap_restart_yielded' AND json_extract(NEW.payload_json, '$.pendingId') = 'newest'
+      BEGIN SELECT RAISE(ABORT, 'receipt write refused'); END`);
+    try {
+      expect(() => settleRestartHandoffs(SESSION_KEY, ["older", "newest"])).toThrow();
+      for (const id of ids) {
+        expect(restartLedgerDelivered({ sessionKey: SESSION_KEY, restartEpoch: epoch, pendingId: id })).toBe(false);
+      }
+    } finally {
+      real.exec("DROP TRIGGER fail_second_receipt");
+    }
+    // The registrations survived, so the next attempt settles the folded and the newest input alike.
+    settleRestartHandoffs(SESSION_KEY, ["older", "newest", undefined]);
+    for (const id of ids) {
+      expect(restartLedgerDelivered({ sessionKey: SESSION_KEY, restartEpoch: epoch, pendingId: id })).toBe(true);
+    }
+    // Settled once: nothing is left to write.
+    expect(() => settleRestartHandoffs(SESSION_KEY, ids)).not.toThrow();
+  });
+
+  it("B2: a retained first instruction that was never admitted keeps its own receipt and never enters the ledger", async () => {
+    const { settleRestartHandoffs } = await import("./restart-handoff.js");
+    const { restartLedgerDelivered } = await import("./start-admission-inbox.js");
+    // The saved root is resumed but the provider has not taken it: no first-yield event.
+    const saved = preserveRejectedRuntimeStart({ key: "root-b2", sessionName: "main", prompt: liveRoot }).item;
+    markLocalInboxItem(saved.id, "done", { eventType: "resume_resumed", payload: { bootstrapPendingId: saved.id } });
+    expect(retainedBootstrap(SESSION_KEY)?.admitted).toBe(false);
+    const dispatcher = heldDispatcher(() => "active" as const);
+    const now = Date.now();
+    const restartEpoch = "during-unadmitted-root";
+    const root = {
+      ...createQueuedRuntimeUserMessage(liveRoot),
+      pendingId: saved.id,
+      bootstrapInput: { original: liveRoot, receipt: saved.id },
+    };
+    dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: now });
+    dbRecordDaemonRestartSessionSnapshot({
+      restartEpoch,
+      sessionName: "main",
+      sessionKey: SESSION_KEY,
+      activity: "running",
+      nonIdle: true,
+      stoppedAt: now,
+      lastActivityAt: now,
+      metadata: {},
+      pendingMessages: [root, createQueuedRuntimeUserMessage({ prompt: "independent" })],
+    });
+    try {
+      const wake = {
+        ...buildDaemonRestartResumePrompt({
+          restartEpoch,
+          sessionKey: SESSION_KEY,
+          reason: "test",
+          mode: "pending_only",
+          evidence: [],
+        }),
+        _turnOrigin: liveRoot._turnOrigin,
+      };
+      const prepared = (dispatcher as any).prepareDaemonRestartResumePrompt("main", wake, null);
+      const ids = prepared.messages.map((message: RuntimeUserMessage) => message.pendingId as string);
+      expect(ids).toContain(saved.id);
+      expect(ids).toHaveLength(2);
+      // The provider takes the turn: the independent input is owed a ledger receipt, the root is not.
+      settleRestartHandoffs(SESSION_KEY, ids);
+      const delivered = (pendingId: string) =>
+        restartLedgerDelivered({ sessionKey: SESSION_KEY, restartEpoch, pendingId });
+      expect(delivered(saved.id)).toBe(false);
+      expect(ids.filter((id: string) => id !== saved.id).map(delivered)).toEqual([true]);
     } finally {
       dispatcher.stopPoolReclaimer();
     }
@@ -6563,7 +6716,7 @@ describe("recovery admission under contention", () => {
     }
   });
 
-  for (const phase of ["duplicate", "spent", "handoff"]) {
+  for (const phase of ["duplicate", "inherited", "spent", "handoff"]) {
     it(`COR-N2 checks restart ownership — ${phase}`, async () => {
       const { dbClaimRestartHeldInputs } = await import("../router/router-db.js");
       const { wake, epoch, id } = await publishedHold();
@@ -6571,8 +6724,12 @@ describe("recovery admission under contention", () => {
       const atom = dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, null)!.messages[0]!;
       const receipt = atom.restartReceipt!;
       const sibling = createQueuedRuntimeUserMessage({ prompt: "unspent sibling" });
+      const duplicate = phase === "duplicate" || phase === "inherited";
       const copy = { ...atom, restartReceipt: { ...receipt } };
-      const session = existingConsumer(phase === "duplicate" ? [atom, copy] : [atom, sibling]);
+      // Distinct restore epochs normally keep both copies. A credential receipt
+      // inherited across epochs still represents only one pending claim.
+      if (phase === "inherited") copy.restartEpoch = "later";
+      const session = existingConsumer(duplicate ? [atom, copy] : [atom, sibling]);
       const commit = mock(() => {});
       const release = mock(() => {});
       const prepared: (string | undefined)[][] = [];
@@ -6589,7 +6746,7 @@ describe("recovery admission under contention", () => {
       try {
         if (phase === "spent") dbClaimRestartHeldInputs([receipt]);
         const result = await generator.next().catch((error: unknown) => ({ error }));
-        const ids = phase === "duplicate" ? [id] : phase === "spent" ? [sibling.pendingId] : [id, sibling.pendingId];
+        const ids = duplicate ? [id] : phase === "spent" ? [sibling.pendingId] : [id, sibling.pendingId];
         expect(prepared).toEqual([ids]);
         expect("error" in result).toEqual(false);
         if ("error" in result) throw result.error;
@@ -6612,7 +6769,7 @@ describe("recovery admission under contention", () => {
           expect(next.pendingMessages).toHaveLength(0);
         } else {
           expect(restoredInputText(result.value?.message.content)).toBe(
-            phase === "duplicate" ? "held-original" : "unspent sibling",
+            duplicate ? "held-original" : "unspent sibling",
           );
           expect(commit).toHaveBeenCalledTimes(1);
           expect(release).not.toHaveBeenCalled();
@@ -9510,7 +9667,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         "delivery-queue",
         "if (seen.has(identity)) return false;",
         "",
-        "COR-N2 checks restart ownership — duplicate",
+        "COR-N2 checks restart ownership — inherited",
         "toEqual",
       ],
       [

@@ -332,6 +332,9 @@ const renderPrPublish: Renderer = (p, input) => {
       ? `PR ${pr.reused === true ? "existente reutilizada" : "aberta"}: ${one(url, 300)} · head ${localSha} publicado e conferido com o --expect-sha · pronta para revisão`
       : `PR ${pr.reused === true ? "existente reutilizada" : "aberta"}: ${one(url, 300)} · head ${localSha} publicado (remoto igual ao local), NÃO conferido contra um head esperado: a chamada não passou --expect-sha`,
     `CI: ${one(checks.state, 20)} (${typeof checks.count === "number" ? checks.count : "?"} checks) · follow do CI verificado em ${one(follow.replySession, 120)} (trigger ${one(follow.triggerId, 80)})`,
+    ...(pr.bodyHead === "stale"
+      ? ["o corpo da PR ainda cita um head anterior: o comando não edita PR existente, corrija à mão (gh api -X PATCH)"]
+      : []),
     `${one(p.repo, 120)}: ${one(p.head, 120)} → ${one(p.base, 120)} · publicação ${one(p.publicationId, 80)}`,
   ];
 };

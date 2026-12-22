@@ -3992,11 +3992,17 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
         expect(resolveCrashRecoveryRestartResumeMode(snapshot?.metadata)).toBe("skip");
         return;
       }
-      expect(persistedAgain).toEqual(restored!.messages);
+      // Each restoration stamps the epoch it was made for: that is the only thing that differs between two of them.
+      const unstamped = (messages: RuntimeUserMessage[]) => messages.map(({ restartEpoch: _epoch, ...rest }) => rest);
+      // The first restoration stamped E1, the saved copy still says E1, and the second restoration says E2.
+      expect(restored!.messages.every((message) => message.restartEpoch === firstEpoch)).toBe(true);
+      expect(persistedAgain.every((message) => message.restartEpoch === firstEpoch)).toBe(true);
+      expect(unstamped(persistedAgain)).toEqual(unstamped(restored!.messages));
       expect(resolveCrashRecoveryRestartResumeMode(snapshot?.metadata)).toBe("pending_only");
       expect(snapshot?.metadata?.crashRecoveryTerminalStatus).toBeNull();
       const restoredAgain = prepare(secondEpoch);
-      expect(restoredAgain?.messages).toEqual(restored!.messages);
+      expect(restoredAgain!.messages.every((message) => message.restartEpoch === secondEpoch)).toBe(true);
+      expect(unstamped(restoredAgain!.messages)).toEqual(unstamped(restored!.messages));
       expect(restoredAgain?.messages.map((message) => message.providerCapacityRetry)).toEqual([schedule, schedule]);
       expect(restoredAgain?.prompt.prompt).toBe(restored!.prompt.prompt);
       expect(restoredAgain?.prompt.prompt).not.toContain("Daemon reiniciou");
