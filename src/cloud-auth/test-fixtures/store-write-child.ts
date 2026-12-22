@@ -58,6 +58,10 @@ if (role === "R") {
   waitFor(join(dir, "never"));
 } else if (role === "A" && credentials) {
   writeCloudCredentials(credentials, process.env, {
+    // A renewal says which token it replaces (the test models one that rotated the token and learned the account).
+    ...(process.env.TEST_REPLACES_REFRESH_TOKEN
+      ? { replacesRefreshToken: process.env.TEST_REPLACES_REFRESH_TOKEN }
+      : {}),
     // The rule of the approved login: active only if nobody else is the saved login, or it already is.
     activateIf: (active) => !active?.user?.id || active.user.id === credentials.user?.id,
     afterActivationDecision: () => {

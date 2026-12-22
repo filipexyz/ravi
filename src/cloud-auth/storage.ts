@@ -150,6 +150,12 @@ export interface WriteCloudCredentialsOptions {
   afterActivationDecision?: () => void;
   /** Test seam: runs right after the credentials were written and before the activation is looked at, inside the lock. */
   afterCredentialWrite?: () => void;
+  /**
+   * The refresh token this write REPLACES: set by a renewal of a login, which knows the token it renewed. When the write takes
+   * the active pointer from the legacy login and that login holds this token, the identified login is proven to be the same
+   * login (a renewal that rotated the token and learned the account in one step) and the legacy copies are removed.
+   */
+  replacesRefreshToken?: string;
 }
 
 /** The lock file of the saved logins (a kernel `flock`, see `store-lock.ts`). */
@@ -275,8 +281,8 @@ function writeCloudCredentialsLocked(
   const previousActive = readPointer(env)?.activeUserId ?? null;
   // The legacy login that is the active one now, told by its refresh token before anything is written: a promotion removes the
   // copies of THIS login and nothing else (another login a store holds in the same slot is not its to remove).
-  const originalLegacyToken =
-    previousActive === LEGACY_CLOUD_AUTH_USER_ID ? savedTokenOf(LEGACY_CLOUD_AUTH_USER_ID, env) : null;
+  const originalLegacy =
+    previousActive === LEGACY_CLOUD_AUTH_USER_ID ? savedLoginOf(LEGACY_CLOUD_AUTH_USER_ID, env) : null;
 
   ensureStoreDirs(env);
   try {
@@ -290,7 +296,14 @@ function writeCloudCredentialsLocked(
       if (activated) writePointer({ version: 1, activeUserId: userId, backend: "file" }, env);
       // The legacy login is replaced only when the identified one really took its place as the active login.
       if (activated)
-        maybeDeletePromotedLegacy(userId, previousActive, originalLegacyToken, credentials.refreshToken, env);
+        maybeDeletePromotedLegacy(
+          userId,
+          previousActive,
+          originalLegacy,
+          credentials,
+          options.replacesRefreshToken,
+          env,
+        );
       removeLegacyCredentialsFile(env);
       clearCloudLoginLostOfAccount(credentials.user, env);
       repairUnreadableUncertainRefresh(env, otherLoginTokens(userId, env));
@@ -309,7 +322,8 @@ function writeCloudCredentialsLocked(
   if (activated) writePointer({ version: 1, activeUserId: userId, backend: backend.name }, env);
   // The legacy login is replaced only when the identified one really took its place as the active login: a write that did not
   // take the pointer (another account stays active) never deletes the legacy login that is still the saved one of somebody.
-  if (activated) maybeDeletePromotedLegacy(userId, previousActive, originalLegacyToken, credentials.refreshToken, env);
+  if (activated)
+    maybeDeletePromotedLegacy(userId, previousActive, originalLegacy, credentials, options.replacesRefreshToken, env);
   removeLegacyCredentialsFile(env);
   // A working login of this account is stored again: the loss the owner was warned about for THIS account is over. The loss
   // of another account (one a refusal removed while this one stayed saved) is not.
@@ -656,10 +670,10 @@ export function deleteCloudCredentialsOfLogout(
     // The refresh tokens of the logins this removal took out, wherever they were saved: a slot whose login moved to a slot that
     // this very removal found and removed has not lost anything.
     const removedTokens = new Set<string>();
-    // Where the selection was before anything is removed (removing the active login moves it), and whether the only login this
-    // removal found was a copy of the legacy slot that only the file store holds.
+    // The `loginId` of the logins this removal took out: a login that was renewed (a new token) and moved keeps its `loginId`.
+    const removedLoginIds = new Set<string>();
+    // Where the selection was before anything is removed (removing the active login moves it).
     const activeBefore = readPointer(env)?.activeUserId ?? null;
-    let fileOnlyLegacyRemoved = false;
     for (const id of slotsToLookAt(env, accountSlot)) {
       let saved: CloudCredentials | null = null;
       try {
@@ -677,12 +691,11 @@ export function deleteCloudCredentialsOfLogout(
         continue;
       }
       if (saved && isIt(saved)) {
-        if (!accountId && id === LEGACY_CLOUD_AUTH_USER_ID && savedOnlyInFileStore(id, env))
-          fileOnlyLegacyRemoved = true;
         deleteCloudCredentialsForUserLocked(id, env, lock);
         removed += 1;
         removedSlots.add(id);
         removedTokens.add(saved.refreshToken);
+        if (saved.loginId) removedLoginIds.add(saved.loginId);
       }
     }
     for (const id of slotsToLookAt(env, accountSlot)) {
@@ -717,11 +730,17 @@ export function deleteCloudCredentialsOfLogout(
       if (ambiguousReason === null || rank[next] > rank[ambiguousReason]) ambiguousReason = next;
     };
     if (!accountId) {
-      // A copy of the legacy login that only the file store holds, removed while the selection was on another account and
-      // nothing else of this login was found: the login may have been saved under the account a `whoami` learned (a promotion
-      // that an older version left this copy behind), where a store with no list does not show it. One removed position proves
-      // nothing about the rest of the lineage, so it says so instead of "removed".
-      if (fileOnlyLegacyRemoved && removedSlots.size === 1 && activeBefore !== LEGACY_CLOUD_AUTH_USER_ID) {
+      // The legacy position was the only one removed while the selection was on another account, in a store that cannot list its
+      // logins: the login may have been saved under the account a `whoami` learned (a promotion, or a renewal that learned the
+      // account), where such a store does not show it. One removed position proves nothing about the rest of the lineage, so it
+      // says so instead of "removed". A store that lists everything (the file store) would have shown it.
+      const listsEverything = resolveBackend(env).name === "file";
+      if (
+        !listsEverything &&
+        removedSlots.size === 1 &&
+        removedSlots.has(LEGACY_CLOUD_AUTH_USER_ID) &&
+        activeBefore !== LEGACY_CLOUD_AUTH_USER_ID
+      ) {
         raise("may-be-renewal");
       }
       for (const id of slotsToLookAt(env, accountSlot)) {
@@ -750,7 +769,6 @@ export function deleteCloudCredentialsOfLogout(
       // so a renewal that learned the account and was saved in that account's slot is not seen (the name says WHAT it is, not
       // WHERE). There the rule holds for a login with a `loginId` too, and another login that took the slot proves nothing about
       // where the renewal went.
-      const listsEverything = resolveBackend(env).name === "file";
       const looksForMoves = login.loginId === undefined || !listsEverything;
       for (const [id, known] of Object.entries(looksForMoves ? (login.before?.slots ?? {}) : {})) {
         // A slot that could not be read when the logout began may have held the login: it is not confirmed empty of it.
@@ -763,6 +781,8 @@ export function deleteCloudCredentialsOfLogout(
         if (login.removedMeanwhile?.includes(known)) continue;
         // The login that left this slot was found where it went (the same token, removed from another slot): nothing moved out of reach.
         if (removedTokens.has(known)) continue;
+        // The same, renewed on the way (a new token, the same `loginId`): this removal found it where it went.
+        if (login.loginId !== undefined && removedLoginIds.has(login.loginId)) continue;
         let now: CloudCredentials | null = null;
         try {
           now = readCloudCredentialsForUser(id, env);
@@ -894,6 +914,16 @@ function resolveWriteUserId(credentials: CloudCredentials): string {
   return userId ? sanitizeUserId(userId) : LEGACY_CLOUD_AUTH_USER_ID;
 }
 
+/** The saved login of a slot (what a read finds); null when none can be read. */
+function savedLoginOf(userId: string, env: NodeJS.ProcessEnv): CloudCredentials | null {
+  try {
+    return readCloudCredentialsForUser(userId, env);
+  } catch {
+    // no-cause: a slot that cannot be read is not shown to hold a login; the caller keeps whatever it could not tell.
+    return null;
+  }
+}
+
 /** The refresh token of the saved login of a slot (what a read finds, the newer copy when two stores hold one); null when none can be read. */
 function savedTokenOf(userId: string, env: NodeJS.ProcessEnv): string | null {
   try {
@@ -904,13 +934,20 @@ function savedTokenOf(userId: string, env: NodeJS.ProcessEnv): string | null {
   }
 }
 
-/** The refresh token of the copy ONE store holds in a slot (null: no copy, or one that cannot be read). */
-function copyTokenIn(store: CloudAuthSecretBackend, userId: string): string | null {
+/** The refresh token and `loginId` of the copy ONE store holds in a slot (null: no copy, or one that cannot be read). */
+function copyIn(
+  store: CloudAuthSecretBackend,
+  userId: string,
+): { refreshToken: string; loginId: string | undefined } | null {
   try {
     const raw = store.read(userId);
     if (raw == null) return null;
-    const token = (JSON.parse(raw) as { refreshToken?: unknown }).refreshToken;
-    return typeof token === "string" ? token : null;
+    const parsed = JSON.parse(raw) as { refreshToken?: unknown; loginId?: unknown };
+    if (typeof parsed.refreshToken !== "string") return null;
+    return {
+      refreshToken: parsed.refreshToken,
+      loginId: typeof parsed.loginId === "string" ? parsed.loginId : undefined,
+    };
   } catch {
     // no-cause: a copy that cannot be read is not shown to be the login to remove; it stays.
     return null;
@@ -918,50 +955,62 @@ function copyTokenIn(store: CloudAuthSecretBackend, userId: string): string | nu
 }
 
 /**
- * The identified login took the place of the legacy one as the active login: the copies of that legacy login are removed, and
- * only after the destination is confirmed (the promoted login reads back under its account) and only the copy of the ORIGINAL
- * legacy login in each store (another login a store holds in the legacy slot, or a copy that cannot be told, stays). A removal
- * that fails leaves the copy where it is and says so: in doubt the copy is kept.
+ * The identified login took the active pointer from the legacy one. The legacy login is removed only when the identified one
+ * is PROVEN to be that same login (the same refresh token, the same `loginId`, or a renewal that says it replaces the legacy
+ * login's token): `ravi whoami` learning the account of the login it renews, a renewal that carries its `loginId`. A login that is another one (a `ravi login` of another account while
+ * the legacy login is active, with no tie to it) leaves the legacy login saved: it is somebody's session that was never
+ * logged out, and discarding the only local handle on it would leave that session alive on the Console with nothing here to
+ * log it out with. The removal is also limited to the copy of that very login in each store (another login a store holds in the
+ * legacy slot, or a copy that cannot be told, stays), done only after the destination reads back, and a removal a store
+ * refuses leaves the copy: in doubt the copy is kept. Nothing here revokes anything on the Console.
  */
 function maybeDeletePromotedLegacy(
   userId: string,
   previousActive: string | null,
-  originalLegacyToken: string | null,
-  promotedToken: string,
+  originalLegacy: CloudCredentials | null,
+  promoted: CloudCredentials,
+  replacesRefreshToken: string | undefined,
   env: NodeJS.ProcessEnv,
 ): void {
   if (userId === LEGACY_CLOUD_AUTH_USER_ID) return;
   if (previousActive !== LEGACY_CLOUD_AUTH_USER_ID) return;
-  if (savedTokenOf(userId, env) !== promotedToken) {
+  if (savedTokenOf(userId, env) !== promoted.refreshToken) {
     log.warn("The promoted login does not read back under its account yet; the legacy login was kept");
     return;
   }
-  if (originalLegacyToken === null) {
-    log.warn("The legacy login could not be told before the promotion; its copies were kept");
+  if (originalLegacy === null) {
+    log.warn("The legacy login could not be told before the write; its copies were kept");
+    return;
+  }
+  const sameLogin =
+    originalLegacy.refreshToken === promoted.refreshToken ||
+    (Boolean(promoted.loginId) && originalLegacy.loginId === promoted.loginId) ||
+    (replacesRefreshToken !== undefined && replacesRefreshToken === originalLegacy.refreshToken);
+  if (!sameLogin) {
+    log.warn("The login that took the selection is not shown to be the legacy login; the legacy login was kept");
     return;
   }
   const primary = resolveBackend(env);
   const stores = primary.name === "file" ? [primary] : [primary, resolveBackend(env, "file")];
+  // Each store may hold a DIFFERENT version of the legacy login (a renewal the secret store refused fell back to the file): a
+  // copy goes when it is the original login (its token), a version of the lineage the link was proven by (the same `loginId`
+  // as the promoted login) or the token the renewal says it replaced. Another login in the slot, or a copy that cannot be told,
+  // stays.
+  const lineageId = promoted.loginId && originalLegacy.loginId === promoted.loginId ? promoted.loginId : undefined;
   for (const store of stores) {
-    if (copyTokenIn(store, LEGACY_CLOUD_AUTH_USER_ID) !== originalLegacyToken) continue;
+    const copy = copyIn(store, LEGACY_CLOUD_AUTH_USER_ID);
+    if (copy === null) continue;
+    const isOriginal =
+      copy.refreshToken === originalLegacy.refreshToken ||
+      (lineageId !== undefined && copy.loginId === lineageId) ||
+      (replacesRefreshToken !== undefined && copy.refreshToken === replacesRefreshToken);
+    if (!isOriginal) continue;
     try {
       store.delete(LEGACY_CLOUD_AUTH_USER_ID);
     } catch {
       // no-cause: the store refused the removal (a cancelled prompt): the copy stays, as the logout of this login may still need it.
       log.warn(`The ${store.name} store did not remove the promoted legacy login; its copy was kept`);
     }
-  }
-}
-
-/** Whether the saved login of this slot lives only in the file store while the secret store (the active backend) has none. */
-function savedOnlyInFileStore(userId: string, env: NodeJS.ProcessEnv): boolean {
-  try {
-    const primary = resolveBackend(env);
-    if (primary.name === "file") return false;
-    return primary.read(sanitizeUserId(userId)) == null;
-  } catch {
-    // no-cause: a store that cannot be asked is not shown to lack the login; the removal does not infer a copy from it.
-    return false;
   }
 }
 
@@ -1024,11 +1073,6 @@ function readPointer(env: NodeJS.ProcessEnv): CloudAuthStorePointer | null {
 const TRANSIENT_FILE_ERRORS = new Set(["EIO", "EAGAIN", "EBUSY", "EINTR", "ETIMEDOUT", "EMFILE", "ENFILE", "ENOMEM"]);
 const DENIED_FILE_ERRORS = new Set(["EACCES", "EPERM", "EROFS", "EISDIR", "ELOOP", "ENAMETOOLONG"]);
 
-/**
- * What kind of failure kept the selection file from being read: it does not parse or names nobody (permanent until it is
- * saved again), this user cannot open it (permanent until the access is restored), or the read failed for a reason that
- * passes. A failure of unknown kind counts as passing: repeating a logout that changed nothing is harmless.
- */
 /** The failure of opening the lock file: one that passes can be repeated, anything else is the file or its access. */
 export function localLockFailureOf(error: unknown): LocalSelectionFailure {
   // `acquireStoreWriteLock` wraps the cause of the open; the wrapper itself says nothing of the kind.
@@ -1036,6 +1080,11 @@ export function localLockFailureOf(error: unknown): LocalSelectionFailure {
   return localSelectionFailureOf(cause) === "transient" ? "transient" : "lockfile";
 }
 
+/**
+ * What kind of failure kept the selection file from being read: it does not parse or names nobody (permanent until it is
+ * saved again), this user cannot open it (permanent until the access is restored), or the read failed for a reason that
+ * passes. A failure of unknown kind counts as passing: repeating a logout that changed nothing is harmless.
+ */
 export function localSelectionFailureOf(error: unknown): LocalSelectionFailure {
   if (error instanceof SyntaxError) return "unreadable";
   if (error instanceof CloudAuthError) return "unreadable";
