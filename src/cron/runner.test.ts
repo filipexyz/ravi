@@ -471,6 +471,177 @@ describe("CronRunner agent job outcome tracking", () => {
     expect(publishCalls.at(-1)?.sessionName).toBe("ana-chat");
   });
 
+  it.each(["main", "isolated"] as const)(
+    "preserves an unresolved reply request on %s launches",
+    async (sessionTarget) => {
+      const job = createAgentJob({ sessionTarget, replySession: "unresolved-fixture" });
+      await new CronRunner().triggerJob(job.id);
+      expect(publishCalls.at(-1)?.payload._cronReplyExpected).toBe(true);
+    },
+  );
+
+  for (const mode of ["delete-after", "early-at"] as const) {
+    it.each(["sent", "dropped", "expired"] as const)(
+      `consumes ${mode} once across two deadlines and a database reopen (%s)`,
+      async (outcome) => {
+        const { closeRouterDb, getDb } = await import("../router/router-db.js");
+        const { expectCronDelivery, getCronRun, recordCronDelivery, admitCronRun } = await import("./run-db.js");
+        const { claimChannelOutboundReceipt, recordChannelOutboundSent } = await import(
+          "../channels/outbound-receipts.js"
+        );
+        const minute = 60_000;
+        const start = Date.now();
+        const clock = spyOn(Date, "now").mockReturnValue(start);
+        let runner = new CronRunner();
+        try {
+          const job = createAgentJob({
+            sessionTarget: "main",
+            deleteAfterRun: mode === "delete-after",
+            schedule: mode === "early-at" ? { type: "at", at: start + 2 * minute } : { type: "every", every: minute },
+          });
+          const admitted = start + minute;
+          clock.mockReturnValue(admitted);
+          if (mode === "early-at") await runner.triggerJob(job.id);
+          else {
+            runner["running"] = true;
+            await runner["runDueJobs"]();
+            await runner.stop();
+          }
+          expect(publishCalls).toHaveLength(1);
+          const { sessionName, payload } = publishCalls[0]!;
+          const ref = { jobId: job.id, runId: String(payload._cronRunId) };
+          expect(expectCronDelivery(ref, sessionName, "reply")).toBe(true);
+          if (outcome !== "dropped") {
+            recordCronDelivery(ref, sessionName, "reply", { status: "queued" }, ["publication"]);
+          }
+          await runner.handleRuntimeEvent(
+            runtimeEvent(sessionName, {
+              type: "turn.complete",
+              _turnProvenance: cronProvenance(job.id),
+            }),
+          );
+          expect(getCronRun(ref.runId)).toMatchObject({ status: "pending", turn_status: "ok" });
+          expect(dbGetCronJob(job.id)?.nextRunAt).toBeUndefined();
+          closeRouterDb();
+          runner = new CronRunner();
+          runner["running"] = true;
+          for (const n of [1, 2]) {
+            clock.mockReturnValue(admitted + n * minute);
+            await runner["runDueJobs"]();
+            expect(publishCalls).toHaveLength(1);
+          }
+          // A runner holding the old due-list row also loses the slot.
+          expect(admitCronRun("stale", job, sessionName, Date.now(), undefined, true)).toBe(false);
+          if (outcome === "sent") {
+            const claim = {
+              idempotencyKey: "fixture",
+              jobId: "publication",
+              requestId: "fixture",
+              requestFingerprint: "fixture",
+              sessionName,
+              provider: "fixture",
+              owner: "sender",
+            };
+            claimChannelOutboundReceipt(claim);
+            recordChannelOutboundSent({ ...claim, sentAt: Date.now() });
+          } else if (outcome === "dropped") {
+            recordCronDelivery(ref, sessionName, "reply", { status: "dropped", reason: "missing_instance" });
+          }
+          clock.mockReturnValue(admitted + 5 * minute);
+          runner["scheduleChildRunReconcile"]();
+          await runner["childRunReconcile"];
+          if (outcome === "expired") {
+            expect(getCronRun(ref.runId)?.status).toBe("pending");
+            clock.mockReturnValue(admitted + 120 * minute);
+            runner["scheduleChildRunReconcile"]();
+            await runner["childRunReconcile"];
+          }
+          await runner["runDueJobs"]();
+          expect(publishCalls).toHaveLength(1);
+          expect(getDb().query("SELECT id FROM cron_runs WHERE job_id = ?").all(job.id)).toEqual([{ id: ref.runId }]);
+          expect(getCronRun(ref.runId)).toMatchObject({
+            status: outcome === "sent" ? "ok" : "error",
+            delivery_status: outcome === "sent" ? "delivered" : outcome === "expired" ? "unknown" : "dropped",
+          });
+          if (outcome === "sent") expect(dbGetCronJob(job.id)).toBeNull();
+          else {
+            expect(dbGetCronJob(job.id)?.lastStatus).toBe("error");
+            expect(dbGetCronJob(job.id)?.nextRunAt).toBeUndefined();
+            expect(await runner.triggerJob(job.id)).toBe(true);
+            expect(publishCalls).toHaveLength(2);
+          }
+        } finally {
+          clock.mockRestore();
+          await runner.stop();
+        }
+      },
+    );
+  }
+
+  it("keeps a normal recurrence scheduled during delivery", async () => {
+    const { expectCronDelivery } = await import("./run-db.js");
+    const start = Date.now();
+    const clock = spyOn(Date, "now").mockReturnValue(start);
+    const runner = new CronRunner();
+    try {
+      const job = createAgentJob({ sessionTarget: "main" });
+      runner["running"] = true;
+      clock.mockReturnValue(start + 60_000);
+      await runner["runDueJobs"]();
+      const { sessionName, payload } = publishCalls[0]!;
+      expect(expectCronDelivery({ jobId: job.id, runId: String(payload._cronRunId) }, sessionName, "reply")).toBe(true);
+      await runner.handleRuntimeEvent(
+        runtimeEvent(sessionName, { type: "turn.complete", _turnProvenance: cronProvenance(job.id) }),
+      );
+      clock.mockReturnValue(start + 120_000);
+      await runner["runDueJobs"]();
+      expect(publishCalls).toHaveLength(2);
+      expect(dbGetCronJob(job.id)?.nextRunAt).toBe(start + 180_000);
+    } finally {
+      clock.mockRestore();
+      await runner.stop();
+    }
+  });
+
+  it("expires a missing receipt on the periodic pass once, two hours after completion", async () => {
+    const { expectCronDelivery, getCronRun, settleCronRun } = await import("./run-db.js");
+    const job = createAgentJob({ ownerPrincipal: "operator", schedule: { type: "at", at: Date.now() } });
+    operatorChat = OPERATOR_CHAT;
+    const runner = new CronRunner();
+    await runner.triggerJob(job.id);
+    const { sessionName, payload } = publishCalls[0]!;
+    const runId = String(payload._cronRunId);
+    expect(expectCronDelivery({ runId, jobId: job.id }, sessionName, "reply")).toBe(true);
+    const finished = Date.now();
+    settleCronRun(runId, sessionName, { lastStatus: "ok" }, finished);
+    const clock = spyOn(Date, "now").mockReturnValue(finished);
+    const pass = async (elapsed: number) => {
+      clock.mockReturnValue(finished + elapsed);
+      runner["scheduleChildRunReconcile"]();
+      await runner["childRunReconcile"];
+    };
+    runner["running"] = true;
+    try {
+      const expiry = 2 * 60 * 60_000;
+      await pass(expiry - 1);
+      expect(getCronRun(runId)?.status).toBe("pending");
+      expect(directMessages).toHaveLength(0);
+      await pass(expiry);
+      expect(getCronRun(runId)).toMatchObject({
+        status: "error",
+        delivery_status: "unknown",
+        delivery_reason: "unconfirmed",
+      });
+      expect(dbGetCronJob(job.id)?.lastStatus).toBe("error");
+      await pass(expiry + 60_000);
+      expect(directMessages).toHaveLength(1);
+      expect(publishCalls).toHaveLength(1);
+    } finally {
+      runner["running"] = false;
+      clock.mockRestore();
+    }
+  });
+
   it("isolates late delivery from the next admission and reports it once without replay", async () => {
     const { expectCronDelivery, getCronRun } = await import("./run-db.js");
     const { trackCronDelivery } = await import("./delivery.js");

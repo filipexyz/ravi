@@ -38,6 +38,11 @@ function formatCronRoutingSource(source: CronRoutingSource): string {
   return `${source.channel}/${account} -> ${source.chatId}${thread}`;
 }
 
+export function formatCronDelivery(job: CronJob): string | undefined {
+  if (!job.lastDeliveryStatus) return undefined;
+  return job.lastDeliveryReason ? `${job.lastDeliveryStatus} (${job.lastDeliveryReason})` : job.lastDeliveryStatus;
+}
+
 function fieldLine(
   label: string,
   value: unknown,
@@ -239,10 +244,10 @@ export function buildCronShowOutput(
     lines.push(
       fieldLine("Last status", job.lastStatus ?? (job.lastDeliveryStatus ? "pending" : "-"), CRON_RUNTIME_META),
     );
-    if (job.lastDeliveryStatus) {
+    const delivery = formatCronDelivery(job);
+    if (job.lastTurnStatus || delivery)
       lines.push(fieldLine("Turn", job.lastTurnStatus ?? "pending", CRON_RUNTIME_META));
-      lines.push(fieldLine("Delivery", job.lastDeliveryStatus, CRON_RUNTIME_META));
-    }
+    if (delivery) lines.push(fieldLine("Delivery", delivery, CRON_RUNTIME_META));
     if (job.lastDurationMs !== undefined) {
       lines.push(fieldLine("Last duration", `${job.lastDurationMs}ms`, CRON_RUNTIME_META));
     }

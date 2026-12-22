@@ -1,7 +1,7 @@
 import { getDb } from "../router/router-db.js";
 import { dbGetCronJob, dbMarkJobDispatched, dbRecordJobOutcome, dbDeleteCronJob } from "./cron-db.js";
 import type { CronFailureJob } from "./failure-notification.js";
-import type { CronTurnTerminalKind } from "./turn-outcome.js";
+import { cronDeliveryIssueFields, type CronDeliveryIssue, type CronTurnTerminalKind } from "./turn-outcome.js";
 import type { CronDeliveryStatus, CronJob, JobOutcomeUpdate, JobStatus } from "./types.js";
 
 export interface CronRunRow {
@@ -30,7 +30,8 @@ export function admitCronRun(
   sessionName: string,
   admittedAt: number,
   nextRunAt?: number,
-): void {
+  scheduled = false,
+): boolean {
   const notification: CronFailureJob = {
     id: job.id,
     name: job.name,
@@ -40,13 +41,25 @@ export function admitCronRun(
     updatedAt: job.updatedAt,
     runId: id,
   };
-  getDb()
+  const oneShot = job.deleteAfterRun || job.schedule.type === "at";
+  return getDb()
     .transaction(() => {
+      // A due list can outlive a concurrent manual admission. Consume the
+      // scheduled slot under the same writer lock as the durable run.
+      if (
+        scheduled &&
+        oneShot &&
+        !getDb()
+          .query("SELECT 1 FROM cron_jobs WHERE id = ? AND enabled = 1 AND next_run_at = ? AND next_run_at <= ?")
+          .get(job.id, job.nextRunAt ?? null, admittedAt)
+      )
+        return false;
       getDb()
         .query(`INSERT INTO cron_runs (id, job_id, session_name, admitted_at, notification_json, status)
       VALUES (?, ?, ?, ?, ?, 'pending')`)
         .run(id, job.id, sessionName, admittedAt, JSON.stringify(notification));
-      dbMarkJobDispatched(job.id, { runId: id, lastRunAt: admittedAt, nextRunAt });
+      dbMarkJobDispatched(job.id, { runId: id, lastRunAt: admittedAt, nextRunAt: oneShot ? undefined : nextRunAt });
+      return true;
     })
     .immediate();
 }
@@ -146,7 +159,7 @@ export function recordCronDelivery(
         outcome.reason ?? null,
         run.id,
       );
-      return run.status === "pending" && run.turn_status === "ok" ? finalizeRun(run.id) : null;
+      return run.turn_status ? finalizeRun(run.id) : null;
     })
     .immediate();
 }
@@ -157,6 +170,7 @@ export function settleCronRun(
   sessionName: string,
   outcome: JobOutcomeUpdate,
   finishedAt = Date.now(),
+  deliveryIssue?: CronDeliveryIssue,
 ): CronRunRow | null {
   const db = getDb();
   return db
@@ -166,6 +180,15 @@ export function settleCronRun(
       WHERE id = ? AND session_name = ? AND status = 'pending' AND turn_status IS NULL`)
         .run(outcome.lastStatus, finishedAt, outcome.lastError ?? null, id, sessionName).changes;
       if (!changed) return null;
+      if (deliveryIssue) {
+        // A concrete gateway loss takes precedence over an unconfirmed publication.
+        db.query(`UPDATE cron_runs SET delivery_status = ?, delivery_reason = ?
+          WHERE id = ? AND (delivery_status IS NULL OR delivery_status NOT IN ('dropped', 'failed'))`).run(
+          deliveryIssue === "missing_target" ? "dropped" : "unknown",
+          deliveryIssue,
+          id,
+        );
+      }
       return finalizeRun(id) ?? getCronRun(id);
     })
     .immediate();
@@ -175,20 +198,26 @@ export function settleCronRun(
 function finalizeRun(id: string, expireBefore?: number): CronRunRow | null {
   const db = getDb();
   const run = getCronRun(id);
-  if (!run || run.status !== "pending" || !run.turn_status) return null;
-  if (
-    run.turn_status === "ok" &&
-    (!run.delivery_status || priority[run.delivery_status] < priority.unknown) &&
-    (run.pending_emits || run.queued_jobs)
-  ) {
-    const evidence = queuedOutcome(run);
-    if (!evidence && (expireBefore === undefined || run.finished_at! > expireBefore)) return null;
-    run.delivery_status = evidence?.status ?? "unknown";
-    run.delivery_reason = evidence ? (evidence.reason ?? null) : "unconfirmed";
-    db.query(
-      `UPDATE cron_runs SET delivery_status = ?, delivery_reason = ?, pending_emits = NULL, queued_jobs = NULL WHERE id = ?`,
-    ).run(run.delivery_status, run.delivery_reason, id);
+  if (!run?.turn_status) return null;
+  if (run.pending_emits || run.queued_jobs) {
+    const lost = run.delivery_status && priority[run.delivery_status] >= priority.unknown;
+    const evidence = lost ? null : queuedOutcome(run);
+    const expired = expireBefore !== undefined && run.finished_at! <= expireBefore;
+    if (lost || evidence || expired) {
+      if (!lost) {
+        run.delivery_status = evidence?.status ?? "unknown";
+        run.delivery_reason = evidence ? (evidence.reason ?? null) : "unconfirmed";
+      }
+      db.query(
+        `UPDATE cron_runs SET delivery_status = ?, delivery_reason = ?, pending_emits = NULL, queued_jobs = NULL WHERE id = ?`,
+      ).run(run.delivery_status ?? null, run.delivery_reason ?? null, id);
+    } else if (run.turn_status === "ok") {
+      return null;
+    }
   }
+  // A failed turn owns its diagnostic and notice immediately. A later receipt
+  // only updates delivery, never the aggregate, job snapshot or child again.
+  if (run.status !== "pending") return null;
   const lost = run.delivery_status && priority[run.delivery_status] >= priority.unknown;
   const error =
     run.turn_status === "error"
@@ -219,11 +248,11 @@ function finalizeRun(id: string, expireBefore?: number): CronRunRow | null {
   return getCronRun(id);
 }
 
-/** Read only pending turns, using the partial index. Never send or requeue a publication. */
+/** Read outstanding delivery evidence even after a terminal turn error. Never send or requeue a publication. */
 export function pendingCronDeliveries(): string[] {
   return getDb()
     .query<{ id: string }, []>(
-      "SELECT id FROM cron_runs WHERE status = 'pending' AND turn_status = 'ok' ORDER BY finished_at",
+      "SELECT id FROM cron_runs WHERE turn_status IS NOT NULL AND (pending_emits IS NOT NULL OR queued_jobs IS NOT NULL) ORDER BY finished_at",
     )
     .all()
     .map((row) => row.id);
@@ -233,7 +262,11 @@ export function pendingCronDeliveries(): string[] {
 function queuedOutcome(run: CronRunRow): CronDeliveryOutcome | null {
   if (!run.queued_jobs) return null;
   const lookup = getDb().query<{ state: string; refused: number }, [string, string]>(`
-    SELECT r.state, f.idempotency_key IS NOT NULL AS refused
+    SELECT r.state,
+      -- Only a refusal that released this claim is terminal. A former owner
+      -- can leave a refusal beside another sender's live claim or sent receipt.
+      coalesce(r.state = 'claimed' AND r.last_error_phase = 'send'
+        AND r.last_error_at = f.failed_at AND r.claim_expires_at = f.failed_at, 0) AS refused
     FROM channel_outbound_receipts r LEFT JOIN channel_outbound_final_failures f USING (idempotency_key)
     WHERE r.job_id = ? AND r.session_name = ? LIMIT 2`);
   let pending = false;
@@ -286,6 +319,7 @@ export function markCronRunReported(id: string): void {
 }
 
 interface PendingCronTerminal {
+  deliveryIssue?: CronDeliveryIssue;
   runId: string;
   jobId: string;
   sessionName: string;
@@ -300,9 +334,10 @@ interface PendingCronTerminal {
  */
 export function pendingCronTerminals(): PendingCronTerminal[] {
   return getDb()
-    .query<PendingCronTerminal, []>(`
+    .query<PendingCronTerminal & { issue: unknown }, []>(`
       SELECT c.id AS runId, c.job_id AS jobId, a.session_name AS sessionName,
-             e.status AS kind, a.completed_at AS finishedAt
+             e.status AS kind, a.completed_at AS finishedAt,
+             json_extract(e.payload_json, '$.deliveryIssue') AS issue
       FROM cron_runs c
       LEFT JOIN automation_child_runs child ON child.id = c.id AND child.origin_kind = 'cron' AND child.origin_id = c.job_id
       JOIN sessions s ON s.name = coalesce(child.child_session_name, c.session_name)
@@ -321,5 +356,6 @@ export function pendingCronTerminals(): PendingCronTerminal[] {
           OR (a.status = 'timeout' AND e.status = 'failed')
           OR (a.status = 'aborted' AND e.status = 'interrupted'))
       ORDER BY e.timestamp, e.rowid`)
-    .all();
+    .all()
+    .map(({ issue, ...terminal }) => ({ ...terminal, ...cronDeliveryIssueFields(issue) }));
 }

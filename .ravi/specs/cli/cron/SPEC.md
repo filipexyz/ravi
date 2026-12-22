@@ -63,7 +63,7 @@ with real side effects — so it is braked together with the destructive
 ## Last execution
 
 - `cron show` and `cron list` MUST expose the last agent turn and any response delivery separately from schedule enablement and current target resolution. JSON carries `lastTurnStatus`, `lastDeliveryStatus` and `lastDeliveryReason` when known. Both list arrays follow the same contract.
-- Until the aggregate outcome is known, `lastStatus` stays unset. A completed turn with a lost reply MUST show `lastStatus=error` and a stable delivery diagnostic in `lastError`. Human output places a delivery failure under its job in the list and beside the turn in the detail.
+- Until the aggregate outcome is known, `lastStatus` stays unset. A completed turn with a lost reply MUST show `lastStatus=error` and a stable delivery diagnostic in `lastError`. Human output shows a known turn even for silence. Show each known delivery state, including queued and delivered, under its job in the list and beside the turn in the detail. Include any delivery reason independently of the turn error.
 
 ## Write classification (brake decision per op)
 

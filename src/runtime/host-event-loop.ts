@@ -20,6 +20,7 @@ import { renderSlackBackendOutput } from "../channels/slack/driver.js";
 import { backfillProviderSessionId, getRecentHistory, saveMessage } from "../db.js";
 import { executeWrite } from "../db/write-retry.js";
 import { expectCronDelivery } from "../cron/run-db.js";
+import type { CronDeliveryIssue } from "../cron/turn-outcome.js";
 import { getDb } from "../router/router-db.js";
 import { isCommentaryMetadata, isFinalAssistantMessage, type UtteranceClass } from "./utterance-class.js";
 import { HEARTBEAT_OK } from "../heartbeat/index.js";
@@ -2247,9 +2248,21 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
     await safeEmit(`ravi.session.${sessionName}.${legacyEventTopicSuffix}`, augmented);
   };
 
+  // An unregistered response has no gateway receipt. Carry the loss on both
+  // logical terminal paths, scoped to the admission even when the host is reused.
+  let cronIssue: { runId: string; reason: CronDeliveryIssue } | undefined;
+  const noteCronIssue = (runId: string, reason: CronDeliveryIssue) => {
+    if (cronIssue?.runId !== runId || cronIssue.reason !== "missing_target") cronIssue = { runId, reason };
+  };
+
   const emitRuntimeEvent = async (event: Record<string, unknown>) => {
+    let deliveryIssue: CronDeliveryIssue | undefined;
     if (event.type === "turn.complete" || event.type === "turn.failed" || event.type === "turn.interrupted") {
       streaming.runtimeTerminalSseEmitted = true;
+      if (cronIssue && cronIssue.runId === streaming.currentTurnProvenance?.cronRunId) {
+        deliveryIssue = cronIssue.reason;
+        if (event.turnReplayed !== true) cronIssue = undefined;
+      }
       // A physical failure can be hidden by a retry. Record only a logical
       // terminal, before best-effort transport, against its winning attempt.
       const terminal = streaming.currentCrashRecoveryTerminal;
@@ -2266,12 +2279,13 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
           eventGroup: "turn",
           status: event.type.slice(5),
           timestamp: terminal.completedAt,
-          payloadJson: { attemptId: terminal.attemptId },
+          payloadJson: { attemptId: terminal.attemptId, ...(deliveryIssue ? { deliveryIssue } : {}) },
         });
       }
     }
     const augmented = {
       ...event,
+      ...(deliveryIssue ? { _cronDeliveryIssue: deliveryIssue } : {}),
       ...(streaming.currentBridgeTurnId ? { _bridgeTurnId: streaming.currentBridgeTurnId } : {}),
       // The waiting producers whose prompts this physical turn carries (voice door ownership).
       _correlationIds: streaming.currentTurnCorrelationIds ?? [],
@@ -3193,7 +3207,18 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
       clearPendingGeneratedMedia();
       return;
     }
+    const provenance = streaming.currentTurnProvenance;
+    const delivery =
+      (assistantReply || mediaParts.length > 0) &&
+      provenance?.origin === "cron" &&
+      provenance.cronRunId &&
+      provenance.automationId?.startsWith("cron:")
+        ? { runId: provenance.cronRunId, jobId: provenance.automationId.slice(5) }
+        : undefined;
     if (chatTarget.kind === "unresolved") {
+      if (delivery && (streaming.currentSource || streaming.currentTurnAuthority?._cronReplyExpected)) {
+        noteCronIssue(delivery.runId, "missing_target");
+      }
       log.warn("Response target unresolved — dropping emit", {
         sessionName,
         source: "unresolved",
@@ -3226,16 +3251,15 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
       targetSource: resolvedSource,
       channelBackendOwnsText,
     });
-    const provenance = streaming.currentTurnProvenance;
-    const delivery =
-      resolvedTarget &&
-      (assistantReply || mediaParts.length > 0) &&
-      provenance?.origin === "cron" &&
-      provenance.cronRunId &&
-      provenance.automationId?.startsWith("cron:")
-        ? { runId: provenance.cronRunId, jobId: provenance.automationId.slice(5) }
-        : undefined;
-    const tracked = delivery && expectCronDelivery(delivery, sessionName, emitId);
+    let tracked = false;
+    if (resolvedTarget && delivery) {
+      try {
+        tracked = expectCronDelivery(delivery, sessionName, emitId);
+      } catch (error) {
+        log.warn("Cron delivery registration failed, publishing once without tracking", { error, emitId });
+      }
+      if (!tracked) noteCronIssue(delivery.runId, "unconfirmed");
+    }
     await nats.emit(`ravi.session.${sessionName}.response`, {
       ...(tracked ? { _cronDelivery: delivery } : {}),
       traceTurnId,

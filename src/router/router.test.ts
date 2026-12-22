@@ -324,12 +324,20 @@ describe("router context queries", () => {
       ALTER TABLE cron_runs DROP COLUMN queued_jobs;
       INSERT INTO cron_jobs (id, name, schedule_type, schedule_every, payload_text, created_at, updated_at, last_run_at, last_status)
         VALUES ('legacy', 'legacy', 'every', 60000, 'noop', 1, 1, 10, NULL), ('done', 'done', 'every', 60000, 'noop', 1, 1, 10, 'ok');
+      UPDATE cron_jobs SET next_run_at = 60010 WHERE id = 'legacy';
+      INSERT INTO cron_jobs (id, name, schedule_type, schedule_at, payload_text, created_at, updated_at, last_run_at, next_run_at)
+        VALUES ('once', 'once', 'at', 90, 'noop', 1, 1, 10, 90);
       INSERT INTO cron_runs (id, job_id, session_name, admitted_at, notification_json, status)
-        VALUES ('earlier', 'legacy', 's', 10, '{}', 'pending'), ('later', 'legacy', 's', 10, '{}', 'pending'), ('past', 'done', 's', 10, '{}', 'ok')`);
+        VALUES ('manual', 'once', 's', 10, '{}', 'pending'), ('earlier', 'legacy', 's', 10, '{}', 'pending'), ('later', 'legacy', 's', 10, '{}', 'pending'), ('past', 'done', 's', 10, '{}', 'ok')`);
     closeRouterDb();
     const migrated = getDb();
-    expect(migrated.query("SELECT last_run_id FROM cron_jobs WHERE id='legacy'").get()).toEqual({
+    expect(migrated.query("SELECT last_run_id, next_run_at FROM cron_jobs WHERE id='legacy'").get()).toEqual({
       last_run_id: "later",
+      next_run_at: 60010,
+    });
+    expect(migrated.query("SELECT last_run_id, next_run_at FROM cron_jobs WHERE id='once'").get()).toEqual({
+      last_run_id: "manual",
+      next_run_at: null,
     });
     expect(migrated.query("SELECT last_status, last_run_id FROM cron_jobs WHERE id='done'").get()).toEqual({
       last_status: "ok",

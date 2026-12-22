@@ -337,6 +337,8 @@ export interface PromptMessage {
   _jobId?: string;
   /** Durable identity of this admitted cron execution, distinct from its job. */
   _cronRunId?: string;
+  /** A reply session or visible surface was requested, even if no source could be derived. */
+  _cronReplyExpected?: boolean;
   /** Ownership fixed by the runner before dispatch, never rebuilt from a live job. */
   _cronAuthority?: CronRunAuthority;
   /** Trigger runner prompt marker. */

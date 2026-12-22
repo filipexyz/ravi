@@ -860,7 +860,13 @@ describe("runtime delivery queue", () => {
   });
 
   it("keeps admitted cron runs separate and preserves their identity in continuations", () => {
-    const first = createQueuedRuntimeUserMessage({ prompt: "first", _cron: true, _jobId: "job", _cronRunId: "run-1" });
+    const first = createQueuedRuntimeUserMessage({
+      prompt: "first",
+      _cron: true,
+      _jobId: "job",
+      _cronRunId: "run-1",
+      _cronReplyExpected: true,
+    });
     const second = createQueuedRuntimeUserMessage({
       prompt: "second",
       _cron: true,
@@ -873,6 +879,7 @@ describe("runtime delivery queue", () => {
       _cron: true,
       _jobId: "job",
       _cronRunId: "run-1",
+      _cronReplyExpected: true,
     });
   });
   describe("trigger fires that lend their owner's authority", () => {
