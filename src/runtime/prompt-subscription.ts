@@ -63,6 +63,7 @@ import {
   recoveryTarget,
   heldNoteId,
   isThreadAttentionPrompt,
+  isBoundToSessionName,
   type RuntimeLaunchPrompt,
 } from "./message-types.js";
 import { classifyTurnProvenance } from "./turn-provenance.js";
@@ -832,9 +833,12 @@ export class RuntimePromptSubscription {
           dbGetDaemonRestartPendingMessages(wake.restartEpoch, wake.sessionKey).some((raw) => {
             const atom = raw as RuntimeUserMessage;
             return (
-              atom?.credentialDeadline !== undefined &&
-              atom.restartTarget?.sessionKey === current.sessionKey &&
-              atom.restartTarget.createdAt === current.createdAt
+              atom?.restartTarget?.sessionKey === current.sessionKey &&
+              atom.restartTarget.createdAt === current.createdAt &&
+              !!atom.pendingId &&
+              !!atom.launchPrompt &&
+              !isBoundToSessionName(atom.launchPrompt) &&
+              (atom.credentialDeadline !== undefined || (!atom.bootstrapInput && !atom.retainedSupplement))
             );
           })
         ) {

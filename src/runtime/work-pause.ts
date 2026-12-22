@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { restartLedgerDelivered } from "./start-admission-inbox.js";
-import { isRestartHandoffTaken } from "./restart-handoff.js";
+import { isRestartHandoffTaken, wasRestartEpochConfirmed } from "./restart-handoff.js";
 import { logger } from "../utils/logger.js";
 import { isScheduledProviderCapacityRetry } from "./provider-capacity-retry.js";
 import { RecoveryTargetChanged, isRetryableStartRefusal } from "./start-admission.js";
@@ -379,6 +379,7 @@ function transferOrdinaryRestart(
     if (epoch) {
       if (
         isRestartHandoffTaken(key, id, { restartEpoch: epoch, replay: false, attempt: part.restartAttempt }) ||
+        wasRestartEpochConfirmed(key, id, epoch) ||
         restartLedgerDelivered({ sessionKey: key, restartEpoch: epoch, pendingId: id })
       )
         continue;

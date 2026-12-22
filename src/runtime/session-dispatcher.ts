@@ -20,7 +20,7 @@ import {
   type BackgroundWakePublisher,
 } from "./background-work.js";
 import { ensureLocalInboxSchema } from "../inbox/local-db.js";
-import { registerRestartHandoff } from "./restart-handoff.js";
+import { registerRestartHandoff, wasRestartEpochConfirmed } from "./restart-handoff.js";
 import {
   holdBootstrapNote,
   restartInputReceipt,
@@ -3144,6 +3144,7 @@ export class RuntimeSessionDispatcher {
     const transferred = new Set(Array.isArray(claimed) ? claimed : []);
     const ordinarySettled = (pendingId: string) =>
       transferred.has(pendingId) ||
+      wasRestartEpochConfirmed(sessionKey, pendingId, restartResume.restartEpoch) ||
       restartLedgerDelivered({ sessionKey, restartEpoch: restartResume.restartEpoch, pendingId });
     const pausedInput =
       transferred.size > 0 &&
