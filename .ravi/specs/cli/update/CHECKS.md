@@ -304,4 +304,4 @@ In the isolated supervisor fixture, change only the last runner sample. Exercise
 
 ## Runner delete confirmed by a failing read (B30)
 
-Let the PM2 read that confirms the runner's delete throw once, after PM2 removed it: intake comes back under the verified predecessor (`update.test.ts` › `restores intake under the predecessor when the read confirming the runner's delete throws once (B30)`). Keep the reads failing: nothing is started and the `update-refused` recovery intent is kept (`update.test.ts` › `keeps the intake recovery intent when PM2 reads keep failing after the runner's delete (B30)`).
+Stop-first path: let the read that confirms the runner's delete throw once, or let PM2 report a failure after removing it: intake comes back under the predecessor. Keep the reads failing: nothing is started and the `update-refused` intent is kept. Coordinated path: the successor already runs, so the intent is kept and intake is not restarted (`update.test.ts` › the four `… (B30)` cases, `stop-first:` and `coordinated:`).

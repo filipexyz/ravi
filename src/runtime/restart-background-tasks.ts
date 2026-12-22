@@ -419,3 +419,18 @@ export function reopenRestartReports(input: {
     return reopened;
   })();
 }
+
+/**
+ * The wake that carried a claimed report was delivered: the claim stays as the epoch's decision, but can no longer
+ * be given back. A later copy of the same wake (a forged one, or a redelivery after a rename) then undoes nothing
+ * (security N1).
+ */
+export function markRestartTaskReportDelivered(input: { sessionKey: string; restartEpoch: string }): void {
+  getDb()
+    .prepare(
+      `UPDATE session_events SET status = 'delivered'
+        WHERE session_key = ? AND event_type = ? AND status = 'released'
+          AND json_extract(payload_json, '$.restartEpoch') = ?`,
+    )
+    .run(input.sessionKey, RESTART_TASK_REPORT_RELEASED_EVENT, input.restartEpoch);
+}

@@ -6,6 +6,7 @@ import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-
 import {
   BACKGROUND_TASK_LOST_EVENT,
   createStoreLostBackgroundTaskDeps,
+  markRestartTaskReportDelivered,
   recoverLostBackgroundTasks,
   RESTART_TASK_REPORT_RELEASED_EVENT,
   reopenRestartReports,
@@ -221,7 +222,7 @@ describe("giving a restart task report back needs the claim it undoes (security 
     );
   };
 
-  it.each(["forged", "otherTasks", "otherEpoch", "claimed"] as const)("%s", (mode) => {
+  it.each(["forged", "otherTasks", "otherEpoch", "claimed", "deliveredThenReturned"] as const)("%s", (mode) => {
     attribute();
     const reported = count(BACKGROUND_TASK_LOST_EVENT);
     expect(reported).toBeGreaterThan(0);
@@ -236,6 +237,8 @@ describe("giving a restart task report back needs the claim it undoes (security 
         }).map((t) => t.taskId),
       ).toEqual(["t1"]);
     }
+    // The wake was admitted by its origin: a later copy of it (forged, or redelivered after a rename) undoes nothing.
+    if (mode === "deliveredThenReturned") markRestartTaskReportDelivered({ sessionKey, restartEpoch: "restart_test" });
     const returned = returnRestartTaskReport({
       sessionKey,
       restartEpoch: mode === "otherEpoch" ? "restart_other" : "restart_test",

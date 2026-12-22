@@ -1443,7 +1443,7 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
         },
       );
 
-      it.each(["onlyExpired", "boundary", "withSuccessor"] as const)(
+      it.each(["onlyExpired", "boundary", "withSuccessor", "earlierEpoch"] as const)(
         "keeps the native task wake when the restored queue held only expired credential holds (B26, %s)",
         async (mode) => {
           const calls: string[] = [];
@@ -1469,8 +1469,20 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
               }),
               credentialHeld: true as const,
               queuedAt: s.now - 4 * 60 * 60_000 - (mode === "boundary" ? 0 : 1),
+              // earlierEpoch (B26.3): an earlier restart restored this hold and its receipt took the task's report.
+              ...(mode === "earlierEpoch" ? { restoredRestartEpoch: "old-0" } : {}),
             };
             const successor = createQueuedRuntimeUserMessage({ prompt: "valid successor" });
+            if (mode === "earlierEpoch")
+              recordSessionEvent({
+                sessionKey,
+                sessionName,
+                agentId: "dev",
+                eventType: "background_task.lost",
+                eventGroup: "session",
+                timestamp: s.now - 5_000,
+                payloadJson: { taskId: "lost", restartEpoch: "old-0", reason: "reported_by_restart_turn" },
+              });
             dbUpsertDaemonRestartEpoch({ restartEpoch: "new-1", reason: "manual" });
             dbRecordDaemonRestartSessionSnapshot({
               restartEpoch: "new-1",

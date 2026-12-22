@@ -1172,6 +1172,8 @@ async function exerciseRebind(input: {
   replaceRunnerAfterRestoreSave?: boolean;
   /** PM2 reads that throw right after the runner's delete took effect (B30). */
   failReadsAfterIntakeDelete?: number;
+  /** The runner's delete takes effect but PM2 reports a failure (B30, N5). */
+  refuseAfterIntakeDelete?: boolean;
   wrongVersion?: boolean;
   stoppedDaemon?: boolean;
   stoppedChannels?: boolean;
@@ -1191,7 +1193,10 @@ async function exerciseRebind(input: {
   // Simulated boot must follow the bundle write, then use the fixture clock.
   const bootEpoch = Math.ceil(statSync(target.bundlePath).mtimeMs) + 1;
   // A live predecessor started after its own bundle was written (otherwise it reads as stale code).
-  const verifiedPredecessor = input.replaceRunnerAfterRestoreSave || input.failReadsAfterIntakeDelete !== undefined;
+  const verifiedPredecessor =
+    input.replaceRunnerAfterRestoreSave ||
+    input.failReadsAfterIntakeDelete !== undefined ||
+    input.refuseAfterIntakeDelete === true;
   const predecessorStartedAt = verifiedPredecessor ? bootEpoch : 1;
   let processes = [
     pm2Process("ravi", old.bundlePath, old.root, {
@@ -1297,6 +1302,8 @@ async function exerciseRebind(input: {
             if (current?.pid === 10) deletedAt = time;
             if (current?.name === "ravi-channels" && input.failReadsAfterIntakeDelete)
               failReads = input.failReadsAfterIntakeDelete;
+            if (current?.name === "ravi-channels" && input.refuseAfterIntakeDelete)
+              return { success: false, output: "delete reported failure after removing" };
           } else if (args[0] === "start") {
             const name = args[args.indexOf("--name") + 1] as "ravi" | "ravi-channels";
             events.push(`start:${name}`);
@@ -1413,7 +1420,7 @@ describe("managed update cutover readiness", () => {
 
   // B30: PM2 removed the runner, then the read that confirms the delete threw. The removal was never confirmed,
   // so it is not in the removed list, yet intake must come back (or keep its recovery intent).
-  it("restores intake under the predecessor when the read confirming the runner's delete throws once (B30)", async () => {
+  it("stop-first: restores intake under the predecessor when the read confirming the runner's delete throws once (B30)", async () => {
     const result = await exerciseRebind({ legacy: true, failReadsAfterIntakeDelete: 1 });
     expect(result.ok).toBe(false);
     expect(result.events).toContain("delete:ravi-channels:20");
@@ -1424,12 +1431,33 @@ describe("managed update cutover readiness", () => {
     expect(result.intake).toBeNull();
   });
 
-  it("keeps the intake recovery intent when PM2 reads keep failing after the runner's delete (B30)", async () => {
+  it("stop-first: keeps the intake recovery intent when PM2 reads keep failing after the runner's delete (B30)", async () => {
     const result = await exerciseRebind({ legacy: true, failReadsAfterIntakeDelete: 2 });
     expect(result.ok).toBe(false);
     expect(result.events).toContain("delete:ravi-channels:20");
     expect(result.events).not.toContain("start:ravi-channels");
     expect(result.processes.filter((p) => p.name === "ravi-channels")).toHaveLength(0);
+    expect(result.intake).toMatchObject({ by: "update-refused" });
+  });
+
+  // N5: the stop-first intake stop returns a failure although PM2 removed the runner.
+  it("stop-first: restores intake when the runner's delete reports a failure after removing it (B30)", async () => {
+    const result = await exerciseRebind({ legacy: true, refuseAfterIntakeDelete: true });
+    expect(result.ok).toBe(false);
+    expect(result.threw).toBeUndefined();
+    expect(result.events).toContain("delete:ravi-channels:20");
+    expect(result.events).not.toContain("delete:ravi:10");
+    expect(result.events).toContain("start:ravi-channels");
+    expect(result.processes.filter((p) => p.name === "ravi-channels")).toHaveLength(1);
+  });
+
+  // The coordinated cutover has already started the successor when its intake stop throws: two daemons, so
+  // no owner is verified and intake is not restarted, but its recovery intent is kept.
+  it("coordinated: keeps the intake recovery intent when the read confirming the runner's delete throws (B30)", async () => {
+    const result = await exerciseRebind({ failReadsAfterIntakeDelete: 1 });
+    expect(result.ok).toBe(false);
+    expect(result.events.indexOf("start:ravi")).toBeLessThan(result.events.indexOf("delete:ravi-channels:20"));
+    expect(result.events).not.toContain("start:ravi-channels");
     expect(result.intake).toMatchObject({ by: "update-refused" });
   });
 

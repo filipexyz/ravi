@@ -808,7 +808,12 @@ async function deliverRestartEventOnce(
       // those reports go back to this boot's native recovery, unless another queued input still owes them (B26.3).
       const epochsOf = (m: (typeof queued)[number]) =>
         [m.restoredRestartEpoch, ...(m.earlierRestartEpochs ?? [])].filter((e): e is string => Boolean(e));
-      const stillOwed = new Set(queued.filter((m) => !expired.includes(m)).flatMap(epochsOf));
+      // An ordinary input restored by an earlier restart carries that epoch as `restartEpoch`: it still owes it too.
+      const stillOwed = new Set(
+        queued
+          .filter((m) => !expired.includes(m))
+          .flatMap((m) => [...epochsOf(m), ...(m.restartEpoch ? [m.restartEpoch] : [])]),
+      );
       try {
         reopenRestartReports({
           sessionKey,
