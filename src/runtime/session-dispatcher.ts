@@ -952,8 +952,10 @@ export class RuntimeSessionDispatcher {
     const snapshots = new Map<string, RestartSnapshotAccumulator>();
 
     const getAccumulator = (sessionName: string, overrides: Partial<RestartSnapshotAccumulator> = {}) => {
-      const sessionEntry = getSessionByName(sessionName) ?? getSession(sessionName);
-      const sessionKey = sessionEntry?.sessionKey ?? sessionName;
+      const sessionEntry = overrides.sessionKey
+        ? getSession(overrides.sessionKey)
+        : (getSessionByName(sessionName) ?? getSession(sessionName));
+      const sessionKey = overrides.sessionKey ?? sessionEntry?.sessionKey ?? sessionName;
       const existing = snapshots.get(sessionKey);
       if (existing) {
         if (overrides.agentId) existing.agentId = overrides.agentId;
@@ -991,19 +993,32 @@ export class RuntimeSessionDispatcher {
       return next;
     };
 
+    // Queues are indexed by the name at admission. Only the host binding can
+    // move an input to a renamed generation. Keep the key used for validation
+    // even if another process takes the resolved name before serialization.
+    const queuedOwner = (name: string, message: RuntimeUserMessage, source: string) => {
+      const resolved = this.resolveStashedName(name, message);
+      if (!resolved) return;
+      const snapshot = getAccumulator(resolved, {
+        sessionKey: message.launchPrompt?.[recoveryTarget]?.sessionKey,
+        activity: "queued",
+        nonIdle: true,
+        lastActivityAt: message.queuedAt ?? stoppedAt,
+        metadata: { [source]: true },
+      });
+      if (resolved !== name && !snapshot.metadata.live)
+        snapshot.metadata[CRASH_RECOVERY_RESTART_RESUME_MODE_METADATA_KEY] = "pending_only";
+      return snapshot;
+    };
+
     const addPrompt = (sessionName: string, prompt: RuntimeLaunchPrompt, source: string) => {
       // A restart launch envelope describes the stash, it is not an extra
       // queued input. The original atoms below keep their own IDs and callers.
       if (prompt._resumeStashedMessages && this.stashedMessages.get(sessionName)?.length) return;
       const queued = createQueuedRuntimeUserMessage(prompt);
       queued.queuedAt = prompt.context?.timestamp ?? queued.queuedAt;
-      const snapshot = getAccumulator(sessionName, {
-        activity: "queued",
-        nonIdle: true,
-        lastActivityAt: queued.queuedAt ?? stoppedAt,
-        metadata: { [source]: true },
-      });
-      appendRestartPendingMessages(snapshot, [queued]);
+      const snapshot = queuedOwner(sessionName, queued, source);
+      if (snapshot) appendRestartPendingMessages(snapshot, [queued]);
     };
 
     for (const [sessionName, session] of this.streamingSessions) {
@@ -1026,6 +1041,22 @@ export class RuntimeSessionDispatcher {
       const pendingMessages = (
         scheduledCapacityMessages ? snapshotBase : selectRestartSnapshotMessages(session, snapshotBase)
       ).map(cloneRuntimeUserMessage);
+      const liveOwner = getSession(session.sessionKey);
+      if (liveOwner && (liveOwner.name ?? liveOwner.sessionKey) !== sessionName) {
+        // A stale handle cannot lend its continuation or authority to the new
+        // occupant. Carry only independently bound inputs of the original key.
+        for (const message of pendingMessages) {
+          if (message.launchPrompt?.[recoveryTarget]?.sessionKey !== session.sessionKey) continue;
+          const snapshot = queuedOwner(sessionName, message, "renamedLive");
+          if (!snapshot) continue;
+          if (message.pendingId && session.currentTurnPendingIds?.includes(message.pendingId)) {
+            snapshot.metadata.currentTurnPendingIds = session.currentTurnPendingIds;
+            snapshot.metadata.currentTurnHandedOff = session.currentTurnHandedOff;
+          }
+          appendRestartPendingMessages(snapshot, [message]);
+        }
+        continue;
+      }
       const durableReplaySafety = getRuntimeTurnReplaySafety(session, this.options.crashRecovery);
       // A provider-terminal physical turn has already been consumed even when
       // it produced no external output or tool side effect. Explicit retry
@@ -1058,6 +1089,7 @@ export class RuntimeSessionDispatcher {
         attemptId: session.currentCrashRecoveryAttemptId,
       });
       const snapshot = getAccumulator(sessionName, {
+        sessionKey: liveOwner?.sessionKey,
         agentId: session.agentId,
         runtimeProvider: session.queryHandle.provider,
         activity: describeDaemonRestartActivity(session),
@@ -1102,14 +1134,8 @@ export class RuntimeSessionDispatcher {
       // stopPoolReclaimer has already cancelled the waiters on normal shutdown.
       // Partition the actual atoms, independently of timer ownership.
       for (const message of messages) {
-        const name = this.resolveStashedName(sessionName, message);
-        if (!name) continue;
-        const snapshot = getAccumulator(name, {
-          activity: "queued",
-          nonIdle: true,
-          lastActivityAt: message.queuedAt ?? stoppedAt,
-          metadata: { stashed: true },
-        });
+        const snapshot = queuedOwner(sessionName, message, "stashed");
+        if (!snapshot) continue;
         const owned = stashedByOwner.get(snapshot) ?? [];
         owned.push(message);
         stashedByOwner.set(snapshot, owned);
@@ -1140,8 +1166,10 @@ export class RuntimeSessionDispatcher {
       }
       for (const { prompt, restartMessages } of starts) {
         if (restartMessages) {
-          const snapshot = getAccumulator(sessionName, { activity: "queued", metadata: { deferredAfterTask: true } });
-          appendRestartPendingMessages(snapshot, restartMessages.map(cloneRuntimeUserMessage));
+          for (const message of restartMessages) {
+            const snapshot = queuedOwner(sessionName, message, "deferredAfterTask");
+            if (snapshot) appendRestartPendingMessages(snapshot, [cloneRuntimeUserMessage(message)]);
+          }
         } else {
           addPrompt(sessionName, prompt, "deferredAfterTask");
         }

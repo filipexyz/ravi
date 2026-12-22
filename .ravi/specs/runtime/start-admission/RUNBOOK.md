@@ -60,6 +60,24 @@ Inspect `pending-restart-transfers/` under the active state directory. Each priv
 
 If `Paused restart transfer has no durable retry` appears, restore write access and space for both SQLite and the state directory before stopping. If both remain unavailable the bot reports a shutdown error and pending work can be lost. A real disk-full failure can affect both at once.
 
+### Missing work after releasing a pause
+
+A paused boot records reconciliation once per epoch and session key in `work_pause_snapshots`. If an input names a different key, reconciliation skips that input without a pause row or a sender notice. Check `Skipped foreign inputs in paused restart snapshot` for the count after commit. Repeating reconciliation for that epoch and key does not reconsider it. Check the original snapshot and any earlier claim before concluding that delivery was missed. The ordinary restore path can emit `dispatch.restart_skipped` for a rejected target. Paused reconciliation returns before that path.
+
+A waiting row belongs to its original session key and creation time. A replacement session cannot drain it. No automatic purge runs for an unmatched generation. The row can remain indefinitely, even after release. On a consistent read-only copy, count these rows without reading message bodies.
+
+```sql
+SELECT count(*) AS unmatched_waiting
+FROM work_pause_inputs AS i
+WHERE i.state = 'waiting'
+  AND NOT EXISTS (
+    SELECT 1 FROM sessions AS s
+    WHERE s.session_key = i.session_key AND s.created_at = i.session_created_at
+  )
+```
+
+The count includes missing sessions and missing creation times. It does not establish whether a provider saw the request. Preserve the snapshot, receipts and pause rows for investigation. Do not reassign, replay or delete them based on the count.
+
 ### Diagnosing a pending transfer that prevents startup
 
 For `Invalid pending restart transfer`, a JSON parse failure or a filesystem error during recovery, preserve the entire state directory and its matching SQLite database, WAL and SHM files. Check the configured state path, mount, available space, directory traversal and read permissions for the daemon user. A missing directory is normal on a fresh installation. If a listed file disappears, check for another writer using the same state directory.

@@ -53,7 +53,6 @@ applies_to:
   - src/cli/operator-runtime.ts
   - src/cli/remote-gateway.ts
   - .github/workflows/ci.yml
-  - .github/workflows/version.yml
   - src/permissions/runtime-bootstrap-provider.test.ts
   - src/hooks/gh-follow-sweep.test.ts
 ---

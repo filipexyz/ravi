@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { logger } from "../utils/logger.js";
 import { isScheduledProviderCapacityRetry } from "./provider-capacity-retry.js";
 import { RecoveryTargetChanged, isRetryableStartRefusal } from "./start-admission.js";
 import {
@@ -463,7 +464,8 @@ export function reconcilePausedSnapshot(
     return true;
   if (!hasPausedWork(key)) return false;
   const active = new Set(Array.isArray(current) ? current : []);
-  return db
+  let foreign = 0;
+  const reconciled = db
     .transaction(() => {
       if (
         !db.query("INSERT OR IGNORE INTO work_pause_snapshots(restart_epoch,session_key) VALUES(?,?)").run(epoch, key)
@@ -476,7 +478,10 @@ export function reconcilePausedSnapshot(
           throw new Error("Invalid pending restart message");
         // JSON omits the host-only target symbol. A replacement session must
         // never inherit a prepared input when the pause is reconciled at boot.
-        if (atom.restartTarget && atom.restartTarget.sessionKey !== key) continue;
+        if (atom.restartTarget && atom.restartTarget.sessionKey !== key) {
+          foreign++;
+          continue;
+        }
         transferAtom(
           key,
           atom,
@@ -489,6 +494,8 @@ export function reconcilePausedSnapshot(
       return true;
     })
     .immediate();
+  if (foreign) logger.warn("Skipped foreign inputs in paused restart snapshot", { count: foreign });
+  return reconciled;
 }
 
 type HeldInput = {

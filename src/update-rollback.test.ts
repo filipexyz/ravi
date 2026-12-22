@@ -476,7 +476,7 @@ describe("update supervisor working directory", () => {
 
   it("is left from the CLI entry, which runs the supervisor only through that entry", () => {
     const entry = readFileSync(join(import.meta.dir, "cli", "index.ts"), "utf8");
-    expect(entry).toMatch(/if \(await runUpdateSupervisorEntry\(\)\) return;/);
+    expect(entry).toMatch(/if \(await runUpdateSupervisorEntry\(\)\) process\.exit\(process\.exitCode \?\? 0\);/);
     expect(entry).not.toContain("maybeRunManagedRuntimeRebindFromEnv");
   });
 });

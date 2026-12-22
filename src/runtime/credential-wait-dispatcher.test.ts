@@ -40,7 +40,14 @@ import {
   dbRecordDaemonRestartSessionSnapshot,
   dbUpsertDaemonRestartEpoch,
 } from "../router/router-db.js";
-import { preserveRejectedRuntimeStart, retainedBootstrap, waitingBootstrapNotes } from "./start-admission-inbox.js";
+import {
+  preserveRejectedRuntimeStart,
+  commitRestartLedgerReceipts,
+  restartLedgerDelivered,
+  retainedBootstrap,
+  waitingBootstrapNotes,
+} from "./start-admission-inbox.js";
+import { acknowledgeRestartHandoffs, registerRestartHandoff, settleRestartHandoffs } from "./restart-handoff.js";
 import { listSessionEventsForTest } from "../test/session-trace-events.js";
 import { getRecentHistory } from "../db.js";
 import * as historyStore from "../db.js";
@@ -2050,9 +2057,6 @@ describe("a session whose start finds the credential pool empty", () => {
     "independent duplicate drained",
     "independent twins duplicate drained",
   ] as const)("continues an admitted root exactly once without replaying it, %s", async (mode) => {
-    // Load ledger helpers only in their tests. Historical controls also run this
-    // fixture on snapshots taken before the ledger module existed.
-    const { acknowledgeRestartHandoffs } = await import("./restart-handoff.js");
     const receipt = admittedRoot();
     const closed = mode === "closed" || mode === "alone closed" || mode === "empty closed";
     const bootstrapState = () => (closed ? ("cancelled" as const) : ("active" as const));
@@ -2366,8 +2370,7 @@ describe("a session whose start finds the credential pool empty", () => {
     }
   });
 
-  it("scopes an ordinary restart handoff to its session, epoch and pending ID", async () => {
-    const { commitRestartLedgerReceipts, restartLedgerDelivered } = await import("./start-admission-inbox.js");
+  it("scopes an ordinary restart handoff to its session, epoch and pending ID", () => {
     const input = (sessionKey: string, restartEpoch: string, pendingId: string) => ({
       sessionKey,
       restartEpoch,
@@ -2387,9 +2390,7 @@ describe("a session whose start finds the credential pool empty", () => {
     ).toBeNull();
   });
 
-  it("settles every input of one turn together, and a failed write marks none and keeps the registrations", async () => {
-    const { registerRestartHandoff, settleRestartHandoffs } = await import("./restart-handoff.js");
-    const { restartLedgerDelivered } = await import("./start-admission-inbox.js");
+  it("settles every input of one turn together, and a failed write marks none and keeps the registrations", () => {
     const epoch = "epoch-settle";
     const ids = ["older", "newest"];
     for (const id of ids) registerRestartHandoff(SESSION_KEY, id, epoch);
@@ -2417,8 +2418,6 @@ describe("a session whose start finds the credential pool empty", () => {
   });
 
   it("B2: a retained first instruction that was never admitted keeps its own receipt and never enters the ledger", async () => {
-    const { settleRestartHandoffs } = await import("./restart-handoff.js");
-    const { restartLedgerDelivered } = await import("./start-admission-inbox.js");
     // The saved root is resumed but the provider has not taken it: no first-yield event.
     const saved = preserveRejectedRuntimeStart({ key: "root-b2", sessionName: "main", prompt: liveRoot }).item;
     markLocalInboxItem(saved.id, "done", { eventType: "resume_resumed", payload: { bootstrapPendingId: saved.id } });
@@ -4673,14 +4672,13 @@ describe("recovery admission under contention", () => {
         closeSessionStore();
         closeRouterDb();
         const replacement = dbGetDaemonRestartPendingMessages(epoch, "agent:main:other");
-        if (process.env.CI === "true" && change === "reuse")
-          console.log("B11 replacement snapshot count", replacement.length);
         expect(replacement).toEqual([]);
         const saved = dbGetDaemonRestartPendingMessages(epoch, SESSION_KEY);
         if (change === "recreate") {
           expect(saved).toEqual([]);
           return;
         }
+        expect(dbGetDaemonRestartSessionSnapshot(epoch, SESSION_KEY)?.sessionName).toEqual(name);
         expect(saved).toMatchObject([
           {
             pendingId: original.pendingId,
@@ -4760,7 +4758,6 @@ describe("recovery admission under contention", () => {
             await waiter.check("moved");
             await waiter.check("moved");
             const received = live.pendingMessages.filter((m) => m.pendingId === first.pendingId);
-            if (process.env.CI === "true") console.log("B11 live transfer count", received.length);
             expect(received).toHaveLength(1);
             expect(live.pushMessage).toBeNull();
             expect((await waiting).value?.message.content.match(/first-held/g)).toEqual(["first-held"]);
@@ -5455,6 +5452,105 @@ describe("recovery admission under contention", () => {
     });
   }
 
+  for (const change of ["vacant", "reuse"]) {
+    it(`SEC-N22 paused restart follows a still valid owner after live ACK — ${change}`, async () => {
+      const { epoch, id, wake } = await publishedHold("stable");
+      const types = await import("./message-types.js");
+      const restart = { restartEpoch: "renamed-live", reason: "planned" };
+      const first = await bootRecoveryFixture();
+      const dispatcher = first["sessionDispatcher"];
+      const live = existingConsumer();
+      live.queryHandle.interrupt = async () => {};
+      dispatcher.streamingSessions.set("main", live);
+      const sub = first["promptSubscription"];
+      const msg = {
+        subject: "session.main.prompt",
+        info: { streamSequence: 151 },
+        ack: mock(() => {}),
+        nak: mock(() => {}),
+        working: mock(() => {}),
+      };
+      const { createdAt } = getOrCreateSession(SESSION_KEY, "main", stateDir!, { name: "main" });
+      const target = { sessionKey: SESSION_KEY, createdAt };
+      spyOn(modelBrokerPlanning, "planRuntimeModelBrokerRoute").mockResolvedValue(undefined);
+      dbUpsertDaemonRestartEpoch({ ...restart, createdAt: Date.now() });
+      try {
+        const pending: RuntimeLaunchPrompt = {
+          ...wake,
+          _daemonRestartResume: { ...wake._daemonRestartResume!, pendingOnly: true },
+        };
+        sub["schedulePromptDispatch"]("main", structuredClone(pending), msg as never);
+        await sub["sessionDispatchTails"].get("main");
+        expect(msg.ack).toHaveBeenCalledTimes(1);
+        const queued = live.pendingMessages.find((m) => m.pendingId === id)!;
+        expect(queued.launchPrompt?.[types.recoveryTarget]).toEqual(target);
+        expect(queued.restartReceipt).toMatchObject({ epoch, key: SESSION_KEY, id });
+        changeOwner(change);
+        const control = await pauseMoved(sub, Date.now());
+        expect(control.ack).toHaveBeenCalledTimes(1);
+        expect(live.pendingMessages).toContain(queued);
+        expect(claimed(epoch)).toEqual([]);
+        live.currentCrashRecoveryTerminal = {
+          status: "complete",
+          completedAt: Date.now(),
+          startedTool: false,
+          materializedOutput: false,
+        };
+      } finally {
+        await first.stop({ restart });
+        closeSessionStore();
+        closeRouterDb();
+      }
+
+      const next = await bootRecoveryFixture();
+      try {
+        const snapshot = dbGetDaemonRestartSessionSnapshot(restart.restartEpoch, SESSION_KEY);
+        expect(snapshot?.sessionName ?? "missing owner").toBe("moved");
+        const saved = dbGetDaemonRestartPendingMessages(restart.restartEpoch, SESSION_KEY) as RuntimeUserMessage[];
+        expect(saved.map((m) => m.pendingId)).toEqual([id]);
+        expect(saved[0]!.restartTarget).toEqual(target);
+        expect(saved[0]!.restartReceipt).toMatchObject({ epoch, key: SESSION_KEY, id });
+        for (const key of ["main", "agent:main:other"])
+          expect(dbGetDaemonRestartPendingMessages(restart.restartEpoch, key)).toEqual([]);
+        const publish = mock(async () => {});
+        const reconcile = () =>
+          deliverDaemonRestartSessionEvent(
+            { ...restart, sessionName: "moved", sessionKey: SESSION_KEY, kind: "active", snapshot: snapshot! },
+            {
+              hasDelivery: dbHasDaemonRestartResumeDelivery,
+              markDelivered: dbMarkDaemonRestartResumeDelivered,
+              isTerminalTaskSession: () => false,
+              resolveSource: () => undefined,
+              publish,
+            },
+          );
+        const rows = () =>
+          getDb()
+            .query(
+              "SELECT state,session_key AS sessionKey,session_created_at AS createdAt FROM work_pause_inputs WHERE state!='recorded'",
+            )
+            .all();
+        const seen = releasedTexts();
+        expect((await reconcile()).status).toBe("paused");
+        expect(rows()).toEqual([{ ...target, state: "waiting" }]);
+        expect(claimed(epoch)).toEqual([id]);
+        expect(seen).toEqual([]);
+        releaseMoved(Date.now());
+        await next["promptSubscription"]["drainReleased"]();
+        expect((await reconcile()).status).toBe("paused");
+        await next["promptSubscription"]["drainReleased"]();
+        expect(publish).not.toHaveBeenCalled();
+        expect(seen).toEqual(["moved/held-original"]);
+        expect(rows()).toEqual([{ ...target, state: "accepted" }]);
+        expect(claimed(epoch)).toEqual([id]);
+        expect(msg.ack).toHaveBeenCalledTimes(1);
+        expect(msg.nak).not.toHaveBeenCalled();
+      } finally {
+        await next.stop();
+      }
+    });
+  }
+
   it("SEC-N18 paused boot keeps the saved generation and rejects a foreign key", async () => {
     const { markUnhandedAfterFailure } = await import("./host-session.js");
     const { reconcilePausedSnapshot, drainReleasedWork } = await import("./work-pause.js");
@@ -5472,9 +5568,9 @@ describe("recovery admission under contention", () => {
     markUnhandedAfterFailure({ currentTurnHandedOff: false, currentTurnPendingIds: [old.pendingId!] }, atoms);
     const pause = applyWorkControl(SESSION_KEY, "owner", "hold", "!pause");
     expect(reconcilePausedSnapshot("old-generation", SESSION_KEY, () => atoms, undefined, undefined)).toBeTrue();
-    const rows = getDb()
-      .query("SELECT state, session_created_at AS created FROM work_pause_inputs ORDER BY rowid")
-      .all();
+    const states = () =>
+      getDb().query("SELECT state, session_created_at AS created FROM work_pause_inputs ORDER BY rowid").all();
+    const rows = states();
     expect(rows).toEqual([
       { state: "recorded", created },
       { state: "waiting", created: created - 1 },
@@ -5482,7 +5578,12 @@ describe("recovery admission under contention", () => {
     expect(applyWorkControl(SESSION_KEY, "owner", "release", "!resume " + pause.id).resumed).toBeTrue();
     const run = mock(async () => {});
     await drainReleasedWork(run);
+    const reload = mock(() => atoms);
+    expect(reconcilePausedSnapshot("old-generation", SESSION_KEY, reload, undefined, undefined)).toBeTrue();
+    expect(reload).not.toHaveBeenCalled();
+    await drainReleasedWork(run);
     expect(run).not.toHaveBeenCalled();
+    expect(states()).toEqual(rows);
   });
 
   it("SEC-N18 failed group evidence excludes prior attempts and ends at the first pull", async () => {
@@ -5506,6 +5607,15 @@ describe("recovery admission under contention", () => {
       const marked = group.filter((m) => m.unhandedAfterFailure).map((m) => m.message.content);
       expect("marked=" + marked.join(",")).toBe(currentTurnHandedOff === false ? "marked=prepared" : "marked=");
     }
+    const withoutPrompt: RuntimeUserMessage = { ...atom("no prompt"), launchPrompt: undefined };
+    const unrelated = { ...prior };
+    markUnhandedAfterFailure({ currentTurnPendingIds: [], currentTurnHandedOff: false }, [unrelated, withoutPrompt]);
+    expect(unrelated.unhandedAfterFailure).toBeUndefined();
+    expect(withoutPrompt.unhandedAfterFailure).toBeUndefined();
+    markUnhandedAfterFailure({ currentTurnPendingIds: [unrelated.pendingId!], currentTurnHandedOff: false }, [
+      unrelated,
+    ]);
+    expect(unrelated.unhandedAfterFailure).toBeTrue();
     expect(snapshotAttempted(prior, false, false)).toBeTrue();
     expect(snapshotAttempted(prepared, false, undefined)).toBeFalse();
     expect(snapshotAttempted(prepared, true, true)).toBeTrue();
@@ -5641,7 +5751,7 @@ describe("recovery admission under contention", () => {
 
   for (const order of ["restored first", "fresh first", "two restored", "two fresh"]) {
     const phases = order === "two fresh" ? ["healthy"] : ["healthy", "paused", "between pulls", "second preparation"];
-    if (order === "restored first") phases.push("trace blocked", "boot prepared", "boot queued");
+    if (order === "restored first") phases.push("trace blocked", "boot prepared", "boot queued", "boot missing target");
     for (const scenario of phases) {
       const traceFault = scenario === "trace blocked";
       const reboot = scenario.startsWith("boot ");
@@ -5758,6 +5868,13 @@ describe("recovery admission under contention", () => {
                   // A is running. Reserve the other slot through normal interactive admission.
                   secondId = session.pendingMessages.find((m) => m.message.content.includes("held-second"))?.pendingId;
                   expect(secondId).toBeTruthy();
+                  if (scenario === "boot missing target") {
+                    // Ordinary intake may already have bound B. Exercise the host fallback in isolation.
+                    const types = await import("./message-types.js");
+                    const second = session.pendingMessages.find((m) => m.pendingId === secondId)!;
+                    delete second.launchPrompt![types.recoveryTarget];
+                    expect(second.launchPrompt![types.recoveryTarget]).toBeUndefined();
+                  }
                   expect(await dispatcher["reserveRuntimeSessionStart"]("busy", steeringPrompt("busy"))).toBeTrue();
                   expect(dispatcher["getRuntimeSessionPoolUsedSlots"]()).toBe(2);
                 }
@@ -5819,6 +5936,15 @@ describe("recovery admission under contention", () => {
               expect(stash.map((m) => m.pendingId)).toEqual([secondId!]);
               const types = await import("./message-types.js");
               blockedTarget = stash[0]!.launchPrompt?.[types.recoveryTarget];
+              // The final pause filter failed, outside the generator's trace catch.
+              // Only the host can mark and bind the freshly queued second input here.
+              if (scenario === "boot missing target") {
+                expect(stash[0]!.unhandedAfterFailure ? "host marked" : "host unmarked").toBe("host marked");
+                const bound =
+                  blockedTarget?.sessionKey === owner.session_key &&
+                  blockedTarget.createdAt === owner.session_created_at;
+                expect(bound ? "host bound" : "host unbound").toBe("host bound");
+              }
               expect(!!stash[0]!.clientMessageId).toBe(phase === "second preparation");
               expect(traceFailures).toBe(traceFault ? 1 : 0);
               if (traceFault) {
@@ -7852,9 +7978,8 @@ describe("recovery admission under contention", () => {
           await Promise.race([reached, flush]);
           expect(notifying).toBe(true);
           const released = change === "boot" || change === "rename";
-          const historical = change === "after notice" || change === "boot at notice";
           const committedBeforeNotice = inbox().length;
-          if (!historical) expect(inbox()).toHaveLength(released ? 1 : 2);
+          expect(committedBeforeNotice).toBe(released ? 1 : 2);
           if (change === "after notice") rename();
           if (change === "recreate") {
             expect(deleteSession(SESSION_KEY)).toBeTrue();
@@ -7889,9 +8014,7 @@ describe("recovery admission under contention", () => {
           await send(next);
           await drain();
           const target = change === "boot" || change === "boot at notice" ? "main" : "moved";
-          if (historical) console.log("Receipt trace", change, order, JSON.stringify(deliveries.slice().sort()));
           expect(deliveries.sort()).toEqual(change === "recreate" ? [] : [target + "/first", target + "/second"]);
-          expect(committedBeforeNotice).toBe(released ? 1 : 2);
           expect(owners).toEqual(released ? [SESSION_KEY] : [SESSION_KEY, SESSION_KEY]);
           expect(releases).toEqual({ n: released ? 1 : 0 });
         } finally {
@@ -8954,290 +9077,16 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       const summary = output
         .split("\n")
         .filter((line) =>
-          /receipt-comparison\.test\.ts:\d+:\d+|\(pass\)|\(fail\)|Receipt trace|B11 (replacement snapshot|live transfer) count|error: expect|Expected:|Received:|\d+ (pass|fail)$/.test(
-            line,
-          ),
+          /case\.test\.ts:\d+:\d+|\(pass\)|\(fail\)|error: expect|Expected:|Received:|\d+ (pass|fail)$/.test(line),
         );
       console.log("Recovery control", label, restored ? "restored" : "mutant", summary.join("\n"));
-      if (
-        run.exitCode !== (restored ? 0 : 1) ||
-        !output.includes(filter) ||
-        ((!restored || label.includes("b6d3c92")) && !output.includes(evidence))
-      )
+      if (run.exitCode !== (restored ? 0 : 1) || !output.includes(filter) || (!restored && !output.includes(evidence)))
         throw new Error(`Unexpected result in ${label} (${filter}): ${output.slice(-2000)}`);
       expect(output).not.toContain("timed out");
       expect(output).not.toContain("REVIEW_CONTEXT_REFUSED");
       expect(output).toContain(restored ? "1 pass" : "1 fail");
       expect(output).toContain(restored ? "0 fail" : "0 pass");
       if (!restored) expect(output).toContain("error: expect(");
-    }
-    // The PR CI checkout has full history. Compare the same regression fixture
-    // with the exact reviewed production tree, without rewriting the checkout.
-    if (process.env.GITHUB_HEAD_REF === "fix/recovery-load-2012") {
-      const historicalSuite = async (dir: string, sha: string) => {
-        // Include workspace SDKs reached by the logger, then overlay only the regression fixture.
-        const archive = join(dir, "baseline.tar");
-        expect(Bun.spawnSync(["git", "archive", "--format=tar", "--output=" + archive, sha]).exitCode).toBe(0);
-        expect(Bun.spawnSync(["tar", "-xf", archive, "-C", dir]).exitCode).toBe(0);
-        expect(await Bun.file(join(dir, "packages/ravi-os-sdk/src/diagnostic-redactor.ts")).exists()).toBe(true);
-        const testFile = join(dir, "src/runtime/receipt-comparison.test.ts");
-        writeFileSync(testFile, await Bun.file(import.meta.path).text());
-        return testFile;
-      };
-      const pressureDir = mkdtempSync(join(import.meta.dir, "../../recovery-pressure-"));
-      try {
-        const baseline = await historicalSuite(pressureDir, "fe507d4418eb65f9905f841f04cb3777e72749eb");
-        for (const phase of ["trace blocked", "boot prepared"]) {
-          const filter = `SEC-N18 occupied recovery slot — ${phase}`;
-          const label = "fe507d4-" + filter;
-          check(pressureDir, baseline, label, filter, 'Received: "B=recorded->recorded bodies=held-original"', false);
-          check(pressureDir, import.meta.path, label, filter, "", true);
-        }
-      } finally {
-        rmSync(pressureDir, { recursive: true, force: true });
-      }
-      const successorDir = mkdtempSync(join(import.meta.dir, "../../recovery-successor-"));
-      try {
-        const baseline = await historicalSuite(successorDir, "1eef4aa54a6c85fc038538f6249c4077e184e190");
-        for (const [filter, observed] of [
-          [
-            "SEC-N13 compatible inputs after ACK — restored first — between pulls",
-            "successor pulls=1 bodies=held-original waiting=0",
-          ],
-          [
-            "SEC-N13 compatible inputs after ACK — restored first — second preparation",
-            "successor pulls=1 bodies=held-original waiting=0",
-          ],
-          ["CONC-N1 interrupt across restart receipts — preparing", "interrupt selection=next"],
-          ["CONC-N1 interrupt across restart receipts — unacknowledged", "interrupt selection=next"],
-          [
-            "CONC-N1 failed claim keeps the preparing input ahead of a fresh interrupt",
-            "claim failure: interrupt, kept=1",
-          ],
-        ] as const) {
-          const label = "1eef4aa-" + filter;
-          check(successorDir, baseline, label, filter, `Received: "${observed}"`, false);
-          check(successorDir, import.meta.path, label, filter, "", true);
-        }
-      } finally {
-        rmSync(successorDir, { recursive: true, force: true });
-      }
-      const steeringDir = mkdtempSync(join(import.meta.dir, "../../recovery-steering-"));
-      try {
-        const baseline = await historicalSuite(steeringDir, "068cbce2e38838beac6fb51d75d33a172c0eb008");
-        for (const filter of [
-          "SEC-N13 compatible inputs after ACK — restored first — paused",
-          "SEC-N13 compatible inputs after ACK — fresh first — paused",
-          "SEC-N13 compatible inputs after ACK — two restored — paused",
-          "SEC-N13 compatible inputs after ACK — two restored — healthy",
-          "SEC-N13 interrupt steering preserves pending receipts — first",
-          "SEC-N13 interrupt steering preserves pending receipts — second",
-        ]) {
-          const label = "068cbce-" + filter;
-          check(steeringDir, baseline, label, filter, "toEqual", false);
-          check(steeringDir, import.meta.path, label, filter, "", true);
-        }
-      } finally {
-        rmSync(steeringDir, { recursive: true, force: true });
-      }
-      const ownerDir = mkdtempSync(join(import.meta.dir, "../../recovery-owner-"));
-      try {
-        const baseline = await historicalSuite(ownerDir, "90b1319c0e91392e18c52adfcfed2986b0b17f42");
-        for (const filter of [
-          "SEC-N13 host recovers through an active pause after ACK — claim",
-          "SEC-N13 host recovers through an active pause after ACK — insert",
-          "B11 second paused input rolls back the whole batch — queue — claim",
-          "B11 second paused input rolls back the whole batch — queue — insert",
-          "B11 second paused input rolls back the whole batch — deferred — claim",
-          "B11 mixed queue preserves ordinary inputs on rollback — handoff",
-          "SEC-N16 keeps one owner across epochs — stop — before — same",
-          "SEC-N16 keeps one owner across epochs — boot — before — refreshed",
-          "SEC-N16 keeps one owner across epochs — preparation — before — same",
-          "SEC-N16 claims the original pending receipt across epochs — generator",
-          "SEC-N16 claims the original pending receipt across epochs — pause",
-        ]) {
-          const label = "90b1319-" + filter;
-          check(ownerDir, baseline, label, filter, "toEqual", false);
-          check(ownerDir, import.meta.path, label, filter, "", true);
-        }
-      } finally {
-        rmSync(ownerDir, { recursive: true, force: true });
-      }
-      const pauseDir = mkdtempSync(join(import.meta.dir, "../../recovery-pause-"));
-      try {
-        const baseline = await historicalSuite(pauseDir, "107f39ecf66428f70be3ecc37ec817ffbe4c64bf");
-        for (const [filter, evidence] of [
-          ["COR-N5 reconciles abandonment", "toEqual"],
-          ["COR-N4 isolates a persistently failing expiry", "toEqual"],
-          ["B11 owner pauses while launch prepares a restart — prepared", "toEqual"],
-          ["B11 owner pauses while launch prepares a restart — claim", "toHaveBeenCalledTimes"],
-          ["B11 owner pauses while launch prepares a restart — insert", "toHaveBeenCalledTimes"],
-          ["SEC-N14 recovers a paused restart without transport replay — stop — claim", "toHaveBeenCalledTimes"],
-          ["SEC-N14 recovers a paused restart without transport replay — boot — insert", "toEqual"],
-          ["SEC-N12 groups failed deliveries", "toBe"],
-          ["SEC-N13 host retries a failed first receipt read", "toEqual"],
-          ["SEC-N13 retries an unavailable receipt read", "toBeTrue"],
-          ["SEC-N13 paused generator rollback — intake — insert", "toBeTrue"],
-          ["SEC-N13 paused generator rollback — handoff — claim", "toBeTrue"],
-        ] as const) {
-          const label = "107f39e-" + filter;
-          check(pauseDir, baseline, label, filter, evidence, false);
-          check(pauseDir, import.meta.path, label, filter, "", true);
-        }
-      } finally {
-        rmSync(pauseDir, { recursive: true, force: true });
-      }
-      const claimDir = mkdtempSync(join(import.meta.dir, "../../recovery-claim-"));
-      try {
-        const baseline = await historicalSuite(claimDir, "796a56e75d8f851b7146a8c2938a829ca71affb2");
-        for (const [filter, evidence] of [
-          ["B11 durable pause retry — insert — stable", "toHaveBeenCalledTimes"],
-          ["B11 durable pause retry — claim — reuse", "toHaveBeenCalledTimes"],
-          ["B11 client id after publication — prepared", "toEqual"],
-          ["COR-N10 rolls back a failed successor transfer — abandon", "toBeInstanceOf"],
-          ["COR-N10 rolls back a failed successor transfer — both", "toBeInstanceOf"],
-          ["SEC-N9 divergent restart copies through final ACK — pause", "toEqual"],
-          ["SEC-N9 divergent restart copies through final ACK — successor", "toEqual"],
-          ["COR-N3 retains the cohort on failed generator claim", "toBeTrue"],
-        ] as const) {
-          const label = "796a56e-" + filter;
-          check(claimDir, baseline, label, filter, evidence, false);
-          check(claimDir, import.meta.path, label, filter, "", true);
-        }
-      } finally {
-        rmSync(claimDir, { recursive: true, force: true });
-      }
-      const transferDir = mkdtempSync(join(import.meta.dir, "../../recovery-transfer-"));
-      try {
-        const old = await historicalSuite(transferDir, "cbc971bf131fb37613da5c5ea0426abfedf789e7");
-        for (const [filter, evidence] of [
-          ["B11 pause after publication — intake — offset -1 ms", "toEqual"],
-          ["B11 pause after publication — intake — offset 1 ms", "toEqual"],
-          ["B11 pause after publication — planning — offset -1 ms", "toEqual"],
-          ["B11 pause after publication — planning — offset 1 ms", "toEqual"],
-          ["live restore at planning deadline — planned — offset 0 ms", "toEqual"],
-          ["live restore at planning deadline — deferred — offset 0 ms", "toEqual"],
-          ["COR-N10 rolls back a failed successor transfer — maintenance", "toBeInstanceOf"],
-          ["SEC-N6 rechecks the pause at first pull after name reuse — original", "toEqual"],
-          ["SEC-N6 rechecks the pause at first pull after name reuse — replacement", "toEqual"],
-        ] as const) {
-          const label = "cbc971b-" + filter;
-          check(transferDir, old, label, filter, evidence, false);
-          check(transferDir, import.meta.path, label, filter, "", true);
-        }
-      } finally {
-        rmSync(transferDir, { recursive: true, force: true });
-      }
-      const boundaryDir = mkdtempSync(join(import.meta.dir, "../../recovery-boundary-"));
-      try {
-        const old = await historicalSuite(boundaryDir, "c01cb156bb31be7aa4de92e0b5740eaffed517c0");
-        for (const filter of [
-          "B11 routes a saved input after rename — saved — reuse — continue",
-          "B11 routes a saved input after rename — published — reuse — continue",
-          "arrival beats credential timer — offset 0 ms",
-          "arrival beats credential timer — offset 1 ms",
-          "expires before the busy transfer if the first prune crosses the deadline",
-        ]) {
-          const label = "c01cb15-" + filter;
-          check(boundaryDir, old, label, filter, "error: expect(", false);
-          check(boundaryDir, import.meta.path, label, filter, "", true);
-        }
-      } finally {
-        rmSync(boundaryDir, { recursive: true, force: true });
-      }
-      const heldDir = mkdtempSync(join(import.meta.dir, "../../recovery-held-"));
-      try {
-        const old = await historicalSuite(heldDir, "ee418112f84c7bf1fdfa6616c9d0e56fd4926ac6");
-        for (const [filter, evidence] of [
-          ["B11 stopped waiter restores only the saved generation — reuse", "B11 replacement snapshot count 1"],
-          ["B11 moved input keeps a consumer — live", "B11 live transfer count 0"],
-        ] as const) {
-          const label = "ee41811-" + filter;
-          check(heldDir, old, label, filter, evidence, false);
-          check(heldDir, import.meta.path, label, filter, "", true);
-        }
-      } finally {
-        rmSync(heldDir, { recursive: true, force: true });
-      }
-      const previousDir = mkdtempSync(join(import.meta.dir, "../../recovery-original-"));
-      try {
-        const old = await historicalSuite(previousDir, "88ee694edd376c6d999ef58cf30de5d43f143af0");
-        for (const filter of [
-          "B9 direct redelivery — reuse — after",
-          "B10 notes after failed plan — reuse — replacement first",
-          "B11 login recovery — reuse after",
-          "B11 login recovery — reuse before",
-        ]) {
-          const label = "88ee694-" + filter;
-          check(previousDir, old, label, filter, filter.startsWith("B9") ? "toHaveLength" : "toEqual", false);
-          check(previousDir, import.meta.path, label, filter, "", true);
-        }
-      } finally {
-        rmSync(previousDir, { recursive: true, force: true });
-      }
-      const intakeDir = mkdtempSync(join(import.meta.dir, "../../recovery-intake-"));
-      try {
-        const historical = await historicalSuite(intakeDir, "33efec70ddcb77b069c716486c0d531a971d0417");
-        const cli = "src/cli/commands/sessions-retained.test.ts";
-        const currentCli = join(import.meta.dir, "../..", cli);
-        const oldCli = join(intakeDir, cli);
-        writeFileSync(oldCli, await Bun.file(currentCli).text());
-        for (const status of ["open", "seen"]) {
-          const filter = "isolates pre-upgrade refusals without identity — " + status;
-          const label = "B8-33efec7-" + status;
-          check(intakeDir, oldCli, label, filter, "toHaveBeenCalled", false);
-          check(intakeDir, currentCli, label, filter, "", true);
-        }
-        for (const wait of [1, 2]) {
-          for (const resume of ["auto", "manual"]) {
-            for (const change of ["free", "full", "recreate", "pause"]) {
-              const filter = "binds live capacity retry — " + [wait, resume, change].join(" — ");
-              const label = ["B9-33efec7", wait, resume, change].join("-");
-              check(intakeDir, historical, label, filter, "error: expect(", false);
-              check(intakeDir, import.meta.path, label, filter, "", true);
-            }
-          }
-        }
-      } finally {
-        rmSync(intakeDir, { recursive: true, force: true });
-      }
-      const beforeBrokerFix = "eff6b08400a5384e7920c9c790b9199836396c3f";
-      const brokerDir = mkdtempSync(join(import.meta.dir, "../../recovery-broker-"));
-      try {
-        const historical = await historicalSuite(brokerDir, beforeBrokerFix);
-        for (const owner of ["timer", "release", "inbox", "manual", "preset"]) {
-          const filter = "through broker planning — " + owner;
-          const label = "eff6b08-" + owner;
-          check(brokerDir, historical, label, filter, owner === "preset" ? "toEqual" : "toHaveBeenCalled", false);
-          check(brokerDir, import.meta.path, label, filter, "", true);
-        }
-      } finally {
-        rmSync(brokerDir, { recursive: true, force: true });
-      }
-      const dir = mkdtempSync(join(import.meta.dir, "../../recovery-history-"));
-      try {
-        const testFile = await historicalSuite(dir, "b6d3c92ef8dabf6b47f9c19b45f9e80c49585019");
-        for (const order of ["inbox first", "release first"]) {
-          for (const [finding, change, wrong] of [
-            ["B6", "after notice", '["main/second","moved/first"]'],
-            ["B7", "boot at notice", '["main/first","main/second","main/second"]'],
-          ] as const) {
-            const label = finding + "-b6d3c92-" + order.split(" ")[0];
-            const filter = "once — " + change + " — " + order;
-            check(dir, testFile, label, filter, wrong, false);
-            check(
-              dir,
-              import.meta.path,
-              label,
-              filter,
-              change === "after notice" ? '["moved/first","moved/second"]' : '["main/first","main/second"]',
-              true,
-            );
-          }
-        }
-      } finally {
-        rmSync(dir, { recursive: true, force: true });
-      }
     }
     const guard =
       "if (recoverable && !(error instanceof RuntimeStartCapacityError)) throw new RuntimePlanningFailure(error);";
@@ -9246,6 +9095,30 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
     const generation =
       'if (starting && !ownsWaitingDebounce(receipt, name)) throw new Error("Debounce target changed");';
     const cases = [
+      [
+        "renamed-live",
+        "session-dispatcher",
+        "const liveOwner = getSession(session.sessionKey);",
+        "const liveOwner = undefined;",
+        "SEC-N22 paused restart follows a still valid owner after live ACK — reuse",
+        'Received: "missing owner"',
+      ],
+      [
+        "host-mark",
+        "host-event-loop",
+        "markUnhandedAfterFailure(streaming, stash);",
+        "",
+        "SEC-N18 occupied recovery slot — boot missing target",
+        'Received: "host unmarked"',
+      ],
+      [
+        "host-generation",
+        "host-event-loop",
+        "if (!prompt || !atom.unhandedAfterFailure) continue;",
+        "if (!prompt || atom.unhandedAfterFailure) continue;",
+        "SEC-N18 occupied recovery slot — boot missing target",
+        'Received: "host unbound"',
+      ],
       [
         "snapshot-generation",
         "work-pause",
@@ -9257,8 +9130,8 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       [
         "snapshot-key",
         "work-pause",
-        "if (atom.restartTarget && atom.restartTarget.sessionKey !== key) continue;",
-        "",
+        "if (atom.restartTarget && atom.restartTarget.sessionKey !== key) {",
+        "if (false) {",
         "SEC-N18 paused boot keeps the saved generation",
         "toEqual",
       ],
@@ -9906,8 +9779,8 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       [
         "snapshot-target",
         "session-dispatcher",
-        "const name = this.resolveStashedName(sessionName, message);",
-        "const name = sessionName;",
+        "const resolved = this.resolveStashedName(name, message);",
+        "const resolved = name;",
         "stopped waiter restores only the saved generation — reuse",
         "toEqual",
       ],
@@ -10250,7 +10123,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
               ? source
               : "credential-wait-dispatcher";
       const bridge =
-        label === "epoch-spent"
+        label === "epoch-spent" || label === "renamed-live"
           ? "bot"
           : label === "snapshot-stash"
             ? "daemon-restart-resume"
@@ -10263,6 +10136,8 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
                   : source === "debounce-store" || source === "start-admission-resume" || source === "work-pause"
                     ? "prompt-subscription"
                     : undefined;
+      const bridges =
+        source === "host-event-loop" ? ["session-dispatcher", "session-launcher"] : bridge ? [bridge] : [];
       // Mirror just the path under test outside src. All other imports point at the
       // same real modules so spies, error identities and fixture state stay shared.
       const dir = mkdtempSync(join(import.meta.dir, "../../recovery-probe-"));
@@ -10273,15 +10148,16 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
             const absolute = join(baseDir(name), path);
             if (absolute === join(baseDir(source), source + ".js"))
               return prefix + JSON.stringify("./" + source + ".js");
-            if (bridge && absolute === join(baseDir(bridge), bridge + ".js"))
-              return prefix + JSON.stringify("./" + bridge + ".js");
+            for (const link of bridges) {
+              if (absolute === join(baseDir(link), link + ".js")) return prefix + JSON.stringify("./" + link + ".js");
+            }
             return prefix + JSON.stringify(absolute);
           },
         );
         writeFileSync(join(dir, name + ".ts"), linked);
       };
       try {
-        if (bridge) copy(bridge, await read(bridge));
+        for (const link of bridges) copy(link, await read(link));
         copy("case.test", await read(suite + ".test"));
         for (const restored of [false, true]) {
           copy(source, restored ? original : original.replace(before, after));
