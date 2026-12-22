@@ -124,7 +124,12 @@ export function hostReferenceProbe(home: string): ReferenceProbe {
       }
     },
     crontab: () => {
-      const result = spawnSync("crontab", ["-l"], { encoding: "utf8", timeout: 10_000, maxBuffer: MAX_SOURCE_BYTES });
+      const result = spawnSync("crontab", ["-l"], {
+        encoding: "utf8",
+        timeout: 10_000,
+        maxBuffer: MAX_SOURCE_BYTES,
+        env: process.env, // resolve `crontab` through the PATH of this process now, not one cached at start
+      });
       if (result.error) return false; // timeout, output over the limit, no crontab command: not verified
       if (result.status === 0) return result.stdout;
       // `crontab -l` without a crontab: exit 1 and "no crontab for <user>". Any other failure is not "none".
