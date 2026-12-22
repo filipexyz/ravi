@@ -712,10 +712,14 @@ function sameAgent(key: string, prompt: RuntimeLaunchPrompt, available?: (agentI
   return startAgentId(key, row?.agent_id, prompt._agentId) === expected;
 }
 
-/** The restarts still owed by the session's other paused inputs that wait to be released (COR-N3, Codex N4 of b3b94e5). */
+/** The restarts still owed by the session's other paused inputs that wait to be released (COR-N3, Codex N4 of b3b94e5).
+ * Only inputs of the session's current generation count: a row of an earlier generation is never released, so it never
+ * keeps a report (N3 of 18eddae). */
 export function pausedRestartEpochsOwed(sessionKey: string): string[] {
   const rows = getDb()
-    .query("SELECT payload FROM work_pause_inputs WHERE session_key=? AND state='waiting'")
+    .query(`SELECT i.payload FROM work_pause_inputs i
+      JOIN sessions s ON s.session_key=i.session_key AND s.created_at=i.session_created_at
+      WHERE i.session_key=? AND i.state='waiting'`)
     .all(sessionKey) as Array<{ payload: string }>;
   return rows.flatMap((row) => (JSON.parse(row.payload) as RuntimeLaunchPrompt)._workOriginal?.restartEpochs ?? []);
 }

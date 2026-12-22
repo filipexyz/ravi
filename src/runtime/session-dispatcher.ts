@@ -1101,6 +1101,11 @@ export class RuntimeSessionDispatcher {
     if (!restart || !sessionKey) return;
     // The provider took an input of this restart: its turn ran and delivered the report (B26.3).
     if (restartEpochTakenByProvider(sessionKey, restart.restartEpoch)) return;
+    // Another input of the session's current generation still waiting in the pause owes this restart: its report stays
+    // until that input runs or expires. Every give-back of the dispatcher passes here: a dropped wait's restarts after
+    // its release, first pull, transfer or credential timer, and the epoch of an emptied resume envelope (N2 of cddd9ab;
+    // CDX-B26.3 of 6f17a10; N1 of 18eddae, Sonnet). The boot applies the same rule (daemon-restart-resume).
+    if (pausedRestartEpochsOwed(sessionKey).includes(restart.restartEpoch)) return;
     // Checked here, right before the claim: an earlier await may have let the name
     // move to another owner. Only the current, unexpired owner of the same key and
     // agent gets the report back; otherwise nothing is claimed (security N1).
@@ -1247,15 +1252,6 @@ export class RuntimeSessionDispatcher {
         restartEpochsOwedBy(m).map((epoch) => pair(m.restoredFor?.sessionKey ?? anyKey, epoch)),
       ),
     );
-    // Another input of the session still waiting in the pause owes its restarts too, whichever path dropped this one:
-    // the release, the first pull, a transfer or the credential timer after its notice (N2 of cddd9ab; CDX-B26.3 of
-    // 6f17a10). Read when the decision is taken, once per session.
-    const paused = new Map<string, Set<string>>();
-    const pausedOwes = (sessionKey: string, epoch: string) => {
-      let owed = paused.get(sessionKey);
-      if (!owed) paused.set(sessionKey, (owed = new Set(pausedRestartEpochsOwed(sessionKey))));
-      return owed.has(epoch);
-    };
     const done = new Set<string>();
     for (const message of expired) {
       const sessionKey = message.restoredFor?.sessionKey ?? options.sessionKey;
@@ -1263,7 +1259,6 @@ export class RuntimeSessionDispatcher {
       for (const epoch of epochsOf(message)) {
         if (left.has(pair(sessionKey, epoch)) || left.has(pair(anyKey, epoch)) || done.has(pair(sessionKey, epoch)))
           continue;
-        if (pausedOwes(sessionKey, epoch)) continue;
         if ((options.skip ?? []).includes(epoch)) continue;
         done.add(pair(sessionKey, epoch));
         this.releaseDroppedRestart(sessionName, {

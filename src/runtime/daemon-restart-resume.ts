@@ -10,7 +10,7 @@ import {
   type DaemonRestartDeliveryKind,
   type DaemonRestartSessionSnapshotRecord,
 } from "../router/router-db.js";
-import { reconcilePausedSnapshot } from "./work-pause.js";
+import { pausedRestartEpochsOwed, reconcilePausedSnapshot } from "./work-pause.js";
 import { credentialHoldExpired } from "./retained-request-expiry.js";
 import { logger } from "../utils/logger.js";
 import type { RuntimeTurnAuthorityEnvelope } from "./delivery-queue.js";
@@ -809,7 +809,12 @@ async function deliverRestartEventOnce(
       // those reports go back to this boot's native recovery, unless another queued input still owes them (B26.3).
       // A surviving input owes the epochs it was restored for, held or ordinary, and so does each folded part of a
       // composed atom: the same rule the dispatcher applies when a hold expires later (COR-N2).
-      const stillOwed = new Set(queued.filter((m) => !expired.includes(m)).flatMap(restartEpochsOwedBy));
+      // An input of the session's current generation still waiting in the pause owes its restarts too: their reports stay
+      // with the epochs until it runs or expires, as in the dispatcher (CDX-B26.3 of 18eddae).
+      const stillOwed = new Set([
+        ...queued.filter((m) => !expired.includes(m)).flatMap(restartEpochsOwedBy),
+        ...pausedRestartEpochsOwed(sessionKey),
+      ]);
       try {
         reopenRestartReports({
           sessionKey,

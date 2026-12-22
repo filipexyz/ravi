@@ -9391,6 +9391,78 @@ describe("recovery admission under contention", () => {
     }
   });
 
+  // N3 of 18eddae (Sonnet): S, relayed into K from P, owes E and waits behind P's pause. In the earlier-generation case K
+  // is deleted and created again after S was held: the release never picks a row of an earlier generation, so S never
+  // keeps E, and when W (held in the current generation, owing E) expires at its release, E goes back once. In the same
+  // generation S still keeps it.
+  for (const generation of ["earlier", "same"] as const) {
+    it(`a paused input of the ${generation} generation keeps a restart's report only while it can be released`, async () => {
+      const { recoveryTarget } = await import("./message-types.js");
+      const { holdPausedInput, drainReleasedWork } = await import("./work-pause.js");
+      const K = SESSION_KEY;
+      const P = "agent:main:relay-sender";
+      getOrCreateSession(K, "main", stateDir!, { name: "main" });
+      getOrCreateSession(P, "main", stateDir!, { name: "relay-sender" });
+      const E = "generation-epoch";
+      recordSessionEvent({
+        sessionKey: K,
+        sessionName: "main",
+        agentId: "main",
+        eventType: "background_task.lost",
+        eventGroup: "session",
+        timestamp: Date.now(),
+        payloadJson: { taskId: "lost-generation", restartEpoch: E, reason: "reported_by_restart_turn" },
+      });
+      const deadline = Date.now() + 60_000;
+      let now = deadline - 1;
+      const reports: unknown[] = [];
+      const dispatcher = dispatcherForRecovery({
+        now: () => now,
+        getConfigModel: () => "sonnet",
+        publishBackgroundWake: async (_name, data) => {
+          reports.push((data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds);
+        },
+      });
+      const record = (pendingId: string, due: number) => ({
+        agentId: "main",
+        queuedAt: due - RETAINED_REQUEST_TTL_MS,
+        credentialDeadline: due,
+        pendingId,
+        restartEpochs: [E],
+      });
+      const pauseS = applyWorkControl(K, "owner", "hold-s", "!pause");
+      expect(
+        holdPausedInput(K, {
+          prompt: "S",
+          source: { ...SOURCE, chatId: "C0RELAY" },
+          _turnOrigin: { producer: "session-relay", action: "execute", session: { key: P } } as never,
+          _workOriginal: record("wait-s", deadline + 30_000),
+        }),
+      ).toBeTrue();
+      applyWorkControl(P, "owner", "hold-p", "!pause");
+      if (generation === "earlier") {
+        expect(deleteSession(K)).toBeTrue();
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        getOrCreateSession(K, "main", stateDir!, { name: "main" });
+      }
+      expect(holdPausedInput(K, { prompt: "W", source: SOURCE, _workOriginal: record("wait-w", deadline) })).toBeTrue();
+      applyWorkControl(K, "owner", "resume-k", `!resume ${pauseS.id}`);
+      const released: RuntimeLaunchPrompt[] = [];
+      await drainReleasedWork(async (_name, prompt, _admitted, key, createdAt) => {
+        released.push({ ...prompt, [recoveryTarget]: { sessionKey: key, createdAt } });
+      });
+      try {
+        // Only W leaves: S waits behind P's pause (and, in the earlier generation, can never leave).
+        expect(released.map((p) => p.prompt)).toEqual(["W"]);
+        now = deadline;
+        expect(dispatcher.settleReleasedWait("main", released[0]!, K)).toBeTrue();
+        expect(reports).toEqual(generation === "earlier" ? [["lost-generation"]] : []);
+      } finally {
+        dispatcher.shutdownAll();
+      }
+    });
+  }
+
   // CDX-B26.3 of 6f17a10: the same two pauses, but W finds no credential again when its release starts, so it waits in
   // the stash and the credential timer drops it at D. The decision reads the pause: E stays while S still waits behind
   // P's pause and only E2 goes back, once, also on a later check. When P resumes, S either expires (E goes back once)
@@ -13680,7 +13752,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       [
         "pause-sibling",
         "session-dispatcher",
-        "        if (pausedOwes(sessionKey, epoch)) continue;\n",
+        "    if (pausedRestartEpochsOwed(sessionKey).includes(restart.restartEpoch)) return;\n",
         "",
         "COR-N3 a released wait expiring beside a paused input that owes its restart keeps the report — owes",
         "toEqual",
@@ -13768,7 +13840,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       [
         "n2-paused-sibling-first-pull",
         "session-dispatcher",
-        "        if (pausedOwes(sessionKey, epoch)) continue;\n",
+        "    if (pausedRestartEpochsOwed(sessionKey).includes(restart.restartEpoch)) return;\n",
         "",
         "B25 the first pull judges a released wait queued with the start — pausedSiblingOwesFirst",
         "toEqual",
@@ -13784,7 +13856,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       [
         "cdx-b26-3-two-pauses",
         "session-dispatcher",
-        "        if (pausedOwes(sessionKey, epoch)) continue;\n",
+        "    if (pausedRestartEpochsOwed(sessionKey).includes(restart.restartEpoch)) return;\n",
         "",
         "keeps a restart's report while another paused input of the session owes it, through two independent pauses",
         "toEqual",
@@ -13798,9 +13870,41 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         "toBeUndefined",
       ],
       [
+        "n3-paused-generation",
+        "work-pause",
+        "      JOIN sessions s ON s.session_key=i.session_key AND s.created_at=i.session_created_at\n      WHERE i.session_key=? AND i.state='waiting'`)\n",
+        "      WHERE i.session_key=? AND i.state='waiting'`)\n",
+        "a paused input of the earlier generation keeps a restart's report only while it can be released",
+        "toEqual",
+      ],
+      [
+        "n2-confirming-process-stamp",
+        "work-pause",
+        "          credentialAdmittedIn: from.credentialAdmittedIn ?? confirmingProcess,\n",
+        "          credentialAdmittedIn: from.credentialAdmittedIn,\n",
+        "a paused record keeps its start confirmation only in the confirming process",
+        "toBeFalse",
+      ],
+      [
+        "n2-foreign-process-compare",
+        "work-pause",
+        "  if (held?.credentialAdmittedAt !== undefined && held.credentialAdmittedIn !== confirmingProcess) {\n",
+        "  if (held?.credentialAdmittedAt !== undefined && !held.credentialAdmittedIn) {\n",
+        "a paused record keeps its start confirmation only in the process after a restart",
+        "toBeTrue",
+      ],
+      [
+        "cdx-b26-3-boot",
+        "daemon-restart-resume",
+        "        ...pausedRestartEpochsOwed(sessionKey),\n",
+        "",
+        "pausedSiblingOwes",
+        "toEqual",
+      ],
+      [
         "cdx-b26-3-timer",
         "session-dispatcher",
-        "        if (pausedOwes(sessionKey, epoch)) continue;\n",
+        "    if (pausedRestartEpochsOwed(sessionKey).includes(restart.restartEpoch)) return;\n",
         "",
         "the credential timer keeps a restart's report another paused input owes — S expires",
         "toEqual",
@@ -14134,25 +14238,29 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       const suite =
         label === "busy-reschedule"
           ? "credential-wait"
-          : label.startsWith("page")
-            ? "prompt-subscription"
-            : source.startsWith("codex-")
-              ? source
-              : "credential-wait-dispatcher";
+          : label === "cdx-b26-3-boot"
+            ? "update-recovery"
+            : label.startsWith("page")
+              ? "prompt-subscription"
+              : source.startsWith("codex-")
+                ? source
+                : "credential-wait-dispatcher";
       const bridge =
         label === "epoch-spent" || label === "renamed-live"
           ? "bot"
-          : label === "snapshot-stash"
-            ? "daemon-restart-resume"
-            : label === "restart-prepare-attempt" || label === "prepared-attempt"
-              ? "session-dispatcher"
-              : label === "paused-atomic"
-                ? "delivery-queue"
-                : source === "session-launcher" || (source === "credential-wait" && suite !== "credential-wait")
-                  ? "session-dispatcher"
-                  : source === "debounce-store" || source === "start-admission-resume" || source === "work-pause"
-                    ? "prompt-subscription"
-                    : undefined;
+          : label === "cdx-b26-3-boot"
+            ? "restart-boot"
+            : label === "snapshot-stash"
+              ? "daemon-restart-resume"
+              : label === "restart-prepare-attempt" || label === "prepared-attempt" || label === "n3-paused-generation"
+                ? "session-dispatcher"
+                : label === "paused-atomic"
+                  ? "delivery-queue"
+                  : source === "session-launcher" || (source === "credential-wait" && suite !== "credential-wait")
+                    ? "session-dispatcher"
+                    : source === "debounce-store" || source === "start-admission-resume" || source === "work-pause"
+                      ? "prompt-subscription"
+                      : undefined;
       const bridges =
         source === "host-event-loop" ? ["session-dispatcher", "session-launcher"] : bridge ? [bridge] : [];
       // Mirror just the path under test outside src. All other imports point at the

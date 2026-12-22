@@ -69,6 +69,7 @@ import type { RuntimeHostStreamingSession, RuntimeUserMessage } from "./host-ses
 import type { RuntimeLaunchPrompt } from "./message-types.js";
 import { isOutgoingUpdate, planUpdateRestart, plannedUpdatePredecessor } from "./planned-update.js";
 import { RuntimeSessionDispatcher } from "./session-dispatcher.js";
+import { applyWorkControl, drainReleasedWork, holdPausedInput } from "./work-pause.js";
 import {
   revisitUpdateSnapshots,
   revisitApprovalQueues,
@@ -1451,6 +1452,8 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
         "earlierEpoch",
         "foldedPartOwes",
         "earlierEpochTaken",
+        "pausedSiblingOwes",
+        "pausedSiblingTaken",
       ] as const)(
         "keeps the native task wake when the restored queue held only expired credential holds (B26, %s)",
         async (mode) => {
@@ -1460,6 +1463,9 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
             if (topic.endsWith(".runtime") && (data as { type?: string }).type === "dispatch.resume_expired")
               expired.push(data as Record<string, unknown>);
           });
+          // CDX-B26.3 of 18eddae: S, relayed into this session from P, owes old-0 and waits behind P's pause, which
+          // outlives the stop. old-0 took the report of a task that started more than an hour before the boot.
+          const pausedSibling = mode === "pausedSiblingOwes" || mode === "pausedSiblingTaken";
           try {
             getOrCreateSession("agent:dev:test:other", "dev", state, { name: "other" });
             const s = scenario({
@@ -1469,6 +1475,29 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
                 calls.push(payload?._backgroundTask ? "task" : "queue");
               },
             });
+            const P = "agent:dev:test:relay-sender";
+            const sDeadline = s.now + 30 * 60_000;
+            let pauseP: ReturnType<typeof applyWorkControl> | undefined;
+            if (pausedSibling) {
+              getOrCreateSession(P, "dev", state, { name: "relay-sender" });
+              const pauseK = applyWorkControl(sessionKey, "owner", "hold-k", "!pause");
+              expect(
+                holdPausedInput(sessionKey, {
+                  prompt: "S",
+                  source: { channel: "slack", accountId: "a", chatId: "C0RELAY" },
+                  _turnOrigin: { producer: "session-relay", action: "execute", session: { key: P } } as never,
+                  _workOriginal: {
+                    agentId: "dev",
+                    queuedAt: sDeadline - 4 * 60 * 60_000,
+                    credentialDeadline: sDeadline,
+                    pendingId: "wait-s",
+                    restartEpochs: ["old-0"],
+                  },
+                }),
+              ).toBeTrue();
+              pauseP = applyWorkControl(P, "owner", "hold-p", "!pause");
+              applyWorkControl(sessionKey, "owner", "resume-k", `!resume ${pauseK.id}`);
+            }
             // Held for a credential: four hours (one more millisecond outside the boundary case) before the boot.
             const held = {
               ...createQueuedRuntimeUserMessage({
@@ -1478,7 +1507,7 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
               credentialHeld: true as const,
               queuedAt: s.now - 4 * 60 * 60_000 - (mode === "boundary" ? 0 : 1),
               // earlierEpoch (B26.3): an earlier restart restored this hold and its receipt took the task's report.
-              ...(mode === "earlierEpoch" || mode === "foldedPartOwes" || mode === "earlierEpochTaken"
+              ...(mode === "earlierEpoch" || mode === "foldedPartOwes" || mode === "earlierEpochTaken" || pausedSibling
                 ? { restoredRestartEpoch: "old-0" }
                 : {}),
             };
@@ -1497,16 +1526,16 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
               foldedPendingIds: [foldedPart.pendingId!],
             };
             // earlierEpochTaken (Codex B26.3): the provider took another input of old-0, so old-0's turn ran.
-            if (mode === "earlierEpochTaken")
+            if (mode === "earlierEpochTaken" || mode === "pausedSiblingTaken")
               commitRestartLedgerReceipts([{ sessionKey, restartEpoch: "old-0", pendingId: "other-input" }]);
-            if (mode === "earlierEpoch" || mode === "foldedPartOwes" || mode === "earlierEpochTaken")
+            if (mode === "earlierEpoch" || mode === "foldedPartOwes" || mode === "earlierEpochTaken" || pausedSibling)
               recordSessionEvent({
                 sessionKey,
                 sessionName,
                 agentId: "dev",
                 eventType: "background_task.lost",
                 eventGroup: "session",
-                timestamp: s.now - 5_000,
+                timestamp: pausedSibling ? s.now - 2 * 60 * 60_000 : s.now - 5_000,
                 payloadJson: { taskId: "lost", restartEpoch: "old-0", reason: "reported_by_restart_turn" },
               });
             dbUpsertDaemonRestartEpoch({ restartEpoch: "new-1", reason: "manual" });
@@ -1528,6 +1557,43 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
             const delivered = s.f.messages.map((m) => m.message.content);
             expect(delivered).not.toContainEqual(expect.stringContaining("held for a credential"));
             expect(expired).toEqual([expect.objectContaining({ receipt: held.pendingId, cause: "credential" })]);
+            if (pausedSibling) {
+              // S still owes old-0: the boot keeps its attribution and wakes nothing.
+              expect(calls).toEqual([]);
+              const kept = [{ owner: sessionKey, id: "lost", epoch: "old-0", reason: "reported_by_restart_turn" }];
+              expect(reports()).toEqual(kept);
+              // P resumes and S expires at its release: old-0's report goes back once, unless its turn ran.
+              applyWorkControl(P, "owner", "resume-p", `!resume ${pauseP!.id}`);
+              const released: RuntimeLaunchPrompt[] = [];
+              await drainReleasedWork(async (_name, prompt) => {
+                released.push(prompt);
+              });
+              expect(released.map((p) => p.prompt)).toEqual(["S"]);
+              const wakes: unknown[] = [];
+              const later = new RuntimeSessionDispatcher({
+                instanceId: "after-boot",
+                maxConcurrentSessions: 1,
+                interactiveReservedSessions: 0,
+                crashRecovery: { acceptingDeliveries: true } as never,
+                safeEmit: async () => {},
+                notifyRuntimeRecoveryExhausted: async () => {},
+                getConfigModel: () => "test",
+                now: () => sDeadline,
+                publishBackgroundWake: async (_name, data) => {
+                  wakes.push((data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds);
+                },
+              });
+              try {
+                expect(later.settleReleasedWait(sessionName, released[0]!, sessionKey)).toBeTrue();
+                await new Promise((resolve) => setTimeout(resolve, 10));
+                expect(later.settleReleasedWait(sessionName, released[0]!, sessionKey)).toBeTrue();
+                await new Promise((resolve) => setTimeout(resolve, 10));
+                expect(wakes).toEqual(mode === "pausedSiblingOwes" ? [["lost"]] : []);
+              } finally {
+                later.shutdownAll();
+              }
+              return;
+            }
             if (mode === "earlierEpochTaken") {
               // old-0's turn ran and delivered the report: it does not reopen and nothing wakes the task again.
               expect(calls).toEqual([]);
