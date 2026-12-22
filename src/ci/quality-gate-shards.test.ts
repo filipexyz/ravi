@@ -353,7 +353,7 @@ it("a pull request that changes the workflow itself, or has no diff, is never do
 it("protected order suites are reached by a required CI shard with state isolation", () => {
   expect(pkg.scripts["test:shard-1"]!.split(" && ")).toContain("bun run test:omie-orders");
   expect(pkg.scripts["test:omie-orders"]).toBe(
-    "bun test --preload ./src/test/isolated-runtime-preload.ts src/apps/omie-orders/",
+    "python3 scripts/supervise-tests.py bun test --preload ./src/test/isolated-runtime-preload.ts src/apps/omie-orders/",
   );
 });
 
@@ -362,7 +362,7 @@ it("the migration safety suites are reached by a required CI shard with state is
   // cutover journal or the fixture isolation could merge unnoticed.
   expect(pkg.scripts["test:shard-5"]!.split(" && ")).toContain("bun run test:distribution");
   expect(pkg.scripts["test:distribution"]).toBe(
-    "bun test --preload ./src/distribution/isolated-fixtures-preload.ts src/distribution/ src/cli/entry-guard.test.ts scripts/bootstrap-env.test.ts",
+    "python3 scripts/supervise-tests.py bun test --preload ./src/distribution/isolated-fixtures-preload.ts src/distribution/ src/cli/entry-guard.test.ts scripts/bootstrap-env.test.ts",
   );
   // The fixtures refuse a process that is not isolated; the preload is what isolates it, so it must stay in the command.
   expect(readFileSync(resolve(root, "src/distribution/isolated-fixtures-preload.ts"), "utf8")).toContain(
