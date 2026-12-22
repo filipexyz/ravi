@@ -97,6 +97,7 @@ import {
   createQueuedRuntimeUserMessage,
   createRuntimeMessageGenerator,
   isCurrentBootstrapInput,
+  prepareRuntimeInterruptSuccessor,
 } from "./delivery-queue.js";
 import { getRuntimeLiveState } from "./live-state.js";
 import { RETAINED_REQUEST_TTL_MS } from "./retained-request-expiry.js";
@@ -4649,20 +4650,28 @@ describe("recovery admission under contention", () => {
     return text?.replace(/^\[session surface\] [^\n]*\n/, "").replace(/^\[knowledge\] [^\n]*\n/, "");
   }
 
-  async function publishedHold(change = "reuse", second = false) {
+  async function publishedHold(change = "reuse", second = false, steering = false) {
     const credential = exhaustedClaudeCredential();
     const first = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
     const epoch = "published-hold";
     try {
       const intake = liveIntake(first);
-      await intake.send({ prompt: "held-original", source: SOURCE, deliveryBarrier: "after_response" });
+      await intake.send(
+        steering
+          ? steeringPrompt("held-original")
+          : { prompt: "held-original", source: SOURCE, deliveryBarrier: "after_response" },
+      );
       if (second) {
         intake.msg.info.streamSequence++;
-        await intake.send({
-          prompt: "held-second",
-          source: { ...SOURCE, sourceMessageId: "second" },
-          deliveryBarrier: "after_response",
-        });
+        await intake.send(
+          steering
+            ? steeringPrompt("held-second")
+            : {
+                prompt: "held-second",
+                source: { ...SOURCE, sourceMessageId: "second" },
+                deliveryBarrier: "after_response",
+              },
+        );
         expect(first.stashedMessages.get("main")).toHaveLength(2);
       }
       const held = first.stashedMessages.get("main")![0]!;
@@ -5226,6 +5235,220 @@ describe("recovery admission under contention", () => {
       dispatcher.shutdownAll();
     }
   });
+
+  function steeringPrompt(prompt: string): RuntimeLaunchPrompt {
+    const sender = { actorType: "contact" as const, contactId: "person", normalizedSenderId: "person" };
+    const chat = {
+      channel: "custom",
+      accountId: "account",
+      chatId: "chat",
+      instanceId: "instance",
+      canonicalChatId: "chat",
+    };
+    const messageId = "message-" + prompt;
+    return {
+      prompt,
+      deliveryBarrier: "after_tool",
+      source: { ...chat, ...sender, sourceMessageId: messageId },
+      context: {
+        ...chat,
+        ...sender,
+        channelId: "custom",
+        channelName: "Custom",
+        messageId,
+        senderId: "person",
+        isGroup: false,
+        timestamp: 1,
+      },
+      _agentId: "main",
+      _channelBackend: {
+        protocol: "ravi.channel.backend",
+        schemaVersion: 1,
+        ingressRequestId: "request-" + prompt,
+        correlationId: "correlation-" + prompt,
+        binding: {
+          channelInstanceId: "instance",
+          agentId: "main",
+          chatId: "chat",
+          messageId,
+          sessionId: SESSION_KEY,
+          turnId: "turn-" + prompt,
+        },
+        target: { channelKind: "custom", connectionId: "account", conversationId: "chat" },
+      },
+    };
+  }
+
+  for (const position of ["first", "second", "both", "neither"]) {
+    it(`SEC-N13 interrupt steering preserves pending receipts — ${position}`, () => {
+      const active = createQueuedRuntimeUserMessage(steeringPrompt("active"));
+      const first = createQueuedRuntimeUserMessage(steeringPrompt("first"));
+      const second = createQueuedRuntimeUserMessage(steeringPrompt("second"));
+      for (const atom of [first, second]) {
+        if (position === "both" || position === atom.message.content)
+          atom.restartReceipt = { epoch: "interrupt", key: SESSION_KEY, id: atom.pendingId! };
+      }
+      const session = existingConsumer([active, first, second]);
+      session.currentTurnPendingIds = [active.pendingId!];
+      session.currentTurnProviderAcknowledged = true;
+      session.turnActive = true;
+      const next = prepareRuntimeInterruptSuccessor("main", session);
+      const fold = position === "neither";
+      expect(next?.message.message.content).toEqual(fold ? "first\n\nsecond" : "first");
+      expect(next?.coalescedMessages).toEqual(fold ? [first] : []);
+      expect(session.pendingMessages.map((m) => m.pendingId)).toEqual(
+        fold ? [active.pendingId, second.pendingId] : [active.pendingId, first.pendingId, second.pendingId],
+      );
+    });
+  }
+
+  for (const order of ["restored first", "fresh first", "two restored", "two fresh"]) {
+    for (const pause of order === "two fresh" ? [false] : [false, true]) {
+      it(`SEC-N13 compatible inputs after ACK — ${order} — ${pause ? "paused" : "healthy"}`, async () => {
+        const freshOnly = order === "two fresh";
+        const restoredOnly = order === "two restored";
+        const held = freshOnly ? undefined : await publishedHold("reuse", restoredOnly, true);
+        if (!held) changeOwner("reuse");
+        const ids = held
+          ? (dbGetDaemonRestartPendingMessages(held.epoch, SESSION_KEY) as RuntimeUserMessage[]).map(
+              (m) => m.pendingId!,
+            )
+          : [];
+        expect(ids.length).toBe(restoredOnly ? 2 : freshOnly ? 0 : 1);
+        let now = Date.now();
+        const dispatcher = dispatcherForRecovery({ getConfigModel: () => "sonnet", now: () => now });
+        const { sub } = liveIntake(dispatcher);
+        const loop = spyOn(hostLoop, "runRuntimeEventLoop");
+        const delivered: string[] = [];
+        const release = mock(() => {});
+        const commit = mock(() => {});
+        const initialPull = Promise.withResolvers<void>();
+        const resumedPull = Promise.withResolvers<void>();
+        let control: Awaited<ReturnType<typeof pauseMoved>> | undefined;
+        let starts = 0;
+        spyOn(modelBrokerPlanning, "planRuntimeModelBrokerRoute").mockResolvedValue(undefined);
+        spyOn(runtimeRequestBuilder, "buildRuntimeStartRequest").mockImplementation(async (options) => {
+          const original = starts++ === 0;
+          const session = options.streamingSession;
+          const input = createRuntimeMessageGenerator({
+            sessionName: options.sessionName,
+            session,
+            stashedMessages: options.stashedMessages,
+            beforeStashPull: options.beforeStashPull,
+            transformTurnPrompt: async ({ combinedPrompt }) => {
+              if (pause && original && !control) {
+                getDb().exec(`CREATE TEMP TRIGGER refuse_input BEFORE INSERT ON work_pause_inputs
+                  WHEN NEW.state='waiting' BEGIN SELECT RAISE(ABORT,'database or disk is full'); END`);
+                control = await pauseMoved(sub, now);
+                return { prompt: combinedPrompt, release, commit };
+              }
+              return combinedPrompt;
+            },
+          });
+          spyOn(options.runtimeProvider, "startSession").mockReturnValue({
+            provider: "claude",
+            interrupt: async () => {},
+            events: (async function* () {
+              await (original ? initialPull : resumedPull).promise;
+              // Observe every provider pull, including a legitimate fold after release.
+              for (;;) {
+                const next = await input.next();
+                if (next.done) break;
+                delivered.push(next.value.message.content);
+                const turn = new Set(session.currentTurnPendingIds);
+                const last = session.pendingMessages.every((m) => m.pendingId && turn.has(m.pendingId));
+                session.onTurnComplete?.();
+                if (last) session.done = true;
+              }
+              yield* [];
+            })(),
+          });
+          return { runtimeRequest: {}, toolContext: {} } as never;
+        });
+        const a = held?.wake ?? steeringPrompt("held-original");
+        const b = steeringPrompt("held-second");
+        const requests = restoredOnly ? [a] : order === "fresh first" ? [b, a] : [a, b];
+        const receipts = requests.map((request, index) => {
+          const name = request === held?.wake ? "main" : "moved";
+          const msg = {
+            subject: "session." + name + ".prompt",
+            info: { streamSequence: 100 + index },
+            ack: mock(() => {}),
+            nak: mock(() => {}),
+            working: mock(() => {}),
+          };
+          return { request, name, msg };
+        });
+        const checkAcks = () => {
+          for (const { msg } of receipts) {
+            expect(msg.ack).toHaveBeenCalledTimes(1);
+            expect(msg.nak).not.toHaveBeenCalled();
+          }
+        };
+        try {
+          for (const { request, name, msg } of receipts) {
+            sub["schedulePromptDispatch"](name, structuredClone(request), msg as never);
+            await sub["sessionDispatchTails"].get(name);
+          }
+          checkAcks();
+          expect(loop).toHaveBeenCalledTimes(1);
+          initialPull.resolve();
+          try {
+            await loop.mock.results[0]!.value;
+          } catch (error) {
+            if (!pause) throw error;
+            expect(String(error)).toContain("database or disk is full");
+          }
+          const rows = () =>
+            getDb().query("SELECT state FROM work_pause_inputs WHERE state!='recorded' ORDER BY rowid").all();
+          if (pause) {
+            expect(control?.nak).toHaveBeenCalledTimes(1);
+            expect(release).toHaveBeenCalledTimes(1);
+            expect(commit).not.toHaveBeenCalled();
+            expect(delivered).toEqual([]);
+            expect(claimed(held!.epoch)).toEqual([]);
+            expect(rows()).toEqual([]);
+            now += 61_000;
+            await sub["drainReleased"]();
+            clearPauseFaults();
+            await sub["drainReleased"]();
+            expect(delivered).toEqual([]);
+            const waiting = rows();
+            releaseMoved(now);
+            await sub["drainReleased"]();
+            await sub["drainReleased"]();
+            resumedPull.resolve();
+            for (const result of loop.mock.results.slice(1)) await result.value;
+            await sub["drainReleased"]();
+            expect(delivered.flatMap((body) => body.match(/held-original|held-second/g) ?? []).sort()).toEqual([
+              "held-original",
+              "held-second",
+            ]);
+            expect(waiting).toEqual([{ state: "waiting" }, { state: "waiting" }]);
+            expect(rows()).toEqual([{ state: "accepted" }, { state: "accepted" }]);
+          } else {
+            expect(delivered.length).toEqual(freshOnly ? 1 : 2);
+            if (freshOnly) expect(delivered[0]).toContain("[queued messages]");
+          }
+          const bodies = delivered.flatMap((body) => body.match(/held-original|held-second/g) ?? []);
+          expect(bodies).toEqual(
+            order === "fresh first" ? ["held-second", "held-original"] : ["held-original", "held-second"],
+          );
+          if (held) expect(claimed(held.epoch)).toEqual(ids);
+          checkAcks();
+          expect(dispatcher.streamingSessions.size).toBe(0);
+          expect(dispatcher.stashedMessages.size).toBe(0);
+          expect(dispatcher.startReservations.size).toBe(0);
+          expect(dispatcher["failedSuccessorTransfers"].size).toBe(0);
+        } finally {
+          initialPull.resolve();
+          resumedPull.resolve();
+          clearPauseFaults();
+          dispatcher.shutdownAll();
+        }
+      });
+    }
+  }
 
   for (const fault of ["claim", "insert"]) {
     it(`SEC-N13 host recovers through an active pause after ACK — ${fault}`, async () => {
@@ -8249,6 +8472,24 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         writeFileSync(testFile, await Bun.file(import.meta.path).text());
         return testFile;
       };
+      const steeringDir = mkdtempSync(join(import.meta.dir, "../../recovery-steering-"));
+      try {
+        const baseline = await historicalSuite(steeringDir, "068cbce2e38838beac6fb51d75d33a172c0eb008");
+        for (const filter of [
+          "SEC-N13 compatible inputs after ACK — restored first — paused",
+          "SEC-N13 compatible inputs after ACK — fresh first — paused",
+          "SEC-N13 compatible inputs after ACK — two restored — paused",
+          "SEC-N13 compatible inputs after ACK — two restored — healthy",
+          "SEC-N13 interrupt steering preserves pending receipts — first",
+          "SEC-N13 interrupt steering preserves pending receipts — second",
+        ]) {
+          const label = "068cbce-" + filter;
+          check(steeringDir, baseline, label, filter, "toEqual", false);
+          check(steeringDir, import.meta.path, label, filter, "", true);
+        }
+      } finally {
+        rmSync(steeringDir, { recursive: true, force: true });
+      }
       const ownerDir = mkdtempSync(join(import.meta.dir, "../../recovery-owner-"));
       try {
         const baseline = await historicalSuite(ownerDir, "90b1319c0e91392e18c52adfcfed2986b0b17f42");
@@ -8455,6 +8696,14 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
     const generation =
       'if (starting && !ownsWaitingDebounce(receipt, name)) throw new Error("Debounce target changed");';
     const cases = [
+      [
+        "steering-receipt",
+        "delivery-queue",
+        "(message.restartReceipt && !message.restartReceipt.committed) ||",
+        "",
+        "SEC-N13 compatible inputs after ACK — restored first — paused",
+        "toEqual",
+      ],
       [
         "queue-atomic",
         "session-dispatcher",

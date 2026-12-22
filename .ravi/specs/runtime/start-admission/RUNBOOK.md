@@ -49,6 +49,7 @@ After storage recovers, check that maintenance retries the transfer and the orig
 | `Expired restart input awaiting storage` | The expired input cannot run. Verify that healthy receipts settle separately on maintenance and that each sender receives at most one notice per check. |
 | `Start attempt requires reconciliation` | Check the referenced local reservation. The operator should not resubmit an input already accepted into paused work. |
 | `Credential reconciliation deferred` | The reservation update still fails. Verify that the attempt eventually closes with its original reason or a previously committed outcome. |
+| `Paused recovery awaiting storage` | Use `sessionRef` and `count` to track the failed batch. Restore writes and check the paused rows on release or maintenance. Shutdown retries the batch, but until commit it exists only in memory and can be lost on exit. The wake pointer does not cover this queue. |
 | `Accepted successors still awaiting storage` | Check the batch count and original session generation. Restore writes and confirm the waiting rows before stopping the process. |
 
 ### Paused transfers across a planned stop

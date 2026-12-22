@@ -431,6 +431,9 @@ function channelSteeringCompatibilityKey(message: RuntimeUserMessage): string | 
   const context = prompt?.context;
   const barrier = message.deliveryBarrier ?? DEFAULT_DELIVERY_BARRIER;
   if (
+    // A fold keeps only the newest envelope. Each pending restart receipt
+    // must survive until its own pause transfer or provider handoff.
+    (message.restartReceipt && !message.restartReceipt.committed) ||
     !backend ||
     !source ||
     !context ||

@@ -273,6 +273,11 @@ envelope, and the older channel bindings MUST reach a terminal interrupted
 state. An incompatible actor, channel, thread, authority, or barrier ends the
 run and retains FIFO ownership.
 
+An input with an uncommitted restart receipt MUST stay separate during
+interrupt selection and at normal turn completion. It cannot start or join
+a fold. The queue must retain its individual ID and envelope until a durable
+transfer or the adapter's first pull claims it.
+
 At normal turn completion the generator MUST also fold fresh, compatible
 human channel `after_tool` inputs that waited together, even when an earlier
 cross-surface event prevented an interrupt. Known internal background
