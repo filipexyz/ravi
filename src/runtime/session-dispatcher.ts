@@ -55,6 +55,7 @@ import {
   turnHasOpenApprovalRequest,
 } from "./delivery-queue.js";
 import {
+  recordReassignedInputs,
   scheduleWorkSuccessors,
   blockingPause,
   hasPausedWork,
@@ -1045,7 +1046,19 @@ export class RuntimeSessionDispatcher {
         liveOwner.agentId !== session.sessionAgentId ||
         (session.agentId !== session.sessionAgentId && executor?.id !== session.agentId)
       ) {
-        log.warn("Skipping reassigned restart handle", { count: session.pendingMessages.length });
+        // Recheck the persisted owner before any live authority enters the
+        // accumulator. The old turn cannot authorize a successor for this agent.
+        const successors =
+          session.currentTurnPendingIds?.length || session.turnActive
+            ? getPendingRuntimeTurnSuccessors(session)
+            : session.pendingMessages;
+        const recorded = recordReassignedInputs(
+          session.sessionKey,
+          liveOwner.createdAt,
+          session.sessionAgentId,
+          owedRestartAtoms(session.sessionKey, successors),
+        );
+        log.warn("Restart inputs require fresh admission after agent change", { count: successors.length, recorded });
         continue;
       }
       if (shouldSkipDaemonRestartTaskSessionSnapshot(sessionName, session)) {

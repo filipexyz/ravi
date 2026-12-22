@@ -82,6 +82,8 @@ A session MUST NOT be eligible when all of the following are true:
 
 The host MUST bind the session key, creation time and persisted agent at launch, separately from the actual executor. A missing agent in configuration can leave a session running on its default executor. If the persisted identity and that fallback are unchanged, the handle remains eligible. A missing binding, deleted owner or different generation MUST exclude the handle before aggregation. Record only the reason and queue count in the diagnostic. An agent change MUST NOT carry over the old turn, caller, context or authority. A recycled name MUST NOT inherit its source, caller, pending work or continuation. After a rename within the same generation, only independently bound, movable inputs may follow the original key. Only the handle registered under the current name may supply live turn metadata.
 
+A successor accepted under the preceding agent has no authorization to run under a replacement. On agent mismatch the host MUST retain each unattempted successor with the original key and generation as a local, non-executable record. Keep its pending ID, original persisted agent and request text without the runtime preamble. Never copy the old turn, context, authorization or reply target into the executable queue. A restart, repeated capture or pause release MUST NOT deliver this record. Execution requires fresh authorized admission. A generation match alone cannot authorize it.
+
 Before or during shutdown, Ravi SHOULD persist a best-effort runtime activity snapshot for live sessions. The snapshot SHOULD include:
 
 - session key and canonical session name.

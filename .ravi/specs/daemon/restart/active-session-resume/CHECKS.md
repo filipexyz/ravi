@@ -3,6 +3,7 @@
 ## Regression Scenarios
 
 - REV-N1 exercises a removed agent on the default executor and both missing launch fields. Verify a positive snapshot only for the fully bound fallback.
+- REV-N2 compares the live stash with capture after reassignment. Match the pending ID, keep only the unattempted successor, repeat the capture and drain the release queue. Expect one private record and zero deliveries. Exercise a folded queue with foreign, stale, unbound and attempted parts.
 - REV-N3 checks the saved retry flag after a rename with a foreign occupant and an idle peer under the same key. Neither may inherit it. Dropping one member of the scheduled cohort must prevent acknowledgment.
 - REV-N5 follows a pending-only restart through ordinary publication and dispatch without a pause. Expect exactly one delivery at the new name.
 - SEC-N25 in `src/runtime/credential-wait-dispatcher.test.ts` exercises deletion with abort delivered before deletion, after deletion or still pending. Reuse the name under a different key, recreate the same key with a later generation and change the agent in place. Expect neither the replacement nor the deleted owner to receive a snapshot.

@@ -85,3 +85,16 @@ For `Invalid pending restart transfer`, a JSON parse failure or a filesystem err
 Inspect a read-only copy locally. In `pending-restart-transfers/`, check each name matching `^[a-f0-9]{64}\.json$` for a readable regular file. Its UTF-8 contents must equal the compact JavaScript `JSON.stringify([epoch, key])` for two nonempty strings, with no trailing newline. The filename stem must equal the SHA-256 digest of those exact bytes. Temporary files are ignored. Report only the filename and failure class, keeping keys, payloads and database contents private.
 
 Compare the original epoch and session generation in `daemon_restart_session_snapshots`, its `claimedHeldInputs` metadata and the matching `work_pause_inputs` rows. Publication alone does not establish ownership. If the pointer or database cannot be verified, preserve both for operator recovery from a consistent backup. Do not delete, rename, rewrite or manually replay an unresolved transfer.
+
+### Agent changed while a request was queued
+
+When the log says `Restart inputs require fresh admission after agent change`, compare the number of successors with the number newly recorded. The latter excludes repeated receipts, attempted work and invalid targets. Count records on an authorized read-only copy without printing message bodies.
+
+```sql
+SELECT count(*) AS awaiting_fresh_admission
+FROM work_pause_inputs
+WHERE state = 'recorded' AND admitted = 0 AND pause_id IS NULL
+  AND json_extract(payload, '$.reason') = 'agent_changed'
+```
+
+These records have no automatic release. Preserve the original key, creation time and receipt for investigation. Verify the intended agent and ask the sender for fresh admission through the normal route. Never promote the row to waiting or forward a stored prompt, context or authorization.

@@ -437,6 +437,7 @@ A pause is a durable admission decision. A prompt asking a worker to stop, a goa
 - Preserve blocked inputs before acknowledging them. Keep outcomes, CI, reminders, reports, answers and already attempted work as local records, without replaying them as tasks. Keep unstarted work under its original authority. On release use a conditional claim and the normal dispatch lane. Only proven pre-handoff capacity refusal may release a claim. An uncertain handoff requires inspection.
 - Restart, update, recovery, retries and the passage of time MUST NOT lift the pause. Neither an orphan nor a restart snapshot may start a paused session.
 
+- During shutdown after an agent change, the host MUST isolate bound, unattempted successors as local records under their previous owner. The release sweep MUST ignore them. Only fresh admission can authorize another agent.
 - A held atom MUST leave the volatile queue once recorded. The transport receipt MUST identify the same input through asynchronous preparation, even after loss of the acknowledgement. Restart and MCP results remain records.
 - A failed stop MUST be retried only while the same pause is active. Expanding the scope MUST use the expansion time as its boundary.
 - A blocked source or capacity refusal MUST NOT prevent later eligible inputs from draining. Each released input gets one admission attempt per pass. Fresh requests exempt from the pause retain their ordinary retry policy.

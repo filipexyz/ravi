@@ -7316,15 +7316,63 @@ describe("recovery admission under contention", () => {
           expect(dispatcher.stashedMessages.get("main")?.map((m) => m.pendingId)).toContain(id);
           return;
         }
-        dispatcher.recordDaemonRestartSnapshot({ restartEpoch, reason: "test" });
-        expect(dbGetDaemonRestartSessionSnapshot(restartEpoch, SESSION_KEY)?.metadata?.live).not.toBeTrue();
-        const saved = dbGetDaemonRestartPendingMessages(restartEpoch, SESSION_KEY) as RuntimeUserMessage[];
-        expect(saved.map((m) => m.pendingId)).toEqual([id]);
+        const { drainReleasedWork } = await import("./work-pause.js");
+        for (let pass = 0; pass < 2; pass++) {
+          dispatcher.recordDaemonRestartSnapshot({ restartEpoch, reason: "test" });
+          expect(dbGetDaemonRestartSessionSnapshot(restartEpoch, SESSION_KEY)).toBeNull();
+          expect(dbGetDaemonRestartPendingMessages(restartEpoch, SESSION_KEY)).toEqual([]);
+        }
+        const released = mock(async () => {});
+        await drainReleasedWork(released);
+        expect(released).not.toHaveBeenCalled();
+        const rows = getDb()
+          .query(`SELECT session_key, session_created_at, state, admitted, payload
+          FROM work_pause_inputs`)
+          .all() as {
+          session_key: string;
+          session_created_at: number;
+          state: string;
+          admitted: number;
+          payload: string;
+        }[];
+        expect(rows.map((row) => ({ ...row, payload: JSON.parse(row.payload) }))).toEqual([
+          {
+            session_key: SESSION_KEY,
+            session_created_at: live.sessionCreatedAt,
+            state: "recorded",
+            admitted: 0,
+            payload: { reason: "agent_changed", originalAgentId: "main", pendingId: id, request: "queued" },
+          },
+        ]);
       } finally {
         await close();
       }
     });
   }
+
+  it("REV-N2 records only unattempted inputs of the same generation in a folded queue", async () => {
+    const { recordReassignedInputs } = await import("./work-pause.js");
+    const types = await import("./message-types.js");
+    const createdAt = getSession(SESSION_KEY)!.createdAt;
+    const bound = (prompt: string, sessionKey = SESSION_KEY, generation = createdAt) =>
+      createQueuedRuntimeUserMessage({ prompt, [types.recoveryTarget]: { sessionKey, createdAt: generation } });
+    const carrier = bound("composed");
+    carrier.foldedFrom = [
+      bound("owned"),
+      bound("foreign", "another"),
+      bound("stale", SESSION_KEY, createdAt - 1),
+      createQueuedRuntimeUserMessage({ prompt: "unbound" }),
+      { ...bound("sent"), clientMessageId: "sent" },
+      { ...bound("replay"), replay: true },
+      { ...bound("committed"), restartReceipt: { epoch: "before", key: SESSION_KEY, id: "spent", committed: true } },
+      bound("last"),
+    ];
+    expect(recordReassignedInputs(SESSION_KEY, createdAt, "main", [carrier])).toBe(2);
+    expect(recordReassignedInputs(SESSION_KEY, createdAt, "main", [carrier])).toBe(0);
+    expect(
+      getDb().query("SELECT json_extract(payload, '$.request') AS request FROM work_pause_inputs ORDER BY rowid").all(),
+    ).toEqual([{ request: "owned" }, { request: "last" }]);
+  });
 
   for (const peer of ["foreign", "idle"]) {
     it(`REV-N3 only the retry owner gets the saved flag — ${peer}`, async () => {
@@ -10012,6 +10060,14 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
     const generation =
       'if (starting && !ownsWaitingDebounce(receipt, name)) throw new Error("Debounce target changed");';
     const cases = [
+      [
+        "snapshot-reassigned-input",
+        "session-dispatcher",
+        "owedRestartAtoms(session.sessionKey, successors),",
+        "[],",
+        "REV-N2 preserves an unattempted successor across agent reassignment — snapshot",
+        "toEqual",
+      ],
       [
         "snapshot-persisted-agent",
         "session-launcher",

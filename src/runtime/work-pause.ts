@@ -247,6 +247,71 @@ export function workInputRecorded(receipt: string): boolean {
   return !!getDb().query("SELECT 1 FROM work_pause_inputs WHERE receipt=?").get(receipt);
 }
 
+/**
+ * A generation identifies a queue, never permission to send its old inputs
+ * to a different agent. Preserve the request as a private record, outside
+ * both restart publication and the release sweep. No runnable envelope,
+ * model preamble, previous authorization or reply target crosses the change.
+ */
+export function recordReassignedInputs(
+  key: string,
+  createdAt: number,
+  originalAgentId: string,
+  successors: readonly RuntimeUserMessage[],
+): number {
+  if (!successors.length) return 0;
+  const db = getDb();
+  return db
+    .transaction(() => {
+      const insert = db.query(`INSERT INTO work_pause_inputs
+      (receipt, session_key, session_created_at, payload, state, admitted)
+      VALUES (?, ?, ?, ?, 'recorded', 0) ON CONFLICT(receipt) DO NOTHING`);
+      let count = 0;
+      for (const carrier of successors) {
+        if (alreadyAttempted(carrier)) continue;
+        for (const atom of carrier.foldedFrom?.length ? carrier.foldedFrom : [carrier]) {
+          const { pendingId, launchPrompt: prompt } = atom;
+          const target = prompt?.[recoveryTarget];
+          if (
+            !pendingId ||
+            !prompt ||
+            target?.sessionKey !== key ||
+            target.createdAt !== createdAt ||
+            alreadyAttempted(atom)
+          )
+            continue;
+          const hint = prompt._sessionSurfaceHintText;
+          const request =
+            hint && prompt.prompt.startsWith(hint + "\n") ? prompt.prompt.slice(hint.length + 1) : prompt.prompt;
+          const receipt = prompt._workReceipt ?? "reassigned:" + JSON.stringify([key, createdAt, pendingId]);
+          count += insert.run(
+            receipt,
+            key,
+            createdAt,
+            JSON.stringify({
+              reason: "agent_changed",
+              originalAgentId,
+              pendingId,
+              request,
+            }),
+          ).changes;
+        }
+      }
+      return count;
+    })
+    .immediate();
+}
+
+function alreadyAttempted(atom: RuntimeUserMessage): boolean {
+  return (
+    stashedAttempted(atom) ||
+    !!atom.replay ||
+    !!atom.yieldedRequest ||
+    !!atom.restartReceipt?.attempted ||
+    !!atom.restartReceipt?.committed
+  );
+}
+
 // Keep the exact envelope locally, including its original authority. Never replay a notification as an instruction,
 // a restart prompt as new work, or an action already handed to a provider.
 export function holdPausedInput(
