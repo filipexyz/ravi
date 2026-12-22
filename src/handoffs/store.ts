@@ -186,7 +186,17 @@ export function acknowledgeHandoffsForChild(
 }
 
 /** Acknowledge one open handoff by id. Null when it does not exist or is no longer open. */
-export function acknowledgeHandoff(id: string, reason: string, now: number): Handoff | null {
+export function acknowledgeHandoff(
+  id: string,
+  reason: string,
+  now: number,
+  options: {
+    /** Checked inside the write, on the open wait read there; a throw closes nothing. */
+    guard?: (open: Handoff) => void;
+    /** Extra structured fields for the retired decision's history row (never shown as text). */
+    retirementDetail?: Record<string, string>;
+  } = {},
+): Handoff | null {
   return executeWrite(
     getDb(),
     (db) => {
@@ -194,12 +204,20 @@ export function acknowledgeHandoff(id: string, reason: string, now: number): Han
         | HandoffRow
         | undefined;
       if (!row) return null;
+      options.guard?.(fromRow(row));
       db.prepare(
         `UPDATE session_handoffs SET status = 'acknowledged', acknowledged_at = ?, ack_reason = ?, updated_at = ?
          WHERE id = ? AND status = 'open'`,
       ).run(now, reason, now, id);
       // An explicit acknowledgement without an answer retires the question so it stops blocking the thread.
-      if (row.decision_id) retireDecisionForWait(row.decision_id, `wait acknowledged: ${reason}`, now, "acknowledged");
+      if (row.decision_id)
+        retireDecisionForWait(
+          row.decision_id,
+          `wait acknowledged: ${reason}`,
+          now,
+          "acknowledged",
+          options.retirementDetail,
+        );
       return { ...fromRow(row), status: "acknowledged" as const, acknowledgedAt: now, ackReason: reason };
     },
     { label: "handoff-ack" },

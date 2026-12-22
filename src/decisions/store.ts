@@ -466,6 +466,7 @@ export function retireDecisionForWait(
   reason: string,
   now = Date.now(),
   retirement: WaitRetirement = "closed",
+  detail?: Record<string, string>,
 ): boolean {
   return decisionWrite((db) => {
     const current = getDecision(decisionId);
@@ -482,7 +483,7 @@ export function retireDecisionForWait(
       decisionId,
     );
     const retired = getDecision(decisionId)!;
-    appendHistory(retired, "superseded", reason, { ...retired, retirement });
+    appendHistory(retired, "superseded", reason, { ...retired, retirement, ...(detail ? { detail } : {}) });
     return true;
   });
 }

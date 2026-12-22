@@ -118817,6 +118817,10 @@ class RaviSchemas {
     "reason": {
       "description": "What the parent did (for example: review dispatched)",
       "type": "string"
+    },
+    "redundantWith": {
+      "description": "Close a decision wait whose question another decision of the same thread already carries (open or answered). Nothing is answered and nothing reaches the thread; the reason recorded is fixed",
+      "type": "string"
     }
   },
   "required": [

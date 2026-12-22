@@ -147,7 +147,12 @@ import {
   splitDecisionOptions,
   type DecisionChoice,
 } from "../../decisions/question.js";
-import { askDecisionForSettledWait } from "../../decisions/service.js";
+import {
+  askDecisionForSettledWait,
+  assertRedundantDecisionWait,
+  resolveDecisionWaitRef,
+} from "../../decisions/service.js";
+import { DecisionError } from "../../decisions/model.js";
 import { retireDecisionIfWaitFails } from "../../decisions/store.js";
 import { redactText } from "../../session-trace/session-trace-db.js";
 import { CliExpectedError } from "../expected-error.js";
@@ -9825,6 +9830,8 @@ export class SessionCommands {
       return this.reportAutomationRun(childRun, decodeLiteralLineBreaks(message), asJson);
     }
     assertSlackThreadChildSession("thread.report", session);
+    // A ref that names a decision is checked before anything is published: a refused wait sends no report.
+    if (awaitingKind === "decision") asCliError(() => resolveDecisionWaitRef(session.sessionKey, ref));
     let result: Awaited<ReturnType<typeof reportSlackThreadProgress>>;
     let handoff: Awaited<ReturnType<typeof declareHandoff>> | null = null;
     let reportText = decodeLiteralLineBreaks(message);
@@ -10501,9 +10508,23 @@ export class SessionCommands {
     reason?: string,
     @Option({ flags: "--json", description: "Print raw JSON result" })
     asJson?: boolean,
+    @Option({
+      flags: "--redundant-with <decision>",
+      description:
+        "Close a decision wait whose question another decision of the same thread already carries (open or answered). Nothing is answered and nothing reaches the thread; the reason recorded is fixed",
+    })
+    redundantWith?: string,
   ) {
     const id = handoffId.trim();
     if (!id) throw new CliExpectedError("Handoff id is required", "USAGE_ERROR", 2);
+    if (redundantWith !== undefined && reason !== undefined)
+      throw new CliExpectedError(
+        "--redundant-with records a fixed reason; do not pass --reason with it",
+        "USAGE_ERROR",
+        2,
+      );
+    if (redundantWith !== undefined && !redundantWith.trim())
+      throw new CliExpectedError("--redundant-with needs a decision id", "USAGE_ERROR", 2);
     const { getHandoff } = await import("../../handoffs/store.js");
     const existing = getHandoff(id);
     const scopeCtx = getScopeContext();
@@ -10525,7 +10546,22 @@ export class SessionCommands {
         1,
       );
     }
-    const acked = await acknowledgeHandoffById(id, reason?.trim() || "acknowledged by parent");
+    const other = redundantWith?.trim();
+    const acked = await asCliErrorAsync(() =>
+      acknowledgeHandoffById(
+        id,
+        other ? `redundant with ${other}` : reason?.trim() || "acknowledged by parent",
+        Date.now(),
+        other
+          ? {
+              guard: (open) => {
+                assertRedundantDecisionWait(open, other);
+              },
+              retirementDetail: { redundantWith: other },
+            }
+          : {},
+      ),
+    );
     const payload = {
       id,
       changed: acked !== null,
@@ -11525,4 +11561,25 @@ function extractCodexTranscriptMessages(raw: string): NormalizedTranscriptMessag
   }
 
   return messages;
+}
+
+/** A decisions refusal keeps its code, exit code and suggested action through the sessions commands. */
+function asCliError<T>(fn: () => T): T {
+  try {
+    return fn();
+  } catch (error) {
+    if (error instanceof DecisionError)
+      throw new CliExpectedError(error.message, error.code, error.exitCode, error.suggestedAction);
+    throw error;
+  }
+}
+
+async function asCliErrorAsync<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (error) {
+    if (error instanceof DecisionError)
+      throw new CliExpectedError(error.message, error.code, error.exitCode, error.suggestedAction);
+    throw error;
+  }
 }

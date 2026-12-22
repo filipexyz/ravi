@@ -58,8 +58,13 @@ export async function acknowledgeChildHandoffs(
   return acked;
 }
 
-export async function acknowledgeHandoffById(id: string, reason: string, now = Date.now()) {
-  const acked = acknowledgeHandoff(id, reason, now);
+export async function acknowledgeHandoffById(
+  id: string,
+  reason: string,
+  now = Date.now(),
+  options: Parameters<typeof acknowledgeHandoff>[3] = {},
+) {
+  const acked = acknowledgeHandoff(id, reason, now, options);
   if (acked) await publishHandoffEvent("acknowledged", acked, now);
   return acked;
 }

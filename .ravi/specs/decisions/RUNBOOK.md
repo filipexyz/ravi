@@ -67,3 +67,16 @@ For rollback keep dispatch paused until both the outbox and already published jo
 ## Optional Slack DM upgrades
 
 A capacity warning reports 200 occupied reservations for one account and connection instance. Closure still runs. Restore access to the state directory and router, then allow reconciliation to drain confirmed edits and reclaim empty slots. Preserve verification records while a delayed update is possible. Do not delete pending entries to free space. Unconfirmed reservations can persist indefinitely, including after a crash between issuance and sending. A memory-only confirmation is lost on restart. If a scope remains full, investigate missing edit events and unresolved requests before any manual cleanup. A confirmation can rearm a transiently exhausted close once. A closed editing window remains terminal.
+
+## Two open decisions for the same question on one thread
+
+Seen 22/12 (Console #220): the parent asked on the thread, then the thread waited with `--ref <that decision id>` and a second decision opened, keyed by the first id. Since the fix the report is refused (`DECISION_ALREADY_OPEN`) and the thread just reports without `--awaiting decision`. For pairs that already exist:
+
+```bash
+ravi decisions list --thread <child-session> --all --json   # both ids, their keys, statuses and askers
+ravi sessions handoffs --json                               # the open wait whose decisionId is the duplicate
+# From the parent session only. Retires the duplicate with no answer; sends nothing to the thread.
+ravi sessions handoff-ack <wait-id> --redundant-with <decision-that-stays> --json
+```
+
+Do this only when you can say both ask the same thing; the runtime checks that they belong to the same thread, not what they mean. Do not answer one decision with the other's answer or card (`DECISION_SOURCE_NOT_OWNER` is correct there), and do not infer the pair from a key that looks like an id. A decision the parent asked with no owner (`unassigned`) stays as it is: who owns it is not changed by this.

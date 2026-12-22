@@ -962,6 +962,94 @@ export function decisionKeyForWait(ref: string | null | undefined): string {
   return slug || "default";
 }
 
+/** The exact shape of a decision id: the key a `--ref` turns into when it names a decision. */
+const DECISION_ID_KEY = /^dec_[0-9a-f]{32}$/;
+
+/**
+ * What the `--ref` of a decision wait records. A ref whose key is not a decision id is a plain key, as before.
+ * A ref whose key IS a decision id names that decision explicitly (never inferred from text): it never opens a
+ * second decision keyed by another decision's id (Console #220, 22/12: the parent asked `dec_c36bc…` on the
+ * thread, the thread waited with `--ref dec_c36bc…` and opened `dec_97707…` with that id as key).
+ *
+ * - An open decision of this same thread that one of this thread's own waits recorded: the wait asks it again,
+ *   with its key, so the same decision is updated (and kept) instead of duplicated.
+ * - An open decision of this thread asked another way (`decisions ask` from the parent): refused with
+ *   `DECISION_ALREADY_OPEN`. Its answer already reaches this thread and it already holds the thread open; a wait
+ *   on it would let this thread's later reports retire a question this thread did not ask.
+ * - Anything else (answered, retired, another thread's, missing): refused with `DECISION_REF_NOT_OPEN`, one text
+ *   for all, so the refusal does not tell whether a decision of another thread exists.
+ */
+export function resolveDecisionWaitRef(
+  childSessionKey: string,
+  ref: string | null | undefined,
+  origin: DecisionOrigin = resolveDecisionOrigin(undefined, childSessionKey),
+): { key: string; decisionId: string | null } {
+  const key = decisionKeyForWait(ref);
+  if (!DECISION_ID_KEY.test(key)) return { key, decisionId: null };
+  const named = getDecision(key);
+  if (named && named.origin.type === origin.type && named.origin.id === origin.id && named.status === "open") {
+    const ownWait = getDb()
+      .query("SELECT 1 FROM session_handoffs WHERE decision_id = ? AND child_session_key = ? LIMIT 1")
+      .get(named.id, childSessionKey);
+    if (ownWait) return { key: named.key, decisionId: named.id };
+    throw new DecisionError(
+      "DECISION_ALREADY_OPEN",
+      `Decision ${named.id} is already open on this thread and its answer comes back here; a wait does not ask it again.`,
+      {
+        exitCode: 2,
+        suggestedAction:
+          "Report without --awaiting decision (the open decision keeps the thread open), or use a --ref that is not a decision id to ask a different question.",
+      },
+    );
+  }
+  throw new DecisionError(
+    "DECISION_REF_NOT_OPEN",
+    `--ref names ${key}, which is not an open decision of this thread.`,
+    {
+      exitCode: 2,
+      suggestedAction:
+        "Read the decision with ravi decisions show, or use a --ref that is not a decision id to ask a new question.",
+    },
+  );
+}
+
+/**
+ * `handoff-ack <wait> --redundant-with <decision>`: the parent closes a decision wait whose question another
+ * decision of the SAME thread already carries. The runtime proves only the structure (both are decisions of this
+ * thread, the wait's is still open, the other is open or answered); that they ask the same thing is the parent's
+ * claim, recorded as such. Nothing is answered and nothing is sent to the thread: the wait's decision is retired
+ * (`acknowledged`) with the fixed reason `redundant with <id>`, and the other decision is untouched. Runs inside the
+ * write that closes the wait.
+ */
+export function assertRedundantDecisionWait(
+  wait: { kind: string; decisionId: string | null },
+  otherId: string,
+): { waitDecisionId: string; otherDecisionId: string } {
+  const other = otherId.trim();
+  const invalid = () =>
+    new DecisionError(
+      "DECISION_REDUNDANT_REF_INVALID",
+      "--redundant-with must name another open or answered decision of the same thread as this decision wait.",
+      {
+        exitCode: 2,
+        suggestedAction: "List the thread's decisions with ravi decisions list --thread <session> --all.",
+      },
+    );
+  if (wait.kind !== "decision" || !wait.decisionId) throw invalid();
+  const own = getDecision(wait.decisionId);
+  if (!own || own.status !== "open") throw invalid();
+  if (!DECISION_ID_KEY.test(other) || other === own.id) throw invalid();
+  const named = getDecision(other);
+  if (
+    !named ||
+    named.origin.type !== own.origin.type ||
+    named.origin.id !== own.origin.id ||
+    (named.status !== "open" && named.status !== "answered")
+  )
+    throw invalid();
+  return { waitDecisionId: own.id, otherDecisionId: named.id };
+}
+
 /**
  * `sessions report --awaiting decision` from a thread: record the question as a decision of that thread, owned
  * by the installation's owner (the single `permission-owner` contact) when there is exactly one. Asked again
@@ -974,11 +1062,14 @@ export async function askDecisionForWait(
   deps: { ownerContactIds?: () => string[]; choice?: DecisionChoice | null } = {},
 ): Promise<Decision> {
   const origin = resolveDecisionOrigin(undefined, childSessionKey);
+  // Checked again here, at the write: a decision answered or asked between the report's check and this call is
+  // refused, and the report keeps its wait without a decision (`decisionError`).
+  const { key } = resolveDecisionWaitRef(childSessionKey, ref, origin);
   const owners = [...new Set((deps.ownerContactIds ?? defaultOwnerContactIds)())];
   const owner =
     owners.length === 1 ? { ownerType: "human" as const, ownerId: owners[0]! } : { ownerType: "unassigned" as const };
   const { decision } = await askDecision(origin, {
-    key: decisionKeyForWait(ref),
+    key,
     ask: question,
     choice: ownerConfirmsEveryOption(deps.choice ?? null),
     blocks: true,
