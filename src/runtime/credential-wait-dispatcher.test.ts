@@ -3942,7 +3942,15 @@ async function deliveredText(
   }: Pick<launcher.StartRuntimeSessionOptions, "sessionName" | "prompt" | "stashedMessages" | "beforeStashPull">,
   sessionKey = SESSION_KEY,
 ) {
-  const session: RuntimeHostStreamingSession = {
+  const session = generatorSession(
+    sessionKey,
+    prompt._resumeStashedMessages ? [] : [createQueuedRuntimeUserMessage(prompt)],
+  );
+  return drainGenerator(sessionName, session, stashedMessages, beforeStashPull);
+}
+
+function generatorSession(sessionKey: string, pendingMessages: RuntimeUserMessage[]): RuntimeHostStreamingSession {
+  return {
     sessionKey,
     agentId: "main",
     queryHandle: { provider: "codex", events: (async function* () {})(), interrupt: async () => {} },
@@ -3950,7 +3958,7 @@ async function deliveredText(
     abortController: new AbortController(),
     pushMessage: null,
     pendingWake: false,
-    pendingMessages: prompt._resumeStashedMessages ? [] : [createQueuedRuntimeUserMessage(prompt)],
+    pendingMessages,
     currentModel: "fixture",
     toolRunning: false,
     lastActivity: Date.now(),
@@ -3962,6 +3970,14 @@ async function deliveredText(
     currentToolSafety: null,
     pendingAbort: false,
   };
+}
+
+async function drainGenerator(
+  sessionName: string,
+  session: RuntimeHostStreamingSession,
+  stashedMessages: launcher.StartRuntimeSessionOptions["stashedMessages"],
+  beforeStashPull?: () => void,
+) {
   let left = session.pendingMessages.length + (stashedMessages.get(sessionName)?.length ?? 0);
   const generator = createRuntimeMessageGenerator({
     sessionName,
@@ -7895,6 +7911,105 @@ describe("recovery admission under contention", () => {
         dispatcher.shutdownAll();
       }
     });
+  }
+
+  for (const path of ["timer", "arrival", "first-pull", "live", "rename", "alone"] as const) {
+    for (const closed of [false, true]) {
+      it(`B6 credential wake at generator — ${path} — ${closed ? "closed" : "open"}`, async () => {
+        const { runThreadMutation } = await import("../threads/schema-fence.js");
+        const { boundTaskPublisher, readNativeWake, reconcileNativeWakes } = await import(
+          "./background-task-target.js"
+        );
+        const credential = exhaustedClaudeCredential();
+        const dispatcher = dispatcherForRecovery({
+          getConfigModel: () => "sonnet",
+          runtimeCredentialRecheckMs: 3_600_000,
+        });
+        const intake = liveIntake(dispatcher);
+        const parent = getOrCreateSession(SESSION_KEY, "main", stateDir!, { name: "main" });
+        const child = getOrCreateSession("b6-child", "main", stateDir!, { name: "b6-child" });
+        const close = () =>
+          runThreadMutation(getDb(), "UPDATE slack_thread_lifecycle SET status='closed' WHERE request_id='b6'");
+        const send = mock(async (_name: string, _wire: Record<string, unknown>) => {});
+        const hold = async (owner: typeof parent, text: string) => {
+          await boundTaskPublisher(
+            owner,
+            owner.name!,
+            send,
+          )("main", {
+            prompt: text,
+            deliveryBarrier: "after_response",
+            deliveryBarrierSource: "default",
+            _backgroundTask: {
+              kind: owner === parent ? "native_task_finished" : "native_task_overdue",
+              taskIds: [text],
+              instanceId: text,
+            },
+          });
+          const id = String(send.mock.calls.at(-1)![1]._nativeWakeId);
+          await intake.send(readNativeWake(id)!.prompt);
+          expect(readNativeWake(id)).toBeUndefined();
+          expect(dispatcher.credentialWaiter.has("main")).toBeTrue();
+        };
+        try {
+          runThreadMutation(
+            getDb(),
+            `INSERT INTO slack_thread_lifecycle (request_id, source, status, parent_session_key, parent_session_name,
+              account_id, instance_id, platform_chat_id, initial_prompt, child_session_key, child_session_name, created_at, updated_at)
+              VALUES ('b6','action','open',?,'main','test','test','D1','test',?,'b6-child',?,?)`,
+            SESSION_KEY,
+            child.sessionKey,
+            Date.now(),
+            Date.now(),
+          );
+          await hold(child, "deadline-b6");
+          if (path !== "alone") await hold(parent, "result-b6");
+          if (path === "live" || path === "timer") await intake.send({ prompt: "fresh-b6", source: SOURCE });
+          expect(dispatcher.stashedMessages.get("main")?.length).toBe(
+            path === "alone" ? 1 : path === "live" || path === "timer" ? 3 : 2,
+          );
+          if (closed && path !== "first-pull" && path !== "live") close();
+          if (path === "rename") changeOwner("vacant");
+          const name = path === "rename" ? "moved" : "main";
+          resetRuntimeCredentialHealth(credential);
+          const seen: string[] = [];
+          const capture = (text: string) => seen.push(...(text.match(/deadline-b6|result-b6|fresh-b6/g) ?? []));
+          const launch = spyOn(launcher, "startRuntimeSession").mockImplementation(async (options) => {
+            if (closed && path === "first-pull") close();
+            expect(options.sessionName).toBe(name);
+            capture(await deliveredText(options));
+          });
+          if (path === "live") {
+            const live = generatorSession(SESSION_KEY, []);
+            dispatcher.streamingSessions.set(name, live);
+            // The timer has pruned the stash, but the live consumer has not taken it yet.
+            const check = dispatcher.credentialWaiter.check(name);
+            if (closed) close();
+            expect(await check).toBe("released");
+            capture(await drainGenerator(name, live, dispatcher.stashedMessages));
+            dispatcher.streamingSessions.delete(name);
+          } else if (path === "timer" || path === "alone") {
+            await dispatcher.credentialWaiter.check(name);
+          } else {
+            await intake.send({ prompt: "fresh-b6", source: SOURCE }, name);
+          }
+          expect(dispatcher.stashedMessages.size).toBe(0);
+          expect(await dispatcher.credentialWaiter.check(name)).toBe("released");
+          expect(dispatcher.credentialWaiter.size).toBe(0);
+          expect(launch).toHaveBeenCalledTimes(path === "live" || (closed && path === "alone") ? 0 : 1);
+          expect(seen).toEqual([
+            ...(closed ? [] : ["deadline-b6"]),
+            ...(path === "alone" ? [] : ["result-b6", "fresh-b6"]),
+          ]);
+          const republish = mock(async () => {});
+          await reconcileNativeWakes(republish, Date.now() + 20 * 60_000);
+          expect(republish).not.toHaveBeenCalled();
+        } finally {
+          dispatcher.streamingSessions.clear();
+          dispatcher.shutdownAll();
+        }
+      });
+    }
   }
 
   for (const offset of [-1, 0, 1]) {

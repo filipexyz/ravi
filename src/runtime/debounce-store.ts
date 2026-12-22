@@ -1,7 +1,7 @@
 import { getDb } from "../router/router-db.js";
 import { ensureLocalInboxSchema } from "../inbox/local-db.js";
 import { RecoveryTargetChanged } from "./start-admission.js";
-import { recoveryTarget, validateNativeWake, type RuntimeLaunchPrompt } from "./message-types.js";
+import { recoveryTarget, resolveNativeWake, type RuntimeLaunchPrompt } from "./message-types.js";
 
 // A timer can outlive SESSION_PROMPTS. Keep the receipt separate from
 // work_pause_inputs so the release sweep cannot race the live timer.
@@ -43,7 +43,8 @@ export function stageDebounce(sessionKey: string, receipt: string, prompt: Runti
 
 // Only before handoff. After a provider accepts input, a rename must never cause replay.
 export function assertRecoveryTarget(prompt: RuntimeLaunchPrompt, name: string, liveKey?: string): void {
-  prompt[validateNativeWake]?.(name);
+  const resolve = prompt[resolveNativeWake];
+  if (resolve && resolve() !== name) throw new RecoveryTargetChanged();
   const target = prompt[recoveryTarget];
   if (!target) return;
   if (

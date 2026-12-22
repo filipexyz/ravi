@@ -77,7 +77,7 @@ import { logger } from "../utils/logger.js";
 import {
   bootstrapBinding,
   recoveryTarget,
-  validateNativeWake,
+  resolveNativeWake,
   heldNoteId,
   isThreadAttentionPrompt,
   isBoundToSessionName,
@@ -99,16 +99,21 @@ const START_CAPACITY_RETRY_DELAYS_MS = [1_000, 5_000] as const;
 function nativeWakeGuard(id: string, key: string, manualItem?: string) {
   let admitted = false;
   const binding = readNativeWake(id)?.binding;
-  const check = (name: string) => {
+  // A different name can still belong to the original owner. Only an
+  // absent destination retires a credential-held input.
+  const resolve = () => {
     const destination = admitted && binding ? admittedWakeDestination(binding) : readNativeWake(id)?.name;
-    if (destination !== name) throw new RecoveryTargetChanged();
-    if (manualItem && !manualNativeWakeValid(manualItem, key)) {
+    if (destination && manualItem && !manualNativeWakeValid(manualItem, key)) {
       acceptNativeWake(id);
-      throw new RecoveryTargetChanged();
+      return undefined;
     }
+    return destination;
   };
   return {
-    check,
+    resolve,
+    check(name: string) {
+      if (resolve() !== name) throw new RecoveryTargetChanged();
+    },
     accept() {
       admitted = true;
       acceptNativeWake(id);
@@ -514,7 +519,7 @@ export class RuntimePromptSubscription {
             ...(notes.commands?.length ? { commands: [...(accepted.commands ?? []), ...notes.commands] } : {}),
           };
         }
-        await run({ ...accepted, [validateNativeWake]: guard.check });
+        await run({ ...accepted, [resolveNativeWake]: guard.resolve });
       });
       guard.accept();
       return outcome;
@@ -1209,7 +1214,7 @@ export class RuntimePromptSubscription {
       };
       await this.admitAndRun(sessionName, prompt, (accepted) => {
         if (binding) accepted = { ...accepted, [recoveryTarget]: binding };
-        if (guard) accepted = { ...accepted, [validateNativeWake]: guard.check };
+        if (guard) accepted = { ...accepted, [resolveNativeWake]: guard.resolve };
         return this.handlePromptWithCapacityRetry(sessionName, accepted, presence, key, () => {
           if (prompt._backgroundTask && nativeWakeDestination(prompt) !== sessionName)
             throw new RecoveryTargetChanged();

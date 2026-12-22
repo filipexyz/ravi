@@ -41,6 +41,7 @@ import {
   boundNotes,
   heldNoteId,
   recoveryTarget,
+  resolveNativeWake,
   type BootstrapInput,
   CancelledBootstrapInput,
   retainedSupplement,
@@ -467,7 +468,12 @@ export class RuntimeSessionDispatcher {
           await this.restartStashedSession(sessionName, "runtime_credential_available");
           return "started";
         } catch (error) {
-          if (error instanceof RecoveryTargetChanged) return "target_changed";
+          if (error instanceof RecoveryTargetChanged) {
+            // Preparation may have outlived the last valid wake. Do not
+            // rearm an empty wait. A rename still has work to reconcile.
+            this.expireBeforeTransfer(sessionName);
+            return this.stashedMessages.has(sessionName) ? "target_changed" : "started";
+          }
           if (error instanceof ReviewResumeDeferred) return "review_deferred";
           if (error instanceof RuntimeStartCapacityError) return "capacity_full";
           throw error;
@@ -565,6 +571,23 @@ export class RuntimeSessionDispatcher {
     }
   }
 
+  // The restart envelope may describe a sibling. Resolve each held notice
+  // independently, even when the parent session itself has not changed.
+  private invalidHeldWake(name: string, message: RuntimeUserMessage): boolean {
+    const prompt = message.launchPrompt;
+    const resolve = prompt?.[resolveNativeWake];
+    if (!resolve || message.credentialDeadline === undefined || resolve()) return false;
+    recordRuntimeTraceEvent({
+      sessionKey: prompt[recoveryTarget]?.sessionKey ?? sessionKeyForWork(name),
+      sessionName: name,
+      eventGroup: "dispatch",
+      eventType: "dispatch.bound_input_dropped",
+      status: "cancelled",
+      payloadJson: { pendingId: message.pendingId, reason: "native_wake_invalidated" },
+    });
+    return true;
+  }
+
   private readyForTransfer(
     name: string,
     messages: RuntimeUserMessage[],
@@ -574,16 +597,18 @@ export class RuntimeSessionDispatcher {
     // The name may have changed owners after reconciliation while the
     // provider prepared its first pull. A pause belongs to the input owner.
     const pauses = new Map<string, boolean>();
+    const invalid = new Set(messages.filter((m) => this.invalidHeldWake(name, m)));
     const expired = messages.filter((m) => {
+      if (invalid.has(m)) return false;
       if (m.credentialDeadline === undefined || m.credentialDeadline > now) return false;
       const owner = m.launchPrompt?.[recoveryTarget] ?? m.restartTarget;
       const key = owner?.sessionKey ?? sessionKeyForWork(name);
       if (!pauses.has(key)) pauses.set(key, isWorkPaused(key));
       return !pauses.get(key);
     });
-    if (!expired.length) return messages;
-    const removed = new Set(expired);
-    this.settleExpiry({ name, expired, notifiedChats: notifiedChats ?? new Set() });
+    if (!expired.length && !invalid.size) return messages;
+    if (expired.length) this.settleExpiry({ name, expired, notifiedChats: notifiedChats ?? new Set() });
+    const removed = new Set([...invalid, ...expired]);
     return messages.filter((m) => !removed.has(m));
   }
 
@@ -822,6 +847,10 @@ export class RuntimeSessionDispatcher {
     const expired: RuntimeUserMessage[] = [];
     for (const message of held) {
       if (!credentialHold && !reviews.has(message)) continue;
+      if (this.invalidHeldWake(sessionName, message)) {
+        removed.add(message);
+        continue;
+      }
       if (paused || removed.has(message) || (message.queuedAt ?? input?.holdSince ?? Infinity) > cutoff) continue;
       removed.add(message);
       expired.push(message);
