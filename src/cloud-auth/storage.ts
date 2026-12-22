@@ -21,6 +21,8 @@ import {
   CLOUD_AUTH_BACKEND_ENV,
   getCloudUserCredentialsPath,
   selectCloudAuthBackend,
+  HELPER_REGISTRATION_FILE,
+  helperRegistrationEnded,
   withBackendHelperLock,
   writeUserOnlyFile,
   type CloudAuthBackendDeps,
@@ -247,60 +249,15 @@ function breakStoreLock(lockDir: string, observedNonce: string | null): boolean 
   }
 }
 
-/** Test knob: "unavailable" makes the question "who holds this file open" unanswerable, as on a machine with no way to ask. */
-export const HELPER_PROBE_ENV = "RAVI_CLOUD_AUTH_HOLDER_PROBE";
-
 /**
- * The processes that hold this file open, or null when that cannot be told here. A secret-store helper is started with the
- * registration file of its lock open (its descriptor 3), so this is exactly the helpers of that lock: a process that only
- * has a pid that was theirs is not in it, and nothing about time or names is compared.
+ * Waits out the secret-store helpers that a dead holder's lock left running (a write waiting on a prompt would store its
+ * payload later, over a login written since), for every lock that was broken. Nobody is signalled: the kernel is asked
+ * whether any process still has the helper's registration pipe open, and the lock goes to the caller only when none does
+ * (a proof). If one does, or the question has no clear answer, the lock is given back (false) and the writer waits, then
+ * fails with the retryable error; the helper's late answer then lands on the login its holder meant to store, with nothing
+ * newer written over it.
  */
-function processesHolding(file: string, env: NodeJS.ProcessEnv): number[] | null {
-  if (env[HELPER_PROBE_ENV] === "unavailable") return null;
-  let target: string;
-  try {
-    const info = statSync(file);
-    target = `${info.dev}:${info.ino}`;
-  } catch {
-    // no-cause: there is no registration file: no helper was ever started under that lock.
-    return [];
-  }
-  if (existsSync("/proc/self/fd")) {
-    const holders: number[] = [];
-    for (const entry of readdirSync("/proc")) {
-      const pid = Number(entry);
-      if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid) continue;
-      try {
-        for (const fd of readdirSync(`/proc/${pid}/fd`)) {
-          const info = statSync(`/proc/${pid}/fd/${fd}`);
-          if (`${info.dev}:${info.ino}` === target) {
-            holders.push(pid);
-            break;
-          }
-        }
-      } catch {
-        // no-cause: a process we may not look into (or one that just ended) is not a helper of ours.
-      }
-    }
-    return holders;
-  }
-  const result = spawnSync("lsof", ["-t", "--", file], { encoding: "utf8", timeout: 3_000, env: process.env });
-  // lsof exits 1 with no output when nothing holds the file; anything else that is not a clean answer is "cannot tell".
-  if (result.error || (result.status !== 0 && result.status !== 1)) return null;
-  return result.stdout
-    .split(/\s+/)
-    .map(Number)
-    .filter((pid) => Number.isInteger(pid) && pid > 1 && pid !== process.pid);
-}
-
-/**
- * Ends the secret-store helpers that a dead holder's lock left running (a write waiting on a prompt would store its payload
- * later, over a login written since), for every lock that was broken. Done by whoever now holds the lock, before it returns
- * it to its caller. Only the processes that hold the registration file of such a lock are signalled; when who holds it
- * cannot be told, or an end cannot be confirmed, nothing is signalled that is not proven and the lock is not handed on
- * (returns false).
- */
-function settleBrokenHolders(authDir: string, env: NodeJS.ProcessEnv): boolean {
+function settleBrokenHolders(authDir: string): boolean {
   let names: string[];
   try {
     names = readdirSync(authDir).filter((name) => name.startsWith(`${STORE_WRITE_LOCK}.dead.`));
@@ -309,24 +266,8 @@ function settleBrokenHolders(authDir: string, env: NodeJS.ProcessEnv): boolean {
     return true;
   }
   for (const name of names) {
-    const registration = join(authDir, name, "helper");
-    if (!existsSync(registration)) continue;
-    const holders = processesHolding(registration, env);
-    if (holders === null) return false;
-    for (const pid of holders) {
-      try {
-        process.kill(pid, "SIGKILL");
-      } catch {
-        // no-cause: it ended on its own between the lookup and the signal; the confirmation below decides.
-      }
-    }
-    const until = Date.now() + 2_000;
-    let remaining = holders;
-    while (remaining.length > 0 && Date.now() < until) {
-      sleepSync(20);
-      remaining = remaining.filter((pid) => processIsAlive(pid));
-    }
-    if (remaining.length > 0) return false;
+    const registration = join(authDir, name, HELPER_REGISTRATION_FILE);
+    if (helperRegistrationEnded(registration) !== true) return false;
     rmSync(registration, { force: true });
   }
   return true;
@@ -444,7 +385,7 @@ export function acquireStoreWriteLock(env: NodeJS.ProcessEnv): StoreWriteLock | 
     // A holder that died may have left a secret-store helper behind: it is ended, and confirmed gone, while this lock is
     // held and before it goes to the caller (nobody writes a newer login for a helper's late answer to land on). If that
     // cannot be proven the lock is given back and the wait goes on to the deadline.
-    if (!settleBrokenHolders(authDir, env)) {
+    if (!settleBrokenHolders(authDir)) {
       lock.release();
       if (Date.now() >= deadline) return null;
       sleepSync(50);
