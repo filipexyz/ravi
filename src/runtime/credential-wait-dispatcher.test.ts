@@ -12090,7 +12090,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       [
         "broker-release",
         "prompt-subscription",
-        "[recoveryTarget]: { sessionKey, createdAt },",
+        "[recoveryTarget]: {\n              sessionKey,\n              createdAt,\n              ...(prompt._workOriginal?.agentId ? { agentId: prompt._workOriginal.agentId } : {}),\n            },",
         "",
         "through broker planning — release",
         "toHaveBeenCalled",
