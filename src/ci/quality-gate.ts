@@ -400,6 +400,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/runtime/codex-control-env.test.ts",
     // Shutdown failure propagation and scoped drain evidence.
     "src/runtime/shutdown.test.ts",
+    // Disk guard classification of heavy commands, including the supervised test command.
+    "src/runtime/disk-guard.test.ts",
     // Restart-reason path follows the state dir; a first boot sends no restart notice.
     "src/runtime/restart-reason.test.ts",
     // Reset refusal must still settle its captured logical request under ownership fences.

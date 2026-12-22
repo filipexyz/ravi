@@ -58,7 +58,12 @@ import {
 import { DEFAULT_CRON_SHELL_TIMEOUT_MS } from "../../cron/shell-executor.js";
 import { cronOwnershipError, cronOwnershipStatus } from "../../cron/ownership.js";
 import { filterItemsByCanonicalTag } from "../../tags/helpers.js";
-import { buildCronShowOutput, type CronRoutingResolution, type CronRoutingSource } from "../cron-show-output.js";
+import {
+  buildCronShowOutput,
+  formatCronDelivery,
+  type CronRoutingResolution,
+  type CronRoutingSource,
+} from "../cron-show-output.js";
 import { resolveCronTarget, type CronTargetResolution } from "../../cron/target-resolver.js";
 import {
   CRON_OPERATOR_OWNER,
@@ -688,6 +693,12 @@ export class CronCommands {
             : "-";
 
         console.log(`  ${id}  ${name}  ${enabled}  ${schedule}  ${target}  ${nextRun}`);
+        const delivery = formatCronDelivery(job);
+        if (job.lastTurnStatus || delivery) {
+          console.log(
+            `            Turn ${job.lastTurnStatus ?? "pending"}${delivery ? ` · Delivery ${delivery}` : ""}`,
+          );
+        }
       }
 
       console.log(
