@@ -600,6 +600,42 @@ describe("cloud auth root command handlers", () => {
       }
     });
 
+    it("CDX-N7: a login that names no account id, replaced by another person's login (another e-mail) while its logout request is out, is not removed; the same e-mail is", async () => {
+      stateDir = await createIsolatedRaviState("ravi-logout-n7-");
+      const previous = process.env.RAVI_CLOUD_AUTH_BACKEND;
+      process.env.RAVI_CLOUD_AUTH_BACKEND = "file";
+      try {
+        const nameless = (email: string, refreshToken: string): CloudCredentials => ({
+          ...makeCredentials(),
+          accessToken: `access-${refreshToken}`,
+          refreshToken,
+          user: { email },
+        });
+        const idOf = (credentials: CloudCredentials | null) => credentials?.user?.email ?? null;
+        // Another person's login (another e-mail, no id either) takes the single legacy slot while A's logout request is out.
+        writeCloudCredentials(nameless("a@example.test", "refresh-a"));
+        await captureConsole(() =>
+          runLogout(
+            { json: true },
+            { client: logoutClient(() => writeCloudCredentials(nameless("b@example.test", "refresh-b"))) },
+          ),
+        );
+        expect(idOf(readCloudCredentials())).toBe("b@example.test");
+        expect(readCloudCredentials()?.refreshToken).toBe("refresh-b");
+        // A renewal of the same login (same e-mail) stored meanwhile is removed.
+        await captureConsole(() =>
+          runLogout(
+            { json: true },
+            { client: logoutClient(() => writeCloudCredentials(nameless("b@example.test", "refresh-b-newer"))) },
+          ),
+        );
+        expect(readCloudCredentials()).toBeNull();
+      } finally {
+        if (previous === undefined) delete process.env.RAVI_CLOUD_AUTH_BACKEND;
+        else process.env.RAVI_CLOUD_AUTH_BACKEND = previous;
+      }
+    });
+
     it("N23: a lock file that cannot be opened is a retryable error for a write and a busy removal, never a lock that serializes nothing", async () => {
       const { restore } = await withTwoAccounts();
       try {

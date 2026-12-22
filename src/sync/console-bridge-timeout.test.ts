@@ -657,11 +657,15 @@ describe("a Console timeout in the automatic outboxes", () => {
     mkdirSync(lockPath);
     return () => rmSync(lockPath, { recursive: true, force: true });
   }
+  /** Set to break the lock file at the moment of the write, i.e. AFTER the renewal was sent and accepted. */
+  let breakAtWrite = false;
+  let fixAfterWrite: () => void = () => {};
   const realStoreBridge = () =>
     new ConsoleSyncBridge({
       readCredentials: () => credentials(),
       // The store's own writer, no stand-in: the lock file that cannot be opened is the real failure.
       writeCredentials: ((renewed: CloudCredentials, env?: NodeJS.ProcessEnv, options?: object) => {
+        if (breakAtWrite) fixAfterWrite = breakLockFile();
         writeCloudCredentials(renewed, env, options);
         savedLogin = { access: renewed.accessToken, refresh: renewed.refreshToken };
       }) as never,
@@ -682,7 +686,8 @@ describe("a Console timeout in the automatic outboxes", () => {
     fake.expireUploads = true;
     savedLogin = { access: "access", refresh: "refresh" };
     writeCloudCredentials(credentials());
-    const fixLockFile = breakLockFile();
+    // The lock file opens when the renewal is sent and stops opening by the time its result is written.
+    breakAtWrite = true;
     for (let pass = 0; pass < 3; pass += 1) {
       letBackoffPass();
       const failed = await realStoreBridge().push();
@@ -696,7 +701,9 @@ describe("a Console timeout in the automatic outboxes", () => {
     // The mark of the consumed token reached the DISK without the lock (another process reads the file, not this memory).
     expect(isRefreshUncertain("refresh")).toBe(true);
     expect(existsSync(uncertainRefreshPath())).toBe(true);
-    fixLockFile();
+    expect(deadLetters()).toBe(0);
+    breakAtWrite = false;
+    fixAfterWrite();
     letBackoffPass();
     expect(await realStoreBridge().push()).toMatchObject({ status: "uploaded", acked: 1 });
     expect(fake.refreshes).toBe(1);
@@ -721,7 +728,7 @@ describe("a Console timeout in the automatic outboxes", () => {
     fake.expireUploads = true;
     savedLogin = { access: "access", refresh: "refresh" };
     writeCloudCredentials(credentials());
-    const fixLockFile = breakLockFile();
+    breakAtWrite = true;
     for (let pass = 0; pass < 3; pass += 1) {
       letBackoffPass();
       const failed = await pushTraceExportBatch({ bridge: realStoreBridge(), limit: 25 });
@@ -732,7 +739,11 @@ describe("a Console timeout in the automatic outboxes", () => {
       expect(states.map((record) => record.attemptCount)).toEqual([7, 0]);
     }
     expect(fake.refreshes).toBe(1);
-    fixLockFile();
+    // The mark of the consumed token is on the DISK here too, and nothing was dead-lettered.
+    expect(existsSync(uncertainRefreshPath())).toBe(true);
+    expect(deadLetters()).toBe(0);
+    breakAtWrite = false;
+    fixAfterWrite();
     letBackoffPass();
     expect(await pushTraceExportBatch({ bridge: realStoreBridge(), limit: 25 })).toMatchObject({
       status: "uploaded",
@@ -740,6 +751,136 @@ describe("a Console timeout in the automatic outboxes", () => {
     });
     expect(fake.refreshes).toBe(1);
   });
+
+  it("COR-N5 (sync): a lock file that cannot be opened BEFORE the renewal is sent: nothing is sent, the last attempt (7) is kept, nothing is marked or reported as lost, and once the lock opens one renewal delivers", async () => {
+    const event = enqueueSyncEvent({
+      domain: "crm",
+      eventType: "crm.test",
+      entityType: "item",
+      entityId: "lockfile-before-send",
+      idempotencyKey: "lockfile-before-send-1",
+      payload: { entity: "lockfile-before-send" },
+    })!;
+    getDb().prepare("UPDATE sync_outbox SET attempt_count = 7 WHERE id = ?").run(event.id);
+    fake.expireUploads = true;
+    savedLogin = { access: "access", refresh: "refresh" };
+    writeCloudCredentials(credentials());
+    breakAtWrite = false;
+    const fixLockFile = breakLockFile();
+    for (let pass = 0; pass < 3; pass += 1) {
+      letBackoffPass();
+      expect(await realStoreBridge().push()).toMatchObject({ status: "failed" });
+      const record = inspectSyncRecord(event.id)!.record as { status: string; attemptCount: number };
+      expect(record.status).toBe("failed");
+      expect(record.attemptCount).toBe(7);
+    }
+    // Not sent, so nothing was rotated: no renewal at the Console, no mark of a consumed token, no lost login.
+    expect(fake.refreshes).toBe(0);
+    expect(isRefreshUncertain("refresh")).toBe(false);
+    expect(readCloudLoginLost()).toBeNull();
+    fixLockFile();
+    letBackoffPass();
+    expect(await realStoreBridge().push()).toMatchObject({ status: "uploaded", acked: 1 });
+    expect(fake.refreshes).toBe(1);
+    expect(savedLogin.refresh).toBe("refresh-2");
+  });
+
+  /** A bridge whose writer follows a script: "ok" stores for real, "eio" is a native failure of the file, "busy" the retryable busy store. */
+  type WriteStep = "ok" | "eio" | "busy";
+  function scriptedBridge(script: WriteStep[]): ConsoleSyncBridge {
+    return new ConsoleSyncBridge({
+      readCredentials: () => credentials(),
+      writeCredentials: ((renewed: CloudCredentials, env?: NodeJS.ProcessEnv, options?: object) => {
+        const step = script.shift() ?? "ok";
+        if (step === "eio") throw Object.assign(new Error("EIO: i/o error, write"), { code: "EIO" });
+        if (step === "busy") throw new CloudAuthError("SERVER_UNAVAILABLE", "store busy", { retryable: true });
+        writeCloudCredentials(renewed, env, options);
+        savedLogin = { access: renewed.accessToken, refresh: renewed.refreshToken };
+      }) as never,
+      createClient: (creds) =>
+        new ConsoleApiClient({ consoleUrl: creds.consoleUrl, timeoutMs: 150, actorContact: () => null }),
+    });
+  }
+  const deadLetters = (): number =>
+    Number((getDb().prepare("SELECT COUNT(*) AS n FROM sync_dead_letters").get() as { n: number }).n);
+
+  for (const [name, firstSteps] of [
+    ["the first write of the accepted renewal fails natively (EIO)", ["eio", "ok"] as WriteStep[]],
+    [
+      "the first write is busy and the kept renewal then fails natively when it is applied again (EIO)",
+      ["busy", "eio", "ok"] as WriteStep[],
+    ],
+  ] as const) {
+    it(`CDX-B16 (sync): ${name}: the last attempt (7) is kept, nothing is dead-lettered, one renewal at the Console, and the next try delivers`, async () => {
+      const event = enqueueSyncEvent({
+        domain: "crm",
+        eventType: "crm.test",
+        entityType: "item",
+        entityId: `eio-sync-${firstSteps.length}`,
+        idempotencyKey: `eio-sync-${firstSteps.length}`,
+        payload: { entity: "eio-sync" },
+      })!;
+      getDb().prepare("UPDATE sync_outbox SET attempt_count = 7 WHERE id = ?").run(event.id);
+      fake.expireUploads = true;
+      savedLogin = { access: "access", refresh: "refresh" };
+      writeCloudCredentials(credentials());
+      const script = [...firstSteps];
+      // Every step but the last one fails: the batch keeps 7 each time.
+      for (let pass = 0; pass < firstSteps.length - 1; pass += 1) {
+        letBackoffPass();
+        expect(await scriptedBridge(script).push()).toMatchObject({ status: "failed" });
+        const record = inspectSyncRecord(event.id)!.record as { status: string; attemptCount: number };
+        expect(record.status).toBe("failed");
+        expect(record.attemptCount).toBe(7);
+        expect(deadLetters()).toBe(0);
+      }
+      expect(fake.refreshes).toBe(1);
+      letBackoffPass();
+      expect(await scriptedBridge(script).push()).toMatchObject({ status: "uploaded", acked: 1 });
+      expect(fake.refreshes).toBe(1);
+      expect(savedLogin.refresh).toBe("refresh-2");
+      expect(deadLetters()).toBe(0);
+    });
+
+    it(`CDX-B16 (traces): ${name}: the item at 7 stays at 7, the tail behind it spends nothing, nothing is dead-lettered, and the next try delivers both`, async () => {
+      const base = Date.now() - 60_000;
+      const rows = ["e1", "e2"].map(
+        (entry, index) =>
+          enqueueSyncEvent({
+            now: base + index,
+            domain: "runtime_trace",
+            eventType: "runtime.trace.export",
+            entityType: "trace_batch",
+            entityId: `batch-eio-${firstSteps.length}-${entry}`,
+            idempotencyKey: `batch-eio-${firstSteps.length}-${entry}`,
+            payload: { eventId: `trace-eio-${firstSteps.length}-${entry}`, events: [{ n: index }] },
+          })!,
+      );
+      getDb().prepare("UPDATE sync_outbox SET attempt_count = 7 WHERE id = ?").run(rows[0]!.id);
+      fake.expireUploads = true;
+      savedLogin = { access: "access", refresh: "refresh" };
+      writeCloudCredentials(credentials());
+      const script = [...firstSteps];
+      for (let pass = 0; pass < firstSteps.length - 1; pass += 1) {
+        letBackoffPass();
+        expect(await pushTraceExportBatch({ bridge: scriptedBridge(script), limit: 25 })).toMatchObject({
+          status: "failed",
+        });
+        const states = rows.map((row) => inspectSyncRecord(row.id)!.record as { status: string; attemptCount: number });
+        expect(states.map((record) => record.status)).toEqual(["failed", "failed"]);
+        expect(states.map((record) => record.attemptCount)).toEqual([7, 0]);
+        expect(deadLetters()).toBe(0);
+      }
+      expect(fake.refreshes).toBe(1);
+      letBackoffPass();
+      expect(await pushTraceExportBatch({ bridge: scriptedBridge(script), limit: 25 })).toMatchObject({
+        status: "uploaded",
+        acked: 2,
+      });
+      expect(fake.refreshes).toBe(1);
+      expect(deadLetters()).toBe(0);
+    });
+  }
 
   it("says it waits for a new login in a pull too, and a plain slow upload says nothing of the kind", async () => {
     fake.expireUploads = true;

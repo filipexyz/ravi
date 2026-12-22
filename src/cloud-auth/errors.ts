@@ -308,7 +308,21 @@ export class RenewalNotStoredError extends CloudAuthError {
   constructor(cause: unknown) {
     super(
       "SERVER_UNAVAILABLE",
-      "The renewed login could not be saved yet (the saved logins are being changed by another process). It is kept and saved on the next try.",
+      "The renewed login could not be saved yet (the saved logins are busy or could not be written). It is kept and saved on the next try.",
+      { retryable: true, cause },
+    );
+  }
+}
+
+/**
+ * The renewal was NOT sent: the lock that would store its result cannot be opened (the lock file is in the way), so nothing
+ * was asked of the Console and the login is untouched. Whatever waited on the login keeps its attempt: it did not fail.
+ */
+export class RenewalNotSentError extends CloudAuthError {
+  constructor(cause?: unknown) {
+    super(
+      "SERVER_UNAVAILABLE",
+      "The login was not renewed: the lock file of the saved logins cannot be opened, so a renewed login could not be saved. Nothing was sent and nothing was changed; fix or remove the lock file in the Ravi Cloud state directory and try again.",
       { retryable: true, cause },
     );
   }
@@ -316,7 +330,7 @@ export class RenewalNotStoredError extends CloudAuthError {
 
 /** The wait is for a renewal to be saved or for a new login: the work queued behind it keeps its attempt either way. */
 export function keepsQueuedAttempt(error: unknown): boolean {
-  return isAwaitingLoginError(error) || error instanceof RenewalNotStoredError;
+  return isAwaitingLoginError(error) || error instanceof RenewalNotStoredError || error instanceof RenewalNotSentError;
 }
 
 export function isConsoleRequestInterruptedError(error: unknown): error is ConsoleRequestInterruptedError {

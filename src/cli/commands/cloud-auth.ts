@@ -24,6 +24,7 @@ import {
   shouldPersistHydratedIdentity,
   toSafeCloudAuthSession,
   writeCloudCredentials,
+  type WriteCloudCredentialsOptions,
 } from "../../cloud-auth/storage.js";
 import type {
   CloudCredentials,
@@ -255,7 +256,6 @@ export async function runWhoami(options: CloudWhoamiOptions = {}, deps: CloudAut
 export async function runLogout(options: CloudLogoutOptions = {}, deps: CloudAuthCommandDeps = {}) {
   const read = deps.readCredentials ?? readCloudCredentials;
   const del = deps.deleteCredentials ?? deleteCloudCredentials;
-  const write = deps.writeCredentials ?? writeCloudCredentials;
   let credentials: CloudCredentials | null;
   try {
     credentials = read();
@@ -292,6 +292,21 @@ export async function runLogout(options: CloudLogoutOptions = {}, deps: CloudAut
   }
 
   const client = deps.client ?? new ConsoleApiClient({ consoleUrl: credentials.consoleUrl });
+  const readToken = credentials.refreshToken;
+  // A renewal made only so the logout can be sent never takes the active login from another account that became active while
+  // the request was out: its login is written (and removed right after) and the pointer stays where the person put it.
+  const write =
+    deps.writeCredentials ??
+    ((renewed: CloudCredentials, env?: NodeJS.ProcessEnv, writeOptions?: WriteCloudCredentialsOptions) =>
+      writeCloudCredentials(renewed, env, {
+        ...writeOptions,
+        activateIf: (active) => {
+          if (writeOptions?.activateIf && !writeOptions.activateIf(active)) return false;
+          if (!active) return true;
+          if (active.refreshToken === readToken || active.refreshToken === renewed.refreshToken) return true;
+          return Boolean(active.user?.id && renewed.user?.id && active.user.id === renewed.user.id);
+        },
+      }));
   let revoked = false;
   let revokeError: ReturnType<typeof toSafeCloudLogoutError> | null = null;
   let logoutCredentials = credentials;
@@ -334,6 +349,7 @@ export async function runLogout(options: CloudLogoutOptions = {}, deps: CloudAut
       deleteCloudCredentialsOfLogout({
         refreshTokens: [credentials.refreshToken, logoutCredentials.refreshToken],
         userId: logoutCredentials.user?.id ?? credentials.user?.id,
+        userEmail: logoutCredentials.user?.email ?? credentials.user?.email,
       });
     } else {
       del();

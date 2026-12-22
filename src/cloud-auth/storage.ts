@@ -1,5 +1,16 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
-import { join } from "node:path";
+import {
+  chmodSync,
+  closeSync,
+  constants,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
 import { logger } from "../utils/logger.js";
 import { getRaviStateDir } from "../utils/paths.js";
 import { CloudAuthError } from "./errors.js";
@@ -190,6 +201,24 @@ function tryAcquireStoreWriteLock(env: NodeJS.ProcessEnv): StoreWriteLock | null
   } catch {
     // no-cause: the lock file cannot be opened; the caller goes on as it does when the lock does not come in time.
     return null;
+  }
+}
+
+/**
+ * Whether the lock file of the saved logins can be opened here (it is not asked to be held: a lock held by another process
+ * is fine). A renewal is sent only when its result can be stored: a rotated login that no lock can protect is a login at the
+ * mercy of a restart. A system without `flock` and a state directory not made yet answer yes (nothing to open).
+ */
+export function storeLockOpens(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (!kernelLockAvailable()) return true;
+  const path = storeLockPath(env);
+  if (!existsSync(dirname(path))) return true;
+  try {
+    closeSync(openSync(path, constants.O_RDWR | constants.O_CREAT, 0o600));
+    return true;
+  } catch {
+    // no-cause: the lock file cannot be opened; the caller refuses to send a renewal it could not store.
+    return false;
   }
 }
 
@@ -451,8 +480,13 @@ function slotsToLookAt(env: NodeJS.ProcessEnv, account: string): string[] {
 /** What a logout removes: the login it read, the one a renewal made of it, and any saved login of the same account. */
 export interface LoggedOutLogin {
   refreshTokens: string[];
-  /** The account of the login, when it names one. A login that names nobody removes only logins that name nobody. */
+  /** The account of the login, when it names one. */
   userId?: string | null | undefined;
+  /**
+   * The e-mail of the login. A login that names no account id is told from another such login by its e-mail (a different
+   * e-mail is another person's login and stays) and, when it has none, only by its refresh tokens.
+   */
+  userEmail?: string | null | undefined;
 }
 
 /**
@@ -465,10 +499,15 @@ export function deleteCloudCredentialsOfLogout(login: LoggedOutLogin, env: NodeJ
   const tokens = new Set(login.refreshTokens);
   const accountId = login.userId?.trim() ? sanitizeUserId(login.userId.trim()) : null;
   const accountSlot = accountId ?? LEGACY_CLOUD_AUTH_USER_ID;
+  const email = login.userEmail?.trim().toLowerCase() || null;
   const isIt = (saved: CloudCredentials): boolean => {
     if (tokens.has(saved.refreshToken)) return true;
     const savedId = saved.user?.id?.trim() ? sanitizeUserId(saved.user.id.trim()) : null;
-    return accountId ? savedId === accountId : savedId === null;
+    if (accountId) return savedId === accountId;
+    // A login that names no account id: another login without an id is the same one only when it carries the same e-mail
+    // (a replacement by someone else, with another e-mail or none, is never removed by this logout).
+    const savedEmail = saved.user?.email?.trim().toLowerCase() || null;
+    return savedId === null && email !== null && savedEmail === email;
   };
   return underStoreLock(env, "nothing was removed.", (lock) => {
     migrateLegacyCloudAuthStore(env, true);

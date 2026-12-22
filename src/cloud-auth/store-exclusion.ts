@@ -16,6 +16,11 @@ export function setStoreExclusion(next: Exclusion): void {
   exclusion = next;
 }
 
+/** Tests only: the registered exclusion, to put it back after a test replaced it. */
+export function currentStoreExclusionForTests(): Exclusion | null {
+  return exclusion;
+}
+
 export function underStoreExclusion<T>(env: NodeJS.ProcessEnv, run: () => T, withoutLock?: () => T): T {
   if (!exclusion) return run();
   let result: T | undefined;

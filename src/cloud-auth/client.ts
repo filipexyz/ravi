@@ -3,6 +3,7 @@ import { projectPublicIssues } from "../cli/redaction.js";
 import { fetchWithTimeout } from "../utils/paths.js";
 import {
   CloudAuthError,
+  RenewalNotSentError,
   RenewalNotStoredError,
   type CloudAuthErrorCode,
   classifyConsoleNetworkError,
@@ -47,6 +48,7 @@ import { clearCloudLoginLostIf, recordCloudLoginLostIf } from "./login-lost.js";
 import { withCloudRefreshLock } from "./refresh-lock.js";
 import {
   cloudAuthBackendEnumeratesLogins,
+  storeLockOpens,
   deleteCloudCredentials,
   deleteCloudCredentialsIfHolding,
   listCloudAuthUserIds,
@@ -793,7 +795,7 @@ export async function refreshCredentialsForStore(input: RefreshCredentialsForSto
       } catch (error) {
         if (!(error instanceof PredecessorChanged)) {
           // The same retryable failure as for the first store: the upload waits for the credentials, it did not fail.
-          throw error instanceof CloudAuthError && error.retryable ? new RenewalNotStoredError(error) : error;
+          throw asStoreFailure(error);
         }
         forgetUnstoredRenewal(base.refreshToken);
       }
@@ -825,6 +827,9 @@ export async function refreshCredentialsForStore(input: RefreshCredentialsForSto
       noteLoginLost(input, full, base, read);
       throw full;
     }
+    // The same for a lock that cannot be opened: the renewal is not sent either, because the rotated login could not be stored
+    // and a restart would lose it. Nothing was asked of the Console, so nothing is marked or reported as lost.
+    if (!storeLockOpens(process.env)) throw new RenewalNotSentError();
     let refreshed: CloudCredentials;
     try {
       refreshed = await input.client.refresh(
@@ -917,9 +922,7 @@ export async function refreshCredentialsForStore(input: RefreshCredentialsForSto
       // this process to be stored by the next try. If this process ends first, the login is lost with an owner notice (the
       // next holder of the old token is held back and records it). No wait is added and nothing is written without the lock.
       keepUnstoredRenewal(input, base, refreshed, read, now);
-      throw storeFailure instanceof CloudAuthError && storeFailure.retryable
-        ? new RenewalNotStoredError(storeFailure)
-        : storeFailure;
+      throw asStoreFailure(storeFailure);
     }
     clearUncertainRefresh(base.refreshToken);
     return refreshed;
@@ -932,6 +935,18 @@ export async function refreshCredentialsForStore(input: RefreshCredentialsForSto
  * it were saved.
  */
 export const RENEWAL_NOT_WRITTEN = "renewal-not-written" as const;
+
+/**
+ * What a failure of the store's writer is, once the Console already accepted the renewal: the upload that waited on it did not
+ * fail, so it keeps its attempt. A native failure of the file (EIO, ENOSPC, EACCES) is as much "could not be saved yet" as a busy
+ * store; only a refusal that names itself (a non-retryable CloudAuthError: the approval no longer applies, the login was
+ * replaced) keeps its own meaning.
+ */
+function asStoreFailure(error: unknown): unknown {
+  if (error instanceof RenewalNotStoredError || error instanceof RenewalNotSentError) return error;
+  if (error instanceof CloudAuthError) return error.retryable ? new RenewalNotStoredError(error) : error;
+  return new RenewalNotStoredError(error);
+}
 
 /** Remembers a renewal that was not stored: the consumed token is held back on disk and the renewal waits in this process. */
 function keepUnstoredRenewal(

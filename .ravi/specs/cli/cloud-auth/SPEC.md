@@ -143,15 +143,32 @@ Directories MUST be mode `0700`. Credential files MUST be mode `0600`.
 login` MUST write that user's slot and update the pointer. `ravi logout` MUST
 remove the login it logged out (the one it read and the one a renewal made of it) and any saved login of that same
 account, and no other account's; when other users remain, it points at another stored user. The removal is decided under
-the store lock and the command MUST NOT report success while a saved login of that account is left: a store that stays
-busy for the whole wait, a removal the secret store refuses or a login still saved afterwards ends in a retryable error; the slot of the account that logged out is looked at whatever the active pointer says by then, in the file store and in a secret store alike
-(`SERVER_UNAVAILABLE`, nothing printed as removed, exit non-zero), and the logout can be repeated.
+the store lock, and the slot of the account that logged out is looked at whatever the active pointer says by then, in the
+file store and in a secret store alike (the legacy slot when the login names no account). A login that names no account id is told from another such login by its e-mail: a login saved meanwhile with another e-mail (or none) is never removed by that logout. The renewal the logout may need (the Console answered the logout with an expired session) is written without taking the active login from another account that became active meanwhile, so the removal of the logged-out account never clears the pointer of the account the person is using; where the secret store cannot list its logins, no other account is promoted when the active one is removed, and the person logs in again. The command MUST NOT report
+success while a saved login of that account is left: a store that stays busy for the whole wait, a removal the secret
+store refuses or a login still saved afterwards ends in a retryable error (`SERVER_UNAVAILABLE`, nothing printed as
+removed, exit non-zero), and the logout can be repeated.
 
 A lock file that cannot be opened (a directory in its place, no permission) is the same retryable error for every write
-and removal: nothing is changed and nothing runs without the exclusion (a state directory that cannot be prepared at all is the exception: there is nothing to serialize and the write reports its own failure). Declared limits of the removal by identity: a connector session removes through the generic removal of its own login (`connector-auth`), which does not take the refused token as a condition; and a secret store that answers a failed lookup with the same empty answer as an absent login (`security` or `secret-tool` with a non-zero status) cannot be told from an absence, so a removal there is confirmed by the lookup that already reads as empty. A renewal the Console had already accepted when that happens is not lost: it is kept in the process for the next try, and the mark of the consumed token is still written to disk, additively (no pruning), without the lock. A read that meets a legacy login file while the lock cannot be had leaves the migration for the next call and never throws for it. Only a system without `flock` runs without it,
-with the warning declared above. A writer that decides on purpose not to store a renewal (the login it renews is not
-the active one any more; the daemon's authority reader) answers `RENEWAL_NOT_WRITTEN`: the renewal is kept in the process
-and the consumed token stays held back, exactly as for a renewal that could not be stored.
+and removal of the saved logins: none of them is made. (A state directory that cannot be prepared at all is the
+exception: there is nothing to serialize, and the write reports its own failure.) Two things that are not changes of the
+saved logins still go on without the lock, additively: the mark of a consumed refresh token and the loss notice are
+written (never pruned or removed), and the migration of a legacy login file is left for the next call. A renewal is not
+sent while its lock file cannot be opened (the call ends with a retryable error, nothing is sent, marked or reported as
+lost, and a queued batch keeps its attempt). A renewal the Console had already accepted when the lock file stops opening
+is not lost: it is kept in the process for the next try, and the mark of the consumed token is still written to disk. The same holds for any failure of the writer once the Console accepted the renewal, a busy store or a native failure of the file (EIO, ENOSPC, EACCES): the renewal is kept, the error is the retryable one, and whatever waited on the login keeps its attempt (a queued batch on its last attempt is neither spent nor dead-lettered); only a refusal that names itself (the approval no longer applies, the login was replaced) keeps its own meaning. A
+read that meets a legacy login file while the lock cannot be had reads no login until the migration runs (it never
+throws for it); the writes and removals refuse meanwhile, so no login is lost. Only a system without `flock` runs
+without the lock, with the warning declared above.
+
+A writer that decides on purpose not to store a renewal (the login it renews is not the active one any more; the
+daemon's authority reader) answers `RENEWAL_NOT_WRITTEN`: the renewal is kept in the process and the consumed token stays
+held back, exactly as for a renewal that could not be stored.
+
+Declared limits of the removal by identity: a connector session removes through the generic removal of its own login
+(`connector-auth`), which does not take the refused token as a condition; and a secret store that answers a failed lookup
+with the same empty answer as an absent login (`security` or `secret-tool` with a non-zero status) cannot be told from an
+absence, so a removal there is confirmed by the lookup that already reads as empty.
 
 Legacy `~/.ravi/cloud-auth/credentials.json` MUST be migrated into
 `users/<consoleUserId>/` (or `users/_legacy/` when the user id is not yet
