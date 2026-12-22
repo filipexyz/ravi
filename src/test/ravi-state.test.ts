@@ -23,17 +23,19 @@ import { closeRouterDb, getDb } from "../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "./ravi-state.js";
 
 const killProbe = "supervisor reclaims interrupted Ravi state";
-it(killProbe, () => {
-  if (process.env.RAVI_TEST_KILL_PROBE === "child") {
-    return createIsolatedRaviState("ravi-kill-probe-").then((dir) => {
-      writeFileSync(join(dir, "fixture.txt"), "interrupted");
-      writeSync(2, `fixture-ready=${dir}\n`);
-      process.kill(process.pid, "SIGKILL");
-    });
-  }
+// Without child adoption the supervisor deliberately leaves interrupted state in place.
+it.skipIf(process.platform !== "linux")(
+  killProbe,
+  () => {
+    if (process.env.RAVI_TEST_KILL_PROBE === "child") {
+      return createIsolatedRaviState("ravi-kill-probe-").then((dir) => {
+        writeFileSync(join(dir, "fixture.txt"), "interrupted");
+        writeSync(2, `fixture-ready=${dir}\n`);
+        process.kill(process.pid, "SIGKILL");
+      });
+    }
 
-  const outer = realpathSync(mkdtempSync(join(tmpdir(), "ravi-probe-")));
-  try {
+    const outer = realpathSync(mkdtempSync(join(tmpdir(), "ravi-probe-")));
     const probe = spawnSync(
       "python3",
       ["scripts/supervise-tests.py", "bun", "test", "--no-env-file", "-t", killProbe, "./src/test/ravi-state.test.ts"],
@@ -47,10 +49,11 @@ it(killProbe, () => {
     expect(probe.stderr).toContain(`fixture-ready=${outer}/rt-`);
     expect(probe.signal, probe.stderr).toBe("SIGKILL");
     expect(readdirSync(outer)).toEqual([]);
-  } finally {
+    // Leave an uncertain or nonempty probe to the outer supervisor.
     rmdirSync(outer);
-  }
-}, 20000);
+  },
+  20000,
+);
 
 describe("isolated Ravi state", () => {
   it("releases a failed setup but ignores cleanup from a non-owner", async () => {

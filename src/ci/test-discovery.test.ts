@@ -160,7 +160,11 @@ describe("reading CI commands", () => {
         workflowOf([{ name: "Supervised", run: `python3 scripts/supervise-tests.py ${command}` }]),
         files,
       );
-    expect(filtersOf(read("bun --no-env-file test --timeout 500 src/a/"))).toEqual([["src/a/"]]);
+    const wrapped = read("bun --no-env-file test --timeout 500 src/a/");
+    expect(filtersOf(wrapped)).toEqual([["src/a/"]]);
+    expect(wrapped[0]?.supervised).toBe(true);
+    const bare = collectScriptInvocations("test:bare", { "test:bare": "VAR=1 bun --no-env-file test src/a/" }, files);
+    expect(bare[0]?.supervised).toBe(false);
     expect(() => read("bun test --cwd elsewhere src/a/")).toThrow("unknown bun test flag");
     expect(() => read("bun run other")).toThrow("invalid supervised test command");
   });
@@ -256,6 +260,19 @@ const repo = () => {
 };
 
 describe("the repository's test files", () => {
+  it("supervises every direct Bun test in package scripts and CI, even when another command covers the file", () => {
+    const { files, scripts, coverage } = repo();
+    const invocations = [
+      ...coverage.invocations,
+      ...Object.keys(scripts)
+        .filter((name) => /\bbun\b.*\btest\b/s.test(scripts[name]!))
+        .flatMap((name) => collectScriptInvocations(name, scripts, files)),
+    ];
+    // Dedicated retained-evidence runners have an explicit inventory of files instead of filters.
+    const bare = invocations.filter((entry) => !entry.files.length && !entry.supervised);
+    expect(bare.map((entry) => `${entry.origin}: ${entry.command}`)).toEqual([]);
+  });
+
   it("every test file runs in a CI job or is excluded with a reason", () => {
     const { files, coverage } = repo();
     const unrun = files.filter((file) => !coverage.runBy.has(file) && !Object.hasOwn(TEST_EXCLUSIONS, file));
