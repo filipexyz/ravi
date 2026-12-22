@@ -44,6 +44,7 @@ import {
   drainReleasedWork,
   holdPausedInput,
   sessionKeyForWork,
+  recoverReassignedInputs,
   workInputRecorded,
 } from "./work-pause.js";
 import { consumeWorkControl } from "./work-control.js";
@@ -356,6 +357,7 @@ export class RuntimePromptSubscription {
   }
 
   recoverPendingRestarts(): void {
+    recoverReassignedInputs();
     for (const [epoch, key] of loadRestartTransfers()) {
       const identity = JSON.stringify([epoch, key]);
       if (!this.pendingRestarts.has(identity))

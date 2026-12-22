@@ -38,6 +38,7 @@ import { runRuntimeEventLoop, type RunRuntimeEventLoopOptions, type RuntimeSafeE
 import { getRuntimeToolAccessMode } from "./host-services.js";
 import {
   createPendingRuntimeHandle,
+  bindQueueOwner,
   resolveRuntimeToolEffectFence,
   type RuntimeHostStreamingSession,
   type RuntimeUserMessage,
@@ -722,7 +723,11 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     const queuedAtFailure = streamingSession.pendingMessages.slice();
     const alreadyStashed = [...(stashedMessages.get(sessionName) ?? [])];
     const credentialHold = isRuntimeCredentialUnavailableError(err)
-      ? holdStartForRuntimeCredential(options, streamingSession.pendingMessages.splice(0), err.selection)
+      ? holdStartForRuntimeCredential(
+          options,
+          bindQueueOwner(streamingSession, streamingSession.pendingMessages.splice(0)),
+          err.selection,
+        )
       : undefined;
 
     if (credentialHold?.held && streamingSession.quotaEpisodeId && isRuntimeCredentialUnavailableError(err)) {

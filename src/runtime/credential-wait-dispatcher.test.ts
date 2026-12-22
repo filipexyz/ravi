@@ -7453,7 +7453,7 @@ describe("recovery admission under contention", () => {
   for (const path of [
     "live",
     "snapshot",
-    "stash",
+    "stash capture",
     "stash restore",
     "after stop",
     "live write failure",
@@ -7539,6 +7539,7 @@ describe("recovery admission under contention", () => {
         },
       ];
       for (const previous of [epoch, "second-stop"]) {
+        closeSessionStore();
         closeRouterDb();
         if (path === "after stop" && previous === epoch) getOrCreateSession(SESSION_KEY, "other", stateDir!);
         const next = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
@@ -7546,9 +7547,55 @@ describe("recovery admission under contention", () => {
         const start = spyOn(launcher, "startRuntimeSession").mockResolvedValue();
         start.mockClear();
         try {
+          if (path === "snapshot write failure" && previous === epoch) {
+            const fs = await import("node:fs");
+            const dir = stateDir! + "/pending-agent-change-records";
+            const files = fs.existsSync(dir) ? fs.readdirSync(dir) : [];
+            expect(files.length).toEqual(1);
+            const file = dir + "/" + files[0]!;
+            expect(fs.statSync(file).mode & 0o077).toBe(0);
+            const copy = JSON.parse(fs.readFileSync(file, "utf8"));
+            expect(Object.keys(copy).sort()).toEqual([
+              "createdAt",
+              "key",
+              "originalAgentId",
+              "pendingId",
+              "receipt",
+              "request",
+            ]);
+            expect(copy.pendingId).toBe(id);
+            ensureLocalInboxSchema();
+            getDb().exec(`CREATE TEMP TRIGGER refuse_notice BEFORE INSERT ON inbox_items
+              BEGIN SELECT RAISE(ABORT,'refused notice'); END`);
+            expect(() => intake.sub.recoverPendingRestarts()).toThrow();
+            expect(records()).toEqual([]);
+            expect(fs.existsSync(file)).toBeTrue();
+            getDb().exec("DROP TRIGGER refuse_notice");
+            intake.sub.recoverPendingRestarts();
+            expect(fs.existsSync(file)).toBeFalse();
+          }
           intake.sub.recoverPendingRestarts();
           const snapshot = dbGetDaemonRestartSessionSnapshot(previous, SESSION_KEY);
           if (snapshot) {
+            const publish = mock(async () => {});
+            await deliverDaemonRestartSessionEvent(
+              {
+                restartEpoch: previous,
+                reason: "test",
+                sessionName: "main",
+                sessionKey: SESSION_KEY,
+                kind: "active",
+                snapshot,
+              },
+              {
+                hasDelivery: dbHasDaemonRestartResumeDelivery,
+                markDelivered: dbMarkDaemonRestartResumeDelivered,
+                isTerminalTaskSession: () => false,
+                resolveSource: () => undefined,
+                publish,
+              },
+            );
+            expect(publish).not.toHaveBeenCalled();
             const wake = buildDaemonRestartResumePrompt({
               restartEpoch: previous,
               sessionKey: SESSION_KEY,
@@ -7589,10 +7636,9 @@ describe("recovery admission under contention", () => {
     });
   }
 
-  // Seed the queue boundary with a real admitted grant for the destination.
-  // A plain producer-supplied agent ID never constitutes such a grant.
+  // Even a real admission for the destination must not make an old copy executable.
   for (const mode of ["allowed", "denied", "absent", "attempted", "revoked", "changed text", "missing executor"]) {
-    it(`REV-N2 revalidates only the successor's own admitted assignment — ${mode}`, async () => {
+    it(`REV-N2 never releases retained task input — ${mode}`, async () => {
       const { prepareTaskDispatch, admitTaskDispatch } = await import("../tasks/dispatch-admission.js");
       const types = await import("./message-types.js");
       const config = configStore.getConfig();
@@ -10428,20 +10474,28 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       'if (starting && !ownsWaitingDebounce(receipt, name)) throw new Error("Debounce target changed");';
     const cases = [
       [
-        "reassigned-grant",
+        "reassigned-record",
         "work-pause",
-        "target && admittedSuccessor(key, prompt)",
-        "undefined",
-        "REV-N2 revalidates only the successor's own admitted assignment — allowed",
+        "VALUES (?,?,?,?,'recorded',0)",
+        "VALUES (?,?,?,?,'waiting',1)",
+        "REV-N2 never releases retained task input — allowed",
         "toEqual",
       ],
       [
-        "reassigned-revoked",
+        "reassigned-fallback",
         "work-pause",
-        "if (!admittedSuccessor(row.session_key, prompt))",
-        "if (false)",
-        "REV-N2 revalidates only the successor's own admitted assignment — revoked",
+        "if (stopping) {",
+        "if (false) {",
+        "REV-N2 keeps one private input through two cold restarts — snapshot write failure",
         "toEqual",
+      ],
+      [
+        "reassigned-stash",
+        "session-dispatcher",
+        "if (retainChangedOwner(message, true)) return;",
+        "",
+        "REV-N2 keeps one private input through two cold restarts — stash capture",
+        "toBeNull",
       ],
       [
         "live-agent-stash",
@@ -11685,13 +11739,14 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
                   : source === "debounce-store" || source === "start-admission-resume" || source === "work-pause"
                     ? "prompt-subscription"
                     : undefined;
-      const bridges = label.startsWith("reassigned-")
-        ? ["session-dispatcher", "prompt-subscription"]
-        : source === "host-event-loop"
-          ? ["session-dispatcher", "session-launcher"]
-          : bridge
-            ? [bridge]
-            : [];
+      const bridges =
+        label.startsWith("reassigned-") && source === "work-pause"
+          ? ["session-dispatcher", "prompt-subscription"]
+          : source === "host-event-loop"
+            ? ["session-dispatcher", "session-launcher"]
+            : bridge
+              ? [bridge]
+              : [];
       // Mirror just the path under test outside src. All other imports point at the
       // same real modules so spies, error identities and fixture state stay shared.
       const dir = mkdtempSync(join(import.meta.dir, "../../recovery-probe-"));

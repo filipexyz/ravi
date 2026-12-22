@@ -86,6 +86,8 @@ export interface RuntimeUserMessage extends RuntimePromptMessage {
   bootstrapInput?: BootstrapInput;
   /** Trusted snapshot fields. Transport prompts cannot specify these. */
   restartTarget?: { sessionKey: string; createdAt: number };
+  /** Host binding of the queue, independent of the prompt's requested agent. */
+  queueOwner?: { sessionKey: string; createdAt: number; agentId: string; executorId: string };
   /** Stashed before the adapter could pull this input. Cleared at handoff. */
   unhandedAfterFailure?: true;
   credentialDeadline?: number;
@@ -414,6 +416,26 @@ export function markUnhandedAfterFailure(
   }
 }
 
+export function bindQueueOwner(
+  session: RuntimeHostStreamingSession,
+  messages: RuntimeUserMessage[],
+): RuntimeUserMessage[] {
+  const { sessionKey, sessionCreatedAt, sessionAgentId, agentId } = session;
+  if (sessionCreatedAt === undefined || !sessionAgentId) return messages;
+  for (const message of messages) {
+    message.queueOwner ??= { sessionKey, createdAt: sessionCreatedAt, agentId: sessionAgentId, executorId: agentId };
+  }
+  return messages;
+}
+
+function bindStashedCopies(session: RuntimeHostStreamingSession, messages: RuntimeUserMessage[]) {
+  markUnhandedAfterFailure(
+    session,
+    messages.filter((message) => message.clientMessageId),
+  );
+  return bindQueueOwner(session, messages);
+}
+
 export function stashPendingRuntimeMessages(
   sessionName: string,
   session: RuntimeHostStreamingSession,
@@ -455,40 +477,43 @@ export function stashPendingRuntimeMessages(
 
   const keptTurnIds = keepSupersededTurn ? new Set(session.currentTurnPendingIds ?? []) : undefined;
   const replayedTurnIds = replaySilentTurn ? new Set(session.currentTurnPendingIds ?? []) : undefined;
-  stashedMessages.set(sessionName, [
-    ...owedActive,
-    ...replayableMessages.flatMap((message) => {
-      const cloned = cloneRuntimeMessageForStash(message, reconciliationIds, safety.replayable || replaySilentTurn);
-      const parts = message.foldedFrom;
-      if (isCurrentTurnMessage(message, replayedTurnIds) && parts?.length) {
-        // The replay budget is each input's, not the group's: an input already re-run once does not run again
-        // because it was folded under a new message, and the group goes back whole only if every input may.
-        const eligible = parts.filter((part) => (part.silentTurnReplays ?? 0) < MAX_SILENT_TURN_REPLAYS);
-        if (eligible.length < parts.length) {
-          return eligible.map((part) => ({
-            ...part,
-            foldedPendingIds: undefined,
-            silentTurnReplays: (part.silentTurnReplays ?? 0) + 1,
-          }));
+  stashedMessages.set(
+    sessionName,
+    bindStashedCopies(session, [
+      ...owedActive,
+      ...replayableMessages.flatMap((message) => {
+        const cloned = cloneRuntimeMessageForStash(message, reconciliationIds, safety.replayable || replaySilentTurn);
+        const parts = message.foldedFrom;
+        if (isCurrentTurnMessage(message, replayedTurnIds) && parts?.length) {
+          // The replay budget is each input's, not the group's: an input already re-run once does not run again
+          // because it was folded under a new message, and the group goes back whole only if every input may.
+          const eligible = parts.filter((part) => (part.silentTurnReplays ?? 0) < MAX_SILENT_TURN_REPLAYS);
+          if (eligible.length < parts.length) {
+            return eligible.map((part) => ({
+              ...part,
+              foldedPendingIds: undefined,
+              silentTurnReplays: (part.silentTurnReplays ?? 0) + 1,
+            }));
+          }
+          return [
+            {
+              ...cloned,
+              silentTurnReplays: (message.silentTurnReplays ?? 0) + 1,
+              foldedFrom: parts.map((part) => ({ ...part, silentTurnReplays: (part.silentTurnReplays ?? 0) + 1 })),
+            },
+          ];
         }
+        const stashed = isCurrentTurnMessage(message, replayedTurnIds)
+          ? { ...cloned, silentTurnReplays: (message.silentTurnReplays ?? 0) + 1 }
+          : cloned;
+        // The recovered turn runs as its own turn: without the cohort marker an idle restored runtime would
+        // fold a compatible follow-up from the same chat into it.
         return [
-          {
-            ...cloned,
-            silentTurnReplays: (message.silentTurnReplays ?? 0) + 1,
-            foldedFrom: parts.map((part) => ({ ...part, silentTurnReplays: (part.silentTurnReplays ?? 0) + 1 })),
-          },
+          message.pendingId && keptTurnIds?.has(message.pendingId) ? { ...stashed, retainsInputCohort: true } : stashed,
         ];
-      }
-      const stashed = isCurrentTurnMessage(message, replayedTurnIds)
-        ? { ...cloned, silentTurnReplays: (message.silentTurnReplays ?? 0) + 1 }
-        : cloned;
-      // The recovered turn runs as its own turn: without the cohort marker an idle restored runtime would
-      // fold a compatible follow-up from the same chat into it.
-      return [
-        message.pendingId && keptTurnIds?.has(message.pendingId) ? { ...stashed, retainsInputCohort: true } : stashed,
-      ];
-    }),
-  ]);
+      }),
+    ]),
+  );
   return replayableMessages.length + owedActive.length;
 }
 
@@ -533,7 +558,7 @@ export function stashCurrentTurnRuntimeMessages(
     return 0;
   }
 
-  stashedMessages.set(sessionName, messages);
+  stashedMessages.set(sessionName, bindStashedCopies(session, messages));
   return messages.length;
 }
 

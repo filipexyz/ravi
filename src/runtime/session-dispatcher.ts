@@ -56,6 +56,8 @@ import {
 } from "./delivery-queue.js";
 import {
   recordReassignedInputs,
+  retainChangedOwner,
+  retainReassignedSnapshot,
   reassignedInputAttempted,
   scheduleWorkSuccessors,
   blockingPause,
@@ -160,6 +162,7 @@ import {
   resolveRestartSnapshotInterruptedAttemptId,
 } from "./daemon-restart-resume.js";
 import {
+  bindQueueOwner,
   getCrashRecoveryReplayablePendingRuntimeMessages,
   getPendingRuntimeTurnSuccessors,
   getRuntimeTurnReplaySafety,
@@ -557,9 +560,25 @@ export class RuntimeSessionDispatcher {
     )?.pendingId;
   }
 
+  private retainReassignedStash(name: string): boolean {
+    const queue = this.stashedMessages.get(name);
+    if (!queue?.length) return false;
+    // Publish the filtered queue only after all local writes succeed.
+    const kept = queue.filter((atom) => !retainChangedOwner(atom));
+    if (kept.length === queue.length) return false;
+    if (kept.length) this.stashedMessages.set(name, kept);
+    else {
+      this.stashedMessages.delete(name);
+      this.credentialWaiter.cancel(name);
+      this.capacityBlockedRestarts.delete(name);
+    }
+    return true;
+  }
+
   // A new name can have a wait under its former name. Timers still check just
   // their own queue. Do the cross-name lookup before the first new arrival.
   private reconcileBeforeArrival(name: string): void {
+    this.retainReassignedStash(name);
     if (!this.credentialWaiter.size) return;
     this.reconcileCredentialHolds(this.credentialWaiter.has(name) ? name : undefined);
   }
@@ -567,6 +586,7 @@ export class RuntimeSessionDispatcher {
   // A new arrival can beat the next timer, and provider preparation can cross
   // the deadline. Only inputs actually held for credentials carry this clock.
   private expireBeforeTransfer(name: string, notifiedChats?: Set<string>): void {
+    this.retainReassignedStash(name);
     const messages = this.stashedMessages.get(name);
     if (!messages?.length) return;
     const kept = this.readyForTransfer(name, messages, notifiedChats);
@@ -961,7 +981,7 @@ export class RuntimeSessionDispatcher {
     return this.getRuntimeSessionPoolUsedSlots() - reclaimable < limit;
   }
 
-  private retainReassignedQueue(session: RuntimeHostStreamingSession): void {
+  private retainReassignedQueue(session: RuntimeHostStreamingSession, stopping = false): void {
     const { sessionKey, sessionAgentId, sessionCreatedAt } = session;
     const owner = getSession(sessionKey);
     if (!owner || owner.createdAt !== sessionCreatedAt || !sessionAgentId) return;
@@ -987,6 +1007,7 @@ export class RuntimeSessionDispatcher {
       sessionCreatedAt,
       sessionAgentId,
       owedRestartAtoms(sessionKey, unattempted),
+      stopping,
     );
     log.warn("Session agent changed during delivery", { count: candidates.length, recorded });
   }
@@ -1044,6 +1065,12 @@ export class RuntimeSessionDispatcher {
     // move an input to a renamed generation. Keep the key used for validation
     // even if another process takes the resolved name before serialization.
     const queuedOwner = (name: string, message: RuntimeUserMessage, source: string) => {
+      try {
+        if (retainChangedOwner(message, true)) return;
+      } catch (error) {
+        retentionFailures.push(error);
+        return;
+      }
       const resolved = this.resolveStashedName(name, message);
       if (!resolved) return;
       const snapshot = getAccumulator(resolved, {
@@ -1051,7 +1078,7 @@ export class RuntimeSessionDispatcher {
         activity: "queued",
         nonIdle: true,
         lastActivityAt: message.queuedAt ?? stoppedAt,
-        metadata: { [source]: true },
+        metadata: { [source]: true, ...(message.queueOwner && { queueOwner: message.queueOwner }) },
       });
       if (resolved !== name && !snapshot.metadata.live)
         snapshot.metadata[CRASH_RECOVERY_RESTART_RESUME_MODE_METADATA_KEY] = "pending_only";
@@ -1087,7 +1114,7 @@ export class RuntimeSessionDispatcher {
       const executor = config.agents[liveOwner.agentId] ?? config.agents[config.defaultAgent];
       if (liveOwner.agentId !== session.sessionAgentId || executor?.id !== session.agentId) {
         try {
-          this.retainReassignedQueue(session);
+          this.retainReassignedQueue(session, true);
         } catch (error) {
           retentionFailures.push(error);
         }
@@ -1112,6 +1139,7 @@ export class RuntimeSessionDispatcher {
       const pendingMessages = (
         scheduledCapacityMessages ? snapshotBase : selectRestartSnapshotMessages(session, snapshotBase)
       ).map(cloneRuntimeUserMessage);
+      bindQueueOwner(session, pendingMessages);
       // A renamed handle can share an accumulator with an idle handle. Only
       // acknowledge a retry if every scheduled copy survived filtering and dedup.
       const trackRetry = (snapshot: RestartSnapshotAccumulator | undefined) => {
@@ -1179,6 +1207,7 @@ export class RuntimeSessionDispatcher {
         lastActivityAt: session.lastActivity || stoppedAt,
         metadata: {
           live: true,
+          queueOwner: noteOwnerFor(liveOwner),
           turnActive: session.turnActive,
           starting: session.starting,
           compacting: session.compacting,
@@ -1913,6 +1942,7 @@ export class RuntimeSessionDispatcher {
         }
       }
       const deferred = this.deferredAfterTaskStarts.get(name);
+      this.retainReassignedStash(name);
       const stash = this.stashedMessages.get(name);
       const session = this.streamingSessions.get(name);
       const live = session && !session.done && !session.starting ? session : undefined;
@@ -3101,6 +3131,7 @@ export class RuntimeSessionDispatcher {
           };
       return snapshotMetadata;
     };
+    if (retainReassignedSnapshot(restartResume.restartEpoch, sessionKey, readSnapshotMetadata())) return null;
     const wasInterrupted = (pendingId: string | null | undefined) => {
       const ids = readSnapshotMetadata().currentTurnPendingIds;
       return !!pendingId && Array.isArray(ids) && ids.includes(pendingId);
@@ -3171,6 +3202,10 @@ export class RuntimeSessionDispatcher {
             ),
           };
         }
+      }
+      if (retainChangedOwner(message)) {
+        rejected = true;
+        continue;
       }
       const result = this.restorePendingInput(sessionName, sessionKey, message);
       if (result === "reject") {
@@ -3452,6 +3487,12 @@ export class RuntimeSessionDispatcher {
         return;
       }
       assertRecoveryTarget(prompt, sessionName, this.streamingSessions.get(sessionName)?.sessionKey);
+      if (prompt._resumeStashedMessages && this.retainReassignedStash(sessionName)) {
+        const remaining = this.stashedMessages.get(sessionName);
+        const rebuilt = remaining && buildStashedRestartPrompt(remaining);
+        if (!rebuilt) return;
+        prompt = rebuilt;
+      }
       this.reconcileBeforeArrival(sessionName);
       this.capacityBlockedRestarts.delete(sessionName);
       const key = sessionKeyForWork(sessionName);
@@ -4013,6 +4054,7 @@ export class RuntimeSessionDispatcher {
       cutToolName?: string;
     } = {},
   ): Promise<void> {
+    this.retainReassignedStash(sessionName);
     const stashed = this.stashedMessages.get(sessionName)?.filter(isCurrentBootstrapInput);
     if (stashed) this.stashedMessages.set(sessionName, stashed);
     if (!stashed || stashed.length === 0) {
@@ -4155,6 +4197,7 @@ export class RuntimeSessionDispatcher {
         this.pendingStartSessions.delete(sessionName);
       }
 
+      this.retainReassignedStash(sessionName);
       this.reconcileTransportStash(sessionName);
       const liveAfterBackoff = this.streamingSessions.get(sessionName);
       if (liveAfterBackoff && !liveAfterBackoff.done) {
@@ -4281,7 +4324,8 @@ export class RuntimeSessionDispatcher {
       if (this.pendingStartSessions.has(name) || this.startingSessions.has(name) || this.startReservations.has(name))
         continue;
       if (isWorkPaused(sessionKeyForWork(name))) continue;
-      const stash = this.stashedMessages.get(name)!.filter(isCurrentBootstrapInput);
+      this.retainReassignedStash(name);
+      const stash = this.stashedMessages.get(name)?.filter(isCurrentBootstrapInput) ?? [];
       const prompt = buildStashedRestartPrompt(stash);
       if (!prompt) {
         this.capacityBlockedRestarts.delete(name);
@@ -5763,7 +5807,13 @@ export function stashPromptForStartingSession(
   stashedMessages: Map<string, RuntimeUserMessage[]>,
 ): RuntimeUserMessage[] {
   const queued = stashedMessages.get(sessionName) ?? [];
-  queued.push(createQueuedRuntimeUserMessage(prompt));
+  const message = createQueuedRuntimeUserMessage(prompt);
+  const target = prompt[recoveryTarget];
+  if (target) {
+    const { agentId, executorId } = noteOwnerFor(target);
+    if (agentId && executorId) message.queueOwner = { ...target, agentId, executorId };
+  }
+  queued.push(message);
   stashedMessages.set(sessionName, queued);
   return queued;
 }

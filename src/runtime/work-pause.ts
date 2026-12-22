@@ -1,7 +1,7 @@
 import { configStore } from "../config-store.js";
 import { ensureLocalInboxSchema, upsertLocalInboxItemInTransaction } from "../inbox/local-db.js";
-import { isCurrentTaskDispatch } from "../tasks/dispatch-validity.js";
-import { dbGetActiveAssignment } from "../tasks/task-db.js";
+import { getSession } from "../router/sessions.js";
+import { savePendingRetention, recoverPendingRetention } from "./restart-transfer-store.js";
 import { createHash, randomBytes } from "node:crypto";
 import { restartLedgerDelivered } from "./start-admission-inbox.js";
 import { isRestartHandoffTaken, wasRestartEpochConfirmed } from "./restart-handoff.js";
@@ -251,38 +251,14 @@ export function workInputRecorded(receipt: string): boolean {
   return !!getDb().query("SELECT 1 FROM work_pause_inputs WHERE receipt=?").get(receipt);
 }
 
-// Only an independently admitted assignment has a normal revalidation route.
-// Preserve the frozen task bytes. No fields from the old runtime can become
-// authority, an approval target, or part of the next agent's prompt.
-function admittedSuccessor(key: string, prompt: RuntimeLaunchPrompt): RuntimeLaunchPrompt | undefined {
-  if (!prompt._taskAssignmentId || !prompt.taskBarrierTaskId || prompt.source || prompt._decisionDeliveryId) return;
-  if (!prompt._agentId || configStore.getConfig().agents[prompt._agentId]?.id !== prompt._agentId) return;
-  const assignment = dbGetActiveAssignment(prompt.taskBarrierTaskId);
-  if (
-    assignment?.id !== prompt._taskAssignmentId ||
-    assignment.executionStatus !== "admitted" ||
-    !isCurrentTaskDispatch(key, prompt)
-  )
-    return;
-  const row = getDb().query("SELECT dispatch_payload_json FROM task_assignments WHERE id=?").get(assignment.id) as {
-    dispatch_payload_json: string | null;
-  } | null;
-  if (!row?.dispatch_payload_json) return;
-  const frozen = JSON.parse(row.dispatch_payload_json) as RuntimeLaunchPrompt;
-  if (
-    frozen.prompt !== prompt.prompt ||
-    frozen._agentId !== prompt._agentId ||
-    frozen._taskSessionKey !== key ||
-    frozen._taskAssignmentId !== assignment.id ||
-    frozen.taskBarrierTaskId !== prompt.taskBarrierTaskId ||
-    JSON.stringify(frozen._thread) !== JSON.stringify(prompt._thread)
-  )
-    return;
-  return frozen;
-}
-
-type ReassignedInput = { originalAgentId: string; pendingId: string; request: string; reason: "agent_changed" };
-const REASSIGNED_TASK = "reassigned-task:";
+type ReassignedInput = {
+  key: string;
+  createdAt: number;
+  receipt: string;
+  originalAgentId: string;
+  pendingId: string;
+  request: string;
+};
 
 function notifyReassigned(receipt: string, owner: string): void {
   const id = createHash("sha256").update(receipt).digest("hex");
@@ -302,51 +278,130 @@ function notifyReassigned(receipt: string, owner: string): void {
   });
 }
 
-/** The receipt, original owner and content stay local. Only a separately
- * admitted task can enter the existing conditional release queue. */
-export function recordReassignedInputs(
-  key: string,
-  createdAt: number,
-  originalAgentId: string,
-  successors: readonly RuntimeUserMessage[],
-): number {
-  if (!successors.length) return 0;
+// No launch envelope, executable state or permission survives reassignment.
+// The notice and the private record commit together, including on recovery.
+function commitRetainedInputs(inputs: ReassignedInput[]): number {
   ensureLocalInboxSchema();
   const db = getDb();
   return db
     .transaction(() => {
       const insert = db.query(`INSERT INTO work_pause_inputs
-      (receipt, session_key, session_created_at, payload, state, admitted)
-      VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(receipt) DO NOTHING`);
+      (receipt,session_key,session_created_at,payload,state,admitted)
+      VALUES (?,?,?,?,'recorded',0) ON CONFLICT(receipt) DO NOTHING`);
       let count = 0;
-      for (const carrier of successors) {
-        if (reassignedInputAttempted(carrier)) continue;
-        for (const atom of carrier.foldedFrom?.length ? carrier.foldedFrom : [carrier]) {
-          const { pendingId, launchPrompt: prompt } = atom;
-          const target = prompt?.[recoveryTarget];
-          if (!pendingId || !prompt || reassignedInputAttempted(atom)) continue;
-          if (target && (target.sessionKey !== key || target.createdAt !== createdAt)) continue;
-          const hint = prompt._sessionSurfaceHintText;
-          const request =
-            hint && prompt.prompt.startsWith(hint + "\n") ? prompt.prompt.slice(hint.length + 1) : prompt.prompt;
-          const record: ReassignedInput = { reason: "agent_changed", originalAgentId, pendingId, request };
-          const task = prompt._agentId !== originalAgentId && target && admittedSuccessor(key, prompt);
-          const receipt = prompt._taskAssignmentId
-            ? REASSIGNED_TASK + JSON.stringify([key, createdAt, prompt._taskAssignmentId])
-            : (prompt._workReceipt ?? "reassigned:" + JSON.stringify([key, createdAt, pendingId]));
-          const payload = task ? { ...task, reassignment: record } : record;
-          if (
-            !insert.run(receipt, key, createdAt, JSON.stringify(payload), task ? "waiting" : "recorded", task ? 1 : 0)
-              .changes
-          )
-            continue;
-          if (!task) notifyReassigned(receipt, originalAgentId);
-          count++;
-        }
+      for (const { receipt, key, createdAt, originalAgentId, pendingId, request } of inputs) {
+        const payload = JSON.stringify({ reason: "agent_changed", originalAgentId, pendingId, request });
+        if (!insert.run(receipt, key, createdAt, payload).changes) continue;
+        notifyReassigned(receipt, originalAgentId);
+        count++;
       }
       return count;
     })
     .immediate();
+}
+
+export function recoverReassignedInputs(): void {
+  recoverPendingRetention((raw) => {
+    const input = JSON.parse(raw) as ReassignedInput;
+    if (
+      !input ||
+      typeof input.request !== "string" ||
+      !Number.isSafeInteger(input.createdAt) ||
+      ![input.receipt, input.key, input.originalAgentId, input.pendingId].every(
+        (value) => typeof value === "string" && value.length > 0,
+      )
+    )
+      throw new Error("Invalid retained input");
+    commitRetainedInputs([input]);
+  });
+}
+
+export function recordReassignedInputs(
+  key: string,
+  createdAt: number,
+  originalAgentId: string,
+  successors: readonly RuntimeUserMessage[],
+  stopping = false,
+): number {
+  const inputs: ReassignedInput[] = [];
+  for (const carrier of successors) {
+    if (reassignedInputAttempted(carrier)) continue;
+    for (const atom of carrier.foldedFrom?.length ? carrier.foldedFrom : [carrier]) {
+      const { pendingId, launchPrompt: prompt } = atom;
+      const target = prompt?.[recoveryTarget] ?? atom.restartTarget;
+      if (!pendingId || !prompt || reassignedInputAttempted(atom)) continue;
+      if (target && (target.sessionKey !== key || target.createdAt !== createdAt)) continue;
+      const hint = prompt._sessionSurfaceHintText;
+      const request =
+        hint && prompt.prompt.startsWith(hint + "\n") ? prompt.prompt.slice(hint.length + 1) : prompt.prompt;
+      const receipt = prompt._workReceipt ?? "reassigned:" + JSON.stringify([key, createdAt, pendingId]);
+      inputs.push({ key, createdAt, receipt, originalAgentId, pendingId, request });
+    }
+  }
+  if (!inputs.length) return 0;
+  try {
+    return commitRetainedInputs(inputs);
+  } catch (error) {
+    // Live retirement leaves the original owner attached. During shutdown
+    // the host closes even on error, so hand the same records to boot first.
+    if (stopping) {
+      try {
+        for (const input of inputs) savePendingRetention(JSON.stringify(input));
+      } catch (storageError) {
+        throw new AggregateError([error, storageError], "No durable copy of reassigned work");
+      }
+    }
+    throw error;
+  }
+}
+
+type QueueOwner = NonNullable<RuntimeUserMessage["queueOwner"]>;
+
+function matchesQueueOwner(owner: QueueOwner, agentId: string): boolean {
+  const config = configStore.getConfig();
+  const executor = config.agents[agentId] ?? config.agents[config.defaultAgent];
+  return agentId === owner.agentId && executor?.id === owner.executorId;
+}
+
+// Stop a published or delayed wake before its old caller can become a new
+// turn. The same epoch marker used for pause transfers fences duplicate wakes.
+export function retainReassignedSnapshot(
+  epoch: string,
+  key: string,
+  metadata: Record<string, unknown> | undefined,
+): boolean {
+  const owner = metadata?.queueOwner as QueueOwner | undefined;
+  if (!owner) return false;
+  if (owner.sessionKey !== key || !owner.agentId || !owner.executorId) return true;
+  const current = getSession(key);
+  if (!current || current.createdAt !== owner.createdAt) return true;
+  const db = getDb();
+  if (db.query("SELECT 1 FROM work_pause_snapshots WHERE restart_epoch=? AND session_key=?").get(epoch, key))
+    return true;
+  if (matchesQueueOwner(owner, current.agentId)) return false;
+  const ids = metadata?.currentTurnPendingIds;
+  const active = new Set(Array.isArray(ids) ? ids : []);
+  db.transaction(() => {
+    const saved = dbGetDaemonRestartPendingMessages(epoch, key) as RuntimeUserMessage[];
+    const unattempted = saved.flatMap((atom) => {
+      if (!atom?.pendingId || !atom.launchPrompt) return [];
+      if (!active.has(atom.pendingId)) return [atom];
+      return metadata?.currentTurnHandedOff === false ? [{ ...atom, unhandedAfterFailure: true as const }] : [];
+    });
+    recordReassignedInputs(key, owner.createdAt, owner.agentId, unattempted);
+    db.query("INSERT OR IGNORE INTO work_pause_snapshots(restart_epoch,session_key) VALUES(?,?)").run(epoch, key);
+  }).immediate();
+  return true;
+}
+
+export function retainChangedOwner(atom: RuntimeUserMessage, stopping = false): boolean {
+  const owner = atom.queueOwner;
+  if (!owner) return false;
+  const current = getSession(owner.sessionKey);
+  if (!current || current.createdAt !== owner.createdAt) return true;
+  if (matchesQueueOwner(owner, current.agentId)) return false;
+  recordReassignedInputs(owner.sessionKey, owner.createdAt, owner.agentId, [atom], stopping);
+  return true;
 }
 
 export function reassignedInputAttempted(atom: RuntimeUserMessage): boolean {
@@ -414,6 +469,7 @@ function transferPausedRestartInputs(epoch: string, key: string): void {
   db.transaction(() => {
     const snapshot = dbGetDaemonRestartSessionSnapshot(epoch, key);
     if (!snapshot) return;
+    if (retainReassignedSnapshot(epoch, key, snapshot.metadata)) return;
     const session = db
       .query("SELECT coalesce(name,session_key) AS name, created_at FROM sessions WHERE session_key=?")
       .get(key) as { name: string; created_at: number } | null;
@@ -431,6 +487,7 @@ function transferPausedRestartInputs(epoch: string, key: string): void {
         (snapshot.sessionName !== session.name && isBoundToSessionName(atom.launchPrompt))
       )
         continue;
+      if (retainChangedOwner(atom)) continue;
       // Ordinary inputs have no credential deadline. The publication is
       // already durable, so transfer their ownership before the wake ACK.
       // Bootstrap inputs have their own admission and validation protocol.
@@ -783,20 +840,6 @@ export async function drainReleasedWork(
               AND s.created_at=work_pause_inputs.session_created_at AND coalesce(s.name,s.session_key)=?
             )`)
             .run(row.receipt, row.session_key, name).changes === 1;
-        if (changed && row.receipt.startsWith(REASSIGNED_TASK)) {
-          // Revalidate under the same write lock as the claim. The ordinary
-          // resume_admitted path rechecks again and uses the frozen envelope.
-          const stored = prompt as RuntimeLaunchPrompt & { reassignment: ReassignedInput };
-          const record = stored.reassignment;
-          if (!admittedSuccessor(row.session_key, prompt)) {
-            db.query("UPDATE work_pause_inputs SET state='recorded',admitted=0,payload=? WHERE receipt=?").run(
-              JSON.stringify(record),
-              row.receipt,
-            );
-            notifyReassigned(row.receipt, record.originalAgentId);
-            return false;
-          }
-        }
         // A stalled write can cross expiry. Throwing rolls the reservation
         // back before the next owner can observe a claimed receipt.
         if (changed && lane && !lane.canClaim(name)) throw lostClaim;
@@ -811,9 +854,6 @@ export async function drainReleasedWork(
       }
       // A crash or uncertain handoff stays claimed for inspection, never a blind retry.
       try {
-        if (row.receipt.startsWith(REASSIGNED_TASK)) {
-          delete (prompt as RuntimeLaunchPrompt & { reassignment?: ReassignedInput }).reassignment;
-        }
         await run(name, prompt, !!row.admitted, row.session_key, row.session_created_at);
       } catch (error) {
         if (!isRetryableStartRefusal(error)) throw error;

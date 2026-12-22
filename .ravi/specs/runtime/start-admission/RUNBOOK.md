@@ -90,9 +90,9 @@ Compare the original epoch and session generation in `daemon_restart_session_sna
 
 The local inbox item `runtime_agent_changed` explains why the original owner must seek fresh admission. It contains no request text, prompt, target or caller context. The private records stay in the existing work database with no automatic deletion. Do not export the payload.
 
-In `Session agent changed during delivery`, `count` measures candidate queue entries. A single folded entry may contain several inputs. `recorded` counts newly inserted inputs, including independently admitted tasks. Repeated receipts, attempts and invalid targets add no rows. These numbers can differ in either direction.
+In `Session agent changed during delivery`, `count` measures candidate queue entries. A single folded entry may contain several inputs. `recorded` counts newly inserted inputs, including retained task inputs. Repeated receipts, attempts and invalid targets add no rows. These numbers can differ in either direction.
 
-Count only historical, non-executable records on an authorized read-only copy without printing message bodies. The query excludes admitted tasks.
+Count only historical, non-executable records on an authorized read-only copy without printing message bodies.
 
 ```sql
 SELECT count(*) AS historical_agent_change_records
@@ -101,17 +101,10 @@ WHERE state = 'recorded' AND admitted = 0 AND pause_id IS NULL
   AND json_extract(payload, '$.reason') = 'agent_changed'
 ```
 
-This is a historical count. A fresh admission leaves the existing record intact, so the count cannot tell how many requests still need admission. These records have no automatic release. A task independently admitted for the current agent follows its ordinary claim and revalidation path. It can never use a recorded request as a grant. Preserve the original key, creation time and receipt for investigation. Verify the intended agent and ask the sender for fresh admission through the normal route. Never promote the row to waiting or forward a stored prompt, context or authorization.
+This is a historical count. A fresh admission leaves the existing record intact, so the count cannot tell how many requests still need admission. These records have no automatic release. An authorized new intake follows normal admission with a separate receipt, even for identical text. The old record never becomes executable. Preserve the original key, creation time and receipt for investigation. Verify the intended agent and ask the sender for fresh admission through the normal route. Never promote the row to waiting or forward a stored prompt, context or authorization.
 
-### Rollback with reassigned tasks
+### Retention write failure
 
-Stop intake on the current version. Finish graceful shutdown and keep older workers stopped. On a consistent read-only copy of the final database, check for unsettled assignment receipts.
+A failed live retirement leaves the queue with the original owner. Restore storage before retrying the change. On graceful shutdown a failed database write leaves a private recovery copy in `pending-agent-change-records` in the state directory. This directory contains request text. Do not inspect, export or replay its contents. Keep it with the database and restrict access to the runtime owner. The next boot retries only the record and inbox notice. It removes each recovery copy after the transaction commits.
 
-```sql
-SELECT state, count(*) AS unsettled
-FROM work_pause_inputs
-WHERE receipt GLOB 'reassigned-task:*' AND state IN ('waiting', 'claimed')
-GROUP BY state
-```
-
-Do not start an older worker on this database if any rows remain or the check cannot be completed. Older workers can claim these inputs without retaining a revoked assignment or notifying its original owner. Keep the current release logic in service for normal revalidation and settlement. A claimed input needs authorized reconciliation of its outcome before downgrade. Never force a claim, reset a receipt, bypass a pause or copy the payload. Repeat the shutdown and check before switching versions.
+Before downgrade, stop intake and verify after shutdown that no pending copies remain. An older worker cannot settle them. If the check fails, keep older workers stopped and restore storage for recovery by this version. If both the database and private storage fail, no durable copy is guaranteed. Escalate the shutdown error and preserve the original process and state where possible.
