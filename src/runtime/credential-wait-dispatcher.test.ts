@@ -5302,9 +5302,38 @@ describe("recovery admission under contention", () => {
     });
   }
 
+  for (const event of ["preparing", "unacknowledged", "acknowledged"]) {
+    it(`CONC-N1 interrupt across restart receipts — ${event}`, () => {
+      const active = createQueuedRuntimeUserMessage(steeringPrompt("active"));
+      const next = createQueuedRuntimeUserMessage(steeringPrompt("next"));
+      const fresh = createQueuedRuntimeUserMessage(steeringPrompt("fresh"));
+      const session = existingConsumer([active, next, fresh]);
+      active.restartReceipt = {
+        epoch: "restart",
+        key: SESSION_KEY,
+        id: active.pendingId!,
+        committed: event !== "preparing",
+      };
+      next.restartReceipt = { epoch: "restart", key: SESSION_KEY, id: next.pendingId! };
+      session.currentTurnPendingIds = [active.pendingId!];
+      session.currentTurnHandedOff = event !== "preparing";
+      session.currentTurnProviderAcknowledged = event === "acknowledged";
+      session.turnActive = true;
+      const successor = prepareRuntimeInterruptSuccessor("main", session);
+      expect("interrupt selection=" + (successor?.message.message.content ?? "deferred")).toBe(
+        event === "acknowledged" ? "interrupt selection=next" : "interrupt selection=deferred",
+      );
+      expect(session.pendingMessages).toEqual([active, next, fresh]);
+      expect(session.currentTurnSuperseded).toBeFalsy();
+    });
+  }
+
   for (const order of ["restored first", "fresh first", "two restored", "two fresh"]) {
-    for (const pause of order === "two fresh" ? [false] : [false, true]) {
-      it(`SEC-N13 compatible inputs after ACK — ${order} — ${pause ? "paused" : "healthy"}`, async () => {
+    const phases = order === "two fresh" ? ["healthy"] : ["healthy", "paused", "between pulls", "second preparation"];
+    for (const phase of phases) {
+      it(`SEC-N13 compatible inputs after ACK — ${order} — ${phase}`, async () => {
+        const pause = phase !== "healthy";
+        const late = phase === "between pulls" || phase === "second preparation";
         const freshOnly = order === "two fresh";
         const restoredOnly = order === "two restored";
         const held = freshOnly ? undefined : await publishedHold("reuse", restoredOnly, true);
@@ -5326,6 +5355,15 @@ describe("recovery admission under contention", () => {
         const resumedPull = Promise.withResolvers<void>();
         let control: Awaited<ReturnType<typeof pauseMoved>> | undefined;
         let starts = 0;
+        const firstClaims = late && order !== "fresh first" ? ids.slice(0, 1) : [];
+        const firstBody = order === "fresh first" ? "held-second" : "held-original";
+        const markers = () => delivered.flatMap((body) => body.match(/held-original|held-second/g) ?? []);
+        const pulls: string[][] = [];
+        const failWaiting = async () => {
+          getDb().exec(`CREATE TEMP TRIGGER refuse_input BEFORE INSERT ON work_pause_inputs
+            WHEN NEW.state='waiting' BEGIN SELECT RAISE(ABORT,'database or disk is full'); END`);
+          control = await pauseMoved(sub, now);
+        };
         spyOn(modelBrokerPlanning, "planRuntimeModelBrokerRoute").mockResolvedValue(undefined);
         spyOn(runtimeRequestBuilder, "buildRuntimeStartRequest").mockImplementation(async (options) => {
           const original = starts++ === 0;
@@ -5336,10 +5374,12 @@ describe("recovery admission under contention", () => {
             stashedMessages: options.stashedMessages,
             beforeStashPull: options.beforeStashPull,
             transformTurnPrompt: async ({ combinedPrompt }) => {
-              if (pause && original && !control) {
-                getDb().exec(`CREATE TEMP TRIGGER refuse_input BEFORE INSERT ON work_pause_inputs
-                  WHEN NEW.state='waiting' BEGIN SELECT RAISE(ABORT,'database or disk is full'); END`);
-                control = await pauseMoved(sub, now);
+              if (
+                original &&
+                !control &&
+                (phase === "paused" || (phase === "second preparation" && delivered.length === 1))
+              ) {
+                await failWaiting();
                 return { prompt: combinedPrompt, release, commit };
               }
               return combinedPrompt;
@@ -5356,6 +5396,8 @@ describe("recovery admission under contention", () => {
                 if (next.done) break;
                 delivered.push(next.value.message.content);
                 const turn = new Set(session.currentTurnPendingIds);
+                pulls.push([...turn]);
+                if (original && phase === "between pulls" && delivered.length === 1) await failWaiting();
                 const last = session.pendingMessages.every((m) => m.pendingId && turn.has(m.pendingId));
                 session.onTurnComplete?.();
                 if (last) session.done = true;
@@ -5403,16 +5445,24 @@ describe("recovery admission under contention", () => {
             getDb().query("SELECT state FROM work_pause_inputs WHERE state!='recorded' ORDER BY rowid").all();
           if (pause) {
             expect(control?.nak).toHaveBeenCalledTimes(1);
-            expect(release).toHaveBeenCalledTimes(1);
+            expect(release).toHaveBeenCalledTimes(phase === "between pulls" ? 0 : 1);
             expect(commit).not.toHaveBeenCalled();
-            expect(delivered).toEqual([]);
-            expect(claimed(held!.epoch)).toEqual([]);
+            expect(markers()).toEqual(late ? [firstBody] : []);
+            expect(claimed(held!.epoch)).toEqual(firstClaims);
+            if (late) {
+              expect(pulls).toHaveLength(1);
+              expect(pulls[0]).toHaveLength(1);
+              if (firstClaims.length) expect(pulls[0]).toEqual(firstClaims);
+            }
             expect(rows()).toEqual([]);
             now += 61_000;
             await sub["drainReleased"]();
+            await sub["drainReleased"]();
+            expect(rows()).toEqual([]);
+            expect(claimed(held!.epoch)).toEqual(firstClaims);
             clearPauseFaults();
             await sub["drainReleased"]();
-            expect(delivered).toEqual([]);
+            expect(markers()).toEqual(late ? [firstBody] : []);
             const waiting = rows();
             releaseMoved(now);
             await sub["drainReleased"]();
@@ -5420,18 +5470,22 @@ describe("recovery admission under contention", () => {
             resumedPull.resolve();
             for (const result of loop.mock.results.slice(1)) await result.value;
             await sub["drainReleased"]();
-            expect(delivered.flatMap((body) => body.match(/held-original|held-second/g) ?? []).sort()).toEqual([
-              "held-original",
-              "held-second",
-            ]);
-            expect(waiting).toEqual([{ state: "waiting" }, { state: "waiting" }]);
-            expect(rows()).toEqual([{ state: "accepted" }, { state: "accepted" }]);
+            if (late) {
+              const trace = `successor pulls=${pulls.length} bodies=${markers().join(",")} waiting=${waiting.length}`;
+              expect(trace).toBe(
+                `successor pulls=2 bodies=${firstBody},${order === "fresh first" ? "held-original" : "held-second"} waiting=1`,
+              );
+              expect(pulls[1]).toHaveLength(1);
+              expect(pulls[1]).not.toEqual(pulls[0]);
+            }
+            expect(markers().sort()).toEqual(["held-original", "held-second"]);
+            expect(waiting).toEqual(Array(late ? 1 : 2).fill({ state: "waiting" }));
+            expect(rows()).toEqual(Array(late ? 1 : 2).fill({ state: "accepted" }));
           } else {
             expect(delivered.length).toEqual(freshOnly ? 1 : 2);
             if (freshOnly) expect(delivered[0]).toContain("[queued messages]");
           }
-          const bodies = delivered.flatMap((body) => body.match(/held-original|held-second/g) ?? []);
-          expect(bodies).toEqual(
+          expect(markers()).toEqual(
             order === "fresh first" ? ["held-second", "held-original"] : ["held-original", "held-second"],
           );
           if (held) expect(claimed(held.epoch)).toEqual(ids);
