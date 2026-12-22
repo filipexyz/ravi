@@ -1,8 +1,10 @@
+import { isBootstrap } from "./start-admission-inbox.js";
 import { blockingPause } from "./work-pause.js";
 import { getDb } from "../router/router-db.js";
 import { getSession } from "../router/sessions.js";
 import {
   claimLocalInboxItem,
+  peekLocalInboxItem,
   latestLocalInboxEventIsClaim,
   listLocalInboxItemsBySourceType,
   markLocalInboxItem,
@@ -10,11 +12,10 @@ import {
   type LocalInboxStatus,
 } from "../inbox/local-db.js";
 import { logger } from "../utils/logger.js";
-import type { RuntimeLaunchPrompt } from "./message-types.js";
-import { RuntimeStartCapacityError } from "./start-admission.js";
+import { isBoundToSessionName, type RuntimeLaunchPrompt } from "./message-types.js";
+import { RecoveryTargetChanged, RuntimePlanningFailure, isRetryableStartRefusal } from "./start-admission.js";
 import { notifyRetainedRequestExpired, RETAINED_REQUEST_TTL_MS } from "./retained-request-expiry.js";
-import { isInteractiveWait } from "./session-pool.js";
-import { classifyTurnProvenance } from "./turn-provenance.js";
+import { classifyRuntimeSessionStartLane } from "./session-pool.js";
 
 const log = logger.child("runtime:start-admission-resume");
 
@@ -55,7 +56,7 @@ export interface RetainedStartResumeDeps {
   beforeClaim?(item: LocalInboxItem, envelope: RetainedEnvelope): "deferred" | "invalid" | undefined;
   ttlMs?: number;
   /**
-   * Runs the saved prompt once inside the session's dispatch lane. A RuntimeStartCapacityError means no
+   * Runs the saved prompt once inside the session's dispatch lane. A typed capacity or planning refusal means no
    * provider handoff happened; any other error means the turn may have started and must not run again.
    */
   runOnce(
@@ -72,9 +73,23 @@ export interface RetainedStartResumeDeps {
 }
 
 interface RetainedStartMetadata {
+  sessionCreatedAt?: unknown;
   sessionKey?: unknown;
   sessionName?: unknown;
   prompt?: unknown;
+}
+
+// Older ordinary receipts cannot prove whether a session existed at intake.
+// Neither the current holder of the name nor a matching key proves generation.
+export function needsIdentityReview(item: LocalInboxItem): boolean {
+  const envelope = retainedStartEnvelope(item);
+  return (
+    !!envelope &&
+    envelope.sessionCreatedAt === undefined &&
+    item.metadata.coldStart !== true &&
+    !item.metadata.waitingForBootstrap &&
+    !isBootstrap(envelope.prompt)
+  );
 }
 
 function refusedAt(item: LocalInboxItem): number {
@@ -97,7 +112,9 @@ export function listRetainedStarts(options: { resumableOnly?: boolean } = {}): L
     statuses: options.resumableOnly ? RESUMABLE_STATUSES : OPEN_STATUSES,
     limit: RETAINED_START_LIST_LIMIT,
   });
-  return options.resumableOnly ? items.filter((item) => !isRetainedStartClaimed(item.id)) : items;
+  return options.resumableOnly
+    ? items.filter((item) => !needsIdentityReview(item) && !isRetainedStartClaimed(item.id))
+    : items;
 }
 
 // Unlike the bounded CLI listing, automatic recovery must look past an entire held page.
@@ -114,6 +131,7 @@ function* runnableStarts(): Generator<LocalInboxItem> {
     });
     for (const item of rows) {
       afterId = item.id;
+      if (needsIdentityReview(item)) continue;
       const envelope = retainedStartEnvelope(item);
       if (envelope && blockingPause(envelope.sessionKey, envelope.prompt)) continue;
       if (isRetainedStartClaimed(item.id)) continue;
@@ -131,22 +149,36 @@ export function claimRetainedStart(
   eventType: (typeof RETAINED_START_FENCE.claimEvents)[number],
   payload?: Record<string, unknown>,
 ): boolean {
-  return claimLocalInboxItem(itemId, from, "assigned", { eventType, payload, fence: RETAINED_START_FENCE });
+  return claimLocalInboxItem(itemId, from, "assigned", {
+    eventType,
+    payload,
+    fence: RETAINED_START_FENCE,
+    // Manual recovery must not serialize a host-only binding onto a name-only transport.
+    // Move generation-bound input to normal readmission in the same commit as the claim.
+    onClaim: () => {
+      if (eventType !== "resume_requeue_claimed") return;
+      const item = peekLocalInboxItem(itemId);
+      const saved = item && retainedStartEnvelope(item);
+      if (saved?.sessionCreatedAt === undefined) return;
+      getDb()
+        .query(`INSERT INTO work_pause_inputs(receipt,session_key,session_created_at,payload,state,admitted)
+        VALUES(?,?,?,?,'waiting',0)`)
+        .run("manual-retained:" + itemId, saved.sessionKey, saved.sessionCreatedAt, JSON.stringify(saved.prompt));
+    },
+    // A rename can race the lane wait or the SQLite write lock. Let the next pass resolve the new name.
+    canClaim: () => {
+      const item = peekLocalInboxItem(itemId);
+      if (!item || needsIdentityReview(item)) return false;
+      if (item.metadata.sessionCreatedAt === undefined) return true;
+      const envelope = retainedStartEnvelope(item);
+      if (!envelope) return false;
+      const current = resolveRetainedStartTarget(envelope);
+      return !("invalid" in current) && current.sessionName === (payload?.sessionName ?? envelope.sessionName);
+    },
+  });
 }
 
 type RetainedEnvelope = NonNullable<ReturnType<typeof retainedStartEnvelope>>;
-
-/** Prompts whose admission owner checks the frozen target name: they are never moved to another name. */
-function isBoundToSessionName(prompt: RuntimeLaunchPrompt): boolean {
-  const bound = prompt as RuntimeLaunchPrompt & {
-    _taskAssignmentId?: unknown;
-    _decisionDeliveryId?: unknown;
-    _slackThreadLifecycle?: unknown;
-  };
-  return Boolean(
-    bound._taskAssignmentId || bound._taskAssigneeInput || bound._decisionDeliveryId || bound._slackThreadLifecycle,
-  );
-}
 
 /**
  * The name to run the saved request under. A session keeps its key across a rename, so the saved key resolves to
@@ -156,7 +188,10 @@ function isBoundToSessionName(prompt: RuntimeLaunchPrompt): boolean {
 export function resolveRetainedStartTarget(
   envelope: RetainedEnvelope,
 ): { sessionName: string; renamedFrom?: string } | { invalid: string } {
-  const current = getSession(envelope.sessionKey)?.name;
+  const session = getSession(envelope.sessionKey);
+  if (envelope.sessionCreatedAt !== undefined && session?.createdAt !== envelope.sessionCreatedAt)
+    return { invalid: "original session generation no longer exists" };
+  const current = session?.name ?? (envelope.sessionCreatedAt !== undefined ? envelope.sessionKey : undefined);
   if (!current || current === envelope.sessionName) return { sessionName: envelope.sessionName };
   if (isBoundToSessionName(envelope.prompt)) {
     return {
@@ -168,7 +203,7 @@ export function resolveRetainedStartTarget(
 
 export function retainedStartEnvelope(
   item: LocalInboxItem,
-): { sessionName: string; sessionKey: string; prompt: RuntimeLaunchPrompt } | null {
+): { sessionName: string; sessionKey: string; sessionCreatedAt?: number; prompt: RuntimeLaunchPrompt } | null {
   const metadata = (item.metadata ?? {}) as RetainedStartMetadata;
   const sessionName = typeof metadata.sessionName === "string" ? metadata.sessionName : null;
   const prompt =
@@ -179,7 +214,9 @@ export function retainedStartEnvelope(
       : null;
   if (!sessionName || !prompt) return null;
   const sessionKey = typeof metadata.sessionKey === "string" ? metadata.sessionKey : sessionName;
-  return { sessionName, sessionKey, prompt };
+  const sessionCreatedAt = metadata.sessionCreatedAt;
+  if (sessionCreatedAt !== undefined && typeof sessionCreatedAt !== "number") return null;
+  return { sessionName, sessionKey, prompt, ...(sessionCreatedAt !== undefined ? { sessionCreatedAt } : {}) };
 }
 
 /**
@@ -244,6 +281,8 @@ export function classifyRetainedStart(
     envelope,
   };
   if (!envelope) return { ...base, outcome: "invalid", reason: "saved envelope is missing session or prompt" };
+  if (needsIdentityReview(item))
+    return { ...base, outcome: "deferred", reason: "original session identity unverified" };
   if (now - refusedAt(item) > ttlMs) return { ...base, outcome: "expired" };
   const cutoff = typeof item.metadata.forcedTransferAt === "number" ? item.metadata.forcedTransferAt : refusedAt(item);
   if (sessionTurnStartedAfter(envelope.sessionKey, cutoff, item.id)) return { ...base, outcome: "superseded" };
@@ -263,14 +302,9 @@ function closeRetainedStart(
   });
 }
 
-/**
- * The lane a saved request asks for: the pass blocks each lane separately. A turn a person waits for (`_interactiveWait`, e.g. a live voice call) is interactive
- * for admission (`isInteractiveWait`), so a background refusal earlier in the pass must not hide it. Only that rule is
- * mirrored here; the other admission-lane rules keep what this function decided before.
- */
+/** Retained and live inputs share the prompt classifier. Session-name guards still apply at launch. */
 export function promptLane(prompt: RuntimeLaunchPrompt): "background" | "interactive" {
-  if (isInteractiveWait(prompt)) return "interactive";
-  return classifyTurnProvenance({ prompt }).background === true ? "background" : "interactive";
+  return classifyRuntimeSessionStartLane(undefined, prompt);
 }
 
 /** Closes a request the pass will not run (invalid, expired, superseded) and tells whoever needs to know. */
@@ -375,13 +409,20 @@ export async function resumeRetainedStarts(deps: RetainedStartResumeDeps): Promi
         log.warn("Saved request lane work failed before its claim; left for the next pass", { itemId: item.id, error });
         continue;
       }
-      if (error instanceof RuntimeStartCapacityError) {
+      if (isRetryableStartRefusal(error)) {
+        const reason =
+          error instanceof RecoveryTargetChanged
+            ? "session_changed"
+            : error instanceof RuntimePlanningFailure
+              ? "planning_failed"
+              : error.capacity.reason;
         markLocalInboxItem(item.id, "open", {
           preserveAbandonment: true,
           eventType: "resume_deferred",
-          payload: { status: "open", outcome: "deferred", reason: error.capacity.reason },
+          payload: { status: "open", outcome: "deferred", reason },
         });
-        decisions.push({ ...report, outcome: "deferred", reason: error.capacity.reason });
+        decisions.push({ ...report, outcome: "deferred", reason });
+        if (error instanceof RuntimePlanningFailure) continue;
         blocked.add(error.capacity.lane === "background" ? "background" : "interactive");
         continue;
       }

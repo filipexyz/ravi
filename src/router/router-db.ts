@@ -1766,6 +1766,12 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
       restart_epoch TEXT NOT NULL, session_key TEXT NOT NULL, PRIMARY KEY(restart_epoch,session_key)
     );
     CREATE INDEX IF NOT EXISTS work_pause_waiting ON work_pause_inputs(state,pause_id);
+    CREATE TABLE IF NOT EXISTS runtime_debounce_inputs (
+      receipt TEXT PRIMARY KEY, session_key TEXT NOT NULL, session_created_at INTEGER NOT NULL,
+      payload TEXT, state TEXT NOT NULL CHECK(state IN ('waiting','attempting','settled')),
+      updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS runtime_debounce_state ON runtime_debounce_inputs(state,updated_at);
     CREATE TABLE IF NOT EXISTS session_goals (
       session_key TEXT PRIMARY KEY REFERENCES sessions(session_key) ON DELETE CASCADE,
       goal_id TEXT NOT NULL,
@@ -7874,6 +7880,44 @@ export function dbGetDaemonRestartPendingMessages(restartEpoch: string, sessionK
     )
     .get(restartEpoch, sessionKey) as { pending_messages_json: string | null } | undefined;
   return parseJsonArray(row?.pending_messages_json ?? null);
+}
+
+/** A published wake can be redelivered. A generator pull, expiry or durable pause transfer settles each ID once. */
+type RestartClaim = { epoch: string; key: string; id: string };
+
+export function dbRestartHeldInputClaimed({ epoch, key, id }: RestartClaim): boolean {
+  return !!getDb()
+    .query(`SELECT 1 FROM daemon_restart_session_snapshots
+    WHERE restart_epoch=? AND session_key=? AND EXISTS
+      (SELECT 1 FROM json_each(metadata_json, '$.claimedHeldInputs') WHERE value=?)`)
+    .get(epoch, key, id);
+}
+
+// Call inside the same write transaction as the durable replacement.
+// Only a proven prior claim is a duplicate. A missing snapshot is an error.
+export function dbTryClaimRestartHeldInput({ epoch, key, id }: RestartClaim): boolean {
+  const db = getDb();
+  const claim = db.query(`
+    UPDATE daemon_restart_session_snapshots
+    SET metadata_json = json_insert(
+      json_insert(coalesce(metadata_json, '{}'), '$.claimedHeldInputs', json('[]')),
+      '$.claimedHeldInputs[#]', ?)
+    WHERE restart_epoch = ? AND session_key = ?
+      AND NOT EXISTS (SELECT 1 FROM json_each(metadata_json, '$.claimedHeldInputs') WHERE value = ?)
+  `);
+  if (claim.run(id, epoch, key, id).changes === 1) return true;
+  if (dbRestartHeldInputClaimed({ epoch, key, id })) return false;
+  throw new Error("Restart input no longer available");
+}
+
+export function dbClaimRestartHeldInputs(claims: readonly RestartClaim[]): void {
+  getDb()
+    .transaction(() => {
+      for (const claim of claims) {
+        if (!dbTryClaimRestartHeldInput(claim)) throw new Error("Restart input no longer available");
+      }
+    })
+    .immediate();
 }
 
 export function dbHasDaemonRestartResumeDelivery(restartEpoch: string, sessionKey: string): boolean {

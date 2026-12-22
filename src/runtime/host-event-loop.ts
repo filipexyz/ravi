@@ -129,6 +129,7 @@ import {
   isProviderEndedAfterCompletedTools,
   runtimeTurnAttemptTerminalEventType,
   shutdownRuntimeStreamingSession,
+  markUnhandedAfterFailure,
   stashCurrentTurnRuntimeMessages,
   stashPendingRuntimeMessages,
   type RuntimeHostStreamingSession,
@@ -195,6 +196,7 @@ import type {
 } from "./types.js";
 import { classifyTurnProvenance, isObserverOriginated } from "./turn-provenance.js";
 import { buildRuntimeToolPresentation } from "./tool-presentation.js";
+import { recoveryTarget } from "./message-types.js";
 import type {
   ChannelBackendPromptMetadata,
   ResponseContentPart,
@@ -2781,7 +2783,23 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
         // The prompt was never yielded to the provider. Preserve it even when
         // the failed attempt write made the coordinator reject new work;
         // shutdown snapshots still need the exact original envelope.
-        stashOwnedPendingMessages({ crashRecovery });
+        if (stashOwnedPendingMessages({ crashRecovery })) {
+          // A previous pull may have spent the last restart receipt. Carry
+          // proof for the remaining inputs, even if a client ID was prepared.
+          const stash = stashedMessages.get(sessionName) ?? [];
+          markUnhandedAfterFailure(streaming, stash);
+          for (const atom of stash) {
+            const prompt = atom.launchPrompt;
+            if (!prompt || !atom.unhandedAfterFailure) continue;
+            atom.launchPrompt = {
+              ...prompt,
+              [recoveryTarget]: prompt[recoveryTarget] ?? {
+                sessionKey: session.sessionKey,
+                createdAt: session.createdAt,
+              },
+            };
+          }
+        }
       }
       if (restartStashedReason || !crashRecovery?.acceptingDeliveries) {
         return;

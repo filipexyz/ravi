@@ -82,6 +82,13 @@ export function isRestartHandoffTaken(sessionKey: string, pendingId: string | un
   return copy.restartEpoch ? entry.settledEpochs.has(copy.restartEpoch) : entry.settledEpochs.size > 0;
 }
 
+/** A published snapshot predates the local attempt nonce. Confirmation covers only the
+ * epochs served by that attempt, even if every ledger write failed through turn end. */
+export function wasRestartEpochConfirmed(sessionKey: string, pendingId: string, epoch: string): boolean {
+  const entry = pending.get(sessionKey)?.get(pendingId);
+  return entry?.attemptConfirmed === true && entry.attemptEpochs?.has(epoch) === true;
+}
+
 /** True while this turn holds the input without the provider having taken it: the handoff claimed it and no event
  * that proves consumption has settled it. A start signal does not settle it. */
 export function isRestartHandoffHeldBy(sessionKey: string, pendingId: string | undefined, turn: object): boolean {

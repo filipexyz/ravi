@@ -73,6 +73,7 @@ RAVI_STATE_DIR="$(mktemp -d)" GITHUB_BASE_REF=dev bun src/ci/run-quality-gate.ts
 - Source/worktree opens through BridgeStore and the PR publication journal refuse the fake production path before file creation or directory preparation.
 - Two isolated handles initialized sequentially for the same component both complete successfully and publish one ready marker. This check does not establish exclusive ownership across concurrent daemon processes; that limitation remains accepted.
 - The daemon-to-channel snapshot exercises automatic-output reservation and outbox read/summary/retention APIs. Schema, schema version and markers remain identical; runtime configuration revision, trace-turn identity, thread health and terminal manifest tables remain usable after integration.
+- Run `bun test src/channels/queue-load.test.ts src/channels/outbound-publish-outbox.test.ts`. Check the pending count and oldest timestamp, the latest publication across statuses and indexed plans over 33,000 completed publications with and without optional local indexes.
 - With a ready router but either lazy component marker absent, channel startup refuses before NATS. Direct circuit and outbox APIs also refuse without creating or rebuilding tables.
 - Cached statement APIs switch between isolated states without cross-state reads/writes and refuse after state selection is removed.
 - Hardlinked legacy database, WAL and SHM sources each refuse before any file moves; all source bytes remain intact.
