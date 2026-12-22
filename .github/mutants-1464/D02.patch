@@ -1,0 +1,13 @@
+diff --git a/src/managed-runtime-rebind.ts b/src/managed-runtime-rebind.ts
+index 840425d12..aa2b6169f 100644
+--- a/src/managed-runtime-rebind.ts
++++ b/src/managed-runtime-rebind.ts
+@@ -1093,7 +1093,7 @@ export async function rebindManagedRuntimeProcesses(
+       } catch (error) {
+         // The supervisor threw, possibly after its intake stop removed the runner (B30): the same restoration as
+         // a refused cutover, under a single verified owner only, otherwise the recovery intent is kept.
+-        await restoreIntake({ predecessorOnly: true });
++        void 0;
+         throw error;
+       }
+       if (!result.ok) {

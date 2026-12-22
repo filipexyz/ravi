@@ -1,0 +1,12 @@
+diff --git a/src/runtime/session-dispatcher.ts b/src/runtime/session-dispatcher.ts
+index cdf63eee9..9de4a3341 100644
+--- a/src/runtime/session-dispatcher.ts
++++ b/src/runtime/session-dispatcher.ts
+@@ -646,6 +646,7 @@ export class RuntimeSessionDispatcher {
+       // confirmation, here as at the admission (B26.1). An authenticated review keeps its own deadline (B28).
+       const admitted = this.graceBase(name, m);
+       if (
++        false &&
+         admitted !== undefined &&
+         admitted < deadline &&
+         admitted <= now &&

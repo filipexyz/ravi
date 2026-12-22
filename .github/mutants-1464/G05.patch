@@ -1,0 +1,12 @@
+diff --git a/src/runtime/session-dispatcher.ts b/src/runtime/session-dispatcher.ts
+index cdf63eee9..0e3dc8940 100644
+--- a/src/runtime/session-dispatcher.ts
++++ b/src/runtime/session-dispatcher.ts
+@@ -1502,7 +1502,6 @@ export class RuntimeSessionDispatcher {
+         const snapshot = queuedOwner(named, message, "stashed");
+         if (!snapshot) continue;
+         // The origin's name must still resolve to the origin itself, never to another session.
+-        if (named !== sessionName && snapshot.sessionKey !== message.restoredFor?.sessionKey) continue;
+         if (named !== sessionName && !snapshot.metadata.live)
+           snapshot.metadata[CRASH_RECOVERY_RESTART_RESUME_MODE_METADATA_KEY] = "pending_only";
+         const owned = stashedByOwner.get(snapshot) ?? [];

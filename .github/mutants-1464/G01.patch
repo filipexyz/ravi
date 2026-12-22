@@ -1,0 +1,13 @@
+diff --git a/src/runtime/credential-wait.ts b/src/runtime/credential-wait.ts
+index f77dfcac3..4db9ee96c 100644
+--- a/src/runtime/credential-wait.ts
++++ b/src/runtime/credential-wait.ts
+@@ -145,7 +145,7 @@ export class RuntimeCredentialWaiter {
+         this.deps.reconcileTargets?.(sessionName);
+       } catch (error) {
+         // A failed reconciliation (store busy, unreadable row) must not end the wait: keep it and recheck later.
+-        log.warn("Reconciling held inputs failed; checking again on the next recheck", { sessionName, error });
++        throw error;
+         if (this.waits.get(sessionName) !== state) return "released";
+         if (state.timer !== undefined) this.clearTimer(state.timer);
+         this.schedule(sessionName, state);

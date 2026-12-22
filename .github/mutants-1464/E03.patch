@@ -1,0 +1,13 @@
+diff --git a/src/runtime/daemon-restart-resume.ts b/src/runtime/daemon-restart-resume.ts
+index b80a282fd..27ad93afe 100644
+--- a/src/runtime/daemon-restart-resume.ts
++++ b/src/runtime/daemon-restart-resume.ts
+@@ -816,7 +816,7 @@ async function deliverRestartEventOnce(
+           // An epoch whose turn the provider already ran delivered its report: it never reopens (B26.3).
+           restartEpochs: expired
+             .flatMap(restoredRestartEpochs)
+-            .filter((epoch) => !stillOwed.has(epoch) && !restartEpochTakenByProvider(sessionKey, epoch)),
++            .filter((epoch) => !stillOwed.has(epoch)),
+           currentEpoch: restartEpoch,
+         });
+       } catch (error) {

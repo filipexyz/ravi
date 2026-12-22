@@ -1,0 +1,25 @@
+diff --git a/src/runtime/session-dispatcher.ts b/src/runtime/session-dispatcher.ts
+index 89215e944..a0c0650d3 100644
+--- a/src/runtime/session-dispatcher.ts
++++ b/src/runtime/session-dispatcher.ts
+@@ -131,6 +131,7 @@ import { RuntimeCredentialWaiter } from "./credential-wait.js";
+ import { getReviewEndEvent } from "../session-trace/session-trace-db.js";
+ import {
+   buildRestartLostBackgroundTasksPrompt,
++  markRestartTaskReportDelivered,
+   returnRestartTaskReport,
+   takeRestartTaskReport,
+ } from "./restart-background-tasks.js";
+@@ -1060,8 +1061,11 @@ export class RuntimeSessionDispatcher {
+       (!runtime ||
+         (runtime.sessionKey === wake.originSessionKey &&
+           (!wake.originAgentId || runtime.agentId === wake.originAgentId)))
+-    )
++    ) {
++      if (wake.originRestartEpoch)
++        markRestartTaskReportDelivered({ sessionKey: wake.originSessionKey, restartEpoch: wake.originRestartEpoch, taskIds: wake.taskIds });
+       return false;
++    }
+     log.warn("Refusing a restart task report for a session that changed owner", { sessionName });
+     if (wake.originRestartEpoch)
+       try {

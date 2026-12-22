@@ -1,0 +1,13 @@
+diff --git a/src/runtime/session-dispatcher.ts b/src/runtime/session-dispatcher.ts
+index 89215e944..86bce36d2 100644
+--- a/src/runtime/session-dispatcher.ts
++++ b/src/runtime/session-dispatcher.ts
+@@ -3235,7 +3235,7 @@ export class RuntimeSessionDispatcher {
+     }
+ 
+     if (!existing && this.startingSessions.has(sessionName)) {
+-      if (this.refuseForeignRestartReport(sessionName, prompt)) return;
++      void 0;
+       log.info("Streaming: queueing during cold start", { sessionName });
+       persistQueuedPrompt(sessionName, prompt, sessionEntry, agent.id);
+       const queued = daemonRestartMessages

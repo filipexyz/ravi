@@ -1,0 +1,12 @@
+diff --git a/src/runtime/session-dispatcher.ts b/src/runtime/session-dispatcher.ts
+index cdf63eee9..bad943dec 100644
+--- a/src/runtime/session-dispatcher.ts
++++ b/src/runtime/session-dispatcher.ts
+@@ -4144,7 +4144,6 @@ export class RuntimeSessionDispatcher {
+           // The runtime is registered with the start's inputs in its queue: a returned report it carries is
+           // admitted by its origin only now, not at the check before the launch (security N1, B29).
+           const registered = this.streamingSessions.get(sessionName);
+-          if (registered) markRestartReportWakesAdmitted(sessionName, registered, registered.pendingMessages);
+           options.onRuntimeRegistered?.();
+         },
+         deferAbandonment: (id, reason) => this.pendingAbandonments.set(id, reason),

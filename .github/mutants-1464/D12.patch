@@ -1,0 +1,15 @@
+diff --git a/src/runtime/session-dispatcher.ts b/src/runtime/session-dispatcher.ts
+index 89215e944..8e48d4a44 100644
+--- a/src/runtime/session-dispatcher.ts
++++ b/src/runtime/session-dispatcher.ts
+@@ -4065,8 +4065,8 @@ export class RuntimeSessionDispatcher {
+           prompt = restart ? { ...rebuilt, _agentId: prompt._agentId, _daemonRestartResume: restart } : rebuilt;
+         }
+       }
+-      // The last point before a cold start: a returned restart report goes only to its origin (B29).
+-      if (this.refuseForeignRestartReport(sessionName, prompt)) return;
++      // mutant D12
++      void 0;
+       this.inFlightStartPrompts.set(sessionName, prompt);
+       await startRuntimeSession({
+         sessionName,

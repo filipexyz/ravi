@@ -1,0 +1,13 @@
+diff --git a/src/runtime/host-session.ts b/src/runtime/host-session.ts
+index a49c923d6..38020493d 100644
+--- a/src/runtime/host-session.ts
++++ b/src/runtime/host-session.ts
+@@ -637,7 +637,7 @@ export function restoredRestartEpochs(message: RuntimeUserMessage): string[] {
+  */
+ export function restartEpochsOwedBy(message: RuntimeUserMessage): string[] {
+   const own = (m: RuntimeUserMessage) => [...restoredRestartEpochs(m), ...(m.restartEpoch ? [m.restartEpoch] : [])];
+-  return [...own(message), ...(message.foldedFrom ?? []).flatMap(own)];
++  return own(message);
+ }
+ 
+ export function matchesRestoredOwner(

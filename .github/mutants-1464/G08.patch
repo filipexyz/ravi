@@ -1,0 +1,13 @@
+diff --git a/src/runtime/session-dispatcher.ts b/src/runtime/session-dispatcher.ts
+index cdf63eee9..69cfb2fe4 100644
+--- a/src/runtime/session-dispatcher.ts
++++ b/src/runtime/session-dispatcher.ts
+@@ -4782,7 +4782,7 @@ export class RuntimeSessionDispatcher {
+       // were accepted for the name itself, and the first session to own it takes them. An input stamped for any
+       // other owner never starts here (COR-N3).
+       const refreshedStash =
+-        this.stashedMessages.get(sessionName)?.filter((m) => matchesRestoredOwner(m, currentOwner)) ?? [];
++        this.stashedMessages.get(sessionName) ?? [];
+       const refreshedPrompt = refreshedStash.length > 0 ? buildStashedRestartPrompt(refreshedStash) : null;
+       if (!refreshedPrompt) {
+         return;

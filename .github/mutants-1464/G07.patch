@@ -1,0 +1,22 @@
+diff --git a/src/runtime/session-dispatcher.ts b/src/runtime/session-dispatcher.ts
+index cdf63eee9..a3e7ffa94 100644
+--- a/src/runtime/session-dispatcher.ts
++++ b/src/runtime/session-dispatcher.ts
+@@ -1381,6 +1381,8 @@ export class RuntimeSessionDispatcher {
+       )
+         .filter((m) => matchesRestoredOwner(m, session))
+         .map(cloneRuntimeUserMessage);
++      const owner = currentQueueOwner(sessionName);
++      if (!owner || owner.sessionKey !== session.sessionKey || owner.agentId !== session.agentId) continue;
+       const liveOwner = getSession(session.sessionKey);
+       if (liveOwner && (liveOwner.name ?? liveOwner.sessionKey) !== sessionName) {
+         // A stale handle cannot lend its continuation or authority to the new
+@@ -1399,8 +1401,6 @@ export class RuntimeSessionDispatcher {
+       }
+       // Capture only the handle's own binding, after the rename branch above (a renamed session keeps its bound
+       // inputs there). A recycled name cannot authorize a snapshot of another key's source, turn or queued input.
+-      const owner = currentQueueOwner(sessionName);
+-      if (!owner || owner.sessionKey !== session.sessionKey || owner.agentId !== session.agentId) continue;
+       const durableReplaySafety = getRuntimeTurnReplaySafety(session, this.options.crashRecovery);
+       // A provider-terminal physical turn has already been consumed even when
+       // it produced no external output or tool side effect. Explicit retry

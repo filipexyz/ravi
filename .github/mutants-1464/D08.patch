@@ -1,0 +1,12 @@
+diff --git a/src/runtime/session-dispatcher.ts b/src/runtime/session-dispatcher.ts
+index 4c3b64a4a..2fcb4bf62 100644
+--- a/src/runtime/session-dispatcher.ts
++++ b/src/runtime/session-dispatcher.ts
+@@ -875,6 +875,7 @@ export class RuntimeSessionDispatcher {
+     survivors?: RuntimeUserMessage[],
+   ): void {
+     if (restart) this.releaseDroppedRestart(sessionName, restart);
++    if (restart) return;
+     this.releaseRestartsLeftEmpty(sessionName, expired, {
+       sessionKey: restart?.sessionKey,
+       skip: restart ? [restart.restartEpoch] : [],

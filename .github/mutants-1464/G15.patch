@@ -1,0 +1,12 @@
+diff --git a/src/runtime/session-dispatcher.ts b/src/runtime/session-dispatcher.ts
+index cdf63eee9..8e22ca3b8 100644
+--- a/src/runtime/session-dispatcher.ts
++++ b/src/runtime/session-dispatcher.ts
+@@ -714,6 +714,7 @@ export class RuntimeSessionDispatcher {
+     // A transfer prune that leaves a restart with nothing to run gives its task report back, as every other prune
+     // does; an epoch still owed by a kept input, or whose turn the provider took, gives nothing (B26.1, Codex 8f29bbd).
+     const live = this.streamingSessions.get(name);
++    if (settled) return;
+     this.releaseRestartsLeftEmpty(name, settled, {
+       survivors: batch.survivors ?? [
+         ...(this.stashedMessages.get(name) ?? []).filter((m) => !settled.includes(m)),

@@ -1,0 +1,13 @@
+diff --git a/src/runtime/session-dispatcher.ts b/src/runtime/session-dispatcher.ts
+index cdf63eee9..bf65ee13e 100644
+--- a/src/runtime/session-dispatcher.ts
++++ b/src/runtime/session-dispatcher.ts
+@@ -640,7 +640,7 @@ export class RuntimeSessionDispatcher {
+       // One deadline everywhere (B26.1): the one captured by the wait, else four hours from a held input's queue time.
+       const deadline =
+         m.credentialDeadline ??
+-        (m.credentialHeld && m.queuedAt !== undefined ? m.queuedAt + RETAINED_REQUEST_TTL_MS : undefined);
++        undefined;
+       if (deadline === undefined || deadline > now) return false;
+       // A restart admission confirmed before the deadline keeps its start's grace, at most five minutes from the
+       // confirmation, here as at the admission (B26.1). An authenticated review keeps its own deadline (B28).

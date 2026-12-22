@@ -1,0 +1,16 @@
+diff --git a/src/runtime/session-launcher.ts b/src/runtime/session-launcher.ts
+index 71c3bc109..8cf31f53c 100644
+--- a/src/runtime/session-launcher.ts
++++ b/src/runtime/session-launcher.ts
+@@ -192,10 +192,7 @@ export function holdStartForRuntimeCredential(
+       // An ordinary input a restart restored carries that restart only as `restartEpoch`, which the next delivery
+       // overwrites. Held now, it keeps that restart as the one it was restored for, so its expiry can give that
+       // restart's task report back (B26.3).
+-      const restored =
+-        marked.restartEpoch && !marked.restoredRestartEpoch
+-          ? { ...marked, restoredRestartEpoch: marked.restartEpoch }
+-          : marked;
++      const restored = marked;
+       return owner && !restored.restoredFor ? { ...restored, restoredFor: owner } : restored;
+     }),
+   );

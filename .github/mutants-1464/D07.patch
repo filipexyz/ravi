@@ -1,0 +1,13 @@
+diff --git a/src/runtime/session-dispatcher.ts b/src/runtime/session-dispatcher.ts
+index 4c3b64a4a..7b74faa90 100644
+--- a/src/runtime/session-dispatcher.ts
++++ b/src/runtime/session-dispatcher.ts
+@@ -3029,7 +3029,7 @@ export class RuntimeSessionDispatcher {
+         // them gives its report back, not only the latest (B26.3).
+         const prior = message.restoredRestartEpoch;
+         if (prior && prior !== restartResume.restartEpoch)
+-          message.earlierRestartEpochs = [...new Set([...(message.earlierRestartEpochs ?? []), prior])];
++          void prior;
+         message.restoredRestartEpoch = restartResume.restartEpoch;
+       }
+     }

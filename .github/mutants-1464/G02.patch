@@ -1,0 +1,12 @@
+diff --git a/src/runtime/session-dispatcher.ts b/src/runtime/session-dispatcher.ts
+index cdf63eee9..bffd51c63 100644
+--- a/src/runtime/session-dispatcher.ts
++++ b/src/runtime/session-dispatcher.ts
+@@ -741,7 +741,6 @@ export class RuntimeSessionDispatcher {
+     if (!owned.length) return 0;
+     appendUniqueRuntimeMessages(live.pendingMessages, owned);
+     // The origin's own runtime took a returned restart report: its claim counts as delivered (security N2).
+-    markRestartReportWakesAdmitted(name, live, owned);
+     const taken = new Set(owned);
+     const remaining = queue.filter((m) => !taken.has(m));
+     if (remaining.length) this.stashedMessages.set(name, remaining);

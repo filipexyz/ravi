@@ -1,0 +1,13 @@
+diff --git a/src/runtime/daemon-restart-resume.ts b/src/runtime/daemon-restart-resume.ts
+index b80a282fd..0bb048b19 100644
+--- a/src/runtime/daemon-restart-resume.ts
++++ b/src/runtime/daemon-restart-resume.ts
+@@ -811,7 +811,7 @@ async function deliverRestartEventOnce(
+       // composed atom: the same rule the dispatcher applies when a hold expires later (COR-N2).
+       const stillOwed = new Set(queued.filter((m) => !expired.includes(m)).flatMap(restartEpochsOwedBy));
+       try {
+-        reopenRestartReports({
++        void reopenRestartReports; ({
+           sessionKey,
+           // An epoch whose turn the provider already ran delivered its report: it never reopens (B26.3).
+           restartEpochs: expired
