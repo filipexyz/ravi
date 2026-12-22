@@ -1752,6 +1752,69 @@ describe("one Console login refresh per machine", () => {
       expect(readCloudCredentials()?.refreshToken).toBe("refresh-c");
     });
 
+    const logoutOf = async (): Promise<Record<string, unknown>> => {
+      const exitBefore = process.exitCode;
+      try {
+        return (await runLogout(
+          { json: true },
+          { client: { logout: async () => ({ success: true }) } as unknown as ConsoleApiClient },
+        )) as unknown as Record<string, unknown>;
+      } finally {
+        process.exitCode = exitBefore ?? 0;
+      }
+    };
+
+    test("COR-N1 (file store): a new login over a legacy one, then the logout of the new one: nothing is selected, the legacy login stays saved and is told, and `whoami` has no login until the operator signs in", async () => {
+      writeCloudCredentials({
+        ...login("https://console.example.test", "refresh-a"),
+        user: undefined,
+        loginId: "login-a",
+      } as CloudCredentials);
+      writeCloudCredentials({
+        ...login("https://console.example.test", "refresh-x"),
+        user: { id: "user-x", email: "x@example.test" },
+        loginId: "login-x",
+      } as CloudCredentials);
+      expect(readCloudCredentials()?.refreshToken).toBe("refresh-x");
+      const result = await logoutOf();
+      expect(result).toMatchObject({ localRemoval: "removed", success: true, unselectedLogin: true });
+      // Reopened from disk: the legacy login is saved, nothing is selected.
+      expect(readCloudCredentialsForUser("_legacy")?.refreshToken).toBe("refresh-a");
+      expect(existsSync(join(getCloudAuthDir(), "active.json"))).toBe(false);
+      expect(readCloudCredentials()).toBeNull();
+      expect(existsSync(join(getCloudAuthDir(), "users", "user-x"))).toBe(false);
+      // A new process reopens the store from disk: no login is selected, the legacy login is not picked up.
+      const reopened = spawnSync(["bun", "src/cli/index.ts", "whoami", "--json"], {
+        env: {
+          ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("RAVI_"))),
+          RAVI_STATE_DIR: stateDir,
+          RAVI_CLOUD_AUTH_BACKEND: "file",
+          RAVI_SUPPRESS_AUDIT_EVENTS: "1",
+        },
+        cwd: process.cwd(),
+      });
+      expect(reopened.exitCode).toBe(1);
+      expect(reopened.stdout.toString()).toContain("AUTH_REQUIRED");
+      // (a real CLI process starts slowly under load: the test has its own limit)
+    }, 60_000);
+
+    test("COR-N1 control (file store): two named accounts, the active one logs out: the other account is selected, nothing is said as unselected", async () => {
+      writeCloudCredentials({
+        ...login("https://console.example.test", "refresh-c"),
+        user: { id: "user-c", email: "c@example.test" },
+        loginId: "login-c",
+      } as CloudCredentials);
+      writeCloudCredentials({
+        ...login("https://console.example.test", "refresh-x"),
+        user: { id: "user-x", email: "x@example.test" },
+        loginId: "login-x",
+      } as CloudCredentials);
+      const result = await logoutOf();
+      expect(result).toMatchObject({ localRemoval: "removed", success: true });
+      expect(result.unselectedLogin).toBeUndefined();
+      expect(readCloudCredentials()?.refreshToken).toBe("refresh-c");
+    });
+
     test("B11: a plain login that cannot get the lock in its wait stores nothing and is not a success; it works once the holder is done", async () => {
       const writerA = spawnChild("A", accountA());
       await waitForFile(mark("a-decided"));
@@ -2546,11 +2609,15 @@ esac
           user: { id: "user-c", email: "c@example.test" },
           loginId: "login-c",
         }) as CloudCredentials;
+      // The exit code the command left (read before it is put back): 0 or 1.
+      let lastLogoutExit: number | string = 0;
       const logoutWith = async (client: ConsoleApiClient): Promise<Record<string, unknown>> => {
         const exitBefore = process.exitCode;
+        process.exitCode = 0;
         try {
           return (await runLogout({ json: true }, { client })) as unknown as Record<string, unknown>;
         } finally {
+          lastLogoutExit = process.exitCode ?? 0;
           process.exitCode = exitBefore ?? 0;
         }
       };
@@ -3128,7 +3195,7 @@ esac
       });
 
       // CDX-B21 of 281ac1c: a login that is NOT the one being promoted or removed must survive.
-      test("CDX-B21 (the late `whoami` of A): A was read as the active login; while `me` was out a NEW login B (another loginId) took the legacy slot and the selection; A's identity is saved under its account WITHOUT taking the selection, and B stays saved, selected and readable", async () => {
+      test("CDX-B21 (the late `whoami` of A): A was read as the active login; while `me` was out a NEW login B (another loginId) took the legacy slot and the selection; A's identity is NOT stored (no copy under the account), and B stays saved, selected and readable", async () => {
         const accountA = { ...versioned("refresh-a", 1), user: undefined, loginId: "login-a" } as CloudCredentials;
         const loginB = { ...versioned("refresh-b", 3), user: undefined, loginId: "login-b" } as CloudCredentials;
         writeCloudCredentials(accountA);
@@ -3154,8 +3221,9 @@ esac
         } finally {
           console.log = log;
         }
-        // A's login is saved under its account, and B is still the selected, readable login.
-        expect(readFileSync(secretCopy("user-x"), "utf8")).toContain("refresh-a");
+        // The `whoami` lost the selection: it stores NOTHING (no second copy of A under the account), and B is still the
+        // selected, readable login.
+        expect(existsSync(secretCopy("user-x"))).toBe(false);
         expect(readCloudCredentials()?.refreshToken).toBe("refresh-b");
         expect(readFileSync(join(getCloudAuthDir(), "users", "_legacy", "credentials.json"), "utf8")).toContain(
           "refresh-b",
@@ -3247,6 +3315,330 @@ esac
         expect(outcome).toMatchObject({ removed: 1, ambiguousKept: false });
         expect(existsSync(secretCopy("_legacy"))).toBe(false);
         expect(existsSync(join(getCloudAuthDir(), "users", "_legacy", "credentials.json"))).toBe(false);
+      });
+
+      // COR-N2 of 891faa8: the late `whoami` leaves nothing behind, so a later logout of A is complete.
+      test("COR-N2 (the late whoami, then the logouts): B and then A are logged out with nothing of A left under the account: the logout of A is removed, never a success with A saved", () => {
+        writeCloudCredentials({
+          ...versioned("refresh-a", 1),
+          user: undefined,
+          loginId: "login-a",
+        } as CloudCredentials);
+        // The `whoami` of A lost the selection to B (B in the file store's legacy slot): the write is refused by its condition.
+        setMode("fail");
+        writeCloudCredentials({
+          ...versioned("refresh-b", 3),
+          user: undefined,
+          loginId: "login-b",
+        } as CloudCredentials);
+        setMode("ok");
+        writeCloudCredentials(
+          {
+            ...versioned("refresh-a", 1),
+            user: { id: "user-x", email: "x@example.test" },
+            loginId: "login-a",
+          } as CloudCredentials,
+          process.env,
+          { writeIf: (active) => active?.loginId === "login-a" },
+        );
+        expect(existsSync(secretCopy("user-x"))).toBe(false);
+        deleteCloudCredentialsOfLogout({ refreshTokens: ["refresh-b"], loginId: "login-b" });
+        const outcome = deleteCloudCredentialsOfLogout({ refreshTokens: ["refresh-a"], loginId: "login-a" });
+        expect(outcome).toMatchObject({ removed: 1, ambiguousKept: false });
+        expect(existsSync(secretCopy("_legacy"))).toBe(false);
+        expect(existsSync(secretCopy("user-x"))).toBe(false);
+      });
+
+      test("COR-N2 (a condition that says no): nothing is stored and nothing is activated, and a selection that cannot be read is told to the condition", () => {
+        writeCloudCredentials({
+          ...versioned("refresh-a", 1),
+          user: undefined,
+          loginId: "login-a",
+        } as CloudCredentials);
+        let seen: { readFailed: boolean } | null = null;
+        writeCloudCredentials(
+          {
+            ...versioned("refresh-a", 1),
+            user: { id: "user-x", email: "x@example.test" },
+            loginId: "login-a",
+          } as CloudCredentials,
+          process.env,
+          {
+            writeIf: (_active, context) => {
+              seen = context;
+              return false;
+            },
+          },
+        );
+        expect(seen).not.toBeNull();
+        expect(existsSync(secretCopy("user-x"))).toBe(false);
+        expect(readCloudCredentials()?.refreshToken).toBe("refresh-a");
+        expect(readCloudCredentials()?.user?.id).toBeUndefined();
+      });
+
+      // COR-N3 of 891faa8: a NEW login of the same account took the slot while the `whoami` waited for `me`.
+      test("COR-N3 (the late whoami of A, a new login B of the SAME account in the meantime): B stays in the account's slot and selected; A's identity does not overwrite it", async () => {
+        const accountA = { ...versioned("refresh-a", 1), user: undefined, loginId: "login-a" } as CloudCredentials;
+        writeCloudCredentials(accountA);
+        const consoleForWhoami = {
+          me: async () => {
+            writeCloudCredentials({
+              ...versioned("refresh-b", 3),
+              user: { id: "user-x", email: "x@example.test" },
+              loginId: "login-b",
+            } as CloudCredentials);
+            return {
+              user: { id: "user-x", email: "x@example.test" },
+              organization: { id: "org_1", name: "Acme" },
+              localInstallation: { id: "ins_machine" },
+              scopes: [],
+              accessTokenExpiresAt: accountA.accessTokenExpiresAt,
+            };
+          },
+        } as unknown as ConsoleApiClient;
+        const log = console.log;
+        console.log = () => {};
+        try {
+          await runWhoami({ json: true }, { client: consoleForWhoami });
+        } finally {
+          console.log = log;
+        }
+        expect(readFileSync(secretCopy("user-x"), "utf8")).toContain("refresh-b");
+        expect(readFileSync(secretCopy("user-x"), "utf8")).not.toContain("refresh-a");
+        expect(readCloudCredentials()?.refreshToken).toBe("refresh-b");
+      });
+
+      // COR-N4 of 891faa8: the real renewal passes the token it replaces.
+      test("COR-N4 (the real renewal): a login saved before loginId existed whose renewal learned the account: the renewal says which token it replaced and both copies of the legacy login go", async () => {
+        const legacy = { ...versioned("refresh-a", 1), user: undefined } as CloudCredentials;
+        writeCloudCredentials(legacy);
+        writeFileCopy("_legacy", legacy);
+        const renewed = {
+          ...versioned("refresh-a2", 2),
+          user: { id: "user-x", email: "x@example.test" },
+          accessTokenExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+        } as CloudCredentials;
+        const result = await refreshCredentialsForStore({
+          client: { refresh: async () => renewed } as unknown as ConsoleApiClient,
+          credentials: legacy,
+          write: writeCloudCredentials,
+          delete: deleteCloudCredentials,
+        });
+        expect(result.refreshToken).toBe("refresh-a2");
+        expect(readFileSync(secretCopy("user-x"), "utf8")).toContain("refresh-a2");
+        expect(existsSync(secretCopy("_legacy"))).toBe(false);
+        expect(existsSync(join(getCloudAuthDir(), "users", "_legacy", "credentials.json"))).toBe(false);
+      });
+
+      // COR-N1 of 891faa8: a login over a legacy one, then the logout: the legacy login is not selected again.
+      test("COR-N1 (secret store): a new login over a legacy one, then the logout of the new one: nothing is selected, the legacy login stays saved and is told, and no later read picks it up", async () => {
+        writeCloudCredentials({
+          ...versioned("refresh-a", 1),
+          user: undefined,
+          loginId: "login-a",
+        } as CloudCredentials);
+        writeCloudCredentials({
+          ...versioned("refresh-x", 3),
+          user: { id: "user-x", email: "x@example.test" },
+          loginId: "login-x",
+        } as CloudCredentials);
+        const client = { logout: async () => ({ success: true }) } as unknown as ConsoleApiClient;
+        const result = await logoutWith(client);
+        expect(result).toMatchObject({ localRemoval: "removed", success: true, unselectedLogin: true });
+        expect(existsSync(secretCopy("user-x"))).toBe(false);
+        expect(readFileSync(secretCopy("_legacy"), "utf8")).toContain("refresh-a");
+        expect(existsSync(join(getCloudAuthDir(), "active.json"))).toBe(false);
+        expect(readCloudCredentials()).toBeNull();
+      });
+
+      const quietWhoami = async (client: ConsoleApiClient): Promise<void> => {
+        const log = console.log;
+        console.log = () => {};
+        try {
+          await runWhoami({ json: true }, { client });
+        } finally {
+          console.log = log;
+        }
+      };
+      const meOf = (accessTokenExpiresAt: string | null) => ({
+        user: { id: "user-x", email: "x@example.test" },
+        organization: { id: "org_1", name: "Acme" },
+        localInstallation: { id: "ins_machine" },
+        scopes: [],
+        accessTokenExpiresAt,
+      });
+
+      // CDX-B20/N30 of 891faa8, by the command from start to end: the late whoami of A, then the logout of B and the logout of A.
+      test("CDX-B20 (the command, whole sequence): A in the secret store, B newer in the file store, the whoami of A learns X while B is the active login, then the logout of B and the logout of A: nothing of A is left anywhere and the last logout says removed only because it is", async () => {
+        const accountA = { ...versioned("refresh-a", 1), user: undefined, loginId: "login-a" } as CloudCredentials;
+        writeCloudCredentials(accountA);
+        await quietWhoami({
+          me: async () => {
+            setMode("fail");
+            writeCloudCredentials({
+              ...versioned("refresh-b", 3),
+              user: undefined,
+              loginId: "login-b",
+            } as CloudCredentials);
+            setMode("ok");
+            return meOf(accountA.accessTokenExpiresAt);
+          },
+        } as unknown as ConsoleApiClient);
+        // The whoami lost the selection: nothing of A under the account.
+        expect(existsSync(secretCopy("user-x"))).toBe(false);
+        const sent: string[] = [];
+        const down = {
+          logout: async (input: { refreshToken: string }) => {
+            sent.push(input.refreshToken);
+            throw new CloudAuthError("SERVER_UNAVAILABLE", "console down", { retryable: true });
+          },
+        } as unknown as ConsoleApiClient;
+        const first = await logoutWith(down);
+        expect(lastLogoutExit).toBe(1);
+        // B (the active login) is removed from the file store; A (no name) is saved next to it, so the command says it cannot tell.
+        expect(first).toMatchObject({ localRemoval: "incomplete", success: false });
+        expect(existsSync(join(getCloudAuthDir(), "users", "_legacy", "credentials.json"))).toBe(false);
+        expect(readFileSync(secretCopy("_legacy"), "utf8")).toContain("refresh-a");
+        expect(sent).toEqual(["refresh-b"]);
+        const second = await logoutWith(down);
+        expect(lastLogoutExit).toBe(0);
+        expect(second).toMatchObject({ localRemoval: "removed", success: true });
+        expect(sent).toEqual(["refresh-b", "refresh-a"]);
+        expect(existsSync(secretCopy("_legacy"))).toBe(false);
+        expect(existsSync(secretCopy("user-x"))).toBe(false);
+        expect(readCloudCredentials()).toBeNull();
+      });
+
+      // CDX-B21 of 891faa8: a refusal of the renewal of A removes A and never B, the other login of the same position.
+      test("CDX-B21 (the command, a refused renewal): A newer in the file store and B in the secret store, same position, no names, other loginIds: the refusal removes only A's copy; B stays saved and selected, nothing was asked of the Console for B, and the command says it cannot tell (incomplete, exit 1)", async () => {
+        writeCloudCredentials({
+          ...versioned("refresh-b", 1),
+          user: undefined,
+          loginId: "login-b",
+        } as CloudCredentials);
+        setMode("fail");
+        writeCloudCredentials({
+          ...versioned("refresh-a", 2),
+          user: undefined,
+          loginId: "login-a",
+        } as CloudCredentials);
+        setMode("ok");
+        expect(readCloudCredentials()?.refreshToken).toBe("refresh-a");
+        const sent: string[] = [];
+        const refused = {
+          logout: async (input: { refreshToken: string }) => {
+            sent.push(input.refreshToken);
+            throw new CloudAuthError("AUTH_EXPIRED", "expired", { status: 401 });
+          },
+          refresh: async () => {
+            throw new CloudAuthError("AUTH_EXPIRED", "revoked", { status: 401 });
+          },
+        } as unknown as ConsoleApiClient;
+        const result = await logoutWith(refused);
+        expect(result).toMatchObject({ localRemoval: "incomplete", success: false, incompleteReason: "names-nothing" });
+        expect(lastLogoutExit).toBe(1);
+        expect(sent.includes("refresh-b")).toBe(false);
+        expect(existsSync(join(getCloudAuthDir(), "users", "_legacy", "credentials.json"))).toBe(false);
+        expect(readFileSync(secretCopy("_legacy"), "utf8")).toContain("refresh-b");
+        expect(readCloudCredentials()?.refreshToken).toBe("refresh-b");
+      });
+
+      // CDX-B21 of 891faa8: the destination is already taken by a new login of the same account, then the late answer arrives.
+      test("CDX-B21 (the command, the renewal of A learns X while a NEW login B of X took the slot): the renewal is not stored over B; B stays saved and selected", async () => {
+        const accountA = {
+          ...versioned("refresh-a", 1),
+          user: undefined,
+          loginId: "login-a",
+          accessTokenExpiresAt: new Date(Date.now() - 60_000).toISOString(),
+        } as CloudCredentials;
+        writeCloudCredentials(accountA);
+        let expired = true;
+        await quietWhoami({
+          me: async () => {
+            if (expired) {
+              expired = false;
+              throw new CloudAuthError("AUTH_EXPIRED", "expired", { status: 401 });
+            }
+            return meOf(null);
+          },
+          refresh: async () => {
+            // While the renewal waited for the Console, a new login B of the SAME account was saved and selected.
+            writeCloudCredentials({
+              ...versioned("refresh-b", 3),
+              user: { id: "user-x", email: "x@example.test" },
+              loginId: "login-b",
+            } as CloudCredentials);
+            return {
+              ...versioned("refresh-a2", 2),
+              user: { id: "user-x", email: "x@example.test" },
+              loginId: "login-a",
+              accessTokenExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+            } as CloudCredentials;
+          },
+        } as unknown as ConsoleApiClient);
+        expect(readFileSync(secretCopy("user-x"), "utf8")).toContain("refresh-b");
+        expect(readFileSync(secretCopy("user-x"), "utf8")).not.toContain("refresh-a2");
+        expect(readCloudCredentials()?.refreshToken).toBe("refresh-b");
+      });
+
+      test("CDX-B21 (the command, a renewal of A learns X while B, another account, is the active login): the renewal is stored under X but does not take the selection from B", async () => {
+        const accountA = {
+          ...versioned("refresh-a", 1),
+          user: undefined,
+          loginId: "login-a",
+          accessTokenExpiresAt: new Date(Date.now() - 60_000).toISOString(),
+        } as CloudCredentials;
+        writeCloudCredentials(accountA);
+        let expired = true;
+        const loginOfB = {
+          ...versioned("refresh-b", 3),
+          user: { id: "user-y", email: "y@example.test" },
+          loginId: "login-b",
+        } as CloudCredentials;
+        await quietWhoami({
+          me: async () => {
+            if (expired) {
+              expired = false;
+              throw new CloudAuthError("AUTH_EXPIRED", "expired", { status: 401 });
+            }
+            return meOf(null);
+          },
+          refresh: async () => {
+            writeCloudCredentials(loginOfB);
+            return {
+              ...versioned("refresh-a2", 2),
+              user: { id: "user-x", email: "x@example.test" },
+              loginId: "login-a",
+              accessTokenExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+            } as CloudCredentials;
+          },
+        } as unknown as ConsoleApiClient);
+        expect(readCloudCredentials()?.refreshToken).toBe("refresh-b");
+        expect(readFileSync(secretCopy("user-y"), "utf8")).toContain("refresh-b");
+      });
+
+      test("COR-N8 (the account's logout, the legacy slot half unreadable): a readable legacy copy of the same login in one store and a corrupt copy in the other: the logout never concludes that nothing is left: incomplete (unconfirmed), and it removes the account's own login", () => {
+        writeCloudCredentials({
+          ...versioned("refresh-a", 1),
+          user: { id: "user-x", email: "x@example.test" },
+          loginId: "login-a",
+        } as CloudCredentials);
+        writeCloudCredentials({
+          ...versioned("refresh-a", 1),
+          user: undefined,
+          loginId: "login-a",
+        } as CloudCredentials);
+        mkdirSync(join(getCloudAuthDir(), "users", "_legacy"), { recursive: true, mode: 0o700 });
+        writeFileSync(join(getCloudAuthDir(), "users", "_legacy", "credentials.json"), "{broken", { mode: 0o600 });
+        const outcome = deleteCloudCredentialsOfLogout({
+          refreshTokens: ["refresh-a"],
+          userId: "user-x",
+          userEmail: "x@example.test",
+          loginId: "login-a",
+        });
+        expect(outcome).toMatchObject({ ambiguousKept: true, ambiguousReason: "unconfirmed" });
+        expect(outcome.removed).toBeGreaterThanOrEqual(1);
+        expect(existsSync(secretCopy("user-x"))).toBe(false);
       });
 
       test("CDX-B20 control (secret store, loginId): nothing moved while the logout request was out: the login is removed, exit 0, and the neighbouring account stays", async () => {

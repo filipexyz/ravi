@@ -56,6 +56,7 @@ import {
   readCloudCredentials,
   readCloudCredentialsForUser,
   type WriteCloudCredentialsOptions,
+  WRITE_NOT_STORED,
 } from "./storage.js";
 import { logger } from "../utils/logger.js";
 
@@ -914,7 +915,12 @@ export async function refreshCredentialsForStore(input: RefreshCredentialsForSto
     // Outside the try: a failure to STORE the renewed login is not a refusal of the Console (it must not delete the login
     // or record a loss); it reaches the caller as what it is.
     try {
-      if (input.write(refreshed, process.env, { replacesRefreshToken: base.refreshToken }) === RENEWAL_NOT_WRITTEN) {
+      if (
+        input.write(refreshed, process.env, {
+          replacesRefreshToken: base.refreshToken,
+          continues: { refreshTokens: [base.refreshToken], ...(base.loginId ? { loginId: base.loginId } : {}) },
+        }) === RENEWAL_NOT_WRITTEN
+      ) {
         // The writer did not store it on purpose (the login it renews is not the active one): kept like one that failed to
         // be stored, so the consumed token is never sent again and the renewal is stored when that login is the saved one.
         keepUnstoredRenewal(input, base, refreshed, read, now);
@@ -937,7 +943,7 @@ export async function refreshCredentialsForStore(input: RefreshCredentialsForSto
  * more): the renewal is then kept in this process and remembered like one that could not be stored, never cleared as if
  * it were saved.
  */
-export const RENEWAL_NOT_WRITTEN = "renewal-not-written" as const;
+export const RENEWAL_NOT_WRITTEN = WRITE_NOT_STORED;
 
 /**
  * What a failure of the store's writer is, once the Console already accepted the renewal: the upload that waited on it did not
@@ -998,7 +1004,7 @@ function storeRenewalIf(
   return (
     input.write(renewal, process.env, {
       validate: stillValid,
-      ...(replacesRefreshToken ? { replacesRefreshToken } : {}),
+      ...(replacesRefreshToken ? { replacesRefreshToken, continues: { refreshTokens: [replacesRefreshToken] } } : {}),
     }) !== RENEWAL_NOT_WRITTEN
   );
 }

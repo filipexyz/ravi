@@ -253,11 +253,15 @@ export async function runWhoami(options: CloudWhoamiOptions = {}, deps: CloudAut
   });
   const hydrated = persistMeIntoCredentials(result.credentials, result.me);
   if (shouldPersistHydratedIdentity(result.credentials, hydrated)) {
-    // The identified login takes the selection only while the active login is still THIS one (the one read at the start, or its
-    // renewal): a new login another terminal made the active one meanwhile keeps the selection, and this login is saved under its
-    // account without taking it (nothing of the other login is touched).
+    // The identity is saved only while the active login is still THIS one (the one read at the start, or its renewal), decided
+    // under the store lock before anything is stored: a login another terminal made the active one meanwhile (another account,
+    // or a new login of the same one) keeps the selection and its slot, and a selection that cannot be read stores nothing.
     write(hydrated, process.env, {
-      activateIf: (active) =>
+      continues: {
+        refreshTokens: [credentials.refreshToken, result.credentials.refreshToken],
+        ...(credentials.loginId ? { loginId: credentials.loginId } : {}),
+      },
+      writeIf: (active) =>
         active !== null && (isSameLoginLineage(active, credentials) || isSameLoginLineage(active, result.credentials)),
     });
   }
@@ -394,6 +398,7 @@ export async function runLogout(options: CloudLogoutOptions = {}, deps: CloudAut
       : undefined;
   let localRemoval: "removed" | "none-found" | "incomplete" = "removed";
   let incompleteReason: "names-nothing" | "may-be-renewal" | "unconfirmed" | null = null;
+  let unselectedLegacy = false;
   try {
     await client.logout(
       { refreshToken: logoutCredentials.refreshToken, installationId: logoutCredentials.installationId },
@@ -451,6 +456,7 @@ export async function runLogout(options: CloudLogoutOptions = {}, deps: CloudAut
           ? "removed"
           : "none-found";
       incompleteReason = outcome.ambiguousReason;
+      unselectedLegacy = outcome.unselectedLegacy;
     } else {
       del();
     }
@@ -467,6 +473,7 @@ export async function runLogout(options: CloudLogoutOptions = {}, deps: CloudAut
     revoked,
     localRemoval,
     ...(localRemoval === "incomplete" && incompleteReason ? { incompleteReason } : {}),
+    ...(unselectedLegacy ? { unselectedLogin: true } : {}),
     ...(revokeError ? { revokeError } : {}),
   };
   printPayload(payload, options.json, () => {
@@ -477,7 +484,11 @@ export async function runLogout(options: CloudLogoutOptions = {}, deps: CloudAut
       console.log(
         incompleteReason === "unconfirmed"
           ? "Local removal incomplete: a saved login could not be read, so the logout cannot confirm that nothing of this login is left. Run `ravi whoami` to see which login is active; run `ravi logout` again only if that login is yours."
-          : "Local removal incomplete: a saved login that may be this one (renewed by another process, or saved with no name) was kept, or this one moved where the logout could not look, and it was not removed from this machine. Run `ravi whoami` to see which login is active; run `ravi logout` again only if that login is yours.",
+          : "Local removal incomplete: a saved login that may be this one (renewed by another process, or saved with no name) was kept, or this one moved where the logout could not look, so the logout cannot confirm that nothing of this login is left on this machine. Run `ravi whoami` to see which login is active; run `ravi logout` again only if that login is yours.",
+      );
+    if (unselectedLegacy)
+      console.log(
+        "A login that names no account is still saved on this machine and is not selected. Run `ravi login` to sign in again.",
       );
     console.log(
       revoked ? "Console session: revoked" : `Console revoke did not complete: ${revokeError?.code ?? "UNKNOWN"}`,

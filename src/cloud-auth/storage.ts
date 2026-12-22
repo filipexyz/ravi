@@ -134,7 +134,24 @@ export interface ActivationContext {
   readFailed: boolean;
 }
 
+/** What a continuation write answers when it stored nothing (the same marker the renewal code calls `RENEWAL_NOT_WRITTEN`). */
+export const WRITE_NOT_STORED = "renewal-not-written" as const;
+
+/** The login a write CONTINUES (a renewal of it, the identity a `whoami` learned for it): its refresh tokens and its `loginId`. */
+export interface ContinuedLogin {
+  refreshTokens: string[];
+  loginId?: string;
+}
+
 export interface WriteCloudCredentialsOptions {
+  /**
+   * Set by a write that continues a login that already exists (a renewal, the identity a `whoami` learned). A continuation never
+   * replaces ANOTHER login in the slot it writes (the slot is looked at in every store, before anything is stored) and never takes
+   * the selection from another login (the selection is only moved while the active login is the continued one, read before the
+   * write). When the slot holds another login nothing is stored and the write answers `WRITE_NOT_STORED`. Another login is told by
+   * its `loginId` when both have one, and by the account when neither does.
+   */
+  continues?: ContinuedLogin;
   /**
    * Called right before the active login would become these credentials, with the login that is active NOW (read after
    * the credentials were written, not before). Returning false stores the login without making it active: a restored
@@ -146,6 +163,13 @@ export interface WriteCloudCredentialsOptions {
    * it to check, inside the exclusion, that the loss it was approved for is still the recorded one.
    */
   validate?: () => void;
+  /**
+   * Decided under the store lock BEFORE anything is stored, with the login that is active now: returning false stores nothing and
+   * activates nothing (the call returns as if there was nothing to do). A write that only makes sense while the login it learned
+   * about is still the active one (the identity a `whoami` learned) uses it: a login another process made the active one
+   * meanwhile is never written over, and a selection that cannot be read stores nothing.
+   */
+  writeIf?: (active: CloudCredentials | null, context: ActivationContext) => boolean;
   /** Test seam: runs after the activation was decided (and before the pointer moves), still inside the store lock. */
   afterActivationDecision?: () => void;
   /** Test seam: runs right after the credentials were written and before the activation is looked at, inside the lock. */
@@ -248,11 +272,18 @@ function storeBusyError(env: NodeJS.ProcessEnv, what: string): CloudAuthError {
   );
 }
 
+// Declared `void` so every stand-in writer keeps its shape; a continuation that stored nothing answers `WRITE_NOT_STORED` at run
+// time, and only the renewal code (which compares the answer to that marker) looks at it.
+export function writeCloudCredentials(
+  credentials: CloudCredentials,
+  env?: NodeJS.ProcessEnv,
+  options?: WriteCloudCredentialsOptions,
+): void;
 export function writeCloudCredentials(
   credentials: CloudCredentials,
   env: NodeJS.ProcessEnv = process.env,
   options: WriteCloudCredentialsOptions = {},
-): void {
+): unknown {
   const lock = acquireStoreWriteLock(env);
   // Every write of a saved login (a login, a renewal, an approval) needs the exclusion: without it nothing is stored, the
   // loss record stays and the caller is told to try again (never a restored login that is not there, never a pointer
@@ -263,7 +294,7 @@ export function writeCloudCredentials(
     // file would otherwise ask for the lock this very call holds and wait out its whole time.
     migrateLegacyCloudAuthStore(env, true);
     options.validate?.();
-    writeCloudCredentialsLocked(credentials, env, options, lock);
+    return writeCloudCredentialsLocked(credentials, env, options, lock);
   } finally {
     lock.release();
   }
@@ -274,7 +305,7 @@ function writeCloudCredentialsLocked(
   env: NodeJS.ProcessEnv,
   options: WriteCloudCredentialsOptions,
   lock: StoreWriteLock,
-): void {
+): typeof WRITE_NOT_STORED | undefined {
   migrateLegacyCloudAuthStore(env, true);
   const userId = resolveWriteUserId(credentials);
   const backend = resolveBackend(env);
@@ -284,6 +315,26 @@ function writeCloudCredentialsLocked(
   const originalLegacy =
     previousActive === LEGACY_CLOUD_AUTH_USER_ID ? savedLoginOf(LEGACY_CLOUD_AUTH_USER_ID, env) : null;
 
+  if (options.writeIf) {
+    const { active, context } = activeLoginContext(env);
+    if (!options.writeIf(active, context)) return WRITE_NOT_STORED;
+  }
+  // A continuation is judged before anything is stored: the slot it writes and the selection are read under the lock as they are.
+  let continuesActive = true;
+  const isContinued = (saved: CloudCredentials): boolean => continuesLogin(saved, credentials, options.continues);
+  if (options.continues) {
+    try {
+      for (const copy of copiesOfSlot(userId, env)) {
+        if (!isContinued(copy.saved)) return WRITE_NOT_STORED;
+      }
+    } catch {
+      // no-cause: a copy of the slot that cannot be read cannot be shown to be the continued login: nothing is stored over it.
+      return WRITE_NOT_STORED;
+    }
+    const { active, context } = activeLoginContext(env);
+    continuesActive = !context.readFailed && active !== null && isContinued(active);
+  }
+
   ensureStoreDirs(env);
   try {
     withBackendHelperLock(lock.fd, () => backend.write(userId, `${JSON.stringify(credentials, null, 2)}\n`));
@@ -292,7 +343,7 @@ function writeCloudCredentialsLocked(
       log.warn(`The ${backend.name} secret store refused the write; the login was stored in the file store instead`);
       const fileBackend = resolveBackend({ ...env, [CLOUD_AUTH_BACKEND_ENV]: "file" }, "file");
       fileBackend.write(userId, `${JSON.stringify(credentials, null, 2)}\n`);
-      const activated = shouldActivate(options, env, lock);
+      const activated = continuesActive && shouldActivate(options, env, lock);
       if (activated) writePointer({ version: 1, activeUserId: userId, backend: "file" }, env);
       // The legacy login is replaced only when the identified one really took its place as the active login.
       if (activated)
@@ -315,10 +366,11 @@ function writeCloudCredentialsLocked(
 
   // The secret store took it: the copy a refused write left in the file store is older and does not stay behind.
   if (backend.name !== "file") {
+    // (every copy of a continuation was checked above: the file copy is the continued login's, or it is not there)
     rmSync(getCloudUserCredentialsPath(getCloudAuthUsersDir(env), userId), { force: true });
   }
   options.afterCredentialWrite?.();
-  const activated = shouldActivate(options, env, lock);
+  const activated = continuesActive && shouldActivate(options, env, lock);
   if (activated) writePointer({ version: 1, activeUserId: userId, backend: backend.name }, env);
   // The legacy login is replaced only when the identified one really took its place as the active login: a write that did not
   // take the pointer (another account stays active) never deletes the legacy login that is still the saved one of somebody.
@@ -360,9 +412,8 @@ export function cloudAuthBackendEnumeratesLogins(env: NodeJS.ProcessEnv = proces
   }
 }
 
-function shouldActivate(options: WriteCloudCredentialsOptions, env: NodeJS.ProcessEnv, _lock: StoreWriteLock): boolean {
-  // The pointer only moves while this holder still owns the lock: one suspended past its lock's break never commits late.
-  if (!options.activateIf) return true;
+/** The login that is active now and what is known about the selection (a read that failed is told, never taken for "none"). */
+function activeLoginContext(env: NodeJS.ProcessEnv): { active: CloudCredentials | null; context: ActivationContext } {
   let active: CloudCredentials | null = null;
   let readFailed = false;
   try {
@@ -378,7 +429,14 @@ function shouldActivate(options: WriteCloudCredentialsOptions, env: NodeJS.Proce
     // no-cause: a pointer that cannot be read is told as a failed read of the active login.
     readFailed = true;
   }
-  const activate = options.activateIf(active, { pointerActiveUserId, readFailed });
+  return { active, context: { pointerActiveUserId, readFailed } };
+}
+
+function shouldActivate(options: WriteCloudCredentialsOptions, env: NodeJS.ProcessEnv, _lock: StoreWriteLock): boolean {
+  // The pointer only moves while this holder still owns the lock: one suspended past its lock's break never commits late.
+  if (!options.activateIf) return true;
+  const { active, context } = activeLoginContext(env);
+  const activate = options.activateIf(active, context);
   if (activate) options.afterActivationDecision?.();
   // Once more right before the pointer moves: a holder suspended past the break of its lock never commits late.
   return activate;
@@ -423,6 +481,21 @@ export function deleteCloudCredentials(env: NodeJS.ProcessEnv = process.env): vo
   underStoreLock(env, "nothing was removed.", (lock) => deleteCloudCredentialsLocked(env, lock));
 }
 
+/**
+ * Whether a saved login is the one a continuation write is about: one of its refresh tokens (or the very token being written), the
+ * same `loginId` when both carry one, and, when at least one does not, the same account. Another `loginId` is another login even
+ * under the same account.
+ */
+function continuesLogin(saved: CloudCredentials, written: CloudCredentials, spec: ContinuedLogin | undefined): boolean {
+  if (saved.refreshToken === written.refreshToken) return true;
+  if (spec?.refreshTokens.includes(saved.refreshToken)) return true;
+  const ourLoginId = written.loginId ?? spec?.loginId;
+  if (saved.loginId && ourLoginId) return saved.loginId === ourLoginId;
+  const savedId = saved.user?.id?.trim() || null;
+  const ourId = written.user?.id?.trim() || null;
+  return savedId !== null && ourId !== null && savedId === ourId;
+}
+
 function deleteCloudCredentialsLocked(env: NodeJS.ProcessEnv, _lock?: StoreWriteLock): void {
   migrateLegacyCloudAuthStore(env, true);
   const pointer = readPointer(env);
@@ -433,7 +506,10 @@ function deleteCloudCredentialsLocked(env: NodeJS.ProcessEnv, _lock?: StoreWrite
   }
   rmSync(getCloudCredentialsPath(env), { force: true });
 
-  const remaining = listCloudAuthUserIds(env).filter((userId) => userId !== activeUserId);
+  // The legacy login (no account) is never selected by a removal (see `deleteCloudCredentialsForUserLocked`).
+  const remaining = listCloudAuthUserIds(env).filter(
+    (userId) => userId !== activeUserId && userId !== LEGACY_CLOUD_AUTH_USER_ID,
+  );
   if (remaining[0]) {
     writePointer(
       {
@@ -476,6 +552,18 @@ export function deleteCloudCredentialsIfHolding(
       return "replaced";
     }
     if (active && active.refreshToken === refreshToken) {
+      // Only the copies that hold the refused token go: another login the slot holds in the other store (the fallback of a refused
+      // write) stays saved and, with the refused copy gone, is what the selection reads.
+      const slot = readPointer(env)?.activeUserId;
+      const copies = slot ? safeCopiesOfSlot(slot, env) : [];
+      const matched = copies.filter((copy) => copy.saved.refreshToken === refreshToken);
+      if (slot && matched.length > 0 && matched.length < copies.length) {
+        removeCopiesOf(
+          slot,
+          matched.map((copy) => copy.store),
+        );
+        return "removed";
+      }
       deleteCloudCredentialsLocked(env, lock);
       return "removed";
     }
@@ -497,6 +585,15 @@ export function deleteCloudCredentialsIfHolding(
         continue;
       }
       if (saved && saved.refreshToken === refreshToken) {
+        const copies = safeCopiesOfSlot(id, env);
+        const matched = copies.filter((copy) => copy.saved.refreshToken === refreshToken);
+        if (matched.length > 0 && matched.length < copies.length) {
+          removeCopiesOf(
+            id,
+            matched.map((copy) => copy.store),
+          );
+          return "removed-inactive";
+        }
         deleteCloudCredentialsForUserLocked(id, env, lock);
         // Removed, but it was not the active login: nothing was lost for the owner of the active one (no notice for it).
         return "removed-inactive";
@@ -641,6 +738,11 @@ export interface LogoutRemoval {
    * cannot confirm that nothing of the login is left.
    */
   ambiguousReason: "names-nothing" | "may-be-renewal" | "unconfirmed" | null;
+  /**
+   * The removal left no selected login while a login that names no account is still saved: the removal never selects it (that
+   * is an act of the operator, not a side effect), so it is said here.
+   */
+  unselectedLegacy: boolean;
 }
 
 export function deleteCloudCredentialsOfLogout(
@@ -696,7 +798,9 @@ export function deleteCloudCredentialsOfLogout(
         }
         if (!accountId && id === LEGACY_CLOUD_AUTH_USER_ID) throw error;
         // The login of an id-less account may have been renewed into any slot: one that cannot be read is not confirmed empty.
-        if (!accountId) unconfirmed = true;
+        // The legacy position is looked at for an account too (a copy of its login the promotion left lives there): when it cannot
+        // be read, the logout cannot confirm that nothing of the login is left, and says so.
+        if (!accountId || id === LEGACY_CLOUD_AUTH_USER_ID) unconfirmed = true;
         continue;
       }
       // Each store is judged by its OWN copy: a slot can hold this login in one store and another login in the other (the
@@ -722,7 +826,7 @@ export function deleteCloudCredentialsOfLogout(
         copies = copiesOfSlot(id, env);
       } catch {
         // no-cause: a slot that cannot be read is not shown to be this account's; the pass above removed what it could tell.
-        if (!accountId) unconfirmed = true;
+        if (!accountId || id === LEGACY_CLOUD_AUTH_USER_ID) unconfirmed = true;
         continue;
       }
       if (copies.some((copy) => isIt(copy.saved))) {
@@ -813,8 +917,28 @@ export function deleteCloudCredentialsOfLogout(
         if (!held) raise("may-be-renewal");
       }
     }
-    return { removed, ambiguousKept: ambiguousReason !== null, ambiguousReason };
+    // Nothing is selected after this removal while the login that names no account is still saved: said, never selected for the operator.
+    let unselectedLegacy = false;
+    if (removed > 0) {
+      try {
+        if (readPointer(env) === null && copiesOfSlot(LEGACY_CLOUD_AUTH_USER_ID, env).length > 0)
+          unselectedLegacy = true;
+      } catch {
+        // no-cause: a legacy slot that cannot be read is not told as saved; the logout does not claim what it cannot see.
+      }
+    }
+    return { removed, ambiguousKept: ambiguousReason !== null, ambiguousReason, unselectedLegacy };
   });
+}
+
+/** `copiesOfSlot`, or none when a copy cannot be read (what cannot be read is not shown to hold anything). */
+function safeCopiesOfSlot(userId: string, env: NodeJS.ProcessEnv): LoginCopy[] {
+  try {
+    return copiesOfSlot(userId, env);
+  } catch {
+    // no-cause: a slot that cannot be read cannot be shown to hold the token, so the caller falls back to its whole-slot rule.
+    return [];
+  }
 }
 
 /** One store's own copy of a saved login (the secret store's and the file store's can differ). */
@@ -874,7 +998,9 @@ function deleteCloudCredentialsForUserLocked(userId: string, env: NodeJS.Process
   clearLossOfDeletedUser(userId, env);
   const pointer = readPointer(env);
   if (pointer?.activeUserId === sanitized) {
-    const remaining = listCloudAuthUserIds(env);
+    // The legacy login (no account) is never selected by a removal: another account is, and with none left nothing is selected
+    // (the legacy login stays saved; coming back to it is an explicit act, never a side effect of a logout).
+    const remaining = listCloudAuthUserIds(env).filter((id) => id !== LEGACY_CLOUD_AUTH_USER_ID);
     if (remaining[0]) {
       writePointer({ version: 1, activeUserId: remaining[0], backend: pointer.backend }, env);
     } else {
