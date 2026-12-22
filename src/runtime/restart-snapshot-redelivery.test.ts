@@ -3,14 +3,29 @@
 // runtime (stashed, debounced, starting, deferred after a task) are only durable through the
 // restart snapshot: after a graceful restart they must still be redelivered, with their text.
 import { spawnSync } from "node:child_process";
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { dbListEligibleDaemonRestartSessionSnapshots, dbUpsertDaemonRestartEpoch, getDb } from "../router/router-db.js";
-import { getOrCreateSession } from "../router/sessions.js";
-import { settleRestartHandoffs } from "./restart-handoff.js";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import * as pricing from "../costs/pricing-catalog.js";
+import { nats } from "../nats.js";
+import {
+  dbCreateAgent,
+  dbGetAgent,
+  dbListEligibleDaemonRestartSessionSnapshots,
+  dbUpsertDaemonRestartEpoch,
+  getDb,
+} from "../router/router-db.js";
+import { getOrCreateSession, resolveSession } from "../router/sessions.js";
+import { acknowledgeRestartHandoffs, registerRestartHandoff, settleRestartHandoffs } from "./restart-handoff.js";
+import { runRuntimeEventLoop } from "./host-event-loop.js";
+import type { RuntimeHostStreamingSession } from "./host-session.js";
+import type { RuntimeSessionHandle } from "./types.js";
 import { restartLedgerDelivered } from "./start-admission-inbox.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { deliverDaemonRestartSessionEvent, RESTART_TURN_AUTHORITY_METADATA_KEY } from "./daemon-restart-resume.js";
-import { createQueuedRuntimeUserMessage } from "./delivery-queue.js";
+import {
+  createQueuedRuntimeUserMessage,
+  createRuntimeMessageGenerator,
+  prepareRuntimeInterruptSuccessor,
+} from "./delivery-queue.js";
 import type { RuntimeUserMessage } from "./host-session.js";
 import type { RuntimeLaunchPrompt } from "./message-types.js";
 import { appendUniqueRuntimeMessages, RuntimeSessionDispatcher } from "./session-dispatcher.js";
@@ -563,4 +578,284 @@ describe("snapshots of sessions without a live runtime survive a graceful restar
     appendUniqueRuntimeMessages(queued, [{ ...x, restartEpoch: "e2" }]);
     expect(queued.map((message) => message.restartEpoch)).toEqual(["e1", "e2"]);
   });
+});
+
+// B8 (review 428d1f3): the same stop is driven through the real event loop. Only the provider is simulated at the
+// edge; the loop reads its events, the dispatcher records the snapshot and a fresh dispatcher restores it.
+describe("B8: a restored input survives a start signal, an interruption and a second stop through the event loop", () => {
+  const cleanups: Array<() => void> = [];
+  const options = {
+    instanceId: "test",
+    maxConcurrentSessions: 10,
+    interactiveReservedSessions: 0,
+    safeEmit: async () => {},
+    notifyRuntimeRecoveryExhausted: async () => {},
+    getConfigModel: () => "test-model",
+    crashRecovery: { acceptingDeliveries: true } as never,
+  };
+
+  beforeEach(() => {
+    dbCreateAgent({ id: "agent-a", name: "Agent A", cwd: stateDir! });
+    const emit = spyOn(nats, "emit").mockImplementation(async () => {});
+    const prewarm = spyOn(pricing, "prewarmPricingCatalog").mockImplementation(() => {});
+    cleanups.push(
+      () => emit.mockRestore(),
+      () => prewarm.mockRestore(),
+    );
+  });
+
+  afterEach(() => {
+    for (const cleanup of cleanups.splice(0).reverse()) cleanup();
+  });
+
+  const prompt = (text: string, id: string) => ({
+    prompt: text,
+    deliveryBarrier: "after_tool" as const,
+    source: {
+      channel: "custom",
+      accountId: "connection-a",
+      instanceId: "channel-instance-a",
+      chatId: "conversation-a",
+      canonicalChatId: "chat-a",
+      actorType: "contact" as const,
+      contactId: "user-a",
+      normalizedSenderId: "user-a",
+      sourceMessageId: `message-${id}`,
+    },
+    context: {
+      channelId: "custom",
+      channelName: "Custom",
+      accountId: "connection-a",
+      instanceId: "channel-instance-a",
+      chatId: "conversation-a",
+      canonicalChatId: "chat-a",
+      messageId: `message-${id}`,
+      senderId: "user-a",
+      isGroup: true,
+      timestamp: 1,
+      actorType: "contact" as const,
+      contactId: "user-a",
+      normalizedSenderId: "user-a",
+    },
+    _agentId: "agent-a",
+    _channelBackend: {
+      protocol: "ravi.channel.backend" as const,
+      schemaVersion: 1 as const,
+      ingressRequestId: `request-${id}`,
+      correlationId: `correlation-${id}`,
+      binding: {
+        channelInstanceId: "channel-instance-a",
+        agentId: "agent-a",
+        chatId: "chat-a",
+        messageId: `message-${id}`,
+        sessionId: "session-a",
+        turnId: id,
+      },
+      target: { channelKind: "custom", connectionId: "connection-a", conversationId: "conversation-a" },
+    },
+  });
+
+  const streamingFor = (sessionKey: string, pendingMessages: RuntimeUserMessage[]): RuntimeHostStreamingSession => ({
+    sessionKey,
+    agentId: "agent-a",
+    queryHandle: { provider: "claude", events: (async function* () {})(), async interrupt() {} },
+    starting: false,
+    abortController: new AbortController(),
+    pushMessage: null,
+    pendingWake: false,
+    pendingMessages,
+    currentModel: "test-model",
+    toolRunning: false,
+    lastActivity: Date.now(),
+    done: false,
+    interrupted: false,
+    turnActive: false,
+    compacting: false,
+    onTurnComplete: null,
+    currentToolSafety: null,
+    pendingAbort: false,
+    agentMode: "active",
+    toolEffectFence: "host_write_ahead",
+  });
+
+  const finish = (session: RuntimeHostStreamingSession) => {
+    session.turnActive = false;
+    session.onTurnComplete?.();
+  };
+
+  it.each([
+    { order: "part then group" as const, taken: false },
+    { order: "group then part" as const, taken: false },
+    { order: "part then group" as const, taken: true },
+    { order: "group then part" as const, taken: true },
+  ])(
+    "$order, consumption confirmed before the interruption: $taken",
+    async ({ order, taken }) => {
+      const now = Date.now();
+      const sessionKey = `agent:agent-a:custom:loop-b8-${order.replace(/ /g, "-")}-${taken}`;
+      const sessionName = `loop-b8-${order.replace(/ /g, "-")}-${taken}`;
+      getOrCreateSession(sessionKey, "agent-a", stateDir!, { name: sessionName });
+      dbUpsertDaemonRestartEpoch({ restartEpoch: "e2", reason: "test", createdAt: now });
+      const session = resolveSession(sessionKey)!;
+      const agent = dbGetAgent("agent-a")!;
+      const dispatcher = new RuntimeSessionDispatcher(options);
+      const a = createQueuedRuntimeUserMessage(prompt("A text", "b8a"));
+      const b = createQueuedRuntimeUserMessage(prompt("B text", "b8b"));
+      const c = createQueuedRuntimeUserMessage(prompt("C text", "b8c"));
+      const copy = (message: RuntimeUserMessage): RuntimeUserMessage => JSON.parse(JSON.stringify(message));
+
+      // The group G(A,B) is made by a real interruption of A by B, then restored for epoch e1 next to A.
+      const scratch = streamingFor(sessionKey, [copy(a)]);
+      const first = createRuntimeMessageGenerator({ sessionName, session: scratch, stashedMessages: new Map() });
+      await first.next();
+      scratch.currentTurnProviderAcknowledged = false;
+      scratch.pushMessage = null;
+      scratch.pendingMessages.push(copy(b));
+      expect(prepareRuntimeInterruptSuccessor(sessionName, scratch)).not.toBeNull();
+      const group = copy(scratch.pendingMessages.find((message) => message.foldedFrom?.length)!);
+      scratch.done = true;
+      const stamp = (message: RuntimeUserMessage): RuntimeUserMessage => ({
+        ...message,
+        restartEpoch: "e1",
+        foldedFrom: message.foldedFrom?.map((part) => ({ ...part, restartEpoch: "e1" })),
+      });
+      const queue = appendUniqueRuntimeMessages(
+        [],
+        order === "part then group" ? [stamp(copy(a)), stamp(group)] : [stamp(group), stamp(copy(a))],
+      );
+      const streaming = streamingFor(sessionKey, queue);
+      dispatcher.streamingSessions.set(sessionName, streaming);
+      for (const message of [a, b]) registerRestartHandoff(sessionKey, message.pendingId!, "e1");
+      const generator = createRuntimeMessageGenerator({
+        sessionName,
+        session: streaming,
+        stashedMessages: dispatcher.stashedMessages,
+      });
+      await generator.next();
+
+      // The provider: a start signal, then (control) text, then C arrives like the dispatcher does it, the
+      // process stops while the interruption is pending, and the provider answers the interrupt.
+      const providerEvents = (async function* () {
+        yield { type: "provider.raw", rawEvent: { type: "system", subtype: "init" } } as const;
+        if (taken) yield { type: "text.delta", text: "working" } as const;
+        streaming.pushMessage = null;
+        streaming.pendingMessages.push(c);
+        expect(prepareRuntimeInterruptSuccessor(sessionName, streaming)).not.toBeNull();
+        streaming.currentTurnSuperseded = true;
+        streaming.interrupted = true;
+        dispatcher.recordDaemonRestartSnapshot({ restartEpoch: "e2", reason: "test", stoppedAt: Date.now() });
+        yield {
+          type: "turn.failed",
+          error: "[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=null",
+          recoverable: true,
+          rawEvent: { type: "result", subtype: "error_during_execution" },
+        } as const;
+      })();
+      const runtimeSession: RuntimeSessionHandle = {
+        provider: "claude",
+        events: providerEvents,
+        async interrupt() {},
+        async close() {},
+      };
+      streaming.queryHandle = runtimeSession;
+      await runRuntimeEventLoop({
+        runId: `run-b8-${sessionName}`,
+        sessionName,
+        session,
+        agent,
+        streaming,
+        runtimeSession,
+        runtimeCapabilities: {
+          runtimeControl: { supported: false, operations: [] },
+          dynamicTools: { mode: "none" },
+          execution: { mode: "sdk" },
+          sessionState: { mode: "provider-session-id" },
+          usage: { semantics: "terminal-event" },
+          tools: {
+            permissionMode: "ravi-host",
+            accessRequirement: "tool_and_executable",
+            supportsParallelCalls: false,
+          },
+          systemPrompt: { mode: "append" },
+          terminalEvents: { guarantee: "adapter" },
+          skillVisibility: { availability: "none", loadedState: "none" },
+          supportsSessionResume: false,
+          supportsSessionFork: false,
+          supportsPartialText: true,
+          supportsToolHooks: false,
+          supportsHostSessionHooks: false,
+          supportsPlugins: false,
+          supportsMcpServers: false,
+          supportsRemoteSpawn: false,
+        },
+        model: "test-model",
+        instanceId: "test",
+        defaultRuntimeProviderId: "claude",
+        streamingSessions: dispatcher.streamingSessions,
+        stashedMessages: dispatcher.stashedMessages,
+        safeEmit: async () => {},
+        restartStashedSession: async () => {},
+        drainPendingStarts() {},
+      });
+
+      // E2 restores from the snapshot the dispatcher recorded during the interruption.
+      const snapshot = dbListEligibleDaemonRestartSessionSnapshots({ restartEpoch: "e2", now: now + 1_000 }).find(
+        (candidate) => candidate.sessionName === sessionName,
+      );
+      const published: RuntimeLaunchPrompt[] = [];
+      await deliverDaemonRestartSessionEvent(
+        { restartEpoch: "e2", reason: "supervised_restart", sessionName, sessionKey, kind: "active", snapshot },
+        {
+          hasDelivery: () => false,
+          markDelivered: () => undefined,
+          isTerminalTaskSession: () => false,
+          publish: async (_sessionName, payload) => {
+            published.push(payload);
+          },
+          resolveSource: () => undefined,
+        },
+      );
+      const restore = () => {
+        const restored = hydrate(new RuntimeSessionDispatcher(options), sessionName, published[0]!)?.messages ?? [];
+        return restored.filter((message) =>
+          (message.foldedFrom ?? [message]).some((part) =>
+            [a.pendingId, b.pendingId, c.pendingId].includes(part.pendingId),
+          ),
+        );
+      };
+      const restored = appendUniqueRuntimeMessages([], restore());
+      const resumed = streamingFor(sessionKey, restored);
+      const resumedGenerator = createRuntimeMessageGenerator({
+        sessionName,
+        session: resumed,
+        stashedMessages: new Map(),
+      });
+      const sent: string[] = [];
+      const wanted = taken ? ["C text"] : ["A text", "B text", "C text"];
+      for (let pulls = 0; pulls < 4 && !wanted.every((text) => sent.join("\n").includes(text)); pulls++) {
+        const next = await Promise.race([
+          resumedGenerator.next(),
+          new Promise<never>((_resolve, reject) => setTimeout(() => reject(new Error("nothing left to send")), 3_000)),
+        ]);
+        sent.push((next.value as { message: { content: string } } | undefined)?.message.content ?? "");
+        // The provider takes the turn: the receipts of this epoch are written, then the turn ends.
+        acknowledgeRestartHandoffs(resumed);
+        finish(resumed);
+      }
+      resumed.done = true;
+      const text = sent.join("\n");
+      const count = (needle: string) => text.split(needle).length - 1;
+      expect(count("C text")).toBe(1);
+      expect(count("A text")).toBe(taken ? 0 : 1);
+      expect(count("B text")).toBe(taken ? 0 : 1);
+      // A and B have a receipt: the provider took them in e1 (control) or the resumed turn took them in e2.
+      const delivered = (message: RuntimeUserMessage, epoch: string) =>
+        restartLedgerDelivered({ sessionKey, restartEpoch: epoch, pendingId: message.pendingId! });
+      expect(delivered(c, "e2")).toBe(true);
+      for (const message of [a, b]) expect(delivered(message, taken ? "e1" : "e2")).toBe(true);
+      // The wake of e2 is redelivered after the drain: nothing of A, B or C is restored again.
+      expect(restore()).toEqual([]);
+    },
+    60_000,
+  );
 });
