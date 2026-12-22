@@ -1,3 +1,5 @@
+import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { serve } from "bun";
 import { ConsoleApiClient } from "../cloud-auth/client.js";
@@ -8,8 +10,8 @@ import { getDb } from "../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { ConsoleSyncBridge, LOGIN_WAIT_NEXT_STEP } from "./console-bridge.js";
 import { readCloudLoginLost } from "../cloud-auth/login-lost.js";
-import { writeCloudCredentials } from "../cloud-auth/storage.js";
-import { isRefreshUncertain, recordUncertainRefresh } from "../cloud-auth/refresh-uncertain.js";
+import { getCloudAuthDir, writeCloudCredentials } from "../cloud-auth/storage.js";
+import { isRefreshUncertain, recordUncertainRefresh, uncertainRefreshPath } from "../cloud-auth/refresh-uncertain.js";
 import {
   resetCloudLoginOwnerAlertForTests,
   runCloudLoginOwnerAlert,
@@ -646,6 +648,97 @@ describe("a Console timeout in the automatic outboxes", () => {
     });
     expect(fake.refreshes).toBe(1);
     expect(savedLogin.refresh).toBe("refresh-2");
+  });
+
+  /** A directory where the lock file of the saved logins should be: it cannot be opened, while the credentials are readable. */
+  function breakLockFile(): () => void {
+    const lockPath = join(getCloudAuthDir(), "store.lock");
+    rmSync(lockPath, { recursive: true, force: true });
+    mkdirSync(lockPath);
+    return () => rmSync(lockPath, { recursive: true, force: true });
+  }
+  const realStoreBridge = () =>
+    new ConsoleSyncBridge({
+      readCredentials: () => credentials(),
+      // The store's own writer, no stand-in: the lock file that cannot be opened is the real failure.
+      writeCredentials: ((renewed: CloudCredentials, env?: NodeJS.ProcessEnv, options?: object) => {
+        writeCloudCredentials(renewed, env, options);
+        savedLogin = { access: renewed.accessToken, refresh: renewed.refreshToken };
+      }) as never,
+      createClient: (creds) =>
+        new ConsoleApiClient({ consoleUrl: creds.consoleUrl, timeoutMs: 150, actorContact: () => null }),
+    });
+
+  it("CDX-B13 (lock file, sync): a lock file that cannot be opened AFTER the Console accepted the renewal keeps the last attempt (7) through three tries, dead-letters nothing, and delivers once the lock opens (one renewal in all)", async () => {
+    const event = enqueueSyncEvent({
+      domain: "crm",
+      eventType: "crm.test",
+      entityType: "item",
+      entityId: "lockfile-sync",
+      idempotencyKey: "lockfile-sync-1",
+      payload: { entity: "lockfile-sync" },
+    })!;
+    getDb().prepare("UPDATE sync_outbox SET attempt_count = 7 WHERE id = ?").run(event.id);
+    fake.expireUploads = true;
+    savedLogin = { access: "access", refresh: "refresh" };
+    writeCloudCredentials(credentials());
+    const fixLockFile = breakLockFile();
+    for (let pass = 0; pass < 3; pass += 1) {
+      letBackoffPass();
+      const failed = await realStoreBridge().push();
+      expect(failed).toMatchObject({ status: "failed" });
+      const record = inspectSyncRecord(event.id)!.record as { status: string; attemptCount: number };
+      expect(record.status).toBe("failed");
+      expect(record.attemptCount).toBe(7);
+    }
+    // One renewal at the Console only (the kept one is applied again, never asked for twice), and the mark of the consumed token is on disk.
+    expect(fake.refreshes).toBe(1);
+    // The mark of the consumed token reached the DISK without the lock (another process reads the file, not this memory).
+    expect(isRefreshUncertain("refresh")).toBe(true);
+    expect(existsSync(uncertainRefreshPath())).toBe(true);
+    fixLockFile();
+    letBackoffPass();
+    expect(await realStoreBridge().push()).toMatchObject({ status: "uploaded", acked: 1 });
+    expect(fake.refreshes).toBe(1);
+    expect(savedLogin.refresh).toBe("refresh-2");
+  });
+
+  it("CDX-B13 (lock file, traces): the consumer of traces keeps the last attempt of the item that met the wall and gives back the whole tail, through three tries, then delivers both once the lock opens", async () => {
+    const base = Date.now() - 60_000;
+    const rows = ["t1", "t2"].map(
+      (name, index) =>
+        enqueueSyncEvent({
+          now: base + index,
+          domain: "runtime_trace",
+          eventType: "runtime.trace.export",
+          entityType: "trace_batch",
+          entityId: `batch-lockfile-${name}`,
+          idempotencyKey: `batch-lockfile-${name}`,
+          payload: { eventId: `trace-lockfile-${name}`, events: [{ n: index }] },
+        })!,
+    );
+    getDb().prepare("UPDATE sync_outbox SET attempt_count = 7 WHERE id = ?").run(rows[0]!.id);
+    fake.expireUploads = true;
+    savedLogin = { access: "access", refresh: "refresh" };
+    writeCloudCredentials(credentials());
+    const fixLockFile = breakLockFile();
+    for (let pass = 0; pass < 3; pass += 1) {
+      letBackoffPass();
+      const failed = await pushTraceExportBatch({ bridge: realStoreBridge(), limit: 25 });
+      expect(failed).toMatchObject({ status: "failed" });
+      const states = rows.map((row) => inspectSyncRecord(row.id)!.record as { status: string; attemptCount: number });
+      expect(states.map((record) => record.status)).toEqual(["failed", "failed"]);
+      // The item at 7 stays at 7 (not the 8th, never dead) and the tail behind it spends nothing.
+      expect(states.map((record) => record.attemptCount)).toEqual([7, 0]);
+    }
+    expect(fake.refreshes).toBe(1);
+    fixLockFile();
+    letBackoffPass();
+    expect(await pushTraceExportBatch({ bridge: realStoreBridge(), limit: 25 })).toMatchObject({
+      status: "uploaded",
+      acked: 2,
+    });
+    expect(fake.refreshes).toBe(1);
   });
 
   it("says it waits for a new login in a pull too, and a plain slow upload says nothing of the kind", async () => {

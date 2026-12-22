@@ -941,9 +941,20 @@ function keepUnstoredRenewal(
   read: () => CloudCredentials | null,
   now: () => number,
 ): void {
-  const remembered = recordUncertainRefresh(base.refreshToken, now(), process.env, savedRefreshTokens(read));
-  if (!remembered) log.warn("A rotated login could not be stored and this could not be remembered on disk");
+  // The renewal itself is kept first (in this process, nothing to fail): the mark on disk takes the store lock, and a lock that
+  // cannot be had or opened must not take the rotated login down with it.
   rememberUnstoredRenewal(base.refreshToken, refreshed);
+  let remembered = false;
+  try {
+    remembered = recordUncertainRefresh(base.refreshToken, now(), process.env, savedRefreshTokens(read));
+  } catch (error) {
+    // The lock file cannot be opened: the mark stays in this process only, as when it does not reach the disk.
+    log.warn("A rotated login could not be stored and this could not be remembered on disk", {
+      cause: error instanceof Error ? error.message : String(error),
+    });
+    return;
+  }
+  if (!remembered) log.warn("A rotated login could not be stored and this could not be remembered on disk");
 }
 
 /** The saved login is no longer the one a kept renewal renews: the renewal is dropped, nothing is written over it. */

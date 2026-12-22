@@ -179,6 +179,20 @@ export function acquireStoreWriteLock(env: NodeJS.ProcessEnv): StoreWriteLock | 
   return lock ? { fd: lock.fd, release: lock.release } : null;
 }
 
+/**
+ * The lock for the callers that go on without it when they cannot have it (the exclusion of the mark and notice files, the
+ * migration of a legacy login, which a read leaves for the next call): a lock file that cannot be opened is a lock not had,
+ * never an exception that takes down what the caller was keeping (a renewal the Console already rotated).
+ */
+function tryAcquireStoreWriteLock(env: NodeJS.ProcessEnv): StoreWriteLock | null {
+  try {
+    return acquireStoreWriteLock(env);
+  } catch {
+    // no-cause: the lock file cannot be opened; the caller goes on as it does when the lock does not come in time.
+    return null;
+  }
+}
+
 /** The error of a change of the saved logins that could not take the lock: nothing was changed. */
 function storeBusyError(env: NodeJS.ProcessEnv, what: string): CloudAuthError {
   const holder = readLockNote(storeLockPath(env));
@@ -424,10 +438,13 @@ export function deleteCloudCredentialsIfHolding(
 }
 
 /** Every slot a logout looks at: the listed ones and the active one (a secret-store login may not have a slot directory). */
-function slotsToLookAt(env: NodeJS.ProcessEnv): string[] {
+function slotsToLookAt(env: NodeJS.ProcessEnv, account: string): string[] {
   const ids = new Set(listCloudAuthUserIds(env));
   const active = readPointer(env)?.activeUserId;
   if (active) ids.add(active);
+  // The slot of the account that logged out is looked at whatever the pointer says now: a secret-store login has no slot
+  // directory to list, and the pointer may have moved to another account while the logout request was out.
+  ids.add(account);
   return [...ids];
 }
 
@@ -447,6 +464,7 @@ export interface LoggedOutLogin {
 export function deleteCloudCredentialsOfLogout(login: LoggedOutLogin, env: NodeJS.ProcessEnv = process.env): number {
   const tokens = new Set(login.refreshTokens);
   const accountId = login.userId?.trim() ? sanitizeUserId(login.userId.trim()) : null;
+  const accountSlot = accountId ?? LEGACY_CLOUD_AUTH_USER_ID;
   const isIt = (saved: CloudCredentials): boolean => {
     if (tokens.has(saved.refreshToken)) return true;
     const savedId = saved.user?.id?.trim() ? sanitizeUserId(saved.user.id.trim()) : null;
@@ -455,7 +473,7 @@ export function deleteCloudCredentialsOfLogout(login: LoggedOutLogin, env: NodeJ
   return underStoreLock(env, "nothing was removed.", (lock) => {
     migrateLegacyCloudAuthStore(env, true);
     let removed = 0;
-    for (const id of slotsToLookAt(env)) {
+    for (const id of slotsToLookAt(env, accountSlot)) {
       let saved: CloudCredentials | null = null;
       try {
         saved = readCloudCredentialsForUser(id, env);
@@ -474,7 +492,7 @@ export function deleteCloudCredentialsOfLogout(login: LoggedOutLogin, env: NodeJ
         removed += 1;
       }
     }
-    for (const id of slotsToLookAt(env)) {
+    for (const id of slotsToLookAt(env, accountSlot)) {
       let saved: CloudCredentials | null = null;
       try {
         saved = readCloudCredentialsForUser(id, env);
@@ -569,7 +587,7 @@ export function migrateLegacyCloudAuthStore(env: NodeJS.ProcessEnv = process.env
   if (!lockHeld) {
     // The migration moves the pointer and removes the legacy file: it runs under the store lock like every other change.
     // If another process holds it, the legacy login is migrated by the next call (a read does not wait for it).
-    const lock = acquireStoreWriteLock(env);
+    const lock = tryAcquireStoreWriteLock(env);
     if (!lock) return;
     try {
       migrateLegacyCloudAuthStore(env, true);
@@ -767,7 +785,7 @@ function objectOrNull<T extends Record<string, unknown>>(value: unknown): T | nu
 // The files kept next to the saved logins (the uncertain-renewal marks, the lost-login notice) read, decide and write under
 // the same lock the writers of the saved logins take.
 setStoreExclusion((env, run, withoutLock) => {
-  const lock = acquireStoreWriteLock(env);
+  const lock = tryAcquireStoreWriteLock(env);
   if (!lock && withoutLock) {
     withoutLock();
     return;

@@ -117,6 +117,32 @@ describe("sync db", () => {
     expect(markOutboxDelivered([], 4000)).toBe(0);
   });
 
+  it("5012292984 (atomicity): accepting a row is ONE write of the row, never a sent write followed by an acked one", () => {
+    const event = enqueueSyncEvent({
+      domain: "crm",
+      eventType: "crm.test",
+      entityType: "item",
+      entityId: "item_one_write",
+      idempotencyKey: "item:one-write",
+      payload: {},
+    })!;
+    listPendingOutboxBatch({ limit: 1, maxBytes: 4096, now: 1000 });
+    const db = getDb();
+    db.exec("CREATE TABLE IF NOT EXISTS zz_outbox_write_log (id TEXT, status TEXT)");
+    db.exec("DELETE FROM zz_outbox_write_log");
+    db.exec(`CREATE TRIGGER IF NOT EXISTS zz_outbox_write_trigger AFTER UPDATE ON sync_outbox
+      BEGIN INSERT INTO zz_outbox_write_log VALUES (NEW.id, NEW.status); END`);
+    try {
+      markOutboxDelivered([event.id], 4000);
+      const writes = db.prepare("SELECT status FROM zz_outbox_write_log WHERE id = ?").all(event.id);
+      // The old sequence (sent, then acked) wrote the row twice and could stop between the two.
+      expect(writes).toEqual([{ status: "acked" }]);
+    } finally {
+      db.exec("DROP TRIGGER IF EXISTS zz_outbox_write_trigger");
+      db.exec("DROP TABLE IF EXISTS zz_outbox_write_log");
+    }
+  });
+
   it("enqueues and applies inbox events idempotently", async () => {
     const first = enqueueRemoteEvent({
       remoteSequence: 1,

@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { serve, spawn, spawnSync } from "bun";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { runLogout } from "../cli/commands/cloud-auth.js";
 import { ConsoleApiClient, RENEWAL_NOT_WRITTEN, refreshCredentialsForStore, savedRefreshTokens } from "./client.js";
 import { CloudAuthError, isConsoleRequestInterruptedError, keepsQueuedAttempt } from "./errors.js";
 import { readCloudLastIdentity, rememberCloudIdentity } from "./last-identity.js";
@@ -36,6 +37,7 @@ import {
   readCloudCredentialsForUser,
   STORE_WRITE_LOCK_WAIT_ENV,
   writeCloudCredentials,
+  deleteCloudCredentialsOfLogout,
 } from "./storage.js";
 import { type RotatingConsole, startRotatingConsole } from "./test-fixtures/rotating-console.js";
 import type { CloudCredentials } from "./types.js";
@@ -886,6 +888,88 @@ describe("one Console login refresh per machine", () => {
     // Nothing of the kept renewal reached the store: the saved login is still the old one (the logout was simulated by the read).
     expect(readCloudCredentials()?.refreshToken).toBe("refresh-0");
     expect(unstoredRenewalOf("refresh-0")).toBeUndefined();
+  });
+
+  test("COR-N1 (c): a legacy login file with an unopenable lock file does not make a read throw; the migration is left for the next call", () => {
+    const legacy = login("http://127.0.0.1:9", "refresh-legacy");
+    mkdirSync(getCloudAuthDir(), { recursive: true, mode: 0o700 });
+    const legacyPath = join(getCloudAuthDir(), "credentials.json");
+    writeFileSync(legacyPath, `${JSON.stringify(legacy)}\n`, { mode: 0o600 });
+    const lockPath = join(getCloudAuthDir(), "store.lock");
+    rmSync(lockPath, { force: true });
+    mkdirSync(lockPath);
+    try {
+      expect(() => readCloudCredentials()).not.toThrow();
+      // Nothing was migrated without the lock.
+      expect(existsSync(legacyPath)).toBe(true);
+    } finally {
+      rmSync(lockPath, { recursive: true, force: true });
+    }
+    // With the lock file usable again, the next read migrates it.
+    expect(readCloudCredentials()?.refreshToken).toBe("refresh-legacy");
+  });
+
+  test("COR-N3: a kept renewal whose writer decides not to store it again stays kept and the consumed token stays held back (the daemon, another account active between two renewals)", async () => {
+    const held = login("http://127.0.0.1:9", "refresh-0");
+    const renewed = { ...held, accessToken: "access-1", refreshToken: "refresh-1" };
+    writeCloudCredentials(held);
+    rememberUnstoredRenewal("refresh-0", renewed);
+    recordUncertainRefresh("refresh-0", 1);
+    try {
+      const fresh = await refreshCredentialsForStore({
+        client: {
+          refresh: async () => {
+            throw new Error("must not renew");
+          },
+        } as unknown as ConsoleApiClient,
+        credentials: held,
+        read: () => readCloudCredentials(),
+        write: () => RENEWAL_NOT_WRITTEN,
+        delete: deleteCloudCredentials,
+        lock: (fn) => fn(),
+      });
+      expect(fresh.refreshToken).toBe("refresh-1");
+      expect(readCloudCredentials()?.refreshToken).toBe("refresh-0");
+      // Not stored, so neither forgotten nor unmarked.
+      expect(unstoredRenewalOf("refresh-0")).toBeDefined();
+      expect(isRefreshUncertain("refresh-0")).toBe(true);
+    } finally {
+      forgetUnstoredRenewal("refresh-0");
+    }
+  });
+
+  test("SEG-N26: a lock file that cannot be opened after the Console rotated the token does not lose the renewal: it is kept in this process and the error is the retryable one", async () => {
+    const held = login("http://127.0.0.1:9", "refresh-0");
+    const renewed = { ...held, accessToken: "access-1", refreshToken: "refresh-1" };
+    writeCloudCredentials(held);
+    // A directory where the lock file should be, after the login was saved: every later write fails to open the lock.
+    const lockPath = join(getCloudAuthDir(), "store.lock");
+    rmSync(lockPath, { force: true });
+    mkdirSync(lockPath);
+    try {
+      const error = await refreshCredentialsForStore({
+        client: { refresh: async () => renewed } as unknown as ConsoleApiClient,
+        credentials: held,
+        read: () => readCloudCredentials(),
+        write: writeCloudCredentials,
+        delete: deleteCloudCredentials,
+        lock: (fn) => fn(),
+      }).then(
+        () => null,
+        (caught: unknown) => caught,
+      );
+      expect(error).toBeInstanceOf(CloudAuthError);
+      expect(keepsQueuedAttempt(error)).toBe(true);
+      // The rotated login is not lost: it waits in this process for the next try.
+      expect(unstoredRenewalOf<CloudCredentials>("refresh-0")?.refreshToken).toBe("refresh-1");
+      // COR-N1: the mark of the consumed token still reaches the disk (additively, without the lock it could not open), so
+      // another process that reads the file does not send the old token again.
+      forgetProcessMemoryForTests();
+      expect(isRefreshUncertain("refresh-0")).toBe(true);
+    } finally {
+      rmSync(lockPath, { recursive: true, force: true });
+      forgetUnstoredRenewal("refresh-0");
+    }
   });
 
   test("5012292959: a kept renewal whose storing fails again for a busy store keeps the queued attempt (same as the first failure)", async () => {
@@ -1931,6 +2015,48 @@ esac
         expect(existsSync(join(shimDir, "store", "user-1"))).toBe(false);
         expect(existsSync(join(getCloudAuthDir(), "users", "user-1", "credentials.json"))).toBe(false);
       });
+
+      test("SEG-N25: a logout whose account stopped being the active one while the request was out still removes that account's secret-store login, and not the other account's", () => {
+        const accountA = { ...versioned("refresh-a", 1), user: { id: "user-a", email: "a@example.test" } };
+        const accountB = { ...versioned("refresh-b", 2), user: { id: "user-b", email: "b@example.test" } };
+        writeCloudCredentials(accountA);
+        // Another process saves B and B becomes the active login while A's logout request is out.
+        writeCloudCredentials(accountB);
+        expect(readCloudCredentials()?.user?.id).toBe("user-b");
+        expect(existsSync(join(shimDir, "store", "user-a"))).toBe(true);
+        // A secret-store login has no slot directory to list: the slot of the account that logged out is looked at anyway.
+        expect(existsSync(join(getCloudAuthDir(), "users", "user-a"))).toBe(false);
+        const removed = deleteCloudCredentialsOfLogout({ refreshTokens: ["refresh-a"], userId: "user-a" });
+        expect(removed).toBe(1);
+        expect(existsSync(join(shimDir, "store", "user-a"))).toBe(false);
+        expect(existsSync(join(shimDir, "store", "user-b"))).toBe(true);
+        expect(readCloudCredentials()?.refreshToken).toBe("refresh-b");
+      });
+
+      for (const revoke of ["succeeds", "fails"] as const) {
+        test(`SEG-B1 (the command, secret store): another account becomes the active login while the logout request is out and the revocation ${revoke}: the logged-out account's item is removed, the other account's stays and stays active`, async () => {
+          const accountA = { ...versioned("refresh-a", 1), user: { id: "user-a", email: "a@example.test" } };
+          const accountB = { ...versioned("refresh-b", 2), user: { id: "user-b", email: "b@example.test" } };
+          writeCloudCredentials(accountA);
+          expect(existsSync(join(shimDir, "store", "user-a"))).toBe(true);
+          expect(existsSync(join(getCloudAuthDir(), "users", "user-a"))).toBe(false);
+          const client = {
+            logout: async () => {
+              // `ravi login` of another account lands in another terminal while this request is out.
+              writeCloudCredentials(accountB);
+              if (revoke === "fails")
+                throw new CloudAuthError("SERVER_UNAVAILABLE", "console down", { retryable: true });
+              return { success: true };
+            },
+          } as unknown as ConsoleApiClient;
+          const result = await runLogout({ json: true }, { client });
+          expect(result).toMatchObject({ loggedOut: true, revoked: revoke === "succeeds" });
+          expect(existsSync(join(shimDir, "store", "user-a"))).toBe(false);
+          expect(existsSync(join(shimDir, "store", "user-b"))).toBe(true);
+          expect(readCloudCredentials()?.user?.id).toBe("user-b");
+          expect(readCloudCredentials()?.refreshToken).toBe("refresh-b");
+        });
+      }
 
       test("N13: a file copy of a secret-store login dated in the future is not a write of this machine and never wins", () => {
         writeCloudCredentials(versioned("refresh-0", 0));
