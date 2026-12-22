@@ -12,7 +12,7 @@ import {
   type LocalInboxStatus,
 } from "../inbox/local-db.js";
 import { logger } from "../utils/logger.js";
-import type { RuntimeLaunchPrompt } from "./message-types.js";
+import { isBoundToSessionName, type RuntimeLaunchPrompt } from "./message-types.js";
 import { RecoveryTargetChanged, RuntimePlanningFailure, isRetryableStartRefusal } from "./start-admission.js";
 import { notifyRetainedRequestExpired, RETAINED_REQUEST_TTL_MS } from "./retained-request-expiry.js";
 import { classifyRuntimeSessionStartLane } from "./session-pool.js";
@@ -179,18 +179,6 @@ export function claimRetainedStart(
 }
 
 type RetainedEnvelope = NonNullable<ReturnType<typeof retainedStartEnvelope>>;
-
-/** Prompts whose admission owner checks the frozen target name: they are never moved to another name. */
-function isBoundToSessionName(prompt: RuntimeLaunchPrompt): boolean {
-  const bound = prompt as RuntimeLaunchPrompt & {
-    _taskAssignmentId?: unknown;
-    _decisionDeliveryId?: unknown;
-    _slackThreadLifecycle?: unknown;
-  };
-  return Boolean(
-    bound._taskAssignmentId || bound._taskAssigneeInput || bound._decisionDeliveryId || bound._slackThreadLifecycle,
-  );
-}
 
 /**
  * The name to run the saved request under. A session keeps its key across a rename, so the saved key resolves to

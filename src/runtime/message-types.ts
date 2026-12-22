@@ -529,3 +529,15 @@ export interface ResponseMessage {
     output_tokens: number;
   };
 }
+
+/** Prompts whose admission owner checks the frozen target name: they are never moved to another name. */
+export function isBoundToSessionName(prompt: RuntimeLaunchPrompt): boolean {
+  const bound = prompt as RuntimeLaunchPrompt & {
+    _taskAssignmentId?: unknown;
+    _decisionDeliveryId?: unknown;
+    _slackThreadLifecycle?: unknown;
+  };
+  return Boolean(
+    bound._taskAssignmentId || bound._taskAssigneeInput || bound._decisionDeliveryId || bound._slackThreadLifecycle,
+  );
+}

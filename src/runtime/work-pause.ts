@@ -1,10 +1,16 @@
 import { createHash, randomBytes } from "node:crypto";
 import { isScheduledProviderCapacityRetry } from "./provider-capacity-retry.js";
 import { RecoveryTargetChanged, isRetryableStartRefusal } from "./start-admission.js";
-import { getDb, dbListWorkSessionTree } from "../router/router-db.js";
+import {
+  getDb,
+  dbListWorkSessionTree,
+  dbGetDaemonRestartSessionSnapshot,
+  dbGetDaemonRestartPendingMessages,
+  dbClaimRestartHeldInputs,
+} from "../router/router-db.js";
 import { classifyTurnProvenance } from "./turn-provenance.js";
 import type { RuntimeUserMessage } from "./host-session.js";
-import { recoveryTarget, type RuntimeLaunchPrompt } from "./message-types.js";
+import { isBoundToSessionName, recoveryTarget, type RuntimeLaunchPrompt } from "./message-types.js";
 
 type Pause = { surface?: string; id: string; root: string; owner: string; since: number; scope: "all" | "here" };
 type Result = { id?: string; reply: string; stopped?: string[]; resumed?: boolean };
@@ -249,8 +255,48 @@ export function holdPausedInput(
   if (target && key !== target.sessionKey) throw new RecoveryTargetChanged();
   const pause = blockingPause(key, prompt);
   if (!pause) return false;
+  const wake = prompt._daemonRestartResume;
+  if (wake && !wake.noticeOnly && wake.sessionKey === key) {
+    // The publisher may already have marked the wake delivered before the
+    // owner paused. Transfer the actual inputs before acknowledging the wake.
+    transferPausedRestartInputs(wake.restartEpoch, key);
+  }
   storeInput(key, prompt, pause.id, opts);
   return true;
+}
+
+function transferPausedRestartInputs(epoch: string, key: string): void {
+  const db = getDb();
+  db.transaction(() => {
+    const snapshot = dbGetDaemonRestartSessionSnapshot(epoch, key);
+    if (!snapshot) return;
+    const session = db
+      .query("SELECT coalesce(name,session_key) AS name, created_at FROM sessions WHERE session_key=?")
+      .get(key) as { name: string; created_at: number } | null;
+    if (!session) return;
+    const claimed = snapshot.metadata?.claimedHeldInputs;
+    const seen = new Set(Array.isArray(claimed) ? claimed : []);
+    const claims = [];
+    for (const raw of dbGetDaemonRestartPendingMessages(epoch, key)) {
+      const atom = raw as RuntimeUserMessage;
+      const id = atom?.pendingId;
+      if (
+        !id ||
+        seen.has(id) ||
+        atom.credentialDeadline === undefined ||
+        !atom.launchPrompt ||
+        atom.restartTarget?.sessionKey !== key ||
+        atom.restartTarget.createdAt !== session.created_at ||
+        (snapshot.sessionName !== session.name && isBoundToSessionName(atom.launchPrompt))
+      )
+        continue;
+      // A generator racing the pause competes for this same durable ID.
+      transferAtom(key, atom, !!atom.clientMessageId, "all", undefined, session.created_at);
+      claims.push({ epoch, key, id });
+      seen.add(id);
+    }
+    if (claims.length) dbClaimRestartHeldInputs(claims);
+  }).immediate();
 }
 
 // An unblocked successor recovered from an otherwise paused snapshot has no pause id.
@@ -259,7 +305,7 @@ function storeInput(
   key: string,
   prompt: RuntimeLaunchPrompt,
   pauseId: string | null,
-  opts: { receipt?: string; attempted?: boolean; admitted?: boolean },
+  opts: { receipt?: string; attempted?: boolean; admitted?: boolean; originalCreatedAt?: number },
 ): void {
   const origin = prompt._turnOrigin;
   const notice =
@@ -303,7 +349,7 @@ function storeInput(
       payload,
       opts.attempted || (pauseId !== null && notice) ? "recorded" : "waiting",
       opts.admitted ? 1 : 0,
-      prompt[recoveryTarget]?.createdAt ?? null,
+      prompt[recoveryTarget]?.createdAt ?? opts.originalCreatedAt ?? null,
       key,
     );
 }
@@ -320,6 +366,7 @@ function transferAtom(
   attempted: boolean,
   mode: "blocked" | "all",
   fallback?: string,
+  originalCreatedAt?: number,
 ): boolean {
   const prompt = atom.launchPrompt ?? { prompt: atom.message.content };
   const pause = blockingPause(key, prompt);
@@ -335,6 +382,7 @@ function transferAtom(
     admitted: true,
     attempted: !retry && (attempted || !!atom.replay || !!atom.yieldedRequest),
     receipt: atom.pendingId ?? fallback,
+    originalCreatedAt,
   });
   return true;
 }
@@ -345,11 +393,13 @@ export function scheduleWorkSuccessors(
   key: string,
   messages: RuntimeUserMessage[],
   handedOff = new Set<string>(),
+  originalCreatedAt?: number,
 ): void {
   if (!messages.length) return;
   getDb()
     .transaction(() => {
-      for (const atom of messages) transferAtom(key, atom, !!atom.pendingId && handedOff.has(atom.pendingId), "all");
+      for (const atom of messages)
+        transferAtom(key, atom, !!atom.pendingId && handedOff.has(atom.pendingId), "all", undefined, originalCreatedAt);
     })
     .immediate();
 }

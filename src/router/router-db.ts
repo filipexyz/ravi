@@ -7882,7 +7882,7 @@ export function dbGetDaemonRestartPendingMessages(restartEpoch: string, sessionK
   return parseJsonArray(row?.pending_messages_json ?? null);
 }
 
-/** A published wake can be redelivered. Only an actual generator pull owns these pending IDs. */
+/** A published wake can be redelivered. A generator pull, expiry or durable pause transfer settles each ID once. */
 export function dbClaimRestartHeldInputs(claims: readonly { epoch: string; key: string; id: string }[]): void {
   const db = getDb();
   const claim = db.query(`

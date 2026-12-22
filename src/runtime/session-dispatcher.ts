@@ -72,6 +72,7 @@ import {
   withAppPromptHooks,
 } from "../apps/hooks/prompt-preamble.js";
 import {
+  dbClaimRestartHeldInputs,
   dbGetDaemonRestartPendingMessages,
   dbGetDaemonRestartSessionSnapshot,
   dbGetSetting,
@@ -179,6 +180,7 @@ import {
   startRuntimeSession,
   updateRuntimeSessionMetadata,
   type PendingRuntimeSessionStart,
+  type FailedSuccessorTransfer,
 } from "./session-launcher.js";
 import type { RuntimeLaunchPrompt } from "./message-types.js";
 import {
@@ -398,6 +400,7 @@ export class RuntimeSessionDispatcher {
   private readonly barrierStuckAlerted = new Set<string>();
   /** Turn credential whose held messages were already told about the open approval. */
   private readonly pendingApprovalHoldNoticed = new Map<string, string>();
+  private readonly failedSuccessorTransfers = new Set<FailedSuccessorTransfer>();
   private reclaimTimer: ReturnType<typeof setInterval> | null = null;
   private reclaiming = false;
   /** Sessions whose start found the credential pool empty, held until a credential is usable. */
@@ -531,19 +534,39 @@ export class RuntimeSessionDispatcher {
   private expireBeforeTransfer(name: string, notifiedChats?: Set<string>): void {
     const messages = this.stashedMessages.get(name);
     if (!messages?.length) return;
-    const now = this.options.now?.() ?? Date.now();
-    const expired = messages.filter((m) => m.credentialDeadline !== undefined && m.credentialDeadline <= now);
-    if (!expired.length || isWorkPaused(sessionKeyForWork(name))) return;
-    const removed = new Set(expired);
-    const kept = messages.filter((m) => !removed.has(m));
+    const kept = this.readyForTransfer(name, messages, notifiedChats);
+    if (kept === messages) return;
     if (kept.length) this.stashedMessages.set(name, kept);
     else {
       this.stashedMessages.delete(name);
       this.credentialWaiter.cancel(name);
     }
+  }
+
+  private readyForTransfer(
+    name: string,
+    messages: RuntimeUserMessage[],
+    notifiedChats?: Set<string>,
+  ): RuntimeUserMessage[] {
+    const now = this.options.now?.() ?? Date.now();
+    // The name may have changed owners after reconciliation while the
+    // provider prepared its first pull. A pause belongs to the input owner.
+    const pauses = new Map<string, boolean>();
+    const expired = messages.filter((m) => {
+      if (m.credentialDeadline === undefined || m.credentialDeadline > now) return false;
+      const owner = m.launchPrompt?.[recoveryTarget] ?? m.restartTarget;
+      const key = owner?.sessionKey ?? sessionKeyForWork(name);
+      if (!pauses.has(key)) pauses.set(key, isWorkPaused(key));
+      return !pauses.get(key);
+    });
+    if (!expired.length) return messages;
+    const removed = new Set(expired);
+    const claims = expired.flatMap((m) => (m.restartReceipt && !m.restartReceipt.committed ? [m.restartReceipt] : []));
+    if (claims.length) dbClaimRestartHeldInputs(claims);
     void this.notifyCredentialExpiry(name, expired, notifiedChats).catch((error) =>
       log.warn("Could not report expired held input", { name, error }),
     );
+    return messages.filter((m) => !removed.has(m));
   }
 
   private transferToLive(name: string, live: RuntimeHostStreamingSession, notifiedChats?: Set<string>): number {
@@ -790,7 +813,25 @@ export class RuntimeSessionDispatcher {
     }
   }
 
+  // Retry once per maintenance pass, never during reservation release.
+  // The original session generation survives name reuse even for unbound atoms.
+  private retrySuccessorTransfers(): void {
+    for (const batch of this.failedSuccessorTransfers) {
+      try {
+        scheduleWorkSuccessors(batch.key, batch.messages, undefined, batch.createdAt);
+        this.failedSuccessorTransfers.delete(batch);
+      } catch (error) {
+        log.error("Accepted successors still awaiting storage", {
+          sessionKey: batch.key,
+          count: batch.messages.length,
+          error,
+        });
+      }
+    }
+  }
+
   stopPoolReclaimer(): void {
+    this.retrySuccessorTransfers();
     this.captureCredentialDeadlines();
     this.credentialWaiter.stop();
     this.reclaiming = false;
@@ -2419,7 +2460,10 @@ export class RuntimeSessionDispatcher {
           return;
         }
 
-        const queuedMessages = daemonRestartMessages ?? [createQueuedRuntimeUserMessage(prompt)];
+        const queuedMessages = daemonRestartMessages
+          ? this.readyForTransfer(sessionName, daemonRestartMessages)
+          : [createQueuedRuntimeUserMessage(prompt)];
+        if (!queuedMessages.length) return;
         appendUniqueRuntimeMessages(existing.pendingMessages, queuedMessages);
         updateRuntimeLiveState(sessionName, {
           activity: "thinking",
@@ -3207,7 +3251,10 @@ export class RuntimeSessionDispatcher {
         restartNotices: this.restartNotices,
         safeEmit: this.options.safeEmit,
         onRuntimeRegistered: options.onRuntimeRegistered,
-        drainPendingStarts: () => this.drainPendingStarts(),
+        drainPendingStarts: (failedTransfer) => {
+          if (failedTransfer) this.failedSuccessorTransfers.add(failedTransfer);
+          this.drainPendingStarts();
+        },
         isRuntimeSessionHeld: (heldSessionName) => this.isRuntimeSessionHeld(heldSessionName),
         restartStashedSession: ({ sessionName: stashedSessionName, reason, ...cut }) =>
           this.restartStashedSession(stashedSessionName, reason, cut),
@@ -4009,6 +4056,7 @@ export class RuntimeSessionDispatcher {
     orphanTasks: string[];
     timedOutStarts: string[];
   } {
+    this.retrySuccessorTransfers();
     const idleEvicted: string[] = [];
     const stuckReleased: string[] = [];
     // A notice whose session never comes back expires here, not only when its session runs again.
@@ -4828,7 +4876,10 @@ export class RuntimeSessionDispatcher {
     }
 
     const barrier = getRuntimePromptDeliveryBarrier(prompt);
-    const queuedMessages = daemonRestartMessages ?? [createQueuedRuntimeUserMessage(prompt)];
+    const queuedMessages = daemonRestartMessages
+      ? this.readyForTransfer(sessionName, daemonRestartMessages)
+      : [createQueuedRuntimeUserMessage(prompt)];
+    if (!queuedMessages.length) return;
     appendUniqueRuntimeMessages(existing.pendingMessages, queuedMessages);
     updateRuntimeLiveState(sessionName, {
       activity: "thinking",

@@ -4642,6 +4642,166 @@ describe("recovery admission under contention", () => {
     });
   }
 
+  async function publishedHold() {
+    const credential = exhaustedClaudeCredential();
+    const first = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
+    const epoch = "published-hold";
+    try {
+      await liveIntake(first).send({ prompt: "held-original", source: SOURCE, deliveryBarrier: "after_response" });
+      const held = first.stashedMessages.get("main")![0]!;
+      dbUpsertDaemonRestartEpoch({ restartEpoch: epoch, reason: "test", createdAt: Date.now() });
+      first.stopPoolReclaimer();
+      first.recordDaemonRestartSnapshot({ restartEpoch: epoch, reason: "test" });
+      resetRuntimeCredentialHealth(credential);
+      const sent: RuntimeLaunchPrompt[] = [];
+      await deliverDaemonRestartSessionEvent(
+        {
+          sessionName: "main",
+          sessionKey: SESSION_KEY,
+          kind: "active",
+          restartEpoch: epoch,
+          reason: "test",
+          snapshot: dbGetDaemonRestartSessionSnapshot(epoch, SESSION_KEY)!,
+        },
+        {
+          hasDelivery: dbHasDaemonRestartResumeDelivery,
+          markDelivered: dbMarkDaemonRestartResumeDelivered,
+          isTerminalTaskSession: () => false,
+          resolveSource: () => undefined,
+          publish: async (_name, payload) => {
+            sent.push(payload);
+          },
+        },
+      );
+      expect(sent).toHaveLength(1);
+      expect(dbListEligibleDaemonRestartSessionSnapshots({ restartEpoch: epoch })).toHaveLength(0);
+      changeOwner("reuse");
+      return { wake: sent[0]!, epoch, id: held.pendingId!, deadline: held.queuedAt! + RETAINED_REQUEST_TTL_MS };
+    } finally {
+      first.shutdownAll();
+    }
+  }
+
+  for (const phase of ["intake", "planning", "recreated"]) {
+    for (const offset of [-1, 1]) {
+      it(`B11 pause after publication — ${phase} — offset ${offset} ms`, async () => {
+        const { wake, epoch, id, deadline } = await publishedHold();
+        let now = deadline - 2;
+        const dispatcher = dispatcherForRecovery({ now: () => now });
+        const { send, msg, sub } = liveIntake(dispatcher);
+        const seen: string[] = [];
+        let pauseId: string | undefined;
+        const pause = () => {
+          pauseId = applyWorkControl(SESSION_KEY, "owner", "hold", "!pause").id;
+          now = deadline + offset;
+        };
+        if (phase === "recreated")
+          getDb().query("UPDATE sessions SET created_at=created_at+1000 WHERE session_key=?").run(SESSION_KEY);
+        if (phase !== "planning") pause();
+        spyOn(modelBrokerPlanning, "planRuntimeModelBrokerRoute").mockImplementation(async () => {
+          if (!pauseId) pause();
+          return undefined;
+        });
+        spyOn(launcher, "startRuntimeSession").mockImplementation(async (options) => {
+          seen.push(options.sessionName + "/" + (await deliveredText(options)));
+        });
+        try {
+          await send(wake);
+          await send(wake);
+          expect(msg.ack).toHaveBeenCalledTimes(2);
+          expect(msg.nak).not.toHaveBeenCalled();
+          expect(seen).toEqual([]);
+          expect(pauseId).toBeDefined();
+          const waiting = getDb().query("SELECT session_key FROM work_pause_inputs WHERE state='waiting'").all();
+          expect(waiting).toEqual(phase === "recreated" ? [] : [{ session_key: SESSION_KEY }]);
+          if (phase !== "recreated")
+            expect(dbGetDaemonRestartSessionSnapshot(epoch, SESSION_KEY)?.metadata?.claimedHeldInputs).toEqual([id]);
+          expect(applyWorkControl(SESSION_KEY, "owner", "release", "!resume " + pauseId).resumed).toBeTrue();
+          await sub["drainReleased"]();
+          await sub["drainReleased"]();
+          await send(wake);
+          expect(seen).toEqual(phase === "recreated" ? [] : ["moved/held-original"]);
+        } finally {
+          dispatcher.shutdownAll();
+        }
+      });
+    }
+  }
+
+  for (const path of ["planned", "deferred"]) {
+    for (const offset of [-1, 0, 1]) {
+      it(`live restore at planning deadline — ${path} — offset ${offset} ms`, async () => {
+        const { wake, epoch, id, deadline } = await publishedHold();
+        let now = deadline - 1;
+        const dispatcher = dispatcherForRecovery({ now: () => now, getConfigModel: () => "sonnet" });
+        const live = {
+          sessionKey: SESSION_KEY,
+          agentId: "main",
+          queryHandle: { provider: "claude" },
+          abortController: new AbortController(),
+          pendingMessages: [createQueuedRuntimeUserMessage({ prompt: "already-running" })],
+          starting: false,
+          done: false,
+          turnActive: false,
+          lastActivity: Date.now(),
+        } as unknown as RuntimeHostStreamingSession;
+        const generator = createRuntimeMessageGenerator({
+          sessionName: "moved",
+          session: live,
+          stashedMessages: dispatcher.stashedMessages,
+        });
+        try {
+          expect((await generator.next()).value?.message.content).toBe("already-running");
+          live.onTurnComplete?.();
+          const waiting = generator.next();
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          expect(typeof live.pushMessage).toBe("function");
+          dispatcher.streamingSessions.set("moved", live);
+          const intake = liveIntake(dispatcher);
+          const cold = spyOn(launcher, "startRuntimeSession").mockResolvedValue();
+          const plan = spyOn(modelBrokerPlanning, "planRuntimeModelBrokerRoute").mockImplementation(async () => {
+            now = deadline + offset;
+            if (path === "deferred") {
+              // A provider change saved during planning defers the switch to the next turn.
+              Object.assign(live.queryHandle, { provider: "codex" });
+              live.runtimeProviderConfigRevision = 99;
+              live.turnActive = true;
+            }
+            return undefined;
+          });
+          responses.length = 0;
+          await intake.send(wake);
+          expect(plan).toHaveBeenCalledTimes(1);
+          expect(cold).not.toHaveBeenCalled();
+          expect(intake.msg.ack).toHaveBeenCalledTimes(1);
+          expect(live.pendingMessages.map((m) => m.pendingId)).toEqual(offset < 0 ? [id] : []);
+          live.turnActive = false;
+          dispatcher.wakeStreamingSessionIfDeliverable("moved");
+          if (offset < 0) {
+            expect((await waiting).value?.message.content).toBe("held-original");
+            live.onTurnComplete?.();
+          }
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          expect(dbGetDaemonRestartSessionSnapshot(epoch, SESSION_KEY)?.metadata?.claimedHeldInputs).toEqual([id]);
+          await intake.send(wake);
+          expect(intake.msg.ack).toHaveBeenCalledTimes(2);
+          expect(responses.map((m) => m._emitId)).toEqual(offset < 0 ? [] : ["credential-expired:" + id]);
+          expect(live.pendingMessages).toHaveLength(0);
+          live.done = true;
+          live.pushMessage?.(null);
+          expect((await (offset < 0 ? generator.next() : waiting)).done).toBeTrue();
+        } finally {
+          live.done = true;
+          live.onTurnComplete?.();
+          live.pushMessage?.(null);
+          await generator.return(undefined);
+          dispatcher.streamingSessions.clear();
+          dispatcher.shutdownAll();
+        }
+      });
+    }
+  }
+
   for (const phase of ["saved", "published"]) {
     for (const change of ["vacant", "reuse"]) {
       for (const mode of ["continue", "pending_only"]) {
@@ -4659,6 +4819,22 @@ describe("recovery admission under contention", () => {
             resetRuntimeCredentialHealth(credential);
             closeSessionStore();
             closeRouterDb();
+            // SEC-N5: add two older siblings to a real persisted batch.
+            // Only the ordinary, bound input can follow a renamed session.
+            const mixed = phase === "published" && change === "reuse" && mode === "pending_only";
+            if (mixed) {
+              const [ordinary] = dbGetDaemonRestartPendingMessages(epoch, SESSION_KEY) as RuntimeUserMessage[];
+              const frozen = createQueuedRuntimeUserMessage({
+                prompt: "frozen sibling",
+                _decisionDeliveryId: "frozen",
+              });
+              frozen.restartTarget = ordinary!.restartTarget;
+              const unknown = createQueuedRuntimeUserMessage({ prompt: "unbound sibling" });
+              getDb()
+                .query(`UPDATE daemon_restart_session_snapshots SET pending_messages_json=?, pending_message_count=3
+                WHERE restart_epoch=? AND session_key=?`)
+                .run(JSON.stringify([ordinary, frozen, unknown]), epoch, SESSION_KEY);
+            }
             if (phase === "saved") changeOwner(change);
             const snapshot = dbListEligibleDaemonRestartSessionSnapshots({ restartEpoch: epoch })[0]!;
             // A normal held snapshot includes readable authority and emits a
@@ -4691,6 +4867,10 @@ describe("recovery admission under contention", () => {
             expect(sent[0]?._daemonRestartResume?.pendingOnly === true).toBe(mode === "pending_only");
             expect(dbListEligibleDaemonRestartSessionSnapshots({ restartEpoch: epoch })).toHaveLength(0);
             if (phase === "published") changeOwner(change);
+            if (mixed) {
+              const prepared = next["prepareDaemonRestartResumePrompt"]("moved", sent[0]!, null);
+              expect(prepared?.messages.map((m) => m.launchPrompt?.prompt)).toEqual(["held-original"]);
+            }
             const seen: string[] = [];
             spyOn(launcher, "startRuntimeSession").mockImplementation(async (options) => {
               const text = await deliveredText(
@@ -4706,6 +4886,7 @@ describe("recovery admission under contention", () => {
             expect(intake.msg.nak).not.toHaveBeenCalled();
             expect(seen.map((s) => s.split("/")[0])).toEqual(["moved"]);
             expect(seen.join("").match(/held-original/g)).toEqual(["held-original"]);
+            expect(seen.join("")).not.toContain("sibling");
             expect(seen.join("")).not.toContain("Daemon reiniciou");
             expect(next.stashedMessages.size).toBe(0);
           } finally {
@@ -4773,6 +4954,42 @@ describe("recovery admission under contention", () => {
       } finally {
         first.shutdownAll();
         next.shutdownAll();
+      }
+    });
+  }
+
+  for (const paused of ["original", "replacement"]) {
+    it(`SEC-N6 rechecks the pause at first pull after name reuse — ${paused}`, async () => {
+      const credential = exhaustedClaudeCredential();
+      let now = Date.now();
+      const dispatcher = dispatcherForRecovery({ getConfigModel: () => "sonnet", now: () => now });
+      const intake = liveIntake(dispatcher);
+      try {
+        await intake.send({ prompt: "first-held", source: SOURCE });
+        const held = dispatcher.stashedMessages.get("main")![0]!;
+        resetRuntimeCredentialHealth(credential);
+        responses.length = 0;
+        const before: unknown[] = [];
+        const after: unknown[] = [];
+        spyOn(launcher, "startRuntimeSession").mockImplementation(async (options) => {
+          // Arrival and admission have already reconciled the old name.
+          before.push(...(options.stashedMessages.get("main") ?? []).map((m) => m.pendingId));
+          changeOwner("reuse");
+          applyWorkControl(paused === "original" ? SESSION_KEY : "agent:main:other", "owner", "hold", "!pause");
+          now = held.queuedAt! + RETAINED_REQUEST_TTL_MS;
+          options.beforeStashPull!();
+          after.push(...(options.stashedMessages.get("main") ?? []).map((m) => m.pendingId));
+        });
+        intake.msg.info.streamSequence++;
+        await intake.send({ prompt: "second-new", source: SOURCE });
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(before).toEqual([held.pendingId]);
+        expect(after).toEqual(paused === "original" ? [held.pendingId] : []);
+        expect(responses.map((m) => m._emitId)).toEqual(
+          paused === "original" ? [] : ["credential-expired:" + held.pendingId],
+        );
+      } finally {
+        dispatcher.shutdownAll();
       }
     });
   }
@@ -4870,7 +5087,7 @@ describe("recovery admission under contention", () => {
       spyOn(launcher, "startRuntimeSession").mockResolvedValue();
       await dispatcher.handlePrompt("main", { prompt: "fresh" });
       const held = lookup.mock.calls.filter(([key]) => key.startsWith("agent:main:held-"));
-      console.log("Held generation lookups for 8 waits and 16 inputs", held.length);
+      if (process.env.CI === "true") console.log("Held generation lookups for 8 waits and 16 inputs", held.length);
       expect(held.length).toBeGreaterThan(0);
       expect(held.length).toBeLessThanOrEqual(32);
     } finally {
@@ -4979,6 +5196,109 @@ describe("recovery admission under contention", () => {
         );
       } finally {
         dispatcher.streamingSessions.clear();
+        dispatcher.shutdownAll();
+      }
+    });
+  }
+
+  for (const recovery of ["maintenance", "shutdown", "recreated"]) {
+    it(`COR-N10 rolls back a failed successor transfer — ${recovery}`, async () => {
+      const { recoveryTarget } = await import("./message-types.js");
+      const { RecoveryTargetChanged } = await import("./start-admission.js");
+      const { drainReleasedWork } = await import("./work-pause.js");
+      const dispatcher = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
+      const { send, msg, sub } = liveIntake(dispatcher);
+      const { createdAt } = getOrCreateSession(SESSION_KEY, "main", stateDir!, { name: "main" });
+      const target = { sessionKey: SESSION_KEY, createdAt };
+      const rows = () =>
+        getDb()
+          .query(`SELECT session_key, session_created_at, state,
+        json_extract(payload, '$.prompt') AS text FROM work_pause_inputs ORDER BY rowid`)
+          .all();
+      const started = mock((): never => {
+        throw new Error("unexpected provider start");
+      });
+      const handle = dispatcher.handlePrompt.bind(dispatcher);
+      let refusal: unknown;
+      spyOn(dispatcher, "handlePrompt").mockImplementation(async (...args) => {
+        try {
+          await handle(...args);
+        } catch (error) {
+          refusal = error;
+          throw error;
+        }
+      });
+      const drain = spyOn(dispatcher, "drainPendingStarts");
+      spyOn(modelBrokerPlanning, "planRuntimeModelBrokerRoute").mockResolvedValue(undefined);
+      spyOn(runtimeRequestBuilder, "buildRuntimeStartRequest").mockImplementation(async (options) => {
+        spyOn(options.runtimeProvider, "startSession").mockImplementation(started);
+        options.streamingSession.pendingMessages.push(
+          createQueuedRuntimeUserMessage({ prompt: "first successor", [recoveryTarget]: target }),
+          createQueuedRuntimeUserMessage({ prompt: "second successor" }),
+        );
+        changeOwner("reuse");
+        // Fail only the second insert. The inbox and every other write remain available.
+        getDb().exec(`CREATE TEMP TRIGGER refuse_second BEFORE INSERT ON work_pause_inputs
+          WHEN json_extract(NEW.payload, '$.prompt')='second successor'
+          BEGIN SELECT RAISE(ABORT, 'isolated successor write failure'); END`);
+        return { runtimeRequest: {} } as never;
+      });
+      const input = { prompt: "original receipt" };
+      try {
+        await send(input);
+        expect(refusal).toBeInstanceOf(RecoveryTargetChanged);
+        expect(started).not.toHaveBeenCalled();
+        expect(drain).toHaveBeenCalledTimes(2); // provisional handle, then reservation
+        expect(dispatcher.streamingSessions.size).toBe(0);
+        expect(dispatcher.startReservations.size).toBe(0);
+        expect(dispatcher.startingSessions.size).toBe(0);
+        expect(dispatcher.pendingStartSessions.size).toBe(0);
+        expect(dispatcher.inFlightStartPrompts.size).toBe(0);
+        expect(rows()).toEqual([]);
+        const receipts = () => listLocalInboxItems().filter((item) => item.sourceType === "runtime_start_rejected");
+        expect(receipts()).toHaveLength(1);
+        expect(receipts()[0]?.metadata.sessionKey).toBe(SESSION_KEY);
+        expect(msg.ack).toHaveBeenCalledTimes(1);
+        expect(msg.nak).not.toHaveBeenCalled();
+        dispatcher.reclaimNonServingRuntimeSessions();
+        expect(rows()).toEqual([]);
+        expect(dispatcher["failedSuccessorTransfers"].size).toBe(1);
+        if (recovery === "recreated") {
+          getDb().query("UPDATE sessions SET created_at=created_at+1000 WHERE session_key=?").run(SESSION_KEY);
+        }
+        getDb().exec("DROP TRIGGER refuse_second");
+        if (recovery === "shutdown") dispatcher.stopPoolReclaimer();
+        else dispatcher.reclaimNonServingRuntimeSessions();
+        expect(dispatcher["failedSuccessorTransfers"].size).toBe(0);
+        dispatcher.reclaimNonServingRuntimeSessions();
+        closeSessionStore();
+        closeRouterDb();
+        const successors = ["first successor", "second successor"];
+        expect(rows()).toEqual(
+          successors.map((text) => ({
+            session_key: SESSION_KEY,
+            session_created_at: createdAt,
+            text,
+            state: "waiting",
+          })),
+        );
+        const delivered: string[] = [];
+        spyOn(launcher, "startRuntimeSession").mockImplementation(async (options) => {
+          delivered.push(options.sessionName + "/" + options.prompt.prompt);
+        });
+        await sub.resumeRetainedStarts();
+        await sub.resumeRetainedStarts();
+        await send(input);
+        const release = async (name: string, prompt: RuntimeLaunchPrompt) => {
+          delivered.push(name + "/" + prompt.prompt);
+        };
+        await drainReleasedWork(release);
+        await drainReleasedWork(release);
+        expect(delivered).toEqual(
+          recovery === "recreated" ? [] : ["moved/original receipt", "moved/first successor", "moved/second successor"],
+        );
+      } finally {
+        getDb().exec("DROP TRIGGER IF EXISTS refuse_second");
         dispatcher.shutdownAll();
       }
     });
@@ -6378,6 +6698,27 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         writeFileSync(testFile, await Bun.file(import.meta.path).text());
         return testFile;
       };
+      const transferDir = mkdtempSync(join(import.meta.dir, "../../recovery-transfer-"));
+      try {
+        const old = await historicalSuite(transferDir, "cbc971bf131fb37613da5c5ea0426abfedf789e7");
+        for (const [filter, evidence] of [
+          ["B11 pause after publication — intake — offset -1 ms", "toEqual"],
+          ["B11 pause after publication — intake — offset 1 ms", "toEqual"],
+          ["B11 pause after publication — planning — offset -1 ms", "toEqual"],
+          ["B11 pause after publication — planning — offset 1 ms", "toEqual"],
+          ["live restore at planning deadline — planned — offset 0 ms", "toEqual"],
+          ["live restore at planning deadline — deferred — offset 0 ms", "toEqual"],
+          ["COR-N10 rolls back a failed successor transfer — maintenance", "toBeInstanceOf"],
+          ["SEC-N6 rechecks the pause at first pull after name reuse — original", "toEqual"],
+          ["SEC-N6 rechecks the pause at first pull after name reuse — replacement", "toEqual"],
+        ] as const) {
+          const label = "cbc971b-" + filter;
+          check(transferDir, old, label, filter, evidence, false);
+          check(transferDir, import.meta.path, label, filter, "", true);
+        }
+      } finally {
+        rmSync(transferDir, { recursive: true, force: true });
+      }
       const boundaryDir = mkdtempSync(join(import.meta.dir, "../../recovery-boundary-"));
       try {
         const old = await historicalSuite(boundaryDir, "c01cb156bb31be7aa4de92e0b5740eaffed517c0");
@@ -6496,6 +6837,70 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
     const generation =
       'if (starting && !ownsWaitingDebounce(receipt, name)) throw new Error("Debounce target changed");';
     const cases = [
+      [
+        "paused-wake",
+        "work-pause",
+        "transferPausedRestartInputs(wake.restartEpoch, key);",
+        "",
+        "B11 pause after publication — intake — offset -1 ms",
+        "toEqual",
+      ],
+      [
+        "live-expiry-planned",
+        "session-dispatcher",
+        "\n          ? this.readyForTransfer(sessionName, daemonRestartMessages)",
+        " ? daemonRestartMessages",
+        "live restore at planning deadline — planned — offset 0 ms",
+        "toEqual",
+      ],
+      [
+        "live-expiry-deferred",
+        "session-dispatcher",
+        "\n      ? this.readyForTransfer(sessionName, daemonRestartMessages)",
+        " ? daemonRestartMessages",
+        "live restore at planning deadline — deferred — offset 0 ms",
+        "toEqual",
+      ],
+      [
+        "sibling-guard",
+        "session-dispatcher",
+        "if (savedName && savedName !== sessionName)",
+        "if (false)",
+        "B11 routes a saved input after rename — published — reuse — pending_only",
+        "toEqual",
+      ],
+      [
+        "expiry-pause",
+        "session-dispatcher",
+        "return !pauses.get(key);",
+        "return true;",
+        "SEC-N6 rechecks the pause at first pull after name reuse — original",
+        "toEqual",
+      ],
+      [
+        "redirect-unbound",
+        "session-dispatcher",
+        "if (savedName && savedName !== sessionName)",
+        "if (target && savedName && savedName !== sessionName)",
+        "B11 routes a saved input after rename — published — reuse — pending_only",
+        "toEqual",
+      ],
+      [
+        "redirect-frozen",
+        "session-dispatcher",
+        '          "invalid" in\n            resolveRetainedStartTarget({\n              sessionName: savedName,\n              sessionKey,\n              sessionCreatedAt: target.createdAt,\n              prompt: message.launchPrompt,\n            })',
+        "          false",
+        "B11 routes a saved input after rename — published — reuse — pending_only",
+        "toEqual",
+      ],
+      [
+        "expiry-pause-owner",
+        "session-dispatcher",
+        "const key = owner?.sessionKey ?? sessionKeyForWork(name);",
+        "const key = sessionKeyForWork(name);",
+        "SEC-N6 rechecks the pause at first pull after name reuse — original",
+        "toEqual",
+      ],
       [
         "busy-reschedule",
         "credential-wait",
@@ -6784,7 +7189,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       [
         "successor-transfer",
         "session-launcher",
-        "scheduleWorkSuccessors(\n        dbSessionKey,\n        streamingSession.pendingMessages.filter((atom) => atom !== launchAtom),\n      );",
+        "scheduleWorkSuccessors(dbSessionKey, successors, undefined, session.createdAt);",
         "",
         "abandons a prepared request if the original name moves",
         "toEqual",
@@ -6792,10 +7197,42 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       [
         "successor-drain",
         "session-launcher",
-        "drainPendingStarts();\n      throw err;",
-        "throw err;",
+        "drainPendingStarts(failedTransfer);",
+        "",
         "abandons a prepared request if the original name moves",
         "toHaveBeenCalledTimes",
+      ],
+      [
+        "successor-hold",
+        "session-launcher",
+        "drainPendingStarts(failedTransfer);",
+        "drainPendingStarts();",
+        "COR-N10 rolls back a failed successor transfer — maintenance",
+        "toBe",
+      ],
+      [
+        "successor-retry",
+        "session-dispatcher",
+        "this.retrySuccessorTransfers();\n    const idleEvicted",
+        "const idleEvicted",
+        "COR-N10 rolls back a failed successor transfer — maintenance",
+        "toBe",
+      ],
+      [
+        "successor-stop",
+        "session-dispatcher",
+        "this.retrySuccessorTransfers();\n    this.captureCredentialDeadlines();",
+        "this.captureCredentialDeadlines();",
+        "COR-N10 rolls back a failed successor transfer — shutdown",
+        "toBe",
+      ],
+      [
+        "successor-generation",
+        "session-dispatcher",
+        "batch.messages, undefined, batch.createdAt",
+        "batch.messages",
+        "COR-N10 rolls back a failed successor transfer — recreated",
+        "toEqual",
       ],
       [
         "order",
@@ -6957,5 +7394,5 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       }
     }
     if (failures.length) throw new AggregateError(failures, "Recovery controls failed");
-  }, 300000);
+  }, 390000);
 }

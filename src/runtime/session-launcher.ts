@@ -83,6 +83,12 @@ export interface PendingRuntimeSessionStart {
   timeout?: ReturnType<typeof setTimeout>;
 }
 
+export interface FailedSuccessorTransfer {
+  key: string;
+  createdAt: number;
+  messages: RuntimeUserMessage[];
+}
+
 export interface StartRuntimeSessionOptions {
   sessionName: string;
   prompt: RuntimeLaunchPrompt;
@@ -96,7 +102,7 @@ export interface StartRuntimeSessionOptions {
   safeEmit: RuntimeSafeEmit;
   /** From registration onward, even a later exception cannot prove no handoff occurred. */
   onRuntimeRegistered?(): void;
-  drainPendingStarts(): void;
+  drainPendingStarts(failedTransfer?: FailedSuccessorTransfer): void;
   /** Same predicate as the dispatcher's: a held session's idle eviction timer waits instead of evicting. */
   isRuntimeSessionHeld?: RunRuntimeEventLoopOptions["isRuntimeSessionHeld"];
   restartStashedSession?: RunRuntimeEventLoopOptions["restartStashedSession"];
@@ -681,11 +687,21 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
       streamingSession.starting = false;
       streamingSession.abortController.abort();
       if (streamingSessions.get(sessionName) === streamingSession) streamingSessions.delete(sessionName);
-      scheduleWorkSuccessors(
-        dbSessionKey,
-        streamingSession.pendingMessages.filter((atom) => atom !== launchAtom),
-      );
-      drainPendingStarts();
+      const successors = streamingSession.pendingMessages.filter((atom) => atom !== launchAtom);
+      let failedTransfer: FailedSuccessorTransfer | undefined;
+      try {
+        scheduleWorkSuccessors(dbSessionKey, successors, undefined, session.createdAt);
+      } catch (error) {
+        // The transaction rolled back. Keep the batch outside the live slot
+        // and preserve the original typed refusal for the admission owner.
+        failedTransfer = { key: dbSessionKey, createdAt: session.createdAt, messages: successors };
+        log.error("Could not persist accepted successors after a refused start", {
+          sessionKey: dbSessionKey,
+          count: successors.length,
+          error,
+        });
+      }
+      drainPendingStarts(failedTransfer);
       throw err;
     }
     // Snapshot both queues before hold mutates the stash and drain can start another owner.
