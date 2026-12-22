@@ -219,6 +219,8 @@ export type RuntimeTurnOriginMetadata =
 /** Only the local resume coordinator can attach this queue constraint. Never read it from transport JSON. */
 export const retainedSupplement = Symbol("retainedSupplement");
 
+/** Host-only. A recovered input may run only in the generation recorded before buffering. */
+export const recoveryTarget = Symbol("recoveryTarget");
 /** Kept off the wire. Validate the original envelope, before host decoration. */
 export const bootstrapBinding = Symbol("bootstrapBinding");
 
@@ -245,6 +247,7 @@ export class CancelledBootstrapInput extends Error {
 
 /** Prompt message structure */
 export interface PromptMessage {
+  [recoveryTarget]?: { sessionKey: string; createdAt: number };
   [retainedSupplement]?: true;
   [heldNoteId]?: string;
   [boundNotes]?: {
@@ -450,6 +453,15 @@ export interface PromptMessage {
    * a channel `session.bootstrap` ignore this flag.
    */
   _interactiveStart?: boolean;
+  /**
+   * A person waits for this turn's answer as it happens, on a surface with no chat to wait in (a live voice call
+   * is the first). The adapter that owns the surface sets it and keeps its own call, thread or device data to
+   * itself: the core only reads this flag. Pool admission puts the turn on the interactive lane like a person's chat
+   * message, and the start is not left to the background limit. Turn provenance stays the session relay that
+   * carries it: presence, thread and approval rules are unchanged. Only a session-relay `send` origin is honoured;
+   * any other prompt ignores this field.
+   */
+  _interactiveWait?: true;
 }
 
 export type RuntimeLaunchPrompt = PromptMessage;
@@ -516,4 +528,16 @@ export interface ResponseMessage {
     input_tokens: number;
     output_tokens: number;
   };
+}
+
+/** Prompts whose admission owner checks the frozen target name: they are never moved to another name. */
+export function isBoundToSessionName(prompt: RuntimeLaunchPrompt): boolean {
+  const bound = prompt as RuntimeLaunchPrompt & {
+    _taskAssignmentId?: unknown;
+    _decisionDeliveryId?: unknown;
+    _slackThreadLifecycle?: unknown;
+  };
+  return Boolean(
+    bound._taskAssignmentId || bound._taskAssigneeInput || bound._decisionDeliveryId || bound._slackThreadLifecycle,
+  );
 }

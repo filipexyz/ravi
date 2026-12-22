@@ -69,6 +69,7 @@ it("CI runs every shard exactly once", () => {
   const checkout = tests.steps!.find((step) => step.uses?.startsWith("actions/checkout@"));
   expect(checkout?.with?.["fetch-depth"]).toBe(0);
   const runs = tests.steps!.filter((step) => step.run?.includes("bun run test:shard"));
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub Actions expression the workflow must contain, not a template
   expect(runs.map((step) => step.run!.trim())).toEqual(["bun run test:shard-${{ matrix.shard }}"]);
   // The sharded job must not also run the unsharded chain.
   for (const [id, job] of Object.entries(workflow.jobs)) {
@@ -107,6 +108,7 @@ it("Quality Gate fails unless every gated job succeeded", () => {
   expect(gated).toContain("changes");
   expect(gated).toContain("docs-tests");
 
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub Actions expression the workflow must contain, not a template
   const verdict = gate.steps!.find((step) => step.env?.NEEDS === "${{ toJSON(needs) }}");
   expect(verdict).toBeDefined();
   // The count is pinned so a dropped dependency cannot pass silently, and the program is a jq -e that must exit 0.
@@ -118,6 +120,7 @@ it("Quality Gate fails unless every gated job succeeded", () => {
 // of `docs-tests` vs `tests`/`swift`/`whatsapp-native-loop` must have run and which must have been skipped. The code
 // side (not documentation only) keeps the old rule: every gated test job must have succeeded.
 const gateVerdict = (needs: Record<string, { result: string; outputs?: object }>) => {
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub Actions expression the workflow must contain, not a template
   const verdict = workflow.jobs["quality-gate"]!.steps!.find((step) => step.env?.NEEDS === "${{ toJSON(needs) }}")!;
   const program = verdict.run!.match(/jq -e '([\s\S]*?)' > \/dev\/null/)![1]!;
   // A change to the shape of the step must not turn the extraction into a program that passes by accident.
@@ -171,6 +174,8 @@ it("Quality Gate verdict: a code pull request needs every test job; a documentat
 const NOT_DOC_READERS: Record<string, string> = {
   "src/ci/quality-gate-shards.test.ts": "reads ci.yml and package.json, and names the allowed paths only as test data",
   "src/runtime/session-trace.test.ts": "writes its own AGENTS.md fixtures into a temporary directory",
+  "src/cli/commands/github-release-matrix.test.ts":
+    "builds release fixtures in a temporary directory (a README.md it writes itself) and reads bin/ravi; no repository documentation",
   "src/sdk/client-codegen/committed-artifacts-merge.test.ts": "reads the generated SDK and openapi files, not markdown",
 };
 const docsScriptSelects = (file: string) => {
@@ -349,5 +354,18 @@ it("protected order suites are reached by a required CI shard with state isolati
   expect(pkg.scripts["test:shard-1"]!.split(" && ")).toContain("bun run test:omie-orders");
   expect(pkg.scripts["test:omie-orders"]).toBe(
     "bun test --preload ./src/test/isolated-runtime-preload.ts src/apps/omie-orders/",
+  );
+});
+
+it("the migration safety suites are reached by a required CI shard with state isolation", () => {
+  // They never ran in CI before: no script selected `src/distribution/`, so a regression in the first migration, the
+  // cutover journal or the fixture isolation could merge unnoticed.
+  expect(pkg.scripts["test:shard-5"]!.split(" && ")).toContain("bun run test:distribution");
+  expect(pkg.scripts["test:distribution"]).toBe(
+    "bun test --preload ./src/distribution/isolated-fixtures-preload.ts src/distribution/ src/cli/entry-guard.test.ts scripts/bootstrap-env.test.ts",
+  );
+  // The fixtures refuse a process that is not isolated; the preload is what isolates it, so it must stay in the command.
+  expect(readFileSync(resolve(root, "src/distribution/isolated-fixtures-preload.ts"), "utf8")).toContain(
+    "ravi-dist-fixtures.",
   );
 });

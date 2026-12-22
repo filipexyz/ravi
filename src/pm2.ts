@@ -5,6 +5,7 @@
  */
 
 import { execSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
@@ -55,6 +56,70 @@ const PM2_ENV_DENYLIST = [
 export function clearedPm2ContextEnv(): Record<string, string> {
   // PM2 merges environments on restart; omitted keys retain their old values.
   return Object.fromEntries(PM2_ENV_DENYLIST.map((key) => [key, ""]));
+}
+
+// PM2 persists the interpreter command. Keep paths in positional parameters and apply Bun settings on every boot.
+const releaseClearedKeys = [
+  ...PM2_ENV_DENYLIST,
+  "BUN_OPTIONS",
+  "NODE_OPTIONS",
+  "NODE_PATH",
+  "BUN_CONFIG_PRELOAD",
+  "RAVI_REPO",
+  "RAVI_DAEMON_CMD",
+  "RAVI_CREDENTIALS_DB_PATH",
+];
+const releasePrefix = `unset ${releaseClearedKeys.join(" ")}; export BUN_CONFIG_INSTALL_AUTO=disable; exec`;
+const releaseFlags = "--no-install --no-env-file --config=/dev/null";
+
+export function releasePm2Shell(name: string, cwd: string): string | undefined {
+  if (!/\/distribution\/releases\/[a-f0-9]{64}\/package$/.test(cwd)) return undefined;
+  if (name === PM2_PROCESS_NAME) {
+    return `${releasePrefix} "$RAVI_PM2_EXECUTABLE" ${releaseFlags} "$0" "$@" < /dev/null`;
+  }
+  if (name === CHANNELS_PM2_PROCESS_NAME) return `${releasePrefix} "$0" ${releaseFlags} "$@" < /dev/null`;
+  return undefined;
+}
+
+// Keep only the verified paths for comparison with the dump. Never serialize PM2's environment or shell text.
+export const PM2_RELEASE_LAUNCH = Symbol("PM2 release launch");
+
+export function readReleaseLaunch(name: string, raw: unknown) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return;
+  const entry = raw as Record<string, unknown>;
+  const { pm_cwd: cwd, RAVI_STATE_DIR: state, RAVI_PM2_EXECUTABLE: bun } = entry;
+  if (typeof cwd !== "string" || typeof state !== "string" || typeof bun !== "string") return;
+  const shell = releasePm2Shell(name, cwd);
+  if (!shell || !isAbsolute(cwd) || !isAbsolute(state) || !isAbsolute(bun)) return;
+  if (entry.name !== undefined && entry.name !== name) return;
+  const bundle = join(cwd, "dist/bundle/index.js");
+  const daemon = name === PM2_PROCESS_NAME;
+  const args = daemon ? ["daemon", "run"] : [bundle, "channels", "run"];
+  const matches = (value: unknown, expected: string[]) =>
+    Array.isArray(value) && value.length === expected.length && expected.every((arg, i) => value[i] === arg);
+  if (
+    entry.exec_interpreter !== "/bin/sh" ||
+    entry.pm_exec_path !== (daemon ? bundle : bun) ||
+    !matches(entry.node_args, ["-c", shell]) ||
+    !matches(entry.args, args)
+  ) {
+    return;
+  }
+
+  const routed = (value: unknown) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+    const env = value as Record<string, unknown>;
+    return (
+      env.RAVI_STATE_DIR === state &&
+      env.RAVI_BUNDLE === bundle &&
+      env.RAVI_DAEMON_CWD === cwd &&
+      env.RAVI_PM2_EXECUTABLE === bun &&
+      (env.BUN_CONFIG_INSTALL_AUTO === undefined || env.BUN_CONFIG_INSTALL_AUTO === "disable") &&
+      releaseClearedKeys.every((key) => env[key] === undefined || env[key] === "")
+    );
+  };
+  if (!routed(entry) || (entry.env !== undefined && !routed(entry.env))) return;
+  return { name, cwd, state, bun };
 }
 
 /**
@@ -218,6 +283,7 @@ export function capturePm2(...args: string[]): string {
 
 export interface Pm2Process {
   name: string;
+  [PM2_RELEASE_LAUNCH]?: ReturnType<typeof readReleaseLaunch>;
   namespace?: string;
   pm_id: number;
   pid: number;
@@ -232,6 +298,13 @@ export interface Pm2Process {
   createdAt?: number | null;
   /** Start of this PID; PM2 created_at survives some restarts and is not process age. */
   startedAt?: number | null;
+  /**
+   * Digest of `pm2_env.node_args` (the shell command of a launcher), compared with the dump's. Only the
+   * digest is kept: PM2's shell text is never serialized.
+   */
+  nodeArgsDigest?: string;
+  /** `pm2_env.autorestart`: whether PM2 brings the process back by itself. */
+  autorestart?: boolean;
   /** `pm2_env.PATH`: the PATH the process was started with (what a successor keeps, see `Pm2EnvOptions`). */
   pathEnv?: string;
   /**
@@ -241,6 +314,12 @@ export interface Pm2Process {
   version?: string | null;
 }
 
+/** Digest of a `node_args` value as PM2 stores it (live or in the dump). */
+export function pm2NodeArgsDigest(value: unknown): string {
+  const args = Array.isArray(value) ? value.filter((arg): arg is string => typeof arg === "string") : [];
+  return createHash("sha256").update(JSON.stringify(args)).digest("hex");
+}
+
 /**
  * Parse pm2 jlist output into structured data.
  */
@@ -248,6 +327,7 @@ export function parsePm2Processes(raw: string): Pm2Process[] {
   const list = parsePm2Jlist(raw);
   return list.map((p: any) => ({
     name: p.name,
+    [PM2_RELEASE_LAUNCH]: readReleaseLaunch(p.name, p.pm2_env),
     namespace: typeof p.pm2_env?.namespace === "string" ? p.pm2_env.namespace : undefined,
     pm_id: p.pm_id,
     pid: p.pid,
@@ -264,6 +344,8 @@ export function parsePm2Processes(raw: string): Pm2Process[] {
     startedAt: typeof p.pm2_env?.pm_uptime === "number" ? p.pm2_env.pm_uptime : null,
     version: typeof p.pm2_env?.version === "string" ? p.pm2_env.version : null,
     ...(typeof p.pm2_env?.PATH === "string" && p.pm2_env.PATH ? { pathEnv: p.pm2_env.PATH } : {}),
+    ...(Array.isArray(p.pm2_env?.node_args) ? { nodeArgsDigest: pm2NodeArgsDigest(p.pm2_env.node_args) } : {}),
+    ...(typeof p.pm2_env?.autorestart === "boolean" ? { autorestart: p.pm2_env.autorestart } : {}),
   }));
 }
 
@@ -421,6 +503,36 @@ export function removeStaleDaemonRegistration(host: {
 }
 
 /**
+ * `pm2 delete <id>` with the guards of `removeStaleDaemonRegistration`: PM2 resolves a process
+ * NAME or NAMESPACE equal to the number before the id, so nothing else may carry it; and after the
+ * delete every other listed process must still be there (anything missing is collateral).
+ */
+export async function guardedPm2Delete(
+  id: number,
+  name: string,
+  list: () => Array<Pick<Pm2Process, "pm_id" | "name" | "namespace">>,
+  remove: () => Promise<boolean>,
+): Promise<
+  { ok: true } | { ok: false; reason: "changed" | "remove_refused" | "not_removed" | "collateral"; missing?: string[] }
+> {
+  const before = list();
+  const key = String(id);
+  if (
+    !before.some((entry) => entry.pm_id === id && entry.name === name) ||
+    before.some((entry) => entry.pm_id !== id && (entry.name === key || entry.namespace === key))
+  )
+    return { ok: false, reason: "changed" };
+  if (!(await remove())) return { ok: false, reason: "remove_refused" };
+  const after = list();
+  if (after.some((entry) => entry.pm_id === id && entry.name === name)) return { ok: false, reason: "not_removed" };
+  const missing = before
+    .filter((entry) => entry.pm_id !== id)
+    .filter((entry) => !after.some((left) => left.pm_id === entry.pm_id && left.name === entry.name))
+    .map((entry) => `${entry.name} (id ${entry.pm_id})`);
+  return missing.length ? { ok: false, reason: "collateral", missing } : { ok: true };
+}
+
+/**
  * A working directory no update replaces, for the PM2 CLI and the update supervisor. The supervisor starts in the
  * package directory of the release it installs, and a global install replaces that directory: on Linux the process
  * is then left in a deleted directory, where `getcwd()` fails and every Node CLI it starts (PM2 included) exits at
@@ -498,7 +610,9 @@ function readPm2Jlist(strict: boolean): Pm2Process[] {
   return parsePm2Processes(raw);
 }
 
-function parsePm2List(strict = false): Pm2Process[] {
+function parsePm2List(strict = false, once = false): Pm2Process[] {
+  // B15: a pre-flight read (`once`) runs `pm2 jlist` exactly one time: a failure is reported, never retried.
+  if (once) return readPm2Jlist(true);
   if (!strict) {
     try {
       return readPm2Jlist(false);
@@ -541,8 +655,8 @@ export function getRaviPid(): number | null {
 /**
  * Get all PM2 processes (for status display).
  */
-export function getPm2Processes(options: { strict?: boolean } = {}): Pm2Process[] {
-  return parsePm2List(options.strict);
+export function getPm2Processes(options: { strict?: boolean; once?: boolean } = {}): Pm2Process[] {
+  return parsePm2List(options.strict, options.once);
 }
 
 export function getPm2Process(name: string): Pm2Process | undefined {

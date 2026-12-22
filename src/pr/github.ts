@@ -104,6 +104,7 @@ export const pullSchema = z.object({
   html_url: z.string(),
   state: z.enum(["open", "closed"]),
   draft: z.boolean(),
+  body: z.string().nullable().optional(),
   head: z.object({ ref: z.string(), sha: z.string().regex(SHA), repo: z.object({ full_name: z.string() }) }),
   base: z.object({ ref: z.string(), repo: z.object({ full_name: z.string() }) }),
 });

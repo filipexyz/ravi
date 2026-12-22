@@ -1,3 +1,4 @@
+import { beginQuotaEpisode, quotaEpisode, claimQuotaSwitch } from "./credential-episode.js";
 import { bootstrapBinding, CancelledBootstrapInput } from "./message-types.js";
 import { capabilitySetHash } from "../permissions/source/canonical.js";
 import { resolveRuntimeContext } from "./context-registry.js";
@@ -13,7 +14,6 @@ import { startRuntimeSession } from "./session-launcher.js";
 import { RuntimeCredentialUnavailableError } from "./credential-unavailable.js";
 import { failureNoticeSource } from "./failure-notice.js";
 import { observeFailureNoticeDelivery, trackFailureRecovery } from "./failure-notice.js";
-import { DEFAULT_PRICING_CATALOG_URL } from "../costs/pricing-catalog.js";
 import {
   attachChatToSession,
   detachChatFromSession,
@@ -38,7 +38,7 @@ import {
 } from "../router/index.js";
 import { getSessionTurnUsageSummary } from "../router/sessions.js";
 import { dbCreateAgent, dbDeleteAgent, dbGetContext, dbSetSetting, dbUpsertChat, getDb } from "../router/router-db.js";
-import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
+import { cleanupIsolatedRuntimeState, createIsolatedRuntimeState } from "../test/runtime-state.js";
 import { listSessionEventsForTest } from "../test/session-trace-events.js";
 import { getSessionTraceBlob, getSessionTurn } from "../session-trace/session-trace-db.js";
 import { recordAdapterRequestTrace } from "../session-trace/runtime-trace.js";
@@ -510,7 +510,7 @@ function seedAdapterTrace(streaming: RuntimeHostStreamingSession, turnId = "turn
   streaming.currentTraceSystemPromptSha256 = trace.systemPromptSha256;
   streaming.currentTraceRequestBlobSha256 = trace.requestBlobSha256;
   streaming.currentTraceTurnTerminalRecorded = false;
-  const provenance = classifyTurnProvenance({ source: streaming.currentSource });
+  const provenance = streaming.currentTurnProvenance ?? classifyTurnProvenance({ source: streaming.currentSource });
   const attempt = crashRecovery.startTurnAttempt({
     turnId: trace.turnId,
     runId: streaming.traceRunId ?? "run-1",
@@ -597,7 +597,14 @@ describe("runtime session trace instrumentation", () => {
   let natsEmitSpy: ReturnType<typeof spyOn> | undefined;
 
   beforeEach(async () => {
-    stateDir = await createIsolatedRaviState("ravi-runtime-trace-test-");
+    stateDir = await createIsolatedRuntimeState("ravi-runtime-trace-test-", {
+      [MODEL]: {
+        input_cost_per_token: 0.000001,
+        output_cost_per_token: 0.000002,
+        cache_read_input_token_cost: 0.0000005,
+        cache_creation_input_token_cost: 0.00000125,
+      },
+    });
     getOrCreateSession(SESSION_KEY, AGENT_ID, stateDir ?? "/tmp");
     crashRecovery = new RuntimeCrashRecoveryCoordinator({ instanceId: "trace-test" });
     crashRecovery.start();
@@ -610,7 +617,7 @@ describe("runtime session trace instrumentation", () => {
     if (crashRecovery.acceptingDeliveries) {
       crashRecovery.stopGracefully("test_cleanup");
     }
-    await cleanupIsolatedRaviState(stateDir);
+    await cleanupIsolatedRuntimeState(stateDir);
     stateDir = null;
   });
 
@@ -672,25 +679,6 @@ describe("runtime session trace instrumentation", () => {
     const closeReplacement = runtimeRaceLatch();
     const feedback: ModelBrokerAttemptFeedback[] = [];
     updateSessionName(SESSION_KEY, SESSION_NAME);
-    const pricingDir = join(stateDir!, "pricing");
-    mkdirSync(pricingDir, { recursive: true });
-    writeFileSync(
-      join(pricingDir, "model_prices_and_context_window.json"),
-      JSON.stringify({
-        source: "test",
-        sourceUrl: DEFAULT_PRICING_CATALOG_URL,
-        sourceVersion: "ownership-race-fixture",
-        fetchedAt: Date.now(),
-        entries: {
-          [MODEL]: {
-            input_cost_per_token: 0.000001,
-            output_cost_per_token: 0.000002,
-            cache_read_input_token_cost: 0.0000005,
-            cache_creation_input_token_cost: 0.00000125,
-          },
-        },
-      }),
-    );
     registerModelBroker(brokerId, () => ({
       id: brokerId,
       async resolveRoute() {
@@ -959,8 +947,73 @@ describe("runtime session trace instrumentation", () => {
     }
   });
 
+  it("the idle timer of the host does not evict a session someone is on a call with, and evicts once the call ends", async () => {
+    const previousTtl = process.env.RAVI_RUNTIME_IDLE_SESSION_TTL_MS;
+    process.env.RAVI_RUNTIME_IDLE_SESSION_TTL_MS = "10";
+    getOrCreateSession(SESSION_KEY, AGENT_ID, stateDir!, { name: SESSION_NAME });
+    updateSessionName(SESSION_KEY, SESSION_NAME);
+    const runtime = makeRuntimeSessionThenHang([
+      {
+        type: "turn.complete",
+        providerSessionId: "held-provider-session",
+        session: { displayId: "held-provider-session", params: {} },
+        usage: { inputTokens: 1, outputTokens: 1 },
+      },
+    ]);
+    const streaming = makeStreamingSession({ queryHandle: runtime });
+    const doneAtEachCheck: boolean[] = [];
+    try {
+      await runTraceLoop(streaming, runtime, {
+        isRuntimeSessionHeld: () => {
+          doneAtEachCheck.push(streaming.done);
+          // Three timer firings with the call open, then it ends.
+          return doneAtEachCheck.length <= 3;
+        },
+      });
+      // Held: the handle stayed up at every firing. The fourth firing, with no call, evicted it.
+      expect(doneAtEachCheck).toEqual([false, false, false, false]);
+      expect(
+        listSessionEventsForTest(SESSION_KEY).filter((event) => event.eventType === "session.idle_evicted"),
+      ).toHaveLength(1);
+    } finally {
+      streaming.abortController.abort();
+      if (previousTtl === undefined) delete process.env.RAVI_RUNTIME_IDLE_SESSION_TTL_MS;
+      else process.env.RAVI_RUNTIME_IDLE_SESSION_TTL_MS = previousTtl;
+    }
+  });
+
+  it("a hold check that throws does not keep the idle timer from evicting", async () => {
+    const previousTtl = process.env.RAVI_RUNTIME_IDLE_SESSION_TTL_MS;
+    process.env.RAVI_RUNTIME_IDLE_SESSION_TTL_MS = "10";
+    getOrCreateSession(SESSION_KEY, AGENT_ID, stateDir!, { name: SESSION_NAME });
+    updateSessionName(SESSION_KEY, SESSION_NAME);
+    const runtime = makeRuntimeSessionThenHang([
+      {
+        type: "turn.complete",
+        providerSessionId: "held-provider-session",
+        session: { displayId: "held-provider-session", params: {} },
+        usage: { inputTokens: 1, outputTokens: 1 },
+      },
+    ]);
+    const streaming = makeStreamingSession({ queryHandle: runtime });
+    try {
+      await runTraceLoop(streaming, runtime, {
+        isRuntimeSessionHeld: () => {
+          throw new Error("voice store unavailable");
+        },
+      });
+      expect(
+        listSessionEventsForTest(SESSION_KEY).filter((event) => event.eventType === "session.idle_evicted"),
+      ).toHaveLength(1);
+    } finally {
+      streaming.abortController.abort();
+      if (previousTtl === undefined) delete process.env.RAVI_RUNTIME_IDLE_SESSION_TTL_MS;
+      else process.env.RAVI_RUNTIME_IDLE_SESSION_TTL_MS = previousTtl;
+    }
+  });
+
   for (const child of [false, true]) {
-    for (const gate of ["compatible", "skill", "credential", "reset", "missing", "provider"] as const) {
+    for (const gate of ["compatible", "skill", "credential", "quota", "reset", "missing", "provider"] as const) {
       it(`cold start after idle eviction preserves context (${child ? "child" : "root"}, ${gate})`, async () => {
         const sessionKey = child ? `${SESSION_KEY}:thread:continuity` : SESSION_KEY;
         const sessionName = child ? "cold-child" : SESSION_NAME;
@@ -975,7 +1028,7 @@ describe("runtime session trace instrumentation", () => {
         const params = {
           sessionId: "previous-provider-session",
           skillVisibility: gate === "skill" ? makeSkillVisibility("advertised") : makeRaviTaskSkillVisibility(),
-          ...(gate === "credential"
+          ...(gate === "credential" || gate === "quota"
             ? {
                 runtimeCredential: {
                   credentialId: "previous-account",
@@ -1009,6 +1062,35 @@ describe("runtime session trace instrumentation", () => {
           expect(live.has(sessionName)).toBe(false);
           expect(getSession(sessionKey)?.providerSessionId).toBe("previous-provider-session");
 
+          if (gate === "quota") {
+            seedRuntimeCredentialAttempt("previous-account");
+            recordRuntimeCredentialFailure("previous-account", {
+              runtimeProvider: PROVIDER,
+              kind: "quota_exhausted",
+              scope: "account",
+              confidence: "high",
+              retryableByCredential: true,
+              source: "sdk-error",
+              resetAt: Date.now() + 60_000,
+            });
+            createRuntimeCredential({
+              id: "peer",
+              label: "Peer",
+              runtimeProvider: PROVIDER,
+              agentAllowlist: [AGENT_ID],
+              modelAllowlist: [MODEL],
+              bindings: [
+                {
+                  sourceKind: "provider-profile",
+                  targetKind: "auth-profile",
+                  targetName: "profile",
+                  secretRef: "file:/fixture",
+                  sensitive: true,
+                  remoteForward: false,
+                },
+              ],
+            });
+          }
           if (gate === "reset") resetSession(sessionKey);
           if (gate === "missing") clearProviderSession(sessionKey);
           const prompt = { prompt: "pode implementar" };
@@ -1066,6 +1148,7 @@ describe("runtime session trace instrumentation", () => {
             expect(content).toContain("pode implementar");
             expect(content).not.toContain("NEVER IMPORT OTHER SESSION CONTEXT");
             expect(runtimeRequest.forkSession).toBeUndefined();
+            if (gate === "quota") expect(streaming.quotaEpisodeId).toBeTruthy();
             if (gate === "compatible") {
               expect(runtimeRequest.resume).toBe("previous-provider-session");
               expect(content).not.toContain("Runtime Context Recovery");
@@ -1089,6 +1172,7 @@ describe("runtime session trace instrumentation", () => {
                 reason: {
                   skill: "skill_visibility_changed",
                   credential: "credential_changed",
+                  quota: "credential_changed",
                   missing: "missing_provider_session",
                   provider: "provider_mismatch",
                 }[gate],
@@ -6395,6 +6479,121 @@ describe("runtime session trace instrumentation", () => {
     });
   });
 
+  it("settles an interrupted cron once when the response after completed tools throws", async () => {
+    const { dbCreateCronJob } = await import("../cron/cron-db.js");
+    const { admitCronRun, getCronRun, pendingCronTerminals, settleCronRun } = await import("../cron/run-db.js");
+    const { CronRunner } = await import("../cron/runner.js");
+    updateSessionName(SESSION_KEY, SESSION_NAME);
+    const job = dbCreateCronJob({
+      name: "interrupted",
+      schedule: { type: "every", every: 60_000 },
+      message: "cron input",
+      agentId: AGENT_ID,
+    });
+    const runId = "interrupted-admission";
+    admitCronRun(runId, job, SESSION_NAME, Date.now());
+    const prompt = { prompt: job.message, source, _agentId: AGENT_ID, _cron: true, _jobId: job.id, _cronRunId: runId };
+    const active = createQueuedRuntimeUserMessage(prompt);
+    const successor = createQueuedRuntimeUserMessage({ prompt: "next", source, _agentId: AGENT_ID });
+    const streaming = makeStreamingSession({
+      agentMode: "active",
+      currentReplyTarget: source,
+      currentTurnProvenance: classifyTurnProvenance({ prompt }),
+      currentTurnPendingIds: [active.pendingId!],
+      pendingMessages: [active, successor],
+    });
+    seedAdapterTrace(streaming, "turn-cron-response-failure");
+    const failure = new Error("response transport unavailable");
+    natsEmitSpy?.mockImplementation(async (topic: string) => {
+      if (topic === `ravi.session.${SESSION_NAME}.response`) throw failure;
+    });
+    const runtime = makeRuntimeSession([
+      { type: "tool.started", toolUse: { id: "read", name: "Read", input: { path: "README.md" } } },
+      { type: "tool.completed", toolUseId: "read", toolName: "Read", content: "ok" },
+      { type: "turn.interrupted" },
+    ]);
+    const stash = new Map<string, RuntimeUserMessage[]>();
+    const events: Array<{ topic: string; data: Record<string, unknown> }> = [];
+    await expect(
+      runTraceLoop(streaming, runtime, {
+        stashedMessages: stash,
+        restartStashedSession: async () => {},
+        safeEmit: async (topic, data) => {
+          if (topic.endsWith(".runtime") && data.type === "turn.interrupted") events.push({ topic, data });
+        },
+      }),
+    ).rejects.toThrow(failure);
+    expect(stash.get(SESSION_NAME)?.map((item) => item.pendingId)).toEqual([successor.pendingId]);
+    expect(events).toHaveLength(1);
+    expect(events[0]!.data.turnReplayed).not.toBe(true);
+    expect(pendingCronTerminals()).toEqual([
+      expect.objectContaining({ runId, jobId: job.id, sessionName: SESSION_NAME, kind: "interrupted" }),
+    ]);
+    await new CronRunner().handleRuntimeEvent(events[0]!);
+    expect(getCronRun(runId)?.status).toBe("error");
+    expect(pendingCronTerminals()).toEqual([]);
+    expect(settleCronRun(runId, SESSION_NAME, { lastStatus: "ok" })).toBeNull();
+    expect(getCronRun(runId)?.status).toBe("error");
+  });
+
+  it.each(["stream", "provider", "transport", "successor-only"] as const)(
+    "settles an interrupted cron only when its own input will not continue (%s)",
+    async (path) => {
+      const message = (prompt: string) =>
+        createQueuedRuntimeUserMessage({
+          prompt,
+          deliveryBarrier: "after_tool",
+          source,
+          _agentId: AGENT_ID,
+        });
+      const original = message("cron input");
+      const successor = message("independent input");
+      const replay = path !== "successor-only";
+      const streaming = makeStreamingSession({
+        currentTurnProvenance: classifyTurnProvenance({
+          prompt: { _cron: true, _jobId: "job", _cronRunId: "admission" },
+        }),
+        currentTurnPendingIds: [original.pendingId!],
+        pendingMessages: [original, successor],
+        currentTurnToolStarted: !replay,
+        toolRunning: false,
+      });
+      seedAdapterTrace(streaming, "turn-cron-interrupt");
+      const runtime =
+        path === "provider"
+          ? makeRuntimeSession([{ type: "turn.interrupted" }])
+          : path === "transport"
+            ? makeRuntimeSession([
+                {
+                  type: "turn.failed",
+                  error: "Codex CLI exited without a terminal event (code 0)",
+                  recoverable: true,
+                  failureKind: "transport",
+                },
+              ])
+            : makeRuntimeSession([]);
+      const replayed: boolean[] = [];
+      const stash = new Map<string, RuntimeUserMessage[]>();
+      await runTraceLoop(streaming, runtime, {
+        stashedMessages: stash,
+        restartStashedSession: async () => {},
+        safeEmit: async (topic, data) => {
+          if (topic.endsWith(".runtime") && data.type === "turn.interrupted") replayed.push(data.turnReplayed === true);
+        },
+      });
+      expect(replayed).toEqual([replay]);
+      const receipts = listSessionEventsForTest(SESSION_KEY).filter(
+        (event) => event.eventType === "cron.turn_terminal",
+      );
+      expect(receipts.map((event) => event.status)).toEqual(replay ? [] : ["interrupted"]);
+      if (path !== "provider") {
+        expect(stash.get(SESSION_NAME)?.map((item) => item.pendingId)).toEqual(
+          replay ? [original.pendingId, successor.pendingId] : [successor.pendingId],
+        );
+      }
+    },
+  );
+
   it("replays a pending user turn when the provider stream closes without a terminal event before tools", async () => {
     const queued = createQueuedRuntimeUserMessage({
       prompt: "received from slack",
@@ -8322,6 +8521,89 @@ describe("runtime session trace instrumentation", () => {
     expect(restarts).toEqual([]);
   });
 
+  it("ends the episode on an owned turn success and permits a fresh notice on the next rejection", async () => {
+    const prior = seedRuntimeCredentialAttempt("rcred_first");
+    const owner = { sessionKey: SESSION_KEY, agentId: AGENT_ID, runtimeProvider: PROVIDER, model: MODEL };
+    const reject = (turn: string) => {
+      recordRuntimeCredentialFailure(prior.credentialId, {
+        runtimeProvider: PROVIDER,
+        scope: "account",
+        source: "sdk-error",
+        kind: "quota_exhausted",
+        retryableByCredential: true,
+        confidence: "high",
+        resetAt: Date.now() + 60_000,
+      });
+      return beginQuotaEpisode(owner, prior.credentialId, turn)!;
+    };
+    const first = reject("first");
+    const peer = seedRuntimeCredentialAttempt("rcred_second");
+    expect(claimQuotaSwitch(first.episode, peer.credentialId)).toBe(true);
+    const streaming = makeStreamingSession({ quotaEpisodeId: first.episode, currentRuntimeCredential: peer });
+    seedAdapterTrace(streaming, "resumed");
+    await runTraceLoop(
+      streaming,
+      makeRuntimeSession([{ type: "assistant.message", text: "Resolved" }, makeClaudeTurnComplete("answered")]),
+    );
+    expect(getSessionTurn("resumed")?.status).toBe("complete");
+    expect(quotaEpisode(owner)).toBeNull();
+    expect(streaming.quotaEpisodeId).toBeUndefined();
+    const next = reject("second");
+    expect(next.episode).not.toBe(first.episode);
+    expect(claimQuotaSwitch(next.episode, peer.credentialId)).toBe(true);
+  });
+
+  it.each(["safe", "model change", "tool", "mutated", "uncertain"] as const)(
+    "account quota restarts only the safe cohort (%s)",
+    async (mode) => {
+      const messages = ["original", "successor"].map((prompt) =>
+        createQueuedRuntimeUserMessage({ prompt, deliveryBarrier: "after_response", source, _agentId: AGENT_ID }),
+      );
+      const streaming = makeStreamingSession({
+        pendingMessages: messages,
+        currentTurnPendingIds: [messages[0]!.pendingId!],
+        currentRuntimeCredential: seedRuntimeCredentialAttempt("rcred_quota_recovery"),
+        toolEffectFence: mode === "uncertain" ? "provider_event_only" : "host_write_ahead",
+      });
+      seedAdapterTrace(streaming, "quota-turn");
+      if (mode === "model change") streaming.currentModel = "other-model";
+      streaming.currentTurnToolStarted = mode === "tool";
+      streaming.currentTurnInputMutated = mode === "mutated";
+      const stash = new Map<string, RuntimeUserMessage[]>();
+      const restarts: string[] = [];
+      await runTraceLoop(
+        streaming,
+        makeRuntimeSession([
+          { type: "turn.failed", error: "account exhausted", rawEvent: { status: 429, code: "insufficient_quota" } },
+        ]),
+        {
+          stashedMessages: stash,
+          restartStashedSession: async ({ reason }) => {
+            restarts.push(reason);
+          },
+        },
+      );
+      if (mode === "safe" || mode === "model change") {
+        const owner = {
+          sessionKey: SESSION_KEY,
+          agentId: AGENT_ID,
+          runtimeProvider: PROVIDER,
+          model: streaming.currentModel,
+        };
+        expect(quotaEpisode(owner)?.turn_id).toBe("quota-turn");
+        if (mode === "model change") expect(quotaEpisode({ ...owner, model: MODEL })).toBeNull();
+        expect(restarts).toEqual(["runtime_credential_quota_exhausted"]);
+        expect(stash.get(SESSION_NAME)?.map((m) => [m.message.content, m.retainsInputCohort])).toEqual([
+          ["original", true],
+          ["successor", undefined],
+        ]);
+      } else {
+        expect(restarts).not.toContain("runtime_credential_quota_exhausted");
+        expect(stash.get(SESSION_NAME)?.some((m) => m.message.content === "original") ?? false).toBe(false);
+      }
+    },
+  );
+
   it("stashes the current turn and restarts after authentication failure before tools", async () => {
     const queued = createQueuedRuntimeUserMessage({
       prompt: "retry this credential turn",
@@ -8872,19 +9154,26 @@ describe("runtime session trace instrumentation", () => {
     );
   });
 
-  it("does not auto-replay retryable credential failures after a tool started", async () => {
+  it.each([0, 1, 3])("emits the cron failure after a tool with %i queued successors", async (count) => {
     const queued = createQueuedRuntimeUserMessage({
       prompt: "do not replay after tool",
       deliveryBarrier: "after_tool",
       source,
       _agentId: AGENT_ID,
     });
+    const successors = Array.from({ length: count }, (_, i) =>
+      createQueuedRuntimeUserMessage({ prompt: "next " + i, deliveryBarrier: "after_response", _agentId: AGENT_ID }),
+    );
+    const provenance = classifyTurnProvenance({ prompt: { _cron: true, _jobId: "job", _cronRunId: "admission" } });
+    const emitted: unknown[] = [];
     const streaming = makeStreamingSession({
-      pendingMessages: [queued],
+      currentTurnProvenance: provenance,
+      pendingMessages: [queued, ...successors],
       currentTurnPendingIds: queued.pendingId ? [queued.pendingId] : [],
       currentRuntimeCredential: seedRuntimeCredentialAttempt("rcred_retry_after_tool"),
     });
     seedAdapterTrace(streaming, "turn-credential-no-replay");
+    const attemptId = streaming.currentCrashRecoveryAttemptId;
     const stashedMessages = new Map<string, RuntimeUserMessage[]>();
     const restartRequests: Array<{ sessionName: string; reason: string }> = [];
 
@@ -8903,11 +9192,11 @@ describe("runtime session trace instrumentation", () => {
         },
         {
           type: "turn.failed",
-          error: "rate limited",
+          error: count === 1 ? "authentication failed" : "rate limited",
           recoverable: true,
           rawEvent: {
             type: "error",
-            status: 429,
+            status: count === 1 ? 401 : 429,
             headers: {
               "retry-after": "2",
               "x-request-id": "req_after_tool",
@@ -8916,6 +9205,9 @@ describe("runtime session trace instrumentation", () => {
         },
       ]),
       {
+        safeEmit: async (topic, data) => {
+          if (topic.endsWith(".runtime") && data.type === "turn.failed") emitted.push(data._turnProvenance);
+        },
         stashedMessages,
         restartStashedSession: async (input) => {
           restartRequests.push({ sessionName: input.sessionName, reason: input.reason });
@@ -8923,8 +9215,14 @@ describe("runtime session trace instrumentation", () => {
       },
     );
 
-    expect(stashedMessages.get(SESSION_NAME)).toBeUndefined();
-    expect(restartRequests).toEqual([]);
+    expect(emitted).toEqual([provenance]);
+    const receipts = listSessionEventsForTest(SESSION_KEY).filter((event) => event.eventType === "cron.turn_terminal");
+    expect(receipts).toMatchObject([{ status: "failed", payloadJson: { attemptId } }]);
+    // The stream closes after failure. Only the independent successors restart.
+    expect(stashedMessages.get(SESSION_NAME)?.map((message) => message.pendingId) ?? []).toEqual(
+      successors.map((message) => message.pendingId),
+    );
+    expect(restartRequests).toEqual(count ? [{ sessionName: SESSION_NAME, reason: "runtime_event_loop_closed" }] : []);
     expect(getRuntimeCredentialHealth("rcred_retry_after_tool")?.lastRequestId).toBe("req_after_tool");
     const attempt = getDb()
       .prepare("SELECT status, completed_at FROM runtime_credential_attempts WHERE credential_id = ?")

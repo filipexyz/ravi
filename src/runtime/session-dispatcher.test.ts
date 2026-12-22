@@ -236,6 +236,7 @@ function createDispatcher(
     backgroundTaskTtlMs?: number;
     turnInactivityMs?: number;
     publishBackgroundWake?: (sessionName: string, payload: Record<string, unknown>) => Promise<void>;
+    isRuntimeSessionHeld?: (sessionName: string) => boolean;
   } = {},
 ) {
   return new RuntimeSessionDispatcher({
@@ -671,7 +672,11 @@ describe("RuntimeSessionDispatcher debounce", () => {
       const buffered = spyOn(dispatcher, "handlePromptWithDebounce").mockImplementation(() => {});
       try {
         const prompt = attention();
-        await dispatcher.handlePrompt("attention-parent", prompt);
+        const defer = mock((): never => {
+          throw new Error("attention entered debounce");
+        });
+        await dispatcher.handlePrompt("attention-parent", prompt, undefined, defer);
+        expect(defer).not.toHaveBeenCalled();
         expect(immediate).toHaveBeenCalledWith("attention-parent", prompt);
         expect(buffered).not.toHaveBeenCalled();
       } finally {
@@ -723,7 +728,12 @@ describe("RuntimeSessionDispatcher debounce", () => {
       const immediate = spyOn(dispatcher, "handlePromptImmediate").mockResolvedValue();
       const buffered = spyOn(dispatcher, "handlePromptWithDebounce").mockImplementation(() => {});
       const prompt = { prompt: "Recorded decision", _decisionDeliveryId: "decision:fixture:answer:2" };
-      await dispatcher.handlePrompt("decision-child", prompt);
+      dispatcher.streamingSessions.set("decision-child", {} as RuntimeHostStreamingSession);
+      const defer = mock((): never => {
+        throw new Error("decision entered debounce");
+      });
+      await dispatcher.handlePrompt("decision-child", prompt, undefined, defer);
+      expect(defer).not.toHaveBeenCalled();
       expect(immediate).toHaveBeenCalledWith("decision-child", prompt);
       expect(buffered).not.toHaveBeenCalled();
       immediate.mockRestore();
@@ -2469,6 +2479,36 @@ describe("RuntimeSessionDispatcher native runtime steer", () => {
 });
 
 describe("RuntimeSessionDispatcher abort resolution", () => {
+  it("builds a retained restart from the original cohort without relaying its successor", () => {
+    const first = { channel: "slack", accountId: "fixture", chatId: "first" };
+    const later = { ...first, chatId: "later" };
+    const original = createQueuedRuntimeUserMessage({
+      prompt: "original",
+      _agentId: "original",
+      source: first,
+      _approvalSource: first,
+      deliveryBarrier: "after_response",
+    });
+    const successor = createQueuedRuntimeUserMessage({
+      prompt: "later",
+      _agentId: "other",
+      source: later,
+      _approvalSource: later,
+      deliveryBarrier: "after_tool",
+    });
+    const stash = [{ ...original, retainsInputCohort: true }, successor];
+    const restart = buildStashedRestartPrompt(stash)!;
+    expect(restart).toMatchObject({
+      prompt: "original",
+      _agentId: "original",
+      source: first,
+      _approvalSource: first,
+      deliveryBarrier: "after_response",
+    });
+    expect(stash.map((m) => m.message.content)).toEqual(["original", "later"]);
+    expect(stash[1]).toBe(successor);
+  });
+
   function createActiveSession(overrides: Partial<RuntimeHostStreamingSession> = {}): RuntimeHostStreamingSession {
     return {
       sessionKey: "fixture-active-session",
@@ -3952,11 +3992,17 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
         expect(resolveCrashRecoveryRestartResumeMode(snapshot?.metadata)).toBe("skip");
         return;
       }
-      expect(persistedAgain).toEqual(restored!.messages);
+      // Each restoration stamps the epoch it was made for: that is the only thing that differs between two of them.
+      const unstamped = (messages: RuntimeUserMessage[]) => messages.map(({ restartEpoch: _epoch, ...rest }) => rest);
+      // The first restoration stamped E1, the saved copy still says E1, and the second restoration says E2.
+      expect(restored!.messages.every((message) => message.restartEpoch === firstEpoch)).toBe(true);
+      expect(persistedAgain.every((message) => message.restartEpoch === firstEpoch)).toBe(true);
+      expect(unstamped(persistedAgain)).toEqual(unstamped(restored!.messages));
       expect(resolveCrashRecoveryRestartResumeMode(snapshot?.metadata)).toBe("pending_only");
       expect(snapshot?.metadata?.crashRecoveryTerminalStatus).toBeNull();
       const restoredAgain = prepare(secondEpoch);
-      expect(restoredAgain?.messages).toEqual(restored!.messages);
+      expect(restoredAgain!.messages.every((message) => message.restartEpoch === secondEpoch)).toBe(true);
+      expect(unstamped(restoredAgain!.messages)).toEqual(unstamped(restored!.messages));
       expect(restoredAgain?.messages.map((message) => message.providerCapacityRetry)).toEqual([schedule, schedule]);
       expect(restoredAgain?.prompt.prompt).toBe(restored!.prompt.prompt);
       expect(restoredAgain?.prompt.prompt).not.toContain("Daemon reiniciou");
@@ -5078,8 +5124,10 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
           const history = getRecentHistory(sessionName).filter((message) => message.role === "user");
           expect(history.length + started.filter((prompt) => !prompt._resumeStashedMessages).length).toBe(1);
           if (seam === "native-steer-fallback") {
-            expect(history).toHaveLength(1);
-            expect(started[0]?._resumeStashedMessages).toBe(true);
+            // The mocked launcher now owns persistence of the original input.
+            expect(history).toHaveLength(0);
+            expect(stashed).toHaveLength(0);
+            expect(started[0]?._resumeStashedMessages).toBeUndefined();
           }
           const restarts = querySessionTrace({ sessionKey, sessionName }).events.filter(
             (event) => event.eventType === "dispatch.restart_requested",
@@ -7091,6 +7139,45 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
     } finally {
       await cleanupIsolatedRaviState(stateDir);
     }
+  });
+
+  it("keeps the runtime of a session someone is on a call with, past the idle TTL and under pool pressure", async () => {
+    const dispatcher = createDispatcher(4, 0, crashRecoveryStub, {
+      idleSessionTtlMs: 60_000,
+      turnInactivityMs: 60_000,
+      isRuntimeSessionHeld: (sessionName) => sessionName === "on-a-call",
+    });
+    const now = Date.now();
+    const onCall = createActiveSession({ lastActivity: now - 120_000, turnActive: false });
+    const idle = createActiveSession({ lastActivity: now - 120_000, turnActive: false });
+    dispatcher.streamingSessions.set("on-a-call", onCall);
+    dispatcher.streamingSessions.set("idle-demo", idle);
+    const reclaimable = (name: string, session: unknown) =>
+      (
+        dispatcher as unknown as { isReclaimableForStart(name: string, session: unknown): boolean }
+      ).isReclaimableForStart(name, session);
+    expect(reclaimable("on-a-call", onCall)).toBe(false);
+    expect(reclaimable("idle-demo", idle)).toBe(true);
+
+    const result = dispatcher.reclaimNonServingRuntimeSessions(now);
+
+    expect(result.idleEvicted).toEqual(["idle-demo"]);
+    expect(dispatcher.streamingSessions.has("on-a-call")).toBe(true);
+  });
+
+  it("a hold check that throws holds nothing", () => {
+    const dispatcher = createDispatcher(4, 0, crashRecoveryStub, {
+      isRuntimeSessionHeld: () => {
+        throw new Error("voice store unavailable");
+      },
+    });
+    const idle = createActiveSession({ lastActivity: Date.now() - 120_000, turnActive: false });
+    dispatcher.streamingSessions.set("idle-demo", idle);
+    expect(
+      (
+        dispatcher as unknown as { isReclaimableForStart(name: string, session: unknown): boolean }
+      ).isReclaimableForStart("idle-demo", idle),
+    ).toBe(true);
   });
 
   it("restarts a reclaimed stuck session so prompts queued behind the stuck turn get an answer", async () => {

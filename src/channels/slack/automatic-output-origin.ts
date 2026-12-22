@@ -2,7 +2,7 @@ import { dbGetChannelBackendIngressReceiptByTurnId, dbGetChatMessage } from "../
 import type { ChannelBackendPromptMetadata, MessageTarget } from "../../runtime/message-types.js";
 import { resolveOutboundAccount, type OutboundAccountResolution } from "../account-resolution.js";
 import type { ChannelOutboundJob } from "../outbound-stream.js";
-import { decodeSlackBackendConversationId } from "./socket-mode.js";
+import { decodeSlackBackendConversationId } from "./backend-conversation-id.js";
 
 export interface SlackAutomaticOutputContext {
   readonly turnId: string;

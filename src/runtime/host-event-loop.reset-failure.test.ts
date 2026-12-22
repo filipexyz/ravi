@@ -11,7 +11,6 @@ import {
   type KnownChannelRuntimeEvent,
 } from "../channels/runtime-events.js";
 import { configStore } from "../config-store.js";
-import * as pricing from "../costs/pricing-catalog.js";
 import { getRecentHistory } from "../db.js";
 import * as sessionStream from "../omni/session-stream.js";
 import { nats } from "../nats.js";
@@ -31,7 +30,7 @@ import {
 import { querySessionTrace } from "../session-trace/query.js";
 import { recordAdapterRequestTrace } from "../session-trace/runtime-trace.js";
 import { getSessionTurn, listSessionEventsByTurn } from "../session-trace/session-trace-db.js";
-import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
+import { cleanupIsolatedRuntimeState, createIsolatedRuntimeState } from "../test/runtime-state.js";
 import { RuntimeCrashRecoveryCoordinator } from "./crash-recovery.js";
 import { getRuntimeTurnAttempt } from "./crash-recovery-store.js";
 import { createQueuedRuntimeUserMessage } from "./delivery-queue.js";
@@ -50,23 +49,19 @@ let stateDir: string | null = null;
 const cleanups: Array<() => void> = [];
 
 beforeEach(async () => {
-  stateDir = await createIsolatedRaviState("ravi-host-reset-failure-");
+  stateDir = await createIsolatedRuntimeState("ravi-host-reset-failure-");
   dbCreateAgent({ id: "agent-a", name: "Reset fixture agent", cwd: stateDir });
   setChannelBackendPromptPublisherForTests(async () => {});
   setChannelRuntimeGenerationIdForTests("fixture-reset-generation");
   const emit = spyOn(nats, "emit").mockImplementation(async () => {});
-  const prewarm = spyOn(pricing, "prewarmPricingCatalog").mockImplementation(() => {});
-  cleanups.push(
-    () => emit.mockRestore(),
-    () => prewarm.mockRestore(),
-  );
+  cleanups.push(() => emit.mockRestore());
 });
 
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) cleanup();
   setChannelBackendPromptPublisherForTests();
   setChannelRuntimeGenerationIdForTests();
-  await cleanupIsolatedRaviState(stateDir);
+  await cleanupIsolatedRuntimeState(stateDir);
   stateDir = null;
 });
 

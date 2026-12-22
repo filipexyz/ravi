@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { Database } from "bun:sqlite";
 import { join } from "node:path";
+import { claimCardEdit, deliverCardEdit, dueCardRetries } from "../channels/slack/thread-card-store.js";
 import { createSlackThreadLifecycle } from "../channels/slack/thread-lifecycle-store.js";
 import { openStateDatabase } from "../db/state-boundary.js";
 import { prepareThreadFence } from "../threads/schema-fence.js";
@@ -1485,6 +1486,32 @@ describe("slack thread lifecycle schema", () => {
       (row) => row.name,
     );
   }
+
+  it("upgrades existing thread roots and preserves the current card revision through restart", async () => {
+    const record = createSlackThreadLifecycle({
+      requestId: "slack-thread:card-schema",
+      parentSessionKey: "parent",
+      parentSessionName: "parent",
+      accountId: "ravi-slack",
+      instanceId: "ravi-slack",
+      platformChatId: "C1",
+      initialPrompt: "brief",
+    });
+    getDb().exec("DROP TABLE slack_thread_card_updates");
+    closeRouterDb();
+    const now = Date.now();
+    const first = claimCardEdit(record, "queued", "queued", now)!;
+    expect(first.requestId).toBe(record.requestId);
+    expect(dueCardRetries(now)).toEqual([]);
+    expect(dueCardRetries(now + 120_000)).toEqual([record.requestId]);
+    const current = claimCardEdit(record, "running", "running", now + 1)!;
+    closeRouterDb();
+    expect(await deliverCardEdit(first, async () => "obsolete")).toBeNull();
+    expect(await deliverCardEdit(current, async () => "accepted")).toBe("accepted");
+    closeRouterDb();
+    expect(dueCardRetries(now + 600_000)).toEqual([]);
+    expect(claimCardEdit(record, "running", "running", now + 600_000)).toBeNull();
+  });
 
   it("adds requested_by to a ravi.db created before the thread card named who asked", () => {
     expect(lifecycleColumns(getDb())).toContain("requested_by");

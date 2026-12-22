@@ -8,8 +8,13 @@ import { nats } from "../nats.js";
 import { logger } from "../utils/logger.js";
 import { errorDiagnostic } from "../utils/error-diagnostic.js";
 import { reportErrorDiagnostic } from "../utils/error-reporting.js";
-import { CHANNEL_OUTBOUND_RECEIPT_RETENTION_MS } from "./outbound-receipts.js";
-import { type ChannelOutboundJob, publishChannelOutboundJob } from "./outbound-stream.js";
+import {
+  CHANNEL_OUTBOUND_RECEIPT_RETENTION_MS,
+  getChannelOutboundReceipt,
+  getChannelOutboundFinalFailure,
+} from "./outbound-receipts.js";
+import { prepareOutboundText } from "./outbound-text-identity.js";
+import { CHANNEL_OUTBOUND_MAX_AGE_MS, type ChannelOutboundJob, publishChannelOutboundJob } from "./outbound-stream.js";
 import { isProviderUnavailableChatText } from "../runtime/public-failure.js";
 import { channelOutputHandoffTransientCode, type ChannelOutputHandoffTransientCode } from "./output-handoff.js";
 
@@ -173,6 +178,7 @@ export interface ChannelOutboundPublishOutboxStore {
   markPublished(idempotencyKey: string, publishedAt?: number): ChannelOutboundPublishRecord;
   markSuppressed(idempotencyKey: string, reason: string, suppressedAt?: number): ChannelOutboundPublishRecord;
   recordFailure(idempotencyKey: string, error: unknown, failedAt?: number): ChannelOutboundPublishRecord;
+  canCoalesce(job: ChannelOutboundJob): boolean;
   supersede(idempotencyKey: string, supersededBy: string, supersededAt?: number): ChannelOutboundPublishRecord;
   listPendingNoticeCandidates(scope: ChannelOutboundNoticeScope, limit?: number): ChannelOutboundPublishRecord[];
   prunePublished(cutoff: number, now?: number): number;
@@ -186,6 +192,7 @@ export const sqliteChannelOutboundPublishOutboxStore: ChannelOutboundPublishOutb
   markPublished: markChannelOutboundPublishJobPublished,
   markSuppressed: markChannelOutboundPublishJobSuppressed,
   recordFailure: recordChannelOutboundPublishJobFailure,
+  canCoalesce: canCoalesceNotice,
   supersede: markChannelOutboundPublishJobSuperseded,
   listPendingNoticeCandidates: listPendingNoticeCandidates,
   prunePublished: prunePublishedChannelOutboundPublishJobs,
@@ -214,7 +221,7 @@ export function saveChannelOutboundPublishJob(job: ChannelOutboundJob, now = Dat
         }
         return rowToSuppressedPublishRecord(suppressed);
       }
-      database
+      const inserted = database
         .prepare(
           `INSERT OR IGNORE INTO channel_outbound_publish_jobs (
            idempotency_key, request_fingerprint, job_id, session_name, channel_id,
@@ -232,6 +239,18 @@ export function saveChannelOutboundPublishJob(job: ChannelOutboundJob, now = Dat
           now,
           now,
         );
+
+      // A committed text job can still reach the person long after the short
+      // pre-save lease. Pin only its pending notice in the same transaction,
+      // even if the caller loses the save acknowledgement. Replays never renew it.
+      if (inserted.changes && job.request.content.type === "text") {
+        database
+          .query(
+            `UPDATE runtime_failure_notices SET expires_at = MAX(expires_at, ?)
+             WHERE emit_id = ? AND delivered = 0 AND expires_at > ?`,
+          )
+          .run(now + CHANNEL_OUTBOUND_MAX_AGE_MS, job.request.origin.emitId, now);
+      }
 
       const record = requireChannelOutboundPublishJob(key);
       if (record.requestFingerprint !== requestFingerprint) {
@@ -370,6 +389,42 @@ export function recordChannelOutboundPublishJobFailure(
   return requireChannelOutboundPublishJob(key);
 }
 
+// A publisher can lose the update after the consumer accepted the job.
+// Delivery telemetry can already have fired before the final complete write.
+// A released claim alone is ambiguous: permanent refusals have a separate row.
+function canCoalesceNotice(job: ChannelOutboundJob): boolean {
+  let prepared;
+  try {
+    prepared = prepareOutboundText(job);
+  } catch (error) {
+    // An unreadable binding cannot represent other jobs. The consumer owns
+    // policy retries for this job, so unrelated publications can still run.
+    reportErrorDiagnostic(log, "Cannot resolve notice delivery identity", error, {
+      operation: "outbound_notice_identity",
+    });
+    return false;
+  }
+  // Frozen replies have their own admission decision at consume time. A
+  // later suppression must never settle a different job, in either direction.
+  if (prepared.kind !== "unrelated") return false;
+  const key = job.request.idempotencyKey;
+  const receipt = getChannelOutboundReceipt(key);
+  // A failed refusal write leaves the original claim intact, even after the
+  // consumer reports the refusal. Only a committed send release sets both
+  // timestamps together. A takeover clears that evidence. Lease expiry alone
+  // says nothing about whether the previous attempt can still deliver.
+  if (
+    receipt &&
+    (receipt.state !== "claimed" ||
+      receipt.lastErrorPhase !== "send" ||
+      receipt.lastErrorAt === undefined ||
+      receipt.claimExpiresAt !== receipt.lastErrorAt)
+  )
+    return false;
+  // Both kinds of release look alike. A permanent one also writes a final row.
+  return !getChannelOutboundFinalFailure(key);
+}
+
 /**
  * Discards a pending job whose chat text is an exact duplicate of the failure
  * notice already queued for the same (channel, chat, text). The row is closed as
@@ -385,9 +440,17 @@ export function markChannelOutboundPublishJobSuperseded(
   const key = requireText(idempotencyKey, "idempotencyKey");
   const supersededByKey = requireText(supersededBy, "supersededBy");
   const now = finiteNumber(supersededAt) ?? Date.now();
-  getDb()
-    .prepare(
-      `UPDATE channel_outbound_publish_jobs
+  const db = getDb();
+  return db
+    .transaction(() => {
+      const kept = getChannelOutboundPublishJob(supersededByKey);
+      const current = requireChannelOutboundPublishJob(key);
+      // A stale batch cannot transfer a reservation to an already settled job.
+      if (current.status !== "pending" || kept?.status !== "pending" || key === supersededByKey) return current;
+      // Recheck both inside the writer transaction, including backlog copies.
+      if (!canCoalesceNotice(kept.job) || !canCoalesceNotice(current.job)) return current;
+      db.run(
+        `UPDATE channel_outbound_publish_jobs
           SET status = 'published',
               published_at = COALESCE(published_at, ?),
               superseded_by = ?,
@@ -396,9 +459,18 @@ export function markChannelOutboundPublishJobSuperseded(
               updated_at = ?
         WHERE idempotency_key = ?
           AND status = 'pending'`,
-    )
-    .run(now, supersededByKey, now, key);
-  return requireChannelOutboundPublishJob(key);
+        [now, supersededByKey, now, key],
+      );
+      // Move the entire pending group if its representative is itself superseded.
+      // This does not extend the saved deadlines or claim delivery.
+      db.run(
+        `UPDATE runtime_failure_notices SET coalesced_into = ?
+       WHERE COALESCE(coalesced_into, emit_id) = ? AND delivered = 0 AND expires_at > ?`,
+        [kept.job.request.origin.emitId, current.job.request.origin.emitId, now],
+      );
+      return requireChannelOutboundPublishJob(key);
+    })
+    .immediate();
 }
 
 /**
@@ -437,17 +509,19 @@ export function listPendingNoticeCandidates(
   return rows.map(rowToPublishRecord);
 }
 
+// Aggregate only pending index entries. The most recent publication is
+// independent of current status, including a subsequently suppressed job.
+export const PUBLISH_SUMMARY_SQL = `
+  SELECT COUNT(*) AS pending_count, MIN(created_at) AS oldest_pending_at,
+         MIN(next_attempt_at) AS next_attempt_at,
+         (SELECT MAX(published_at) FROM channel_outbound_publish_jobs
+          WHERE published_at IS NOT NULL) AS last_published_at
+    FROM channel_outbound_publish_jobs WHERE status = 'pending'
+`;
+
 export function getChannelOutboundPublishOutboxSummary(_now = Date.now()): ChannelOutboundPublishOutboxSummary {
   ensureChannelOutboundPublishOutboxSchema();
-  const row = getDb()
-    .prepare(
-      `SELECT COUNT(CASE WHEN status = 'pending' THEN 1 END) AS pending_count,
-              MIN(CASE WHEN status = 'pending' THEN created_at END) AS oldest_pending_at,
-              MIN(CASE WHEN status = 'pending' THEN next_attempt_at END) AS next_attempt_at,
-              MAX(published_at) AS last_published_at
-         FROM channel_outbound_publish_jobs`,
-    )
-    .get() as {
+  const row = getDb().prepare(PUBLISH_SUMMARY_SQL).get() as {
     pending_count: number;
     oldest_pending_at: number | null;
     next_attempt_at: number | null;
@@ -702,7 +776,7 @@ function confirmedPublishResult(
  * checking bounded backlog candidates outside the due batch as well.
  * Suppression is rechecked around publishing, but this is not a publisher lock:
  * competing calls can overlap. `attempted` counts selected candidates, including
- * ones later skipped as suppressed, rather than actual publisher invocations.
+ * ones later skipped because they were suppressed or superseded.
  */
 export async function reconcileDueChannelOutboundPublishes(
   options: {
@@ -730,7 +804,9 @@ export async function reconcileDueChannelOutboundPublishes(
   for (const record of due) {
     if (record.status !== "pending") continue;
     const scope = coalescibleProviderUnavailableScope(record.job);
-    if (scope === null) {
+    if (scope === null || !store.canCoalesce(record.job)) {
+      // Let ordinary idempotent replay finish publication bookkeeping, but
+      // leave the representative slot open for the first viable notice.
       candidates.push(record);
       continue;
     }
@@ -741,7 +817,8 @@ export async function reconcileDueChannelOutboundPublishes(
       candidates.push(record);
       continue;
     }
-    store.supersede(record.idempotencyKey, kept.idempotencyKey, now());
+    if (store.supersede(record.idempotencyKey, kept.idempotencyKey, now()).supersededBy !== kept.idempotencyKey)
+      continue;
     coalesced++;
     log.info("Discarded duplicate provider-unavailable publish from a burst", {
       jobId: record.jobId,
@@ -759,7 +836,10 @@ export async function reconcileDueChannelOutboundPublishes(
       if (backlogRecord.idempotencyKey === kept.idempotencyKey) continue;
       const backlogScope = coalescibleProviderUnavailableScope(backlogRecord.job);
       if (backlogScope === null || noticeScopeKey(backlogScope) !== noticeScopeKey(kept.scope)) continue;
-      store.supersede(backlogRecord.idempotencyKey, kept.idempotencyKey, now());
+      if (
+        store.supersede(backlogRecord.idempotencyKey, kept.idempotencyKey, now()).supersededBy !== kept.idempotencyKey
+      )
+        continue;
       coalesced++;
       log.info("Discarded provider-unavailable publish beyond the due batch", {
         jobId: backlogRecord.jobId,
@@ -770,9 +850,10 @@ export async function reconcileDueChannelOutboundPublishes(
 
   for (const record of candidates) {
     try {
-      // A consumer may have terminally suppressed a previously published copy
-      // while this reconciler held an older pending snapshot.
-      if (store.get(record.idempotencyKey)?.status === "suppressed") continue;
+      // A due candidate can become eligible and be superseded by the backlog
+      // scan after selection. Its old snapshot must not cause a second send.
+      const current = store.get(record.idempotencyKey);
+      if (current?.status === "suppressed" || current?.supersededBy) continue;
       if (obsoleteDecisionPublication(record.job)) {
         store.markSuppressed(record.idempotencyKey, "obsolete_decision_publication", now());
         continue;
@@ -962,6 +1043,8 @@ export function ensureChannelOutboundPublishOutboxSchema(database: Database = ge
         ON channel_outbound_publish_jobs(status, next_attempt_at, created_at);
       CREATE INDEX IF NOT EXISTS idx_channel_outbound_publish_jobs_published_retention
         ON channel_outbound_publish_jobs(status, published_at);
+      CREATE INDEX IF NOT EXISTS idx_channel_outbound_last_publish
+        ON channel_outbound_publish_jobs(published_at) WHERE published_at IS NOT NULL;
       CREATE INDEX IF NOT EXISTS idx_channel_outbound_publish_jobs_error
         ON channel_outbound_publish_jobs(last_error_at);
     `);

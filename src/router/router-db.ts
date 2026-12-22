@@ -1537,6 +1537,7 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
       scope TEXT NOT NULL,
       state TEXT NOT NULL,
       emit_id TEXT NOT NULL UNIQUE,
+      coalesced_into TEXT,
       delivered INTEGER NOT NULL DEFAULT 0,
       expires_at INTEGER NOT NULL,
       PRIMARY KEY (scope, state)
@@ -1765,6 +1766,12 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
       restart_epoch TEXT NOT NULL, session_key TEXT NOT NULL, PRIMARY KEY(restart_epoch,session_key)
     );
     CREATE INDEX IF NOT EXISTS work_pause_waiting ON work_pause_inputs(state,pause_id);
+    CREATE TABLE IF NOT EXISTS runtime_debounce_inputs (
+      receipt TEXT PRIMARY KEY, session_key TEXT NOT NULL, session_created_at INTEGER NOT NULL,
+      payload TEXT, state TEXT NOT NULL CHECK(state IN ('waiting','attempting','settled')),
+      updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS runtime_debounce_state ON runtime_debounce_inputs(state,updated_at);
     CREATE TABLE IF NOT EXISTS session_goals (
       session_key TEXT PRIMARY KEY REFERENCES sessions(session_key) ON DELETE CASCADE,
       goal_id TEXT NOT NULL,
@@ -2176,6 +2183,27 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
     );
     CREATE INDEX IF NOT EXISTS idx_session_handoffs_open ON session_handoffs(status, parent_session_key);
     CREATE INDEX IF NOT EXISTS idx_session_handoffs_child ON session_handoffs(child_session_key, status);
+
+    -- One row per Ravi-opened thread root: the latest card revision, the projection it shows and
+    -- when it is due again (thread-card-store.ts). Only a successful chat.update clears retry_at.
+    CREATE TABLE IF NOT EXISTS slack_thread_card_updates (
+      request_id TEXT PRIMARY KEY REFERENCES slack_thread_lifecycle(request_id) ON DELETE CASCADE,
+      revision TEXT NOT NULL,
+      state_key TEXT NOT NULL,
+      phase_key TEXT NOT NULL,
+      claimed_at INTEGER NOT NULL,
+      retry_at INTEGER,
+      attempts INTEGER NOT NULL,
+      card_state TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_slack_thread_card_retry ON slack_thread_card_updates(retry_at)
+      WHERE retry_at IS NOT NULL;
+
+    -- Slack Retry-After per account and method, so a restarted runner does not call before it.
+    CREATE TABLE IF NOT EXISTS slack_rate_limits (
+      scope TEXT PRIMARY KEY,
+      retry_until INTEGER NOT NULL
+    );
 
     -- One row per thread: the last return it sent its parent, and the single follow-up
     -- (nudge, then Inform) owed for the last turn that ended without one. Written only by
@@ -3909,6 +3937,11 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
     db.exec("ALTER TABLE triggers ADD COLUMN on_error TEXT");
     log.info("Added on_error column to triggers table");
   }
+  // Preserve each notice identity for recovery even when one text represents multiple notices.
+  ensureColumn(db, "runtime_failure_notices", "coalesced_into", "TEXT");
+  db.exec(
+    "CREATE INDEX IF NOT EXISTS idx_runtime_failure_notices_delivery ON runtime_failure_notices(COALESCE(coalesced_into, emit_id))",
+  );
   migrateDecisions(db);
   // Additive and nullable: the PR fingerprint a wait notice told the parent, and when that PR was last read,
   // so a wait already told is told again when its PR changes (conflict, new head) instead of never.
@@ -3924,6 +3957,9 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
   ensureColumn(db, "slack_thread_lifecycle", "thinking_level", "TEXT");
   ensureColumn(db, "slack_thread_lifecycle", "initiator_context_id", "TEXT");
   ensureColumn(db, "slack_thread_lifecycle", "close_context_id", "TEXT");
+  // Additive and nullable: the reopen generation. updated_at also moves on messages and parent returns, so the
+  // root card anchors the current turn here (a writer without it falls back to updated_at).
+  ensureColumn(db, "slack_thread_lifecycle", "reopened_at", "INTEGER");
   // Additive and nullable: a protocol-1 writer (3.261117.4) names its columns and keeps writing rows without it.
   ensureColumn(db, "slack_thread_lifecycle", "origin_json", "TEXT");
   // Additive and nullable: `skip` marks a thread asked for with `create-thread --clean-context`.
@@ -7844,6 +7880,44 @@ export function dbGetDaemonRestartPendingMessages(restartEpoch: string, sessionK
     )
     .get(restartEpoch, sessionKey) as { pending_messages_json: string | null } | undefined;
   return parseJsonArray(row?.pending_messages_json ?? null);
+}
+
+/** A published wake can be redelivered. A generator pull, expiry or durable pause transfer settles each ID once. */
+type RestartClaim = { epoch: string; key: string; id: string };
+
+export function dbRestartHeldInputClaimed({ epoch, key, id }: RestartClaim): boolean {
+  return !!getDb()
+    .query(`SELECT 1 FROM daemon_restart_session_snapshots
+    WHERE restart_epoch=? AND session_key=? AND EXISTS
+      (SELECT 1 FROM json_each(metadata_json, '$.claimedHeldInputs') WHERE value=?)`)
+    .get(epoch, key, id);
+}
+
+// Call inside the same write transaction as the durable replacement.
+// Only a proven prior claim is a duplicate. A missing snapshot is an error.
+export function dbTryClaimRestartHeldInput({ epoch, key, id }: RestartClaim): boolean {
+  const db = getDb();
+  const claim = db.query(`
+    UPDATE daemon_restart_session_snapshots
+    SET metadata_json = json_insert(
+      json_insert(coalesce(metadata_json, '{}'), '$.claimedHeldInputs', json('[]')),
+      '$.claimedHeldInputs[#]', ?)
+    WHERE restart_epoch = ? AND session_key = ?
+      AND NOT EXISTS (SELECT 1 FROM json_each(metadata_json, '$.claimedHeldInputs') WHERE value = ?)
+  `);
+  if (claim.run(id, epoch, key, id).changes === 1) return true;
+  if (dbRestartHeldInputClaimed({ epoch, key, id })) return false;
+  throw new Error("Restart input no longer available");
+}
+
+export function dbClaimRestartHeldInputs(claims: readonly RestartClaim[]): void {
+  getDb()
+    .transaction(() => {
+      for (const claim of claims) {
+        if (!dbTryClaimRestartHeldInput(claim)) throw new Error("Restart input no longer available");
+      }
+    })
+    .immediate();
 }
 
 export function dbHasDaemonRestartResumeDelivery(restartEpoch: string, sessionKey: string): boolean {

@@ -337,12 +337,13 @@ export function dbClaimCloudTaskDispatch(
     installationId: string;
     organizationId: string | null;
   },
-  options: { newKey?: () => string; now?: number } = {},
+  options: { newKey?: () => string; now?: number; guard?: () => void } = {},
 ): CloudTaskDispatch {
   const database = db();
   const now = options.now ?? Date.now();
   const newKey = options.newKey ?? (() => `ravi-task:${input.taskId}:${randomUUID()}`);
   const claim = database.transaction(() => {
+    options.guard?.();
     const current = dbGetCloudTaskDispatch(input.taskId);
     if (current?.state === "pending") return current;
     if (current?.state === "started" && current.runId) {
@@ -412,4 +413,21 @@ export function dbListPendingCloudTaskDispatches(): CloudTaskDispatch[] {
     .prepare("SELECT * FROM cloud_agent_task_dispatches WHERE state = 'pending' ORDER BY created_at ASC")
     .all() as DispatchRow[];
   return rows.map(toDispatch);
+}
+
+/** A pending claim or an unacknowledged run means a cloud attempt owns the task. */
+export function dbHasCloudAttemptForTask(taskId: string): boolean {
+  const database = getDb();
+  const tables = database
+    .query(
+      "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('cloud_agent_task_dispatches','cloud_agent_task_runs')",
+    )
+    .all() as { name: string }[];
+  return tables.some(({ name }) =>
+    name === "cloud_agent_task_dispatches"
+      ? !!database.query("SELECT 1 FROM cloud_agent_task_dispatches WHERE task_id=? AND state='pending'").get(taskId)
+      : !!database
+          .query("SELECT 1 FROM cloud_agent_task_runs WHERE task_id=? AND state!='acknowledged' LIMIT 1")
+          .get(taskId),
+  );
 }

@@ -21,6 +21,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
+import { checkSavedProcesses } from "./distribution/saved-processes.js";
 import {
   buildPm2Env,
   clearedPm2ContextEnv,
@@ -34,6 +35,7 @@ import {
   buildDaemonPm2StartArgs,
   isDaemonRunArgv,
   maybeNeuterDaemonStdin,
+  PM2_CHANNELS_SHELL_COMMAND,
   PM2_INERT_STDIN_SHELL_COMMAND,
   PM2_KILL_TIMEOUT_MS,
 } from "./daemon-stdin.js";
@@ -274,6 +276,142 @@ describe("daemon stdin neuter", () => {
   });
 });
 
+describe("persisted GitHub release launchers", () => {
+  const flags = ["--no-install", "--no-env-file", "--config=/dev/null"];
+  const inherited = [
+    "BUN_OPTIONS",
+    "NODE_OPTIONS",
+    "NODE_PATH",
+    "BUN_CONFIG_PRELOAD",
+    "RAVI_REPO",
+    "RAVI_DAEMON_CMD",
+    "RAVI_CREDENTIALS_DB_PATH",
+    "RAVI_CONTEXT_KEY",
+    "RAVI_SESSION_KEY",
+    "RAVI_GATEWAY_URL",
+    "RAVI_INTERNAL_UPDATE_RUNTIME_REBIND",
+  ];
+
+  function registration(role: "daemon" | "channels") {
+    const state = realpathSync(stateDir);
+    const cwd = join(state, "distribution", "releases", "a".repeat(64), "package");
+    const bundle = join(cwd, "dist/bundle/index.js");
+    const bun = join(state, "r9-bun-recorder");
+    mkdirSync(join(cwd, "dist/bundle"), { recursive: true });
+    const recorder = [
+      "#!/bin/sh",
+      "if IFS= read -r line; then exit 73; fi",
+      ...inherited.map((key) => `if [ "\${${key}+x}" = x ]; then exit 74; fi`),
+      'printf "%s\\n" "$0" "$@" "$PWD" "$RAVI_STATE_DIR" "$RAVI_BUNDLE" "$RAVI_PM2_EXECUTABLE" "$BUN_CONFIG_INSTALL_AUTO"',
+    ];
+    writeFileSync(bun, `${recorder.join("\n")}\n`, { mode: 0o700, flag: "wx" });
+    const daemon = role === "daemon";
+    const start = daemon
+      ? buildDaemonPm2StartArgs({ bundlePath: bundle })
+      : buildChannelsPm2StartArgs({ bundlePath: bundle, bunPath: bun });
+    const option = (flag: string) => start[start.indexOf(flag) + 1]!;
+    const shell = /^-c '([^']+)'$/.exec(option("--interpreter-args"))![1]!;
+    const env = {
+      ...clearedPm2ContextEnv(),
+      RAVI_STATE_DIR: state,
+      RAVI_BUNDLE: bundle,
+      RAVI_DAEMON_CWD: cwd,
+      RAVI_PM2_EXECUTABLE: bun,
+      RAVI_REPO: "",
+    };
+    const item = {
+      ...env,
+      env,
+      name: option("--name"),
+      status: "online",
+      pm_cwd: option("--cwd"),
+      pm_exec_path: join(daemon ? cwd : state, start[1]!),
+      exec_interpreter: option("--interpreter"),
+      node_args: ["-c", shell],
+      args: start.slice(start.indexOf("--") + 1),
+    };
+    return { state, cwd, bundle, bun, item, shell, dump: join(state, "synthetic-dump.json") };
+  }
+
+  for (const role of ["daemon", "channels"] as const) {
+    it(`replays the saved ${role} shell against a recorder with inert stdin and offline Bun settings`, () => {
+      const { state, cwd, bundle, bun, item, shell, dump } = registration(role);
+      writeFileSync(dump, JSON.stringify([item]));
+      const [saved] = JSON.parse(readFileSync(dump, "utf8")) as [typeof item];
+      expect(saved.name).toBe(role === "daemon" ? "ravi" : "ravi-channels");
+      expect(saved.exec_interpreter).toBe("/bin/sh");
+      expect(saved.pm_exec_path).toBe(role === "daemon" ? bundle : bun);
+      expect(saved.args).toEqual(role === "daemon" ? ["daemon", "run"] : [bundle, "channels", "run"]);
+      expect(shell).not.toContain(state);
+      const dirty = Object.fromEntries(inherited.map((key) => [key, "old"]));
+      const result = spawnSync("/bin/sh", [...saved.node_args, saved.pm_exec_path, ...saved.args], {
+        env: { ...saved.env, ...dirty, BUN_CONFIG_INSTALL_AUTO: "auto" },
+        cwd: saved.pm_cwd,
+        input: "must not reach the service\n",
+        encoding: "utf8",
+        timeout: 3000,
+      });
+      expect(result.status).toBe(0);
+      expect(result.stdout.trimEnd().split("\n")).toEqual([
+        bun,
+        ...flags,
+        bundle,
+        role,
+        "run",
+        cwd,
+        state,
+        bundle,
+        bun,
+        "disable",
+      ]);
+    });
+
+    it(`checks both the live and saved ${role} launch independently`, () => {
+      const { state, bun, item, shell, dump } = registration(role);
+      function verify(saved: unknown, observed: unknown) {
+        const raw = [{ name: item.name, pm_id: 1, pid: 123, pm2_env: observed }];
+        const live = parsePm2Processes(JSON.stringify(raw));
+        writeFileSync(dump, JSON.stringify([saved]));
+        checkSavedProcesses(state, live, bun, dump);
+      }
+      verify(item, item);
+      const flat = { ...item, env: undefined };
+      verify(flat, flat);
+      const parsed = parsePm2Processes(
+        JSON.stringify([{ name: item.name, pm2_env: { ...item, marker: "fixture-only" } }]),
+      );
+      expect(JSON.stringify(parsed)).not.toContain("fixture-only");
+      expect(JSON.stringify(parsed)).not.toContain("--no-install");
+      const reject = (bad: unknown) => {
+        expect(() => verify(bad, item)).toThrow("did not persist");
+        expect(() => verify(item, bad)).toThrow("did not persist");
+        expect(() => verify(bad, bad)).toThrow("did not persist");
+      };
+      for (const flag of flags) reject({ ...item, node_args: ["-c", shell.replace(`${flag} `, "")] });
+      const prior = role === "daemon" ? PM2_INERT_STDIN_SHELL_COMMAND : PM2_CHANNELS_SHELL_COMMAND;
+      reject({ ...item, node_args: ["-c", prior] });
+      reject({ ...item, node_args: undefined });
+      reject({ ...item, args: [...item.args, "extra"] });
+      reject({ ...item, args: [...item.args, 0] });
+      reject({ ...item, pm_exec_path: "/other" });
+      reject({ ...item, exec_interpreter: "/other" });
+      reject({ ...item, env: null });
+      for (const key of [
+        "RAVI_STATE_DIR",
+        "RAVI_BUNDLE",
+        "RAVI_DAEMON_CWD",
+        "RAVI_PM2_EXECUTABLE",
+        "BUN_CONFIG_INSTALL_AUTO",
+        ...inherited,
+      ]) {
+        const value = key === "BUN_CONFIG_INSTALL_AUTO" ? "auto" : "/other";
+        reject({ ...item, [key]: value });
+        reject({ ...item, env: { ...item.env, [key]: value } });
+      }
+    });
+  }
+});
+
 describe("daemon PM2 inert-stdin launch", () => {
   it("uses a fixed shell command independently of package/state paths", () => {
     const args = buildDaemonPm2StartArgs({ bundlePath: "/opt/.bun/ravi 'package\"/dist/bundle/index.js" });
@@ -304,6 +442,7 @@ describe("daemon PM2 inert-stdin launch", () => {
     expect(PM2_KILL_TIMEOUT_MS).toBeGreaterThan(DAEMON_SHUTDOWN_GUARD_MS);
     const daemonArgs = buildDaemonPm2StartArgs({ bundlePath: join(stateDir, "dist", "bundle", "index.js") });
     const channelsArgs = buildChannelsPm2StartArgs({ bundlePath: join(stateDir, "dist", "bundle", "index.js") });
+    expect(channelsArgs[channelsArgs.indexOf("--interpreter-args") + 1]).toBe(`-c '${PM2_CHANNELS_SHELL_COMMAND}'`);
     for (const args of [daemonArgs, channelsArgs]) {
       const separator = args.indexOf("--");
       const flag = args.indexOf("--kill-timeout");

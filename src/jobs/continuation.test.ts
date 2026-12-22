@@ -1,5 +1,5 @@
 import "reflect-metadata";
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -9,7 +9,7 @@ import { buildRegistry } from "../cli/registry-snapshot.js";
 import { dispatchRemote } from "../cli/remote-gateway.js";
 import { createGatewayHandlerContext, handleGatewayRequest } from "../sdk/gateway/server.js";
 import { runWithContext } from "../cli/context.js";
-import { dbGetContext, type ContextRecord } from "../router/router-db.js";
+import { dbGetContext, getDb, type ContextRecord } from "../router/router-db.js";
 import { createRuntimeContext, resolveRuntimeContext } from "../runtime/context-registry.js";
 import { isRuntimeContextLive } from "../runtime/context-liveness.js";
 import {
@@ -212,6 +212,48 @@ describe("job continuation: a turn that ends with a running detached job", () =>
     expect(sweepJobContinuations({ isAlive: dead })).toBe(1);
     expect(dbGetContext(ctx.contextId)!.revokedAt).toBeGreaterThan(0);
     expect(releaseJobContinuation(ctx.contextId, { isAlive: dead })).toBe(false);
+  });
+
+  it("projects only live candidate IDs in creation order and revalidates the marker before releasing", () => {
+    const db = getDb();
+    const now = Date.now();
+    const mark = db.prepare(
+      "UPDATE contexts SET metadata_json = ?, created_at = ?, expires_at = ?, revoked_at = ? WHERE context_id = ?",
+    );
+    const held = '{"jobContinuation":{"jobIds":[]}}';
+    let created = 0;
+    function seed(metadata: string | null, expiry: number | null, revoked: number | null = null) {
+      const { contextId } = turnContext();
+      mark.run(metadata, ++created, expiry, revoked, contextId);
+      return contextId;
+    }
+    const first = seed(held, null);
+    const escaped = seed(String.raw`{"job\u0043ontinuation":{}}`, 0, 0);
+    const last = seed(held, now + 60_000);
+    const nested = seed('{"other":{"jobContinuation":{}}}', null);
+    const invalid = seed('{"jobContinuation":[]}', null);
+    const malformed = seed('{"jobContinuation":', null);
+    const expired = seed(held, now - 1);
+    const revoked = seed(held, null, now - 1);
+    const ordinary = seed('{"other":true}', null);
+    seed(null, null);
+
+    const prepare = spyOn(db, "prepare");
+    let sql: string;
+    try {
+      expect(sweepJobContinuations({ isAlive: dead })).toBe(3);
+      sql = prepare.mock.calls.find(([query]) => query.includes("FROM contexts"))![0];
+    } finally {
+      prepare.mockRestore();
+    }
+    for (const id of [first, escaped, last]) expect(dbGetContext(id)?.revokedAt).toBeGreaterThan(0);
+    for (const id of [nested, invalid, malformed, expired, ordinary])
+      expect(dbGetContext(id)?.revokedAt).toBeUndefined();
+    expect(dbGetContext(revoked)?.revokedAt).toBe(now - 1);
+
+    // Replay the selection at its original cutoff, before the sweep's revocations.
+    const ids = db.prepare(sql).all(now - 1, now - 1, '"jobContinuation"');
+    expect(ids).toEqual([malformed, invalid, nested, last, escaped, first].map((context_id) => ({ context_id })));
   });
 
   it("charges a refused poll only to its caller, independently of exit and delivery", async () => {

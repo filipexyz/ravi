@@ -17,9 +17,11 @@ import {
   claimRetainedStart,
   classifyRetainedStart,
   listRetainedStarts,
+  promptLane,
   resumeRetainedStarts,
 } from "./start-admission-resume.js";
 import type { RuntimeLaunchPrompt } from "./message-types.js";
+import { buildSessionRelayTurnOrigin } from "./turn-origin.js";
 
 const capacity: RuntimeStartCapacitySnapshot = {
   lane: "background",
@@ -140,6 +142,61 @@ describe("resumeRetainedStarts", () => {
     expect(h.runs.map((r) => r.sessionName)).toEqual(["cron", "dm"]);
     expect(statusOf(cron2.id)).toBe("open");
     expect(statusOf(person.id)).toBe("done");
+  });
+
+  it("admits a new request past 27 stash continuations and drains each deferred input once", async () => {
+    const source = { channel: "slack", accountId: "a", chatId: "c", actorType: "user" as const };
+    const names = Array.from({ length: 27 }, (_, i) => "saved-" + i);
+    const now = Date.now();
+    for (const [i, name] of names.entries()) {
+      const item = save(name, { prompt: name, source, _resumeStashedMessages: true });
+      backdate(item.id, now - 1000 + i);
+    }
+    save("new", { prompt: "human", source });
+    const admitted: string[] = [];
+    let busy = true;
+    const h = harness(async (name) => {
+      if (busy && name !== "new") throw new RuntimeStartCapacityError(capacity);
+      admitted.push(name);
+    });
+    await resumeRetainedStarts(h.deps);
+    expect(h.runs.map((r) => r.sessionName)).toEqual([names[0], "new"]);
+    expect(admitted).toEqual(["new"]);
+    busy = false;
+    await resumeRetainedStarts(h.deps);
+    expect(await resumeRetainedStarts(h.deps)).toEqual([]);
+    expect(admitted).toEqual(["new", ...names]);
+  });
+
+  it("a background refusal does not hide a retained voice turn that the interactive reserve can still admit", async () => {
+    const cron = save("cron", {
+      prompt: "[Cron: x] rotina",
+      _cron: true,
+      _jobId: "c1",
+    } as unknown as RuntimeLaunchPrompt);
+    backdate(cron.id, Date.now() - 3_000);
+    const voice = save("ravi-voice", {
+      prompt: "[voice surface] This turn came from a voice call.",
+      _interactiveWait: true,
+      _turnOrigin: buildSessionRelayTurnOrigin("send", { contextId: "ctx_device" }),
+    } as unknown as RuntimeLaunchPrompt);
+    const h = harness(async (sessionName) => {
+      if (sessionName === "cron") throw new RuntimeStartCapacityError(capacity);
+    });
+    const decisions = await resumeRetainedStarts(h.deps);
+    expect(decisions.map((d) => d.outcome)).toEqual(["deferred", "resumed"]);
+    expect(h.runs.map((r) => r.sessionName)).toEqual(["cron", "ravi-voice"]);
+    expect(statusOf(voice.id)).toBe("done");
+  });
+
+  it("a waiting turn's pass lane is the one admission gives it, and nothing else's", () => {
+    const relay = buildSessionRelayTurnOrigin("send", { contextId: "ctx_device" });
+    const waiting: RuntimeLaunchPrompt = { prompt: "v", _interactiveWait: true, _turnOrigin: relay };
+    expect(promptLane(waiting)).toBe("interactive");
+    expect(promptLane({ ...waiting, _resumeStashedMessages: true })).toBe("background");
+    expect(promptLane({ ...waiting, _interactiveWait: undefined })).toBe("background");
+    const ask = { ...waiting, _turnOrigin: buildSessionRelayTurnOrigin("ask", { contextId: "ctx_device" }) };
+    expect(promptLane(ask)).toBe("background");
   });
 
   it("reads only saved refusals oldest first, however many other system items exist", async () => {

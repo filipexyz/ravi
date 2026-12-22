@@ -24,6 +24,7 @@ import {
   DAEMON_PM2_INTERPRETER,
   PM2_PROCESS_NAME,
   type Pm2Process,
+  releasePm2Shell,
 } from "./pm2.js";
 
 const STDIN_FD = 0;
@@ -115,6 +116,7 @@ export function daemonPm2Cwd(bundlePath: string): string {
 
 export function buildDaemonPm2StartArgs(input: { bundlePath: string }): string[] {
   const cwd = daemonPm2Cwd(input.bundlePath);
+  const shell = releasePm2Shell(PM2_PROCESS_NAME, cwd) ?? PM2_INERT_STDIN_SHELL_COMMAND;
   return [
     "start",
     // PM2 rewrites absolute script paths containing spaces into bash commands.
@@ -126,7 +128,7 @@ export function buildDaemonPm2StartArgs(input: { bundlePath: string }): string[]
     "--interpreter",
     DAEMON_PM2_INTERPRETER,
     "--interpreter-args",
-    `-c '${PM2_INERT_STDIN_SHELL_COMMAND}'`,
+    `-c '${shell}'`,
     "--kill-timeout",
     String(PM2_KILL_TIMEOUT_MS),
     "--",
@@ -148,7 +150,8 @@ export function buildChannelsPm2StartArgs(input: {
   bunPath?: string;
   processes?: readonly Pick<Pm2Process, "name" | "namespace">[];
 }): string[] {
-  const cwd = resolve(dirname(input.bundlePath), "../..");
+  const cwd = daemonPm2Cwd(input.bundlePath);
+  const shell = releasePm2Shell(CHANNELS_PM2_PROCESS_NAME, cwd) ?? PM2_CHANNELS_SHELL_COMMAND;
   const executable = realpathSync(input.bunPath ?? process.execPath);
   const script = basename(executable);
   if (script === "all" || !/^[A-Za-z_][A-Za-z0-9_.-]*$/.test(script)) {
@@ -173,7 +176,7 @@ export function buildChannelsPm2StartArgs(input: {
     "--interpreter",
     "/bin/sh",
     "--interpreter-args",
-    `-c '${PM2_CHANNELS_SHELL_COMMAND}'`,
+    `-c '${shell}'`,
     "--kill-timeout",
     String(PM2_KILL_TIMEOUT_MS),
     "--",

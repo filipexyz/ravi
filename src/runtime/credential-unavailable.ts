@@ -33,6 +33,8 @@ export interface RuntimeCredentialOutage {
   since?: number;
   /** Earliest time a rejected credential's usage window or cooldown ends. */
   nextRecheckAt?: number;
+  /** Only provider evidence, never a synthetic recheck. */
+  providerResetAt?: number;
 }
 
 export interface RejectedRuntimeCredential {
@@ -50,7 +52,7 @@ export interface RuntimeCredentialHealthView {
 /** The selection fields needed to ask the pool again later for the same request. */
 export type RuntimeCredentialWaitSelection = Pick<
   RuntimeCredentialSelectionRequest,
-  "runtimeProvider" | "upstreamProvider" | "model" | "agentId" | "taskProfile"
+  "runtimeProvider" | "upstreamProvider" | "model" | "agentId" | "taskProfile" | "recoveringQuota"
 >;
 
 const TIME_BOUND_KINDS = new Set<RuntimeCredentialOutageKind>(["usage_limit", "cooldown"]);
@@ -136,10 +138,11 @@ export const OUTAGE_REASON: Record<RuntimeCredentialOutageKind, PersonFailureRea
 
 /** Chat text: the kind of outage and, when the pool knows it, when a credential frees up. Never a label. */
 export function formatRuntimeCredentialOutageMessage(outage: RuntimeCredentialOutage, now: number): string {
+  const retryAt = "providerResetAt" in outage ? outage.providerResetAt : outage.nextRecheckAt;
   return personFailureSentence(
     {
       reason: OUTAGE_REASON[outage.kind],
-      ...(outage.nextRecheckAt !== undefined ? { retryAt: outage.nextRecheckAt } : {}),
+      ...(retryAt !== undefined ? { retryAt } : {}),
     },
     now,
   );
@@ -152,6 +155,9 @@ export function formatRuntimeCredentialWaitNotice(
   now = Date.now(),
 ): string {
   const wait = personCredentialWaitNotice(ttlMs);
+  // A quota episode has its own provider clock. A synthetic recheck does
+  // not promise the account will actually be available at that time.
+  if ("providerResetAt" in outage) outage = { ...outage, nextRecheckAt: outage.providerResetAt };
   const reason = OUTAGE_REASON[outage.kind];
   const detail =
     reason === "usage_limit" && !outage.nextRecheckAt

@@ -358,6 +358,20 @@ describe("agent text per command", () => {
     expect(text).not.toContain("não entrega de novo");
   });
 
+  it("pr publish: a stale PR description is said in the agent text, a current one adds nothing", () => {
+    const stale = { ...prPublish, pr: { ...prPublish.pr, reused: true, bodyHead: "stale" as const } };
+    const text = renderAgentSuccessText("pr publish", JSON.stringify(stale), { expectSha: sha })!;
+    expect(text).toContain("o corpo da PR ainda cita um head anterior");
+    for (const bodyHead of ["current", "unmarked", undefined] as const) {
+      const other = renderAgentSuccessText(
+        "pr publish",
+        JSON.stringify({ ...prPublish, pr: { ...prPublish.pr, bodyHead } }),
+        { expectSha: sha },
+      )!;
+      expect(other).not.toContain("o corpo da PR");
+    }
+  });
+
   it("a partial pr publish answer confirms nothing and keeps the JSON (B5)", () => {
     const partial = { pr: { url: "https://github.com/filipexyz/ravi/pull/9" }, localSha: sha, follow: {}, checks: {} };
     const text = renderAgentSuccessText("pr publish", JSON.stringify(partial))!;

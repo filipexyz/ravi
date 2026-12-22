@@ -2,6 +2,9 @@ import { describe, expect, it } from "bun:test";
 import { buildReviewerBrief, REVIEWER_ROLE_ANCHOR } from "../../handoffs/review-dispatch.js";
 import type { DecisionOwnerType } from "../../decisions/types.js";
 import { validateSlackBlockKitMessage } from "./block-kit.js";
+import { cloudRunCardBrief, cloudRunCardState } from "../../cloud-agents/chat-copy.js";
+import type { SessionQueueState } from "../../runtime/session-queue-state.js";
+import { threadCardActivity } from "../../threads/card-activity.js";
 import {
   buildSlackThreadCard,
   parseSlackDecisionAnswerValue,
@@ -87,7 +90,7 @@ describe("Slack thread card", () => {
     expect(texts.body?.length).toBeLessThanOrEqual(200);
     expect(texts.body).toStartWith("O Luis pediu: estuda como funciona o *ravi knowledge*.");
     expect(texts.body).not.toContain("close-thread");
-    expect(texts.subtext).toBe(":large_green_circle: *Em andamento*  ·  instruções completas na thread");
+    expect(texts.subtext).toBe(":white_circle: *Aberta*  ·  instruções completas na thread");
     expect(card.fullBrief).toContain("close-thread --return");
     expect(card.fullBrief).toStartWith("**Instruções completas**\n\nEstudo do Ravi Knowledge para o Luis.");
   });
@@ -98,7 +101,7 @@ describe("Slack thread card", () => {
     const texts = cardTexts(card.blocks);
 
     expect(card.fallbackBlocks.map((block) => block.type)).toEqual(["header", "section", "section", "context"]);
-    expect(fallbackTexts(card.fallbackBlocks)).toEqual([card.text, texts.subtitle, texts.body, texts.subtext]);
+    expect(fallbackTexts(card.fallbackBlocks)).toEqual([texts.title, texts.subtitle, texts.body, texts.subtext]);
   });
 
   it("keeps a short brief whole in the card, with nothing posted in the thread", () => {
@@ -107,7 +110,7 @@ describe("Slack thread card", () => {
     expect(cardTexts(card.blocks)).toEqual({
       title: "Revisar a PR 690",
       body: "Só o prompt.",
-      subtext: ":large_green_circle: *Em andamento*",
+      subtext: ":white_circle: *Aberta*",
     });
     expect(card.fullBrief).toBeUndefined();
   });
@@ -134,7 +137,7 @@ describe("Slack thread card", () => {
 
     expect(cardTexts(card.blocks)).toEqual({
       title: "Investigar &amp; &lt;ver&gt;",
-      subtext: ":large_green_circle: *Em andamento*  ·  pedido por Ana &lt;ops&gt; &amp; Co",
+      subtext: ":white_circle: *Aberta*  ·  pedido por Ana &lt;ops&gt; &amp; Co",
     });
   });
 
@@ -145,7 +148,7 @@ describe("Slack thread card", () => {
     expect(cardTexts(open.blocks)).toEqual({
       title: "Investigar",
       subtitle: "*Progresso:* Metade feita",
-      subtext: ":large_green_circle: *Em andamento*",
+      subtext: ":white_circle: *Aberta*",
     });
     expect(cardTexts(reopened.blocks)).toEqual({
       title: "Investigar",
@@ -355,5 +358,254 @@ describe("splitSlackThreadBrief with a reviewer brief", () => {
     // The title is how cards, thread lists and stall notices tell one review from another.
     expect(title).toBe("Revisão independente: filipexyz/ravi #1209 @ 3e25931");
     expect(body?.startsWith(REVIEWER_ROLE_ANCHOR)).toBe(true);
+  });
+});
+
+describe("thread activity", () => {
+  it("exposes the same status in accessible text and both renderings", () => {
+    for (const [activity, label] of [
+      [{ kind: "starting" }, "Aguardando início"],
+      [{ kind: "unknown" }, "Estado indisponível"],
+      [{ kind: "queued", position: 4 }, "Na fila · 4º"],
+      [{ kind: "queued" }, "Na fila"],
+      [{ kind: "running", behind: 2 }, "Em andamento · 2 mensagens pendentes"],
+      [{ kind: "credential" }, "Aguardando credencial"],
+      [{ kind: "failed" }, "Falha na execução"],
+      [{ kind: "idle" }, "Turno concluído"],
+    ] as const) {
+      const card = buildSlackThreadCard(LONG_BRIEF, {
+        status: "open",
+        activity,
+        runtime: "worker",
+        note: "Etapa confirmada",
+      });
+      validateSlackBlockKitMessage(card);
+      validateSlackBlockKitMessage({ text: card.text, blocks: card.fallbackBlocks });
+      const fields = cardTexts(card.blocks);
+      expect(fields.subtitle).toContain(label);
+      expect(card.text).toContain(label);
+      expect(fields.body).toContain("Etapa confirmada");
+      expect(fields.subtext).not.toContain("Etapa confirmada");
+      expect(fallbackTexts(card.fallbackBlocks)).toContain(fields.subtitle!);
+      if (activity.kind !== "running") expect(card.text).not.toContain("Em andamento");
+    }
+  });
+});
+
+describe("thread card activity (core projection)", () => {
+  const queue = (overrides: Partial<SessionQueueState> = {}, requests: Partial<SessionQueueState["requests"]> = {}) =>
+    ({
+      sessionName: "child",
+      state: "idle",
+      reason: null,
+      since: null,
+      activity: "idle",
+      activityDetail: null,
+      toolName: null,
+      activitySince: null,
+      activityUnknownReason: null,
+      waiting: null,
+      ...overrides,
+      requests: { saved: null, pendingStart: null, noCredential: null, behindOwnTurn: null, ...requests },
+    }) as SessionQueueState;
+  const saved = (overrides: Record<string, unknown> = {}) => ({
+    count: 1,
+    eligible: 1,
+    claimed: 0,
+    closing: 0,
+    lane: "background" as const,
+    oldestSince: 1,
+    eligibleSince: 1,
+    position: 3,
+    ahead: 2,
+    ...overrides,
+  });
+  const base = { completeOrder: true, initial: true, turn: null, attention: false };
+  const running = { startedAt: 10, completedAt: null, status: "running", requested: true };
+
+  it.each([
+    ["ranked initial request", base, queue({}, { saved: saved() }), { kind: "queued", position: 3 }],
+    [
+      "after a reopen a retained item has no place",
+      { ...base, initial: false },
+      queue({}, { saved: saved() }),
+      { kind: "queued" },
+    ],
+    ["incomplete order", { ...base, completeOrder: false }, queue({}, { saved: saved() }), { kind: "queued" }],
+    ["two retained requests", base, queue({}, { saved: saved({ count: 2 }) }), { kind: "queued" }],
+    ["unknown lane", base, queue({}, { saved: saved({ lane: null }) }), { kind: "queued" }],
+    [
+      "in-memory pending start",
+      base,
+      queue({}, { pendingStart: { lane: "background", since: 1 } }),
+      { kind: "queued" },
+    ],
+    [
+      "credential hold",
+      base,
+      queue({}, { noCredential: { since: 1, provider: null, model: null } }),
+      { kind: "credential" },
+    ],
+    ["reserved slot, no turn", base, queue({ activity: "running", activityDetail: "starting" }), { kind: "starting" }],
+    [
+      "turn without its adapter.request",
+      { ...base, turn: { ...running, requested: false } },
+      queue({ activity: "running", activityDetail: "turn" }),
+      { kind: "starting" },
+    ],
+    [
+      "verified pickup with held messages",
+      { ...base, turn: running },
+      queue({ activity: "running", activityDetail: "tool" }, { behindOwnTurn: { count: 2, since: 1 } }),
+      { kind: "running", behind: 2 },
+    ],
+    [
+      "running turn that needs attention",
+      { ...base, turn: running, attention: true },
+      queue({ activity: "running", activityDetail: "turn" }),
+      { kind: "attention" },
+    ],
+    [
+      "finished turn",
+      { ...base, turn: { ...running, completedAt: 20, status: "complete" } },
+      queue(),
+      { kind: "idle" },
+    ],
+    ["failed turn", { ...base, turn: { ...running, completedAt: 20, status: "failed" } }, queue(), { kind: "failed" }],
+    [
+      "interrupted turn",
+      { ...base, turn: { ...running, completedAt: 20, status: "interrupted" } },
+      queue(),
+      { kind: "interrupted" },
+    ],
+    ["no live data", base, queue({ activity: "unknown" }), { kind: "unknown" }],
+    // Review B9 (2026-12-14): a supplement saved before the bootstrap turn finished is still owed.
+    [
+      "retained supplement saved before the last turn finished",
+      { ...base, turn: { ...running, completedAt: 20, status: "complete" } },
+      queue({}, { saved: saved({ eligibleSince: 5, oldestSince: 5 }) }),
+      { kind: "queued" },
+    ],
+    // Review B10: without live data the previous turn's ending is never shown in place of the real state.
+    [
+      "no live data after a finished turn",
+      { ...base, turn: { ...running, completedAt: 20, status: "complete" } },
+      queue({ activity: "unknown" }),
+      { kind: "unknown" },
+    ],
+    [
+      "no live data after a failed turn",
+      { ...base, turn: { ...running, completedAt: 20, status: "failed" } },
+      queue({ activity: "unknown" }),
+      { kind: "unknown" },
+    ],
+    // Review B11: an open turn without live data stays unknown even with an eligible supplement.
+    [
+      "open turn without live data and an eligible supplement",
+      { ...base, turn: running },
+      queue({ activity: "unknown" }, { saved: saved({ eligibleSince: 5 }) }),
+      { kind: "unknown" },
+    ],
+    // Review B12: without live data the local retained list alone never shows "Na fila" (it would hide a hold).
+    [
+      "no live data with an eligible retained item and no turn",
+      base,
+      queue({ activity: "unknown" }, { saved: saved({ count: 2 }) }),
+      { kind: "unknown" },
+    ],
+    [
+      "no live data with an eligible retained item after a finished turn",
+      { ...base, turn: { ...running, completedAt: 20, status: "complete" } },
+      queue({ activity: "unknown" }, { saved: saved({ eligibleSince: 5 }) }),
+      { kind: "unknown" },
+    ],
+    [
+      "credential hold after a finished turn",
+      { ...base, turn: { ...running, completedAt: 20, status: "complete" } },
+      queue({}, { noCredential: { since: 30, provider: null, model: null } }),
+      { kind: "credential" },
+    ],
+  ] as const)("%s", (_name, observation, state, expected) => {
+    expect(threadCardActivity({ ...observation, queue: state } as Parameters<typeof threadCardActivity>[0])).toEqual(
+      expected as unknown as ReturnType<typeof threadCardActivity>,
+    );
+  });
+
+  /**
+   * Round 13 B1: losing and getting back the live read, with nothing else changing, never yields a concrete phase.
+   * Every combination of turn health (attention or normal), retained item (eligible or absent) and turn (none,
+   * open, finished, failed) projects its live phase on a live read and "unknown" without one, whatever the health.
+   */
+  describe("live read lost or present, across health, retained item and turn (round 13 B1)", () => {
+    const turns = {
+      none: null,
+      open: running,
+      finished: { ...running, completedAt: 20, status: "complete" },
+      failed: { ...running, completedAt: 20, status: "failed" },
+    } as const;
+    const live = (turn: keyof typeof turns) =>
+      turn === "open" ? { activity: "running", activityDetail: "turn" } : { activity: "idle" };
+    // The live phase, by the documented precedence: a running turn, then the queue, then the turn's ending/health.
+    const expectedLive = (turn: keyof typeof turns, attention: boolean, eligible: boolean): string => {
+      if (turn === "open") return attention ? "attention" : "running";
+      if (eligible) return "queued";
+      if (turn === "failed") return "failed";
+      if (attention) return "attention";
+      return turn === "finished" ? "idle" : "starting";
+    };
+    const cases = (Object.keys(turns) as (keyof typeof turns)[]).flatMap((turn) =>
+      [false, true].flatMap((attention) =>
+        [false, true].map(
+          (eligible) =>
+            [
+              `${turn} turn, ${attention ? "attention" : "normal"}, ${eligible ? "eligible item" : "no item"}`,
+              turn,
+              attention,
+              eligible,
+            ] as const,
+        ),
+      ),
+    );
+    it.each(cases)("%s", (_name, turn, attention, eligible) => {
+      const requests = eligible ? { saved: saved({ count: 2 }) } : {};
+      const observe = (overrides: Record<string, unknown>): string =>
+        threadCardActivity({
+          ...base,
+          turn: turns[turn],
+          attention,
+          queue: queue(overrides, requests),
+        } as Parameters<typeof threadCardActivity>[0]).kind;
+      expect(observe(live(turn))).toBe(expectedLive(turn, attention, eligible));
+      // Mutant: deciding "attention" (or "Na fila", or the ending) without live data flaps with the live phase.
+      expect(observe({ activity: "unknown" })).toBe("unknown");
+    });
+  });
+
+  it("keeps a subtext when nobody is named and no runtime is set", () => {
+    const card = buildSlackThreadCard("Investigar", { status: "open", activity: { kind: "starting" } });
+    validateSlackBlockKitMessage(card);
+    expect(cardTexts(card.blocks).subtext).toBe("Thread do Ravi");
+  });
+
+  it("keeps a running cloud run green and a bare open thread neutral", () => {
+    const run = buildSlackThreadCard(
+      cloudRunCardBrief({ agentName: "agente", prompt: "faz" }),
+      cloudRunCardState({ runId: "r1", agentName: "agente", prompt: "faz", status: "running", personName: null }),
+    );
+    expect(cardTexts(run.blocks).subtext).toStartWith(":large_green_circle: *Em andamento*");
+    const approval = buildSlackThreadCard(
+      cloudRunCardBrief({ agentName: "agente", prompt: "faz" }),
+      cloudRunCardState({
+        runId: "r1",
+        agentName: "agente",
+        prompt: "faz",
+        status: "waiting_approval",
+        personName: null,
+      }),
+    );
+    expect(cardTexts(approval.blocks).subtext).toStartWith(":white_circle: *Aberta*");
+    expect(cardTexts(buildSlackThreadCard("Investigar", { status: "open" }).blocks).subtext).toBe(
+      ":white_circle: *Aberta*",
+    );
   });
 });

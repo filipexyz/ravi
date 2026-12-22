@@ -321,12 +321,59 @@ ravi sessions thread-configure <thread> [--provider <provider|clear>] [--model <
 
 ## Root Card
 
-The root of a programmatic thread is one Slack `card` block, not the initial
-message as plain text: the first line is the title, the latest progress or
-result the subtitle, a summary of the rest of at most 200 characters the body,
-and a status line (status, who asked, when it changed, whether the brief was
-cut) the subtext. When Slack rejects the `card` block (`invalid_blocks`), the
-same content is sent once more as classic blocks (header, sections, context).
+A programmatic root MUST start neutral (Aguardando início). Opening a thread
+or reserving capacity does not prove execution. Show the title, the activity
+subtitle, a short brief, then the requester and runtime.
+Classic blocks and the accessible message text MUST agree with the visible state.
+
+Use the core session queue projection and the current child binding. On a live read, show
+Na fila for a pending start or eligible saved refusal, even one saved before the
+last turn finished: eligibility is the resume's, never the clock's. A place MUST refer only
+to a single initial request in a complete, unambiguous retained lane pass.
+Never infer a place from creation time, predict an ETA or estimate a percentage.
+Em andamento requires a live executing session and an unfinished physical turn
+with its own adapter.request. Held messages are a separate count. A finished
+turn is distinct from a closed thread. Declared waits, private decisions,
+credential holds, interruption, failure and missing live data MUST remain distinct.
+
+A runtime notification invalidates the view. It MUST NOT supply state directly.
+Re-read on notifications and periodically in bounded batches: the gateway
+refreshes a root after its `thread.create` delivery, on a start, terminal,
+interruption, queued status or `dispatch.queued` of its session, and sweeps all
+roots on each reconciliation tick, inside its work drain. The root changes
+only on a phase transition (queued, starting, running, waiting, finished turn,
+failure, closed). Changes inside a phase (held-message count, a place gained,
+moved or lost, including by an order read that times out and comes back) are
+coalesced to at most one rewrite per thread every 5 minutes
+(`THREAD_CARD_COALESCE_MS`). Without live data the card never derives a concrete phase:
+the running turn, a held credential and a new start are invisible, so the
+local retained list and the stored turns alone show neither Na fila (over an
+open turn or over a credential hold) nor the previous turn's ending. A read
+without live data projects unknown, whatever the turn health.
+Losing live data, or getting it back, is not a
+transition between activity phases and waits for the same window; a wait,
+decision, reopen or close is always a transition. A thread that was closed and reopened
+never shows a place: its retained item may be a follow-up, not the bootstrap.
+After a reopen the turn is looked up from the reopen instant, which only a
+reopen moves; a message or a parent return during the turn does not hide it.
+The wait rule is the only writer of a wait; the activity refresh re-reads the
+wait at the claim and leaves a waiting root alone. Persist a revision per
+managed root with the projection it shows, verify it before chat.update,
+serialize edits for that root, honor Retry-After durably per account (a
+restarted runner waits for the same deadline) and re-claim an unconfirmed
+revision with backoff, giving up after 8 claims of it (a redelivered edit job
+is not a claim); an enqueue the outbound refuses keeps that backoff. A wait
+card is claimed by the wait rule without that cap, and the sweep never selects
+or postpones it. The wait rule tries it again only when it was not shown (the
+outbound refused the enqueue or the claim failed); an accepted edit Slack never
+confirms is not re-sent until the wait changes (known gap, follow-up). Due roots come first in a sweep,
+and one skipped on a stale snapshot yields its slot for a minute; a sweep
+postpones only the revision it selected, never one claimed meanwhile. A close card
+is never sent once its thread reopened. This retry does not cover a waiting root: the activity refresh
+leaves it to the wait rule. Only a successful update confirms the revision. The close owes its card in the transaction that closes the thread, so
+a crash before the first edit still shows the close; a retry re-renders the
+recorded projection, never another flow's note. No edit creates another thread
+reply. When Slack rejects the card block, retry with classic blocks.
 
 Who asked is the contact who wrote the turn running `create-thread`, from the
 daemon's record of the turn; the operator's own turns (and the terminal) fall
@@ -334,8 +381,9 @@ back to the `permission-owner` contact; agents, routines and unknown turns
 name no one.
 
 When the summary leaves part of the message out, the whole message is posted
-as the first reply inside the thread. `report` (latest progress),
-`close-thread` (closed, with the `--return` result) and a `thread-send` that
+as the first reply inside the thread. Progress (operations done, report
+receipts) stays inside the thread and never rewrites the root; report bodies,
+tool payloads and credentials MUST stay off the shared root. `close-thread` (closed, with the `--return` result) and a `thread-send` that
 reopens the thread update the card in place. The card shows only text that
 passed the outbound Knowledge guard, plus who asked. A thread a person started
 keeps their message as root; Ravi never edits it.
@@ -352,10 +400,12 @@ keeps their message as root; Ravi never edits it.
 - Programmatic creation posts exactly one Slack root and starts exactly one
   child turn.
 - The programmatic root is a status card; it is rewritten only when its visible
-  state changes (status, wait kind and ref, open decisions, pending answer,
-  closing result, runtime: `src/threads/card-state.ts`). A progress report alone
-  MUST NOT rewrite it: every edit is a post in the person's DM that clears the
-  native activity indicator (2026-12-04: one card edited 161 times in a morning).
+  phase changes (`src/threads/card-state.ts`, `src/channels/slack/thread-card-store.ts`).
+  A progress report or a finished operation alone MUST NOT rewrite it: every edit
+  is a post in the person's DM that clears the native activity indicator
+  (2026-12-04: one card edited 161 times in a morning). A duplicate visible
+  projection MUST NOT edit the root. Late retries MUST NOT replace a newer
+  revision, including after a restart.
 - The selected model is visible on the child session before the child turn.
 - Internal close is durable and an optional parent return is delivered once.
 
@@ -386,7 +436,7 @@ The existing thread reconciler also drains decision effects. Exact origin bindin
 - `owner_lost` requires a running `runtime_turn_attempts` row whose lease expired, or whose `runtime_boot_epochs` owner is absent, inactive or expired. No lease evidence means no claim of owner loss. The loss counts only after `THREAD_OWNER_LOST_GRACE_MS` (5 min) from the earlier of the attempt lease expiry and the owner's stop, and, for an attempt of an earlier boot, from the current boot's start: restart recovery claims and resumes such turns inside that window. An attempt whose restart recovery was applied is `interrupted`, never `owner_lost`; a claim still `claimed` past the window (the recovering boot died) or completed as `action_failed` hands the turn to nobody and is `owner_lost`. Inside the window the turn is judged like any other (`running` or `no_signal`).
 - With `completed_at`, interrupted/aborted turns become `interrupted`, except a turn the PROVIDER ended (any abort other than a stop by a person or the parent) that produced no `assistant.message` AFTER the runtime gave up restarting it, which is recorded as a `dispatch.restart_suppressed` event of the same session at or after the turn started (`getThreadRecoveryExhausted`): it becomes `attention/failed` and the parent receives one notice naming the cause the runtime recorded, how many restarts it tried and `ravi sessions trace <child> --explain`. Before that event the runtime still restarts the provider (twice for `runtime_event_loop_closed`), so the turn stays quiet `interrupted`: a notice then would claim a recovery had stopped when it had not. The notice is told once per thread and cause: while a notice for the same recorded cause was created for the same thread less than an hour ago (`THREAD_NOTICE_CAUSE_DEDUPE_MS`), a later failed turn with that cause is marked noticed without a second notice; a different cause, or the same cause after the window, is told again. The text is built from the turn health judged (by id), never from the latest turn. Only a reason known to be the PROVIDER ending the turn with nothing to recover it (an allowlist, `RUNTIME_UNRECOVERED_ABORT_REASONS`, today `provider_interrupted`: the provider closed the stream and no abort of ours was in flight; `classifyAbortRecovery` in `src/runtime/recovery-classification.ts`, the module the dispatcher also reads for its restart table) becomes `attention/failed` once `THREAD_UNRECOVERED_ABORT_GRACE_MS` (90 s) passed after it ended with no newer turn (the judged turn is always the latest, so any restart or stashed prompt supersedes it); the notice names the recorded abort reason (an identifier only, anything else is `unknown`), says it is retryable, whether any tool had started (`mayHaveRun`: only `tool.start` counts, so `não` means no tool was started, not that nothing ran) and the `requestId`. An UNKNOWN reason (not in any table) and a missing reason stay quiet, the same as a reason the runtime restarts: a false failure notice to a parent is worse than a late one. A deferred abort (`<reason>_deferred`) is read by its base reason. A stop on purpose or by policy (`user_interrupt`, `runtime_aborted`, `explicit_abort*`, `shutdown_all`, `provider_change`, `nats_abort_request`, `task_terminal_release`, `task_blocked_release`, `task_terminal_no_serving_task`, `goal_activation_reload`, `model_change_restart`, `crash_recovery_ownership_lost`, `deferred_abort`, `channel_runtime_interrupt`, `cli_session_reset`, `cli_session_delete`, `cli_session_prune_inactive`, `cli_agent_session_reset`, `slash_reset`, `voice_cancel_turn`, `automation_child_run_closed`, `ephemeral_session_expired`, `turn_authority_reduced`, `turn_actor_no_longer_eligible`) and a provider abort after the child already spoke stay quiet `interrupted`. Failures/timeouts become `attention/failed`. A complete turn is `idle` for terminal `output_state=final|silent` or a canonical-turn-correlated final response/delivery. Otherwise, after a 60-second delivery grace, it is `attention/no_reply`.
 - A correlated final response/delivery MAY contain only media. Positive media count MUST NOT replace the final-answer, non-error and completed-turn requirements; commentary, failed delivery and unfinished work remain non-final.
-- Persist one notification receipt per physical turn, claim publication atomically, and use a stable transport message id. Repeated ticks, restart, or a reason change on the same turn MUST NOT produce another successful parent notice. Failed publication retries that same id. Recheck close/new-turn before publishing through the existing `session.return` path.
+- Persist one notification receipt per physical turn, claim publication atomically, and use a stable transport message id. Repeated ticks, restart, or a reason change on the same turn MUST NOT produce another successful parent notice. Failed publication retries that same id. For a held quota turn, acknowledge the episode only after successful publication of a frozen notice carrying that episode. An earlier frozen no-signal notice stays unchanged and cannot acknowledge a later hold. In that case the same physical turn cannot send the reset time separately. A later held turn in the episode remains eligible. Recheck close/new-turn before publishing through the existing `session.return` path.
 - The thread shows its own outcome (Luis, 04/12: "quando falhou, não apareceu a thread como falha"). When an attention notice for `failed`, `owner_lost` or `no_reply` is published to the parent, the same claim also hands ONE outbound text job to the thread itself (channel, account, chat and `threadId` of the thread; `actorType: system`, presence suppressed). The text is built in core (`src/threads/outcome.ts`, no channel import) from the recorded outcome only: the cause as a plain Portuguese sentence (a known table; a deferred abort is read by its base; unknown causes get a generic sentence), the restarts the runtime tried when it recorded them, whether a tool had started (`Parte do trabalho pode ter rodado` vs `Nenhuma ferramenta chegou a iniciar.`: only `tool.start` is counted, so the text never claims nothing ran), how to retry (reply in the thread) and the cause code when it is a short identifier. It carries no requestId, trace command, credential, account or raw error: those stay in the parent notice. `no_signal` posts nothing in the thread: 15 minutes without a sign does not prove the turn died. The job is keyed by lifecycle request and physical turn (`slack-thread-outcome:<requestId>:<turnId>`) and goes through the durable outbound outbox, so a repeated reconciler pass (the parent notice is offered again until admitted) publishes it once. The message is PER TURN: the per-cause dedupe (`THREAD_NOTICE_CAUSE_DEDUPE_MS`) silences only the repeated PARENT notice, never the thread, because the person looking at the thread must see every turn that died. The thread job is handed off BEFORE the claim is finished: a hand-off failure fails the claim (five-minute retry delay) and the next pass retries both, the parent notice frozen under its message id and the thread job under its turn key, so neither is sent twice. The cause is passed through the same identifier filter at its origin (`safeAbortReasonForNotice`) before it reaches the parent text, the lifecycle payload or the thread text. The Slack adapter only delivers the generic job; another channel adapter delivers the same job the same way.
 - A failed attention publication (transport or admission) MUST persist a five-minute retry delay for that physical turn. Ticks and restarts during the delay MUST continue observing health without retrying publication. A reason change on the same turn MUST retain the delay; a new physical turn or successful publication MUST clear it. Stale claim completion MUST NOT delay or acknowledge a replacement claim. Such a failure MUST leave attention visible and MUST NOT create a successful notification receipt. This failure delay does not replace the existing 30-second reconciliation of successfully published but still-pending admissions.
 - Unavailable historical authority is not a transient failure: the turn is over and its evidence does not come back (usually its `adapter.request` was pruned by the `session_events` retention). The resolver MUST throw `THREAD_ATTENTION_AUTHORITY_UNAVAILABLE` (`retryable: false`) naming the gap (`session_missing`, `request_missing`, `request_ambiguous`, `request_other_session`, `caller_missing`, `caller_mismatch`), the cause and the next step (the exact `ravi sessions close-thread --session <child>` command). The attention path MUST then settle that turn's notice without publishing anything and without any other context as fallback: `notified_turn_id`/`notified_at` record that the turn was handled, not that the parent was told, and the reason is logged once with code, gap, cause and next step. The turn MUST NOT be claimed again; a new physical turn of the thread MUST get its own notice. A notice already frozen for the turn (pending or refused admission) MUST be republished under its frozen authority without resolving the turn again.

@@ -69,6 +69,8 @@ const log = logger.child("voice:door");
 const DEFAULT_TURN_TIMEOUT_MS = 10 * 60 * 1000;
 const LIMIT_SWEEP_MS = 15_000;
 const FAILURE_LINE = "Não consegui terminar isso. Os detalhes estão na sessão.";
+/** Said once when the session has no room to start a turn yet; the answer still comes when it starts. */
+const DELAYED_LINE = "Estou sem vaga pra começar isso agora. Seu pedido ficou na fila e eu respondo assim que começar.";
 const CANCELLED_LINE = "Cancelado.";
 
 type HistoryMessage = { id: number; role: string; content: string };
@@ -107,6 +109,8 @@ interface RunningTurn {
   wait: VoiceTurnOwnership;
   cancelRequested: boolean;
   abortSent: boolean;
+  /** The person was told the session had no room to start this turn yet. */
+  delayNoticed?: boolean;
   /** Ends the wait for this turn's terminal (the call ended under it). */
   release: (kind: string) => void;
 }
@@ -433,6 +437,20 @@ export class VoiceDoorService {
           const type = event.data.type;
           // The legacy provider topic carries no ownership; the runtime terminal decides.
           if (event.topic.endsWith(".claude")) continue;
+          // No room in the pool to start the session yet. The turn waits: admission retries it, then keeps
+          // it and resumes it when there is room. The person on the line hears that once, not silence.
+          if (isAdmissionDelay(event.data, turn.id)) {
+            if (!running.delayNoticed && !running.wait.started && !running.cancelRequested && this.isOpen(call.id)) {
+              running.delayNoticed = true;
+              // A notice that fails (a dead sideband socket) must not end the watch on the turn's terminal.
+              await this.noticeDelay(
+                call,
+                running,
+                typeof event.data.reason === "string" ? event.data.reason : "",
+              ).catch((error) => log.warn("Voice delay notice failed", { callId: call.id, turnId: turn.id, error }));
+            }
+            continue;
+          }
           const noted = noteVoiceTurnRuntimeEvent(running.wait, event.data);
           const firstOwn = noted.verdict === "own_event" && !running.wait.started;
           running.wait = noted.state;
@@ -480,6 +498,8 @@ export class VoiceDoorService {
         deliveryBarrierSource: "default",
         _cliDestination: true,
         _correlationId: turn.id,
+        // A person is waiting on the line: admission gives this turn the interactive lane.
+        _interactiveWait: true,
         _approvalSource: { channel: VOICE_CHANNEL, accountId: VOICE_ACCOUNT_ID, chatId: call.id },
         ...(call.turnOrigin ? { _turnOrigin: call.turnOrigin } : {}),
       });
@@ -561,6 +581,22 @@ export class VoiceDoorService {
   }
 
   /** Speak through the call's engine. Text is already sanitized. */
+  /** The session cannot start this turn yet: say so once. The turn keeps waiting for its answer. */
+  private async noticeDelay(call: VoiceCall, running: RunningTurn, reason: string): Promise<void> {
+    await this.emitOpen(
+      call.id,
+      "error",
+      { code: "VOICE_TURN_DELAYED", turnId: running.turn.id, ...(reason ? { reason } : {}) },
+      this.sink,
+    );
+    // The live voice already said it would look into it; without this it would wait in silence. A silent profile
+    // keeps the event and says nothing; a cancel or hang-up that landed during the await promises nothing.
+    if (call.engine !== "live" || this.profileFor(call).delivery === "silent") return;
+    if (running.cancelRequested || running.wait.started || !this.isOpen(call.id)) return;
+    this.runtime(call.id).sideband?.commentary(DELAYED_LINE, running.delegationId ?? null);
+    await this.emitOpen(call.id, "agent.transcript", { text: DELAYED_LINE, turnId: running.turn.id }, this.sink);
+  }
+
   private async speak(
     call: VoiceCall,
     running: RunningTurn,
@@ -1009,6 +1045,18 @@ export function newTurnId(): string {
 function round(value: number, digits = 2): number {
   const factor = 10 ** digits;
   return Math.round(value * factor) / factor;
+}
+
+/**
+ * The runtime's word that it could not start this turn's session yet and still holds the turn: a capacity retry,
+ * or a rejection that saved the turn (inbox, decision, or the inbox item it already has). Any other rejection
+ * (`dispatch_failed`, `invalid_bootstrap`) keeps nothing, so promising an answer would be false.
+ */
+function isAdmissionDelay(data: Record<string, unknown>, turnId: string): boolean {
+  if (data._correlationId !== turnId) return false;
+  if (data.type === "dispatch.start_retry") return true;
+  if (data.type !== "dispatch.start_rejected") return false;
+  return data.retainedBy === "inbox" || data.retainedBy === "decision" || data.reason === "retained_in_inbox";
 }
 
 function defaultSleep(ms: number): Promise<void> {

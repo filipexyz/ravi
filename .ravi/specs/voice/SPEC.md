@@ -105,7 +105,12 @@ entered the session, and the feature spec `runtime/providers/realtime-voice` (ar
     `last_to`, and the reply is read from the transcript, not delivered to a chat;
   - `_approvalSource: { channel: "voice", accountId: "voice", chatId: <callId> }`, so approvals for
     the turn come back to the call;
-  - a `session-relay` turn origin built from the caller's context.
+  - a `session-relay` turn origin built from the caller's context;
+  - `_interactiveWait: true`, which requests interactive capacity for a fresh utterance. Automatic
+    restart and stash resumes use the background lane even when they carry this marker.
+    A `mock` call also requests interactive capacity on first admission and never holds the session.
+    If the caller is still connected, the door's separate turn timeout (10 minutes by default)
+    ends the wait with `VOICE_TURN_TIMEOUT` and spoken feedback. This timeout does not discard the stash.
 - The prompt carries a voice surface line asking the session to open its reply with one spoken line
   (`🔊 …`, 1-3 sentences, no markdown). The door speaks that line; when it is missing, it speaks the
   first sentences of the reply with markdown removed. The full text goes to the screen.
@@ -125,6 +130,21 @@ entered the session, and the feature spec `runtime/providers/realtime-voice` (ar
   `VOICE_TURN_TIMEOUT`.
 - Long turns: one acknowledgement, progress only from real session events (`work.state`,
   `work.tool`), completion announced by event.
+- When the session cannot start the turn yet and the runtime keeps it (`dispatch.start_retry`, or
+  `dispatch.start_rejected` with `retainedBy` `inbox` or `decision`, or reason `retained_in_inbox`,
+  matched by `_correlationId` = the turn id), the door emits one `VOICE_TURN_DELAYED` error event per
+  turn. A `live` call also speaks one line saying the request is queued, unless its profile delivery is
+  `silent` (the event stays, the line and its transcript entry do not). A rejection that keeps
+  nothing (`dispatch_failed`, `invalid_bootstrap`) says nothing, so the door never promises an answer
+  that will not come. Nothing is said after the turn started, after the call ended, once a cancel of that
+  turn was requested, or for another turn's refusal. A notice that fails to send does not end the wait for
+  the turn's terminal (`door.test.ts`). A turn whose admission fails for lack of SQLite capacity ends with a
+  `turn.failed` that carries its `_correlationIds`, so the wait ends at once instead of at the 10-minute
+  timeout (`prompt-subscription.test.ts`).
+- While a call is `active` on a real engine (`push`, `live`, `handsfree`) and younger than 4 hours, the daemon holds the
+  session's runtime between turns (no pool reclaim, no idle TTL, no background-task TTL). The 4-hour ceiling does not
+  depend on the door's limit sweep: with the door down, an `active` call older than that holds nothing (`door.test.ts`). A `mock` call, a call still
+  `starting` and an `ending` call hold nothing (`door.test.ts`, `bot.runtime-guards.fixture.ts`).
 - A daemon restart ends `live` calls (the sideband cannot reconnect); `push` and `mock` calls survive
   because every state change is stored.
 
@@ -231,7 +251,7 @@ and resumes with `after`.
 | `turn.approval_requested` | `approvalId`, `version`, `digest`, `text` |
 | `turn.approval_resolved` | `approvalId`, `decision` (`approved`, `rejected` or `expired`, as the approval store committed it; the daemon publishes it even after `calls approve` stops waiting) |
 | `usage` | audio seconds in and out, characters spoken, estimated cost |
-| `error` | `code`, `message` |
+| `error` | `code`, `message`; `VOICE_TURN_DELAYED` carries `turnId` and, when known, the runtime's `reason` |
 
 ## Limits and money
 

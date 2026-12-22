@@ -1,3 +1,4 @@
+import { encodeSlackBackendConversationId } from "./backend-conversation-id.js";
 import {
   consumeOwnerClaimAtIngress,
   type OwnerClaimIngressInput,
@@ -195,6 +196,7 @@ import {
 import { getSlackThreadLifecycle, listSlackThreadLifecyclesByParent } from "./thread-lifecycle-store.js";
 import { SLACK_LINK_OPEN_ACTION_ID } from "./link-open.js";
 import { OpsHomeRefresher } from "./ops-home-refresher.js";
+import { deferCardEdit, deliverCardEdit, readSlackRateLimit, recordSlackRateLimit } from "./thread-card-store.js";
 import { buildSlackThreadCard, isSlackInvalidBlocksError, type SlackThreadCardMessage } from "./thread-card.js";
 import { interceptCloudChatMessage } from "../../cloud-agents/chat-routing.js";
 import {
@@ -586,6 +588,34 @@ export class SlackTextDelivery implements NativeTextDelivery {
 }
 
 export class SlackChatActionDelivery implements NativeChatActionDelivery {
+  private cardRetryAfter = 0;
+
+  /** Retry-After is per account and method, and survives a runner restart (thread-card-store.ts). */
+  private cardRateScope(): string {
+    return `slack:${this.scope?.accountId ?? "default"}:chat.update`;
+  }
+
+  private async updateCard<T>(send: () => Promise<T>, revision: { requestId: string; id: string }): Promise<T> {
+    const scope = this.cardRateScope();
+    const until = Math.max(this.cardRetryAfter, readSlackRateLimit(scope));
+    const remaining = until - Date.now();
+    if (remaining > 0) {
+      deferCardEdit(revision, until);
+      throw new SlackApiError("chat.update", "ratelimited", "HTTP 429", remaining);
+    }
+    try {
+      return await send();
+    } catch (error) {
+      if (error instanceof SlackApiError && error.slackError === "ratelimited") {
+        const next = Date.now() + Math.max(1000, error.retryAfterMs ?? 60_000);
+        this.cardRetryAfter = Math.max(this.cardRetryAfter, next);
+        recordSlackRateLimit(scope, next);
+        deferCardEdit(revision, next);
+      }
+      throw error;
+    }
+  }
+
   readonly channelId = "slack";
 
   constructor(
@@ -603,6 +633,7 @@ export class SlackChatActionDelivery implements NativeChatActionDelivery {
     if (action.actionId === "thread.create") {
       const card = buildSlackThreadCard(action.text, {
         status: "open",
+        activity: { kind: "starting" },
         ...(action.requestedBy ? { requestedBy: action.requestedBy } : {}),
         ...(action.runtime ? { runtime: action.runtime } : {}),
       });
@@ -643,11 +674,15 @@ export class SlackChatActionDelivery implements NativeChatActionDelivery {
     if (action.actionId === "message.edit") {
       const ts = resolveSlackApiTimestamp(action.providerMessageId);
       const card = action.threadCard ? buildSlackThreadCard(action.text, action.threadCard) : undefined;
-      const result = card
-        ? await withThreadCardFallback(card, (blocks) =>
-            this.webClient.updateMessage({ channel, ts, text: card.text, blocks }),
-          )
-        : await updateSlackMarkdown(this.webClient, { channel, ts, markdown: action.text });
+      const send = () =>
+        card
+          ? withThreadCardFallback(card, (blocks) =>
+              this.webClient.updateMessage({ channel, ts, text: card.text, blocks }),
+            )
+          : updateSlackMarkdown(this.webClient, { channel, ts, markdown: action.text });
+      const revision = action.threadCardRevision;
+      const result = revision ? await deliverCardEdit(revision, () => this.updateCard(send, revision)) : await send();
+      if (!result) return { provider: "slack", platformMessageId: ts, raw: { superseded: true } };
       return {
         provider: "slack",
         messageId: result.messageId,
@@ -3751,7 +3786,7 @@ export class SlackSocketModeService {
           external: {
             channelKind: "slack",
             connectionId: this.options.accountId,
-            conversationId: slackBackendConversationId(message),
+            conversationId: encodeSlackBackendConversationId(message),
             senderId: message.userId,
             messageId: message.ts,
           },
@@ -4655,30 +4690,6 @@ function slackBackendIngressIdentity(input: {
     idempotencyKey: slackIngressIdempotencyKey(input.instanceId, input.message.channelId, input.message.ts),
     localActorId: `slack_actor_${actorIdentity}`,
   };
-}
-
-export function encodeSlackBackendConversationId(message: SlackNormalizedMessage): string {
-  return message.thread.outboundThreadTs
-    ? `${message.channelId}~${message.thread.outboundThreadTs}`
-    : message.channelId;
-}
-
-export function decodeSlackBackendConversationId(conversationId: string): {
-  channelId: string;
-  threadTs?: string;
-} {
-  const separator = conversationId.indexOf("~");
-  if (separator === -1) return { channelId: conversationId };
-  const channelId = conversationId.slice(0, separator);
-  const threadTs = conversationId.slice(separator + 1);
-  if (!channelId || !threadTs || threadTs.includes("~")) {
-    throw new Error("invalid_slack_backend_conversation");
-  }
-  return { channelId, threadTs };
-}
-
-function slackBackendConversationId(message: SlackNormalizedMessage): string {
-  return encodeSlackBackendConversationId(message);
 }
 
 function slackBackendContent(message: SlackNormalizedMessage, files: readonly ProcessedSlackFile[]): ChannelContent {
