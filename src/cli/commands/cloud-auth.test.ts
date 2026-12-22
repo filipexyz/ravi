@@ -274,6 +274,57 @@ describe("cloud auth root command handlers", () => {
     ).toBe("solo-lab");
   });
 
+  it("does not choose the install project default for a login that was stored without becoming the active one", async () => {
+    stateDir = await createIsolatedRaviState("ravi-login-scope-not-active-");
+    const client = {
+      getAuthConfig: mock(async () => ({
+        configured: true,
+        clientId: "ravi-cli",
+        mode: "console_device",
+        endpoints: { deviceAuthorization: "https://console.example/api/cli/auth/device", token: null },
+      })),
+      startDeviceAuthorization: mock(async () => ({
+        verificationUriComplete: "https://console.example/device?user_code=ABC",
+        userCode: "ABC",
+        deviceCode: "device-secret",
+        interval: 1,
+      })),
+      exchange: mock(async (input: CredentialExchangeInput) => ({
+        ...makeCredentials(),
+        user: { id: "user-approved", email: "approved@example.com" },
+        installationId: input.installationId,
+      })),
+    } as unknown as ConsoleApiClient;
+    const listProjects = mock(async () => ({
+      success: true as const,
+      consoleUrl: "https://console.example",
+      total: 1,
+      projects: [{ id: "proj_1", slug: "solo-lab", name: "Solo" }],
+      items: [{ id: "proj_1", slug: "solo-lab", name: "Solo" }],
+    }));
+
+    await captureConsole(() =>
+      runLogin(
+        { console: "https://console.example", json: true, open: false, poll: false },
+        {
+          client,
+          // Another account is the active login: the approved one is stored but does not take its place.
+          readCredentials: () => ({ ...makeCredentials(), user: { id: "user-active", email: "active@example.com" } }),
+          writeCredentials: () => {},
+          listProjects,
+        },
+      ),
+    );
+
+    // The approved account's single visible project did not become the fallback of the active account's workflows.
+    expect(listProjects).not.toHaveBeenCalled();
+    expect(
+      getConsoleScopeDefault({ scopeKind: "global", scopeKey: "default" }, "https://console.example", {
+        organization: { id: "org_123", name: "Acme" },
+      }),
+    ).toBeFalsy();
+  });
+
   it("does not seed an install default on login when multiple projects are visible", async () => {
     stateDir = await createIsolatedRaviState("ravi-login-scope-multi-");
     const client = {

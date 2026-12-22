@@ -109,6 +109,13 @@ export interface StartCloudLoginDeps extends CloudAuthCommandDeps {
   resume?: CloudLoginResume;
 }
 
+/** Whether the saved active login belongs to a different Console account than the one just stored. */
+export function isAnotherActiveAccount(active: CloudCredentials | null, stored: CloudCredentials): boolean {
+  const activeId = active?.user?.id;
+  const storedId = stored.user?.id;
+  return Boolean(activeId && storedId && activeId !== storedId);
+}
+
 /**
  * Start a Console device login without blocking on it: the approval link
  * comes back at once and `complete()` waits for the approval. `ravi login`
@@ -161,6 +168,12 @@ export async function startCloudLogin(
     const hydrated = await hydrateLoginIdentity(client, credentials);
     deps.acceptCredentials?.(hydrated);
     write(hydrated);
+    // A login that was stored without becoming the active one (another account is active: a chat approval for a lost
+    // account) must not choose the project default the ACTIVE account's agents will fall back to.
+    const activeNow = (deps.readCredentials ?? readCloudCredentials)();
+    if (isAnotherActiveAccount(activeNow, hydrated)) {
+      return { credentials: hydrated, auth: safeAuthConfig(config, deviceAuth) };
+    }
     await seedInstallConsoleScopeDefaultFromVisibleProjects(
       { consoleUrl: hydrated.consoleUrl, credentials: hydrated },
       {

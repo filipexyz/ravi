@@ -494,7 +494,7 @@ describe("a Console timeout in the automatic outboxes", () => {
     expect(fake.stored.has(event.eventId)).toBe(true);
   });
 
-  it("B14: a 401 whose body does not come keeps the batch (failed with backoff, never dead) and it is delivered once the answer comes", async () => {
+  it("B14: a 401 whose body does not come renews and delivers in the same attempt, as if the body had arrived: no attempt lost, no dead letter", async () => {
     const event = enqueueSyncEvent({
       domain: "crm",
       eventType: "crm.test",
@@ -503,23 +503,18 @@ describe("a Console timeout in the automatic outboxes", () => {
       idempotencyKey: "slow-401-1",
       payload: { entity: "slow-401" },
     })!;
+    // The last attempt: before this fix a 401 whose body did not come was a plain timeout and would have gone to the dead letters.
+    getDb().prepare("UPDATE sync_outbox SET attempt_count = 7 WHERE id = ?").run(event.id);
     fake.expireUploads = true;
     fake.slowExpiredBody = true;
+    savedLogin = { access: "access", refresh: "refresh" };
 
-    const first = await bridge().push();
-    expect(first).toMatchObject({ status: "failed", failed: 1 });
-    const kept = inspectSyncRecord(event.id)!.record as { status: string; attemptCount: number };
-    // Not `dead`, not a dead letter, and no renewal was started on a body nobody read.
-    expect(kept.status).toBe("failed");
-    expect(kept.attemptCount).toBe(1);
-    expect(fake.refreshes).toBe(0);
-
-    // The Console answers in full now: the expired access renews and the same batch goes through.
-    fake.slowExpiredBody = false;
-    letBackoffPass();
-    const delivered = await bridge().push();
-    expect(delivered).toMatchObject({ status: "uploaded", acked: 1 });
+    const result = await bridge().push();
+    expect(result).toMatchObject({ status: "uploaded", acked: 1 });
+    expect(fake.refreshes).toBe(1);
     expect(fake.stored.has(event.eventId)).toBe(true);
+    const record = inspectSyncRecord(event.id)!.record as { status: string };
+    expect(record.status).not.toBe("dead");
   });
 
   it("says it waits for a new login in a pull too, and a plain slow upload says nothing of the kind", async () => {

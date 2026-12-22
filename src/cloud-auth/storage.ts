@@ -17,6 +17,7 @@ import { CloudAuthError } from "./errors.js";
 import { rememberCloudIdentity } from "./last-identity.js";
 import { clearCloudLoginLostOf, clearCloudLoginLostOfAccount, readCloudLoginLost } from "./login-lost.js";
 import { repairUnreadableUncertainRefresh } from "./refresh-uncertain.js";
+import { setStoreExclusion } from "./store-exclusion.js";
 import {
   CLOUD_AUTH_BACKEND_ENV,
   getCloudUserCredentialsPath,
@@ -146,8 +147,23 @@ interface StoreLockOwner {
 const OWN_STARTED_AT = Math.round(Date.now() - process.uptime() * 1000);
 
 function readLockOwner(lockDir: string): StoreLockOwner | null {
+  const read = readLockOwnerState(lockDir);
+  return read.state === "ok" ? read.owner : null;
+}
+
+/** The owner file as it is: readable, absent (or never complete), or unreadable for a reason that says nothing about the holder. */
+function readLockOwnerState(
+  lockDir: string,
+): { state: "ok"; owner: StoreLockOwner } | { state: "absent" } | { state: "unreadable" } {
+  let text: string;
   try {
-    const parsed = JSON.parse(readFileSync(join(lockDir, STORE_WRITE_LOCK_OWNER), "utf8")) as Partial<StoreLockOwner>;
+    text = readFileSync(join(lockDir, STORE_WRITE_LOCK_OWNER), "utf8");
+  } catch (error) {
+    // Only a file that is not there says nobody wrote it; EACCES, EIO and the like say nothing about the holder.
+    return (error as NodeJS.ErrnoException)?.code === "ENOENT" ? { state: "absent" } : { state: "unreadable" };
+  }
+  try {
+    const parsed = JSON.parse(text) as Partial<StoreLockOwner>;
     if (
       Number.isInteger(parsed.pid) &&
       (parsed.pid as number) > 0 &&
@@ -155,16 +171,19 @@ function readLockOwner(lockDir: string): StoreLockOwner | null {
       typeof parsed.at === "number"
     ) {
       return {
-        pid: parsed.pid as number,
-        nonce: parsed.nonce,
-        at: parsed.at,
-        ...(typeof parsed.startedAt === "number" ? { startedAt: parsed.startedAt } : {}),
+        state: "ok",
+        owner: {
+          pid: parsed.pid as number,
+          nonce: parsed.nonce,
+          at: parsed.at,
+          ...(typeof parsed.startedAt === "number" ? { startedAt: parsed.startedAt } : {}),
+        },
       };
     }
   } catch {
-    // no-cause: no readable owner means a lock whose owner is not known yet (or never will be): the caller decides.
+    // no-cause: a file that is not an owner record is no holder (a half-written or corrupt one): treated as absent below.
   }
-  return null;
+  return { state: "absent" };
 }
 
 function processIsAlive(pid: number): boolean {
@@ -222,8 +241,10 @@ function holderIsAlive(owner: StoreLockOwner): boolean {
 
 /** Whether a lock that is in the way may be broken, and what the observer saw (so only that lock is broken). */
 function breakableStoreLock(lockDir: string): { breakable: boolean; nonce: string | null; at: number } {
-  const owner = readLockOwner(lockDir);
-  if (owner) return { breakable: !holderIsAlive(owner), nonce: owner.nonce, at: owner.at };
+  const read = readLockOwnerState(lockDir);
+  // An owner file that cannot be read (EACCES, EIO) is inconclusive: a live holder may be behind it, so it is waited for.
+  if (read.state === "unreadable") return { breakable: false, nonce: null, at: 0 };
+  if (read.state === "ok") return { breakable: !holderIsAlive(read.owner), nonce: read.owner.nonce, at: read.owner.at };
   let age = 0;
   try {
     age = Date.now() - statSync(lockDir).mtimeMs;
@@ -449,7 +470,7 @@ function writeCloudCredentialsLocked(
       maybeDeletePromotedLegacy(userId, previousActive, env);
       removeLegacyCredentialsFile(env);
       clearCloudLoginLostOfAccount(credentials.user, env);
-      repairUnreadableUncertainRefresh(env);
+      repairUnreadableUncertainRefresh(env, otherLoginTokens(userId, env));
       rememberIdentitySafely(credentials, env);
       return;
     }
@@ -468,7 +489,7 @@ function writeCloudCredentialsLocked(
   // A working login of this account is stored again: the loss the owner was warned about for THIS account is over. The loss
   // of another account (one a refusal removed while this one stayed saved) is not.
   clearCloudLoginLostOfAccount(credentials.user, env);
-  repairUnreadableUncertainRefresh(env);
+  repairUnreadableUncertainRefresh(env, otherLoginTokens(userId, env));
   rememberIdentitySafely(credentials, env);
 }
 
@@ -480,6 +501,23 @@ function assertStillOwner(lock: StoreWriteLock): void {
       { retryable: true },
     );
   }
+}
+
+/** The refresh tokens of every other saved login, when they can all be listed (the file store); undefined when not. */
+function otherLoginTokens(writtenUserId: string, env: NodeJS.ProcessEnv): string[] | undefined {
+  if (!cloudAuthBackendEnumeratesLogins(env)) return undefined;
+  const tokens: string[] = [];
+  try {
+    for (const id of listCloudAuthUserIds(env)) {
+      if (id === writtenUserId) continue;
+      const saved = readCloudCredentialsForUser(id, env);
+      if (saved) tokens.push(saved.refreshToken);
+    }
+  } catch {
+    // no-cause: a login that cannot be read cannot be listed either: the caller falls back to dropping the unreadable file.
+    return undefined;
+  }
+  return tokens;
 }
 
 /** Whether this machine's saved logins can all be listed (the file backend keeps one file per account; keychains do not). */
@@ -579,9 +617,13 @@ function deleteCloudCredentialsLocked(env: NodeJS.ProcessEnv, lock?: StoreWriteL
  * store lock. A login saved meanwhile (another account, a new login of the same one) is never the one removed. Returns
  * whether something was removed; without the lock nothing is, and the refused login is tried again by the next renewal.
  */
-export function deleteCloudCredentialsIfHolding(refreshToken: string, env: NodeJS.ProcessEnv = process.env): boolean {
+export function deleteCloudCredentialsIfHolding(
+  refreshToken: string,
+  env: NodeJS.ProcessEnv = process.env,
+): "removed" | "replaced" | "busy" {
   const lock = acquireStoreWriteLock(env);
-  if (!lock) return false;
+  // Busy is not "replaced": the refused login is still the saved one and nothing was decided about it.
+  if (!lock) return "busy";
   try {
     migrateLegacyCloudAuthStore(env, true);
     let active: CloudCredentials | null = null;
@@ -589,11 +631,11 @@ export function deleteCloudCredentialsIfHolding(refreshToken: string, env: NodeJ
       active = readCloudCredentials(env);
     } catch {
       // no-cause: an unreadable active login cannot be shown to hold the refused token, so nothing is removed.
-      return false;
+      return "replaced";
     }
-    if (!active || active.refreshToken !== refreshToken) return false;
+    if (!active || active.refreshToken !== refreshToken) return "replaced";
     deleteCloudCredentialsLocked(env, lock);
-    return true;
+    return "removed";
   } finally {
     lock.release();
   }
@@ -869,3 +911,14 @@ function objectOrNull<T extends Record<string, unknown>>(value: unknown): T | nu
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   return value as T;
 }
+
+// The files kept next to the saved logins (the uncertain-renewal marks, the lost-login notice) read, decide and write under
+// the same lock the writers of the saved logins take.
+setStoreExclusion((env, run) => {
+  const lock = acquireStoreWriteLock(env);
+  try {
+    run();
+  } finally {
+    lock?.release();
+  }
+});

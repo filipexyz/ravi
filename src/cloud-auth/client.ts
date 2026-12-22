@@ -50,6 +50,7 @@ import {
   listCloudAuthUserIds,
   readCloudCredentials,
   readCloudCredentialsForUser,
+  writeCloudCredentials,
 } from "./storage.js";
 import { logger } from "../utils/logger.js";
 
@@ -755,14 +756,23 @@ export async function refreshCredentialsForStore(input: RefreshCredentialsForSto
     // logout) is saved now, the renewal in hand is dropped and nothing is written over it.
     const unstored = unstoredRenewalOf<CloudCredentials>(base.refreshToken);
     if (unstored) {
-      const current = read();
-      if (current && current.refreshToken === base.refreshToken && sameCloudLogin(current, unstored)) {
-        input.write(unstored);
+      const stillPredecessor = (): void => {
+        const saved = read();
+        if (!saved || saved.refreshToken !== base.refreshToken || !sameCloudLogin(saved, unstored)) {
+          throw new PredecessorChanged();
+        }
+      };
+      try {
+        // The check and the write are one step under the store lock (the writer of the store runs the check inside it): a
+        // logout or another login that lands between them is never written over.
+        storeRenewalIf(input, unstored, stillPredecessor);
         forgetUnstoredRenewal(base.refreshToken);
         clearUncertainRefresh(base.refreshToken);
         return unstored;
+      } catch (error) {
+        if (!(error instanceof PredecessorChanged)) throw error;
+        forgetUnstoredRenewal(base.refreshToken);
       }
-      forgetUnstoredRenewal(base.refreshToken);
     }
     // An earlier renewal with this same refresh token did not finish and may have rotated it at the Console: it is not
     // sent again (by any queue, command or process) until the saved login is a different one. Whatever needed the login
@@ -816,18 +826,24 @@ export async function refreshCredentialsForStore(input: RefreshCredentialsForSto
       // (a login saved between the read above and the removal, another account's or a new one of the same, is never the one
       // removed). A removal another process already did removed nothing here, and nothing is recorded for it.
       let deleted = false;
+      // The saved login is still the refused one but the store was busy for the whole wait: nothing replaced it, so its loss
+      // is still owed to the owner (the notice must not depend on the removal winning the lock).
+      let stillRefused = false;
       if (!latest || latest.refreshToken === base.refreshToken) {
-        if (input.delete === deleteCloudCredentials) deleted = deleteCloudCredentialsIfHolding(base.refreshToken);
-        else {
+        if (input.delete === deleteCloudCredentials) {
+          const outcome = deleteCloudCredentialsIfHolding(base.refreshToken);
+          deleted = outcome === "removed";
+          stillRefused = outcome === "busy";
+        } else {
           input.delete();
           deleted = true;
         }
       }
       const lost = loginLostError(cloudError);
-      // The loss is recorded only for a login this refusal really removed. A late answer for an account that is no longer
-      // the saved one (another account is saved now) removed nothing: telling the owner to approve it would be a notice
-      // for an account that left.
-      if (deleted) {
+      // The loss is recorded only for a login this refusal really removed, or still holds (a busy store). A late answer for
+      // an account that is no longer the saved one (another account is saved now) removed nothing and recorded nothing: telling the
+      // owner to approve it would be a notice for an account that left.
+      if (deleted || stillRefused) {
         try {
           (input.onLoginLost ?? recordLoginLostDefault)(lost, base);
         } catch {
@@ -852,6 +868,30 @@ export async function refreshCredentialsForStore(input: RefreshCredentialsForSto
     clearUncertainRefresh(base.refreshToken);
     return refreshed;
   });
+}
+
+/** The saved login is no longer the one a kept renewal renews: the renewal is dropped, nothing is written over it. */
+class PredecessorChanged extends Error {
+  constructor() {
+    super("The saved login changed; the kept renewal was dropped.");
+  }
+}
+
+/**
+ * Stores a renewal only while the saved login is still the one it renews, decided INSIDE the store lock when the writer is
+ * the store's own; a writer of another kind (a test double, a session of its own) gets the check just before the write.
+ */
+function storeRenewalIf(
+  input: RefreshCredentialsForStoreInput,
+  renewal: CloudCredentials,
+  stillValid: () => void,
+): void {
+  if (input.write === writeCloudCredentials) {
+    writeCloudCredentials(renewal, process.env, { validate: stillValid });
+    return;
+  }
+  stillValid();
+  input.write(renewal);
 }
 
 /**
@@ -998,6 +1038,9 @@ function mapRefreshFailure(error: unknown): CloudAuthError {
   return new CloudAuthError("SERVER_UNAVAILABLE", `Console refresh failed: ${errorMessage(error)}`, { cause: error });
 }
 
+/** What a 401 whose body did not come stands for: the expired access it almost always is (see the catch below). */
+const UNEXPLAINED_401_BODY = { error: { code: "AUTH_EXPIRED" } } as const;
+
 /** Reads a JSON body inside the request's wait: a deadline or a cancel that ends the read is classified like one on the headers. */
 async function readJsonBodyOfRequest(
   response: Response,
@@ -1018,6 +1061,13 @@ async function readJsonBodyOfRequest(
       (response.status === 429 || response.status >= 500)
     ) {
       return null;
+    }
+    // A 401 is the Console refusing the access token. Its body only says whether that is an expired login (renew it) or
+    // something else; when the body does not come, the refusal is treated as the expired access it almost always is, so the
+    // renewal runs in the same attempt exactly as if the body had arrived (the renewal itself says whether the login lives).
+    // The work that was refused is neither repeated blindly nor counted against its attempts.
+    if (!response.ok && interrupted.code === "CONSOLE_REQUEST_TIMEOUT" && response.status === 401) {
+      return UNEXPLAINED_401_BODY;
     }
     throw interrupted;
   }

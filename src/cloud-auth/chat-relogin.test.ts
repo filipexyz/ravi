@@ -350,6 +350,49 @@ describe("an approved login is written only for the loss that is still recorded,
     }
   });
 
+  test("B12: a login with no user id is matched by its token: a renewal right after is stored, one after a logout is not", async () => {
+    for (const logout of [false, true]) {
+      const anonymous = { ...creds("user-1", "a@example.test"), user: { email: "a@example.test" } } as CloudCredentials;
+      const episode = recordCloudLoginLost({
+        code: "CONSOLE_REQUEST_TIMEOUT",
+        reason: "r",
+        consoleUrl: lost.consoleUrl,
+        userId: null,
+        userEmail: "a@example.test",
+        organizationName: null,
+      });
+      const renewed = { ...anonymous, accessToken: "access-renewed", refreshToken: "refresh-renewed" };
+      let late: unknown = null;
+      const relogin = await startChatRelogin(episode, {
+        startDeviceLogin: async (input) => ({
+          authUrl: "https://console.example.test/device?code=ABCD",
+          userCode: "ABCD",
+          expiresInSeconds: 900,
+          complete: async () => {
+            input.acceptCredentials(anonymous);
+            input.writeCredentials(anonymous);
+            if (logout) deleteCloudCredentials();
+            try {
+              input.writeCredentials(renewed);
+            } catch (error) {
+              late = error;
+            }
+            return { credentials: renewed };
+          },
+        }),
+      });
+      await relogin.outcome;
+      if (logout) {
+        expect(late).toMatchObject({ code: "AUTH_EXPIRED" });
+        expect(readCloudCredentials()).toBeNull();
+      } else {
+        expect(late).toBeNull();
+        expect(readCloudCredentials()?.refreshToken).toBe("refresh-renewed");
+      }
+      deleteCloudCredentials();
+    }
+  });
+
   test("B1: a single account whose login a refusal removed: an approval that cannot take the lock is not a success, keeps the loss, and works once the lock is free", async () => {
     const previousWait = process.env[STORE_WRITE_LOCK_WAIT_ENV];
     process.env[STORE_WRITE_LOCK_WAIT_ENV] = "150";

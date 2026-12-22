@@ -4,7 +4,7 @@ import type { CloudLoginResume } from "../cli/commands/cloud-auth.js";
 import { getRaviStateDir } from "../utils/paths.js";
 import { CloudAuthError } from "./errors.js";
 import { writeUserOnlyFile } from "./secret-backends.js";
-import { readCloudCredentialsForUser, writeCloudCredentials } from "./storage.js";
+import { readCloudCredentials, readCloudCredentialsForUser, writeCloudCredentials } from "./storage.js";
 import { type CloudLoginLost, readCloudLoginLost } from "./login-lost.js";
 import type { CloudCredentials } from "./types.js";
 
@@ -162,7 +162,8 @@ function restoredLoginWriter(lost: CloudLoginLost) {
               }
             }
           : () => {
-              const saved = userId ? readCloudCredentialsForUser(userId) : null;
+              // A login with no user id is matched by its token against the active login.
+              const saved = userId ? readCloudCredentialsForUser(userId) : readCloudCredentials();
               if (!saved || saved.refreshToken !== previousToken) {
                 throw new CloudAuthError(
                   "AUTH_EXPIRED",

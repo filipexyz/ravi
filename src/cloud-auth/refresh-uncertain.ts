@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { getRaviStateDir } from "../utils/paths.js";
+import { underStoreExclusion } from "./store-exclusion.js";
 
 /**
  * A login renewal that stopped waiting may have rotated the refresh token at the Console (it rotates it on every use),
@@ -100,6 +101,16 @@ export function recordUncertainRefresh(
 ): boolean {
   const hash = tokenHash(refreshToken);
   remembered.add(memoryKey(hash, env));
+  // The read, the pruning and the write are one step under the store lock, the one a repair of an unreadable file runs under.
+  return underStoreExclusion(env, () => recordUncertainRefreshUnlocked(hash, now, env, liveRefreshTokens));
+}
+
+function recordUncertainRefreshUnlocked(
+  hash: string,
+  now: number,
+  env: NodeJS.ProcessEnv,
+  liveRefreshTokens?: readonly string[],
+): boolean {
   const store = readStore(env);
   let kept = store.state === "ok" ? store.entries.filter((entry) => entry.tokenHash !== hash) : [];
   if (liveRefreshTokens) {
@@ -129,6 +140,10 @@ export function isRefreshUncertain(refreshToken: string, env: NodeJS.ProcessEnv 
 export function clearUncertainRefresh(refreshToken: string, env: NodeJS.ProcessEnv = process.env): void {
   const hash = tokenHash(refreshToken);
   remembered.delete(memoryKey(hash, env));
+  underStoreExclusion(env, () => clearUncertainRefreshUnlocked(hash, env));
+}
+
+function clearUncertainRefreshUnlocked(hash: string, env: NodeJS.ProcessEnv): void {
   const store = readStore(env);
   if (store.state !== "ok" || !store.entries.some((entry) => entry.tokenHash === hash)) return;
   writeStore(
@@ -137,9 +152,27 @@ export function clearUncertainRefresh(refreshToken: string, env: NodeJS.ProcessE
   );
 }
 
-/** A new login repairs a store that cannot be read (it would hold every renewal for good); a readable one stays. */
-export function repairUnreadableUncertainRefresh(env: NodeJS.ProcessEnv = process.env): void {
+/**
+ * A new login repairs a store that cannot be read (it would hold every renewal for good). The marks of the OTHER saved
+ * logins are not forgotten with it: when they can be listed (`otherLoginTokens`) they are written into the repaired file, so
+ * saving one account never releases another's held renewal (that login needs a new login of its own). When they cannot be
+ * listed (a keychain or libsecret) the unreadable file is dropped as before, and that is the declared limit.
+ */
+export function repairUnreadableUncertainRefresh(
+  env: NodeJS.ProcessEnv = process.env,
+  otherLoginTokens?: readonly string[],
+): void {
   if (readStore(env).state !== "unreadable") return;
+  if (otherLoginTokens) {
+    const now = Date.now();
+    if (
+      writeStore(
+        otherLoginTokens.map((token) => ({ tokenHash: tokenHash(token), at: now })),
+        env,
+      )
+    )
+      return;
+  }
   try {
     rmSync(uncertainRefreshPath(env), { force: true });
   } catch {

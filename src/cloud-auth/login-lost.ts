@@ -2,6 +2,7 @@ import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { getRaviStateDir } from "../utils/paths.js";
 import { writeUserOnlyFile } from "./secret-backends.js";
+import { underStoreExclusion } from "./store-exclusion.js";
 
 /**
  * A record that the Console login of this machine was lost: a refresh was
@@ -44,6 +45,15 @@ export function cloudLoginLostPath(env: NodeJS.ProcessEnv = process.env): string
 export function recordCloudLoginLost(
   input: Omit<CloudLoginLost, "version" | "id" | "at" | "userId"> & { at?: string; userId?: string | null },
   env: NodeJS.ProcessEnv = process.env,
+): CloudLoginLost {
+  // The read of the current record and the write of the new one are one step under the store lock (the same one the
+  // writers of the saved logins and the sweep's cleanup use): a record cannot be replaced between another's check and removal.
+  return underStoreExclusion(env, () => recordCloudLoginLostUnlocked(input, env));
+}
+
+function recordCloudLoginLostUnlocked(
+  input: Omit<CloudLoginLost, "version" | "id" | "at" | "userId"> & { at?: string; userId?: string | null },
+  env: NodeJS.ProcessEnv,
 ): CloudLoginLost {
   const existing = readCloudLoginLost(env);
   // The same account keeps its one loss (one notice). Another account's record is a different episode: the record is for
@@ -123,5 +133,8 @@ export function clearCloudLoginLostOfAccount(
 
 /** Remove the record only if it is still this episode: a newer loss that replaced it meanwhile is not touched. */
 export function clearCloudLoginLostIf(id: string, env: NodeJS.ProcessEnv = process.env): void {
-  if (readCloudLoginLost(env)?.id === id) clearCloudLoginLost(env);
+  // Compare and remove as one step under the store lock: a newer loss written between the two is never removed.
+  underStoreExclusion(env, () => {
+    if (readCloudLoginLost(env)?.id === id) clearCloudLoginLost(env);
+  });
 }

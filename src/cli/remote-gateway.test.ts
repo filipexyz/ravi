@@ -2195,6 +2195,31 @@ describe("a wait for a new login over the gateway", () => {
   });
 });
 
+describe("a wait for a new login over the gateway keeps an import's own guidance", () => {
+  it("keeps the daemon's words for a partial import (rows created, how to resume) instead of replacing them with the login step", async () => {
+    const waiting = new ConsoleRequestInterruptedError("timeout", {
+      method: "POST",
+      purpose: "login_refresh",
+      deferred: true,
+      mayHaveRun: false,
+    });
+    const local = cloudErrorToContractError("bases rows import", waiting);
+    const guidance =
+      "Import stopped at batch 2 of 3: 500 rows were created and are kept; that batch was not applied. Run ravi login, then re-run with the same file, --map and --batch 2.";
+    (local.details as { suggestedAction?: string }).suggestedAction = guidance;
+    const response = contractErrorResponse(local);
+
+    const remote = remoteGatewayErrorToContractError(
+      "bases rows import",
+      result({ status: response.status, body: await response.text() }),
+    );
+
+    expect(remote?.details.transient).toBe(false);
+    expect(remote?.details.mayHaveRun).toBe(false);
+    expect(remote?.details.suggestedAction).toBe(guidance);
+  });
+});
+
 describe("ACTOR_UNKNOWN refusals over the gateway", () => {
   async function relay(error: CloudAuthError) {
     const local = cloudErrorToContractError("bases list", error);

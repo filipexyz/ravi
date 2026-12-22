@@ -1705,9 +1705,10 @@ function projectRemoteContractDetails(
     }
   } else if (profileCatalog) {
     details.suggestedAction = profileCatalog.suggestedAction;
-  } else if (isRemoteLoginWait(remote)) {
+  } else if (isRemoteLoginWait(remote) && (identityCatalog || connectorCatalog)) {
     // A wait for a new login (the one pair this process's own classifier produces: not transient, nothing ran): the local
     // words say what to do. The generic catalog line of an identity or connector op would send the person to repeat a read.
+    // Any other op keeps the words the daemon sent (a partial import says how many rows exist and how to resume it).
     details.suggestedAction = LOGIN_RENEWAL_NEXT_STEP;
   } else if (identityCatalog && body.outcome === "failed") {
     details.suggestedAction = identityCatalog.suggestedAction;

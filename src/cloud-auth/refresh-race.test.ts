@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
+  chmodSync,
   closeSync,
   existsSync,
   mkdirSync,
@@ -24,7 +25,9 @@ import {
   forgetProcessMemoryForTests,
   isRefreshUncertain,
   recordUncertainRefresh,
+  rememberUnstoredRenewal,
   repairUnreadableUncertainRefresh,
+  unstoredRenewalOf,
   resetUncertainRefreshForTests,
   uncertainRefreshPath,
 } from "./refresh-uncertain.js";
@@ -74,6 +77,32 @@ function login(consoleUrl: string, refreshToken: string, accessToken = "access-0
     createdAt: at,
     updatedAt: at,
   };
+}
+
+/** A real process that holds the store lock until stopped, for the tests of what must wait for it. */
+function spawnChildForExclusion(): { ready: Promise<void>; stop: () => void } {
+  const barrierDir = join(stateDir, "exclusion-barrier");
+  mkdirSync(barrierDir, { recursive: true });
+  const child = spawn(["bun", STORE_CHILD], {
+    env: {
+      ...process.env,
+      RAVI_STATE_DIR: stateDir,
+      RAVI_CLOUD_AUTH_BACKEND: "file",
+      RAVI_TEST_ROLE: "H",
+      RAVI_TEST_BARRIER_DIR: barrierDir,
+      RAVI_TEST_CREDENTIALS: "null",
+    },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const ready = (async () => {
+    const deadline = Date.now() + 15_000;
+    while (!existsSync(join(barrierDir, "H-holding"))) {
+      if (Date.now() > deadline) throw new Error("the holder never took the lock");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  })();
+  return { ready, stop: () => child.kill("SIGKILL") };
 }
 
 function client(url: string): ConsoleApiClient {
@@ -778,7 +807,7 @@ describe("one Console login refresh per machine", () => {
     expect(readCloudLoginLost()).toBeNull();
   });
 
-  test("B14: a 401 whose body does not come stays an interruption the work waiting on it survives, never a login that is not renewable", async () => {
+  test("B14: a 401 whose body does not come is the expired access it almost always is: it renews in the same attempt, as if the body had arrived", async () => {
     const server = serve({
       port: 0,
       fetch() {
@@ -797,32 +826,35 @@ describe("one Console login refresh per machine", () => {
     try {
       const consoleUrl = `http://127.0.0.1:${server.port}`;
       const client = new ConsoleApiClient({ consoleUrl, timeoutMs: 150, actorContact: () => null });
-      const error = await client.refresh({ refreshToken: "refresh-x", installationId: INSTALLATION }).then(
+      const error = await client.me("access-x").then(
         () => null,
-        (caught: unknown) => caught,
+        (caught: unknown) => caught as CloudAuthError,
       );
-      expect(isConsoleRequestInterruptedError(error)).toBe(true);
-      expect((error as CloudAuthError).code).not.toBe("AUTH_REQUIRED");
+      // The refusal says AUTH_EXPIRED (so the bridge renews), not the interruption of a request nobody answered and not
+      // AUTH_REQUIRED (which no renewal would fix).
+      expect(error?.code).toBe("AUTH_EXPIRED");
+      expect(isConsoleRequestInterruptedError(error)).toBe(false);
     } finally {
       await server.stop(true);
     }
   });
 
-  test("a renewal held back for a login that is no longer saved (a logout) is not sent and tells the owner nothing", async () => {
+  test("a kept renewal is stored only while the saved login is still the one it renews, decided inside the store lock: a logout between the look and the write is never written over", async () => {
     const held = login("http://127.0.0.1:9", "refresh-0");
+    const renewed = { ...held, accessToken: "access-1", refreshToken: "refresh-1" };
     writeCloudCredentials(held);
+    rememberUnstoredRenewal("refresh-0", renewed);
     recordUncertainRefresh("refresh-0", 1);
-    // The operator logs out: the login the held-back renewal is about is not saved any more.
-    deleteCloudCredentials();
-    let sent = 0;
+    // The look at the start sees the login; by the time the store runs the check inside its lock, the operator has logged out.
+    let looks = 0;
     const error = await refreshCredentialsForStore({
       client: {
         refresh: async () => {
-          sent += 1;
-          throw new Error("must not be sent");
+          throw new Error("must not renew");
         },
       } as unknown as ConsoleApiClient,
       credentials: held,
+      read: () => (looks++ === 0 ? held : null),
       write: writeCloudCredentials,
       delete: deleteCloudCredentials,
       lock: (fn) => fn(),
@@ -831,8 +863,81 @@ describe("one Console login refresh per machine", () => {
       (caught: unknown) => caught,
     );
     expect(isConsoleRequestInterruptedError(error)).toBe(true);
-    expect(sent).toBe(0);
-    expect(readCloudLoginLost()).toBeNull();
+    // Nothing of the kept renewal reached the store: the saved login is still the old one (the logout was simulated by the read).
+    expect(readCloudCredentials()?.refreshToken).toBe("refresh-0");
+    expect(unstoredRenewalOf("refresh-0")).toBeUndefined();
+  });
+
+  test("an unreadable uncertain-renewal file is repaired by saving another account without releasing the held renewal of the first", () => {
+    writeCloudCredentials(login("https://c.test", "refresh-a"));
+    mkdirSync(join(getCloudAuthDir()), { recursive: true });
+    writeFileSync(uncertainRefreshPath(), "not json");
+    expect(isRefreshUncertain("refresh-a")).toBe(true);
+    // Account B is saved: its login is new, the file is readable again, and A's token is STILL held (it needs its own new login).
+    writeCloudCredentials({ ...login("https://c.test", "refresh-b"), user: { id: "user-2", email: "b@example.test" } });
+    forgetProcessMemoryForTests();
+    expect(isRefreshUncertain("refresh-a")).toBe(true);
+    expect(isRefreshUncertain("refresh-b")).toBe(false);
+    JSON.parse(readFileSync(uncertainRefreshPath(), "utf8"));
+  });
+
+  test("the record of a loss and the marks of a held renewal wait for the store lock (one step with its other writers)", async () => {
+    const holder = spawnChildForExclusion();
+    await holder.ready;
+    const waited = process.env[STORE_WRITE_LOCK_WAIT_ENV];
+    process.env[STORE_WRITE_LOCK_WAIT_ENV] = "400";
+    try {
+      const started = Date.now();
+      expect(recordUncertainRefresh("refresh-x", 1)).toBe(true);
+      expect(Date.now() - started).toBeGreaterThanOrEqual(300);
+      const startedLoss = Date.now();
+      recordCloudLoginLost({
+        code: "AUTH_EXPIRED",
+        reason: "r",
+        consoleUrl: null,
+        userId: "user-1",
+        userEmail: null,
+        organizationName: null,
+      });
+      expect(Date.now() - startedLoss).toBeGreaterThanOrEqual(300);
+    } finally {
+      if (waited === undefined) delete process.env[STORE_WRITE_LOCK_WAIT_ENV];
+      else process.env[STORE_WRITE_LOCK_WAIT_ENV] = waited;
+      holder.stop();
+    }
+  });
+
+  test("a refusal that finds the store busy for its whole wait still owes the owner the loss notice: the saved login is the refused one and nothing replaced it", async () => {
+    const old = login("http://127.0.0.1:9", "refresh-0");
+    writeCloudCredentials(old);
+    const holder = spawnChildForExclusion();
+    await holder.ready;
+    const waited = process.env[STORE_WRITE_LOCK_WAIT_ENV];
+    process.env[STORE_WRITE_LOCK_WAIT_ENV] = "200";
+    try {
+      const error = await refreshCredentialsForStore({
+        client: {
+          refresh: async () => {
+            throw new CloudAuthError("AUTH_EXPIRED", "session revoked", { status: 401 });
+          },
+        } as unknown as ConsoleApiClient,
+        credentials: old,
+        write: writeCloudCredentials,
+        delete: deleteCloudCredentials,
+        lock: (fn) => fn(),
+      }).then(
+        () => null,
+        (caught: unknown) => caught as CloudAuthError,
+      );
+      expect(error?.code).toBe("AUTH_EXPIRED");
+      // Not removed (the store was busy) and not replaced: the notice is recorded for the owner anyway.
+      expect(readCloudLoginLost()?.userEmail).toBe("owner@example.test");
+      expect(readCloudCredentials()?.refreshToken).toBe("refresh-0");
+    } finally {
+      if (waited === undefined) delete process.env[STORE_WRITE_LOCK_WAIT_ENV];
+      else process.env[STORE_WRITE_LOCK_WAIT_ENV] = waited;
+      holder.stop();
+    }
   });
 
   test("N8: the renewal of one account does not erase the loss notice of another account", () => {
@@ -1115,7 +1220,7 @@ describe("one Console login refresh per machine", () => {
       process.env[STORE_WRITE_LOCK_WAIT_ENV] = "200";
       try {
         expect(() => deleteCloudCredentials()).toThrow(/Try again/);
-        expect(deleteCloudCredentialsIfHolding("refresh-0")).toBe(false);
+        expect(deleteCloudCredentialsIfHolding("refresh-0")).toBe("busy");
       } finally {
         delete process.env[STORE_WRITE_LOCK_WAIT_ENV];
       }
@@ -1724,6 +1829,19 @@ esac
         }),
       ).toThrow(/taken over/);
       expect(readCloudCredentials()?.user?.id).toBe("user-2");
+    });
+
+    test("an owner file that cannot be read says nothing about the holder: the lock is waited for, never broken as an orphan", () => {
+      leaveLock({ pid: process.pid, at: Date.now() }, 10_000);
+      const ownerFile = join(lockDir(), "owner");
+      chmodSync(ownerFile, 0o000);
+      try {
+        expect(() => writeCloudCredentials(accountA(), shortWait(), restore)).toThrow(/Try again/);
+        expect(existsSync(lockDir())).toBe(true);
+        expect(readCloudCredentials()).toBeNull();
+      } finally {
+        chmodSync(ownerFile, 0o600);
+      }
     });
 
     test("N5: a holder that lost its lock to a break does not remove the lock of the one who took it", () => {
