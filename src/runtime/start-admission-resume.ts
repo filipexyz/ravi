@@ -13,7 +13,13 @@ import {
 } from "../inbox/local-db.js";
 import { logger } from "../utils/logger.js";
 import { isBoundToSessionName, type RuntimeLaunchPrompt } from "./message-types.js";
-import { RecoveryTargetChanged, RuntimePlanningFailure, isRetryableStartRefusal } from "./start-admission.js";
+import { settleClosedNativeWake } from "./background-task-target.js";
+import {
+  manualRetainedReceipt,
+  RecoveryTargetChanged,
+  RuntimePlanningFailure,
+  isRetryableStartRefusal,
+} from "./start-admission.js";
 import { notifyRetainedRequestExpired, RETAINED_REQUEST_TTL_MS } from "./retained-request-expiry.js";
 import { classifyRuntimeSessionStartLane } from "./session-pool.js";
 
@@ -163,7 +169,7 @@ export function claimRetainedStart(
       getDb()
         .query(`INSERT INTO work_pause_inputs(receipt,session_key,session_created_at,payload,state,admitted)
         VALUES(?,?,?,?,'waiting',0)`)
-        .run("manual-retained:" + itemId, saved.sessionKey, saved.sessionCreatedAt, JSON.stringify(saved.prompt));
+        .run(manualRetainedReceipt(itemId), saved.sessionKey, saved.sessionCreatedAt, JSON.stringify(saved.prompt));
     },
     // A rename can race the lane wait or the SQLite write lock. Let the next pass resolve the new name.
     canClaim: () => {
@@ -295,11 +301,12 @@ function closeRetainedStart(
   outcome: RetainedStartOutcome,
   extra = {},
 ) {
-  markLocalInboxItem(item.id, status, {
+  const closed = markLocalInboxItem(item.id, status, {
     preserveAbandonment: true,
     eventType: `resume_${outcome}`,
     payload: { status, outcome, ...extra },
   });
+  settleClosedNativeWake(closed);
 }
 
 /** Retained and live inputs share the prompt classifier. Session-name guards still apply at launch. */

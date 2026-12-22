@@ -3,6 +3,7 @@ import {
   nativeWakeDestination,
   acceptNativeWake,
   reconcileNativeWakes,
+  settleClosedNativeWake,
 } from "./background-task-target.js";
 import { loadRestartTransfers, removeRestartTransfer, saveRestartTransfer } from "./restart-transfer-store.js";
 import { DecisionDispatchRejectedError } from "../decisions/model.js";
@@ -20,9 +21,13 @@ import {
   type BootstrapState,
   isBootstrap,
   preserveRejectedRuntimeStart,
-  runtimeStartReceiptKey,
 } from "./start-admission-inbox.js";
-import { RecoveryTargetChanged, RuntimePlanningFailure, RuntimeStartCapacityError } from "./start-admission.js";
+import {
+  runtimeStartReceiptKey,
+  RecoveryTargetChanged,
+  RuntimePlanningFailure,
+  RuntimeStartCapacityError,
+} from "./start-admission.js";
 import {
   assertRecoveryTarget,
   attachDebounceNote,
@@ -454,6 +459,27 @@ export class RuntimePromptSubscription {
     if (stopping && failures.length) throw new AggregateError(failures, "Paused restart transfers could not be saved");
   }
 
+  // Manual and automatic recovery must use the same receipt. Never
+  // launch a saved copy after a thread closes or a generation changes.
+  private async readmit(
+    name: string,
+    saved: RuntimeLaunchPrompt,
+    run: (prompt: RuntimeLaunchPrompt) => Promise<void>,
+  ): Promise<"accepted" | "superseded"> {
+    if (!saved._backgroundTask && saved._nativeWakeId === undefined) return this.admitAndRun(name, saved, run);
+    const id = saved._nativeWakeId;
+    if (!id) return "superseded";
+    const wake = readNativeWake(id);
+    if (!wake) return "superseded";
+    if (wake.name !== name) throw new RecoveryTargetChanged();
+    return this.admitAndRun(name, wake.prompt, async (accepted) => {
+      // Admission hooks can yield. A rename must retry under the new name.
+      if (nativeWakeDestination(accepted) !== name) throw new RecoveryTargetChanged();
+      await run(accepted);
+      acceptNativeWake(id);
+    });
+  }
+
   private drainReleased(): Promise<void> {
     this.retryPendingRestarts();
     this.options.retryPausedSuccessors?.();
@@ -468,7 +494,7 @@ export class RuntimePromptSubscription {
           });
         if (admitted && prompt._taskAssignmentId) await admitTaskDispatch(name, prompt, run, "resume_admitted");
         else if (admitted) await run(prompt);
-        else await this.admitAndRun(name, prompt, run);
+        else await this.readmit(name, prompt, run);
       },
       {
         cursor: this.releaseCursor,
@@ -710,8 +736,7 @@ export class RuntimePromptSubscription {
         if (!root.admitted || firstBootstrapDependent(root.receipt)?.id !== item.id) return "deferred";
       },
       runOnce: async (sessionName, prompt, item) => {
-        if (prompt._backgroundTask && nativeWakeDestination(prompt) !== sessionName) return "superseded";
-        const admission = await this.admitAndRun(sessionName, prompt, (accepted) => {
+        const admission = await this.readmit(sessionName, prompt, (accepted) => {
           if (typeof item.metadata.sessionCreatedAt === "number") {
             accepted = {
               ...accepted,
@@ -740,7 +765,6 @@ export class RuntimePromptSubscription {
           return this.options.handlePrompt(sessionName, accepted);
         });
         if (admission === "superseded") return admission;
-        if (prompt._nativeWakeId) acceptNativeWake(prompt._nativeWakeId);
         // The launcher can handle a preparation failure internally. A resolved promise alone
         // must not release a dependent when the host never established a runtime.
         if (isBootstrap(prompt) && this.options.bootstrapRunId) {
@@ -920,6 +944,11 @@ export class RuntimePromptSubscription {
     }
     const retained = findRejectedRuntimeStart(key);
     if (retained) {
+      if (prompt._nativeWakeId) {
+        settleClosedNativeWake(retained);
+        msg.ack();
+        return;
+      }
       msg.ack();
       await this.emitAdmissionRejected(sessionName, presence, "retained_in_inbox", {
         receipt: retained.id,

@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { publishSessionPrompt } from "../omni/session-stream.js";
+import { findLocalInboxItemByDedupeKey, type LocalInboxItem } from "../inbox/local-db.js";
+import { manualRetainedReceipt, runtimeStartReceiptKey } from "./start-admission.js";
 import { getDb } from "../router/router-db.js";
 import { getSession, getSessionByName } from "../router/sessions.js";
 import { findOpenThreadIdentity } from "../router/thread-identity.js";
@@ -99,7 +101,11 @@ export function readNativeWake(id: unknown) {
     .get(id, Date.now()) as { binding: string; payload: string } | null;
   if (!row) return;
   const name = resolve(JSON.parse(row.binding) as Binding);
-  if (!name) return;
+  if (!name) {
+    acceptNativeWake(id);
+    log.info("Native task wake discarded after destination changed", { id });
+    return;
+  }
   const prompt: RuntimeLaunchPrompt = { ...JSON.parse(row.payload), _nativeWakeId: id };
   return { name, prompt };
 }
@@ -110,8 +116,24 @@ export function nativeWakeDestination(prompt: RuntimeLaunchPrompt) {
 
 export function acceptNativeWake(id: string) {
   getDb()
-    .query("UPDATE native_task_wakes SET payload=NULL, retry_at=NULL, expires_at=? WHERE id=?")
+    .query("UPDATE native_task_wakes SET payload=NULL, retry_at=NULL, expires_at=? WHERE id=? AND payload IS NOT NULL")
     .run(Date.now() + receiptLifetime, id);
+}
+
+// A manual claim atomically transfers ownership to work_pause_inputs.
+// The inbox can already be done while that input still awaits capacity.
+export function settleClosedNativeWake(item: LocalInboxItem) {
+  const id = (item.metadata.prompt as RuntimeLaunchPrompt | undefined)?._nativeWakeId;
+  if (!id || !["done", "archived", "dismissed"].includes(item.status)) return;
+  const db = getDb();
+  db.transaction(() => {
+    const wake = readNativeWake(id);
+    if (!wake || item.dedupeKey !== runtimeStartReceiptKey(id, wake.prompt, id)) return;
+    const held = db
+      .query("SELECT 1 FROM work_pause_inputs WHERE receipt=? AND state IN ('waiting','claimed')")
+      .get(manualRetainedReceipt(item.id));
+    if (!held) acceptNativeWake(id);
+  }).immediate();
 }
 
 // Only the active runtime drains this outbox. Reuse the original broker id
@@ -130,12 +152,16 @@ export async function reconcileNativeWakes(publish: BackgroundWakePublisher = pu
     )
       continue;
     try {
-      const destination = readNativeWake(row.id)?.name;
-      if (!destination) {
-        acceptNativeWake(row.id);
+      const wake = readNativeWake(row.id);
+      if (!wake) continue;
+      // Poll the durable owner instead of redelivering a known refusal.
+      // This also covers external archive and a crash just after inbox close.
+      const retained = findLocalInboxItemByDedupeKey(runtimeStartReceiptKey(row.id, wake.prompt, row.id));
+      if (retained) {
+        settleClosedNativeWake(retained);
         continue;
       }
-      await publish(destination, notice(row.id), { messageId: row.message_id ?? undefined });
+      await publish(wake.name, notice(row.id), { messageId: row.message_id ?? undefined });
     } catch (error) {
       log.warn("Native task wake remains pending", { error, id: row.id });
     }

@@ -5,6 +5,7 @@ import { DecisionDispatchRejectedError } from "../decisions/model.js";
 import { closeSessionStore, getOrCreateSession, renameSessionName } from "../router/sessions.js";
 import { recordThreadWaitBlockedEmission } from "../threads/wait-blocked-admission.js";
 import { closeRouterDb, getDb } from "../router/router-db.js";
+import { runThreadMutation } from "../threads/schema-fence.js";
 import { applyWorkControl, holdPausedInput } from "./work-pause.js";
 import { createIsolatedRaviState, cleanupIsolatedRaviState } from "../test/ravi-state.js";
 import { buildChannelTurnOrigin, buildSessionRelayTurnOrigin } from "./turn-origin.js";
@@ -102,7 +103,7 @@ mock.module("../tasks/dispatch-admission.js", () => ({
 mock.module("../channels/runtime-events.js", () => ({ projectChannelRuntimeEvent: mock(async () => {}) }));
 mock.module("./work-control.js", () => ({ consumeWorkControl: mock(() => null) }));
 
-const { boundTaskPublisher, reconcileNativeWakes } = await import("./background-task-target.js");
+const { boundTaskPublisher, reconcileNativeWakes, readNativeWake } = await import("./background-task-target.js");
 const { deliverBackgroundWake } = await import("./background-work.js");
 const { RuntimePromptSubscription } = await import("./prompt-subscription.js");
 const { SessionRetainedCommands } = await import("../cli/commands/sessions-retained.js");
@@ -182,6 +183,186 @@ describe("RuntimePromptSubscription", () => {
       expect(emitCalls.some((e) => e.topic === "ravi.session.original.runtime")).toBe(false);
       await reconcileNativeWakes(republish, later + 120_000);
       expect(republish).toHaveBeenCalledTimes(1);
+    });
+  }
+
+  it("waits 18 minutes, limits each pass to 16 and excludes concurrent claims", async () => {
+    const owner = getOrCreateSession("owner-key", "main", stateDir, { name: "owner" });
+    const before = Date.now();
+    for (let i = 0; i < 17; i++) {
+      await boundTaskPublisher(owner, "owner", async () => {})("owner", {
+        prompt: "result",
+        _backgroundTask: { kind: "native_task_finished", taskIds: [String(i)], instanceId: String(i) },
+      });
+    }
+    const publish = mock(async (_name: string, _wire: Record<string, unknown>) => {});
+    await reconcileNativeWakes(publish, before + 18 * 60_000 - 1);
+    expect(publish).not.toHaveBeenCalled();
+    const due = Date.now() + 18 * 60_000;
+    await reconcileNativeWakes(publish, due);
+    expect(publish).toHaveBeenCalledTimes(16);
+    await Promise.all([reconcileNativeWakes(publish, due), reconcileNativeWakes(publish, due)]);
+    expect(publish).toHaveBeenCalledTimes(17);
+    expect(new Set(publish.mock.calls.map(([, wire]) => wire._nativeWakeId)).size).toBe(17);
+    // Both passes can select overlapping batches before awaiting a publish.
+    publish.mockClear();
+    await Promise.all([reconcileNativeWakes(publish, due + 60_000), reconcileNativeWakes(publish, due + 60_000)]);
+    expect(publish).toHaveBeenCalledTimes(17);
+    expect(new Set(publish.mock.calls.map(([, wire]) => wire._nativeWakeId)).size).toBe(17);
+  });
+
+  async function retainParentWake() {
+    const child = getOrCreateSession("child-key", "main", stateDir, { name: "child" });
+    const parent = getOrCreateSession("parent-key", "main", stateDir, { name: "parent" });
+    const db = getDb();
+    const now = Date.now();
+    runThreadMutation(
+      db,
+      `INSERT INTO slack_thread_lifecycle (request_id, source, status, parent_session_key, parent_session_name,
+       account_id, instance_id, platform_chat_id, initial_prompt, child_session_key, child_session_name, created_at, updated_at)
+       VALUES ('task-parent', 'action', 'open', ?, 'parent', 'test', 'test', 'D1', 'test', ?, 'child', ?, ?)`,
+      parent.sessionKey,
+      child.sessionKey,
+      now,
+      now,
+    );
+    const send = mock(async (_name: string, _wire: Record<string, unknown>) => {});
+    await boundTaskPublisher(
+      child,
+      "child",
+      send,
+    )("parent", {
+      prompt: "check this child",
+      _backgroundTask: { kind: "native_task_overdue", taskIds: ["one"], instanceId: "watch" },
+    });
+    const wire = send.mock.calls[0]![1];
+    const id = String(wire._nativeWakeId);
+    const delivered: string[] = [];
+    let full = true;
+    const sub = new RuntimePromptSubscription({
+      isRunning: () => true,
+      canAcceptPrompt: () => true,
+      getStreamingSessionCount: () => 0,
+      markConsumerReady: () => {},
+      startCapacityRetryDelaysMs: [],
+      retainedStartResumeIntervalMs: 0,
+      handlePrompt: async (name, prompt) => {
+        if (full)
+          throw new RuntimeStartCapacityError({
+            lane: "background",
+            reason: "concurrency_limit",
+            active: 1,
+            reserved: 0,
+            max: 1,
+            backgroundLimit: 1,
+            queuePosition: null,
+            occupants: [],
+            largestConsumer: null,
+          });
+        delivered.push(name + "/" + prompt.prompt);
+      },
+    });
+    const replay = async () => {
+      const wake = readNativeWake(id)!;
+      const msg = makePromptMessage("ravi.session.parent.prompt", wire);
+      await (sub as any).dispatchPrompt(wake.name, wake.prompt, msg);
+      expect(msg.ack).toHaveBeenCalledTimes(1);
+    };
+    await replay();
+    const item = listLocalInboxItems({ sourceDomain: "system" })[0]!;
+    expect(item.metadata.prompt).toMatchObject({ prompt: "", _nativeWakeId: id });
+    const later = Date.now() + 20 * 60_000;
+    const republish = mock(async () => {});
+    const receipt = () => db.query("SELECT payload,retry_at FROM native_task_wakes WHERE id=?").get(id);
+    const close = () =>
+      runThreadMutation(db, "UPDATE slack_thread_lifecycle SET status='closed' WHERE request_id='task-parent'");
+    const manual = async () => {
+      const publishSessionPrompt = mock(async () => {});
+      await new SessionRetainedCommands({ publishSessionPrompt }).resume(item.id, false, true, true);
+      expect(publishSessionPrompt).not.toHaveBeenCalled();
+      expect(peekLocalInboxItem(item.id)?.status).toBe("done");
+    };
+    return {
+      id,
+      parent,
+      child,
+      sub,
+      delivered,
+      replay,
+      item,
+      later,
+      republish,
+      receipt,
+      close,
+      manual,
+      free: () => {
+        full = false;
+      },
+    };
+  }
+
+  for (const change of ["rename", "closed", "invalidated", "parent", "child", "relinked"] as const) {
+    it(`revalidates a manual retained deadline at drain after ${change}`, async () => {
+      const h = await retainParentWake();
+      await h.manual();
+      await reconcileNativeWakes(h.republish, h.later);
+      expect(readNativeWake(h.id)?.name).toBe("parent");
+      await h.replay();
+      await h.sub["drainReleased"](); // capacity is still exhausted
+      expect(readNativeWake(h.id)?.name).toBe("parent");
+      h.free();
+      if (change === "rename") renameSessionName(h.parent.sessionKey, "renamed");
+      else if (change === "closed" || change === "invalidated") {
+        h.close();
+        if (change === "invalidated") await reconcileNativeWakes(h.republish, h.later + 60_000);
+      } else if (change === "relinked") {
+        runThreadMutation(
+          getDb(),
+          "UPDATE slack_thread_lifecycle SET request_id='other' WHERE request_id='task-parent'",
+        );
+      } else {
+        getDb()
+          .query("UPDATE sessions SET created_at=created_at+1 WHERE session_key=?")
+          .run(change === "child" ? h.child.sessionKey : h.parent.sessionKey);
+      }
+      await h.sub["drainReleased"]();
+      await h.sub["drainReleased"]();
+      await reconcileNativeWakes(h.republish, h.later + 120_000);
+      expect(h.delivered).toEqual(change === "rename" ? ["renamed/check this child"] : []);
+      expect(h.receipt()).toEqual({ payload: null, retry_at: null });
+      expect(h.republish).not.toHaveBeenCalled();
+    });
+  }
+
+  for (const outcome of ["expired", "superseded", "archived", "resumed"] as const) {
+    it(`keeps the inbox as sole retry owner and retires the receipt when ${outcome}`, async () => {
+      const h = await retainParentWake();
+      await reconcileNativeWakes(h.republish, h.later);
+      await h.replay();
+      expect(emitCalls.filter((c) => c.payload.type === "dispatch.start_rejected")).toHaveLength(1);
+      expect(h.republish).not.toHaveBeenCalled();
+      expect(readNativeWake(h.id)?.name).toBe("parent");
+      h.free();
+      if (outcome === "archived") markLocalInboxItem(h.item.id, "archived");
+      else {
+        if (outcome === "expired")
+          getDb()
+            .query("UPDATE inbox_items SET occurred_at=? WHERE id=?")
+            .run(Date.now() - 5 * 60 * 60_000, h.item.id);
+        if (outcome === "superseded")
+          getDb()
+            .query(
+              "INSERT INTO session_turns(turn_id,session_key,status,started_at,updated_at,run_id) VALUES('new',?,'complete',?,?,'new')",
+            )
+            .run(h.parent.sessionKey, Date.now() + 1, Date.now() + 1);
+        expect((await h.sub.resumeRetainedStarts()).map((d) => d.outcome)).toEqual([outcome]);
+        expect(h.receipt()).toEqual({ payload: null, retry_at: null });
+      }
+      await reconcileNativeWakes(h.republish, h.later + 60_000);
+      await reconcileNativeWakes(h.republish, h.later + 120_000);
+      expect(h.republish).not.toHaveBeenCalled();
+      expect(h.delivered).toEqual(outcome === "resumed" ? ["parent/check this child"] : []);
+      expect(h.receipt()).toEqual({ payload: null, retry_at: null });
     });
   }
 
