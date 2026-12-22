@@ -153,6 +153,12 @@ export function createQueuedRuntimeUserMessage(prompt: RuntimePromptDeliveryMess
     ...(prompt._workOriginal?.credentialDeadline !== undefined
       ? { credentialHeld: true as const, credentialDeadline: prompt._workOriginal.credentialDeadline }
       : {}),
+    // A start confirmed before the deadline keeps its grace on the start's own atom too, so its first pull judges it
+    // as the release did (B1 of c4f0ee1).
+    ...(prompt._workOriginal?.credentialDeadline !== undefined &&
+    prompt._workOriginal.credentialAdmittedAt !== undefined
+      ? { credentialAdmittedAt: prompt._workOriginal.credentialAdmittedAt }
+      : {}),
     ...(prompt._workOriginal?.restartEpochs?.length
       ? { earlierRestartEpochs: [...prompt._workOriginal.restartEpochs] }
       : {}),

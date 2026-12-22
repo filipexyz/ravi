@@ -662,6 +662,17 @@ export class RuntimeSessionDispatcher {
       return !pauses.get(key);
     });
     if (!expired.length) return messages;
+    // A released wait dropped at the first pull is settled as its release would settle it: the notice carries the
+    // wait's own ID (N3 of c4f0ee1) and the restarts it owes go back for the session it was accepted for (B1 of
+    // c4f0ee1, as settleReleasedWait).
+    for (const m of expired) {
+      const held = m.launchPrompt?._workOriginal;
+      if (!held) continue;
+      if (held.pendingId) m.pendingId = held.pendingId;
+      // The session it was accepted for is the one the release bound it to, never the name's current owner.
+      const accepted = m.launchPrompt?.[recoveryTarget]?.sessionKey;
+      if (held.agentId && accepted && !m.restoredFor) m.restoredFor = { sessionKey: accepted, agentId: held.agentId };
+    }
     const removed = new Set(expired);
     const kept = messages.filter((m) => !removed.has(m));
     const live = this.streamingSessions.get(name);

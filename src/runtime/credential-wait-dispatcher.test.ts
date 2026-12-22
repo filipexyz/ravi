@@ -1781,6 +1781,18 @@ describe("a session whose start finds the credential pool empty", () => {
       expect(
         release.expireReleasedCredentialWait("main", { prompt: "ordinary", source: SOURCE, _workOriginal: record }),
       ).toBeFalse();
+      // The first pull judges the start's own atom by the same rule (B25 of c4f0ee1, Codex): the review's confirmation
+      // never keeps it, an ordinary wait keeps its grace.
+      const firstPull = dispatcher as unknown as {
+        readyForTransfer(name: string, messages: RuntimeUserMessage[]): RuntimeUserMessage[];
+      };
+      const reviewAtom = createQueuedRuntimeUserMessage({ ...review, _workOriginal: record });
+      const ordinaryAtom = createQueuedRuntimeUserMessage({
+        prompt: "ordinary",
+        source: SOURCE,
+        _workOriginal: record,
+      });
+      expect(firstPull.readyForTransfer("main", [reviewAtom, ordinaryAtom])).toEqual([ordinaryAtom]);
     } finally {
       dispatcher.stopPoolReclaimer();
     }
@@ -9075,20 +9087,48 @@ describe("recovery admission under contention", () => {
   // B25 of 52cfd84 (Codex): the runtime's first pull judges the start's own queued input. A released credential wait
   // whose deadline passes after the last start check (the adapter delays its first read) never reaches a turn, its
   // origin is told once and the valid input still runs; a start confirmed before the deadline keeps its grace.
-  for (const confirmed of [false, true]) {
-    it(`B25 the first pull judges a released wait queued with the start — ${confirmed ? "confirmed" : "unconfirmed"}`, async () => {
+  // B1 of c4f0ee1: the start's atom is the one the launcher builds from the released prompt, never a field set by
+  // hand. A start confirmed before the deadline keeps its grace through C+300000 ms and loses it after; a dropped wait
+  // gives back every restart it owes for the session the release bound it to, except one a queued sibling still owes.
+  const firstPullCases = [
+    { label: "unconfirmed", confirmed: false, at: "deadline", runs: false, epochs: ["first-pull-epoch"], sibling: [] },
+    { label: "confirmed", confirmed: true, at: "deadline", runs: true, epochs: ["first-pull-epoch"], sibling: [] },
+    { label: "graceEdge", confirmed: true, at: "graceEdge", runs: true, epochs: ["first-pull-epoch"], sibling: [] },
+    { label: "graceOver", confirmed: true, at: "graceOver", runs: false, epochs: ["first-pull-epoch"], sibling: [] },
+    {
+      label: "twoEpochs",
+      confirmed: false,
+      at: "deadline",
+      runs: false,
+      epochs: ["first-pull-epoch", "first-pull-epoch-2"],
+      sibling: [],
+    },
+    {
+      label: "siblingOwesFirst",
+      confirmed: false,
+      at: "deadline",
+      runs: false,
+      epochs: ["first-pull-epoch", "first-pull-epoch-2"],
+      sibling: ["first-pull-epoch"],
+    },
+  ] as const;
+  for (const c of firstPullCases) {
+    it(`B25 the first pull judges a released wait queued with the start — ${c.label}`, async () => {
+      const { recoveryTarget } = await import("./message-types.js");
+      const { createdAt } = getOrCreateSession(SESSION_KEY, "main", stateDir!, { name: "main" });
       const deadline = Date.now() + 60_000;
       let now = deadline - 1;
-      const epoch = "first-pull-epoch";
-      recordSessionEvent({
-        sessionKey: SESSION_KEY,
-        sessionName: "main",
-        agentId: "main",
-        eventType: "background_task.lost",
-        eventGroup: "session",
-        timestamp: Date.now(),
-        payloadJson: { taskId: "lost-first-pull", restartEpoch: epoch, reason: "reported_by_restart_turn" },
-      });
+      const admittedAt = deadline - 1;
+      for (const epoch of c.epochs)
+        recordSessionEvent({
+          sessionKey: SESSION_KEY,
+          sessionName: "main",
+          agentId: "main",
+          eventType: "background_task.lost",
+          eventGroup: "session",
+          timestamp: Date.now(),
+          payloadJson: { taskId: `lost-${epoch}`, restartEpoch: epoch, reason: "reported_by_restart_turn" },
+        });
       const reports: unknown[] = [];
       const dispatcher = dispatcherForRecovery({
         now: () => now,
@@ -9097,21 +9137,25 @@ describe("recovery admission under contention", () => {
           reports.push((data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds);
         },
       });
+      // The launcher's own atom for the released prompt (session-launcher: createQueuedRuntimeUserMessage(prompt)),
+      // carrying only what the release delivered (the pause record and the session it was accepted for): no field is
+      // set by hand on the atom.
       const released = createQueuedRuntimeUserMessage({
         prompt: "released-first-pull",
         source: SOURCE,
+        [recoveryTarget]: { sessionKey: SESSION_KEY, createdAt },
         _workOriginal: {
           agentId: "main",
           queuedAt: deadline - RETAINED_REQUEST_TTL_MS,
           credentialDeadline: deadline,
           pendingId: "wait-first-pull",
+          restartEpochs: [...c.epochs],
+          ...(c.confirmed ? { credentialAdmittedAt: admittedAt } : {}),
         },
       });
-      released.pendingId = "wait-first-pull";
-      // It was restored by a restart whose report it owes: dropped alone, the report goes back once.
-      released.restoredRestartEpoch = epoch;
-      released.restoredFor = { sessionKey: SESSION_KEY, agentId: "main" };
-      if (confirmed) released.credentialAdmittedAt = deadline - 1;
+      const valid = createQueuedRuntimeUserMessage({ prompt: "valid-first-pull", source: SOURCE });
+      // A queued sibling that still owes a restart keeps that restart's report.
+      if (c.sibling.length) valid.earlierRestartEpochs = [...c.sibling];
       const session = {
         sessionKey: SESSION_KEY,
         sessionName: "main",
@@ -9119,7 +9163,7 @@ describe("recovery admission under contention", () => {
         traceRunId: "first-pull",
         currentModel: "sonnet",
         queryHandle: { provider: "claude" },
-        pendingMessages: [released, createQueuedRuntimeUserMessage({ prompt: "valid-first-pull", source: SOURCE })],
+        pendingMessages: [released, valid],
         starting: false,
         done: false,
         turnActive: false,
@@ -9147,20 +9191,21 @@ describe("recovery admission under contention", () => {
       });
       try {
         // The adapter delays its first read: the deadline passes after the last start check.
-        now = deadline;
+        now = c.at === "graceEdge" ? admittedAt + 300_000 : c.at === "graceOver" ? admittedAt + 300_001 : deadline;
         await generator.next();
         await new Promise((resolve) => setTimeout(resolve, 10));
+        // The notice carries the wait's own ID, read from the record (N3 of c4f0ee1).
         const expired = responses.filter((r) => r._emitId === "credential-expired:wait-first-pull");
-        if (confirmed) {
-          expect(prepared.some((text) => text.includes("released-first-pull"))).toBeTrue();
+        expect(prepared.some((text) => text.includes("released-first-pull"))).toBe(c.runs);
+        expect(prepared.some((text) => text.includes("valid-first-pull"))).toBeTrue();
+        if (c.runs) {
           expect(expired).toHaveLength(0);
           expect(reports).toEqual([]);
         } else {
-          expect(prepared.some((text) => text.includes("released-first-pull"))).toBeFalse();
-          expect(prepared.some((text) => text.includes("valid-first-pull"))).toBeTrue();
           expect(expired).toHaveLength(1);
-          // The queue the first pull judged is the live runtime's own: the dropped wait never counts as its survivor.
-          expect(reports).toEqual([["lost-first-pull"]]);
+          // Each restart it alone owed goes back once; the dropped wait never counts as its own survivor.
+          const owed = c.epochs.filter((epoch) => !(c.sibling as readonly string[]).includes(epoch));
+          expect(reports).toEqual(owed.map((epoch) => [`lost-${epoch}`]));
         }
       } finally {
         session.done = true;
@@ -9170,6 +9215,32 @@ describe("recovery admission under contention", () => {
       }
     });
   }
+
+  // B25 of c4f0ee1 (Codex): a new credential wait clears the start's confirmation, also from the pause record its atom
+  // carries, so neither the waiting atom nor one rebuilt from its prompt keeps an earlier grace.
+  it("a new credential wait clears the confirmation the released prompt carried", async () => {
+    const deadline = Date.now() + 60_000;
+    const atom = createQueuedRuntimeUserMessage({
+      prompt: "released-then-waits",
+      source: SOURCE,
+      _workOriginal: { agentId: "main", credentialDeadline: deadline, credentialAdmittedAt: deadline - 1 },
+    });
+    expect(atom.credentialAdmittedAt).toBe(deadline - 1);
+    const stashedMessages = new Map<string, RuntimeUserMessage[]>();
+    launcher.holdStartForRuntimeCredential(
+      {
+        sessionName: "main",
+        prompt: atom.launchPrompt!,
+        stashedMessages,
+        holdForRuntimeCredential: () => {},
+      },
+      [atom],
+      { runtimeProvider: "claude", model: "sonnet", agentId: "main" },
+    );
+    const [held] = stashedMessages.get("main")!;
+    expect(held!.credentialAdmittedAt).toBeUndefined();
+    expect(createQueuedRuntimeUserMessage(held!.launchPrompt!).credentialAdmittedAt).toBeUndefined();
+  });
 
   // B25 of 52cfd84: the dispatcher hands every start its own first-pull judgment.
   it("the dispatcher hands the start its first-pull judgment", async () => {
@@ -9197,6 +9268,30 @@ describe("recovery admission under contention", () => {
     } finally {
       dispatcher.shutdownAll();
     }
+  });
+
+  // N1 of c4f0ee1: the launcher hands the dispatcher's judgment to the request builder, which hands it to the
+  // generator (runtime-request-builder.context-key.test.ts proves the last hop).
+  it("the launcher hands the first-pull judgment to the request builder", async () => {
+    const judge = (messages: RuntimeUserMessage[]) => messages;
+    let forwarded: unknown;
+    spyOn(runtimeRequestBuilder, "buildRuntimeStartRequest").mockImplementation(async (options) => {
+      forwarded = options.judgeFirstPull;
+      throw new Error("stop after the builder");
+    });
+    await startRuntimeSession({
+      sessionName: "main",
+      prompt: { prompt: "forwarded-first-pull", source: SOURCE },
+      configModel: "sonnet",
+      instanceId: "test",
+      streamingSessions: new Map(),
+      stashedMessages: new Map(),
+      safeEmit: async () => {},
+      drainPendingStarts: () => {},
+      crashRecovery: crashRecoveryStub,
+      judgeFirstPull: judge,
+    }).catch(() => undefined);
+    expect(forwarded).toBe(judge);
   });
 
   // N8 of 52cfd84: an ordinary input saved by a restart snapshot and moved into the pause by the wake keeps the
@@ -13134,7 +13229,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         "  if (judgeFirstPull && session.pendingMessages.length)\n    session.pendingMessages = judgeFirstPull(session.pendingMessages);\n",
         "",
         "B25 the first pull judges a released wait queued with the start — unconfirmed",
-        "toBeFalse",
+        "toBe(",
       ],
       [
         "b25-first-pull-wiring",
@@ -13143,6 +13238,46 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         "",
         "the dispatcher hands the start its first-pull judgment",
         "toBeDefined",
+      ],
+      [
+        "b1-atom-grace",
+        "delivery-queue",
+        "      ? { credentialAdmittedAt: prompt._workOriginal.credentialAdmittedAt }\n",
+        "      ? {}\n",
+        "B25 the first pull judges a released wait queued with the start — confirmed",
+        "toBe(",
+      ],
+      [
+        "n3-first-pull-wait-id",
+        "session-dispatcher",
+        "      if (held.pendingId) m.pendingId = held.pendingId;\n",
+        "",
+        "B25 the first pull judges a released wait queued with the start — unconfirmed",
+        "toHaveLength",
+      ],
+      [
+        "b1-first-pull-owed",
+        "session-dispatcher",
+        "      if (held.agentId && accepted && !m.restoredFor) m.restoredFor = { sessionKey: accepted, agentId: held.agentId };\n",
+        "",
+        "B25 the first pull judges a released wait queued with the start — graceOver",
+        "toEqual",
+      ],
+      [
+        "b25-new-wait-record",
+        "session-launcher",
+        "      if (message.launchPrompt?._workOriginal) delete message.launchPrompt._workOriginal.credentialAdmittedAt;\n",
+        "",
+        "a new credential wait clears the confirmation the released prompt carried",
+        "toBeUndefined",
+      ],
+      [
+        "n1-launcher-first-pull",
+        "session-launcher",
+        "      judgeFirstPull: options.judgeFirstPull,\n",
+        "",
+        "the launcher hands the first-pull judgment to the request builder",
+        "toBe(",
       ],
       [
         "b25-own-survivor",

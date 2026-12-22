@@ -575,10 +575,17 @@ it("records a paused input of a thread child for the child's chosen agent", asyn
     Date.now(),
     Date.now(),
   );
-  applyWorkControl(threadChild, "owner", "hold-thread", "!pause");
+  const pause = applyWorkControl(threadChild, "owner", "hold-thread", "!pause");
   expect(holdPausedInput(threadChild, { prompt: "relayed", _agentId: "main" })).toBeTrue();
   const row = getDb().query("SELECT payload FROM work_pause_inputs WHERE session_key=?").get(threadChild) as {
     payload: string;
   };
   expect((JSON.parse(row.payload) as RuntimeLaunchPrompt)._workOriginal?.agentId).toBe("reviewer");
+  // N2 of c4f0ee1: the release selects it by the same precedence, so it starts once, as the child's agent.
+  applyWorkControl(threadChild, "owner", "release-thread", `!resume ${pause.id}`);
+  const released: Array<string | undefined> = [];
+  await drainReleasedWork(async (_name, prompt) => {
+    released.push(prompt._workOriginal?.agentId);
+  });
+  expect(released).toEqual(["reviewer"]);
 });

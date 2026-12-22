@@ -183,6 +183,9 @@ export function holdStartForRuntimeCredential(
     held.map((message) => {
       // A new credential wait is judged by the clock for every held atom, any owner (FU-8).
       const { credentialAdmittedAt: _admitted, ...unjudged } = message;
+      // Nor may an atom rebuilt later from its prompt recover the earlier confirmation of the pause record (B25 of
+      // c4f0ee1, Codex).
+      if (message.launchPrompt?._workOriginal) delete message.launchPrompt._workOriginal.credentialAdmittedAt;
       if (!eligible(message)) return unjudged;
       // The credential deadline travels with the atom, so any later admission can enforce it.
       // A new wait never resets it: the original queued time stays.
