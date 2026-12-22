@@ -93,6 +93,7 @@ function migrateVoiceSchema(): void {
       ended_at INTEGER
     );
     CREATE INDEX IF NOT EXISTS idx_voice_calls_session ON voice_calls(session_key, state);
+    CREATE INDEX IF NOT EXISTS idx_voice_calls_session_name ON voice_calls(session_name, state);
     CREATE TABLE IF NOT EXISTS voice_events (
       call_id TEXT NOT NULL REFERENCES voice_calls(id) ON DELETE CASCADE,
       seq INTEGER NOT NULL,
@@ -409,6 +410,29 @@ export function endOpenVoiceCall(id: string, endedReason: string, now = Date.now
         .run(endedReason, now, now, id).changes > 0,
     { label: "voice:endOpenCall" },
   );
+}
+
+/**
+ * Longest a call keeps its session's runtime held. The door's limit sweep ends calls at the profile's
+ * `maxCallMinutes` (default 30); this ceiling does not depend on that sweep, so a call left `active` while the
+ * door is down (push and handsfree calls survive a restart, and the daemon serves chats without the door) stops
+ * holding a runtime slot on its own. Past it the session is reclaimable again, as before calls held anything.
+ */
+export const VOICE_CALL_HOLD_CEILING_MS = 4 * 60 * 60 * 1000;
+
+/**
+ * A person may be on the line with this session right now: an `active` call on a real engine, younger than
+ * `VOICE_CALL_HOLD_CEILING_MS`. The runtime keeps such a session's process up while it is idle between turns
+ * (see `RuntimeSessionDispatcherOptions.isRuntimeSessionHeld`). A `mock` call costs nothing and speaks to no one,
+ * and a call still `starting` has not connected, so neither holds a runtime slot.
+ */
+export function sessionHasLiveVoiceCall(sessionName: string, now = Date.now()): boolean {
+  const row = store()
+    .prepare(
+      "SELECT 1 AS live FROM voice_calls WHERE session_name = ? AND state = 'active' AND mode != 'mock' AND created_at > ? LIMIT 1",
+    )
+    .get(sessionName, now - VOICE_CALL_HOLD_CEILING_MS);
+  return Boolean(row);
 }
 
 /** Active call for one (session, speaker): the spec allows one. */

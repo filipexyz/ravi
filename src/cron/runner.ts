@@ -87,6 +87,7 @@ import {
   settleCronRun,
   cronRunNotification,
   pendingCronFailureReports,
+  pendingCronTerminals,
   markCronRunReported,
   rebindCronRunSession,
   isCronFailureReportPending,
@@ -185,30 +186,34 @@ export class CronRunner {
 
   private scheduleChildRunReconcile(): void {
     if (!this.running || this.childRunReconcile) return;
-    this.childRunReconcile = reconcileChildRuns({
-      isRunning: () => this.running,
-      releaseSource: "cron-runner",
-      onAbandoned: async (run) => {
-        // Cron: the run's admitted owner, even after the job changed hands or a one-shot was deleted.
-        // Trigger: its stored owner (a deleted trigger owes nobody a message; the inbox keeps the record).
-        const admitted = run.originKind === "cron" ? getCronRun(run.id) : null;
-        const ownerPrincipal = admitted
-          ? cronRunNotification(admitted).ownerPrincipal
-          : // A trigger with no owner, or deleted since, owes nobody a message (an absent owner would
-            // read as the operator).
-            (dbGetTrigger(run.originId)?.ownerPrincipal ?? "unknown");
-        await notifyUndeliveredRunReturn({
-          originKind: run.originKind,
-          originId: run.originId,
-          originName: run.originName,
-          agentId: run.agentId,
-          ownerPrincipal,
-          runId: run.id,
-          runSessionName: run.childSessionName,
-          parentSessionName: run.parentSessionName,
-        });
-      },
-    })
+    this.childRunReconcile = this.reconcileTurnOutcomes()
+      .catch((error) => log.error("Cron terminal reconciliation failed", { error }))
+      .then(() =>
+        reconcileChildRuns({
+          isRunning: () => this.running,
+          releaseSource: "cron-runner",
+          onAbandoned: async (run) => {
+            // Cron: the run's admitted owner, even after the job changed hands or a one-shot was deleted.
+            // Trigger: its stored owner (a deleted trigger owes nobody a message; the inbox keeps the record).
+            const admitted = run.originKind === "cron" ? getCronRun(run.id) : null;
+            const ownerPrincipal = admitted
+              ? cronRunNotification(admitted).ownerPrincipal
+              : // A trigger with no owner, or deleted since, owes nobody a message (an absent owner would
+                // read as the operator).
+                (dbGetTrigger(run.originId)?.ownerPrincipal ?? "unknown");
+            await notifyUndeliveredRunReturn({
+              originKind: run.originKind,
+              originId: run.originId,
+              originName: run.originName,
+              agentId: run.agentId,
+              ownerPrincipal,
+              runId: run.id,
+              runSessionName: run.childSessionName,
+              parentSessionName: run.parentSessionName,
+            });
+          },
+        }),
+      )
       .then(async (result) => {
         if (result.redelivered || result.abandoned.length || result.staleClosed.length || result.surfacesClosed)
           log.info("Reconciled automation runs", {
@@ -524,7 +529,19 @@ export class CronRunner {
     if (outcome?.provenance === "cron" && outcome.jobId && outcome.runId) await this.recordTurnOutcome(outcome);
   }
 
-  private async recordTurnOutcome(outcome: CronTurnOutcome): Promise<void> {
+  private async reconcileTurnOutcomes(): Promise<void> {
+    for (const { finishedAt, ...outcome } of pendingCronTerminals()) {
+      if (!this.running) return;
+      try {
+        await this.recordTurnOutcome({ ...outcome, provenance: "cron" }, finishedAt);
+      } catch (error) {
+        // Keep processing before the stale sweep can time out later, already completed runs.
+        log.error("Failed to reconcile cron terminal", { runId: outcome.runId, jobId: outcome.jobId, error });
+      }
+    }
+  }
+
+  private async recordTurnOutcome(outcome: CronTurnOutcome, finishedAt = Date.now()): Promise<void> {
     if (!outcome.runId) return;
     const pending = getCronRun(outcome.runId);
     if (!pending || pending.job_id !== outcome.jobId) return;
@@ -535,24 +552,23 @@ export class CronRunner {
       if (getChildRun(pending.id)?.childSessionName !== outcome.sessionName) return;
       if (!rebindCronRunSession(pending.id, pending.session_name, outcome.sessionName)) return;
     }
-    const state = buildCronTurnOutcomeState(outcome, { dispatchedAt: pending.admitted_at });
-    const settled = settleCronRun(pending.id, outcome.sessionName, state);
+    const state = buildCronTurnOutcomeState(outcome, { dispatchedAt: pending.admitted_at, now: finishedAt });
+    const settled = settleCronRun(pending.id, outcome.sessionName, state, finishedAt);
     if (!settled) return;
+    // Closing claims the slot synchronously. Neither delivery should hold up the other.
+    const closing = this.finishThreadRun(settled.id, state).catch((error) => {
+      log.warn("Failed to close a thread run after its turn", {
+        runId: settled.id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
     if (state.lastStatus === "error") {
       if (await notifyCronFailure(cronRunNotification(settled), state.lastError ?? "Agent turn failed"))
         markCronRunReported(settled.id);
     } else if (state.lastStatus === "ok") {
       resolveCronFailureAlerts(settled.job_id, settled.admitted_at);
     }
-    // After the owner's notice: a parent that cannot be reached never delays it.
-    try {
-      await this.finishThreadRun(settled.id, state);
-    } catch (error) {
-      log.warn("Failed to close a thread run after its turn", {
-        runId: settled.id,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
+    await closing;
     log[state.lastStatus === "ok" ? "info" : "warn"]("Job turn finished", {
       jobId: settled.job_id,
       runId: settled.id,
