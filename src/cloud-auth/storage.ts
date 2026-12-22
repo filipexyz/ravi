@@ -358,10 +358,20 @@ function writeCloudCredentialsLocked(
     // Lowered only when the continued login is NOT the one the slot reads (the newest copy; on a tie, the primary store's, as
     // `readCloudCredentialsForUser` reads it). The login that is selected is not what decides it: the effective login of a slot that
     // is not selected renews with its own date, and stays the one the slot reads.
-    if (foreign.length > 0 && !isEffectiveCopyContinued(copies, backend.name, isContinued)) {
+    if (foreign.length > 0) {
       const newestForeign = Math.max(...foreign.map((copy) => Date.parse(copy.saved.updatedAt)));
-      if (Number.isFinite(newestForeign) && Date.parse(credentials.updatedAt) >= newestForeign) {
-        stored = { ...credentials, updatedAt: new Date(newestForeign - 1).toISOString() };
+      if (Number.isFinite(newestForeign)) {
+        if (!isEffectiveCopyContinued(copies, isContinued)) {
+          if (Date.parse(credentials.updatedAt) >= newestForeign) {
+            stored = { ...credentials, updatedAt: new Date(newestForeign - 1).toISOString() };
+          }
+        } else if (
+          Date.parse(credentials.updatedAt) <= newestForeign &&
+          newestForeign <= Date.now() + FILE_COPY_FUTURE_SKEW_MS
+        ) {
+          // The clock went back since the other login's copy was written: the login the slot reads keeps being the one it reads.
+          stored = { ...credentials, updatedAt: new Date(newestForeign + 1).toISOString() };
+        }
       }
     }
     if (foreign.length > 0) {
@@ -525,23 +535,15 @@ export function deleteCloudCredentials(env: NodeJS.ProcessEnv = process.env): vo
 }
 
 /** Whether the copy a read of the slot returns (the newest; on a tie the primary store's) is the continued login. */
-function isEffectiveCopyContinued(
-  copies: LoginCopy[],
-  primaryName: string,
-  isContinued: (saved: CloudCredentials) => boolean,
-): boolean {
+function isEffectiveCopyContinued(copies: LoginCopy[], isContinued: (saved: CloudCredentials) => boolean): boolean {
   let effective: LoginCopy | null = null;
   for (const copy of copies) {
     if (effective === null) {
       effective = copy;
       continue;
     }
-    const newer = Date.parse(copy.saved.updatedAt) > Date.parse(effective.saved.updatedAt);
-    const tieForPrimary =
-      Date.parse(copy.saved.updatedAt) === Date.parse(effective.saved.updatedAt) &&
-      copy.store.name === primaryName &&
-      effective.store.name !== primaryName;
-    if (newer || tieForPrimary) effective = copy;
+    // The copies are listed primary store first (`copiesOfSlot`), so on a tie the first one, the primary store's, stays.
+    if (Date.parse(copy.saved.updatedAt) > Date.parse(effective.saved.updatedAt)) effective = copy;
   }
   return effective !== null && isContinued(effective.saved);
 }
@@ -611,6 +613,15 @@ export function deleteCloudCredentialsIfHolding(
   if (!lock) return "busy";
   try {
     migrateLegacyCloudAuthStore(env, true);
+    // The selection is read ONCE, strictly: a selection that cannot be read now is not "no selection" (nothing is decided on that
+    // evidence, and the refused login stays saved), and the account it names is the active one for every answer below.
+    let selectedSlot: string | null;
+    try {
+      selectedSlot = readSelectedCloudAuthUserIdStrict(env);
+    } catch {
+      // no-cause: a selection that cannot be read leaves the refused login saved to be tried again.
+      return "busy";
+    }
     let active: CloudCredentials | null = null;
     try {
       active = readCloudCredentials(env);
@@ -621,7 +632,7 @@ export function deleteCloudCredentialsIfHolding(
     if (active && active.refreshToken === refreshToken) {
       // Only the copies that hold the refused token go: another login the slot holds in the other store (the fallback of a refused
       // write) stays saved and, with the refused copy gone, is what the selection reads.
-      const slot = readPointer(env)?.activeUserId;
+      const slot = selectedSlot;
       const copies = slot ? safeCopiesOfSlot(slot, env) : [];
       const matched = copies.filter((copy) => copy.saved.refreshToken === refreshToken);
       if (slot && matched.length > 0) {
@@ -665,7 +676,8 @@ export function deleteCloudCredentialsIfHolding(
             matched.map((copy) => copy.store),
             env,
           );
-          return "removed-inactive";
+          // The slot the selection names is the active login whatever the first read of it said (the owner is told of its loss).
+          return id === selectedSlot ? "removed" : "removed-inactive";
         }
         // Read as holding the token, not seen so by any store on the second look: not proved, nothing is removed (see above).
         return "busy";
@@ -1099,12 +1111,16 @@ function removeCopiesOf(userId: string, stores: CloudAuthSecretBackend[]): void 
 
 /**
  * What `ravi logout` removes when it could not read the login it was asked to log out, decided in ONE critical section under the
- * store lock (the read that failed was made before it, and another terminal may have changed what is saved since):
+ * store lock (the read that failed was made before it, and another terminal may have changed what is saved since). The slot it
+ * is about is read ONCE, strictly (the selected account, or the legacy slot when nothing is selected), and every decision below is
+ * about that slot, copy by copy; nothing chooses the target again:
  *  - a login that reads now is never removed ("readable-now": the command stops and the operator runs it again);
- *  - with a selection that still cannot be read, the selected account is removed (what the logout of an unreadable login always did);
- *  - with nothing selected, only the copy of the legacy slot that cannot be read is removed, from the store that holds it: a readable
- *    copy another store holds is another login that stays saved (the next logout reaches and revokes it), and so does a valid
- *    legacy login when what could not be read was another file ("nothing-removed").
+ *  - only a copy that was READ and does not parse (wider permissions, broken JSON) is removed, from the store that holds it: a copy
+ *    that parses is another login that stays saved (the next logout reaches and revokes it), and a copy whose read FAILED says
+ *    nothing about it (a transient error is not an invalid copy) and stays too;
+ *  - when every copy the slot holds is one that cannot be parsed, the slot is gone from every store and the selection moves on, as
+ *    the logout of an unreadable login always did;
+ *  - a valid legacy login when what could not be read was another file stays saved ("nothing-removed").
  */
 export function removeUnreadableLoginOnLogout(
   env: NodeJS.ProcessEnv = process.env,
@@ -1125,35 +1141,42 @@ export function removeUnreadableLoginOnLogout(
       try {
         if (readCloudCredentials(env) !== null) return "readable-now";
       } catch {
-        // no-cause: the selected login still cannot be read: it is the one removed below.
+        // no-cause: the selected login still cannot be read as a whole: each of its copies is judged on its own below.
       }
-      deleteCloudCredentialsLocked(env, lock);
-      return "removed";
     }
-    const id = sanitizeUserId(LEGACY_CLOUD_AUTH_USER_ID);
+    const slot = selected ?? LEGACY_CLOUD_AUTH_USER_ID;
+    const id = sanitizeUserId(slot);
     const path = getCloudUserCredentialsPath(getCloudAuthUsersDir(env), id);
     const primary = resolveBackend(env);
     const stores = primary.name === "file" ? [primary] : [primary, resolveBackend(env, "file")];
     const unreadable: CloudAuthSecretBackend[] = [];
+    let keptCopies = 0;
     for (const store of stores) {
       let raw: string | null = null;
       try {
         raw = store.read(id);
       } catch (error) {
-        // no-cause: a copy that cannot be read is exactly what is removed here (a copy that is not there is not).
-        if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") unreadable.push(store);
+        // no-cause: a read that FAILED (an I/O error, a descriptor limit) says nothing about the copy: only a copy that was read and
+        // does not parse is removed, never one that could not be read at that moment. A file that is not there is not a copy.
+        if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") keptCopies += 1;
         continue;
       }
       if (raw == null) continue;
       try {
         parseStoredCredentials(raw, store.name === "file" ? path : "");
+        keptCopies += 1;
       } catch {
         // no-cause: a copy that cannot be parsed (wider permissions, broken JSON) is removed; the next logout has nothing to read.
         unreadable.push(store);
       }
     }
     if (unreadable.length === 0) return "nothing-removed";
-    removeCopiesOf(LEGACY_CLOUD_AUTH_USER_ID, unreadable);
+    if (keptCopies === 0 && selected !== null) {
+      // Nothing of the slot can be read, whatever store holds it: the slot goes and the selection moves on to another account.
+      deleteCloudCredentialsForUserLocked(slot, env, lock);
+      return "removed";
+    }
+    removeCopiesOf(slot, unreadable);
     return "removed";
   });
 }

@@ -1,16 +1,13 @@
 import { randomBytes } from "node:crypto";
 import {
-  closeSync,
-  fstatSync,
   linkSync,
   mkdirSync,
-  openSync,
   readFileSync,
   renameSync,
   statSync,
   unlinkSync,
   utimesSync,
-  writeSync,
+  writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
 import { getRaviStateDir } from "../utils/paths.js";
@@ -25,9 +22,9 @@ export const CLOUD_REFRESH_LOCK_TIMEOUT_MS = 45_000;
 /** A lock older than this, or whose holder is gone, is taken away. */
 export const CLOUD_REFRESH_LOCK_STALE_MS = 120_000;
 /**
- * A lock file with no owner written yet (the holder created it a moment ago and has not written its owner) is a lock being taken,
- * not a dead one, for this long. A holder that died, or failed to write its owner, between the two steps leaves such a file, and
- * after this time it is taken away like any stale lock.
+ * A lock file with no owner written yet is a lock being taken, not a dead one, for this long. This version never leaves one (it
+ * publishes the lock with its owner already written, see `withCloudRefreshLock`), but a version that created the file first and
+ * wrote the owner after can leave one when it dies between the two steps; after this time it is taken away like any stale lock.
  */
 export const CLOUD_REFRESH_LOCK_OWNER_GRACE_MS = 5_000;
 /**
@@ -78,6 +75,13 @@ function snapshotLock(path: string): LockSnapshot | null {
     // no-cause: the lock went away while it was read; the caller simply tries again.
     return null;
   }
+}
+
+/** Test seam: runs after the lock's owner was written aside and before the lock is published (the moment a creator can be suspended in). */
+let beforeLockPublish: ((path: string) => void) | null = null;
+
+export function setCloudRefreshLockPublishHookForTests(hook: ((path: string) => void) | null): void {
+  beforeLockPublish = hook;
 }
 
 /** Test seam: runs after a lock was judged stale and before it is taken away. */
@@ -166,21 +170,14 @@ export async function withCloudRefreshLock<T>(fn: () => Promise<T>, options: Clo
     );
   }
   for (;;) {
-    let fd: number | null = null;
+    // The lock is PUBLISHED, never created and filled in: its owner is written to a file of its own first and that file is linked
+    // to the lock path in one step, which fails if the path exists. A lock file anyone can see therefore always names its owner,
+    // so a waiter never judges (and takes away) the lock of a creator that was merely suspended between creating and writing it.
+    const staged = `${path}.new-${randomBytes(8).toString("hex")}`;
     try {
-      fd = openSync(path, "wx", 0o600);
-      try {
-        writeSync(fd, owner);
-      } catch (writeError) {
-        // The lock exists and has no owner: it is taken away here (only if it is still the file this process created), so the
-        // next process does not wait for a lock nobody holds.
-        try {
-          if (statSync(path).ino === fstatSync(fd).ino) unlinkSync(path);
-        } catch {
-          // no-cause: the file is already gone or is another process's now; nothing of this process is left to remove.
-        }
-        throw writeError;
-      }
+      writeFileSync(staged, owner, { flag: "wx", mode: 0o600 });
+      beforeLockPublish?.(path);
+      linkSync(staged, path);
       break;
     } catch (error) {
       // no-cause: EEXIST only says the lock is held (the wait is reported, not the errno); other codes are forwarded below.
@@ -202,7 +199,11 @@ export async function withCloudRefreshLock<T>(fn: () => Promise<T>, options: Clo
       }
       await new Promise((resolve) => setTimeout(resolve, LOCK_RETRY_MS));
     } finally {
-      if (fd !== null) closeSync(fd);
+      try {
+        unlinkSync(staged);
+      } catch {
+        // no-cause: the staged file was never written, or is gone; the lock itself is the linked name.
+      }
     }
   }
   const heartbeat = setInterval(() => {

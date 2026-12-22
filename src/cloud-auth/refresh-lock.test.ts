@@ -1,8 +1,23 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  unlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { breakStaleCloudRefreshLock, cloudRefreshLockPath, withCloudRefreshLock } from "./refresh-lock.js";
+import {
+  breakStaleCloudRefreshLock,
+  cloudRefreshLockPath,
+  setCloudRefreshLockPublishHookForTests,
+  withCloudRefreshLock,
+} from "./refresh-lock.js";
 
 let stateDir: string;
 
@@ -11,6 +26,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  setCloudRefreshLockPublishHookForTests(null);
   rmSync(stateDir, { recursive: true, force: true });
 });
 
@@ -66,5 +82,53 @@ describe("Console login refresh lock", () => {
     const path = emptyLock(200_000);
     expect(breakStaleCloudRefreshLock(path, 120_000)).toBe(true);
     expect(existsSync(path)).toBe(false);
+  });
+
+  // CX-B24 of 7c2a532: a creator suspended between creating the lock file and writing its owner could be judged dead by a waiter
+  // that took the file away, and then resumed and ran as a second holder. The lock is published with its owner already written, so
+  // a creator that is suspended before the publication holds nothing and, once resumed, waits for whoever took the lock.
+  test("CX-B24 (a creator suspended before it publishes its lock): nothing is visible at the lock path meanwhile, and when another holder took the lock the creator does not run until that holder is done", async () => {
+    const env = { ...process.env, RAVI_STATE_DIR: stateDir };
+    const path = cloudRefreshLockPath(env);
+    const seenWhileSuspended: boolean[] = [];
+    setCloudRefreshLockPublishHookForTests((lockPath) => {
+      setCloudRefreshLockPublishHookForTests(null);
+      // The creator is suspended here: its lock is not visible to a waiter, so there is nothing to judge dead and take away.
+      seenWhileSuspended.push(existsSync(lockPath));
+      // Another holder takes the lock meanwhile (a live process, a fresh lock).
+      writeFileSync(lockPath, `${process.pid} another-holder`, { mode: 0o600 });
+    });
+    let runs = 0;
+    const creator = withCloudRefreshLock(
+      async () => {
+        runs += 1;
+      },
+      { env, timeoutMs: 10_000 },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(seenWhileSuspended).toEqual([false]);
+    // The creator resumed: it is not a holder while another one holds the lock.
+    expect(runs).toBe(0);
+    expect(readFileSync(path, "utf8")).toBe(`${process.pid} another-holder`);
+    unlinkSync(path);
+    await creator;
+    expect(runs).toBe(1);
+    expect(existsSync(path)).toBe(false);
+    // The file the owner was staged in is not left behind.
+    expect(readdirSync(join(stateDir, "cloud-auth")).filter((name) => name.includes(".new-"))).toEqual([]);
+  });
+
+  test("CX-B24 (the lock a waiter can see always names its owner): the lock file is complete from the moment it exists", async () => {
+    const env = { ...process.env, RAVI_STATE_DIR: stateDir };
+    const path = cloudRefreshLockPath(env);
+    let content = "";
+    await withCloudRefreshLock(
+      async () => {
+        content = readFileSync(path, "utf8");
+      },
+      { env },
+    );
+    expect(content.startsWith(`${process.pid} `)).toBe(true);
+    expect(content.length).toBeGreaterThan(`${process.pid} `.length);
   });
 });
