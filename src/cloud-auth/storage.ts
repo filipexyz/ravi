@@ -536,6 +536,27 @@ export interface SavedLoginsSnapshot {
   slots: Record<string, string | null>;
 }
 
+/**
+ * The login a logout is about and what is saved around it, read in one step under the store lock: a writer that saves a renewal
+ * (its slot first, the selection after) holds the lock for both, so the logout sees the state before it or after it, never
+ * between. When the lock does not come in its wait the login is read as before and there is no snapshot (the removal then takes
+ * every saved login with no name as possibly new, which is the closed side).
+ */
+export function readCloudCredentialsWithSnapshot(env: NodeJS.ProcessEnv = process.env): {
+  credentials: CloudCredentials | null;
+  before: SavedLoginsSnapshot | undefined;
+} {
+  const lock = tryAcquireStoreWriteLock(env);
+  if (!lock) return { credentials: readCloudCredentials(env), before: undefined };
+  try {
+    migrateLegacyCloudAuthStore(env, true);
+    const before = snapshotSavedLogins(env);
+    return { credentials: readCloudCredentials(env), before };
+  } finally {
+    lock.release();
+  }
+}
+
 /** What is saved now, by slot, taken before a logout reads its login. A slot that cannot be read is recorded as unknown. */
 export function snapshotSavedLogins(env: NodeJS.ProcessEnv = process.env): SavedLoginsSnapshot {
   const slots: Record<string, string | null> = {};

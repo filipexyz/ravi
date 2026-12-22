@@ -27,7 +27,7 @@ import {
   readCloudCredentialsForUser,
   type SavedLoginsSnapshot,
   shouldPersistHydratedIdentity,
-  snapshotSavedLogins,
+  readCloudCredentialsWithSnapshot,
   toSafeCloudAuthSession,
   writeCloudCredentials,
   type WriteCloudCredentialsOptions,
@@ -273,15 +273,17 @@ export async function runLogout(options: CloudLogoutOptions = {}, deps: CloudAut
   // its renewal could carry, so the removal later tells a renewal (a saved login with no name that is new or changed since
   // now) from another account saved before this version (unchanged). A snapshot that cannot be taken counts everything as new.
   let savedBefore: SavedLoginsSnapshot | undefined;
-  try {
-    savedBefore = deps.deleteCredentials ? undefined : snapshotSavedLogins();
-  } catch {
-    // no-cause: without a snapshot the removal takes every saved login with no name as possibly new, and says so.
-    savedBefore = undefined;
-  }
   let credentials: CloudCredentials | null;
   try {
-    credentials = read();
+    if (deps.readCredentials) {
+      credentials = read();
+    } else {
+      // The login and the snapshot are read in one step under the store lock: a renewal being saved by another process is seen
+      // whole (before it or after it), never half done.
+      const readOnce = readCloudCredentialsWithSnapshot();
+      credentials = readOnce.credentials;
+      savedBefore = readOnce.before;
+    }
   } catch (error) {
     const cloudError = cloudAuthErrorFromUnknown(error);
     if (cloudError.code !== "CREDENTIALS_INVALID") {

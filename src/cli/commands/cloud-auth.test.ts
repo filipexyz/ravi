@@ -1594,6 +1594,49 @@ describe("N28: the logout is about one login, with logins made by the real login
     });
   }
 
+  it("SEG-N1 (the race): the logout begins while another process holds the store lock between saving the renewal slot and moving the selection: it is never reported as nothing left, the renewal and the neighbouring account are kept and selected as saved, no session is revoked", async () => {
+    await withFileBackend("ravi-logout-n1-race-", async () => {
+      const previousWait = process.env[STORE_WRITE_LOCK_WAIT_ENV];
+      process.env[STORE_WRITE_LOCK_WAIT_ENV] = "50";
+      try {
+        const sim = new SimConsole();
+        // Another account saved before this version, unchanged all along.
+        const neighbour = await sim.login({ id: "user-c", email: "c@example.test" });
+        const { loginId: _neighbourName, ...neighbourLegacy } = neighbour;
+        writeCloudCredentials(neighbourLegacy as CloudCredentials);
+        const made = await sim.login(null);
+        const { loginId: _name, ...legacy } = made;
+        writeCloudCredentials(legacy as CloudCredentials);
+        // The renewal (rotated token) that another terminal saves, having learned the account.
+        sim.expire(legacy.refreshToken);
+        const renewed = await sim.client.refresh(
+          { refreshToken: legacy.refreshToken, installationId: legacy.installationId },
+          legacy as CloudCredentials,
+        );
+        sim.failNextLogout = true;
+        let pending: Promise<LogoutResult> | null = null;
+        writeCloudCredentials({ ...renewed, user: { id: "user-x", email: "x@example.test" } }, process.env, {
+          activateIf: () => true,
+          // The slot is saved, the selection has not moved: the logout begins now, in the middle of the writer.
+          afterActivationDecision: () => {
+            pending = logout(sim);
+          },
+        });
+        const result = await (pending as unknown as Promise<LogoutResult>);
+        expect(result).toMatchObject({ localRemoval: "incomplete", success: false, loggedOut: false });
+        expect(process.exitCode).toBe(1);
+        expect(readCloudCredentials()?.refreshToken).toBe(renewed.refreshToken);
+        expect(readCloudCredentialsForUser("user-x")?.refreshToken).toBe(renewed.refreshToken);
+        expect(readCloudCredentialsForUser("user-c")?.refreshToken).toBe(neighbour.refreshToken);
+        expect(sim.sessionOf(made).revoked).toBe(false);
+        expect(sim.sessionOf(neighbour).revoked).toBe(false);
+      } finally {
+        if (previousWait === undefined) delete process.env[STORE_WRITE_LOCK_WAIT_ENV];
+        else process.env[STORE_WRITE_LOCK_WAIT_ENV] = previousWait;
+      }
+    });
+  });
+
   it("CDX-B20 (the last read fails): after the renewal is saved, the slot that holds it cannot be read when the logout checks what is left: the logout cannot confirm and says incomplete (exit 1), and the renewal is intact once it can be read again", async () => {
     await withFileBackend("ravi-logout-b20-unreadable-", async () => {
       const sim = new SimConsole();
