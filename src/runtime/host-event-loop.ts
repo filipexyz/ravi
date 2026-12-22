@@ -3702,6 +3702,16 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
               : undefined;
       if (receivedTerminalStatus) {
         clearProviderInactivityWatch();
+        // Closing the physical attempt releases its binding. Fence queued media
+        // while it is still live, but only publish after completion wins.
+        if (
+          receivedTerminalStatus === "complete" &&
+          !streaming.currentCrashRecoveryTerminal &&
+          !streaming.interrupted &&
+          pendingGeneratedMedia.length > 0
+        ) {
+          markCurrentTurnAttemptSafety({ materializedOutput: true });
+        }
         const terminal = terminalizeCurrentCrashRecoveryAttempt(receivedTerminalStatus);
         if (!terminal) {
           log.warn("Ignoring provider terminal event after crash recovery ownership loss", {
@@ -3859,7 +3869,6 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
           !streaming.interrupted &&
           pendingGeneratedMedia.length > 0
         ) {
-          markCurrentTurnAttemptSafety({ materializedOutput: true });
           await emitResponse("", event.metadata);
         }
         // Cron consumes both this live event and its durable receipt. Wait for
@@ -4741,7 +4750,6 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
         }
 
         if (!streaming.interrupted && pendingGeneratedMedia.length > 0) {
-          markCurrentTurnAttemptSafety({ materializedOutput: true });
           await emitResponse("", event.metadata);
         }
 

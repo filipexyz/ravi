@@ -3839,6 +3839,7 @@ describe("runtime session trace instrumentation", () => {
       currentTurnProvenance: classifyTurnProvenance({ prompt }),
     });
     seedAdapterTrace(streaming, runId);
+    const attemptId = streaming.currentCrashRecoveryAttemptId!;
     const order: unknown[] = [];
     let path: string | undefined;
     natsEmitSpy?.mockImplementation(async (topic: string, data: unknown) => {
@@ -3847,6 +3848,7 @@ describe("runtime session trace instrumentation", () => {
       const part = reply.content?.[0];
       if (part?.type === "media") path = part.media.filePath;
       order.push({
+        attempt: getRuntimeTurnAttempt(attemptId),
         text: reply.response,
         ref: reply._cronDelivery,
         registered: JSON.parse(getCronRun(runId)?.pending_emits ?? "[]").includes(reply._emitId),
@@ -3885,7 +3887,13 @@ describe("runtime session trace instrumentation", () => {
         },
       );
       expect(order).toEqual([
-        { text: "", ref: { jobId: job.id, runId }, registered: true, media: "media" },
+        {
+          attempt: expect.objectContaining({ status: "complete", materializedOutput: true }),
+          text: "",
+          ref: { jobId: job.id, runId },
+          registered: true,
+          media: "media",
+        },
         "terminal",
       ]);
     } finally {
@@ -3926,9 +3934,11 @@ describe("runtime session trace instrumentation", () => {
           launch.mockRestore();
         }
       })();
+      expect(prompt.deliveryBarrier).toBe("after_response");
       const session = makeSession();
       const streaming = makeStreamingSession({
         agentMode: "active",
+        turnActive: false,
         lastBoundReplyTarget: target,
         pendingMessages: [createQueuedRuntimeUserMessage(prompt)],
       });
