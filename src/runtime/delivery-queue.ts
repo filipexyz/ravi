@@ -12,6 +12,7 @@ import {
   dbGetContext,
   dbGetContextByKey,
   dbClaimRestartHeldInputs,
+  getDb,
   dbRestartHeldInputClaimed,
 } from "../router/router-db.js";
 import { recordRuntimeTraceEvent, type RuntimeTraceTurnStartResult } from "../session-trace/runtime-trace.js";
@@ -1270,11 +1271,23 @@ export async function* createRuntimeMessageGenerator({
   };
   // Both checks precede provider handoff. A failed receipt read or paused-input
   // transaction must leave the unyielded input available to the host finalizer.
-  const heldOrSettled = (message: RuntimeUserMessage, transform?: RuntimeTurnPromptTransform) => {
+  const heldOrSettled = (message: RuntimeUserMessage) => {
     const receipt = message.restartReceipt;
-    if (!receipt || receipt.committed) return holdPausedAtom(session.sessionKey, message);
+    return (
+      (!!receipt && !receipt.committed && dbRestartHeldInputClaimed(receipt)) ||
+      holdPausedAtom(session.sessionKey, message)
+    );
+  };
+  const filterQueue = (
+    messages: RuntimeUserMessage[],
+    keep: (message: RuntimeUserMessage) => boolean,
+    transform?: RuntimeTurnPromptTransform,
+  ) => {
     try {
-      return dbRestartHeldInputClaimed(receipt) || holdPausedAtom(session.sessionKey, message);
+      // A later failed hold must not leave an earlier item in both queues.
+      // Defer the write lock until a paused input actually needs a row.
+      const filter = () => messages.filter(keep);
+      return messages.length > 1 ? getDb().transaction(filter).deferred() : filter();
     } catch (error) {
       session.durableTurnPreparationFailed = true;
       settlePromptTransform(sessionName, transform, "release", "restart ownership check failed");
@@ -1283,7 +1296,7 @@ export async function* createRuntimeMessageGenerator({
   };
   while (!session.done) {
     const seen = new Set<string>();
-    session.pendingMessages = session.pendingMessages.filter((message) => {
+    session.pendingMessages = filterQueue(session.pendingMessages, (message) => {
       if (!isCurrentTaskDispatch(session.sessionKey, message.launchPrompt) || heldOrSettled(message)) return false;
       const receipt = message.restartReceipt;
       if (!receipt || receipt.committed) return true;
@@ -1571,9 +1584,10 @@ export async function* createRuntimeMessageGenerator({
       }
       // The transform, durable trace and restored capacity wait all yield. Recheck every atom at handoff.
       const held = new Set(
-        deliverable.filter(
-          (message) =>
-            !isCurrentTaskDispatch(session.sessionKey, message.launchPrompt) || heldOrSettled(message, promptTransform),
+        filterQueue(
+          deliverable,
+          (message) => !isCurrentTaskDispatch(session.sessionKey, message.launchPrompt) || heldOrSettled(message),
+          promptTransform,
         ),
       );
       if (session.done || held.size) {

@@ -47,6 +47,7 @@ import {
 import { turnHasOpenApprovalRequest } from "./delivery-queue.js";
 import {
   scheduleWorkSuccessors,
+  blockingPause,
   hasPausedWork,
   holdPausedInput,
   holdPausedAtom,
@@ -76,6 +77,7 @@ import {
 } from "../apps/hooks/prompt-preamble.js";
 import {
   dbTryClaimRestartHeldInput,
+  dbRestartHeldInputClaimed,
   getDb,
   dbGetDaemonRestartPendingMessages,
   dbGetDaemonRestartSessionSnapshot,
@@ -879,6 +881,10 @@ export class RuntimeSessionDispatcher {
         });
       }
     }
+    this.retryPausedSuccessors();
+  }
+
+  retryPausedSuccessors(): void {
     for (const batch of this.failedSuccessorTransfers) {
       try {
         scheduleWorkSuccessors(batch.key, batch.messages, undefined, batch.createdAt);
@@ -1785,41 +1791,45 @@ export class RuntimeSessionDispatcher {
         }
       }
       const deferred = this.deferredAfterTaskStarts.get(name);
-      if (deferred) {
-        // A restart entry carries its own atoms. Hold them as the stash does, never the wake alone.
-        const remaining = deferred.flatMap((start) => {
+      const stash = this.stashedMessages.get(name);
+      const session = this.streamingSessions.get(name);
+      const live = session && !session.done && !session.starting ? session : undefined;
+      if (!deferred && !stash && !live) continue;
+      const awaitingApproval = live && turnHasOpenApprovalRequest(name, live);
+      const current = new Set(live?.currentTurnPendingIds);
+      // Copies of one restart can occupy different queues. Publish the new
+      // arrays only after every claim and paused row has committed together.
+      const transferQueues = () => {
+        const keep = (message: RuntimeUserMessage) => !holdPausedAtom(key, message, !!message.clientMessageId);
+        const starts = deferred?.flatMap((start) => {
           if (!start.restartMessages) return holdPausedInput(key, start.prompt, { admitted: true }) ? [] : [start];
-          const kept = start.restartMessages.filter(
-            (message) => !holdPausedAtom(key, message, !!message.clientMessageId),
-          );
+          const kept = start.restartMessages.filter(keep);
           return kept.length ? [{ ...start, restartMessages: kept }] : [];
         });
-        if (remaining.length) this.deferredAfterTaskStarts.set(name, remaining);
-        else this.deferredAfterTaskStarts.delete(name);
+        const stashed = stash?.filter(keep);
+        let stopsCurrent = false;
+        const pending = live?.pendingMessages.filter((message) => {
+          const attempted = !!message.pendingId && current.has(message.pendingId);
+          if (attempted && awaitingApproval) return true;
+          const held = holdPausedAtom(key, message, attempted && live.currentTurnHandedOff !== false);
+          if (attempted && held) stopsCurrent = true;
+          return !held;
+        });
+        const interrupt = live?.turnActive && !awaitingApproval && stopsCurrent;
+        if (interrupt && pending)
+          scheduleWorkSuccessors(key, pending, live.currentTurnHandedOff !== false ? current : undefined);
+        return { starts, stashed, pending, interrupt };
+      };
+      const { starts, stashed, pending, interrupt } = getDb().transaction(transferQueues).immediate();
+      if (starts?.length) this.deferredAfterTaskStarts.set(name, starts);
+      else this.deferredAfterTaskStarts.delete(name);
+      if (stashed?.length) this.stashedMessages.set(name, stashed);
+      else this.stashedMessages.delete(name);
+      if (live && pending) {
+        live.pendingMessages = interrupt ? [] : pending;
+        if (interrupt)
+          this.abortSession({ sessionKey: key, sessionName: name }, { reason: "user_interrupt", source: "work_pause" });
       }
-      const stash = this.stashedMessages.get(name);
-      if (stash) {
-        const remaining = stash.filter((message) => !holdPausedAtom(key, message, !!message.clientMessageId));
-        if (remaining.length) this.stashedMessages.set(name, remaining);
-        else this.stashedMessages.delete(name);
-      }
-      const live = this.streamingSessions.get(name);
-      if (!live || live.done || live.starting) continue;
-      const awaitingApproval = turnHasOpenApprovalRequest(name, live);
-      const current = new Set(live.currentTurnPendingIds);
-      let stopsCurrent = false;
-      const remaining = live.pendingMessages.filter((message) => {
-        const attempted = !!message.pendingId && current.has(message.pendingId);
-        if (attempted && awaitingApproval) return true;
-        const held = holdPausedAtom(key, message, attempted && live.currentTurnHandedOff !== false);
-        if (attempted && held) stopsCurrent = true;
-        return !held;
-      });
-      if (live.turnActive && !awaitingApproval && stopsCurrent) {
-        scheduleWorkSuccessors(key, remaining, live.currentTurnHandedOff !== false ? current : undefined);
-        live.pendingMessages = [];
-        this.abortSession({ sessionKey: key, sessionName: name }, { reason: "user_interrupt", source: "work_pause" });
-      } else live.pendingMessages = remaining;
     }
   }
 
@@ -3003,11 +3013,19 @@ export class RuntimeSessionDispatcher {
         message.launchPrompt[recoveryTarget] = target;
         if (message.credentialDeadline !== undefined && message.pendingId) {
           const ids = readSnapshotMetadata().claimedHeldInputs;
-          if (Array.isArray(ids) && ids.includes(message.pendingId)) {
+          // A later snapshot can contain a still queued copy of an earlier
+          // wake. Its retry pointer may have won ownership only at boot.
+          const prior = message.restartReceipt?.committed ? undefined : message.restartReceipt;
+          if (
+            (Array.isArray(ids) && ids.includes(message.pendingId)) ||
+            (prior && (prior.key !== sessionKey || prior.id !== message.pendingId || dbRestartHeldInputClaimed(prior)))
+          ) {
             rejected = true;
             continue;
           }
-          message.restartReceipt = {
+          // Keep the original claim as the single serialization point if
+          // both epochs are still pending. A committed retry is a new attempt.
+          message.restartReceipt = prior ?? {
             epoch: restartResume.restartEpoch,
             key: sessionKey,
             id: message.pendingId,
@@ -3098,10 +3116,13 @@ export class RuntimeSessionDispatcher {
       // An accepted task wait owns even ordinary successors for this epoch.
       // An ordinary stash alone is not proof that a consumer will drain it.
       if (
-        deferred?.some(
-          (start) =>
-            start.prompt._daemonRestartResume?.restartEpoch === restartResume.restartEpoch &&
-            start.restartMessages?.some(sameInput),
+        deferred?.some((start) =>
+          start.restartMessages?.some(
+            (m) =>
+              sameInput(m) &&
+              (start.prompt._daemonRestartResume?.restartEpoch === restartResume.restartEpoch ||
+                (message.restartReceipt && m.restartReceipt?.epoch === message.restartReceipt.epoch)),
+          ),
         )
       )
         return false;
@@ -3112,7 +3133,7 @@ export class RuntimeSessionDispatcher {
           Array.from(this.failedSuccessorTransfers).some(
             (batch) =>
               batch.key === sessionKey &&
-              batch.messages.some((m) => m.restartReceipt?.epoch === restartResume.restartEpoch && sameInput(m)),
+              batch.messages.some((m) => m.restartReceipt?.epoch === message.restartReceipt?.epoch && sameInput(m)),
           )) ||
         this.stashedMessages.get(sessionName)?.some(sameInput) ||
         (live && !live.done && live.pendingMessages.some(sameInput))
@@ -3196,6 +3217,26 @@ export class RuntimeSessionDispatcher {
     };
   }
 
+  // After an acknowledged wake the host rebuilds a launch envelope from
+  // the stash. Recording that envelope alone would strand its real inputs.
+  private holdPausedRecovery(name: string, prompt: RuntimeLaunchPrompt, key: string): boolean {
+    if (!prompt._resumeStashedMessages || prompt._daemonRestartResume) return false;
+    const messages = this.stashedMessages.get(name);
+    if (!messages?.some((m) => m.restartReceipt && !m.restartReceipt.committed) || !blockingPause(key, prompt))
+      return false;
+    const target = prompt[recoveryTarget];
+    const createdAt = target?.createdAt ?? getSession(key)?.createdAt;
+    if (createdAt === undefined || (target && target.sessionKey !== key)) throw new RecoveryTargetChanged();
+    try {
+      scheduleWorkSuccessors(key, messages, undefined, createdAt);
+    } catch (error) {
+      this.failedSuccessorTransfers.add({ key, messages, createdAt });
+      log.warn("Paused recovery awaiting storage", { sessionRef: logRef(key), count: messages.length, error });
+    }
+    this.stashedMessages.delete(name);
+    return true;
+  }
+
   async startStreamingSession(
     sessionName: string,
     prompt: RuntimeLaunchPrompt,
@@ -3220,7 +3261,8 @@ export class RuntimeSessionDispatcher {
       assertRecoveryTarget(prompt, sessionName, this.streamingSessions.get(sessionName)?.sessionKey);
       this.reconcileBeforeArrival(sessionName);
       this.capacityBlockedRestarts.delete(sessionName);
-      if (holdPausedInput(sessionKeyForWork(sessionName), prompt, { admitted: true })) return;
+      const key = sessionKeyForWork(sessionName);
+      if (this.holdPausedRecovery(sessionName, prompt, key) || holdPausedInput(key, prompt, { admitted: true })) return;
       prompt[bootstrapBinding]?.validate?.();
       this.pendingStartSessions.delete(sessionName);
       this.startingSessions.add(sessionName);
@@ -3326,6 +3368,7 @@ export class RuntimeSessionDispatcher {
         streamingSessions: this.streamingSessions,
         stashedMessages: this.stashedMessages,
         beforeStashPull: () => this.expireBeforeTransfer(sessionName),
+        holdPausedRecovery: (key) => this.holdPausedRecovery(sessionName, prompt, key),
         restartNotices: this.restartNotices,
         safeEmit: this.options.safeEmit,
         onRuntimeRegistered: options.onRuntimeRegistered,

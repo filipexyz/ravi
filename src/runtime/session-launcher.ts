@@ -103,6 +103,7 @@ export interface StartRuntimeSessionOptions {
   /** From registration onward, even a later exception cannot prove no handoff occurred. */
   onRuntimeRegistered?(): void;
   deferAbandonment?(attemptId: string, reason: string): void;
+  holdPausedRecovery?(key: string): boolean;
   drainPendingStarts(failedTransfer?: FailedSuccessorTransfer): void;
   /** Same predicate as the dispatcher's: a held session's idle eviction timer waits instead of evicting. */
   isRuntimeSessionHeld?: RunRuntimeEventLoopOptions["isRuntimeSessionHeld"];
@@ -580,11 +581,9 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
       staleTask ||
       (launchAtom
         ? holdPausedAtom(dbSessionKey, launchAtom)
-        : holdPausedInput(dbSessionKey, prompt, { admitted: true }))
+        : options.holdPausedRecovery?.(dbSessionKey) || holdPausedInput(dbSessionKey, prompt, { admitted: true }))
     ) {
-      const pending = streamingSession.pendingMessages.filter(
-        (message) => message !== launchAtom && !holdPausedAtom(dbSessionKey, message),
-      );
+      const pending = streamingSession.pendingMessages.filter((message) => message !== launchAtom);
       scheduleWorkSuccessors(dbSessionKey, pending);
       streamingSession.pendingMessages = [];
       streamingSession.done = true;

@@ -312,8 +312,9 @@ function transferPausedRestartInputs(epoch: string, key: string): void {
         (snapshot.sessionName !== session.name && isBoundToSessionName(atom.launchPrompt))
       )
         continue;
-      // A generator racing the pause competes for this same durable ID.
-      atom.restartReceipt = { epoch, key, id };
+      // The generator and pause must compete for the same uncommitted
+      // receipt even if another shutdown saved this copy in a later epoch.
+      if (!atom.restartReceipt || atom.restartReceipt.committed) atom.restartReceipt = { epoch, key, id };
       transferAtom(
         key,
         atom,

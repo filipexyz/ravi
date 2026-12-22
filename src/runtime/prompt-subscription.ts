@@ -103,6 +103,7 @@ export interface RuntimePromptSubscriptionOptions {
   retainedStartResumeIntervalMs?: number;
   markConsumerReady(): void;
   stopPausedWork?(keys: string[]): void;
+  retryPausedSuccessors?(): void;
   /** `receipt` is the local admission receipt; `supplement` binds a retained note to its bootstrap. */
   handlePrompt(
     sessionName: string,
@@ -420,6 +421,7 @@ export class RuntimePromptSubscription {
 
   private drainReleased(): Promise<void> {
     this.retryPendingRestarts();
+    this.options.retryPausedSuccessors?.();
     return drainReleasedWork(
       async (name, prompt, admitted, sessionKey, createdAt) => {
         // This queue owns the next retry. Never wait out live intake backoff.

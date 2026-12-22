@@ -58,3 +58,11 @@ A pending wake can expire before its ACK deadline. At the defaults, the stream r
 Inspect `pending-restart-transfers/` under the active state directory. Each private JSON file identifies an epoch and session key. Preserve the directory alongside the original database through restart. The bot retries the transfer before the shutdown snapshot and again at boot before subscribing. Failed writes leave the pointer for the next attempt. After recovery, check the original claim and the matching generation in `work_pause_inputs`. A committed pointer left behind by cleanup failure is safe to retry.
 
 If `Paused restart transfer has no durable retry` appears, restore write access and space for both SQLite and the state directory before stopping. If both remain unavailable the bot reports a shutdown error and pending work can be lost. A real disk-full failure can affect both at once.
+
+### Diagnosing a pending transfer that prevents startup
+
+For `Invalid pending restart transfer`, a JSON parse failure or a filesystem error during recovery, preserve the entire state directory and its matching SQLite database, WAL and SHM files. Check the configured state path, mount, available space, directory traversal and read permissions for the daemon user. A missing directory is normal on a fresh installation. If a listed file disappears, check for another writer using the same state directory.
+
+Inspect a read-only copy locally. In `pending-restart-transfers/`, check each name matching `^[a-f0-9]{64}\.json$` for a readable regular file. Its UTF-8 contents must equal the compact JavaScript `JSON.stringify([epoch, key])` for two nonempty strings, with no trailing newline. The filename stem must equal the SHA-256 digest of those exact bytes. Temporary files are ignored. Report only the filename and failure class, keeping keys, payloads and database contents private.
+
+Compare the original epoch and session generation in `daemon_restart_session_snapshots`, its `claimedHeldInputs` metadata and the matching `work_pause_inputs` rows. Publication alone does not establish ownership. If the pointer or database cannot be verified, preserve both for operator recovery from a consistent backup. Do not delete, rename, rewrite or manually replay an unresolved transfer.
