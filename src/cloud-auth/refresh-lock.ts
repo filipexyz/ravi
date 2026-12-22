@@ -1,13 +1,17 @@
 import { randomBytes } from "node:crypto";
 import {
+  closeSync,
+  fstatSync,
   linkSync,
   mkdirSync,
+  openSync,
   readFileSync,
   renameSync,
   statSync,
   unlinkSync,
   utimesSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { join } from "node:path";
 import { getRaviStateDir } from "../utils/paths.js";
@@ -78,10 +82,99 @@ function snapshotLock(path: string): LockSnapshot | null {
 }
 
 /** Test seam: runs after the lock's owner was written aside and before the lock is published (the moment a creator can be suspended in). */
-let beforeLockPublish: ((path: string) => void) | null = null;
+let beforeLockPublish: ((path: string, staged: string) => void) | null = null;
 
-export function setCloudRefreshLockPublishHookForTests(hook: ((path: string) => void) | null): void {
+export function setCloudRefreshLockPublishHookForTests(hook: ((path: string, staged: string) => void) | null): void {
   beforeLockPublish = hook;
+}
+
+/** Test seam: replaces the hard link that publishes the lock (a file system that has none answers one of the codes below). */
+let linkLock: (existing: string, target: string) => void = linkSync;
+
+export function setCloudRefreshLockLinkForTests(link: ((existing: string, target: string) => void) | null): void {
+  linkLock = link ?? linkSync;
+}
+
+/** The codes of a file system with no hard links (some network and FUSE mounts, exFAT): the lock is then created the older way. */
+const LINK_UNSUPPORTED_CODES = new Set(["EPERM", "ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EXDEV"]);
+
+/**
+ * Publishes the staged lock at the lock path in one step that fails with EEXIST when the path exists. Where the file system has no
+ * hard links the lock is created exclusively and its owner written after (the older way): exclusion holds, and the short window in
+ * which a waiter may see a lock with no owner is the one the owner grace covers.
+ */
+function publishLock(staged: string, path: string, owner: string): void {
+  // The lock is dated from its publication, not from the moment its owner was staged: a creator delayed between the two (a stop,
+  // a loaded machine) must not publish a lock that already looks as old as the stale limit and is taken away while its holder
+  // is alive. The date is set again right after the link (the heartbeat's first beat is later).
+  try {
+    const now = new Date();
+    utimesSync(staged, now, now);
+  } catch {
+    // no-cause: the staged file is dated again after the link; a failure here only leaves the older date for that instant.
+  }
+  try {
+    linkLock(staged, path);
+    // The staged file was written before a creator that was suspended resumed: the lock is dated from its publication, so the
+    // heartbeat's first beat (which comes later) is never preceded by a lock that already looks old.
+    try {
+      const now = new Date();
+      utimesSync(path, now, now);
+    } catch {
+      // no-cause: the lock is published either way; the heartbeat dates it on its first beat.
+    }
+    return;
+  } catch (error) {
+    // no-cause: only a file system with no hard links takes the older way; any other code (EEXIST above all) goes back to the caller.
+    if (!LINK_UNSUPPORTED_CODES.has((error as NodeJS.ErrnoException).code ?? "")) throw error;
+  }
+  const fd = openSync(path, "wx", 0o600);
+  try {
+    // A creator suspended here (a stop, a loaded machine) leaves a lock with no owner that a waiter may judge by its age alone,
+    // take away and replace with its own: this process then wakes holding nothing, and finds that out below.
+    afterFallbackCreate?.(path);
+    writeSync(fd, owner);
+    if (!stillHoldsFallbackLock(path, fd, owner)) {
+      throw Object.assign(new Error("the lock was taken away before its owner was written"), { code: "EEXIST" });
+    }
+  } catch (writeError) {
+    // The lock exists with no owner (or is not ours any more): it is taken away here only if it is still the file this process created.
+    try {
+      if (statSync(path).ino === fstatSync(fd).ino) unlinkSync(path);
+    } catch {
+      // no-cause: the file is already gone or is another process's now; nothing of this process is left to remove.
+    }
+    throw writeError;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** Test seam: runs after the lock was created the older way (no hard links) and before its owner is written. */
+let afterFallbackCreate: ((path: string) => void) | null = null;
+
+export function setCloudRefreshLockFallbackHookForTests(hook: ((path: string) => void) | null): void {
+  afterFallbackCreate = hook;
+}
+
+/**
+ * After the owner was written the older way: the lock is this process's only while the file at the path is the one it created (or a
+ * file that already names it: a waiter that judged the empty lock puts the file back when it was no longer empty). A short wait covers
+ * the instant that file is out of the way.
+ */
+function stillHoldsFallbackLock(path: string, fd: number, owner: string): boolean {
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    try {
+      const at = statSync(path);
+      const mine = fstatSync(fd);
+      if ((at.ino === mine.ino && at.dev === mine.dev) || readFileSync(path, "utf8") === owner) return true;
+      return false;
+    } catch {
+      // no-cause: the path is empty for an instant while a waiter moves the file; asked again below, then given up as lost.
+    }
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+  }
+  return false;
 }
 
 /** Test seam: runs after a lock was judged stale and before it is taken away. */
@@ -176,8 +269,8 @@ export async function withCloudRefreshLock<T>(fn: () => Promise<T>, options: Clo
     const staged = `${path}.new-${randomBytes(8).toString("hex")}`;
     try {
       writeFileSync(staged, owner, { flag: "wx", mode: 0o600 });
-      beforeLockPublish?.(path);
-      linkSync(staged, path);
+      beforeLockPublish?.(path, staged);
+      publishLock(staged, path, owner);
       break;
     } catch (error) {
       // no-cause: EEXIST only says the lock is held (the wait is reported, not the errno); other codes are forwarded below.

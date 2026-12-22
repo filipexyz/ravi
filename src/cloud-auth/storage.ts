@@ -1118,13 +1118,14 @@ function removeCopiesOf(userId: string, stores: CloudAuthSecretBackend[]): void 
  *  - only a copy that was READ and does not parse (wider permissions, broken JSON) is removed, from the store that holds it: a copy
  *    that parses is another login that stays saved (the next logout reaches and revokes it), and a copy whose read FAILED says
  *    nothing about it (a transient error is not an invalid copy) and stays too;
+ *  - when a copy was kept ("removed-kept-valid"), the logout is not complete: the command reports it as incomplete, never as removed;
  *  - when no copy the slot holds could be read as a login, the unreadable copies go and the selection moves on to another account;
  *    a store whose lookup answered "nothing" is not wiped (that answer is the same as a refused lookup);
  *  - a valid legacy login when what could not be read was another file stays saved ("nothing-removed").
  */
 export function removeUnreadableLoginOnLogout(
   env: NodeJS.ProcessEnv = process.env,
-): "removed" | "nothing-removed" | "readable-now" {
+): "removed" | "removed-kept-valid" | "nothing-removed" | "readable-now" {
   return underStoreLock(env, "nothing was removed.", (lock) => {
     // An old credentials file that cannot be read is the error the operator can act on (its mode, its content): it is raised here,
     // under the lock this call already holds, instead of letting each read below wait for a second grip on the same lock and then
@@ -1151,6 +1152,9 @@ export function removeUnreadableLoginOnLogout(
     const stores = primary.name === "file" ? [primary] : [primary, resolveBackend(env, "file")];
     const unreadable: CloudAuthSecretBackend[] = [];
     let keptCopies = 0;
+    // A secret store that answered "nothing" is not proved empty: its lookup answers the same when the item is absent, when the store
+    // is locked and when the prompt was refused. The file store answers "nothing" only when the file is not there.
+    let secretStoreAnsweredNothing = false;
     for (const store of stores) {
       let raw: string | null = null;
       try {
@@ -1161,24 +1165,38 @@ export function removeUnreadableLoginOnLogout(
         if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") keptCopies += 1;
         continue;
       }
-      if (raw == null) continue;
+      if (raw == null) {
+        if (store.name !== "file") secretStoreAnsweredNothing = true;
+        continue;
+      }
       try {
         parseStoredCredentials(raw, store.name === "file" ? path : "");
         keptCopies += 1;
-      } catch {
-        // no-cause: a copy that cannot be parsed (wider permissions, broken JSON) is removed; the next logout has nothing to read.
-        unreadable.push(store);
+      } catch (error) {
+        // no-cause: only a copy PROVED invalid (broken JSON, wider permissions: `CREDENTIALS_INVALID`) is removed; a failure of the
+        // check itself (an I/O error reading the mode) proves nothing about the copy, which stays saved.
+        if (isProvenInvalidCopy(error)) unreadable.push(store);
+        else keptCopies += 1;
       }
     }
     if (unreadable.length === 0) return "nothing-removed";
-    if (keptCopies === 0 && selected !== null) {
-      // No copy of the slot could be shown to hold a login: the copies proved unreadable go and the selection moves on to another
-      // account. A store whose lookup answered "nothing" is not proved empty, so it is not wiped.
-      deleteCloudCredentialsForUserLocked(slot, env, lock, unreadable);
+    if (keptCopies === 0 && selected !== null && !secretStoreAnsweredNothing) {
+      // Every store was asked and none holds a copy that reads: the copies proved unreadable go and the selection moves on to
+      // another account.
+      deleteCloudCredentialsForUserLocked(slot, env, lock, unreadable, selected);
       return "removed";
     }
+    if (keptCopies === 0 && selected !== null) {
+      // A secret store answered "nothing" and that is not proof that it holds nothing: the copies proved unreadable go, the
+      // selection STAYS on the slot (the next logout, with the store answering, reads and revokes what it holds) and the command
+      // says the logout is not complete.
+      removeCopiesOf(slot, unreadable);
+      return "removed-kept-valid";
+    }
     removeCopiesOf(slot, unreadable);
-    return "removed";
+    // A copy of the slot was kept (one that parses, or one whose read failed): the login is not logged out of this machine. The
+    // command says so and does not count it as removed; the next logout reaches the copy and revokes it.
+    return keptCopies > 0 ? "removed-kept-valid" : "removed";
   });
 }
 
@@ -1195,6 +1213,7 @@ function deleteCloudCredentialsForUserLocked(
   env: NodeJS.ProcessEnv,
   _lock?: StoreWriteLock,
   onlyStores?: CloudAuthSecretBackend[],
+  selectedStrict?: string | null,
 ): void {
   migrateLegacyCloudAuthStore(env, true);
   const sanitized = sanitizeUserId(userId);
@@ -1202,12 +1221,15 @@ function deleteCloudCredentialsForUserLocked(
   else removeFromEveryStore(sanitized, env);
   clearLossOfDeletedUser(userId, env);
   const pointer = readPointer(env);
-  if (pointer?.activeUserId === sanitized) {
+  // The selection the caller already read strictly decides whether it moves; a tolerant read that fails now must not leave the
+  // slot that was just emptied selected.
+  const selectsSlot = selectedStrict !== undefined ? selectedStrict === sanitized : pointer?.activeUserId === sanitized;
+  if (selectsSlot) {
     // The legacy login (no account) is never selected by a removal: another account is, and with none left nothing is selected
     // (the legacy login stays saved; coming back to it is an explicit act, never a side effect of a logout).
     const remaining = listCloudAuthUserIds(env).filter((id) => id !== LEGACY_CLOUD_AUTH_USER_ID && id !== sanitized);
     if (remaining[0]) {
-      writePointer({ version: 1, activeUserId: remaining[0], backend: pointer.backend }, env);
+      writePointer({ version: 1, activeUserId: remaining[0], backend: pointer?.backend ?? "file" }, env);
     } else {
       rmSync(getActiveCloudAuthPointerPath(env), { force: true });
     }
@@ -1598,8 +1620,20 @@ export function sanitizeUserId(userId: string): string {
   return trimmed;
 }
 
+/** Test seam: reads the mode of a credentials file (a failing read is an I/O error that proves nothing about the copy). */
+let readFileMode: (path: string) => number = (path) => statSync(path).mode;
+
+export function setCloudAuthFileModeReaderForTests(reader: ((path: string) => number) | null): void {
+  readFileMode = reader ?? ((path) => statSync(path).mode);
+}
+
+/** Whether a failure of reading a copy PROVES the copy invalid (its content, format or mode), as opposed to an I/O error. */
+function isProvenInvalidCopy(error: unknown): boolean {
+  return error instanceof CloudAuthError && error.code === "CREDENTIALS_INVALID";
+}
+
 function assertUserOnlyFileMode(path: string): void {
-  const mode = statSync(path).mode & 0o777;
+  const mode = readFileMode(path) & 0o777;
   if (mode & 0o077) {
     throw new CloudAuthError(
       "CREDENTIALS_INVALID",

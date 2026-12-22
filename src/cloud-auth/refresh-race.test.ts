@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { serve, spawn, spawnSync } from "bun";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -35,6 +35,7 @@ import {
   deleteCloudCredentialsIfHolding,
   getCloudCredentialsPath,
   readSelectedCloudAuthUserIdStrict,
+  setCloudAuthFileModeReaderForTests,
   removeUnreadableLoginOnLogout,
   getCloudAuthDir,
   readActiveCloudAuthUserId,
@@ -4225,7 +4226,9 @@ esac
         chmodSync(legacyFile, 0o644);
         const ok = { logout: async () => ({ success: true }) } as unknown as ConsoleApiClient;
         const first = await logoutWith(ok);
-        expect(first).toMatchObject({ localRemoval: "removed" });
+        // A valid copy of the slot is still saved: the logout is not complete, and the command says so (SEG-B1 of 7013052).
+        expect(first).toMatchObject({ success: false, loggedOut: false, localRemoval: "incomplete" });
+        expect(lastLogoutExit).toBe(1);
         expect(existsSync(legacyFile)).toBe(false);
         expect(readFileSync(secretCopy("_legacy"), "utf8")).toContain("refresh-a");
         const second = await logoutWith(ok);
@@ -4287,7 +4290,8 @@ esac
           loginId: "login-a",
         } as CloudCredentials);
         selectOtherAccount();
-        rmSync(secretCopy("user-y"), { force: true });
+        // Both copies of the selected slot cannot be parsed: every store was asked and none holds a login that reads.
+        writeFileSync(secretCopy("user-y"), "{broken\n");
         writeFileCopy("user-y", {
           ...versioned("refresh-y", 2),
           user: { id: "user-y", email: "y@example.test" },
@@ -4295,6 +4299,7 @@ esac
         chmodSync(join(getCloudAuthDir(), "users", "user-y", "credentials.json"), 0o644);
         expect(removeUnreadableLoginOnLogout()).toBe("removed");
         expect(existsSync(join(getCloudAuthDir(), "users", "user-y", "credentials.json"))).toBe(false);
+        expect(existsSync(secretCopy("user-y"))).toBe(false);
         expect(readFileSync(secretCopy("_legacy"), "utf8")).toContain("refresh-a");
       });
 
@@ -4316,7 +4321,7 @@ esac
         chmodSync(fileCopy, 0o644);
         // The slot cannot be read as a whole, as the logout found it.
         expect(() => readCloudCredentials()).toThrow();
-        expect(removeUnreadableLoginOnLogout()).toBe("removed");
+        expect(removeUnreadableLoginOnLogout()).toBe("removed-kept-valid");
         expect(existsSync(fileCopy)).toBe(false);
         expect(readFileSync(secretCopy("user-x"), "utf8")).toContain("refresh-a");
         expect(readFileSync(secretCopy("user-y"), "utf8")).toContain("refresh-y");
@@ -4337,11 +4342,59 @@ esac
         const legacyFile = join(getCloudAuthDir(), "users", "_legacy", "credentials.json");
         chmodSync(legacyFile, 0o644);
         const ok = { logout: async () => ({ success: true }) } as unknown as ConsoleApiClient;
-        expect(await logoutWith(ok)).toMatchObject({ localRemoval: "removed" });
+        expect(await logoutWith(ok)).toMatchObject({
+          success: false,
+          loggedOut: false,
+          localRemoval: "incomplete",
+          incompleteReason: "valid-kept",
+        });
+        expect(lastLogoutExit).toBe(1);
         expect(existsSync(legacyFile)).toBe(false);
         expect(readFileSync(secretCopy("_legacy"), "utf8")).toContain("refresh-a");
         expect(await logoutWith(ok)).toMatchObject({ success: true, revoked: true });
+        expect(lastLogoutExit).toBe(0);
         expect(existsSync(secretCopy("_legacy"))).toBe(false);
+      });
+
+      // SEG-B1 of 7013052: the command's answer and the persisted state when a valid copy of the SELECTED slot is still saved.
+      test("SEG-B1 (a selected named slot, A valid in the secret store, B unreadable in the file store), through the command: loggedOut false and exit 1, the unreadable copy is gone, A is still the saved login, and the next logout revokes it", async () => {
+        writeCloudCredentials({
+          ...versioned("refresh-a", 1),
+          user: sameSlotUser,
+          loginId: "login-a",
+        } as CloudCredentials);
+        writeFileCopy("user-x", {
+          ...versioned("refresh-b", 2),
+          user: sameSlotUser,
+          loginId: "login-b",
+        } as CloudCredentials);
+        const fileCopy = join(getCloudAuthDir(), "users", "user-x", "credentials.json");
+        chmodSync(fileCopy, 0o644);
+        let revocations = 0;
+        const ok = {
+          logout: async () => {
+            revocations += 1;
+            return { success: true };
+          },
+        } as unknown as ConsoleApiClient;
+        const first = await logoutWith(ok);
+        expect(first).toMatchObject({
+          success: false,
+          loggedOut: false,
+          localRemoval: "incomplete",
+          incompleteReason: "valid-kept",
+        });
+        expect(lastLogoutExit).toBe(1);
+        // Persisted state: the unreadable copy is gone and the login that is still saved is the one in use.
+        expect(existsSync(fileCopy)).toBe(false);
+        expect(readCloudCredentials()?.refreshToken).toBe("refresh-a");
+        expect(readSelectedCloudAuthUserIdStrict()).toBe("user-x");
+        expect(revocations).toBe(0);
+        const second = await logoutWith(ok);
+        expect(second).toMatchObject({ success: true, loggedOut: true, revoked: true, localRemoval: "removed" });
+        expect(lastLogoutExit).toBe(0);
+        expect(revocations).toBe(1);
+        expect(readCloudCredentials()).toBeNull();
       });
 
       test("CX-B23 (a selected slot whose only copy cannot be parsed, another account saved): the slot goes from both stores and the other account is not touched", () => {
@@ -4351,7 +4404,7 @@ esac
           user: sameSlotUser,
           loginId: "login-a",
         } as CloudCredentials);
-        rmSync(secretCopy("user-x"), { force: true });
+        writeFileSync(secretCopy("user-x"), "{broken\n");
         writeFileCopy("user-x", {
           ...versioned("refresh-a", 1),
           user: sameSlotUser,
@@ -4365,7 +4418,7 @@ esac
         expect(readFileSync(secretCopy("user-y"), "utf8")).toContain("refresh-y");
       });
 
-      test("N14 (a selected slot whose secret-store lookup is refused and whose file copy cannot be parsed): only the file copy goes, and the secret-store copy the lookup could not show is not wiped", () => {
+      test("N14 (a selected slot whose secret-store lookup is refused and whose file copy cannot be parsed): only the file copy goes, the secret-store copy the lookup could not show is not wiped, and the selection stays on the slot", () => {
         writeCloudCredentials({
           ...versioned("refresh-a", 1),
           user: sameSlotUser,
@@ -4386,13 +4439,56 @@ esac
         } finally {
           rmSync(refuse, { force: true });
         }
-        expect(outcome).toBe("removed");
+        expect(outcome).toBe("removed-kept-valid");
         expect(existsSync(fileCopy)).toBe(false);
-        // The lookup that was refused says nothing about the copy: it is still saved.
+        // The lookup that was refused says nothing about the copy: it is still saved, and the slot is still the selected one.
         expect(readFileSync(secretCopy("user-x"), "utf8")).toContain("refresh-a");
-        // A refused lookup reads as "nothing" (the secret store gives no other answer), so the slot has no copy that could be read and
-        // the selection moves off it: the copy the lookup could not show is left saved, not wiped.
-        expect(readSelectedCloudAuthUserIdStrict()).toBeNull();
+        expect(readSelectedCloudAuthUserIdStrict()).toBe("user-x");
+      });
+
+      // COR-N1 of 7013052: the command's answer and the retry when the secret store could not be asked.
+      test("COR-N1 (a selected named slot, the secret store refuses the lookup, the file copy cannot be read), through the command: incomplete, loggedOut false, exit 1, the selection stays; after the store answers again the next logout revokes A", async () => {
+        writeCloudCredentials({
+          ...versioned("refresh-a", 1),
+          user: sameSlotUser,
+          loginId: "login-a",
+        } as CloudCredentials);
+        writeFileCopy("user-x", {
+          ...versioned("refresh-b", 2),
+          user: sameSlotUser,
+          loginId: "login-b",
+        } as CloudCredentials);
+        const fileCopy = join(getCloudAuthDir(), "users", "user-x", "credentials.json");
+        chmodSync(fileCopy, 0o644);
+        let revocations = 0;
+        const ok = {
+          logout: async () => {
+            revocations += 1;
+            return { success: true };
+          },
+        } as unknown as ConsoleApiClient;
+        const refuse = join(shimDir, "failfind");
+        writeFileSync(refuse, "user-x");
+        let first: Record<string, unknown>;
+        try {
+          first = await logoutWith(ok);
+        } finally {
+          rmSync(refuse, { force: true });
+        }
+        expect(first).toMatchObject({ success: false, loggedOut: false, localRemoval: "incomplete", revoked: false });
+        expect(lastLogoutExit).toBe(1);
+        // Persisted state: the unreadable copy is gone, the secret-store copy is still there, the slot is still selected.
+        expect(existsSync(fileCopy)).toBe(false);
+        expect(readFileSync(secretCopy("user-x"), "utf8")).toContain("refresh-a");
+        expect(readSelectedCloudAuthUserIdStrict()).toBe("user-x");
+        expect(revocations).toBe(0);
+        // The store answers again: the next logout reads A, revokes it and removes it.
+        const second = await logoutWith(ok);
+        expect(second).toMatchObject({ success: true, loggedOut: true, revoked: true, localRemoval: "removed" });
+        expect(lastLogoutExit).toBe(0);
+        expect(revocations).toBe(1);
+        expect(readCloudCredentials()).toBeNull();
+        expect(existsSync(secretCopy("user-x"))).toBe(false);
       });
 
       test("N14 (a selected slot: the secret-store copy cannot be parsed and the file store's read FAILS): only the unparsable copy goes, the slot is not wiped and stays selected", () => {
@@ -4405,11 +4501,80 @@ esac
         // A directory where the file copy would be: reading it fails with an I/O error that is not "no such file".
         const fileCopy = join(getCloudAuthDir(), "users", "user-x", "credentials.json");
         mkdirSync(fileCopy, { recursive: true });
-        expect(removeUnreadableLoginOnLogout()).toBe("removed");
+        expect(removeUnreadableLoginOnLogout()).toBe("removed-kept-valid");
         expect(existsSync(secretCopy("user-x"))).toBe(false);
         // What could not be read at that moment is not assumed empty: the slot stays selected for the next logout.
         expect(existsSync(fileCopy)).toBe(true);
         expect(readSelectedCloudAuthUserIdStrict()).toBe("user-x");
+      });
+
+      // CX-B23 of 7013052 (the third lens): an I/O error while CHECKING the mode of a valid file copy proves nothing about that copy.
+      const failingModeReader = (path: string): number => {
+        // Only the check of the slot's file copy fails; the pointer and the other files are checked as usual.
+        if (path.endsWith(join("users", "user-x", "credentials.json"))) {
+          throw Object.assign(new Error("input/output error"), { code: "EIO" });
+        }
+        return statSync(path).mode;
+      };
+      const unreadableVaultAndValidFile = () => {
+        writeCloudCredentials({
+          ...versioned("refresh-a", 1),
+          user: sameSlotUser,
+          loginId: "login-a",
+        } as CloudCredentials);
+        writeFileSync(secretCopy("user-x"), "{broken\n");
+        writeFileCopy("user-x", {
+          ...versioned("refresh-b", 2),
+          user: sameSlotUser,
+          loginId: "login-b",
+        } as CloudCredentials);
+        return join(getCloudAuthDir(), "users", "user-x", "credentials.json");
+      };
+      test("CX-B23 (a selected slot: the secret-store copy is invalid and the check of the file copy's mode fails with EIO): the valid file copy is kept, only the invalid copy goes, and the selection stays", () => {
+        const fileCopy = unreadableVaultAndValidFile();
+        let outcome: string;
+        setCloudAuthFileModeReaderForTests(failingModeReader);
+        try {
+          outcome = removeUnreadableLoginOnLogout();
+        } finally {
+          setCloudAuthFileModeReaderForTests(null);
+        }
+        expect(outcome).toBe("removed-kept-valid");
+        expect(existsSync(secretCopy("user-x"))).toBe(false);
+        expect(readFileSync(fileCopy, "utf8")).toContain("refresh-b");
+        expect(readSelectedCloudAuthUserIdStrict()).toBe("user-x");
+        expect(readCloudCredentials()?.refreshToken).toBe("refresh-b");
+      });
+
+      test("CX-B23 (the same, through the command): while the check fails the command stops and removes nothing; once it works, the copy that cannot be parsed goes, the logout is incomplete (exit 1) and the next one revokes the valid copy's login", async () => {
+        const fileCopy = unreadableVaultAndValidFile();
+        let revocations = 0;
+        const ok = {
+          logout: async () => {
+            revocations += 1;
+            return { success: true };
+          },
+        } as unknown as ConsoleApiClient;
+        setCloudAuthFileModeReaderForTests(failingModeReader);
+        try {
+          await expect(logoutWith(ok)).rejects.toBeDefined();
+        } finally {
+          setCloudAuthFileModeReaderForTests(null);
+        }
+        // Nothing was removed and nothing was revoked on the evidence of an I/O error.
+        expect(readFileSync(fileCopy, "utf8")).toContain("refresh-b");
+        expect(existsSync(secretCopy("user-x"))).toBe(true);
+        expect(revocations).toBe(0);
+        const second = await logoutWith(ok);
+        expect(second).toMatchObject({ success: false, loggedOut: false, localRemoval: "incomplete", revoked: false });
+        expect(lastLogoutExit).toBe(1);
+        expect(readFileSync(fileCopy, "utf8")).toContain("refresh-b");
+        expect(revocations).toBe(0);
+        const third = await logoutWith(ok);
+        expect(third).toMatchObject({ success: true, loggedOut: true, revoked: true, localRemoval: "removed" });
+        expect(revocations).toBe(1);
+        expect(existsSync(fileCopy)).toBe(false);
+        expect(readCloudCredentials()).toBeNull();
       });
 
       // N14 of 7c2a532 (the correction lens): the command's own answer when what it was asked to log out reads now.

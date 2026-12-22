@@ -311,6 +311,7 @@ export async function runLogout(options: CloudLogoutOptions = {}, deps: CloudAut
     }
     // With nothing selected the login that could not be read is the legacy one (the logout reaches it): the removal that is
     // told must be of that file, not of nothing.
+    let keptValid = false;
     if (deps.deleteCredentials) {
       del();
     } else {
@@ -325,19 +326,28 @@ export async function runLogout(options: CloudLogoutOptions = {}, deps: CloudAut
         );
       }
       if (removal === "nothing-removed") throw cloudError;
+      // The copy that could not be read is gone, but another copy of the same login is still saved (or the secret store could not
+      // be asked): this machine is not logged out, and a script that reads only the exit code must not take it for a logout that worked.
+      keptValid = removal === "removed-kept-valid";
     }
     const payload = {
-      success: true,
-      loggedOut: true,
+      success: !keptValid,
+      loggedOut: !keptValid,
       consoleUrl: normalizeConsoleUrl(options.console ?? DEFAULT_CONSOLE_URL),
       revoked: false,
-      localRemoval: "removed" as const,
+      localRemoval: keptValid ? ("incomplete" as const) : ("removed" as const),
+      ...(keptValid ? { incompleteReason: "valid-kept" as const } : {}),
       revokeError: toSafeCloudLogoutError(cloudError),
     };
     printPayload(payload, options.json, () => {
-      console.log("Invalid Ravi Cloud credentials were removed locally.");
+      console.log(
+        keptValid
+          ? "Local removal incomplete: a saved login that could not be read was removed, but the logout cannot confirm that no other copy of this login is left (one is still saved, or the secret store could not be asked). Run `ravi logout` again to log it out."
+          : "Invalid Ravi Cloud credentials were removed locally.",
+      );
       console.log(`Console revoke did not complete: ${cloudError.code}`);
     });
+    if (keptValid) process.exitCode = 1;
     return payload;
   }
 

@@ -6,6 +6,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   unlinkSync,
   utimesSync,
   writeFileSync,
@@ -15,6 +16,8 @@ import { join } from "node:path";
 import {
   breakStaleCloudRefreshLock,
   cloudRefreshLockPath,
+  setCloudRefreshLockFallbackHookForTests,
+  setCloudRefreshLockLinkForTests,
   setCloudRefreshLockPublishHookForTests,
   withCloudRefreshLock,
 } from "./refresh-lock.js";
@@ -27,6 +30,8 @@ beforeEach(() => {
 
 afterEach(() => {
   setCloudRefreshLockPublishHookForTests(null);
+  setCloudRefreshLockLinkForTests(null);
+  setCloudRefreshLockFallbackHookForTests(null);
   rmSync(stateDir, { recursive: true, force: true });
 });
 
@@ -130,5 +135,129 @@ describe("Console login refresh lock", () => {
     );
     expect(content.startsWith(`${process.pid} `)).toBe(true);
     expect(content.length).toBeGreaterThan(`${process.pid} `.length);
+  });
+
+  // N1 of 7013052: a file system with no hard links must not stop every renewal of the machine.
+  test("N1 (a file system with no hard links): the lock is taken the older way, still excludes another holder, and is released", async () => {
+    const env = { ...process.env, RAVI_STATE_DIR: stateDir };
+    const path = cloudRefreshLockPath(env);
+    setCloudRefreshLockLinkForTests(() => {
+      throw Object.assign(new Error("operation not permitted"), { code: "EPERM" });
+    });
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let entered = false;
+    const holder = withCloudRefreshLock(
+      async () => {
+        entered = true;
+        await held;
+      },
+      { env },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(entered).toBe(true);
+    expect(readFileSync(path, "utf8").startsWith(`${process.pid} `)).toBe(true);
+    // Another holder does not get in while the first one holds it.
+    await expect(withCloudRefreshLock(async () => undefined, { env, timeoutMs: 200 })).rejects.toMatchObject({
+      code: "SERVER_UNAVAILABLE",
+      retryable: true,
+    });
+    release();
+    await holder;
+    expect(existsSync(path)).toBe(false);
+  });
+
+  test("N1 (another failure of the link, not a missing feature): the lock is refused with the code, not taken", async () => {
+    const env = { ...process.env, RAVI_STATE_DIR: stateDir };
+    setCloudRefreshLockLinkForTests(() => {
+      throw Object.assign(new Error("no space"), { code: "ENOSPC" });
+    });
+    let ran = false;
+    await expect(
+      withCloudRefreshLock(
+        async () => {
+          ran = true;
+        },
+        { env },
+      ),
+    ).rejects.toMatchObject({ code: "SERVER_UNAVAILABLE", retryable: false });
+    expect(ran).toBe(false);
+  });
+
+  // CX-B24 of 7013052 (the alternative lock path, no hard links): a creator suspended after it created the lock and before it wrote
+  // the owner must not go on once a waiter took the (ownerless, old) lock away and replaced it with its own.
+  test("CX-B24 (no hard links, the creator is suspended after creating the lock): a waiter that took the old ownerless lock away holds it, and the creator does not run", async () => {
+    const env = { ...process.env, RAVI_STATE_DIR: stateDir };
+    const path = cloudRefreshLockPath(env);
+    setCloudRefreshLockLinkForTests(() => {
+      throw Object.assign(new Error("operation not permitted"), { code: "EPERM" });
+    });
+    const intruder = `${process.pid} intruder-owner`;
+    setCloudRefreshLockFallbackHookForTests((lockPath) => {
+      setCloudRefreshLockFallbackHookForTests(null);
+      // The creator is suspended for longer than the grace of an ownerless lock: a waiter judges it by age, takes it away, and takes the lock.
+      const old = new Date(Date.now() - 60_000);
+      utimesSync(lockPath, old, old);
+      expect(breakStaleCloudRefreshLock(lockPath, 120_000)).toBe(true);
+      writeFileSync(lockPath, intruder, { flag: "wx", mode: 0o600 });
+    });
+    let ran = false;
+    await expect(
+      withCloudRefreshLock(
+        async () => {
+          ran = true;
+        },
+        { env, timeoutMs: 300 },
+      ),
+    ).rejects.toMatchObject({ code: "SERVER_UNAVAILABLE", retryable: true });
+    expect(ran).toBe(false);
+    // The waiter's lock is untouched: the creator took nothing away and wrote nothing into it.
+    expect(readFileSync(path, "utf8")).toBe(intruder);
+  });
+
+  // CX-B24 of 7013052 (third lens): a creator delayed between staging its owner and publishing the lock (a stop, a loaded machine)
+  // must not publish a lock that already looks as old as the stale limit.
+  test("CX-B24 (a creator delayed 300 s before it publishes): the lock is dated from its publication, another process does not take it away while the creator runs, and the creator runs once", async () => {
+    const env = { ...process.env, RAVI_STATE_DIR: stateDir };
+    const path = cloudRefreshLockPath(env);
+    setCloudRefreshLockPublishHookForTests((_lockPath, staged) => {
+      setCloudRefreshLockPublishHookForTests(null);
+      // The creator is delayed here: what it staged is 300 s old when it resumes and publishes.
+      const old = new Date(Date.now() - 300_000);
+      utimesSync(staged, old, old);
+    });
+    let runs = 0;
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const creator = withCloudRefreshLock(
+      async () => {
+        runs += 1;
+        await held;
+      },
+      { env },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(runs).toBe(1);
+    // The lock is dated from its publication.
+    expect(Date.now() - statSync(path).mtimeMs).toBeLessThan(5_000);
+    // Another process arriving now (before any heartbeat) finds a live lock and does not take it away.
+    let intruderRuns = 0;
+    await expect(
+      withCloudRefreshLock(
+        async () => {
+          intruderRuns += 1;
+        },
+        { env, timeoutMs: 300 },
+      ),
+    ).rejects.toMatchObject({ code: "SERVER_UNAVAILABLE", retryable: true });
+    expect(intruderRuns).toBe(0);
+    release();
+    await creator;
+    expect(runs).toBe(1);
+    expect(existsSync(path)).toBe(false);
   });
 });
