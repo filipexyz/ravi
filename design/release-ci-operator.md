@@ -154,8 +154,8 @@ A âncora do cliente fixa UMA chave, e o pipeline só aceita um antecessor dessa
 5. **Autentique as duas ferramentas ANTES de rodá-las.** A âncora conferida no passo 2 não autentica o código do R nem do importador, e o aviso que o R imprime sobre a impressão digital vem do próprio arquivo: ele não autentica o R. Confira a atestação de procedência de cada uma (flags conferidas no `gh` 2.70.0):
    `gh attestation verify ravi-bootstrap.js --repo filipexyz/ravi --signer-workflow filipexyz/ravi/.github/workflows/release-signed.yml --source-ref refs/heads/main --deny-self-hosted-runners`
    e o mesmo para `ravi-stage-from-dir.js`. Falhou: PARE. A atestação do job `attest` cobre exatamente os 10 arquivos do build: os 4 manifestos `ravi-<canal>-<versão>-<plataforma>.json`, os 4 pacotes `.bin.gz` e as duas ferramentas `ravi-bootstrap.js` e `ravi-stage-from-dir.js`. Os 4 catálogos e a `ravi-trust-anchor.json` NÃO são atestados: os catálogos são autenticados pela assinatura com a âncora, e a âncora pela impressão digital (passo 2).
-   **A atestação sozinha NÃO prova aprovação**: ela prova só "construído por este workflow a partir de `main`" (o job `attest` roda antes do clique, em todo dispatch). Amarre cada ferramenta ao run APROVADO que publicou este release:
-   - o release é o da versão escolhida no passo 1 da seção 1 (ou o da cabeça do canal na data), e a comparação é contra o Prepare DELE, não de qualquer release anterior;
+   **A atestação sozinha NÃO prova aprovação**: o workflow executado na ref `main` atesta os artefatos do commit selecionado, depois do build e antes da aprovação. Amarre cada ferramenta ao run APROVADO que publicou este release:
+   - o release é o da versão escolhida no passo 2 da seção 1 (o passo 1 escolhe o commit; ou o da cabeça do canal na data), e a comparação é contra o Prepare DELE, não de qualquer release anterior;
    - o sha256 de cada ferramenta (`sha256sum ravi-bootstrap.js ravi-stage-from-dir.js`; no macOS, `shasum -a 256`) tem de ser IGUAL à linha `tool-sha256 <nome> <hash>` do Prepare da tentativa que publicou este release (seção 5, procedimento por tentativa);
    - e esse run tem de mostrar a aprovação da conta de aprovação: `gh api repos/filipexyz/ravi/actions/runs/<id>/approvals --jq '.[] | [.user.login,.state]'` dá `<conta de aprovação>  approved`;
    - diferente ou ausente: PARE.
@@ -165,7 +165,7 @@ A âncora do cliente fixa UMA chave, e o pipeline só aceita um antecessor dessa
    - A ativação troca `current`, mas não instala comando global: use o executável ativo, `"$HOME/.ravi/distribution/current/bin/ravi"` com o estado padrão no home da conta (por exemplo `"$HOME/.ravi/distribution/current/bin/ravi" update --next`).
 8. **Primeiro salto de uma instalação legada** (spec em `design/first-migration-legacy.md`).
    - **Preparar a migração** de uma instalação legada elegível: execute os passos 1 a 6 desta seção na MESMA conta, como o usuário do Ravi, com o release `next` escolhido (o R recusa sem a âncora instalada no home, passo 4, e lê o catálogo que o passo 6 importa); confirme que a cabeça `next` é a versão desejada; PULE o passo 7 (a instalação nova com `--fresh`) e NUNCA use `--fresh` sobre uma instalação A; e rode o R com as flags documentadas: `bun --no-install --no-env-file --config=/dev/null ravi-bootstrap.js --next --execute`, sem `--fresh`.
-   - **Voltar de um salto interrompido** (outro procedimento): use o bootstrap autenticado que já está retido (o mesmo `ravi-bootstrap.js` conferido no passo 5 que iniciou a migração; guarde-o): prévia `bun --no-install --no-env-file --config=/dev/null ravi-bootstrap.js --recover`, depois `--recover --execute` com a linha completa que o R imprime, com o token. NÃO exija nova importação, nova âncora nem catálogo válido para a volta ao legado: a recuperação não os lê (`ReleaseStore.recovery`).
+   - **Voltar de um salto interrompido** (outro procedimento): use o bootstrap autenticado que já está retido (o mesmo `ravi-bootstrap.js` conferido no passo 5 que iniciou a migração; guarde-o): prévia `bun --no-install --no-env-file --config=/dev/null ravi-bootstrap.js --recover`, depois `--recover --execute`; se a prévia exigir aprovação de descarte, rode a linha completa que o R imprime, com o token da transação. NÃO exija nova importação, nova âncora nem catálogo válido para a volta ao legado: a decisão da volta não depende da âncora nem do catálogo (o R lê a âncora só para o aviso inicial; a política de recuperação é vazia).
    - O comando que o R imprime vem na forma curta (`bun ravi-bootstrap.js --recover …`): rode-o com o prefixo completo `bun --no-install --no-env-file --config=/dev/null`, mantendo o resto da linha (inclusive o token da transação).
 9. **Gancho de laboratório no código de produção**: `src/update-test-cut.ts` (chamado na entrada do daemon e no rebind do runtime gerenciado) injeta falhas de ensaio, inclusive `kill`, mas só age quando existe o marcador `dist/bundle/lab-cuts` ao lado do bundle. O pack de produção (`scripts/pack-github-release.ts`, "production package carries the lab cut marker"; teste em `src/distribution/legacy-record.test.ts`) recusa um pacote com esse marcador, então nenhum release do CI o carrega; um marcador fora do manifesto é recusado pelo `verifyTree` como entrada inesperada. Só quem já roda como o usuário do Ravi consegue criá-lo, num build de fonte.
 
@@ -176,7 +176,7 @@ A âncora do cliente fixa UMA chave, e o pipeline só aceita um antecessor dessa
 - build sem segredo;
 - procedência conferida por arquivo antes de assinar;
 - chave e token em passos diferentes;
-- aprovação no ambiente `release-signing` pela conta de aprovação, cuja credencial nenhum agente tem, e com o token dos agentes sem poder de admin (seção 7; ensaios 3(e) e 4b).
+- aprovação no ambiente `release-signing` pela conta de aprovação, cuja credencial nenhum agente tem, e com o token dos agentes sem poder de admin: Garantido DEPOIS de cumpridas as precondições da seção 7 e provadas pelos ensaios 3(e) e 4b (hoje o token dos agentes é admin e isto ainda NÃO vale).
 - geração = antecessor + 1;
 - publicação pelo ID, sem retomar nem completar rascunho e sem sobrescrever bytes;
 - compare-and-swap do antecessor;
@@ -227,7 +227,7 @@ O verificador e o consumidor têm o repositório fixo (`REPOSITORY = "filipexyz/
 - V4: por versão, o ID do release, o tipo da ref da tag e o SHA, os rascunhos, os digests e os 15 ativos.
 - V6: os JS publicados rodando numa VM limpa, sem `node_modules` do checkout e com a instalação automática de pacotes desligada.
 - V7: as tentativas do rerun (seção 5, procedimento por tentativa).
-- V9: PM2 que morre depois da prova de vida (primeira leitura ok, controlador interrompido antes da segunda): esperado recusa com pending preservado, sem concluir nem iniciar volta; distinguir erro de leitura de resposta vazia válida (parecer da F3-Codex, V9).
+- V9: PM2 que morre depois da prova de vida (primeira leitura ok, controlador interrompido antes da segunda): esperado recusa com pending preservado, sem concluir nem iniciar volta; distinguir erro de leitura de resposta vazia válida.
 - V7: os checks e deployments reais da promoção de `dev` para `main` (inclusive site e documentação), sem supor que o QG da #1516 cobre a promoção.
 
 1. **Estado inicial.**
@@ -259,7 +259,7 @@ O verificador e o consumidor têm o repositório fixo (`REPOSITORY = "filipexyz/
    - Com o token que os agentes usam, tente aprovar pela API: `gh api -X POST repos/filipexyz/ravi/actions/runs/<id>/pending_deployments -F "environment_ids[]=<id>" -f state=approved -f comment=ensaio`. Resultado esperado: recusa. Aprovado = PARE: a conta de aprovação está errada.
    - Depois: a mesma pendência continua presente (`.../pending_deployments` de novo).
    - Ausência de pendência, erro de transporte ou parâmetro inválido = prova INCONCLUSIVA: PARE, não passe.
-   - 3(e) e 4b passaram: só agora instale o segredo de teste (`gh secret set RELEASE_SIGNING_KEY --env release-signing --repo filipexyz/ravi < ~/ravi-key-test/ravi-release-signing.pem`, pelo dono).
+   - 3(e) e 4b passaram: só agora o dono, na máquina limpa, usa a cópia protegida da chave de teste (restaurando-a a partir da cópia offline, se o arquivo local já foi descartado), instala o segredo (`gh secret set RELEASE_SIGNING_KEY --env release-signing --repo filipexyz/ravi < ~/ravi-key-test/ravi-release-signing.pem`) e SÓ ENTÃO conclui o descarte local. Nenhum segredo vai para a máquina dos agentes.
 5. **Aprovação** humana, na web, pela conta de aprovação. Depois, confirme a aprovação registrada pela conta esperada: `gh api repos/filipexyz/ravi/actions/runs/<id>/approvals --jq '.[] | [.user.login,.state]'` dá `<conta de aprovação>  approved`. (Depois desta etapa já existe um release assinado: religue o agendamento de validade, `gh workflow enable release-catalog-expiry.yml --repo filipexyz/ravi`; ele estava desligado desde o merge, seção 7.) Resultado:
    - release `v3.000000.1` como pre-release, com 15 ativos;
    - tag no commit escolhido;

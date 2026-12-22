@@ -389,7 +389,7 @@ describe("05d0daa review premises", () => {
       "Quem aplica esta seção e mexe em ambiente, ruleset e imutabilidade é o dono, com a credencial DELE, fora das máquinas de agentes.",
       "**Precondição dura:** nenhuma chave (de teste ou de produção) é instalada no ambiente antes de as etapas 3(e) e 4b do ensaio (seção 13) passarem.",
       "(e) Com o token que os agentes usam: `gh api repos/filipexyz/ravi --jq .permissions.admin` tem de dar `false`. `true` = PARE",
-      "e com o token dos agentes sem poder de admin (seção 7; ensaios 3(e) e 4b)",
+      "e com o token dos agentes sem poder de admin: Garantido DEPOIS de cumpridas as precondições da seção 7 e provadas pelos ensaios 3(e) e 4b (hoje o token dos agentes é admin e isto ainda NÃO vale)",
       "mas NÃO instale o segredo ainda (precondição dura da seção 7: só depois das etapas 3(e) e 4b)",
     ]) {
       expect(runbook).toContain(phrase);
@@ -464,9 +464,9 @@ describe("05d0daa review premises", () => {
       "PREPARE the migration: run steps 1 to 6 of the release runbook §10 in the SAME account, as the Ravi user",
       "WITHOUT step 7, and NEVER `--fresh` over an install A",
       "RETURN from an interrupted hop (a separate procedure): use the authenticated bootstrap already retained",
-      "no new import, new anchor or catalog update is required",
+      "No new import, new anchor or\ncatalog update is required",
       "run them with the full prefix `bun --no-install --no-env-file --config=/dev/null`",
-      "`--recover --execute` recusa quando o daemon do PM2 deste usuário não está no ar: nada é lido, decidido, travado nem escrito (exit 1); restabeleça o PM2, confira que não restam processos do Ravi órfãos e repita a prévia.",
+      "Com primeiro salto pendente e daemon PM2 ausente, R pode ler a âncora, os registros locais e a prova de vida. Recusa antes de chamar `pm2 jlist`, adquirir o lock, decidir a direção ou alterar o estado (exit 1). restabeleça o PM2, confira que não restam processos do Ravi órfãos e repita a prévia.",
     ]) {
       expect(spec).toContain(phrase.replace(/\s+/g, " "));
     }
@@ -483,10 +483,35 @@ describe("05d0daa review premises", () => {
       "não cobre job só com `secrets.` e permissão de leitura",
       "não workflows reutilizáveis",
       'o runner reconhece "release gerenciado" pela convenção de caminho `<estado>/distribution/releases/`',
-      "o release é o da versão escolhida no passo 1 da seção 1 (ou o da cabeça do canal na data), e a comparação é contra o Prepare DELE",
+      "o release é o da versão escolhida no passo 2 da seção 1 (o passo 1 escolhe o commit; ou o da cabeça do canal na data), e a comparação é contra o Prepare DELE",
       "- V9: PM2 que morre depois da prova de vida",
     ]) {
       expect(runbook).toContain(phrase);
+    }
+  });
+
+  it("round 4: the refusal without PM2, the discard line, the return decision, the attestation and the key install say exactly what holds", () => {
+    const runbook = readFileSync(join(repo, "design/release-ci-operator.md"), "utf8");
+    const spec = readFileSync(join(repo, "design/first-migration-legacy.md"), "utf8").replace(/\s+/g, " ");
+    for (const phrase of [
+      "depois `--recover --execute`; se a prévia exigir aprovação de descarte, rode a linha completa que o R imprime, com o token da transação.",
+      "a decisão da volta não depende da âncora nem do catálogo (o R lê a âncora só para o aviso inicial; a política de recuperação é vazia)",
+      "**A atestação sozinha NÃO prova aprovação**: o workflow executado na ref `main` atesta os artefatos do commit selecionado, depois do build e antes da aprovação.",
+      "só agora o dono, na máquina limpa, usa a cópia protegida da chave de teste (restaurando-a a partir da cópia offline, se o arquivo local já foi descartado)",
+      "e SÓ ENTÃO conclui o descarte local. Nenhum segredo vai para a máquina dos agentes.",
+    ]) {
+      expect(runbook).toContain(phrase);
+    }
+    for (const phrase of [
+      "Com primeiro salto pendente e daemon PM2 ausente, R pode ler a âncora, os registros locais e a prova de vida. Recusa antes de chamar `pm2 jlist`, adquirir o lock, decidir a direção ou alterar o estado (exit 1).",
+      "if the preview requires a discard approval, run the full line R prints, with the transaction's token.",
+      "the decision of the return depends on neither the anchor nor the catalog (R reads the anchor only for the initial notice; the recovery policy is empty)",
+    ]) {
+      expect(spec).toContain(phrase);
+    }
+    // promises that no longer hold, and internal references, are gone
+    for (const gone of ["nada é lido", "parecer da F3-Codex", "rehearsal table in the PR", "a recuperação não os lê"]) {
+      expect(runbook + spec).not.toContain(gone);
     }
   });
 

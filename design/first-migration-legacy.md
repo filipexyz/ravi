@@ -21,9 +21,10 @@ imports); confirm that the `next` head is the wanted version; WITHOUT step 7, an
 then run `bun --no-install --no-env-file --config=/dev/null ravi-bootstrap.js --next --execute`.
 
 RETURN from an interrupted hop (a separate procedure): use the authenticated bootstrap already retained (the same
-`ravi-bootstrap.js` checked when the migration started): the preview `--recover`, then `--recover --execute` with the
-line R prints, token included; no new import, new anchor or catalog update is required (the return to A never reads
-them: `ReleaseStore.recovery` reads neither). R prints its commands in the short form (`bun ravi-bootstrap.js
+`ravi-bootstrap.js` checked when the migration started): the preview `--recover`, then `--recover --execute`; if the preview
+requires a discard approval, run the full line R prints, with the transaction's token. No new import, new anchor or
+catalog update is required: the decision of the return depends on neither the anchor nor the catalog (R reads the
+anchor only for the initial notice; the recovery policy is empty). R prints its commands in the short form (`bun ravi-bootstrap.js
 --recover …`): run them with the full prefix `bun --no-install --no-env-file --config=/dev/null`, keeping the rest of
 the line (the transaction token included).
 
@@ -124,7 +125,7 @@ link swap never removes or reuses a temporary name someone else created").
   return closes only from its proven end (restored), never from saved"; the success test checks
   the `legacy-returned.json` outcome.
 
-`--recover --execute` recusa quando o daemon do PM2 deste usuário não está no ar: nada é lido, decidido, travado nem escrito (exit 1); restabeleça o PM2, confira que não restam processos do Ravi órfãos e repita a prévia.
+Com primeiro salto pendente e daemon PM2 ausente, R pode ler a âncora, os registros locais e a prova de vida. Recusa antes de chamar `pm2 jlist`, adquirir o lock, decidir a direção ou alterar o estado (exit 1). restabeleça o PM2, confira que não restam processos do Ravi órfãos e repita a prévia.
 
 ## Interrupted updates in this version (decided 22/12)
 An interrupted update is resolved by the operator: on the next `ravi update` (which refuses, in Portuguese, and
@@ -173,7 +174,7 @@ line as printed (a bare `--accept-discard`, or a token of another transaction, i
 idempotent: rerun after a crash at any step. A new `--next`/`--stable` refuses while the hop is
 interrupted and names that command. Do NOT run the legacy `ravi daemon start` first: A would
 start on a state the recovery has not finished. Failures after A is up keep A in the saved list.
-Lab proof (rehearsal table in the PR): recovery killed while stopping B and rerun; a simulated
+Lab proof: recovery killed while stopping B and rerun; a simulated
 restart (`pm2 kill` + the user's PM2 service restart) inside the window, then the command above.
 
 ## Recovery broker (incident on the lab host, 21/12)
