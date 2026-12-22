@@ -4,8 +4,13 @@ import { lstat, readdir, stat } from "node:fs/promises";
 import { basename, extname, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { file as bunFile } from "bun";
-import { ConsoleApiClient, getMeWithAutoRefresh, normalizeConsoleUrl } from "../cloud-auth/client.js";
-import { CloudAuthError, classifyConsoleNetworkError } from "../cloud-auth/errors.js";
+import {
+  ConsoleApiClient,
+  getMeWithAutoRefresh,
+  normalizeConsoleUrl,
+  type ConsoleRequestLimits,
+} from "../cloud-auth/client.js";
+import { CloudAuthError, ConsoleRequestInterruptedError, classifyConsoleNetworkError } from "../cloud-auth/errors.js";
 import { sanitizePayloadInvalidMessage } from "../cli/payload-error-message.js";
 import { inspectExecutionPlane } from "../isolation/execution-plane.js";
 import { deleteCloudCredentials, readCloudCredentials, writeCloudCredentials } from "../cloud-auth/storage.js";
@@ -32,6 +37,18 @@ type ArtifactPackageSource =
 
 const LOCAL_ARTIFACT_ID_PATTERN = /^art_[a-z0-9]+_[a-z0-9]+$/;
 
+/**
+ * How long the publish mutation (`POST /api/cli/artifacts/publish`: finalize the upload, create the release, activate
+ * it) may wait for the Console. The Console finishes it after the upload, and on a site with many routes the normal
+ * time sits close to the 30 s every other Console call gets, so a 30 s wait gave up on publishes that went live
+ * (21/12/2026: 194 of 194 reported failures had published). Only this one call gets the longer wait.
+ */
+export const CONSOLE_PUBLISH_MUTATION_TIMEOUT_MS = 120_000;
+/** What is kept back from the caller's own budget, so the answer reaches the caller before the caller gives up. */
+export const CONSOLE_PUBLISH_BUDGET_MARGIN_MS = 15_000;
+/** Below this much of the budget left, the mutation is not sent: a wait that short only repeats the false failure. */
+const CONSOLE_PUBLISH_MIN_WAIT_MS = 5_000;
+
 export type PublishVisibility = "public" | "private" | "protected_link";
 
 export interface ArtifactPublishOptions {
@@ -41,6 +58,17 @@ export interface ArtifactPublishOptions {
   visibility?: string;
   console?: string;
   uploadSession?: string;
+  /**
+   * How long whoever called this will wait for the whole publish (the gateway's wait for the command). When set, the
+   * publish mutation gets the longer wait of {@link CONSOLE_PUBLISH_MUTATION_TIMEOUT_MS} but never more than what is
+   * left of this budget minus {@link CONSOLE_PUBLISH_BUDGET_MARGIN_MS}. Omitted: the mutation keeps the client default.
+   */
+  externalBudgetMs?: number;
+  /**
+   * When the caller's wait began (`Date.now()` at the start of the command, before any Console call it makes ahead of the
+   * publish). Omitted: the budget counts from the start of the publish itself.
+   */
+  externalBudgetStartedAt?: number;
   idempotencyKey?: string;
   name?: string;
   slug?: string;
@@ -72,6 +100,12 @@ export interface ArtifactReleaseActivateOptions {
 export interface ArtifactPublishDeps {
   client?: ConsoleApiClient;
   fetch?: FetchLike;
+  /** The caller's cancel of the publish mutation (not of the file uploads). */
+  signal?: AbortSignal;
+  /** Clock for the external budget (default `Date.now`). */
+  nowMs?: () => number;
+  /** Wait of the publish mutation when the caller gave a budget (default {@link CONSOLE_PUBLISH_MUTATION_TIMEOUT_MS}). */
+  mutationTimeoutMs?: number;
   readCredentials?: typeof readCloudCredentials;
   writeCredentials?: typeof writeCloudCredentials;
   deleteCredentials?: typeof deleteCloudCredentials;
@@ -156,11 +190,39 @@ export type LocalReleaseActivationSyncResult =
       error: string;
     };
 
+/**
+ * Limits of the publish mutation. Without a caller budget it is the client default. With one, the longer wait capped by
+ * what is left of the budget; when too little is left the mutation is not sent at all (`mayHaveRun` false: nothing
+ * left this machine), so the caller can repeat it without checking the state.
+ */
+function publishMutationLimits(
+  budgetMs: number | undefined,
+  startedAt: number,
+  deps: Pick<ArtifactPublishDeps, "nowMs" | "signal" | "mutationTimeoutMs">,
+): ConsoleRequestLimits {
+  const signal = deps.signal ? { signal: deps.signal } : {};
+  if (budgetMs === undefined || !Number.isFinite(budgetMs)) return { ...signal };
+  // A caller that already cancelled is a cancel, whatever is left of the budget: the request layer classifies it.
+  if (deps.signal?.aborted) return { ...signal };
+  const elapsed = Math.max(0, (deps.nowMs ?? Date.now)() - startedAt);
+  const left = budgetMs - elapsed - CONSOLE_PUBLISH_BUDGET_MARGIN_MS;
+  if (left < CONSOLE_PUBLISH_MIN_WAIT_MS) {
+    throw new ConsoleRequestInterruptedError("timeout", {
+      method: "POST",
+      timeoutMs: Math.max(0, left),
+      mayHaveRun: false,
+      beforeSend: true,
+    });
+  }
+  return { ...signal, timeoutMs: Math.min(deps.mutationTimeoutMs ?? CONSOLE_PUBLISH_MUTATION_TIMEOUT_MS, left) };
+}
+
 export async function publishArtifactToConsole(
   target: string,
   options: ArtifactPublishOptions = {},
   deps: ArtifactPublishDeps = {},
 ): Promise<ArtifactPublishResult> {
+  const startedAt = (deps.nowMs ?? Date.now)();
   const credentials = requireStoredCredentials((deps.readCredentials ?? readCloudCredentials)(), options.console);
   const client = deps.client ?? new ConsoleApiClient({ consoleUrl: credentials.consoleUrl });
   const auth = await getMeWithAutoRefresh({
@@ -245,6 +307,7 @@ export async function publishArtifactToConsole(
       },
     },
     auth.credentials.accessToken,
+    publishMutationLimits(options.externalBudgetMs, options.externalBudgetStartedAt ?? startedAt, deps),
   );
 
   const payload = objectValue(finalizePayload) ?? {};

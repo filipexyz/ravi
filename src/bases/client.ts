@@ -8,6 +8,7 @@ import {
   normalizeConsoleUrl,
   refreshCredentialsForStore,
   type ConsoleApiClientOptions,
+  type ConsoleRequestLimits,
 } from "../cloud-auth/client.js";
 import { CloudAuthError, isCloudAuthError } from "../cloud-auth/errors.js";
 import { deleteCloudCredentials, readCloudCredentials, writeCloudCredentials } from "../cloud-auth/storage.js";
@@ -32,6 +33,9 @@ import type {
   BaseView,
   BaseViewDescribe,
 } from "./schemas.js";
+
+/** A query sent as POST: it changes nothing, so a wait that ended says nothing ran and the query may be repeated. */
+const READ_ONLY_QUERY: ConsoleRequestLimits = { readOnly: true };
 
 export const BASES_READ_SCOPE = "console.bases.read";
 export const BASES_WRITE_SCOPE = "console.bases.write";
@@ -236,11 +240,11 @@ export class RaviBasesClient {
   // Rows (direct)
 
   queryRows(baseRef: string, query: BasesJsonObject): Promise<BaseQueryResponse> {
-    return this.request("POST", `${basePath(baseRef)}/rows/query`, query);
+    return this.request("POST", `${basePath(baseRef)}/rows/query`, query, {}, undefined, READ_ONLY_QUERY);
   }
 
   aggregateRows(baseRef: string, request: BasesJsonObject): Promise<BaseAggregateResponse> {
-    return this.request("POST", `${basePath(baseRef)}/rows/aggregate`, request);
+    return this.request("POST", `${basePath(baseRef)}/rows/aggregate`, request, {}, undefined, READ_ONLY_QUERY);
   }
 
   createRow(
@@ -338,7 +342,7 @@ export class RaviBasesClient {
   }
 
   queryView(baseRef: string, viewId: string, query: BasesJsonObject): Promise<BaseQueryResponse> {
-    return this.request("POST", `${viewPath(baseRef, viewId)}/query`, query);
+    return this.request("POST", `${viewPath(baseRef, viewId)}/query`, query, {}, undefined, READ_ONLY_QUERY);
   }
 
   createViewRow(
@@ -410,7 +414,7 @@ export class RaviBasesClient {
   }
 
   chartData(baseRef: string, chartId: string): Promise<BaseChartDataResponse> {
-    return this.request("POST", `${chartPath(baseRef, chartId)}/data`, {});
+    return this.request("POST", `${chartPath(baseRef, chartId)}/data`, {}, {}, undefined, READ_ONLY_QUERY);
   }
 
   // Subscriptions
@@ -479,10 +483,18 @@ export class RaviBasesClient {
     body?: unknown,
     headers: Record<string, string> = {},
     absolutePath?: string,
+    limits: ConsoleRequestLimits = {},
   ): Promise<T> {
     const path = absolutePath ?? `${basesApiRoot(this.session.projectRef)}${relativePath}`;
     try {
-      return await this.session.client.requestJson<T>(method, path, body, this.credentials.accessToken, headers);
+      return await this.session.client.requestJson<T>(
+        method,
+        path,
+        body,
+        this.credentials.accessToken,
+        headers,
+        limits,
+      );
     } catch (error) {
       if (!isCloudAuthError(error) || error.code !== "AUTH_EXPIRED") throw error;
     }
@@ -492,7 +504,7 @@ export class RaviBasesClient {
       write: this.session.write,
       delete: this.session.delete,
     });
-    return this.session.client.requestJson<T>(method, path, body, this.credentials.accessToken, headers);
+    return this.session.client.requestJson<T>(method, path, body, this.credentials.accessToken, headers, limits);
   }
 }
 

@@ -10,7 +10,8 @@ import {
   setSyncCursor,
 } from "../sync/db.js";
 import { sanitizeSyncError, sanitizeSyncPayload } from "../sync/redaction.js";
-import { createConsoleSyncBridge, type ConsoleSyncBridge } from "../sync/console-bridge.js";
+import { isAwaitingLoginError, isConsoleRequestInterruptedError, keepsQueuedAttempt } from "../cloud-auth/errors.js";
+import { createConsoleSyncBridge, LOGIN_WAIT_NEXT_STEP, type ConsoleSyncBridge } from "../sync/console-bridge.js";
 
 const TRACE_CURSOR_DOMAIN = "runtime_trace";
 const SESSION_EVENTS_CURSOR = "session_events_enqueued";
@@ -138,6 +139,8 @@ export interface PushTraceExportBatchResult {
   acked: number;
   failed: number;
   errorCode?: string;
+  awaitingLogin?: true;
+  nextStep?: string;
 }
 
 export function enqueueTraceExportBatch(input: EnqueueTraceExportBatchInput = {}): EnqueueTraceExportBatchResult {
@@ -220,8 +223,9 @@ export async function pushTraceExportBatch(
   let acked = 0;
   let failed = 0;
   let firstErrorCode: string | undefined;
+  let awaitingLoginSeen = false;
 
-  for (const item of batch.items) {
+  for (const [position, item] of batch.items.entries()) {
     attempted += 1;
     try {
       await bridge.uploadRuntimeTraceEvents(item.payload);
@@ -229,20 +233,46 @@ export async function pushTraceExportBatch(
       acked += 1;
     } catch (error) {
       const code = traceExportErrorCode(error);
-      const retryable = isRetryableTraceExportError(error);
+      const awaitingLogin = keepsQueuedAttempt(error);
+      const retryable = awaitingLogin || isRetryableTraceExportError(error);
+      const reallyAwaitingLogin = isAwaitingLoginError(error);
       firstErrorCode ??= code;
+      if (awaitingLogin) {
+        if (reallyAwaitingLogin) awaitingLoginSeen = true;
+        // Every item this lease took waits for the new login, not only the one that met the wall: the rest would be
+        // leased again at each tick, each time one attempt more.
+        const waiting = batch.items.slice(position);
+        failed += waiting.length;
+        markOutboxFailed({
+          ids: waiting.map((entry) => entry.id),
+          errorCode: code,
+          retryable: true,
+          awaitingLogin: true,
+          leaseId: batch.leaseId,
+        });
+        break;
+      }
       failed += 1;
       markOutboxFailed({
         ids: [item.id],
         errorCode: code,
         retryable,
+        leaseId: batch.leaseId,
       });
       if (retryable) break;
     }
   }
 
   if (failed > 0) {
-    return { linked: true, status: "failed", attempted, acked, failed, errorCode: firstErrorCode };
+    return {
+      linked: true,
+      status: "failed",
+      attempted,
+      acked,
+      failed,
+      errorCode: firstErrorCode,
+      ...(awaitingLoginSeen ? { awaitingLogin: true as const, nextStep: LOGIN_WAIT_NEXT_STEP } : {}),
+    };
   }
   return { linked: true, status: "uploaded", attempted, acked, failed };
 }
@@ -733,6 +763,8 @@ function traceExportErrorCode(error: unknown): string {
 
 function isRetryableTraceExportError(error: unknown): boolean {
   if (!(error instanceof Error) || !("code" in error)) return true;
+  // The bridge declares its upload repeatable (idempotent by id), so a timeout of it is retryable.
+  if (isConsoleRequestInterruptedError(error)) return error.retryable === true;
   const code = String((error as { code?: unknown }).code);
   return code === "RATE_LIMITED" || code === "SERVER_UNAVAILABLE" || code === "AUTH_PENDING";
 }

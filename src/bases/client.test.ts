@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import { ConsoleApiClient } from "../cloud-auth/client.js";
+import { FetchTimeoutError } from "../utils/paths.js";
 import { CloudAuthError } from "../cloud-auth/errors.js";
 import type { CloudCredentials } from "../cloud-auth/types.js";
 import { TurnRefusalError } from "../cloud-auth/turn-refusal.js";
@@ -676,3 +677,32 @@ function makeCredentials(): CloudCredentials {
     updatedAt: "2026-05-09T00:00:00.000Z",
   };
 }
+
+describe("a wait that ended on a Bases request", () => {
+  const timingOut = async (): Promise<Response> => {
+    throw new FetchTimeoutError(30_000);
+  };
+
+  it("says nothing ran for the queries sent as POST and is repeatable", async () => {
+    const client = makeBasesClient(timingOut);
+    const runs: Array<() => Promise<unknown>> = [
+      () => client.queryRows("crm", {}),
+      () => client.aggregateRows("crm", {}),
+      () => client.queryView("crm", "view_1", {}),
+      () => client.chartData("crm", "chart_1"),
+    ];
+
+    for (const run of runs) {
+      const error = await captureError(run);
+      expect(error).toMatchObject({ code: "CONSOLE_REQUEST_TIMEOUT", mayHaveRun: false, retryable: true });
+    }
+  });
+
+  it("keeps a row write uncertain", async () => {
+    const client = makeBasesClient(timingOut);
+
+    const error = await captureError(() => client.createRow("crm", { values: { title: "A" } }));
+
+    expect(error).toMatchObject({ code: "CONSOLE_REQUEST_TIMEOUT", mayHaveRun: true, retryable: false });
+  });
+});
