@@ -1118,8 +1118,8 @@ function removeCopiesOf(userId: string, stores: CloudAuthSecretBackend[]): void 
  *  - only a copy that was READ and does not parse (wider permissions, broken JSON) is removed, from the store that holds it: a copy
  *    that parses is another login that stays saved (the next logout reaches and revokes it), and a copy whose read FAILED says
  *    nothing about it (a transient error is not an invalid copy) and stays too;
- *  - when every copy the slot holds is one that cannot be parsed, the slot is gone from every store and the selection moves on, as
- *    the logout of an unreadable login always did;
+ *  - when no copy the slot holds could be read as a login, the unreadable copies go and the selection moves on to another account;
+ *    a store whose lookup answered "nothing" is not wiped (that answer is the same as a refused lookup);
  *  - a valid legacy login when what could not be read was another file stays saved ("nothing-removed").
  */
 export function removeUnreadableLoginOnLogout(
@@ -1172,8 +1172,9 @@ export function removeUnreadableLoginOnLogout(
     }
     if (unreadable.length === 0) return "nothing-removed";
     if (keptCopies === 0 && selected !== null) {
-      // Nothing of the slot can be read, whatever store holds it: the slot goes and the selection moves on to another account.
-      deleteCloudCredentialsForUserLocked(slot, env, lock);
+      // No copy of the slot could be shown to hold a login: the copies proved unreadable go and the selection moves on to another
+      // account. A store whose lookup answered "nothing" is not proved empty, so it is not wiped.
+      deleteCloudCredentialsForUserLocked(slot, env, lock, unreadable);
       return "removed";
     }
     removeCopiesOf(slot, unreadable);
@@ -1185,16 +1186,26 @@ export function deleteCloudCredentialsForUser(userId: string, env: NodeJS.Proces
   underStoreLock(env, "nothing was removed.", (lock) => deleteCloudCredentialsForUserLocked(userId, env, lock));
 }
 
-function deleteCloudCredentialsForUserLocked(userId: string, env: NodeJS.ProcessEnv, _lock?: StoreWriteLock): void {
+/**
+ * `onlyStores`: the copies a logout PROVED unreadable are the only ones removed (a store whose lookup answered "nothing" is not
+ * proof that it holds nothing: that answer is the same as a refused lookup); the selection still moves off the slot.
+ */
+function deleteCloudCredentialsForUserLocked(
+  userId: string,
+  env: NodeJS.ProcessEnv,
+  _lock?: StoreWriteLock,
+  onlyStores?: CloudAuthSecretBackend[],
+): void {
   migrateLegacyCloudAuthStore(env, true);
   const sanitized = sanitizeUserId(userId);
-  removeFromEveryStore(sanitized, env);
+  if (onlyStores) removeCopiesOf(userId, onlyStores);
+  else removeFromEveryStore(sanitized, env);
   clearLossOfDeletedUser(userId, env);
   const pointer = readPointer(env);
   if (pointer?.activeUserId === sanitized) {
     // The legacy login (no account) is never selected by a removal: another account is, and with none left nothing is selected
     // (the legacy login stays saved; coming back to it is an explicit act, never a side effect of a logout).
-    const remaining = listCloudAuthUserIds(env).filter((id) => id !== LEGACY_CLOUD_AUTH_USER_ID);
+    const remaining = listCloudAuthUserIds(env).filter((id) => id !== LEGACY_CLOUD_AUTH_USER_ID && id !== sanitized);
     if (remaining[0]) {
       writePointer({ version: 1, activeUserId: remaining[0], backend: pointer.backend }, env);
     } else {

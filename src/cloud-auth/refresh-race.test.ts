@@ -34,6 +34,7 @@ import {
   deleteCloudCredentials,
   deleteCloudCredentialsIfHolding,
   getCloudCredentialsPath,
+  readSelectedCloudAuthUserIdStrict,
   removeUnreadableLoginOnLogout,
   getCloudAuthDir,
   readActiveCloudAuthUserId,
@@ -4362,6 +4363,53 @@ esac
         expect(existsSync(secretCopy("user-x"))).toBe(false);
         // The other account is not touched (a secret store keeps no list the selection could move on to by itself).
         expect(readFileSync(secretCopy("user-y"), "utf8")).toContain("refresh-y");
+      });
+
+      test("N14 (a selected slot whose secret-store lookup is refused and whose file copy cannot be parsed): only the file copy goes, and the secret-store copy the lookup could not show is not wiped", () => {
+        writeCloudCredentials({
+          ...versioned("refresh-a", 1),
+          user: sameSlotUser,
+          loginId: "login-a",
+        } as CloudCredentials);
+        writeFileCopy("user-x", {
+          ...versioned("refresh-b", 2),
+          user: sameSlotUser,
+          loginId: "login-b",
+        } as CloudCredentials);
+        const fileCopy = join(getCloudAuthDir(), "users", "user-x", "credentials.json");
+        chmodSync(fileCopy, 0o644);
+        const refuse = join(shimDir, "failfind");
+        writeFileSync(refuse, "user-x");
+        let outcome: string;
+        try {
+          outcome = removeUnreadableLoginOnLogout();
+        } finally {
+          rmSync(refuse, { force: true });
+        }
+        expect(outcome).toBe("removed");
+        expect(existsSync(fileCopy)).toBe(false);
+        // The lookup that was refused says nothing about the copy: it is still saved.
+        expect(readFileSync(secretCopy("user-x"), "utf8")).toContain("refresh-a");
+        // A refused lookup reads as "nothing" (the secret store gives no other answer), so the slot has no copy that could be read and
+        // the selection moves off it: the copy the lookup could not show is left saved, not wiped.
+        expect(readSelectedCloudAuthUserIdStrict()).toBeNull();
+      });
+
+      test("N14 (a selected slot: the secret-store copy cannot be parsed and the file store's read FAILS): only the unparsable copy goes, the slot is not wiped and stays selected", () => {
+        writeCloudCredentials({
+          ...versioned("refresh-a", 1),
+          user: sameSlotUser,
+          loginId: "login-a",
+        } as CloudCredentials);
+        writeFileSync(secretCopy("user-x"), "{broken\n");
+        // A directory where the file copy would be: reading it fails with an I/O error that is not "no such file".
+        const fileCopy = join(getCloudAuthDir(), "users", "user-x", "credentials.json");
+        mkdirSync(fileCopy, { recursive: true });
+        expect(removeUnreadableLoginOnLogout()).toBe("removed");
+        expect(existsSync(secretCopy("user-x"))).toBe(false);
+        // What could not be read at that moment is not assumed empty: the slot stays selected for the next logout.
+        expect(existsSync(fileCopy)).toBe(true);
+        expect(readSelectedCloudAuthUserIdStrict()).toBe("user-x");
       });
 
       // N14 of 7c2a532 (the correction lens): the command's own answer when what it was asked to log out reads now.
