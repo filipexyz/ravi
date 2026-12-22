@@ -100,14 +100,43 @@ export function readNativeWake(id: unknown) {
     )
     .get(id, Date.now()) as { binding: string; payload: string } | null;
   if (!row) return;
-  const name = resolve(JSON.parse(row.binding) as Binding);
+  const binding = JSON.parse(row.binding) as Binding;
+  const name = resolve(binding);
   if (!name) {
     acceptNativeWake(id);
     log.info("Native task wake discarded after destination changed", { id });
     return;
   }
-  const prompt: RuntimeLaunchPrompt = { ...JSON.parse(row.payload), _nativeWakeId: id };
-  return { name, prompt };
+  // Joined notes are local data, outside the immutable transport key.
+  const { nativeNotes, ...original } = JSON.parse(row.payload);
+  const prompt: RuntimeLaunchPrompt = { ...original, _nativeWakeId: id };
+  const notes = nativeNotes as Pick<RuntimeLaunchPrompt, "prompt" | "commands"> | undefined;
+  return { name, prompt, notes, binding };
+}
+
+// The admitted queue has its own text. Preserve only the original binding
+// across credential waits, not the outbox payload or its retry obligation.
+export function admittedWakeDestination(binding: Binding) {
+  return resolve(binding);
+}
+
+// Called inside the timer's note transaction. Store only the appended part.
+// A saved queue copy cannot replace the provider result or its authority.
+export function saveNativeNotes(id: string, key: string, joined: RuntimeLaunchPrompt) {
+  const wake = readNativeWake(id);
+  if (
+    !wake ||
+    key !== runtimeStartReceiptKey(id, wake.prompt, id) ||
+    !joined.prompt.startsWith(wake.prompt.prompt + "\n\n")
+  )
+    throw new Error("Native debounce carrier changed");
+  const notes = {
+    prompt: joined.prompt.slice(wake.prompt.prompt.length),
+    commands: joined.commands?.slice(wake.prompt.commands?.length ?? 0),
+  };
+  getDb()
+    .query("UPDATE native_task_wakes SET payload=json_set(payload,'$.nativeNotes',json(?)) WHERE id=?")
+    .run(JSON.stringify(notes), id);
 }
 
 export function nativeWakeDestination(prompt: RuntimeLaunchPrompt) {
@@ -149,12 +178,13 @@ export function nativeWakeAlreadyOwned(id: string, key: string): boolean {
       }
       const owner = db
         .query(`SELECT state FROM work_pause_inputs WHERE receipt=?
-          UNION ALL SELECT state FROM runtime_debounce_inputs WHERE receipt=? LIMIT 1`)
+          UNION ALL SELECT CASE WHEN state='attempting' AND payload IS NULL THEN 'scrubbed' ELSE state END
+          FROM runtime_debounce_inputs WHERE receipt=? LIMIT 1`)
         .get(key, key) as { state: string } | null;
       if (!owner) return false;
       // Waiting, claimed and attempting still need the server envelope.
       // A notification recorded during a pause is intentionally terminal.
-      if (["accepted", "recorded", "settled"].includes(owner.state)) acceptNativeWake(id);
+      if (["accepted", "recorded", "settled", "scrubbed"].includes(owner.state)) acceptNativeWake(id);
       return true;
     })
     .immediate();

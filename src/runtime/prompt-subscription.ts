@@ -4,6 +4,8 @@ import {
   acceptNativeWake,
   reconcileNativeWakes,
   nativeWakeAlreadyOwned,
+  admittedWakeDestination,
+  saveNativeNotes,
 } from "./background-task-target.js";
 import { loadRestartTransfers, removeRestartTransfer, saveRestartTransfer } from "./restart-transfer-store.js";
 import { DecisionDispatchRejectedError } from "../decisions/model.js";
@@ -95,12 +97,22 @@ const START_CAPACITY_RETRY_DELAYS_MS = [1_000, 5_000] as const;
 // Keep the validator off the wire. The dispatcher and launcher already
 // check recovery targets after planning, before enqueue and before start.
 function nativeWakeGuard(id: string, key: string, manualItem?: string) {
-  return (name: string) => {
-    if (readNativeWake(id)?.name !== name) throw new RecoveryTargetChanged();
+  let admitted = false;
+  const binding = readNativeWake(id)?.binding;
+  const check = (name: string) => {
+    const destination = admitted && binding ? admittedWakeDestination(binding) : readNativeWake(id)?.name;
+    if (destination !== name) throw new RecoveryTargetChanged();
     if (manualItem && !manualNativeWakeValid(manualItem, key)) {
       acceptNativeWake(id);
       throw new RecoveryTargetChanged();
     }
+  };
+  return {
+    check,
+    accept() {
+      admitted = true;
+      acceptNativeWake(id);
+    },
   };
 }
 
@@ -489,14 +501,22 @@ export class RuntimePromptSubscription {
     if (!wake) return "superseded";
     if (wake.name !== name) throw new RecoveryTargetChanged();
     const manual = manualRetainedItem(receipt);
-    const check = nativeWakeGuard(id, runtimeStartReceiptKey(id, wake.prompt, id), manual);
+    const guard = nativeWakeGuard(id, runtimeStartReceiptKey(id, wake.prompt, id), manual);
     try {
-      check(name);
+      guard.check(name);
       const outcome = await this.admitAndRun(name, wake.prompt, async (accepted) => {
-        check(name);
-        await run({ ...accepted, [validateNativeWake]: check });
+        guard.check(name);
+        const notes = wake.notes;
+        if (notes) {
+          accepted = {
+            ...accepted,
+            prompt: accepted.prompt + notes.prompt,
+            ...(notes.commands?.length ? { commands: [...(accepted.commands ?? []), ...notes.commands] } : {}),
+          };
+        }
+        await run({ ...accepted, [validateNativeWake]: guard.check });
       });
-      acceptNativeWake(id);
+      guard.accept();
       return outcome;
     } catch (error) {
       // Invalidated work is terminal. A rename still needs a fresh lane.
@@ -1107,6 +1127,7 @@ export class RuntimePromptSubscription {
       // Keep the transport work item unacknowledged until the dispatcher has accepted
       // it. Provider/bootstrap failures can happen before a turn exists, so
       // acknowledging earlier loses the only retryable copy.
+      const guard = wakeId ? nativeWakeGuard(wakeId, key) : undefined;
       let deferred = false;
       const defer = (): DeferredPromptDelivery => {
         const target = stageDebounce(sessionKeyForWork(sessionName), key, bound);
@@ -1116,7 +1137,14 @@ export class RuntimePromptSubscription {
         const progress = this.renewAck(sessionName, msg);
         return {
           receipt: key,
-          attachNote: (note, joined) => attachDebounceNote(key, sessionName, note, joined),
+          attachNote: (note, joined) =>
+            attachDebounceNote(
+              key,
+              sessionName,
+              note,
+              joined,
+              wakeId ? () => saveNativeNotes(wakeId, key, joined) : undefined,
+            ),
           inLane: (work) => this.runInSessionLane(sessionName, work),
           admit: (batch, run, receipts) =>
             this.handlePromptWithCapacityRetry(
@@ -1143,7 +1171,7 @@ export class RuntimePromptSubscription {
             clearInterval(progress);
             try {
               settleDebounce(key);
-              if (prompt._nativeWakeId) acceptNativeWake(prompt._nativeWakeId);
+              guard?.accept();
             } catch (error) {
               // The handoff won. Do not replay it or strand later batches.
               log.error("Could not clear an admitted debounce attempt", { sessionName, error });
@@ -1181,7 +1209,7 @@ export class RuntimePromptSubscription {
       };
       await this.admitAndRun(sessionName, prompt, (accepted) => {
         if (binding) accepted = { ...accepted, [recoveryTarget]: binding };
-        if (wakeId) accepted = { ...accepted, [validateNativeWake]: nativeWakeGuard(wakeId, key) };
+        if (guard) accepted = { ...accepted, [validateNativeWake]: guard.check };
         return this.handlePromptWithCapacityRetry(sessionName, accepted, presence, key, () => {
           if (prompt._backgroundTask && nativeWakeDestination(prompt) !== sessionName)
             throw new RecoveryTargetChanged();
@@ -1190,7 +1218,7 @@ export class RuntimePromptSubscription {
         });
       });
       if (!deferred) {
-        if (prompt._nativeWakeId) acceptNativeWake(prompt._nativeWakeId);
+        guard?.accept();
         this.acceptPrompt(sessionName, msg);
       }
     } catch (error) {

@@ -593,6 +593,60 @@ describe("a session whose start finds the credential pool empty", () => {
     }
   });
 
+  for (const path of ["live", "retained"] as const) {
+    it(`revalidates an admitted native wake after credential wait from ${path} intake`, async () => {
+      const { boundTaskPublisher, readNativeWake, reconcileNativeWakes } = await import("./background-task-target.js");
+      const { assertRecoveryTarget } = await import("./debounce-store.js");
+      const { runtimeStartReceiptKey } = await import("./start-admission.js");
+      const owner = getOrCreateSession(SESSION_KEY, "main", stateDir!, { name: "main" });
+      const credentialId = exhaustedClaudeCredential();
+      const dispatcher = heldDispatcher();
+      const subscription = retainedSubscription(dispatcher, () => "active", []);
+      const send = mock(async (_name: string, _wire: Record<string, unknown>) => {});
+      try {
+        await boundTaskPublisher(
+          owner,
+          "main",
+          send,
+        )("main", {
+          prompt: "native result",
+          _backgroundTask: { kind: "native_task_finished", taskIds: ["one"], instanceId: "run" },
+        });
+        const id = String(send.mock.calls[0]![1]._nativeWakeId);
+        const prompt = readNativeWake(id)!.prompt;
+        if (path === "retained") {
+          preserveRejectedRuntimeStart({ key: runtimeStartReceiptKey(id, prompt, id), sessionName: "main", prompt });
+          expect((await subscription.resumeRetainedStarts()).map((d) => d.outcome)).toEqual(["resumed"]);
+        } else {
+          const ack = mock(() => {});
+          await (subscription as any).dispatchPrompt("main", prompt, {
+            ack,
+            nak: mock(() => {}),
+            info: { streamSequence: 49 },
+          });
+          expect(ack).toHaveBeenCalledTimes(1);
+        }
+        expect(dispatcher.credentialWaiter.has("main")).toBe(true);
+        expect(readNativeWake(id)).toBeUndefined();
+        const publish = mock(async () => {});
+        await reconcileNativeWakes(publish, Date.now() + 20 * 60_000);
+        expect(publish).not.toHaveBeenCalled();
+        const start = spyOn(dispatcher, "startStreamingSession").mockResolvedValue();
+        expect(await dispatcher.credentialWaiter.check("main")).toBe("waiting");
+        resetRuntimeCredentialHealth(credentialId);
+        expect(await dispatcher.credentialWaiter.check("main")).toBe("resumed");
+        expect(start).toHaveBeenCalledTimes(1);
+        const retry = start.mock.calls[0]![1];
+        expect(retry.prompt).toContain("native result");
+        expect(() => assertRecoveryTarget(retry, "main", SESSION_KEY)).not.toThrow();
+        getDb().query("UPDATE sessions SET agent_id='other' WHERE session_key=?").run(SESSION_KEY);
+        expect(() => assertRecoveryTarget(retry, "main", SESSION_KEY)).toThrow("Recovery session changed");
+      } finally {
+        dispatcher.stopPoolReclaimer();
+      }
+    });
+  }
+
   it("keeps the message, tells the chat once with the outage, and resumes by itself when a credential is usable (no restart)", async () => {
     const credentialId = exhaustedClaudeCredential();
     const dispatcher = new RuntimeSessionDispatcher({

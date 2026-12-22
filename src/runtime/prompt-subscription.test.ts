@@ -211,7 +211,7 @@ describe("RuntimePromptSubscription", () => {
     expect(new Set(publish.mock.calls.map(([, wire]) => wire._nativeWakeId)).size).toBe(17);
   });
 
-  for (const duplicate of ["staged", "waiting", "claimed", "inbox"] as const) {
+  for (const duplicate of ["staged", "waiting", "claimed", "inbox", "note"] as const) {
     it(`preserves a native result on debounce redelivery while ${duplicate}`, async () => {
       const owner = getOrCreateSession("owner-key", "main", stateDir, { name: "original" });
       const send = mock(async (_name: string, _wire: Record<string, unknown>) => {});
@@ -271,6 +271,11 @@ describe("RuntimePromptSubscription", () => {
       const original = readNativeWake(id)!.prompt;
       await (sub as any).dispatchPrompt("original", original, first);
       try {
+        if (duplicate === "note" || duplicate === "inbox") {
+          timer.attachNote("note-1", { ...original, prompt: "result\n\nfirst" });
+          timer.attachNote("note-2", { ...original, prompt: "result\n\nfirst\n\nsecond" });
+          expect(readNativeWake(id)?.prompt.prompt).toBe("result");
+        }
         if (duplicate === "staged") {
           await reconcileNativeWakes(publish, later);
           await replay();
@@ -295,7 +300,10 @@ describe("RuntimePromptSubscription", () => {
       await sub["drainReleased"]();
       await sub["drainReleased"]();
       await reconcileNativeWakes(publish, later + 120_000);
-      expect(delivered).toEqual([duplicate === "inbox" ? "original/result" : "renamed/result"]);
+      const expected = duplicate === "inbox" ? "original/result" : "renamed/result";
+      expect(delivered).toEqual([
+        duplicate === "inbox" || duplicate === "note" ? expected + "\n\nfirst\n\nsecond" : expected,
+      ]);
       expect(readNativeWake(id)).toBeUndefined();
       expect(publish).not.toHaveBeenCalled();
     });
@@ -445,6 +453,56 @@ describe("RuntimePromptSubscription", () => {
       });
     }
   }
+
+  it("preserves a manual native claim inspected before the CLI marks it done", async () => {
+    const h = await retainParentWake();
+    const { claimRetainedStart } = await import("./start-admission-resume.js");
+    const { readLocalInboxItem } = await import("../inbox/local-db.js");
+    expect(claimRetainedStart(h.item.id, ["open"], "resume_requeue_claimed", { sessionName: "parent" })).toBe(true);
+    expect(readLocalInboxItem(h.item.id).item.status).toBe("seen");
+    await h.replay();
+    h.free();
+    await h.sub["drainReleased"]();
+    markLocalInboxItem(h.item.id, "done", { eventType: "resume_requeued" });
+    await h.sub["drainReleased"]();
+    expect(h.delivered).toEqual(["parent/check this child"]);
+    expect(h.receipt()).toEqual({ payload: null, retry_at: null });
+  });
+
+  it("scrubs an uncertain native timer after one day without reopening delivery", async () => {
+    const { stageDebounce, markDebounceAttempt, pruneDebounceReceipts } = await import("./debounce-store.js");
+    const { runtimeStartReceiptKey } = await import("./start-admission.js");
+    const owner = getOrCreateSession("owner-key", "main", stateDir, { name: "original" });
+    const send = mock(async (_name: string, _wire: Record<string, unknown>) => {});
+    await boundTaskPublisher(
+      owner,
+      "original",
+      send,
+    )("original", {
+      prompt: "private",
+      _backgroundTask: { kind: "native_task_finished", taskIds: ["one"], instanceId: "run" },
+    });
+    const id = String(send.mock.calls[0]![1]._nativeWakeId);
+    const wake = readNativeWake(id)!;
+    const key = runtimeStartReceiptKey(id, wake.prompt, id);
+    stageDebounce(owner.sessionKey, key, wake.prompt);
+    markDebounceAttempt([key], true, "original");
+    const later = Date.now() + 20 * 60_000;
+    const publish = mock(async () => {});
+    await reconcileNativeWakes(publish, later);
+    expect(readNativeWake(id)?.prompt.prompt).toBe("private");
+    getDb()
+      .query("UPDATE runtime_debounce_inputs SET updated_at=? WHERE receipt=?")
+      .run(Date.now() - 86_400_001, key);
+    pruneDebounceReceipts();
+    await reconcileNativeWakes(publish, later + 60_000);
+    expect(readNativeWake(id)).toBeUndefined();
+    expect(getDb().query("SELECT state,payload FROM runtime_debounce_inputs WHERE receipt=?").get(key)).toEqual({
+      state: "attempting",
+      payload: null,
+    });
+    expect(publish).not.toHaveBeenCalled();
+  });
 
   it("checks the native destination again when the parent link closes during admission", async () => {
     const h = await retainParentWake();

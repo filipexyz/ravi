@@ -300,7 +300,7 @@ export function classifyRetainedStart(
 // can override an earlier turn, never a later turn or the original TTL.
 export function manualNativeWakeValid(itemId: string, key: string): boolean {
   const item = peekLocalInboxItem(itemId);
-  if (!item || item.dedupeKey !== key || (item.status !== "done" && item.status !== "assigned")) return false;
+  if (!item || item.dedupeKey !== key || !["done", "assigned", "seen"].includes(item.status)) return false;
   const events = listLocalInboxEvents(itemId);
   const claim = events.reverse().find((e) => e.eventType === "resume_requeue_claimed");
   if (!claim || events.some((e) => e.eventType === "archived" || e.eventType === "dismissed")) return false;

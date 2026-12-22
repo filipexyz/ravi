@@ -62,14 +62,24 @@ export function attachDebounceNote(
   name: string,
   note: string | undefined,
   joined: RuntimeLaunchPrompt,
+  saveNotes?: () => void,
 ): void {
   const db = getDb();
   db.transaction(() => {
     if (!ownsWaitingDebounce(carrier, name)) throw new Error("Debounce target changed");
+    saveNotes?.();
     const changed = db
       .query(`UPDATE runtime_debounce_inputs SET payload=?,updated_at=?
       WHERE receipt=? AND state='waiting'`)
-      .run(JSON.stringify({ ...joined, _workReceipt: undefined }), Date.now(), carrier).changes;
+      .run(
+        JSON.stringify({
+          ...joined,
+          ...(saveNotes ? { prompt: "", commands: undefined } : {}),
+          _workReceipt: undefined,
+        }),
+        Date.now(),
+        carrier,
+      ).changes;
     if (!changed) throw new Error("Debounce carrier no longer waiting");
     // A note replayed from pause already has a durable receipt in the release queue.
     if (!note) return;
