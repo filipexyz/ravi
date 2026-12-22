@@ -4,7 +4,7 @@ import { NextRequest } from "next/server";
 import { ConsoleApiError } from "@/server/console/api-error";
 import { ConsoleWorkspaceSelectionRequiredError } from "@/server/console/workspace";
 
-import { handlePagesAuthStartGet } from "./route";
+import { handlePagesAuthStartGet } from "./handler";
 import { testRole } from "@/server/console/authorization/test-helpers";
 
 const TARGET = {
