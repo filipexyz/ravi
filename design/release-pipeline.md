@@ -77,8 +77,12 @@ Nada no pipeline publica ou lê do npm como canal: o `npm install --global pm2@6
 ## Lacuna registrada: experiência de instalação nova de cliente (observada na work, 21/12)
 `bootstrap --fresh --execute` só instala e ativa o pacote: o daemon, o runner de canais e o NATS NÃO sobem sozinhos. Na work foi preciso `ravi daemon start`, `ravi channels start`, um `nats-server` externo (v2.11.8, sha conferido) e `ravi daemon init-admin-key` com o daemon PARADO (com ele rodando a CLI dá `STATE_SCHEMA_BUSY`). Uma instalação de cliente precisa disso num passo só, com o NATS vindo do próprio release ou de fonte verificada. Fora do escopo desta rodada; não implementado.
 
-## O que este desenho NÃO fecha agora
+## O que este desenho NÃO fecha agora (histórico)
+> Atualização: superado pela integração. O primeiro salto de uma instalação legada (F3) existe (`design/first-migration-legacy.md`), e o `release-signed.yml` constrói as 4 plataformas em runners nativos. Continuam fora: assinatura/notarização macOS e o que `design/first-migration-legacy.md` e `design/release-ci-operator.md` listam como não garantido. O texto abaixo é o registro da época.
+
 Catálogo automático (acima), primeira migração de instalação antiga (F3), assinatura/notarização macOS, reboot e rollback com dados posteriores, e as plataformas além de `linux-x64-gnu` (o matrix aceita, falta ligar os runners).
 
-## O que o instalador precisa expor para a migração legada (fora do meu escopo)
+## O que o instalador precisa expor para a migração legada (fora do meu escopo; histórico)
+> Atualização: superado. A versão legada A NÃO é um pacote assinado nem entra no catálogo: é um registro local (`LegacyRecord` em `src/distribution/releases.ts`: sem entrada de catálogo, sem pacote, sem autoridade de instalação), e o primeiro salto está especificado em `design/first-migration-legacy.md`. O texto abaixo é o registro da época.
+
 O caminho sem `--fresh` só aceita migrar de uma instalação global verificada (`.../node_modules/ravi.bot`) cujo bundle em execução tenha o MESMO hash do pacote offline da versão anterior no cache (`verifyPredecessor`). Ou seja: a versão legada A também precisa existir como pacote assinado e autorizado no catálogo, importado no cache antes da migração (o importador acima serve para isso, com `--version <A>`).

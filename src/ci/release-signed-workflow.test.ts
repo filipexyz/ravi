@@ -336,14 +336,28 @@ describe("05d0daa review premises", () => {
     expect(bare.summary).toContain("If neither source is available, do NOT promote.");
   });
 
-  it("the runbook prescribes stale-approval dismissal, approval of the most recent push and the negative rehearsal", () => {
+  it("the runbook prescribes the LITE main ruleset, an approval account no agent holds, and the API refusal rehearsal", () => {
     const runbook = readFileSync(join(repo, "design/release-ci-operator.md"), "utf8");
-    expect(runbook).toContain("**Dismiss stale pull request approvals when new commits are pushed**");
-    expect(runbook).toContain("**Require approval of the most recent reviewable push**");
-    expect(runbook).toContain("aprovação de code owner do ÚLTIMO commit da PR");
-    expect(runbook).toContain("o merge fica bloqueado até nova aprovação");
-    expect(runbook).toContain("PR obrigatória com **revisão de code owner**");
+    // environment: a distinct approval account, self-review prevented
+    expect(runbook).toContain(
+      "Revisor obrigatório: a **conta de aprovação** `<conta de aprovação>`, distinta da conta cujo token os agentes usam.",
+    );
+    expect(runbook).toContain('"Prevent self-review" **LIGADO**: a conta de aprovação nunca dispara releases.');
+    expect(runbook).toContain("**na interface web, logado com a conta de aprovação** (seção 7). Nunca aprove por API");
+    // rehearsal 3(d): approving through the API with the agents' token must be refused
+    expect(runbook).toContain("(d) Com o token que os agentes usam, tente aprovar o run de ensaio pela API:");
+    expect(runbook).toContain("actions/runs/<id>/pending_deployments");
+    expect(runbook).toContain("Aprovado = PARE: a conta de aprovação está errada.");
+    // LITE ruleset of main, and the approver reads the signer diff himself
+    expect(runbook).toContain(
+      "**Ruleset de `main` (variante LITE da v1):** PR obrigatória (0 aprovações), Quality Gate obrigatório",
+    );
     expect(runbook).toContain("sem force-push, sem exclusão, **sem bypass** (nem para a conta do Luís)");
+    expect(runbook).toContain("Se o digest mudou, **não aprove sem ler você mesmo a mudança**");
+    expect(runbook).toContain(
+      "**Conta de aprovação:** se o revisor obrigatório for a mesma conta cujo token os agentes usam",
+    );
+    // environment branch rule, unchanged
     expect(runbook).toContain("Deployment branches and tags: Selected branches → só `main`, sem tags.");
     expect(runbook).toContain("(a) Prova DETERMINÍSTICA da regra do ambiente, por leitura da API");
     expect(runbook).toContain("`total_count` = 1");

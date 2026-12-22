@@ -5,8 +5,8 @@ This guide covers building Ravi from source, running the checks CI runs, and sen
 ## Branches and releases
 
 - `dev` is the default branch. Branch from it and open pull requests against it.
-- After CI passes on a push to `dev`, the "Version And Publish" workflow bumps the version, tags it and publishes the package to npm as `ravi.bot@next` (when the push changed publishable files). Pushes to `main` publish `ravi.bot@latest`.
-- The version bump is a CI commit (`chore(version): bump to <version> [skip ci]`). Do not edit `version` in `package.json` yourself.
+- Merging into `dev` (or `main`) publishes nothing. The CLI is released by `.github/workflows/release-signed.yml`: a manual dispatch from `main` that builds the chosen commit, waits for one approval, signs the catalog and publishes a GitHub Release (`next` from a commit on `dev`, `stable` from a commit on `main`; runbook `design/release-ci-operator.md`). The CLI is no longer published to npm; `@ravi-os/sdk` and `@ravi-os/voice` keep their own npm workflows.
+- The CLI version is stamped into the package at release time and never committed back. Do not edit `version` in `package.json` yourself.
 
 ### npm trusted publishing setup (package owner)
 
@@ -304,7 +304,7 @@ Read the spec that governs a file before changing it (its `applies_to` frontmatt
 
 ## Documentation
 
-The site [docs.ravi.bot](https://docs.ravi.bot) is built with Mintlify from `docs/`. `docs/docs.json` holds the navigation. Published pages are `.mdx` files with `title` and `description` frontmatter; plain `.md` files in `docs/` are internal notes kept off the site by `docs/.mintignore`. The docs describe the `dev` branch, which ships as `ravi.bot@next`.
+The site [docs.ravi.bot](https://docs.ravi.bot) is built with Mintlify from `docs/`. `docs/docs.json` holds the navigation. Published pages are `.mdx` files with `title` and `description` frontmatter; plain `.md` files in `docs/` are internal notes kept off the site by `docs/.mintignore`. The docs describe the `dev` branch, which ships through the `next` channel of the signed GitHub Releases (`ravi update --next`).
 
 ```bash
 bun run docs:dev            # regenerates docs/openapi.json, then starts the Mintlify dev server
