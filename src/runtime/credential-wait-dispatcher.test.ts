@@ -7312,8 +7312,9 @@ describe("recovery admission under contention", () => {
           const start = spyOn(launcher, "startRuntimeSession").mockResolvedValue();
           await dispatcher.handlePromptImmediate("main", { prompt: "new route", _agentId: "other" });
           expect(start).toHaveBeenCalledTimes(1);
-          expect(dispatcher.stashedMessages.get("main")?.map((m) => m.pendingId)).toContain(id);
-          return;
+          expect(dispatcher.stashedMessages.get("main") ?? []).toEqual([]);
+          expect(start.mock.calls[0]![0].prompt.context).toBeUndefined();
+          expect(start.mock.calls[0]![0].prompt._approvalSource).toBeUndefined();
         }
         const { drainReleasedWork } = await import("./work-pause.js");
         for (let pass = 0; pass < 2; pass++) {
@@ -7324,6 +7325,11 @@ describe("recovery admission under contention", () => {
         const released = mock(async () => {});
         await drainReleasedWork(released);
         expect(released).not.toHaveBeenCalled();
+        const notices = listLocalInboxItems().filter((item) => item.sourceType === "runtime_agent_changed");
+        expect(notices).toHaveLength(1);
+        expect(notices[0]?.assignedToAgentId).toBe("main");
+        expect(notices[0]?.metadata).toEqual({ reason: "agent_changed" });
+        expect(JSON.stringify(notices)).not.toContain("message-queued");
         const rows = getDb()
           .query(`SELECT session_key, session_created_at, state, admitted, payload
           FROM work_pause_inputs`)
@@ -7345,6 +7351,65 @@ describe("recovery admission under contention", () => {
         ]);
       } finally {
         await close();
+      }
+    });
+  }
+
+  // Seed the queue boundary with a real admitted grant for the destination.
+  // A plain producer-supplied agent ID never constitutes such a grant.
+  for (const mode of ["allowed", "denied", "absent", "attempted", "revoked", "changed text"]) {
+    it(`REV-N2 revalidates only the successor's own admitted assignment — ${mode}`, async () => {
+      const { prepareTaskDispatch, admitTaskDispatch } = await import("../tasks/dispatch-admission.js");
+      const types = await import("./message-types.js");
+      const { task } = dbCreateTask({ title: "Reassignment", instructions: "compute" });
+      const key = "agent:other:thread:" + task.threadId;
+      const name = "assignment";
+      const { createdAt } = getOrCreateSession(key, "main", stateDir!, { name });
+      const dispatcher = dispatcherForRecovery();
+      const live = { ...existingConsumer(), sessionKey: key, sessionCreatedAt: createdAt };
+      live.queryHandle.interrupt = async () => {};
+      dispatcher.streamingSessions.set(name, live);
+      getOrCreateSession(key, "other", stateDir!);
+      const dispatched = dbDispatchTask(task.id, { agentId: "other", sessionName: name });
+      const frozen = prepareTaskDispatch(dispatched.task, dispatched.assignment, "compute");
+      const target = { sessionKey: key, createdAt };
+      if (mode !== "absent") await admitTaskDispatch(name, frozen, async () => {});
+      const queued = createQueuedRuntimeUserMessage({
+        ...frozen,
+        [types.recoveryTarget]: target,
+        context: steeringPrompt("previous").context,
+        _approvalSource: steeringPrompt("previous").source,
+        ...(mode === "changed text" ? { prompt: "changed" } : {}),
+      });
+      if (mode === "attempted") queued.clientMessageId = "sent";
+      if (mode === "denied") dbCompleteTask(task.id, { message: "terminal" });
+      live.pendingMessages.push(queued);
+      const seen: RuntimeLaunchPrompt[] = [];
+      const sub = new RuntimePromptSubscription({
+        isRunning: () => true,
+        canAcceptPrompt: () => true,
+        getStreamingSessionCount: () => 0,
+        markConsumerReady: () => {},
+        handlePrompt: async (_name, accepted) => {
+          seen.push(accepted);
+        },
+      });
+      try {
+        for (const restartEpoch of ["one", "two"]) {
+          dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: Date.now() });
+          dispatcher.recordDaemonRestartSnapshot({ restartEpoch, reason: "test" });
+          expect(dbGetDaemonRestartSessionSnapshot(restartEpoch, key)).toBeNull();
+        }
+        if (mode === "revoked") dbCompleteTask(task.id, { message: "terminal" });
+        await sub["drainReleased"]();
+        await sub["drainReleased"]();
+        expect(seen).toEqual(mode === "allowed" ? [{ ...frozen, [types.recoveryTarget]: target }] : []);
+        const rows = getDb().query("SELECT state FROM work_pause_inputs").all();
+        expect(rows).toEqual(mode === "attempted" ? [] : [{ state: mode === "allowed" ? "accepted" : "recorded" }]);
+        const notices = listLocalInboxItems().filter((item) => item.sourceType === "runtime_agent_changed");
+        expect(notices).toHaveLength(mode === "allowed" || mode === "attempted" ? 0 : 1);
+      } finally {
+        dispatcher.shutdownAll();
       }
     });
   }
