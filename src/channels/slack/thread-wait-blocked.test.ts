@@ -1,15 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
-import { answerDecisionRecord, askDecisionRecord, listDecisions } from "../../decisions/store.js";
+import { askDecisionRecord, listDecisions } from "../../decisions/store.js";
 import type { PrCiState } from "../../hooks/gh-pr-ci-state.js";
 import { closeRouterDb, getDb } from "../../router/router-db.js";
 import { closeSessionStore, getOrCreateSession } from "../../router/sessions.js";
 import { createRuntimeContext } from "../../runtime/context-registry.js";
+import { ensureRuntimeCredentialTables } from "../../runtime/credential-store.js";
 import { applyWorkControl } from "../../runtime/work-pause.js";
 import { recordTerminalTurnTrace } from "../../session-trace/runtime-trace.js";
 import { recordSessionEvent, upsertSessionTurn } from "../../session-trace/session-trace-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
 import { dbCreateTrigger } from "../../triggers/triggers-db.js";
-import { getThreadWaitBlocked } from "../../threads/wait-blocked.js";
+import { claimThreadWaitBlocked, getThreadWaitBlocked, restoreThreadWaitBlocked } from "../../threads/wait-blocked.js";
 import { getSlackThreadLifecycle, registerInboundSlackThread } from "./thread-lifecycle-store.js";
 import { reconcileSlackThreadLifecycle } from "./thread-lifecycle.js";
 import { markThreadParentReturn } from "./thread-parent-return.js";
@@ -296,7 +297,6 @@ describe("a wait whose thread's latest turn failed (through the gateway reconcil
     expect(open).toHaveLength(1);
     expect(open[0]!.status).toBe("open");
     expect(blockedCalls().length).toBeGreaterThan(0);
-    expect(typeof answerDecisionRecord).toBe("function");
   });
 
   it("a paused thread is left alone", async () => {
@@ -321,6 +321,62 @@ describe("a wait whose thread's latest turn failed (through the gateway reconcil
     expect(failedAt).toBeLessThan(T0);
     await tick(T0);
     expect(blockedCalls()).toHaveLength(0);
+  });
+
+  it("a publish failure of the 2nd reminder restores the 1st reminder's record and retries the same delivery id", async () => {
+    await incident(100);
+    await tick(T0);
+    expect(getThreadWaitBlocked(requestId)).toMatchObject({ notices: 1 });
+    const first = getThreadWaitBlocked(requestId)!;
+    let fail = true;
+    publishPrompt.mockImplementation(async (_target: unknown, payload: unknown) => {
+      const type = (payload as { _slackThreadLifecycle?: { eventType?: string } })._slackThreadLifecycle?.eventType;
+      if (type === "thread.wait_blocked" && fail) throw new Error("transport down");
+    });
+    const result = await reconcileSlackThreadLifecycle({
+      publishPrompt,
+      publishEvent: mock(async () => {}),
+      now: () => T0 + 12 * H,
+      probeCiWait: mock(async () => GREEN),
+    });
+    expect(result.failures).toBeGreaterThan(0);
+    // The record is the first reminder's again, not the claimed second one.
+    expect(getThreadWaitBlocked(requestId)).toEqual(first);
+    fail = false;
+    publishPrompt.mockClear();
+    await tick(T0 + 12 * H + 30_000);
+    expect(blockedCalls()).toHaveLength(1);
+    expect((blockedCalls()[0]![1] as { prompt: string }).prompt).toContain("Lembrete 2 de 4");
+    expect(getThreadWaitBlocked(requestId)).toMatchObject({ notices: 2 });
+  });
+
+  it("two reconcilers that read the same record claim a reminder once, and a restore undoes only its own claim", () => {
+    const next = { turnId: "t-failed", waitKey: "ci:filipexyz/ravi#1500", notices: 1 };
+    const first = claimThreadWaitBlocked(requestId, null, next, T0);
+    const second = claimThreadWaitBlocked(requestId, null, next, T0);
+    expect(first).not.toBeNull();
+    expect(second).toBeNull();
+    const record = getThreadWaitBlocked(requestId)!;
+    // Another tick moved the row to the 2nd reminder; the first tick's late restore must not undo it.
+    expect(claimThreadWaitBlocked(requestId, record, { ...next, notices: 2 }, T0 + H)).not.toBeNull();
+    const moved = getThreadWaitBlocked(requestId)!;
+    restoreThreadWaitBlocked(requestId, null, first!);
+    expect(getThreadWaitBlocked(requestId)).toEqual(moved);
+  });
+
+  it("a request held for a model credential is not told as an abandoned thread", async () => {
+    await incident(100);
+    ensureRuntimeCredentialTables();
+    getDb()
+      .prepare(`
+      INSERT INTO runtime_credential_episodes
+        (session_key, agent_id, provider, model, episode, turn_id, first_slot, expires_at, provider_reset, held)
+      VALUES (?, 'main', 'codex', '', 'ep-1', 't-failed', 'slot-1', ?, ?, 1)
+    `)
+      .run(childKey, T0 + 3 * H, T0 + 2 * H);
+    await tick(T0);
+    expect(blockedCalls()).toHaveLength(0);
+    expect(getThreadWaitBlocked(requestId)).toBeNull();
   });
 
   it("a failed turn whose authority evidence is gone settles without publishing, once", async () => {

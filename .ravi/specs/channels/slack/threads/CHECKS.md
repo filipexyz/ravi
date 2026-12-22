@@ -199,6 +199,7 @@ bun run build
 - The runtime provider-activity test MUST prove that real activity updates the matching canonical turn's signal without emitting a public activity event.
 - A completed automatic media-only reply with a frozen final manifest MUST remain `idle` after the delivery grace. Media in commentary, errors, failed delivery or an unfinished turn MUST NOT satisfy final-reply evidence.
 - `src/runtime/session-trace.test.ts` MUST preserve a successor's live signal when an old provider emits activity after ownership changes, while retaining the current-owner control.
+- `src/channels/slack/thread-wait-blocked.test.ts` checks that a thread whose latest turn stays failed while it waits gets bounded `thread.wait_blocked` reminders on the observed-turn authority, without touching the failed-turn receipt of `slack_thread_turn_health`.
 
 ## Durable subscribers at close
 
@@ -367,4 +368,3 @@ bun run build
 ## Quota attention receipts
 
 In `thread-lifecycle.test.ts`, publish a no-signal occurrence without consumer admission, then fail and hold that same turn. Reconciliation MUST retry the identical frozen envelope, preserve a false quota receipt and admit it only once. Without a prior occurrence, the held notice must carry the reset and mark the episode notified. A restart decision in progress consumes no claim during grace.
-- `src/channels/slack/thread-wait-blocked.test.ts` checks that a thread whose latest turn stays failed while it waits gets bounded `thread.wait_blocked` reminders on the observed-turn authority, without touching the failed-turn receipt of `slack_thread_turn_health`.

@@ -1456,6 +1456,8 @@ async function reconcileThreadBlockedWait(
       turn,
       health: getThreadTurnHealth(record.requestId),
       queuedPrompt: threadHasQueuedPrompt(childSessionKey, turn?.startedAt ?? null, now),
+      // A request held for a model credential is resumed by the runtime when it returns: not abandoned.
+      retained: turn !== null && !!heldQuotaNotice(childSessionKey, turn.turnId, now),
     },
     {
       now,

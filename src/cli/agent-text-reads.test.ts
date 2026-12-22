@@ -1846,12 +1846,14 @@ describe("fatia 2: CodeRabbit and correctness review of 8f5dee6", () => {
 
 describe("sessions threads: a wait whose thread's latest turn failed", () => {
   const base = threads.threads[0]!;
-  const blocked = {
+  const failedHealth = { turnId: "turn_f", state: "attention", reason: "failed", since: NOW - 4 * 60_000 };
+  const idleQueue = { activity: "idle", state: "idle", requests: {} };
+  const thread = (overrides: Record<string, unknown>) => ({
     ...threads,
     threads: [
       {
         ...base,
-        turnHealth: { turnId: "turn_f", state: "attention", reason: "failed", since: NOW - 4 * 60_000 },
+        turnHealth: failedHealth,
         wait: {
           kind: "ci",
           ref: "filipexyz/ravi#1500",
@@ -1859,27 +1861,53 @@ describe("sessions threads: a wait whose thread's latest turn failed", () => {
           deadlineAt: NOW,
           parentInformed: true,
         },
+        ...overrides,
       },
     ],
-  };
-
-  it('says the wait is BLOCKED, so "pai avisado" is not read as the thread being alive', () => {
-    const text = render("sessions threads", blocked);
-    expect(text).toContain("turno attention (failed)");
-    expect(text).toContain("(pai avisado) · BLOQUEADA: o último turno da thread falhou");
   });
 
-  it("does not mark a wait whose latest turn did not fail", () => {
+  it('says the wait is BLOCKED only when nothing runs, is queued or retained, so "pai avisado" is not read as alive', () => {
+    const text = render("sessions threads", thread({ queue: idleQueue }));
+    expect(text).toContain("turno attention (failed)");
+    expect(text).toContain(
+      "(pai avisado) · BLOQUEADA: o último turno da thread falhou e nada está rodando, na fila nem retido",
+    );
+  });
+
+  it("never says BLOCKED when the queue holds a request: retained for a credential, waiting for a slot, behind the turn, or a turn running", () => {
+    const since = NOW - 60_000;
+    for (const queue of [
+      { activity: "idle", state: "idle", requests: { noCredential: { since } } },
+      { activity: "idle", state: "idle", requests: { pendingStart: { since } } },
+      { activity: "idle", state: "idle", requests: { saved: { eligible: 1, eligibleSince: since } } },
+      { activity: "idle", state: "idle", requests: { behindOwnTurn: { count: 1, since } } },
+      { activity: "running", state: "running", requests: {} },
+      { activity: "unknown", state: "unknown", requests: {} },
+    ]) {
+      const text = render("sessions threads", thread({ queue }));
+      expect(text).not.toContain("BLOQUEADA");
+      expect(text).toContain("há trabalho na fila ou retido (veja [fila])");
+      expect(text).toContain("antes de reenviar");
+    }
+  });
+
+  it("states only the fact when the queue record is missing", () => {
+    const text = render("sessions threads", thread({ queue: undefined }));
+    expect(text).not.toContain("BLOQUEADA");
+    expect(text).toContain("o último turno da thread falhou (fila não informada)");
+  });
+
+  it("says nothing about a wait whose latest turn did not fail, nor about a failed turn with no wait", () => {
     for (const turnHealth of [
       { turnId: "t", state: "running", reason: null, since: NOW },
       { turnId: "t", state: "attention", reason: "no_signal", since: NOW },
       { turnId: "t", state: "interrupted", reason: null, since: NOW },
     ]) {
-      const text = render("sessions threads", { ...blocked, threads: [{ ...blocked.threads[0]!, turnHealth }] });
+      const text = render("sessions threads", thread({ turnHealth, queue: idleQueue }));
       expect(text).not.toContain("BLOQUEADA");
+      expect(text).not.toContain("último turno da thread falhou");
     }
-    // A failed turn with no wait is not a blocked wait either.
-    const noWait = render("sessions threads", { ...blocked, threads: [{ ...blocked.threads[0]!, wait: null }] });
+    const noWait = render("sessions threads", thread({ wait: null, queue: idleQueue }));
     expect(noWait).not.toContain("BLOQUEADA");
   });
 });

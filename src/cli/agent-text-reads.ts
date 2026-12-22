@@ -204,9 +204,26 @@ function queueOf(queue: unknown, waitShown: boolean, now: number): string | null
   return `[fila: ${parts.join("; ")}]`;
 }
 
-/** An open wait whose thread's latest turn failed: the wait cannot move by itself (src/threads/wait-blocked.ts). */
-function blockedByFailedTurn(thread: Rec): boolean {
-  return isRec(thread.turnHealth) && thread.turnHealth.state === "attention" && thread.turnHealth.reason === "failed";
+/**
+ * What a wait shows when its thread's latest turn failed (src/threads/wait-blocked.ts). Only the queue record decides
+ * how strongly it speaks: with nothing running, queued or retained the wait cannot move by itself (BLOQUEADA); with a
+ * request still waiting for the runtime (a credential hold, a slot, a message behind the turn) the failed turn may
+ * still be resumed, so the operator is told to look first and not to resend; with no queue record only the fact is
+ * stated. A retried instruction can run twice if the operator resends over a retained request.
+ */
+function failedTurnWaitNote(thread: Rec): string {
+  const health = thread.turnHealth;
+  if (!isRec(health) || health.state !== "attention" || health.reason !== "failed") return "";
+  const queue = thread.queue;
+  if (!isRec(queue) || !isQueueActivity(queue.activity))
+    return " · o último turno da thread falhou (fila não informada)";
+  const requests = isRec(queue.requests) ? queue.requests : {};
+  const pending =
+    queue.activity !== "idle" ||
+    ["pendingStart", "saved", "noCredential", "behindOwnTurn"].some((name) => isRec(requests[name]));
+  return pending
+    ? " · o último turno da thread falhou, mas há trabalho na fila ou retido (veja [fila]): confira com ravi sessions trace --explain antes de reenviar"
+    : ' · BLOQUEADA: o último turno da thread falhou e nada está rodando, na fila nem retido; "pai avisado" fala da espera, não da thread';
 }
 
 function threadLines(threads: Rec[]): string[] {
@@ -236,7 +253,7 @@ function threadLines(threads: Rec[]): string[] {
       const wait = thread.wait;
       const since = minutesSince(wait.since, now);
       parts.push(
-        `espera ${tok(wait.kind, 30)}${str(wait.ref) ? ` ${q(wait.ref, 80)}` : ""}${since ? ` ${since}` : ""}${utcDateTime(wait.deadlineAt) ? ` · prazo ${utcDateTime(wait.deadlineAt)}` : ""}${wait.parentInformed === true ? " (pai avisado)" : ""}${blockedByFailedTurn(thread) ? ' · BLOQUEADA: o último turno da thread falhou, nada a acordará ("pai avisado" fala da espera, não da thread)' : ""}`,
+        `espera ${tok(wait.kind, 30)}${str(wait.ref) ? ` ${q(wait.ref, 80)}` : ""}${since ? ` ${since}` : ""}${utcDateTime(wait.deadlineAt) ? ` · prazo ${utcDateTime(wait.deadlineAt)}` : ""}${wait.parentInformed === true ? " (pai avisado)" : ""}${failedTurnWaitNote(thread)}`,
       );
     }
     const decisions = count(thread.openDecisionCount);

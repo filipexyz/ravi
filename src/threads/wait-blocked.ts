@@ -60,6 +60,11 @@ export interface ThreadWaitBlockedInput {
   health: ThreadWaitBlockedHealth | null;
   /** A prompt waits for the thread's runtime: it is not stopped, it is about to start. */
   queuedPrompt: boolean;
+  /**
+   * The failed turn is a request the runtime holds for a model credential and resumes when it returns: it is
+   * not abandoned. The adapter reads that from the runtime's own record; the rule never assumes how long it lasts.
+   */
+  retained?: boolean;
   record: ThreadWaitBlockedRecord | null;
   reinformMs: number;
   maxNotices?: number;
@@ -79,7 +84,7 @@ export function decideThreadWaitBlocked(input: ThreadWaitBlockedInput): ThreadWa
   // Only a failure nothing replaced blocks the wait: a newer turn, a running one or a queued prompt ends it.
   if (health.state !== "attention" || health.reason !== "failed" || !health.turnId) return NONE;
   if (health.turnId !== turn.turnId || turn.completedAt === null) return NONE;
-  if (input.queuedPrompt) return NONE;
+  if (input.queuedPrompt || input.retained) return NONE;
   const waitKey = threadWaitKey(wait);
   const sameEpisode = record?.turnId === turn.turnId && record.waitKey === waitKey;
   const told = sameEpisode ? record.notices : 0;
@@ -122,17 +127,18 @@ export function getThreadWaitBlocked(requestId: string): ThreadWaitBlockedRecord
 }
 
 /**
- * Claim one reminder. Compare-and-set against the record read: false when another tick or a restarted process
- * claimed first, so a reminder is claimed once however many reconcilers run.
+ * Claim one reminder. Compare-and-set against the record read: null when another tick or a restarted process
+ * claimed first, so a reminder is claimed once however many reconcilers run. Returns the claim's `updatedAt`,
+ * which the restore needs to undo only its own claim.
  */
 export function claimThreadWaitBlocked(
   requestId: string,
   previous: ThreadWaitBlockedRecord | null,
   next: { turnId: string; waitKey: string; notices: number },
   now: number,
-): boolean {
+): number | null {
   const updatedAt = Math.max(now, (previous?.updatedAt ?? 0) + 1);
-  return executeWrite(
+  const claimed = executeWrite(
     getDb(),
     (db) => {
       if (!previous) {
@@ -168,22 +174,41 @@ export function claimThreadWaitBlocked(
     },
     { label: "thread-wait-blocked-claim" },
   );
+  return claimed ? updatedAt : null;
 }
 
-/** Undo a claim whose notice was not published, so the next tick tries again. */
-export function restoreThreadWaitBlocked(requestId: string, previous: ThreadWaitBlockedRecord | null): void {
+/**
+ * Undo a claim whose notice was not published, so the next tick tries again. Only the claim it made: a row another
+ * tick wrote since (`updated_at` moved) is left as it is.
+ */
+export function restoreThreadWaitBlocked(
+  requestId: string,
+  previous: ThreadWaitBlockedRecord | null,
+  claimedAt: number,
+): void {
   executeWrite(
     getDb(),
     (db) => {
       if (!previous) {
-        db.prepare("DELETE FROM slack_thread_wait_blocked WHERE request_id = ?").run(requestId);
+        db.prepare("DELETE FROM slack_thread_wait_blocked WHERE request_id = ? AND updated_at = ?").run(
+          requestId,
+          claimedAt,
+        );
         return;
       }
       db.prepare(`
         UPDATE slack_thread_wait_blocked
         SET turn_id = ?, wait_key = ?, notices = ?, notified_at = ?, updated_at = ?
-        WHERE request_id = ?
-      `).run(previous.turnId, previous.waitKey, previous.notices, previous.notifiedAt, previous.updatedAt, requestId);
+        WHERE request_id = ? AND updated_at = ?
+      `).run(
+        previous.turnId,
+        previous.waitKey,
+        previous.notices,
+        previous.notifiedAt,
+        previous.updatedAt,
+        requestId,
+        claimedAt,
+      );
     },
     { label: "thread-wait-blocked-restore" },
   );
@@ -197,6 +222,7 @@ export interface ThreadWaitBlockedSubject {
   turn: ThreadWaitTurn | null;
   health: ThreadWaitBlockedHealth | null;
   queuedPrompt: boolean;
+  retained: boolean;
 }
 
 export interface ThreadWaitBlockedPorts {
@@ -237,11 +263,13 @@ export async function reconcileThreadWaitBlocked(
     turn: subject.turn,
     health: subject.health,
     queuedPrompt: subject.queuedPrompt,
+    retained: subject.retained,
     record,
     reinformMs: threadWaitReinformMs(),
   });
   if (action.kind === "none" || !wait) return;
-  if (!claimThreadWaitBlocked(subject.requestId, record, action, now)) return;
+  const claimedAt = claimThreadWaitBlocked(subject.requestId, record, action, now);
+  if (claimedAt === null) return;
   const eventId = `${THREAD_WAIT_BLOCKED_EVENT_PREFIX}${subject.requestId}:${action.turnId}:${action.waitKey}:${action.notices}`;
   let outcome: "sent" | "unavailable";
   try {
@@ -260,7 +288,7 @@ export async function reconcileThreadWaitBlocked(
       notices: action.notices,
     });
   } catch (error) {
-    restoreThreadWaitBlocked(subject.requestId, record);
+    restoreThreadWaitBlocked(subject.requestId, record, claimedAt);
     throw error;
   }
   // Nothing can be published for this turn: settle the episode (the claim stays at its last count and no
@@ -285,6 +313,11 @@ function settleThreadWaitBlocked(
   );
 }
 
+/** Quote a value for a copy-paste command line, leaving plain names as they are. */
+function shellArg(value: string): string {
+  return /^[A-Za-z0-9_.:@%+=/-]+$/.test(value) ? value : `'${value.replaceAll("'", `'\\''`)}'`;
+}
+
 function hours(ms: number): string {
   const h = Math.max(1, Math.round(ms / 3_600_000));
   return h >= 48 ? `${Math.round(h / 24)} dias` : `${h} h`;
@@ -301,12 +334,13 @@ export function describeThreadWaitBlocked(input: {
   const { wait } = input;
   const what = `${THREAD_WAIT_LABELS[wait.kind]}${wait.ref ? ` (${wait.ref})` : ""}`;
   const last = input.notices >= THREAD_WAIT_BLOCKED_MAX_NOTICES;
+  const thread = shellArg(input.thread);
   return (
     `está aguardando ${what} há ${hours(input.now - wait.since)}, mas o último turno da thread falhou há ${hours(input.now - input.blockedSince)} ` +
     `e nada a acordará sozinho: um aviso anterior sobre essa espera não significa que a thread esteja viva. ` +
     `Lembrete ${input.notices} de ${THREAD_WAIT_BLOCKED_MAX_NOTICES}${last ? " (último: depois só um turno novo ou outra espera é avisado)" : ""}. ` +
-    `Causa: ravi sessions trace ${input.thread} --explain. ` +
-    `Para seguir, mande uma instrução à thread (ravi sessions thread-send ${input.thread} "<instrução>"); o turno que falhou pode ter rodado parte do trabalho, então confira o estado antes de repetir. ` +
-    `Para desistir: ravi sessions close-thread --session ${input.thread} --return "<resultado>".`
+    `Causa: ravi sessions trace ${thread} --explain. ` +
+    `Para seguir, mande uma instrução à thread (ravi sessions thread-send ${thread} "<instrução>"); o turno que falhou pode ter rodado parte do trabalho, então confira o estado antes de repetir. ` +
+    `Para desistir: ravi sessions close-thread --session ${thread} --return "<resultado>".`
   );
 }

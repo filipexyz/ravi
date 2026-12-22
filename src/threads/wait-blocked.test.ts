@@ -83,6 +83,11 @@ describe("decideThreadWaitBlocked", () => {
     }
   });
 
+  it("a request the runtime holds for a model credential is not an abandoned turn", () => {
+    expect(decideThreadWaitBlocked(input({ retained: true })).kind).toBe("none");
+    expect(decideThreadWaitBlocked(input({ retained: false })).kind).toBe("inform");
+  });
+
   it("a newer turn, a turn still running or a queued prompt means the thread is not stopped", () => {
     // The recorded failure is about an older turn than the latest one.
     expect(
@@ -159,6 +164,20 @@ describe("describeThreadWaitBlocked", () => {
     expect(text).toContain('ravi sessions thread-send main-t-1 "<instrução>"');
     expect(text).toContain("close-thread --session main-t-1");
     expect(text).not.toContain("último: depois só");
+  });
+
+  it("quotes a thread name that is not a plain word, so a copied command cannot run anything else", () => {
+    const text = describeThreadWaitBlocked({
+      wait: { kind: "ci", ref: "filipexyz/ravi#1", since: NOW - 10 * H },
+      now: NOW,
+      blockedSince: NOW - 7 * H,
+      notices: 1,
+      thread: "t;touch /tmp/x $(id)",
+    });
+    expect(text).toContain("ravi sessions trace 't;touch /tmp/x $(id)' --explain");
+    expect(text).toContain("thread-send 't;touch /tmp/x $(id)' \"<instrução>\"");
+    expect(text).toContain("close-thread --session 't;touch /tmp/x $(id)' --return");
+    expect(text).not.toContain("trace t;touch");
   });
 
   it("marks the last reminder", () => {
