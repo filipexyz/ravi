@@ -8,6 +8,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -15,8 +16,11 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pendingJournal } from "../cli/entry-guard.fixture.js";
 import { readDaemonSchemaPhase } from "./daemon-schema-owner.js";
-import { acquireSchemaFileLock, withSchemaMigrationLock } from "./schema-lock.js";
+import { acquireSchemaFileLock, SchemaLockBusyError, withSchemaMigrationLock } from "./schema-lock.js";
+import { runtimeStateDatabasePaths } from "./state-paths.js";
+import { canonicalStatePath } from "./state-boundary.js";
 import { initializeStateSchema, STATE_SCHEMA_VERSION } from "./schema-owner.js";
 
 const fixture = join(import.meta.dir, "fixtures/schema-lock-worker.ts");
@@ -517,6 +521,21 @@ describe("schema locks with independent processes", () => {
     await finished(cli);
   });
 
+  it("refuses the CLI env entry when only the launcher directory has a pending transaction, although the managed .env redirects the state", async () => {
+    const launcherRoot = temporaryRoot();
+    const selectedRoot = temporaryRoot();
+    writeFileSync(join(launcherRoot, ".env"), `RAVI_STATE_DIR="${selectedRoot}"\n`);
+    pendingJournal(launcherRoot);
+    const cli = worker(launcherRoot, "cli-env", "cli");
+    await waitFor(() => cli.child.exitCode !== null, "refused CLI env entry to exit");
+    expect(cli.child.exitCode).toBe(1);
+    expect(await new Response(cli.child.stderr).text()).toContain("release blocked by state transaction");
+    // Refused before the schema ownership, the database and the rest of the command graph.
+    expect(existsSync(join(launcherRoot, "cli.after-env"))).toBe(false);
+    expect(existsSync(join(selectedRoot, "cli.db"))).toBe(false);
+    expect(existsSync(join(selectedRoot, "runtime-processes"))).toBe(false);
+  });
+
   it("rejects stale PID receipts and missing process start identity", () => {
     const root = temporaryRoot();
     mkdirSync(join(root, "runtime-processes"));
@@ -551,5 +570,100 @@ describe("schema locks with independent processes", () => {
     const next = worker(root, "try", "next", path);
     await finished(next);
     expect(existsSync(join(root, "next.acquired"))).toBe(true);
+  });
+
+  it("reports the exact stores a daemon locked, as a copy", async () => {
+    const root = temporaryRoot();
+    const daemon = worker(root, "daemon", "owner");
+    await marker(root, "owner", "stores");
+    const { owned, returned } = JSON.parse(readFileSync(join(root, "owner.stores"), "utf8")) as {
+      owned: string[] | null;
+      returned: string[] | null;
+    };
+    const expected = runtimeStateDatabasePaths({ RAVI_STATE_DIR: root }).map((path) => canonicalStatePath(path));
+    expect(owned).toEqual(expected);
+    // The caller's array was changed after the call; what the process reports did not move with it.
+    expect(returned).toEqual([...expected, "tampered"]);
+    release(root, "owner", "ready-go");
+    await marker(root, "owner", "ready");
+    release(root, "owner");
+    await finished(daemon);
+  });
+});
+
+describe("schema lock pinned to the inode the caller already verified", () => {
+  function lockIdentity(path: string): { dev: number; ino: number } {
+    const info = statSync(path);
+    return { dev: info.dev, ino: info.ino };
+  }
+
+  it("takes the lock when the file is the pinned inode, and excludes every other holder until released", () => {
+    const root = temporaryRoot();
+    const path = join(root, "executor.lock");
+    writeFileSync(path, "");
+    const pinned = acquireSchemaFileLock(path, 0, lockIdentity(path));
+    try {
+      expect(() => acquireSchemaFileLock(path, 0)).toThrow(SchemaLockBusyError);
+      expect(() => acquireSchemaFileLock(path, 0, lockIdentity(path))).toThrow(SchemaLockBusyError);
+    } finally {
+      pinned.release();
+    }
+    // Released: the same file can be taken again, pinned or not.
+    acquireSchemaFileLock(path, 0, lockIdentity(path)).release();
+    acquireSchemaFileLock(path, 0).release();
+  });
+
+  it("does not let a reentrant caller share a pinned lock", () => {
+    const root = temporaryRoot();
+    const path = join(root, "executor.lock");
+    const plain = acquireSchemaFileLock(path);
+    try {
+      // The unpinned holder cannot be upgraded to a pinned one: the pin is only proof for a fresh open.
+      expect(() => acquireSchemaFileLock(path, 0, lockIdentity(path))).toThrow(SchemaLockBusyError);
+    } finally {
+      plain.release();
+    }
+    const pinned = acquireSchemaFileLock(path, 0, lockIdentity(path));
+    try {
+      // And a pinned holder is never shared by a plain, reference-counted caller.
+      expect(() => acquireSchemaFileLock(path)).toThrow(SchemaLockBusyError);
+    } finally {
+      pinned.release();
+    }
+  });
+
+  it("refuses a lock file that was replaced after the identity was read", () => {
+    const root = temporaryRoot();
+    const path = join(root, "executor.lock");
+    writeFileSync(path, "");
+    const identity = lockIdentity(path);
+    // Replace by rename while both inodes exist: a delete-then-create may be handed the same inode number back.
+    writeFileSync(join(root, "replacement.lock"), "");
+    renameSync(join(root, "replacement.lock"), path);
+    expect(lockIdentity(path).ino).not.toBe(identity.ino);
+    expect(() => acquireSchemaFileLock(path, 0, identity)).toThrow("executor lock replaced");
+    // The refused open left nothing held: the file is free for its real owner.
+    acquireSchemaFileLock(path, 0).release();
+  });
+
+  it("never creates the lock file or its directory when pinned", () => {
+    const root = temporaryRoot();
+    const missingDirectory = join(root, "absent", "executor.lock");
+    expect(() => acquireSchemaFileLock(missingDirectory, 0, { dev: 1, ino: 1 })).toThrow();
+    expect(existsSync(join(root, "absent"))).toBe(false);
+    const missingFile = join(root, "executor.lock");
+    expect(() => acquireSchemaFileLock(missingFile, 0, { dev: 1, ino: 1 })).toThrow();
+    expect(existsSync(missingFile)).toBe(false);
+    // Unpinned, the same call creates both: that is the contract the pin turns off.
+    acquireSchemaFileLock(join(root, "made", "executor.lock"), 0).release();
+    expect(existsSync(join(root, "made", "executor.lock"))).toBe(true);
+  });
+
+  it("refuses a pinned lock on a hardlinked file", () => {
+    const root = temporaryRoot();
+    const path = join(root, "executor.lock");
+    writeFileSync(path, "");
+    linkSync(path, join(root, "alias.lock"));
+    expect(() => acquireSchemaFileLock(path, 0, lockIdentity(path))).toThrow("Unsafe schema lock inode");
   });
 });
