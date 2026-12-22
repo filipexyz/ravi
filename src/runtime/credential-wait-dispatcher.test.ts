@@ -4832,8 +4832,11 @@ describe("recovery admission under contention", () => {
         expect(live.pendingMessages.map((m) => m.pendingId)).toEqual([id]);
         const copy = live.pendingMessages[0]!;
         expect(copy.restartReceipt).toMatchObject({ epoch, key: SESSION_KEY, id });
-        copy.launchPrompt = { ...copy.launchPrompt!, prompt: "held-original refreshed" };
-        copy.message = { ...copy.message, content: "held-original refreshed" };
+        // Refresh both the persisted text and the prepared provider text, keeping host headers.
+        const launch = copy.launchPrompt!;
+        const refreshed = (launch._runtimePrompt ?? launch.prompt).replace("held-original", "held-original refreshed");
+        copy.launchPrompt = { ...launch, prompt: "held-original refreshed", _runtimePrompt: refreshed };
+        copy.message = { ...copy.message, content: refreshed };
         let pauseId: string | undefined;
         if (path === "pause") {
           pauseId = applyWorkControl(SESSION_KEY, "owner", "hold", "!pause").id;
@@ -4896,6 +4899,8 @@ describe("recovery admission under contention", () => {
       dispatcher.reclaimNonServingRuntimeSessions();
       expect(claimed(epoch)).toEqual([id]);
       expect(dispatcher["readyForTransfer"]("moved", [expired, sibling])).toEqual([sibling]);
+      // The runtime event is awaited before the sender's response is emitted.
+      await new Promise<void>((resolve) => setImmediate(resolve));
       expect(responses.map((m) => m._emitId)).toEqual(["credential-expired:" + id]);
     } finally {
       getDb().exec("DROP TRIGGER IF EXISTS refuse_claim");
