@@ -6,7 +6,8 @@ import { isPublicAuthPath } from "./public-paths";
 
 /** Every `route.ts` under a folder of `src/app`, as the URL path Next serves it at. */
 function routePaths(appFolder: string): string[] {
-  const root = join(process.cwd(), "src/app");
+  // Resolved from this file, so the test reads the same routes whatever the working directory is.
+  const root = join(import.meta.dir, "..", "..", "app");
   const found: string[] = [];
   const walk = (folder: string) => {
     for (const entry of readdirSync(folder, { withFileTypes: true })) {

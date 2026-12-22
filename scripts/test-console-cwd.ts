@@ -1,7 +1,7 @@
 /**
  * Runs the Console tests that read files through `process.cwd()` from the Console root (apps/console), where they
  * were written to run. CI runs every other Console test from the repository root (`test:console`); from there these
- * four resolve paths that do not exist. `src/ci/test-discovery.ts` lists the same files under this script, and its
+ * three resolve paths that do not exist. `src/ci/test-discovery.ts` lists the same files under this script, and its
  * test checks that the script still names each one.
  *
  * Fails closed: a missing file, a non-zero exit of `bun test`, or a summary that does not show every file run with no
@@ -15,7 +15,6 @@ import { fileURLToPath } from "node:url";
 const repo = realpathSync(resolve(dirname(fileURLToPath(import.meta.url)), ".."));
 const app = join(repo, "apps/console");
 const files = [
-  "apps/console/src/lib/auth/public-paths.test.ts",
   "apps/console/src/server/console/bug-report-follow.test.ts",
   "apps/console/src/server/console/operations/handlers.test.ts",
   "apps/console/src/server/mcp/scopes.test.ts",

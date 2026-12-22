@@ -26,7 +26,6 @@ export const DEDICATED_RUNNERS: Readonly<Record<string, readonly string[]>> = {
   "scripts/test-retained-preload.ts": ["src/test/retained-preload-contract.fixture.test.ts"],
   // The Console tests that resolve paths from the working directory, run from apps/console.
   "scripts/test-console-cwd.ts": [
-    "apps/console/src/lib/auth/public-paths.test.ts",
     "apps/console/src/server/console/bug-report-follow.test.ts",
     "apps/console/src/server/console/operations/handlers.test.ts",
     "apps/console/src/server/mcp/scopes.test.ts",

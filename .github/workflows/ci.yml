@@ -420,8 +420,8 @@ jobs:
         if: ${{ !cancelled() && steps.install.conclusion == 'success' }}
         run: bun run test:console
 
-      # Four Console tests read files through process.cwd(): this script runs them from apps/console and fails
-      # unless all four ran with no failure (src/ci/test-discovery.ts lists them under the script).
+      # Three Console tests read files through process.cwd(): this script runs them from apps/console and fails
+      # unless all three ran with no failure (src/ci/test-discovery.ts lists them under the script).
       - name: Console tests that read from the app root
         if: ${{ !cancelled() && steps.install.conclusion == 'success' }}
         run: bun --no-env-file scripts/test-console-cwd.ts
