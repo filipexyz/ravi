@@ -342,6 +342,7 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     // Context authority metadata preserves provenance; revocations compose with caller transactions.
     "src/router/router-db.contexts.test.ts",
     // Every router statement adds to the query-time window the daemon lag report reads; expensive ones keep their call site.
+    "src/router/router-db.wait-blocked.test.ts",
     "src/router/router-db.query-time.test.ts",
     // Channel compaction notices stay off unless announceCompaction is true.
     "src/router/router-db.announce-compaction.test.ts",
