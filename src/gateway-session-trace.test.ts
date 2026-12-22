@@ -2661,6 +2661,76 @@ describe("Gateway session trace instrumentation", () => {
     expect(sendTyping).not.toHaveBeenCalledWith(expect.any(String), expect.any(String), true);
   });
 
+  it.each(["turn-first", "delivery-first"])(
+    "records missing_instance against the exact completed cron (%s)",
+    async (order) => {
+      const { dbCreateCronJob, dbGetCronJob, dbListCronJobs } = await import("./cron/cron-db.js");
+      const { admitCronRun, expectCronDelivery, getCronRun } = await import("./cron/run-db.js");
+      const { CronRunner } = await import("./cron/runner.js");
+      const { buildCronShowOutput } = await import("./cli/cron-show-output.js");
+      const { sessionKey, sessionName } = seedSession();
+      const send = mock(async () => ({ messageId: "unused" }));
+      const job = dbCreateCronJob({
+        name: "fixture",
+        message: "check",
+        schedule: { type: "at", at: Date.now() + 60_000 },
+        ownerPrincipal: "unknown",
+      });
+      const ref = { runId: "admission", jobId: job.id };
+      admitCronRun(ref.runId, job, sessionName, Date.now());
+      expect(expectCronDelivery(ref, sessionName, "reply")).toBe(true);
+      const complete = () =>
+        new CronRunner().handleRuntimeEvent({
+          topic: `ravi.session.${sessionName}.runtime`,
+          data: {
+            type: "turn.complete",
+            _turnProvenance: { origin: "cron", automationId: `cron:${job.id}`, cronRunId: ref.runId },
+          },
+        });
+      if (order === "turn-first") {
+        await complete();
+        expect(dbGetCronJob(job.id)).toMatchObject({ lastTurnStatus: "ok", lastDeliveryStatus: "pending" });
+        expect(dbGetCronJob(job.id)?.lastStatus).toBeUndefined();
+      }
+      await handleResponse(
+        makeGateway(send),
+        sessionName,
+        makeResponse({
+          _emitId: "reply",
+          _cronDelivery: ref,
+          target: { channel: "fixture", accountId: "", chatId: "destination" },
+        }),
+      );
+      expect(listSessionEventsForTest(sessionKey).map((row) => row.eventType)).toContain("delivery.dropped");
+      if (order === "delivery-first") {
+        expect(getCronRun(ref.runId)?.status).toBe("pending");
+        await complete();
+      }
+      await complete();
+      expect(send).not.toHaveBeenCalled();
+      expect(getCronRun(ref.runId)).toMatchObject({
+        turn_status: "ok",
+        delivery_status: "dropped",
+        delivery_reason: "missing_instance",
+        status: "error",
+        reported: 1,
+      });
+      const snapshot = dbGetCronJob(job.id)!;
+      expect(snapshot).toMatchObject({
+        lastTurnStatus: "ok",
+        lastStatus: "error",
+        lastDeliveryStatus: "dropped",
+        lastDeliveryReason: "missing_instance",
+      });
+      expect(dbListCronJobs()).toContainEqual(snapshot);
+      const detail = buildCronShowOutput(snapshot, "once", "main", { kind: "none" }).join("\n");
+      expect(detail).toMatch(/Last status:\s+error/);
+      expect(detail).toMatch(/Turn:\s+ok/);
+      expect(detail).toMatch(/Delivery:\s+dropped/);
+      expect(detail).toContain("missing_instance");
+    },
+  );
+
   it("records delivery.dropped when a response has no target", async () => {
     const { sessionKey, sessionName } = seedSession();
     const send = mock(async () => ({ messageId: "outbound-1" }));

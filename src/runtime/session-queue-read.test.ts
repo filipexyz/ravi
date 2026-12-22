@@ -29,7 +29,8 @@ mock.module("./start-admission-resume.js", () => ({
   },
 }));
 
-const { readRetainedStartsForQueue, requestSessionQueueLiveSnapshot } = await import("./session-queue-read.js");
+const { markQueueUnknownWhenRetainedIncomplete, readRetainedStartsForQueue, requestSessionQueueLiveSnapshot } =
+  await import("./session-queue-read.js");
 
 function item(id: string, sessionName: string, at: number, lane: "background" | "interactive" = "background"): Item {
   return {
@@ -238,5 +239,54 @@ describe("live snapshot request", () => {
         throw new Error("nats closed");
       }) as never),
     ).toEqual({ live: null, liveError: "nats closed" });
+  });
+});
+
+describe("marking the queue unknown when the retained requests were not read whole (#1525 review N4)", () => {
+  const state = (sessionName: string, activity: "idle" | "running" | "unknown", reason: string | null = null) =>
+    ({
+      sessionName,
+      state: activity === "running" ? "running" : "idle",
+      reason: null,
+      since: null,
+      activity,
+      activityDetail: null,
+      toolName: null,
+      activitySince: null,
+      activityUnknownReason: reason,
+      requests: { saved: null, pendingStart: null, noCredential: null, behindOwnTurn: null },
+      waiting: null,
+    }) as never;
+  const states = () =>
+    new Map([
+      ["idle-one", state("idle-one", "idle")],
+      ["running-one", state("running-one", "running")],
+      ["unknown-one", state("unknown-one", "unknown", "host did not answer")],
+    ]);
+  const ok = { items: [], truncated: false, coverage: { status: "ok" as const, error: null } };
+
+  it("changes nothing when the read was whole", () => {
+    const map = states();
+    markQueueUnknownWhenRetainedIncomplete(map, ok);
+    expect(map.get("idle-one")).toMatchObject({ activity: "idle", activityUnknownReason: null });
+  });
+
+  it("an unavailable or a truncated read makes only the idle activity unknown, with its reason", () => {
+    for (const incomplete of [
+      { items: [], truncated: false, coverage: { status: "unavailable" as const, error: "inbox unreadable" } },
+      { items: [], truncated: true, coverage: { status: "ok" as const, error: null } },
+    ]) {
+      const map = states();
+      markQueueUnknownWhenRetainedIncomplete(map, incomplete);
+      expect(map.get("idle-one")).toMatchObject({
+        activity: "unknown",
+        activityUnknownReason: "os pedidos retidos não puderam ser lidos por inteiro",
+      });
+      expect(map.get("running-one")).toMatchObject({ activity: "running" });
+      expect(map.get("unknown-one")).toMatchObject({
+        activity: "unknown",
+        activityUnknownReason: "host did not answer",
+      });
+    }
   });
 });

@@ -174,6 +174,13 @@ export function askDecisionRecord(origin: DecisionOrigin, raw: DecisionAsk): { d
   const input = validateDecisionAsk(raw);
   return decisionWrite((db) => {
     const existing = listDecisions(origin, true).find((d) => d.key === input.key);
+    // A wait that named a decision updates that decision only: answered or replaced since the check, it is refused here.
+    if (input.expectDecisionId !== undefined && existing?.id !== input.expectDecisionId)
+      throw new DecisionError(
+        "DECISION_REF_NOT_OPEN",
+        `--ref names ${input.expectDecisionId}, which is not an open decision of this thread.`,
+        { exitCode: 2 },
+      );
     if (existing && (existing.origin.chatId !== origin.chatId || existing.origin.sessionKey !== origin.sessionKey))
       throw new DecisionError("DECISION_ORIGIN_MISMATCH", "Decision origin changed.");
     const now = Date.now();
@@ -479,6 +486,7 @@ export function retireDecisionForWait(
   reason: string,
   now = Date.now(),
   retirement: WaitRetirement = "closed",
+  detail?: Record<string, string>,
 ): boolean {
   return decisionWrite((db) => {
     const current = getDecision(decisionId);
@@ -495,7 +503,7 @@ export function retireDecisionForWait(
       decisionId,
     );
     const retired = getDecision(decisionId)!;
-    appendHistory(retired, "superseded", reason, { ...retired, retirement });
+    appendHistory(retired, "superseded", reason, { ...retired, retirement, ...(detail ? { detail } : {}) });
     return true;
   });
 }
@@ -515,24 +523,6 @@ function enqueueDelivery(decision: Decision, kind: "question" | "answer"): void 
 export function decisionWrite<T>(fn: (db: ReturnType<typeof getDb>) => T): T {
   const db = getDb();
   return db.inTransaction ? fn(db) : executeWrite(db, fn);
-}
-
-/** Run the write that records a decision's wait; if it fails, retire the decision so it never blocks alone. */
-export async function retireDecisionIfWaitFails<T>(
-  decisionId: string | null | undefined,
-  write: () => Promise<T>,
-): Promise<T> {
-  try {
-    return await write();
-  } catch (error) {
-    // Only an orphan is retired: a same-ref replacement that failed leaves the original wait (and its decision).
-    if (
-      decisionId &&
-      !getDb().query("SELECT 1 FROM session_handoffs WHERE decision_id = ? AND status = 'open' LIMIT 1").get(decisionId)
-    )
-      retireDecisionForWait(decisionId, "wait not recorded");
-    throw error;
-  }
 }
 
 /**

@@ -334,6 +334,25 @@ describe("cron failure notification", () => {
     expect(tried).toEqual(["whatsapp"]);
   });
 
+  it("distinguishes repeated response loss from unfinished work", () => {
+    const text = cronFailureDigestText([
+      {
+        itemId: "i",
+        jobId: "j",
+        jobName: "Resumo",
+        category: "delivery",
+        failedAt: 1000,
+        ownerKey: "operator",
+        targets: [target],
+        priorAttempts: 0,
+        failureCount: 3,
+      },
+    ]);
+    expect(text).toContain("falhou 3 vezes");
+    expect(text).toContain("o turno terminou e a entrega falhou ou ficou sem confirmação");
+    expect(text).not.toContain("trabalho ficou pendente");
+  });
+
   it("caps the digest and sums up the rest in one line", () => {
     const reports = Array.from({ length: CRON_FAILURE_DIGEST_MAX_LINES + 5 }, (_, index) => ({
       itemId: `i${index}`,

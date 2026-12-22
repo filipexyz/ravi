@@ -521,6 +521,7 @@ export function resolveRuntimePromptSource(
   prompt: RuntimeLaunchPrompt,
   session: SessionEntry,
 ): RuntimeMessageTarget | undefined {
+  if (prompt._cronReplyMissing) return undefined;
   if (isSessionRelayTurn(prompt)) {
     // Session-relay operator/HTTP/app send is a session destination.
     // Leftover lastChannel/lastTo and the origin chat binding are not inbound.
@@ -1439,14 +1440,17 @@ async function buildRuntimeStartRequestInternal(
       const queuedTurnPrompt = findRuntimeTurnPrompt(input.deliverableMessages);
       // A trigger's owner goes only with the one fire it was published with.
       let turnPrompt = withoutSharedTriggerAuthority(queuedTurnPrompt ?? prompt, input.deliverableMessages.length);
-      const turnSource = queuedTurnPrompt ? resolveRuntimePromptSource(turnPrompt, session) : resolvedSource;
+      const turnSource =
+        queuedTurnPrompt || turnPrompt._cronReplyMissing
+          ? resolveRuntimePromptSource(turnPrompt, session)
+          : resolvedSource;
       streamingSession.currentSource = turnSource ? { ...turnSource } : undefined;
       const replyResolution = resolveSessionOutputTargetPreserving({
         sessionKey: dbSessionKey,
         fallback: streamingSession.currentSource,
         // CLI-only turns stay on the waiting CLI. Other session-relay continues
         // rebind the existing primary/default output so replies reach the chat.
-        allowDefaultOutput: !turnPrompt._cliDestination,
+        allowDefaultOutput: !turnPrompt._cliDestination && !turnPrompt._cronReplyMissing,
         previous: streamingSession.lastBoundReplyTarget ?? streamingSession.currentReplyTarget,
       });
       // A turn that lends its trigger's owner's authority (in the session the

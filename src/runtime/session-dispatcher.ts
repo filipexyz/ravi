@@ -47,6 +47,7 @@ import {
   CancelledBootstrapInput,
   retainedSupplement,
   isThreadAttentionPrompt,
+  isThreadWaitBlockedEventPrompt,
   assertThreadAttentionSession,
 } from "./message-types.js";
 import {
@@ -2328,6 +2329,7 @@ export class RuntimeSessionDispatcher {
       // A returned restart report goes straight to the admission that checks its origin: a timer keyed only by the
       // name would carry it to whoever owns the name when it fires or when the daemon stops (B29).
       !prompt._backgroundTask?.originSessionKey &&
+      !isThreadWaitBlockedEventPrompt(prompt) &&
       defer &&
       debounceMs &&
       debounceMs > 0 &&
@@ -4619,6 +4621,7 @@ export class RuntimeSessionDispatcher {
     prompt: RuntimeLaunchPrompt,
     sessionKey: string,
   ): void {
+    if (prompt._cronReplyMissing) return;
     const credential = session.currentRuntimeContextKey;
     const target = pendingApprovalHoldNoticeTarget({
       credential,

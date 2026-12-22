@@ -64,7 +64,6 @@ import type { RuntimeRecoveryExhaustedAlertInput } from "./runtime-recovery-aler
 import type { PendingRuntimeSessionStart } from "./session-launcher.js";
 import * as launcherModule from "./session-launcher.js";
 import { recordSessionEvent } from "../session-trace/session-trace-db.js";
-import { getDb } from "../router/router-db.js";
 import {
   deleteSession,
   getOrCreateSession,
@@ -107,6 +106,10 @@ import {
   dbMarkTaskAcceptedForSession,
 } from "../tasks/task-db.js";
 import { buildChannelTurnOrigin, buildSessionRelayTurnOrigin } from "./turn-origin.js";
+import { RuntimePromptSubscription } from "./prompt-subscription.js";
+import { recordThreadWaitBlockedEmission } from "../threads/wait-blocked-admission.js";
+import { listLocalInboxItems } from "../inbox/local-db.js";
+import { getDb } from "../router/router-db.js";
 import type { RuntimeCrashRecoveryCoordinator } from "./crash-recovery.js";
 import {
   closeSlackThread,
@@ -705,6 +708,153 @@ describe("RuntimeSessionDispatcher debounce", () => {
         buffered.mockRestore();
       }
     } finally {
+      await cleanupIsolatedRaviState(stateDir);
+    }
+  });
+
+  it("does not leave a blocked-wait reminder in a live parent's volatile debounce buffer", async () => {
+    const stateDir = await createIsolatedRaviState("ravi-wait-blocked-debounce-");
+    try {
+      dbUpdateAgent("main", { debounceMs: 60000 });
+      configStore.refresh();
+      getOrCreateSession("attention-parent", "main", stateDir, { name: "attention-parent" });
+      const dispatcher = createDispatcher();
+      dispatcher.streamingSessions.set("attention-parent", {} as RuntimeHostStreamingSession);
+      const immediate = spyOn(dispatcher, "handlePromptImmediate").mockResolvedValue();
+      const buffered = spyOn(dispatcher, "handlePromptWithDebounce").mockImplementation(() => {});
+      try {
+        const prompt: RuntimeLaunchPrompt = {
+          prompt: "Blocked wait",
+          _agentId: "main",
+          _threadWaitBlocked: {
+            eventId: "thread-wait-blocked:fixture:turn:1:ci:x:1",
+            requestId: "fixture",
+            parentSessionKey: "attention-parent",
+          },
+          _turnOrigin: buildChannelTurnOrigin("session.return", { type: "agent", id: "main" }, "ctx_observed_turn"),
+        };
+        const defer = mock((): never => {
+          throw new Error("blocked-wait reminder entered debounce");
+        });
+        await dispatcher.handlePrompt("attention-parent", prompt, undefined, defer);
+        expect(defer).not.toHaveBeenCalled();
+        expect(immediate).toHaveBeenCalledWith("attention-parent", prompt);
+        expect(buffered).not.toHaveBeenCalled();
+      } finally {
+        immediate.mockRestore();
+        buffered.mockRestore();
+      }
+    } finally {
+      await cleanupIsolatedRaviState(stateDir);
+    }
+  });
+
+  it("delivers every blocked-wait reminder, the fourth and last included, once through the real subscription and a live debounced parent", async () => {
+    const stateDir = await createIsolatedRaviState("ravi-wait-blocked-chain-");
+    const emit = spyOn(nats, "emit").mockResolvedValue(undefined as never);
+    try {
+      dbUpdateAgent("main", { debounceMs: 60000 });
+      configStore.refresh();
+      const parent = getOrCreateSession("wb-parent", "main", stateDir, { name: "wb-parent" });
+      getOrCreateSession("wb-child", "main", stateDir, { name: "wb-child" });
+      const episodeAt = 1700000000000;
+      const reminder = (): RuntimeLaunchPrompt => ({
+        prompt: "[System] Inform: lembrete 4 de 4",
+        source: { channel: "whatsapp", accountId: "test", chatId: "C1", actorType: "contact" },
+        _turnOrigin: buildChannelTurnOrigin("session.return", { type: "agent", id: "main" }, "ctx_observed_turn"),
+        _threadWaitBlocked: {
+          eventId: `thread-wait-blocked:wb-chain:t-failed:${episodeAt}:ci:filipexyz/ravi#1:4`,
+          requestId: "wb-chain",
+          parentSessionKey: parent.sessionKey,
+        },
+      });
+      // The producer records the emission of the 4th, and last, reminder before it publishes it.
+      recordThreadWaitBlockedEmission({
+        eventId: reminder()._threadWaitBlocked!.eventId,
+        requestId: "wb-chain",
+        parentSessionKey: parent.sessionKey,
+      });
+      const dispatcher = createDispatcher();
+      dispatcher.streamingSessions.set("wb-parent", {} as RuntimeHostStreamingSession);
+      const immediate = spyOn(dispatcher, "handlePromptImmediate").mockResolvedValue();
+      const buffered = spyOn(dispatcher, "handlePromptWithDebounce").mockImplementation(() => {});
+      let saturated = true;
+      let delivered = 0;
+      immediate.mockImplementation(async () => {
+        if (!saturated) delivered++;
+        if (saturated)
+          throw new RuntimeStartCapacityError({
+            lane: "interactive",
+            reason: "concurrency_limit",
+            active: 1,
+            reserved: 0,
+            max: 1,
+            backgroundLimit: 1,
+            queuePosition: null,
+            occupants: [],
+            largestConsumer: null,
+          });
+      });
+      const create = () =>
+        new RuntimePromptSubscription({
+          isRunning: () => true,
+          canAcceptPrompt: () => true,
+          getStreamingSessionCount: () => 1,
+          markConsumerReady: () => {},
+          startCapacityRetryDelaysMs: [],
+          retainedStartResumeIntervalMs: 0,
+          handlePrompt: (name, prompt, _receipt, supplement, defer) =>
+            dispatcher.handlePrompt(name, prompt, supplement, defer),
+        });
+      const deliver = async (subscription: InstanceType<typeof RuntimePromptSubscription>, seq: number) => {
+        const message = {
+          subject: "ravi.session.wb-parent.prompt",
+          data: new TextEncoder().encode(JSON.stringify(reminder())),
+          ack: mock(() => {}),
+          nak: mock(() => {}),
+          working: mock(() => {}),
+          info: { stream: "SESSION_PROMPTS", streamSequence: seq, redeliveryCount: 1 },
+        };
+        await (subscription as any).dispatchPrompt("wb-parent", reminder(), message);
+      };
+      const receipts = () => getDb().prepare("SELECT status FROM thread_wait_blocked_emissions").all();
+      try {
+        // Capacity refuses the start: saved and still not admitted (the emission is back to `emitted`), never entered the volatile buffer.
+        await deliver(create(), 401);
+        expect(buffered).not.toHaveBeenCalled();
+        expect(receipts()).toEqual([{ status: "emitted" }]);
+        expect(listLocalInboxItems({ sourceDomain: "system" })).toHaveLength(1);
+
+        // The daemon restarted with the reminder saved (it never had a timer: it is not buffered): a new subscription resumes it.
+        saturated = false;
+        const restarted = create();
+        expect((await restarted.resumeRetainedStarts()).map((d) => d.outcome)).toEqual(["resumed"]);
+        expect(delivered).toBe(1);
+        expect(receipts()).toEqual([{ status: "admitted" }]);
+
+        // The publisher resumed the same reminder after its 120 s lease, and the transport replayed it.
+        await deliver(restarted, 402);
+        await deliver(create(), 403);
+        expect(delivered).toBe(1);
+        expect(buffered).not.toHaveBeenCalled();
+        expect(receipts()).toEqual([{ status: "admitted" }]);
+
+        // A live parent with the debounce on takes the reminder straight in, once.
+        getDb().prepare("DELETE FROM thread_wait_blocked_emissions").run();
+        recordThreadWaitBlockedEmission({
+          eventId: reminder()._threadWaitBlocked!.eventId,
+          requestId: "wb-chain",
+          parentSessionKey: parent.sessionKey,
+        });
+        await deliver(create(), 404);
+        expect(delivered).toBe(2);
+        expect(buffered).not.toHaveBeenCalled();
+      } finally {
+        immediate.mockRestore();
+        buffered.mockRestore();
+      }
+    } finally {
+      emit.mockRestore();
       await cleanupIsolatedRaviState(stateDir);
     }
   });

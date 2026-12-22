@@ -170,6 +170,8 @@ export type RuntimeTurnAuthorityEnvelope = Pick<
   | "_cron"
   | "_jobId"
   | "_cronRunId"
+  | "_cronReplyExpected"
+  | "_cronReplyMissing"
   | "_cronAuthority"
   | "_trigger"
   | "_triggerId"
@@ -201,6 +203,8 @@ export function pickRuntimeTurnAuthorityEnvelope(
     envelope._cron = prompt._cron;
     if (prompt._jobId) envelope._jobId = prompt._jobId;
     if (prompt._cronRunId) envelope._cronRunId = prompt._cronRunId;
+    if (prompt._cronReplyExpected) envelope._cronReplyExpected = true;
+    if (prompt._cronReplyMissing) envelope._cronReplyMissing = true;
     if (prompt._cronAuthority) envelope._cronAuthority = { ...prompt._cronAuthority };
   }
   if (prompt._trigger) {
