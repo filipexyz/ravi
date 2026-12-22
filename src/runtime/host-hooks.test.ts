@@ -18,7 +18,7 @@ import { setPermissionAuditPublisherForTest } from "../permissions/denials.js";
 import { clearSpecState } from "../spec/server.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { getRaviStateDir } from "../utils/paths.js";
-import { TURN_BOUND_TOOL_TIMEOUT_MS } from "../jobs/detach.js";
+import { buildWrappedBashCommand, TURN_BOUND_TOOL_TIMEOUT_MS } from "../jobs/detach.js";
 import { ADMIN_BOOTSTRAP_KIND } from "./context-registry.js";
 import type { RuntimeCrashRecoveryCoordinator } from "./crash-recovery.js";
 import { createRuntimeHostHooks, type RuntimeHostHookApprovalServices } from "./host-hooks.js";
@@ -798,6 +798,30 @@ process.stdout.write(JSON.stringify({ schema: "ravi.app.hook.tool-before.respons
     return { denials, updates };
   }
 
+  /** The single command argument after `--` of a `ravi-jobs-exec.sh ... -- '<command>'` line, unquoted. */
+  function wrappedCommandArgument(wrapped: string): string | null {
+    const match =
+      /^'(?:[^']|'\\'')*'(?: --session '(?:[^']|'\\'')*')?(?: --agent '(?:[^']|'\\'')*')? -- '((?:[^']|'\\'')*)'$/.exec(
+        wrapped,
+      );
+    return match ? match[1]!.replaceAll("'\\''", "'") : null;
+  }
+
+  it("reads only the command argument after `--`, so a wrapper path containing `ls` is not mistaken for the command", () => {
+    const path = "/tmp/ravi-host-hooks-tool-gate-ls2fTO/jobs/ravi-jobs-exec.sh";
+    const pwd = buildWrappedBashCommand({ scriptPath: path, command: "pwd", sessionName: "s", agentId: "a" });
+    expect(pwd).toContain("ls2fTO");
+    expect(wrappedCommandArgument(pwd)).toBe("pwd");
+    // A real `ls` in the command itself is still detected, with or without the path containing `ls`.
+    expect(wrappedCommandArgument(buildWrappedBashCommand({ scriptPath: path, command: "ls" }))).toBe("ls");
+    expect(
+      wrappedCommandArgument(buildWrappedBashCommand({ scriptPath: "/tmp/x/ravi-jobs-exec.sh", command: "ls -la" })),
+    ).toBe("ls -la");
+    // Negative control: a path containing `ls` with `pwd` must not look like `ls`.
+    expect(wrappedCommandArgument(pwd)).not.toMatch(/ls/);
+    expect(wrappedCommandArgument("not a wrapper")).toBeNull();
+  });
+
   const shellGrants = [
     toolGrant("Bash"),
     { permission: "execute", objectType: "executable", objectId: "ls" },
@@ -811,9 +835,12 @@ process.stdout.write(JSON.stringify({ schema: "ravi.app.hook.tool-before.respons
       const changed = await runBashChain(shellGrants, { command: "ls" });
       expect(changed.denials).toEqual([]);
       expect(changed.updates).toHaveLength(1);
-      // The job promotion still wraps the command, now the one the app left.
-      expect(String(changed.updates[0]!.command)).toMatch(/(^|')pwd('|$)/);
-      expect(String(changed.updates[0]!.command)).not.toContain("ls");
+      // The job promotion still wraps the command, now the one the app left: exactly one wrapper, whose single
+      // command argument after `--` is `pwd`. The wrapper path is not part of the check (a temp dir may contain "ls").
+      const wrapped = String(changed.updates[0]!.command);
+      expect(wrapped).toContain("ravi-jobs-exec.sh");
+      expect(wrapped.match(/ -- /g)).toHaveLength(1);
+      expect(wrappedCommandArgument(wrapped)).toBe("pwd");
     } finally {
       disableAppHooks({ appId: "rewriter" });
     }
