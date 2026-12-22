@@ -1901,6 +1901,45 @@ describe("sessions threads: a wait whose thread's latest turn failed", () => {
     expect(text).toContain("ravi sessions trace main-t-11 --explain antes de reenviar");
   });
 
+  it("a saved request that is only going to be closed is not work: BLOQUEADA stays, as in the reminder rule (review N3)", () => {
+    const since = NOW - 60_000;
+    const closingOnly = render(
+      "sessions threads",
+      thread({
+        queue: {
+          activity: "idle",
+          state: "idle",
+          requests: { saved: { eligible: 0, claimed: 0, closing: 1, eligibleSince: since } },
+        },
+      }),
+    );
+    expect(closingOnly).toContain("BLOQUEADA");
+    for (const saved of [
+      { eligible: 1, claimed: 0, closing: 0 },
+      { eligible: 0, claimed: 1, closing: 1 },
+    ]) {
+      const text = render(
+        "sessions threads",
+        thread({ queue: { activity: "idle", state: "idle", requests: { saved } } }),
+      );
+      expect(text).not.toContain("BLOQUEADA");
+      expect(text).toContain("trabalho na fila ou retido");
+    }
+  });
+
+  it("the suggested trace command quotes a thread name that is not a plain word, in single quotes (review N7)", () => {
+    const odd = { ...thread({ queue: { activity: "unknown", state: "unknown", requests: {} } }) };
+    odd.threads[0]!.childSessionName = 'x$(touch /tmp/p)`id`"y';
+    const text = render("sessions threads", odd);
+    expect(text).toContain("ravi sessions trace 'x$(touch /tmp/p)`id`\"y' --explain antes de reenviar");
+    expect(text).not.toContain('trace "x$(');
+    const plain = render(
+      "sessions threads",
+      thread({ queue: { activity: "unknown", state: "unknown", requests: {} } }),
+    );
+    expect(plain).toContain("ravi sessions trace main-t-11 --explain");
+  });
+
   it("states only the fact when the queue record is missing", () => {
     const text = render("sessions threads", thread({ queue: undefined }));
     expect(text).not.toContain("BLOQUEADA");

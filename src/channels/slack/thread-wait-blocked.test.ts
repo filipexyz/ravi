@@ -19,6 +19,8 @@ import {
 import { getSlackThreadLifecycle, registerInboundSlackThread } from "./thread-lifecycle-store.js";
 import type { readRetainedStartsForQueue } from "../../runtime/session-queue-read.js";
 import { reconcileSlackThreadLifecycle } from "./thread-lifecycle.js";
+import { admitThreadWaitBlocked } from "./thread-wait-blocked-admission.js";
+import type { RuntimeLaunchPrompt } from "../../runtime/message-types.js";
 import { markThreadParentReturn } from "./thread-parent-return.js";
 import { getThreadTurnHealth } from "./thread-turn-health-store.js";
 
@@ -46,6 +48,7 @@ describe("a wait whose thread's latest turn failed (through the gateway reconcil
     stateDir = await createIsolatedRaviState("ravi-thread-blocked-");
     now = Date.now();
     T0 = now + CI_MS + 60_000;
+    retainedStarts = { items: [], truncated: false, coverage: { status: "ok", error: null } };
     getOrCreateSession(parentKey, "main", "/tmp/ravi", { name: parentKey });
     getOrCreateSession(childKey, "main", "/tmp/ravi", { name: childName });
     registerInboundSlackThread({
@@ -361,10 +364,12 @@ describe("a wait whose thread's latest turn failed (through the gateway reconcil
       notifiedAt: first.notifiedAt,
       pendingNotice: null,
     });
+    const failedId = (blockedCalls().at(-1)![2] as { messageId: string }).messageId;
     fail = false;
     publishPrompt.mockClear();
     await tick(T0 + 12 * H + 30_000);
     expect(blockedCalls()).toHaveLength(1);
+    expect((blockedCalls()[0]![2] as { messageId: string }).messageId).toBe(failedId);
     expect((blockedCalls()[0]![1] as { prompt: string }).prompt).toContain("Lembrete 2 de 4");
     expect(getThreadWaitBlocked(requestId)).toMatchObject({ notices: 2, pendingNotice: null });
   });
@@ -437,6 +442,147 @@ describe("a wait whose thread's latest turn failed (through the gateway reconcil
     await tick(T0 + 5 * 60_000);
     expect(blockedCalls()).toHaveLength(1);
     expect((blockedCalls()[0]![2] as { messageId: string }).messageId).toBe(firstId);
+  });
+
+  it("B1 (parent): two publications of the 4th-style reminder, confirmation lost, resumed at the lease, one admission at the parent, also after a restart", async () => {
+    await incident(100);
+    const admitted: string[] = [];
+    const consume = async (call: unknown[]) => {
+      const [target, payload] = call as [string, RuntimeLaunchPrompt];
+      await admitThreadWaitBlocked(target, payload, async (accepted) => {
+        admitted.push(String(accepted._slackThreadLifecycle?.eventId));
+      });
+    };
+    await tick(T0);
+    expect(blockedCalls()).toHaveLength(1);
+    for (const call of blockedCalls()) await consume(call);
+    expect(admitted).toHaveLength(1);
+    // The process stopped after publishing and before confirming: the row is a reservation again.
+    const row = getThreadWaitBlocked(requestId)!;
+    getDb()
+      .prepare(
+        "UPDATE slack_thread_wait_blocked SET notices = 0, notified_at = NULL, pending_notice = 1, pending_at = ?, updated_at = ? WHERE request_id = ?",
+      )
+      .run(T0, row.updatedAt + 1, requestId);
+    closeRouterDb();
+    closeSessionStore();
+    getOrCreateSession(parentKey, "main", "/tmp/ravi", { name: parentKey });
+    publishPrompt.mockClear();
+    // Inside the lease nothing is published; at the lease the same reminder is published again (outside the
+    // transport's 60 s duplicate window), and the parent admits it once.
+    await tick(T0 + 90_000);
+    expect(blockedCalls()).toHaveLength(0);
+    await tick(T0 + 120_000);
+    expect(blockedCalls()).toHaveLength(1);
+    for (const call of blockedCalls()) await consume(call);
+    expect(admitted).toHaveLength(1);
+    // The same again after another restart of the parent's database: still one.
+    closeRouterDb();
+    closeSessionStore();
+    getOrCreateSession(parentKey, "main", "/tmp/ravi", { name: parentKey });
+    for (const call of blockedCalls()) await consume(call);
+    expect(admitted).toHaveLength(1);
+    // The next reminder is a distinct event: it is admitted.
+    publishPrompt.mockClear();
+    await tick(T0 + 120_000 + 12 * H);
+    expect(blockedCalls()).toHaveLength(1);
+    for (const call of blockedCalls()) await consume(call);
+    expect(admitted).toHaveLength(2);
+    expect(new Set(admitted).size).toBe(2);
+  });
+
+  it("B1 (parent): a reminder whose first publication never reached the parent is admitted when republished", async () => {
+    await incident(100);
+    const admitted: string[] = [];
+    const consume = async (call: unknown[]) => {
+      const [target, payload] = call as [string, RuntimeLaunchPrompt];
+      await admitThreadWaitBlocked(target, payload, async (accepted) => {
+        admitted.push(String(accepted._slackThreadLifecycle?.eventId));
+      });
+    };
+    await tick(T0);
+    // The first publication is lost on the way (the parent consumed nothing); the confirmation is lost too.
+    const row = getThreadWaitBlocked(requestId)!;
+    getDb()
+      .prepare(
+        "UPDATE slack_thread_wait_blocked SET notices = 0, notified_at = NULL, pending_notice = 1, pending_at = ?, updated_at = ? WHERE request_id = ?",
+      )
+      .run(T0, row.updatedAt + 1, requestId);
+    publishPrompt.mockClear();
+    await tick(T0 + 120_000);
+    for (const call of blockedCalls()) await consume(call);
+    expect(admitted).toHaveLength(1);
+  });
+
+  it("a claimed request counts as work only while it can still resume; an eligible one always does (review N1)", async () => {
+    await incident(100);
+    const item = (eligibility: "eligible" | "claimed", ageMs: number, at: number) => ({
+      itemId: "item-1",
+      sessionName: childName,
+      sessionKey: childKey,
+      refusedAt: at - ageMs,
+      lane: "background" as const,
+      eligibility,
+    });
+    // A claim that stopped hours ago is not work: nothing runs it again, and it must not silence the reminder.
+    retainedStarts = {
+      items: [item("claimed", 5 * H, T0)],
+      truncated: false,
+      coverage: { status: "ok", error: null },
+    };
+    await tick(T0);
+    expect(blockedCalls()).toHaveLength(1);
+    // A claim made a few minutes ago is a resume pass in flight.
+    publishPrompt.mockClear();
+    await tick(T0 + 12 * H);
+    expect(blockedCalls()).toHaveLength(1);
+    publishPrompt.mockClear();
+    retainedStarts = {
+      items: [item("claimed", 10 * 60_000, T0 + 12 * H + 24 * H)],
+      truncated: false,
+      coverage: { status: "ok", error: null },
+    };
+    await tick(T0 + 12 * H + 24 * H);
+    expect(blockedCalls()).toHaveLength(0);
+  });
+
+  it("the reservation and the confirmation are stamped when they are written, not when the tick began (review N3)", async () => {
+    await incident(100);
+    let clock = T0;
+    publishPrompt.mockImplementation(async (_target: unknown, payload: unknown) => {
+      const type = (payload as { _slackThreadLifecycle?: { eventType?: string } })._slackThreadLifecycle?.eventType;
+      if (type === "thread.wait_blocked") clock += 45_000;
+    });
+    const result = await reconcileSlackThreadLifecycle({
+      publishPrompt,
+      publishEvent: mock(async () => {}),
+      now: () => clock,
+      probeCiWait: mock(async () => {
+        clock += 30_000;
+        return GREEN;
+      }),
+      readRetainedStarts: () => retainedStarts,
+    });
+    expect(result.failures).toBe(0);
+    const record = getThreadWaitBlocked(requestId)!;
+    // The CI read took 30 s before the reservation; the transport took 45 s before the confirmation.
+    expect(record.episodeAt).toBeGreaterThanOrEqual(T0 + 30_000);
+    expect(record.notifiedAt).toBe(T0 + 75_000);
+    expect(record.pendingNotice).toBeNull();
+  });
+
+  it("does not move the failed-turn receipt: the reminder leaves the turn it noticed as the notice wrote it", async () => {
+    await incident(100);
+    const read = () =>
+      getDb()
+        .prepare("SELECT turn_id, notified_turn_id FROM slack_thread_turn_health WHERE request_id = ?")
+        .get(requestId);
+    await tick(T0);
+    const before = read();
+    expect(before).toMatchObject({ turn_id: "t-failed", notified_turn_id: "t-failed" });
+    await tick(T0 + 12 * H);
+    expect(blockedCalls().length).toBeGreaterThan(1);
+    expect(read()).toEqual(before);
   });
 
   it("B2: a late failure of an older reservation never undoes what another reconciler wrote since", () => {

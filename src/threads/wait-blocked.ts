@@ -27,7 +27,8 @@ import {
  * A reminder is reserved, published and then confirmed (22/12 review of #1525): the count the schedule reads
  * advances only on confirmation, so a process that stops between the reservation and the publication leaves a
  * pending reservation that the next tick resumes with the same delivery id, never a reminder counted and never
- * told. Delivery is at least once and deduplicated by that id.
+ * told. Delivery is at least once; the parent's own durable receipt of each delivery id
+ * (`thread-wait-blocked-admission.ts`) admits one delivery id once, whatever the transport's duplicate window.
  */
 
 /** A failure is not told again before this long: the failed-turn notice already told the parent at the time. */
@@ -305,7 +306,14 @@ export interface ThreadWaitBlockedSubject {
 }
 
 export interface ThreadWaitBlockedPorts {
+  /** The tick's time: what the decision reads. */
   now: number;
+  /**
+   * The clock read again at each write (reserve, confirm, release, settle). A reservation's lease and the schedule's
+   * last-notice time start when the write happens, not when the tick began: a slow PR read or transport must not
+   * shorten the lease nor pull the next reminder earlier (22/12 review of #1525, N3). Defaults to `now`.
+   */
+  clock?: () => number;
   /**
    * Tell the parent. `"unavailable"`: the notice can never be published for this turn (its authority is gone);
    * the episode is settled so the next tick does not try forever. A thrown error is a transient failure: the
@@ -348,7 +356,8 @@ export async function reconcileThreadWaitBlocked(
   });
   if (action.kind === "none" || !wait) return;
   if (subject.retainedWork && subject.retainedWork() !== "none") return;
-  const version = reserveThreadWaitBlocked(subject.requestId, record, action, now);
+  const at = ports.clock ?? (() => now);
+  const version = reserveThreadWaitBlocked(subject.requestId, record, action, at());
   if (version === null) return;
   const held = getThreadWaitBlocked(subject.requestId);
   if (!held || held.updatedAt !== version) return;
@@ -370,11 +379,11 @@ export async function reconcileThreadWaitBlocked(
       notices: action.notices,
     });
   } catch (error) {
-    releaseThreadWaitBlocked(subject.requestId, version, now);
+    releaseThreadWaitBlocked(subject.requestId, version, at());
     throw error;
   }
-  if (outcome === "unavailable") settleThreadWaitBlocked(subject.requestId, version, now);
-  else confirmThreadWaitBlocked(subject.requestId, version, now);
+  if (outcome === "unavailable") settleThreadWaitBlocked(subject.requestId, version, at());
+  else confirmThreadWaitBlocked(subject.requestId, version, at());
 }
 
 /** Quote a value for a copy-paste command line, leaving plain names as they are. */
@@ -387,7 +396,10 @@ function hours(ms: number): string {
   return h >= 48 ? `${Math.round(h / 24)} dias` : `${h} h`;
 }
 
-/** Fixed text: kind, ref, ages and counts only; no external text enters it. */
+/**
+ * Fixed text built from the wait's kind, its ref (written by the waiting thread, so thread-controlled text, like the
+ * `--ref` of its own report), ages, counts and the quoted thread name. No provider error text enters it.
+ */
 export function describeThreadWaitBlocked(input: {
   wait: ThreadWait;
   now: number;

@@ -208,6 +208,7 @@ import {
 } from "../../threads/wait.js";
 import { reconcileThreadWaitRule } from "../../threads/wait-reconcile.js";
 import { reconcileThreadWaitBlocked } from "../../threads/wait-blocked.js";
+import { RETAINED_REQUEST_TTL_MS } from "../../runtime/retained-request-expiry.js";
 import { threadCardStateKey } from "../../threads/card-state.js";
 import {
   decideThreadAutoClose,
@@ -1429,6 +1430,21 @@ async function reconcileThreadWait(
 }
 
 /**
+ * The runtime's saved start requests for the blocked-wait reminder. The real read lists up to 5000 open requests and
+ * classifies each, and every thread with a reminder due asks for it in the same tick: the default reader is read at
+ * most once every 10 s. An injected reader (tests) is never cached.
+ */
+let retainedStartsCache: { at: number; value: ReturnType<typeof readRetainedStartsForQueue> } | null = null;
+function readRetainedStartsOnce(dependencies: SlackThreadLifecycleDependencies) {
+  if (dependencies.readRetainedStarts) return dependencies.readRetainedStarts();
+  const at = Date.now();
+  if (retainedStartsCache && at - retainedStartsCache.at < 10_000) return retainedStartsCache.value;
+  const value = readRetainedStartsForQueue();
+  retainedStartsCache = { at, value };
+  return value;
+}
+
+/**
  * The wait the thread can no longer move because its latest turn failed: the parent is reminded, never the
  * thread woken (src/threads/wait-blocked.ts). Its own rule, run after the wait rule in its own try: a wait
  * notice that cannot be published (the settled-CI notice of a turn whose authority is gone fails on every tick)
@@ -1467,12 +1483,16 @@ async function reconcileThreadBlockedWait(
       retainedWork: () => {
         // The runtime's saved requests outlive the 15 min the queued-prompt check looks back (a capacity-refused
         // request stays resumable for hours). An incomplete read is "unknown", never "none".
-        const saved = (dependencies.readRetainedStarts ?? readRetainedStartsForQueue)();
+        const saved = readRetainedStartsOnce(dependencies);
         if (saved.coverage.status !== "ok" || saved.truncated) return "unknown";
         return saved.items.some(
           (item) =>
-            item.eligibility !== "closing" &&
-            (item.sessionName === record.childSessionName || item.sessionKey === childSessionKey),
+            (item.sessionName === record.childSessionName || item.sessionKey === childSessionKey) &&
+            // `closing` is only going to be closed. A `claimed` request is a resume pass that stopped (a daemon
+            // restart between its claim and its close): nothing runs it again, so past the retained-request
+            // lifetime it no longer counts as work that may still resume the thread (22/12 review, N1).
+            (item.eligibility === "eligible" ||
+              (item.eligibility === "claimed" && now - item.refusedAt < RETAINED_REQUEST_TTL_MS)),
         )
           ? "present"
           : "none";
@@ -1480,6 +1500,7 @@ async function reconcileThreadBlockedWait(
     },
     {
       now,
+      clock: dependencies.now ?? Date.now,
       informParent: async ({ eventId, headline, wait, turnId, notices }) => {
         const to = parent();
         let callerContextId: string;

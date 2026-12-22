@@ -217,14 +217,21 @@ function failedTurnWaitNote(thread: Rec): string {
   const queue = thread.queue;
   if (!isRec(queue) || !isQueueActivity(queue.activity))
     return " · o último turno da thread falhou (fila não informada)";
-  const target = str(thread.childSessionName) ? tok(thread.childSessionName, 120) : "<thread>";
+  // A thread name as one shell word: bare when safe, otherwise in single quotes (nothing expands inside them).
+  const target = shellWord(thread.childSessionName) ?? "<thread>";
   const trace = `confira com ravi sessions trace ${target} --explain antes de reenviar`;
   if (queue.activity === "unknown")
     return ` · o último turno da thread falhou e a atividade da fila é desconhecida (não deu para ver se há algo rodando ou retido): ${trace}`;
   const requests = isRec(queue.requests) ? queue.requests : {};
+  // A saved request counts only while it can still run (eligible or claimed): one that is only going to be closed is
+  // not work (the same rule the reminder uses, 22/12 review of #1525).
+  const savedWork = isRec(requests.saved)
+    ? (count(requests.saved.eligible) ?? 0) + (count(requests.saved.claimed) ?? 0)
+    : 0;
   const pending =
     queue.activity !== "idle" ||
-    ["pendingStart", "saved", "noCredential", "behindOwnTurn"].some((name) => isRec(requests[name]));
+    savedWork > 0 ||
+    ["pendingStart", "noCredential", "behindOwnTurn"].some((name) => isRec(requests[name]));
   return pending
     ? ` · o último turno da thread falhou, mas há turno rodando ou trabalho na fila ou retido (veja [fila]): ${trace}`
     : ' · BLOQUEADA: o último turno da thread falhou e nada está rodando, na fila nem retido; "pai avisado" fala da espera, não da thread';

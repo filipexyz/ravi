@@ -212,6 +212,7 @@ import {
 import { THREAD_WAIT_KINDS } from "../../threads/wait.js";
 import {
   deriveQueueStatesForSessions,
+  markQueueUnknownWhenRetainedIncomplete,
   readRetainedStartsForQueue,
   readSessionQueue,
   requestSessionQueueLiveSnapshot,
@@ -9572,20 +9573,7 @@ export class SessionCommands {
         live,
         retainedForThreads,
       );
-      // Retained requests that could not be read (or not read whole) are unknown, never "none": a thread whose
-      // failed turn may still be resumed by one of them must not read as idle.
-      const retainedIncomplete = retainedForThreads.coverage.status !== "ok" || retainedForThreads.truncated;
-      if (retainedIncomplete) {
-        for (const [name, state] of states) {
-          // Running is known; an activity already unknown keeps its own reason (the host did not answer).
-          if (state.activity !== "idle") continue;
-          states.set(name, {
-            ...state,
-            activity: "unknown",
-            activityUnknownReason: "os pedidos retidos não puderam ser lidos por inteiro",
-          });
-        }
-      }
+      markQueueUnknownWhenRetainedIncomplete(states, retainedForThreads);
       queueByRequest = new Map(
         openThreads.flatMap((thread) => {
           const state = states.get(thread.childSessionName as string);

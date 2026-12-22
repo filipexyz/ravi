@@ -2281,6 +2281,17 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
       updated_at INTEGER NOT NULL
     );
 
+    -- The parent's receipt of each blocked-wait reminder, by delivery id. Independent of the thread's rows (a close or a
+    -- later turn must not erase it) and of the transport's duplicate window.
+    CREATE TABLE IF NOT EXISTS slack_thread_wait_blocked_admissions (
+      event_id TEXT PRIMARY KEY,
+      request_id TEXT NOT NULL,
+      parent_session_key TEXT NOT NULL,
+      status TEXT NOT NULL CHECK(status IN ('accepting','admitted','uncertain')),
+      created_at INTEGER NOT NULL,
+      admitted_at INTEGER
+    );
+
     CREATE TABLE IF NOT EXISTS runtime_turn_progress (
       attempt_id TEXT PRIMARY KEY,
       turn_id TEXT NOT NULL,
